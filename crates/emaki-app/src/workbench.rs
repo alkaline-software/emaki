@@ -1316,6 +1316,14 @@ pub struct Attachment {
     pub size: Option<(u32, u32)>,
 }
 
+impl Attachment {
+    /// Whether its chip stands among the pictures, which come before
+    /// every other file.
+    pub fn picture(&self) -> bool {
+        crate::pictures::is_picture(&self.name)
+    }
+}
+
 /// What was left typed in each composer when the window closed, for the
 /// window opened next: the app runs on with no window, and a draft is
 /// lost at Quit and not before.
@@ -2616,6 +2624,10 @@ pub struct Workbench {
     pub(crate) tree_press_row: bool,
     pub(crate) tree_anchor: Option<PathBuf>,
     pub(crate) tree_drop_copy: bool,
+    /// The folder row under the pointer, which shows New File and New
+    /// Folder at its right: its path, after "held:" for a row held at the
+    /// top.
+    pub(crate) tree_hover: Option<String>,
     /// The change a mark in the editor's margin opened, and a count for
     /// its animation.
     pub(crate) file_peek: Option<crate::panels::FilePeek>,
@@ -4911,6 +4923,7 @@ impl Workbench {
             tree_press_row: false,
             tree_anchor: None,
             tree_drop_copy: true,
+            tree_hover: None,
             file_peek: None,
             file_peek_serial: 0,
             pending_revert: false,
@@ -11131,17 +11144,32 @@ impl Workbench {
         emaki_core::paths::uploads_dir(&sid)
     }
 
+    /// Files dropped, pasted or picked at once, in the order Finder
+    /// gives them by name: what the pasteboard hands over is the order
+    /// they were chosen in, which can be the list's upside down.
     pub fn attach_paths(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let mut batch: Vec<Attachment> = Vec::new();
         for p in paths {
-            if !p.is_file() || self.attachments.iter().any(|a| &a.path == p) {
+            if !p.is_file() || self.attachments.iter().chain(&batch).any(|a| &a.path == p) {
                 continue;
             }
             let mime = mime_of(p);
             let image = IMAGE_TYPES.contains(&mime);
             let size = if crate::pictures::is_picture(&p.to_string_lossy()) { crate::pictures::dims(p) } else { None };
-            self.attachments.push(Attachment { path: p.clone(), name: p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), mime: mime.into(), image, size });
+            batch.push(Attachment { path: p.clone(), name: p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), mime: mime.into(), image, size });
+        }
+        batch.sort_by_cached_key(|a| emaki_core::files::name_order(&a.name));
+        for a in batch {
+            self.add_attachment(a);
         }
         cx.notify();
+    }
+
+    /// An attachment goes after the others of its group: a picture after
+    /// the last picture, any other file at the end.
+    fn add_attachment(&mut self, a: Attachment) {
+        let at = if a.picture() { self.attachments.iter().position(|b| !b.picture()).unwrap_or(self.attachments.len()) } else { self.attachments.len() };
+        self.attachments.insert(at, a);
     }
 
     /// Keep a pasted image as a file first, like an upload; the message then
@@ -11162,7 +11190,7 @@ impl Workbench {
             }
         };
         let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        self.attachments.push(Attachment { path, name, mime: mime.into(), image: IMAGE_TYPES.contains(&mime), size: image_dims(&bytes) });
+        self.add_attachment(Attachment { path, name, mime: mime.into(), image: IMAGE_TYPES.contains(&mime), size: image_dims(&bytes) });
         cx.notify();
     }
 
@@ -19169,7 +19197,11 @@ impl Workbench {
             }))
             .when(!attachments.is_empty(), |d| {
                 let attachments_all = attachments.clone();
-                d.child(h_flex().flex_wrap().gap(px(6.)).pb(px(2.)).children(attachments.into_iter().enumerate().map(|(i, a)| {
+                // The pictures first, then every other file, a hairline
+                // between them.
+                let split = attachments.iter().take_while(|a| a.picture()).count();
+                let line = cx.theme().border;
+                let mut chips: Vec<AnyElement> = attachments.into_iter().enumerate().map(|(i, a)| {
                     let theme = cx.theme().clone();
                     let size = std::fs::metadata(&a.path).map(|m| m.len()).unwrap_or(0);
                     let picture = pictures.get(i).cloned().flatten();
@@ -19249,7 +19281,12 @@ impl Workbench {
                                 }))
                                 .child(Icon::new(IconName::Close).with_size(px(11.)).text_color(theme.muted_foreground)),
                         )
-                })))
+                        .into_any_element()
+                }).collect();
+                let files = chips.split_off(split);
+                let wrap = |chips: Vec<AnyElement>| (!chips.is_empty()).then(|| h_flex().flex_wrap().gap(px(6.)).children(chips));
+                let both = split > 0 && !files.is_empty();
+                d.child(v_flex().gap(px(8.)).pb(px(2.)).children(wrap(chips)).when(both, |d| d.child(div().h(px(1.)).w_full().bg(line))).children(wrap(files)))
             })
             .child(
                 div()

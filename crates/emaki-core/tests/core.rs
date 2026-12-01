@@ -5106,3 +5106,18 @@ fn an_open_file_is_found_where_it_was_moved() {
     assert_eq!(what_moved(&old, &new), (root.join("2026-11-05-unsw"), root.join("2026-11-06-unsw")));
     assert_eq!(what_moved(&root.join("a.md"), &root.join("b.md")), (root.join("a.md"), root.join("b.md")));
 }
+
+#[test]
+fn names_order_as_finder_has_them() {
+    use emaki_core::files::name_order;
+    let mut names = vec![
+        "iShot_2026-11-27_18.06.09.png",
+        "Shot 10.png",
+        "iShot_2026-11-23_22.08.42.png",
+        "shot 2.png",
+        "iShot_2026-11-26_00.32.14.png",
+        "Shot 1.png",
+    ];
+    names.sort_by_cached_key(|n| name_order(n));
+    assert_eq!(names, ["iShot_2026-11-23_22.08.42.png", "iShot_2026-11-26_00.32.14.png", "iShot_2026-11-27_18.06.09.png", "Shot 1.png", "shot 2.png", "Shot 10.png"]);
+}

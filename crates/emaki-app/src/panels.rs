@@ -5972,17 +5972,58 @@ impl Workbench {
         true
     }
 
-    /// New File and New Folder at the tree's head: in the folder chosen,
-    /// the folder the chosen file is in, or the session's folder.
+    /// New File and New Folder at the tree's head: in the session's
+    /// folder, whatever is chosen, as a folder row's two go in that
+    /// folder.
     fn tree_new(&mut self, folder: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some(root) = self.files_root() else { return };
-        let dir = match self.tree.picked.clone() {
-            Some(p) if p.is_dir() => p,
-            Some(p) => p.parent().map(Path::to_path_buf).unwrap_or(root.clone()),
-            None => root.clone(),
+        self.file_do(if folder { FileDo::NewFolder } else { FileDo::NewFile }, root, window, cx);
+    }
+
+    /// New File and New Folder at the right end of a folder's row while
+    /// the pointer is on it, in that folder, under the head row's two.
+    /// They take the place of the row's git mark. `key` is the row's in
+    /// `tree_hover`.
+    fn tree_row_tools(&self, key: &str, folder: &Path, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.tree_hover.as_deref() != Some(key) || cx.has_active_drag() {
+            return None;
+        }
+        let tool = |id: &'static str, icon: &'static str, tip: &'static str, folder_kind: bool| {
+            let dir = folder.to_path_buf();
+            Button::new(id).ghost().small().icon(Icon::default().path(icon)).tooltip(tip).on_click(cx.listener(move |this, _, window, cx| {
+                swallow_click(window, cx);
+                this.file_do(if folder_kind { FileDo::NewFolder } else { FileDo::NewFile }, dir.clone(), window, cx);
+            }))
         };
-        let dir = if dir.starts_with(&root) { dir } else { root };
-        self.file_do(if folder { FileDo::NewFolder } else { FileDo::NewFile }, dir, window, cx);
+        Some(
+            h_flex()
+                .gap(px(5.))
+                .flex_shrink_0()
+                // Out to the head row's column: a row's padding is 6
+                // wider than the head row's.
+                .mr(px(-6.))
+                // A press on them is theirs: not the row's click, drag or
+                // the start of a rectangle.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(tool("tree-row-new-file", "icons/file-plus.svg", t("New File"), false))
+                .child(tool("tree-row-new-folder", "icons/folder-plus.svg", t("New Folder"), true))
+                .into_any_element(),
+        )
+    }
+
+    /// What a folder's row hears of the pointer, for its buttons
+    /// (`tree_row_tools`).
+    fn tree_row_hover(key: String, cx: &mut Context<Self>) -> Box<dyn Fn(&bool, &mut Window, &mut App) + 'static> {
+        Box::new(cx.listener(move |this, over: &bool, _, cx| {
+            if *over {
+                this.tree_hover = Some(key.clone());
+            } else if this.tree_hover.as_ref() == Some(&key) {
+                this.tree_hover = None;
+            } else {
+                return;
+            }
+            cx.notify();
+        }))
     }
 
     /// Every folder of the tree is closed.
@@ -6878,6 +6919,8 @@ impl Workbench {
                 let to = -px(crate::look::ROW_BREATH + ix as f32 * f32::from(TREE_ROW_H) - n as f32 * f32::from(TREE_ROW_H)).max(px(0.));
                 let menu = node.clone();
                 let folder = node.path.clone();
+                let hover_key = format!("held:{}", node.path.to_string_lossy());
+                let tools = self.tree_row_tools(&hover_key, &node.path, cx);
                 held = held.child(
                     div()
                         .absolute()
@@ -6903,6 +6946,7 @@ impl Workbench {
                                 .cursor_pointer()
                                 .relative()
                                 .group("tree-held")
+                                .on_hover(Self::tree_row_hover(hover_key, cx))
                                 .child(crate::look::row_plate(6., (false, false)).group_hover("tree-held", |s| s.bg(row_hover(&theme, dark))))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -6929,7 +6973,8 @@ impl Workbench {
                                 )
                                 .child(div().w(px(10.)).flex_shrink_0().flex().justify_center().child(chevron(true)))
                                 .child(tree_icon(node, true, &theme))
-                                .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(ink).child(node.name.clone())),
+                                .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(ink).child(node.name.clone()))
+                                .children(tools),
                         ),
                 );
             }
@@ -6974,6 +7019,8 @@ impl Workbench {
                     let cut = self.file_cut.iter().any(|c| node.path.starts_with(c));
                     let drop_here = !drop_root && node.dir && drop_dir.as_ref() == Some(&node.path);
                     let drop_in = !drop_root && !drop_here && drop_dir.as_ref().is_some_and(|d| node.path.starts_with(d));
+                    let hover_key = node.path.to_string_lossy().to_string();
+                    let tools = if node.dir { self.tree_row_tools(&hover_key, &node.path, cx) } else { None };
                     list = put(
                         list,
                         &mut ghosts,
@@ -6994,6 +7041,7 @@ impl Workbench {
                             .when(drop_here, |d| d.bg(theme.primary.opacity(0.22)).rounded_b(px(0.)))
                             .when(drop_in, |d| d.bg(theme.primary.opacity(0.08)).rounded(px(0.)))
                             .when(cut, |d| d.opacity(0.45))
+                            .when(node.dir, |d| d.on_hover(Self::tree_row_hover(hover_key, cx)))
                             // A press on a row is the row's: a click, or
                             // the start of its drag, never a rectangle.
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.tree_press_row = true))
@@ -7073,7 +7121,7 @@ impl Workbench {
                             .child(div().w(px(10.)).flex_shrink_0().flex().justify_center().when(node.dir, |d| d.child(chevron(open))))
                             .child(icon)
                             .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(ink).child(node.name.clone()))
-                            .children(badge)
+                            .children(if tools.is_some() { tools } else { badge })
                             .into_any_element(),
                     );
                 }
@@ -7221,7 +7269,7 @@ impl Workbench {
         // The session's folder heads the tree, open to begin with: a row
         // that does not scroll away, with what is asked of the whole
         // tree at its right. A click opens or closes it and chooses
-        // nothing, so New File goes in the folder itself.
+        // nothing.
         let root_row = root.as_ref().filter(|_| exists).map(|r| {
             let (open, toggled) = (!self.tree.shut.contains(r), r.clone());
             let name = r.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| r.to_string_lossy().to_string());
@@ -7257,6 +7305,10 @@ impl Workbench {
                 .child(div().w(px(10.)).flex_shrink_0().flex().justify_center().child(chevron(open)))
                 .child(img(crate::file_icons::path(&name, true, open, dark)).size(px(16.)).flex_shrink_0())
                 .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(name))
+                .child(tool("tree-collapse", "icons/copy-minus.svg", t("Collapse All Folders")).on_click(cx.listener(|this, _, window, cx| {
+                    swallow_click(window, cx);
+                    this.tree_collapse(cx);
+                })))
                 .child(tool("tree-new-file", "icons/file-plus.svg", t("New File")).on_click(cx.listener(|this, _, window, cx| {
                     swallow_click(window, cx);
                     this.tree_new(false, window, cx);
@@ -7264,10 +7316,6 @@ impl Workbench {
                 .child(tool("tree-new-folder", "icons/folder-plus.svg", t("New Folder")).on_click(cx.listener(|this, _, window, cx| {
                     swallow_click(window, cx);
                     this.tree_new(true, window, cx);
-                })))
-                .child(tool("tree-collapse", "icons/copy-minus.svg", t("Collapse All Folders")).on_click(cx.listener(|this, _, window, cx| {
-                    swallow_click(window, cx);
-                    this.tree_collapse(cx);
                 })))
         });
         let el = v_flex().track_focus(&self.tree_focus).on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
@@ -11247,7 +11295,7 @@ impl Workbench {
                 }
             }
             // A file put in the composer, as a drop does.
-            t if t.starts_with("attach:") => self.attach_paths(&[PathBuf::from(&t["attach:".len()..])], cx),
+            t if t.starts_with("attach:") => self.attach_paths(&t["attach:".len()..].split(',').map(PathBuf::from).collect::<Vec<_>>(), cx),
             // The pointer moved there, in points from the window's top
             // left, as the mouse moves it: pointer:832:166; clickat: is
             // a press and a release there.

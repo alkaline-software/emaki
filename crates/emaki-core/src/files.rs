@@ -13,6 +13,27 @@ pub const MAX_FILES: usize = 30_000;
 /// Folders a walk outside git never goes into.
 const SKIPPED: &[&str] = &["node_modules", "target", "dist", "build", "__pycache__", "venv"];
 
+/// A file's name as Finder orders it by name: letters without regard
+/// to case, a run of digits by its number, so "shot 2" comes before
+/// "shot 10". Names equal that way fall back on the name as written.
+pub fn name_order(name: &str) -> (Vec<(u64, String)>, String) {
+    let mut out: Vec<(u64, String)> = Vec::new();
+    let mut was_digit = None;
+    for c in name.chars() {
+        let digit = c.is_ascii_digit();
+        if was_digit != Some(digit) {
+            out.push((0, String::new()));
+            was_digit = Some(digit);
+        }
+        let Some(last) = out.last_mut() else { continue };
+        match c.to_digit(10).filter(|_| digit) {
+            Some(d) => last.0 = last.0.saturating_mul(10).saturating_add(d as u64),
+            None => last.1.extend(c.to_lowercase()),
+        }
+    }
+    (out, name.to_string())
+}
+
 /// One path of the list: as written, relative to the folder, with "/"
 /// between parts and after a folder's name.
 #[derive(Debug, Clone)]
