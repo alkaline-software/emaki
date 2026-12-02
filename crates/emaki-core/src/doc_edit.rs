@@ -117,8 +117,9 @@ impl Map {
 /// `raw` whose letters before and after are most like those around `at`,
 /// and of several the one as far along.
 pub fn locate(raw: &str, run: &str, at: usize) -> usize {
-    // The view sets inline code between spaces of its own.
-    let pad = |c: char| c == '\u{202f}';
+    // The view sets inline code between spaces of its own, and a word
+    // joiner in their margin at a line's edge and before a formula's room.
+    let pad = |c: char| matches!(c, '\u{202f}' | '\u{2060}');
     let at = at.min(run.len());
     let before: Vec<char> = run[..(0..=at).rev().find(|n| run.is_char_boundary(*n)).unwrap_or(0)].chars().filter(|c| !pad(*c)).collect();
     let after: Vec<char> = run[(at..=run.len()).find(|n| run.is_char_boundary(*n)).unwrap_or(run.len())..].chars().filter(|c| !pad(*c)).collect();

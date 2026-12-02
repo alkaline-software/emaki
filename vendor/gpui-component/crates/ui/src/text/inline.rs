@@ -238,10 +238,12 @@ impl Inline {
                 if !any {
                     continue;
                 }
-                // A hair wider than the padding space, out of the margin.
+                // A hair wider than the padding space, out of the margin,
+                // and never out past the text's own edge: code that begins
+                // a line stands at its start as a letter would.
                 let plate = Bounds::from_corners(
-                    point(line.left() - px(1.), line.top()),
-                    point(line.right() + px(1.), line.bottom()),
+                    point((line.left() - px(1.)).max(bounds.left()), line.top()),
+                    point((line.right() + px(1.)).min(bounds.right()), line.bottom()),
                 );
                 window.paint_quad(quad(
                     plate,

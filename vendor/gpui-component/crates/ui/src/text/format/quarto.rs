@@ -688,7 +688,7 @@ mod tests {
         let math: Vec<_> = p.children.iter().filter_map(|c| c.math.as_ref().map(|m| (c.text.to_string(), m.clone()))).collect();
         assert_eq!(math.len(), 2, "{p:?}");
         // Set: its room is no-break spaces near its width (3 ems × 0.5).
-        assert!(math[0].0.chars().all(|c| c == '\u{A0}' || c == '\u{202F}'), "{:?}", math[0].0);
+        assert!(math[0].0.starts_with('\u{2060}') && math[0].0.chars().skip(1).all(|c| c == '\u{A0}' || c == '\u{202F}'), "{:?}", math[0].0);
         assert!(math[0].1.picture.is_some());
         assert_eq!(math[0].1.markdown(), "$x^2$");
         // Not set: its words.

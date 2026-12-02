@@ -203,6 +203,9 @@ impl LineLayout {
         };
         let mut last_boundary_x = px(0.);
         let mut prev_ch = '\0';
+        // (Emaki addition.) Inside a run of narrow no-break spaces that
+        // began where a line may break (`LineWrapper::code_room`).
+        let mut in_room = false;
         let mut glyphs = self
             .runs
             .iter()
@@ -214,38 +217,39 @@ impl LineLayout {
                         WrapBoundary { run_ix, glyph_ix },
                         character,
                         glyph.position.x,
+                        glyph.index,
                     )
                 })
             })
             .peekable();
 
-        while let Some((boundary, ch, x)) = glyphs.next() {
+        while let Some((boundary, ch, x, index)) = glyphs.next() {
             if ch == '\n' {
                 continue;
             }
 
             // Here is very similar to `LineWrapper::wrap_line` to determine text wrapping,
             // but there are some differences, so we have to duplicate the code here.
-            if LineWrapper::is_word_char(ch) {
-                if prev_ch == ' ' && ch != ' ' && first_non_whitespace_ix.is_some() {
-                    last_candidate_ix = Some(boundary);
-                    last_candidate_x = x;
-                }
-            } else {
-                if ch != ' ' && first_non_whitespace_ix.is_some() {
-                    last_candidate_ix = Some(boundary);
-                    last_candidate_x = x;
-                }
+            let breaks = if LineWrapper::is_word_char(ch) { prev_ch == ' ' && ch != ' ' } else { ch != ' ' };
+            // (Emaki addition.) A line that begins with code among words
+            // begins with its last narrow space, as `wrap_line`'s do.
+            // The character before it in the text, not the glyph before:
+            // a word joiner, which opens a formula's room, may have none.
+            let before = text[..index].chars().next_back().unwrap_or('\0');
+            in_room = LineWrapper::code_room(before, ch, breaks && before == prev_ch, in_room);
+            if (breaks || in_room) && first_non_whitespace_ix.is_some() {
+                last_candidate_ix = Some(boundary);
+                last_candidate_x = x;
             }
 
             if ch != ' ' && first_non_whitespace_ix.is_none() {
                 first_non_whitespace_ix = Some(boundary);
             }
 
-            let next_x = glyphs.peek().map_or(self.width, |(_, _, x)| *x);
+            let next_x = glyphs.peek().map_or(self.width, |(_, _, x, _)| *x);
             let width = next_x - last_boundary_x;
 
-            if width > wrap_width && boundary > last_boundary {
+            if width > wrap_width && boundary > last_boundary && !in_room {
                 // When used line_clamp, we should limit the number of lines.
                 if let Some(max_lines) = max_lines
                     && boundaries.len() >= max_lines.saturating_sub(1)

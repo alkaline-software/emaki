@@ -83,11 +83,15 @@ impl MathSource {
 }
 
 /// The room for a picture `width` ems wide: the no-break spaces whose
-/// widths come nearest it, at least one.
+/// widths come nearest it, at least one, after a word joiner (U+2060),
+/// which has no width. gpui's line wrapper may break inside a run of
+/// narrow no-break spaces that follows a space, where code among words
+/// begins (`code_room`, the vendored `line_wrapper.rs`); after the joiner
+/// the room is one word, and a formula is never cut between two lines.
 pub(crate) fn room(width: f32, glue: (f32, f32)) -> String {
     let (wide, narrow) = glue;
     if wide <= 0. || narrow <= 0. {
-        return "\u{A0}".into();
+        return "\u{2060}\u{A0}".into();
     }
     let mut best = (f32::MAX, 0usize, 1usize);
     for a in 0..=((width / wide).ceil() as usize + 1) {
@@ -100,7 +104,8 @@ pub(crate) fn room(width: f32, glue: (f32, f32)) -> String {
             best = (miss, a, b);
         }
     }
-    let mut out = "\u{A0}".repeat(best.1);
+    let mut out = "\u{2060}".to_string();
+    out.push_str(&"\u{A0}".repeat(best.1));
     out.push_str(&"\u{202F}".repeat(best.2));
     out
 }

@@ -3464,7 +3464,9 @@ fn plain_drawn(text: &str, index: usize) -> (String, usize) {
         if i >= index && at.is_none() {
             at = Some(out.len());
         }
-        if c == '\u{202F}' {
+        // The room the view sets around code, and the word joiner that
+        // stands in its margin at a line's edge or opens a formula's room.
+        if matches!(c, '\u{202F}' | '\u{2060}') {
             continue;
         }
         if c.is_whitespace() {

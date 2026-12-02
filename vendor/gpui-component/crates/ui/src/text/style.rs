@@ -87,6 +87,34 @@ pub(crate) const CODE_PAD: char = '\u{202F}';
 /// (Emaki addition.)
 pub(crate) const CODE_PADS: &str = "\u{202F}\u{202F}\u{202F}";
 
+/// What stands in the margin of code that begins or ends a line of a
+/// paragraph: the word joiner, which has no width, in place of each
+/// margin space, so the plate stands at the line's edge as a letter
+/// would. It is as long in bytes as the space it replaces, so every range
+/// over the text stays as it was. (Emaki addition.)
+pub(crate) const EDGE_PAD: char = '\u{2060}';
+
+/// The margin taken out (`EDGE_PAD`) of each code span of `code` (its
+/// letters, as the view's ranges have them) that begins or ends a line of
+/// the paragraph: at its start or end, or beside a line break. A line
+/// that a wrap begins is the line wrapper's: it leaves the margin at the
+/// end of the line before. (Emaki addition.)
+pub(crate) fn settle_code_edges(text: &mut String, code: &[std::ops::Range<usize>]) {
+    let pads = CODE_PADS.len();
+    let margin = 2 * CODE_PAD.len_utf8();
+    let edge = EDGE_PAD.to_string().repeat(2);
+    for r in code {
+        if r.start >= pads && text.get(r.start - pads..r.start) == Some(CODE_PADS) && (r.start == pads || text[..r.start - pads].ends_with('\n')) {
+            let at = r.start - pads;
+            text.replace_range(at..at + margin, &edge);
+        }
+        if text.get(r.end..r.end + pads) == Some(CODE_PADS) && (r.end + pads == text.len() || text[r.end + pads..].starts_with('\n')) {
+            let at = r.end + pads - margin;
+            text.replace_range(at..at + margin, &edge);
+        }
+    }
+}
+
 impl PartialEq for TextViewStyle {
     fn eq(&self, other: &Self) -> bool {
         self.paragraph_gap == other.paragraph_gap

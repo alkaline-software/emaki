@@ -55,7 +55,11 @@ upstream revision finds them.
    the plate takes in the nearest one as its padding and the other two
    are its margin. The parser runs before the view's style is known, so
    the spaces are set whether or not a plate is asked for. The view's
-   Copy action takes them out of the copied text again.
+   Copy action takes them out of the copied text again. Code that begins
+   or ends a line of a paragraph has word joiners (U+2060) in its margin's
+   place (`style.rs`, `settle_code_edges`, called by `Paragraph::render`),
+   and its plate stops at the text's edge; a formula's room
+   (`math.rs`, `room`) opens with a word joiner.
 
 7. `crates/base/src/input/base/kind.rs`, `input/textarea/mod.rs`: a
    textarea can colour ranges. `TextareaMode::Extras` is `TextareaExtras`

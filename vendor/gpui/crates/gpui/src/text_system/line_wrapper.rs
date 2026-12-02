@@ -49,6 +49,9 @@ impl LineWrapper {
         let mut last_candidate_width = px(0.);
         let mut last_wrap_ix = 0;
         let mut prev_c = '\0';
+        // (Emaki addition.) Inside a run of narrow no-break spaces that
+        // began where a line may break (`code_room`).
+        let mut in_room = false;
         let mut index = 0;
         let mut candidates = fragments
             .iter()
@@ -68,7 +71,9 @@ impl LineWrapper {
                         // (Emaki addition.) Where a line may break is one
                         // rule for both wrappers, with the marks no line
                         // starts on and none ends on kept with their word.
-                        if Self::breaks_before(prev_c, c) && first_non_whitespace_ix.is_some() {
+                        let breaks = Self::breaks_before(prev_c, c);
+                        in_room = Self::code_room(prev_c, c, breaks, in_room);
+                        if (breaks || in_room) && first_non_whitespace_ix.is_some() {
                             last_candidate_ix = ix;
                             last_candidate_width = width;
                         }
@@ -85,6 +90,7 @@ impl LineWrapper {
                         width: element_width,
                         ..
                     } => {
+                        in_room = false;
                         if prev_c == ' ' && first_non_whitespace_ix.is_some() {
                             last_candidate_ix = ix;
                             last_candidate_width = width;
@@ -99,7 +105,7 @@ impl LineWrapper {
                 };
 
                 width += item_width;
-                if width > wrap_width && ix > last_wrap_ix {
+                if width > wrap_width && ix > last_wrap_ix && !in_room {
                     if let (None, Some(first_non_whitespace_ix)) = (indent, first_non_whitespace_ix)
                     {
                         indent = Some(
@@ -338,6 +344,7 @@ impl LineWrapper {
         let mut prev_c = '\0';
         let mut indent: Option<u32> = None;
         let mut truncate_ix = 0usize;
+        let mut in_room = false;
 
         for (ix, c) in text.char_indices() {
             if c == '\n' {
@@ -367,13 +374,16 @@ impl LineWrapper {
                 prev_c = '\0';
                 indent = None;
                 truncate_ix = ix + 1;
+                in_room = false;
                 continue;
             }
 
             let char_width = self.width_for_char(c);
 
             // (Emaki addition.) The same rule as `wrap_line`'s.
-            if Self::breaks_before(prev_c, c) && first_non_whitespace_ix.is_some() {
+            let breaks = Self::breaks_before(prev_c, c);
+            in_room = Self::code_room(prev_c, c, breaks, in_room);
+            if (breaks || in_room) && first_non_whitespace_ix.is_some() {
                 last_candidate_ix = ix;
                 last_candidate_width = width;
             }
@@ -386,7 +396,7 @@ impl LineWrapper {
 
             if line < max_lines - 1 {
                 // Before the last line: replicate wrap_line's boundary logic.
-                if width > wrap_width && ix > last_wrap_ix {
+                if width > wrap_width && ix > last_wrap_ix && !in_room {
                     if let (None, Some(first_nw)) = (indent, first_non_whitespace_ix) {
                         indent = Some(Self::MAX_INDENT.min((first_nw - last_wrap_ix) as u32));
                     }
@@ -458,6 +468,23 @@ impl LineWrapper {
         }
     }
 
+    /// (Emaki addition.) Whether `c` is in a run of narrow no-break spaces
+    /// (U+202F) that began where a line may break, given whether the line
+    /// may break before `c` and whether `prev` was in such a run. The
+    /// markdown view sets code among words between such spaces, the
+    /// nearest its plate's padding and the others its margin. A line may
+    /// break before any space of the run, so a line that begins with code
+    /// begins with its last space, the padding, and the margin stays at
+    /// the end of the line before, as a space does; and no space of the
+    /// run makes a line too long, so the break never falls before the run
+    /// for want of room for its margin. A run after a word (the spaces
+    /// after code) is the word's, as before: nothing that follows code
+    /// begins a line without it.
+    pub(crate) fn code_room(prev: char, c: char, breaks: bool, in_room: bool) -> bool {
+        const PAD: char = '\u{202F}';
+        c == PAD && (breaks || (prev == PAD && in_room))
+    }
+
     /// (Emaki addition.) A mark no line begins on: the closing and ending
     /// punctuation of UAX #14 (classes CL, CP, EX, IS, NS and the hyphens
     /// of BA), ASCII and CJK. The quotes ASCII shares between opening and
@@ -520,7 +547,11 @@ impl LineWrapper {
         matches!(c, '⋯') ||
 
         // Non-breaking glue characters
-        matches!(c, '\u{202F}' | '\u{00A0}' | '\u{2011}')
+        matches!(c, '\u{202F}' | '\u{00A0}' | '\u{2011}') ||
+        // The word joiner, which has no width and joins what is on either
+        // side (Emaki addition: it stands in the margin of code at a
+        // line's edge in the markdown view).
+        matches!(c, '\u{2060}')
     }
 
     #[inline(always)]

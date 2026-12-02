@@ -1995,6 +1995,7 @@ impl Paragraph {
 
             if let Some(image) = &inline_node.image {
                 if text.len() > 0 {
+                    crate::text::style::settle_code_edges(&mut text, &code_ranges);
                     if let Ok(mut state) = inline_node.state.lock() {
                         state.set_text(text.clone().into());
                     }
@@ -2133,6 +2134,7 @@ impl Paragraph {
 
         // Add the last text node
         if text.len() > 0 {
+            crate::text::style::settle_code_edges(&mut text, &code_ranges);
             if let Ok(mut state) = self.state.lock() {
                 state.set_text(text.into());
             }

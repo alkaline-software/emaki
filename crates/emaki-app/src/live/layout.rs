@@ -401,9 +401,23 @@ pub(crate) struct Cache {
 const CODE_PAD: char = '\u{202F}';
 /// A hidden backtick's room: the plate's padding and its margin.
 const PADS: &str = "\u{202F}\u{202F}";
+/// A hidden backtick's room at the edge of its paragraph: the padding.
+const PAD: &str = "\u{202F}";
 /// A space before marked code, and one after it, each with the margin.
 const SPACE_PAD: &str = " \u{202F}";
 const PAD_SPACE: &str = "\u{202F} ";
+
+/// Whether every byte of `range` is in one of `out`.
+fn covered(out: &[Range<usize>], range: Range<usize>) -> bool {
+    let mut at = range.start;
+    while at < range.end {
+        match out.iter().filter(|h| h.start <= at && at < h.end).map(|h| h.end).max() {
+            Some(end) => at = end,
+            None => return false,
+        }
+    }
+    true
+}
 
 /// A style a byte of the source.
 #[derive(Clone, Copy, PartialEq)]
@@ -987,7 +1001,13 @@ impl<'a> Reader<'a> {
                 out = out.into_iter().flat_map(|h| if h.contains(at) { vec![h.start..*at, at + 1..h.end] } else { vec![h] }).filter(|h| h.start < h.end).collect();
             }
             let mut swaps = raised_chars(text, r.clone(), styles, &out);
-            swaps.extend(pads.iter().map(|(at, with)| (*at..at + 1, with.to_string())));
+            // Code that begins or ends the paragraph stands at its edge,
+            // as a letter would: its backtick there is the plate's padding
+            // alone, with no margin outside it. A line a wrap begins is
+            // gpui's line wrapper's, which leaves the margin at the end of
+            // the line before.
+            let edge = |at: usize| covered(&out, 0..at) || covered(&out, at + 1..text.len());
+            swaps.extend(pads.iter().map(|(at, with)| (*at..at + 1, if *with == PADS && edge(*at) { PAD.to_string() } else { with.to_string() })));
             swaps.sort_by_key(|(r, _)| r.start);
             swaps.dedup_by(|b, a| b.0.start < a.0.end);
             let shown = Shown::with(text, &out, &swaps);
