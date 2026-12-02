@@ -413,6 +413,24 @@
     "de": "Automatische Großschreibung",
     "es": "Mayúsculas automáticas"
   },
+  "Changed from a file to a symbolic link.": {
+    "zh-Hans": "从文件改为符号链接。",
+    "zh-Hant": "從檔案改為符號連結。",
+    "ja": "ファイルからシンボリックリンクに変わりました。",
+    "ko": "파일에서 심볼릭 링크로 바뀌었습니다.",
+    "fr": "Fichier devenu lien symbolique.",
+    "de": "Von einer Datei zu einem symbolischen Link geändert.",
+    "es": "Cambió de archivo a enlace simbólico."
+  },
+  "Changed from a symbolic link to a file.": {
+    "zh-Hans": "从符号链接改为文件。",
+    "zh-Hant": "從符號連結改為檔案。",
+    "ja": "シンボリックリンクからファイルに変わりました。",
+    "ko": "심볼릭 링크에서 파일로 바뀌었습니다.",
+    "fr": "Lien symbolique devenu fichier.",
+    "de": "Von einem symbolischen Link zu einer Datei geändert.",
+    "es": "Cambió de enlace simbólico a archivo."
+  },
   "Collapse All Projects": {
     "zh-Hans": "折叠所有项目",
     "zh-Hant": "收合所有專案",
@@ -421,6 +439,42 @@
     "fr": "Replier tous les projets",
     "de": "Alle Projekte einklappen",
     "es": "Contraer todos los proyectos"
+  },
+  "Copied, with no lines changed.": {
+    "zh-Hans": "已复制，没有改动任何行。",
+    "zh-Hant": "已複製，沒有改動任何行。",
+    "ja": "コピーされ、行の変更はありません。",
+    "ko": "복사되었고 바뀐 줄은 없습니다.",
+    "fr": "Copié, sans ligne modifiée.",
+    "de": "Kopiert, ohne geänderte Zeilen.",
+    "es": "Copiado, sin líneas cambiadas."
+  },
+  "File mode changed from {from} to {to}.": {
+    "zh-Hans": "文件模式从 {from} 改为 {to}。",
+    "zh-Hant": "檔案模式從 {from} 改為 {to}。",
+    "ja": "ファイルモードが {from} から {to} に変わりました。",
+    "ko": "파일 모드가 {from}에서 {to}(으)로 바뀌었습니다.",
+    "fr": "Mode du fichier passé de {from} à {to}.",
+    "de": "Dateimodus von {from} zu {to} geändert.",
+    "es": "El modo del archivo cambió de {from} a {to}."
+  },
+  "Its own files have changes it has not committed.": {
+    "zh-Hans": "它自己的文件有尚未提交的改动。",
+    "zh-Hant": "它自己的檔案有尚未提交的改動。",
+    "ja": "その中のファイルに、まだコミットしていない変更があります。",
+    "ko": "그 안의 파일에 아직 커밋하지 않은 변경 사항이 있습니다.",
+    "fr": "Ses propres fichiers ont des changements non validés.",
+    "de": "Seine eigenen Dateien haben Änderungen, die nicht committet sind.",
+    "es": "Sus propios archivos tienen cambios sin confirmar."
+  },
+  "Line endings changed from {from} to {to}.": {
+    "zh-Hans": "行尾从 {from} 改为 {to}。",
+    "zh-Hant": "行尾從 {from} 改為 {to}。",
+    "ja": "改行コードが {from} から {to} に変わりました。",
+    "ko": "줄 끝이 {from}에서 {to}(으)로 바뀌었습니다.",
+    "fr": "Fins de ligne passées de {from} à {to}.",
+    "de": "Zeilenenden von {from} zu {to} geändert.",
+    "es": "Los finales de línea cambiaron de {from} a {to}."
   },
   "Live markdown": {
     "zh-Hans": "实时 Markdown",
@@ -1826,6 +1880,24 @@
     "de": "Ablage",
     "es": "Archivo"
   },
+  "No conflict markers are left.": {
+    "zh-Hans": "已没有冲突标记。",
+    "zh-Hant": "已沒有衝突標記。",
+    "ja": "競合マーカーはもう残っていません。",
+    "ko": "남은 충돌 표시가 없습니다.",
+    "fr": "Il ne reste aucun marqueur de conflit.",
+    "de": "Es sind keine Konfliktmarkierungen mehr übrig.",
+    "es": "No quedan marcadores de conflicto."
+  },
+  "Only whitespace changed.": {
+    "zh-Hans": "只改动了空白。",
+    "zh-Hant": "只改動了空白。",
+    "ja": "空白だけが変わりました。",
+    "ko": "공백만 바뀌었습니다.",
+    "fr": "Seuls les espaces ont changé.",
+    "de": "Nur Leerraum wurde geändert.",
+    "es": "Solo cambiaron los espacios en blanco."
+  },
   "Raw editor": {
     "zh-Hans": "原始编辑器",
     "zh-Hant": "原始編輯器",
@@ -1834,6 +1906,15 @@
     "fr": "Éditeur brut",
     "de": "Roh-Editor",
     "es": "Editor sin formato"
+  },
+  "Renamed, with no lines changed.": {
+    "zh-Hans": "已重命名，没有改动任何行。",
+    "zh-Hant": "已重新命名，沒有改動任何行。",
+    "ja": "名前が変わり、行の変更はありません。",
+    "ko": "이름이 바뀌었고 바뀐 줄은 없습니다.",
+    "fr": "Renommé, sans ligne modifiée.",
+    "de": "Umbenannt, ohne geänderte Zeilen.",
+    "es": "Renombrado, sin líneas cambiadas."
   },
   "Rendered editor": {
     "zh-Hans": "渲染编辑器",
@@ -2608,6 +2689,51 @@
     "fr": "Déplacer dans {folder}",
     "de": "In {folder} bewegen",
     "es": "Mover a {folder}"
+  },
+  "The submodule is gone. It was at {from}.": {
+    "zh-Hans": "子模块已移除。它原在 {from}。",
+    "zh-Hant": "子模組已移除。它原在 {from}。",
+    "ja": "サブモジュールはなくなりました。{from} にありました。",
+    "ko": "서브모듈이 없어졌습니다. {from}에 있었습니다.",
+    "fr": "Le sous-module a disparu. Il était à {from}.",
+    "de": "Das Submodul ist weg. Es war bei {from}.",
+    "es": "El submódulo ya no está. Estaba en {from}."
+  },
+  "The submodule is new, at {to}.": {
+    "zh-Hans": "子模块是新加的，在 {to}。",
+    "zh-Hant": "子模組是新加的，在 {to}。",
+    "ja": "新しいサブモジュールで、{to} にあります。",
+    "ko": "새 서브모듈이며 {to}에 있습니다.",
+    "fr": "Le sous-module est nouveau, à {to}.",
+    "de": "Das Submodul ist neu, bei {to}.",
+    "es": "El submódulo es nuevo, en {to}."
+  },
+  "The submodule is new.": {
+    "zh-Hans": "子模块是新加的。",
+    "zh-Hant": "子模組是新加的。",
+    "ja": "新しいサブモジュールです。",
+    "ko": "새 서브모듈입니다.",
+    "fr": "Le sous-module est nouveau.",
+    "de": "Das Submodul ist neu.",
+    "es": "El submódulo es nuevo."
+  },
+  "The submodule is still at {to}.": {
+    "zh-Hans": "子模块仍在 {to}。",
+    "zh-Hant": "子模組仍在 {to}。",
+    "ja": "サブモジュールは {to} のままです。",
+    "ko": "서브모듈은 여전히 {to}에 있습니다.",
+    "fr": "Le sous-module est toujours à {to}.",
+    "de": "Das Submodul ist noch bei {to}.",
+    "es": "El submódulo sigue en {to}."
+  },
+  "The submodule moved from {from} to {to}.": {
+    "zh-Hans": "子模块从 {from} 移到了 {to}。",
+    "zh-Hant": "子模組從 {from} 移到了 {to}。",
+    "ja": "サブモジュールが {from} から {to} に移りました。",
+    "ko": "서브모듈이 {from}에서 {to}(으)로 옮겨졌습니다.",
+    "fr": "Le sous-module est passé de {from} à {to}.",
+    "de": "Das Submodul ging von {from} zu {to}.",
+    "es": "El submódulo pasó de {from} a {to}."
   },
   "Undo Relocation": {
     "zh-Hans": "撤销迁移",
@@ -7738,6 +7864,24 @@
     "fr": "{n} commits",
     "de": "{n} Commits",
     "es": "{n} commits"
+  },
+  "{n} conflict is left to resolve.": {
+    "zh-Hans": "还有 {n} 处冲突要解决。",
+    "zh-Hant": "還有 {n} 處衝突要解決。",
+    "ja": "解決する競合があと {n} 件あります。",
+    "ko": "해결할 충돌이 {n}개 남았습니다.",
+    "fr": "Il reste {n} conflit à résoudre.",
+    "de": "{n} Konflikt ist noch zu lösen.",
+    "es": "Queda {n} conflicto por resolver."
+  },
+  "{n} conflicts are left to resolve.": {
+    "zh-Hans": "还有 {n} 处冲突要解决。",
+    "zh-Hant": "還有 {n} 處衝突要解決。",
+    "ja": "解決する競合があと {n} 件あります。",
+    "ko": "해결할 충돌이 {n}개 남았습니다.",
+    "fr": "Il reste {n} conflits à résoudre.",
+    "de": "{n} Konflikte sind noch zu lösen.",
+    "es": "Quedan {n} conflictos por resolver."
   },
   "{n} day": {
     "zh-Hans": "{n} 天",

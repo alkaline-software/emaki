@@ -6,7 +6,7 @@ use ropey::Rope;
 use super::{
     InputBaseState, InputModeKind,
     popovers::{CodeActionMenu, CompletionMenu, DiagnosticPopover, HoverPopover},
-    search::SearchPanel,
+    search::{EditorTarget, SearchPanel},
 };
 
 struct InputOverlayRegistry<M: OverlayMode> {
@@ -24,7 +24,7 @@ impl<M: OverlayMode> Default for InputOverlayRegistry<M> {
 impl<M: OverlayMode> Global for InputOverlayRegistry<M> {}
 
 struct InputOverlayHost<M: OverlayMode> {
-    search: Entity<SearchPanel<M>>,
+    search: Entity<SearchPanel<EditorTarget<M>>>,
     search_signature: (bool, u64),
     /// The language-feature popovers. Only a code editor has them.
     lsp: Option<LspOverlays>,
@@ -279,7 +279,7 @@ impl InputOverlays {
 impl<M: OverlayMode> InputOverlayHost<M> {
     fn new(state: Entity<InputBaseState<M>>, window: &mut Window, cx: &mut App) -> Self {
         Self {
-            search: SearchPanel::new(state.clone(), window, cx),
+            search: SearchPanel::new(EditorTarget::new(&state), window, cx),
             search_signature: (false, 0),
             lsp: M::build_lsp(&state, window, cx),
         }
@@ -310,12 +310,12 @@ impl<M: OverlayMode> InputOverlayHost<M> {
             self.search_signature = search_signature;
             self.search.update(cx, |panel, cx| {
                 if search_open {
+                    // Where the find began is the editor's
+                    // (`anchor_offset`), which its query keeps to.
                     let selected = Rope::from(search_session.query.clone());
-                    let visible = search_session.anchor_offset.map(|offset| offset..offset);
                     panel.show_with_focus(
                         &selected,
                         replace_mode,
-                        visible,
                         !cfg!(test),
                         window,
                         cx,

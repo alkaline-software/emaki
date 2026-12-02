@@ -184,6 +184,71 @@ pub(crate) fn path_words(folder: String, name: String, quiet: Hsla, ink: Hsla) -
         })
         .child(div().min_w_0().truncate().text_color(ink).child(name))
 }
+
+/// A changed file's path from `root` as its row writes it, as folders
+/// and a name (`path_words`): a rename or a copy from its old path to
+/// its new, "docs/a.md → docs/b.md", as GitHub Desktop writes it, the
+/// old path given way first with the new one's folders.
+pub(crate) fn change_path(path: &str, from: Option<&str>) -> (String, String) {
+    let (folder, name) = match path.rfind('/') {
+        Some(cut) => (path[..=cut].to_string(), path[cut + 1..].to_string()),
+        None => (String::new(), path.to_string()),
+    };
+    match from {
+        Some(old) => (format!("{old} \u{2192} {folder}"), name),
+        None => (folder, name),
+    }
+}
+
+/// A file's mode or kind changed, in words, and whether it became or
+/// stopped being a symbolic link.
+fn mode_words(d: &git::Diff) -> Option<(bool, String)> {
+    let [a, b] = d.modes.as_ref()?;
+    let link = |m: &str| m == "120000";
+    Some(match (link(a), link(b)) {
+        (false, true) => (true, t("Changed from a file to a symbolic link.").to_string()),
+        (true, false) => (true, t("Changed from a symbolic link to a file.").to_string()),
+        _ => (false, tf("File mode changed from {from} to {to}.", &[("from", a), ("to", b)])),
+    })
+}
+
+/// What is said over a comparison's lines of what they do not show: the
+/// conflicts a file still has, its mode or kind changed, or lines that
+/// changed only how they end or their spaces, which look the same.
+fn diff_note(d: &git::Diff) -> Option<String> {
+    let mut said = Vec::new();
+    if let Some(n) = d.conflicts {
+        said.push(if n == 0 { t("No conflict markers are left.").to_string() } else { count(n, "{n} conflict is left to resolve.", "{n} conflicts are left to resolve.") });
+    }
+    said.extend(mode_words(d).map(|(_, words)| words));
+    if let Some([from, to]) = d.endings {
+        said.push(tf("Line endings changed from {from} to {to}.", &[("from", &from), ("to", &to)]));
+    } else if d.whitespace {
+        said.push(t("Only whitespace changed.").to_string());
+    }
+    (!said.is_empty()).then(|| said.join(" "))
+}
+
+/// A submodule's change in words, and what more there is to say: its
+/// own files changed and not committed there.
+fn submodule_words(s: &git::Submodule) -> (String, String) {
+    let short = |sha: &str| sha.chars().take(7).collect::<String>();
+    let said = match (s.from.as_deref(), s.to.as_deref()) {
+        (Some(a), Some(b)) if a != b => tf("The submodule moved from {from} to {to}.", &[("from", &short(a)), ("to", &short(b))]),
+        (Some(_), Some(b)) => tf("The submodule is still at {to}.", &[("to", &short(b))]),
+        (None, Some(b)) => tf("The submodule is new, at {to}.", &[("to", &short(b))]),
+        (Some(a), None) => tf("The submodule is gone. It was at {from}.", &[("from", &short(a))]),
+        (None, None) => t("The submodule is new.").to_string(),
+    };
+    let more = if s.dirty { t("Its own files have changes it has not committed.").to_string() } else { String::new() };
+    (said, more)
+}
+
+/// `path` from `root`, with forward slashes, as rows write it.
+pub(crate) fn rel_words(path: &Path, root: &Path) -> String {
+    path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+}
+
 /// What stands in the lines' place when there are none: a mark and a
 /// sentence in the middle of the canvas.
 fn no_lines(icon: &'static str, said: String, more: String, theme: &gpui_component::Theme) -> AnyElement {
@@ -487,7 +552,7 @@ pub struct Changes {
     pub(crate) history: bool,
     pub(crate) commits: Option<Rc<Vec<git::Commit>>>,
     pub(crate) commit: Option<String>,
-    pub(crate) commit_files: Option<(String, Rc<Vec<(String, git::State)>>)>,
+    pub(crate) commit_files: Option<(String, Rc<Vec<git::CommitFile>>)>,
     pub(crate) commit_file: Option<String>,
     /// The repository's top folder, which a commit's paths are from.
     pub(crate) top: Option<PathBuf>,
@@ -499,6 +564,9 @@ pub struct Changes {
     /// The lines shown with every line of the file around the changes,
     /// by the name `diff` is kept under; any other file, as git cuts it.
     pub(crate) whole: Option<PathBuf>,
+    /// The lines of a comparison too long to keep whole, asked for all
+    /// by "Show All" under the beginning: by the name `diff` is kept under.
+    pub(crate) all: Option<PathBuf>,
     /// The line to keep at the top once the lines expand or collapse:
     /// its number in the file as it is now.
     keep_line: Option<u32>,
@@ -680,7 +748,7 @@ fn git_rgb(state: git::State) -> (u32, u32) {
         Conflict => (0xe36209, 0xffab70),
         StagedModified => (0x895503, 0xe2c08d),
         StagedDeleted => (0xad0707, 0xc74e39),
-        Renamed => (0x007100, 0x73c991),
+        Renamed | Copied => (0x007100, 0x73c991),
     }
 }
 
@@ -2637,12 +2705,52 @@ impl Workbench {
         let x = f32::from(at.x - b.origin.x);
         let x = if self.outline_right() { f32::from(b.size.width) - x } else { x };
         let inside = inside && f32::from(at.y - b.origin.y) <= self.margin_foot;
+        // While the conversation scrolls, by its bar held or by the
+        // wheel, no seam shows, so none takes a press (`scrolling`).
+        let inside = inside && !self.scrolling(at);
         let [l_far, l_seam, l_in] = self.margin_edges;
         let [r_in, r_seam, r_far] = self.margin_edges_r;
         // On the column's side of a seam, it shows where no words are drawn
         // near the pointer.
         let clear = !self.margin_words || !self.words_at.borrow().iter().any(|w| w.dilate(px(SEAM_CLEAR)).contains(&at));
         let over = [inside && x >= l_far && (x < l_seam || (x < l_in && clear)), inside && x <= r_far && (x > r_seam || (x > r_in && clear))];
+        self.seams_show(over, cx);
+    }
+
+    /// Whether the conversation is being scrolled, with the pointer at
+    /// `at`: its scroll bar held, from the press on it until the button
+    /// is let go wherever the pointer has gone (`bar_held`); the pointer
+    /// on the bar's strip at the scrolled area's right edge, which in a
+    /// narrow window lies under the right seam; or the wheel moving it.
+    /// The seams keep away for all of it: dragged, the pointer leaves the
+    /// bar's strip, and the seam came back under it.
+    pub(crate) fn scrolling(&self, at: Point<Pixels>) -> bool {
+        let list = self.list_bounds.get();
+        let on_bar = list.contains(&at) && at.x >= list.right() - gpui_base::SCROLLBAR_WIDTH;
+        let wheeling = self.content_wheel_at.is_some_and(|t| t.elapsed() < crate::workbench::SCROLL_REST);
+        self.bar_held || on_bar || wheeling
+    }
+
+    /// The pointer pressed: on the conversation's scroll bar, the bar is
+    /// held until the button is let go, and the seams go.
+    pub(crate) fn bar_press(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let list = self.list_bounds.get();
+        if self.page == Page::Session && list.contains(&at) && at.x >= list.right() - gpui_base::SCROLLBAR_WIDTH {
+            self.bar_held = true;
+            self.seams_show([false, false], cx);
+        }
+    }
+
+    /// The button let go: a held bar is let go, and the seams are as the
+    /// pointer has them now.
+    pub(crate) fn bar_release(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.bar_held) {
+            self.margin_hover(at, cx);
+        }
+    }
+
+    /// Each seam showing or not, fading to it from where it is.
+    pub(crate) fn seams_show(&mut self, over: [bool; 2], cx: &mut Context<Self>) {
         for side in 0..2 {
             if self.margin_fade[side].0 != over[side] {
                 let from = self.margin_seen(side);
@@ -3071,7 +3179,7 @@ impl Workbench {
             let files = if self.history_wide() { 0. } else { self.history_paths_w(window, cx) + PATH_CHROME + 8. };
             commits.max(files)
         } else {
-            self.change_rows().iter().filter_map(|i| self.tree.changed.get(*i)).map(|(p, _)| list_words_w(&p.strip_prefix(&c.root).unwrap_or(p).to_string_lossy(), FontWeight::NORMAL, window, cx) + PATH_CHROME + TICK_CHROME + 8.).fold(0f32, f32::max)
+            self.change_rows().iter().filter_map(|i| self.tree.changed.get(*i)).map(|(p, _)| list_words_w(&self.change_words(p, &c.root), FontWeight::NORMAL, window, cx) + PATH_CHROME + TICK_CHROME + 8.).fold(0f32, f32::max)
         };
         let most = (self.changes_sheet.get().size.width * 0.6).max(CHANGES_LIST_MIN);
         px(widest.ceil()).clamp(CHANGES_LIST_MIN, most)
@@ -4220,11 +4328,12 @@ impl Workbench {
     }
 
     /// Whether the pane shows a file as it reads, drawn by the markdown
-    /// view, which its find looks in.
+    /// view, which its find looks in. A file written in as it reads is
+    /// the rendered editor's, with a find of its own (`doc_find_open`).
     pub(crate) fn text_find_here(&self) -> bool {
         self.file_pane_shown()
             && self.file_view.as_ref().is_some_and(|v| match &v.body {
-                FileBody::Markdown(_) => !self.file_raw,
+                FileBody::Markdown(_) => !self.file_raw && !self.doc_editable(),
                 FileBody::Notebook(_) | FileBody::Doc(_) => true,
                 _ => false,
             })
@@ -4235,6 +4344,9 @@ impl Workbench {
     /// drawn another way, and the find is someone else's.
     pub(crate) fn text_find_open_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let here = self.file_focus.contains_focused(window, cx) || self.pdf_find_input.read(cx).focus_handle(cx).is_focused(window);
+        if here && self.file_pane_shown() && self.doc_find_open(false, window, cx) {
+            return true;
+        }
         if !self.text_find_here() || !here {
             return false;
         }
@@ -6545,7 +6657,9 @@ impl Workbench {
         // time, and git's status read again after; then the window takes
         // what was done. Here, a repository of many files held the window
         // for each.
-        let asks: Vec<(PathBuf, PathBuf)> = paths.iter().map(|p| (p.clone(), self.repo_of(p).unwrap_or(root.clone()))).collect();
+        // A rename is taken back whole: its old file comes back.
+        let renamed = |p: &PathBuf| self.tree.changed.iter().any(|(q, s)| q == p && *s == git::State::Renamed);
+        let asks: Vec<(PathBuf, PathBuf, Option<PathBuf>)> = paths.iter().map(|p| (p.clone(), self.repo_of(p).unwrap_or(root.clone()), self.changed_from(p).filter(|_| renamed(p)))).collect();
         let folder = self.files_root().unwrap_or(root.clone());
         cx.spawn(async move |this, cx| {
             let (done, read) = cx
@@ -6554,9 +6668,9 @@ impl Workbench {
                     let named = |path: &Path| path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                     let done: Vec<(PathBuf, Result<String, String>)> = asks
                         .into_iter()
-                        .map(|(path, repo)| {
+                        .map(|(path, repo, from)| {
                             let name = named(&path);
-                            let did = git::discard(&repo, &path).and_then(|did| match did {
+                            let did = git::discard(&repo, &path, from.as_deref()).and_then(|did| match did {
                                 git::Discarded::New if path.exists() => crate::sys::trash_path(&path).map(|_| if cfg!(target_os = "windows") { tf("{name} is in the Recycle Bin", &[("name", &name)]) } else { tf("{name} is in the Trash", &[("name", &name)]) }),
                                 _ => Ok(tf("the changes to {name} are discarded", &[("name", &name)])),
                             });
@@ -6623,7 +6737,7 @@ impl Workbench {
     pub(crate) fn render_discard_ask(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some((paths, serial)) = self.discard_ask.clone() else { return div().into_any_element() };
         let name = paths.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let new = paths.iter().filter(|path| self.tree.changed.iter().any(|(p, s)| p == *path && matches!(s, git::State::Untracked | git::State::Added))).count();
+        let new = paths.iter().filter(|path| self.tree.changed.iter().any(|(p, s)| p == *path && matches!(s, git::State::Untracked | git::State::Added | git::State::Renamed | git::State::Copied))).count();
         let npaths = paths.len();
         let (title, detail, yes) = if paths.len() > 1 {
             let win = cfg!(target_os = "windows");
@@ -7678,6 +7792,18 @@ impl Workbench {
     /// Every file with a change, as git last had them.
     pub(crate) fn changed_files(&self) -> Rc<Vec<(PathBuf, git::State)>> {
         self.tree.changed.clone()
+    }
+
+    /// Where a changed file was renamed or copied from, as git last had it.
+    pub(crate) fn changed_from(&self, path: &Path) -> Option<PathBuf> {
+        self.tree.git.as_ref().and_then(|(_, st)| st.from(path)).map(Path::to_path_buf)
+    }
+
+    /// A changed file's path from `root` as its row writes it, whole.
+    pub(crate) fn change_words(&self, path: &Path, root: &Path) -> String {
+        let from = self.changed_from(path).map(|f| rel_words(&f, root));
+        let (folder, name) = change_path(&rel_words(path, root), from.as_deref());
+        format!("{folder}{name}")
     }
 
     pub(crate) fn branches(&self) -> Option<Rc<git::Branches>> {
@@ -8822,7 +8948,7 @@ impl Workbench {
             files.scroll_to_item(at, ScrollStrategy::Center);
         }
         let marked: Vec<PathBuf> = picked.iter().cloned().collect();
-        self.changes = Some(Changes { root, anchor: picked.clone(), marked, picked, diff: None, pictures: [None, None], list: ListState::new(0, ListAlignment::Top, px(600.)), files, reading: false, band: None, band_live: false, band_at: None, left_out: HashSet::new(), drafts: HashMap::new(), history: false, commits: None, commit: None, commit_files: None, commit_file: None, top: None, commits_scroll: ScrollHandle::new(), cfiles_scroll: ScrollHandle::new(), closing: None, whole: None, keep_line: None, sel: None, lines_active: false });
+        self.changes = Some(Changes { root, anchor: picked.clone(), marked, picked, diff: None, pictures: [None, None], list: ListState::new(0, ListAlignment::Top, px(600.)), files, reading: false, band: None, band_live: false, band_at: None, left_out: HashSet::new(), drafts: HashMap::new(), history: false, commits: None, commit: None, commit_files: None, commit_file: None, top: None, commits_scroll: ScrollHandle::new(), cfiles_scroll: ScrollHandle::new(), closing: None, whole: None, all: None, keep_line: None, sel: None, lines_active: false });
         self.changes_focus_due = true;
         // How the branch stands against the remote's, for the buttons
         // that push and pull.
@@ -9124,6 +9250,25 @@ impl Workbench {
         cx.notify();
     }
 
+    /// "Show All" under a comparison cut short: every line of it, read
+    /// again with the line at the top kept there.
+    pub(crate) fn diff_show_all(&mut self, cx: &mut Context<Self>) {
+        let Some((of, d)) = self.diff_shown() else { return };
+        let Some(c) = &mut self.changes else { return };
+        let top = c.list.logical_scroll_top().item_ix;
+        c.keep_line = d.rows.get(top..).and_then(|rows| rows.iter().find_map(row_line));
+        c.all = Some(of);
+        c.sel = None;
+        if c.history {
+            if let Some(file) = c.commit_file.clone() {
+                self.history_file(file, cx);
+            }
+        } else {
+            self.load_diff(cx);
+        }
+        cx.notify();
+    }
+
     /// Read the picked file's lines against the last commit, off the
     /// main thread. Run again on the clock while the comparison shows;
     /// the lines are replaced only when they differ, so reading on does
@@ -9138,11 +9283,13 @@ impl Workbench {
         }
         c.reading = true;
         let root = c.root.clone();
-        let whole = c.whole.as_ref() == Some(&path);
+        let how = git::Lines { whole: c.whole.as_ref() == Some(&path), all: c.all.as_ref() == Some(&path) };
+        let whole = how.whole;
         let state = self.tree.changed.iter().find(|(p, _)| *p == path).map(|(_, s)| *s).unwrap_or(git::State::Modified);
+        let from = self.changed_from(&path);
         cx.spawn(async move |this, cx| {
             let of = path.clone();
-            let diff = cx.background_executor().spawn(async move { git::diff_in(&root, &of, state, whole) }).await;
+            let diff = cx.background_executor().spawn(async move { git::diff_in(&root, &of, state, from.as_deref(), how) }).await;
             this.update(cx, |this, cx| {
                 let Some(c) = &mut this.changes else { return };
                 if c.picked.as_ref() != Some(&path) {
@@ -9155,8 +9302,9 @@ impl Workbench {
                 if c.history {
                     return;
                 }
-                // Expanded or collapsed while this was read: read again.
-                if (c.whole.as_ref() == Some(&path)) != whole {
+                // Expanded, collapsed or shown all while this was read:
+                // read again.
+                if (c.whole.as_ref() == Some(&path)) != whole || (c.all.as_ref() == Some(&path)) != how.all {
                     this.load_diff(cx);
                     return;
                 }
@@ -9195,6 +9343,7 @@ impl Workbench {
         // name in what is said, and its button in the head.
         let repo_name = self.repo_of(&root).map(|d| Self::repo_name(&d));
         let repo_pill = self.repo_pill("changes-repo-pill", cx);
+        let status = self.tree.git.as_ref().map(|(_, st)| st.clone());
         let files = uniform_list("changes-files", rows.len(), {
             let (changed, root, marked, rows) = (changed.clone(), root.clone(), marked.clone(), rows.clone());
             // The room a row has for its path.
@@ -9205,11 +9354,10 @@ impl Workbench {
                         let (at, fx) = (ix, rows[ix]);
                         let (path, state) = changed[fx].clone();
                         let ix = fx;
-                        let rel = path.strip_prefix(&root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
-                        let (folder, name) = match rel.rfind('/') {
-                            Some(cut) => (rel[..=cut].to_string(), rel[cut + 1..].to_string()),
-                            None => (String::new(), rel.clone()),
-                        };
+                        // A rename is one row, from the old path to the new.
+                        let from = status.as_ref().and_then(|st| st.from(&path)).map(|f| rel_words(f, &root));
+                        let (folder, name) = change_path(&rel_words(&path, &root), from.as_deref());
+                        let rel = format!("{folder}{name}");
                         let tint = git_color(state, dark);
                         // Chosen rows one under another are one lit block.
                         let is = |at: Option<usize>| at.and_then(|at| rows.get(at)).is_some_and(|i| changed.get(*i).is_some_and(|(p, _)| marked.contains(p)));
@@ -9281,6 +9429,8 @@ impl Workbench {
         let showing = if c.history { crate::branches::history_key(c) } else { picked.clone() };
         let shown = c.diff.as_ref().filter(|(of, _)| Some(of) == showing.as_ref()).map(|(_, d)| d.clone());
         let rel = picked.as_ref().map(|p| p.strip_prefix(&root).unwrap_or(p).to_string_lossy().replace('\\', "/")).unwrap_or_default();
+        // Over the lines a rename reads from its old path to its new.
+        let head_words = picked.as_ref().map(|p| self.change_words(p, &root)).unwrap_or_default();
         // GitHub's own colors for a line put in and a line taken out:
         // the line's ground, a stronger one behind its number, and the
         // strongest behind the words that changed on it.
@@ -9288,6 +9438,8 @@ impl Workbench {
         let (add, add_no, del, del_no) = if dark { (rgba_of(0x2ea043, 0.16), rgba_of(0x3fb950, 0.30), rgba_of(0xf85149, 0.14), rgba_of(0xf85149, 0.30)) } else { (Hsla::from(rgb(0xe6ffec)), Hsla::from(rgb(0xccffd8)), Hsla::from(rgb(0xffebe9)), Hsla::from(rgb(0xffd7d5))) };
         let (add_word, del_word) = if dark { (rgba_of(0x2ea043, 0.40), rgba_of(0xf85149, 0.40)) } else { (Hsla::from(rgb(0xabf2bc)), rgba_of(0xff8182, 0.40)) };
         let binary = shown.as_ref().is_some_and(|d| d.binary && d.pictures.is_none());
+        // How the file shown changed: a rename with no line changed says so.
+        let shown_state = if c.history { c.commit_files.as_ref().and_then(|(_, f)| f.iter().find(|f| Some(&f.path) == c.commit_file.as_ref())).map(|f| f.state) } else { picked.as_ref().and_then(|p| changed.iter().find(|(q, _)| q == p)).map(|(_, s)| *s) };
         let body = match &shown {
             None if showing.is_none() && !c.history => no_lines("icons/circle-check.svg", match &repo_name { Some(r) => tf("Nothing has changed in {repo} since the last commit.", &[("repo", r)]), None => t("Nothing has changed since the last commit.").to_string() }, String::new(), &theme),
             None => div().p(px(20.)).text_size(px(12.5)).text_color(quiet).child(if showing.is_some() { t("Reading…").to_string() } else { String::new() }).into_any_element(),
@@ -9296,8 +9448,22 @@ impl Workbench {
                 let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
                 v_flex().size_full().items_center().justify_center().gap(px(14.)).p(px(32.)).child(crate::pictures::kind_tile(&name, 72., dark)).child(v_flex().items_center().gap(px(6.)).max_w(px(420.)).child(div().max_w_full().truncate().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).text_color(ink).child(name)).child(div().text_center().text_size(px(12.5)).text_color(quiet).child(t("This file is not text, so there are no lines to compare.")))).into_any_element()
             }
-            Some(d) if d.rows.is_empty() => no_lines("icons/check.svg", t("No lines differ (the file is empty, or only its mode changed).").to_string(), String::new(), &theme),
+            Some(d) if d.submodule.is_some() => {
+                let (said, more) = submodule_words(d.submodule.as_ref().unwrap());
+                no_lines("icons/git-branch.svg", said, more, &theme)
+            }
+            Some(d) if d.rows.is_empty() => {
+                let (icon, said) = match (mode_words(d), shown_state) {
+                    (Some((link, words)), _) => (if link { "icons/symlink.svg" } else { "icons/settings-2.svg" }, words),
+                    (None, Some(git::State::Renamed)) => ("icons/check.svg", t("Renamed, with no lines changed.").to_string()),
+                    (None, Some(git::State::Copied)) => ("icons/check.svg", t("Copied, with no lines changed.").to_string()),
+                    _ => ("icons/check.svg", t("No lines differ (the file is empty, or only its mode changed).").to_string()),
+                };
+                no_lines(icon, said, String::new(), &theme)
+            }
             Some(d) => {
+                let note = diff_note(d);
+                let conflicted = d.conflicts.is_some_and(|n| n > 0);
                 let rows = d.clone();
                 // A file that is all new, or all gone, has one side to
                 // show, and gets the whole width for it.
@@ -9364,12 +9530,36 @@ impl Workbench {
                 .size_full();
                 // Room under the lines as deep as the sheet's corner, so
                 // a line's ground never stands square past its curve. The
-                // note of a cut stands there instead when there is one.
+                // note of a cut stands there instead when there is one,
+                // with "Show All" until all has been asked for. What the
+                // lines do not show of the file is said over them.
+                let more = d.cut && c.all.as_ref() != showing.as_ref();
                 v_flex()
                     .size_full()
                     .when(!d.cut, |el| el.pb(px(15.)))
+                    .when_some(note, |el, note| el.child(div().flex_shrink_0().px(px(14.)).py(px(8.)).border_b_1().border_color(theme.border).text_size(px(12.)).text_color(if conflicted { git_color(git::State::Conflict, dark) } else { quiet }).child(note)))
                     .child(div().relative().flex_1().min_h_0().child(lines).vertical_scrollbar(&c.list))
-                    .when(d.cut, |el| el.child(div().flex_shrink_0().px(px(14.)).py(px(8.)).border_t_1().border_color(theme.border).text_size(px(12.)).text_color(quiet).child(t("Only the beginning of this comparison is shown."))))
+                    .when(d.cut, |el| {
+                        el.child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .min_h(px(36.))
+                                .pl(px(14.))
+                                .pr(px(14.))
+                                .py(px(6.))
+                                .gap(px(10.))
+                                .items_center()
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .text_size(px(12.))
+                                .text_color(quiet)
+                                .child(div().flex_1().min_w_0().child(t("Only the beginning of this comparison is shown.")))
+                                .when(more, |el| el.child(crate::branches::small_pill("diff-show-all", "icons/unfold.svg", t("Show All"), Press::Quiet, false, &theme).flex_shrink_0().on_click(cx.listener(|this, _, window, cx| {
+                                    swallow_click(window, cx);
+                                    this.diff_show_all(cx);
+                                })))),
+                        )
+                    })
                     .into_any_element()
             }
         };
@@ -9554,7 +9744,7 @@ impl Workbench {
                                             .items_center()
                                             .border_b_1()
                                             .border_color(theme.border)
-                                            .child(div().flex_1().min_w_0().truncate().font_family(theme.mono_font_family.clone()).text_size(px(12.)).child(rel))
+                                            .child(div().flex_1().min_w_0().truncate().font_family(theme.mono_font_family.clone()).text_size(px(12.)).child(head_words))
                                             .when_some(counts, |el, (a, r)| {
                                                 el.child(div().flex_shrink_0().font_family(theme.mono_font_family.clone()).text_size(px(11.5)).text_color(git_color(git::State::Added, dark)).child(format!("+{a}")))
                                                     .child(div().flex_shrink_0().font_family(theme.mono_font_family.clone()).text_size(px(11.5)).text_color(git_color(git::State::Deleted, dark)).child(format!("\u{2212}{r}")))
@@ -10263,6 +10453,13 @@ impl Workbench {
             // The page in view is said in the head and marked in the list.
             .when(pdf, |d| d.on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify())))
             .on_click(|_, window, cx| swallow_click(window, cx))
+            // ⌥⌘F in a file written in as it reads: its find with the
+            // replace row, as in the raw editor (`doc_edit.rs`).
+            .on_action(cx.listener(|this, _: &gpui_component::input::Replace, window, cx| {
+                if !this.doc_find_open(true, window, cx) {
+                    cx.propagate();
+                }
+            }))
             .child(
                 h_flex()
                     .h(HEAD_H)
@@ -10360,6 +10557,7 @@ impl Workbench {
                     }),
             )
             .children(find)
+            .children(self.doc_find_card(&v.path, leaving, cx))
             .children(sheets)
             .child(
                 h_flex().flex_1().min_h_0().items_stretch().children(side).child(

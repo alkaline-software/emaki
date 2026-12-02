@@ -6,6 +6,7 @@ mod otp_input;
 mod overlay;
 pub(crate) mod popovers;
 mod search;
+pub use search::{FindState, FindTarget, SearchPanel};
 pub(crate) use search::init as search_init;
 
 pub(crate) use clear_button::*;
@@ -30,7 +31,7 @@ pub use gpui_base::input::{
     TabSize, TextDecoration, TextDecorationCollection, TextareaState, ToggleCodeActions, Undo,
     WrappingIndent,
 };
-pub use gpui_base::input::{EditorMode, InputMode, InputModeKind, TextareaMode};
+pub use gpui_base::input::{EditorMode, InputMode, InputModeKind, SearchOptions, TextareaMode};
 #[doc(hidden)]
 mod editor;
 mod state;

@@ -520,6 +520,10 @@ impl<'a> Reader<'a> {
         if !on_line {
             hidden.extend(info.marks.iter().cloned());
         }
+        // The indent the blocks around the line take is never drawn.
+        if !info.lead.is_empty() {
+            hidden.push(info.lead.clone());
+        }
         if let Some(m) = &info.list {
             hidden.push(0..m.marker.end);
         } else if info.quote_depth > 0 && !on_line {
@@ -664,6 +668,7 @@ impl<'a> Reader<'a> {
             info.task_done.hash(&mut h);
             info.list_depth.hash(&mut h);
             info.quote_depth.hash(&mut h);
+            info.lead.hash(&mut h);
             revealed.hash(&mut h);
             (line == 0).hash(&mut h);
             (line > 0 && matches!(self.analysis.lines[line - 1].kind, LineKind::Heading(_))).hash(&mut h);
@@ -1190,12 +1195,12 @@ impl<'a> Reader<'a> {
         let wrap = (width - inset - if on_plate { PLATE_X } else { 0. }).max(40.);
         let len = self.doc.line(line).len();
         let flow = self.flow(line, 0..len, &styles, &links, hidden, font_px, line_h, wrap, TextAlign::Left, self.look.colors.ink, window);
-        let widgets = self.widgets(line, inset, top_pad, line_h, window);
+        let widgets = self.widgets(line, top_pad, line_h, window);
         Row::Text(TextRow { flow, inset, top_pad, widgets })
     }
 
     /// The widgets beside a line's words.
-    fn widgets(&self, line: usize, inset: f32, top_pad: f32, line_h: f32, window: &mut Window) -> Vec<Widget> {
+    fn widgets(&self, line: usize, top_pad: f32, line_h: f32, window: &mut Window) -> Vec<Widget> {
         let info = &self.analysis.lines[line];
         let text = self.doc.line(line);
         let px_text = self.look.text_px;
@@ -1203,6 +1208,8 @@ impl<'a> Reader<'a> {
         let mut widgets = Vec::new();
         if let Some(m) = &info.list {
             let depth = m.depth as f32;
+            // By the item's words, not by code a fence on its line sets in.
+            let inset = self.column_of(info);
             let x_mark = inset - LIST_INDENT * 0.5;
             match m.kind {
                 ListKind::Bullet => widgets.push(Widget::Bullet { x: x_mark, y: top_pad + line_h / 2., r: (px_text * 0.17).max(2.5) }),
@@ -1241,15 +1248,21 @@ impl<'a> Reader<'a> {
         QUOTE_INDENT * info.quote_depth as f32
     }
 
-    /// Code and its fences stand in from the plate's edge.
-    fn inset_of(&self, info: &markdown::LineInfo) -> f32 {
-        let on_plate = matches!(info.kind, LineKind::Code | LineKind::FenceOpen(_) | LineKind::FenceClose);
+    /// Where the words of a line's block begin: in by its quotes and its
+    /// list levels. A code block's plate starts here, so one in a list
+    /// item stands under the item's words.
+    pub fn column_of(&self, info: &markdown::LineInfo) -> f32 {
         let base = self.base_inset(info);
         match &info.list {
             Some(m) => base + LIST_INDENT * (m.depth as f32 + 1.),
-            None if info.list_depth > 0 => base + LIST_INDENT * info.list_depth as f32,
-            None => base + if on_plate { PLATE_X } else { 0. },
+            None => base + LIST_INDENT * info.list_depth as f32,
         }
+    }
+
+    /// Code and its fences stand in from the plate's edge.
+    fn inset_of(&self, info: &markdown::LineInfo) -> f32 {
+        let on_plate = matches!(info.kind, LineKind::Code | LineKind::FenceOpen(_) | LineKind::FenceClose);
+        self.column_of(info) + if on_plate { PLATE_X } else { 0. }
     }
 
     // -- tables -------------------------------------------------------------
@@ -1674,6 +1687,31 @@ mod tests {
         assert_eq!(showing("- [ ] task", None), "task");
         assert_eq!(showing("- [ ] task", Some((10, 10))), "task");
         assert_eq!(showing("12. item", Some((4, 4))), "item");
+    }
+
+    #[test]
+    fn code_in_a_list_item_starts_at_the_items_words() {
+        let text = "1. **Clean**: delete it:\n\n    ```bash\n    rm -rf a b\n    ```\n\n2. **Install**: run:\n   ```r\n   devtools::install(force = TRUE)\n   ```\n";
+        let doc = Doc::from_text(text);
+        let analysis = markdown::analyze(text);
+        let look = Look::default();
+        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), mode: Default::default(), sel: None, issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
+        let shown = |line: usize| markdown::Shown::new(doc.line(line), &reader.hidden_on(line)).text;
+        // Every line of the code as markdown reads it, none of its indent
+        // drawn, so a wrapped line goes on under its first.
+        assert_eq!(shown(3), "rm -rf a b");
+        assert_eq!(shown(8), "devtools::install(force = TRUE)");
+        // The plate stands at the item's words, the code in from it.
+        let words = reader.column_of(&analysis.lines[0]);
+        for line in [2, 3, 4, 7, 8, 9] {
+            assert_eq!(reader.column_of(&analysis.lines[line]), words, "line {line}");
+        }
+        assert_eq!(reader.inset_of(&analysis.lines[3]), words + super::PLATE_X);
+        // A block at the margin is where it was.
+        let top = markdown::analyze("```\nx\n```\n");
+        let doc = Doc::from_text("```\nx\n```\n");
+        let reader = Reader { doc: &doc, analysis: &top, look: &look, rhythm: Rhythm::of(&look), mode: Default::default(), sel: None, issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
+        assert_eq!((reader.column_of(&top.lines[1]), reader.inset_of(&top.lines[1])), (0., super::PLATE_X));
     }
 
     #[test]

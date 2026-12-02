@@ -1,5 +1,4 @@
 use ropey::Rope;
-use std::ops::Range;
 use std::time::Instant;
 
 use gpui::{
@@ -94,15 +93,125 @@ const TOOL: f32 = 22.;
 /// row of their own under the field, which keeps the room for the words.
 const ONE_ROW_W: f32 = 380.;
 
+/// Emaki: what a find panel finds in. The toolkit's own editor is one
+/// (`EditorTarget`); a view of the application's that keeps its text
+/// another way is another (Emaki's rendered editor of a markdown file),
+/// so the two have one find, drawn and keyed the same.
+pub trait FindTarget: Clone + 'static {
+    /// Finds `query` as `options` read it, from where the find began.
+    fn find(&self, query: &str, options: SearchOptions, cx: &mut App);
+    /// The matches as they stand now.
+    fn found(&self, cx: &App) -> FindState;
+    /// Whether a match can be written over.
+    fn replaceable(&self, cx: &App) -> bool;
+    /// The next match, or the one before, round the ends.
+    fn step(&self, forward: bool, cx: &mut App);
+    /// The match the find is on written over, and the find on the next.
+    fn replace_current(&self, with: &str, window: &mut Window, cx: &mut App);
+    /// Every match written over, one step of undo.
+    fn replace_all(&self, with: &str, window: &mut Window, cx: &mut App);
+    /// The panel closed: the match it was on is selected.
+    fn close(&self, cx: &mut App);
+    /// The replace row opened or closed.
+    fn set_replace_mode(&self, _on: bool, _cx: &mut App) {}
+    /// Where the keyboard goes when the panel closes.
+    fn focus_handle(&self, cx: &App) -> Option<FocusHandle>;
+    /// Drawn again: the panel has gone.
+    fn refresh(&self, cx: &mut App);
+}
+
+/// Emaki: how many matches there are, the one the find is on, and whether
+/// the query is a regular expression that does not parse.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FindState {
+    pub count: usize,
+    pub current: usize,
+    pub invalid: bool,
+}
+
+/// The toolkit's own editor as a find's target.
+pub(super) struct EditorTarget<M: crate::input::overlay::OverlayMode>(WeakEntity<InputBaseState<M>>);
+
+impl<M: crate::input::overlay::OverlayMode> Clone for EditorTarget<M> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<M: crate::input::overlay::OverlayMode> EditorTarget<M> {
+    pub(super) fn new(editor: &Entity<InputBaseState<M>>) -> Self {
+        Self(editor.downgrade())
+    }
+}
+
+impl<M: crate::input::overlay::OverlayMode> FindTarget for EditorTarget<M> {
+    fn find(&self, query: &str, options: SearchOptions, cx: &mut App) {
+        let query = query.to_string();
+        let _ = self.0.update(cx, |state, cx| state.set_search_options(query, options, cx));
+    }
+
+    fn found(&self, cx: &App) -> FindState {
+        self.0
+            .read_with(cx, |state, _| {
+                let matcher = &state.search_session().matcher;
+                FindState { count: matcher.len(), current: matcher.current_match_index(), invalid: matcher.is_invalid() }
+            })
+            .unwrap_or_default()
+    }
+
+    fn replaceable(&self, cx: &App) -> bool {
+        self.0.read_with(cx, |state, _| state.is_replaceable()).unwrap_or(false)
+    }
+
+    fn step(&self, forward: bool, cx: &mut App) {
+        let _ = self.0.update(cx, |state, cx| {
+            _ = if forward { state.next_search_match(cx) } else { state.previous_search_match(cx) };
+        });
+    }
+
+    fn replace_current(&self, with: &str, window: &mut Window, cx: &mut App) {
+        let _ = self.0.update(cx, |state, cx| {
+            _ = state.replace_current_search_match(with, window, cx);
+        });
+    }
+
+    fn replace_all(&self, with: &str, window: &mut Window, cx: &mut App) {
+        let _ = self.0.update(cx, |state, cx| {
+            _ = state.replace_all_search_matches(with, window, cx);
+        });
+    }
+
+    fn close(&self, cx: &mut App) {
+        let _ = self.0.update(cx, |state, cx| state.close_search(cx));
+    }
+
+    fn set_replace_mode(&self, on: bool, cx: &mut App) {
+        let _ = self.0.update(cx, |state, cx| state.set_search_replace_mode(on, cx));
+    }
+
+    fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
+        self.0.upgrade().map(|state| state.read(cx).focus_handle(cx))
+    }
+
+    fn refresh(&self, cx: &mut App) {
+        let _ = self.0.update(cx, |_, cx| cx.notify());
+    }
+}
+
 /// Emaki: drawn as the window's find bar is drawn, a card with the
 /// field, the match's place and the steps, after VS Code's: a chevron
 /// that opens the replace row, and the case, whole word and regular
 /// expression toggles in the field. It comes and goes in motion, and so
 /// does the replace row. Upstream had a bar of the toolkit's buttons.
-pub(super) struct SearchPanel<M: crate::input::overlay::OverlayMode> {
-    editor: WeakEntity<InputBaseState<M>>,
+/// It finds in any `FindTarget`.
+pub struct SearchPanel<T: FindTarget> {
+    target: T,
     search_input: Entity<InputState>,
     replace_input: Entity<InputState>,
+    /// Whether it is open, its replace row, its options, and its opens
+    /// and close: the toolkit's editor's own record of its find
+    /// (`sync_session`), or the panel's own for a target that keeps none
+    /// (`open`). Its matcher is not read: the target says what it found.
     session: gpui_base::input::SearchSession,
     input_width: Pixels,
     /// The card's own size as last drawn: its width for the layout of
@@ -116,13 +225,13 @@ pub(super) struct SearchPanel<M: crate::input::overlay::OverlayMode> {
     _subscriptions: Vec<Subscription>,
 }
 
-impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
+impl<T: FindTarget> SearchPanel<T> {
     pub(super) fn sync_session(&mut self, session: &gpui_base::input::SearchSession) {
         self.session = session.clone();
     }
 
-    pub(crate) fn new(
-        editor: Entity<InputBaseState<M>>,
+    pub fn new(
+        target: T,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
@@ -136,7 +245,7 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
                         // Handle search input changes
                         match ev {
                             InputEvent::Change => {
-                                this.update_search_query(None, cx);
+                                this.update_search_query(cx);
                             }
                             _ => {}
                         }
@@ -144,7 +253,7 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
                 ];
 
             Self {
-                editor: editor.downgrade(),
+                target,
                 search_input,
                 replace_input,
                 session: gpui_base::input::SearchSession::default(),
@@ -157,11 +266,39 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
         })
     }
 
+    /// Emaki: opened for a target that keeps no record of its find, the
+    /// caret in its field (the replace field with `replace_mode`) and
+    /// `query`, when there is one, put in it. Asked again while open, it
+    /// keeps its replace row and only takes the caret back.
+    pub fn open(&mut self, query: Option<String>, replace_mode: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let was_open = self.session.open;
+        if !was_open {
+            self.session.opened += 1;
+            self.replace_turn = None;
+        }
+        self.session.open = true;
+        self.session.closed_at = None;
+        let replace_mode = (replace_mode || (was_open && self.session.replace_mode)) && self.target.replaceable(cx);
+        if was_open && replace_mode != self.session.replace_mode {
+            let serial = self.replace_turn.map(|(_, _, n)| n + 1).unwrap_or(1);
+            self.replace_turn = Some((replace_mode, Instant::now(), serial));
+        }
+        self.show_with_focus(&Rope::from(query.unwrap_or_default()), replace_mode, true, window, cx);
+    }
+
+    /// Emaki: open, or still drawn while it closes.
+    pub fn shown(&self) -> bool {
+        self.session.open || self.session.closing()
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.session.open
+    }
+
     pub(super) fn show_with_focus(
         &mut self,
         selected_text: &Rope,
         replace_mode: bool,
-        visible_range_offset: Option<Range<usize>>,
         focus: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -182,32 +319,16 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
 
         // The `set_value` does not emit `InputEvent::Change`, so update the query
         // here to match the value of the search input.
-        self.update_search_query(visible_range_offset, cx);
+        self.update_search_query(cx);
     }
 
-    /// Update the matcher by the value of the search input.
-    ///
-    /// The `visible_range_offset` is to select the nearest match of the visible range,
-    /// it is passed in, because the editor may be borrowed by the caller.
-    fn update_search_query(
-        &mut self,
-        visible_range_offset: Option<Range<usize>>,
-        cx: &mut Context<Self>,
-    ) {
+    /// The target finds the search input's words with the panel's
+    /// options. Where the find began is the target's to keep (the
+    /// toolkit's editor's `anchor_offset`).
+    fn update_search_query(&mut self, cx: &mut Context<Self>) {
         let query = self.search_input.read(cx).value();
         let options = self.session.options();
-        let editor = self.editor.clone();
-        let _ = editor.update(cx, |state, cx| {
-            state.set_search_options(query.clone(), options, cx);
-        });
-        if let Ok(session) = editor.read_with(cx, |state, _| state.search_session().clone()) {
-            self.session = session;
-        }
-        if let Some(visible_range_offset) = visible_range_offset {
-            self.session
-                .matcher
-                .update_cursor_by_offset(visible_range_offset.start);
-        }
+        self.target.find(&query, options, cx);
         cx.notify();
     }
 
@@ -215,7 +336,7 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
         self.session.case_insensitive = options.case_insensitive;
         self.session.whole_word = options.whole_word;
         self.session.regex = options.regex;
-        self.update_search_query(None, cx);
+        self.update_search_query(cx);
     }
 
     fn toggle_case(&mut self, cx: &mut Context<Self>) {
@@ -237,16 +358,14 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
     }
 
     fn replaceable(&self, cx: &App) -> bool {
-        self.editor
-            .read_with(cx, |editor, _| editor.is_replaceable())
-            .unwrap_or(false)
+        self.target.replaceable(cx)
     }
 
-    pub(super) fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.hide_with_focus(true, window, cx);
     }
 
-    pub(super) fn hide_with_focus(
+    pub fn hide_with_focus(
         &mut self,
         focus_editor: bool,
         window: &mut Window,
@@ -254,21 +373,21 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
     ) {
         let was_open = self.session.open;
         self.session.open = false;
-        let _ = self.editor.update(cx, |state, cx| state.close_search(cx));
-        if let Ok(session) = self.editor.read_with(cx, |state, _| state.search_session().clone()) {
-            self.session = session;
+        if was_open {
+            self.session.closed_at = Some(Instant::now());
         }
+        self.target.close(cx);
         if focus_editor {
-            if let Some(editor) = self.editor.upgrade() {
-                editor.read(cx).focus_handle(cx).focus(window, cx);
+            if let Some(focus) = self.target.focus_handle(cx) {
+                focus.focus(window, cx);
             }
         }
         if was_open {
             // Drawn while it goes: the editor once more when it has.
-            let editor = self.editor.clone();
+            let target = self.target.clone();
             cx.spawn(async move |_, cx| {
                 cx.background_executor().timer(SEARCH_ANIM + std::time::Duration::from_millis(20)).await;
-                let _ = editor.update(cx, |_, cx| cx.notify());
+                let _ = cx.update(|cx| target.refresh(cx));
             })
             .detach();
         }
@@ -344,9 +463,7 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
         let replace_mode = self.session.replace_mode;
         let serial = self.replace_turn.map(|(_, _, n)| n + 1).unwrap_or(1);
         self.replace_turn = Some((replace_mode, Instant::now(), serial));
-        let _ = self.editor.update(cx, |state, cx| {
-            state.set_search_replace_mode(replace_mode, cx);
-        });
+        self.target.set_replace_mode(replace_mode, cx);
         let focus_handle = if self.session.replace_mode {
             self.replace_input.read(cx).focus_handle(cx)
         } else {
@@ -365,15 +482,13 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
     }
 
     fn prev(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let _ = self.editor.update(cx, |state, cx| {
-            _ = state.previous_search_match(cx);
-        });
+        self.target.step(false, cx);
+        cx.notify();
     }
 
     fn next(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let _ = self.editor.update(cx, |state, cx| {
-            _ = state.next_search_match(cx);
-        });
+        self.target.step(true, cx);
+        cx.notify();
     }
 
     fn replace_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -384,9 +499,8 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
         }
 
         let replacement = self.replace_input.read(cx).value();
-        let _ = self.editor.update(cx, |state, cx| {
-            _ = state.replace_current_search_match(&replacement, window, cx);
-        });
+        self.target.replace_current(&replacement, window, cx);
+        cx.notify();
     }
 
     fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -397,9 +511,8 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
         }
 
         let replacement = self.replace_input.read(cx).value();
-        let _ = self.editor.update(cx, |state, cx| {
-            _ = state.replace_all_search_matches(&replacement, window, cx);
-        });
+        self.target.replace_all(&replacement, window, cx);
+        cx.notify();
     }
 
     /// A small button of the panel: an icon, its label on hover, lit in
@@ -445,13 +558,13 @@ impl<M: crate::input::overlay::OverlayMode> SearchPanel<M> {
     }
 }
 
-impl<M: crate::input::overlay::OverlayMode> Focusable for SearchPanel<M> {
+impl<T: FindTarget> Focusable for SearchPanel<T> {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.search_input.read(cx).focus_handle(cx)
     }
 }
 
-impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
+impl<T: FindTarget> Render for SearchPanel<T> {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.session.open;
         if !open && !self.session.closing() {
@@ -459,8 +572,8 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
         }
 
         let theme = cx.theme().clone();
-        let matcher = &self.session.matcher;
-        let has_matches = !matcher.is_empty();
+        let found = self.target.found(cx);
+        let has_matches = found.count > 0;
         let allow_replace = self.replaceable(cx);
         if !allow_replace {
             self.session.replace_mode = false;
@@ -469,10 +582,10 @@ impl<M: crate::input::overlay::OverlayMode> Render for SearchPanel<M> {
         let options = self.session.options();
         let empty = self.search_input.read(cx).value().is_empty();
         let narrow = self.width > Pixels::ZERO && self.width < px(ONE_ROW_W);
-        let (n, at) = (matcher.len(), matcher.current_match_index() + 1);
+        let (n, at) = (found.count, found.current + 1);
         let (count, bad): (SharedString, bool) = if empty {
             ("".into(), false)
-        } else if matcher.is_invalid() {
+        } else if found.invalid {
             ("invalid".into(), true)
         } else if n == 0 {
             ("no matches".into(), true)

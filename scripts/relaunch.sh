@@ -44,11 +44,18 @@ while [ "${p:-1}" -gt 1 ]; do
     p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
 done
 
+# One relaunch waits at a time: a newer one takes the place of any still
+# waiting. Three builds in one long turn each left one waiting, and at the
+# turn's end all three started a dev build in the same second.
+PIDF="${TMPDIR:-/tmp}/emaki-relaunch.pid"
+old=$(cat "$PIDF" 2>/dev/null)
+[ -n "$old" ] && kill "$old" 2>/dev/null
+
 # The dev build is found by a pattern handed in a variable: written in
 # this text, `pkill -f` found this shell by it too, and ended it before
 # it started the new build.
 DEVPAT="dev.noindex/Emaki.app/Contents/MacOS/Emaki" \
-REC="$rec" DELAY="$delay" INSTALLED="$installed" nohup sh -c '
+PIDF="$PIDF" REC="$rec" DELAY="$delay" INSTALLED="$installed" nohup sh -c '
     if [ -n "$REC" ]; then
         n=0
         while grep -q "\"status\":\"busy\"" "$REC" 2>/dev/null && [ "$n" -lt 1800 ]; do
@@ -57,6 +64,8 @@ REC="$rec" DELAY="$delay" INSTALLED="$installed" nohup sh -c '
         done
     fi
     sleep "$DELAY"
+    # Taken over by a newer relaunch while it waited.
+    [ "$(cat "$PIDF" 2>/dev/null)" = "$$" ] || exit 0
     if [ -z "$INSTALLED" ]; then
         # Any dev build, wherever it was built: one from the checkout and
         # one from a folder of its own (scripts/remote-build.R) are the
@@ -76,6 +85,7 @@ REC="$rec" DELAY="$delay" INSTALLED="$installed" nohup sh -c '
         SSH_AUTH_SOCK="$(launchctl getenv SSH_AUTH_SOCK)" \
         /usr/bin/open -n /Applications/Emaki.app
 ' >/dev/null 2>&1 &
+echo $! > "$PIDF"
 if [ -n "$installed" ]; then
     echo "The installed Emaki opens ${delay}s after this turn ends"
     exit 0

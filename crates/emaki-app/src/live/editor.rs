@@ -25,6 +25,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use emaki_core::check::{self, Issue, Kind};
+use emaki_core::doc_edit::{FindOptions, Finder, Reading};
 use gpui::*;
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::input;
@@ -101,6 +102,12 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-v", input::Paste, c),
         KeyBinding::new("secondary-z", input::Undo, c),
         KeyBinding::new("secondary-shift-z", input::Redo, c),
+        // Find with its replace row, as in the toolkit's editor: the view
+        // around the editor answers it (a file's rendered editor).
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-alt-f", input::Replace, c),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-h", input::Replace, c),
     ]
 }
 
@@ -405,12 +412,17 @@ pub(crate) struct Editor {
     pointer: CursorStyle,
     pointer_at: (f32, f32),
     read_only: bool,
-    /// The phrase a find looks for, every place it is in the text, and
-    /// which of them the find stands on. The one stood on is the
-    /// selection; the rest are washed.
+    /// The phrase a find looks for and how it reads it, every place it is
+    /// in what the text reads as (`reading`), and which of them the find
+    /// stands on. The one stood on is the selection; the rest are washed.
+    /// `find_from` is the byte the find began at, whose first match it
+    /// stands on as the phrase changes.
     find_query: String,
+    find_options: FindOptions,
+    find_invalid: bool,
     find: Rc<Vec<(Pos, Pos)>>,
     find_at: usize,
+    find_from: usize,
     /// The spelling and grammar marks the view handed over, in order, and
     /// its own styles over the words, both in bytes of `decor_for`, the
     /// text they stand on: they move with the words as it changes.
@@ -478,26 +490,54 @@ impl CaretAt {
     }
 }
 
-/// Every place `q` is in `text`, whatever the case, as byte ranges of
-/// `text`. The two are folded to lower case for the look; a fold that
-/// changes a byte count, as some letters do, leaves the case as written.
-fn find_all(text: &str, q: &str) -> Vec<Range<usize>> {
-    let (hay, needle) = (text.to_lowercase(), q.to_lowercase());
-    let (hay, needle) = if hay.len() == text.len() && needle.len() == q.len() { (hay, needle) } else { (text.to_string(), q.to_string()) };
-    let mut out = Vec::new();
-    if needle.is_empty() {
-        return out;
-    }
-    let mut from = 0;
-    while let Some(at) = hay.get(from..).and_then(|rest| rest.find(&needle)) {
-        let start = from + at;
-        out.push(start..start + needle.len());
-        from = start + needle.len();
-        if from >= hay.len() {
-            break;
+/// What a text reads as, for a find: each line with the marks it hides
+/// when no caret is in it (`hidden_on` with no selection), and the lines
+/// drawn as no words (a fence, a rule, a setext underline, the header's
+/// fences, a table's bar row, a document's own Typst or LaTeX code, a
+/// fenced div's `:::` line) left out whole; of a table row its cells, of
+/// a line of HTML what is not a tag. With it, each span's open and close
+/// marks, for a replace to keep or take with its words. The reader's
+/// selection is not read.
+fn reading_of(reader: &Reader, markdown: bool) -> (Reading, Vec<(Range<usize>, Range<usize>)>) {
+    let reader = Reader { sel: None, ..*reader };
+    let (doc, analysis) = (reader.doc, reader.analysis);
+    let mut hidden = Vec::new();
+    for line in 0..doc.line_count().min(analysis.lines.len()) {
+        let start = analysis.line_starts.get(line).copied().unwrap_or_else(|| doc.offset_of(Pos::new(line, 0)));
+        let text = doc.line(line);
+        let info = &analysis.lines[line];
+        let whole = match &info.kind {
+            LineKind::FenceOpen(_) | LineKind::FenceClose | LineKind::SetextUnderline | LineKind::Rule | LineKind::FrontMatterEdge | LineKind::Source => true,
+            LineKind::TableFirst(t) | LineKind::TableRow(t) => match analysis.tables.get(*t).and_then(|table| table.row_of(line).and_then(|r| table.cells.get(r))) {
+                Some(cells) => {
+                    let mut at = 0;
+                    let mut cells = cells.clone();
+                    cells.sort_by_key(|c| c.start);
+                    for c in cells.iter().filter(|c| !c.is_empty()) {
+                        if c.start > at {
+                            hidden.push(start + at..start + c.start);
+                        }
+                        at = at.max(c.end);
+                    }
+                    hidden.push(start + at..start + text.len());
+                    false
+                }
+                None => true,
+            },
+            _ => markdown && text.trim_start().starts_with(":::"),
+        };
+        if whole {
+            hidden.push(start..start + text.len());
+            continue;
         }
+        if info.kind == LineKind::Html {
+            hidden.extend(emaki_core::doc_edit::html_marks(text).into_iter().map(|r| start + r.start..start + r.end));
+        }
+        hidden.extend(reader.hidden_on(line).into_iter().map(|r| start + r.start..start + r.end));
     }
-    out
+    // A picture's marks show, as it is written (`hidden_on`).
+    let spans = analysis.spans.iter().filter(|s| !matches!(s.kind, SpanKind::Image(_))).map(|s| (s.open.clone(), s.close.clone())).collect();
+    (Reading::new(&doc.text(), &hidden), spans)
 }
 
 /// Where two texts differ: the start, and the end in each, each on a
@@ -574,8 +614,11 @@ impl Editor {
             pointer_at: (0., 0.),
             read_only: false,
             find_query: String::new(),
+            find_options: FindOptions::default(),
+            find_invalid: false,
             find: Rc::new(Vec::new()),
             find_at: 0,
+            find_from: 0,
             issues: Vec::new(),
             marks: Vec::new(),
             decor_for: String::new(),
@@ -1052,35 +1095,62 @@ impl Editor {
 
     // -- find ---------------------------------------------------------------
 
-    /// Every place the phrase is in the text, and the find on the first
-    /// at or after the caret, which becomes the selection. The count.
-    pub fn set_find(&mut self, query: &str, cx: &mut Context<Self>) -> usize {
-        self.find_query = query.trim().to_string();
-        let was = self.sel.range().0;
+    /// A find begins here: from the selection's start, or the caret. The
+    /// selection as it reads, when it is on one line, for the find's field.
+    pub fn begin_find(&mut self) -> Option<String> {
+        self.find_from = self.selection_bytes().start;
+        let (a, b) = self.sel.range();
+        if a == b || a.line != b.line {
+            return None;
+        }
+        let reader = Reader { sel: None, ..self.reader() };
+        Some(markdown::visible_part(self.doc.line(a.line), a.col, b.col, &reader.hidden_on(a.line))).filter(|s| !s.trim().is_empty())
+    }
+
+    /// Every place the phrase is in what the text reads as, read as
+    /// `options` say, and the find on the first from where it began,
+    /// which becomes the selection and is brought into view.
+    pub fn find_with(&mut self, query: &str, options: FindOptions, cx: &mut Context<Self>) {
+        self.find_query = query.to_string();
+        self.find_options = options;
         self.refind();
-        self.find_at = self.find.iter().position(|(a, _)| *a >= was).unwrap_or(0);
+        let from = self.find_from;
+        self.find_at = self.find.iter().position(|(_, b)| self.doc.offset_of(*b) >= from).unwrap_or(0);
         if self.find.is_empty() {
             cx.notify();
         } else {
             self.find_go(cx);
         }
-        self.find.len()
     }
 
-    pub fn clear_find(&mut self, cx: &mut Context<Self>) {
+    /// The find is over: the match it stood on stays selected, and a
+    /// piece it was in stays open as written, as the keyboard comes back.
+    pub fn end_find(&mut self, cx: &mut Context<Self>) {
+        if let Some(first) = self.find_piece() {
+            self.open_piece = Some(first);
+        }
         self.find_query.clear();
+        self.find_invalid = false;
         self.find = Rc::new(Vec::new());
         self.find_at = 0;
         cx.notify();
     }
 
+    /// What the text reads as, as a find reads it (`reading_of`).
+    fn reading(&self) -> (Reading, Vec<(Range<usize>, Range<usize>)>) {
+        let reader = self.reader();
+        reading_of(&reader, self.dialect.is_none() && !self.plain)
+    }
+
     /// The matches found again, as the text is now.
     fn refind(&mut self) {
-        let found: Vec<(Pos, Pos)> = if self.find_query.is_empty() {
+        let finder = Finder::new(&self.find_query, self.find_options);
+        self.find_invalid = finder.invalid();
+        let found: Vec<(Pos, Pos)> = if self.find_query.is_empty() || self.find_invalid {
             Vec::new()
         } else {
-            let text = self.doc.text();
-            find_all(&text, &self.find_query).into_iter().map(|r| (self.doc.pos_of(r.start), self.doc.pos_of(r.end))).collect()
+            let (reading, _) = self.reading();
+            finder.find(&reading).into_iter().map(|f| (self.doc.pos_of(f.source.start), self.doc.pos_of(f.source.end))).collect()
         };
         self.find = Rc::new(found);
         if self.find_at >= self.find.len() {
@@ -1088,9 +1158,20 @@ impl Editor {
         }
     }
 
+    /// The piece the match the find stands on is in, which is open as
+    /// written while it is: the reading view's drawing of it has no
+    /// place to show the match.
+    fn find_piece(&self) -> Option<usize> {
+        let &(a, b) = self.find.get(self.find_at)?;
+        self.pieces.iter().find(|p| p.first <= a.line && b.line <= p.last).map(|p| p.first)
+    }
+
     fn find_go(&mut self, cx: &mut Context<Self>) {
         let Some(&(a, b)) = self.find.get(self.find_at) else { return };
         self.sel = Sel { anchor: a, head: b };
+        if let Some(first) = self.find_piece() {
+            self.open_piece = Some(first);
+        }
         self.preferred_x = None;
         self.want_scroll = true;
         self.kick_blink(cx);
@@ -1107,12 +1188,47 @@ impl Editor {
         self.find_go(cx);
     }
 
-    pub fn find_count(&self) -> usize {
-        self.find.len()
+    /// How many matches, the one the find stands on, and whether the
+    /// phrase is a regular expression that does not parse.
+    pub fn find_state(&self) -> (usize, usize, bool) {
+        (self.find.len(), self.find_at, self.find_invalid)
     }
 
-    pub fn find_at(&self) -> usize {
-        self.find_at
+    /// The match the find stands on written over with `with` (its groups
+    /// filled, for a regular expression), the marks around it kept as
+    /// `doc_edit::replace_edits` says: one step of undo. The find goes on
+    /// to the next match after what was put in, round the end.
+    pub fn replace_found(&mut self, with: &str, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        let (reading, spans) = self.reading();
+        let finder = Finder::new(&self.find_query, self.find_options);
+        let Some(found) = finder.find(&reading).into_iter().nth(self.find_at) else { return };
+        let put = finder.replacement(&reading, &found, with);
+        let edits = emaki_core::doc_edit::replace_edits(&reading, &spans, &found, &put);
+        let Some(after) = edits.first().map(|(r, w)| r.start + w.len()) else { return };
+        self.apply_edits(edits, cx);
+        self.find_from = after;
+        let from = self.find_from;
+        self.find_at = self.find.iter().position(|(a, _)| self.doc.offset_of(*a) >= from).unwrap_or(0);
+        self.find_go(cx);
+    }
+
+    /// Every match written over, one step of undo.
+    pub fn replace_all_found(&mut self, with: &str, cx: &mut Context<Self>) {
+        if self.locked() {
+            return;
+        }
+        let (reading, spans) = self.reading();
+        let finder = Finder::new(&self.find_query, self.find_options);
+        let edits: Vec<(Range<usize>, String)> = finder.find(&reading).iter().flat_map(|found| emaki_core::doc_edit::replace_edits(&reading, &spans, found, &finder.replacement(&reading, found, with))).collect();
+        if edits.is_empty() {
+            return;
+        }
+        self.apply_edits(edits, cx);
+        self.find_at = 0;
+        cx.notify();
     }
 
     /// The text is read, not written.
@@ -1433,6 +1549,14 @@ impl Editor {
         }
         let at = self.sel.head;
         let text = self.doc.line(at.line).to_string();
+        // A line in a list item or a fenced block: the new line takes the
+        // indent the block takes, which is not drawn, so it stays in the
+        // block and its words start where the line's do.
+        if let Some(lead) = self.analysis.lines.get(at.line).filter(|i| i.list.is_none() && i.kind != LineKind::Blank && !i.lead.is_empty() && at.col >= i.lead.end).map(|i| i.lead.end) {
+            self.insert(&format!("\n{}", &text[..lead]), cx);
+            self.doc.end_step();
+            return;
+        }
         let (quote_depth, body_start) = quote_line(&text).unwrap_or((0, 0));
         let quote_prefix = "> ".repeat(quote_depth);
         if let Some(item) = list_line(&text[body_start..]) {
@@ -1546,6 +1670,14 @@ impl Editor {
             if from != at {
                 self.replace_range(from, at, "", cx);
             }
+            return;
+        }
+        // Where a line's words begin past the indent its list item or its
+        // fence takes, which is not drawn: the line joins the one before,
+        // as a line with no indent does, and no space no one sees goes.
+        if at.line > 0 && self.analysis.lines.get(at.line).is_some_and(|i| i.list.is_none() && !i.lead.is_empty() && i.lead.end == at.col) {
+            let prev = Pos::new(at.line - 1, self.doc.line(at.line - 1).len());
+            self.replace_range(prev, at, "", cx);
             return;
         }
         let text = self.doc.line(at.line);
@@ -1908,7 +2040,7 @@ impl Editor {
         let at = self.sel.head;
         let text = self.doc.line(at.line);
         let (_, qs) = quote_line(text).unwrap_or((0, 0));
-        let content = list_line(&text[qs..]).map_or(qs, |i| qs + i.indent.len() + i.marker.len());
+        let content = list_line(&text[qs..]).map_or(qs, |i| qs + i.indent.len() + i.marker.len()).max(self.floor(at.line));
         let p = if at.col > content || self.floor(at.line) > 0 { content } else { 0 };
         if let Some(cell) = self.cell_of(at) {
             let (from, _) = self.cell_span(cell);
@@ -2026,9 +2158,10 @@ impl Editor {
         self.pieces.retain(|p| p.first <= p.last && p.last < n);
         let head = self.sel.head;
         // Esc, or the keyboard gone elsewhere: the file reads whole, the
-        // piece the caret was in shut (Emaki).
+        // piece the caret was in shut (Emaki). The piece a find stands in
+        // stays open, its keyboard in the find's field.
         if !self.focused {
-            self.open_piece = None;
+            self.open_piece = self.find_piece();
         }
         if let Some(f) = self.open_piece {
             let inside = self.pieces.iter().any(|p| p.first == f && p.first <= head.line && head.line <= p.last);
@@ -3235,7 +3368,7 @@ impl Editor {
             // A block a piece covers, shut, is the piece (a raw block of
             // HTML read as the page it makes): no plate of code behind it,
             // whose edge the piece's words stood against.
-            blocks: self.analysis.code_blocks.iter().filter(|b| b.markup.is_none() && !self.shut.iter().any(|(f, l, _)| *f <= b.first && b.last <= *l)).filter_map(|b| Some((b.first, b.last, reader.base_inset(self.analysis.lines.get(b.first)?)))).collect(),
+            blocks: self.analysis.code_blocks.iter().filter(|b| b.markup.is_none() && !self.shut.iter().any(|(f, l, _)| *f <= b.first && b.last <= *l)).filter_map(|b| Some((b.first, b.last, reader.column_of(self.analysis.lines.get(b.first)?)))).collect(),
             tables: self.analysis.tables.iter().map(|t| (t.first, t.last)).collect(),
             sel: self.sel,
             marked: self.marked,
@@ -3515,7 +3648,11 @@ fn drawn_in_source(source: &str, text: &str, index: usize, before: &str) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use super::{carry_marks, changed, drawn_in_source, find_all, Mark};
+    use super::{carry_marks, changed, drawn_in_source, reading_of, Mark};
+    use crate::live::layout::{Reader, Rhythm};
+    use crate::live::lines::Doc;
+    use crate::live::markdown;
+    use emaki_core::doc_edit::{replace_edits, FindOptions, Finder};
 
     #[test]
     fn a_letter_drawn_is_found_where_it_is_written() {
@@ -3538,12 +3675,48 @@ mod tests {
         assert_eq!(&md[at3..at3 + 5], "build");
     }
 
+    /// The matches of `query` in `text` as the editor reads it with no
+    /// caret in it, each as the bytes of the text it stands on, and the
+    /// text with the `nth` written over with `with`.
+    fn found(text: &str, query: &str, options: FindOptions, nth: usize, with: &str) -> (Vec<String>, String) {
+        let doc = Doc::from_text(text);
+        let analysis = markdown::analyze_with(text, true);
+        let look = super::Look::default();
+        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), mode: Default::default(), sel: Some((super::Pos::new(0, 0), super::Pos::new(0, 3))), issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
+        let (reading, spans) = reading_of(&reader, true);
+        let finder = Finder::new(query, options);
+        let all = finder.find(&reading);
+        let words = all.iter().map(|f| text[f.source.clone()].to_string()).collect();
+        let mut out = text.to_string();
+        if let Some(f) = all.get(nth) {
+            for (r, w) in replace_edits(&reading, &spans, f, with).into_iter().rev() {
+                out.replace_range(r, &w);
+            }
+        }
+        (words, out)
+    }
+
     #[test]
-    fn a_phrase_is_found_whatever_its_case() {
-        assert_eq!(find_all("One one ONE", "one"), vec![0..3, 4..7, 8..11]);
-        assert_eq!(find_all("费城 and 费城", "费城"), vec![0..6, 11..17]);
-        assert!(find_all("abc", "").is_empty());
-        assert!(find_all("", "a").is_empty());
+    fn a_find_reads_the_file_as_it_is_drawn() {
+        let o = FindOptions::default();
+        let text = "---\ntitle: A\n---\n\n# Head **bold**\n\nSome **bold** and a [link](https://bold.example).\n\n```r\nbold <- 1\n```\n\n| a | b |\n|---|---|\n| bold | x |\n";
+        let (words, _) = found(text, "bold", o, 0, "");
+        // The heading's, the paragraph's, the code's and the cell's; not
+        // the address, whatever the caret is on.
+        assert_eq!(words, vec!["bold", "bold", "bold", "bold"]);
+        // Marks, fences and a table's bars are not read.
+        assert!(found(text, "**", o, 0, "").0.is_empty());
+        assert!(found(text, "```", o, 0, "").0.is_empty());
+        assert!(found(text, "|", o, 0, "").0.is_empty());
+        assert!(found(text, "---", o, 0, "").0.is_empty());
+        assert_eq!(found(text, "head bold", o, 0, "").0, vec!["Head **bold"]);
+        // Whatever the case, unless asked; whole words.
+        assert_eq!(found("A cat. CAT, **cat**alog", "cat", o, 0, "").0.len(), 3);
+        assert_eq!(found("A cat. CAT, **cat**alog", "cat", FindOptions { case_insensitive: false, ..o }, 0, "").0.len(), 2);
+        assert_eq!(found("A cat. CAT, **cat**alog", "cat", FindOptions { whole_word: true, ..o }, 0, "").0, vec!["cat", "CAT"]);
+        // A replace keeps the marks around its words.
+        assert_eq!(found("Some **bold** and [link](https://x.example).", "link", o, 0, "page").1, "Some **bold** and [page](https://x.example).");
+        assert_eq!(found("Some **bold** words", "some bold", o, 0, "One").1, "One words");
     }
 
     #[test]

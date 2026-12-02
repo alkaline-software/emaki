@@ -286,6 +286,46 @@ pub fn project_base(cwd: &str) -> String {
     slugify(&base_name, 48)
 }
 
+/// The names that tell apart projects whose folders have one name
+/// (`project_base`), as a person would: each takes as many of the folders
+/// it is in as it needs, `fruit/apple` beside `fav/apple`, and
+/// `fruit/today/apple` beside `fav/today/apple`. A folder that holds
+/// another of them keeps the shorter name, since the other's names it:
+/// `surveydown` and, inside it, `surveydown/surveydown`. A remote's
+/// folder is named by its path there. In the order given.
+pub fn distinct_names(folders: &[&str]) -> Vec<String> {
+    let paths: Vec<PathBuf> = folders.iter().map(|f| absolute(crate::remote::path_of(f))).collect();
+    let parts: Vec<Vec<String>> = paths
+        .iter()
+        .map(|p| p.components().filter_map(|c| if let std::path::Component::Normal(n) = c { Some(slugify(&n.to_string_lossy(), 48)) } else { None }).collect())
+        .collect();
+    let mut take: Vec<usize> = parts.iter().map(|p| p.len().min(1)).collect();
+    let name = |i: usize, take: &[usize]| {
+        let p = &parts[i];
+        if p.is_empty() { "root".to_string() } else { p[p.len() - take[i]..].join("/") }
+    };
+    loop {
+        let names: Vec<String> = (0..parts.len()).map(|i| name(i, &take)).collect();
+        let mut grow = Vec::new();
+        for i in 0..parts.len() {
+            let same: Vec<usize> = (0..parts.len()).filter(|&j| j != i && names[j] == names[i]).collect();
+            if same.is_empty() {
+                continue;
+            }
+            let holds = same.iter().any(|&j| paths[j] != paths[i] && paths[j].starts_with(&paths[i]));
+            if !holds && take[i] < parts[i].len() {
+                grow.push(i);
+            }
+        }
+        if grow.is_empty() {
+            return names;
+        }
+        for i in grow {
+            take[i] += 1;
+        }
+    }
+}
+
 fn claim_project_slug(cwd: &str) -> String {
     let base = project_base(cwd);
     let key = absolute(cwd).to_string_lossy().to_string();

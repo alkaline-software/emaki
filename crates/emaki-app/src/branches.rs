@@ -436,7 +436,7 @@ impl Workbench {
             this.update(cx, |this, cx| {
                 let Some(c) = this.changes.as_mut().filter(|c| c.commit.as_ref() == Some(&sha)) else { return };
                 c.top = top;
-                let first = files.first().map(|(p, _)| p.clone());
+                let first = files.first().map(|f| f.path.clone());
                 c.commit_files = Some((sha, Rc::new(files)));
                 match first {
                     Some(path) => this.history_file(path, cx),
@@ -454,11 +454,13 @@ impl Workbench {
         let Some(sha) = c.commit.clone() else { return };
         c.commit_file = Some(path.clone());
         let (root, key) = (c.root.clone(), history_key(c));
-        let whole = key.is_some() && c.whole == key;
+        let how = git::Lines { whole: key.is_some() && c.whole == key, all: key.is_some() && c.all == key };
+        // A rename's lines are set against its old path's.
+        let from = c.commit_files.as_ref().filter(|(of, _)| *of == sha).and_then(|(_, f)| f.iter().find(|f| f.path == path)).and_then(|f| f.from.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
             let of = path.clone();
-            let diff = cx.background_executor().spawn(async move { git::commit_diff_in(&root, &sha, &of, whole) }).await;
+            let diff = cx.background_executor().spawn(async move { git::commit_diff_in(&root, &sha, &of, from.as_deref(), how) }).await;
             this.update(cx, |this, cx| {
                 let Some(c) = this.changes.as_mut().filter(|c| c.history && history_key(c) == key) else { return };
                 c.list.reset(diff.rows.len());
@@ -642,11 +644,10 @@ impl Workbench {
         });
         let rows: Vec<_> = rows.collect();
         let files = c.commit_files.as_ref().filter(|(of, _)| Some(of) == c.commit.as_ref()).map(|(_, f)| f.clone());
-        let file_rows = files.iter().flat_map(|f| f.iter()).enumerate().map(|(ix, (path, state))| {
-            let (folder, name) = match path.rfind('/') {
-                Some(cut) => (path[..=cut].to_string(), path[cut + 1..].to_string()),
-                None => (String::new(), path.clone()),
-            };
+        let file_rows = files.iter().flat_map(|f| f.iter()).enumerate().map(|(ix, git::CommitFile { path, state, from })| {
+            // A rename is one row, from the old path to the new.
+            let (folder, name) = crate::panels::change_path(path, from.as_deref());
+            let words = format!("{folder}{name}");
             let chosen = c.commit_file.as_ref() == Some(path);
             let (to, menu_path) = (path.clone(), path.clone());
             h_flex()
@@ -674,10 +675,7 @@ impl Workbench {
                     }),
                 )
                 // A path that is cut is whole under the pointer.
-                .when(crate::panels::list_words_w(path, FontWeight::NORMAL, window, cx) > path_room, |d| {
-                    let whole = path.clone();
-                    d.managed_tooltip(move |window, cx| crate::workbench::tip(whole.clone(), window, cx))
-                })
+                .when(crate::panels::list_words_w(&words, FontWeight::NORMAL, window, cx) > path_room, |d| d.managed_tooltip(move |window, cx| crate::workbench::tip(words.clone(), window, cx)))
                 .child(img(crate::file_icons::path(&name, false, false, dark)).size(px(16.)).flex_shrink_0())
                 .child(crate::panels::path_words(folder, name, quiet, theme.foreground))
                 .child(div().w(px(12.)).flex_shrink_0().flex().justify_center().text_size(px(11.)).text_color(crate::panels::git_color(*state, dark)).children(state.letter()))
@@ -732,7 +730,11 @@ impl Workbench {
                     d.child(div().relative().mt(px(4.)).child(div().id("history-body").max_h(px(72.)).overflow_y_scroll().track_scroll(&scroll).text_size(px(12.5)).line_height(px(18.)).text_color(theme.foreground.opacity(0.85)).child(m.body.clone())).vertical_scrollbar(&scroll))
                 })
         });
-        let file_head = c.commit_file.clone().map(|rel| {
+        let file_head = c.commit_file.clone().map(|path| {
+            // A rename reads from its old path to its new.
+            let from = files.iter().flat_map(|f| f.iter()).find(|f| f.path == path).and_then(|f| f.from.clone());
+            let (folder, name) = crate::panels::change_path(&path, from.as_deref());
+            let rel = format!("{folder}{name}");
             h_flex()
                 .h(px(38.))
                 .flex_shrink_0()
@@ -836,7 +838,11 @@ impl Workbench {
     pub(crate) fn history_paths_w(&self, window: &Window, cx: &App) -> f32 {
         let Some(c) = &self.changes else { return 0. };
         let files = c.commit_files.as_ref().filter(|(of, _)| Some(of) == c.commit.as_ref()).map(|(_, f)| f.as_slice()).unwrap_or_default();
-        files.iter().map(|(path, _)| crate::panels::list_words_w(path, FontWeight::NORMAL, window, cx)).fold(0., f32::max)
+        let words = |f: &git::CommitFile| {
+            let (folder, name) = crate::panels::change_path(&f.path, f.from.as_deref());
+            format!("{folder}{name}")
+        };
+        files.iter().map(|f| crate::panels::list_words_w(&words(f), FontWeight::NORMAL, window, cx)).fold(0., f32::max)
     }
 
     /// The width a double click on the files' divider goes to: the
@@ -911,6 +917,10 @@ impl Workbench {
         self.committing = true;
         cx.notify();
         let n = files.len();
+        // A rename is one row and two paths: the old one goes with it.
+        let mut files = files;
+        let renamed: Vec<std::path::PathBuf> = files.iter().filter(|p| self.changed_files().iter().any(|(q, s)| q == *p && *s == git::State::Renamed)).filter_map(|p| self.changed_from(p)).collect();
+        files.extend(renamed);
         cx.spawn_in(window, async move |this, cx| {
             let dir = root.clone();
             let done = cx.background_executor().spawn(async move { git::commit(&dir, &summary, &body, (!all).then_some(&files[..])) }).await;

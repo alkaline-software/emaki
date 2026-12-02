@@ -775,6 +775,29 @@ mod tests {
         assert_eq!(image.height, None);
     }
 
+    /// A fenced block in a list item keeps none of the item's indent nor
+    /// the fence's, at four spaces after a blank line or at three right
+    /// under the item's words, and is a block of the item. (Emaki
+    /// addition.)
+    #[test]
+    fn test_fenced_code_in_a_list_item_loses_its_indent() {
+        let mut cx = NodeContext::default();
+        let source = "1. Clean:\n\n    ```bash\n    rm -rf a b\n      kept\n    ```\n\n\n2. Install:\n   ```r\n   devtools::install()\n   ```\n";
+        let document = parse(source, &mut cx).unwrap();
+        let BlockNode::List { children: items, .. } = &document.blocks[0] else {
+            panic!("expected a list");
+        };
+        let code_of = |item: &BlockNode| match item {
+            BlockNode::ListItem { children, .. } => children.iter().find_map(|c| match c {
+                BlockNode::CodeBlock(code) => Some((code.code().to_string(), code.indented)),
+                _ => None,
+            }),
+            _ => None,
+        };
+        assert_eq!(code_of(&items[0]), Some(("rm -rf a b\n  kept".to_string(), false)));
+        assert_eq!(code_of(&items[1]), Some(("devtools::install()".to_string(), false)));
+    }
+
     #[derive(Debug, Clone, PartialEq)]
     struct Ticker {
         symbol: String,

@@ -39,7 +39,61 @@ pub(crate) struct DocCanvas {
     /// What the pieces were made from: the editor's count of readings and
     /// the look.
     made: Option<(u64, u64)>,
+    /// Its find, the raw editor's card (the vendored `SearchPanel`) on
+    /// this editor (`DocFind`).
+    pub(crate) find: Entity<gpui_component::input::SearchPanel<DocFind>>,
     _subs: Vec<Subscription>,
+}
+
+/// The rendered editor as what a find card finds in: what the file reads
+/// as, its matches mapped to the file's text (`doc_edit::Reading`), and a
+/// replace written into that text as any change made in the editor is,
+/// one step of its undo.
+#[derive(Clone)]
+pub(crate) struct DocFind(WeakEntity<live::Editor>);
+
+impl gpui_component::input::FindTarget for DocFind {
+    fn find(&self, query: &str, options: gpui_component::input::SearchOptions, cx: &mut App) {
+        let options = text::FindOptions { case_insensitive: options.case_insensitive, whole_word: options.whole_word, regex: options.regex };
+        let _ = self.0.update(cx, |e, cx| e.find_with(query, options, cx));
+    }
+
+    fn found(&self, cx: &App) -> gpui_component::input::FindState {
+        self.0
+            .read_with(cx, |e, _| {
+                let (count, current, invalid) = e.find_state();
+                gpui_component::input::FindState { count, current, invalid }
+            })
+            .unwrap_or_default()
+    }
+
+    fn replaceable(&self, cx: &App) -> bool {
+        self.0.read_with(cx, |e, _| !e.locked()).unwrap_or(false)
+    }
+
+    fn step(&self, forward: bool, cx: &mut App) {
+        let _ = self.0.update(cx, |e, cx| e.find_step(if forward { 1 } else { -1 }, cx));
+    }
+
+    fn replace_current(&self, with: &str, _: &mut Window, cx: &mut App) {
+        let _ = self.0.update(cx, |e, cx| e.replace_found(with, cx));
+    }
+
+    fn replace_all(&self, with: &str, _: &mut Window, cx: &mut App) {
+        let _ = self.0.update(cx, |e, cx| e.replace_all_found(with, cx));
+    }
+
+    fn close(&self, cx: &mut App) {
+        let _ = self.0.update(cx, |e, cx| e.end_find(cx));
+    }
+
+    fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
+        self.0.upgrade().map(|e| e.read(cx).focus_handle(cx))
+    }
+
+    fn refresh(&self, cx: &mut App) {
+        let _ = self.0.update(cx, |_, cx| cx.notify());
+    }
 }
 
 impl Workbench {
@@ -100,7 +154,8 @@ impl Workbench {
                 EditorEvent::OpenLink(url) => this.open_link(&SharedString::from(url.clone()), window, cx),
                 _ => {}
             })];
-            self.doc_canvas = Some(DocCanvas { path, editor, held: source.clone(), states: HashMap::new(), kept: KeptViews::default(), made: None, _subs: subs });
+            let find = gpui_component::input::SearchPanel::new(DocFind(editor.downgrade()), window, cx);
+            self.doc_canvas = Some(DocCanvas { path, editor, held: source.clone(), states: HashMap::new(), kept: KeptViews::default(), made: None, find, _subs: subs });
         }
         let canvas = self.doc_canvas.as_mut()?;
         if changed && canvas.held != source {
@@ -115,6 +170,26 @@ impl Workbench {
         });
         self.doc_pieces(cx);
         Some(editor)
+    }
+
+    /// ⌘F (⌥⌘F with `replace`) with the keyboard in a file written in as
+    /// it reads: the raw editor's find card, on what the file reads as,
+    /// the selection's words in its field. False when the file is not
+    /// written in this way, and the find is someone else's.
+    pub(crate) fn doc_find_open(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((editor, find)) = self.doc_canvas.as_ref().filter(|c| self.doc_editable() && self.file_view.as_ref().is_some_and(|v| v.path == c.path)).map(|c| (c.editor.clone(), c.find.clone())) else { return false };
+        let query = editor.update(cx, |e, _| e.begin_find());
+        find.update(cx, |f, cx| f.open(query, replace, window, cx));
+        true
+    }
+
+    /// The rendered editor's find card, under the pane's head where the
+    /// raw editor's stands, drawn while it is open or closing. It goes
+    /// with the editor when the file is turned to as written or another
+    /// shows (`sync_file_editor`).
+    pub(crate) fn doc_find_card(&self, path: &Path, leaving: bool, cx: &App) -> Option<AnyElement> {
+        let canvas = self.doc_canvas.as_ref().filter(|c| !leaving && c.path == path && self.doc_editable())?;
+        canvas.find.read(cx).shown().then(|| canvas.find.clone().into_any_element())
     }
 
     /// What was typed goes into the file's editor: the stretch that

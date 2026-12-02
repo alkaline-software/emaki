@@ -110,6 +110,234 @@ impl Map {
     }
 }
 
+/// How a find reads its query, as the raw editor's find does (the
+/// vendored `SearchMatcher`): whatever the case unless asked, whole words
+/// by the characters around a match, and the query a regular expression
+/// or the words as typed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FindOptions {
+    pub case_insensitive: bool,
+    pub whole_word: bool,
+    pub regex: bool,
+}
+
+impl Default for FindOptions {
+    fn default() -> Self {
+        Self { case_insensitive: true, whole_word: false, regex: false }
+    }
+}
+
+/// A file's text as it reads: its bytes with the ones it does not draw
+/// taken out (a span's marks, a heading's hashes, a fence, a tag), and
+/// where each stretch of what is left came from.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Reading {
+    pub text: String,
+    /// (start in `text`, start in the source, length), in order.
+    runs: Vec<(usize, usize, usize)>,
+}
+
+impl Reading {
+    /// `source` with `hidden` taken out. The ranges may overlap, come in
+    /// any order and reach past the end; each end is held to a character's
+    /// start.
+    pub fn new(source: &str, hidden: &[Range<usize>]) -> Self {
+        let held = |at: usize| (0..=at.min(source.len())).rev().find(|n| source.is_char_boundary(*n)).unwrap_or(0);
+        let mut hidden: Vec<Range<usize>> = hidden.iter().map(|r| held(r.start)..held(r.end)).filter(|r| r.start < r.end).collect();
+        hidden.sort_by_key(|r| r.start);
+        let mut out = Self::default();
+        let mut at = 0;
+        for r in hidden.iter().chain(std::iter::once(&(source.len()..source.len()))) {
+            if r.start > at {
+                out.runs.push((out.text.len(), at, r.start - at));
+                out.text.push_str(&source[at..r.start]);
+            }
+            at = at.max(r.end);
+        }
+        out
+    }
+
+    /// The byte of the source the letter at `at` of the reading is.
+    fn source_of(&self, at: usize) -> Option<usize> {
+        let run = self.runs[..self.runs.partition_point(|r| r.0 <= at)].last()?;
+        (at < run.0 + run.2).then(|| run.1 + (at - run.0))
+    }
+
+    /// A stretch of the reading in the source: from its first letter to
+    /// the end of its last, the bytes hidden between them inside it.
+    pub fn to_source(&self, read: Range<usize>) -> Option<Range<usize>> {
+        if read.is_empty() {
+            return None;
+        }
+        let start = self.source_of(read.start)?;
+        let last = self.text[..read.end].chars().next_back()?;
+        let end = self.source_of(read.end - last.len_utf8())? + last.len_utf8();
+        Some(start..end)
+    }
+
+    /// The bytes hidden inside a stretch of the source, in order.
+    pub fn hidden_in(&self, source: Range<usize>) -> Vec<Range<usize>> {
+        let mut out = Vec::new();
+        let mut at = source.start;
+        for &(_, s, len) in &self.runs {
+            if at >= source.end {
+                break;
+            }
+            if s + len <= at {
+                continue;
+            }
+            if s > at {
+                out.push(at..s.min(source.end));
+            }
+            at = at.max(s + len);
+        }
+        if at < source.end {
+            out.push(at..source.end);
+        }
+        out
+    }
+}
+
+/// A match: where it stands in the file's text, and in what it reads as.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Found {
+    pub source: Range<usize>,
+    pub read: Range<usize>,
+}
+
+/// A query read with its options, ready to find in a reading.
+#[derive(Clone, Debug)]
+pub struct Finder {
+    query: Option<regex::Regex>,
+    options: FindOptions,
+    invalid: bool,
+}
+
+impl Finder {
+    pub fn new(query: &str, options: FindOptions) -> Self {
+        let pattern = if options.regex { query.to_string() } else { regex::escape(query) };
+        let built = (!query.is_empty()).then(|| regex::RegexBuilder::new(&pattern).case_insensitive(options.case_insensitive).multi_line(true).build());
+        Self { invalid: matches!(built, Some(Err(_))), query: built.and_then(Result::ok), options }
+    }
+
+    /// The query is a regular expression that does not parse.
+    pub fn invalid(&self) -> bool {
+        self.invalid
+    }
+
+    /// Every place the query is in what the text reads as, in order, and
+    /// where each stands in the text. A match is never empty, and with
+    /// whole words a letter, digit or underscore read just before or after
+    /// it leaves it out, as in the raw editor.
+    pub fn find(&self, reading: &Reading) -> Vec<Found> {
+        let Some(query) = &self.query else { return Vec::new() };
+        let text = &reading.text;
+        let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+        query
+            .find_iter(text)
+            .map(|m| m.range())
+            .filter(|r| !r.is_empty() && (!self.options.whole_word || (!word(text[..r.start].chars().next_back()) && !word(text[r.end..].chars().next()))))
+            .filter_map(|read| Some(Found { source: reading.to_source(read.clone())?, read }))
+            .collect()
+    }
+
+    /// What replaces a match: `with` as written, or for a regular
+    /// expression with `$1` and `${name}` filled from the match.
+    pub fn replacement(&self, reading: &Reading, found: &Found, with: &str) -> String {
+        let Some(query) = self.query.as_ref().filter(|_| self.options.regex) else { return with.to_string() };
+        match query.captures_at(&reading.text, found.read.start).filter(|c| c.get(0).is_some_and(|m| m.range() == found.read)) {
+            Some(caps) => {
+                let mut out = String::new();
+                caps.expand(with, &mut out);
+                out
+            }
+            None => with.to_string(),
+        }
+    }
+}
+
+/// The changes that write `with` over a match, as byte ranges of the text
+/// and what goes in each. A match inside a span's words (`bold` in
+/// `**bold**`, a link's words) is one change and the marks stay. A match
+/// that takes a span's words whole and reaches past them takes the span,
+/// marks and all (`spans` are each span's open and close marks), so no
+/// mark is left without its partner. Any other mark the match crosses
+/// stays where it is: the new words go in place of the match's first run
+/// of letters, and its other runs go.
+pub fn replace_edits(reading: &Reading, spans: &[(Range<usize>, Range<usize>)], found: &Found, with: &str) -> Vec<(Range<usize>, String)> {
+    let (mut a, mut b) = (found.source.start, found.source.end);
+    let mut gone: Vec<Range<usize>> = Vec::new();
+    loop {
+        let mut grew = false;
+        for (open, close) in spans {
+            if open.end >= close.start || gone.contains(open) {
+                continue;
+            }
+            let covers = a <= open.end && close.start <= b;
+            let past = a < open.start || b > close.end;
+            if covers && past {
+                (a, b) = (a.min(open.start), b.max(close.end));
+                gone.push(open.clone());
+                gone.push(close.clone());
+                grew = true;
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    // The hidden bytes inside that stay: those of no span taken whole.
+    let mut kept: Vec<Range<usize>> = Vec::new();
+    for h in reading.hidden_in(a..b) {
+        let mut at = h.start;
+        let mut cuts: Vec<&Range<usize>> = gone.iter().filter(|g| g.start < h.end && h.start < g.end).collect();
+        cuts.sort_by_key(|g| g.start);
+        for g in cuts {
+            if g.start > at {
+                kept.push(at..g.start);
+            }
+            at = at.max(g.end);
+        }
+        if at < h.end {
+            kept.push(at..h.end);
+        }
+    }
+    let mut out = Vec::new();
+    let mut at = a;
+    let mut first = true;
+    for k in kept.iter().chain(std::iter::once(&(b..b))) {
+        let words = at..k.start.max(at);
+        if first {
+            out.push((words, with.to_string()));
+            first = false;
+        } else if !words.is_empty() {
+            out.push((words, String::new()));
+        }
+        at = at.max(k.end);
+    }
+    out
+}
+
+/// The tags and comments of a line of HTML, which it does not read as.
+pub fn html_marks(line: &str) -> Vec<Range<usize>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(lt) = line[i..].find('<').map(|n| n + i) {
+        let rest = &line[lt..];
+        let end = if rest.starts_with("<!--") {
+            rest.find("-->").map_or(line.len(), |e| lt + e + 3)
+        } else if rest[1..].starts_with(|c: char| c.is_ascii_alphabetic() || c == '/' || c == '!') {
+            rest.find('>').map_or(line.len(), |e| lt + e + 1)
+        } else {
+            i = lt + 1;
+            continue;
+        };
+        out.push(lt..end);
+        i = end;
+    }
+    out
+}
+
 /// Where a press on drawn words falls in the markdown they were drawn
 /// from: `run` is a run of words as the view drew them, `at` the byte of
 /// it under the pointer, and `raw` the block's markdown. The drawn words
@@ -285,6 +513,126 @@ mod tests {
         assert_eq!(locate(raw, run, at), raw.rfind("and").unwrap());
         assert_eq!(locate(raw, run, run.len()), raw.len());
         assert_eq!(locate("## Title", "Title", 0), 3);
+    }
+
+    /// The marks of `**`, `*` and `[..](..)` spans in a line, as the
+    /// editor reads them: each span's open and close.
+    fn marks(text: &str) -> Vec<(Range<usize>, Range<usize>)> {
+        let mut out = Vec::new();
+        for (open, close) in [("**", "**"), ("~~", "~~")] {
+            let mut from = 0;
+            while let Some(a) = text[from..].find(open).map(|n| n + from) {
+                let Some(b) = text[a + open.len()..].find(close).map(|n| n + a + open.len()) else { break };
+                out.push((a..a + open.len(), b..b + close.len()));
+                from = b + close.len();
+            }
+        }
+        let mut from = 0;
+        while let Some(a) = text[from..].find('[').map(|n| n + from) {
+            let Some(mid) = text[a..].find("](").map(|n| n + a) else { break };
+            let end = text[mid..].find(')').map_or(text.len(), |n| n + mid + 1);
+            out.push((a..a + 1, mid..end));
+            from = end;
+        }
+        out
+    }
+
+    fn read(text: &str) -> (Reading, Vec<(Range<usize>, Range<usize>)>) {
+        let spans = marks(text);
+        let hidden: Vec<Range<usize>> = spans.iter().flat_map(|(o, c)| [o.clone(), c.clone()]).collect();
+        (Reading::new(text, &hidden), spans)
+    }
+
+    fn find<'a>(text: &'a str, query: &str, options: FindOptions) -> Vec<&'a str> {
+        let (reading, _) = read(text);
+        Finder::new(query, options).find(&reading).into_iter().map(|f| &text[f.source]).collect()
+    }
+
+    fn replace(text: &str, query: &str, with: &str, nth: usize) -> String {
+        let (reading, spans) = read(text);
+        let found = Finder::new(query, FindOptions::default()).find(&reading).remove(nth);
+        let mut out = text.to_string();
+        for (r, w) in replace_edits(&reading, &spans, &found, with).into_iter().rev() {
+            out.replace_range(r, &w);
+        }
+        out
+    }
+
+    #[test]
+    fn a_find_reads_the_words_and_not_the_marks() {
+        let text = "Some **bold** words and a [link](https://bold.example) here.";
+        let (reading, _) = read(text);
+        assert_eq!(reading.text, "Some bold words and a link here.");
+        // Inside bold, and inside a link's words: the words alone.
+        assert_eq!(find(text, "bold", FindOptions::default()), vec!["bold"]);
+        assert_eq!(find(text, "link", FindOptions::default()), vec!["link"]);
+        // The address is not read, so it is not found.
+        assert!(find(text, "example", FindOptions::default()).is_empty());
+        assert!(find(text, "**", FindOptions::default()).is_empty());
+        // Across a hidden mark: from the first letter to the last.
+        assert_eq!(find(text, "some bold", FindOptions::default()), vec!["Some **bold"]);
+        assert_eq!(find(text, "bold words", FindOptions::default()), vec!["bold** words"]);
+    }
+
+    #[test]
+    fn a_find_takes_case_and_words_as_the_raw_editor_does() {
+        let text = "Cat **cat**alog CAT cat_x É é";
+        let o = |case_insensitive, whole_word, regex| FindOptions { case_insensitive, whole_word, regex };
+        assert_eq!(find(text, "cat", o(true, false, false)).len(), 4);
+        assert_eq!(find(text, "cat", o(false, false, false)), vec!["cat", "cat"]);
+        // "catalog" reads whole past its marks, so "cat" in it is no word.
+        assert_eq!(find(text, "cat", o(true, true, false)), vec!["Cat", "CAT"]);
+        assert_eq!(find(text, "é", o(true, false, false)).len(), 2);
+        assert_eq!(find(text, "c.t", o(false, false, true)), vec!["cat", "cat"]);
+        assert!(Finder::new("c(", o(true, false, true)).invalid());
+        assert!(!Finder::new("c(", o(true, false, false)).invalid());
+        assert!(find(text, "", FindOptions::default()).is_empty());
+        // A regular expression that matches nothing finds no empty matches.
+        assert!(find("abc", "x*", o(true, false, true)).is_empty());
+    }
+
+    #[test]
+    fn a_regular_expression_fills_its_groups() {
+        let text = "a **cat** sat";
+        let (reading, _) = read(text);
+        let finder = Finder::new("(c)at", FindOptions { regex: true, ..Default::default() });
+        let found = finder.find(&reading);
+        assert_eq!(finder.replacement(&reading, &found[0], "[$1]"), "[c]");
+    }
+
+    #[test]
+    fn a_replace_keeps_the_marks_around_its_words() {
+        assert_eq!(replace("Some **bold** words", "bold", "strong", 0), "Some **strong** words");
+        assert_eq!(replace("a [link](https://x.example) b", "link", "page", 0), "a [page](https://x.example) b");
+        assert_eq!(replace("Some **bold** words", "old", "OLD", 0), "Some **bOLD** words");
+        // A span taken whole with more goes with its marks.
+        assert_eq!(replace("Some **bold** words", "some bold", "One", 0), "One words");
+        assert_eq!(replace("Some **bold** words", "bold words", "x", 0), "Some x");
+        assert_eq!(replace("go [here](https://x.example) now", "here now", "there", 0), "go there");
+        // A span the match only begins in keeps its marks and the rest of its words.
+        assert_eq!(replace("Some **bold text** here", "some bold", "One", 0), "One** text** here");
+        // Plain words, and the second of two.
+        assert_eq!(replace("one two one", "one", "1", 1), "one two 1");
+    }
+
+    #[test]
+    fn a_reading_maps_its_bytes_to_the_text() {
+        let text = "## 標題 **粗**";
+        let reading = Reading::new(text, &[0..3, 10..12, 15..17]);
+        assert_eq!(reading.text, "標題 粗");
+        let at = reading.text.find('粗').unwrap();
+        assert_eq!(&text[reading.to_source(at..at + 3).unwrap()], "粗");
+        assert_eq!(reading.hidden_in(0..text.len()), vec![0..3, 10..12, 15..17]);
+        assert_eq!(reading.hidden_in(3..15), vec![10..12]);
+        assert!(reading.to_source(0..0).is_none());
+    }
+
+    #[test]
+    fn html_reads_as_its_words() {
+        let line = r#"<p align="center"><b>Pingfan</b> 1 < 2 <!-- note --></p>"#;
+        let marks = html_marks(line);
+        let reading = Reading::new(line, &marks);
+        assert_eq!(reading.text, "Pingfan 1 < 2 ");
     }
 
     #[test]

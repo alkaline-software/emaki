@@ -2086,7 +2086,16 @@ mod tests {
         let first = copier(dir.path()).expect("the first takes the copy");
         assert!(copier(dir.path()).is_none(), "a second is refused while the first holds it");
         drop(first);
-        assert!(copier(dir.path()).is_some(), "the second takes over once the first lets go");
+        // A child process started by another test in that moment holds
+        // the lock until it has begun its program: the second takes it
+        // a moment later, as the link's next tick does.
+        let until = Instant::now() + Duration::from_secs(2);
+        let mut second = copier(dir.path());
+        while second.is_none() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(10));
+            second = copier(dir.path());
+        }
+        assert!(second.is_some(), "the second takes over once the first lets go");
     }
 
     #[test]

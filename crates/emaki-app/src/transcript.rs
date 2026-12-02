@@ -607,8 +607,12 @@ impl Workbench {
         }
 
         // A shell command's round is the command and what it printed,
-        // both under the bubble: the agent said nothing.
-        if rnd.source == Source::Shell {
+        // both under the bubble. What the agent did after it, a turn it
+        // took up from there or one a background task's end began, is in
+        // the same round and drawn under them as any reply is: drawn as
+        // the command alone, the agent's words were in the terminal only.
+        let after_shell = (rnd.source == Source::Shell).then(|| rnd.items.iter().position(|it| matches!(it, Item::Tool(c) if c.id.starts_with("shell-"))).map_or(0, |p| p + 1));
+        if after_shell.is_some_and(|from| from >= rnd.items.len()) {
             return h_flex().w_full().justify_center().child(column).into_any_element();
         }
         // The agent's items, on the left. Consecutive tool calls (thoughts
@@ -616,7 +620,7 @@ impl Workbench {
         // more: the trace is kept, the page is not buried in it.
         let mut body = v_flex().w_full().gap(px(8.));
         let mut any = false;
-        let mut jx = 0;
+        let mut jx = after_shell.unwrap_or(0);
         let n = rnd.items.len();
         // A mode changed since the last turn is in no row yet: Claude Code
         // writes it with the next prompt. Said here, in the last round,

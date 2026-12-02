@@ -349,7 +349,7 @@ pub(crate) const CHECK_WORD_AFTER: Duration = Duration::from_millis(1200);
 /// arrives; how long after a wheel the reader is taken to have stopped;
 /// and how long the "New messages" pill takes to come and go.
 const NEAR_END: Pixels = px(160.);
-const SCROLL_REST: Duration = Duration::from_millis(500);
+pub(crate) const SCROLL_REST: Duration = Duration::from_millis(500);
 const UNREAD_ANIM: Duration = Duration::from_millis(180);
 
 /// How much a conversation holds, for telling that it grew: its rounds,
@@ -2355,6 +2355,9 @@ pub struct Workbench {
     /// seam, whether the pointer is near it, since when, and how much of it
     /// showed then (`margin_hover`).
     pub(crate) conv_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Where the conversation's scrolled area is drawn, whose right edge
+    /// its scroll bar stands at (`margin_hover`).
+    pub(crate) list_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// Where the composer's top was last drawn, and so how far up from
     /// the pane's foot the seams in its margins end.
     pub(crate) composer_top: Rc<Cell<Pixels>>,
@@ -2720,7 +2723,10 @@ pub struct Workbench {
     pub(crate) pdf_hits: Vec<(usize, usize)>,
     pub(crate) pdf_hit: usize,
     /// When the wheel last moved the conversation.
-    content_wheel_at: Option<Instant>,
+    pub(crate) content_wheel_at: Option<Instant>,
+    /// The conversation's scroll bar is held: pressed and not yet let go
+    /// (`bar_press`), and no seam shows meanwhile.
+    pub(crate) bar_held: bool,
     /// The "New messages" pill: whether it showed at the last draw, and
     /// its coming or going (which, since when, a count).
     unread_was: bool,
@@ -4804,6 +4810,7 @@ impl Workbench {
             outline_anim: None,
             outline_w: ui.outline_w.map(px).unwrap_or(crate::panels::OUTLINE_W),
             conv_bounds: Rc::new(Cell::new(Bounds::default())),
+            list_bounds: Rc::new(Cell::new(Bounds::default())),
             composer_top: Rc::new(Cell::new(px(0.))),
             seam_foot: 180.,
             margin_edges: [-1.; 3],
@@ -4976,6 +4983,7 @@ impl Workbench {
             pdf_hits: Vec::new(),
             pdf_hit: 0,
             content_wheel_at: None,
+            bar_held: false,
             unread_was: false,
             unread_anim: None,
             unread_go: None,
@@ -10480,6 +10488,7 @@ impl Workbench {
         // A wheel in the conversation ends a move the outline began.
         if owner == Pane::Content {
             self.content_wheel_at = Some(Instant::now());
+            self.seams_show([false, false], cx);
             self.outline_pick_end = None;
             if self.outline_gliding {
                 self.outline_glide += 1;
@@ -12157,6 +12166,14 @@ impl Workbench {
         matches!(self.card_for(r).column, Column::Working | Column::Planning)
     }
 
+    /// Whether a session's mark turns: its agent at work, or a command or
+    /// an agent it left running in the background still running, as its
+    /// dot is blue for either. Turning for the turn alone, the mark stood
+    /// still for as long as only the background worked.
+    fn mark_turns(&self, r: &SessionRef) -> bool {
+        self.is_working(r) || self.background_running(r)
+    }
+
     /// The color a live session's dot takes, or none when nothing is behind it.
     pub(crate) fn live_color(&self, r: &SessionRef, cx: &App) -> Option<Hsla> {
         self.dot_of(r).map(|col| self.column_color(col, cx))
@@ -12519,7 +12536,7 @@ impl Workbench {
                     // A pinned project is dragged onto another pinned
                     // one to take its place.
                     .when(is_pinned, |d| {
-                        let (dragged, ghost, onto) = (p.clone(), p.clone(), p.clone());
+                        let (dragged, ghost, onto) = (p.clone(), self.label(entry_base(&p)), p.clone());
                         d.on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.side_press_pin = true)).on_drag(DragPin(dragged), move |_, _, _, cx| cx.new(|_| TabGhost(ghost.clone()))).on_drag_move::<DragPin>(cx.listener(move |this, e: &DragMoveEvent<DragPin>, _, cx| {
                             let project = e.drag(cx).0.clone();
                             if project != onto && e.bounds.contains(&e.event.position) {
@@ -12672,7 +12689,7 @@ impl Workbench {
                 let (at_rows, at_key, more_key) = (self.side_sess_at.clone(), key.clone(), key.clone());
                 let active = page == Page::Session && self.selected.as_deref() == Some(key.as_str());
                 let dot = self.live_color(&r, cx);
-                let working = self.is_working(&r);
+                let working = self.mark_turns(&r);
                 let glyph_color = if dot.is_some() { agent_color(r.agent, &theme) } else { theme.muted_foreground.opacity(0.75) };
                 let menu_key = key.clone();
                 let (born, after) = (self.side_born.borrow().contains_key(&key), key.clone());
@@ -14165,10 +14182,13 @@ impl Workbench {
     /// The name a project is shown by. A project is its folder's name
     /// (`paths::project_base`), and the registry's own name tells two of
     /// one name apart (`emaki-e00272`), which is no name for a person.
-    /// So the one whose folder is there takes the plain name, and one
-    /// whose folder is gone is "-old" beside it, the newest first. Only
-    /// the name shown changes: the registry's stays the project's key,
-    /// which the archive and `ui.json` go by.
+    /// So projects of one name whose folders are there take as many of
+    /// the folders they are in as tell them apart
+    /// (`paths::distinct_names`): `fruit/apple`, `fav/apple`. One whose
+    /// folder is gone is "-old" beside them, the newest first. Only the
+    /// name shown changes: the registry's stays the project's key, which
+    /// the archive and `ui.json` go by, and everything that shows a
+    /// project's name, a drag's too, shows this one (`label`).
     fn relabel(&mut self) {
         let mut order: Vec<(String, String)> = Vec::new();
         for r in &self.refs {
@@ -14190,18 +14210,22 @@ impl Workbench {
         let mut labels: HashMap<String, String> = HashMap::new();
         for ((_, base), list) in groups {
             let gone = |ix: usize| self.folders.gone.contains(&order[ix].1);
-            let live = list.iter().filter(|ix| !gone(**ix)).count();
-            let mut olds = 0;
-            for &ix in &list {
-                let name = if gone(ix) && live > 0 {
-                    olds += 1;
-                    Some(if olds == 1 { format!("{base}-old") } else { format!("{base}-old-{olds}") })
-                } else if (!gone(ix) && live == 1) || (gone(ix) && list.len() == 1) {
-                    Some(base.clone())
+            let (live, away): (Vec<usize>, Vec<usize>) = list.iter().partition(|ix| !gone(**ix));
+            let named = |ixs: &[usize]| -> Vec<String> {
+                if ixs.len() == 1 {
+                    vec![base.clone()]
                 } else {
-                    None
-                };
-                if let Some(name) = name.filter(|n| *n != order[ix].0) {
+                    emaki_core::paths::distinct_names(&ixs.iter().map(|&ix| order[ix].1.as_str()).collect::<Vec<_>>())
+                }
+            };
+            let mut names: Vec<(usize, String)> = live.iter().copied().zip(named(&live)).collect();
+            if live.is_empty() {
+                names.extend(away.iter().copied().zip(named(&away)));
+            } else {
+                names.extend(away.iter().enumerate().map(|(n, &ix)| (ix, if n == 0 { format!("{base}-old") } else { format!("{base}-old-{}", n + 1) })));
+            }
+            for (ix, name) in names {
+                if name != order[ix].0 {
                     labels.insert(order[ix].0.clone(), name);
                 }
             }
@@ -15121,7 +15145,7 @@ impl Workbench {
             // The pill is moved by its handle, which says whose it is. The
             // page tab's stands still and wears its page's mark.
             let name = project.clone();
-            let ghost = project.clone();
+            let ghost = self.label(&project);
             let handle = if project == PAGE_TAB {
                 // The pages' pill wears a mark of its own where a folder's
                 // has the folder, and is moved by it as any pill is.
@@ -15187,7 +15211,7 @@ impl Workbench {
             // still its agent's: the key says whose.
             let agent = r.as_ref().map(|r| r.agent).or_else(|| key.split_once(':').and_then(|(a, _)| AgentId::parse(a))).unwrap_or(AgentId::ClaudeCode);
             let unnamed = r.as_ref().is_some_and(|r| self.unnamed(r));
-            let working = r.as_ref().map(|r| self.is_working(r)).unwrap_or(false);
+            let working = r.as_ref().map(|r| self.mark_turns(r)).unwrap_or(false);
             let active = self.page == Page::Session && self.selected.as_deref() == Some(key.as_str());
             let dragged = self.drag_tab.as_deref() == Some(key.as_str());
             let open_key = key.clone();
@@ -16300,7 +16324,7 @@ impl Workbench {
                     let key = key_of(&r);
                     let card = self.card_for(&r);
                     let dot = self.live_color(&r, cx);
-                    let working = self.is_working(&r);
+                    let working = self.mark_turns(&r);
                     let glyph_color = if dot.is_some() { agent_color(r.agent, &theme) } else { theme.muted_foreground.opacity(0.75) };
                     let menu_key = key.clone();
                     let session_box = pick_box(format!("s-{key}"), state_of(std::slice::from_ref(&key)), &theme);
@@ -16836,6 +16860,10 @@ impl Workbench {
             .when_some(chat_font, |d, f| d.faced(f, cx))
             .child(gpui_base::ElementExt::text_selection_region(div().size_full().child(list_view), SELECT_CONVERSATION))
             .child(canvas(move |_, window, cx| kept.keep(window, cx), move |_, _, window, cx| marks.paint(window, cx)).absolute().size_0())
+            .child({
+                let at = self.list_bounds.clone();
+                canvas(move |b, _, _| at.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+            })
             // What is cut says so: the conversation fades into the page
             // at an edge with more past it, by the list's own offset.
             .children([true, false].map(|top| {
@@ -21630,6 +21658,18 @@ impl Render for Workbench {
                         window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
                                 let _ = hover.update(cx, |w, cx| w.margin_hover(e.position, cx));
+                            }
+                        });
+                        // The conversation's scroll bar held and let go.
+                        let (held, let_go) = (this.clone(), this.clone());
+                        window.on_mouse_event(move |e: &MouseDownEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                                let _ = held.update(cx, |w, cx| w.bar_press(e.position, cx));
+                            }
+                        });
+                        window.on_mouse_event(move |e: &MouseUpEvent, phase, _, cx| {
+                            if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                                let _ = let_go.update(cx, |w, cx| w.bar_release(e.position, cx));
                             }
                         });
                         let (mover, lifter) = (this.clone(), this.clone());

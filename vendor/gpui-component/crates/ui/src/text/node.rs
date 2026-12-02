@@ -2571,123 +2571,54 @@ impl BlockNode {
                 spread,
                 checked,
                 ..
-            } => v_flex()
-                .id(("li", options.ix))
-                .w_full()
-                .min_w_0()
-                .when(*spread, |this| this.child(div()))
-                .children({
-                    let mut items: Vec<Div> = Vec::with_capacity(children.len());
-                    // An item with nothing in it draws no row; the
-                    // caller's field stands in one, its mark before it
-                    // (`edit.rs`). (Emaki addition.)
-                    if children.is_empty() {
-                        if let Some(slot) = node_cx.edit.as_ref().filter(|slot| !slot.after && item.span() == Some(slot.span)) {
-                            let field = (slot.render)(window, cx);
-                            items.push(Self::render_list_item_row(field, ix, options, *checked, cx));
-                        }
+            } => {
+                // An item is its mark and one column of all it holds, so
+                // every block in it (a paragraph after the first, a block
+                // of code, a quote, a table, a picture, a list) stands at
+                // the item's words, as GitHub sets it, however wide the
+                // mark ("1." or "10."). Upstream drew each block after the
+                // first a fixed step in from the list's edge, short of the
+                // words. A gap stands between blocks, but none over a list
+                // nested under the item's words. (Emaki addition.)
+                let mut column: Vec<AnyElement> = Vec::with_capacity(children.len());
+                // An item with nothing in it draws no row; the caller's
+                // field stands in one, its mark before it (`edit.rs`).
+                // (Emaki addition.)
+                if children.is_empty() {
+                    if let Some(slot) = node_cx.edit.as_ref().filter(|slot| !slot.after && item.span() == Some(slot.span)) {
+                        column.push((slot.render)(window, cx));
                     }
-
-                    for (child_ix, child) in children.iter().enumerate() {
-                        match child {
-                            BlockNode::Paragraph { .. } => {
-                                let last_not_list = child_ix > 0
-                                    && !matches!(children[child_ix - 1], BlockNode::List { .. });
-
-                                let text = child.render_block(
-                                    NodeRenderOptions {
-                                        depth: options.depth + 1,
-                                        todo: checked.is_some(),
-                                        is_last: true,
-                                        ..options
-                                    },
-                                    node_cx,
-                                    window,
-                                    cx,
-                                );
-
-                                // Continuation paragraph — stack vertically below
-                                // the previous row, indented to align with the text
-                                // column (past bullet/number prefix).
-                                if last_not_list {
-                                    if let Some(preceding_row) = items.pop() {
-                                        items.push(
-                                            v_flex().child(preceding_row).child(
-                                                div()
-                                                    .w_full()
-                                                    .pl(rems(1.))
-                                                    .overflow_hidden()
-                                                    .child(text),
-                                            ),
-                                        );
-                                        continue;
-                                    }
-                                }
-
-                                items.push(Self::render_list_item_row(
-                                    text, ix, options, *checked, cx,
-                                ));
-                            }
-                            BlockNode::List { .. } => {
-                                items.push(div().ml(rems(1.)).child(child.render_block(
-                                    NodeRenderOptions {
-                                        depth: options.depth + 1,
-                                        todo: checked.is_some(),
-                                        is_last: true,
-                                        ..options
-                                    },
-                                    node_cx,
-                                    window,
-                                    cx,
-                                )));
-                            }
-                            BlockNode::Root { .. }
-                            | BlockNode::Div { .. }
-                            | BlockNode::Heading { .. }
-                            | BlockNode::Blockquote { .. }
-                            | BlockNode::CodeBlock(_)
-                            | BlockNode::Custom(_)
-                            | BlockNode::Table(_)
-                            | BlockNode::HorizontalRule { .. } => {
-                                let block = child.render_block(
-                                    NodeRenderOptions {
-                                        depth: options.depth + 1,
-                                        todo: checked.is_some(),
-                                        is_last: true,
-                                        ..options
-                                    },
-                                    node_cx,
-                                    window,
-                                    cx,
-                                );
-
-                                if child_ix == 0 {
-                                    items.push(Self::render_list_item_row(
-                                        block, ix, options, *checked, cx,
-                                    ));
-                                } else {
-                                    // Indent continuation blocks to align with a
-                                    // nested sub-list (`ml(rems(1.))`) and with
-                                    // continuation paragraphs.
-                                    items.push(
-                                        div()
-                                            .w_full()
-                                            .min_w_0()
-                                            .pl(rems(1.))
-                                            .overflow_hidden()
-                                            .child(block),
-                                    );
-                                }
-                            }
-                            BlockNode::ListItem { .. }
-                            | BlockNode::Break { .. }
-                            | BlockNode::Definition { .. }
-                            | BlockNode::Unknown => {}
-                        }
+                }
+                let last = children.len().saturating_sub(1);
+                for (child_ix, child) in children.iter().enumerate() {
+                    if matches!(child, BlockNode::ListItem { .. } | BlockNode::Break { .. } | BlockNode::Definition { .. } | BlockNode::Unknown) {
+                        continue;
                     }
-                    items
-                })
-                .into_any_element(),
+                    let list_under = matches!(children.get(child_ix + 1), Some(BlockNode::List { .. }));
+                    column.push(child.render_block(
+                        NodeRenderOptions {
+                            depth: options.depth + 1,
+                            todo: checked.is_some(),
+                            is_last: child_ix == last || list_under,
+                            ..options
+                        },
+                        node_cx,
+                        window,
+                        cx,
+                    ));
+                }
+                let row = (!column.is_empty()).then(|| {
+                    let content = v_flex().w_full().min_w_0().children(column).into_any_element();
+                    Self::render_list_item_row(content, ix, options, *checked, cx)
+                });
+                v_flex()
+                    .id(("li", options.ix))
+                    .w_full()
+                    .min_w_0()
+                    .when(*spread, |this| this.child(div()))
+                    .children(row)
+                    .into_any_element()
+            }
             _ => div().into_any_element(),
         }
     }

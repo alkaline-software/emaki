@@ -18,6 +18,7 @@ pub enum State {
     Untracked,
     Added,
     Renamed,
+    Copied,
     Deleted,
     StagedDeleted,
     TypeChanged,
@@ -35,6 +36,7 @@ impl State {
             State::Untracked => "U",
             State::Added => "A",
             State::Renamed => "R",
+            State::Copied => "C",
             State::Deleted | State::StagedDeleted => "D",
             State::TypeChanged => "T",
             State::Modified | State::StagedModified => "M",
@@ -51,7 +53,7 @@ impl State {
             State::Conflict => 0,
             State::Untracked => 1,
             State::Added => 2,
-            State::Renamed => 3,
+            State::Renamed | State::Copied => 3,
             State::Deleted => 4,
             State::StagedDeleted => 5,
             State::TypeChanged | State::Modified => 6,
@@ -77,6 +79,8 @@ pub struct Status {
     whole: HashMap<PathBuf, State>,
     /// Every folder with a change somewhere under it.
     holding: HashMap<PathBuf, State>,
+    /// Where a file renamed or copied came from, by its path now.
+    from: HashMap<PathBuf, PathBuf>,
     /// Something in the repository is not committed, here or outside
     /// the folder asked about: what a change of branch has to ask of.
     pub dirty: bool,
@@ -336,13 +340,20 @@ pub enum Discarded {
 /// (`hash-object -w`), where it stays until git next prunes: nothing
 /// shows it, and it can still be had back by hand. A file the commit
 /// does not have is only unstaged, and left for the caller to trash.
-pub fn discard(dir: &Path, path: &Path) -> Result<Discarded, String> {
+/// A rename (`from`, the path it was renamed from) is taken back whole,
+/// as GitHub Desktop takes back its one row: the old file is put back as
+/// the commit has it, and the new one is a file the commit does not
+/// have. A copy's source was not changed: it is not named.
+pub fn discard(dir: &Path, path: &Path, from: Option<&Path>) -> Result<Discarded, String> {
     let rel = path.strip_prefix(dir).unwrap_or(path).to_string_lossy().replace('\\', "/");
     let file = path.to_string_lossy().to_string();
     let run = |args: &[&str]| -> Result<(), String> {
-        let out = at(dir).args(args).output().map_err(|e| e.to_string())?;
+        let out = at(dir).args(args).env("GIT_LITERAL_PATHSPECS", "1").output().map_err(|e| e.to_string())?;
         if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
     };
+    if let Some(old) = from {
+        run(&["restore", "--source=HEAD", "--staged", "--worktree", "--", &old.to_string_lossy()])?;
+    }
     if git(dir, &["cat-file", "-e", &format!("HEAD:./{rel}")]).is_none() {
         run(&["rm", "--cached", "-q", "--ignore-unmatch", "--", &file])?;
         return Ok(Discarded::New);
@@ -415,31 +426,62 @@ pub fn status(dir: &Path) -> Option<Status> {
     }
     // Every untracked file by itself, as VS Code asks for them, so the
     // count of changes is the count of files; an ignored folder stays
-    // one entry, or `target/` would be listed file by file.
-    let out = git(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--", "."])?;
-    let mut status = parse(top, &String::from_utf8_lossy(&out));
+    // one entry, or `target/` would be listed file by file. Renames are
+    // asked for whatever the person's `status.renames` says, as GitHub
+    // Desktop asks.
+    let out = git(dir, &["status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignored=matching", "--find-renames", "--", "."])?;
+    let mut list = entries(&String::from_utf8_lossy(&out));
+    pair_moves(dir, top, &out, &mut list);
+    let mut status = build(top, list);
     status.dirty = status.changed_count() > 0 || (!prefix.is_empty() && dirty(dir));
     Some(status)
 }
 
-/// `git status --porcelain=v1 -z` as states, under the repository's top.
-pub fn parse(top: &Path, porcelain: &str) -> Status {
-    let mut st = Status::default();
+/// One entry of `git status --porcelain=v1 -z`: its two letters, its
+/// path from the repository's top (a folder's ends in `/`), and for a
+/// rename or a copy the path it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Entry {
+    x: u8,
+    y: u8,
+    path: String,
+    from: Option<String>,
+}
+
+fn entries(porcelain: &str) -> Vec<Entry> {
+    let mut out = Vec::new();
     let mut parts = porcelain.split('\0');
     while let Some(entry) = parts.next() {
-        if entry.len() < 4 {
+        if entry.len() < 4 || !entry.is_char_boundary(2) || !entry.is_char_boundary(3) {
             continue;
         }
         let (xy, path) = (entry[..2].as_bytes(), &entry[3..]);
         let (x, y) = (xy[0], xy[1]);
-        // A rename or a copy is followed by the path it came from.
-        if x == b'R' || x == b'C' {
-            parts.next();
-        }
+        // A rename or a copy, staged or in the work tree, is followed by
+        // the path it came from.
+        let moved = matches!(x, b'R' | b'C') || matches!(y, b'R' | b'C');
+        let from = if moved { parts.next().map(str::to_string) } else { None };
+        out.push(Entry { x, y, path: path.to_string(), from });
+    }
+    out
+}
+
+/// `git status --porcelain=v1 -z` as states, under the repository's top.
+pub fn parse(top: &Path, porcelain: &str) -> Status {
+    build(top, entries(porcelain))
+}
+
+fn build(top: &Path, list: Vec<Entry>) -> Status {
+    let mut st = Status::default();
+    for Entry { x, y, path, from } in list {
         let state = match (x, y) {
             (b'?', b'?') => State::Untracked,
             (b'!', b'!') => State::Ignored,
             (b'D', b'D') | (b'A', b'A') | (b'U', _) | (_, b'U') => State::Conflict,
+            // A rename edited after is still the rename, as GitHub
+            // Desktop lists it: one row, from the old path to the new.
+            (b'R', _) | (_, b'R') => State::Renamed,
+            (b'C', _) | (_, b'C') => State::Copied,
             (_, b'M') => State::Modified,
             (_, b'D') => State::Deleted,
             (_, b'T') => State::TypeChanged,
@@ -448,10 +490,12 @@ pub fn parse(top: &Path, porcelain: &str) -> Status {
             (b'T', _) => State::TypeChanged,
             (b'A', _) => State::Added,
             (b'D', _) => State::StagedDeleted,
-            (b'R', _) | (b'C', _) => State::Renamed,
             _ => continue,
         };
         let abs = top.join(path.trim_end_matches('/'));
+        if let Some(from) = from.filter(|_| matches!(state, State::Renamed | State::Copied)) {
+            st.from.insert(abs.clone(), top.join(from));
+        }
         if path.ends_with('/') {
             st.whole.insert(abs.clone(), state);
         } else {
@@ -473,6 +517,125 @@ pub fn parse(top: &Path, porcelain: &str) -> Status {
         }
     }
     st
+}
+
+/// The most new files a search for moves sets against the files gone.
+const MOVES_MOST: usize = 1000;
+/// How long a search for moves is kept for a status that reads the same.
+const MOVES_KEPT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// A file moved in the work tree and not through git (`mv`, a rename in
+/// a file manager or an editor) is to git a file gone and a new one it
+/// does not track. GitHub Desktop shows the two as one rename, and so
+/// does this: the files gone and the new ones are set against each
+/// other as git sets a rename (`--find-renames`, half the lines the
+/// same), in a spare copy of the index with the new files in it as
+/// intent-to-add (`add -N`), where git's status pairs them in the work
+/// tree's column. The person's index is never written, and no file's
+/// bytes go into git. A pair found takes the two entries' place as one
+/// rename in the work tree.
+fn pair_moves(dir: &Path, top: &Path, porcelain: &[u8], list: &mut Vec<Entry>) {
+    let gone: Vec<String> = list.iter().filter(|e| e.x == b' ' && e.y == b'D').map(|e| e.path.clone()).collect();
+    let new: Vec<String> = list.iter().filter(|e| e.x == b'?' && !e.path.ends_with('/')).map(|e| e.path.clone()).collect();
+    if gone.is_empty() || new.is_empty() || new.len() > MOVES_MOST {
+        return;
+    }
+    // Kept for a status that reads the same, with the new files' sizes
+    // and times where they are on this computer's disk: the clock reads
+    // git every few seconds.
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    porcelain.hash(&mut h);
+    for p in &new {
+        if let Ok(m) = std::fs::metadata(top.join(p)) {
+            (m.len(), m.modified().ok()).hash(&mut h);
+        }
+    }
+    let key = h.finish();
+    type Kept = HashMap<PathBuf, (u64, std::time::Instant, Vec<(String, String)>)>;
+    static KEPT: std::sync::Mutex<Option<Kept>> = std::sync::Mutex::new(None);
+    let kept = KEPT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(dir).filter(|(k, at, _)| *k == key && at.elapsed() < MOVES_KEPT).map(|(_, _, pairs)| pairs.clone());
+    let pairs = match kept {
+        Some(pairs) => pairs,
+        None => {
+            let found = SpareIndex::new(dir, &new.iter().map(|p| top.join(p)).collect::<Vec<_>>())
+                .and_then(|spare| spare.git().args(["status", "--porcelain=v1", "-z", "--untracked-files=no", "--find-renames", "--", "."]).output().ok())
+                .filter(|o| o.status.success())
+                .map(|o| entries(&String::from_utf8_lossy(&o.stdout)))
+                .unwrap_or_default();
+            let pairs: Vec<(String, String)> = found.into_iter().filter(|e| e.y == b'R' && new.contains(&e.path)).filter_map(|e| e.from.filter(|f| gone.contains(f)).map(|f| (e.path, f))).collect();
+            KEPT.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(dir.to_path_buf(), (key, std::time::Instant::now(), pairs.clone()));
+            pairs
+        }
+    };
+    for (new, old) in pairs {
+        list.retain(|e| !(e.path == old && e.x == b' ' && e.y == b'D'));
+        if let Some(e) = list.iter_mut().find(|e| e.path == new && e.x == b'?') {
+            *e = Entry { x: b' ', y: b'R', path: new, from: Some(old) };
+        }
+    }
+}
+
+/// A copy of a repository's index for one question, beside it in the
+/// git folder, with files git does not track in it as intent-to-add, so
+/// that a status or a diff of the copy sets them against what git has.
+/// Git writes its index by a rename, so the copy is of one version or
+/// the next, and only the copy is written: the person's index and its
+/// lock are never touched, as the clock's reading of git must not hold
+/// the lock an agent's `git add` needs. Gone when dropped.
+struct SpareIndex {
+    dir: PathBuf,
+    path: String,
+}
+
+impl SpareIndex {
+    fn new(dir: &Path, add: &[PathBuf]) -> Option<SpareIndex> {
+        static N: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let name = format!("emaki-index-{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+        let said = git(dir, &["rev-parse", "--path-format=absolute", "--git-path", "index", "--git-path", &name])?;
+        let said = String::from_utf8_lossy(&said);
+        let mut lines = said.lines();
+        let (index, path) = (lines.next()?.to_string(), lines.next()?.to_string());
+        let copied = match crate::remote_files::place_of(dir) {
+            Some((id, there)) => crate::remote::agent_command(&crate::remote::folder(&id, &there), "cp", &[index, path.clone()], &[], false).ok().and_then(|mut c| c.output().ok()).is_some_and(|o| o.status.success()),
+            None => std::fs::copy(&index, &path).is_ok(),
+        };
+        // Dropped from here on, so a copy made is taken away.
+        let spare = SpareIndex { dir: dir.to_path_buf(), path };
+        if !copied {
+            return None;
+        }
+        if !add.is_empty() {
+            let out = spare.git().args(["add", "-N", "--"]).args(add).output().ok()?;
+            if !out.status.success() {
+                return None;
+            }
+        }
+        Some(spare)
+    }
+
+    /// Git in the folder, on the copy. A path is a path, whatever is in
+    /// its name.
+    fn git(&self) -> Git {
+        at(&self.dir).env("GIT_INDEX_FILE", &self.path).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_LITERAL_PATHSPECS", "1")
+    }
+}
+
+impl Drop for SpareIndex {
+    fn drop(&mut self) {
+        let lock = format!("{}.lock", self.path);
+        match crate::remote_files::place_of(&self.dir) {
+            Some((id, there)) => {
+                if let Ok(mut c) = crate::remote::agent_command(&crate::remote::folder(&id, &there), "rm", &["-f".to_string(), self.path.clone(), lock], &[], false) {
+                    let _ = c.output();
+                }
+            }
+            None => {
+                let _ = std::fs::remove_file(&self.path);
+                let _ = std::fs::remove_file(&lock);
+            }
+        }
+    }
 }
 
 impl Status {
@@ -502,15 +665,25 @@ impl Status {
     }
 
     /// Every file with a change, by path: what a commit would be asked
-    /// about. Nothing ignored.
+    /// about. Nothing ignored. A rename or a copy is one entry, at its
+    /// new path (`from` names the old). Git asked for every untracked
+    /// file names a folder whole only when it is a repository of its
+    /// own, which a commit takes in as a submodule: it is listed too.
     pub fn changed(&self) -> Vec<(PathBuf, State)> {
-        let mut out: Vec<(PathBuf, State)> = self.files.iter().filter(|(_, s)| **s != State::Ignored).map(|(p, s)| (p.clone(), *s)).collect();
+        let whole = self.whole.iter().filter(|(_, s)| **s == State::Untracked);
+        let mut out: Vec<(PathBuf, State)> = self.files.iter().filter(|(_, s)| **s != State::Ignored).chain(whole).map(|(p, s)| (p.clone(), *s)).collect();
         out.sort();
         out
     }
 
     pub fn changed_count(&self) -> usize {
-        self.files.values().filter(|s| **s != State::Ignored).count()
+        self.files.values().filter(|s| **s != State::Ignored).count() + self.whole.values().filter(|s| **s == State::Untracked).count()
+    }
+
+    /// Where the file at `path` was renamed or copied from: the path the
+    /// last commit has it at.
+    pub fn from(&self, path: &Path) -> Option<&Path> {
+        self.from.get(path).map(PathBuf::as_path)
     }
 
     /// Another repository's states with these, for a folder that holds
@@ -519,6 +692,7 @@ impl Status {
     pub fn merge(&mut self, other: Status) {
         self.files.extend(other.files);
         self.whole.extend(other.whole);
+        self.from.extend(other.from);
         for (dir, state) in other.holding {
             let held = self.holding.entry(dir).or_insert(state);
             if state.rank() < held.rank() {
@@ -1028,12 +1202,19 @@ pub fn commit(dir: &Path, summary: &str, description: &str, paths: Option<&[Path
         return Err("a commit needs a summary".to_string());
     }
     let named: Vec<String> = paths.unwrap_or_default().iter().map(|p| p.to_string_lossy().to_string()).collect();
+    // A file with a conflict is resolved by what it holds, and adding it
+    // tells git it is: one that still has git's markers in it would be
+    // committed with them, so nothing is, as GitHub Desktop has it.
+    let open: Vec<String> = unmerged(dir).into_iter().filter(|f| named.is_empty() || named.iter().any(|n| Path::new(n).ends_with(f))).filter(|f| top(dir).is_some_and(|t| has_markers(&t.join(f)))).collect();
+    if !open.is_empty() {
+        return Err(format!("{} still has conflict markers", name_some(&open)));
+    }
     let mut add = vec!["add", "-A", "--"];
     if named.is_empty() {
         add.push(".");
     }
     add.extend(named.iter().map(String::as_str));
-    act(dir, &add)?;
+    act_literal(dir, &add)?;
     let mut args = vec!["commit", "--quiet", "-m", summary];
     let description = description.trim();
     if !description.is_empty() {
@@ -1043,7 +1224,39 @@ pub fn commit(dir: &Path, summary: &str, description: &str, paths: Option<&[Path
         args.extend(["--only", "--"]);
         args.extend(named.iter().map(String::as_str));
     }
-    act(dir, &args)
+    act_literal(dir, &args)
+}
+
+/// `act`, with every path named taken as it is spelled: a file called
+/// `a[1].txt` or `*.md` is that file, not a pattern.
+fn act_literal(dir: &Path, args: &[&str]) -> Result<(), String> {
+    let out = at(dir).args(args).env("GIT_LITERAL_PATHSPECS", "1").output().map_err(|e| format!("git did not run: {e}"))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(why_of(&String::from_utf8_lossy(&out.stderr)))
+}
+
+/// Whether a file still has a conflict's markers in it: a line that
+/// opens one and a line that closes it.
+pub fn has_markers(file: &Path) -> bool {
+    let Ok(bytes) = std::fs::read(file) else { return false };
+    let text = String::from_utf8_lossy(&bytes);
+    let mut opened = false;
+    for line in text.lines() {
+        if line.starts_with("<<<<<<< ") || line == "<<<<<<<" {
+            opened = true;
+        } else if opened && (line.starts_with(">>>>>>> ") || line == ">>>>>>>") {
+            return true;
+        }
+    }
+    false
+}
+
+/// How many conflicts a file still has: the markers that open one.
+pub fn conflicts_in(file: &Path) -> usize {
+    let Ok(bytes) = std::fs::read(file) else { return 0 };
+    String::from_utf8_lossy(&bytes).lines().filter(|l| l.starts_with("<<<<<<< ") || *l == "<<<<<<<").count()
 }
 
 /// A commit as the history lists it.
@@ -1091,44 +1304,63 @@ pub fn log(dir: &Path, most: usize) -> Vec<Commit> {
         .collect()
 }
 
-/// The files a commit changed, by their paths from the repository's
-/// top, against its first parent (so a merge shows what it brought in).
-pub fn commit_files(dir: &Path, sha: &str) -> Vec<(String, State)> {
-    let Some(out) = git(dir, &["diff-tree", "-r", "--root", "--no-commit-id", "--name-status", "-m", "--first-parent", sha]) else { return Vec::new() };
-    String::from_utf8_lossy(&out)
-        .lines()
-        .filter_map(|l| {
-            let mut f = l.split('\t');
-            let state = match f.next()?.chars().next()? {
-                'A' => State::Added,
-                'D' => State::Deleted,
-                'R' | 'C' => State::Renamed,
-                'T' => State::TypeChanged,
-                _ => State::Modified,
-            };
-            // A rename names the old path and then the new one.
-            Some((f.last()?.to_string(), state))
-        })
-        .collect()
+/// A file a commit changed, by its path from the repository's top: how,
+/// and for a rename or a copy the path it came from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CommitFile {
+    pub path: String,
+    pub state: State,
+    pub from: Option<String>,
+}
+
+/// The files a commit changed, against its first parent (so a merge
+/// shows what it brought in). A rename is one file, from its old path
+/// to its new, and so is a copy, as GitHub Desktop's history lists them.
+pub fn commit_files(dir: &Path, sha: &str) -> Vec<CommitFile> {
+    let Some(out) = git(dir, &["diff-tree", "-r", "--root", "--no-commit-id", "--name-status", "-z", "-M", "-C", "-m", "--first-parent", sha]) else { return Vec::new() };
+    let out = String::from_utf8_lossy(&out);
+    let mut parts = out.split('\0').filter(|p| !p.is_empty());
+    let mut files = Vec::new();
+    while let Some(how) = parts.next() {
+        let Some(path) = parts.next() else { break };
+        let (state, from) = match how.chars().next() {
+            Some('A') => (State::Added, None),
+            Some('D') => (State::Deleted, None),
+            // A rename or a copy names the old path and then the new one.
+            Some(c @ ('R' | 'C')) => {
+                let Some(new) = parts.next() else { break };
+                files.push(CommitFile { path: new.to_string(), state: if c == 'R' { State::Renamed } else { State::Copied }, from: Some(path.to_string()) });
+                continue;
+            }
+            Some('T') => (State::TypeChanged, None),
+            _ => (State::Modified, None),
+        };
+        files.push(CommitFile { path: path.to_string(), state, from });
+    }
+    files
 }
 
 /// One file's lines as a commit changed them, or a picture's two sides.
 pub fn commit_diff(dir: &Path, sha: &str, path: &str) -> Diff {
-    commit_diff_in(dir, sha, path, false)
+    commit_diff_in(dir, sha, path, None, Lines::default())
 }
 
-/// `commit_diff`, with `whole` every line of the file around the changes
-/// (`whole_view`), as a comparison expanded shows it.
-pub fn commit_diff_in(dir: &Path, sha: &str, path: &str, whole: bool) -> Diff {
+/// `commit_diff` for a file renamed or copied from `from`, with `how`
+/// many lines: every line of the file around the changes (`whole_view`),
+/// as a comparison expanded shows it, and all of a long one.
+pub fn commit_diff_in(dir: &Path, sha: &str, path: &str, from: Option<&str>, how: Lines) -> Diff {
     if is_picture(Path::new(path)) {
         // Before is the first parent's, none for a first commit.
-        let (before, after) = (blob(dir, &format!("{sha}^:{path}")), blob(dir, &format!("{sha}:{path}")));
+        let (before, after) = (blob(dir, &format!("{sha}^:{}", from.unwrap_or(path))), blob(dir, &format!("{sha}:{path}")));
         return Diff { binary: true, pictures: Some(Pictures { before, after }), ..Default::default() };
     }
-    let context: &[&str] = if whole { &[WHOLE_CONTEXT] } else { &[] };
-    let out = at(dir).args(["show", "--no-color", "--no-ext-diff", "--first-parent", "--format="]).args(context).args([sha, "--", &format!(":/{path}")]).env("GIT_OPTIONAL_LOCKS", "0").output().ok().filter(|o| o.status.success());
-    let d = out.map(|o| parse_diff(&String::from_utf8_lossy(&o.stdout))).unwrap_or_default();
-    if whole { whole_view(d) } else { d }
+    let context: &[&str] = if how.whole { &[WHOLE_CONTEXT] } else { &[] };
+    // Both paths of a rename, so git sets one against the other.
+    let mut paths = vec![format!(":(top,literal){path}")];
+    paths.extend(from.map(|f| format!(":(top,literal){f}")));
+    let out = at(dir).args(["show", "--no-color", "--no-ext-diff", "--first-parent", "--format=", "-M", "-C", "--find-copies-harder"]).args(context).args([sha, "--"]).args(&paths).env("GIT_OPTIONAL_LOCKS", "0").output().ok().filter(|o| o.status.success());
+    let d = out.map(|o| parse_diff_upto(&String::from_utf8_lossy(&o.stdout), how.most())).unwrap_or_default();
+    if how.whole { whole_view(d) } else { d }
 }
 
 /// The context that takes in every line of a file: git counts it in
@@ -1503,9 +1735,40 @@ pub fn valid_name(name: &str) -> bool {
 }
 
 /// The most lines of a comparison that are kept, and the most of a file
-/// with no earlier version that is read.
+/// with no earlier version that is read; then the same when all of a
+/// long one is asked for, past which a comparison is too long to set out.
 const DIFF_LINES: usize = 5000;
 const DIFF_BYTES: usize = 400_000;
+const DIFF_ALL_LINES: usize = 200_000;
+const DIFF_ALL_BYTES: usize = 40_000_000;
+
+/// How much of a comparison is read: `whole`, every line of the file
+/// around the changes; `all`, past the length a comparison is cut at.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Lines {
+    pub whole: bool,
+    pub all: bool,
+}
+
+impl Lines {
+    fn most(self) -> usize {
+        if self.all { DIFF_ALL_LINES } else { DIFF_LINES }
+    }
+
+    fn bytes(self) -> usize {
+        if self.all { DIFF_ALL_BYTES } else { DIFF_BYTES }
+    }
+}
+
+/// A submodule's change: the commit it was at and the one it is at
+/// (either none where it was added or taken out), and whether its own
+/// files have changes it has not committed.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Submodule {
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub dirty: bool,
+}
 
 /// A line of a comparison, set side by side: what was on the left, what
 /// is on the right, each with its number in its own file.
@@ -1535,6 +1798,18 @@ pub struct Diff {
     /// For a row with a line on both sides, by its place in `rows`: the
     /// bytes of the left line taken out and of the right one put in.
     pub words: std::collections::BTreeMap<usize, [Vec<Range<usize>>; 2]>,
+    /// The file's mode before and after, as git writes them (`100644`,
+    /// `100755`, `120000` for a symbolic link), where it changed.
+    pub modes: Option<[String; 2]>,
+    /// Every line changed is the same but for how it ends: the endings
+    /// before and after, `LF` or `CRLF`.
+    pub endings: Option<[&'static str; 2]>,
+    /// Every line changed is the same but for its spaces and tabs.
+    pub whitespace: bool,
+    /// A submodule's commit, in place of lines.
+    pub submodule: Option<Submodule>,
+    /// Of a file with a conflict, how many it still has.
+    pub conflicts: Option<usize>,
 }
 
 /// A picture as the last commit had it and as it is now, or as a commit
@@ -1567,45 +1842,93 @@ fn blob(dir: &Path, spec: &str) -> Option<std::sync::Arc<[u8]>> {
 /// What `path` holds now against what the last commit has. A file git
 /// does not track yet is all new lines.
 pub fn diff(dir: &Path, path: &Path, state: State) -> Diff {
-    diff_in(dir, path, state, false)
+    diff_in(dir, path, state, None, Lines::default())
 }
 
-/// `diff`, with `whole` every line of the file around the changes, as a
-/// comparison expanded shows it.
-pub fn diff_in(dir: &Path, path: &Path, state: State, whole: bool) -> Diff {
+/// `diff` of a file renamed or copied from `from`, set against the old
+/// file as the last commit has it, and with `how` many lines: every line
+/// of the file around the changes, as a comparison expanded shows it,
+/// and all of a long one.
+pub fn diff_in(dir: &Path, path: &Path, state: State, from: Option<&Path>, how: Lines) -> Diff {
+    let from = from.filter(|_| matches!(state, State::Renamed | State::Copied));
     if is_picture(path) {
         // The last commit's copy, else the one staged before the first
-        // commit; and the file as it is, unless it has gone.
-        let rel = path.strip_prefix(dir).unwrap_or(path).to_string_lossy().replace('\\', "/");
+        // commit; and the file as it is, unless it has gone. A picture
+        // renamed was at its old path.
+        let was = from.unwrap_or(path);
+        let rel = was.strip_prefix(dir).unwrap_or(was).to_string_lossy().replace('\\', "/");
         let before = if state == State::Untracked { None } else { blob(dir, &format!("HEAD:./{rel}")).or_else(|| blob(dir, &format!(":./{rel}"))) };
         let after = std::fs::read(path).ok().filter(|b| b.len() <= PICTURE_BYTES).map(Into::into);
         return Diff { binary: true, pictures: Some(Pictures { before, after }), ..Default::default() };
     }
-    if state == State::Untracked {
-        return whole_file(path);
+    // A folder git names whole is a repository of its own, which a
+    // commit takes in as a submodule at the commit it is at.
+    if state == State::Untracked && path.is_dir() {
+        return Diff { submodule: Some(Submodule { from: None, to: line(path, &["rev-parse", "HEAD"]), dirty: false }), ..Default::default() };
     }
-    let context: &[&str] = if whole { &[WHOLE_CONTEXT] } else { &[] };
-    let run = |base: &[&str]| at(dir).args(["diff", "--no-color", "--no-ext-diff"]).args(context).args(base).arg("--").arg(path).env("GIT_OPTIONAL_LOCKS", "0").output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).to_string());
-    // Before the first commit there is no HEAD to compare with, and
-    // what is staged is all there is.
-    let d = match run(&["HEAD"]).or_else(|| run(&["--cached"])) {
-        Some(text) => parse_diff(&text),
-        None => Diff::default(),
+    if state == State::Untracked {
+        return whole_file(path, how);
+    }
+    let context: &[&str] = if how.whole { &[WHOLE_CONTEXT] } else { &[] };
+    let mut d = match from {
+        Some(from) => moved_diff(dir, path, from, context, how),
+        None => {
+            let run = |base: &[&str]| at(dir).args(["diff", "--no-color", "--no-ext-diff"]).args(context).args(base).arg("--").arg(path).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_LITERAL_PATHSPECS", "1").output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).to_string());
+            // Before the first commit there is no HEAD to compare with,
+            // and what is staged is all there is.
+            match run(&["HEAD"]).or_else(|| run(&["--cached"])) {
+                Some(text) => parse_diff_upto(&text, how.most()),
+                None => Diff::default(),
+            }
+        }
     };
-    if whole { whole_view(d) } else { d }
+    if state == State::Conflict {
+        d.conflicts = Some(conflicts_in(path));
+    }
+    if how.whole { whole_view(d) } else { d }
 }
 
-fn whole_file(path: &Path) -> Diff {
+/// A rename's or a copy's lines: the old path as the last commit has it
+/// against the new one as it is, both named to git so it sets one
+/// against the other, and only the lines that changed show. A rename
+/// git has staged is in the index; one made in the work tree is not,
+/// and git is asked again on a spare copy of the index with the new file
+/// in it as intent-to-add, as the status found it.
+fn moved_diff(dir: &Path, path: &Path, from: &Path, context: &[&str], how: Lines) -> Diff {
+    let ask = |g: Git| g.args(["diff", "--no-color", "--no-ext-diff", "-M", "-C", "--find-copies-harder"]).args(context).args(["HEAD", "--"]).arg(from).arg(path).output().ok().filter(|o| o.status.success()).map(|o| String::from_utf8_lossy(&o.stdout).to_string());
+    let paired = |text: &String| text.lines().any(|l| l.starts_with("rename from ") || l.starts_with("copy from "));
+    let text = ask(at(dir).env("GIT_OPTIONAL_LOCKS", "0").env("GIT_LITERAL_PATHSPECS", "1")).filter(paired).or_else(|| SpareIndex::new(dir, &[path.to_path_buf()]).and_then(|spare| ask(spare.git())));
+    text.map(|t| parse_diff_upto(&moved_only(&t), how.most())).unwrap_or_default()
+}
+
+/// Of a comparison of a rename's or a copy's two paths, the part that is
+/// the rename or the copy: a copy's source is still there, and its own
+/// changes are a row of their own.
+fn moved_only(text: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for line in text.split_inclusive('\n') {
+        if line.starts_with("diff --git ") || parts.is_empty() {
+            parts.push(String::new());
+        }
+        if let Some(last) = parts.last_mut() {
+            last.push_str(line);
+        }
+    }
+    let moved: Vec<&String> = parts.iter().filter(|p| p.lines().any(|l| l.starts_with("rename from ") || l.starts_with("copy from "))).collect();
+    if moved.is_empty() { text.to_string() } else { moved.into_iter().map(String::as_str).collect() }
+}
+
+fn whole_file(path: &Path, how: Lines) -> Diff {
     let Ok(bytes) = std::fs::read(path) else { return Diff::default() };
-    let cut = bytes.len() > DIFF_BYTES;
-    let head = &bytes[..bytes.len().min(DIFF_BYTES)];
+    let cut = bytes.len() > how.bytes();
+    let head = &bytes[..bytes.len().min(how.bytes())];
     if head.contains(&0) {
         return Diff { binary: true, ..Default::default() };
     }
     let text = String::from_utf8_lossy(head);
     let mut d = Diff { cut, ..Default::default() };
     for (ix, line) in text.lines().enumerate() {
-        if ix >= DIFF_LINES {
+        if ix >= how.most() {
             d.cut = true;
             break;
         }
@@ -1623,15 +1946,32 @@ fn clean(line: &str) -> String {
 /// `git diff` for one file as rows. Lines taken out and the lines put
 /// in after them sit side by side, the first with the first.
 pub fn parse_diff(text: &str) -> Diff {
+    parse_diff_upto(text, DIFF_LINES)
+}
+
+/// `parse_diff`, keeping at most `most` rows. A file whose kind changed
+/// (a file made a symbolic link) is two comparisons in one, each with
+/// its own head, read one after the other.
+pub fn parse_diff_upto(text: &str, most: usize) -> Diff {
     let mut d = Diff::default();
     let (mut old, mut new) = (0u32, 0u32);
     let mut inside = false;
     // The removed lines of the run being read, and where its rows began.
     let mut pending: Vec<usize> = Vec::new();
-    for line in text.lines() {
-        if d.rows.len() >= DIFF_LINES {
+    // Whether each side of each row ended in a carriage return, which
+    // the row's words no longer show.
+    let mut cr: Vec<[Option<bool>; 2]> = Vec::new();
+    let (mut old_mode, mut new_mode, mut gitlink) = (None::<String>, None::<String>, false);
+    // Lines end at "\n" alone, so a "\r" before it is still there to see.
+    for line in text.split_terminator('\n') {
+        if d.rows.len() >= most {
             d.cut = true;
             break;
+        }
+        if line.starts_with("diff --git ") {
+            inside = false;
+            pending.clear();
+            continue;
         }
         if let Some(rest) = line.strip_prefix("@@ ") {
             let nums = rest.split(" @@").next().unwrap_or("");
@@ -1639,20 +1979,33 @@ pub fn parse_diff(text: &str) -> Diff {
             (old, new) = (start('-'), start('+'));
             inside = true;
             pending.clear();
-            d.rows.push(Row::Hunk(line.to_string()));
+            d.rows.push(Row::Hunk(line.trim_end_matches('\r').to_string()));
+            cr.push([None, None]);
             continue;
         }
         if !inside {
+            let line = line.trim_end_matches('\r');
             if line.starts_with("Binary files ") || line.starts_with("GIT binary patch") {
                 d.binary = true;
+            } else if let Some(m) = line.strip_prefix("old mode ").or_else(|| line.strip_prefix("deleted file mode ")) {
+                old_mode = Some(m.to_string());
+            } else if let Some(m) = line.strip_prefix("new mode ").or_else(|| line.strip_prefix("new file mode ")) {
+                new_mode = Some(m.to_string());
+            } else if line.starts_with("index ") && line.ends_with(" 160000") {
+                gitlink = true;
             }
             continue;
         }
-        let (mark, body) = line.split_at(line.len().min(1));
+        let ends_cr = line.ends_with('\r');
+        let (mark, body) = match line.chars().next() {
+            Some(c) => line.split_at(c.len_utf8()),
+            None => ("", ""),
+        };
         match mark {
             "-" => {
                 pending.push(d.rows.len());
                 d.rows.push(Row::Changed { left: Some((old, clean(body))), right: None });
+                cr.push([Some(ends_cr), None]);
                 old += 1;
                 d.removed += 1;
             }
@@ -1664,8 +2017,12 @@ pub fn parse_diff(text: &str) -> Diff {
                         if let Row::Changed { right, .. } = &mut d.rows[at] {
                             *right = Some(put);
                         }
+                        cr[at][1] = Some(ends_cr);
                     }
-                    None => d.rows.push(Row::Changed { left: None, right: Some(put) }),
+                    None => {
+                        d.rows.push(Row::Changed { left: None, right: Some(put) });
+                        cr.push([None, Some(ends_cr)]);
+                    }
                 }
                 new += 1;
                 d.added += 1;
@@ -1675,10 +2032,45 @@ pub fn parse_diff(text: &str) -> Diff {
             _ => {
                 pending.clear();
                 d.rows.push(Row::Same { old, new, text: clean(body) });
+                cr.push([None, None]);
                 old += 1;
                 new += 1;
             }
         }
+    }
+    if let (Some(a), Some(b)) = (&old_mode, &new_mode) {
+        if a != b {
+            d.modes = Some([a.clone(), b.clone()]);
+        }
+    }
+    let changed: Vec<(usize, Option<&str>, Option<&str>)> = d.rows.iter().enumerate().filter_map(|(ix, r)| match r {
+        Row::Changed { left, right } => Some((ix, left.as_ref().map(|(_, t)| t.as_str()), right.as_ref().map(|(_, t)| t.as_str()))),
+        _ => None,
+    }).collect();
+    // A submodule's lines are only the commit it is at: "Subproject
+    // commit <sha>", with "-dirty" after it when its own files changed.
+    let commit_of = |t: &str| t.strip_prefix("Subproject commit ").map(str::to_string);
+    if !changed.is_empty() && (gitlink || new_mode.as_deref() == Some("160000") || old_mode.as_deref() == Some("160000")) && changed.iter().all(|(_, l, r)| l.is_none_or(|t| t.starts_with("Subproject commit ")) && r.is_none_or(|t| t.starts_with("Subproject commit "))) {
+        let from = changed.iter().find_map(|(_, l, _)| l.and_then(commit_of)).map(|s| s.trim_end_matches("-dirty").to_string());
+        let to = changed.iter().find_map(|(_, _, r)| r.and_then(commit_of));
+        let dirty = to.as_ref().is_some_and(|t| t.ends_with("-dirty"));
+        d.submodule = Some(Submodule { from, to: to.map(|t| t.trim_end_matches("-dirty").to_string()), dirty });
+    } else if !changed.is_empty() {
+        // Every line the same but for how it ends, the same way each.
+        let ends: Vec<(Option<bool>, Option<bool>)> = changed.iter().map(|(ix, _, _)| (cr[*ix][0], cr[*ix][1])).collect();
+        let same_words = changed.iter().all(|(_, l, r)| l.is_some() && l == r);
+        if same_words && ends.windows(2).all(|w| w[0] == w[1]) {
+            if let (Some(a), Some(b)) = ends[0] {
+                let name = |crlf: bool| if crlf { "CRLF" } else { "LF" };
+                if a != b {
+                    d.endings = Some([name(a), name(b)]);
+                }
+            }
+        }
+        // Or the same but for spaces and tabs, a line put in or taken
+        // out by itself being only spaces.
+        let bare = |t: Option<&str>| t.unwrap_or("").chars().filter(|c| !c.is_whitespace()).collect::<String>();
+        d.whitespace = d.endings.is_none() && changed.iter().all(|(_, l, r)| bare(*l) == bare(*r));
     }
     // As GitHub Desktop marks them: only in a run of changed lines with as
     // many taken out as put in, every row of it a pair.

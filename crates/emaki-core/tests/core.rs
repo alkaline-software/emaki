@@ -2743,6 +2743,195 @@ fn git_marks_files_and_the_folders_that_hold_them() {
     assert_eq!(at("/r/new.txt"), Some(State::Renamed));
     assert_eq!(at("/r/old.txt"), Some(State::Modified));
     assert_eq!(at("/r/both.txt"), Some(State::Conflict));
+    assert_eq!(st.from(std::path::Path::new("/r/new.txt")), Some(std::path::Path::new("/r/old.txt")));
+    // A rename edited after it was staged is still the rename, and so is
+    // one git pairs in the work tree; a copy is a copy.
+    let st = git::parse(std::path::Path::new("/r"), "RM docs/optimize.md\0docs/performance.md\0 R b.txt\0a.txt\0C  c.txt\0a.txt\0");
+    let at = |p: &str| st.mark(std::path::Path::new(p), false).map(|m| m.state);
+    assert_eq!((at("/r/docs/optimize.md"), at("/r/b.txt"), at("/r/c.txt")), (Some(State::Renamed), Some(State::Renamed), Some(State::Copied)));
+    assert_eq!(st.from(std::path::Path::new("/r/docs/optimize.md")), Some(std::path::Path::new("/r/docs/performance.md")));
+    assert_eq!(st.changed().len(), 3, "one entry a rename");
+}
+
+#[test]
+fn git_changes_list_as_github_desktop_lists_them() {
+    use emaki_core::git::{self, Lines, Row, State};
+    use std::path::Path;
+    let _home = isolated();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let run = |args: &[&str]| {
+        let ok = std::process::Command::new("git").arg("-C").arg(&root).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap();
+        assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+    };
+    let lines = |n: usize, word: &str| (1..=n).map(|i| format!("{word} {i}\n")).collect::<String>();
+    run(&["init", "-q", "-b", "main"]);
+    // `git::commit` runs git as the person has it: a name to commit under
+    // and no signing, in the repository itself, whatever this machine is set to.
+    for (k, v) in [("core.autocrlf", "false"), ("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")] {
+        run(&["config", k, v]);
+    }
+    std::fs::create_dir_all(root.join("docs")).unwrap();
+    std::fs::write(root.join("docs/performance.md"), lines(100, "perf")).unwrap();
+    std::fs::write(root.join("a.txt"), lines(40, "a")).unwrap();
+    std::fs::write(root.join("gone.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(root.join("with space.txt"), "x\n").unwrap();
+    std::fs::write(root.join("naïve 名前.txt"), "x\n").unwrap();
+    std::fs::write(root.join("run.sh"), "echo hi\n").unwrap();
+    std::fs::write(root.join("bin.dat"), b"\x00\x01\x02 bytes").unwrap();
+    std::fs::write(root.join("endings.txt"), "one\ntwo\n").unwrap();
+    std::fs::write(root.join("spaces.txt"), "let a = 1;\n").unwrap();
+    std::fs::write(root.join("kind.txt"), "a file\n").unwrap();
+    std::fs::write(root.join("conflict.txt"), "base\n").unwrap();
+    run(&["add", "."]);
+    run(&["commit", "-q", "-m", "first"]);
+
+    // Renamed through git, then a few words changed: one row, from the
+    // old path, and only the changed line.
+    run(&["mv", "docs/performance.md", "docs/optimize.md"]);
+    std::fs::write(root.join("docs/optimize.md"), lines(100, "perf").replace("perf 3\n", "optimize 3\n")).unwrap();
+    // Renamed in the work tree, not through git, and edited.
+    std::fs::rename(root.join("a.txt"), root.join("b.txt")).unwrap();
+    std::fs::write(root.join("b.txt"), lines(40, "a").replace("a 20\n", "b 20\n")).unwrap();
+    std::fs::remove_file(root.join("gone.txt")).unwrap();
+    std::fs::create_dir_all(root.join("fresh/inner")).unwrap();
+    std::fs::write(root.join("fresh/inner/new.txt"), "new\n").unwrap();
+    std::fs::write(root.join("with space.txt"), "y\n").unwrap();
+    std::fs::write(root.join("naïve 名前.txt"), "y\n").unwrap();
+    std::fs::write(root.join("bin.dat"), b"\x00\x09\x08 other bytes").unwrap();
+    std::fs::write(root.join("endings.txt"), "one\r\ntwo\r\n").unwrap();
+    std::fs::write(root.join("spaces.txt"), "let  a = 1;   \n").unwrap();
+
+    let st = git::status(&root).unwrap();
+    let rel = |p: &Path| p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+    let changed: Vec<(String, State)> = st.changed().iter().map(|(p, s)| (rel(p), *s)).collect();
+    let names: Vec<&str> = changed.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(names, ["b.txt", "bin.dat", "docs/optimize.md", "endings.txt", "fresh/inner/new.txt", "gone.txt", "naïve 名前.txt", "spaces.txt", "with space.txt"], "the old paths are not rows of their own, and a new folder's file is listed by itself");
+    let state = |p: &str| changed.iter().find(|(q, _)| q == p).map(|(_, s)| *s);
+    assert_eq!((state("docs/optimize.md"), state("b.txt"), state("gone.txt"), state("fresh/inner/new.txt")), (Some(State::Renamed), Some(State::Renamed), Some(State::Deleted), Some(State::Untracked)));
+    assert_eq!((state("with space.txt"), state("naïve 名前.txt")), (Some(State::Modified), Some(State::Modified)), "names are as they are, not quoted");
+    assert_eq!(st.from(&root.join("docs/optimize.md")), Some(root.join("docs/performance.md").as_path()));
+    assert_eq!(st.from(&root.join("b.txt")), Some(root.join("a.txt").as_path()));
+    // The person's index is as it was: the work tree's rename is only seen.
+    let said = std::process::Command::new("git").arg("-C").arg(&root).args(["status", "--porcelain=v1"]).output().unwrap();
+    let said = String::from_utf8_lossy(&said.stdout);
+    assert!(said.contains(" D a.txt") && said.contains("?? b.txt"), "{said}");
+    assert!(!std::fs::read_dir(root.join(".git")).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with("emaki-index")), "the spare index is gone");
+
+    // Each rename's lines are only those that changed.
+    let d = git::diff_in(&root, &root.join("docs/optimize.md"), State::Renamed, st.from(&root.join("docs/optimize.md")), Lines::default());
+    assert!(matches!(&d.rows[0], Row::Hunk(h) if h.starts_with("@@ -1,6 +1,6 @@")), "{:?}", d.rows.first());
+    assert_eq!((d.added, d.removed), (1, 1));
+    let d = git::diff_in(&root, &root.join("b.txt"), State::Renamed, st.from(&root.join("b.txt")), Lines::default());
+    assert_eq!((d.added, d.removed), (1, 1), "{:?}", d.rows);
+    // Gone: every line taken out. Spaces and other letters in a name.
+    let d = git::diff(&root, &root.join("gone.txt"), State::Deleted);
+    assert_eq!((d.added, d.removed), (0, 2));
+    let d = git::diff(&root, &root.join("naïve 名前.txt"), State::Modified);
+    assert_eq!(d.rows[1], Row::Changed { left: Some((1, "x".into())), right: Some((1, "y".into())) });
+    assert_eq!(git::diff(&root, &root.join("with space.txt"), State::Modified).added, 1);
+    assert!(git::diff(&root, &root.join("bin.dat"), State::Modified).binary, "a binary file has no lines");
+    let d = git::diff(&root, &root.join("endings.txt"), State::Modified);
+    assert_eq!((d.endings, d.whitespace), (Some(["LF", "CRLF"]), false));
+    let d = git::diff(&root, &root.join("spaces.txt"), State::Modified);
+    assert!(d.whitespace && d.endings.is_none());
+    assert!(!git::diff(&root, &root.join("with space.txt"), State::Modified).whitespace);
+
+    // Committing the work tree's rename takes both paths: the history
+    // then has it as one rename, from the old path.
+    git::commit(&root, "move a", "", Some(&[root.join("b.txt"), root.join("a.txt")])).unwrap();
+    let log = git::log(&root, 1);
+    let files = git::commit_files(&root, &log[0].sha);
+    assert_eq!(files, vec![git::CommitFile { path: "b.txt".into(), state: State::Renamed, from: Some("a.txt".into()) }]);
+    let d = git::commit_diff_in(&root, &log[0].sha, "b.txt", Some("a.txt"), Lines::default());
+    assert_eq!((d.added, d.removed), (1, 1));
+    git::commit(&root, "the rest", "", None).unwrap();
+    let files = git::commit_files(&root, &git::log(&root, 1)[0].sha);
+    assert!(files.contains(&git::CommitFile { path: "docs/optimize.md".into(), state: State::Renamed, from: Some("docs/performance.md".into()) }), "{files:?}");
+
+    // A rename taken back is taken back whole: the old file is back, and
+    // the new one is left for the trash.
+    std::fs::rename(root.join("b.txt"), root.join("c.txt")).unwrap();
+    let st = git::status(&root).unwrap();
+    assert_eq!(st.from(&root.join("c.txt")), Some(root.join("b.txt").as_path()));
+    assert_eq!(git::discard(&root, &root.join("c.txt"), st.from(&root.join("c.txt"))), Ok(git::Discarded::New));
+    assert!(root.join("b.txt").is_file());
+    std::fs::remove_file(root.join("c.txt")).unwrap();
+
+    // A copy, where git is set to find them.
+    run(&["config", "status.renames", "copies"]);
+    std::fs::copy(root.join("b.txt"), root.join("copy.txt")).unwrap();
+    std::fs::write(root.join("b.txt"), lines(40, "a").replace("a 20\n", "b 20\n").replace("a 1\n", "z 1\n")).unwrap();
+    run(&["add", "-A"]);
+    let st = git::status(&root).unwrap();
+    assert_eq!(st.mark(&root.join("copy.txt"), false).map(|m| m.state), Some(State::Copied));
+    assert_eq!(st.from(&root.join("copy.txt")), Some(root.join("b.txt").as_path()));
+    let d = git::diff_in(&root, &root.join("copy.txt"), State::Copied, st.from(&root.join("copy.txt")), Lines::default());
+    assert_eq!((d.added, d.removed, d.rows.len()), (0, 0, 0), "a copy as it was has no lines changed");
+    git::commit(&root, "copy", "", None).unwrap();
+    run(&["config", "status.renames", "true"]);
+
+    // The mode, and the kind: a file made a symbolic link.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(root.join("run.sh"), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let d = git::diff(&root, &root.join("run.sh"), State::Modified);
+        assert_eq!(d.modes, Some(["100644".to_string(), "100755".to_string()]));
+        assert!(d.rows.is_empty());
+        std::fs::remove_file(root.join("kind.txt")).unwrap();
+        std::os::unix::fs::symlink("run.sh", root.join("kind.txt")).unwrap();
+        let st = git::status(&root).unwrap();
+        assert_eq!(st.mark(&root.join("kind.txt"), false).map(|m| m.state), Some(State::TypeChanged));
+        let d = git::diff(&root, &root.join("kind.txt"), State::TypeChanged);
+        assert_eq!(d.modes, Some(["100644".to_string(), "120000".to_string()]));
+        assert_eq!((d.added, d.removed), (1, 1), "{:?}", d.rows);
+        git::commit(&root, "modes", "", None).unwrap();
+    }
+
+    // A repository inside, not yet a submodule: listed, at its commit.
+    std::fs::create_dir_all(root.join("nested")).unwrap();
+    let nested = root.join("nested");
+    let in_nested = |args: &[&str]| assert!(std::process::Command::new("git").arg("-C").arg(&nested).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]).args(args).output().unwrap().status.success());
+    in_nested(&["init", "-q"]);
+    std::fs::write(nested.join("n.txt"), "n").unwrap();
+    in_nested(&["add", "."]);
+    in_nested(&["commit", "-q", "-m", "n"]);
+    let st = git::status(&root).unwrap();
+    assert!(st.changed().iter().any(|(p, s)| *p == nested && *s == State::Untracked));
+    let d = git::diff(&root, &nested, State::Untracked);
+    assert!(d.submodule.as_ref().is_some_and(|s| s.from.is_none() && s.to.as_ref().is_some_and(|t| t.len() == 40)), "{:?}", d.submodule);
+    std::fs::remove_dir_all(&nested).unwrap();
+    // A submodule's lines are its commit.
+    let d = git::parse_diff("diff --git a/sub b/sub\nindex 1111111..2222222 160000\n--- a/sub\n+++ b/sub\n@@ -1 +1 @@\n-Subproject commit 1111111111111111111111111111111111111111\n+Subproject commit 2222222222222222222222222222222222222222-dirty\n");
+    assert_eq!(d.submodule, Some(git::Submodule { from: Some("1".repeat(40)), to: Some("2".repeat(40)), dirty: true }));
+
+    // A long new file is cut, and all of it read when asked.
+    std::fs::write(root.join("long.txt"), lines(6000, "l")).unwrap();
+    let d = git::diff(&root, &root.join("long.txt"), State::Untracked);
+    assert!(d.cut && d.rows.len() == 5000);
+    let d = git::diff_in(&root, &root.join("long.txt"), State::Untracked, None, Lines { whole: false, all: true });
+    assert!(!d.cut && d.rows.len() == 6000);
+    std::fs::remove_file(root.join("long.txt")).unwrap();
+
+    // A conflict: marked, its markers counted, and not committed while
+    // they are in it.
+    run(&["checkout", "-q", "-b", "theirs"]);
+    std::fs::write(root.join("conflict.txt"), "theirs\n").unwrap();
+    run(&["commit", "-q", "-am", "theirs"]);
+    run(&["checkout", "-q", "main"]);
+    std::fs::write(root.join("conflict.txt"), "ours\n").unwrap();
+    run(&["commit", "-q", "-am", "ours"]);
+    let merged = std::process::Command::new("git").arg("-C").arg(&root).args(["-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "theirs"]).output().unwrap();
+    assert!(!merged.status.success());
+    let st = git::status(&root).unwrap();
+    assert_eq!(st.mark(&root.join("conflict.txt"), false).map(|m| m.state), Some(State::Conflict));
+    assert_eq!(git::diff(&root, &root.join("conflict.txt"), State::Conflict).conflicts, Some(1));
+    assert!(git::commit(&root, "merge", "", None).is_err_and(|why| why.contains("conflict.txt")));
+    std::fs::write(root.join("conflict.txt"), "both\n").unwrap();
+    assert_eq!(git::diff(&root, &root.join("conflict.txt"), State::Conflict).conflicts, Some(0));
+    git::commit(&root, "merge", "", None).unwrap();
+    assert!(git::status(&root).unwrap().changed().is_empty());
 }
 
 #[test]
@@ -3025,8 +3214,9 @@ fn git_commits_and_asks_the_remote_about_two_branches() {
     let log = git::log(&work, 10);
     assert_eq!(log.iter().map(|c| c.summary.as_str()).collect::<Vec<_>>(), ["fourth", "theirs", "only the one", "second", "first"]);
     assert_eq!((log[0].body.as_str(), log[0].tags.as_slice(), log[0].local, log[1].local), ("with a body", &["v9".to_string()][..], true, false));
-    assert_eq!(git::commit_files(&work, &log[0].sha), vec![("a.txt".to_string(), State::Modified), ("d.txt".to_string(), State::Added)]);
-    assert_eq!(git::commit_files(&work, &log[4].sha), vec![("a.txt".to_string(), State::Added)], "the first commit's files are all new");
+    let file = |path: &str, state: State| git::CommitFile { path: path.to_string(), state, from: None };
+    assert_eq!(git::commit_files(&work, &log[0].sha), vec![file("a.txt", State::Modified), file("d.txt", State::Added)]);
+    assert_eq!(git::commit_files(&work, &log[4].sha), vec![file("a.txt", State::Added)], "the first commit's files are all new");
     let d = git::commit_diff(&work, &log[0].sha, "a.txt");
     assert_eq!((d.added, d.removed), (1, 1));
     assert_eq!(git::commit_url(&work, "abc"), None, "a folder is no host");
@@ -3775,12 +3965,12 @@ fn discarding_goes_back_to_the_last_commit() {
     fs::write(dir.join("new.txt"), "new\n").unwrap();
     fs::write(dir.join("staged.txt"), "new\n").unwrap();
     run(&["add", "staged.txt"]);
-    assert_eq!(discard(&dir, &dir.join("kept.txt")), Ok(Discarded::Restored));
+    assert_eq!(discard(&dir, &dir.join("kept.txt"), None), Ok(Discarded::Restored));
     assert_eq!(fs::read_to_string(dir.join("kept.txt")).unwrap(), "as committed\n");
-    assert_eq!(discard(&dir, &dir.join("gone.txt")), Ok(Discarded::Restored));
+    assert_eq!(discard(&dir, &dir.join("gone.txt"), None), Ok(Discarded::Restored));
     assert!(dir.join("gone.txt").exists());
-    assert_eq!(discard(&dir, &dir.join("new.txt")), Ok(Discarded::New));
-    assert_eq!(discard(&dir, &dir.join("staged.txt")), Ok(Discarded::New));
+    assert_eq!(discard(&dir, &dir.join("new.txt"), None), Ok(Discarded::New));
+    assert_eq!(discard(&dir, &dir.join("staged.txt"), None), Ok(Discarded::New));
     assert!(dir.join("staged.txt").exists(), "a new file is left for the trash");
     let status = String::from_utf8(std::process::Command::new("git").arg("-C").arg(&dir).args(["status", "--porcelain"]).output().unwrap().stdout).unwrap();
     assert_eq!(status, "?? new.txt\n?? staged.txt\n");
@@ -4841,7 +5031,7 @@ fn a_comparison_expanded_has_every_line() {
     let d = git::diff(&root, &root.join("f.txt"), State::Modified);
     assert!(matches!(d.rows[0], Row::Hunk(_)) && d.rows.len() < 10, "{:?}", d.rows);
     // Expanded, every line and no head, the changed words where they are.
-    let w = git::diff_in(&root, &root.join("f.txt"), State::Modified, true);
+    let w = git::diff_in(&root, &root.join("f.txt"), State::Modified, None, git::Lines { whole: true, all: false });
     assert_eq!(w.rows.len(), 30);
     assert!(!w.rows.iter().any(|r| matches!(r, Row::Hunk(_))));
     assert_eq!(w.rows[0], Row::Same { old: 1, new: 1, text: "line 1".into() });
@@ -4849,7 +5039,7 @@ fn a_comparison_expanded_has_every_line() {
     assert!(w.words.contains_key(&14), "{:?}", w.words);
     git(&["commit", "-q", "-am", "two"]);
     let sha = git::log(&root, 1)[0].sha.clone();
-    assert_eq!(git::commit_diff_in(&root, &sha, "f.txt", true).rows, w.rows);
+    assert_eq!(git::commit_diff_in(&root, &sha, "f.txt", None, git::Lines { whole: true, all: false }).rows, w.rows);
 }
 
 #[test]
@@ -5198,4 +5388,21 @@ fn a_pull_takes_files_already_as_it_brings_them() {
     assert_eq!(git::pull(&work, "main"), Err(git::PullStop::InTheWay(vec!["a.txt".into()])));
     assert_eq!(said(&work, &["rev-parse", "main"]), before);
     assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "mine\n");
+}
+
+#[test]
+fn projects_of_one_name_are_told_apart_by_their_folders() {
+    use emaki_core::paths::distinct_names;
+    assert_eq!(distinct_names(&["/fruit/apple", "/fav/apple"]), ["fruit/apple", "fav/apple"]);
+    assert_eq!(distinct_names(&["/fruit/today/apple", "/fav/today/apple"]), ["fruit/today/apple", "fav/today/apple"]);
+    // Only as far as each needs.
+    assert_eq!(distinct_names(&["/a/fruit/apple", "/b/fruit/apple", "/fav/apple"]), ["a/fruit/apple", "b/fruit/apple", "fav/apple"]);
+    // A folder that holds another keeps the shorter name.
+    let (outer, inner) = ("/Users/me/GitHub/surveydown", "/Users/me/GitHub/surveydown/surveydown");
+    assert_eq!(distinct_names(&[outer, inner]), ["surveydown", "surveydown/surveydown"]);
+    assert_eq!(distinct_names(&[inner, outer]), ["surveydown/surveydown", "surveydown"]);
+    // Two that each hold one of their own.
+    assert_eq!(distinct_names(&["/x/apple", "/y/apple", "/x/apple/apple", "/y/apple/apple"]), ["x/apple", "y/apple", "x/apple/apple", "y/apple/apple"]);
+    // A remote's folder by its path there.
+    assert_eq!(distinct_names(&["ssh://mini/fruit/apple", "ssh://mini/fav/apple"]), ["fruit/apple", "fav/apple"]);
 }

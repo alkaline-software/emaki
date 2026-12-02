@@ -69,6 +69,12 @@ pub struct LineInfo {
     pub list_depth: usize,
     /// Where a task line's words begin, for striking a done task through.
     pub task_done: bool,
+    /// The bytes of the line's indent that belong to the blocks around
+    /// it, as markdown reads them: a list item's, up to the column its
+    /// words start at, and a fence's own indent, which its code is set
+    /// in from. They are never drawn, so a line in an item stands at the
+    /// item's words and a fenced block's every line starts at its edge.
+    pub lead: Range<usize>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -262,6 +268,41 @@ pub(crate) fn plain(text: &str) -> Analysis {
     Analysis { lines, line_spans: vec![Vec::new(); n], line_starts, ..Default::default() }
 }
 
+/// How many columns an indent takes, a tab to the next stop of four.
+fn indent_columns(indent: &str) -> usize {
+    indent.bytes().fold(0, |c, b| if b == b'\t' { (c / 4 + 1) * 4 } else { c + 1 })
+}
+
+/// How many bytes of a line's indent stand before `column`: what a block
+/// around the line takes off it.
+fn indent_within(body: &str, column: usize) -> usize {
+    let mut c = 0;
+    body.bytes()
+        .take_while(|&b| {
+            let go = c < column && (b == b' ' || b == b'\t');
+            c = if b == b'\t' { (c / 4 + 1) * 4 } else { c + 1 };
+            go
+        })
+        .count()
+}
+
+/// The column a list item's words start at, from its first line, as
+/// markdown counts it: past its marker and the spaces after it, or one
+/// space past the marker when the line has no words or five spaces or
+/// more follow it (the item then starts with indented code).
+fn content_column(body: &str) -> Option<usize> {
+    let item = list_line(body)?;
+    let rest = &body[item.indent.len()..];
+    let core = match item.kind {
+        ListKind::Ordered(_) => rest.bytes().take_while(u8::is_ascii_digit).count() + 1,
+        _ => 1,
+    };
+    let after = rest.get(core..)?;
+    let spaces = after.len() - after.trim_start_matches(' ').len();
+    let spaces = if after.trim().is_empty() || spaces > 4 { 1 } else { spaces };
+    Some(indent_columns(&item.indent) + core + spaces)
+}
+
 fn read(text: &str, header: bool) -> Analysis {
     let line_starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let n = line_starts.len();
@@ -369,6 +410,9 @@ fn read(text: &str, header: bool) -> Analysis {
                     lines[line].list = Some(ListMark { marker: from..from + item.marker.len(), kind: item.kind, depth });
                     lines[line].task_done = matches!(item.kind, ListKind::Task(true));
                 }
+                // Under its first line, the indent up to the column the
+                // item's words start at is the item's, not the line's.
+                let column = content_column(&t[body_start..]);
                 // The item's own line and the lines written in under it.
                 // A line after it written at the margin (markdown's lazy
                 // line, or a line left empty) stands at the margin as it
@@ -377,9 +421,13 @@ fn read(text: &str, header: bool) -> Analysis {
                 // at the margin.
                 for l in line..=last_line_of(&r).min(n - 1) {
                     let t = line_text(l);
-                    let body = &t[quote_line(t).map_or(0, |(_, at)| at)..];
+                    let at = quote_line(t).map_or(0, |(_, at)| at);
+                    let body = &t[at..];
                     if l == line || body.starts_with([' ', '\t']) {
                         lines[l].list_depth = lines[l].list_depth.max(depth + 1);
+                    }
+                    if let (true, Some(column)) = (l > line, column) {
+                        lines[l].lead = at..at + indent_within(body, column);
                     }
                 }
                 if let Some(&ix) = lists.last() {
@@ -404,6 +452,34 @@ fn read(text: &str, header: bool) -> Analysis {
             Event::Start(Tag::CodeBlock(kind)) => {
                 let first = line_of(r.start);
                 let last = last_line_of(&r).min(n - 1);
+                // Every line of the block stands where its first does, a
+                // blank one inside it too.
+                let depth = lines[first].list_depth;
+                for l in first..=last {
+                    lines[l].list_depth = depth;
+                }
+                if let CodeBlockKind::Fenced(_) = &kind {
+                    // The fences' indent goes whole; the code's as far as
+                    // the opening fence's reaches, as markdown takes it off.
+                    let body = |l: usize| {
+                        let t = line_text(l);
+                        let at = quote_line(t).map_or(0, |(_, at)| at);
+                        (at, &t[at..])
+                    };
+                    let blank_lead = |t: &str| t.len() - t.trim_start_matches([' ', '\t']).len();
+                    let (_, fence) = body(first);
+                    let column = indent_columns(&fence[..blank_lead(fence)]);
+                    let closed = last > first && ["```", "~~~"].iter().any(|f| body(last).1.trim_start().starts_with(f));
+                    for l in first..=last {
+                        let (at, t) = body(l);
+                        let fence_line = l == first || (closed && l == last);
+                        let k = if fence_line { blank_lead(t) } else { indent_within(t, column) };
+                        // An item's own indent is taken off whatever the
+                        // fence's is (a fence on the item's first line).
+                        let item = lines[l].lead.len();
+                        lines[l].lead = at..at + k.max(item);
+                    }
+                }
                 match kind {
                     CodeBlockKind::Fenced(lang) => {
                         let fence_of = |t: &str| t.trim_start().starts_with("```") || t.trim_start().starts_with("~~~");
@@ -1023,6 +1099,41 @@ pub fn visible_part(text: &str, from: usize, to: usize, hidden: &[Range<usize>])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_fenced_block_in_an_item_loses_the_items_indent_and_the_fences() {
+        // At four spaces after a blank line, and at three right under the
+        // item's words: both blocks are the items', every line at their
+        // depth, and what is taken off is the item's column (3) and then
+        // as much as the fence stands in past it.
+        let text = "1. **Clean**: delete it:\n\n    ```bash\n    rm -rf a b\n      kept\n\n    ```\n\n\n2. **Install**: run:\n   ```r\n   devtools::install(force = TRUE)\n   ```\n";
+        let a = analyze(text);
+        let leads: Vec<Range<usize>> = a.lines.iter().map(|l| l.lead.clone()).collect();
+        assert_eq!(a.lines[2].kind, LineKind::FenceOpen("bash".into()));
+        assert_eq!(leads[2..7], [0..4, 0..4, 0..4, 0..0, 0..4]);
+        assert_eq!(a.lines[10].kind, LineKind::FenceOpen("r".into()));
+        assert_eq!(leads[10..13], [0..3, 0..3, 0..3]);
+        // The blank line inside the block stands with the block.
+        assert!(a.lines[2..7].iter().chain(&a.lines[10..13]).all(|l| l.list_depth == 1));
+        assert_eq!(a.code_blocks.len(), 2);
+        // An item's first line keeps its own indent: the marker hides it.
+        assert_eq!(a.lines[0].lead, 0..0);
+    }
+
+    #[test]
+    fn an_items_indent_is_its_words_column() {
+        // A continuation line: the item's three, and no more.
+        let a = analyze("1. one\n\n     two\n- a\n  b\n\n10.  c\n     d\n");
+        assert_eq!(a.lines[2].lead, 0..3);
+        assert_eq!(a.lines[4].lead, 0..2);
+        // Two spaces after the marker: the words start one further in.
+        assert_eq!(a.lines[7].lead, 0..5);
+        // A fence at the margin keeps its code as written; one in by two
+        // spaces takes up to two off each line.
+        let a = analyze("  ```\n    x\n y\n  ```\n");
+        assert_eq!(a.lines.iter().map(|l| l.lead.clone()).collect::<Vec<_>>()[..4], [0..2, 0..2, 0..1, 0..2]);
+        assert_eq!(analyze("```\n  x\n```\n").lines[1].lead, 0..0);
+    }
 
     #[test]
     fn a_line_at_the_margin_after_an_item_stands_at_the_margin() {
