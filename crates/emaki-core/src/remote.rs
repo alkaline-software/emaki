@@ -1814,6 +1814,28 @@ fn bring(d: &Remote, files: &[Stat], progress: &dyn Fn(u64, u64)) -> Result<(), 
     Ok(())
 }
 
+/// One Emaki at a time writes a remote's copy: the copy is in
+/// `~/.emaki`, which the installed Emaki and a dev build beside it share,
+/// and each has a link to the remote. Two writing it, one's append found
+/// the copy changed under it and took the whole file again as it was a
+/// second before, over the other's newer rows: the conversation's last
+/// rows went and came back, and a long transcript crossed the network
+/// again at every change. The lock is held while the link runs, and the
+/// system lets it go with the process.
+fn copier(dir: &Path) -> Option<std::fs::File> {
+    std::fs::create_dir_all(dir).ok()?;
+    let f = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(".copier")).ok()?;
+    f.try_lock().ok().map(|_| f)
+}
+
+/// Everything the remote has, brought into the copy.
+fn catch_up(d: &Remote, progress: &dyn Fn(u64, u64)) -> Result<(), String> {
+    let files = list(d)?;
+    bring(d, &files, progress)?;
+    prune(d, &files);
+    Ok(())
+}
+
 /// Codex's files gone from the remote go from the copy: Codex deletes
 /// nothing by age, so one gone was moved (archived) or deleted there. So
 /// do the registry's records of processes that have ended.
@@ -1939,16 +1961,18 @@ impl Link {
                     continue;
                 }
             };
-            let copied = list(&self.remote).and_then(|files| {
-                let p = probe.clone();
-                bring(&self.remote, &files, &|done, total| {
-                    if total > (8 << 20) {
-                        say(LinkState::Copying(done, total), Some(p.clone()));
-                    }
-                })?;
-                prune(&self.remote, &files);
-                Ok(())
-            });
+            let mut copier = copier(&mirror_dir(&id));
+            let copied = match copier {
+                Some(_) => {
+                    let p = probe.clone();
+                    catch_up(&self.remote, &|done, total| {
+                        if total > (8 << 20) {
+                            say(LinkState::Copying(done, total), Some(p.clone()));
+                        }
+                    })
+                }
+                None => Ok(()),
+            };
             if let Err(e) = copied {
                 say(LinkState::Failed(e), Some(probe));
                 self.rest(wait);
@@ -1958,7 +1982,7 @@ impl Link {
             changed();
             say(LinkState::Connected, Some(probe.clone()));
             wait = 5;
-            let ended = self.watch(&changed);
+            let ended = self.watch(&changed, &mut copier);
             if self.stop.load(Ordering::Relaxed) {
                 return;
             }
@@ -1968,8 +1992,10 @@ impl Link {
     }
 
     /// Follow the remote's files until the link breaks: each change
-    /// copied as it is told. What broke it, in words.
-    fn watch(&self, changed: &Arc<dyn Fn() + Send + Sync>) -> String {
+    /// copied as it is told, while this Emaki is the one that copies
+    /// (`copier`); the other only follows, for how the link stands, and
+    /// takes over at the first tick it can. What broke it, in words.
+    fn watch(&self, changed: &Arc<dyn Fn() + Send + Sync>, copier: &mut Option<std::fs::File>) -> String {
         let script = format!("{FIND}\n{WATCH}");
         let mut cmd = command(&self.remote, &script, false);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
@@ -2006,7 +2032,18 @@ impl Link {
             }
             match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(Some(line)) if line == "." => {
-                    if !pending.is_empty() {
+                    if copier.is_none() {
+                        pending.clear();
+                        // The other Emaki let go: the copy is brought up
+                        // to the remote's whole, as the link's start does.
+                        if let Some(lock) = self::copier(&mirror_dir(&self.remote.id)) {
+                            *copier = Some(lock);
+                            match catch_up(&self.remote, &|_, _| {}) {
+                                Ok(()) => changed(),
+                                Err(e) => break e,
+                            }
+                        }
+                    } else if !pending.is_empty() {
                         let files: Vec<Stat> = pending.drain().map(|(_, s)| s).collect();
                         match bring(&self.remote, &files, &|_, _| {}) {
                             Ok(()) => changed(),
@@ -2042,6 +2079,15 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_emaki_at_a_time_writes_a_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = copier(dir.path()).expect("the first takes the copy");
+        assert!(copier(dir.path()).is_none(), "a second is refused while the first holds it");
+        drop(first);
+        assert!(copier(dir.path()).is_some(), "the second takes over once the first lets go");
+    }
 
     #[test]
     fn a_remote_folder_is_its_computer_and_its_path() {

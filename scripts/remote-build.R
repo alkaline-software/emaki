@@ -64,7 +64,7 @@ there <- function(script) {
 status_paths <- function(lines) {
   lines <- lines[nzchar(lines)]
   p <- substring(lines, 4)
-  p <- unlist(strsplit(p, " -> ", fixed = TRUE))
+  p <- as.character(unlist(strsplit(p, " -> ", fixed = TRUE)))
   if (any(startsWith(p, "\""))) fail("a file's name has characters this script does not copy: ", paste(p[startsWith(p, "\"")], collapse = ", "))
   unique(p)
 }
