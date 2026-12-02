@@ -125,13 +125,25 @@ if (has("--commit")) {
     "cd \"$HOME\"/", q(rel), " || exit 9\n",
     "ref=", q(ref), "\n",
     "[ \"$(git symbolic-ref --short -q HEAD)\" = ", q(branch), " ] || { echo 'other branch'; exit 3; }\n",
-    "bad=$({ git -c core.quotePath=false diff --no-renames --name-only HEAD \"$ref\"; git -c core.quotePath=false status --porcelain=v1 --untracked-files=all | cut -c4- | sed 's/.* -> //'; } | sort -u | while IFS= read -r p; do\n",
+    # Each file the commit changes, or that is changed there: as the
+    # commit has it already (sent), as the checkout's last commit has it
+    # (never touched there: the fast-forward brings it), or the person's,
+    # which stops it. The sent ones are staged as the commit has them, so
+    # the fast-forward writes over none of them.
+    "t=\"${TMPDIR:-/tmp}/emaki-commit-$$\"; : > \"$t.sent\"; : > \"$t.bad\"\n",
+    "{ git -c core.quotePath=false diff --no-renames --name-only HEAD \"$ref\"; git -c core.quotePath=false status --porcelain=v1 --untracked-files=all | cut -c4- | sed 's/.* -> //'; } | sort -u | while IFS= read -r p; do\n",
     "  w=-; [ -f \"$p\" ] && w=$(git hash-object -- \"$p\")\n",
     "  c=$(git rev-parse -q --verify \"$ref:$p\" 2>/dev/null || echo -)\n",
-    "  [ \"$w\" = \"$c\" ] || printf '%s\\n' \"$p\"\n",
-    "done)\n",
-    "[ -z \"$bad\" ] || { printf 'differs %s\\n' $bad; exit 4; }\n",
-    "git reset -q \"$ref\" || exit 5\n",
+    "  h=$(git rev-parse -q --verify \"HEAD:$p\" 2>/dev/null || echo -)\n",
+    "  i=$(git ls-files -s -- \"$p\" | cut -d' ' -f2); [ -n \"$i\" ] || i=-\n",
+    "  if [ \"$w\" = \"$c\" ]; then printf '%s\\n' \"$p\" >> \"$t.sent\"\n",
+    "  elif [ \"$w\" = \"$h\" ] && [ \"$i\" = \"$h\" ]; then :\n",
+    "  else printf '%s\\n' \"$p\" >> \"$t.bad\"; fi\n",
+    "done\n",
+    "if [ -s \"$t.bad\" ]; then sed 's/^/differs /' \"$t.bad\"; rm -f \"$t.sent\" \"$t.bad\"; exit 4; fi\n",
+    "if [ -s \"$t.sent\" ] && ! git reset -q \"$ref\" --pathspec-from-file=\"$t.sent\"; then rm -f \"$t.sent\" \"$t.bad\"; exit 5; fi\n",
+    "if ! git merge --ff-only -q \"$ref\"; then [ -s \"$t.sent\" ] && git reset -q HEAD --pathspec-from-file=\"$t.sent\"; rm -f \"$t.sent\" \"$t.bad\"; exit 5; fi\n",
+    "rm -f \"$t.sent\" \"$t.bad\"\n",
     if (on_remote) paste0("git update-ref ", q(upstream), " ", q(head), "\n") else "",
     "f=$(git rev-parse --git-path emaki-sent)\n",
     "if [ -f \"$f\" ]; then\n",
@@ -144,7 +156,7 @@ if (has("--commit")) {
     "git rev-parse HEAD"
   ))
   if (r$code == 3L) fail("the checkout there is on another branch: the commit is there as ", ref, ", and nothing else changed")
-  if (r$code == 4L) fail("files there differ from the commit, so its branch was left where it was (the commit is there as ", ref, "): ", paste(sub("^differs ", "", r$out), collapse = ", "))
+  if (r$code == 4L) fail("files there were changed there, not by this script, so its branch was left where it was (the commit is there as ", ref, "): ", paste(sub("^differs ", "", grep("^differs ", r$out, value = TRUE)), collapse = ", "))
   if (r$code != 0L) fail("could not move the branch there: ", paste(r$out, collapse = " "))
   say("The checkout there is on ", substr(tail(r$out, 1), 1, 7), ", as here, and clean of what was sent.")
   quit(status = 0)
