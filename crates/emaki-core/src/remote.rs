@@ -707,6 +707,15 @@ pub struct Probe {
     /// The same of Codex (`codex login status`).
     #[serde(default)]
     pub codex_signed_in: Option<bool>,
+    /// GitHub's command-line tool there, empty when it has none.
+    #[serde(default)]
+    pub gh: String,
+    /// Whether git there signs in to GitHub with no one at the screen:
+    /// GitHub's tool there is signed in, as it says over ssh, and git
+    /// takes its sign-in from it (`github_from`). `None` when it did not
+    /// say.
+    #[serde(default)]
+    pub github_signed_in: Option<bool>,
     /// The computer's own id, as its system gives it (a Mac's hardware
     /// UUID, Linux's machine id): the same by every way to it, so one
     /// computer is kept once (`same_machine`). `None` from before it was
@@ -758,6 +767,48 @@ impl Probe {
         match agent {
             crate::model::AgentId::ClaudeCode => self.claude_signed_in,
             crate::model::AgentId::Codex => self.codex_signed_in,
+        }
+    }
+
+    /// The accounts it can be signed in to from here: each agent it has,
+    /// and GitHub where GitHub's tool is there.
+    pub fn accounts(&self) -> Vec<Account> {
+        let mut out: Vec<Account> = crate::model::AgentId::ALL.iter().copied().filter(|a| self.has(*a)).map(Account::Agent).collect();
+        if !self.gh.is_empty() {
+            out.push(Account::GitHub);
+        }
+        out
+    }
+
+    /// Whether it is signed in to `account`, as it last said.
+    pub fn account_signed_in(&self, account: Account) -> Option<bool> {
+        match account {
+            Account::Agent(a) => self.signed_in(a),
+            Account::GitHub => self.github_signed_in,
+        }
+    }
+}
+
+/// What a remote computer can be signed in to from Settings: one of its
+/// agents, or GitHub, for git there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Account {
+    Agent(crate::model::AgentId),
+    GitHub,
+}
+
+impl Account {
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Account::Agent(a) => a.display_name(),
+            Account::GitHub => "GitHub",
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Account::Agent(a) => a.as_str(),
+            Account::GitHub => "github",
         }
     }
 }
@@ -828,13 +879,21 @@ c=$(command -v claude 2>/dev/null); echo "claude=$c"
 [ -n "$c" ] && echo "claude_version=$(claude --version 2>/dev/null | head -n 1)"
 x=$(command -v codex 2>/dev/null); echo "codex=$x"
 [ -n "$x" ] && echo "codex_version=$(codex --version 2>/dev/null | head -n 1)"
+g=$(command -v gh 2>/dev/null); echo "gh=$g"
 "#;
 
-/// What the agents there say of their sign-in, with `$c` and `$x` the
-/// paths of Claude Code and Codex. Codex says it on stderr.
+/// What the agents there say of their sign-in, with `$c`, `$x` and `$g`
+/// the paths of Claude Code, Codex and GitHub's tool. Codex says it on
+/// stderr. GitHub's is asked of GitHub itself, whose answer says whether
+/// the sign-in it holds is good (the account's name) or why not, and of
+/// git, which helper it takes GitHub's sign-in from.
 const AUTH: &str = r#"
 [ -n "$c" ] && echo "claude_auth=$(claude auth status 2>/dev/null | tr -d ' \t\n\r')"
 [ -n "$x" ] && echo "codex_auth=$(codex login status 2>&1 | head -n 1)"
+if [ -n "$g" ]; then
+  l=$(gh api user --hostname github.com --jq .login 2>&1); s=$?; echo "github_auth=$s:$(printf '%s\n' "$l" | tail -n 1)"
+  echo "github_git=$(git config --get-urlmatch credential.helper https://github.com 2>/dev/null)"
+fi
 echo "end=1"
 "#;
 
@@ -845,6 +904,7 @@ pub fn probe(d: &Remote) -> Result<Probe, String> {
     let out = run_at(&way, &format!("{PROBE}{AUTH}"), Duration::from_secs(30))?;
     let mut p = Probe { way: Some(way), ..Probe::default() };
     let mut ended = false;
+    let mut github: (Option<String>, String) = (None, String::new());
     for line in out.lines() {
         let Some((k, v)) = line.split_once('=') else { continue };
         let v = v.trim().to_string();
@@ -863,6 +923,9 @@ pub fn probe(d: &Remote) -> Result<Probe, String> {
             "codex_version" => p.codex_version = v.split_whitespace().last().unwrap_or("").to_string(),
             "claude_auth" => p.claude_signed_in = signed_in_from(&v),
             "codex_auth" => p.codex_signed_in = codex_signed_in_from(&v),
+            "gh" => p.gh = v,
+            "github_auth" => github.0 = Some(v),
+            "github_git" => github.1 = v,
             "end" => ended = true,
             _ => {}
         }
@@ -870,6 +933,7 @@ pub fn probe(d: &Remote) -> Result<Probe, String> {
     if !ended || p.home.is_empty() {
         return Err("it answered, but not as a Mac or Linux does".into());
     }
+    p.github_signed_in = github.0.and_then(|a| github_from(&a, &github.1));
     // Kept before its person's name for it was asked, under its host's
     // name, it takes the person's name now, once.
     if let Some(was) = probed(&d.id).filter(|o| o.computer.is_none()) {
@@ -1009,6 +1073,21 @@ fn codex_signed_in_from(said: &str) -> Option<bool> {
     }
 }
 
+/// Whether git there signs in to GitHub with no one at the screen, from
+/// what GitHub's tool said of its sign-in (`<exit>:<its last line>`,
+/// the account's name when it is good) and the helper git takes GitHub's
+/// sign-in from. A sign-in GitHub refused, or none, is no; a tool signed
+/// in that git does not use is no as well, since git there is what a
+/// push takes; an answer that is neither (no network) says nothing.
+fn github_from(auth: &str, helper: &str) -> Option<bool> {
+    let (code, said) = auth.split_once(':')?;
+    if code == "0" && !said.trim().is_empty() {
+        return Some(helper.contains("gh auth git-credential"));
+    }
+    let said = said.to_ascii_lowercase();
+    ["401", "bad credentials", "gh auth login", "not logged", "no oauth token", "authentication"].iter().any(|w| said.contains(w)).then_some(false)
+}
+
 /// Ask the agents there again whether they are signed in, and keep the
 /// answers with the rest of what the remote said. Off the window's
 /// thread.
@@ -1018,17 +1097,21 @@ pub fn check_sign_ins(remote: &str) -> Result<Probe, String> {
         Some(p) if !p.path.is_empty() => p,
         _ => return probe(&d),
     };
-    let script = format!("PATH={}; export PATH; c=$(command -v claude 2>/dev/null); x=$(command -v codex 2>/dev/null)\n{AUTH}", sh_quote(&p.path));
+    let script = format!("PATH={}; export PATH; c=$(command -v claude 2>/dev/null); x=$(command -v codex 2>/dev/null); g=$(command -v gh 2>/dev/null)\n{AUTH}", sh_quote(&p.path));
     let out = run(&d, &script, Duration::from_secs(30))?;
     let (mut claude, mut codex) = (None, None);
+    let mut github: (Option<String>, String) = (None, String::new());
     for line in out.lines() {
         match line.split_once('=') {
             Some(("claude_auth", v)) => claude = signed_in_from(v.trim()),
             Some(("codex_auth", v)) => codex = codex_signed_in_from(v.trim()),
+            Some(("github_auth", v)) => github.0 = Some(v.trim().to_string()),
+            Some(("github_git", v)) => github.1 = v.trim().to_string(),
             _ => {}
         }
     }
     (p.claude_signed_in, p.codex_signed_in) = (claude, codex);
+    p.github_signed_in = github.0.and_then(|a| github_from(&a, &github.1));
     keep_probe(remote, &p);
     Ok(p)
 }
@@ -1040,12 +1123,18 @@ pub fn check_sign_ins(remote: &str) -> Result<Probe, String> {
 /// can: a Mac's keychain is locked to ssh, and then it writes
 /// `~/.claude/.credentials.json`, which every later ssh session reads.
 /// Codex's `codex login --device-auth` prints a page and a code to type
-/// there, and ends once the page has it (`wait`).
+/// there, and ends once the page has it (`wait`). GitHub's is its tool's
+/// `gh auth login`, the same way as Codex's: its sign-in written to the
+/// tool's own file there (`--insecure-storage`), since the keychain a
+/// Mac would keep it in is locked to ssh, and git there then told to take
+/// GitHub's sign-in from the tool (`gh auth setup-git`), so a push there
+/// by anyone, an agent or a terminal, signs in.
 pub struct Login {
     child: Mutex<Child>,
     stdin: Mutex<Option<std::process::ChildStdin>>,
     said: Arc<Mutex<String>>,
-    agent: crate::model::AgentId,
+    account: Account,
+    remote: String,
 }
 
 /// Where a sign-in begun says to go: the page, and for Codex the code to
@@ -1059,10 +1148,18 @@ impl Login {
     /// Start it, and wait for the page's address (and Codex's code).
     /// `BROWSER` is a program that does nothing, so no browser opens at
     /// the remote's screen.
-    pub fn start(remote: &str, agent: crate::model::AgentId) -> Result<(Login, LoginPage), String> {
-        let codex = agent == crate::model::AgentId::Codex;
-        let (program, args): (&str, Vec<String>) = if codex { ("codex", vec!["login".into(), "--device-auth".into()]) } else { ("claude", vec!["auth".into(), "login".into()]) };
-        let name = agent.display_name();
+    pub fn start(remote: &str, account: Account) -> Result<(Login, LoginPage), String> {
+        // Codex and GitHub give a code to type on their page; Claude Code
+        // a page that shows one to bring back.
+        let codex = account != Account::Agent(crate::model::AgentId::ClaudeCode);
+        let (program, args): (&str, Vec<String>) = match account {
+            Account::Agent(crate::model::AgentId::ClaudeCode) => ("claude", vec!["auth".into(), "login".into()]),
+            Account::Agent(crate::model::AgentId::Codex) => ("codex", vec!["login".into(), "--device-auth".into()]),
+            // The code is not put on the remote's clipboard: it is shown
+            // and copied here.
+            Account::GitHub => ("gh", ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web", "--clipboard=false", "--skip-ssh-key", "--insecure-storage"].map(String::from).to_vec()),
+        };
+        let name = account.display_name();
         // Watched there: a sign-in cancelled here, or left by a window
         // closed or an app quit, ends there with its connection.
         let (d, script) = agent_script(&folder(remote, ""), program, &args, &[("BROWSER", "true")], Start::Watched)?;
@@ -1084,7 +1181,7 @@ impl Login {
                 }
             });
         }
-        let login = Login { child: Mutex::new(child), stdin: Mutex::new(stdin), said, agent };
+        let login = Login { child: Mutex::new(child), stdin: Mutex::new(stdin), said, account, remote: remote.to_string() };
         let began = Instant::now();
         loop {
             let said = login.said();
@@ -1139,7 +1236,7 @@ impl Login {
             }
             if began.elapsed() > Duration::from_secs(90) {
                 self.cancel();
-                return Err(format!("{} there did not answer in time", self.agent.display_name()));
+                return Err(format!("{} there did not answer in time", self.account.display_name()));
             }
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -1152,7 +1249,10 @@ impl Login {
         let began = Instant::now();
         loop {
             if let Ok(Some(st)) = self.child.lock().unwrap_or_else(|e| e.into_inner()).try_wait() {
-                return if st.success() { Ok(()) } else { Err(last_words(&plain(&self.said())).unwrap_or_else(|| "the sign-in did not go through".into())) };
+                if !st.success() {
+                    return Err(last_words(&plain(&self.said())).unwrap_or_else(|| "the sign-in did not go through".into()));
+                }
+                return if self.account == Account::GitHub { github_for_git(&self.remote) } else { Ok(()) };
             }
             if began.elapsed() > Duration::from_secs(16 * 60) {
                 self.cancel();
@@ -1170,6 +1270,16 @@ impl Login {
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+/// Git there told to take GitHub's sign-in from GitHub's tool, signed in
+/// just now: for github.com alone, the helpers it had before (a Mac's
+/// keychain, locked to ssh) set aside there.
+fn github_for_git(remote: &str) -> Result<(), String> {
+    let d = find(remote).ok_or_else(|| format!("{remote} is not one of the devices in Settings, Connected Devices"))?;
+    let path = probed(remote).map(|p| p.path).unwrap_or_default();
+    let script = format!("{}gh auth setup-git --hostname github.com 2>&1", if path.is_empty() { String::new() } else { format!("PATH={}; export PATH; ", sh_quote(&path)) });
+    run(&d, &script, Duration::from_secs(30)).map(|_| ())
 }
 
 impl Drop for Login {
@@ -1223,8 +1333,8 @@ fn plain(said: &str) -> String {
 /// hyphen in it.
 fn device_code(said: &str) -> Option<String> {
     let text = plain(said);
-    let rest = &text[text.find("one-time code")?..];
-    rest.split_whitespace().find(|w| w.len() >= 6 && w.contains('-') && w.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-')).map(str::to_string)
+    let rest = &text[text.to_ascii_lowercase().find("one-time code")?..];
+    rest.split_whitespace().map(|w| w.trim_matches(|c: char| "().,:".contains(c))).find(|w| w.len() >= 6 && w.contains('-') && w.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '-')).map(str::to_string)
 }
 
 /// The last line a program said that is not its prompt for the code.
@@ -2002,6 +2112,15 @@ mod tests {
         assert_eq!(codex_signed_in_from("Logged in using ChatGPT"), Some(true));
         assert_eq!(codex_signed_in_from("Not logged in"), Some(false));
         assert_eq!(codex_signed_in_from("bash: codex: command not found"), None);
+        // GitHub: signed in and git taking it from the tool; signed in and
+        // git not; refused; no network.
+        assert_eq!(github_from("0:octocat", "!/opt/homebrew/bin/gh auth git-credential"), Some(true));
+        assert_eq!(github_from("0:octocat", "osxkeychain"), Some(false));
+        assert_eq!(github_from("1:gh: Requires authentication (HTTP 401)", "osxkeychain"), Some(false));
+        assert_eq!(github_from("4:To get started with GitHub CLI, please run:  gh auth login", ""), Some(false));
+        assert_eq!(github_from("1:error connecting to api.github.com", "osxkeychain"), None);
+        assert_eq!(device_code("! First copy your one-time code: AB12-CD34\nOpen this URL"), Some("AB12-CD34".into()));
+        assert_eq!(device_code("! One-time code (AB12-CD34) copied to clipboard"), Some("AB12-CD34".into()));
         let device = "Follow these steps:\n\n1. Open this link in your browser\n   \u{1b}[94mhttps://auth.openai.com/codex/device\u{1b}[0m\n\n2. Enter this one-time code \u{1b}[90m(expires in 15 minutes)\u{1b}[0m\n   \u{1b}[94mZ5YI-NM22H\u{1b}[0m\n";
         assert_eq!(login_url(device).as_deref(), Some("https://auth.openai.com/codex/device"));
         assert_eq!(device_code(device).as_deref(), Some("Z5YI-NM22H"));

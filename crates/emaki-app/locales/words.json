@@ -10078,5 +10078,32 @@
     "fr": "{n} lignes",
     "de": "{n} Zeilen",
     "es": "{n} líneas"
+  },
+  "Sign in to GitHub there": {
+    "zh-Hans": "在那台电脑上登录 GitHub",
+    "zh-Hant": "在那台電腦上登入 GitHub",
+    "ja": "そのコンピュータで GitHub にサインイン",
+    "ko": "그 컴퓨터에서 GitHub에 로그인",
+    "fr": "Se connecter à GitHub sur cet ordinateur",
+    "de": "Dort bei GitHub anmelden",
+    "es": "Iniciar sesión en GitHub en ese ordenador"
+  },
+  "This repository is on {computer}, where git cannot use the keychain over ssh. Press the GitHub mark beside {computer} in Settings, Connected Devices, then check again.": {
+    "zh-Hans": "这个仓库在 {computer} 上，那里的 git 通过 ssh 用不了钥匙串。请在设置的“已连接的设备”中点 {computer} 旁的 GitHub 标志，然后再检查一次。",
+    "zh-Hant": "這個儲存庫在 {computer} 上，那裡的 git 透過 ssh 用不了鑰匙圈。請在設定的「已連接的裝置」中點 {computer} 旁的 GitHub 標誌，然後再檢查一次。",
+    "ja": "このリポジトリは {computer} にあり、そこの git は ssh 経由ではキーチェーンを使えません。設定の「接続済みのデバイス」で {computer} の横の GitHub マークを押してから、もう一度確認してください。",
+    "ko": "이 저장소는 {computer}에 있고, 그곳의 git은 ssh로는 키체인을 쓸 수 없습니다. 설정의 연결된 기기에서 {computer} 옆의 GitHub 표시를 누른 뒤 다시 확인하세요.",
+    "fr": "Ce dépôt est sur {computer}, où git ne peut pas utiliser le trousseau par ssh. Appuyez sur la marque GitHub à côté de {computer} dans Réglages, Appareils connectés, puis vérifiez à nouveau.",
+    "de": "Dieses Repository liegt auf {computer}, wo git den Schlüsselbund über ssh nicht nutzen kann. Drücke in den Einstellungen unter Verbundene Geräte auf das GitHub-Zeichen neben {computer} und prüfe dann erneut.",
+    "es": "Este repositorio está en {computer}, donde git no puede usar el llavero por ssh. Pulsa la marca de GitHub junto a {computer} en Ajustes, Dispositivos conectados, y vuelve a comprobar."
+  },
+  "Open Connected Devices": {
+    "zh-Hans": "打开已连接的设备",
+    "zh-Hant": "打開已連接的裝置",
+    "ja": "接続済みのデバイスを開く",
+    "ko": "연결된 기기 열기",
+    "fr": "Ouvrir Appareils connectés",
+    "de": "Verbundene Geräte öffnen",
+    "es": "Abrir Dispositivos conectados"
   }
 }

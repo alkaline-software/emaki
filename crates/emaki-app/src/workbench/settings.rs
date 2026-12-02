@@ -6,6 +6,7 @@
 //! workbench's own state (`SettingsView`), so every change is drawn at
 //! once in both windows and written to `config.json`.
 
+use emaki_core::remote::Account;
 use super::*;
 
 /// The window's size when it opens, and the least it is dragged to.
@@ -53,10 +54,11 @@ const SIGN_H: f32 = 44.;
 /// Connected Devices asks again.
 const SIGN_CHECK_EVERY: Duration = Duration::from_secs(30);
 
-/// An agent's sign-in on a remote, from Settings (`remote_sign_in`).
+/// A sign-in on a remote, an agent's or GitHub's, from Settings
+/// (`remote_sign_in`).
 pub(crate) struct RemoteLogin {
     pub(crate) id: String,
-    pub(crate) agent: AgentId,
+    pub(crate) account: Account,
     /// Which sign-in this is, so what an earlier one, cancelled, says
     /// when it ends is not taken for this one's.
     serial: u64,
@@ -2101,8 +2103,9 @@ impl Workbench {
         let probe = status.probe.clone().or_else(|| emaki_core::remote::probed(&d.id));
         // The agents it has, as it last said them, by their marks in their
         // own colors, each named on the hover; their versions are on the
-        // agents page.
-        let agents: Vec<AgentId> = probe.as_ref().map(|p| AgentId::ALL.iter().copied().filter(|a| p.has(*a)).collect()).unwrap_or_default();
+        // agents page. After them GitHub, where its tool is there: signed
+        // in, git there pushes and pulls with no one at its screen.
+        let agents: Vec<Account> = probe.as_ref().map(|p| p.accounts()).unwrap_or_default();
         // Each wears how it is signed in there at its top right, as it last
         // said: a tick, or a mark that it is not. One not signed in is a
         // button while the computer is connected: a click starts its
@@ -2125,7 +2128,7 @@ impl Workbench {
                 .children(agents.iter().map(|a| {
                     let a = *a;
                     let name = a.display_name();
-                    let signed = probe.as_ref().and_then(|p| p.signed_in(a));
+                    let signed = probe.as_ref().and_then(|p| p.account_signed_in(a));
                     let can_sign = connected && !signing && signed == Some(false);
                     let tip: SharedString = match signed {
                         Some(true) => format!("{name} \u{b7} {}", t("Signed in")).into(),
@@ -2154,7 +2157,7 @@ impl Workbench {
                     // by it, and measured there. Never drawn yet, a guess.
                     let measured = self.sign_word_w.clone();
                     let word_w = if measured.get() > 0. { measured.get() } else { word.chars().count() as f32 * 7. };
-                    let (ink, edge, mark_color) = (theme.foreground, theme.foreground.opacity(0.16), agent_color(a, theme));
+                    let (ink, edge, mark_color) = (theme.foreground, theme.foreground.opacity(0.16), account_color(a, theme));
                     let pill = move |open: f32| {
                         h_flex()
                             .h(px(22.))
@@ -2164,7 +2167,7 @@ impl Workbench {
                             .border_color(edge.opacity(open))
                             .pl(px(3. * open))
                             .pr(px(10. * open))
-                            .child(div().relative().size(px(20.)).flex_shrink_0().flex().items_center().justify_center().child(agent_icon(a, px(14.), mark_color)).children(signed.map(badge_of)))
+                            .child(div().relative().size(px(20.)).flex_shrink_0().flex().items_center().justify_center().child(account_icon(a, px(14.), mark_color)).children(signed.map(badge_of)))
                             .child({
                                 let measured = measured.clone();
                                 let words = div()
@@ -2488,7 +2491,7 @@ impl Workbench {
         let key = format!("remote-sign-{}", d.id);
         let (on, serial) = self.presences.borrow().get(&key).map(|p| (p.0, p.2)).unwrap_or((true, 0));
         let stage = self.remote_login.as_ref().filter(|l| l.id == d.id).map(|l| l.stage.clone());
-        let agent = self.remote_login.as_ref().filter(|l| l.id == d.id).map(|l| l.agent).unwrap_or(AgentId::ClaudeCode);
+        let agent = self.remote_login.as_ref().filter(|l| l.id == d.id).map(|l| l.account).unwrap_or(Account::Agent(AgentId::ClaudeCode));
         let id = d.id.clone();
         let quiet = |words: String| div().min_w_0().truncate().text_color(theme.muted_foreground).child(words);
         let mut line = h_flex().h(px(SIGN_H)).pl(px(REMOTE_INDENT)).pr(px(14.)).gap(px(10.)).items_center().text_size(px(12.));
@@ -2609,16 +2612,17 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// Sign an agent in on a remote: its own sign-in started there, and
-    /// its page opened in the browser here once it says where. Codex's
-    /// code is put on the clipboard, and its sign-in waited for.
-    pub(crate) fn remote_sign_in(&mut self, id: &str, agent: AgentId, cx: &mut Context<Self>) {
+    /// Sign an agent, or GitHub, in on a remote: its own sign-in started
+    /// there, and its page opened in the browser here once it says where.
+    /// Codex's and GitHub's code is put on the clipboard, and the sign-in
+    /// waited for.
+    pub(crate) fn remote_sign_in(&mut self, id: &str, agent: Account, cx: &mut Context<Self>) {
         static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let serial = SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         if let Some(login) = self.remote_login.take().and_then(|l| l.login) {
             login.cancel();
         }
-        self.remote_login = Some(RemoteLogin { id: id.to_string(), agent, serial, stage: LoginStage::Starting, login: None, fresh: true });
+        self.remote_login = Some(RemoteLogin { id: id.to_string(), account: agent, serial, stage: LoginStage::Starting, login: None, fresh: true });
         cx.notify();
         let remote = id.to_string();
         let task = cx.background_spawn(async move { emaki_core::remote::Login::start(&remote, agent) });
@@ -2687,11 +2691,11 @@ impl Workbench {
     /// with its mark now ticked; or why not.
     fn remote_signed(&mut self, serial: u64, done: Result<emaki_core::remote::Probe, String>, cx: &mut Context<Self>) {
         let Some(l) = self.remote_login.as_mut().filter(|l| l.serial == serial) else { return };
-        let (id, agent) = (l.id.clone(), l.agent);
+        let (id, agent) = (l.id.clone(), l.account);
         let id = id.as_str();
         l.login = None;
         match done {
-            Ok(p) if p.signed_in(agent) == Some(true) => {
+            Ok(p) if p.account_signed_in(agent) == Some(true) => {
                 self.remote_login = None;
                 self.sign_checks.insert(id.to_string(), (Instant::now(), false));
                 if let Some(s) = self.remote_links.get_mut(id) {
@@ -2892,11 +2896,11 @@ impl Workbench {
     /// again once the words are gone.
     /// A press on an agent's mark beside a saved computer, as the probe's
     /// `remotesign` step makes it: what a click there does in each state.
-    pub(crate) fn agent_mark_pressed(&mut self, id: &str, agent: AgentId, cx: &mut Context<Self>) {
+    pub(crate) fn agent_mark_pressed(&mut self, id: &str, agent: Account, cx: &mut Context<Self>) {
         use emaki_core::remote::LinkState;
         let Some(d) = emaki_core::remote::find(id) else { return };
         let probe = self.remote_links.get(id).and_then(|s| s.probe.clone()).or_else(|| emaki_core::remote::probed(id));
-        if probe.and_then(|p| p.signed_in(agent)) != Some(false) {
+        if probe.and_then(|p| p.account_signed_in(agent)) != Some(false) {
             return;
         }
         let reaching = !d.off && self.remote_links.get(id).is_some_and(|s| matches!(s.state, LinkState::Connecting | LinkState::Connected | LinkState::Copying(..)));
@@ -2910,7 +2914,7 @@ impl Workbench {
     /// A press on an agent's mark that cannot sign in until the computer
     /// is reached: the words to the marks' right say so, and fade by
     /// themselves, as "Connection failed" does.
-    pub(crate) fn connect_first(&mut self, id: &str, agent: AgentId, cx: &mut Context<Self>) {
+    pub(crate) fn connect_first(&mut self, id: &str, agent: Account, cx: &mut Context<Self>) {
         let serial = self.connect_first.as_ref().map_or(0, |f| f.3 + 1);
         self.connect_first = Some((id.to_string(), agent, Instant::now(), serial));
         cx.spawn(async move |this, cx| {
@@ -3625,4 +3629,21 @@ fn font_item_of(rows: &[FontRow], ix: usize) -> usize {
 pub(crate) enum FontRow {
     Family(String),
     Style(String, crate::fonts::Style),
+}
+
+/// The mark of what a remote computer can be signed in to: an agent's, or
+/// GitHub's.
+fn account_icon(account: Account, size: Pixels, color: Hsla) -> Icon {
+    match account {
+        Account::Agent(a) => agent_icon(a, size, color),
+        Account::GitHub => Icon::default().path("icons/github.svg").with_size(size).text_color(color),
+    }
+}
+
+/// Its color: an agent's own, GitHub's mark in the ink.
+fn account_color(account: Account, theme: &gpui_component::Theme) -> Hsla {
+    match account {
+        Account::Agent(a) => agent_color(a, theme),
+        Account::GitHub => theme.foreground,
+    }
 }

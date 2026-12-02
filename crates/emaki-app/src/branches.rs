@@ -1688,9 +1688,22 @@ impl Workbench {
         let github = gate.account.as_ref().is_none_or(|a| a.github());
         let name = if github { "GitHub".to_string() } else { host.clone() };
 
+        // A repository on a remote computer: git runs there over ssh,
+        // where a Mac's keychain is locked, so no command typed here signs
+        // it in. GitHub is signed in there from Settings, Connected
+        // Devices, by its mark beside the computer.
+        let there = self.git_dir().and_then(|d| emaki_core::remote_files::place_of(&d)).and_then(|(id, _)| emaki_core::remote::find(&id));
         let mut steps: Vec<AnyElement> = Vec::new();
         match &gate.account {
             None => steps.push(quiet(t("Looking at how this machine signs in…").into()).into_any_element()),
+            Some(a) if a.github() && !a.ssh && there.is_some() => {
+                let computer = there.as_ref().map(|r| r.name.clone()).unwrap_or_default();
+                let open = small_pill("gate-remote", "icons/devices.svg", t("Open Connected Devices"), Press::Quiet, false, &theme).on_click(cx.listener(|this, _, window, cx| {
+                    swallow_click(window, cx);
+                    this.open_settings(Some("remote"), cx);
+                }));
+                steps.push(step(1, t("Sign in to GitHub there"), vec![quiet(tf("This repository is on {computer}, where git cannot use the keychain over ssh. Press the GitHub mark beside {computer} in Settings, Connected Devices, then check again.", &[("computer", &computer)])).into_any_element(), h_flex().child(open).into_any_element()]).into_any_element());
+            }
             Some(a) if !a.github() => {
                 steps.push(prose(tf("This repository is on {host}. Sign git in to it the way {host} documents, then check again.", &[("host", &host)])).into_any_element());
             }
@@ -1740,7 +1753,7 @@ impl Workbench {
             .child(prose(gate.said.replace("{host}", &name)))
             .child(div().w_full().px(px(10.)).py(px(7.)).rounded(px(8.)).bg(theme.muted.opacity(0.6)).font_family(theme.mono_font_family.clone()).text_size(px(11.5)).line_height(px(17.)).text_color(theme.muted_foreground).child(gate.why.clone()))
             .children(steps)
-            .when(github, |d| {
+            .when(github && there.is_none(), |d| {
                 d.child(quiet(t("Paste a command into a terminal. GitHub Desktop signs in for itself alone: being signed in there does not sign git in for other apps.").into())).child(
                     h_flex()
                         .gap(px(8.))

@@ -1712,7 +1712,7 @@ pub struct Workbench {
     /// A press on an agent's mark that cannot sign in until its computer
     /// is reached: which computer and agent, when, and a serial for its
     /// fade (`connect_first`).
-    pub(crate) connect_first: Option<(String, AgentId, Instant, u32)>,
+    pub(crate) connect_first: Option<(String, emaki_core::remote::Account, Instant, u32)>,
     /// Each agent's Sign in pill, shut or open: whether open, where it
     /// stood when that last changed, when, and how many changes
     /// (`sign_fold`).
@@ -6776,9 +6776,13 @@ impl Workbench {
             Some("remotecancel") => self.remote_sign_in_cancel(cx),
             Some(t) if t.starts_with("remotesign:") => {
                 let rest = &t["remotesign:".len()..];
-                match rest.strip_suffix(":codex") {
-                    Some(id) => self.agent_mark_pressed(id, AgentId::Codex, cx),
-                    None => self.agent_mark_pressed(rest, AgentId::ClaudeCode, cx),
+                use emaki_core::remote::Account;
+                if let Some(id) = rest.strip_suffix(":codex") {
+                    self.agent_mark_pressed(id, Account::Agent(AgentId::Codex), cx);
+                } else if let Some(id) = rest.strip_suffix(":github") {
+                    self.agent_mark_pressed(id, Account::GitHub, cx);
+                } else {
+                    self.agent_mark_pressed(rest, Account::Agent(AgentId::ClaudeCode), cx);
                 }
             }
             // In Settings, Text: the list of the system's faces for a
