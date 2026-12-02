@@ -114,6 +114,11 @@ if (is.na(branch)) fail("no branch is checked out here")
 if (has("--commit")) {
   me <- sub("\\..*$", "", Sys.info()[["nodename"]])
   ref <- paste0("refs/remotes/", me, "/", branch)
+  # Pushed from here already, the branch's place on its remote is known
+  # here: the checkout there is told it too, or it counts this commit as
+  # one to push until it next fetches.
+  upstream <- git("rev-parse", "--symbolic-full-name", q(paste0(branch, "@{upstream}")))$out[1]
+  on_remote <- !is.na(upstream) && startsWith(upstream, "refs/remotes/") && identical(git("rev-parse", q(upstream))$out[1], head)
   pushed <- git("push", "-q", q(paste0(host, ":", rel)), q(paste0("HEAD:", ref)))
   if (pushed$code != 0L) fail("could not send the commit there: ", paste(pushed$out, collapse = " "))
   r <- there(paste0(
@@ -127,6 +132,7 @@ if (has("--commit")) {
     "done)\n",
     "[ -z \"$bad\" ] || { printf 'differs %s\\n' $bad; exit 4; }\n",
     "git reset -q \"$ref\" || exit 5\n",
+    if (on_remote) paste0("git update-ref ", q(upstream), " ", q(head), "\n") else "",
     "f=$(git rev-parse --git-path emaki-sent)\n",
     "if [ -f \"$f\" ]; then\n",
     "  while IFS=\"$(printf '\\t')\" read -r h p; do\n",
