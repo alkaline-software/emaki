@@ -700,7 +700,7 @@ struct RoundBuilder {
     withdrawn: Option<Round>,
     /// The permission mode as of the rows read so far.
     mode: String,
-    /// The effort level a command last set, when one did.
+    /// The effort level the last turn ran at or a command since set.
     effort: Option<String>,
     /// The call of the shell command whose output comes next.
     shell: Option<String>,
@@ -1597,6 +1597,13 @@ fn handle_assistant(b: &mut RoundBuilder, row: &Value, ts: &str, session: &mut S
     if !model.is_empty() && model != "<synthetic>" && session.models.last().map(String::as_str) != Some(model) {
         session.models.retain(|m| m != model);
         session.models.push(model.into());
+    }
+    // The effort the turn ran at, which Claude Code writes on each of its
+    // rows: a session resumed without `--effort` and never sent `/effort`
+    // runs at the settings' level, and only these rows say which. A
+    // `/effort` after the last of them is newer, and stands until the next.
+    if let Some(effort) = row.get("effort").and_then(Value::as_str).filter(|e| !e.is_empty()) {
+        b.effort = Some(effort.to_string());
     }
     let usage = Usage::from_raw(message.and_then(|m| m.get("usage")));
     session.usage.add(&usage);

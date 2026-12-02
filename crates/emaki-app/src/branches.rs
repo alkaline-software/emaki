@@ -297,7 +297,7 @@ impl Workbench {
     }
 
     /// Pull: bring the branch checked out up to the remote's as last
-    /// fetched, which only adds commits (`git::fast_forward`). Push:
+    /// fetched, which only adds commits (`git::pull`). Push:
     /// send its commits to the remote. Neither is done unasked. Either
     /// may be done while an agent works: git is the person's to run.
     pub(crate) fn sync_go(&mut self, pull: bool, cx: &mut Context<Self>) {
@@ -312,7 +312,7 @@ impl Workbench {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (dir, branch) = (root.clone(), name.clone());
-            let done = cx.background_executor().spawn(async move { if pull { git::fast_forward(&dir, &branch) } else { git::publish(&dir, &branch) } }).await;
+            let done = cx.background_executor().spawn(async move { if pull { git::pull(&dir, &branch) } else { git::publish(&dir, &branch).map_err(git::PullStop::Said) } }).await;
             this.update(cx, |this, cx| {
                 this.syncing = None;
                 match (done, pull) {
@@ -325,8 +325,12 @@ impl Workbench {
                             this.close_changes(cx);
                         }
                     }
-                    (Err(why), true) => this.branch_ask = Some(BranchAsk::stop(t("Not pulled"), tf("Nothing was changed. Git said: {why}.", &[("why", &why)]))),
-                    (Err(why), false) => this.net_failed(t("Not pushed"), tf("{host} did not take this machine's sign-in, so Emaki could not push {branch}. Nothing was changed.", &[("branch", &name)]), why, cx),
+                    // Files changed here that the pull would write over,
+                    // and are not already what it brings: named, with the
+                    // way past them.
+                    (Err(git::PullStop::InTheWay(files)), _) => this.branch_ask = Some(BranchAsk::stop(t("Not pulled"), tf("These files are changed here, and the pull would write over them: {files}. Commit or discard them, then pull again.", &[("files", &files.join(", "))]))),
+                    (Err(git::PullStop::Said(why)), true) => this.branch_ask = Some(BranchAsk::stop(t("Not pulled"), tf("Nothing was changed. Git said: {why}.", &[("why", &why)]))),
+                    (Err(git::PullStop::Said(why)), false) => this.net_failed(t("Not pushed"), tf("{host} did not take this machine's sign-in, so Emaki could not push {branch}. Nothing was changed.", &[("branch", &name)]), why, cx),
                 }
                 this.read_git(root, cx);
                 cx.notify();

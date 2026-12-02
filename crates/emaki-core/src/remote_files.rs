@@ -640,11 +640,16 @@ impl Engine {
     }
 
     /// One file here written there whole, its mode kept when it was
-    /// there, and what it is there now kept.
+    /// there, and what it is there now kept. Written only over the file
+    /// as it was when last the same both ways (`send_script`): changed
+    /// there since, by an agent there or by another Emaki that keeps a
+    /// copy of it, it is the remote's that stands, as at a listing, and
+    /// it is copied here again.
     fn send_file(&self, local: &Path, path: &str) -> Result<(), String> {
         let before = stamp(local);
         let bytes = std::fs::read(local).map_err(|e| e.to_string())?;
-        let script = format!("{STAT}\np={}\n{SEND}", sh_quote(path));
+        let was = lock(&self.state).files.get(path).filter(|e| !e.dir).map(|e| (e.size, e.mtime));
+        let script = send_script(path, was);
         let mut cmd = remote::command(&self.now(), &script, false);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = cmd.spawn().map_err(|e| format!("could not start ssh: {e}"))?;
@@ -654,6 +659,10 @@ impl Engine {
         });
         let out = remote::wait_output(child, Duration::from_secs(300))?;
         let _ = writer.join();
+        if out.0 == Some(3) && out.1.starts_with("moved") {
+            let size = out.1.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
+            return self.fetch(&[(path.to_string(), size)]);
+        }
         if out.0 != Some(0) {
             return Err(remote::ssh_error(&out.2, out.0));
         }
@@ -678,6 +687,16 @@ impl Engine {
         };
         let _ = paths::write_json(&book(&self.remote.id), &serde_json::to_value(&files).unwrap_or_default());
     }
+}
+
+/// The script that writes a file there from its stdin, given what the
+/// file there was when last the same both ways (`size mtime`, as `STAT`
+/// prints it), or `None` for a file there was none of. Anything else
+/// there now, and it writes nothing, says `moved` and what it is, and
+/// ends with 3.
+fn send_script(path: &str, was: Option<(u64, i64)>) -> String {
+    let w = was.map_or("-".to_string(), |(size, mtime)| format!("{size} {mtime}"));
+    format!("{STAT}\np={}\nw={}\n{SEND}", sh_quote(path), sh_quote(&w))
 }
 
 /// Where what each file was is kept.
@@ -916,6 +935,8 @@ done
 /// temporary folder, then moved in with the mode it had; its size and
 /// time there printed.
 const SEND: &str = r#"
+c=""; [ -e "$p" ] && c=$(emaki_stat "$p")
+[ "$c" = "${w#-}" ] || { printf 'moved %s\n' "$c"; exit 3; }
 t="${TMPDIR:-/tmp}"; t="${t%/}/emaki-put-$$"
 md=""
 if [ -f "$p" ]; then md=$(stat -c %a "$p" 2>/dev/null || stat -f %Lp "$p" 2>/dev/null); fi
@@ -957,6 +978,40 @@ mod tests {
         assert_eq!(place_of(Path::new("/Users/me/my project")), None);
         // Nothing climbs out of the copy.
         assert!(local_of("ssh://mba/Users/../../etc").unwrap().starts_with(dir_of("mba")));
+    }
+
+    /// The write there takes the file only over what it last saw: a file
+    /// changed there since, or made there when it saw none, stays.
+    #[cfg(unix)]
+    #[test]
+    fn a_file_is_written_there_only_over_what_was_last_seen() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("a.md");
+        let send = |was: Option<(u64, i64)>, body: &str| {
+            let mut child = std::process::Command::new("/bin/sh").arg("-c").arg(send_script(f.to_str().unwrap(), was)).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+            child.stdin.take().unwrap().write_all(body.as_bytes()).unwrap();
+            let out = child.wait_with_output().unwrap();
+            (out.status.code(), String::from_utf8_lossy(&out.stdout).trim().to_string())
+        };
+        let stat = |said: &str| -> Option<(u64, i64)> {
+            let mut it = said.split_whitespace();
+            Some((it.next()?.parse().ok()?, it.next()?.parse().ok()?))
+        };
+        // None there and none seen: written.
+        let (code, said) = send(None, "one\n");
+        assert_eq!(code, Some(0));
+        // Seen as it is: written over.
+        let (code, said) = send(stat(&said), "two!\n");
+        assert_eq!((code, std::fs::read_to_string(&f).unwrap().as_str()), (Some(0), "two!\n"));
+        // Changed there since: left as it is there, and said.
+        std::fs::write(&f, "changed there\n").unwrap();
+        let (code, moved) = send(stat(&said), "stale\n");
+        assert_eq!(code, Some(3));
+        assert!(moved.starts_with("moved 14 "), "{moved}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "changed there\n");
+        // Made there when none was seen: left too.
+        assert_eq!(send(None, "mine\n").0, Some(3));
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "changed there\n");
     }
 
     #[test]

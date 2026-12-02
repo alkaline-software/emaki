@@ -1,0 +1,286 @@
+#!/usr/bin/env Rscript
+# From a session on a remote computer (Connected Devices): build and
+# relaunch the dev build on the person's computer, keeping their checkout
+# of this repository in step with this one (AGENTS.md, Running it).
+#
+#   Rscript scripts/remote-build.R            send the changes here, build there, relaunch there
+#   Rscript scripts/remote-build.R --send     send them only
+#   Rscript scripts/remote-build.R --commit   after a commit here: the commit there too
+#   Rscript scripts/remote-build.R --folder   build in a folder of its own there, never in the checkout
+#   --to=<host>                               the person's computer, when not SSH_CONNECTION's
+#
+# The checkout there is the one at the same place under the home. A file
+# there is written over only when it is as its last commit has it, or as
+# this script last sent it: anything else there is the person's, and
+# nothing is sent; the files are named. It is used only when it is this
+# repository, on the same branch, at the same commit. Otherwise, or with
+# none there, the build goes in ~/Library/Caches/emaki-dev/emaki there.
+# Files go by rsync, each written beside itself and moved in, and are
+# checked after by their hashes. A changed file arrives with the time it
+# arrives at, so cargo builds it again.
+
+args <- commandArgs(trailingOnly = TRUE)
+has <- function(flag) flag %in% args
+opt <- function(name) {
+  v <- grep(paste0("^--", name, "="), args, value = TRUE)
+  if (length(v)) sub("^[^=]*=", "", v[1]) else NA_character_
+}
+say <- function(...) cat(..., "\n", sep = "")
+fail <- function(...) {
+  cat(..., "\n", sep = "", file = stderr())
+  quit(status = 1)
+}
+q <- function(x) shQuote(x, type = "sh")
+
+host <- opt("to")
+if (is.na(host)) host <- strsplit(Sys.getenv("SSH_CONNECTION"), " ", fixed = TRUE)[[1]][1]
+if (is.na(host) || !nzchar(host)) fail("SSH_CONNECTION is not set: this is not a session on a remote computer. Build and relaunch here.")
+
+run <- function(cmd, args, input = NULL) {
+  out <- suppressWarnings(system2(cmd, args, stdout = TRUE, stderr = TRUE, input = input))
+  code <- attr(out, "status")
+  list(out = as.character(out), code = if (is.null(code)) 0L else as.integer(code))
+}
+root <- run("git", c("rev-parse", "--show-toplevel"))$out[1]
+home <- normalizePath("~")
+if (!startsWith(root, paste0(home, "/"))) fail("this checkout is not under the home, so it has no place there to match")
+rel <- substring(root, nchar(home) + 2)
+git <- function(...) run("git", c("-C", q(root), "-c", "core.quotePath=false", ...))
+
+ssh_opts <- c("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4")
+# A script run there by sh, sent on its stdin. A connection that fails
+# (255) is tried again: the network may be poor.
+there <- function(script) {
+  for (i in 1:4) {
+    r <- run("ssh", c(ssh_opts, q(host), "sh -s"), input = strsplit(script, "\n", fixed = TRUE)[[1]])
+    if (r$code != 255L) return(r)
+    Sys.sleep(3 * i)
+  }
+  fail("could not reach ", host, ": ", paste(tail(r$out, 2), collapse = " "))
+}
+
+# What `git status --porcelain` lists, as paths: a rename's two names
+# both. A name git puts in quotes is not one this script will copy.
+status_paths <- function(lines) {
+  lines <- lines[nzchar(lines)]
+  p <- substring(lines, 4)
+  p <- unlist(strsplit(p, " -> ", fixed = TRUE))
+  if (any(startsWith(p, "\""))) fail("a file's name has characters this script does not copy: ", paste(p[startsWith(p, "\"")], collapse = ", "))
+  unique(p)
+}
+
+# Each path's hash as it is on disk here, "-" for none.
+hashes_here <- function(paths) {
+  out <- setNames(rep("-", length(paths)), paths)
+  on <- paths[file.exists(file.path(root, paths)) & !dir.exists(file.path(root, paths))]
+  if (length(on)) out[on] <- git("hash-object", "--", q(on))$out
+  out
+}
+# Each path's blob in `rev` here, "-" for none.
+blobs_here <- function(paths, rev = "HEAD") {
+  out <- setNames(rep("-", length(paths)), paths)
+  if (!length(paths)) return(out)
+  for (l in git("ls-tree", rev, "--", q(paths))$out) {
+    parts <- strsplit(l, "\t", fixed = TRUE)[[1]]
+    if (length(parts) == 2 && parts[2] %in% paths) out[parts[2]] <- strsplit(parts[1], " ", fixed = TRUE)[[1]][3]
+  }
+  out
+}
+# The same of paths on disk there, in `dir` under its home.
+hashes_there <- function(dir, paths) {
+  out <- setNames(rep("-", length(paths)), paths)
+  if (!length(paths)) return(out)
+  r <- there(paste0(
+    "cd \"$HOME\"/", q(dir), " || exit 9\n",
+    "for p in ", paste(q(paths), collapse = " "), "; do\n",
+    "  if [ -f \"$p\" ]; then printf '%s\\t%s\\n' \"$(git hash-object -- \"$p\")\" \"$p\"; else printf -- '-\\t%s\\n' \"$p\"; fi\n",
+    "done"
+  ))
+  if (r$code != 0L) fail("could not read the files there: ", paste(r$out, collapse = " "))
+  for (l in r$out) {
+    parts <- strsplit(l, "\t", fixed = TRUE)[[1]]
+    if (length(parts) == 2 && parts[2] %in% paths) out[parts[2]] <- parts[1]
+  }
+  out
+}
+
+branch <- git("symbolic-ref", "--short", "-q", "HEAD")$out[1]
+head <- git("rev-parse", "HEAD")$out[1]
+origin <- git("remote", "get-url", "origin")$out[1]
+if (is.na(branch)) fail("no branch is checked out here")
+
+# ---------------------------------------------------------------- --commit
+
+if (has("--commit")) {
+  me <- sub("\\..*$", "", Sys.info()[["nodename"]])
+  ref <- paste0("refs/remotes/", me, "/", branch)
+  pushed <- git("push", "-q", q(paste0(host, ":", rel)), q(paste0("HEAD:", ref)))
+  if (pushed$code != 0L) fail("could not send the commit there: ", paste(pushed$out, collapse = " "))
+  r <- there(paste0(
+    "cd \"$HOME\"/", q(rel), " || exit 9\n",
+    "ref=", q(ref), "\n",
+    "[ \"$(git symbolic-ref --short -q HEAD)\" = ", q(branch), " ] || { echo 'other branch'; exit 3; }\n",
+    "bad=$({ git -c core.quotePath=false diff --no-renames --name-only HEAD \"$ref\"; git -c core.quotePath=false status --porcelain=v1 --untracked-files=all | cut -c4- | sed 's/.* -> //'; } | sort -u | while IFS= read -r p; do\n",
+    "  w=-; [ -f \"$p\" ] && w=$(git hash-object -- \"$p\")\n",
+    "  c=$(git rev-parse -q --verify \"$ref:$p\" 2>/dev/null || echo -)\n",
+    "  [ \"$w\" = \"$c\" ] || printf '%s\\n' \"$p\"\n",
+    "done)\n",
+    "[ -z \"$bad\" ] || { printf 'differs %s\\n' $bad; exit 4; }\n",
+    "git reset -q \"$ref\" || exit 5\n",
+    "f=$(git rev-parse --git-path emaki-sent)\n",
+    "if [ -f \"$f\" ]; then\n",
+    "  while IFS=\"$(printf '\\t')\" read -r h p; do\n",
+    "    w=-; [ -f \"$p\" ] && w=$(git hash-object -- \"$p\")\n",
+    "    c=$(git rev-parse -q --verify \"HEAD:$p\" 2>/dev/null || echo -)\n",
+    "    [ \"$w\" = \"$c\" ] || printf '%s\\t%s\\n' \"$h\" \"$p\"\n",
+    "  done < \"$f\" > \"$f.new\" && mv \"$f.new\" \"$f\"\n",
+    "fi\n",
+    "git rev-parse HEAD"
+  ))
+  if (r$code == 3L) fail("the checkout there is on another branch: the commit is there as ", ref, ", and nothing else changed")
+  if (r$code == 4L) fail("files there differ from the commit, so its branch was left where it was (the commit is there as ", ref, "): ", paste(sub("^differs ", "", r$out), collapse = ", "))
+  if (r$code != 0L) fail("could not move the branch there: ", paste(r$out, collapse = " "))
+  say("The checkout there is on ", substr(tail(r$out, 1), 1, 7), ", as here, and clean of what was sent.")
+  quit(status = 0)
+}
+
+# ------------------------------------------------------------- the checkout
+
+state <- there(paste0(
+  "cd \"$HOME\"/", q(rel), " 2>/dev/null && git rev-parse --show-toplevel >/dev/null 2>&1 || { echo none; exit 0; }\n",
+  "echo \"origin=$(git remote get-url origin 2>/dev/null)\"\n",
+  "echo \"branch=$(git symbolic-ref --short -q HEAD)\"\n",
+  "echo \"head=$(git rev-parse HEAD)\"\n",
+  "git -c core.quotePath=false status --porcelain=v1 --untracked-files=all | sed 's/^/s=/'\n",
+  "f=$(git rev-parse --git-path emaki-sent); [ -f \"$f\" ] && sed 's/^/m=/' \"$f\"\n",
+  "exit 0"
+))
+if (state$code != 0L) fail("could not ask the checkout there: ", paste(state$out, collapse = " "))
+field <- function(k) {
+  v <- grep(paste0("^", k, "="), state$out, value = TRUE)
+  substring(v, nchar(k) + 2)
+}
+why_not <- if (identical(state$out[1], "none")) {
+  "there is no checkout of it there"
+} else if (!identical(field("origin")[1], origin)) {
+  "the folder there is another repository"
+} else if (!identical(field("branch")[1], branch)) {
+  paste0("the checkout there is on ", field("branch")[1], ", not ", branch)
+} else if (!identical(field("head")[1], head)) {
+  "the checkout there is at another commit (after a commit here: --commit)"
+} else {
+  NA_character_
+}
+folder <- has("--folder") || !is.na(why_not)
+if (folder && !has("--folder")) say("Building in a folder of its own there: ", why_not, ".")
+
+if (!folder) {
+  ours <- status_paths(git("status", "--porcelain=v1", "--untracked-files=all")$out)
+  theirs <- status_paths(field("s"))
+  sent_lines <- strsplit(field("m"), "\t", fixed = TRUE)
+  sent <- setNames(vapply(sent_lines, `[`, "", 1), vapply(sent_lines, `[`, "", 2))
+  paths <- unique(c(ours, theirs, names(sent)))
+  if (any(grepl("[\t\n]", paths))) fail("a file's name has a tab or a line break, which this script does not copy")
+  want <- hashes_here(paths)
+  base <- blobs_here(paths)
+  now <- hashes_there(rel, paths)
+  last <- setNames(sent[paths], paths)
+  # Whose each file there is: as wanted already, the commit's or what
+  # was sent (ours to write), or the person's.
+  same <- now == want
+  ok <- same | now == base | (!is.na(last) & now == last)
+  if (any(!ok)) {
+    fail("Nothing was sent. These files on ", host, " were changed there, not by this script: ",
+         paste(paths[!ok], collapse = ", "), ". Commit or put them back there, or build in a folder of its own: --folder.")
+  }
+  write <- paths[!same & want != "-"]
+  gone <- paths[!same & want == "-"]
+  if (length(write)) {
+    list <- tempfile()
+    writeLines(write, list)
+    r <- run("rsync", c("-rlpc", paste0("--files-from=", q(list)), "-e", q(paste("ssh", paste(ssh_opts, collapse = " "))), q(paste0(root, "/")), q(paste0(host, ":", rel, "/"))))
+    if (r$code != 0L) fail("the files did not all arrive: ", paste(tail(r$out, 3), collapse = " "), ". Run it again.")
+  }
+  if (length(gone)) {
+    r <- there(paste0("cd \"$HOME\"/", q(rel), " || exit 9\nrm -f -- ", paste(q(gone), collapse = " ")))
+    if (r$code != 0L) fail("could not remove ", paste(gone, collapse = ", "), " there")
+  }
+  arrived <- hashes_there(rel, paths)
+  if (any(arrived != want)) fail("these files are not there as they are here: ", paste(paths[arrived != want], collapse = ", "), ". Run it again.")
+  # What was sent, for the next run: each file that differs from the
+  # commit, as it is now.
+  keep <- paths[want != base]
+  r <- there(paste0(
+    "cd \"$HOME\"/", q(rel), " || exit 9\n",
+    "f=$(git rev-parse --git-path emaki-sent)\n",
+    if (length(keep)) paste0("cat > \"$f\" <<'EMAKI_SENT'\n", paste(want[keep], keep, sep = "\t", collapse = "\n"), "\nEMAKI_SENT") else "rm -f \"$f\""
+  ))
+  if (r$code != 0L) fail("could not keep the list of what was sent there")
+  say("Sent ", length(write), " file(s), removed ", length(gone), "; the checkout there matches here.")
+  dir <- rel
+} else {
+  # A folder of its own: the repository's files, as git lists them, made
+  # the same there; what was built there is kept.
+  dir <- "Library/Caches/emaki-dev/emaki"
+  files <- git("ls-files", "-co", "--exclude-standard")$out
+  files <- files[file.exists(file.path(root, files)) & !dir.exists(file.path(root, files))]
+  list <- tempfile()
+  writeLines(files, list)
+  r <- there(paste0("mkdir -p \"$HOME\"/", q(dir)))
+  if (r$code != 0L) fail("could not make the folder there")
+  r <- run("rsync", c("-rlpc", paste0("--files-from=", q(list)), "-e", q(paste("ssh", paste(ssh_opts, collapse = " "))), q(paste0(root, "/")), q(paste0(host, ":", dir, "/"))))
+  if (r$code != 0L) fail("the files did not all arrive: ", paste(tail(r$out, 3), collapse = " "), ". Run it again.")
+  # What is there and no longer here goes, but what was built.
+  r <- there(paste0("cd \"$HOME\"/", q(dir), " || exit 9\nfind . -path ./target -prune -o -type f -print | sed 's|^\\./||'"))
+  extra <- setdiff(r$out, files)
+  if (length(extra)) there(paste0("cd \"$HOME\"/", q(dir), " || exit 9\nrm -f -- ", paste(q(extra), collapse = " ")))
+  say("The folder there matches here (", length(files), " files).")
+}
+
+if (has("--send")) quit(status = 0)
+
+# ------------------------------------------------------------- build, relaunch
+
+log <- "/tmp/emaki-remote-build.log"
+r <- there(paste0(
+  "cd \"$HOME\"/", q(dir), " || exit 9\n",
+  "rm -f ", log, "\n",
+  "nohup sh -c 'PATH=\"$HOME/.cargo/bin:$PATH\" cargo build -p emaki-app > ", log, " 2>&1; echo \"exit $?\" >> ", log, "' >/dev/null 2>&1 &"
+))
+if (r$code != 0L) fail("could not start the build there")
+said <- character()
+for (i in 1:360) {
+  Sys.sleep(5)
+  r <- there(paste0("tail -n 3 ", log, " 2>/dev/null"))
+  said <- r$out
+  if (any(grepl("^exit ", said))) break
+}
+if (!any(said == "exit 0")) fail("the build there did not finish: ", paste(said, collapse = " "))
+say(grep("Finished", said, value = TRUE)[1])
+# The relaunch there waits for this turn to end, as it does here, on the
+# copy of this session's record that the window there keeps
+# (`~/.emaki/remote/<id>/.claude/sessions/<pid>.json`): without it the
+# countdown began when the script ran, and quit a dev build the session
+# may be in while the turn was still being written.
+record <- NA_character_
+p <- Sys.getpid()
+while (!is.na(p) && p > 1) {
+  f <- file.path(home, ".claude", "sessions", paste0(p, ".json"))
+  if (file.exists(f)) {
+    record <- f
+    break
+  }
+  p <- suppressWarnings(as.integer(trimws(run("ps", c("-o", "ppid=", "-p", p))$out[1])))
+}
+waits <- ""
+if (!is.na(record)) {
+  text <- paste(readLines(record, warn = FALSE), collapse = "")
+  sid <- sub(".*\"([^\"]+)\"$", "\\1", regmatches(text, regexpr("\"sessionId\" *: *\"[^\"]+\"", text)))
+  if (length(sid) == 1) {
+    r <- there(paste0("for f in \"$HOME\"/.emaki/remote/*/.claude/sessions/", basename(record), "; do grep -q ", q(sid), " \"$f\" 2>/dev/null && { echo \"$f\"; break; }; done"))
+    if (length(r$out) && nzchar(r$out[1])) waits <- paste(" --record", q(r$out[1]))
+  }
+}
+if (!nzchar(waits)) say("The window there keeps no copy of this turn's record: the relaunch counts from now.")
+r <- there(paste0("cd \"$HOME\"/", q(dir), " && scripts/relaunch.sh", waits))
+say(paste(r$out, collapse = " "))

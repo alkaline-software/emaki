@@ -76,7 +76,7 @@ With `driver.hidden_terminal` false, or mid-turn in a terminal of the person's, 
 
 ## What the pills show
 
-- Model and effort: the status line's word (`terminal_ctx`, from `state/context/<session>.json`), else the driver's or the transcript's.
+- Model and effort: the status line's word (`terminal_ctx`, from `state/context/<session>.json`), else the driver's or the transcript's. The transcript's effort is the one the last turn ran at, which Claude Code writes on each assistant row (`effort`), or a `/effort` since: a session resumed without `--effort` runs at the settings' level and is sent no `/effort`, and on a remote computer there is no status line of ours, so the pill said Default effort while the turns ran at high.
 - Mode: read off the terminal's screen (`sys::terminal_text`; `driver::mode_on_screen` looks in the footer under the prompt for each listed mode by name) when the session is opened and every time the status line runs. Kept in `mode_seen` until a turn starts, whose prompt row carries the mode. One read at a time (`mode_reading`).
 - The signal is the status line: the hub watches `state/context/` and sends `HubEvent::Context` for the rewritten file, which a ⇧Tab causes within about a third of a second.
 - An IDE's terminal cannot be read, so after a change there the pill says "Mode" until the next turn, not the transcript's old mode.

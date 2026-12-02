@@ -10105,5 +10105,14 @@
     "fr": "Ouvrir Appareils connectés",
     "de": "Verbundene Geräte öffnen",
     "es": "Abrir Dispositivos conectados"
+  },
+  "These files are changed here, and the pull would write over them: {files}. Commit or discard them, then pull again.": {
+    "zh-Hans": "这些文件在这里有改动，拉取会覆盖它们：{files}。请先提交或放弃这些改动，再拉取一次。",
+    "zh-Hant": "這些檔案在這裡有改動，拉取會覆蓋它們：{files}。請先提交或捨棄這些改動，再拉取一次。",
+    "ja": "これらのファイルはここで変更されていて、プルすると上書きされます：{files}。コミットするか破棄してから、もう一度プルしてください。",
+    "ko": "이 파일들은 여기서 변경되어 있어 풀하면 덮어쓰게 됩니다: {files}. 커밋하거나 버린 뒤 다시 풀하세요.",
+    "fr": "Ces fichiers sont modifiés ici, et le pull les écraserait : {files}. Validez-les ou abandonnez-les, puis refaites le pull.",
+    "de": "Diese Dateien sind hier geändert, und der Pull würde sie überschreiben: {files}. Committe oder verwirf sie und pulle dann erneut.",
+    "es": "Estos archivos tienen cambios aquí y el pull los sobrescribiría: {files}. Haz commit o descártalos y vuelve a hacer pull."
   }
 }

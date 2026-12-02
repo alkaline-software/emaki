@@ -696,11 +696,109 @@ fn act(dir: &Path, args: &[&str]) -> Result<(), String> {
     if out.status.success() {
         return Ok(());
     }
-    let said = String::from_utf8_lossy(&out.stderr);
+    Err(why_of(&String::from_utf8_lossy(&out.stderr)))
+}
+
+/// Git's reason, from what it said on stderr: "error: …" is the reason;
+/// the lines after it list files and advice.
+fn why_of(said: &str) -> String {
     let lines: Vec<&str> = said.lines().map(str::trim).filter(|l| !l.is_empty()).collect();
-    // "error: …" is the reason; the lines after it list files and advice.
     let why = lines.iter().find(|l| l.starts_with("error:") || l.starts_with("fatal:")).or(lines.first()).copied().unwrap_or("git refused");
-    Err(why.trim_start_matches("error:").trim_start_matches("fatal:").trim().to_string())
+    why.trim_start_matches("error:").trim_start_matches("fatal:").trim().to_string()
+}
+
+/// Why a pull did not happen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PullStop {
+    /// Files changed here, or not yet in git, that the pull would write
+    /// over, as git names them, from the repository's top.
+    InTheWay(Vec<String>),
+    /// Git's own words for anything else.
+    Said(String),
+}
+
+/// Pull: bring the branch `name` up to the remote's as last fetched, by
+/// a fast-forward and nothing else (`fast_forward`). Where the branch is
+/// the one checked out and files changed here are in the way, it still
+/// goes through when every one of them already is what the pull brings:
+/// the same files copied here from another computer before they were
+/// committed there. Nothing changed here can be lost then, and no file
+/// on disk is written: those files are staged as the pull has them and
+/// the branch then moves. Any other file in the way stops it, named.
+pub fn pull(dir: &Path, name: &str) -> Result<(), PullStop> {
+    let r = remote(dir).ok_or_else(|| PullStop::Said("this repository has no remote".into()))?;
+    if line(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).as_deref() != Some(name) {
+        return fast_forward(dir, name).map_err(PullStop::Said);
+    }
+    let root = top(dir).unwrap_or_else(|| dir.to_path_buf());
+    let target = format!("refs/remotes/{r}/{name}");
+    // In English whatever language git is set to: the files in the way
+    // are read from what it says.
+    let out = at(&root).env("LC_ALL", "C").args(["merge", "--ff-only", "--quiet", &target]).output().map_err(|e| PullStop::Said(format!("git did not run: {e}")))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = String::from_utf8_lossy(&out.stderr).to_string();
+    let files = in_the_way(&said);
+    if files.is_empty() {
+        return Err(PullStop::Said(why_of(&said)));
+    }
+    if !all_brought(&root, &target, &files) {
+        return Err(PullStop::InTheWay(files));
+    }
+    let staged = |what: &str| -> Result<(), String> {
+        let mut args = vec!["reset", "-q", what, "--"];
+        args.extend(files.iter().map(String::as_str));
+        act(&root, &args)
+    };
+    staged(&target).map_err(PullStop::Said)?;
+    act(&root, &["merge", "--ff-only", "--quiet", &target]).map_err(|why| {
+        // As they were staged before, near enough: their words are on
+        // disk whatever the index says.
+        let _ = staged("HEAD");
+        PullStop::Said(why)
+    })
+}
+
+/// The files git lists as in the way of a merge: the lines it indents
+/// under "would be overwritten by merge:", changed and untracked alike.
+fn in_the_way(said: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut listing = false;
+    for l in said.lines() {
+        if l.contains("would be overwritten by") {
+            listing = true;
+        } else if listing && (l.starts_with('\t') || l.starts_with("  ")) && !l.trim().is_empty() {
+            out.push(l.trim().to_string());
+        } else {
+            listing = false;
+        }
+    }
+    out
+}
+
+/// Whether each of `files` is on disk as `target` has it, and staged, if
+/// at all, as the branch or `target` has it: what a pull would bring is
+/// already here, and nothing else is.
+fn all_brought(root: &Path, target: &str, files: &[String]) -> bool {
+    let tree = |what: &str| -> std::collections::HashMap<String, String> {
+        let mut args = vec!["ls-tree", "-z", what, "--"];
+        args.extend(files.iter().map(String::as_str));
+        let out = git(root, &args).unwrap_or_default();
+        String::from_utf8_lossy(&out).split('\0').filter_map(|e| { let (meta, path) = e.split_once('\t')?; Some((path.to_string(), meta.split_whitespace().nth(2)?.to_string())) }).collect()
+    };
+    let (theirs, ours) = (tree(target), tree("HEAD"));
+    let mut args = vec!["ls-files", "-s", "-z", "--"];
+    args.extend(files.iter().map(String::as_str));
+    let index: std::collections::HashMap<String, String> = String::from_utf8_lossy(&git(root, &args).unwrap_or_default()).split('\0').filter_map(|e| { let (meta, path) = e.split_once('\t')?; Some((path.to_string(), meta.split_whitespace().nth(1)?.to_string())) }).collect();
+    let mut args = vec!["hash-object", "--"];
+    args.extend(files.iter().map(String::as_str));
+    let Some(here) = git(root, &args) else { return false };
+    let here: Vec<String> = String::from_utf8_lossy(&here).lines().map(str::to_string).collect();
+    here.len() == files.len()
+        && files.iter().zip(&here).all(|(f, h)| {
+            theirs.get(f) == Some(h) && index.get(f).is_none_or(|i| Some(i) == ours.get(f) || Some(i) == theirs.get(f))
+        })
 }
 
 /// The remote this repository publishes to: `origin` when there is one,

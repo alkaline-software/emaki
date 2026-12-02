@@ -34,6 +34,8 @@ A command run before anything was said is the conversation's first message: a ro
 
 Only that command's output goes. `RoundBuilder::command` is the command the next output belongs to: a `/model` run later, still in the `/compact` round because no prompt came between, keeps its "Set model to …" line. Tried and dropped: dropping every output in a round that began with `/compact`.
 
+Each of the agent's rows carries the effort its turn ran at (`effort`, beside `perTurnEffort`), which is the session's effort until a `/effort` row comes after it (`handle_assistant`; `docs/modes.md`, What the pills show).
+
 ## Shell commands
 
 A command run in the terminal's shell mode (`!ls`) is written as two user rows: `<bash-input>ls</bash-input>`, then `<bash-stdout>…</bash-stdout><bash-stderr>…</bash-stderr>`, and no assistant row. Neither is a prompt: `strip_wrappers` takes both blocks out, so `turn_state` passes over them as it does a slash command's rows and a session is not working after one. The builder makes the first a round of its own (`Source::Shell`, its prompt the command) holding a Bash call that the second fills (`build::shell_of`). A session that has only had commands run in it is named after its first, as `! ls`.

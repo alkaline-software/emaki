@@ -7,6 +7,11 @@
 #
 #   scripts/relaunch.sh [seconds]     default 15
 #   scripts/relaunch.sh --installed [seconds]
+#   scripts/relaunch.sh --record <file> [seconds]
+#
+# --record names the session's registry record to wait on, for a turn
+# this computer did not start: one on a remote computer, whose record the
+# window here keeps a copy of (scripts/remote-build.R finds it).
 #
 # With --installed what is started is /Applications/Emaki.app, not the
 # build: the end of a release, when target/ has been deleted
@@ -22,12 +27,15 @@
 cd "$(dirname "$0")/.." || exit 1
 installed=""
 [ "$1" = --installed ] && { installed=1; shift; }
+given=""
+[ "$1" = --record ] && { given="$2"; shift 2; }
 delay="${1:-15}"
 
 # The session this was run from: the nearest ancestor with a registry
 # record. Found now, while the ancestors are still there to walk.
-rec=""
+rec="$given"
 p=$$
+[ -n "$rec" ] && p=1
 while [ "${p:-1}" -gt 1 ]; do
     if [ -f "$HOME/.claude/sessions/$p.json" ]; then
         rec="$HOME/.claude/sessions/$p.json"
@@ -36,7 +44,10 @@ while [ "${p:-1}" -gt 1 ]; do
     p=$(ps -o ppid= -p "$p" 2>/dev/null | tr -d ' ')
 done
 
-DEV="$(pwd)/target/debug/dev.noindex/Emaki.app/Contents/MacOS/Emaki" \
+# The dev build is found by a pattern handed in a variable: written in
+# this text, `pkill -f` found this shell by it too, and ended it before
+# it started the new build.
+DEVPAT="dev.noindex/Emaki.app/Contents/MacOS/Emaki" \
 REC="$rec" DELAY="$delay" INSTALLED="$installed" nohup sh -c '
     if [ -n "$REC" ]; then
         n=0
@@ -47,7 +58,10 @@ REC="$rec" DELAY="$delay" INSTALLED="$installed" nohup sh -c '
     fi
     sleep "$DELAY"
     if [ -z "$INSTALLED" ]; then
-        pkill -a -f "$DEV"
+        # Any dev build, wherever it was built: one from the checkout and
+        # one from a folder of its own (scripts/remote-build.R) are the
+        # same app twice.
+        pkill -a -f "$DEVPAT"
         sleep 2
         exec scripts/dev-app.sh
     fi

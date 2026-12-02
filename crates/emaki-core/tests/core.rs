@@ -256,6 +256,30 @@ fn compact_summary_is_not_a_prompt() {
     assert_eq!(turn_state(&rows, "").phase, Phase::Working, "a skill is a prompt like any other");
 }
 
+/// The effort is the one the last turn ran at, as Claude Code writes it
+/// on its rows, for a session never sent `/effort` (one resumed at the
+/// settings' level); a `/effort` after that turn is newer, until the next.
+#[test]
+fn the_effort_is_the_last_turns() {
+    let ran = |effort: &str, ts: &str| {
+        let mut r = assistant(vec![json!({"type": "text", "text": "Done."})], "end_turn", ts);
+        r["effort"] = json!(effort);
+        r
+    };
+    let build_of = |rows: &[Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let mut rows = vec![user("go", "2026-01-01T10:00:00Z"), assistant(vec![json!({"type": "text", "text": "Done."})], "end_turn", "2026-01-01T10:00:01Z")];
+    assert_eq!(build_of(&rows).effort, "", "a transcript that says none");
+    rows.push(user("again", "2026-01-01T10:00:02Z"));
+    rows.push(ran("high", "2026-01-01T10:00:03Z"));
+    assert_eq!(build_of(&rows).effort, "high");
+    rows.push(user("/effort low", "2026-01-01T10:00:04Z"));
+    rows.push(row(json!({"type": "system", "subtype": "local_command", "commandRun": {"command": "effort", "args": "low"}, "timestamp": "2026-01-01T10:00:05Z", "sessionId": "s1"})));
+    assert_eq!(build_of(&rows).effort, "low", "set since the last turn");
+    rows.push(user("and again", "2026-01-01T10:00:06Z"));
+    rows.push(ran("max", "2026-01-01T10:00:07Z"));
+    assert_eq!(build_of(&rows).effort, "max", "the turn after says what it ran at");
+}
+
 #[test]
 fn tool_subjects_are_the_identifying_fragment() {
     let m = |v: Value| v.as_object().cloned().unwrap();
@@ -5120,4 +5144,58 @@ fn names_order_as_finder_has_them() {
     ];
     names.sort_by_cached_key(|n| name_order(n));
     assert_eq!(names, ["iShot_2026-11-23_22.08.42.png", "iShot_2026-11-26_00.32.14.png", "iShot_2026-11-27_18.06.09.png", "Shot 1.png", "shot 2.png", "Shot 10.png"]);
+}
+
+/// A pull with files in the way goes through when they already are what
+/// it brings (copied from another computer before they were committed
+/// there), and leaves the checkout clean; with any other file in the
+/// way it stops, naming it, and changes nothing.
+#[test]
+fn a_pull_takes_files_already_as_it_brings_them() {
+    use emaki_core::git;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let run = |at: &std::path::Path, args: &[&str]| {
+        let ok = std::process::Command::new("git").arg("-C").arg(at).args(["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main", "-c", "core.autocrlf=false"]).args(args).output().unwrap();
+        assert!(ok.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&ok.stderr));
+    };
+    let said = |at: &std::path::Path, args: &[&str]| String::from_utf8_lossy(&std::process::Command::new("git").arg("-C").arg(at).args(args).output().unwrap().stdout).trim().to_string();
+    run(&root, &["init", "-q", "--bare", "origin.git"]);
+    let (work, other) = (root.join("work"), root.join("other"));
+    run(&root, &["clone", "-q", "origin.git", "other"]);
+    run(&other, &["config", "core.autocrlf", "false"]);
+    std::fs::write(other.join("a.txt"), "one\n").unwrap();
+    std::fs::write(other.join("b.txt"), "two\n").unwrap();
+    run(&other, &["add", "."]);
+    run(&other, &["commit", "-q", "-m", "first"]);
+    run(&other, &["push", "-q", "-u", "origin", "main"]);
+    run(&root, &["clone", "-q", "origin.git", "work"]);
+    run(&work, &["config", "core.autocrlf", "false"]);
+
+    // The other computer changes a.txt, adds c.txt and commits; the same
+    // files were copied here first. b.txt changes there too, untouched here.
+    for at in [&other, &work] {
+        std::fs::write(at.join("a.txt"), "one more\n").unwrap();
+        std::fs::write(at.join("c.txt"), "three\n").unwrap();
+    }
+    std::fs::write(other.join("b.txt"), "two more\n").unwrap();
+    run(&other, &["add", "."]);
+    run(&other, &["commit", "-q", "-m", "second"]);
+    run(&other, &["push", "-q", "origin", "main"]);
+    assert_eq!(git::fetch(&work), Ok(()));
+    assert_eq!(git::pull(&work, "main"), Ok(()));
+    assert_eq!(said(&work, &["rev-parse", "main"]), said(&other, &["rev-parse", "main"]));
+    assert_eq!(said(&work, &["status", "--porcelain"]), "", "nothing left changed");
+    assert_eq!(std::fs::read_to_string(work.join("b.txt")).unwrap(), "two more\n");
+
+    // A change here the pull does not bring stops it, named, and stays.
+    std::fs::write(other.join("a.txt"), "theirs\n").unwrap();
+    run(&other, &["commit", "-q", "-am", "third"]);
+    run(&other, &["push", "-q", "origin", "main"]);
+    std::fs::write(work.join("a.txt"), "mine\n").unwrap();
+    assert_eq!(git::fetch(&work), Ok(()));
+    let before = said(&work, &["rev-parse", "main"]);
+    assert_eq!(git::pull(&work, "main"), Err(git::PullStop::InTheWay(vec!["a.txt".into()])));
+    assert_eq!(said(&work, &["rev-parse", "main"]), before);
+    assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "mine\n");
 }

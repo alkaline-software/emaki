@@ -543,8 +543,8 @@ pub struct Session {
     /// by Codex's id for it.
     #[serde(default)]
     pub usage_buckets: Vec<UsageBucket>,
-    /// The effort level the session was last set to with `/effort`, or
-    /// empty when it never was.
+    /// The effort level the last turn ran at, as Claude Code writes it on
+    /// its rows, or a later `/effort`; empty when the transcript says none.
     pub effort: String,
     /// The permission mode the transcript last recorded; a change since
     /// then is not in the file until the next turn.
