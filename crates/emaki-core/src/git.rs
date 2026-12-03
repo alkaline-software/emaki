@@ -934,6 +934,23 @@ pub fn pull(dir: &Path, name: &str) -> Result<(), PullStop> {
     })
 }
 
+/// Pull past changes in the way, as GitHub Desktop's "Stash Changes and
+/// Continue" does: every change here, new files too, goes into the
+/// stash of changes left on the branch checked out, under GitHub
+/// Desktop's name for it, and the branch is pulled. They are put back
+/// from there (`restore`). Should the pull still not go, they are put
+/// back at once and nothing has changed.
+pub fn stash_pull(dir: &Path, name: &str) -> Result<(), PullStop> {
+    let root = top(dir).unwrap_or_else(|| dir.to_path_buf());
+    if line(&root, &["symbolic-ref", "--short", "-q", "HEAD"]).as_deref() != Some(name) {
+        return pull(&root, name);
+    }
+    act(&root, &["stash", "push", "--include-untracked", "-m", &left_name(name)]).map_err(PullStop::Said)?;
+    pull(&root, name).inspect_err(|_| {
+        let _ = act(&root, &["stash", "pop"]);
+    })
+}
+
 /// The files git lists as in the way of a merge: the lines it indents
 /// under "would be overwritten by merge:", changed and untracked alike.
 fn in_the_way(said: &str) -> Vec<String> {

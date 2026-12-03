@@ -307,7 +307,7 @@ pub(crate) struct TermView {
     pub(crate) size: Rc<Cell<(u16, u16)>>,
     /// The CLI layout's whole pane, the room at the screen's sides with
     /// it: the wheel over that room is the screen's.
-    room: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) room: Rc<Cell<Bounds<Pixels>>>,
     /// How many rows back it is scrolled, and what of the wheel is left
     /// over from the last whole row.
     back: usize,
@@ -2598,8 +2598,9 @@ impl Workbench {
             ))
             .child(body)
             // The bar every scroller has, over the kept lines: last, over
-            // the screen's layers.
-            .vertical_scrollbar(&term_scroll);
+            // the screen's layers. The agent terminal's stands at the
+            // pane's edge instead (below).
+            .when(!agent, |d| d.vertical_scrollbar(&term_scroll));
         // The agent terminal has the conversation's room under the path
         // bar, which names its session; how far back it is scrolled is
         // said at the screen's top right.
@@ -2635,6 +2636,11 @@ impl Workbench {
                         .bg(ground)
                         .child(screen.children(back.map(|b| div().absolute().top(px(6.)).right(px(4.)).child(b)))),
                 )
+                // Its bar at the pane's right edge, where the rendered
+                // layout's conversation has its own: at the column's edge
+                // it stood under the layout's seam, and lit as the pointer
+                // came to the seam from the screen, before the seam did.
+                .vertical_scrollbar(&term_scroll)
                 .into_any_element();
         }
         // The shell's head is a row of tabs, a tab a shell.

@@ -394,6 +394,8 @@ upstream revision finds them.
 
 90. `crates/ui/src/input/search.rs` (`FindTarget`, `FindState`, `EditorTarget`, `SearchPanel::open`, `shown`, `is_open`), `overlay.rs`, `mod.rs`: the find panel finds in any `FindTarget`, not only the toolkit's editor, and is public, so the application's own editor (Emaki's rendered editor of a markdown file) has the same card, keys and motion. The toolkit's editor is one target (`EditorTarget`), its record of the find still synced into the panel as before; the count comes from the target. `SearchOptions` is exported. Upstream's panel was private and held the toolkit's editor.
 
+91. `crates/ui/src/highlighter/languages.rs`, `languages/{c,cpp,graphql,proto}/highlights.scm`, `registry.rs` (`lua_matches`): every language with a grammar colors its code. C++ took only its own grammar's query, which extends C's and colors next to nothing alone; it now has both, its own first. In both, C's catch-all `(identifier) @variable`, first in C's file, goes last, since here the first pattern to match a node colors it. Swift, C# and CMake take their crates' queries, Protobuf its crate's file (which the crate does not export), and GraphQL one written here (its crate has none); upstream gave all five an empty query. A query written for Neovim has its `#lua-match?` tests made `#match?` with each Lua pattern as a regex: tree-sitter ignores the first, so CMake's shebang pattern colored every first comment as a keyword. The test is the application's (`panels::highlight_tests`), since this crate's tests do not run from the repository's root.
+
 ## Updating
 
 Check out the new upstream revision, copy the four crates over these, re-apply

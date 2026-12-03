@@ -269,6 +269,14 @@ pub(crate) fn plain(text: &str) -> Analysis {
 }
 
 /// How many columns an indent takes, a tab to the next stop of four.
+/// A setext underline that is a list being started: one or two dashes
+/// under a line are what typing "- " under it shows before the item's
+/// words, and drawing the line above as a heading until then flashed it
+/// large. Three or more are an underline meant as one.
+fn starts_list(under: &str) -> bool {
+    !under.is_empty() && under.len() < 3 && under.chars().all(|c| c == '-')
+}
+
 fn indent_columns(indent: &str) -> usize {
     indent.bytes().fold(0, |c, b| if b == b'\t' { (c / 4 + 1) * 4 } else { c + 1 })
 }
@@ -379,7 +387,7 @@ fn read(text: &str, header: bool) -> Analysis {
                     }
                     lines[line].kind = LineKind::Heading(level as u8);
                     lines[line].marks = marks;
-                } else {
+                } else if !starts_list(line_text(last_line_of(&r)).trim()) {
                     lines[line].kind = LineKind::Heading(level as u8);
                     let under = last_line_of(&r);
                     if under > line && under < n {
@@ -1142,6 +1150,12 @@ mod tests {
         for text in ["1. one\n2. two\n", "1. one\n2. two\nNext", "1. one\n2. two\n\n\nPlease"] {
             assert_eq!(analyze(text).lines[2].list_depth, 0, "{text:?}");
         }
+        // A dash typed under a line starts a list: the line stays words.
+        for text in ["Things to know:\n-", "Things to know:\n- ", "Things to know:\n--"] {
+            let a = analyze(text);
+            assert_eq!((&a.lines[0].kind, &a.lines[1].kind), (&LineKind::Text, &LineKind::Text), "{text:?}");
+        }
+        assert_eq!(analyze("Title\n---").lines[0].kind, LineKind::Heading(2));
         // Lines written in under an item are the item's.
         let a = analyze("- one\n  more\n  - two\n    deeper\n");
         assert_eq!(a.lines.iter().map(|l| l.list_depth).collect::<Vec<_>>()[..4], [1, 1, 2, 2]);

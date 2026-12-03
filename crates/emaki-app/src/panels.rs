@@ -64,7 +64,8 @@ const KNOB: f32 = 28.;
 /// column's padding and the share of the rest a prompt keeps at its left
 /// and a reply at its right (`REPLY_INSET`); and in that band, not within
 /// `SEAM_CLEAR` of the words drawn there. The CLI layout's screen reaches
-/// the padding on both sides.
+/// the padding on both sides, so there a seam shows over its own reach
+/// into the column (`SEAM_IN`) and no further.
 const SEAM_PAD: f32 = 24.;
 const SEAM_CLEAR: f32 = 8.;
 /// How far out from a seam, away from the column, the pointer still shows
@@ -2377,11 +2378,14 @@ pub(crate) struct BranchAsk {
     pub(crate) base: Option<String>,
     /// That branch is brought up to the remote's first.
     pub(crate) update: bool,
+    /// Of a pull refused: the files changed here that it would write
+    /// over, listed under its words, with the stash offered.
+    pub(crate) files: Vec<String>,
 }
 
 impl BranchAsk {
     pub(crate) fn stop(title: &str, words: String) -> Self {
-        BranchAsk { name: String::new(), create: false, leave: false, fit: None, stop: Some((title.to_string(), words)), base: None, update: false }
+        BranchAsk { name: String::new(), create: false, leave: false, fit: None, stop: Some((title.to_string(), words)), base: None, update: false, files: Vec::new() }
     }
 }
 
@@ -2717,6 +2721,13 @@ impl Workbench {
         self.seams_show(over, cx);
     }
 
+    /// The area whose right edge holds the scroll bar the seams keep
+    /// away from: the conversation's list, or in the CLI layout the agent
+    /// terminal's room, whose bar stands at the same edge of the pane.
+    fn bar_room(&self) -> Bounds<Pixels> {
+        if self.cli_shown() { self.agent_view.room.get() } else { self.list_bounds.get() }
+    }
+
     /// Whether the conversation is being scrolled, with the pointer at
     /// `at`: its scroll bar held, from the press on it until the button
     /// is let go wherever the pointer has gone (`bar_held`); the pointer
@@ -2725,7 +2736,7 @@ impl Workbench {
     /// The seams keep away for all of it: dragged, the pointer leaves the
     /// bar's strip, and the seam came back under it.
     pub(crate) fn scrolling(&self, at: Point<Pixels>) -> bool {
-        let list = self.list_bounds.get();
+        let list = self.bar_room();
         let on_bar = list.contains(&at) && at.x >= list.right() - gpui_base::SCROLLBAR_WIDTH;
         let wheeling = self.content_wheel_at.is_some_and(|t| t.elapsed() < crate::workbench::SCROLL_REST);
         self.bar_held || on_bar || wheeling
@@ -2734,7 +2745,7 @@ impl Workbench {
     /// The pointer pressed: on the conversation's scroll bar, the bar is
     /// held until the button is let go, and the seams go.
     pub(crate) fn bar_press(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let list = self.list_bounds.get();
+        let list = self.bar_room();
         if self.page == Page::Session && list.contains(&at) && at.x >= list.right() - gpui_base::SCROLLBAR_WIDTH {
             self.bar_held = true;
             self.seams_show([false, false], cx);
@@ -2796,7 +2807,9 @@ impl Workbench {
         } else {
             [-1.; 3]
         };
-        self.margin_edges_r = [if rendered { right - band } else { right - (SEAM_PAD - SEAM_CLEAR) }, right, right + SEAM_NEAR];
+        // In the CLI layout, from the screen's side it shows where its own
+        // reach begins, so it lights as it shows.
+        self.margin_edges_r = [if rendered { right - band } else { right - SEAM_IN }, right, right + SEAM_NEAR];
         let seen = [self.margin_seen(0), self.margin_seen(1)];
         if (out > 0. && out < 1.) || self.margin_fade.iter().any(|(_, at, _)| at.elapsed() < SEAM_FADE) {
             window.request_animation_frame();
@@ -8235,7 +8248,7 @@ impl Workbench {
             // Whether the changes would fit on the other branch is asked
             // of git while the question is up; a new branch starts from
             // here, so they always do.
-            self.branch_ask = Some(BranchAsk { name: name.clone(), create, leave: true, fit: (create && base.is_none()).then(Vec::new), stop: None, base: base.clone(), update });
+            self.branch_ask = Some(BranchAsk { name: name.clone(), create, leave: true, fit: (create && base.is_none()).then(Vec::new), stop: None, base: base.clone(), update, files: Vec::new() });
             if !create || base.is_some() {
                 cx.spawn(async move |this, cx| {
                     // Where the changes have to fit: the branch gone to,
@@ -8527,11 +8540,48 @@ impl Workbench {
                         .shadow(float_shadow(&theme))
                         .child(h_flex().gap(px(8.)).items_center().child(Icon::new(IconName::TriangleAlert).with_size(px(15.)).text_color(theme.danger)).child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(title)))
                         .child(div().text_size(px(12.5)).line_height(px(19.)).text_color(theme.foreground).child(words))
-                        .child(h_flex().w_full().justify_end().child(choice_pill("ask-close", "icons/close.svg", t("Close"), Press::Quiet, false, &theme).on_click(cx.listener(|this, _, window, cx| {
-                            swallow_click(window, cx);
-                            this.branch_ask = None;
-                            cx.notify();
-                        })))),
+                        // The files, a line each, folders quiet and the
+                        // name in ink, as GitHub Desktop lists them; past
+                        // a few lines they scroll.
+                        .when(!ask.files.is_empty(), |d| {
+                            let (scroll, _) = self.kept_scroll("pull-files".into(), crate::workbench::Inner::Over);
+                            d.child(
+                                v_flex()
+                                    .id("pull-files")
+                                    .max_h(px(160.))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&scroll)
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_size(px(12.))
+                                    .line_height(px(19.))
+                                    .children(ask.files.iter().map(|f| {
+                                        let (folder, name) = change_path(f, None);
+                                        h_flex().w_full().child(path_words(folder, name, theme.muted_foreground, theme.foreground))
+                                    })),
+                            )
+                            .child(div().text_size(px(12.5)).line_height(px(19.)).text_color(theme.foreground).child(t("Stash them now to pull, and put them back afterwards.")))
+                        })
+                        .child({
+                            let close = choice_pill("ask-close", "icons/close.svg", t("Close"), Press::Quiet, false, &theme).on_click(cx.listener(|this, _, window, cx| {
+                                swallow_click(window, cx);
+                                this.branch_ask = None;
+                                cx.notify();
+                            }));
+                            if ask.files.is_empty() {
+                                h_flex().w_full().justify_end().child(close).into_any_element()
+                            } else {
+                                let stash = choice_pill("ask-stash", "icons/archive.svg", t("Stash Changes and Continue"), Press::Primary, false, &theme).on_click(cx.listener(|this, _, window, cx| {
+                                    swallow_click(window, cx);
+                                    this.branch_ask = None;
+                                    this.sync_go(true, true, cx);
+                                }));
+                                if Self::pills_stack(&[t("Close"), t("Stash Changes and Continue")], self.card_room(440.) - px(32.)) {
+                                    v_flex().w_full().gap(px(8.)).child(stash.w_full().justify_center()).child(close.w_full().justify_center()).into_any_element()
+                                } else {
+                                    h_flex().w_full().gap(px(8.)).child(div().flex_1()).child(close).child(stash).into_any_element()
+                                }
+                            }
+                        }),
                 )
                 .into_any_element();
         }
@@ -9589,6 +9639,9 @@ impl Workbench {
             // the window's middle: as a share of the height, a low
             // window put the sheet's head under its three buttons.
             .py(crate::workbench::TITLEBAR_H)
+            // And beside it, where the traffic lights stand in a column
+            // at the folded sidebar's head, lower than the strip.
+            .px(self.lights_side(crate::workbench::TITLEBAR_H))
             .on_click(cx.listener(|this, _, _, cx| this.close_changes(cx)))
             .child(
                 v_flex()
@@ -9610,7 +9663,7 @@ impl Workbench {
                         let keys = &e.keystroke;
                         if keys.key == "p" && keys.modifiers.secondary() && !keys.modifiers.shift && !keys.modifiers.alt {
                             if this.sync_words().is_some_and(|(_, what)| what == Some(false)) {
-                                this.sync_go(false, cx);
+                                this.sync_go(false, false, cx);
                             }
                             cx.stop_propagation();
                             return;
@@ -11907,5 +11960,72 @@ mod sticky_tests {
         assert!(s[0].1 < 0.);
         // Then zz is held.
         assert_eq!(tree_sticky(&rows, b + 13. * h, 600.), vec![(12, 0.)]);
+    }
+}
+
+#[cfg(test)]
+mod highlight_tests {
+    use gpui::Hsla;
+    use gpui_component::highlighter::{HighlightTheme, SyntaxHighlighter};
+    use ropey::Rope;
+
+    /// The color `needle`'s first byte is drawn in.
+    fn color_at(lang: &str, source: &str, needle: &str) -> Option<Hsla> {
+        let rope = Rope::from_str(source);
+        let mut highlighter = SyntaxHighlighter::new(lang);
+        highlighter.update(None, &rope, None);
+        let theme = HighlightTheme::default_dark();
+        let at = source.find(needle).expect("needle in source");
+        highlighter
+            .styles(&(0..source.len()), theme.as_ref())
+            .into_iter()
+            .find(|(range, _)| range.start <= at && at < range.end)
+            .and_then(|(_, style)| style.color)
+    }
+
+    /// Every language with a grammar colors its code:
+    /// C++ had C's patterns missing, and Swift, C#, GraphQL, Protobuf and
+    /// CMake had no patterns at all.
+    #[test]
+    fn every_language_colors_its_code() {
+        let theme = HighlightTheme::default_dark();
+        let color = |name: &str| theme.style(name).and_then(|style| style.color);
+        let cpp = "#include <vector>\n// a note\nusing namespace arma;\nmat bar(int p) {\n  for (int i = 0; i < 3; i++) { x.col(i) = ones<vec>(p); }\n  return \"s\";\n}\n";
+        let c = "/* a note */\nint add(int a) { return printf(\"%d\", a + 1); }\n";
+        let cases: &[(&str, &str, &str, &str)] = &[
+            ("cpp", cpp, "// a note", "comment"),
+            ("cpp", cpp, "mat bar", "type"),
+            ("cpp", cpp, "int p", "type"),
+            ("cpp", cpp, "for (", "keyword"),
+            ("cpp", cpp, "namespace", "keyword"),
+            ("cpp", cpp, "bar(", "function"),
+            ("cpp", cpp, "col(", "function"),
+            ("cpp", cpp, "ones<", "function"),
+            ("cpp", cpp, "\"s\"", "string"),
+            ("cpp", cpp, "3;", "number"),
+            ("c", c, "/* a note", "comment"),
+            ("c", c, "int add", "type"),
+            ("c", c, "add(", "function"),
+            ("c", c, "printf", "function"),
+            ("c", c, "return", "keyword"),
+            ("swift", "// a note\nfunc greet(name: String) -> String { return \"hi\" }\n", "func", "keyword"),
+            ("swift", "// a note\nfunc greet(name: String) -> String { return \"hi\" }\n", "// a note", "comment"),
+            ("csharp", "// a note\npublic class Box { int size = 2; }\n", "class", "keyword"),
+            ("csharp", "// a note\npublic class Box { int size = 2; }\n", "// a note", "comment"),
+            ("graphql", "# a note\nquery Hero($id: ID!) { hero(id: $id) { name } }\n", "query", "keyword"),
+            ("graphql", "# a note\nquery Hero($id: ID!) { hero(id: $id) { name } }\n", "# a note", "comment"),
+            ("graphql", "# a note\nquery Hero($id: ID!) { hero(id: $id) { name } }\n", "ID!", "type"),
+            ("proto", "// a note\nsyntax = \"proto3\";\nmessage Box { int32 size = 1; }\n", "message", "keyword"),
+            ("proto", "// a note\nsyntax = \"proto3\";\nmessage Box { int32 size = 1; }\n", "// a note", "comment"),
+            ("cmake", "# a note\nset(NAME \"value\")\n", "# a note", "comment"),
+            ("cmake", "# a note\nset(NAME \"value\")\n", "set", "function"),
+            // A Lua pattern of Neovim's, read as a regex.
+            ("cmake", "message(STATUS \"value\")\n", "STATUS", "constant"),
+        ];
+        for (lang, source, needle, name) in cases {
+            let want = color(name);
+            assert!(want.is_some(), "the theme colors {name}");
+            assert_eq!(color_at(lang, source, needle), want, "{lang}: {needle:?} as {name}");
+        }
     }
 }

@@ -268,7 +268,7 @@ impl Workbench {
                 .when(!off, |d| {
                     d.on_click(cx.listener(move |this, _, window, cx| {
                         swallow_click(window, cx);
-                        this.sync_go(pull, cx);
+                        this.sync_go(pull, false, cx);
                     }))
                 })
                 .into_any_element(),
@@ -300,7 +300,9 @@ impl Workbench {
     /// fetched, which only adds commits (`git::pull`). Push:
     /// send its commits to the remote. Neither is done unasked. Either
     /// may be done while an agent works: git is the person's to run.
-    pub(crate) fn sync_go(&mut self, pull: bool, cx: &mut Context<Self>) {
+    /// `stash`: the changes in the way of a pull go to the stash first,
+    /// as GitHub Desktop's Stash Changes and Continue (`git::stash_pull`).
+    pub(crate) fn sync_go(&mut self, pull: bool, stash: bool, cx: &mut Context<Self>) {
         let (Some(root), Some(b)) = (self.git_dir(), self.branches()) else { return };
         let Some(name) = b.current.clone() else { return };
         if self.syncing.is_some() {
@@ -312,10 +314,20 @@ impl Workbench {
         cx.notify();
         cx.spawn(async move |this, cx| {
             let (dir, branch) = (root.clone(), name.clone());
-            let done = cx.background_executor().spawn(async move { if pull { git::pull(&dir, &branch) } else { git::publish(&dir, &branch).map_err(git::PullStop::Said) } }).await;
+            let done = cx
+                .background_executor()
+                .spawn(async move {
+                    match (pull, stash) {
+                        (true, true) => git::stash_pull(&dir, &branch),
+                        (true, false) => git::pull(&dir, &branch),
+                        _ => git::publish(&dir, &branch).map_err(git::PullStop::Said),
+                    }
+                })
+                .await;
             this.update(cx, |this, cx| {
                 this.syncing = None;
                 match (done, pull) {
+                    (Ok(()), true) if stash => this.notice = Some(Notice::said(tf("pulled {branch} from {origin}, your changes stashed", &[("branch", &said), ("origin", &origin)]))),
                     (Ok(()), true) => this.notice = Some(Notice::said(tf("pulled {branch} from {origin}", &[("branch", &said), ("origin", &origin)]))),
                     (Ok(()), false) => {
                         this.notice = Some(Notice::said(tf("pushed {branch} to {origin}", &[("branch", &said), ("origin", &origin)])));
@@ -326,9 +338,9 @@ impl Workbench {
                         }
                     }
                     // Files changed here that the pull would write over,
-                    // and are not already what it brings: named, with the
-                    // way past them.
-                    (Err(git::PullStop::InTheWay(files)), _) => this.branch_ask = Some(BranchAsk::stop(t("Not pulled"), tf("These files are changed here, and the pull would write over them: {files}. Commit or discard them, then pull again.", &[("files", &files.join(", "))]))),
+                    // and are not already what it brings: listed, with the
+                    // way past them, as GitHub Desktop asks it.
+                    (Err(git::PullStop::InTheWay(files)), _) => this.branch_ask = Some(BranchAsk { files, ..BranchAsk::stop(t("Not pulled"), t("The pull would write over the changes here to these files:").to_string()) }),
                     (Err(git::PullStop::Said(why)), true) => this.branch_ask = Some(BranchAsk::stop(t("Not pulled"), tf("Nothing was changed. Git said: {why}.", &[("why", &why)]))),
                     (Err(git::PullStop::Said(why)), false) => this.net_failed(t("Not pushed"), tf("{host} did not take this machine's sign-in, so Emaki could not push {branch}. Nothing was changed.", &[("branch", &name)]), why, cx),
                 }

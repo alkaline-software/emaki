@@ -10250,15 +10250,6 @@
     "de": "Verbundene Geräte öffnen",
     "es": "Abrir Dispositivos conectados"
   },
-  "These files are changed here, and the pull would write over them: {files}. Commit or discard them, then pull again.": {
-    "zh-Hans": "这些文件在这里有改动，拉取会覆盖它们：{files}。请先提交或放弃这些改动，再拉取一次。",
-    "zh-Hant": "這些檔案在這裡有改動，拉取會覆蓋它們：{files}。請先提交或捨棄這些改動，再拉取一次。",
-    "ja": "これらのファイルはここで変更されていて、プルすると上書きされます：{files}。コミットするか破棄してから、もう一度プルしてください。",
-    "ko": "이 파일들은 여기서 변경되어 있어 풀하면 덮어쓰게 됩니다: {files}. 커밋하거나 버린 뒤 다시 풀하세요.",
-    "fr": "Ces fichiers sont modifiés ici, et le pull les écraserait : {files}. Validez-les ou abandonnez-les, puis refaites le pull.",
-    "de": "Diese Dateien sind hier geändert, und der Pull würde sie überschreiben: {files}. Committe oder verwirf sie und pulle dann erneut.",
-    "es": "Estos archivos tienen cambios aquí y el pull los sobrescribiría: {files}. Haz commit o descártalos y vuelve a hacer pull."
-  },
   "Old": {
     "zh-Hans": "旧项目",
     "zh-Hant": "舊專案",
@@ -10267,5 +10258,50 @@
     "fr": "Anciens",
     "de": "Alt",
     "es": "Antiguos"
+  },
+  "The pull would write over the changes here to these files:": {
+    "zh-Hans": "拉取会覆盖这些文件在这里的改动：",
+    "zh-Hant": "拉取會覆蓋這些檔案在這裡的改動：",
+    "ja": "プルすると、これらのファイルのここでの変更が上書きされます：",
+    "ko": "풀하면 이 파일들의 여기 변경 사항을 덮어쓰게 됩니다:",
+    "fr": "Le pull écraserait les modifications faites ici à ces fichiers :",
+    "de": "Der Pull würde die Änderungen hier an diesen Dateien überschreiben:",
+    "es": "El pull sobrescribiría los cambios hechos aquí en estos archivos:"
+  },
+  "Stash them now to pull, and put them back afterwards.": {
+    "zh-Hans": "可以先把它们储藏起来再拉取，之后再放回。",
+    "zh-Hant": "可以先把它們儲藏起來再拉取，之後再放回。",
+    "ja": "いったんスタッシュしてプルし、あとで戻せます。",
+    "ko": "지금 스태시하고 풀한 뒤 나중에 되돌릴 수 있습니다.",
+    "fr": "Remisez-les maintenant pour faire le pull, puis remettez-les ensuite.",
+    "de": "Lege sie jetzt in den Stash, um zu pullen, und hol sie danach zurück.",
+    "es": "Guárdalos ahora en el stash para hacer pull y recupéralos después."
+  },
+  "Stash Changes and Continue": {
+    "zh-Hans": "储藏改动并继续",
+    "zh-Hant": "儲藏改動並繼續",
+    "ja": "変更をスタッシュして続行",
+    "ko": "변경 사항 스태시 후 계속",
+    "fr": "Remiser et continuer",
+    "de": "Änderungen stashen und fortfahren",
+    "es": "Guardar cambios y continuar"
+  },
+  "pulled {branch} from {origin}, your changes stashed": {
+    "zh-Hans": "已从 {origin} 拉取 {branch}，你的改动已储藏",
+    "zh-Hant": "已從 {origin} 拉取 {branch}，你的改動已儲藏",
+    "ja": "{origin} から {branch} をプルしました。変更はスタッシュにあります",
+    "ko": "{origin}에서 {branch}을(를) 풀했습니다. 변경 사항은 스태시에 있습니다",
+    "fr": "{branch} récupérée depuis {origin}, vos modifications remisées",
+    "de": "{branch} von {origin} gepullt, deine Änderungen im Stash",
+    "es": "{branch} traída de {origin}, tus cambios guardados en el stash"
+  },
+  "Open a Project": {
+    "zh-Hans": "打开项目",
+    "zh-Hant": "開啟專案",
+    "ja": "プロジェクトを開く",
+    "ko": "프로젝트 열기",
+    "fr": "Ouvrir un projet",
+    "de": "Projekt öffnen",
+    "es": "Abrir un proyecto"
   }
 }

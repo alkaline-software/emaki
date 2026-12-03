@@ -67,6 +67,72 @@ pub struct LanguageConfig {
     pub locals: SharedString,
 }
 
+/// (Emaki addition.) A query with Neovim's `#lua-match?` tests made
+/// tree-sitter's `#match?`, each Lua pattern written as the regex it is.
+pub(crate) fn lua_matches(query: &str) -> String {
+    const TEST: &str = "#lua-match?";
+    let mut out = String::with_capacity(query.len());
+    let mut rest = query;
+    while let Some(at) = rest.find(TEST) {
+        out.push_str(&rest[..at]);
+        out.push_str("#match?");
+        rest = &rest[at + TEST.len()..];
+        // The pattern is the next string after the capture.
+        let (Some(open), Some(len)) = (rest.find('"'), rest.find('"').and_then(|o| rest[o + 1..].find('"'))) else { continue };
+        out.push_str(&rest[..=open]);
+        out.push_str(&lua_regex(&rest[open + 1..open + 1 + len]));
+        rest = &rest[open + 1 + len..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// A Lua pattern as a regex, written for a query's string, where a
+/// backslash is doubled.
+fn lua_regex(lua: &str) -> String {
+    let class = |c: char| match c {
+        'u' => Some("A-Z"),
+        'l' => Some("a-z"),
+        'd' => Some("0-9"),
+        'a' => Some("A-Za-z"),
+        'w' => Some("A-Za-z0-9"),
+        'x' => Some("0-9A-Fa-f"),
+        's' => Some(" \\\\t\\\\n\\\\r"),
+        'p' => Some("!-/:-@\\\\[-`{-~"),
+        _ => None,
+    };
+    let mut out = String::new();
+    let (mut chars, mut inside) = (lua.chars(), false);
+    while let Some(c) = chars.next() {
+        match c {
+            '%' => match chars.next() {
+                Some(k) => match class(k) {
+                    Some(set) if inside => out.push_str(set),
+                    Some(set) => out.push_str(&format!("[{set}]")),
+                    None if k.is_ascii_alphanumeric() => out.push(k),
+                    None => {
+                        out.push_str("\\\\");
+                        out.push(k);
+                    }
+                },
+                None => out.push('%'),
+            },
+            '[' if !inside => {
+                inside = true;
+                out.push(c);
+            }
+            ']' if inside => {
+                inside = false;
+                out.push(c);
+            }
+            // Lua's shortest repeat.
+            '-' if !inside => out.push_str("*?"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 impl LanguageConfig {
     pub fn new(
         name: impl Into<SharedString>,
@@ -80,9 +146,12 @@ impl LanguageConfig {
             name: name.into(),
             language: Some(language),
             injection_languages,
-            highlights: SharedString::from(highlights.to_string()),
-            injections: SharedString::from(injections.to_string()),
-            locals: SharedString::from(locals.to_string()),
+            // (Emaki addition.) Queries written for Neovim test names with
+            // Lua's patterns, which tree-sitter ignores: CMake's shebang
+            // pattern then took every first comment for a shebang.
+            highlights: SharedString::from(lua_matches(highlights)),
+            injections: SharedString::from(lua_matches(injections)),
+            locals: SharedString::from(lua_matches(locals)),
         }
     }
 

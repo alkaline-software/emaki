@@ -689,6 +689,9 @@ pub const TRAFFIC_W: Pixels = px(85.);
 /// (`sys::fold_lights`), and its icons start under them.
 const RAIL_W: Pixels = px(56.);
 const RAIL_TOP_MAC: Pixels = px(92.);
+/// The most the composer's chips take of its height before they scroll:
+/// two rows and a half, so the half says there are more.
+const CHIPS_MOST: f32 = 48. * 2.5 + 8. * 2.;
 /// The reading column: conversation, composer, the sessions list, the home page.
 pub const CONTENT_W: Pixels = px(768.);
 /// How long a live session's ended turn reads as the person's turn (the
@@ -1680,6 +1683,10 @@ pub struct Workbench {
     /// that it is not connected, and the change to it: its number and when,
     /// for the fade that plays it (`side_tabs`).
     side_shown: std::cell::RefCell<(Option<(Option<String>, bool)>, u32, Option<Instant>)>,
+    /// The open computer's link as the sidebar's card is tinted by it:
+    /// the tint before the last change, the tint now, and the change's
+    /// number (`side_stack`).
+    side_tint: std::cell::RefCell<(Option<Hsla>, Option<Hsla>, u32)>,
     /// This computer as another reaches it, asked when Connected Devices shows.
     pub(crate) here: Option<emaki_core::remote::Here>,
     pub(crate) here_asked: Option<Instant>,
@@ -2335,6 +2342,9 @@ pub struct Workbench {
     pub(crate) changes_w: Pixels,
     pub(crate) changes_drag: bool,
     pub(crate) changes_sheet: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// The sidebar's live projects in the order they became live
+    /// (`side_order`).
+    live_order: std::cell::RefCell<Vec<String>>,
     pub(crate) changes_fit_wanted: bool,
     /// The same of the history's column of a commit's files, where it has
     /// one: its width, whether its divider is held, a double click on it.
@@ -3693,6 +3703,34 @@ impl Workbench {
         if cfg!(target_os = "macos") { RAIL_W } else { RAIL_W.max(self.csd_room.get().0 + px(12.)) }
     }
 
+    /// Where the traffic lights stand now, with air round them, from the
+    /// window's top left: a row in the title row, or a column at the
+    /// rail's head as the sidebar folds (`sys::fold_lights`). Nothing
+    /// drawn over the window (a sheet, a menu, a picture) goes there.
+    /// Elsewhere the window's buttons are in the title row, which a sheet
+    /// keeps clear.
+    pub(crate) fn lights_box(&self) -> Bounds<Pixels> {
+        if !cfg!(target_os = "macos") {
+            return Bounds::default();
+        }
+        // A button is 14 wide, 20 from the next; the row's first at
+        // `LIGHTS_ROW`, the column's about the rail's middle.
+        let (k, (x, y), mid, air) = (self.strip_t(), crate::sys::LIGHTS_ROW, f32::from(self.rail_mid()), 6.);
+        let lerp = |col: f32, row: f32| col + (row - col) * k;
+        let left = lerp(mid - 7., x) - air;
+        let right = lerp(mid + 7., x + 54.) + air;
+        let bottom = lerp(y + 54., y + 14.) + air;
+        Bounds::from_corners(point(px(left.max(0.)), px(0.)), point(px(right), px(bottom)))
+    }
+
+    /// How far in from either side a sheet over the whole window keeps,
+    /// its top `top` from the window's: clear of the traffic lights when
+    /// they reach lower than that.
+    pub(crate) fn lights_side(&self, top: Pixels) -> Pixels {
+        let lights = self.lights_box();
+        if lights.bottom() > top { lights.right() } else { px(0.) }
+    }
+
     /// The middle of the rail's column, and of the traffic lights' while
     /// it shows.
     fn rail_mid(&self) -> Pixels {
@@ -4603,6 +4641,7 @@ impl Workbench {
             side_place: None,
             side_place_moved: None,
             side_shown: Default::default(),
+            side_tint: Default::default(),
             here: None,
             here_asked: None,
             here_copied: None,
@@ -4801,6 +4840,7 @@ impl Workbench {
             changes_w: ui.changes_w.map(px).unwrap_or(crate::panels::CHANGES_LIST_W),
             changes_drag: false,
             changes_sheet: Default::default(),
+            live_order: Default::default(),
             changes_fit_wanted: false,
             history_files_w: ui.history_files_w.map(px).unwrap_or(crate::branches::HISTORY_FILES_W),
             history_files_drag: false,
@@ -8957,6 +8997,26 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Open a project, from the band of the computer it is on: the new
+    /// session's page with its list of folders open, the projects
+    /// worked in last and the way to any folder, one made new included;
+    /// of a remote, its folders to walk. The list hangs off the page's
+    /// folder strip, so it opens once the page is drawn.
+    fn open_project_on(&mut self, place: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_pick(cx);
+        self.remote_browse = None;
+        self.show_new(None, window, cx);
+        cx.on_next_frame(window, move |this, _, cx| {
+            if this.page != Page::New {
+                return;
+            }
+            this.pick_toggle(PickFor::Folder, cx);
+            if let Some(id) = place {
+                this.remote_step(&format!("dev:{id}"), cx);
+            }
+        });
+    }
+
     /// Ask the system for a folder, any folder, for the new session to
     /// start in.
     fn choose_folder(&mut self, cx: &mut Context<Self>) {
@@ -12392,7 +12452,9 @@ impl Workbench {
         // A project whose folder is gone, here or on its computer: what
         // nobody goes back to either, put away as the temporary are.
         let old: HashSet<String> = folders.iter().filter(|(p, list)| !is_archived_entry(p) && !temp.contains(p) && self.is_old_list(list)).map(|(p, _)| p.clone()).collect();
-        let (shown, pinned_n, archived_n, old_n, temp_n, hidden_n) = self.side_order(&names, &temp, &old);
+        // A project with a session at work, waiting or just done.
+        let live: HashSet<String> = folders.iter().filter(|(p, list)| !is_archived_entry(p) && list.iter().any(|r| self.dot_of(r).is_some())).map(|(p, _)| p.clone()).collect();
+        let (shown, pinned_n, archived_n, old_n, temp_n, hidden_n) = self.side_order(&names, &live, &temp, &old);
         let mut by_name: HashMap<String, Vec<SessionRef>> = folders.into_iter().collect();
         let folders: Vec<(String, Vec<SessionRef>)> = shown.into_iter().filter_map(|p| by_name.remove(&p).map(|list| (p, list))).collect();
         // The archived, the old, the temporary and the hidden projects are
@@ -13347,18 +13409,6 @@ impl Workbench {
         self.save_ui(false);
     }
 
-    /// The projects in the sidebar's order, every one of them, from
-    /// the order the index has them in (the newest first): the pinned
-    /// ones in their own order, then the rest as they stand. Also how
-    /// many are pinned. A pinned project is only moved, so one let go
-    /// is back where it stands by itself.
-    ///
-    /// Two kinds come after, each under a heading of its own: the
-    /// projects run in a temporary folder (`temp`), then the hidden
-    /// ones, as the index has them. How many of each there are is said
-    /// third and fourth. A pinned project is among the pinned though its
-    /// folder is temporary, and a hidden one is hidden whatever else it
-    /// is.
     /// The computers in the sidebar's card: this one, then each saved
     /// device by its id and name, connected or not; with none saved, the
     /// row that leads to connecting one (`ADD_PLACE`).
@@ -13541,8 +13591,71 @@ impl Workbench {
         };
         let band_bg = if theme.mode.is_dark() { theme.foreground.opacity(0.035) } else { theme.foreground.opacity(0.05) };
         let (open_place, open_name) = places[at].clone();
-        // The band: what the projects under it belong to. Nothing to press.
+        // How the open computer's link stands, as its band's tint and the
+        // card's ring: green while connected, so the sidebar's edge says
+        // it at a glance. A dot beside the network's icon said it before,
+        // among the buttons.
+        let (tint, said) = match open_place.as_deref() {
+            None => (None, None),
+            Some(id) => match self.remote_links.get(id).map(|s| &s.state) {
+                _ if !emaki_core::remote::is_on(id) => (None, Some(t("Disconnected"))),
+                Some(LinkState::Connected | LinkState::Copying(..)) => (Some(theme.green), Some(t("Connected"))),
+                None | Some(LinkState::Connecting) => (Some(theme.muted_foreground), Some(t("Connecting…"))),
+                Some(LinkState::Failed(_)) if self.remote_ever.contains(id) => (Some(theme.danger), Some(t("Connection lost"))),
+                Some(LinkState::Failed(_)) => (None, Some(t("Not connected"))),
+            },
+        };
+        // From the tint it had to the one it has, over a moment.
+        let (tint_from, tint_to, tint_serial) = {
+            let mut kept = self.side_tint.borrow_mut();
+            if kept.1 != tint {
+                let was = kept.1;
+                *kept = (was, tint, kept.2 + 1);
+            }
+            *kept
+        };
+        // A color going from none is the same color from clear, so the
+        // change is in strength, not through other hues.
+        let ends = |a: Option<Hsla>, b: Option<Hsla>, base: Hsla| match (a, b) {
+            (Some(a), Some(b)) => (a, b),
+            (Some(a), None) => (a, a.opacity(0.)),
+            (None, Some(b)) => (b.opacity(0.), b),
+            (None, None) => (base.opacity(0.), base.opacity(0.)),
+        };
+        let (tint_a, tint_b) = ends(tint_from, tint_to, theme.sidebar_border);
+        let tinted = move |d: Div, id: &str, paint: fn(Div, Hsla) -> Div| d.with_animation(ElementId::Name(format!("{id}-{tint_serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| paint(d, crate::transcript::mix(tint_a, tint_b, t)));
+        // The network it goes over is the computer's icon, its state and
+        // address on the hover; this computer's is the desktop.
+        let way = open_place.as_deref().and_then(emaki_core::remote::find).filter(|d| !d.off).map(|d| d.way());
+        let icon = match (&open_place, &way) {
+            (None, _) => "icons/device-desktop.svg",
+            (Some(_), Some(w)) if w.local() => "icons/network.svg",
+            (Some(_), Some(_)) => "icons/globe.svg",
+            (Some(_), None) => REMOTE_ICON,
+        };
+        let icon_tip: Option<SharedString> = said.map(|said| match &way {
+            Some(w) => format!("{said} \u{b7} {} \u{b7} {}", if w.local() { t("Local network") } else { t("Remote") }, w.address()).into(),
+            None => said.into(),
+        });
+        let dark = theme.mode.is_dark();
+        let band_button = |id: &'static str, icon: &'static str, on: bool| {
+            div()
+                .id(id)
+                .size(px(22.))
+                .flex_shrink_0()
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme.muted_foreground)
+                .when(!on, |d| d.opacity(0.45))
+                .when(on, |d| d.cursor_pointer().hover(|s| s.bg(theme.sidebar_accent).text_color(theme.foreground)))
+                .child(Icon::default().path(icon).with_size(px(14.)))
+        };
+        // The band: what the projects under it belong to, and at its right
+        // end what can be pressed there.
         let band = h_flex()
+            .relative()
             .h(px(SIDE_BAND_H))
             .flex_shrink_0()
             // The sidebar's columns. The computer's icon is their
@@ -13561,55 +13674,49 @@ impl Workbench {
             .text_size(px(12.5))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.foreground)
+            // The link's tint, under all the band holds.
+            .child(tinted(div().absolute().inset_0().rounded_t(px(9.)), "side-band-tint", if dark { |d, c| d.bg(c.opacity(0.16)) } else { |d, c| d.bg(c.opacity(0.12)) }))
             // On the projects' columns: the mark over their folders, the
             // name over theirs.
-            .child(div().w(px(SIDE_ICON_COL)).flex().justify_center().child(Icon::default().path(if open_place.is_some() { REMOTE_ICON } else { "icons/device-desktop.svg" }).with_size(px(14.)).text_color(theme.muted_foreground)))
-            .child(div().flex_1().min_w_0().truncate().child(open_name))
-            // The network it goes over, its address on the hover.
-            .children(open_place.as_deref().and_then(emaki_core::remote::find).filter(|d| !d.off).map(|d| {
-                let w = d.way();
-                let tip: SharedString = format!("{} \u{b7} {}", if w.local() { t("Local network") } else { t("Remote") }, w.address()).into();
+            .child(
                 div()
                     .id("side-place-way")
-                    .flex_shrink_0()
-                    .text_color(theme.muted_foreground)
-                    .managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx))
-                    .child(Icon::default().path(if w.local() { "icons/network.svg" } else { "icons/globe.svg" }).with_size(px(13.)))
-            }))
-            .children(open_place.as_deref().map(|id| dot(at, id)))
-            // Collapse All Projects, at the band's right end, while the
-            // computer's projects show; pale with none open.
+                    .w(px(SIDE_ICON_COL))
+                    .flex()
+                    .justify_center()
+                    .when_some(icon_tip, |d, tip| d.managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx)))
+                    .child(Icon::default().path(icon).with_size(px(14.)).text_color(theme.muted_foreground)),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(open_name))
+            // Collapse All Projects, then a project opened from a folder
+            // of the computer's, while its projects show; Collapse pale
+            // with none open.
             .when(linked, |d| {
-                let any = any_open;
+                let place = open_place.clone();
                 d.child(
-                    div()
-                        .id("side-collapse-all")
-                        .size(px(22.))
-                        .mr(px(-4.))
-                        .flex_shrink_0()
-                        .rounded(px(6.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_color(theme.muted_foreground)
-                        .when(!any, |d| d.opacity(0.45))
-                        .when(any, |d| {
-                            d.cursor_pointer().hover(|s| s.bg(theme.sidebar_accent).text_color(theme.foreground)).on_click(cx.listener(|this, _, window, cx| {
+                    band_button("side-collapse-all", "icons/fold.svg", any_open)
+                        .when(any_open, |d| {
+                            d.on_click(cx.listener(|this, _, window, cx| {
                                 swallow_click(window, cx);
                                 this.collapse_all(cx);
                             }))
                         })
-                        .managed_tooltip(|window, cx| crate::workbench::tip(t("Collapse All Projects"), window, cx))
-                        .child(Icon::default().path("icons/fold.svg").with_size(px(14.))),
+                        .managed_tooltip(|window, cx| crate::workbench::tip(t("Collapse All Projects"), window, cx)),
+                )
+                .child(
+                    band_button("side-open-project", "icons/folder-plus.svg", true)
+                        .mr(px(-4.))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            swallow_click(window, cx);
+                            this.open_project_on(place.clone(), window, cx);
+                        }))
+                        .managed_tooltip(|window, cx| crate::workbench::tip(t("Open a Project"), window, cx)),
                 )
             });
         let band = fade_in(band, format!("side-place-band-{serial}"));
         let content = fade_in(content.flex_1().min_h_0(), format!("side-place-card-{serial}"));
         let open = v_flex()
-            .mx(px(SIDE_GUTTER))
-            .mt(px(SIDE_GUTTER))
-            .flex_1()
-            .min_h_0()
+            .size_full()
             .rounded(px(10.))
             .border_1()
             .border_color(theme.sidebar_border)
@@ -13617,6 +13724,16 @@ impl Workbench {
             .overflow_hidden()
             .child(band)
             .child(content);
+        // The link's ring over the card's edge: a box of its own, since
+        // the card cuts what it holds inside its edge.
+        let open = v_flex()
+            .relative()
+            .mx(px(SIDE_GUTTER))
+            .mt(px(SIDE_GUTTER))
+            .flex_1()
+            .min_h_0()
+            .child(open)
+            .child(tinted(div().absolute().inset_0().rounded(px(10.)).border_1(), "side-card-ring", |d, c| d.border_color(c.opacity(0.75))));
         // The others, in their order; while one opens, its row folding
         // away and the row of the one left folding in.
         let row = |i: usize, p: &Option<String>, name: &String| {
@@ -13685,12 +13802,37 @@ impl Workbench {
         v_flex().flex_1().min_h_0().child(open).child(rest).into_any_element()
     }
 
-    fn side_order(&self, natural: &[String], temp: &HashSet<String>, old: &HashSet<String>) -> (Vec<String>, usize, usize, usize, usize, usize) {
+    /// The projects in the sidebar's order, every one of them, from
+    /// the order the index has them in (the newest first): the pinned
+    /// ones in their own order, then the live ones (a session of theirs
+    /// with a dot, `live`) in the order they became live, then the rest
+    /// as they stand. A pinned project is only moved, so one let go is
+    /// back where it stands by itself.
+    ///
+    /// A live project goes up past the ones at rest and never past
+    /// another live one: two at work swapped places at each new row of
+    /// either, and the row being read went down under the other.
+    ///
+    /// The archived, the old, the temporary and the hidden come after,
+    /// in that order, as the index has them; with the counts of the
+    /// pinned and of each. A pinned project is among the pinned though
+    /// its folder is temporary, and a hidden one is hidden whatever else
+    /// it is.
+    fn side_order(&self, natural: &[String], live: &HashSet<String>, temp: &HashSet<String>, old: &HashSet<String>) -> (Vec<String>, usize, usize, usize, usize, usize) {
         let seen = |n: &&String| !self.hidden.contains(n);
         let mut shown: Vec<String> = self.pinned.iter().filter(|p| natural.contains(p)).filter(seen).cloned().collect();
         let pinned = shown.len();
         let rest = || natural.iter().filter(|n| !self.pinned.contains(n)).filter(seen);
-        shown.extend(rest().filter(|n| !temp.contains(*n) && !old.contains(*n) && !is_archived_entry(n)).cloned());
+        let kept = |n: &&String| !temp.contains(*n) && !old.contains(*n) && !is_archived_entry(n);
+        // Those live a draw ago keep their order; those live since come
+        // after them, newest first among themselves.
+        let mut order = self.live_order.borrow_mut();
+        order.retain(|p| live.contains(p));
+        let new: Vec<String> = natural.iter().filter(|n| live.contains(*n) && !order.contains(n)).cloned().collect();
+        order.extend(new);
+        shown.extend(order.iter().filter(|n| natural.contains(n) && !self.pinned.contains(n)).filter(seen).filter(kept).cloned());
+        shown.extend(rest().filter(kept).filter(|n| !live.contains(*n)).cloned());
+        drop(order);
         let before = shown.len();
         shown.extend(rest().filter(|n| is_archived_entry(n)).cloned());
         let archived = shown.len() - before;
@@ -14955,7 +15097,13 @@ impl Workbench {
         let h = row_h * (menu.items.len() - rules) as f32 + rule_h * rules as f32 + px(10.);
         let view = window.viewport_size();
         let x = menu.at.x.min(view.width - w - px(8.)).max(px(8.));
-        let y = menu.at.y.min(view.height - h - px(8.)).max(px(8.));
+        let mut y = menu.at.y.min(view.height - h - px(8.)).max(px(8.));
+        // Never over the traffic lights: a menu held up by the window's
+        // foot goes under them.
+        let lights = self.lights_box();
+        if x < lights.right() && y < lights.bottom() {
+            y = lights.bottom();
+        }
         let mut card = v_flex()
             .id("menu-card")
             .absolute()
@@ -19363,7 +19511,20 @@ impl Workbench {
                 let files = chips.split_off(split);
                 let wrap = |chips: Vec<AnyElement>| (!chips.is_empty()).then(|| h_flex().flex_wrap().gap(px(6.)).children(chips));
                 let both = split > 0 && !files.is_empty();
-                d.child(v_flex().gap(px(8.)).pb(px(2.)).children(wrap(chips)).when(both, |d| d.child(div().h(px(1.)).w_full().bg(line))).children(wrap(files)))
+                // Past a few rows of chips they scroll, faded where cut:
+                // grown with them, a dozen files pushed the composer's
+                // words, pills and send button past the window's foot.
+                let (chips_scroll, _) = self.kept_scroll("composer-chips".into(), Inner::Held);
+                let ground = cx.theme().popover;
+                d.child(
+                    div()
+                        .relative()
+                        .w_full()
+                        .flex_shrink_0()
+                        .child(v_flex().id("composer-chips").max_h(px(CHIPS_MOST)).overflow_y_scroll().track_scroll(&chips_scroll).gap(px(8.)).pb(px(2.)).children(wrap(chips)).when(both, |d| d.child(div().h(px(1.)).w_full().bg(line))).children(wrap(files)))
+                        .child(crate::look::edge_fade(&chips_scroll, ground, true))
+                        .child(crate::look::edge_fade(&chips_scroll, ground, false)),
+                )
             })
             .child(
                 div()
@@ -19753,6 +19914,10 @@ impl Workbench {
             .items_center()
             .justify_center()
             .gap(px(12.))
+            // Clear of the title row, and of the traffic lights where
+            // they stand in a column lower than it.
+            .py(TITLEBAR_H)
+            .px(self.lights_side(TITLEBAR_H))
             // A click anywhere but on the picture closes it: the picture
             // fills its region only one way, and the bands beside it are
             // the backdrop's.

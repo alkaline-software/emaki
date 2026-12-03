@@ -5391,6 +5391,19 @@ fn a_pull_takes_files_already_as_it_brings_them() {
     assert_eq!(git::pull(&work, "main"), Err(git::PullStop::InTheWay(vec!["a.txt".into()])));
     assert_eq!(said(&work, &["rev-parse", "main"]), before);
     assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "mine\n");
+
+    // Stashed and continued, as GitHub Desktop offers: the pull goes,
+    // and the change, a new file with it, waits in the stash of changes
+    // left on the branch.
+    run(&work, &["config", "user.name", "t"]);
+    run(&work, &["config", "user.email", "t@t"]);
+    std::fs::write(work.join("d.txt"), "new here\n").unwrap();
+    assert_eq!(git::stash_pull(&work, "main"), Ok(()));
+    assert_eq!(said(&work, &["rev-parse", "main"]), said(&other, &["rev-parse", "main"]));
+    assert_eq!(std::fs::read_to_string(work.join("a.txt")).unwrap(), "theirs\n");
+    assert!(!work.join("d.txt").exists());
+    assert_eq!(said(&work, &["stash", "list", "--format=%gs"]), "On main: !!GitHub_Desktop<main>");
+    assert_eq!(git::branches(&work).map(|b| b.stashed), Some(1));
 }
 
 #[test]
