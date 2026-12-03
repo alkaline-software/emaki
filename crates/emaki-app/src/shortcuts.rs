@@ -48,9 +48,8 @@ pub(crate) static WINDOW: [Group; 2] = [
         phrase("Sessions"),
         &[
             Command { id: "search", name: phrase("Search"), keys: "secondary-k", aliases: &[], editor: false, action: || Box::new(ToggleSearch) },
-            Command { id: "new-session", name: phrase("New Session"), keys: "secondary-n", aliases: &[], editor: false, action: || Box::new(NewSession) },
+            Command { id: "open-project", name: phrase("Open a Project"), keys: "secondary-o", aliases: &["secondary-n"], editor: false, action: || Box::new(OpenProject) },
             Command { id: "new-session-here", name: phrase("New Session Here"), keys: "secondary-t", aliases: &[], editor: false, action: || Box::new(NewSessionHere) },
-            Command { id: "choose-folder", name: phrase("Choose Folder…"), keys: "secondary-o", aliases: &[], editor: false, action: || Box::new(ChooseFolder) },
             Command { id: "new-branch", name: phrase("New Branch…"), keys: "secondary-shift-n", aliases: &[], editor: false, action: || Box::new(NewBranch) },
             Command { id: "all-sessions", name: phrase("All Sessions"), keys: "secondary-l", aliases: &[], editor: false, action: || Box::new(GoSessions) },
             Command { id: "agents", name: phrase("Agents"), keys: "secondary-e", aliases: &[], editor: false, action: || Box::new(GoAgents) },

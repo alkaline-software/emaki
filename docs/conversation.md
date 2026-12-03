@@ -30,7 +30,7 @@ A conversation opens at its end and follows it (`FollowMode::Tail`): the list pi
 An agent writes a prompt to its transcript a moment after it takes it, and one that has to be started first takes a second or more. Until then the message stands at the conversation's end as it left the window (`Workbench::outgoing`, a message a tab; `show_outgoing`).
 
 - It is a round put on the session in `set_detail` (`wear_outgoing`), with `OUTGOING` for its `uuid`, and never on disk. It goes when the transcript has a round written since it was sent, past the rounds there were then, or a prompt withdrawn since. The transcript's round is then the same item of the list, so nothing is spliced.
-- A session started from the home page has no file to read yet: it gets a record of our own and an empty conversation to stand the message in (`show_begun`; `docs/window.md`, A session begun from a folder).
+- A session begun here has no file to read yet: it is a record of our own and an empty conversation to stand the first message in (`begun`; `docs/window.md`, A session begun from a folder).
 - A message that did not go (`HubEvent::Sent` with an error, `DriverFailed`) keeps its bubble, and the line under it says "Not delivered" in the danger color, all the time, with the reason under the pointer and the copy button beside it. The next message sent on the tab takes its place.
 - `restore_prompt` passes it by: it is not a round the agent was stopped on.
 - A slash command gets none. It has no round to wait for.

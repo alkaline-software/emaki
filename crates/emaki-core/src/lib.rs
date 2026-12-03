@@ -8,6 +8,7 @@
 pub mod adapters;
 pub mod agents;
 pub mod archive;
+pub mod browse;
 pub mod build;
 pub mod check;
 pub mod codex;

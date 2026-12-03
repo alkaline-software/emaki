@@ -79,7 +79,7 @@ Search `crates/emaki-app` for `AgentId::` and read every place. The ones that we
 
 - Anything that starts a `claude` process: the warm-up, the rename, the hidden terminal. Guard by `== AgentId::ClaudeCode`.
 - The mode the window says before the transcript does (`unwritten_mode`): an agent that writes a setting when it is made needs none.
-- The home page's pills and what a new session is sent (`codex_next`).
+- A new session's pills and what it is sent (`codex_next`).
 - The row under the composer (`render_limits`), which was drawn for Claude Code alone and named its two windows by hand.
 - A mark's color. Where a mark is gray on purpose it stays gray for the new agent too: an idle session's row, the terminal button until pointed at. A folder follows the accent, whichever agent is live in it.
 - The composer's least width is measured, since another agent's pills are longer (`docs/panels.md`).

@@ -41,7 +41,7 @@ use workbench::{Workbench, COMPOSER_CONTEXT, FIND_CONTEXT, KEY_CONTEXT, SEARCH_C
 
 actions!(emaki_app, [Quit, CloseWindow, Hide, HideOthers, ShowAll, Minimize, Zoom, ToggleFullScreen]);
 
-pub use workbench::{ToggleChanges, CloseTab, Escape, FindInPage, FindNext, FindPrev, SaveFile, GoAgents, GoSessions, NewBranch, NewSession, NewSessionHere, ChooseFolder, OpenSettings, Refresh, ReopenTab, ToggleRaw, Send, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, TermBackTab, TermClear, TermNewTab, TermTab, ToggleAgent, ToggleFiles, ToggleOutline, ToggleShell, ToggleSearch, ToggleSidebar};
+pub use workbench::{ToggleChanges, CloseTab, Escape, FindInPage, FindNext, FindPrev, SaveFile, GoAgents, GoSessions, NewBranch, OpenProject, NewSessionHere, OpenSettings, Refresh, ReopenTab, ToggleRaw, Send, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, TermBackTab, TermClear, TermNewTab, TermTab, ToggleAgent, ToggleFiles, ToggleOutline, ToggleShell, ToggleSearch, ToggleSidebar};
 
 fn key_bindings() -> Vec<KeyBinding> {
     // The commands whose keys Settings, Shortcuts, changes, first: a
@@ -77,9 +77,6 @@ fn key_bindings() -> Vec<KeyBinding> {
         // ⌘B and ⌘I are the editor's own (`live::key_bindings`).
         KeyBinding::new("secondary-u", workbench::ComposerUnderline, Some(COMPOSER_CONTEXT)),
         KeyBinding::new("secondary-shift-x", workbench::ComposerStrike, Some(COMPOSER_CONTEXT)),
-        // Outside the composer too, for the new-session page with nothing
-        // typed (`send_pressed`). A field of its own keeps its own ⌘↩.
-        KeyBinding::new("secondary-enter", Send, Some(KEY_CONTEXT)),
         // On the terminal card Tab is Claude Code's, not the toolkit's
         // move to the next field.
         KeyBinding::new("tab", TermTab, Some(TERMINAL_CONTEXT)),
@@ -149,9 +146,8 @@ pub(crate) fn app_menus() -> Vec<Menu> {
             name: t("File").into(),
             disabled: false,
             items: vec![
-                MenuItem::action(t("New Session"), NewSession),
+                MenuItem::action(t("Open a Project"), OpenProject),
                 MenuItem::action(t("New Session in This Project"), NewSessionHere),
-                MenuItem::action(t("Choose Folder…"), ChooseFolder),
                 MenuItem::action(t("New Branch…"), NewBranch),
                 MenuItem::action(t("Refresh"), Refresh),
                 MenuItem::separator(),

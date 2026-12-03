@@ -456,6 +456,21 @@ pub fn spelling_fixes(_word: &str, _language: &str) -> Vec<String> {
     Vec::new()
 }
 
+/// The close button alone among a window's traffic lights: one that is
+/// closed and never made small or full (the folder picker).
+#[cfg(target_os = "macos")]
+pub fn close_only(window: &gpui::Window) {
+    use objc2_app_kit::NSWindowButton;
+    let Some(native) = ns_view(window).and_then(|v| v.window()) else { return };
+    for b in [NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+        if let Some(b) = native.standardWindowButton(b) {
+            b.setHidden(true);
+        }
+    }
+}
+#[cfg(not(target_os = "macos"))]
+pub fn close_only(_: &gpui::Window) {}
+
 /// Where gpui puts the traffic lights' row on the main window: the close
 /// button's top left, from the window's top left (`main.rs`).
 pub const LIGHTS_ROW: (f32, f32) = (17., 20.);

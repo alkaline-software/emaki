@@ -44,11 +44,12 @@ use crate::i18n::{count, phrase, t, tf};
 use emaki_core::update::{self, UpdateState};
 use gpui_component::checkbox::Checkbox;
 
+mod picker;
 mod settings;
 mod tray;
 pub use settings::SETTINGS_CONTEXT;
 
-actions!(emaki, [ReopenTab, ToggleRaw, ToggleChanges, ToggleSearch, Refresh, NewSession, NewSessionHere, ChooseFolder, NewBranch, GoAgents, GoSessions, ToggleSidebar, ToggleFiles, ToggleOutline, ToggleShell, ToggleAgent, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, Escape, Send, ComposerUnderline, ComposerStrike, CloseTab, OpenSettings, FindInPage, FindNext, FindPrev, SaveFile, TermTab, TermBackTab, TermClear, TermNewTab]);
+actions!(emaki, [ReopenTab, ToggleRaw, ToggleChanges, ToggleSearch, Refresh, OpenProject, NewSessionHere, NewBranch, GoAgents, GoSessions, ToggleSidebar, ToggleFiles, ToggleOutline, ToggleShell, ToggleAgent, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, Escape, Send, ComposerUnderline, ComposerStrike, CloseTab, OpenSettings, FindInPage, FindNext, FindPrev, SaveFile, TermTab, TermBackTab, TermClear, TermNewTab]);
 
 pub const KEY_CONTEXT: &str = "Workbench";
 pub const COMPOSER_CONTEXT: &str = "Composer";
@@ -754,8 +755,10 @@ const BUILTIN_COMMANDS: &[(&str, &str, &str)] = &[
     ("cost", phrase("Show what this session has cost"), ""),
     ("status", phrase("Show the session's status"), ""),
 ];
-/// How many recent folders the home page's folder list offers.
-pub const HOME_FOLDERS: usize = 4;
+/// How many of the projects worked in last the home page lists, and
+/// how tall each row is.
+const HOME_FOLDERS: usize = 4;
+const HOME_ROW_H: f32 = 38.;
 /// The composer grows with its text between these row counts.
 pub const COMPOSER_MIN_ROWS: usize = 3;
 pub const COMPOSER_MAX_ROWS: usize = 12;
@@ -994,6 +997,9 @@ enum SideList {
 /// the arrow of one reached from here. This computer's is the desktop alone.
 pub(crate) const REMOTE_ICON: &str = "icons/device-desktop-share.svg";
 
+/// This computer's key on the computers' list (`PickFor::Place`).
+const LOCAL_PLACE: &str = "\u{1}local";
+
 /// The place in the sidebar's card for connecting a device, while none
 /// is saved; never a remote's id, which is a slug.
 const ADD_PLACE: &str = "+add";
@@ -1079,6 +1085,11 @@ const PLAN_BOX_H: Pixels = px(360.);
 /// The name a session begun from a folder's plus goes by until it has
 /// one of its own.
 const NEW_TITLE: &str = phrase("New Session");
+
+/// Open a Project: its name and icon, the same on the sidebar's line
+/// of entries, the rail, a computer's band and the home page.
+const OPEN_TITLE: &str = phrase("Open a Project");
+const OPEN_ICON: &str = "icons/plus.svg";
 
 /// The sidebar's one measure of air: between its blocks (the line of
 /// entries, the cards) and between them and its edges.
@@ -1678,7 +1689,6 @@ pub struct Workbench {
     /// ones: this computer's (None) or a remote's by its id; and the last
     /// change of it, from which tab to which, for the plate's slide.
     pub(crate) side_place: Option<String>,
-    side_place_moved: Option<(usize, usize, Instant)>,
     /// What the card under the tabs last showed, a computer's projects or
     /// that it is not connected, and the change to it: its number and when,
     /// for the fade that plays it (`side_tabs`).
@@ -1970,11 +1980,8 @@ pub struct Workbench {
     pub explanations: HashMap<String, String>,
     /// Calls a model is explaining right now.
     pub explaining: HashSet<String>,
-    pub new_cwd: String,
-    /// The folders' list walking a remote's folders, to start a new
-    /// session there (`RemoteBrowse`).
-    remote_browse: Option<RemoteBrowse>,
-    pub new_id: String,
+    /// Open a Project's folder picker (`picker.rs`).
+    pub(crate) picker: picker::Picker,
     pub next_mode: String,
     pub next_model: String,
     /// The effort level a new Claude Code session is started at; empty
@@ -2348,6 +2355,10 @@ pub struct Workbench {
     /// The sidebar's live projects in the order they became live
     /// (`side_order`).
     live_order: std::cell::RefCell<Vec<String>>,
+    /// The projects a new session was opened in, the last first: they
+    /// stand at the head of the list while it is not sent to, and after
+    /// while it is live (`side_order`).
+    top_order: std::cell::RefCell<Vec<String>>,
     pub(crate) changes_fit_wanted: bool,
     /// The same of the history's column of a commit's files, where it has
     /// one: its width, whether its divider is held, a double click on it.
@@ -3224,9 +3235,10 @@ impl Workbench {
                 }))
                 .child(glyph)
         };
-        // The plus on its disc, the disc no larger than the icons under it:
-        // filled, a disc of an icon's own size reads as larger than one.
-        let plus = div().size(px(20.)).rounded_full().bg(theme.primary).flex().items_center().justify_center().child(Icon::new(IconName::Plus).with_size(px(12.)).text_color(theme.primary_foreground)).into_any_element();
+        // Open a Project on its disc, the disc no larger than the icons
+        // under it: filled, a disc of an icon's own size reads as larger
+        // than one.
+        let plus = div().size(px(20.)).rounded_full().bg(theme.primary).flex().items_center().justify_center().child(Icon::default().path(OPEN_ICON).with_size(px(12.)).text_color(theme.primary_foreground)).into_any_element();
         let icon = |path: &'static str, active: bool| Icon::default().path(path).with_size(px(18.)).text_color(if active { theme.foreground } else { theme.muted_foreground }).into_any_element();
         let fly = self.rail_fly_up();
         let rule = |y: Pixels| div().absolute().left(mid - px(12.)).top(y).w(px(24.)).h(px(1.)).bg(theme.foreground.opacity(0.1));
@@ -3239,9 +3251,9 @@ impl Workbench {
             .w(self.rail_w())
             .opacity(shown)
             .child(rule(top - px(7.)))
-            // New Session is never lit, as in the sidebar: only the
+            // Open a Project is never lit, as in the sidebar: only the
             // pointer on it lights it.
-            .child(entry("rail-new", plus, crate::shortcuts::keyed(t("New Session (⌘N)"), "new-session").into(), false, 0., Box::new(|this, window, cx| this.show_new(None, window, cx))))
+            .child(entry("rail-new", plus, crate::shortcuts::keyed(t("Open a Project (⌘O)"), "open-project").into(), false, 0., Box::new(|this, _, cx| this.picker_open(cx))))
             .child(pair)
             .child(rule(top + (RAIL_ENTRY + RAIL_GAP) * 3. + px(3.)))
             .child(entry("rail-projects", icon("icons/folder.svg", fly), t("Projects").into(), fly, 3.25, Box::new(|this, _, cx| this.rail_fly_go(cx))))
@@ -4648,7 +4660,6 @@ impl Workbench {
             remote_name: None,
             remote_scroll: ScrollHandle::new(),
             side_place: None,
-            side_place_moved: None,
             side_shown: Default::default(),
             side_tint: Default::default(),
             here: None,
@@ -4772,9 +4783,7 @@ impl Workbench {
             explanations: HashMap::new(),
             explaining: HashSet::new(),
             copied: None,
-            new_cwd: String::new(),
-            remote_browse: None,
-            new_id: String::new(),
+            picker: Default::default(),
             next_mode,
             next_model,
             next_effort,
@@ -4850,6 +4859,7 @@ impl Workbench {
             changes_drag: false,
             changes_sheet: Default::default(),
             live_order: Default::default(),
+            top_order: Default::default(),
             tails_asked: false,
             changes_fit_wanted: false,
             history_files_w: ui.history_files_w.map(px).unwrap_or(crate::branches::HISTORY_FILES_W),
@@ -5336,9 +5346,6 @@ impl Workbench {
                 self.was_working = working;
                 self.note_blue();
                 self.hold_display();
-                if self.page == Page::New && self.new_cwd.is_empty() {
-                    self.new_cwd = self.recent_cwds().first().cloned().unwrap_or_default();
-                }
                 if let Some(prefix) = self.startup_open.take() {
                     if let Some(r) = self.refs.iter().find(|r| r.session_id.starts_with(&prefix)) {
                         let key = key_of(r);
@@ -6344,9 +6351,15 @@ impl Workbench {
             cx.notify();
             return;
         }
+        let project = emaki_core::paths::project_slug(cwd);
         let key = match self.begun.iter().find(|d| d.cwd == cwd && !self.begun_sent.contains(&d.session_id)) {
             Some(d) => key_of(d),
             None => {
+                // It goes to the head of the list (`side_order`), from
+                // where it stood, or grows in there when it had no row.
+                if !self.top_order.borrow().contains(&project) {
+                    self.side_move(&project, true);
+                }
                 let now = now_secs();
                 let stamp = chrono::Utc::now().to_rfc3339();
                 let draft = SessionRef { agent: self.new_agent, session_id: uuid::Uuid::new_v4().to_string(), cwd: cwd.to_string(), title: t(NEW_TITLE).into(), started: stamp.clone(), updated: stamp, mtime: now, blank: true, ..Default::default() };
@@ -6357,7 +6370,6 @@ impl Workbench {
             }
         };
         // Its folder shows its sessions, so the one begun is seen there.
-        let project = emaki_core::paths::project_slug(cwd);
         if !self.folder_open(&project) {
             self.toggle_folder(&project, cx);
         }
@@ -6366,11 +6378,11 @@ impl Workbench {
 
     /// ⌘T: the plus of the folder the session showing is in. Pressed
     /// again it is the same empty session, as the plus is. With no
-    /// session showing there is no folder to mean, and it is ⌘N.
+    /// session showing there is no folder to mean, and it is ⌘O.
     fn new_session_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.selected_ref().filter(|_| self.page == Page::Session).map(|r| r.folder().to_string()) {
             Some(cwd) => self.new_session_in(&cwd, window, cx),
-            None => self.show_new(None, window, cx),
+            None => self.picker_open(cx),
         }
     }
 
@@ -6788,7 +6800,8 @@ impl Workbench {
             Some(t) if t.starts_with("mode:") => self.set_mode(&t["mode:".len()..], cx),
             Some("pick:effort") => self.pick_toggle(PickFor::Effort, cx),
             Some("pick:model") => self.pick_toggle(PickFor::Model, cx),
-            Some("pick:folder") => self.pick_toggle(PickFor::Folder, cx),
+            // Open a Project's folder picker.
+            Some("picker") => self.picker_open(cx),
             Some("pick:default-mode") => self.pick_toggle(PickFor::DefaultMode, cx),
             // The settings window on a section, and the list of one of
             // New sessions' fields opened there.
@@ -6809,12 +6822,7 @@ impl Workbench {
             Some("pick:mode") => self.pick_toggle(PickFor::Mode, cx),
             Some(t) if t.starts_with("pickmode:") => self.pill_picked(Pill::Mode, &t["pickmode:".len()..], cx),
             Some("pick:agent") => self.pick_toggle(PickFor::Agent, cx),
-            // The agent a new session is begun with, and words to send
-            // from wherever the composer is, a step among others.
-            Some(t) if t.starts_with("newfolder:") => self.pick_chosen(PickFor::Folder, &t["newfolder:".len()..], cx),
-            // A step through a remote's folders in the open folders'
-            // list: `dev:<id>`, `in:<path>`, `up`, `back`, `use:<path>`.
-            Some(t) if t.starts_with("remotefolder:") => self.remote_step(&t["remotefolder:".len()..], cx),
+            Some("pick:place") => self.pick_toggle(PickFor::Place, cx),
             // Connect's left saying it could not, as a failed connect does.
             Some("remotefailed") => self.remote_failed(cx),
             // The bin on a saved computer's row, Settings open on Connected Devices.
@@ -7307,7 +7315,7 @@ impl Workbench {
         if self.page != Page::Session {
             match self.last_session.clone().filter(|k| self.tabs.contains(k)).or_else(|| self.tabs.first().cloned()) {
                 Some(key) => self.open_session(&key, cx),
-                None => self.show_new(None, window, cx),
+                None => self.show_new(window, cx),
             }
         }
         cx.notify();
@@ -7317,11 +7325,20 @@ impl Workbench {
         let Some(ix) = self.tabs.iter().position(|t| t == key) else { return };
         self.tabs.remove(ix);
         self.outgoing.remove(key);
-        // A session begun here with nothing sent goes with its tab.
-        if let Some(id) = self.begun.iter().find(|d| key_of(d) == key).map(|d| d.session_id.clone()).filter(|id| !self.begun_sent.contains(id)) {
+        // A session begun here with nothing sent goes with its tab, and
+        // its project goes back to where it stood: a project of its own
+        // folds away where it is.
+        if let Some(draft) = self.begun.iter().find(|d| key_of(d) == key && !self.begun_sent.contains(&d.session_id)).cloned() {
+            let id = draft.session_id.clone();
             self.begun.retain(|d| d.session_id != id);
             self.refs.retain(|r| r.session_id != id);
             self.stashed.remove(key);
+            let project = draft.project();
+            if self.refs.iter().any(|r| r.project() == project) {
+                self.side_move(&project, false);
+            } else {
+                self.side_fold_away(project, draft, cx);
+            }
         } else {
             // It can be had back (`reopen_tab`), once: closed again it
             // is the last closed again.
@@ -7339,7 +7356,7 @@ impl Workbench {
             if self.page == Page::Session {
                 match self.tabs.get(ix.min(self.tabs.len().saturating_sub(1))).cloned() {
                     Some(next) if !self.tabs.is_empty() => self.open_session(&next, cx),
-                    _ => self.show_new(None, window, cx),
+                    _ => self.show_new(window, cx),
                 }
             }
         }
@@ -7753,17 +7770,15 @@ impl Workbench {
         self.refs.iter().find(|r| key_of(r) == key)
     }
 
-    fn show_new(&mut self, cwd: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// The home page: the handscroll, the greeting, the projects worked
+    /// in last and Open a Project. It has no field, so the keyboard is the
+    /// window's.
+    fn show_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.page = Page::New;
         self.selected = None;
         self.sidebar_peek = false;
         self.save_ui(true);
-        if let Some(c) = cwd {
-            self.new_cwd = c;
-        } else if self.new_cwd.is_empty() {
-            self.new_cwd = self.recent_cwds().first().cloned().unwrap_or_default();
-        }
-        self.focus_composer(window, cx);
+        window.focus(&self.focus_handle, cx);
         cx.notify();
     }
 
@@ -8015,7 +8030,7 @@ impl Workbench {
     /// What a new session of `agent` can be set to, in the folder one
     /// would start in.
     fn new_options(&self, agent: AgentId) -> Options {
-        let cwd = self.begun_showing().map(|d| d.cwd).unwrap_or_else(|| self.new_cwd.clone());
+        let cwd = self.begun_showing().map(|d| d.cwd).unwrap_or_default();
         self.hub.options_for(agent, &cwd)
     }
 
@@ -8479,9 +8494,6 @@ impl Workbench {
 
     /// How a message typed here would reach the session, and why not.
     pub fn reply_via(&self) -> (&'static str, String) {
-        if self.page == Page::New {
-            return if self.new_cwd.is_empty() { ("", t("pick a folder first").into()) } else { ("spawn", String::new()) };
-        }
         let Some(r) = self.selected_ref() else { return ("", t("no session selected").into()) };
         self.reply_via_for(r)
     }
@@ -8677,20 +8689,16 @@ impl Workbench {
             )
     }
 
-    /// Where a new session starts: the home page's composer stands on a
-    /// tray of its own width, and the strip of the tray that shows under
-    /// the card names the folder, its own name and then the folders it
-    /// is in. A press anywhere on the strip drops its list down
-    /// (`PickFor::Folder`), and a right click offers the folder.
+    /// Where a session begun and not yet sent to starts: its composer
+    /// stands on a tray of its own width, and the strip of the tray that
+    /// shows under the card names the folder, its own name and then the
+    /// folders it is in, and a right click offers the folder. The folder
+    /// is the session's and is not chosen again; the agent is its own
+    /// until it is sent.
     fn folder_tray(&self, card: AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        // On a session begun from a folder the folder is that session's
-        // and is not chosen again; the agent is its own until it is sent.
-        let begun = self.selected_ref().filter(|r| self.page == Page::Session && self.is_draft(&r.session_id));
-        let settled = begun.is_some();
-        let cwd = begun.as_ref().map(|r| r.cwd.clone()).unwrap_or_else(|| self.new_cwd.clone());
-        let open = self.pick.as_ref().is_some_and(|p| p.what == PickFor::Folder);
-        let (name, parent) = if cwd.is_empty() { (t("Choose a folder").to_string(), String::new()) } else { (folder_name(&cwd), folder_parent(&cwd)) };
+        let cwd = self.begun_showing().map(|r| r.cwd).unwrap_or_default();
+        let (name, parent) = (folder_name(&cwd), folder_parent(&cwd));
         let agent = self.agent_now();
         let agent_open = self.pick.as_ref().is_some_and(|p| p.what == PickFor::Agent);
         // The agent the session is begun with, at the strip's right: its
@@ -8725,18 +8733,10 @@ impl Workbench {
             .gap(px(8.))
             .items_center()
             .text_color(theme.muted_foreground)
-            .when(!settled, |d| {
-                d.cursor_pointer().hover(|s| s.text_color(theme.foreground)).on_click(cx.listener(|this, _, window, cx| {
-                    swallow_click(window, cx);
-                    this.pick_toggle(PickFor::Folder, cx);
-                }))
-            })
             .when(!cwd.is_empty(), |d| d.on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_menu(ev.position, vec![(crate::sys::OPEN_FOLDER_LABEL, MenuDo::OpenFolder(Some(cwd.clone()))), (phrase("Copy Path"), MenuDo::CopyPath(cwd.clone()))], cx))))
-            .child(Icon::new(if open { IconName::FolderOpen } else { IconName::Folder }).with_size(px(14.)).flex_shrink_0())
+            .child(Icon::new(IconName::Folder).with_size(px(14.)).flex_shrink_0())
             .child(div().flex_shrink_0().max_w(px(280.)).truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(name))
-            .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(theme.muted_foreground).child(parent))
-            .when(!settled, |d| d.child(Icon::new(IconName::ChevronDown).with_size(px(13.)).flex_shrink_0()))
-            .child(self.pick_mark(PickFor::Folder, cx));
+            .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(theme.muted_foreground).child(parent));
         let strip = h_flex().w_full().items_center().child(strip).child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(theme.border)).child(agent_control);
         v_flex().w_full().max_w(CONTENT_W).rounded(px(20.)).bg(if theme.mode.is_dark() { theme.tab_bar_segmented } else { theme.muted }).child(card).child(strip).into_any_element()
     }
@@ -8813,24 +8813,21 @@ impl Workbench {
                 let now = if self.cfg.driver.default_mode.is_empty() { "default".to_string() } else { self.cfg.driver.default_mode.clone() };
                 (self.modes(&options).into_iter().map(|m| PickRow::tinted(m.key.clone(), m.label, m.detail, mode_color(&options, &m.key, theme))).collect(), now)
             }
-            // The folders worked in last, the chosen one among them even
-            // when it is none of those, and under a line the way to any
-            // other: a row with no key, which asks the system.
-            PickFor::Folder => {
-                let mut cwds: Vec<String> = self.recent_cwds().into_iter().take(HOME_FOLDERS).collect();
-                if !self.new_cwd.is_empty() && !cwds.contains(&self.new_cwd) {
-                    cwds.insert(0, self.new_cwd.clone());
-                }
-                if let Some(b) = &self.remote_browse {
-                    return (b.rows(), self.new_cwd.clone());
-                }
-                let mut rows: Vec<PickRow> = cwds.into_iter().map(|c| PickRow::plain(c.clone(), folder_name(&c), folder_parent(&c))).collect();
-                rows.push(PickRow::plain(String::new(), t("Choose a folder…").into(), String::new()));
-                // A folder on a remote is walked to in the list itself.
-                for (ix, d) in emaki_core::remote::remotes().iter().enumerate() {
-                    rows.push(PickRow { rule: ix == 0, ..PickRow::plain(format!("{BROWSE}dev:{}", d.id), tf("A folder on {remote}…", &[("remote", &d.name)]), String::new()) });
-                }
-                (rows, self.new_cwd.clone())
+            // Every computer, by its icon in its link's color, then under
+            // a line the way to connect another.
+            PickFor::Place => {
+                let places = self.side_places();
+                let now = self.side_place_now(&places).unwrap_or_else(|| LOCAL_PLACE.to_string());
+                let mut rows: Vec<PickRow> = places
+                    .into_iter()
+                    .filter(|(p, _)| p.as_deref() != Some(ADD_PLACE))
+                    .map(|(p, name)| {
+                        let (icon, _, tint) = self.place_look(p.as_deref(), theme);
+                        PickRow { icon: Some((icon, tint)), ..PickRow::plain(p.unwrap_or_else(|| LOCAL_PLACE.to_string()), name, String::new()) }
+                    })
+                    .collect();
+                rows.push(PickRow { rule: true, icon: Some(("icons/plus.svg", None)), ..PickRow::plain(ADD_PLACE.to_string(), t("Connect a Device…").into(), String::new()) });
+                (rows, now)
             }
             // The system's, then under a line each language by its flag
             // and letters, as Kotoba's list has them.
@@ -8905,11 +8902,6 @@ impl Workbench {
 
     /// A choice pressed on a list. The one already set changes nothing.
     fn pick_chosen(&mut self, what: PickFor, key: &str, cx: &mut Context<Self>) {
-        // A step through a remote's folders keeps the list open.
-        if let Some(step) = key.strip_prefix(BROWSE).filter(|_| what == PickFor::Folder) {
-            self.remote_step(step, cx);
-            return;
-        }
         let same = self.pick.as_ref().is_some_and(|p| p.current == key);
         self.close_pick(cx);
         if same {
@@ -8923,7 +8915,7 @@ impl Workbench {
                 if let Some(agent) = AgentId::parse(key) {
                     self.new_agent = agent;
                     // Its lists, asked for now so the pills have them.
-                    let cwd = self.begun_showing().map(|d| d.cwd).unwrap_or_else(|| self.new_cwd.clone());
+                    let cwd = self.begun_showing().map(|d| d.cwd).unwrap_or_default();
                     if !cwd.is_empty() {
                         let _ = self.hub.commands_for(agent, &cwd);
                     }
@@ -8938,109 +8930,12 @@ impl Workbench {
             PickFor::CodexMode => self.codex_next_set(Pill::Mode, key, cx),
             PickFor::CodexModel => self.codex_next_set(Pill::Model, key, cx),
             PickFor::CodexEffort => self.codex_next_set(Pill::Effort, key, cx),
-            PickFor::Folder if key.is_empty() => self.choose_folder(cx),
-            PickFor::Folder => {
-                self.new_cwd = key.to_string();
-                cx.notify();
-            }
             PickFor::Language => self.set_language(key, cx),
+            PickFor::Place if key == ADD_PLACE => self.open_settings(Some("remote"), cx),
+            PickFor::Place => self.side_place_go(Some(key.to_string()).filter(|k| k != LOCAL_PLACE), cx),
             PickFor::HelperClaude => self.set_helper_model(AgentId::ClaudeCode, key, cx),
             PickFor::HelperCodex => self.set_helper_model(AgentId::Codex, key, cx),
         }
-    }
-
-    /// A step through a remote's folders in the folders' list: to the
-    /// remote's home (`dev:`), into a folder (`in:`), up, back to the
-    /// folders worked in last, or this folder chosen (`use:`).
-    fn remote_step(&mut self, step: &str, cx: &mut Context<Self>) {
-        let (remote, path) = match (step.split_once(':'), &self.remote_browse) {
-            (Some(("dev", id)), _) => (id.to_string(), String::new()),
-            (Some(("in", path)), Some(b)) => (b.remote.clone(), path.to_string()),
-            (Some(("use", path)), Some(b)) => {
-                self.new_cwd = emaki_core::remote::folder(&b.remote, path);
-                self.remote_browse = None;
-                self.close_pick(cx);
-                let _ = self.hub.commands_for(self.agent_now(), &self.new_cwd.clone());
-                cx.notify();
-                return;
-            }
-            _ if step == "up" => match &self.remote_browse {
-                Some(b) => (b.remote.clone(), std::path::Path::new(&b.path).parent().map(|p| p.to_string_lossy().to_string()).filter(|p| !p.is_empty()).unwrap_or_else(|| "/".into())),
-                None => return,
-            },
-            _ if step == "back" => {
-                self.remote_browse = None;
-                self.refresh_pick_rows(cx);
-                return;
-            }
-            _ => return,
-        };
-        self.remote_browse = Some(RemoteBrowse { remote: remote.clone(), path: path.clone(), folders: None });
-        self.refresh_pick_rows(cx);
-        let asked = (remote.clone(), path.clone());
-        let task = cx.background_spawn(async move { emaki_core::remote::list_folders(&remote, &path) });
-        cx.spawn(async move |this, cx| {
-            let got = task.await;
-            this.update(cx, |this, cx| {
-                let Some(b) = this.remote_browse.as_mut().filter(|b| (b.remote.clone(), b.path.clone()) == asked) else { return };
-                match got {
-                    Ok((here, names)) => {
-                        b.path = here;
-                        b.folders = Some(Ok(names));
-                    }
-                    Err(e) => b.folders = Some(Err(e)),
-                }
-                this.refresh_pick_rows(cx);
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// The rows of the list that is open, made again from what they say.
-    fn refresh_pick_rows(&mut self, cx: &mut Context<Self>) {
-        let Some(what) = self.pick.as_ref().map(|p| p.what) else { return };
-        let rows = Rc::new(self.pick_rows(what, cx).0);
-        if let Some(p) = self.pick.as_mut() {
-            p.rows = rows;
-        }
-        cx.notify();
-    }
-
-    /// Open a project, from the band of the computer it is on: the new
-    /// session's page with its list of folders open, the projects
-    /// worked in last and the way to any folder, one made new included;
-    /// of a remote, its folders to walk. The list hangs off the page's
-    /// folder strip, so it opens once the page is drawn.
-    fn open_project_on(&mut self, place: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_pick(cx);
-        self.remote_browse = None;
-        self.show_new(None, window, cx);
-        cx.on_next_frame(window, move |this, _, cx| {
-            if this.page != Page::New {
-                return;
-            }
-            this.pick_toggle(PickFor::Folder, cx);
-            if let Some(id) = place {
-                this.remote_step(&format!("dev:{id}"), cx);
-            }
-        });
-    }
-
-    /// Ask the system for a folder, any folder, for the new session to
-    /// start in.
-    fn choose_folder(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: false, directories: true, multiple: false, prompt: Some(t("Choose").into()) });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let Some(dir) = paths.into_iter().next() else { return };
-            this.update(cx, |this, cx| {
-                this.new_cwd = dir.to_string_lossy().to_string();
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// A pill's list, hanging off its pill: up from one in the lower half
@@ -9054,9 +8949,7 @@ impl Workbench {
         // as much as it does not fit there, by its width as last drawn: a
         // folded pill is a small button, and a list ending on its right
         // edge hung out over the panel beside the conversation.
-        // The folders' list always drops down: its strip is under the
-        // composer with the page's empty half below it.
-        let up = menu.what != PickFor::Folder && menu.by.center().y > view.height * 0.5;
+        let up = menu.by.center().y > view.height * 0.5;
         let left = menu.by.left().min(view.width - px(8.) - self.pick_w.get()).max(px(8.));
         let gap = px(6.);
         // The list is as long as the agent makes it (a dozen models), so
@@ -9070,12 +8963,14 @@ impl Workbench {
         let scroll = if menu.in_settings { self.settings_pick_scroll.clone() } else { self.kept_scroll(format!("pick-{}", menu.serial).into(), Inner::Over).0 };
         // The room above and below the rows is the card's, not theirs, so a
         // row cut at an edge stays inside its corner: a clip is a rectangle.
-        let mut rows = v_flex().id(("pick-rows", menu.serial as usize)).max_h(room.min(px(if what == PickFor::Folder { 440. } else { 360. })) - px(10.)).overflow_y_scroll().track_scroll(&scroll).px(px(5.)).gap(px(2.));
+        let mut rows = v_flex().id(("pick-rows", menu.serial as usize)).max_h(room.min(px(360.)) - px(10.)).overflow_y_scroll().track_scroll(&scroll).px(px(5.)).gap(px(2.));
         let card = v_flex()
             .id(("pick-card", menu.serial as usize))
             .absolute()
             .min_w(px(250.))
             .max_w(px(380.))
+            // The computers' list is as wide as the card it rises from.
+            .when(what == PickFor::Place, |d| d.min_w(px(0.)).w(menu.by.size.width))
             .py(px(5.))
             .overflow_hidden()
             .rounded(px(12.))
@@ -9097,14 +8992,13 @@ impl Workbench {
                 .inset_0()
             });
         let dark = theme.mode.is_dark();
-        for (ix, PickRow { key, name, detail, tint, mark, rule, flag }) in menu.rows.iter().enumerate() {
+        for (ix, PickRow { key, name, detail, tint, mark, rule, flag, icon }) in menu.rows.iter().enumerate() {
             let active = *key == menu.current && !key.is_empty();
             // A row with no key is not one of the choices but the way to
             // another: a line sets it apart, as it does another group.
             if (key.is_empty() || *rule) && ix > 0 {
                 rows = rows.child(div().flex_shrink_0().h(px(1.)).mx(px(6.)).my(px(3.)).bg(theme.border));
             }
-            let key_none = key.is_empty();
             let key = key.clone();
             rows = rows.child(
                 v_flex()
@@ -9126,19 +9020,18 @@ impl Workbench {
                             .items_center()
                             .when_some(*mark, |d, agent| d.child(agent_icon(agent, px(13.), agent_color(agent, &theme)).flex_shrink_0()))
                             .when_some(*flag, |d, flag| d.gap(px(8.)).child(img(flag).w(px(17.)).h(px(12.)).flex_shrink_0()))
+                            .when_some(*icon, |d, (icon, tint)| d.gap(px(9.)).child(Icon::default().path(icon).with_size(px(14.)).flex_shrink_0().text_color(tint.unwrap_or(theme.muted_foreground))))
                             // A choice the agent shows in a color wears it
                             // here too.
                             .child(match tint {
                                 Tint::Plain => div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(name.clone()),
                                 tint => tinted(name, tint).text_size(px(13.)),
                             })
-                            .when(active, |d| d.child(Icon::new(IconName::Check).with_size(px(12.)).text_color(theme.primary)))
-                            // "Choose a folder…" has a key (`ChooseFolder`).
-                            .when(what == PickFor::Folder && key_none, |d| d.child(div().flex_1()).child(kbd_hint(&crate::shortcuts::signs("choose-folder"), &theme))),
+                            .when(active, |d| d.child(Icon::new(IconName::Check).with_size(px(12.)).text_color(theme.primary))),
                     )
                     // A choice's line is prose and wraps; a folder's is a
                     // path, kept to one line so the list stays short.
-                    .when(!detail.is_empty(), |d| d.child(div().when(mark.is_some(), |d| d.pl(px(19.))).text_size(px(11.5)).text_color(theme.muted_foreground).map(|d| if what == PickFor::Folder { d.truncate() } else { d.whitespace_normal() }).child(detail.clone()))),
+                    .when(!detail.is_empty(), |d| d.child(div().when(mark.is_some(), |d| d.pl(px(19.))).text_size(px(11.5)).text_color(theme.muted_foreground).whitespace_normal().child(detail.clone()))),
             );
         }
         let card = card.child(rows).vertical_scrollbar(&scroll);
@@ -9542,10 +9435,10 @@ impl Workbench {
             return None;
         }
         let ink = cx.theme().muted_foreground;
-        let suggested = self.question_pending().is_none() && self.page != Page::New;
+        let suggested = self.question_pending().is_none();
         let (words, accept) = if self.question_pending().is_some() {
             (t(PLACEHOLDER_ANSWER).to_string(), false)
-        } else if self.page == Page::New || self.selected_ref().is_some_and(|r| self.is_draft(&r.session_id)) {
+        } else if self.selected_ref().is_some_and(|r| self.is_draft(&r.session_id)) {
             (t(PLACEHOLDER_NEW).to_string(), false)
         } else {
             match self.suggested().filter(|_| suggested) {
@@ -10699,25 +10592,6 @@ impl Workbench {
         ("spawn", String::new())
     }
 
-    /// ⌘↩. With nothing typed on the new-session page it is the plus on
-    /// the folder chosen there: a session begun with nothing said, which
-    /// starts no agent, so the folder's files and a shell are at hand
-    /// with no agent signed in and no network. Otherwise it sends.
-    fn send_pressed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let empty = self.attachments.is_empty() && self.composer.read(cx).value().trim().is_empty();
-        if empty && self.page == Page::New {
-            let cwd = self.new_cwd.clone();
-            if cwd.is_empty() {
-                self.notice = Some(Notice::said(t("pick a folder first")));
-                cx.notify();
-            } else {
-                self.new_session_in(&cwd, window, cx);
-            }
-            return;
-        }
-        self.send_message(window, cx);
-    }
-
     pub fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let mut typed = self.composer.read(cx).value().to_string();
         // An empty box with a suggested prompt in it sends the prompt,
@@ -10802,23 +10676,12 @@ impl Workbench {
         // an interactive Claude Code on a terminal of our own, and the
         // message is typed there. Only when that cannot be started (or
         // the setting says so) is it the headless child it used to be.
-        let (new_id, new_cwd) = if via == "spawn" && self.page == Page::New {
-            if self.new_id.is_empty() {
-                self.new_id = uuid::Uuid::new_v4().to_string();
-            }
-            (self.new_id.clone(), self.new_cwd.clone())
-        } else {
-            (String::new(), String::new())
-        };
         let via = if via != "spawn" {
             via
         } else {
             // A session begun from a folder's plus is started, not
             // resumed: there is nothing of it to resume.
-            let (sid, cwd, resume) = match self.selected_ref().filter(|_| new_id.is_empty()) {
-                Some(r) => (r.session_id.clone(), r.folder().to_string(), !self.is_draft(&r.session_id)),
-                None => (new_id.clone(), new_cwd, false),
-            };
+            let Some((sid, cwd, resume)) = self.selected_ref().map(|r| (r.session_id.clone(), r.folder().to_string(), !self.is_draft(&r.session_id))) else { return };
             let started = self.agent_now() == AgentId::ClaudeCode && self.hub.hidden_terminals() && self.hub.start_terminal(&sid, &cwd, resume, &self.next_mode, &self.next_model, &self.next_effort).is_ok();
             if started {
                 "pty"
@@ -10838,7 +10701,7 @@ impl Workbench {
                 self.hub.send_to_inbox(&sid, text);
             }
             "pty" => {
-                let sid = if new_id.is_empty() { self.selected_ref().map(|r| r.session_id.clone()).unwrap_or_default() } else { new_id.clone() };
+                let sid = self.selected_ref().map(|r| r.session_id.clone()).unwrap_or_default();
                 // A terminal waiting on an answer would take the words
                 // for its dialog. A panel opened over the prompt says
                 // `waiting` too (`/status`), and is no question: the
@@ -10866,10 +10729,6 @@ impl Workbench {
                     out
                 };
                 self.hub.send_to_terminal(&sid, words, pictures);
-                if !new_id.is_empty() {
-                    self.show_begun(AgentId::ClaudeCode, &sid, cx);
-                    self.notice = Some(Notice::said(tf("starting {agent}…", &[("agent", &"claude")])));
-                }
                 let _ = text;
             }
             "driver" => {
@@ -10884,15 +10743,7 @@ impl Workbench {
                 }
             }
             "spawn" => {
-                let (sid, cwd, resume) = if self.page == Page::New {
-                    if self.new_id.is_empty() {
-                        self.new_id = uuid::Uuid::new_v4().to_string();
-                    }
-                    (self.new_id.clone(), self.new_cwd.clone(), false)
-                } else {
-                    let r = self.selected_ref().unwrap();
-                    (r.session_id.clone(), r.folder().to_string(), !self.is_draft(&r.session_id))
-                };
+                let Some((sid, cwd, resume)) = self.selected_ref().map(|r| (r.session_id.clone(), r.folder().to_string(), !self.is_draft(&r.session_id))) else { return };
                 let agent = self.agent_now();
                 // What the session starts in: a new Codex session its
                 // own three, a resumed one whatever it was left in.
@@ -10905,9 +10756,6 @@ impl Workbench {
                 };
                 self.drivers.insert(sid.clone(), DriverView { starting: true, state: "starting".into(), mode: mode.clone(), model: model.clone(), effort: effort.clone(), ..Default::default() });
                 self.hub.spawn_driver_and_send(agent, sid.clone(), cwd, resume, mode, model, effort, Some((text.clone(), images)));
-                if self.page == Page::New {
-                    self.show_begun(agent, &sid, cx);
-                }
                 self.notice = Some(Notice::said(tf("starting {agent}…", &[("agent", &agent.speaker().to_lowercase())])));
             }
             _ => {
@@ -10926,22 +10774,6 @@ impl Workbench {
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         self.attachments.clear();
         cx.notify();
-    }
-
-    /// A session started from the home page is on its tab at once, as a
-    /// record of our own until the index has one for it (`begun`): the
-    /// agent has still to start, and to write the session's file. An
-    /// agent that names its own sessions has no file under this id at
-    /// all, and the record stands until it says which it is (`adopt`).
-    fn show_begun(&mut self, agent: AgentId, sid: &str, cx: &mut Context<Self>) {
-        let stamp = chrono::Utc::now().to_rfc3339();
-        let draft = SessionRef { agent, session_id: sid.to_string(), cwd: self.new_cwd.clone(), title: t(NEW_TITLE).into(), started: stamp.clone(), updated: stamp, mtime: now_secs(), blank: true, ..Default::default() };
-        let key = key_of(&draft);
-        self.refs.insert(0, draft.clone());
-        self.begun.push(draft);
-        self.begun_sent.insert(sid.to_string());
-        self.new_id = String::new();
-        self.open_session(&key, cx);
     }
 
     /// Hand a stopped turn's prompt back: its words in the composer with
@@ -11018,7 +10850,6 @@ impl Workbench {
     fn draft_key(&self) -> Option<String> {
         match self.page {
             Page::Session => self.selected.clone(),
-            Page::New => Some(String::new()),
             _ => None,
         }
     }
@@ -11223,12 +11054,7 @@ impl Workbench {
     /// Where a pasted image lands: under the session's upload folder, or the
     /// folder of the session about to be started.
     fn upload_dir(&mut self) -> PathBuf {
-        let sid = if self.page == Page::New {
-            if self.new_id.is_empty() {
-                self.new_id = uuid::Uuid::new_v4().to_string();
-            }
-            self.new_id.clone()
-        } else {
+        let sid = {
             self.selected_ref().map(|r| r.session_id.clone()).unwrap_or_else(|| "new".into())
         };
         emaki_core::paths::uploads_dir(&sid)
@@ -11434,7 +11260,7 @@ impl Workbench {
     pub(crate) fn options(&self) -> Options {
         match self.selected_ref().filter(|_| self.page == Page::Session) {
             Some(r) => self.hub.options_for(r.agent, r.folder()),
-            None => self.hub.options_for(self.new_agent, &self.new_cwd),
+            None => self.hub.options_for(self.new_agent, ""),
         }
     }
 
@@ -12219,19 +12045,27 @@ impl Workbench {
             .collect()
     }
 
-    fn recent_cwds(&self) -> Vec<String> {
-        let mut seen = HashSet::new();
-        let mut out = Vec::new();
+    /// The folders worked in last on the computer the sidebar shows, a
+    /// few, for the home page: none gone, temporary, hidden or Emaki's
+    /// own.
+    fn home_projects(&self) -> Vec<String> {
+        self.home_projects_on(self.side_place_now(&self.side_places()).as_deref())
+    }
+
+    /// `home_projects` of a computer, none for this one.
+    pub(crate) fn home_projects_on(&self, place: Option<&str>) -> Vec<String> {
+        let mut out: Vec<String> = Vec::new();
         let own = emaki_core::paths::root().to_string_lossy().to_string();
         let legacy = emaki_core::paths::legacy_root().to_string_lossy().to_string();
         for r in &self.refs {
-            if !emaki_core::remote::is_there(r.folder()) || r.folder().starts_with(&own) || r.folder().starts_with(&legacy) {
+            let folder = r.folder();
+            if r.remote_id() != place || !emaki_core::remote::is_there(folder) || emaki_core::paths::is_temp_dir(folder) || folder.starts_with(&own) || folder.starts_with(&legacy) || self.hidden.contains(&r.project()) {
                 continue;
             }
-            if seen.insert(r.folder().to_string()) {
-                out.push(r.folder().to_string());
+            if !out.iter().any(|c| c == folder) {
+                out.push(folder.to_string());
             }
-            if out.len() >= 12 {
+            if out.len() >= HOME_FOLDERS {
                 break;
             }
         }
@@ -12369,13 +12203,13 @@ impl Workbench {
         // on the traffic lights as they are. No line under it: the
         // content's card is what the sidebar ends against.
         let header = Self::drag_region(h_flex().h(TITLEBAR_H).flex_shrink_0().pt(px(2.) + FRAME).pr(px(16.)).justify_end().items_center().child(brand), cx);
-        // New Session and the pair of pages on one line, each drawn as
+        // Open a Project and the pair of pages on one line, each drawn as
         // the card of the other computers at the sidebar's foot is: the
         // card's ground, edge and corners, its inset, and inside it a row
         // as that card's rows are (their height, padding, icon, type and
-        // hover), as tall as the put-away buttons. New Session's plus is
-        // on a disc of the accent. The line stands at the sidebar's gutter, so its two ends
-        // are the cards' edges under it. New Session is never lit, on
+        // hover), as tall as the put-away buttons. Its icon is on a disc
+        // of the accent. The line stands at the sidebar's gutter, so its
+        // two ends are the cards' edges under it. It is never lit, on
         // whatever page: lit at rest it was the brightest thing in the
         // sidebar. Its hover's label is there only while the keys are not
         // drawn: with them, it said again what the button shows.
@@ -12397,11 +12231,11 @@ impl Workbench {
             .child(crate::look::row_plate(7., (false, false)).id("nav-new-plate").group_hover("nav-new", |s| s.bg(theme.sidebar_accent.opacity(0.6))).group_active("nav-new", |s| s.bg(theme.sidebar_accent)))
             .hover(|s| s.text_color(theme.foreground))
             // Under the button: over it, the hover lay on the wordmark.
-            .when(!keys_shown, |d| d.managed_tooltip_at(Placement::Bottom, |window, cx| crate::workbench::tip(crate::shortcuts::keyed(t("New Session (⌘N)"), "new-session"), window, cx)))
-            .on_click(cx.listener(|this, _, window, cx| this.show_new(None, window, cx)))
-            .child(div().w(px(SIDE_ICON_COL)).flex_shrink_0().flex().justify_center().child(div().size(px(18.)).rounded_full().bg(theme.primary).flex().items_center().justify_center().child(Icon::new(IconName::Plus).with_size(px(11.)).text_color(theme.primary_foreground))))
-            .child(div().flex_1().min_w_0().truncate().child(t(NEW_TITLE)))
-            .when(keys_shown, |d| d.child(div().flex_shrink_0().child(kbd_hint(&crate::shortcuts::signs("new-session"), &theme))));
+            .when(!keys_shown, |d| d.managed_tooltip_at(Placement::Bottom, |window, cx| crate::workbench::tip(crate::shortcuts::keyed(t("Open a Project (⌘O)"), "open-project"), window, cx)))
+            .on_click(cx.listener(|this, _, _, cx| this.picker_open(cx)))
+            .child(div().w(px(SIDE_ICON_COL)).flex_shrink_0().flex().justify_center().child(div().size(px(18.)).rounded_full().bg(theme.primary).flex().items_center().justify_center().child(Icon::default().path(OPEN_ICON).with_size(px(11.)).text_color(theme.primary_foreground))))
+            .child(div().flex_1().min_w_0().truncate().child(t(OPEN_TITLE)))
+            .when(keys_shown, |d| d.child(div().flex_shrink_0().child(kbd_hint(&crate::shortcuts::signs("open-project"), &theme))));
         let top = h_flex()
             .px(px(SIDE_GUTTER))
             .pt(px(SIDE_GUTTER))
@@ -12439,7 +12273,7 @@ impl Workbench {
         }
         // A project whose sessions just went to its folder's new place is
         // drawn from what it held, where it stood, while it closes.
-        let leaving: Vec<(String, Vec<SessionRef>, u64)> = self.leaving.iter().filter(|(p, list, _)| !list.is_empty() && !folders.iter().any(|(q, _)| q == entry_base(p))).cloned().collect();
+        let leaving: Vec<(String, Vec<SessionRef>, u64)> = self.leaving.iter().filter(|(p, list, _)| !list.is_empty() && list[0].remote_id() == place.as_deref() && !folders.iter().any(|(q, _)| q == entry_base(p))).cloned().collect();
         for (p, list, _) in &leaving {
             let at = folders.iter().position(|(_, l)| l[0].active < list[0].active).unwrap_or(folders.len());
             folders.insert(at, (p.clone(), list.clone()));
@@ -12464,7 +12298,16 @@ impl Workbench {
         let old: HashSet<String> = folders.iter().filter(|(p, list)| !is_archived_entry(p) && !temp.contains(p) && self.is_old_list(list)).map(|(p, _)| p.clone()).collect();
         // A project with a session at work, waiting or just done.
         let live: HashSet<String> = folders.iter().filter(|(p, list)| !is_archived_entry(p) && list.iter().any(|r| self.dot_of(r).is_some())).map(|(p, _)| p.clone()).collect();
-        let (shown, pinned_n, archived_n, old_n, temp_n, hidden_n) = self.side_order(&names, &live, &temp, &old);
+        // The projects a session is begun in and not yet sent to, the
+        // last begun first.
+        let mut opened: Vec<String> = Vec::new();
+        for d in self.begun.iter().rev().filter(|d| self.is_draft(&d.session_id)) {
+            let p = d.project();
+            if !opened.contains(&p) {
+                opened.push(p);
+            }
+        }
+        let (shown, pinned_n, archived_n, old_n, temp_n, hidden_n) = self.side_order(&names, &live, &temp, &old, &opened);
         let mut by_name: HashMap<String, Vec<SessionRef>> = folders.into_iter().collect();
         let folders: Vec<(String, Vec<SessionRef>)> = shown.into_iter().filter_map(|p| by_name.remove(&p).map(|list| (p, list))).collect();
         // The archived, the old, the temporary and the hidden projects are
@@ -13216,7 +13059,7 @@ impl Workbench {
                         this.side_marked = this.side_drawn.borrow().clone();
                         cx.stop_propagation();
                         cx.notify();
-                    } else if keys.key_char.is_some() && !keys.modifiers.secondary() && !keys.modifiers.control && matches!(this.page, Page::New | Page::Session) {
+                    } else if keys.key_char.is_some() && !keys.modifiers.secondary() && !keys.modifiers.control && this.page == Page::Session {
                         let (to, key) = (this.composer.read(cx).focus_handle(cx), keys.clone());
                         window.focus(&to, cx);
                         cx.stop_propagation();
@@ -13445,8 +13288,6 @@ impl Workbench {
         if from == to {
             return;
         }
-        let ix = |p: &Option<String>| places.iter().position(|(q, _)| q == p).unwrap_or(0);
-        self.side_place_moved = Some((ix(&from), ix(&to), Instant::now()));
         self.side_place = to;
         self.side_marked.clear();
         self.side_sessions.clear();
@@ -13559,10 +13400,40 @@ impl Workbench {
     /// the number of the last change: taken off when the fade is over, it
     /// made all inside a new element whose own animations played again.
     #[allow(clippy::too_many_arguments)]
-    fn side_stack(&self, content: Div, places: &[(Option<String>, String)], place: Option<&str>, linked: bool, any_open: bool, card_bg: Hsla, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> AnyElement {
+    /// How a remote's link stands: its color, green while connected and
+    /// red once lost, none otherwise, and its words.
+    pub(crate) fn link_look(&self, id: &str, theme: &gpui_component::Theme) -> (Option<Hsla>, SharedString) {
         use emaki_core::remote::LinkState;
+        match self.remote_links.get(id).map(|s| &s.state) {
+            _ if !emaki_core::remote::is_on(id) => (None, t("Disconnected").into()),
+            Some(LinkState::Connected | LinkState::Copying(..)) => (Some(theme.green), t("Connected").into()),
+            None | Some(LinkState::Connecting) => (None, t("Connecting…").into()),
+            Some(LinkState::Failed(_)) if self.remote_ever.contains(id) => (Some(theme.danger), t("Connection lost").into()),
+            Some(LinkState::Failed(_)) => (None, t("Not connected").into()),
+        }
+    }
+
+    /// A computer's icon, its hover's words and its link's color: the
+    /// desktop for this one, the network a remote's link goes over, and
+    /// the shared desktop for one with no way in use.
+    pub(crate) fn place_look(&self, p: Option<&str>, theme: &gpui_component::Theme) -> (&'static str, Option<SharedString>, Option<Hsla>) {
+        let Some(id) = p else { return ("icons/device-desktop.svg", None, None) };
+        let way = emaki_core::remote::find(id).filter(|d| !d.off).map(|d| d.way());
+        let (tint, said) = self.link_look(id, theme);
+        let icon = match &way {
+            Some(w) if w.local() => "icons/network.svg",
+            Some(_) => "icons/globe.svg",
+            None => REMOTE_ICON,
+        };
+        let tip = match &way {
+            Some(w) => format!("{said} \u{b7} {} \u{b7} {}", if w.local() { t("Local network") } else { t("Remote") }, w.address()).into(),
+            None => said,
+        };
+        (icon, Some(tip), tint)
+    }
+
+    fn side_stack(&self, content: Div, places: &[(Option<String>, String)], place: Option<&str>, linked: bool, any_open: bool, card_bg: Hsla, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> AnyElement {
         let at = places.iter().position(|(p, _)| p.as_deref() == place).unwrap_or(0);
-        let moving = self.side_place_moved.filter(|(from, to, when)| *to == at && *from != at && *from < places.len() && when.elapsed() < FOLD_ANIM).map(|(from, _, _)| from);
         // What the card shows, against what it showed last: a change is
         // played once, from its own number.
         let (serial, fading) = {
@@ -13582,33 +13453,7 @@ impl Workbench {
         // are on the hover. A dot beside the name said it before, and the
         // band and the card's edge in green after that, which drew the eye
         // from the projects all the while.
-        let link = |id: &str| -> (Option<Hsla>, SharedString) {
-            match self.remote_links.get(id).map(|s| &s.state) {
-                _ if !emaki_core::remote::is_on(id) => (None, t("Disconnected").into()),
-                Some(LinkState::Connected | LinkState::Copying(..)) => (Some(theme.green), t("Connected").into()),
-                None | Some(LinkState::Connecting) => (None, t("Connecting…").into()),
-                Some(LinkState::Failed(_)) if self.remote_ever.contains(id) => (Some(theme.danger), t("Connection lost").into()),
-                Some(LinkState::Failed(_)) => (None, t("Not connected").into()),
-            }
-        };
-        // A computer's icon: the desktop for this one, the network a
-        // remote's link goes over, and the shared desktop for one with no
-        // way in use.
-        let place_mark = |p: Option<&str>| -> (&'static str, Option<SharedString>, Option<Hsla>) {
-            let Some(id) = p else { return ("icons/device-desktop.svg", None, None) };
-            let way = emaki_core::remote::find(id).filter(|d| !d.off).map(|d| d.way());
-            let (tint, said) = link(id);
-            let icon = match &way {
-                Some(w) if w.local() => "icons/network.svg",
-                Some(_) => "icons/globe.svg",
-                None => REMOTE_ICON,
-            };
-            let tip = match &way {
-                Some(w) => format!("{said} \u{b7} {} \u{b7} {}", if w.local() { t("Local network") } else { t("Remote") }, w.address()).into(),
-                None => said,
-            };
-            (icon, Some(tip), tint)
-        };
+        let place_mark = |p: Option<&str>| self.place_look(p, theme);
         // From the color a computer's mark had to the one it has, over a
         // moment: what it was before the last change, what it is, and the
         // change's number.
@@ -13695,7 +13540,6 @@ impl Workbench {
             // of the computer's, while its projects show; Collapse pale
             // with none open.
             .when(linked, |d| {
-                let place = open_place.clone();
                 d.child(
                     band_button("side-collapse-all", "icons/fold.svg", any_open)
                         .when(any_open, |d| {
@@ -13707,13 +13551,14 @@ impl Workbench {
                         .managed_tooltip(|window, cx| crate::workbench::tip(t("Collapse All Projects"), window, cx)),
                 )
                 .child(
-                    band_button("side-open-project", "icons/folder-plus.svg", true)
+                    band_button("side-open-project", OPEN_ICON, true)
+                        .relative()
                         .mr(px(-4.))
-                        .on_click(cx.listener(move |this, _, window, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
                             swallow_click(window, cx);
-                            this.open_project_on(place.clone(), window, cx);
+                            this.picker_open(cx);
                         }))
-                        .managed_tooltip(|window, cx| crate::workbench::tip(t("Open a Project"), window, cx)),
+                        .managed_tooltip(|window, cx| crate::workbench::tip(crate::shortcuts::keyed(t("Open a Project (⌘O)"), "open-project"), window, cx)),
                 )
             });
         let band = fade_in(band, format!("side-place-band-{serial}"));
@@ -13733,98 +13578,75 @@ impl Workbench {
             .child(band)
             .child(line)
             .child(content);
-        // The others, in their order; while one opens, its row folding
-        // away and the row of the one left folding in.
-        let row = |i: usize, p: &Option<String>, name: &String| {
-            let add = p.as_deref() == Some(ADD_PLACE);
-            let to = p.clone();
-            let (icon, tip, tint) = if add { ("icons/devices.svg", None, None) } else { place_mark(p.as_deref()) };
-            let tint_now = if add { (None, None, 0) } else { tint_step(p.as_deref().unwrap_or(""), tint) };
-            h_flex()
-                .id(SharedString::from(format!("side-place-{i}")))
-                .h(px(SIDE_CARD_ROW))
-                .flex_shrink_0()
-                .pl(px(SIDE_LEAD - SIDE_CARD_PAD))
-                .pr(px(SIDE_TRAIL - SIDE_CARD_PAD))
-                .gap(px(SIDE_ICON_GAP))
-                .text_size(px(12.5))
-                .text_color(theme.muted_foreground)
-                .cursor_pointer()
-                .relative()
-                .group("side-place")
-                .child(crate::look::row_plate(7., (false, false)).id(("side-place-plate", i)).group_hover("side-place", |s| s.bg(theme.sidebar_accent.opacity(0.6))).group_active("side-place", |s| s.bg(theme.sidebar_accent)))
-                .hover(|s| s.text_color(theme.foreground))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    swallow_click(window, cx);
-                    if add {
-                        this.open_settings(Some("remote"), cx);
-                    } else {
-                        this.side_place_go(to.clone(), cx);
-                    }
-                }))
-                .child(
-                    div()
-                        .id(("side-place-mark", i))
-                        .w(px(SIDE_ICON_COL))
-                        .flex()
-                        .justify_center()
-                        .when_some(tip, |d, tip| d.managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx)))
-                        .child(mark(icon, 14., format!("side-place-mark-{i}"), tint_now, None)),
-                )
-                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                .child(match add {
-                    true => Icon::default().path("icons/external-link.svg").with_size(px(12.)),
-                    false => Icon::new(IconName::ChevronRight).with_size(px(12.)),
-                })
-        };
-        let fold = |d: AnyElement, coming: bool, key: String| {
-            div()
-                .flex_shrink_0()
-                .overflow_hidden()
-                .child(d)
-                .with_animation(ElementId::Name(key.into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                    let k = if coming { t } else { 1. - t };
-                    d.h(px(SIDE_CARD_ROW * k)).opacity(k)
-                })
-                .into_any_element()
-        };
-        let others: Vec<AnyElement> = places
-            .iter()
-            .enumerate()
-            .filter(|(i, _)| *i != at || moving.is_some())
-            .map(|(i, (p, name))| {
-                let r = row(i, p, name).into_any_element();
-                match moving {
-                    Some(_) if i == at => fold(r, false, format!("side-place-out-{serial}")),
-                    Some(from) if i == from => fold(r, true, format!("side-place-in-{serial}")),
-                    _ => r,
-                }
-            })
-            .collect();
-        let rest = v_flex().mx(px(SIDE_GUTTER)).mt(px(SIDE_GUTTER)).mb(px(SIDE_GUTTER)).px(px(SIDE_CARD_PAD)).flex_shrink_0().rounded(px(10.)).border_1().border_color(theme.sidebar_border).bg(card_bg).children(others);
+        // At the card's foot, the computer showing, as Onyx shows its
+        // vault: its icon in its link's color, its name, and the sign of
+        // a list. A press lists every computer, the one showing ticked,
+        // and under a line the way to connect another (`PickFor::Place`),
+        // up from the card and as wide as it.
+        let foot_tint = tint_step(open_place.as_deref().unwrap_or(""), tint);
+        let listing = self.pick.as_ref().is_some_and(|p| p.what == PickFor::Place);
+        let foot = h_flex()
+            .id("side-place-foot")
+            .h(px(SIDE_CARD_ROW))
+            .flex_shrink_0()
+            .pl(px(SIDE_LEAD - SIDE_CARD_PAD))
+            .pr(px(SIDE_TRAIL - SIDE_CARD_PAD))
+            .gap(px(SIDE_ICON_GAP))
+            .text_size(px(12.5))
+            .text_color(if listing { theme.foreground } else { theme.muted_foreground })
+            .cursor_pointer()
+            .relative()
+            .group("side-place")
+            .child(crate::look::row_plate(7., (false, false)).id("side-place-foot-plate").map(|d| if listing { d.bg(theme.sidebar_accent) } else { d.group_hover("side-place", |s| s.bg(theme.sidebar_accent.opacity(0.6))).group_active("side-place", |s| s.bg(theme.sidebar_accent)) }))
+            .hover(|s| s.text_color(theme.foreground))
+            .on_click(cx.listener(|this, _, window, cx| {
+                swallow_click(window, cx);
+                this.pick_toggle(PickFor::Place, cx);
+            }))
+            .child(div().w(px(SIDE_ICON_COL)).flex().justify_center().child(mark(icon, 14., "side-place-foot-mark".into(), foot_tint, None)))
+            .child(fade_in(div().flex_1().min_w_0().truncate(), format!("side-place-foot-{serial}")).child(places[at].1.clone()))
+            .child(Icon::default().path("icons/chevrons-up-down.svg").with_size(px(13.)).flex_shrink_0());
+        let rest = v_flex().relative().mx(px(SIDE_GUTTER)).mt(px(SIDE_GUTTER)).mb(px(SIDE_GUTTER)).px(px(SIDE_CARD_PAD)).flex_shrink_0().rounded(px(10.)).border_1().border_color(theme.sidebar_border).bg(card_bg).child(foot).child(self.pick_mark(PickFor::Place, cx));
         v_flex().flex_1().min_h_0().child(open).child(rest).into_any_element()
     }
 
     /// The projects in the sidebar's order, every one of them, from
     /// the order the index has them in (the newest first): the pinned
-    /// ones in their own order, then the live ones (a session of theirs
-    /// with a dot, `live`) in the order they became live, then the rest
-    /// as they stand. A pinned project is only moved, so one let go is
-    /// back where it stands by itself.
+    /// ones in their own order, then the ones a new session was opened
+    /// in (`opened`, the last first), then the live ones (a session of
+    /// theirs with a dot, `live`) in the order they became live, then
+    /// the rest as they stand. A pinned project is only moved, so one let
+    /// go is back where it stands by itself.
     ///
     /// A live project goes up past the ones at rest and never past
     /// another live one: two at work swapped places at each new row of
-    /// either, and the row being read went down under the other.
+    /// either, and the row being read went down under the other. One
+    /// opened goes past them all, from wherever it stood (put away
+    /// included), and stays at the head while its session is live; its
+    /// session closed with nothing sent, it is back where it stood
+    /// (`top_order`). One already live is not opened past the others.
     ///
     /// The archived, the old, the temporary and the hidden come after,
     /// in that order, as the index has them; with the counts of the
     /// pinned and of each. A pinned project is among the pinned though
     /// its folder is temporary, and a hidden one is hidden whatever else
     /// it is.
-    fn side_order(&self, natural: &[String], live: &HashSet<String>, temp: &HashSet<String>, old: &HashSet<String>) -> (Vec<String>, usize, usize, usize, usize, usize) {
-        let seen = |n: &&String| !self.hidden.contains(n);
-        let mut shown: Vec<String> = self.pinned.iter().filter(|p| natural.contains(p)).filter(seen).cloned().collect();
+    fn side_order(&self, natural: &[String], live: &HashSet<String>, temp: &HashSet<String>, old: &HashSet<String>, opened: &[String]) -> (Vec<String>, usize, usize, usize, usize, usize) {
+        // Those opened and still begun or live keep their place, and one
+        // folding away as its session closes stands where it was while it
+        // does; those opened since go before them.
+        let mut top = self.top_order.borrow_mut();
+        top.retain(|p| opened.contains(p) || live.contains(p) || self.leaving.iter().any(|(q, _, _)| q == p));
+        for p in opened.iter().rev() {
+            if !top.contains(p) && !live.contains(p) {
+                top.insert(0, p.clone());
+            }
+        }
+        let top: Vec<String> = top.iter().filter(|p| natural.contains(p) && !self.pinned.contains(p)).cloned().collect();
+        let seen = |n: &&String| !self.hidden.contains(n) && !top.contains(n);
+        let mut shown: Vec<String> = self.pinned.iter().filter(|p| natural.contains(p)).filter(|p| !self.hidden.contains(p)).cloned().collect();
         let pinned = shown.len();
+        shown.extend(top.iter().cloned());
         let rest = || natural.iter().filter(|n| !self.pinned.contains(n)).filter(seen);
         let kept = |n: &&String| !temp.contains(*n) && !old.contains(*n) && !is_archived_entry(n);
         // Those live a draw ago keep their order; those live since come
@@ -13846,7 +13668,7 @@ impl Workbench {
         shown.extend(rest().filter(|n| temp.contains(*n)).cloned());
         let temps = shown.len() - before;
         let before = shown.len();
-        shown.extend(natural.iter().filter(|n| self.hidden.contains(n)).cloned());
+        shown.extend(natural.iter().filter(|n| self.hidden.contains(n) && !top.contains(n)).cloned());
         let hidden = shown.len() - before;
         (shown, pinned, archived, olds, temps, hidden)
     }
@@ -14172,15 +13994,7 @@ impl Workbench {
 
     /// Pin a project under the ones pinned before it, or let it go.
     fn toggle_pin(&mut self, project: &str, cx: &mut Context<Self>) {
-        // Where it stood and how tall, for the room it leaves to close
-        // as it grows in at its new place.
-        let main = self.side_main.borrow().clone();
-        if let Some(ix) = main.iter().position(|p| p == project) {
-            let h = self.side_tall.borrow().get(project).copied().unwrap_or(f32::from(SIDE_ROW_H));
-            self.pin_moves.retain(|m| m.at.elapsed() < FOLDER_ANIM && m.project != project);
-            self.leaving_serial += 1;
-            self.pin_moves.push(PinMove { project: project.to_string(), from: ix, before: main.get(ix + 1).cloned(), h, at: Instant::now(), serial: self.leaving_serial });
-        }
+        self.side_move(project, false);
         match self.pinned.iter().position(|p| p == project) {
             Some(ix) => {
                 self.pinned.remove(ix);
@@ -14189,6 +14003,43 @@ impl Workbench {
         }
         self.save_ui(true);
         cx.notify();
+    }
+
+    /// A project about to take another place in the list: where it
+    /// stood and how tall, for the room it leaves to close as it grows in
+    /// at its new place (`pin_moves`). One not in the list grows in where
+    /// it comes, `arriving`.
+    fn side_move(&mut self, project: &str, arriving: bool) {
+        let main = self.side_main.borrow().clone();
+        self.leaving_serial += 1;
+        match main.iter().position(|p| p == project) {
+            Some(ix) => {
+                let h = self.side_tall.borrow().get(project).copied().unwrap_or(f32::from(SIDE_ROW_H));
+                self.pin_moves.retain(|m| m.at.elapsed() < FOLDER_ANIM && m.project != project);
+                self.pin_moves.push(PinMove { project: project.to_string(), from: ix, before: main.get(ix + 1).cloned(), h, at: Instant::now(), serial: self.leaving_serial });
+            }
+            None if arriving => {
+                self.arriving.retain(|(_, at, _)| at.elapsed() < Duration::from_secs(3));
+                self.arriving.push((project.to_string(), Instant::now(), self.leaving_serial));
+            }
+            None => {}
+        }
+    }
+
+    /// A project whose one session went with its tab, unsent: it folds
+    /// away where it stands, drawn from what it held (`leaving`).
+    fn side_fold_away(&mut self, project: String, draft: SessionRef, cx: &mut Context<Self>) {
+        self.leaving_serial += 1;
+        let serial = self.leaving_serial;
+        self.leaving.push((project, vec![draft], serial));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FOLDER_ANIM + Duration::from_millis(20)).await;
+            let _ = this.update(cx, |this, cx| {
+                this.leaving.retain(|(_, _, n)| *n != serial);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A pinned project dragged onto another takes its place, the
@@ -18654,12 +18505,11 @@ impl Workbench {
     /// so far, best match first, and whether the folder's own catalog is
     /// still being read. A driver's own list, else the folder's catalog
     /// read from a headless child, else the built-ins until that is in.
-    fn slash_rows(&self, prefix: &str, via: &str, whole: bool) -> (Vec<(String, String, String)>, bool) {
+    fn slash_rows(&self, prefix: &str, whole: bool) -> (Vec<(String, String, String)>, bool) {
         let (sid, cwd) = self.selected_ref().map(|r| (r.session_id.clone(), r.folder().to_string())).unwrap_or_default();
         let (known, loading): (Vec<(String, String, String)>, bool) = match self.drivers.get(&sid).filter(|v| !v.commands.is_empty()) {
             Some(v) => (v.commands.iter().map(|c| (c.name.clone(), c.description.clone(), c.argument_hint.clone())).collect(), false),
             None => {
-                let cwd = if via == "spawn" && self.page == Page::New { self.new_cwd.clone() } else { cwd };
                 let agent = self.agent_now();
                 match (!cwd.is_empty()).then(|| self.hub.commands_for(agent, &cwd)).flatten() {
                     Some(list) => (list.iter().map(|c| (c.name.clone(), c.description.clone(), c.argument_hint.clone())).collect(), false),
@@ -18722,11 +18572,7 @@ impl Workbench {
     /// The folder a message from the composer would be about: the
     /// session's, or on the new-session page the one chosen there.
     fn composer_cwd(&self) -> String {
-        if self.page == Page::New {
-            self.new_cwd.clone()
-        } else {
-            self.selected_ref().map(|r| r.folder().to_string()).unwrap_or_default()
-        }
+        self.selected_ref().map(|r| r.folder().to_string()).unwrap_or_default()
     }
 
     /// Lists the composer's folder off the main thread while an "@" is
@@ -18761,7 +18607,7 @@ impl Workbench {
     /// the folder it is in where a command has what it does).
     fn list_rows(&self, at: &SlashAt) -> (Vec<(String, String, String)>, bool) {
         if !at.file {
-            return self.slash_rows(&at.prefix, at.via, at.whole);
+            return self.slash_rows(&at.prefix, at.whole);
         }
         let cwd = self.composer_cwd();
         match self.files.get(&cwd) {
@@ -19114,7 +18960,6 @@ impl Workbench {
     /// change: the ranges are not tracked across edits.
     fn mark_slash(&mut self, cx: &mut Context<Self>) {
         use crate::live::Mark;
-        let (via, _) = self.reply_via();
         let text = self.composer.read(cx).value().to_string();
         let mut marks: Vec<(std::ops::Range<usize>, Mark)> = Vec::new();
         let code = Mark { code: true, ..Default::default() };
@@ -19126,7 +18971,7 @@ impl Workbench {
             marks.push((at..at + 1, Mark { style: HighlightStyle { color: Some(cx.theme().link), font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() }, mono: true, code: false }));
         }
         if text.contains('/') {
-            let (known, _) = self.slash_rows("", via, true);
+            let (known, _) = self.slash_rows("", true);
             for (a, b) in slash_tokens(&text) {
                 let name = &text[a + 1..b];
                 if acts_alone(name) || known.iter().any(|row| row.0 == name) {
@@ -19418,11 +19263,7 @@ impl Workbench {
                 if running {
                     d.bg(theme.primary).cursor_pointer().hover(|s| s.bg(theme.primary_hover)).on_click(cx.listener(|this, _, _, cx| this.interrupt(cx))).child(Icon::new(IconName::Pause).with_size(px(15.)).text_color(theme.primary_foreground))
                 } else if can_send {
-                    d.bg(theme.primary).cursor_pointer().hover(|s| s.bg(theme.primary_hover)).on_click(cx.listener(|this, _, window, cx| this.send_pressed(window, cx))).child(send_icon(theme.primary_foreground))
-                } else if self.page == Page::New {
-                    // With nothing typed on the new-session page it is
-                    // ⌘↩ there: a session begun with nothing said.
-                    d.bg(theme.primary).cursor_pointer().hover(|s| s.bg(theme.primary_hover)).on_click(cx.listener(|this, _, window, cx| this.send_pressed(window, cx))).child(Icon::new(IconName::ArrowUp).with_size(px(16.)).text_color(theme.primary_foreground))
+                    d.bg(theme.primary).cursor_pointer().hover(|s| s.bg(theme.primary_hover)).on_click(cx.listener(|this, _, window, cx| this.send_message(window, cx))).child(send_icon(theme.primary_foreground))
                 } else {
                     d.bg(theme.muted).child(Icon::new(IconName::ArrowUp).with_size(px(16.)).text_color(theme.muted_foreground))
                 }
@@ -19577,7 +19418,7 @@ impl Workbench {
                 div()
                     .id("composer")
                     .key_context(COMPOSER_CONTEXT)
-                    .on_action(cx.listener(|this, _: &Send, window, cx| this.send_pressed(window, cx)))
+                    .on_action(cx.listener(|this, _: &Send, window, cx| this.send_message(window, cx)))
                     .on_action(cx.listener(|this, _: &ComposerUnderline, _, cx| {
                         if !this.composer.update(cx, |e, cx| e.underline(cx)) {
                             cx.propagate();
@@ -19608,7 +19449,7 @@ impl Workbench {
                     // Any other ↩, ⇧↩ always, reaches the textarea and is
                     // a new line.
                     .capture_action(cx.listener(|this, _: &crate::live::ToggleTask, window, cx| {
-                        this.send_pressed(window, cx);
+                        this.send_message(window, cx);
                         cx.stop_propagation();
                     }))
                     .capture_action(cx.listener(|this, _: &crate::live::Enter, window, cx| {
@@ -19823,12 +19664,11 @@ impl Workbench {
         // commands over the card; it closes as soon as a space or a line
         // follows the name.
         let help = self.slash_open(cx).map(|at| self.render_slash_help(at, cx));
-        // On the home page the card stands on the tray that names the
-        // folder a session starts in.
-        // A session begun from a folder stands on it too, until its first
-        // message: the folder is settled, the agent can still be chosen.
-        let draft = self.page == Page::Session && self.selected_ref().is_some_and(|r| self.is_draft(&r.session_id));
-        let card = if self.page == Page::New || draft { self.folder_tray(card.into_any_element(), cx) } else { card.into_any_element() };
+        // A session begun from a folder stands on the tray that names
+        // its folder until its first message: the agent can still be
+        // chosen.
+        let draft = self.begun_showing().is_some();
+        let card = if draft { self.folder_tray(card.into_any_element(), cx) } else { card.into_any_element() };
         let help = help.map(|h| v_flex().w_full().items_center().child(h).with_animation("slash-help-in", Animation::new(MENU_IN).with_easing(ease_out_quint()), |d, t| d.opacity(t)));
         v_flex().w_full().items_center().gap(px(8.)).children(help).child(card).child(foot)
     }
@@ -19910,11 +19750,56 @@ impl Workbench {
                                 .child(div().text_size(px(36.)).faced(display, cx).child(greeting(&self.user_name)))
                         )
                         .children(self.no_agent_note(cx))
-                        .child(self.render_composer(cx)),
+                        .child(self.home_projects_card(cx)),
                 ),
             ),
         ))
     }
+    /// The home page's card: the projects worked in last on the computer
+    /// the sidebar shows, a few, each opened at a press as its plus
+    /// opens it (`new_session_in`); then Open a Project, its icon on
+    /// the accent's disc and its keys at the right, as in the sidebar.
+    fn home_projects_card(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let dark = theme.mode.is_dark();
+        let hover = if dark { theme.foreground.opacity(0.08) } else { theme.foreground.opacity(0.05) };
+        let row = |id: ElementId, group: SharedString| {
+            h_flex()
+                .id(id)
+                .relative()
+                .h(px(HOME_ROW_H))
+                .px(px(12.))
+                .gap(px(10.))
+                .items_center()
+                .cursor_pointer()
+                .group(group.clone())
+                .child(crate::look::row_plate(8., (false, false)).group_hover(group.clone(), move |s| s.bg(hover)))
+        };
+        let mut card = v_flex().w_full().max_w(px(440.)).p(px(5.)).rounded(px(14.)).border_1().border_color(theme.border).bg(if dark { theme.sidebar } else { theme.muted.opacity(0.4) });
+        let projects = self.home_projects();
+        for (ix, cwd) in projects.iter().enumerate() {
+            let open = cwd.clone();
+            card = card.child(
+                row(("home-project", ix).into(), format!("home-project-{ix}").into())
+                    .on_click(cx.listener(move |this, _, window, cx| this.new_session_in(&open, window, cx)))
+                    .child(Icon::new(IconName::Folder).with_size(px(15.)).text_color(theme.muted_foreground).flex_shrink_0())
+                    .child(div().flex_shrink_0().max_w(px(220.)).truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(folder_name(cwd)))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(folder_parent(cwd))),
+            );
+        }
+        if !projects.is_empty() {
+            card = card.child(div().h(px(1.)).mx(px(12.)).my(px(3.)).bg(theme.border));
+        }
+        card.child(
+            row("home-open".into(), "home-open".into())
+                .on_click(cx.listener(|this, _, _, cx| this.picker_open(cx)))
+                .child(div().size(px(18.)).flex_shrink_0().rounded_full().bg(theme.primary).flex().items_center().justify_center().child(Icon::default().path(OPEN_ICON).with_size(px(11.)).text_color(theme.primary_foreground)))
+                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(t(OPEN_TITLE)))
+                .child(div().flex_shrink_0().child(kbd_hint(&crate::shortcuts::signs("open-project"), &theme))),
+        )
+        .into_any_element()
+    }
+
     // -- lightbox --------------------------------------------------------------
 
     /// Whether `at` is on the picture the lightbox shows: in its region,
@@ -21405,8 +21290,9 @@ pub(crate) enum PickFor {
     CodexMode,
     CodexModel,
     CodexEffort,
-    /// On the home page, the folder a new session starts in.
-    Folder,
+    /// The computers, from the one at the sidebar's foot: each, and
+    /// the way to connect another.
+    Place,
     /// The window's language, in Settings at Appearance's title.
     Language,
     /// The model each agent's sessions are asked of for explanations and
@@ -21417,41 +21303,6 @@ pub(crate) enum PickFor {
 
 /// A pill's list while it is open: every choice with a line on what it
 /// does, the current one ticked, by the pill it hangs off.
-/// What begins a key of the folders' list that walks a remote's folders.
-const BROWSE: &str = "\u{1}remote\u{1}";
-
-/// A remote's folders, walked in the folders' list: the folder the list
-/// is in, and the folders in it once the remote has said.
-#[derive(Clone)]
-struct RemoteBrowse {
-    remote: String,
-    path: String,
-    folders: Option<Result<Vec<String>, String>>,
-}
-
-impl RemoteBrowse {
-    fn rows(&self) -> Vec<PickRow> {
-        let name = remote_name(&emaki_core::remote::folder(&self.remote, "")).unwrap_or_else(|| self.remote.clone());
-        let here = if self.path.is_empty() { "~".to_string() } else { place_words(&emaki_core::remote::folder(&self.remote, &self.path), "") };
-        let mut rows = vec![PickRow::plain(format!("{BROWSE}back"), t("All folders").into(), String::new())];
-        if !self.path.is_empty() && self.path != "/" {
-            rows.push(PickRow::plain(format!("{BROWSE}up"), t("Up one folder").into(), String::new()));
-        }
-        if !self.path.is_empty() {
-            rows.push(PickRow { rule: true, ..PickRow::plain(format!("{BROWSE}use:{}", self.path), tf("Start in {folder}", &[("folder", &folder_name(&self.path))]), format!("{name} · {here}")) });
-        }
-        match &self.folders {
-            None => rows.push(PickRow { rule: true, ..PickRow::plain(format!("{BROWSE}wait"), tf("Asking {remote}…", &[("remote", &name)]), String::new()) }),
-            Some(Err(e)) => rows.push(PickRow { rule: true, ..PickRow::plain(format!("{BROWSE}wait"), t("The folders could not be read").into(), e.clone()) }),
-            Some(Ok(names)) => {
-                let base = self.path.trim_end_matches('/');
-                rows.extend(names.iter().enumerate().map(|(ix, n)| PickRow { rule: ix == 0, ..PickRow::plain(format!("{BROWSE}in:{base}/{n}"), n.clone(), String::new()) }));
-            }
-        }
-        rows
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct PickMenu {
     what: PickFor,
@@ -21477,15 +21328,17 @@ pub(crate) struct PickRow {
     rule: bool,
     /// The flag before the name, on the languages' list.
     flag: Option<&'static str>,
+    /// The icon before the name and its color, on the computers' list.
+    icon: Option<(&'static str, Option<Hsla>)>,
 }
 
 impl PickRow {
     fn plain(key: String, name: String, detail: String) -> Self {
-        PickRow { key, name, detail, tint: Tint::Plain, mark: None, rule: false, flag: None }
+        PickRow { key, name, detail, tint: Tint::Plain, mark: None, rule: false, flag: None, icon: None }
     }
 
     fn tinted(key: String, name: String, detail: String, tint: Tint) -> Self {
-        PickRow { key, name, detail, tint, mark: None, rule: false, flag: None }
+        PickRow { key, name, detail, tint, mark: None, rule: false, flag: None, icon: None }
     }
 }
 
@@ -21558,7 +21411,7 @@ impl Render for Workbench {
             }
             _ => {}
         }
-        if let Some(words) = self.send_probe.take_if(|_| (self.page == Page::Session && self.detail.is_some()) || (self.page == Page::New && !self.new_cwd.is_empty())) {
+        if let Some(words) = self.send_probe.take_if(|_| self.page == Page::Session && self.detail.is_some()) {
             self.composer.update(cx, |s, cx| s.set_value(words, window, cx));
             self.send_message(window, cx);
         }
@@ -21991,27 +21844,12 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &Refresh, _, _| {
                 this.hub.refresh();
             }))
-            .on_action(cx.listener(|this, _: &NewSession, window, cx| this.show_new(None, window, cx)))
+            // ⌘O and ⌘N: the Open a Project in view.
+            .on_action(cx.listener(|this, _: &OpenProject, _, cx| this.picker_open(cx)))
             .on_action(cx.listener(|this, _: &NewSessionHere, window, cx| this.new_session_here(window, cx)))
-            // ⌘O is the list's "Choose a folder…", on the new-session
-            // page and nowhere else.
-            .on_action(cx.listener(|this, _: &ChooseFolder, _, cx| {
-                if this.page == Page::New {
-                    this.close_pick(cx);
-                    this.choose_folder(cx);
-                }
-            }))
             .on_action(cx.listener(|this, _: &NewBranch, window, cx| this.branch_new_open(None, window, cx)))
             .on_action(cx.listener(|this, _: &GoAgents, _, cx| this.show_agents(None, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_nearest(window, cx)))
-            // ⌘↩ with the keyboard outside the composer: on the
-            // new-session page with nothing typed it begins a session
-            // all the same, and anywhere else it is nothing.
-            .on_action(cx.listener(|this, _: &Send, window, cx| {
-                if this.page == Page::New && this.attachments.is_empty() && this.composer.read(cx).value().trim().is_empty() {
-                    this.send_pressed(window, cx);
-                }
-            }))
             // Quit and Close Window ask first when a file has changes
             // not saved (`file_guard`).
             .on_action(cx.listener(|this, _: &crate::Quit, _, cx| this.quit(cx)))

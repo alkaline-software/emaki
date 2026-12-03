@@ -719,15 +719,6 @@
     "de": "Auswählen",
     "es": "Seleccionar"
   },
-  "Choose Folder…": {
-    "zh-Hans": "选取文件夹…",
-    "zh-Hant": "選擇資料夾…",
-    "ja": "フォルダを選択…",
-    "ko": "폴더 선택…",
-    "fr": "Choisir un dossier…",
-    "de": "Ordner auswählen …",
-    "es": "Seleccionar carpeta…"
-  },
   "Choose GitHub.com and HTTPS, and say yes to signing git in.": {
     "zh-Hans": "选择 GitHub.com 和 HTTPS，并同意让 git 登录。",
     "zh-Hant": "選擇 GitHub.com 和 HTTPS，並同意讓 git 登入。",
@@ -745,24 +736,6 @@
     "fr": "Choisissez GitHub.com et HTTPS, acceptez de connecter git avec vos identifiants GitHub, puis connectez-vous avec un navigateur web.",
     "de": "Wähle GitHub.com und HTTPS, antworte mit Ja auf die Anmeldung von git mit deinen GitHub-Zugangsdaten und melde dich mit einem Webbrowser an.",
     "es": "Elige GitHub.com y HTTPS, responde que sí a iniciar sesión en git con tus credenciales de GitHub e inicia sesión con un navegador web."
-  },
-  "Choose a folder": {
-    "zh-Hans": "选取文件夹",
-    "zh-Hant": "選擇資料夾",
-    "ja": "フォルダを選択",
-    "ko": "폴더 선택",
-    "fr": "Choisir un dossier",
-    "de": "Ordner auswählen",
-    "es": "Seleccionar una carpeta"
-  },
-  "Choose a folder…": {
-    "zh-Hans": "选取文件夹…",
-    "zh-Hant": "選擇資料夾…",
-    "ja": "フォルダを選択…",
-    "ko": "폴더 선택…",
-    "fr": "Choisir un dossier…",
-    "de": "Ordner auswählen …",
-    "es": "Seleccionar una carpeta…"
   },
   "Choose to sign in with your Claude account and finish in the browser.": {
     "zh-Hans": "选择用你的 Claude 账户登录，然后在浏览器中完成。",
@@ -2878,15 +2851,6 @@
     "fr": "Nouvelle session",
     "de": "Neue Sitzung",
     "es": "Nueva sesión"
-  },
-  "New Session (⌘N)": {
-    "zh-Hans": "新会话 (⌘N)",
-    "zh-Hant": "新工作階段 (⌘N)",
-    "ja": "新規セッション (⌘N)",
-    "ko": "새로운 세션 (⌘N)",
-    "fr": "Nouvelle session (⌘N)",
-    "de": "Neue Sitzung (⌘N)",
-    "es": "Nueva sesión (⌘N)"
   },
   "New Session in This Project": {
     "zh-Hans": "在此项目中新建会话",
@@ -6641,15 +6605,6 @@
     "de": "als {name} eingesetzt",
     "es": "pegado como {name}"
   },
-  "pick a folder first": {
-    "zh-Hans": "请先选取文件夹",
-    "zh-Hant": "請先選擇資料夾",
-    "ja": "先にフォルダを選択してください",
-    "ko": "먼저 폴더를 선택하십시오",
-    "fr": "choisissez d’abord un dossier",
-    "de": "wähle zuerst einen Ordner",
-    "es": "elige primero una carpeta"
-  },
   "plan": {
     "zh-Hans": "计划",
     "zh-Hant": "計畫",
@@ -9683,24 +9638,6 @@
     "de": "eine Sitzung auf einem anderen Computer wird dort archiviert und gelöscht",
     "es": "una sesión en otro ordenador se archiva y se elimina allí"
   },
-  "All folders": {
-    "zh-Hans": "所有文件夹",
-    "zh-Hant": "所有資料夾",
-    "ja": "すべてのフォルダ",
-    "ko": "모든 폴더",
-    "fr": "Tous les dossiers",
-    "de": "Alle Ordner",
-    "es": "Todas las carpetas"
-  },
-  "Up one folder": {
-    "zh-Hans": "上一级文件夹",
-    "zh-Hant": "上一層資料夾",
-    "ja": "1つ上のフォルダ",
-    "ko": "상위 폴더",
-    "fr": "Dossier parent",
-    "de": "Einen Ordner höher",
-    "es": "Carpeta superior"
-  },
   "The folders could not be read": {
     "zh-Hans": "无法读取文件夹",
     "zh-Hant": "無法讀取資料夾",
@@ -9709,24 +9646,6 @@
     "fr": "Impossible de lire les dossiers",
     "de": "Die Ordner konnten nicht gelesen werden",
     "es": "No se pudieron leer las carpetas"
-  },
-  "A folder on {remote}…": {
-    "zh-Hans": "{remote} 上的文件夹…",
-    "zh-Hant": "{remote} 上的資料夾…",
-    "ja": "{remote} のフォルダ…",
-    "ko": "{remote}의 폴더…",
-    "fr": "Un dossier sur {remote}…",
-    "de": "Ein Ordner auf {remote}…",
-    "es": "Una carpeta en {remote}…"
-  },
-  "Start in {folder}": {
-    "zh-Hans": "在 {folder} 开始",
-    "zh-Hant": "在 {folder} 開始",
-    "ja": "{folder} で始める",
-    "ko": "{folder}에서 시작",
-    "fr": "Commencer dans {folder}",
-    "de": "In {folder} beginnen",
-    "es": "Empezar en {folder}"
   },
   "Asking {remote}…": {
     "zh-Hans": "正在询问 {remote}…",
@@ -10303,5 +10222,68 @@
     "fr": "Ouvrir un projet",
     "de": "Projekt öffnen",
     "es": "Abrir un proyecto"
+  },
+  "Open a Project (⌘O)": {
+    "zh-Hans": "打开项目 (⌘O)",
+    "zh-Hant": "開啟專案 (⌘O)",
+    "ja": "プロジェクトを開く (⌘O)",
+    "ko": "프로젝트 열기 (⌘O)",
+    "fr": "Ouvrir un projet (⌘O)",
+    "de": "Projekt öffnen (⌘O)",
+    "es": "Abrir un proyecto (⌘O)"
+  },
+  "Untitled Folder": {
+    "zh-Hans": "未命名文件夹",
+    "zh-Hant": "未命名檔案夾",
+    "ja": "名称未設定フォルダ",
+    "ko": "제목 없는 폴더",
+    "fr": "Nouveau dossier",
+    "de": "Neuer Ordner",
+    "es": "Carpeta sin título"
+  },
+  "Date Modified": {
+    "zh-Hans": "修改日期",
+    "zh-Hant": "修改日期",
+    "ja": "変更日",
+    "ko": "수정일",
+    "fr": "Date de modification",
+    "de": "Änderungsdatum",
+    "es": "Fecha de modificación"
+  },
+  "Computers": {
+    "zh-Hans": "电脑",
+    "zh-Hant": "電腦",
+    "ja": "コンピュータ",
+    "ko": "컴퓨터",
+    "fr": "Ordinateurs",
+    "de": "Computer",
+    "es": "Ordenadores"
+  },
+  "Places": {
+    "zh-Hans": "位置",
+    "zh-Hant": "位置",
+    "ja": "場所",
+    "ko": "위치",
+    "fr": "Emplacements",
+    "de": "Orte",
+    "es": "Ubicaciones"
+  },
+  "Back": {
+    "zh-Hans": "后退",
+    "zh-Hant": "上一頁",
+    "ja": "戻る",
+    "ko": "뒤로",
+    "fr": "Précédent",
+    "de": "Zurück",
+    "es": "Atrás"
+  },
+  "Forward": {
+    "zh-Hans": "前进",
+    "zh-Hant": "下一頁",
+    "ja": "進む",
+    "ko": "앞으로",
+    "fr": "Suivant",
+    "de": "Vorwärts",
+    "es": "Adelante"
   }
 }
