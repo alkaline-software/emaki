@@ -10,12 +10,15 @@ wind it past at four speeds. Lines only, in the manner of hairline's
 figures (github.com/lucasmarkes/hairline): nothing is filled, there are
 no words, and what is far is dimmer, which the window does with each
 layer's color. Every layer is the same strip, STRIP wide and SHEET
-high, drawn from its left.
+high, drawn from its left, and written SCALE times as large with its
+lines as thin, as the window draws the scroll (`home_scroll`'s `K`).
 """
+import re
 import sys
 
 SW = 1.5
 STRIP, SHEET = 640, 74
+SCALE = 1.6
 
 
 def line(*pts):
@@ -73,9 +76,14 @@ for x in (14, 20, 26, 604, 611, 618):
     water.append(line((x, 58), (x + 2, 50)))
 
 
+def scaled(path):
+    return re.sub(r"-?\d+(?:\.\d+)?", lambda m: f"{float(m.group()) * SCALE:g}", path)
+
+
 def svg(paths):
-    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{STRIP}" height="{SHEET}" viewBox="0 0 {STRIP} {SHEET}" fill="none" stroke="currentColor" '
-            f'stroke-width="{SW}" stroke-linecap="round" stroke-linejoin="round">' + "".join(f'<path d="{p}"/>' for p in paths) + "</svg>\n")
+    w, h = f"{STRIP * SCALE:g}", f"{SHEET * SCALE:g}"
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}" fill="none" stroke="currentColor" '
+            f'stroke-width="{SW}" stroke-linecap="round" stroke-linejoin="round">' + "".join(f'<path d="{scaled(p)}"/>' for p in paths) + "</svg>\n")
 
 
 out = sys.argv[1]

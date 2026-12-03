@@ -766,7 +766,17 @@ const BUILTIN_COMMANDS: &[(&str, &str, &str)] = &[
 /// How many of the projects worked in last the home page lists, and
 /// how tall each row is.
 const HOME_FOLDERS: usize = 4;
-const HOME_ROW_H: f32 = 38.;
+/// The home page's column: the scroll as wide, the greeting and the
+/// computer on one line under it, the projects two to a row.
+const HOME_W: f32 = 640.;
+const HOME_CARD_H: f32 = 54.;
+const HOME_GAP: f32 = 10.;
+/// The × in a home page card's corner: clear of the count, which stands
+/// at the middle of the card's right side.
+const HOME_X: f32 = 20.;
+/// Between the home page's frame and the projects in it: its corners as
+/// round again, so the two curves run together.
+const HOME_FRAME_PAD: f32 = 8.;
 /// The composer grows with its text between these row counts.
 pub const COMPOSER_MIN_ROWS: usize = 3;
 pub const COMPOSER_MAX_ROWS: usize = 12;
@@ -2134,6 +2144,15 @@ pub struct Workbench {
     home_scroll: ScrollHandle,
     /// The handscroll over the greeting, as it answers the pointer.
     home_fig: Rc<std::cell::RefCell<HomeFig>>,
+    /// The home page's column as last drawn, which the scroll over it is
+    /// as wide as.
+    home_w: Rc<std::cell::Cell<f32>>,
+    /// The projects taken off the home page's recent ones (`UiState::home_gone`).
+    home_gone: std::collections::BTreeMap<String, f64>,
+    /// The one being taken off, fading out, and when its × was pressed;
+    /// and how many have gone, which the projects come in again by.
+    home_leaving: Option<(String, Instant)>,
+    home_gone_serial: u32,
     /// The settings body's scroll position, for its scrollbar.
     settings_scroll: ScrollHandle,
     pub(crate) sidebar_peek: bool,
@@ -4865,6 +4884,10 @@ impl Workbench {
             sessions_scroll: ScrollHandle::new(),
             home_scroll: ScrollHandle::new(),
             home_fig: Default::default(),
+            home_w: Rc::new(std::cell::Cell::new(HOME_W)),
+            home_gone: ui.home_gone.clone(),
+            home_leaving: None,
+            home_gone_serial: 0,
             sidebar_peek: false,
             sidebar_w: ui.sidebar_w.map(px).unwrap_or(SIDEBAR_W).clamp(SIDEBAR_MIN, SIDEBAR_MAX),
             files_on: ui.files_open.unwrap_or(false),
@@ -6367,6 +6390,10 @@ impl Workbench {
             cx.notify();
             return;
         }
+        // Opened, it is worked in: back among the home page's recent ones.
+        if self.home_gone.remove(cwd).is_some() {
+            self.save_ui(true);
+        }
         let project = emaki_core::paths::project_slug(cwd);
         let key = match self.begun.iter().find(|d| d.cwd == cwd && !self.begun_sent.contains(&d.session_id)) {
             Some(d) => key_of(d),
@@ -6847,6 +6874,7 @@ impl Workbench {
             Some(t) if t.starts_with("pickmode:") => self.pill_picked(Pill::Mode, &t["pickmode:".len()..], cx),
             Some("pick:agent") => self.pick_toggle(PickFor::Agent, cx),
             Some("pick:place") => self.pick_toggle(PickFor::Place, cx),
+            Some("pick:homeplace") => self.pick_toggle(PickFor::HomePlace, cx),
             // Connect's left saying it could not, as a failed connect does.
             Some("remotefailed") => self.remote_failed(cx),
             // The bin on a saved computer's row, Settings open on Connected Devices.
@@ -7463,6 +7491,7 @@ impl Workbench {
             panel_places: self.picker.places_kept(),
             panel_cols: self.picker.cols_kept(),
             side_place: self.side_place.clone().filter(|id| id != ADD_PLACE),
+            home_gone: self.home_gone.clone(),
         }
         .save();
         self.last_ui_save = std::time::Instant::now();
@@ -8838,7 +8867,7 @@ impl Workbench {
             }
             // Every computer, by its icon in its link's color, then under
             // a line the way to connect another.
-            PickFor::Place => {
+            PickFor::Place | PickFor::HomePlace => {
                 let places = self.side_places();
                 let now = self.side_place_now(&places).unwrap_or_else(|| LOCAL_PLACE.to_string());
                 let mut rows: Vec<PickRow> = places
@@ -8954,8 +8983,8 @@ impl Workbench {
             PickFor::CodexModel => self.codex_next_set(Pill::Model, key, cx),
             PickFor::CodexEffort => self.codex_next_set(Pill::Effort, key, cx),
             PickFor::Language => self.set_language(key, cx),
-            PickFor::Place if key == ADD_PLACE => self.open_settings(Some("remote"), cx),
-            PickFor::Place => self.side_place_go(Some(key.to_string()).filter(|k| k != LOCAL_PLACE), cx),
+            PickFor::Place | PickFor::HomePlace if key == ADD_PLACE => self.open_settings(Some("remote"), cx),
+            PickFor::Place | PickFor::HomePlace => self.side_place_go(Some(key.to_string()).filter(|k| k != LOCAL_PLACE), cx),
             PickFor::HelperClaude => self.set_helper_model(AgentId::ClaudeCode, key, cx),
             PickFor::HelperCodex => self.set_helper_model(AgentId::Codex, key, cx),
         }
@@ -8993,7 +9022,7 @@ impl Workbench {
             .min_w(px(250.))
             .max_w(px(380.))
             // The computers' list is as wide as the card it rises from.
-            .when(what == PickFor::Place, |d| d.min_w(px(0.)).w(menu.by.size.width))
+            .when(matches!(what, PickFor::Place | PickFor::HomePlace), |d| d.min_w(px(0.)).w(menu.by.size.width))
             .py(px(5.))
             .overflow_hidden()
             .rounded(px(12.))
@@ -12077,7 +12106,9 @@ impl Workbench {
         let legacy = emaki_core::paths::legacy_root().to_string_lossy().to_string();
         for r in &self.refs {
             let folder = r.folder();
-            if r.remote_id() != place || !emaki_core::remote::is_there(folder) || emaki_core::paths::is_temp_dir(folder) || folder.starts_with(&own) || folder.starts_with(&legacy) || self.hidden.contains(&r.project()) {
+            // Taken off the list, until a session of it is newer than that.
+            let gone = self.home_gone.get(folder).is_some_and(|at| r.active <= *at);
+            if gone || r.remote_id() != place || !emaki_core::remote::is_there(folder) || emaki_core::paths::is_temp_dir(folder) || folder.starts_with(&own) || folder.starts_with(&legacy) || self.hidden.contains(&r.project()) {
                 continue;
             }
             if !out.iter().any(|c| c == folder) {
@@ -19758,69 +19789,232 @@ impl Workbench {
             v_flex().id("home").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.home_scroll).px(px(24.)).child(
                 page_in(
                     "page-home",
-                    v_flex()
-                        .w_full()
-                        .min_h_full()
-                        .items_center()
-                        .justify_center()
-                        .pb(px(48.))
-                        .gap(px(22.))
-                        .child(
-                            v_flex()
-                                .items_center()
-                                .gap(px(10.))
-                                .child(self.home_scroll(&theme, cx))
-                                .child(div().text_size(px(36.)).faced(display, cx).child(greeting(&self.user_name)))
-                        )
-                        .children(self.no_agent_note(cx))
-                        .child(self.home_projects_card(cx)),
+                    v_flex().w_full().min_h_full().items_center().justify_center().pb(px(48.)).child({
+                        let w = self.home_w.clone();
+                        v_flex()
+                            .relative()
+                            .w_full()
+                            .max_w(px(HOME_W))
+                            // The column's width, which the scroll is drawn
+                            // as wide as at the next frame.
+                            .child(
+                                canvas(move |b, window, _| {
+                                    let now = f32::from(b.size.width);
+                                    if (w.get() - now).abs() > 0.5 {
+                                        w.set(now);
+                                        window.refresh();
+                                    }
+                                }, |_, _, _, _| {})
+                                .absolute()
+                                .inset_0(),
+                            )
+                            .child(h_flex().justify_center().child(self.home_scroll(&theme, cx)))
+                            .child(
+                                // In a narrow window the computer goes under
+                                // the greeting rather than cut it.
+                                h_flex()
+                                    .mt(px(26.))
+                                    .flex_wrap()
+                                    .justify_between()
+                                    .gap_x(px(16.))
+                                    .gap_y(px(14.))
+                                    .items_center()
+                                    .child(div().whitespace_nowrap().text_size(px(34.)).faced(display, cx).child(greeting(&self.user_name)))
+                                    .child(self.home_place(cx)),
+                            )
+                            .children(self.no_agent_note(cx).map(|n| div().mt(px(16.)).child(n)))
+                            .child(self.home_projects_grid(cx))
+                    }),
                 ),
             ),
         ))
     }
-    /// The home page's card: the projects worked in last on the computer
-    /// the sidebar shows, a few, each opened at a press as its plus
-    /// opens it (`new_session_in`); then Open a Project, its icon on
-    /// the accent's disc and its keys at the right, as in the sidebar.
-    fn home_projects_card(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The computer over the home page's projects, as the sidebar's foot
+    /// shows it: its icon in its link's color, its name, the sign of a
+    /// list. A press lists the computers (`PickFor::HomePlace`), hanging
+    /// from it and as wide as it; the one chosen is the sidebar's too.
+    fn home_place(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let dark = theme.mode.is_dark();
-        let hover = if dark { theme.foreground.opacity(0.08) } else { theme.foreground.opacity(0.05) };
-        let row = |id: ElementId, group: SharedString| {
-            h_flex()
-                .id(id)
-                .relative()
-                .h(px(HOME_ROW_H))
-                .px(px(12.))
-                .gap(px(10.))
-                .items_center()
-                .cursor_pointer()
-                .group(group.clone())
-                .child(crate::look::row_plate(8., (false, false)).group_hover(group.clone(), move |s| s.bg(hover)))
-        };
-        let mut card = v_flex().w_full().max_w(px(440.)).p(px(5.)).rounded(px(14.)).border_1().border_color(theme.border).bg(if dark { theme.sidebar } else { theme.muted.opacity(0.4) });
+        let places = self.side_places();
+        let now = self.side_place_now(&places);
+        let name = places.iter().find(|(p, _)| *p == now).map(|(_, n)| n.clone()).unwrap_or_default();
+        let (icon, _, tint) = self.place_look(now.as_deref(), &theme);
+        let listing = self.pick.as_ref().is_some_and(|p| p.what == PickFor::HomePlace);
+        let wash = |k: f32| theme.foreground.opacity(if dark { k } else { k * 0.7 });
+        h_flex()
+            .id("home-place")
+            .relative()
+            .flex_shrink_0()
+            .w(px(240.))
+            .h(px(36.))
+            .pl(px(11.))
+            .pr(px(10.))
+            .gap(px(9.))
+            .items_center()
+            .rounded(px(10.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(if dark { theme.sidebar } else { theme.muted.opacity(0.4) })
+            .text_size(px(13.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.foreground)
+            .cursor_pointer()
+            .group("home-place")
+            .child(crate::look::row_plate(10., (false, false)).id("home-place-plate").map(|d| if listing { d.bg(wash(0.08)) } else { d.group_hover("home-place", |s| s.bg(wash(0.05))).group_active("home-place", |s| s.bg(wash(0.08))) }))
+            .on_click(cx.listener(|this, _, window, cx| {
+                swallow_click(window, cx);
+                this.pick_toggle(PickFor::HomePlace, cx);
+            }))
+            .child(Icon::default().path(icon).with_size(px(14.)).flex_shrink_0().text_color(tint.unwrap_or(theme.muted_foreground)))
+            .child(div().flex_1().min_w_0().truncate().child(name).with_animation(ElementId::Name(format!("home-place-{}", now.as_deref().unwrap_or(LOCAL_PLACE)).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), |d, t| d.opacity(0.35 + 0.65 * t)))
+            .child(Icon::default().path("icons/chevrons-up-down.svg").with_size(px(13.)).flex_shrink_0().text_color(theme.muted_foreground))
+            .child(self.pick_mark(PickFor::HomePlace, cx))
+            .into_any_element()
+    }
+
+    /// A recent project's ×: it fades out where it is, and is then taken
+    /// off the list, the others coming in again in their places with the
+    /// next one worked in. It stays in the sidebar, with its sessions.
+    fn home_remove(&mut self, cwd: &str, cx: &mut Context<Self>) {
+        if self.home_leaving.is_some() {
+            return;
+        }
+        self.home_leaving = Some((cwd.to_string(), Instant::now()));
+        let cwd = cwd.to_string();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(FOLD_ANIM).await;
+            let _ = this.update(cx, |this, cx| {
+                this.home_leaving = None;
+                this.home_gone.insert(cwd, now_secs());
+                this.home_gone_serial += 1;
+                this.save_ui(true);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The home page's projects: the ones worked in last on the computer
+    /// it shows, two to a row, each its folder's name over where it is on
+    /// that computer and its sessions' count, opened at a press as its
+    /// plus opens it (`new_session_in`), in a light frame that holds
+    /// room for all `HOME_FOLDERS` whatever the number, so the page keeps
+    /// its shape: a place with none stays empty, and a computer with none
+    /// at all says in the frame's middle where they will be. Then Open a
+    /// Project, centered under it, its icon on the accent's disc and its
+    /// keys, as in the sidebar. What the frame holds comes in over a
+    /// moment when the computer changes.
+    fn home_projects_grid(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let dark = theme.mode.is_dark();
+        let hover = if dark { theme.foreground.opacity(0.06) } else { theme.foreground.opacity(0.04) };
+        let place = self.side_place_now(&self.side_places());
         let projects = self.home_projects();
+        let mut grid = div().grid().grid_cols(2).gap(px(HOME_GAP)).w_full();
         for (ix, cwd) in projects.iter().enumerate() {
             let open = cwd.clone();
-            card = card.child(
-                row(("home-project", ix).into(), format!("home-project-{ix}").into())
+            let count = self.refs.iter().filter(|r| r.folder() == cwd.as_str()).count();
+            let group: SharedString = format!("home-project-{ix}").into();
+            let group_x = group.clone();
+            let leaving = self.home_leaving.as_ref().filter(|(c, _)| c == cwd).map(|_| 1f32);
+            grid = grid.child(
+                h_flex()
+                    .id(("home-project", ix))
+                    .relative()
+                    .min_w_0()
+                    .h(px(HOME_CARD_H))
+                    .px(px(14.))
+                    .gap(px(12.))
+                    .items_center()
+                    .rounded(px(10.))
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(if dark { theme.sidebar } else { theme.muted.opacity(0.4) })
+                    .cursor_pointer()
+                    .group(group.clone())
+                    .child(crate::look::row_plate(10., (false, false)).group_hover(group, move |s| s.bg(hover)))
                     .on_click(cx.listener(move |this, _, window, cx| this.new_session_in(&open, window, cx)))
-                    .child(Icon::new(IconName::Folder).with_size(px(15.)).text_color(theme.muted_foreground).flex_shrink_0())
-                    .child(div().flex_shrink_0().max_w(px(220.)).truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(folder_name(cwd)))
-                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(folder_parent(cwd))),
+                    .child(Icon::new(IconName::Folder).with_size(px(16.)).text_color(theme.muted_foreground).flex_shrink_0())
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap(px(2.))
+                            .child(div().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(folder_name(cwd)))
+                            .child(div().truncate().text_size(px(11.5)).text_color(theme.muted_foreground).child(home_parent(cwd))),
+                    )
+                    .when(count > 0, |d| d.child(div().flex_shrink_0().text_size(px(11.)).text_color(theme.muted_foreground).child(count.to_string())))
+                    // In the card's top right corner, as a piece of it: the
+                    // corner's own curve at its top right and a smaller one
+                    // where it meets the card, shown under the pointer and
+                    // red under it, its ground the corner's.
+                    .child({
+                        let gone = cwd.clone();
+                        let danger = theme.danger;
+                        div()
+                            .id(("home-project-x", ix))
+                            .absolute()
+                            .top_0()
+                            .right_0()
+                            .size(px(HOME_X))
+                            .rounded_tr(px(9.))
+                            .rounded_bl(px(8.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .text_color(theme.muted_foreground)
+                            .opacity(0.)
+                            .group_hover(group_x.clone(), |s| s.opacity(1.))
+                            .hover(move |s| s.bg(danger.opacity(0.14)).text_color(danger))
+                            .managed_tooltip(|window, cx| crate::workbench::tip(t("Remove from Recent"), window, cx))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                swallow_click(window, cx);
+                                cx.stop_propagation();
+                                this.home_remove(&gone, cx);
+                            }))
+                            .child(Icon::default().path("icons/close.svg").with_size(px(10.)))
+                    })
+                    .map(|d| match leaving {
+                        Some(at) => d.with_animation(ElementId::Name(format!("home-leave-{ix}-{}", self.home_gone_serial).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| d.opacity(at * (1. - t))).into_any_element(),
+                        None => d.into_any_element(),
+                    }),
             );
         }
-        if !projects.is_empty() {
-            card = card.child(div().h(px(1.)).mx(px(12.)).my(px(3.)).bg(theme.border));
-        }
-        card.child(
-            row("home-open".into(), "home-open".into())
-                .on_click(cx.listener(|this, _, _, cx| this.picker_open(cx)))
-                .child(div().size(px(18.)).flex_shrink_0().rounded_full().bg(theme.primary).flex().items_center().justify_center().child(Icon::default().path(OPEN_ICON).with_size(px(11.)).text_color(theme.primary_foreground)))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(t(OPEN_TITLE)))
-                .child(div().flex_shrink_0().child(kbd_hint(&crate::shortcuts::signs("open-project"), &theme))),
-        )
-        .into_any_element()
+        let open = h_flex()
+            .id("home-open")
+            .h(px(36.))
+            .pl(px(8.))
+            .pr(px(10.))
+            .gap(px(9.))
+            .items_center()
+            .rounded_full()
+            .border_1()
+            .border_color(theme.foreground.opacity(0.16))
+            .cursor_pointer()
+            .hover(|s| s.bg(hover))
+            .on_click(cx.listener(|this, _, _, cx| this.picker_open(cx)))
+            .child(div().size(px(20.)).flex_shrink_0().rounded_full().bg(theme.primary).flex().items_center().justify_center().child(Icon::default().path(OPEN_ICON).with_size(px(12.)).text_color(theme.primary_foreground)))
+            .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(t(OPEN_TITLE)))
+            .child(kbd_hint(&crate::shortcuts::signs("open-project"), &theme));
+        let held = if projects.is_empty() {
+            div().size_full().flex().items_center().justify_center().text_size(px(20.)).faced(crate::fonts::display_family(cx), cx).text_color(theme.muted_foreground).child(t("Recent projects go here…")).into_any_element()
+        } else {
+            grid.into_any_element()
+        };
+        let rows = HOME_FOLDERS.div_ceil(2) as f32;
+        let frame = div()
+            .mt(px(26.))
+            .w_full()
+            .h(px(rows * HOME_CARD_H + (rows - 1.) * HOME_GAP + 2. * HOME_FRAME_PAD + 2.))
+            .p(px(HOME_FRAME_PAD))
+            .rounded(px(10. + HOME_FRAME_PAD))
+            .border_1()
+            .border_color(theme.border)
+            .child(div().size_full().child(held).with_animation(ElementId::Name(format!("home-projects-{}-{}-{}", place.as_deref().unwrap_or(LOCAL_PLACE), projects.len(), self.home_gone_serial).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), |d, t| d.opacity(0.35 + 0.65 * t)));
+        v_flex().w_full().items_center().child(frame).child(div().mt(px(22.)).child(open)).into_any_element()
     }
 
     // -- lightbox --------------------------------------------------------------
@@ -20190,22 +20384,27 @@ impl Workbench {
     /// any width at any moment and are drawn exactly; the landscape is
     /// one picture a layer, only moved. All of it follows on a spring
     /// (`HomeFig`), a frame asked for while it moves and none at rest.
+    #[allow(non_snake_case)]
     fn home_scroll(&self, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> impl IntoElement {
         // The drawing's box, a roll's two ends, the sheet's two edges: the
         // website's figure (emaki.lol's `_hero.html`), whose sheet is as
         // long as the landscape's strip still covers it at the farthest
-        // wind.
-        const W: f32 = 400.;
-        const H: f32 = 110.;
-        const TOP: f32 = 12.;
-        const FOOT: f32 = 98.;
-        const EDGE: f32 = 6.;
-        const KNOB: f32 = 8.;
+        // wind. All of it is `K` times the website's, a banner as wide as
+        // the column under it, its lines as thin: 1.6 at the column's
+        // width, less in a narrow window, never under the website's own
+        // (`scripts/home-scroll.py` writes the landscape at 1.6).
+        let K = (self.home_w.get() / 400.).clamp(1., HOME_W / 400.);
+        let W = 400. * K;
+        let H = 110. * K;
+        let TOP = 12. * K;
+        let FOOT = 98. * K;
+        let EDGE = 6. * K;
+        let KNOB = 8. * K;
         const SW: f32 = 1.5;
         // The landscape's strip, and how far its nearest layer is wound
         // to either side.
-        const STRIP: f32 = 640.;
-        const RANGE: f32 = 150.;
+        let STRIP = 640. * K;
+        let RANGE = 150. * K;
         let (wind, lift, moving) = {
             let mut fig = self.home_fig.borrow_mut();
             let moving = fig.step();
@@ -20215,22 +20414,22 @@ impl Workbench {
         let edge = ink(0.72);
         // The pointer to the right winds the paper leftward: onto the
         // left roll, off the right.
-        let (left_w, right_w) = (22. + 5. * wind, 12. - 5. * wind);
-        let (left_x, right_x) = (4., W - 4. - right_w);
+        let (left_w, right_w) = ((22. + 5. * wind) * K, (12. - 5. * wind) * K);
+        let (left_x, right_x) = (4. * K, W - 4. * K - right_w);
         let (sheet_x, sheet_w, sheet_y, sheet_h) = (left_x + left_w, right_x - left_x - left_w, TOP + EDGE, FOOT - TOP - 2. * EDGE);
         let roll = |x: f32, w: f32, r: f32| div().absolute().left(px(x)).top(px(TOP)).w(px(w)).h(px(FOOT - TOP)).rounded(px(r.min(w / 2.))).border(px(SW)).border_color(edge);
         // An axle's end past its roll: three sides, open where the roll is.
         let knob = |x: f32, w: f32, up: bool| {
-            let d = div().absolute().left(px(x + w / 2. - 3.)).w(px(6.)).h(px(KNOB)).border_color(edge).border_l(px(SW)).border_r(px(SW));
-            if up { d.top(px(TOP - KNOB + SW)).border_t(px(SW)).rounded_t(px(2.)) } else { d.top(px(FOOT - SW)).border_b(px(SW)).rounded_b(px(2.)) }
+            let d = div().absolute().left(px(x + w / 2. - 3. * K)).w(px(6. * K)).h(px(KNOB)).border_color(edge).border_l(px(SW)).border_r(px(SW));
+            if up { d.top(px(TOP - KNOB + SW)).border_t(px(SW)).rounded_t(px(2. * K)) } else { d.top(px(FOOT - SW)).border_b(px(SW)).rounded_b(px(2. * K)) }
         };
         // The paper wound on a roll, seen as its turns: a line a turn,
         // counted in from the sheet, the last one fading as its room goes.
         let turns = |from: f32, to: f32| {
             let room = (to - from).abs();
             let way = (to - from).signum();
-            (0..).map(|n| 6. + 5. * n as f32).take_while(move |at| *at < room - 4.).map(move |at| {
-                div().absolute().left(px(from + way * at - SW / 2.)).top(px(sheet_y + 3.)).w(px(SW)).h(px(sheet_h - 6.)).rounded_full().bg(ink(0.3 * ((room - 4. - at) / 5.).clamp(0., 1.)))
+            (0..).map(|n| (6. + 5. * n as f32) * K).take_while(move |at| *at < room - 4. * K).map(move |at| {
+                div().absolute().left(px(from + way * at - SW / 2.)).top(px(sheet_y + 3. * K)).w(px(SW)).h(px(sheet_h - 6. * K)).rounded_full().bg(ink(0.3 * ((room - 4. * K - at) / (5. * K)).clamp(0., 1.)))
             })
         };
         // A layer of the landscape: the strip, wound past by its depth.
@@ -20240,13 +20439,13 @@ impl Workbench {
         // faded red.
         let dark = theme.mode.is_dark();
         let (mark, seal) = if dark { (rgb(0xFFB83E), rgb(0xD49A90)) } else { (rgb(0xD99A1F), rgb(0xA8665B)) };
-        let sun = div().absolute().left(px(214. + (W - 300.) / 2. - wind * RANGE * 0.08 - sheet_x - 7.)).top(px(17. - lift * 5. - 7.)).size(px(14.)).rounded_full().border(px(SW)).border_color(mark);
+        let sun = div().absolute().left(px((214. + (400. - 300.) / 2. - 7.) * K - wind * RANGE * 0.08 - sheet_x)).top(px((17. - lift * 5. - 7.) * K)).size(px(14. * K)).rounded_full().border(px(SW)).border_color(mark);
         // The name in its own characters, written down the sheet's sky at
         // its head as a handscroll carries its title, in a heavy Mincho
         // face. It stays while the picture winds, and the sheet's edge
         // cuts it as the left roll takes the paper.
         let mincho = if cfg!(target_os = "macos") { "Hiragino Mincho ProN" } else if cfg!(windows) { "Yu Mincho" } else { "Noto Serif CJK JP" };
-        let title = |ch: &'static str, y: f32| div().absolute().left(px(46. - sheet_x - 7.)).top(px(y - TOP - EDGE - 7.)).w(px(14.)).h(px(14.)).flex().items_center().justify_center().font_family(mincho).font_weight(FontWeight::BOLD).text_size(px(11.5)).line_height(px(14.)).text_color(seal).child(ch);
+        let title = |ch: &'static str, y: f32| div().absolute().left(px((46. - 7.) * K - sheet_x)).top(px((y - 7.) * K - TOP - EDGE)).w(px(14. * K)).h(px(14. * K)).flex().items_center().justify_center().font_family(mincho).font_weight(FontWeight::BOLD).text_size(px(11.5 * K)).line_height(px(14. * K)).text_color(seal).child(ch);
         let fig = self.home_fig.clone();
         div()
             .id("home-scroll")
@@ -20297,8 +20496,8 @@ impl Workbench {
             .child(div().absolute().left(px(sheet_x)).top(px(sheet_y + sheet_h - SW / 2.)).w(px(sheet_w)).h(px(SW)).bg(edge))
             .children(turns(sheet_x, left_x))
             .children(turns(right_x, right_x + right_w))
-            .child(roll(left_x, left_w, 8.))
-            .child(roll(right_x, right_w, 5.))
+            .child(roll(left_x, left_w, 8. * K))
+            .child(roll(right_x, right_w, 5. * K))
             .child(knob(left_x, left_w, true))
             .child(knob(left_x, left_w, false))
             .child(knob(right_x, right_w, true))
@@ -21173,6 +21372,19 @@ fn folder_name(cwd: &str) -> String {
     std::path::Path::new(cwd).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| cwd.to_string())
 }
 
+/// Where a project's folder is on its computer, for the home page, which
+/// names the computer once over them all: `folder_parent` without the
+/// remote's name.
+fn home_parent(cwd: &str) -> String {
+    match emaki_core::remote::split(cwd) {
+        Some((id, path)) => {
+            let parent = std::path::Path::new(path).parent().map(|p| p.to_string_lossy().to_string()).filter(|p| !p.is_empty()).unwrap_or_else(|| "/".into());
+            place_words(&emaki_core::remote::folder(id, &parent), "")
+        }
+        None => folder_parent(cwd),
+    }
+}
+
 fn folder_parent(cwd: &str) -> String {
     // A remote's folder: the remote, then where the folder is there.
     if let Some((id, path)) = emaki_core::remote::split(cwd) {
@@ -21316,6 +21528,9 @@ pub(crate) enum PickFor {
     /// The computers, from the one at the sidebar's foot: each, and
     /// the way to connect another.
     Place,
+    /// The same list, from the computer over the home page's projects:
+    /// one choice, the sidebar's, wherever it is made.
+    HomePlace,
     /// The window's language, in Settings at Appearance's title.
     Language,
     /// The model each agent's sessions are asked of for explanations and

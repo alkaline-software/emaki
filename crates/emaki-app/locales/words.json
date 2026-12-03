@@ -10375,5 +10375,23 @@
     "fr": "Retirer des emplacements",
     "de": "Aus Orten entfernen",
     "es": "Quitar de ubicaciones"
+  },
+  "Recent projects go here…": {
+    "zh-Hans": "最近的项目会出现在这里……",
+    "zh-Hant": "最近的專案會出現在這裡……",
+    "ja": "最近のプロジェクトがここに並びます…",
+    "ko": "최근 프로젝트가 여기에 표시됩니다…",
+    "fr": "Vos projets récents apparaîtront ici…",
+    "de": "Hier erscheinen deine letzten Projekte …",
+    "es": "Aquí aparecerán tus proyectos recientes…"
+  },
+  "Remove from Recent": {
+    "zh-Hans": "从最近项目中移除",
+    "zh-Hant": "從最近專案中移除",
+    "ja": "最近の項目から削除",
+    "ko": "최근 항목에서 제거",
+    "fr": "Retirer des récents",
+    "de": "Aus „Zuletzt“ entfernen",
+    "es": "Quitar de recientes"
   }
 }

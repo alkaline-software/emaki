@@ -87,6 +87,11 @@ pub struct UiState {
     /// this one. A launch opens on it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub side_place: Option<String>,
+    /// The projects taken off the home page's recent ones, each by its
+    /// folder with when (seconds since 1970): one is back once a session
+    /// of it is newer.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub home_gone: std::collections::BTreeMap<String, f64>,
 }
 
 fn file() -> std::path::PathBuf {
