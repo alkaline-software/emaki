@@ -71,6 +71,31 @@ impl Grid {
         self.size
     }
 
+    /// Before the screen loses rows, the rows it loses are taken as a
+    /// terminal window takes them: first the empty ones at its foot,
+    /// below the cursor and below all that is written, and then rows at
+    /// its top, into the scrollback, so the foot of what was written and
+    /// the cursor stay where they were from the foot. Upstream cut the
+    /// foot: Claude Code's prompt and the lines under it, which it draws
+    /// at the foot, were gone until it drew them again, and over ssh that
+    /// was seconds. Not under a scroll region, which is the program's.
+    /// (Emaki addition.)
+    pub fn keep_foot(&mut self, rows: u16) {
+        if rows == 0 || rows >= self.size.rows || self.scroll_region_active() {
+            return;
+        }
+        let last = self.rows.iter().rposition(|r| r.all_cells().iter().any(crate::Cell::has_contents)).unwrap_or(0);
+        let used = usize::from(self.pos.row).max(last) + 1;
+        let over = used.saturating_sub(usize::from(rows));
+        let Ok(over) = u16::try_from(over) else { return };
+        if over == 0 {
+            return;
+        }
+        self.scroll_up(over);
+        self.pos.row = self.pos.row.saturating_sub(over);
+        self.saved_pos.row = self.saved_pos.row.saturating_sub(over);
+    }
+
     pub fn set_size(&mut self, size: Size) {
         if size.cols != self.size.cols {
             for row in &mut self.rows {

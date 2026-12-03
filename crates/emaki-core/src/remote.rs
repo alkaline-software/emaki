@@ -1761,16 +1761,27 @@ fn take_one(out: &mut impl BufRead, dir: &Path, w: &Want, again: &mut Vec<Stat>)
     if w.from == 0 {
         paths::write_atomic(&local, &bytes).map_err(|e| e.to_string())?;
     } else {
-        let (check, rest) = bytes.split_at(w.check as usize);
+        // The copy must hold what was fetched as far as both reach. It may
+        // reach further: an Emaki without the lock (`copier`, before
+        // 0.5.7) writes the same copy, and added some of the same rows
+        // first. Only what lies past the copy's end is added then; taken
+        // whole again instead, a long transcript crossed the network at
+        // every change, and the conversation waited on it.
         let mut f = std::fs::OpenOptions::new().read(true).append(true).open(&local).map_err(|e| e.to_string())?;
-        let mut mine = vec![0u8; w.check as usize];
+        let have = f.metadata().map(|m| m.len()).unwrap_or(0);
+        if have < w.from + w.check {
+            again.push(w.stat.clone());
+            return Ok(());
+        }
+        let held = (have.min(w.from + len) - w.from) as usize;
+        let mut mine = vec![0u8; held];
         use std::io::Seek;
-        let same = f.seek(std::io::SeekFrom::Start(w.from)).is_ok() && f.read_exact(&mut mine).is_ok() && mine == check && f.metadata().map(|m| m.len()).unwrap_or(0) == w.from + w.check;
+        let same = f.seek(std::io::SeekFrom::Start(w.from)).is_ok() && f.read_exact(&mut mine).is_ok() && mine == bytes[..held];
         if !same {
             again.push(w.stat.clone());
             return Ok(());
         }
-        f.write_all(rest).map_err(|e| e.to_string())?;
+        f.write_all(&bytes[held..]).map_err(|e| e.to_string())?;
     }
     if let Ok(f) = std::fs::File::options().write(true).open(&local) {
         let _ = f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(w.stat.mtime.max(0) as u64));
@@ -2096,6 +2107,38 @@ mod tests {
             second = copier(dir.path());
         }
         assert!(second.is_some(), "the second takes over once the first lets go");
+    }
+
+    #[test]
+    fn rows_another_emaki_added_first_are_not_fetched_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = "p/s.jsonl";
+        std::fs::create_dir_all(dir.path().join("p")).unwrap();
+        let there = "row one\nrow two\nrow three\n";
+        let answer = |w: &Want| {
+            let bytes = &there.as_bytes()[w.from as usize..w.stat.size as usize];
+            let mut out = format!("{} {} {}\n", w.from, bytes.len(), path).into_bytes();
+            out.extend_from_slice(bytes);
+            out.extend_from_slice(TRAILER);
+            out
+        };
+        let take = |copy: &str| {
+            std::fs::write(dir.path().join(path), copy).unwrap();
+            let stat = Stat { path: path.into(), size: there.len() as u64, mtime: 0 };
+            // Asked for from the end of "row one\n", checking its last bytes.
+            let w = Want { stat, from: 4, check: 4 };
+            let mut again = Vec::new();
+            take_one(&mut std::io::Cursor::new(answer(&w)), dir.path(), &w, &mut again).unwrap();
+            (std::fs::read_to_string(dir.path().join(path)).unwrap(), again.len())
+        };
+        // As it was asked for: what was added goes on its end.
+        assert_eq!(take("row one\n"), (there.to_string(), 0));
+        // The other Emaki added a row of it first: only the rest goes on.
+        assert_eq!(take("row one\nrow two\n"), (there.to_string(), 0));
+        // It added all of it: nothing goes on, and nothing is fetched again.
+        assert_eq!(take(there), (there.to_string(), 0));
+        // A copy that is not the file's beginning is taken whole again.
+        assert_eq!(take("row one\nrow 2!!\n").1, 1);
     }
 
     #[test]

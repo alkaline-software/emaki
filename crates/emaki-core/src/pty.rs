@@ -1255,6 +1255,31 @@ mod tests {
     }
 
     #[test]
+    fn the_agents_shorter_screen_keeps_its_foot() {
+        // Claude Code's prompt between its rules and a line under them, at
+        // the foot of ten rows, the cursor on the prompt's line: made
+        // three rows shorter (the CLI layout's panel), the rows go from
+        // the top, as a terminal window's do, and the prompt stays whole.
+        let mut p = vt100::Parser::new(10, 20, 100);
+        let rows: String = (0..6).map(|n| format!("said {n}\r\n")).collect();
+        p.process(format!("{rows}───────────\r\n❯ hi\r\n───────────\r\nContext 0%\x1b[8;5H").as_bytes());
+        p.screen_mut().set_size(7, 20);
+        let screen = p.screen().contents();
+        assert_eq!(screen.lines().last(), Some("Context 0%"), "{screen}");
+        assert_eq!(screen.lines().next(), Some("said 3"));
+        assert_eq!(p.screen().cursor_position(), (4, 4));
+        // What left the top is in the scrollback.
+        p.screen_mut().set_scrollback(3);
+        assert_eq!(p.screen().contents().lines().next(), Some("said 0"));
+        // Empty rows at the foot go first.
+        let mut p = vt100::Parser::new(10, 20, 100);
+        p.process(b"one\r\ntwo\r\nthree");
+        p.screen_mut().set_size(4, 20);
+        assert_eq!(p.screen().contents().lines().next(), Some("one"));
+        assert_eq!(p.screen().cursor_position(), (2, 5));
+    }
+
+    #[test]
     fn lines_reach_back_past_the_screen() {
         let mut parser = vt100::Parser::new(4, 20, 100);
         let text: String = (0..10).map(|n| format!("line {n}\r\n")).collect();

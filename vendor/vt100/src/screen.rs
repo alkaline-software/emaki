@@ -84,8 +84,10 @@ impl Screen {
         }
     }
 
-    /// Resizes the terminal.
+    /// Resizes the terminal. Rows the main screen loses leave at its top
+    /// once its empty foot is gone (`Grid::keep_foot`). (Emaki change.)
     pub fn set_size(&mut self, rows: u16, cols: u16) {
+        self.grid.keep_foot(rows);
         self.grid.set_size(crate::grid::Size { rows, cols });
         self.alternate_grid
             .set_size(crate::grid::Size { rows, cols });
