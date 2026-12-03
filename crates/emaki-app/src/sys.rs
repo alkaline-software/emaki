@@ -457,7 +457,7 @@ pub fn spelling_fixes(_word: &str, _language: &str) -> Vec<String> {
 }
 
 /// The close button alone among a window's traffic lights: one that is
-/// closed and never made small or full (the folder picker).
+/// closed and never made small or full (the file panel).
 #[cfg(target_os = "macos")]
 pub fn close_only(window: &gpui::Window) {
     use objc2_app_kit::NSWindowButton;

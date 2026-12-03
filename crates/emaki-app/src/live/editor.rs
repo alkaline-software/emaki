@@ -457,11 +457,25 @@ impl From<HighlightStyle> for Mark {
     }
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, Copy, PartialEq, Debug)]
 enum Grain {
     Char,
     Word,
     Line,
+}
+
+impl Grain {
+    /// What a press selects by the count the system gives it. A Mac's
+    /// count can be 0 (Apple's own samples take `clickCount <= 1` as a
+    /// single click), and 0 is a single press: taken for a third, it
+    /// selected the whole paragraph under one click.
+    fn of_clicks(clicks: usize) -> Grain {
+        match clicks {
+            0 | 1 => Grain::Char,
+            2 => Grain::Word,
+            _ => Grain::Line,
+        }
+    }
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -2877,9 +2891,12 @@ fn paint_text(r: &TextRow, ox: f32, oy: f32, height: f32, line: usize, info: &Pa
     let lh = px(r.flow.line_h);
     for w in &r.widgets {
         match w {
-            Widget::Bullet { x, y, r: radius } => {
-                let b = Bounds::new(point(px(ox + x - radius), px(oy + y - radius)), size(px(radius * 2.), px(radius * 2.)));
-                window.paint_quad(quad(b, px(*radius), inks.muted, px(0.), clear, BorderStyle::default()));
+            Widget::Bullet { x, y, w } => {
+                // On the device's pixels, as the conversation puts its
+                // hairline: between two, it blurs into a gray band.
+                let scale = window.scale_factor();
+                let snap = |v: f32| (v * scale).round() / scale;
+                window.paint_quad(fill(Bounds::new(point(px(snap(ox + x)), px(snap(oy + y))), size(px(snap(*w)), px(1.))), inks.muted));
             }
             Widget::Number { line: shaped, x, y } => {
                 let _ = shaped.paint(point(px(ox + x), px(oy + y)), lh, TextAlign::Left, None, window, cx);
@@ -3192,10 +3209,10 @@ impl Element for EditorElement {
                         e.toggle_task_on(line, cx);
                         e.doc.end_step();
                     }
-                    Some(Hit::Link(target)) if !reading && (ev.modifiers.secondary() || (ev.click_count == 1 && !e.writing_link(x, y))) => e.follow(target, cx),
+                    Some(Hit::Link(target)) if !reading && (ev.modifiers.secondary() || (ev.click_count <= 1 && !e.writing_link(x, y))) => e.follow(target, cx),
                     hit => {
                         e.pressed_link = match hit {
-                            Some(Hit::Link(target)) if reading && (ev.modifiers.secondary() || ev.click_count == 1) => Some(target),
+                            Some(Hit::Link(target)) if reading && (ev.modifiers.secondary() || ev.click_count <= 1) => Some(target),
                             _ => None,
                         };
                         let Some(p) = e.pos_at(x, y, &e.cache.borrow()) else { return };
@@ -3209,11 +3226,7 @@ impl Element for EditorElement {
                                 return;
                             }
                         }
-                        let grain = match ev.click_count {
-                            1 => Grain::Char,
-                            2 => Grain::Word,
-                            _ => Grain::Line,
-                        };
+                        let grain = Grain::of_clicks(ev.click_count);
                         let (a, b) = e.grain_range(p, grain);
                         if ev.modifiers.shift && grain == Grain::Char {
                             e.sel.head = e.held_to(e.sel.anchor, p);
@@ -3648,7 +3661,7 @@ fn drawn_in_source(source: &str, text: &str, index: usize, before: &str) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use super::{carry_marks, changed, drawn_in_source, reading_of, Mark};
+    use super::{carry_marks, changed, drawn_in_source, reading_of, Grain, Mark};
     use crate::live::layout::{Reader, Rhythm};
     use crate::live::lines::Doc;
     use crate::live::markdown;
@@ -3738,5 +3751,16 @@ mod tests {
         // A change inside a mark takes it.
         let carried = carry_marks("one two /cmd", "one tXwo /cmd", &marks);
         assert_eq!(carried.iter().map(|(r, _)| r.clone()).collect::<Vec<_>>(), vec![0..3, 9..13]);
+    }
+
+    /// A press the system counts as 0 is one press: it places the caret
+    /// and never takes the paragraph, as a third press does.
+    #[test]
+    fn a_press_counted_zero_is_one_press() {
+        assert_eq!(Grain::of_clicks(0), Grain::Char);
+        assert_eq!(Grain::of_clicks(1), Grain::Char);
+        assert_eq!(Grain::of_clicks(2), Grain::Word);
+        assert_eq!(Grain::of_clicks(3), Grain::Line);
+        assert_eq!(Grain::of_clicks(4), Grain::Line);
     }
 }

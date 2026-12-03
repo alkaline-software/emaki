@@ -540,6 +540,14 @@ const SIDE_ICON_GAP: f32 = 6.;
 /// From a card's inner edge to where a row ends at the right (a count, a
 /// dot, an arrow): the same air as before the icon.
 const SIDE_TRAIL: f32 = 11.;
+/// The columns at a row's right end, the icon's column mirrored: what
+/// can be pressed there (the band's buttons, a project's plus and pin),
+/// a project's count and a session's dot stand centered in them, one
+/// column a thing, the last one as far from the card's inner edge as
+/// the icon's is at the left, the one before it a gap further in. So
+/// all of them, whatever row they are in, stand on the same lines.
+const SIDE_END_TRAIL: f32 = SIDE_LEAD;
+const SIDE_END_STEP: f32 = SIDE_ICON_COL + SIDE_ICON_GAP;
 
 fn pill_chrome(tabs: usize) -> f32 {
     PILL_LEAD + PILL_PAD + TAB_GAP * (tabs.max(1) as f32 - 1.)
@@ -3042,8 +3050,8 @@ impl Workbench {
         // Around the words: the card's margin, outline and padding on
         // both sides (26), then each row's own indent, icon, gaps, dot
         // and count.
-        const FOLDER_CHROME: f32 = 26. + (SIDE_LEAD - SIDE_INSET) + (SIDE_TRAIL - SIDE_INSET) + SIDE_ICON_COL + SIDE_ICON_GAP + 17. + 10. + 22.;
-        const SESSION_CHROME: f32 = 26. + SESSION_INDENT + 10. + (SIDE_TRAIL - SIDE_INSET) + 18. + 8. + 15.;
+        const FOLDER_CHROME: f32 = 26. + (SIDE_LEAD - SIDE_INSET) + SIDE_ICON_COL + SIDE_ICON_GAP * 2. + SIDE_END_STEP + SIDE_ICON_COL + (SIDE_END_TRAIL - SIDE_INSET);
+        const SESSION_CHROME: f32 = 26. + SESSION_INDENT + 10. + 18. + 8. * 2. + SIDE_ICON_COL + (SIDE_END_TRAIL - SIDE_INSET);
         let mut folders: Vec<(String, Vec<&SessionRef>)> = Vec::new();
         for r in &self.refs {
             let p = r.project();
@@ -3069,17 +3077,21 @@ impl Workbench {
     }
 
     /// The strip over the sidebar's edge that takes the drag and the
-    /// double click. It lights a line on the edge under the pointer.
+    /// double click, or over the rail's while the sidebar is folded: a
+    /// drag from there brings the sidebar out, as one back out in the
+    /// drag that folded it does (`side_drag_to`). It lights a line on the
+    /// edge under the pointer.
     fn render_side_grip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let line = cx.theme().primary.opacity(0.55);
         let held = self.side_drag;
+        let edge = if self.sidebar_open { self.sidebar_w } else { self.rail_w() };
         div()
             .id("side-grip")
             .group("side-grip")
             .absolute()
             .top(FRAME)
             .bottom(FRAME)
-            .left(self.sidebar_w - SIDEBAR_GRIP / 2.)
+            .left(edge - SIDEBAR_GRIP / 2.)
             .w(SIDEBAR_GRIP)
             .occlude()
             .cursor(CursorStyle::ResizeLeftRight)
@@ -3089,6 +3101,9 @@ impl Workbench {
                     if ev.click_count == 2 {
                         this.side_drag = false;
                         this.sidebar_w = this.sidebar_fit(window, cx);
+                        if !this.sidebar_open {
+                            this.show_sidebar();
+                        }
                         this.save_ui(true);
                     } else {
                         this.side_drag = true;
@@ -4659,7 +4674,8 @@ impl Workbench {
             remote_naming: None,
             remote_name: None,
             remote_scroll: ScrollHandle::new(),
-            side_place: None,
+            // The computer shown when the window last closed.
+            side_place: ui.side_place.clone(),
             side_shown: Default::default(),
             side_tint: Default::default(),
             here: None,
@@ -4783,7 +4799,7 @@ impl Workbench {
             explanations: HashMap::new(),
             explaining: HashSet::new(),
             copied: None,
-            picker: Default::default(),
+            picker: picker::Picker::from_ui(&ui),
             next_mode,
             next_model,
             next_effort,
@@ -6802,6 +6818,14 @@ impl Workbench {
             Some("pick:model") => self.pick_toggle(PickFor::Model, cx),
             // Open a Project's folder picker.
             Some("picker") => self.picker_open(cx),
+            Some("panel:attach") => self.pick_files(cx),
+            // The appearance for this run only, as the settings' shots set it.
+            Some(t) if t.starts_with("look:") => {
+                crate::look::apply(&t["look:".len()..], None, cx);
+                cx.notify();
+            }
+            Some("panel:picture") => self.pick_avatar(cx),
+            Some(t) if t.starts_with("panelpress:") || t.starts_with("panelclick:") || t.starts_with("panelpointer:") || t.starts_with("panelgo:") || t.starts_with("panelsize:") || t.starts_with("panelright:") || t.starts_with("paneldrag:") => self.picker_probe(t, cx),
             Some("pick:default-mode") => self.pick_toggle(PickFor::DefaultMode, cx),
             // The settings window on a section, and the list of one of
             // New sessions' fields opened there.
@@ -7436,6 +7460,9 @@ impl Workbench {
             folders_auto: sorted(&self.folders_auto),
             pinned: self.pinned.clone(),
             hidden: self.hidden.clone(),
+            panel_places: self.picker.places_kept(),
+            panel_cols: self.picker.cols_kept(),
+            side_place: self.side_place.clone().filter(|id| id != ADD_PLACE),
         }
         .save();
         self.last_ui_save = std::time::Instant::now();
@@ -7802,27 +7829,23 @@ impl Workbench {
         disc.bg(theme.primary).flex().items_center().justify_center().text_size(px(size * 0.46)).font_weight(FontWeight::SEMIBOLD).text_color(theme.primary_foreground).child(initial)
     }
 
-    /// Ask for a picture and keep a copy of it as the person's own. The
-    /// copy has a name of its own each time, so the old picture is not
-    /// what the image cache answers with.
+    /// Ask for a picture in the file panel (`use_avatar`).
     fn pick_avatar(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some(t("Choose").into()) });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(paths))) = rx.await else { return };
-            let Some(from) = paths.into_iter().next() else { return };
-            this.update(cx, |this, cx| {
-                let dir = emaki_core::paths::root().join("avatar");
-                let to = dir.join(format!("{}.png", now_secs() as u64));
-                if let Err(e) = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| avatar_keep(&from, &to)) {
-                    this.notice = Some(Notice::error(tf("could not use that picture: {e}", &[("e", &e)])));
-                    cx.notify();
-                    return;
-                }
-                this.set_avatar(to.to_string_lossy().to_string(), cx);
-            })
-            .ok();
-        })
-        .detach();
+        self.panel_open(picker::Purpose::Picture, None, cx);
+    }
+
+    /// The picture chosen in the file panel, kept as the person's own.
+    /// The copy has a name of its own each time, so the old picture is
+    /// not what the image cache answers with.
+    pub(crate) fn use_avatar(&mut self, from: PathBuf, cx: &mut Context<Self>) {
+        let dir = emaki_core::paths::root().join("avatar");
+        let to = dir.join(format!("{}.png", now_secs() as u64));
+        if let Err(e) = std::fs::create_dir_all(&dir).map_err(|e| e.to_string()).and_then(|_| avatar_keep(&from, &to)) {
+            self.notice = Some(Notice::error(tf("could not use that picture: {e}", &[("e", &e)])));
+            cx.notify();
+            return;
+        }
+        self.set_avatar(to.to_string_lossy().to_string(), cx);
     }
 
     /// Take that file as the picture, or none; the copy kept before goes.
@@ -11131,14 +11154,9 @@ impl Workbench {
         took
     }
 
+    /// Attach: the file panel, for files of this computer.
     fn pick_files(&mut self, cx: &mut Context<Self>) {
-        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: Some(t("Attach").into()) });
-        cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = rx.await {
-                this.update(cx, |this, cx| this.attach_paths(&paths, cx)).ok();
-            }
-        })
-        .detach();
+        self.panel_open(picker::Purpose::Attach, None, cx);
     }
 
     fn fold_attachments(&self, text: &str, as_blocks: bool) -> (String, Vec<serde_json::Value>) {
@@ -12179,10 +12197,20 @@ impl Workbench {
         // elegant sans at regular weight (`fonts::wordmark_family`). The PNG keeps Apple's margin
         // around the plate, so the box is larger than what shows. The pair sits in the sidebar's
         // strip, right of the window's buttons, ending where the entries'
-        // key hints end.
+        // key hints end. The pair is one button, to the home page.
         let brand = h_flex()
+            .id("side-brand")
             .gap(px(5.))
             .items_center()
+            .cursor_pointer()
+            .hover(|s| s.opacity(0.85))
+            .active(|s| s.opacity(0.7))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, window, cx| {
+                swallow_click(window, cx);
+                this.show_new(window, cx);
+                cx.notify();
+            }))
             .child(img("icon/app.png").size(px(31.)).flex_shrink_0())
             // Optima has a regular and a bold and nothing between: the
             // regular read as thin in the accent's color and the bold as
@@ -12420,7 +12448,7 @@ impl Workbench {
                     .h(SIDE_ROW_H)
                     // The sidebar's columns, inside the card's inset.
                     .pl(px(SIDE_LEAD - SIDE_INSET))
-                    .pr(px(SIDE_TRAIL - SIDE_INSET))
+                    .pr(px(SIDE_END_TRAIL - SIDE_INSET))
                     .gap(px(SIDE_ICON_GAP))
                     .cursor_pointer()
                     // One of the projects chosen together is lit, in the
@@ -12490,16 +12518,15 @@ impl Workbench {
                     // The count, and in its place under the pointer a
                     // plus: a new session in this folder. Both are
                     // always there, one of them clear, so nothing moves.
+                    // Each is centered in the row's end columns, as the
+                    // band's buttons are over them.
                     .child(
                         div()
                             .relative()
-                            .min_w(px(40.))
+                            .w(px(SIDE_END_STEP + SIDE_ICON_COL))
                             .h(px(18.))
                             .flex_shrink_0()
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .child(div().text_size(px(11.)).text_color(theme.muted_foreground).when(plus_cwd.is_some(), |d| d.group_hover(group.clone(), |s| s.opacity(0.))).child(list.len().to_string()))
+                            .child(div().absolute().right_0().top_0().w(px(SIDE_ICON_COL)).h_full().flex().items_center().justify_center().text_size(px(11.)).text_color(theme.muted_foreground).when(plus_cwd.is_some(), |d| d.group_hover(group.clone(), |s| s.opacity(0.))).child(list.len().to_string()))
                             // The pin, left of the plus and shown with
                             // it: the room for both is always kept.
                             .children((!archived_row).then(|| {
@@ -12507,7 +12534,7 @@ impl Workbench {
                                 div()
                                     .id(SharedString::from(format!("folder-pin-{p}")))
                                     .absolute()
-                                    .right(px(22.))
+                                    .right(px(SIDE_END_STEP + (SIDE_ICON_COL - 18.) / 2.))
                                     .top_0()
                                     .size(px(18.))
                                     .rounded(px(5.))
@@ -12533,7 +12560,7 @@ impl Workbench {
                                     div()
                                         .id(SharedString::from(format!("folder-new-{p}")))
                                         .absolute()
-                                        .right_0()
+                                        .right(px((SIDE_ICON_COL - 18.) / 2.))
                                         .top_0()
                                         .size(px(18.))
                                         .rounded(px(5.))
@@ -12595,7 +12622,7 @@ impl Workbench {
                             .flex_shrink_0()
                             .ml(px(SESSION_INDENT))
                             .pl(px(10.))
-                            .pr(px(SIDE_TRAIL - SIDE_INSET))
+                            .pr(px(SIDE_END_TRAIL - SIDE_INSET))
                             .gap(px(8.))
                             .child(div().w(px(18.)).flex().justify_center().child(agent_glyph(g.row.agent, px(13.), theme.muted_foreground.opacity(0.75), false)))
                             .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(theme.sidebar_foreground).child(g.row.title.clone()));
@@ -12652,7 +12679,7 @@ impl Workbench {
                         .flex_shrink_0()
                         .ml(px(SESSION_INDENT))
                         .pl(px(10.))
-                        .pr(px(SIDE_TRAIL - SIDE_INSET))
+                        .pr(px(SIDE_END_TRAIL - SIDE_INSET))
                         .gap(px(8.))
                         .cursor_pointer()
                         // Where the row is, for a rectangle dragged over it.
@@ -12707,8 +12734,9 @@ impl Workbench {
                                 d.child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(if active { theme.foreground } else { theme.sidebar_foreground }).when(self.unnamed(&r), |d| d.italic()).child(r.title.clone())).children(self.rename_mark(&r, "side", cx))
                             }
                         })
-                        .when_some(dot, |d, c| d.child(div().size(px(7.)).rounded_full().bg(c).flex_shrink_0()))
-                        .when(r.archived && dot.is_none(), |d| d.child(Icon::new(IconName::HardDrive).with_size(px(12.)).text_color(theme.muted_foreground.opacity(0.7))));
+                        // In the end column, under the project's count.
+                        .when_some(dot, |d, c| d.child(div().w(px(SIDE_ICON_COL)).flex_shrink_0().flex().justify_center().child(div().size(px(7.)).rounded_full().bg(c))))
+                        .when(r.archived && dot.is_none(), |d| d.child(div().w(px(SIDE_ICON_COL)).flex_shrink_0().flex().justify_center().child(Icon::new(IconName::HardDrive).with_size(px(12.)).text_color(theme.muted_foreground.opacity(0.7)))));
                 // One that has just come grows in from nothing.
                 body = body.child(if born {
                     div()
@@ -12826,7 +12854,7 @@ impl Workbench {
                         .h(SIDE_SESSION_H)
                         .flex_shrink_0()
                         .pl(px(SIDE_LEAD - SIDE_INSET))
-                        .pr(px(SIDE_TRAIL - SIDE_INSET))
+                        .pr(px(SIDE_END_TRAIL - SIDE_INSET))
                         .gap(px(SIDE_ICON_GAP))
                         .relative()
                         .group(group.clone())
@@ -12843,12 +12871,15 @@ impl Workbench {
                                 .flex()
                                 .items_center()
                                 .justify_end()
+                                .pr(px((SIDE_ICON_COL - 18.) / 2.))
                                 .child(div().text_size(px(11.)).text_color(theme.muted_foreground).group_hover(group.clone(), |s| s.opacity(0.)).child(crate::i18n::count(days as usize, "{n} day", "{n} days")))
+                                // In the end column, under the plus of a
+                                // project's row.
                                 .child(
                                     div()
                                         .id(SharedString::from(format!("trash-back-{key}")))
                                         .absolute()
-                                        .right_0()
+                                        .right(px((SIDE_ICON_COL - 18.) / 2.))
                                         .top_0()
                                         .size(px(18.))
                                         .rounded(px(5.))
@@ -13291,6 +13322,7 @@ impl Workbench {
         self.side_place = to;
         self.side_marked.clear();
         self.side_sessions.clear();
+        self.save_ui(true);
         cx.notify();
     }
 
@@ -13490,10 +13522,12 @@ impl Workbench {
         // change is in strength, not through other hues.
         let clear = |c: Option<Hsla>, other: Option<Hsla>| c.unwrap_or_else(|| other.map_or(theme.sidebar_border.opacity(0.), |o| o.opacity(0.)));
         let line_ends = (clear(tint_now.0, tint_now.1), clear(tint_now.1, tint_now.0));
+        // A button of the band fills an end column: over a project's
+        // count and its plus.
         let band_button = |id: &'static str, icon: &'static str, on: bool| {
             div()
                 .id(id)
-                .size(px(22.))
+                .size(px(SIDE_ICON_COL))
                 .flex_shrink_0()
                 .rounded(px(6.))
                 .flex()
@@ -13513,7 +13547,7 @@ impl Workbench {
             // The sidebar's columns. The computer's icon is their
             // measure: the air before it is the air over and under it.
             .pl(px(SIDE_LEAD))
-            .pr(px(SIDE_TRAIL))
+            .pr(px(SIDE_END_TRAIL))
             .gap(px(SIDE_ICON_GAP))
             .items_center()
             // Round at the card's corners, inside its edge: gpui cuts
@@ -13536,9 +13570,8 @@ impl Workbench {
                     .child(mark(icon, 14., "side-band-mark".into(), tint_now, Some(quiet))),
             )
             .child(div().flex_1().min_w_0().truncate().child(open_name))
-            // Collapse All Projects, then a project opened from a folder
-            // of the computer's, while its projects show; Collapse pale
-            // with none open.
+            // Collapse All Projects while the computer's projects
+            // show, pale with none open.
             .when(linked, |d| {
                 d.child(
                     band_button("side-collapse-all", "icons/fold.svg", any_open)
@@ -13549,16 +13582,6 @@ impl Workbench {
                             }))
                         })
                         .managed_tooltip(|window, cx| crate::workbench::tip(t("Collapse All Projects"), window, cx)),
-                )
-                .child(
-                    band_button("side-open-project", OPEN_ICON, true)
-                        .relative()
-                        .mr(px(-4.))
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            swallow_click(window, cx);
-                            this.picker_open(cx);
-                        }))
-                        .managed_tooltip(|window, cx| crate::workbench::tip(crate::shortcuts::keyed(t("Open a Project (⌘O)"), "open-project"), window, cx)),
                 )
             });
         let band = fade_in(band, format!("side-place-band-{serial}"));
@@ -13590,7 +13613,7 @@ impl Workbench {
             .h(px(SIDE_CARD_ROW))
             .flex_shrink_0()
             .pl(px(SIDE_LEAD - SIDE_CARD_PAD))
-            .pr(px(SIDE_TRAIL - SIDE_CARD_PAD))
+            .pr(px(SIDE_END_TRAIL - SIDE_CARD_PAD))
             .gap(px(SIDE_ICON_GAP))
             .text_size(px(12.5))
             .text_color(if listing { theme.foreground } else { theme.muted_foreground })
@@ -13605,7 +13628,7 @@ impl Workbench {
             }))
             .child(div().w(px(SIDE_ICON_COL)).flex().justify_center().child(mark(icon, 14., "side-place-foot-mark".into(), foot_tint, None)))
             .child(fade_in(div().flex_1().min_w_0().truncate(), format!("side-place-foot-{serial}")).child(places[at].1.clone()))
-            .child(Icon::default().path("icons/chevrons-up-down.svg").with_size(px(13.)).flex_shrink_0());
+            .child(div().w(px(SIDE_ICON_COL)).flex_shrink_0().flex().justify_center().child(Icon::default().path("icons/chevrons-up-down.svg").with_size(px(13.))));
         let rest = v_flex().relative().mx(px(SIDE_GUTTER)).mt(px(SIDE_GUTTER)).mb(px(SIDE_GUTTER)).px(px(SIDE_CARD_PAD)).flex_shrink_0().rounded(px(10.)).border_1().border_color(theme.sidebar_border).bg(card_bg).child(foot).child(self.pick_mark(PickFor::Place, cx));
         v_flex().flex_1().min_h_0().child(open).child(rest).into_any_element()
     }
@@ -21936,7 +21959,7 @@ impl Render for Workbench {
                 ),
             )
             .children(self.render_rail(cx))
-            .when(sidebar_open, |d| d.child(self.render_side_grip(cx)))
+            .when(sidebar_open || (!self.narrow && !self.sidebar_open && !side_moving), |d| d.child(self.render_side_grip(cx)))
             .children(self.render_panel_grip(cx))
             .children(self.render_file_grip(cx))
             .children(self.render_term_grip(cx))

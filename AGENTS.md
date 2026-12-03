@@ -116,7 +116,7 @@ crates/emaki-core/        everything without a window
   src/moves.rs               where a project's folder went: the moves the person confirmed, and the guesses offered for a folder that is gone
   src/remote.rs              other computers (Settings, Connected Devices) reached over ssh, their sessions copied here as they are written, an agent started there
   src/remote_files.rs        a remote computer's folders copied here as the files panel opens them, kept the same both ways; the tree's moves made there too
-  src/browse.rs              a folder of any computer for the folder picker: what it holds and when each was changed; a new folder made there
+  src/browse.rs              a folder of any computer for the opening panel: what it holds, each one's size and when it was changed, in the order a person reads names; a new folder made there
   src/render_md.rs store.rs  model -> CommonMark on disk
   src/search.rs              FTS5 over every item, ~/.emaki/search.db
   src/driver.rs              a headless `claude -p` child on stream-json, and `Drive`, what any agent's child answers to
@@ -152,7 +152,7 @@ crates/emaki-app/         the window
   src/hub.rs                 threads: scan -> archive -> index, drivers, watcher
   src/workbench.rs           sidebar, session list, search, composer
   src/workbench/settings.rs  the settings window: its rail, groups, rows, switches
-  src/workbench/picker.rs    Open a Project's folder picker, a window of its own, the same on every computer
+  src/workbench/picker.rs    the opening panel, Emaki's own wherever a folder or files are asked for (Open a Project, Attach, the picture), the same on every computer and system, with the files panel's moves, menu and keys
   src/workbench/tray.rs      around the composer: the tray over it, a held message and the decisions, and the toggles under it, the pages, what runs in the background, the note
   src/transcript.rs          drawing rounds, tool cards, thoughts, subagents
   src/panels.rs              the files panel at a conversation's left, the folder's files as a tree, and the outline in its drawer at the conversation's left, an entry a round; the conversation's margins and their seams

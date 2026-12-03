@@ -32,6 +32,13 @@ use super::rhythm;
 /// Each level of a list, and each level of a quote, stands this far in.
 pub(crate) const LIST_INDENT: f32 = 26.;
 pub(crate) const QUOTE_INDENT: f32 = 18.;
+/// A bullet as the conversation draws it (the vendored
+/// `render_list_item_row`), in rems from the item's words: its hairline
+/// begins this far before them, is this long at the first level and
+/// below it, and stands at this share of the first line's height.
+const BULLET_IN: f32 = 0.95;
+const BULLET_LONG: (f32, f32) = (0.55, 0.35);
+const BULLET_Y: f32 = 0.54;
 /// How far code stands in from its plate's edge.
 pub(crate) const PLATE_X: f32 = 12.;
 pub(crate) const CELL_X: f32 = 10.;
@@ -146,7 +153,11 @@ impl Flow {
         let Some(p) = self.para_at(y) else { return 0 };
         let local_y = (y - p.top).max(0.);
         let row = ((local_y / self.line_h) as usize).min(p.rows() - 1);
-        let local = point(px(x - p.x_of(row)), px(local_y));
+        // Asked at the middle of the row it is in, never below the last:
+        // gpui takes a point under a paragraph's last row for its first
+        // byte, so a press under the composer's words, with the least
+        // move before its release, selected the last paragraph whole.
+        let local = point(px(x - p.x_of(row)), px((row as f32 + 0.5) * self.line_h));
         let ix = match p.line.closest_index_for_position(local, px(self.line_h)) {
             Ok(i) | Err(i) => i,
         };
@@ -252,8 +263,8 @@ pub(crate) struct TextRow {
 }
 
 pub(crate) enum Widget {
-    /// A bullet's disc, centered here.
-    Bullet { x: f32, y: f32, r: f32 },
+    /// A bullet's hairline: a short thin line from `x` at `y`, `w` long.
+    Bullet { x: f32, y: f32, w: f32 },
     /// A number before its item.
     Number { line: ShapedLine, x: f32, y: f32 },
     /// A task's box.
@@ -1212,7 +1223,13 @@ impl<'a> Reader<'a> {
             let inset = self.column_of(info);
             let x_mark = inset - LIST_INDENT * 0.5;
             match m.kind {
-                ListKind::Bullet => widgets.push(Widget::Bullet { x: x_mark, y: top_pad + line_h / 2., r: (px_text * 0.17).max(2.5) }),
+                // A hairline in the quiet ink, as the conversation's, shorter
+                // below the first level.
+                ListKind::Bullet => {
+                    let rem = f32::from(window.rem_size());
+                    let long = if m.depth == 0 { BULLET_LONG.0 } else { BULLET_LONG.1 };
+                    widgets.push(Widget::Bullet { x: inset - BULLET_IN * rem, y: top_pad + line_h * BULLET_Y, w: long * rem });
+                }
                 ListKind::Ordered(n) => {
                     // Typst's `+` and LaTeX's `\item` are numbered by their
                     // place, as written.

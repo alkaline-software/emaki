@@ -783,7 +783,9 @@ fn list_dir(dir: &Path) -> (Vec<Node>, usize) {
         .collect();
     // Each name made small once, not at every comparison: a folder of a
     // hundred thousand entries is listed again every few seconds.
-    nodes.sort_by_cached_key(|n| (!n.dir, n.name.to_lowercase()));
+    // By name as a person reads it, "file-2" before "file-10", as the
+    // file panel orders a folder too.
+    nodes.sort_by_cached_key(|n| (!n.dir, emaki_core::browse::natural_key(&n.name), n.name.clone()));
     let dropped = nodes.len().saturating_sub(DIR_MAX);
     nodes.truncate(DIR_MAX);
     (nodes, dropped)
@@ -2191,13 +2193,13 @@ impl Render for TreeDragged {
 
 /// Where what is out of the tree is held until it can no longer be
 /// brought back (`emaki_core::fsops`).
-fn fs_hold() -> PathBuf {
+pub(crate) fn fs_hold() -> PathBuf {
     emaki_core::paths::state_dir().join("held")
 }
 
 /// What is held and can no longer be reached goes to the system's
 /// trash, and the places it stood in are removed.
-fn fs_flush(held: Vec<PathBuf>) {
+pub(crate) fn fs_flush(held: Vec<PathBuf>) {
     for path in &held {
         let _ = crate::sys::trash_path(path);
     }
@@ -2218,11 +2220,11 @@ pub(crate) fn open_journal() -> emaki_core::fsops::Journal {
 
 /// The paths that are under none of the others: a folder chosen takes
 /// what is in it along.
-fn tops_of(paths: &[PathBuf]) -> Vec<PathBuf> {
+pub(crate) fn tops_of(paths: &[PathBuf]) -> Vec<PathBuf> {
     paths.iter().filter(|p| !paths.iter().any(|other| other != *p && p.starts_with(other))).cloned().collect()
 }
 
-fn path_name(path: &Path) -> String {
+pub(crate) fn path_name(path: &Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
 }
 
@@ -6303,13 +6305,22 @@ impl Workbench {
 
     /// A thing done to the disk is written down, and what can no longer
     /// be taken back or done again goes to the system's trash.
-    fn fs_done(&mut self, kind: emaki_core::fsops::Kind, moves: Vec<(PathBuf, PathBuf)>) {
+    pub(crate) fn fs_done(&mut self, kind: emaki_core::fsops::Kind, moves: Vec<(PathBuf, PathBuf)>) {
         let out = self.fs_journal.record(emaki_core::fsops::Op { kind, moves });
         fs_flush(out);
     }
 
+    /// The tree read again, after something else (the opening panel)
+    /// changed the disk under it.
+    pub(crate) fn tree_reread(&mut self) {
+        if let Some(root) = self.files_root() {
+            self.tree.refresh(&root);
+            self.tree.read_at = 0.;
+        }
+    }
+
     /// What was open under a path that is gone goes with it.
-    fn tree_forget(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn tree_forget(&mut self, path: &Path, cx: &mut Context<Self>) {
         if self.file_view.as_ref().is_some_and(|v| v.path.starts_with(path)) {
             self.shut_file_view(cx);
         }
@@ -6373,7 +6384,7 @@ impl Workbench {
     /// What was at `from` is at `to`: the folders open under it, the
     /// file showing, and what was typed in any file under it and not
     /// saved, are under the new path.
-    fn tree_follow(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn tree_follow(&mut self, from: &Path, to: &Path, cx: &mut Context<Self>) {
         let now = |p: &Path| p.strip_prefix(from).ok().map(|rest| if rest.as_os_str().is_empty() { to.to_path_buf() } else { to.join(rest) });
         let open: Vec<PathBuf> = self.tree.open.iter().filter(|p| p.starts_with(from)).cloned().collect();
         for p in open {

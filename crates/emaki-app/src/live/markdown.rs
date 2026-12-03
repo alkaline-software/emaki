@@ -311,6 +311,31 @@ fn content_column(body: &str) -> Option<usize> {
     Some(indent_columns(&item.indent) + core + spaces)
 }
 
+/// A list's mark alone on its line with no space after it ("-", "*",
+/// "1.") is not an item yet: it reads as the words typed, and the space
+/// typed after it makes it one, so the bullet comes with the space. Read
+/// as markdown reads it, a bare "-" is an empty item, and under a line of
+/// words it makes those words a heading: the bullet, or the heading, came
+/// at the dash, and the space after it changed nothing. The mark is masked
+/// for the parser alone, at its own length, so every offset holds.
+fn mask_bare_marks(text: &str) -> std::borrow::Cow<'_, str> {
+    let mut out: Option<String> = None;
+    let mut start = 0;
+    for line in text.split('\n') {
+        let at = quote_line(line).map_or(0, |(_, at)| at);
+        let body = &line[at..];
+        let mark = body.trim_start_matches([' ', '\t']);
+        let lead = body.len() - mark.len();
+        let number = mark.len() >= 2 && mark.len() <= 10 && mark.ends_with(['.', ')']) && mark[..mark.len() - 1].bytes().all(|b| b.is_ascii_digit());
+        if lead < 4 && (matches!(mark, "-" | "*" | "+") || number) {
+            let from = start + at + lead;
+            out.get_or_insert_with(|| text.to_string()).replace_range(from..from + mark.len(), &"x".repeat(mark.len()));
+        }
+        start += line.len() + 1;
+    }
+    out.map_or(std::borrow::Cow::Borrowed(text), std::borrow::Cow::Owned)
+}
+
 fn read(text: &str, header: bool) -> Analysis {
     let line_starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let n = line_starts.len();
@@ -333,7 +358,8 @@ fn read(text: &str, header: bool) -> Analysis {
     if header {
         opts.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
     }
-    let events = Parser::new_ext(text, opts).into_offset_iter();
+    let masked = mask_bare_marks(text);
+    let events = Parser::new_ext(&masked, opts).into_offset_iter();
 
     // The lists open around the parser's place, as indices into `a.lists`.
     let mut lists: Vec<usize> = Vec::new();
@@ -704,6 +730,23 @@ fn read(text: &str, header: bool) -> Analysis {
                 }
             }
         }
+    }
+
+    // A mark and its space with nothing after it, under a line of words,
+    // is an item too: markdown lets an empty item go on the paragraph
+    // over it, so the bullet came only with the first word typed after
+    // it, and the space that is to make it one changed nothing.
+    for l in 1..n {
+        if lines[l].kind != LineKind::Text || lines[l].list.is_some() || lines[l - 1].kind != LineKind::Text {
+            continue;
+        }
+        let t = line_text(l);
+        let at = quote_line(t).map_or(0, |(_, at)| at);
+        let Some(item) = list_line(&t[at..]).filter(|i| i.body.trim().is_empty() && i.marker.ends_with(' ')) else { continue };
+        let from = at + item.indent.len();
+        let depth = (indent_columns(&item.indent) / 2).min(lines[l - 1].list_depth);
+        lines[l].list = Some(ListMark { marker: from..from + item.marker.len(), kind: item.kind, depth });
+        lines[l].list_depth = lines[l].list_depth.max(depth + 1);
     }
 
     a.lines = lines;
@@ -1107,6 +1150,24 @@ pub fn visible_part(text: &str, from: usize, to: usize, hidden: &[Range<usize>])
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mark_is_an_item_once_its_space_is_typed() {
+        // The dash alone is the words typed: no bullet, and the line over
+        // it no heading.
+        for text in ["-", "*", "1.", "> -"] {
+            assert!(analyze(text).lines[0].list.is_none(), "{text:?}");
+        }
+        let a = analyze("A\n-");
+        assert_eq!((&a.lines[0].kind, &a.lines[1].kind), (&LineKind::Text, &LineKind::Text));
+        // The space makes it an item, under words too.
+        assert_eq!(analyze("- ").lines[0].list.as_ref().map(|m| m.kind), Some(ListKind::Bullet));
+        assert_eq!(analyze("A\n- ").lines[1].list.as_ref().map(|m| m.kind), Some(ListKind::Bullet));
+        assert_eq!(analyze("1. ").lines[0].list.as_ref().map(|m| m.kind), Some(ListKind::Ordered(1)));
+        assert!(analyze("- a").lines[0].list.is_some());
+        // A rule and a heading's underline of more than one are kept.
+        assert_eq!(analyze("---").lines[0].kind, LineKind::Rule);
+    }
 
     #[test]
     fn a_fenced_block_in_an_item_loses_the_items_indent_and_the_fences() {

@@ -106,9 +106,9 @@ Gemini CLI had an adapter for one commit and lost it: in June 2026 Google closed
 - **Git runs there** (`git::at`): for a folder of the copy every git command is git on the remote in the folder itself, over ssh, with any path of the copy given as an argument made the path there, and `top` made the copy's again. The copy has no repository (a `.git` there is an empty folder, which is how a checkout is known), so status, diffs, marks, commits, branches, fetch and push are all of the remote's, and the copy follows what they do to the files.
 
 
-## Reading a folder for the picker
+## Reading a folder for the opening panel
 
-`browse.rs` reads a folder of any computer for the folder picker (`docs/window.md`, The folder picker): what it holds, folders and files, each with when it was last changed, and the home. This computer's from the disk, following links; a remote's in one ssh round, one `stat -L` for everything in the folder, BSD's form on a Mac and GNU's elsewhere, told apart by whether `stat -f %m /` answers. A folder of more than `MOST` things is cut there. `make_folder` makes a folder there, refusing a name with a slash.
+`browse.rs` reads a folder of any computer for the opening panel (`docs/window.md`, The opening panel): what it holds, folders and files, each with its size and when it was last changed, and the home, in the files panel's order (folders first, then by name as a person reads it, `natural_key`). This computer's from the disk, following links; a remote's in one ssh round, one `stat -L` for everything in the folder, BSD's form on a Mac and GNU's elsewhere, told apart by whether `stat -f %m /` answers.
 
 ## Presence, without hooks
 

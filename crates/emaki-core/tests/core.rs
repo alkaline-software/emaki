@@ -3271,6 +3271,17 @@ fn a_sentence_typed_gets_its_capital() {
     assert_eq!(cap("He said \"stop.\" n"), Some((16, "N".into())));
     assert_eq!(cap("first\nn"), Some((6, "N".into())));
     assert_eq!(cap("first n"), None);
+    // A list item's first word starts a sentence, and so does a quote's.
+    assert_eq!(cap("A list:\n- f"), Some((10, "F".into())));
+    assert_eq!(cap("  * s"), Some((4, "S".into())));
+    assert_eq!(cap("2) s"), Some((3, "S".into())));
+    assert_eq!(cap("- [ ] t"), Some((6, "T".into())));
+    assert_eq!(cap("> - q"), Some((4, "Q".into())));
+    assert_eq!(cap("> q"), Some((2, "Q".into())));
+    assert_eq!(cap("ls -f"), None);
+    assert_eq!(cap("-f"), None);
+    assert_eq!(cap("- [ ]t"), None);
+    assert_eq!(emaki_core::check::capitals("Items:\n- first item\n- Second").len(), 1);
     assert_eq!(cap("Done.n"), None);
     assert_eq!(cap("e.g. n"), None);
     assert_eq!(cap("and so on... n"), None);
@@ -3580,7 +3591,9 @@ fn a_sentence_left_small_is_marked() {
     assert_eq!(found("Use e.g. apples, i.e. fruit... and so on"), vec![]);
     assert_eq!(found("Run `cargo build`. Then `x`."), vec![]);
     assert_eq!(found("```\nlet x = 1;\n```\n"), vec![]);
-    assert_eq!(found("- one\n- two"), vec![]);
+    // A list item's first word starts a sentence, as a line's does.
+    assert_eq!(found("- one\n- Two"), vec![("one".to_string(), vec!["One".to_string()])]);
+    assert_eq!(found("- `one`\n-two"), vec![]);
     // It is a grammar mark with a rule of its own, so Ignore keeps it
     // away, and a command or a path at a line's start is not prose.
     let all = capitals("solved. Now");

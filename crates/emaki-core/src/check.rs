@@ -414,7 +414,7 @@ fn in_code(before: &str) -> bool {
 /// on.
 fn starts_sentence(before: &str) -> bool {
     let head = before.trim_end_matches([' ', '\t']);
-    if head.is_empty() || head.ends_with('\n') {
+    if head.is_empty() || head.ends_with('\n') || only_marks(before.rsplit('\n').next().unwrap_or("")) {
         return true;
     }
     if head.len() == before.len() {
@@ -438,6 +438,43 @@ fn starts_sentence(before: &str) -> bool {
         return false;
     }
     !matches!(stem.as_str(), "etc" | "vs" | "cf" | "eg" | "ie" | "mr" | "mrs" | "ms" | "dr" | "st" | "no" | "approx" | "fig")
+}
+
+/// Whether a line so far is only the marks that start a line of words:
+/// a quote's, a list item's with its space ("- ", "1. ", "- [ ] "), so
+/// what is typed next is the item's first word, a sentence's start.
+fn only_marks(line: &str) -> bool {
+    let mut rest = line.trim_start_matches([' ', '\t']);
+    let mut any = false;
+    while let Some(r) = rest.strip_prefix('>') {
+        rest = r.trim_start_matches([' ', '\t']);
+        any = true;
+    }
+    let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let mark = if rest.starts_with(['-', '*', '+']) {
+        1
+    } else if (1..=9).contains(&digits) && rest[digits..].starts_with(['.', ')']) {
+        digits + 1
+    } else {
+        0
+    };
+    if mark > 0 {
+        let after = &rest[mark..];
+        let spaced = after.trim_start_matches([' ', '\t']);
+        if spaced.len() == after.len() {
+            return false;
+        }
+        rest = spaced;
+        any = true;
+        if let Some(r) = rest.strip_prefix("[ ]").or_else(|| rest.strip_prefix("[x]")).or_else(|| rest.strip_prefix("[X]")) {
+            let spaced = r.trim_start_matches([' ', '\t']);
+            if spaced.len() == r.len() {
+                return false;
+            }
+            rest = spaced;
+        }
+    }
+    any && rest.is_empty()
 }
 
 /// How a grammar mark the person has ignored is kept: the rule and the

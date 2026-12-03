@@ -1,8 +1,8 @@
-//! A computer's folder as the folder picker shows it (Open a Project):
-//! what is in it, folders and files, each with when it was last changed.
-//! This computer's is read from the disk; a remote's over ssh, in one
-//! round. The picker is the same on every computer and every system, so
-//! this is the one way it reads a folder.
+//! A computer's folder as the file panel shows it (Open a Project,
+//! Attach): what is in it, folders and files, each with its size and
+//! when it was last changed. This computer's is read from the disk; a
+//! remote's over ssh, in one round. The panel is the same on every
+//! computer and every system, so this is the one way it reads a folder.
 
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -15,6 +15,8 @@ pub struct Entry {
     pub dir: bool,
     /// When it was last changed, in seconds since 1970; none unknown.
     pub modified: Option<i64>,
+    /// How many bytes a file holds; none for a folder, or unknown.
+    pub size: Option<u64>,
 }
 
 /// A folder read: where it is (as the computer names it, `~` gone), the
@@ -75,25 +77,25 @@ fn list_here(path: &str) -> Result<Listing, String> {
         let name = e.file_name().to_string_lossy().to_string();
         // A link is what it points at; one pointing at nothing is a file.
         let meta = std::fs::metadata(e.path()).or_else(|_| e.metadata());
-        let (dir, modified) = match &meta {
-            Ok(m) => (m.is_dir(), m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64)),
-            Err(_) => (false, None),
+        let (dir, modified, size) = match &meta {
+            Ok(m) => (m.is_dir(), m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64), (!m.is_dir()).then(|| m.len())),
+            Err(_) => (false, None, None),
         };
-        entries.push(Entry { name, dir, modified });
+        entries.push(Entry { name, dir, modified, size });
     }
     sort(&mut entries);
     Ok(Listing { path: at, home, entries })
 }
 
 /// The script that reads a remote's folder: where it is, the home, then
-/// a line a thing in it, `kind|seconds|name`, by one `stat` for all,
+/// a line a thing in it, `kind|seconds|bytes|name`, by one `stat` for all,
 /// BSD's on a Mac and GNU's elsewhere.
 fn script(path: &str) -> String {
     let at = if path.is_empty() || path == "~" { "\"$HOME\"".to_string() } else { remote::sh_quote(path) };
     format!(
         "cd {at} || exit 3; pwd; printf '%s\\n' \"$HOME\"; \
-         if stat -f %m / >/dev/null 2>&1; then stat -L -f '%HT|%m|%N' -- * .[!.]* ..?* 2>/dev/null; \
-         else stat -L -c '%F|%Y|%n' -- * .[!.]* ..?* 2>/dev/null; fi; true"
+         if stat -f %m / >/dev/null 2>&1; then stat -L -f '%HT|%m|%z|%N' -- * .[!.]* ..?* 2>/dev/null; \
+         else stat -L -c '%F|%Y|%s|%n' -- * .[!.]* ..?* 2>/dev/null; fi; true"
     )
 }
 
@@ -104,9 +106,10 @@ fn parse(out: &str) -> Listing {
     let home = lines.next().unwrap_or("").to_string();
     let mut entries: Vec<Entry> = lines
         .filter_map(|l| {
-            let mut parts = l.splitn(3, '|');
-            let (kind, secs, name) = (parts.next()?, parts.next()?, parts.next()?);
-            (!name.is_empty()).then(|| Entry { name: name.to_string(), dir: kind.to_lowercase().starts_with("directory"), modified: secs.trim().parse().ok() })
+            let mut parts = l.splitn(4, '|');
+            let (kind, secs, bytes, name) = (parts.next()?, parts.next()?, parts.next()?, parts.next()?);
+            let dir = kind.to_lowercase().starts_with("directory");
+            (!name.is_empty()).then(|| Entry { name: name.to_string(), dir, modified: secs.trim().parse().ok(), size: if dir { None } else { bytes.trim().parse().ok() } })
         })
         .take(MOST)
         .collect();
@@ -120,10 +123,35 @@ fn list_there(id: &str, path: &str) -> Result<Listing, String> {
     Ok(parse(&out))
 }
 
-/// By name as a person reads it, the case aside, as a file browser has
-/// them.
+/// In the files panel's order: the folders first, then the files, each
+/// by name as a person reads it (`natural_key`).
 fn sort(entries: &mut [Entry]) {
-    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()).then_with(|| a.name.cmp(&b.name)));
+    entries.sort_by_cached_key(|e| (!e.dir, natural_key(&e.name), e.name.clone()));
+}
+
+/// A name in pieces that order as a person reads it, the case aside: a
+/// run of digits by its number, so "file-2" is before "file-10", and a
+/// number before letters, as a Mac's Finder orders them. The files panel
+/// and the file panel both sort by it.
+pub fn natural_key(name: &str) -> Vec<(bool, u64, String)> {
+    let mut out: Vec<(bool, u64, String)> = Vec::new();
+    for c in name.chars() {
+        let digit = c.is_ascii_digit();
+        match out.last_mut() {
+            Some(last) if last.0 != digit => {}
+            Some(last) => {
+                if digit {
+                    last.1 = last.1.saturating_mul(10).saturating_add(c.to_digit(10).unwrap_or(0) as u64);
+                } else {
+                    last.2.extend(c.to_lowercase());
+                }
+                continue;
+            }
+            None => {}
+        }
+        out.push(if digit { (false, c.to_digit(10).unwrap_or(0) as u64, String::new()) } else { (true, 0, c.to_lowercase().collect()) });
+    }
+    out
 }
 
 #[cfg(test)]
@@ -132,12 +160,20 @@ mod tests {
 
     #[test]
     fn a_remotes_folder_is_read_from_what_stat_prints() {
-        let out = "/Users/me/code\n/Users/me\nDirectory|1700000000|emaki\nRegular File|1700000100|notes.md\ndirectory|1700000200|.git\nregular empty file|5|a|b\n";
+        let out = "/Users/me/code\n/Users/me\nDirectory|1700000000|96|emaki\nRegular File|1700000100|2048|notes.md\ndirectory|1700000200|64|.git\nregular empty file|5|0|a|b\n";
         let l = parse(out);
         assert_eq!((l.path.as_str(), l.home.as_str()), ("/Users/me/code", "/Users/me"));
         let names: Vec<(&str, bool)> = l.entries.iter().map(|e| (e.name.as_str(), e.dir)).collect();
-        assert_eq!(names, vec![(".git", true), ("a|b", false), ("emaki", true), ("notes.md", false)]);
-        assert_eq!(l.entries[2].modified, Some(1_700_000_000));
+        assert_eq!(names, vec![(".git", true), ("emaki", true), ("a|b", false), ("notes.md", false)]);
+        assert_eq!(l.entries[1].modified, Some(1_700_000_000));
+        assert_eq!((l.entries[1].size, l.entries[3].size), (None, Some(2048)));
+    }
+
+    #[test]
+    fn names_order_as_a_person_reads_them() {
+        let mut names = vec!["file-10.txt", "File-2.txt", "file-1.txt", "2024", "alpha", "file-02b"];
+        names.sort_by_cached_key(|n| (natural_key(n), n.to_string()));
+        assert_eq!(names, vec!["2024", "alpha", "file-1.txt", "File-2.txt", "file-02b", "file-10.txt"]);
     }
 
     #[test]
@@ -152,8 +188,9 @@ mod tests {
         assert!(make_folder(None, &at, "a/b").is_err());
         let l = list(None, &at).unwrap();
         let names: Vec<(&str, bool)> = l.entries.iter().map(|e| (e.name.as_str(), e.dir)).collect();
-        assert_eq!(names, vec![("alpha.txt", false), ("Beta", true), ("gamma", true)]);
+        assert_eq!(names, vec![("Beta", true), ("gamma", true), ("alpha.txt", false)]);
         assert!(l.entries.iter().all(|e| e.modified.is_some()));
+        assert_eq!(l.entries[2].size, Some(1));
         assert_eq!(parent(&made).as_deref(), Some(at.as_str()));
         let _ = std::fs::remove_dir_all(&dir);
     }

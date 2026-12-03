@@ -10250,15 +10250,6 @@
     "de": "Änderungsdatum",
     "es": "Fecha de modificación"
   },
-  "Computers": {
-    "zh-Hans": "电脑",
-    "zh-Hant": "電腦",
-    "ja": "コンピュータ",
-    "ko": "컴퓨터",
-    "fr": "Ordinateurs",
-    "de": "Computer",
-    "es": "Ordenadores"
-  },
   "Places": {
     "zh-Hans": "位置",
     "zh-Hant": "位置",
@@ -10285,5 +10276,104 @@
     "fr": "Suivant",
     "de": "Vorwärts",
     "es": "Adelante"
+  },
+  "Desktop": {
+    "zh-Hans": "桌面",
+    "zh-Hant": "桌面",
+    "ja": "デスクトップ",
+    "ko": "데스크탑",
+    "fr": "Bureau",
+    "de": "Schreibtisch",
+    "es": "Escritorio"
+  },
+  "Documents": {
+    "zh-Hans": "文稿",
+    "zh-Hant": "文件",
+    "ja": "書類",
+    "ko": "문서",
+    "fr": "Documents",
+    "de": "Dokumente",
+    "es": "Documentos"
+  },
+  "Downloads": {
+    "zh-Hans": "下载",
+    "zh-Hant": "下載",
+    "ja": "ダウンロード",
+    "ko": "다운로드",
+    "fr": "Téléchargements",
+    "de": "Downloads",
+    "es": "Descargas"
+  },
+  "Movies": {
+    "zh-Hans": "影片",
+    "zh-Hant": "影片",
+    "ja": "ムービー",
+    "ko": "동영상",
+    "fr": "Vidéos",
+    "de": "Filme",
+    "es": "Películas"
+  },
+  "Music": {
+    "zh-Hans": "音乐",
+    "zh-Hant": "音樂",
+    "ja": "ミュージック",
+    "ko": "음악",
+    "fr": "Musique",
+    "de": "Musik",
+    "es": "Música"
+  },
+  "Pictures": {
+    "zh-Hans": "图片",
+    "zh-Hant": "圖片",
+    "ja": "ピクチャ",
+    "ko": "사진",
+    "fr": "Images",
+    "de": "Bilder",
+    "es": "Imágenes"
+  },
+  "Public": {
+    "zh-Hans": "公共",
+    "zh-Hant": "公共",
+    "ja": "パブリック",
+    "ko": "공개",
+    "fr": "Public",
+    "de": "Öffentlich",
+    "es": "Público"
+  },
+  "Applications": {
+    "zh-Hans": "应用程序",
+    "zh-Hant": "應用程式",
+    "ja": "アプリケーション",
+    "ko": "응용 프로그램",
+    "fr": "Applications",
+    "de": "Programme",
+    "es": "Aplicaciones"
+  },
+  "Library": {
+    "zh-Hans": "资源库",
+    "zh-Hant": "資源庫",
+    "ja": "ライブラリ",
+    "ko": "라이브러리",
+    "fr": "Bibliothèque",
+    "de": "Library",
+    "es": "Librería"
+  },
+  "Add to Places": {
+    "zh-Hans": "添加到位置",
+    "zh-Hant": "加入位置",
+    "ja": "場所に追加",
+    "ko": "위치에 추가",
+    "fr": "Ajouter aux emplacements",
+    "de": "Zu Orten hinzufügen",
+    "es": "Añadir a ubicaciones"
+  },
+  "Remove from Places": {
+    "zh-Hans": "从位置中移除",
+    "zh-Hant": "從位置中移除",
+    "ja": "場所から削除",
+    "ko": "위치에서 제거",
+    "fr": "Retirer des emplacements",
+    "de": "Aus Orten entfernen",
+    "es": "Quitar de ubicaciones"
   }
 }

@@ -75,6 +75,18 @@ pub struct UiState {
     /// The projects put out of the sidebar's list, under "Hidden" at
     /// its foot.
     pub hidden: Vec<String>,
+    /// The file panel's Places as the person made them, a computer's
+    /// under its id ("" for this one); a computer absent has its own.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub panel_places: std::collections::BTreeMap<String, Vec<String>>,
+    /// The file panel's columns as dragged: Name (none fits it to the
+    /// names), Size and Date Modified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel_cols: Option<(Option<f32>, f32, f32)>,
+    /// The computer the sidebar shows, a saved device's id; none for
+    /// this one. A launch opens on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub side_place: Option<String>,
 }
 
 fn file() -> std::path::PathBuf {
