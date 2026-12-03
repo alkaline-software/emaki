@@ -1,9 +1,11 @@
 #!/usr/bin/env Rscript
-# From a session on a remote computer (Connected Devices): build and
-# relaunch the dev build on the person's computer, keeping their checkout
-# of this repository in step with this one (AGENTS.md, Running it).
+# From a session on a remote computer (Connected Devices): build the dev
+# build here, where the computing power is, and relaunch it on the
+# person's computer, keeping their checkout of this repository in step
+# with this one (AGENTS.md, Running it). Nothing is compiled there: the
+# person's computer may be a small one.
 #
-#   Rscript scripts/remote-build.R            send the changes here, build there, relaunch there
+#   Rscript scripts/remote-build.R            send the changes there, build here, send the app, relaunch there
 #   Rscript scripts/remote-build.R --send     send them only
 #   Rscript scripts/remote-build.R --commit   after a commit here: the commit there too
 #   Rscript scripts/remote-build.R --folder   build in a folder of its own there, never in the checkout
@@ -259,22 +261,20 @@ if (has("--send")) quit(status = 0)
 
 # ------------------------------------------------------------- build, relaunch
 
-log <- "/tmp/emaki-remote-build.log"
-r <- there(paste0(
-  "cd \"$HOME\"/", q(dir), " || exit 9\n",
-  "rm -f ", log, "\n",
-  "nohup sh -c 'PATH=\"$HOME/.cargo/bin:$PATH\" cargo build -p emaki-app > ", log, " 2>&1; echo \"exit $?\" >> ", log, "' >/dev/null 2>&1 &"
-))
-if (r$code != 0L) fail("could not start the build there")
-said <- character()
-for (i in 1:360) {
-  Sys.sleep(5)
-  r <- there(paste0("tail -n 3 ", log, " 2>/dev/null"))
-  said <- r$out
-  if (any(grepl("^exit ", said))) break
-}
-if (!any(said == "exit 0")) fail("the build there did not finish: ", paste(said, collapse = " "))
-say(grep("Finished", said, value = TRUE)[1])
+# Built here without its debugging information, in a folder of its own
+# so the build here keeps its cache: with it the program is 340 MB, and
+# it crosses the network at every build.
+b <- run("cargo", c("build", "--manifest-path", q(file.path(root, "Cargo.toml")), "-p", "emaki-app", "--target-dir", q(file.path(root, "target/air")), "--config", "profile.dev.debug=0"))
+if (b$code != 0L) fail("the build here failed:\n", paste(tail(b$out, 20), collapse = "\n"))
+say(grep("Finished", b$out, value = TRUE)[1])
+bin <- file.path(root, "target/air/debug/Emaki")
+r <- there(paste0("mkdir -p \"$HOME\"/", q(dir), "/target/debug"))
+if (r$code != 0L) fail("could not make the build's folder there")
+# Written beside the one there and moved in, and only what changed sent
+# (rsync's own way, checked by its sums), compressed.
+r <- run("rsync", c("-z", "--partial", "-e", q(paste("ssh", paste(ssh_opts, collapse = " "))), q(bin), q(paste0(host, ":", dir, "/target/debug/Emaki"))))
+if (r$code != 0L) fail("the app did not arrive there: ", paste(tail(r$out, 3), collapse = " "), ". Run it again.")
+say("The app is there.")
 # The relaunch there waits for this turn to end, as it does here, on the
 # copy of this session's record that the window there keeps
 # (`~/.emaki/remote/<id>/.claude/sessions/<pid>.json`): without it the

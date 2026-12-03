@@ -20,7 +20,7 @@
 //! (`agent_command`): the same child on the same stdin and stdout as one
 //! started here.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -1404,6 +1404,22 @@ pub fn folder_on_remote(folder: &str) -> Result<bool, String> {
     Ok(out.trim() == "yes")
 }
 
+/// Which of these folders of one remote (`ssh://<id>/<path>`) are not
+/// there now, asked of it in one look: the window names a remote's
+/// projects as it names this computer's, a folder that is gone giving
+/// its name to the one that is there.
+pub fn gone_folders(id: &str, folders: &std::collections::BTreeSet<String>) -> Result<HashSet<String>, String> {
+    let d = find(id).ok_or_else(|| format!("{id} is not one of the devices in Settings, Connected Devices"))?;
+    let asked: Vec<(&String, &str)> = folders.iter().filter_map(|f| split(f).filter(|(of, p)| *of == id && !p.is_empty()).map(|(_, p)| (f, p))).collect();
+    if asked.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let script: String = asked.iter().map(|(_, p)| format!("[ -d {q} ] || printf '%s\\n' {q}\n", q = sh_quote(p))).collect();
+    let said = run(&d, &format!("{script}true"), Duration::from_secs(15))?;
+    let missing: HashSet<&str> = said.lines().collect();
+    Ok(asked.into_iter().filter(|(_, p)| missing.contains(p)).map(|(f, _)| f.clone()).collect())
+}
+
 /// The folders in a remote's folder, for choosing one to start in: their
 /// names, hidden ones left out, sorted. `~` and an empty path are home.
 pub fn list_folders(remote: &str, path: &str) -> Result<(String, Vec<String>), String> {
@@ -1622,6 +1638,22 @@ struct Want {
     check: u64,
 }
 
+/// What a transcript is asked for: all it has when it is read, past the
+/// size it had when it was looked at (`Want::asked`).
+const TO_END: u64 = 1 << 40;
+
+impl Want {
+    /// How many bytes from `from` are asked for. A transcript is read to
+    /// its end as it is then, after the records of the same fetch: the
+    /// rows copied are never older than the record that says the turn
+    /// is over. Read to the size it had a second before, the record came
+    /// newer than the rows, and the window took a turn whose last rows
+    /// had not come yet for one stopped, and put the message back.
+    fn asked(&self) -> u64 {
+        if self.stat.path.ends_with(".jsonl") { TO_END } else { self.stat.size - self.from }
+    }
+}
+
 /// The bytes to ask for each file that changed: what was added to one
 /// that grew, all of one that shrank or that is not a transcript.
 fn wants(dir: &Path, there: &[Stat]) -> Vec<Want> {
@@ -1644,9 +1676,14 @@ fn wants(dir: &Path, there: &[Stat]) -> Vec<Want> {
             // A transcript is written at its end: what was added is
             // asked for, with a little before it to check the copy
             // still begins as the file does.
-            if s.path.ends_with(".jsonl") && len > 0 && s.size > len {
-                let check = len.min(256);
-                return Some(Want { stat: s.clone(), from: len - check, check });
+            // The copy may be longer than the size looked at, read to
+            // the end after the look (`Want::asked`): then the bytes
+            // before that size are the check, and what the copy has past
+            // them is checked too (`take_one`), not taken whole again.
+            if s.path.ends_with(".jsonl") && len > 0 {
+                let at = len.min(s.size);
+                let check = at.min(256);
+                return Some(Want { stat: s.clone(), from: at - check, check });
             }
             Some(Want { stat: s.clone(), from: 0, check: 0 })
         })
@@ -1681,7 +1718,7 @@ done
 
 /// Copy what is asked for. Files whose copy no longer begins as they do
 /// are named, to be copied whole.
-fn fetch(d: &Remote, dir: &Path, wants: &[Want]) -> Result<Vec<Stat>, String> {
+fn fetch(d: &Remote, dir: &Path, wants: &[Want], records: &mut Vec<(String, Vec<u8>)>) -> Result<Vec<Stat>, String> {
     if wants.is_empty() {
         return Ok(Vec::new());
     }
@@ -1689,7 +1726,7 @@ fn fetch(d: &Remote, dir: &Path, wants: &[Want]) -> Result<Vec<Stat>, String> {
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn().map_err(|e| format!("could not start ssh: {e}"))?;
     let mut stdin = child.stdin.take().ok_or("no stdin")?;
-    let asks: String = wants.iter().map(|w| format!("{} {} {}\n", w.from, w.stat.size - w.from, w.stat.path)).collect();
+    let asks: String = wants.iter().map(|w| format!("{} {} {}\n", w.from, w.asked(), w.stat.path)).collect();
     let writer = std::thread::spawn(move || {
         let _ = stdin.write_all(asks.as_bytes());
     });
@@ -1697,7 +1734,7 @@ fn fetch(d: &Remote, dir: &Path, wants: &[Want]) -> Result<Vec<Stat>, String> {
     let mut again = Vec::new();
     let mut result = Ok(());
     for w in wants {
-        if let Err(e) = take_one(&mut out, dir, w, &mut again) {
+        if let Err(e) = take_one(&mut out, dir, w, &mut again, records) {
             result = Err(e);
             break;
         }
@@ -1719,14 +1756,16 @@ fn fetch(d: &Remote, dir: &Path, wants: &[Want]) -> Result<Vec<Stat>, String> {
 }
 
 /// One file's answer, into its copy: written whole beside it and moved
-/// in when asked for whole, else checked and added to its end.
-fn take_one(out: &mut impl BufRead, dir: &Path, w: &Want, again: &mut Vec<Stat>) -> Result<(), String> {
+/// in when asked for whole, else checked and added to its end. A record
+/// of the registry is handed back in `records`, to be written once the
+/// transcripts it speaks of are (`bring`).
+fn take_one(out: &mut impl BufRead, dir: &Path, w: &Want, again: &mut Vec<Stat>, records: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     let mut head = String::new();
     out.read_line(&mut head).map_err(|e| e.to_string())?;
     let mut it = head.trim_end_matches('\n').splitn(3, ' ');
     let (from, len, path) = (it.next().and_then(|s| s.parse::<u64>().ok()), it.next().and_then(|s| s.parse::<u64>().ok()), it.next().unwrap_or(""));
     let want = w.stat.size - w.from;
-    let Some(len) = len.filter(|n| *n <= want) else { return Err("the remote computer's answer was not what was asked".into()) };
+    let Some(len) = len.filter(|n| *n <= w.asked()) else { return Err("the remote computer's answer was not what was asked".into()) };
     if from != Some(w.from) || path != w.stat.path {
         return Err("the remote computer's answer was not what was asked".into());
     }
@@ -1743,11 +1782,7 @@ fn take_one(out: &mut impl BufRead, dir: &Path, w: &Want, again: &mut Vec<Stat>)
     // way does not, and a broken record would read as its process gone.
     if is_record(path) {
         if len > 0 && len < want && serde_json::from_slice::<serde_json::Value>(&bytes).is_ok() {
-            let local = dir.join(path);
-            if let Some(parent) = local.parent() {
-                std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-            }
-            paths::write_atomic(&local, &bytes).map_err(|e| e.to_string())?;
+            records.push((path.to_string(), bytes));
         }
         return Ok(());
     }
@@ -1758,7 +1793,9 @@ fn take_one(out: &mut impl BufRead, dir: &Path, w: &Want, again: &mut Vec<Stat>)
     if let Some(parent) = local.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    if w.from == 0 {
+    // Whole when asked for whole; one checked from its first byte (a
+    // short copy, `wants`) is added to as any other.
+    if w.check == 0 {
         paths::write_atomic(&local, &bytes).map_err(|e| e.to_string())?;
     } else {
         // The copy must hold what was fetched as far as both reach. It may
@@ -1795,6 +1832,10 @@ fn take_one(out: &mut impl BufRead, dir: &Path, w: &Want, again: &mut Vec<Stat>)
 fn bring(d: &Remote, files: &[Stat], progress: &dyn Fn(u64, u64)) -> Result<(), String> {
     let dir = mirror_dir(&d.id);
     let mut todo = wants(&dir, files);
+    // The records first, so the remote reads each before the transcripts
+    // after it (`Want::asked`), and written last, once those are in.
+    todo.sort_by_key(|w| !is_record(&w.stat.path));
+    let mut records: Vec<(String, Vec<u8>)> = Vec::new();
     let total: u64 = todo.iter().map(|w| w.stat.size - w.from).sum();
     let mut done = 0u64;
     let mut rounds = 0;
@@ -1803,9 +1844,9 @@ fn bring(d: &Remote, files: &[Stat], progress: &dyn Fn(u64, u64)) -> Result<(), 
         let mut again = Vec::new();
         let mut batch: Vec<Want> = Vec::new();
         let mut size = 0u64;
-        let flush = |batch: &mut Vec<Want>, again: &mut Vec<Stat>, done: &mut u64| -> Result<(), String> {
+        let flush = |batch: &mut Vec<Want>, again: &mut Vec<Stat>, done: &mut u64, records: &mut Vec<(String, Vec<u8>)>| -> Result<(), String> {
             let n: u64 = batch.iter().map(|w| w.stat.size - w.from).sum();
-            again.extend(fetch(d, &dir, batch)?);
+            again.extend(fetch(d, &dir, batch, records)?);
             *done += n;
             progress(*done, total);
             batch.clear();
@@ -1815,12 +1856,21 @@ fn bring(d: &Remote, files: &[Stat], progress: &dyn Fn(u64, u64)) -> Result<(), 
             size += w.stat.size - w.from;
             batch.push(w);
             if size > (48 << 20) || batch.len() >= 400 {
-                flush(&mut batch, &mut again, &mut done)?;
+                flush(&mut batch, &mut again, &mut done, &mut records)?;
                 size = 0;
             }
         }
-        flush(&mut batch, &mut again, &mut done)?;
+        flush(&mut batch, &mut again, &mut done, &mut records)?;
         todo = again.into_iter().map(|stat| Want { stat, from: 0, check: 0 }).collect();
+    }
+    // A copy that failed part way writes none: the link starts again and
+    // its catch-up brings every record anew.
+    for (path, bytes) in records {
+        let local = dir.join(&path);
+        if let Some(parent) = local.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        paths::write_atomic(&local, &bytes).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -2116,7 +2166,9 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("p")).unwrap();
         let there = "row one\nrow two\nrow three\n";
         let answer = |w: &Want| {
-            let bytes = &there.as_bytes()[w.from as usize..w.stat.size as usize];
+            // As the remote reads it: a transcript to its end.
+            let end = if w.asked() == TO_END { there.len() } else { w.stat.size as usize };
+            let bytes = &there.as_bytes()[w.from as usize..end];
             let mut out = format!("{} {} {}\n", w.from, bytes.len(), path).into_bytes();
             out.extend_from_slice(bytes);
             out.extend_from_slice(TRAILER);
@@ -2128,7 +2180,7 @@ mod tests {
             // Asked for from the end of "row one\n", checking its last bytes.
             let w = Want { stat, from: 4, check: 4 };
             let mut again = Vec::new();
-            take_one(&mut std::io::Cursor::new(answer(&w)), dir.path(), &w, &mut again).unwrap();
+            take_one(&mut std::io::Cursor::new(answer(&w)), dir.path(), &w, &mut again, &mut Vec::new()).unwrap();
             (std::fs::read_to_string(dir.path().join(path)).unwrap(), again.len())
         };
         // As it was asked for: what was added goes on its end.
@@ -2137,6 +2189,17 @@ mod tests {
         assert_eq!(take("row one\nrow two\n"), (there.to_string(), 0));
         // It added all of it: nothing goes on, and nothing is fetched again.
         assert_eq!(take(there), (there.to_string(), 0));
+        // Read to its end after the look, the copy is longer than the size
+        // looked at: what it has is checked, and nothing is taken again.
+        let ahead = |copy: &str, looked: usize| {
+            std::fs::write(dir.path().join(path), copy).unwrap();
+            let w = wants(dir.path(), &[Stat { path: path.into(), size: looked as u64, mtime: 0 }]).remove(0);
+            let mut again = Vec::new();
+            take_one(&mut std::io::Cursor::new(answer(&w)), dir.path(), &w, &mut again, &mut Vec::new()).unwrap();
+            (std::fs::read_to_string(dir.path().join(path)).unwrap(), again.len())
+        };
+        assert_eq!(ahead(there, "row one\n".len()), (there.to_string(), 0));
+        assert_eq!(ahead("row one\nrow two\n", "row one\n".len()), (there.to_string(), 0));
         // A copy that is not the file's beginning is taken whole again.
         assert_eq!(take("row one\nrow 2!!\n").1, 1);
     }

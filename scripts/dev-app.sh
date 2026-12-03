@@ -17,12 +17,17 @@
 # target/debug itself the bundle was indexed, and Launchpad and Spotlight
 # listed a second Emaki beside the installed one.
 #
-# The bundle is signed with a signing identity of the developer's when the
-# keychain has one (EMAKI_SIGN_IDENTITY, else the first "Developer ID
-# Application"). macOS keeps what an app was allowed (the Documents
-# folder, the Desktop) by who signed it; a build signed by nobody is a new
-# app each time it is built, and the system asks again at every launch
-# after a build. With no identity it is signed by nobody and does ask.
+# The bundle is signed by the dev build's own signer, "Emaki Dev": a
+# certificate made here the first time, in a keychain of its own
+# (~/Library/Keychains/emaki-dev.keychain-db) that this script unlocks
+# with the password kept beside it. macOS keeps what an app was allowed
+# (the Documents folder, the Desktop) by who signed it, and a build
+# signed by nobody is a new app each time it is built, asked again at
+# every launch after a build. The developer's own identity is in the
+# login keychain, which the system keeps locked to anything started over
+# ssh, as a build sent from a remote computer is (scripts/remote-build.R):
+# signed there, it fell back to nobody. EMAKI_SIGN_IDENTITY names another
+# identity in the login keychain to sign with instead.
 # The executable is a copy, since signing writes into the file.
 #
 # Elsewhere the build is simply run.
@@ -59,8 +64,48 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-identity="${EMAKI_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null | sed -n 's/.*"\(Developer ID Application: [^"]*\)".*/\1/p' | head -1)}"
-codesign --force --sign "${identity:--}" "$app" >/dev/null 2>&1 || codesign --force --sign - "$app" >/dev/null 2>&1
+kc="$HOME/Library/Keychains/emaki-dev.keychain-db"
+pwf="$HOME/Library/Keychains/emaki-dev.password"
+signer="Emaki Dev"
+if [ -z "$EMAKI_SIGN_IDENTITY" ] && { [ ! -f "$kc" ] || [ ! -s "$pwf" ]; }; then
+    # Made once: a self-signed certificate for signing code, by the
+    # system's own openssl, whose bundle `security` reads (Homebrew's
+    # writes one it cannot).
+    t=$(mktemp -d)
+    cat > "$t/req.cnf" <<CNF
+[req]
+distinguished_name = dn
+x509_extensions = ext
+prompt = no
+[dn]
+CN = $signer
+[ext]
+basicConstraints = critical,CA:false
+keyUsage = critical,digitalSignature
+extendedKeyUsage = critical,codeSigning
+CNF
+    [ -f "$kc" ] && security delete-keychain "$kc" 2>/dev/null
+    pw=$(/usr/bin/openssl rand -hex 24)
+    if /usr/bin/openssl req -x509 -newkey rsa:2048 -nodes -days 7300 -keyout "$t/key.pem" -out "$t/cert.pem" -config "$t/req.cnf" >/dev/null 2>&1 &&
+        /usr/bin/openssl pkcs12 -export -inkey "$t/key.pem" -in "$t/cert.pem" -out "$t/id.p12" -passout pass:emaki >/dev/null 2>&1 &&
+        security create-keychain -p "$pw" "$kc" &&
+        security set-keychain-settings "$kc" &&
+        security unlock-keychain -p "$pw" "$kc" &&
+        security import "$t/id.p12" -k "$kc" -P emaki -T /usr/bin/codesign >/dev/null &&
+        security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$pw" "$kc" >/dev/null 2>&1; then
+        (umask 077; printf '%s' "$pw" > "$pwf")
+    else
+        echo "could not make the dev build's signer: it is signed by nobody" >&2
+    fi
+    rm -rf "$t"
+fi
+if [ -n "$EMAKI_SIGN_IDENTITY" ]; then
+    codesign --force --sign "$EMAKI_SIGN_IDENTITY" "$app" >/dev/null 2>&1
+elif [ -s "$pwf" ] && security unlock-keychain -p "$(cat "$pwf")" "$kc" 2>/dev/null; then
+    codesign --force --keychain "$kc" --sign "$signer" "$app" >/dev/null 2>&1
+else
+    false
+fi || codesign --force --sign - "$app" >/dev/null 2>&1
 
 # `open` hands the app the opener's environment, so the opener's is made
 # the one the Dock would give: no shell's PATH, no terminal's marks, the

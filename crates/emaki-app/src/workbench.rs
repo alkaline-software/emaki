@@ -1486,7 +1486,7 @@ pub struct Workbench {
     /// Which of the sessions page's sections show what they hold:
     /// Projects, Archived, Temporary, Trash. Projects is open at launch,
     /// the others shut.
-    page_open: [bool; 4],
+    page_open: [bool; 5],
     /// The line of the sessions page under the pointer, a heading or a
     /// row, whose plate fades in (`soft_plate`).
     page_row_hover: Option<String>,
@@ -2225,6 +2225,8 @@ pub struct Workbench {
     /// Whether "Temporary" shows its projects. Neither section is
     /// remembered open: both are shut at every launch.
     temp_open: bool,
+    /// Whether "Old" shows its projects: those whose folders are gone.
+    old_open: bool,
     /// The sessions deleted and not yet gone for good, as the trash's
     /// file has them (`emaki_core::trash`); those of them the index has,
     /// the last deleted first, kept out of `refs` and every list but the
@@ -4511,7 +4513,7 @@ impl Workbench {
             refs: Vec::new(),
             scope: Scope::All,
             sessions_open: HashSet::new(),
-            page_open: [true, false, false, false],
+            page_open: [true, false, false, false, false],
             page_row_hover: None,
             sessions_anim: None,
             sessions_goto: None,
@@ -5080,6 +5082,7 @@ impl Workbench {
             side_tall: std::cell::RefCell::new(HashMap::new()),
             archived_open: false,
             temp_open: false,
+            old_open: false,
             trash: emaki_core::trash::load(),
             trashed: Vec::new(),
             trash_open: false,
@@ -6536,15 +6539,16 @@ impl Workbench {
             Some("projects:open") => self.projects_do(ProjectsDo::Open, self.side_marked.clone(), cx),
             Some("projects:hide") => self.projects_do(ProjectsDo::Hide, self.side_marked.clone(), cx),
             Some("projects:show") => self.projects_do(ProjectsDo::Show, self.side_marked.clone(), cx),
-            Some("hidden") => self.toggle_section(2, cx),
-            Some("temporary") => self.toggle_section(1, cx),
+            Some("hidden") => self.toggle_section(3, cx),
+            Some("temporary") => self.toggle_section(2, cx),
+            Some("old") => self.toggle_section(1, cx),
             Some("archived") => self.toggle_section(0, cx),
-            Some("trash") => self.toggle_section(3, cx),
+            Some("trash") => self.toggle_section(4, cx),
             Some("collapseall") => self.collapse_all(cx),
             // A click on a section's heading on the sessions page:
-            // `pagesection:<0-3>`, Projects, Archived, Temporary, Trash.
+            // `pagesection:<0-4>`, Projects, Archived, Old, Temporary, Trash.
             Some(t) if t.starts_with("pagesection:") => {
-                if let Some(n) = t["pagesection:".len()..].parse::<usize>().ok().filter(|n| *n < 4) {
+                if let Some(n) = t["pagesection:".len()..].parse::<usize>().ok().filter(|n| *n < 5) {
                     self.page_open[n] = !self.page_open[n];
                     cx.notify();
                 }
@@ -7395,9 +7399,12 @@ impl Workbench {
         if let Some(p) = &folder {
             self.sessions_open.insert(p.clone());
             // The section the project stands in opens to it.
+            let list: Vec<SessionRef> = self.refs.iter().filter(|r| r.project() == *p).cloned().collect();
             let section = if is_archived_entry(p) {
                 1
-            } else if is_temp_list(&self.refs.iter().filter(|r| r.project() == *p).cloned().collect::<Vec<_>>()) {
+            } else if is_temp_list(&list) {
+                3
+            } else if self.is_old_list(&list) {
                 2
             } else {
                 0
@@ -12382,16 +12389,20 @@ impl Workbench {
         // A project every session of which was run in a temporary
         // folder: a scratch run, with a folder nobody can go back to.
         let temp: HashSet<String> = folders.iter().filter(|(p, list)| !is_archived_entry(p) && is_temp_list(list)).map(|(p, _)| p.clone()).collect();
-        let (shown, pinned_n, archived_n, temp_n, hidden_n) = self.side_order(&names, &temp);
+        // A project whose folder is gone, here or on its computer: what
+        // nobody goes back to either, put away as the temporary are.
+        let old: HashSet<String> = folders.iter().filter(|(p, list)| !is_archived_entry(p) && !temp.contains(p) && self.is_old_list(list)).map(|(p, _)| p.clone()).collect();
+        let (shown, pinned_n, archived_n, old_n, temp_n, hidden_n) = self.side_order(&names, &temp, &old);
         let mut by_name: HashMap<String, Vec<SessionRef>> = folders.into_iter().collect();
         let folders: Vec<(String, Vec<SessionRef>)> = shown.into_iter().filter_map(|p| by_name.remove(&p).map(|list| (p, list))).collect();
-        // The archived, the temporary and the hidden projects are blocks
-        // of their own at the list's foot, in that order, each under a
-        // heading that opens and closes it: sections 0, 1 and 2 here.
+        // The archived, the old, the temporary and the hidden projects are
+        // blocks of their own at the list's foot, in that order, each
+        // opened and shut by its button: sections 0 to 3 here.
         let hidden_from = folders.len() - hidden_n;
         let temp_from = hidden_from - temp_n;
-        let archived_from = temp_from - archived_n;
-        let section_of = |at: usize| if at >= hidden_from { Some(2) } else if at >= temp_from { Some(1) } else if at >= archived_from { Some(0) } else { None };
+        let old_from = temp_from - old_n;
+        let archived_from = old_from - archived_n;
+        let section_of = |at: usize| if at >= hidden_from { Some(3) } else if at >= temp_from { Some(2) } else if at >= old_from { Some(1) } else if at >= archived_from { Some(0) } else { None };
         self.side_rows_at.borrow_mut().clear();
         self.side_sess_at.borrow_mut().clear();
         self.side_sess_drawn.borrow_mut().clear();
@@ -12409,11 +12420,16 @@ impl Workbench {
                 (self.side_marked.contains(p), list, unfolded)
             })
             .collect();
-        let section_open = [self.archived_open, self.temp_open, self.hidden_open];
-        let section_moving = [self.presence("side-archived", self.archived_open, cx), self.presence("side-temp", self.temp_open, cx), self.presence("side-hidden", self.hidden_open, cx)];
-        let section_shown = [0, 1, 2].map(|n| section_open[n] || section_moving[n].is_some());
-        let mut section_box = [0, 1, 2].map(|_| v_flex().flex_shrink_0().overflow_hidden());
-        let mut section_h = [0f32; 3];
+        let section_open = [self.archived_open, self.old_open, self.temp_open, self.hidden_open];
+        let section_moving = [
+            self.presence("side-archived", self.archived_open, cx),
+            self.presence("side-old", self.old_open, cx),
+            self.presence("side-temp", self.temp_open, cx),
+            self.presence("side-hidden", self.hidden_open, cx),
+        ];
+        let section_shown = [0, 1, 2, 3].map(|n| section_open[n] || section_moving[n].is_some());
+        let mut section_box = [0, 1, 2, 3].map(|_| v_flex().flex_shrink_0().overflow_hidden());
+        let mut section_h = [0f32; 4];
         *self.side_drawn.borrow_mut() = folders.iter().enumerate().filter(|(at, _)| section_of(*at).is_none_or(|section| section_open[section])).map(|(_, (p, _))| p.clone()).collect();
         *self.side_main.borrow_mut() = folders.iter().enumerate().filter(|(at, _)| section_of(*at).is_none()).map(|(_, (p, _))| p.clone()).collect();
         // A project pinned or let go that stands where it stood (the first
@@ -12848,11 +12864,11 @@ impl Workbench {
         for m in pin_moves.iter().filter(|m| m.before.is_none()) {
             scroll = scroll.child(pin_gap(m.h, m.serial));
         }
-        // "Archived", "Temporary" and then "Hidden": what the open one
+        // "Archived", "Old", "Temporary" and then "Hidden": what the open one
         // holds stands over the line of their buttons at the card's foot
         // (`put_away`), under a hairline that comes and goes with it. All
         // are shut at every launch.
-        for (section, (id, count), block) in [("side-archived", archived_n), ("side-temp", temp_n), ("side-hidden", hidden_n)].into_iter().zip(section_box).enumerate().map(|(n, (said, block))| (n, said, block)) {
+        for (section, (id, count), block) in [("side-archived", archived_n), ("side-old", old_n), ("side-temp", temp_n), ("side-hidden", hidden_n)].into_iter().zip(section_box).enumerate().map(|(n, (said, block))| (n, said, block)) {
             if count == 0 {
                 continue;
             }
@@ -12985,7 +13001,11 @@ impl Workbench {
         }
         // Whether a section put away shows its rows, or is on its way.
         let shelf_any = section_shown.iter().any(|s| *s) || self.lingering("side-trash");
-        let put_away = self.put_away([archived_n, temp_n, hidden_n, self.trashed.len()], [section_open[0] && archived_n > 0, section_open[1] && temp_n > 0, section_open[2] && hidden_n > 0, trash_open], cx);
+        let put_away = self.put_away(
+            [archived_n, old_n, temp_n, hidden_n, self.trashed.len()],
+            [section_open[0] && archived_n > 0, section_open[1] && old_n > 0, section_open[2] && temp_n > 0, section_open[3] && hidden_n > 0, trash_open],
+            cx,
+        );
 
         // A newer Emaki waiting: a dot on the gear, seen with the settings
         // shut, as About's in the rail is with them open.
@@ -13199,9 +13219,9 @@ impl Workbench {
     /// each its icon and how many it holds. A press shows that section's
     /// rows over the line, one section at a time (`toggle_section`); the
     /// one showing is lit. One with nothing in it is pale and does
-    /// nothing. `counts` and `open` are Archived, Temporary, Hidden and
-    /// the Trash, in that order.
-    fn put_away(&self, counts: [usize; 4], open: [bool; 4], cx: &mut Context<Self>) -> AnyElement {
+    /// nothing. `counts` and `open` are Archived, Old, Temporary, Hidden
+    /// and the Trash, in that order.
+    fn put_away(&self, counts: [usize; 5], open: [bool; 5], cx: &mut Context<Self>) -> AnyElement {
         let theme = Self::shell_theme(cx);
         let (lit_bg, hover, fg, muted) = (theme.sidebar_accent, theme.sidebar_accent.opacity(0.8), theme.foreground, theme.muted_foreground);
         let ground = move |lit: bool| if lit { lit_bg } else { lit_bg.opacity(0.45) };
@@ -13253,14 +13273,15 @@ impl Workbench {
                 .when(n > 0 && roomy, |d| d.child(count(n, lit)))
                 .into_any_element()
         };
-        let temp = small("put-temp", 1, "icons/hourglass.svg", phrase("Temporary"), cx);
-        let trash = small("put-trash", 3, "icons/trash.svg", phrase("Trash"), cx);
+        let old = small("put-old", 1, "icons/folder-off.svg", phrase("Old"), cx);
+        let temp = small("put-temp", 2, "icons/hourglass.svg", phrase("Temporary"), cx);
+        let trash = small("put-trash", 4, "icons/trash.svg", phrase("Trash"), cx);
         let trash = div().child(trash).on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| this.trash_menu(None, ev.position, cx)));
         // Hidden only while a project is, coming and going in motion.
-        let hidden_moving = self.presence("put-hidden", counts[2] > 0, cx);
-        let hidden = (counts[2] > 0 || hidden_moving.is_some()).then(|| {
-            let w = wide(counts[2].max(1)) + SIDE_INSET;
-            let el = div().flex_shrink_0().overflow_hidden().pl(px(SIDE_INSET)).child(small("put-hidden", 2, "icons/eye-off.svg", phrase("Hidden"), cx));
+        let hidden_moving = self.presence("put-hidden", counts[3] > 0, cx);
+        let hidden = (counts[3] > 0 || hidden_moving.is_some()).then(|| {
+            let w = wide(counts[3].max(1)) + SIDE_INSET;
+            let el = div().flex_shrink_0().overflow_hidden().pl(px(SIDE_INSET)).child(small("put-hidden", 3, "icons/eye-off.svg", phrase("Hidden"), cx));
             match hidden_moving {
                 Some((coming, serial)) => el
                     .with_animation(ElementId::Name(format!("put-hidden-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
@@ -13275,6 +13296,7 @@ impl Workbench {
             .flex_shrink_0()
             .p(px(SIDE_INSET))
             .child(archived)
+            .child(div().flex_shrink_0().pl(px(SIDE_INSET)).child(old))
             .child(div().flex_shrink_0().pl(px(SIDE_INSET)).child(temp))
             .children(hidden)
             .child(div().flex_shrink_0().pl(px(SIDE_INSET)).child(trash))
@@ -13663,22 +13685,25 @@ impl Workbench {
         v_flex().flex_1().min_h_0().child(open).child(rest).into_any_element()
     }
 
-    fn side_order(&self, natural: &[String], temp: &HashSet<String>) -> (Vec<String>, usize, usize, usize, usize) {
+    fn side_order(&self, natural: &[String], temp: &HashSet<String>, old: &HashSet<String>) -> (Vec<String>, usize, usize, usize, usize, usize) {
         let seen = |n: &&String| !self.hidden.contains(n);
         let mut shown: Vec<String> = self.pinned.iter().filter(|p| natural.contains(p)).filter(seen).cloned().collect();
         let pinned = shown.len();
         let rest = || natural.iter().filter(|n| !self.pinned.contains(n)).filter(seen);
-        shown.extend(rest().filter(|n| !temp.contains(*n) && !is_archived_entry(n)).cloned());
+        shown.extend(rest().filter(|n| !temp.contains(*n) && !old.contains(*n) && !is_archived_entry(n)).cloned());
         let before = shown.len();
         shown.extend(rest().filter(|n| is_archived_entry(n)).cloned());
         let archived = shown.len() - before;
+        let before = shown.len();
+        shown.extend(rest().filter(|n| old.contains(*n)).cloned());
+        let olds = shown.len() - before;
         let before = shown.len();
         shown.extend(rest().filter(|n| temp.contains(*n)).cloned());
         let temps = shown.len() - before;
         let before = shown.len();
         shown.extend(natural.iter().filter(|n| self.hidden.contains(n)).cloned());
         let hidden = shown.len() - before;
-        (shown, pinned, archived, temps, hidden)
+        (shown, pinned, archived, olds, temps, hidden)
     }
 
     /// ⌘ and a click on a project, or ⇧ and one: the projects chosen
@@ -13988,15 +14013,15 @@ impl Workbench {
         )
     }
 
-    /// Show what is under "Archived" (0), "Temporary" (1), "Hidden" (2)
-    /// or the Trash (3), or put it away again.
+    /// Show what is under "Archived" (0), "Old" (1), "Temporary" (2),
+    /// "Hidden" (3) or the Trash (4), or put it away again.
     fn toggle_section(&mut self, section: usize, cx: &mut Context<Self>) {
         // What is put away shows one section at a time, over the line of
         // its buttons: a press opens that one and shuts any other, and a
         // press on the one open shuts it.
-        let was = [self.archived_open, self.temp_open, self.hidden_open, self.trash_open];
-        let now = |n: usize| n == section.min(3) && !was[n];
-        (self.archived_open, self.temp_open, self.hidden_open, self.trash_open) = (now(0), now(1), now(2), now(3));
+        let was = [self.archived_open, self.old_open, self.temp_open, self.hidden_open, self.trash_open];
+        let now = |n: usize| n == section.min(4) && !was[n];
+        (self.archived_open, self.old_open, self.temp_open, self.hidden_open, self.trash_open) = (now(0), now(1), now(2), now(3), now(4));
         cx.notify();
     }
 
@@ -14218,12 +14243,10 @@ impl Workbench {
                     emaki_core::paths::distinct_names(&ixs.iter().map(|&ix| order[ix].1.as_str()).collect::<Vec<_>>())
                 }
             };
+            // The live are named among themselves, and the gone among
+            // themselves: those stand under "Old", apart.
             let mut names: Vec<(usize, String)> = live.iter().copied().zip(named(&live)).collect();
-            if live.is_empty() {
-                names.extend(away.iter().copied().zip(named(&away)));
-            } else {
-                names.extend(away.iter().enumerate().map(|(n, &ix)| (ix, if n == 0 { format!("{base}-old") } else { format!("{base}-old-{}", n + 1) })));
-            }
+            names.extend(away.iter().copied().zip(named(&away)));
             for (ix, name) in names {
                 if name != order[ix].0 {
                     labels.insert(order[ix].0.clone(), name);
@@ -14242,6 +14265,22 @@ impl Workbench {
         self.labels.get(project).cloned().unwrap_or_else(|| project.to_string())
     }
 
+    /// Whether every session of a project was run in a folder that is
+    /// gone, as the scanner last looked, here or on the project's own
+    /// computer (`moves::survey`, `remote::gone_folders`): put away under
+    /// "Old". A temporary folder is Temporary's, gone or not.
+    fn is_old_list<'a>(&self, list: impl IntoIterator<Item = &'a SessionRef>) -> bool {
+        let mut any = false;
+        for r in list {
+            let f = r.folder();
+            if f.is_empty() || emaki_core::paths::is_temp_dir(f) || !self.folders.gone.contains(f) {
+                return false;
+            }
+            any = true;
+        }
+        any
+    }
+
     /// Split each project's archived sessions off into a row of their
     /// own (`archived_entry`), for "Archived": what is left stands under
     /// "Projects". A temporary project and a hidden one stay whole, in
@@ -14250,7 +14289,7 @@ impl Workbench {
     fn split_archived(&self, folders: Vec<(String, Vec<SessionRef>)>) -> Vec<(String, Vec<SessionRef>)> {
         let mut out = Vec::with_capacity(folders.len());
         for (p, list) in folders {
-            if is_archived_entry(&p) || self.hidden.contains(&p) || is_temp_list(&list) {
+            if is_archived_entry(&p) || self.hidden.contains(&p) || is_temp_list(&list) || self.is_old_list(&list) {
                 out.push((p, list));
                 continue;
             }
@@ -14271,7 +14310,7 @@ impl Workbench {
     fn entry_keys(&self, name: &str) -> Vec<String> {
         let base = entry_base(name);
         let list: Vec<&SessionRef> = self.refs.iter().filter(|r| r.project() == base).collect();
-        let whole = self.hidden.iter().any(|h| h == base) || list.iter().all(|r| emaki_core::paths::is_temp_dir(r.folder()));
+        let whole = self.hidden.iter().any(|h| h == base) || list.iter().all(|r| emaki_core::paths::is_temp_dir(r.folder())) || self.is_old_list(list.iter().copied());
         list.into_iter().filter(|r| whole || r.archived == is_archived_entry(name)).map(key_of).collect()
     }
 
@@ -15961,7 +16000,7 @@ impl Workbench {
     /// (`PAGE_SECTION_AFTER`), which opens and shuts with it.
     fn render_page_section_head(&self, section: usize, count: usize, open: bool, moving: Option<(bool, u32)>, after: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let label = [phrase("Projects"), phrase("Archived"), phrase("Temporary"), phrase("Trash")][section];
+        let label = [phrase("Projects"), phrase("Archived"), phrase("Old"), phrase("Temporary"), phrase("Trash")][section];
         let quarter = std::f32::consts::FRAC_PI_2;
         let chevron = Icon::new(IconName::ChevronRight).with_size(px(14.));
         let chevron = match moving {
@@ -16098,15 +16137,21 @@ impl Workbench {
         // takes, which a session's row keeps empty so the days line up.
         let when = |mtime: f64, theme: &gpui_component::Theme| div().flex_shrink_0().text_size(px(12.)).text_color(theme.muted_foreground).child(day(mtime));
         let mut rows: Vec<AnyElement> = Vec::new();
-        // Four sections, each a heading with its count that opens onto
+        // Five sections, each a heading with its count that opens onto
         // what it holds (`page_section`): the projects, with their sessions
         // not archived; the archived sessions, in a row of their project's
-        // own, so a project with both stands in each; the temporary
-        // projects, whole; and the Trash.
-        let (mut active, mut archived, mut temporary): (Vec<(String, Vec<SessionRef>)>, Vec<(String, Vec<SessionRef>)>, Vec<(String, Vec<SessionRef>)>) = (Vec::new(), Vec::new(), Vec::new());
+        // own, so a project with both stands in each; the old projects,
+        // whose folders are gone, and the temporary ones, whole; and the
+        // Trash.
+        type Rows = Vec<(String, Vec<SessionRef>)>;
+        let (mut active, mut archived, mut old, mut temporary): (Rows, Rows, Rows, Rows) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for (p, list) in folders {
             if is_temp_list(&list) {
                 temporary.push((p, list));
+                continue;
+            }
+            if self.is_old_list(&list) {
+                old.push((p, list));
                 continue;
             }
             let (gone, kept): (Vec<SessionRef>, Vec<SessionRef>) = list.into_iter().partition(|r| r.archived);
@@ -16124,8 +16169,8 @@ impl Workbench {
         let trash_n = trashed.len();
         let mut sections_drawn = 0;
         let mut trashed = Some(trashed);
-        for (section, list) in [(0usize, active), (1, archived), (2, temporary), (3, Vec::new())] {
-            let count = if section == 3 { trash_n } else { list.len() };
+        for (section, list) in [(0usize, active), (1, archived), (2, old), (3, temporary), (4, Vec::new())] {
+            let count = if section == 4 { trash_n } else { list.len() };
             if count == 0 {
                 continue;
             }
@@ -16137,7 +16182,7 @@ impl Workbench {
             }
             let mut sec_rows: Vec<AnyElement> = Vec::new();
             let mut sec_h = 0f32;
-            if section == 3 {
+            if section == 4 {
                 let trashed = trashed.take().unwrap_or_default();
                 sec_h = f32::from(PAGE_SESSION_H) * trashed.len() as f32;
             let now = emaki_core::trash::now();

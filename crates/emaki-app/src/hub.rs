@@ -200,6 +200,9 @@ pub struct Hub {
     /// Each remote's link, copying its sessions as they are written
     /// (`emaki_core::remote`), by the remote's id.
     links: Mutex<HashMap<String, Arc<emaki_core::remote::Link>>>,
+    /// The remotes whose link is up now, which can be asked which of
+    /// their sessions' folders are gone.
+    connected: Mutex<std::collections::HashSet<String>>,
 }
 
 impl Hub {
@@ -239,6 +242,7 @@ impl Hub {
             options: Mutex::new(AgentId::ALL.iter().map(|a| ((*a, String::new()), Options::cached(*a))).filter(|(_, o)| !o.is_empty()).collect()),
             explainer,
             links: Mutex::new(HashMap::new()),
+            connected: Mutex::new(std::collections::HashSet::new()),
         });
         let _ = emaki_core::paths::ensure_dirs();
         // Claude Code's status line is ours from the first launch on; the
@@ -280,8 +284,18 @@ impl Hub {
                         // One computer kept twice, each by a way of its
                         // own, is made one once it answers; the links
                         // follow the remotes as they are now.
-                        let joined = if st.state == emaki_core::remote::LinkState::Connected { st.probe.as_ref().and_then(|p| emaki_core::remote::join_same(id, p)) } else { None };
+                        let up = st.state == emaki_core::remote::LinkState::Connected;
+                        let joined = if up { st.probe.as_ref().and_then(|p| emaki_core::remote::join_same(id, p)) } else { None };
+                        let came = {
+                            let mut connected = h.connected.lock().unwrap_or_else(|e| e.into_inner());
+                            if up { connected.insert(id.to_string()) } else { connected.remove(id) && false }
+                        };
                         h.send(HubEvent::Remote(id.to_string(), st));
+                        // Up, it is asked at the next pass which of its
+                        // folders are gone.
+                        if came {
+                            h.refresh();
+                        }
                         if let Some((kept, at, gone)) = joined {
                             h.send(HubEvent::RemoteJoined(kept, at, gone));
                             h.link_remotes();
@@ -343,6 +357,11 @@ impl Hub {
                 let mut last_sig: Vec<(String, u64, f64)> = Vec::new();
                 let mut last_survey: Option<emaki_core::moves::Survey> = None;
                 let mut last_folders: Option<std::collections::BTreeSet<String>> = None;
+                // This computer's folders as last surveyed, and of each
+                // remote, the folders its sessions name as it was last
+                // asked of them and which of those were gone.
+                let mut local_survey = emaki_core::moves::Survey::default();
+                let mut remote_gone: HashMap<String, (std::collections::BTreeSet<String>, std::collections::HashSet<String>)> = HashMap::new();
                 // What of each session the archive has, by its size and
                 // time, and when it was taken.
                 let mut taken: HashMap<String, (u64, f64, Instant)> = HashMap::new();
@@ -394,10 +413,32 @@ impl Hub {
                             survey = emaki_core::moves::survey(folders.iter().map(String::as_str));
                         }
                         last_folders = Some(folders);
-                        if last_survey.as_ref() != Some(&survey) {
-                            last_survey = Some(survey.clone());
-                            hub.send(HubEvent::Folders(survey));
+                        local_survey = survey;
+                    }
+                    // A remote's folders are asked of it while its link is
+                    // up, when those its sessions name change: left out,
+                    // a project's old folder there stood beside the one it
+                    // moved to as if both were there, and the two were
+                    // named apart by the folders they are in.
+                    let connected = hub.connected.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                    let mut of_remote: HashMap<String, std::collections::BTreeSet<String>> = HashMap::new();
+                    for r in refs.iter().filter(|r| r.is_remote() && !emaki_core::paths::is_temp_dir(r.folder())) {
+                        if let Some((id, _)) = emaki_core::remote::split(r.folder()).filter(|(id, _)| connected.contains(*id)) {
+                            of_remote.entry(id.to_string()).or_default().insert(r.folder().to_string());
                         }
+                    }
+                    for (id, set) in of_remote {
+                        if asked || remote_gone.get(&id).map(|(s, _)| s) != Some(&set) {
+                            if let Ok(gone) = emaki_core::remote::gone_folders(&id, &set) {
+                                remote_gone.insert(id, (set, gone));
+                            }
+                        }
+                    }
+                    let mut survey = local_survey.clone();
+                    survey.gone.extend(remote_gone.values().flat_map(|(_, gone)| gone.iter().cloned()));
+                    if last_survey.as_ref() != Some(&survey) {
+                        last_survey = Some(survey.clone());
+                        hub.send(HubEvent::Folders(survey));
                     }
                     let sig: Vec<(String, u64, f64)> =
                         refs.iter().map(|r| (format!("{}:{}", r.agent.as_str(), r.session_id), r.size, r.mtime)).collect();

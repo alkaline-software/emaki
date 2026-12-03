@@ -138,6 +138,13 @@ pub fn uploads_dir(session_id: &str) -> PathBuf {
 /// scratch folder an agent or a script was run in, which the system
 /// clears by itself and nobody goes back to.
 pub fn is_temp_dir(path: &str) -> bool {
+    // A remote computer's folder by its path there, against the roots
+    // every Unix has: this computer's own temporary folder is not its.
+    // Left as it came, `ssh://mac-mini/private/tmp/…` was no temporary
+    // folder, and a remote's scratch runs stood among its projects.
+    if let Some((_, there)) = crate::remote::split(path) {
+        return ["/tmp", "/private/tmp", "/var/tmp", "/var/folders", "/private/var/folders"].iter().any(|root| there == *root || there.starts_with(&format!("{root}/")));
+    }
     let p = path.replace('\\', "/");
     let under = |root: &str| {
         let root = root.trim_end_matches('/');

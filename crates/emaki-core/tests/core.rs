@@ -2370,6 +2370,9 @@ fn a_scratch_folder_is_known_for_one() {
     assert!(is_temp_dir("/tmp/x") && is_temp_dir("/var/folders/ab/T/x") && is_temp_dir("/tmp"));
     assert!(is_temp_dir(&std::env::temp_dir().join("x").to_string_lossy()));
     assert!(!is_temp_dir("/Users/x/Documents/tmp/project") && !is_temp_dir("/tmpfiles/x") && !is_temp_dir(""));
+    // A remote computer's, by its path there.
+    assert!(is_temp_dir("ssh://mac-mini/private/tmp/claude-501/-Users-x/d203e7a7/file_change_decline"));
+    assert!(is_temp_dir("ssh://mac-mini/var/folders/84/T/x") && !is_temp_dir("ssh://mac-mini/Users/x/tmp/project") && !is_temp_dir("ssh://mac-mini"));
 }
 
 /// A command started in the background runs until Claude Code's

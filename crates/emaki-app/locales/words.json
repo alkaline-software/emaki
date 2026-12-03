@@ -10258,5 +10258,14 @@
     "fr": "Ces fichiers sont modifiés ici, et le pull les écraserait : {files}. Validez-les ou abandonnez-les, puis refaites le pull.",
     "de": "Diese Dateien sind hier geändert, und der Pull würde sie überschreiben: {files}. Committe oder verwirf sie und pulle dann erneut.",
     "es": "Estos archivos tienen cambios aquí y el pull los sobrescribiría: {files}. Haz commit o descártalos y vuelve a hacer pull."
+  },
+  "Old": {
+    "zh-Hans": "旧项目",
+    "zh-Hant": "舊專案",
+    "ja": "古いプロジェクト",
+    "ko": "오래된 프로젝트",
+    "fr": "Anciens",
+    "de": "Alt",
+    "es": "Antiguos"
   }
 }
