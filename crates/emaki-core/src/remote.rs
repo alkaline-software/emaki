@@ -1420,6 +1420,23 @@ pub fn gone_folders(id: &str, folders: &std::collections::BTreeSet<String>) -> R
     Ok(asked.into_iter().filter(|(_, p)| missing.contains(p)).map(|(f, _)| f.clone()).collect())
 }
 
+/// The last `bytes` of each of these files on a remote, in one look: a
+/// background command's output, which Claude Code writes there as the
+/// command runs. A file that cannot be read is `None`.
+pub fn tails(id: &str, paths: &[String], bytes: u64) -> Result<Vec<Option<String>>, String> {
+    let d = find(id).ok_or_else(|| format!("{id} is not one of the devices in Settings, Connected Devices"))?;
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Each file after a mark that says whether it was read.
+    const MARK: &str = "\u{1e}emaki-tail\u{1e}";
+    let script: String = paths.iter().map(|p| format!("if [ -r {q} ]; then printf '{MARK}1\\n'; tail -c {bytes} {q}; else printf '{MARK}0\\n'; fi\n", q = sh_quote(p))).collect();
+    let said = run(&d, &format!("{script}true"), Duration::from_secs(10))?;
+    let mut out: Vec<Option<String>> = said.split(MARK).skip(1).map(|part| part.strip_prefix("1\n").map(str::to_string)).collect();
+    out.resize(paths.len(), None);
+    Ok(out)
+}
+
 /// The folders in a remote's folder, for choosing one to start in: their
 /// names, hidden ones left out, sorted. `~` and an empty path are home.
 pub fn list_folders(remote: &str, path: &str) -> Result<(String, Vec<String>), String> {

@@ -4753,6 +4753,34 @@ fn published_artifacts_are_the_sessions() {
     let a = &s.artifacts[0];
     assert_eq!((a.url.as_str(), a.title.as_str(), a.icon.as_str(), a.times), ("https://claude.ai/artifact/AAA", "Icon Options, Round Two", "palette", 2));
     assert_eq!((a.first.as_str(), a.last.as_str()), (at(1).as_str(), at(3).as_str()));
+
+    // Through the artifacts' MCP server: made, then published, its record
+    // the JSON its result's text begins with; a list names pages and is
+    // not one.
+    let mcp = |id: &str, tool: &str, input: serde_json::Value, s: u32| {
+        json!({"type": "assistant", "uuid": format!("a-{id}"), "timestamp": at(s), "sessionId": "s1",
+            "message": {"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": format!("mcp__claude-artifacts__{tool}"), "input": input}]}})
+    };
+    let said = |id: &str, text: &str, s: u32| {
+        let blocks = json!([{"type": "text", "text": text}]);
+        json!({"type": "user", "uuid": format!("r-{id}"), "timestamp": at(s), "sessionId": "s1",
+            "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": blocks.clone()}]},
+            "toolUseResult": blocks})
+    };
+    let rows = vec![
+        json!({"type": "user", "uuid": "u1", "timestamp": at(0), "sessionId": "s1", "message": {"role": "user", "content": "show me"}}),
+        mcp("m1", "create_from_type", json!({"slug": "t", "title": "Band Options"}), 1),
+        said("m1", r#"{"slug":"abc","title":"Band Options","url":"https://claude.ai/artifact/CCC","version":"1"}"#, 1),
+        mcp("m2", "list_artifacts", json!({"type": "Design System"}), 2),
+        said("m2", r#"{"artifacts":[],"url":"https://claude.ai/artifact/DDD"}"#, 2),
+        mcp("m3", "publish_files", json!({"slug": "abc", "files": []}), 3),
+        said("m3", r#"{"slug":"abc","url":"https://claude.ai/artifact/CCC","version":"2"}Once this session's watch connects…"#, 3),
+    ];
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    assert_eq!(s.artifacts.len(), 1, "{:?}", s.artifacts);
+    let a = &s.artifacts[0];
+    assert_eq!((a.url.as_str(), a.title.as_str(), a.times), ("https://claude.ai/artifact/CCC", "Band Options", 2));
+    assert_eq!((a.first.as_str(), a.last.as_str()), (at(1).as_str(), at(3).as_str()));
 }
 
 /// A transcript Claude Code moved into a background session says where

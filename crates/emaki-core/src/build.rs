@@ -1233,38 +1233,58 @@ fn shells_of(rows: &[&Value]) -> Vec<Shell> {
 /// The pages the agent published as claude.ai artifacts: an `Artifact`
 /// result whose sidecar names the page (`url` and `artifact_id`), the
 /// call a publish (no `action`, or `publish`) and not a read or a list,
-/// which name a page too. A page published again is the same one, its
-/// title and time the newest.
+/// which name a page too; or a call to the artifacts' MCP server that
+/// makes or publishes one (`MCP_PUBLISHES`), whose result is the page's
+/// record as JSON text, its title on the record or on the call. A page
+/// published again is the same one, its title and time the newest.
 fn artifacts_of(rows: &[&Value]) -> Vec<Artifact> {
-    let mut publishes: HashSet<String> = HashSet::new();
+    // The calls that publish, with the title each was given.
+    let mut publishes: HashMap<String, String> = HashMap::new();
     let mut out: Vec<Artifact> = Vec::new();
     for row in rows {
         match str_of(row, "type") {
             "assistant" => {
-                for block in blocks(row).iter().filter(|x| block_type(x) == "tool_use" && str_of(x, "name") == "Artifact") {
-                    let action = block.get("input").and_then(|i| i.get("action")).and_then(Value::as_str).unwrap_or("publish");
-                    // An upload into a page's store names the page too.
-                    let asset = block.get("input").and_then(|i| i.get("asset")).and_then(Value::as_bool) == Some(true);
-                    if action == "publish" && !asset {
-                        publishes.insert(str_of(block, "id").into());
+                for block in blocks(row).iter().filter(|x| block_type(x) == "tool_use") {
+                    let input = block.get("input");
+                    let title = input.and_then(|i| i.get("title")).and_then(Value::as_str).unwrap_or("").to_string();
+                    let name = str_of(block, "name");
+                    let publishes_page = if name == "Artifact" {
+                        let action = input.and_then(|i| i.get("action")).and_then(Value::as_str).unwrap_or("publish");
+                        // An upload into a page's store names the page too.
+                        let asset = input.and_then(|i| i.get("asset")).and_then(Value::as_bool) == Some(true);
+                        action == "publish" && !asset
+                    } else {
+                        mcp_publishes(name)
+                    };
+                    if publishes_page {
+                        publishes.insert(str_of(block, "id").into(), title);
                     }
                 }
             }
             "user" => {
-                let Some(side) = row.get("toolUseResult").filter(|s| s.get("artifact_id").is_some()) else { continue };
-                let url = str_of(side, "url");
-                let call = blocks(row).into_iter().find(|x| block_type(x) == "tool_result").map(|x| str_of(&x, "tool_use_id").to_string()).unwrap_or_default();
-                if url.is_empty() || !publishes.contains(&call) {
+                let Some(call) = blocks(row).into_iter().find(|x| block_type(x) == "tool_result").map(|x| str_of(&x, "tool_use_id").to_string()) else { continue };
+                let Some(asked_title) = publishes.get(&call) else { continue };
+                let Some(side) = row.get("toolUseResult") else { continue };
+                // The built-in tool's sidecar, or the server's record in
+                // the first text of its result.
+                let record = if side.get("artifact_id").is_some() { Some(side.clone()) } else { mcp_record(side) };
+                let Some(record) = record else { continue };
+                let url = str_of(&record, "url");
+                if url.is_empty() {
                     continue;
                 }
                 let ts = str_of(row, "timestamp");
-                let (title, icon, path) = (str_of(side, "title"), str_of(side, "icon"), str_of(side, "path"));
+                let title = Some(str_of(&record, "title")).filter(|t| !t.is_empty()).unwrap_or(asked_title.as_str());
+                let (icon, path) = (str_of(&record, "icon"), str_of(&record, "path"));
                 match out.iter_mut().find(|a| a.url == url) {
                     Some(a) => {
                         a.last = ts.into();
                         a.times += 1;
                         if !title.is_empty() {
                             a.title = title.into();
+                        }
+                        if a.icon.is_empty() {
+                            a.icon = icon.into();
                         }
                     }
                     None => out.push(Artifact { url: url.into(), title: title.into(), icon: icon.into(), path: path.into(), first: ts.into(), last: ts.into(), times: 1 }),
@@ -1274,6 +1294,25 @@ fn artifacts_of(rows: &[&Value]) -> Vec<Artifact> {
         }
     }
     out
+}
+
+/// The calls of the artifacts' MCP server that make a page or publish a
+/// version of one, whatever the server is named
+/// (`mcp__<server>__<tool>`, the server's name holding "artifact").
+const MCP_PUBLISHES: [&str; 4] = ["publish_version", "publish_files", "edit_version", "create_from_type"];
+
+fn mcp_publishes(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix("mcp__") else { return false };
+    let Some((server, tool)) = rest.rsplit_once("__") else { return false };
+    server.to_lowercase().contains("artifact") && MCP_PUBLISHES.contains(&tool)
+}
+
+/// An MCP result's record of a page: the JSON its first text begins with,
+/// a note after it or not.
+fn mcp_record(side: &Value) -> Option<Value> {
+    let text = side.as_array()?.iter().find(|b| b.get("type").and_then(Value::as_str) == Some("text"))?.get("text")?.as_str()?;
+    let record: Value = serde_json::Deserializer::from_str(text.trim_start()).into_iter::<Value>().next()?.ok()?;
+    record.is_object().then_some(record)
 }
 
 /// Where a background subagent of the session at `transcript_path`

@@ -1683,10 +1683,10 @@ pub struct Workbench {
     /// that it is not connected, and the change to it: its number and when,
     /// for the fade that plays it (`side_tabs`).
     side_shown: std::cell::RefCell<(Option<(Option<String>, bool)>, u32, Option<Instant>)>,
-    /// The open computer's link as the sidebar's card is tinted by it:
-    /// the tint before the last change, the tint now, and the change's
-    /// number (`side_stack`).
-    side_tint: std::cell::RefCell<(Option<Hsla>, Option<Hsla>, u32)>,
+    /// Each computer's link as its mark in the sidebar is colored by it,
+    /// by its id ("" for this one): the color before the last change,
+    /// the color now, and the change's number (`side_stack`).
+    side_tint: std::cell::RefCell<HashMap<String, (Option<Hsla>, Option<Hsla>, u32)>>,
     /// This computer as another reaches it, asked when Connected Devices shows.
     pub(crate) here: Option<emaki_core::remote::Here>,
     pub(crate) here_asked: Option<Instant>,
@@ -2342,6 +2342,9 @@ pub struct Workbench {
     pub(crate) changes_w: Pixels,
     pub(crate) changes_drag: bool,
     pub(crate) changes_sheet: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    /// A look at a remote's commands' output is on its way
+    /// (`fetch_remote_tails`).
+    tails_asked: bool,
     /// The sidebar's live projects in the order they became live
     /// (`side_order`).
     live_order: std::cell::RefCell<Vec<String>>,
@@ -2933,7 +2936,12 @@ fn file_tail(path: &str, bytes: u64, lines: usize) -> Option<String> {
     f.seek(SeekFrom::Start(len.saturating_sub(bytes))).ok()?;
     let mut buf = Vec::new();
     f.read_to_end(&mut buf).ok()?;
-    let text = String::from_utf8_lossy(&buf);
+    Some(plain_tail(&String::from_utf8_lossy(&buf), lines))
+}
+
+/// The last `lines` lines of a command's output as it reads, terminal
+/// color sequences taken out and a progress line as it last read.
+fn plain_tail(text: &str, lines: usize) -> String {
     let mut plain = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -2955,7 +2963,7 @@ fn file_tail(path: &str, bytes: u64, lines: usize) -> Option<String> {
         }
     }
     let all: Vec<&str> = plain.trim_end().lines().collect();
-    Some(all[all.len().saturating_sub(lines)..].join("\n"))
+    all[all.len().saturating_sub(lines)..].join("\n")
 }
 
 /// Narrower than this, the sidebar no longer sits beside the content.
@@ -4057,6 +4065,7 @@ impl Workbench {
                     if this.read_shell_tails() | this.read_agent_steps() {
                         cx.notify();
                     }
+                    this.fetch_remote_tails(cx);
                     this.tick_files(cx);
                     // The status line's files once a minute, which is the
                     // countdown's own resolution; a session's load reads
@@ -4841,6 +4850,7 @@ impl Workbench {
             changes_drag: false,
             changes_sheet: Default::default(),
             live_order: Default::default(),
+            tails_asked: false,
             changes_fit_wanted: false,
             history_files_w: ui.history_files_w.map(px).unwrap_or(crate::branches::HISTORY_FILES_W),
             history_files_drag: false,
@@ -13566,78 +13576,75 @@ impl Workbench {
             (shown.1, shown.2.is_some_and(|at| at.elapsed() < FOLD_ANIM))
         };
         let fade_in = move |d: Div, id: String| d.with_animation(ElementId::Name(id.into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| if fading { d.opacity(0.35 + 0.65 * t) } else { d });
-        // How a saved device's link stands: connected, on its way, or not;
-        // one disconnected is a ring.
-        let dot = |i: usize, id: &str| {
-            let (color, said) = match self.remote_links.get(id).map(|s| &s.state) {
-                _ if !emaki_core::remote::is_on(id) => (None, t("Disconnected")),
-                Some(LinkState::Connected | LinkState::Copying(..)) => (Some(theme.green), t("Connected")),
-                None | Some(LinkState::Connecting) => (Some(theme.muted_foreground.opacity(0.5)), t("Connecting…")),
-                Some(LinkState::Failed(_)) if self.remote_ever.contains(id) => (Some(theme.danger.opacity(0.8)), t("Connection lost")),
-                Some(LinkState::Failed(_)) => (Some(theme.muted_foreground.opacity(0.5)), t("Not connected")),
+        // How a computer's link stands, said by the icon of the network it
+        // goes over, in the state's color: green while connected, red once
+        // lost, the quiet ink otherwise. The words and the way's address
+        // are on the hover. A dot beside the name said it before, and the
+        // band and the card's edge in green after that, which drew the eye
+        // from the projects all the while.
+        let link = |id: &str| -> (Option<Hsla>, SharedString) {
+            match self.remote_links.get(id).map(|s| &s.state) {
+                _ if !emaki_core::remote::is_on(id) => (None, t("Disconnected").into()),
+                Some(LinkState::Connected | LinkState::Copying(..)) => (Some(theme.green), t("Connected").into()),
+                None | Some(LinkState::Connecting) => (None, t("Connecting…").into()),
+                Some(LinkState::Failed(_)) if self.remote_ever.contains(id) => (Some(theme.danger), t("Connection lost").into()),
+                Some(LinkState::Failed(_)) => (None, t("Not connected").into()),
+            }
+        };
+        // A computer's icon: the desktop for this one, the network a
+        // remote's link goes over, and the shared desktop for one with no
+        // way in use.
+        let place_mark = |p: Option<&str>| -> (&'static str, Option<SharedString>, Option<Hsla>) {
+            let Some(id) = p else { return ("icons/device-desktop.svg", None, None) };
+            let way = emaki_core::remote::find(id).filter(|d| !d.off).map(|d| d.way());
+            let (tint, said) = link(id);
+            let icon = match &way {
+                Some(w) if w.local() => "icons/network.svg",
+                Some(_) => "icons/globe.svg",
+                None => REMOTE_ICON,
             };
-            div()
-                .id(SharedString::from(format!("side-place-dot-{i}")))
-                .size(px(16.))
-                .flex_shrink_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .managed_tooltip(move |window, cx| crate::workbench::tip(said, window, cx))
-                .child(match color {
-                    Some(color) => div().size(px(7.)).rounded_full().bg(color),
-                    None => div().size(px(7.)).rounded_full().border_1().border_color(theme.muted_foreground.opacity(0.7)),
-                })
+            let tip = match &way {
+                Some(w) => format!("{said} \u{b7} {} \u{b7} {}", if w.local() { t("Local network") } else { t("Remote") }, w.address()).into(),
+                None => said,
+            };
+            (icon, Some(tip), tint)
+        };
+        // From the color a computer's mark had to the one it has, over a
+        // moment: what it was before the last change, what it is, and the
+        // change's number.
+        let tint_step = |key: &str, now: Option<Hsla>| -> (Option<Hsla>, Option<Hsla>, u32) {
+            let mut kept = self.side_tint.borrow_mut();
+            let e = kept.entry(key.to_string()).or_insert((now, now, 0));
+            if e.1 != now {
+                *e = (e.1, now, e.2 + 1);
+            }
+            *e
+        };
+        let ease = move |d: Div, id: String, (a, b): (Hsla, Hsla), paint: fn(Div, Hsla) -> Div| d.with_animation(ElementId::Name(id.into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| paint(d, crate::transcript::mix(a, b, t)));
+        // The icon in its state's color, the quiet ink with none; with
+        // none either side it takes its row's ink, which the pointer
+        // brightens.
+        let quiet = theme.muted_foreground;
+        let mark = move |icon: &'static str, size: f32, key: String, (from, to, n): (Option<Hsla>, Option<Hsla>, u32), base: Option<Hsla>| -> AnyElement {
+            let glyph = div().flex().child(Icon::default().path(icon).with_size(px(size)));
+            match (from, to, base) {
+                (None, None, None) => glyph.into_any_element(),
+                (None, None, Some(base)) => glyph.text_color(base).into_any_element(),
+                _ => {
+                    let base = base.unwrap_or(quiet);
+                    ease(glyph, format!("{key}-{n}"), (from.unwrap_or(base), to.unwrap_or(base)), |d, c| d.text_color(c)).into_any_element()
+                }
+            }
         };
         let band_bg = if theme.mode.is_dark() { theme.foreground.opacity(0.035) } else { theme.foreground.opacity(0.05) };
         let (open_place, open_name) = places[at].clone();
-        // How the open computer's link stands, as its band's tint and the
-        // card's ring: green while connected, so the sidebar's edge says
-        // it at a glance. A dot beside the network's icon said it before,
-        // among the buttons.
-        let (tint, said) = match open_place.as_deref() {
-            None => (None, None),
-            Some(id) => match self.remote_links.get(id).map(|s| &s.state) {
-                _ if !emaki_core::remote::is_on(id) => (None, Some(t("Disconnected"))),
-                Some(LinkState::Connected | LinkState::Copying(..)) => (Some(theme.green), Some(t("Connected"))),
-                None | Some(LinkState::Connecting) => (Some(theme.muted_foreground), Some(t("Connecting…"))),
-                Some(LinkState::Failed(_)) if self.remote_ever.contains(id) => (Some(theme.danger), Some(t("Connection lost"))),
-                Some(LinkState::Failed(_)) => (None, Some(t("Not connected"))),
-            },
-        };
-        // From the tint it had to the one it has, over a moment.
-        let (tint_from, tint_to, tint_serial) = {
-            let mut kept = self.side_tint.borrow_mut();
-            if kept.1 != tint {
-                let was = kept.1;
-                *kept = (was, tint, kept.2 + 1);
-            }
-            *kept
-        };
-        // A color going from none is the same color from clear, so the
+        let (icon, icon_tip, tint) = place_mark(open_place.as_deref());
+        let tint_now = tint_step(open_place.as_deref().unwrap_or(""), tint);
+        // The line under the band, in the state's color over the card's
+        // own: a color from none is the same color from clear, so the
         // change is in strength, not through other hues.
-        let ends = |a: Option<Hsla>, b: Option<Hsla>, base: Hsla| match (a, b) {
-            (Some(a), Some(b)) => (a, b),
-            (Some(a), None) => (a, a.opacity(0.)),
-            (None, Some(b)) => (b.opacity(0.), b),
-            (None, None) => (base.opacity(0.), base.opacity(0.)),
-        };
-        let (tint_a, tint_b) = ends(tint_from, tint_to, theme.sidebar_border);
-        let tinted = move |d: Div, id: &str, paint: fn(Div, Hsla) -> Div| d.with_animation(ElementId::Name(format!("{id}-{tint_serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| paint(d, crate::transcript::mix(tint_a, tint_b, t)));
-        // The network it goes over is the computer's icon, its state and
-        // address on the hover; this computer's is the desktop.
-        let way = open_place.as_deref().and_then(emaki_core::remote::find).filter(|d| !d.off).map(|d| d.way());
-        let icon = match (&open_place, &way) {
-            (None, _) => "icons/device-desktop.svg",
-            (Some(_), Some(w)) if w.local() => "icons/network.svg",
-            (Some(_), Some(_)) => "icons/globe.svg",
-            (Some(_), None) => REMOTE_ICON,
-        };
-        let icon_tip: Option<SharedString> = said.map(|said| match &way {
-            Some(w) => format!("{said} \u{b7} {} \u{b7} {}", if w.local() { t("Local network") } else { t("Remote") }, w.address()).into(),
-            None => said.into(),
-        });
-        let dark = theme.mode.is_dark();
+        let clear = |c: Option<Hsla>, other: Option<Hsla>| c.unwrap_or_else(|| other.map_or(theme.sidebar_border.opacity(0.), |o| o.opacity(0.)));
+        let line_ends = (clear(tint_now.0, tint_now.1), clear(tint_now.1, tint_now.0));
         let band_button = |id: &'static str, icon: &'static str, on: bool| {
             div()
                 .id(id)
@@ -13669,13 +13676,9 @@ impl Workbench {
             // stood square past both corners.
             .rounded_t(px(9.))
             .bg(band_bg)
-            .border_b_1()
-            .border_color(theme.sidebar_border)
             .text_size(px(12.5))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(theme.foreground)
-            // The link's tint, under all the band holds.
-            .child(tinted(div().absolute().inset_0().rounded_t(px(9.)), "side-band-tint", if dark { |d, c| d.bg(c.opacity(0.16)) } else { |d, c| d.bg(c.opacity(0.12)) }))
             // On the projects' columns: the mark over their folders, the
             // name over theirs.
             .child(
@@ -13685,7 +13688,7 @@ impl Workbench {
                     .flex()
                     .justify_center()
                     .when_some(icon_tip, |d, tip| d.managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx)))
-                    .child(Icon::default().path(icon).with_size(px(14.)).text_color(theme.muted_foreground)),
+                    .child(mark(icon, 14., "side-band-mark".into(), tint_now, Some(quiet))),
             )
             .child(div().flex_1().min_w_0().truncate().child(open_name))
             // Collapse All Projects, then a project opened from a folder
@@ -13715,35 +13718,28 @@ impl Workbench {
             });
         let band = fade_in(band, format!("side-place-band-{serial}"));
         let content = fade_in(content.flex_1().min_h_0(), format!("side-place-card-{serial}"));
+        // The hairline under the band, the link's color laid over it.
+        let line = div().h(px(1.)).w_full().flex_shrink_0().bg(theme.sidebar_border).child(ease(div().size_full(), format!("side-band-line-{}", tint_now.2), line_ends, |d, c| d.bg(c.opacity(0.6))));
         let open = v_flex()
-            .size_full()
+            .mx(px(SIDE_GUTTER))
+            .mt(px(SIDE_GUTTER))
+            .flex_1()
+            .min_h_0()
             .rounded(px(10.))
             .border_1()
             .border_color(theme.sidebar_border)
             .bg(card_bg)
             .overflow_hidden()
             .child(band)
+            .child(line)
             .child(content);
-        // The link's ring over the card's edge: a box of its own, since
-        // the card cuts what it holds inside its edge.
-        let open = v_flex()
-            .relative()
-            .mx(px(SIDE_GUTTER))
-            .mt(px(SIDE_GUTTER))
-            .flex_1()
-            .min_h_0()
-            .child(open)
-            .child(tinted(div().absolute().inset_0().rounded(px(10.)).border_1(), "side-card-ring", |d, c| d.border_color(c.opacity(0.75))));
         // The others, in their order; while one opens, its row folding
         // away and the row of the one left folding in.
         let row = |i: usize, p: &Option<String>, name: &String| {
             let add = p.as_deref() == Some(ADD_PLACE);
             let to = p.clone();
-            let icon = match p {
-                _ if add => "icons/devices.svg",
-                Some(_) => REMOTE_ICON,
-                None => "icons/device-desktop.svg",
-            };
+            let (icon, tip, tint) = if add { ("icons/devices.svg", None, None) } else { place_mark(p.as_deref()) };
+            let tint_now = if add { (None, None, 0) } else { tint_step(p.as_deref().unwrap_or(""), tint) };
             h_flex()
                 .id(SharedString::from(format!("side-place-{i}")))
                 .h(px(SIDE_CARD_ROW))
@@ -13766,9 +13762,16 @@ impl Workbench {
                         this.side_place_go(to.clone(), cx);
                     }
                 }))
-                .child(div().w(px(SIDE_ICON_COL)).flex().justify_center().child(Icon::default().path(icon).with_size(px(14.))))
+                .child(
+                    div()
+                        .id(("side-place-mark", i))
+                        .w(px(SIDE_ICON_COL))
+                        .flex()
+                        .justify_center()
+                        .when_some(tip, |d, tip| d.managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx)))
+                        .child(mark(icon, 14., format!("side-place-mark-{i}"), tint_now, None)),
+                )
                 .child(div().flex_1().min_w_0().truncate().child(name.clone()))
-                .children(p.as_deref().filter(|_| !add).map(|id| dot(i, id)))
                 .child(match add {
                     true => Icon::default().path("icons/external-link.svg").with_size(px(12.)),
                     false => Icon::new(IconName::ChevronRight).with_size(px(12.)),
@@ -17440,25 +17443,69 @@ impl Workbench {
     /// Whether what they printed changed since the last read.
     fn read_shell_tails(&mut self) -> bool {
         let Some(sid) = self.shells_open.clone() else { return false };
+        // A remote's commands write their output there: read over its
+        // link, off this thread (`fetch_remote_tails`).
+        if self.remote_of(&sid).is_some() {
+            return false;
+        }
         let Some(detail) = self.detail.as_ref().filter(|d| d.session.id == sid) else { return false };
-        let mut tails = HashMap::new();
-        for sh in detail.session.shells.iter().filter(|sh| !sh.agent && sh.ended.is_empty() && !sh.output_path.is_empty()) {
-            if let Some(tail) = file_tail(&sh.output_path, 6000, SHELL_TAIL_LINES) {
-                // More was printed: the box stays at its foot if it was
-                // there.
-                if self.shell_tails.get(&sh.id) != Some(&tail) {
-                    if let Some(kept) = self.inner_kept.borrow().get(format!("shell-out-{}", sh.id).as_str()) {
-                        if kept.handle.offset().y <= -kept.handle.max_offset().y + px(2.) {
-                            kept.handle.scroll_to_bottom();
-                        }
+        let tails = detail.session.shells.iter().filter(|sh| !sh.agent && sh.ended.is_empty() && !sh.output_path.is_empty()).filter_map(|sh| file_tail(&sh.output_path, 6000, SHELL_TAIL_LINES).map(|tail| (sh.id.clone(), tail))).collect();
+        self.set_shell_tails(tails)
+    }
+
+    /// The ends of the commands' output as read: a box that was at its
+    /// foot stays there as more is printed. Whether they changed.
+    fn set_shell_tails(&mut self, tails: HashMap<String, String>) -> bool {
+        for (id, tail) in &tails {
+            if self.shell_tails.get(id) != Some(tail) {
+                if let Some(kept) = self.inner_kept.borrow().get(format!("shell-out-{id}").as_str()) {
+                    if kept.handle.offset().y <= -kept.handle.max_offset().y + px(2.) {
+                        kept.handle.scroll_to_bottom();
                     }
                 }
-                tails.insert(sh.id.clone(), tail);
             }
         }
         let changed = tails != self.shell_tails;
         self.shell_tails = tails;
         changed
+    }
+
+    /// The computer a session runs on, when it is not this one.
+    fn remote_of(&self, sid: &str) -> Option<String> {
+        self.refs.iter().find(|r| r.session_id == sid).and_then(|r| r.remote_id()).map(str::to_string)
+    }
+
+    /// `read_shell_tails` for a session on a remote: the ends of its
+    /// running commands' output read there in one look, on the clock
+    /// while their card is open, one look at a time.
+    fn fetch_remote_tails(&mut self, cx: &mut Context<Self>) {
+        if self.tails_asked {
+            return;
+        }
+        let Some(sid) = self.shells_open.clone() else { return };
+        let Some(id) = self.remote_of(&sid) else { return };
+        let Some(detail) = self.detail.as_ref().filter(|d| d.session.id == sid) else { return };
+        let running: Vec<(String, String)> = detail.session.shells.iter().filter(|sh| !sh.agent && sh.ended.is_empty() && !sh.output_path.is_empty()).map(|sh| (sh.id.clone(), sh.output_path.clone())).collect();
+        if running.is_empty() {
+            return;
+        }
+        self.tails_asked = true;
+        let task = cx.background_spawn(async move {
+            let paths: Vec<String> = running.iter().map(|(_, p)| p.clone()).collect();
+            let read = emaki_core::remote::tails(&id, &paths, 6000).unwrap_or_default();
+            running.into_iter().zip(read).filter_map(|((sh, _), text)| text.map(|t| (sh, plain_tail(&t, SHELL_TAIL_LINES)))).collect::<HashMap<String, String>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let tails = task.await;
+            this.update(cx, |this, cx| {
+                this.tails_asked = false;
+                if this.shells_open.as_deref() == Some(sid.as_str()) && this.set_shell_tails(tails) {
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// What each running subagent is on, read again on the clock while
