@@ -744,7 +744,8 @@ pub fn settings_place(name: &str) -> Option<(&'static str, Option<&'static str>)
     }
     SETTINGS_PAGES.iter().find_map(|(section, pages)| pages.iter().find(|(p, _)| *p == name).map(|(p, _)| (*section, Some(*p))))
 }
-/// What the composer says when empty: on the home page, and on a session.
+/// What the composer says when empty: on a session begun here and not yet
+/// sent to, and on a session.
 /// Drawn by `render_composer_hint`.
 pub const PLACEHOLDER_NEW: &str = phrase("Start a session…");
 pub const PLACEHOLDER_REPLY: &str = phrase("Reply…");
@@ -1623,7 +1624,7 @@ pub struct Workbench {
     pub attachments: Vec<Attachment>,
     /// What was left typed and attached in each composer the person is
     /// not looking at, by `draft_key`: every session has a composer of
-    /// its own, and the new-session page has one.
+    /// its own.
     drafts: HashMap<String, (String, Vec<Attachment>)>,
     /// The sidebar's folders that show their sessions; none until the
     /// person opens or closes one (`folder_open`).
@@ -7279,11 +7280,8 @@ impl Workbench {
         }
         self.focus_astray = None;
         let composer = self.composer.read(cx).focus_handle(cx);
-        let shows = match self.page {
-            Page::New => true,
-            Page::Session => self.detail.is_some() && !self.file_over(),
-            _ => false,
-        };
+        // The home page has no composer: the keyboard is the window's.
+        let shows = self.page == Page::Session && self.detail.is_some() && !self.file_over();
         // Not the composer when it is the composer that was not drawn.
         if shows && now.as_ref() != Some(&composer) {
             window.focus(&composer, cx);
@@ -18660,7 +18658,7 @@ impl Workbench {
     }
 
     /// The folder a message from the composer would be about: the
-    /// session's, or on the new-session page the one chosen there.
+    /// session's.
     fn composer_cwd(&self) -> String {
         self.selected_ref().map(|r| r.folder().to_string()).unwrap_or_default()
     }
@@ -19775,11 +19773,7 @@ impl Workbench {
 
     // -- new session: the home page -------------------------------------------
 
-    /// The greeting in the display serif over the composer. The folder a
-    /// session starts in is a pill on the composer (`PickFor::Folder`).
-    /// It used to be a grid of six cards under it, and before that a cloud
-    /// of full-path pills: both took the page for one choice.
-    /// Said over the composer when neither agent is on this machine: a
+    /// Said on the home page, under the greeting, when no agent is on this machine: a
     /// session cannot start, and the agents page says how to get one.
     /// Nothing is said before the machine has been looked at
     /// (`agents_found` empty), so it never shows for the moment a launch
@@ -21553,7 +21547,8 @@ pub(crate) enum PickFor {
     /// A session's mode, for an agent whose mode is picked and not
     /// stepped to (Codex).
     Mode,
-    /// On the home page, the agent a new session is begun with.
+    /// The agent a session begun and not yet sent to starts with, on its
+    /// folder's tray.
     Agent,
     /// What a new Claude Code session starts in: in Settings, and on
     /// the pills of a session not started.
