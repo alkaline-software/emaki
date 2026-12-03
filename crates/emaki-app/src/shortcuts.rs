@@ -47,6 +47,7 @@ pub(crate) static WINDOW: [Group; 2] = [
     (
         phrase("Sessions"),
         &[
+            Command { id: "home", name: phrase("Home"), keys: "secondary-shift-h", aliases: &[], editor: false, action: || Box::new(GoHome) },
             Command { id: "search", name: phrase("Search"), keys: "secondary-k", aliases: &[], editor: false, action: || Box::new(ToggleSearch) },
             Command { id: "open-project", name: phrase("Open a Project"), keys: "secondary-o", aliases: &["secondary-n"], editor: false, action: || Box::new(OpenProject) },
             Command { id: "new-session-here", name: phrase("New Session Here"), keys: "secondary-t", aliases: &[], editor: false, action: || Box::new(NewSessionHere) },

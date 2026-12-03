@@ -3632,18 +3632,19 @@ pub(crate) enum FontRow {
 }
 
 /// The mark of what a remote computer can be signed in to: an agent's, or
-/// GitHub's.
+/// GitHub's, the one the agents page draws.
 fn account_icon(account: Account, size: Pixels, color: Hsla) -> Icon {
     match account {
         Account::Agent(a) => agent_icon(a, size, color),
-        Account::GitHub => Icon::default().path("icons/github.svg").with_size(size).text_color(color),
+        Account::GitHub => Icon::default().path("icons/agents/github.svg").with_size(size).text_color(color),
     }
 }
 
-/// Its color: an agent's own, GitHub's mark in the ink.
+/// Its color: an agent's own, and GitHub's the one its card on the agents
+/// page wears (`agents_page::agent_ink`).
 fn account_color(account: Account, theme: &gpui_component::Theme) -> Hsla {
     match account {
         Account::Agent(a) => agent_color(a, theme),
-        Account::GitHub => theme.foreground,
+        Account::GitHub => emaki_core::agents::by_id("github").map(|a| crate::agents_page::agent_ink(a, theme)).unwrap_or(theme.foreground),
     }
 }

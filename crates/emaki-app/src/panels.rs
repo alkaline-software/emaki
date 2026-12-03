@@ -767,7 +767,7 @@ fn list_dir(dir: &Path) -> (Vec<Node>, usize) {
         .flatten()
         .filter_map(|e| {
             let name = e.file_name().to_string_lossy().to_string();
-            if name == ".git" || name == ".DS_Store" {
+            if emaki_core::browse::left_out(&name) {
                 return None;
             }
             let path = e.path();

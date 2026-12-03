@@ -82,7 +82,7 @@ const MARKS: &[&str] = &["codex", "github"];
 
 /// The color everything of an agent's wears on this page where the
 /// accent would stand: its own, or the accent for one with none.
-fn agent_ink(a: &Agent, theme: &gpui_component::Theme) -> Hsla {
+pub(crate) fn agent_ink(a: &Agent, theme: &gpui_component::Theme) -> Hsla {
     match a.reads {
         Some(agent) => crate::workbench::agent_color(agent, theme),
         None if !a.accent.is_empty() => gpui::Rgba::try_from(crate::look::accent_hex(a.accent, theme.mode.is_dark())).map(Hsla::from).unwrap_or(theme.primary),

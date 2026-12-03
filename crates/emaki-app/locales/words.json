@@ -3878,6 +3878,33 @@
     "de": "Bereit",
     "es": "Listo"
   },
+  "Pinned": {
+    "zh-Hans": "已置顶",
+    "zh-Hant": "已釘選",
+    "ja": "ピン留め",
+    "ko": "고정됨",
+    "fr": "Épinglés",
+    "de": "Angeheftet",
+    "es": "Fijados"
+  },
+  "Pin": {
+    "zh-Hans": "置顶",
+    "zh-Hant": "釘選",
+    "ja": "ピン留め",
+    "ko": "고정",
+    "fr": "Épingler",
+    "de": "Anheften",
+    "es": "Fijar"
+  },
+  "Unpin": {
+    "zh-Hans": "取消置顶",
+    "zh-Hant": "取消釘選",
+    "ja": "ピン留めを解除",
+    "ko": "고정 해제",
+    "fr": "Désépingler",
+    "de": "Loslösen",
+    "es": "Dejar de fijar"
+  },
   "Recent": {
     "zh-Hans": "最近",
     "zh-Hant": "最近",
@@ -10223,6 +10250,24 @@
     "de": "Projekt öffnen",
     "es": "Abrir un proyecto"
   },
+  "Home": {
+    "zh-Hans": "主页",
+    "zh-Hant": "首頁",
+    "ja": "ホーム",
+    "ko": "홈",
+    "fr": "Accueil",
+    "de": "Startseite",
+    "es": "Inicio"
+  },
+  "Home (⌘⇧H)": {
+    "zh-Hans": "主页 (⌘⇧H)",
+    "zh-Hant": "首頁 (⌘⇧H)",
+    "ja": "ホーム (⌘⇧H)",
+    "ko": "홈 (⌘⇧H)",
+    "fr": "Accueil (⌘⇧H)",
+    "de": "Startseite (⌘⇧H)",
+    "es": "Inicio (⌘⇧H)"
+  },
   "Open a Project (⌘O)": {
     "zh-Hans": "打开项目 (⌘O)",
     "zh-Hant": "開啟專案 (⌘O)",
@@ -10249,33 +10294,6 @@
     "fr": "Date de modification",
     "de": "Änderungsdatum",
     "es": "Fecha de modificación"
-  },
-  "Places": {
-    "zh-Hans": "位置",
-    "zh-Hant": "位置",
-    "ja": "場所",
-    "ko": "위치",
-    "fr": "Emplacements",
-    "de": "Orte",
-    "es": "Ubicaciones"
-  },
-  "Back": {
-    "zh-Hans": "后退",
-    "zh-Hant": "上一頁",
-    "ja": "戻る",
-    "ko": "뒤로",
-    "fr": "Précédent",
-    "de": "Zurück",
-    "es": "Atrás"
-  },
-  "Forward": {
-    "zh-Hans": "前进",
-    "zh-Hant": "下一頁",
-    "ja": "進む",
-    "ko": "앞으로",
-    "fr": "Suivant",
-    "de": "Vorwärts",
-    "es": "Adelante"
   },
   "Desktop": {
     "zh-Hans": "桌面",
@@ -10358,24 +10376,6 @@
     "de": "Library",
     "es": "Librería"
   },
-  "Add to Places": {
-    "zh-Hans": "添加到位置",
-    "zh-Hant": "加入位置",
-    "ja": "場所に追加",
-    "ko": "위치에 추가",
-    "fr": "Ajouter aux emplacements",
-    "de": "Zu Orten hinzufügen",
-    "es": "Añadir a ubicaciones"
-  },
-  "Remove from Places": {
-    "zh-Hans": "从位置中移除",
-    "zh-Hant": "從位置中移除",
-    "ja": "場所から削除",
-    "ko": "위치에서 제거",
-    "fr": "Retirer des emplacements",
-    "de": "Aus Orten entfernen",
-    "es": "Quitar de ubicaciones"
-  },
   "Recent projects go here…": {
     "zh-Hans": "最近的项目会出现在这里……",
     "zh-Hant": "最近的專案會出現在這裡……",
@@ -10384,14 +10384,5 @@
     "fr": "Vos projets récents apparaîtront ici…",
     "de": "Hier erscheinen deine letzten Projekte …",
     "es": "Aquí aparecerán tus proyectos recientes…"
-  },
-  "Remove from Recent": {
-    "zh-Hans": "从最近项目中移除",
-    "zh-Hant": "從最近專案中移除",
-    "ja": "最近の項目から削除",
-    "ko": "최근 항목에서 제거",
-    "fr": "Retirer des récents",
-    "de": "Aus „Zuletzt“ entfernen",
-    "es": "Quitar de recientes"
-  }
+    }
 }

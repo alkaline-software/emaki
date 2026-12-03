@@ -59,6 +59,9 @@ const COL_MOST: f32 = 420.;
 /// The computer switcher at the sidebar's head, and a place's row.
 const SWITCH_H: f32 = 34.;
 const PLACE_H: f32 = 26.;
+/// A group's head in the panel's sidebar: Pinned's, set by its pin button
+/// under the padding, and Recent's, made as tall.
+const RECENT_HEAD_H: f32 = 33.;
 /// The list of folders the folder showing is in, under its button.
 const CRUMBS_W: f32 = 260.;
 /// A home's own folders, named in the person's language as the system's
@@ -260,6 +263,7 @@ enum PanelDo {
     Go(String),
     Take(Vec<String>),
     Place(Vec<String>),
+    Unpin(Vec<String>),
     CopyPath(Vec<String>),
     Reveal(String),
     NewFolder,
@@ -350,10 +354,25 @@ fn join(path: &str, name: &str) -> String {
     }
 }
 
-/// What the list shows: what the files panel shows, hidden ones too,
-/// unless they are asked to go (⌘⇧.).
+/// What the list shows: what the files panel shows (`browse::left_out`),
+/// hidden ones too, unless they are asked to go (⌘⇧.).
 fn shown(e: &Entry, hide: bool) -> bool {
-    e.name != ".git" && e.name != ".DS_Store" && !(hide && e.name.starts_with('.'))
+    !emaki_core::browse::left_out(&e.name) && !(hide && e.name.starts_with('.'))
+}
+
+/// A folder whose name starts with a dot, for a project: a tool's or the
+/// system's (`.cargo`, `.config`), almost never a project, so the panel
+/// draws it pale, as it does a file, and cannot choose it.
+fn dot_folder(purpose: Purpose, e: &Entry) -> bool {
+    purpose == Purpose::Project && e.dir && e.name.starts_with('.')
+}
+
+/// A folder's list in the panel's order: the files panel's, but for a
+/// project the folders that can be chosen first, then the dot folders,
+/// then the files.
+fn in_order(mut l: Listing, purpose: Purpose) -> Listing {
+    l.entries.sort_by_key(|e| (!e.dir, dot_folder(purpose, e)));
+    l
 }
 
 /// The last step of a path, the path itself at the top.
@@ -509,7 +528,7 @@ impl Workbench {
                         p.path = listing.path.clone();
                         p.last.insert((purpose, place.clone()), listing.path.clone());
                         let after = p.choose_after.take().filter(|c| listing.entries.iter().any(|e| join(&listing.path, &e.name) == *c));
-                        p.read = Read::Ready(Rc::new(listing));
+                        p.read = Read::Ready(Rc::new(in_order(listing, purpose)));
                         p.scroll.set_offset(point(px(0.), px(0.)));
                         if let Some(path) = after {
                             p.chosen = vec![path.clone()];
@@ -554,10 +573,11 @@ impl Workbench {
         }
     }
 
-    /// Whether a row can be chosen: a folder always, a file when it is
-    /// what the panel asks for.
+    /// Whether a row can be chosen: a folder, but for a project one
+    /// whose name starts with a dot, and a file when it is what the panel
+    /// asks for.
     fn picker_takes(&self, row: &Row) -> bool {
-        row.entry.dir || self.picker.purpose.takes_file(&row.entry.name)
+        (row.entry.dir && !dot_folder(self.picker.purpose, &row.entry)) || self.picker.purpose.takes_file(&row.entry.name)
     }
 
     /// A folder opened in place by its arrow, or shut, in motion: what it
@@ -589,7 +609,7 @@ impl Workbench {
                 }
                 match got {
                     Ok(l) => {
-                        this.picker.kids.insert(at.clone(), Read::Ready(Rc::new(l)));
+                        this.picker.kids.insert(at.clone(), Read::Ready(Rc::new(in_order(l, this.picker.purpose))));
                         if this.picker.open.contains(&at) {
                             this.picker_fold(&at, true, cx);
                         }
@@ -658,6 +678,10 @@ impl Workbench {
         let rows = self.picker_rows(cx);
         let Some(row) = rows.iter().find(|r| r.path == path).cloned() else { return };
         if !self.picker_takes(&row) {
+            // A dot folder cannot be chosen, but two presses still go in.
+            if clicks >= 2 && row.entry.dir {
+                self.picker_go(self.picker.place.clone(), row.path, true, cx);
+            }
             return;
         }
         if clicks >= 2 {
@@ -858,9 +882,9 @@ impl Workbench {
                 for (dir, read) in got {
                     let p = &mut this.picker;
                     match read {
-                        Ok(l) if dir == p.path => p.read = Read::Ready(Rc::new(l)),
+                        Ok(l) if dir == p.path => p.read = Read::Ready(Rc::new(in_order(l, p.purpose))),
                         Ok(l) => {
-                            p.kids.insert(dir, Read::Ready(Rc::new(l)));
+                            p.kids.insert(dir, Read::Ready(Rc::new(in_order(l, p.purpose))));
                         }
                         Err(_) if dir != p.path => {
                             p.kids.remove(&dir);
@@ -1146,6 +1170,10 @@ impl Workbench {
                     self.picker_place_put(path, None, cx);
                 }
             }
+            PanelDo::Unpin(paths) => {
+                let list = self.picker_places().into_iter().filter(|x| !paths.contains(x)).collect();
+                self.picker_places_set(list, cx);
+            }
             PanelDo::CopyPath(paths) => cx.write_to_clipboard(ClipboardItem::new_string(paths.join("\n"))),
             PanelDo::Reveal(path) => crate::sys::reveal_path(&PathBuf::from(path)),
             PanelDo::NewFolder => self.picker_new_folder(window, cx),
@@ -1178,9 +1206,11 @@ impl Workbench {
                 out.push(Some((icon, t(word).into(), PanelDo::Take(Vec::new()), false)));
                 out.push(None);
             }
-            if !self.picker_places().contains(&self.picker.path) {
-                out.push(Some(("icons/plus.svg", t("Add to Places").into(), PanelDo::Place(vec![self.picker.path.clone()]), false)));
-            }
+            out.push(Some(if self.picker_places().contains(&self.picker.path) {
+                ("icons/pinned-off.svg", t("Unpin").into(), PanelDo::Unpin(vec![self.picker.path.clone()]), false)
+            } else {
+                ("icons/pin.svg", t("Pin").into(), PanelDo::Place(vec![self.picker.path.clone()]), false)
+            }));
             out.push(Some(("icons/link.svg", t("Copy Path").into(), PanelDo::CopyPath(vec![self.picker.path.clone()]), false)));
             if local {
                 out.push(Some(("icons/folder-open.svg", t(crate::sys::REVEAL_LABEL).into(), PanelDo::Reveal(self.picker.path.clone()), false)));
@@ -1205,9 +1235,12 @@ impl Workbench {
             out.push(Some((icon, t(word).into(), PanelDo::Take(targets.to_vec()), false)));
         }
         let places = self.picker_places();
+        // Pin while any chosen folder is not pinned; Unpin once all are.
         let new_places: Vec<String> = dirs.iter().filter(|d| !places.contains(d)).cloned().collect();
         if !new_places.is_empty() {
-            out.push(Some(("icons/plus.svg", t("Add to Places").into(), PanelDo::Place(new_places), false)));
+            out.push(Some(("icons/pin.svg", t("Pin").into(), PanelDo::Place(new_places), false)));
+        } else if !dirs.is_empty() {
+            out.push(Some(("icons/pinned-off.svg", t("Unpin").into(), PanelDo::Unpin(dirs.clone()), false)));
         }
         out.push(None);
         out.push(Some(("icons/link.svg", t("Copy Path").into(), PanelDo::CopyPath(targets.to_vec()), false)));
@@ -1631,8 +1664,7 @@ impl Workbench {
         let p = &self.picker;
         let here = p.path.clone();
         let home = p.homes.get(&p.place).map(|(h, _)| h.clone());
-        let group = |name: &'static str| div().px(px(8.)).pt(px(14.)).pb(px(3.)).text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(t(name));
-        let row = |id: SharedString, icon: AnyElement, name: String, on: bool| {
+        let row = |id: SharedString, icon: AnyElement, name: String, on: bool, group: SharedString| {
             h_flex()
                 .id(id)
                 .h(px(PLACE_H))
@@ -1641,26 +1673,67 @@ impl Workbench {
                 .items_center()
                 .cursor_pointer()
                 .relative()
-                .group("picker-nav")
-                .child(crate::look::row_plate(6., (false, false)).map(|d| if on { d.bg(theme.sidebar_accent) } else { d.group_hover("picker-nav", |s| s.bg(theme.sidebar_accent.opacity(0.5))) }))
+                .group(group.clone())
+                .child(crate::look::row_plate(6., (false, false)).map(|d| if on { d.bg(theme.sidebar_accent) } else { d.group_hover(group, |s| s.bg(theme.sidebar_accent.opacity(0.5))) }))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .child(div().w(px(16.)).flex().flex_shrink_0().justify_center().child(icon))
                 .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(if on { theme.foreground } else { theme.sidebar_foreground }).child(name))
         };
         let accent = theme.primary;
         let line_icon = |path: &'static str| Icon::default().path(path).with_size(px(15.)).text_color(accent).into_any_element();
-        let mut side = v_flex().pb(px(12.)).child(self.picker_switch(cx));
-        let recent = self.home_projects_on(p.place.as_deref());
-        if !recent.is_empty() {
-            side = side.child(group(phrase("Recent")));
-            for (ix, cwd) in recent.into_iter().enumerate() {
-                let path = emaki_core::remote::split(&cwd).map(|(_, p)| p.to_string()).unwrap_or_else(|| cwd.clone());
-                let on = path == here;
-                let (place, to) = (p.place.clone(), path.clone());
-                side = side.child(row(format!("picker-recent-{ix}").into(), line_icon("icons/folder.svg"), folder_name(&path), on).on_click(cx.listener(move |this, _, _, cx| this.picker_go(place.clone(), to.clone(), true, cx))));
+        let mut side = v_flex().pb(px(12.)).child(self.picker_switch(cx)).child(self.picker_places_block(&here, home.as_deref(), cx));
+        let pinned = self.picker_places();
+        // Recent leaves out what is pinned: a folder is shown once, under
+        // Pinned. One just pinned shrinks away here as it grows in there,
+        // and one just let go grows back in.
+        let key = p.place.clone().unwrap_or_default();
+        let mut recent: Vec<(String, Option<bool>)> = Vec::new();
+        for cwd in self.home_projects_on(p.place.as_deref()) {
+            let path = emaki_core::remote::split(&cwd).map(|(_, p)| p.to_string()).unwrap_or_else(|| cwd.clone());
+            if pinned.contains(&path) {
+                if p.places_coming.get(&path).is_some_and(|(at, _)| at.elapsed() < FOLD_ANIM) {
+                    recent.push((path, Some(false)));
+                }
+            } else if p.places_gone.iter().any(|(k, x, _, at)| *k == key && *x == path && at.elapsed() < FOLD_ANIM) {
+                recent.push((path, Some(true)));
+            } else {
+                recent.push((path, None));
             }
         }
-        side = side.child(self.picker_places_block(&here, home.as_deref(), cx));
+        let any = recent.iter().any(|(_, m)| *m != Some(false));
+        let head_moving = self.presence(&format!("picker-recent-head-{key}"), any, cx);
+        if any || head_moving.is_some() {
+            // As tall as Pinned's head, whose pin button sets its height.
+            let head = h_flex().h(px(RECENT_HEAD_H)).px(px(8.)).pt(px(14.)).pb(px(3.)).items_center().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(t(phrase("Recent")));
+            let wrap = div().overflow_hidden().flex_shrink_0().child(head);
+            side = side.child(match head_moving {
+                Some((coming, serial)) => wrap
+                    .with_animation(ElementId::Name(format!("picker-recent-head-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
+                        let t = if coming { t } else { 1. - t };
+                        d.h(px(RECENT_HEAD_H * t)).opacity(t)
+                    })
+                    .into_any_element(),
+                None => wrap.into_any_element(),
+            });
+        }
+        for (path, motion) in recent {
+            let on = motion.is_none() && path == here;
+            let (place, to) = (p.place.clone(), path.clone());
+            let group = SharedString::from(format!("picker-recent-g-{path}"));
+            let pin = self.picker_pin(SharedString::from(format!("picker-recent-pin-{path}")), path.clone(), motion == Some(false), group.clone(), cx);
+            let row = row(format!("picker-recent-{path}").into(), line_icon("icons/folder.svg"), folder_name(&path), on, group).child(pin).on_click(cx.listener(move |this, _, _, cx| this.picker_go(place.clone(), to.clone(), true, cx)));
+            let wrap = div().overflow_hidden().flex_shrink_0().child(row);
+            let serial = p.places_serial;
+            side = side.child(match motion {
+                Some(coming) => wrap
+                    .with_animation(ElementId::Name(format!("picker-recent-{path}-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
+                        let t = if coming { t } else { 1. - t };
+                        d.h(px(PLACE_H * t)).opacity(t)
+                    })
+                    .into_any_element(),
+                None => wrap.into_any_element(),
+            });
+        }
         let top = if cfg!(target_os = "macos") { BAR_H - 8. } else { 8. };
         Self::drag_region(
             v_flex().w(SIDE_W).h_full().flex_shrink_0().pt(px(top)).bg(if theme.mode.is_dark() { theme.sidebar } else { theme.muted.opacity(0.5) }).border_r_1().border_color(theme.border),
@@ -1810,7 +1883,7 @@ impl Workbench {
             .pb(px(3.))
             .items_center()
             .group("picker-places-head")
-            .child(div().flex_1().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(t("Places")))
+            .child(div().flex_1().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(t("Pinned")))
             .when(can_add, |d| {
                 let path = here.to_string();
                 d.child(
@@ -1827,9 +1900,9 @@ impl Workbench {
                         .group_hover("picker-places-head", |s| s.opacity(1.))
                         .hover(|s| s.bg(theme.sidebar_accent).text_color(theme.foreground))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .managed_tooltip(|window, cx| crate::workbench::tip(t("Add to Places"), window, cx))
+                        .managed_tooltip(|window, cx| crate::workbench::tip(t("Pin"), window, cx))
                         .on_click(cx.listener(move |this, _, _, cx| this.picker_place_put(path.clone(), None, cx)))
-                        .child(Icon::default().path("icons/plus.svg").with_size(px(12.))),
+                        .child(Icon::default().path("icons/pin.svg").with_size(px(12.))),
                 )
             });
         // The rows, with those going drawn where they stood.
@@ -1881,27 +1954,7 @@ impl Workbench {
                             }
                         })
                     })
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("picker-place-x-{path}")))
-                            .size(px(16.))
-                            .flex_shrink_0()
-                            .rounded(px(4.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_color(theme.muted_foreground)
-                            .opacity(0.)
-                            .group_hover(group.clone(), |s| s.opacity(1.))
-                            .hover(|s| s.bg(theme.sidebar_accent).text_color(theme.foreground))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .managed_tooltip(|window, cx| crate::workbench::tip(t("Remove from Places"), window, cx))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                cx.stop_propagation();
-                                this.picker_place_remove(&gone, cx);
-                            }))
-                            .child(Icon::new(IconName::Close).with_size(px(10.))),
-                    );
+                    .child(self.picker_pin(SharedString::from(format!("picker-place-pin-{path}")), gone, true, group.clone(), cx));
             }
             // In motion: growing in, shrinking away, or sliding from where
             // it stood.
@@ -1930,6 +1983,37 @@ impl Workbench {
             .into_any_element()
     }
 
+    /// A folder's pin in the sidebar, as a project's in the main sidebar:
+    /// a pinned one wears it filled at all times, another shows it under
+    /// the pointer on its row (`group`); a press pins or lets go.
+    fn picker_pin(&self, id: SharedString, path: String, is_pinned: bool, group: SharedString, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        div()
+            .id(id)
+            .size(px(18.))
+            .flex_shrink_0()
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(!is_pinned, |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.)))
+            .text_color(theme.muted_foreground)
+            .hover(|s| s.bg(if theme.mode.is_dark() { theme.border } else { theme.foreground.opacity(0.14) }).text_color(theme.foreground))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .managed_tooltip(move |window, cx| crate::workbench::tip(if is_pinned { t("Unpin") } else { t("Pin") }, window, cx))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                swallow_click(window, cx);
+                cx.stop_propagation();
+                if is_pinned {
+                    this.picker_place_remove(&path, cx);
+                } else {
+                    this.picker_place_put(path.clone(), None, cx);
+                }
+            }))
+            .child(Icon::default().path(if is_pinned { "icons/pin-filled.svg" } else { "icons/pin.svg" }).with_size(px(13.)))
+            .into_any_element()
+    }
+
     /// The top: back and forward as one control, the folder showing as a
     /// button that lists the folders it is in, and the search.
     fn picker_top(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1938,18 +2022,22 @@ impl Workbench {
         let p = &self.picker;
         let ground = theme.foreground.opacity(if dark { 0.07 } else { 0.055 });
         let lit = theme.foreground.opacity(if dark { 0.12 } else { 0.1 });
-        let arrow = |id: &'static str, icon: &'static str, on: bool, tip: &'static str| {
+        // Each half rounds its own outer corners: the control's clip is
+        // square, so a hover fill would show square in its round ends.
+        let arrow = |id: &'static str, icon: &'static str, on: bool, left: bool| {
             div()
                 .id(id)
                 .w(px(30.))
                 .h_full()
+                .when(left, |d| d.rounded_l(px(7.)))
+                .when(!left, |d| d.rounded_r(px(7.)))
                 .flex()
                 .items_center()
                 .justify_center()
                 .text_color(theme.foreground)
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .when(!on, |d| d.opacity(0.3))
-                .when(on, |d| d.cursor_pointer().hover(move |s| s.bg(lit)).managed_tooltip(move |window, cx| crate::workbench::tip(t(tip), window, cx)))
+                .when(on, |d| d.cursor_pointer().hover(move |s| s.bg(lit)))
                 .child(Icon::default().path(icon).with_size(px(15.)))
         };
         let nav = h_flex()
@@ -1959,9 +2047,9 @@ impl Workbench {
             .overflow_hidden()
             .bg(ground)
             .items_center()
-            .child(arrow("picker-back", "icons/chevron-left.svg", !p.back.is_empty(), phrase("Back")).on_click(cx.listener(|this, _, _, cx| this.picker_step(false, cx))))
+            .child(arrow("picker-back", "icons/chevron-left.svg", !p.back.is_empty(), true).on_click(cx.listener(|this, _, _, cx| this.picker_step(false, cx))))
             .child(div().w(px(1.)).h(px(14.)).bg(theme.foreground.opacity(0.14)))
-            .child(arrow("picker-ahead", "icons/chevron-right.svg", !p.ahead.is_empty(), phrase("Forward")).on_click(cx.listener(|this, _, _, cx| this.picker_step(true, cx))));
+            .child(arrow("picker-ahead", "icons/chevron-right.svg", !p.ahead.is_empty(), false).on_click(cx.listener(|this, _, _, cx| this.picker_step(true, cx))));
         let name = if p.path.is_empty() { String::new() } else { step_name(&p.path) };
         let folder = div()
             .id("picker-folder")
@@ -2473,6 +2561,17 @@ impl Workbench {
                     }),
                 )
                 .on_drag(DragItems { paths }, move |_, _, _, cx| cx.new(|_| TabGhost(ghost.to_string())));
+        } else if r.entry.dir {
+            // A dot folder for a project: pale and never chosen, but two
+            // presses go into it, as its arrow opens it in place.
+            let into = path.clone();
+            row = row.on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                    this.picker.row_pressed = true;
+                    this.picker_press(&into, ev.modifiers, ev.click_count, window, cx);
+                }),
+            );
         }
         if r.entry.dir && self.picker_local() {
             let tint = theme.primary.opacity(if dark { 0.3 } else { 0.18 });

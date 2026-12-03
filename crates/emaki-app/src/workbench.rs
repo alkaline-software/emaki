@@ -49,7 +49,7 @@ mod settings;
 mod tray;
 pub use settings::SETTINGS_CONTEXT;
 
-actions!(emaki, [ReopenTab, ToggleRaw, ToggleChanges, ToggleSearch, Refresh, OpenProject, NewSessionHere, NewBranch, GoAgents, GoSessions, ToggleSidebar, ToggleFiles, ToggleOutline, ToggleShell, ToggleAgent, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, Escape, Send, ComposerUnderline, ComposerStrike, CloseTab, OpenSettings, FindInPage, FindNext, FindPrev, SaveFile, TermTab, TermBackTab, TermClear, TermNewTab]);
+actions!(emaki, [ReopenTab, ToggleRaw, ToggleChanges, ToggleSearch, Refresh, GoHome, OpenProject, NewSessionHere, NewBranch, GoAgents, GoSessions, ToggleSidebar, ToggleFiles, ToggleOutline, ToggleShell, ToggleAgent, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, Escape, Send, ComposerUnderline, ComposerStrike, CloseTab, OpenSettings, FindInPage, FindNext, FindPrev, SaveFile, TermTab, TermBackTab, TermClear, TermNewTab]);
 
 pub const KEY_CONTEXT: &str = "Workbench";
 pub const COMPOSER_CONTEXT: &str = "Composer";
@@ -771,9 +771,11 @@ const HOME_FOLDERS: usize = 4;
 const HOME_W: f32 = 640.;
 const HOME_CARD_H: f32 = 54.;
 const HOME_GAP: f32 = 10.;
-/// The × in a home page card's corner: clear of the count, which stands
-/// at the middle of the card's right side.
+/// The × in a home page card's corner, and the room between it and the
+/// count, which stands at the middle of the card's right side, left of
+/// the ×'s column.
 const HOME_X: f32 = 20.;
+const HOME_X_CLEAR: f32 = 12.;
 /// Between the home page's frame and the projects in it: its corners as
 /// round again, so the two curves run together.
 const HOME_FRAME_PAD: f32 = 8.;
@@ -2216,6 +2218,9 @@ pub struct Workbench {
     nav_was: Option<Option<usize>>,
     /// The session shown last, which the page tab closing goes back to.
     last_session: Option<String>,
+    /// The page and session the wordmark left for the home page, which
+    /// its next press goes back to (`home_toggle`).
+    home_from: Option<(Page, Option<String>)>,
     tab_plate: TabPlate,
     /// Tabs and pills a drag has just given another place, by key and by
     /// folder: each slides there from where it stood.
@@ -5160,6 +5165,7 @@ impl Workbench {
             page_last: if page == Page::Agents { Page::Agents } else { Page::Sessions },
             page_swap: None,
             last_session: None,
+            home_from: None,
             tab_plate: TabPlate::default(),
             tab_shift: HashMap::new(),
             pill_shift: HashMap::new(),
@@ -7836,6 +7842,27 @@ impl Workbench {
         self.save_ui(true);
         window.focus(&self.focus_handle, cx);
         cx.notify();
+    }
+
+    /// The wordmark's press: the home page from any other, and from the
+    /// home page back to where it was left, so presses go to and fro.
+    /// Back is the session shown then, or the page tab's page; with
+    /// neither (the home page come to some other way), the session shown
+    /// last, else All Sessions.
+    fn home_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.page != Page::New {
+            self.home_from = Some((self.page, self.selected.clone()));
+            self.show_new(window, cx);
+            return;
+        }
+        match self.home_from.take() {
+            Some((Page::Session, Some(key))) if self.tabs.contains(&key) => self.open_session(&key, cx),
+            Some((Page::Sessions | Page::Agents, _)) if self.page_tab => self.go_page_tab(window, cx),
+            _ => match self.last_session.clone().filter(|k| self.tabs.contains(k)).or_else(|| self.tabs.first().cloned()) {
+                Some(key) => self.open_session(&key, cx),
+                None => self.show_sessions(Scope::All, cx),
+            },
+        }
     }
 
     // -- settings ----------------------------------------------------------
@@ -12228,18 +12255,27 @@ impl Workbench {
         // elegant sans at regular weight (`fonts::wordmark_family`). The PNG keeps Apple's margin
         // around the plate, so the box is larger than what shows. The pair sits in the sidebar's
         // strip, right of the window's buttons, ending where the entries'
-        // key hints end. The pair is one button, to the home page.
+        // key hints end. The pair is one button, to the home page and back
+        // (`home_toggle`), on a plate under the pointer and a deeper one
+        // pressed, as the buttons under it have; the plate reaches past
+        // the pair, which stays where it stood.
         let brand = h_flex()
             .id("side-brand")
             .gap(px(5.))
             .items_center()
+            .px(px(6.))
+            .py(px(2.))
+            .mr(px(-6.))
+            .rounded(px(9.))
             .cursor_pointer()
-            .hover(|s| s.opacity(0.85))
-            .active(|s| s.opacity(0.7))
+            .hover(|s| s.bg(theme.sidebar_accent.opacity(0.6)))
+            .active(|s| s.bg(theme.sidebar_accent))
+            // The wordmark does not say Home, so its hover does, with keys.
+            .managed_tooltip_at(Placement::Bottom, |window, cx| crate::workbench::tip(crate::shortcuts::keyed(t("Home (⌘⇧H)"), "home"), window, cx))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
-                this.show_new(window, cx);
+                this.home_toggle(window, cx);
                 cx.notify();
             }))
             .child(img("icon/app.png").size(px(31.)).flex_shrink_0())
@@ -19925,7 +19961,9 @@ impl Workbench {
                     .relative()
                     .min_w_0()
                     .h(px(HOME_CARD_H))
-                    .px(px(14.))
+                    .pl(px(14.))
+                    // The count stands clear of the × over the corner.
+                    .pr(px(HOME_X + HOME_X_CLEAR))
                     .gap(px(12.))
                     .items_center()
                     .rounded(px(10.))
@@ -19956,8 +19994,10 @@ impl Workbench {
                         div()
                             .id(("home-project-x", ix))
                             .absolute()
-                            .top_0()
-                            .right_0()
+                            // Inside the card's edge, whose line it would
+                            // cover, its curve the edge's inner one.
+                            .top(px(1.))
+                            .right(px(1.))
                             .size(px(HOME_X))
                             .rounded_tr(px(9.))
                             .rounded_bl(px(8.))
@@ -19969,7 +20009,6 @@ impl Workbench {
                             .opacity(0.)
                             .group_hover(group_x.clone(), |s| s.opacity(1.))
                             .hover(move |s| s.bg(danger.opacity(0.14)).text_color(danger))
-                            .managed_tooltip(|window, cx| crate::workbench::tip(t("Remove from Recent"), window, cx))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 swallow_click(window, cx);
                                 cx.stop_propagation();
@@ -22093,6 +22132,10 @@ impl Render for Workbench {
             .on_action(cx.listener(|this, _: &crate::Quit, _, cx| this.quit(cx)))
             .on_action(cx.listener(|this, _: &crate::CloseWindow, window, cx| this.close_window(window, cx)))
             .on_action(cx.listener(|this, _: &GoSessions, _, cx| this.show_sessions(Scope::All, cx)))
+            .on_action(cx.listener(|this, _: &GoHome, window, cx| {
+                this.home_toggle(window, cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleFiles, _, cx| this.toggle_panel(true, cx)))
             .on_action(cx.listener(|this, _: &ToggleOutline, _, cx| this.toggle_panel(false, cx)))
