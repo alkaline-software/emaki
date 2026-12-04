@@ -6,7 +6,7 @@ Each release has a section here, and `release.yml` puts that section on the GitH
 
 1. **Open a Project**: ⌘O opens Emaki's own panel on this computer or a connected one, with your pinned and recent folders, the files panel's moves and menu, and the system's hidden files left out; the project you pick moves to the sidebar's top with a new session.
 2. **Home page**: The handscroll is a banner over the greeting, the computer is chosen beside it, recent projects stand two to a row and can be removed from their corner, and the Emaki button or ⌘⇧H goes home and back.
-3. **Connected computers**: The computer switcher at the sidebar's foot is remembered across launches and shows its link on the network icon, and GitHub can be signed in on a connected computer for git there.
+3. **Connected computers**: The computer switcher at the sidebar's foot is remembered across launches and shows its link on the network icon, GitHub can be signed in on a connected computer for git there, and a computer set up again or replaced under the same name says its key changed and can be trusted from its row.
 4. **Remote sessions**: Projects whose folder is gone and temporary sessions are put away on connected computers too, a poor connection no longer loses rows of their copy, and "@" paths are colored there.
 5. **Git**: The changes view handles renames and every case GitHub Desktop does, and a pull blocked by local changes offers to stash them and continue.
 6. **Rendered editor**: It has find and replace, and a code block in a list item is indented with the item.

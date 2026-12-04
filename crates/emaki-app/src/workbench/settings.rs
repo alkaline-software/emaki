@@ -2387,15 +2387,23 @@ impl Workbench {
                 let lit = active && matches!(status.state, LinkState::Connected | LinkState::Copying(..));
                 let key = format!("{}-{}-{i}", d.id, w.address());
                 let quiet = |words: SharedString| div().text_color(theme.muted_foreground).child(words).into_any_element();
+                // The way whose computer offered another key than the one
+                // kept: disconnected, it says so in the warning's ink and
+                // its Connect is the person's word to trust the new key.
+                let changed = !active && motion.is_none() && self.remote_key_changed.get(&d.id) == Some(&w);
                 let state = active.then(|| match &status.state {
                     LinkState::Connected => h_flex().gap(px(5.)).items_center().text_color(theme.green).child(Icon::new(IconName::Check).with_size(px(13.))).child(t("Connected")).into_any_element(),
                     LinkState::Connecting => quiet(t("Connecting…").into()),
                     LinkState::Copying(done, total) => quiet(tf("Copying… {percent}%", &[("percent", &(done * 100 / (*total).max(1)))]).into()),
                     LinkState::Failed(_) => quiet(t("Connection failed").into()),
-                });
+                })
+                .or_else(|| changed.then(|| div().text_color(theme.warning).child(t("Key changed")).into_any_element()));
                 let id = d.id.clone();
                 let action = if active {
                     crate::branches::small_pill(SharedString::from(format!("remote-off-{key}")), "icons/unlink.svg", t("Disconnect"), Press::Quiet, false, theme).h(CONTROL_H).min_w(CONNECT_W).justify_center().on_click(cx.listener(move |this, _, _, cx| this.remote_connect(&id, false, cx)))
+                } else if changed {
+                    let way = w.clone();
+                    crate::branches::small_pill(SharedString::from(format!("remote-trust-{key}")), "icons/shield.svg", t("Trust New Key"), Press::Warning, false, theme).h(CONTROL_H).min_w(CONNECT_W).justify_center().on_click(cx.listener(move |this, _, _, cx| this.remote_trust_key(&id, &way, cx)))
                 } else {
                     // Another way in use: pale until it is disconnected.
                     let busy = using.is_some();
@@ -3060,12 +3068,45 @@ impl Workbench {
 
     /// Forget one way to a saved computer: its row folds away. The way in
     /// use is not offered, and the last goes with the computer.
+    /// The person's word that a saved computer's new key is its own (Trust
+    /// New Key): the key kept for that way forgotten, off the window's
+    /// thread, and the computer connected by it, which takes the key it is
+    /// offered as a new computer's.
+    pub(crate) fn remote_trust_key(&mut self, id: &str, way: &emaki_core::remote::Way, cx: &mut Context<Self>) {
+        self.remote_key_changed.remove(id);
+        let (id, way) = (id.to_string(), way.clone());
+        let w = way.clone();
+        let task = cx.background_spawn(async move { emaki_core::remote::forget_host_key(&w) });
+        cx.spawn(async move |this, cx| {
+            task.await;
+            this.update(cx, |this, cx| this.remote_connect_by(&id, &way, cx)).ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The keys kept for these ways forgotten, off the window's thread: a
+    /// computer removed, or one of its ways, is met as a new computer when
+    /// it is saved again. A way another saved computer is reached by keeps
+    /// its key.
+    fn forget_keys(&self, gone: Vec<emaki_core::remote::Way>, cx: &mut Context<Self>) {
+        let others: Vec<emaki_core::remote::Way> = emaki_core::remote::remotes().into_iter().flat_map(|d| d.ways).collect();
+        let gone: Vec<emaki_core::remote::Way> = gone.into_iter().filter(|w| !others.iter().any(|o| o.host == w.host && o.port == w.port)).collect();
+        if !gone.is_empty() {
+            cx.background_spawn(async move { gone.iter().for_each(emaki_core::remote::forget_host_key) }).detach();
+        }
+    }
+
     pub(crate) fn remote_remove_way(&mut self, id: &str, way: &emaki_core::remote::Way, cx: &mut Context<Self>) {
         let Some(at) = emaki_core::remote::find(id).and_then(|d| d.ways.iter().position(|w| w == way)) else { return };
         if let Err(e) = emaki_core::remote::remove_way(id, way) {
             eprintln!("emaki: could not change the remote computer: {e}");
             return;
         }
+        if self.remote_key_changed.get(id) == Some(way) {
+            self.remote_key_changed.remove(id);
+        }
+        self.forget_keys(vec![way.clone()], cx);
         self.remote_way_leaving = Some((id.to_string(), at, way.clone(), Instant::now()));
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FOLD_ANIM).await;
@@ -3088,9 +3129,13 @@ impl Workbench {
             })
             .detach();
         }
+        let ways = emaki_core::remote::find(id).map(|d| d.ways).unwrap_or_default();
         if let Err(e) = emaki_core::remote::remove(id) {
             eprintln!("emaki: could not remove the remote computer: {e}");
             self.remote_failed(cx);
+        } else {
+            self.remote_key_changed.remove(id);
+            self.forget_keys(ways, cx);
         }
         self.remote_links.remove(id);
         self.hub.link_remotes();

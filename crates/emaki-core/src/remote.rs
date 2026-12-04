@@ -652,6 +652,40 @@ pub(crate) fn wait_output(mut child: Child, timeout: Duration) -> Result<(Option
     Ok((code, out_t.join().unwrap_or_default(), err_t.join().unwrap_or_default()))
 }
 
+/// Why a link failed when the computer at a way's address offers another
+/// key than the one this computer kept for it (`known_hosts`): the
+/// computer was set up again or replaced under the same name, or the
+/// address now leads to another. ssh refuses it, and so does every retry,
+/// until the person trusts the new key (`forget_host_key`).
+pub const KEY_CHANGED: &str = "its key is not the one this computer knows";
+
+/// Take what this computer kept of the key at a way's address out of
+/// `~/.ssh/known_hosts`, so the next connection by it takes the key it is
+/// offered as a new computer's (`accept-new`): when the computer is
+/// removed, or when the person trusts a key that changed. Every name ssh
+/// may have kept it under is taken: the address as written, the name a
+/// `~/.ssh/config` host stands for and its key alias, each with its port
+/// where that is not 22. Nothing is asked of the computer itself.
+pub fn forget_host_key(w: &Way) {
+    let mut names: Vec<String> = vec![w.host.clone()];
+    let mut port = if w.port == 0 { 22 } else { w.port };
+    if let Ok(out) = crate::process::command("ssh").args(["-G", &w.host]).output() {
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            match line.split_once(' ') {
+                Some(("hostname", v)) | Some(("hostkeyalias", v)) if !v.is_empty() && v != "none" => names.push(v.to_string()),
+                Some(("port", v)) if w.port == 0 => port = v.trim().parse().unwrap_or(22),
+                _ => {}
+            }
+        }
+    }
+    names.sort();
+    names.dedup();
+    for name in names {
+        let key = if port == 22 { name } else { format!("[{name}]:{port}") };
+        let _ = crate::process::command("ssh-keygen").args(["-R", &key]).output();
+    }
+}
+
 /// What went wrong, in a line: ssh's own words where it said any.
 pub fn ssh_error(stderr: &str, code: Option<i32>) -> String {
     let line = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("");
@@ -660,7 +694,7 @@ pub fn ssh_error(stderr: &str, code: Option<i32>) -> String {
         return "permission denied".into();
     }
     if lower.contains("host key verification failed") || lower.contains("remote host identification has changed") {
-        return "its key is not the one this computer knows".into();
+        return KEY_CHANGED.into();
     }
     if lower.contains("could not resolve hostname") {
         return "no computer has that name".into();
@@ -2157,6 +2191,15 @@ impl Link {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_changed_key_is_told_from_other_failures() {
+        let changed = "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\n@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\n@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@\nHost key verification failed.\n";
+        assert_eq!(ssh_error(changed, Some(255)), KEY_CHANGED);
+        assert_eq!(ssh_error("Host key verification failed.\n", Some(255)), KEY_CHANGED);
+        assert_ne!(ssh_error("x@far: Permission denied (publickey,password).\n", Some(255)), KEY_CHANGED);
+        assert_ne!(ssh_error("ssh: connect to host far port 22: Connection refused\n", Some(255)), KEY_CHANGED);
+    }
 
     #[test]
     fn one_emaki_at_a_time_writes_a_copy() {

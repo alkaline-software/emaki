@@ -37,6 +37,21 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 
 Newest first. Each entry: the version and date, the commit range covered, what was looked at, what was found and done with numbers, and what was left for later.
 
+### v0.6.0, 2026-12-04
+
+Covers `dac887f..` the commit that adds this entry: a saved computer's kept keys forgotten when it is removed, and a key that changed shown on its way with Trust New Key; besides, the release scripts for a release made from a remote computer, which the app does not run. Counts from a stopwatch in a throwaway test (release) and from `time` on the real calls, the second of two runs, taken out when done; a probe copy here (`docs/probing.md`) with a saved computer at this Mac's own address and a wrong key kept for it checked Key changed, Trust New Key and the key taken after.
+
+| | Before | This pass |
+|---|---|---|
+| A way's row, each draw of Connected Devices | nothing asked | whether its computer's key changed, 1.9 ns |
+| A computer removed, or a new key trusted | nothing done | its keys forgotten off the window's thread, about 10 ms (`ssh -G` and `ssh-keygen -R`) |
+| A computer whose key changed | tried again for as long as it stayed connected: nine times in its first ten minutes and every two minutes after, an ssh process each, by the link's own waits | tried once, then disconnected until the key is trusted |
+
+Found and fixed: nothing. The change takes work away: a link that cannot succeed no longer goes on trying.
+
+Left for later:
+- From the last pass, still open: the picture paths of a markdown file parsed at every key (`pictures_from`); a Quarto file's includes read from disk at every key (`quarto::expand`); the rendered editor drawn afresh at every frame, and the structure's heads hashed (`file_heads_now`); a change of width laying every line out again, and `piece_h` keeping a height for every key a piece has had; the file's spelling sync walking the whole text at each draw while it is unchanged; `sync_folders` asking every session whether it is live at every draw of the window; the history building every row of its sheet at each draw; a table in a conversation painting all its cells; a key that widens its column laying that column out in every row, and a file's tables laid out twice as it opens; the composer laid out four times a draw; the opening panel laying out every row of a folder at each draw; the sidebar copying every session of its computer into its project's list at each draw.
+
 ### v0.5.7, 2026-12-04
 
 Covers `56ab5b0..` the commit that adds this entry: the opening panel (Open a Project, Attach, the picture), the home page redone around its computer, the computer switcher, Pinned and Recent, what the system hides left out of both panels, the sidebar's order, Old projects, remote temporary sessions, a remote's builds and GitHub's sign-in there, git's stash, and "@" on a remote session. The dev build, a probe copy (`docs/probing.md`) on the person's computer of 2,045 sessions in about 60 projects, with a folder of 3,000 files and the home folder for the panel; counts from stopwatches in the copy, the settled draws of one run, taken out when done; the "@" check timed in a throwaway test over a list of 30,000 paths. The same probe copy checked the home page's projects, two rows chosen and joined in the panel with Open held, and Name's width in the folder of 3,000.

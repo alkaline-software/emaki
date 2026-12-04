@@ -2253,6 +2253,9 @@ pub struct Workbench {
     /// The remotes connected since launch: one of them that fails has lost
     /// its connection, the others never had one.
     remote_ever: HashSet<String>,
+    /// Each saved computer whose key changed at the way it was reached by,
+    /// and that way: disconnected, its Connect there is Trust New Key.
+    pub(crate) remote_key_changed: HashMap<String, emaki_core::remote::Way>,
     /// The name each project is shown by, where it is not its own
     /// (`relabel`).
     labels: HashMap<String, String>,
@@ -5187,6 +5190,7 @@ impl Workbench {
             folders: Default::default(),
             remote_links: HashMap::new(),
             remote_ever: HashSet::new(),
+            remote_key_changed: HashMap::new(),
             labels: HashMap::new(),
             leaving: Vec::new(),
             leaving_serial: 0,
@@ -5465,9 +5469,17 @@ impl Workbench {
                 // says Connecting itself (`remote_connect`).
                 use emaki_core::remote::LinkState;
                 let keep = (status.state == LinkState::Connecting && self.remote_links.get(&id).is_some_and(|s| matches!(s.state, LinkState::Connected | LinkState::Failed(_)))) || !emaki_core::remote::is_on(&id);
-                if !keep {
+                // A key that changed fails every retry: the computer is
+                // disconnected, and its way waits on the person's word
+                // (Trust New Key, `remote_trust_key`).
+                let changed = matches!(&status.state, LinkState::Failed(e) if e == emaki_core::remote::KEY_CHANGED) && emaki_core::remote::is_on(&id);
+                if let Some(d) = emaki_core::remote::find(&id).filter(|_| changed) {
+                    self.remote_key_changed.insert(id.clone(), d.way());
+                    self.remote_connect(&id, false, cx);
+                } else if !keep {
                     if status.state == emaki_core::remote::LinkState::Connected {
                         self.remote_ever.insert(id.clone());
+                        self.remote_key_changed.remove(&id);
                     }
                     self.remote_links.insert(id, status);
                 }
@@ -6896,12 +6908,14 @@ impl Workbench {
             Some(t) if t.starts_with("remoteremove:") => self.remote_confirm_ask(&t["remoteremove:".len()..], cx),
             Some(t) if t.starts_with("remotegone:") => self.remote_remove(&t["remotegone:".len()..], cx),
             Some(t) if t.starts_with("remoteway:") => {
-                // remoteway:<id>:<n>:on|x, the nth way's Connect or cross.
+                // remoteway:<id>:<n>:on|trust|x, the nth way's Connect,
+                // its Trust New Key, or its cross.
                 let mut parts = t["remoteway:".len()..].rsplitn(3, ':');
                 let (what, n, id) = (parts.next().unwrap_or(""), parts.next().and_then(|n| n.parse::<usize>().ok()), parts.next().unwrap_or(""));
                 if let Some(w) = n.and_then(|n| emaki_core::remote::find(id).and_then(|d| d.ways.get(n).cloned())) {
                     match what {
                         "on" => self.remote_connect_by(id, &w, cx),
+                        "trust" => self.remote_trust_key(id, &w, cx),
                         "x" => self.remote_remove_way(id, &w, cx),
                         _ => {}
                     }
@@ -20791,6 +20805,9 @@ pub(crate) enum Press {
     Primary,
     /// Filled with the page's ink, where the accent would be too much.
     Solid,
+    /// Worth a second look before it is pressed, and still what is wanted
+    /// (a computer's new key trusted): the warning's ink and outline.
+    Warning,
 }
 
 /// The window's button: a pill with an icon before its word. Every
@@ -20802,6 +20819,7 @@ pub(crate) fn choice_pill(id: impl Into<ElementId>, icon: &'static str, label: i
         Press::Danger => theme.danger,
         Press::Primary => theme.primary_foreground,
         Press::Solid => theme.background,
+        Press::Warning => theme.warning,
         Press::Quiet | Press::Halt => theme.foreground,
     };
     let (ground, edge, hover) = match kind {
@@ -20812,6 +20830,7 @@ pub(crate) fn choice_pill(id: impl Into<ElementId>, icon: &'static str, label: i
         // border is the card's own shade and the pill had no outline.
         Press::Quiet => (None, theme.foreground.opacity(0.16), theme.foreground.opacity(0.06)),
         Press::Halt => (None, theme.foreground.opacity(0.16), theme.danger.opacity(0.1)),
+        Press::Warning => (None, theme.warning.opacity(0.45), theme.warning.opacity(0.12)),
     };
     let danger = theme.danger;
     h_flex()

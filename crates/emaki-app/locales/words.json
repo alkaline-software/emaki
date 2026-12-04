@@ -10268,6 +10268,24 @@
     "de": "Startseite (⌘⇧H)",
     "es": "Inicio (⌘⇧H)"
   },
+  "Trust New Key": {
+    "zh-Hans": "信任新密钥",
+    "zh-Hant": "信任新金鑰",
+    "ja": "新しい鍵を信頼",
+    "ko": "새 키 신뢰",
+    "fr": "Faire confiance à la nouvelle clé",
+    "de": "Neuem Schlüssel vertrauen",
+    "es": "Confiar en la nueva clave"
+  },
+  "Key changed": {
+    "zh-Hans": "密钥已更改",
+    "zh-Hant": "金鑰已變更",
+    "ja": "鍵が変わりました",
+    "ko": "키가 바뀜",
+    "fr": "Clé modifiée",
+    "de": "Schlüssel geändert",
+    "es": "La clave cambió"
+  },
   "Open a Project (⌘O)": {
     "zh-Hans": "打开项目 (⌘O)",
     "zh-Hant": "開啟專案 (⌘O)",
