@@ -4,6 +4,9 @@
 # the draft. Refuses until the release workflow for the tag has succeeded
 # (an upload made while it runs is overwritten by it) and unless both
 # images in dist/ are notarized and were built from the tag's commit.
+# Where CI signs and notarizes (docs/release.md, Signing in CI) and dist/
+# holds no image, CI's own are checked from the outside instead, and
+# nothing is uploaded.
 #
 #   scripts/release-publish.sh 0.1.6
 set -euo pipefail
@@ -17,6 +20,24 @@ state=$(gh run list --repo $repo --workflow release --branch "v$v" --limit 1 --j
 [[ "$state" == completed\ success\ * ]] || fail "the release workflow for v$v is not done and green: ${state:-no run}"
 sha=${state##* }
 [[ "$sha" == "$(git rev-parse "v$v^{commit}")" ]] || fail "the local tag v$v is not the commit CI built ($sha)"
+
+# CI's images, signed and notarized on its runner: downloaded and checked
+# as Gatekeeper will, then published as they are.
+if [[ ! -f dist/Emaki-mac-arm64.dmg && ! -f dist/Emaki-mac-x64.dmg ]] && gh secret list --repo $repo --json name -q '.[].name' 2>/dev/null | grep -qx MACOS_CERTIFICATE_P12; then
+  check=$(mktemp -d)
+  gh release download "v$v" --pattern 'Emaki-mac-*.dmg' --dir $check --repo $repo
+  for a in arm64 x64; do
+    img="$check/Emaki-mac-$a.dmg"
+    [[ -f $img ]] || fail "the draft has no Emaki-mac-$a.dmg"
+    spctl -a -t open --context context:primary-signature -v $img 2>&1 | grep -q "Notarized Developer ID" || fail "CI's Emaki-mac-$a.dmg is not notarized (the APPLE_* secrets, docs/release.md, Signing in CI)"
+    xcrun stapler validate $img > /dev/null || fail "CI's Emaki-mac-$a.dmg has no stapled ticket"
+  done
+  rm -rf $check
+  gh release edit "v$v" --draft=false --latest --repo $repo > /dev/null
+  print "release-publish: v$v is published with notarized Mac images"
+  gh release view "v$v" --repo $repo --json url,isDraft -q '"\(.url) draft=\(.isDraft)"'
+  exit 0
+fi
 
 for a in arm64 x64; do
   img="dist/Emaki-mac-$a.dmg"

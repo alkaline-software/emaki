@@ -86,6 +86,10 @@ To trust a new way to a computer from another, here the person's computer from t
 
 The keys added are the ones read over the trusted way, never the ones the new way offered, which are only compared. To take a way back, `ssh-keygen -R <way>`.
 
+## Releasing from the remote
+
+`docs/release.md`, From a remote computer: the Mac images signed in CI, the VMs wherever VMPal is, and the end of the release on the person's computer by `remote-build.R --release`.
+
 ## Looking at a change there
 
 A probe copy runs on the person's computer, beside their dev build, from a program built on the remote into its target folder and sent alone: its own `EMAKI_HOME`, Claude's and Codex's homes in a scratch folder, `EMAKI_GO` steps with `winshot:` pictures written there and brought back (`docs/probing.md`). It reads the person's saved devices only as copies with every one switched off, so it never connects to one, and it starts no Claude session. Keep the windows few: a look for a small change is not needed, and each window opens on the person's screen.

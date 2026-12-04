@@ -9,6 +9,9 @@
 #   Rscript scripts/remote-build.R --send     send them only
 #   Rscript scripts/remote-build.R --commit   after a commit here: the commit there too
 #   Rscript scripts/remote-build.R --folder   build in a folder of its own there, never in the checkout
+#   Rscript scripts/remote-build.R --release  the end of a release (docs/release.md, steps 8 and 9): the
+#                                             published app installed there, the dev build's files deleted
+#                                             there, and the installed app opened after the turn
 #   --to=<host>                               the person's computer, when not SSH_CONNECTION's
 #
 # How it works, and trusting a new way to the person's computer:
@@ -128,6 +131,92 @@ head <- git("rev-parse", "HEAD")$out[1]
 origin <- git("remote", "get-url", "origin")$out[1]
 if (is.na(branch)) fail("no branch is checked out here")
 
+# The relaunch there waits for this turn to end, as it does here, on the
+# copy of this session's record that the window there keeps
+# (`~/.emaki/remote/<id>/.claude/sessions/<pid>.json`): without it the
+# countdown began when the script ran, and quit a dev build the session
+# may be in while the turn was still being written. ` --record <file>`
+# for relaunch.sh there, or nothing.
+waits_there <- function() {
+  record <- NA_character_
+  p <- Sys.getpid()
+  while (!is.na(p) && p > 1) {
+    f <- file.path(home, ".claude", "sessions", paste0(p, ".json"))
+    if (file.exists(f)) {
+      record <- f
+      break
+    }
+    p <- suppressWarnings(as.integer(trimws(run("ps", c("-o", "ppid=", "-p", p))$out[1])))
+  }
+  if (!is.na(record)) {
+    text <- paste(readLines(record, warn = FALSE), collapse = "")
+    sid <- sub(".*\"([^\"]+)\"$", "\\1", regmatches(text, regexpr("\"sessionId\" *: *\"[^\"]+\"", text)))
+    if (length(sid) == 1) {
+      r <- there(paste0("for f in \"$HOME\"/.emaki/remote/*/.claude/sessions/", basename(record), "; do grep -q ", q(sid), " \"$f\" 2>/dev/null && { echo \"$f\"; break; }; done"))
+      if (length(r$out) && nzchar(r$out[1])) return(paste(" --record", q(r$out[1])))
+    }
+  }
+  say("The window there keeps no copy of this turn's record: the relaunch counts from now.")
+  ""
+}
+
+# ---------------------------------------------------------------- --release
+
+# The end of a release made from here (docs/release.md, steps 8 and 9, and
+# docs/remote.md): the published image for that computer's architecture
+# checked as Gatekeeper will, the app put in /Applications there beside the
+# old and swapped in by a rename (the installed Emaki may be running), the
+# dev build's compiled files there deleted (the checkout's target/, a folder
+# of its own), and once the turn is over the dev build quit and the
+# installed app opened.
+if (has("--release")) {
+  v <- sub('^version = "(.*)"$', "\\1", grep('^version = "', readLines(file.path(root, "Cargo.toml")), value = TRUE)[1])
+  st <- run("gh", c("release", "view", paste0("v", v), "--repo", "alkaline-software/emaki", "--json", "isDraft", "-q", ".isDraft"))
+  if (!identical(st$out[1], "false")) fail("v", v, " is not published (docs/release.md step 7)")
+  arch <- there("uname -m")$out[1]
+  asset <- if (identical(arch, "arm64")) "Emaki-mac-arm64.dmg" else "Emaki-mac-x64.dmg"
+  tmp <- tempfile("emaki-release-")
+  dir.create(tmp)
+  d <- run("gh", c("release", "download", paste0("v", v), "--repo", "alkaline-software/emaki", "--pattern", asset, "--dir", q(tmp)))
+  if (d$code != 0L) fail("could not download ", asset, ": ", paste(d$out, collapse = " "))
+  r <- run("rsync", c("-z", "-e", q(ssh_e), q(file.path(tmp, asset)), q(at(paste0("Library/Caches/", asset)))))
+  unlink(tmp, recursive = TRUE)
+  if (r$code != 0L) fail("the image did not arrive there: ", paste(tail(r$out, 2), collapse = " "))
+  r <- there(paste0(
+    "set -e\n",
+    "img=\"$HOME/Library/Caches/", asset, "\"\n",
+    "spctl -a -t open --context context:primary-signature -v \"$img\" 2>&1 | grep -q 'Notarized Developer ID' || { echo 'the image is not notarized'; exit 4; }\n",
+    "vol=$(hdiutil attach -nobrowse \"$img\" | awk -F '\\t' '/\\/Volumes\\// { print $NF; exit }')\n",
+    "rm -rf /Applications/Emaki.app.new\n",
+    "ditto \"$vol/Emaki.app\" /Applications/Emaki.app.new\n",
+    "hdiutil detach -quiet \"$vol\"\n",
+    "rm -f \"$img\"\n",
+    "old=\"${TMPDIR:-/tmp}/Emaki.app.old.$$\"\n",
+    "[ -d /Applications/Emaki.app ] && mv /Applications/Emaki.app \"$old\"\n",
+    "mv /Applications/Emaki.app.new /Applications/Emaki.app\n",
+    "rm -rf \"$old\"\n",
+    "spctl -a -vv /Applications/Emaki.app 2>&1 | grep -q 'Notarized Developer ID' || { echo 'the installed app is not notarized'; exit 4; }\n",
+    "/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' /Applications/Emaki.app/Contents/Info.plist\n"
+  ))
+  if (r$code != 0L) fail("could not install it there: ", paste(r$out, collapse = " "))
+  say("Installed there: Emaki ", tail(r$out, 1), ".")
+  # What was compiled there, all of it rebuilt from the source: the
+  # checkout's target/ (the dev build sent there and its bundle) and a
+  # build folder of its own. A running dev build keeps the files it has
+  # open, and is quit after the turn.
+  r <- there(paste0(
+    "cd \"$HOME\"/", q(rel), " 2>/dev/null && rm -rf target dist\n",
+    "rm -rf \"$HOME/Library/Caches/emaki-dev\"\n",
+    "echo done"
+  ))
+  if (r$code != 0L) fail("could not delete the compiled files there: ", paste(r$out, collapse = " "))
+  say("The dev build's files there are deleted.")
+  waits <- waits_there()
+  r <- there(paste0("cd \"$HOME\"/", q(rel), " && scripts/relaunch.sh --installed", waits))
+  say(paste(r$out, collapse = " "))
+  quit(status = 0)
+}
+
 # ---------------------------------------------------------------- --commit
 
 if (has("--commit")) {
@@ -148,21 +237,29 @@ if (has("--commit")) {
     # commit has it already (sent), as the checkout's last commit has it
     # (never touched there: the fast-forward brings it), or the person's,
     # which stops it. The sent ones are staged as the commit has them, so
-    # the fast-forward writes over none of them.
-    "t=\"${TMPDIR:-/tmp}/emaki-commit-$$\"; : > \"$t.sent\"; : > \"$t.bad\"\n",
+    # the fast-forward writes over none of them. One as this script last
+    # sent it and changed since here is this script's too: it is written
+    # as the commit has it first (`$t.ours`), never taken for the person's.
+    "t=\"${TMPDIR:-/tmp}/emaki-commit-$$\"; : > \"$t.sent\"; : > \"$t.bad\"; : > \"$t.ours\"\n",
+    "m=$(git rev-parse --git-path emaki-sent)\n",
     "{ git -c core.quotePath=false diff --no-renames --name-only HEAD \"$ref\"; git -c core.quotePath=false status --porcelain=v1 --untracked-files=all | cut -c4- | sed 's/.* -> //'; } | sort -u | while IFS= read -r p; do\n",
     "  w=-; [ -f \"$p\" ] && w=$(git hash-object -- \"$p\")\n",
     "  c=$(git rev-parse -q --verify \"$ref:$p\" 2>/dev/null || echo -)\n",
     "  h=$(git rev-parse -q --verify \"HEAD:$p\" 2>/dev/null || echo -)\n",
     "  i=$(git ls-files -s -- \"$p\" | cut -d' ' -f2); [ -n \"$i\" ] || i=-\n",
+    "  s=-; [ -f \"$m\" ] && s=$(awk -F '\\t' -v p=\"$p\" '$2 == p { print $1 }' \"$m\" | tail -n 1); [ -n \"$s\" ] || s=-\n",
     "  if [ \"$w\" = \"$c\" ]; then printf '%s\\n' \"$p\" >> \"$t.sent\"\n",
     "  elif [ \"$w\" = \"$h\" ] && [ \"$i\" = \"$h\" ]; then :\n",
+    "  elif [ \"$s\" != - ] && [ \"$w\" = \"$s\" ]; then printf '%s\\t%s\\n' \"$c\" \"$p\" >> \"$t.ours\"\n",
     "  else printf '%s\\n' \"$p\" >> \"$t.bad\"; fi\n",
     "done\n",
-    "if [ -s \"$t.bad\" ]; then sed 's/^/differs /' \"$t.bad\"; rm -f \"$t.sent\" \"$t.bad\"; exit 4; fi\n",
+    "if [ -s \"$t.bad\" ]; then sed 's/^/differs /' \"$t.bad\"; rm -f \"$t.sent\" \"$t.bad\" \"$t.ours\"; exit 4; fi\n",
+    "while IFS=\"$(printf '\\t')\" read -r c p; do\n",
+    "  if [ \"$c\" = - ]; then rm -f -- \"$p\"; else git checkout -q \"$ref\" -- \"$p\" || exit 5; fi\n",
+    "done < \"$t.ours\"\n",
     "if [ -s \"$t.sent\" ] && ! git reset -q \"$ref\" --pathspec-from-file=\"$t.sent\"; then rm -f \"$t.sent\" \"$t.bad\"; exit 5; fi\n",
     "if ! git merge --ff-only -q \"$ref\"; then [ -s \"$t.sent\" ] && git reset -q HEAD --pathspec-from-file=\"$t.sent\"; rm -f \"$t.sent\" \"$t.bad\"; exit 5; fi\n",
-    "rm -f \"$t.sent\" \"$t.bad\"\n",
+    "rm -f \"$t.sent\" \"$t.bad\" \"$t.ours\"\n",
     if (on_remote) paste0("git update-ref ", q(upstream), " ", q(head), "\n") else "",
     "f=$(git rev-parse --git-path emaki-sent)\n",
     "if [ -f \"$f\" ]; then\n",
@@ -292,30 +389,6 @@ if (r$code != 0L) fail("could not make the build's folder there")
 r <- run("rsync", c("-z", "--partial", "-e", q(ssh_e), q(bin), q(at(paste0(dir, "/target/debug/Emaki")))))
 if (r$code != 0L) fail("the app did not arrive there: ", paste(tail(r$out, 3), collapse = " "), ". Run it again.")
 say("The app is there.")
-# The relaunch there waits for this turn to end, as it does here, on the
-# copy of this session's record that the window there keeps
-# (`~/.emaki/remote/<id>/.claude/sessions/<pid>.json`): without it the
-# countdown began when the script ran, and quit a dev build the session
-# may be in while the turn was still being written.
-record <- NA_character_
-p <- Sys.getpid()
-while (!is.na(p) && p > 1) {
-  f <- file.path(home, ".claude", "sessions", paste0(p, ".json"))
-  if (file.exists(f)) {
-    record <- f
-    break
-  }
-  p <- suppressWarnings(as.integer(trimws(run("ps", c("-o", "ppid=", "-p", p))$out[1])))
-}
-waits <- ""
-if (!is.na(record)) {
-  text <- paste(readLines(record, warn = FALSE), collapse = "")
-  sid <- sub(".*\"([^\"]+)\"$", "\\1", regmatches(text, regexpr("\"sessionId\" *: *\"[^\"]+\"", text)))
-  if (length(sid) == 1) {
-    r <- there(paste0("for f in \"$HOME\"/.emaki/remote/*/.claude/sessions/", basename(record), "; do grep -q ", q(sid), " \"$f\" 2>/dev/null && { echo \"$f\"; break; }; done"))
-    if (length(r$out) && nzchar(r$out[1])) waits <- paste(" --record", q(r$out[1]))
-  }
-}
-if (!nzchar(waits)) say("The window there keeps no copy of this turn's record: the relaunch counts from now.")
+waits <- waits_there()
 r <- there(paste0("cd \"$HOME\"/", q(dir), " && scripts/relaunch.sh", waits))
 say(paste(r$out, collapse = " "))

@@ -152,6 +152,14 @@ The agent cutting the release is often a child of the dev build (`scripts/dev-ap
 
 When the agent is a child of the installed Emaki instead, `ps -o ppid= -p $PPID` names it. Step 8 then put the new bundle in place under a running copy of the last version, which goes on running it: the person quits the installed Emaki and opens it again to run the new one, and the session is there to be continued.
 
+## From a remote computer
+
+A release can be cut from a session on a remote (`docs/remote.md`), the person at their own computer. Every step above runs on the remote but these:
+
+- **The Mac images are signed in CI** (Signing in CI, below). The remote's login keychain is locked to anything started over ssh, so neither the Developer ID signature nor the notary credential can be reached there (a test signature fails with `errSecInternalComponent`, `notarytool` with `keychainLocked`). With the five secrets set, `release-check.sh` says CI signs and asks the notary service nothing, step 5 is not done, and `release-publish.sh` finds `dist/` empty and checks CI's images from the outside before it publishes them.
+- **Step 6** runs in the VMs of whichever computer has VMPal, through its tools.
+- **Steps 8 and 9 on the person's computer**: `Rscript scripts/remote-build.R --release` installs the published image there by the same rename, deletes the dev build's compiled files there, and opens the installed app once the turn is over. `scripts/release-clean.sh` on the remote deletes its own; it starts nothing there, since no dev build runs on the remote.
+
 ## Redoing a release under the same tag
 
 Delete the release and the tag on both sides, cancel a run still going (`gh run cancel <run-id>`), then repeat from step 3 with the new commit:
@@ -170,7 +178,7 @@ Claude Code's auto mode refuses an agent the first three commands, as a destruct
 
 ## Signing in CI
 
-`release.yml` signs and notarizes on the runner when five repository secrets exist; step 5 then disappears and step 7 is only `gh release edit vX.Y.Z --draft=false --latest`. Write access is enough to set them:
+`release.yml` signs and notarizes on the runner when five repository secrets exist; step 5 then disappears, and step 7's `release-publish.sh`, with nothing in `dist/`, checks CI's images and publishes them. Write access is enough to set them. Export the Developer ID identity alone (Keychain Access, My Certificates, "Developer ID Application", Export, a `.p12` with a passphrase), or all of the keychain's with:
 
 ```
 security export -k login.keychain-db -t identities -f pkcs12 -P "<passphrase>" -o /tmp/cert.p12

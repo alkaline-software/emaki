@@ -17,9 +17,20 @@ scripts/release-notes.sh "$v" > /dev/null || fail "CHANGELOG.md has no section f
 lines=$(scripts/release-notes.sh "$v" | grep -c '^[0-9][0-9]*\. ' || true)
 (( lines >= 1 )) || fail "the v$v changelog section has no numbered item"
 (( lines <= 10 )) || fail "the v$v changelog section has $lines items; ten at most"
-# The notary service is asked now, with what release-mac.sh will use: a
-# credential it cannot reach is found here, not after the tag is out.
-if [[ "$(uname)" == Darwin ]]; then
+# With the five signing secrets in the repository, CI signs and notarizes
+# the Mac images (docs/release.md, Signing in CI) and nothing here is asked
+# of the notary service: from a session over ssh this Mac's keychain is
+# out of reach (docs/remote.md). Otherwise the notary service is asked now,
+# with what release-mac.sh will use: a credential it cannot reach is found
+# here, not after the tag is out.
+ci_signs=1
+secrets=$(gh secret list --repo alkaline-software/emaki --json name -q '.[].name' 2>/dev/null || true)
+for s in MACOS_CERTIFICATE_P12 MACOS_CERTIFICATE_PASSWORD APPLE_ID APPLE_APP_PASSWORD APPLE_TEAM_ID; do
+  print -r -- "$secrets" | grep -qx "$s" || ci_signs=0
+done
+if (( ci_signs )); then
+  print "release-check: CI signs and notarizes the Mac images (the five secrets are set)"
+elif [[ "$(uname)" == Darwin ]]; then
   if [[ -n "${APPLE_ID:-}" ]]; then
     notary=(--apple-id "$APPLE_ID" --password "${APPLE_APP_PASSWORD:-}" --team-id "${APPLE_TEAM_ID:-}")
   else
