@@ -2,6 +2,19 @@
 
 Each release has a section here, and `release.yml` puts that section on the GitHub Release as its notes. Write it for the person installing the app, as a numbered list: a topic in bold, then one sentence on what changed for them, with small fixes gathered under **Fixes**. Ten items at most. The reasoning belongs in AGENTS.md and `docs/`.
 
+## v0.6.0
+
+1. **Open a Project**: ⌘O opens Emaki's own panel on this computer or a connected one, with your pinned and recent folders, the files panel's moves and menu, and the system's hidden files left out; the project you pick moves to the sidebar's top with a new session.
+2. **Home page**: The handscroll is a banner over the greeting, the computer is chosen beside it, recent projects stand two to a row and can be removed from their corner, and the Emaki button or ⌘⇧H goes home and back.
+3. **Connected computers**: The computer switcher at the sidebar's foot is remembered across launches and shows its link on the network icon, and GitHub can be signed in on a connected computer for git there.
+4. **Remote sessions**: Projects whose folder is gone and temporary sessions are put away on connected computers too, a poor connection no longer loses rows of their copy, and "@" paths are colored there.
+5. **Git**: The changes view handles renames and every case GitHub Desktop does, and a pull blocked by local changes offers to stash them and continue.
+6. **Rendered editor**: It has find and replace, and a code block in a list item is indented with the item.
+7. **Composer**: Bullets are hairlines drawn once the space after the dash is typed, a list item starts with a capital, and one click no longer selects a paragraph.
+8. **Files panel**: A folder under the pointer offers New File and New Folder, Collapse All comes first in its head row, and names with numbers sort as a person reads them.
+9. **Code colors**: C++, Swift, C#, GraphQL, Protobuf and CMake are colored.
+10. **Fixes**: Sheets and menus stay clear of the window's buttons, a short agent terminal keeps its prompt, code at a line's edge sits flush with the text, attachments follow Finder's order, and the opening panel and home page draw with less work.
+
 ## v0.5.6
 
 1. **Sidebar**: New Session and the pair of All Sessions and Agents are small cards on one line, the page that shows lit on a plate that slides between the two, and a second click on the lit one closes its page; the collapsed sidebar has the same pair.
