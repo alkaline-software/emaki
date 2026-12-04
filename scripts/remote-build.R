@@ -11,6 +11,9 @@
 #   Rscript scripts/remote-build.R --folder   build in a folder of its own there, never in the checkout
 #   --to=<host>                               the person's computer, when not SSH_CONNECTION's
 #
+# How it works, and trusting a new way to the person's computer:
+# docs/remote.md.
+#
 # The checkout there is the one at the same place under the home. A file
 # there is written over only when it is as its last commit has it, or as
 # this script last sent it: anything else there is the person's, and
@@ -37,6 +40,13 @@ q <- function(x) shQuote(x, type = "sh")
 host <- opt("to")
 if (is.na(host)) host <- strsplit(Sys.getenv("SSH_CONNECTION"), " ", fixed = TRUE)[[1]][1]
 if (is.na(host) || !nzchar(host)) fail("SSH_CONNECTION is not set: this is not a session on a remote computer. Build and relaunch here.")
+# A path there as rsync and git write it, `host:path`. An IPv6 address
+# (the link-local one a session from the local network comes from) has
+# colons of its own, which end the host's name there, and macOS's rsync
+# takes no brackets: they name a stand-in, and ssh is told the address.
+# ssh looks the key up by that address all the same.
+v6 <- grepl(":", host, fixed = TRUE)
+at <- function(path) paste0(if (v6) "emaki-person" else host, ":", path)
 
 run <- function(cmd, args, input = NULL) {
   out <- suppressWarnings(system2(cmd, args, stdout = TRUE, stderr = TRUE, input = input))
@@ -50,6 +60,9 @@ rel <- substring(root, nchar(home) + 2)
 git <- function(...) run("git", c("-C", q(root), "-c", "core.quotePath=false", ...))
 
 ssh_opts <- c("-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4")
+# HostName expands %-sequences: the address's scope (%en1) is one.
+ssh_e <- paste(c("ssh", ssh_opts, if (v6) c("-o", paste0("HostName=", gsub("%", "%%", host, fixed = TRUE)))), collapse = " ")
+Sys.setenv(GIT_SSH_COMMAND = ssh_e)
 # A script run there by sh, sent on its stdin. A connection that fails
 # (255) is tried again: the network may be poor.
 there <- function(script) {
@@ -58,7 +71,11 @@ there <- function(script) {
     if (r$code != 255L) return(r)
     Sys.sleep(3 * i)
   }
-  fail("could not reach ", host, ": ", paste(tail(r$out, 2), collapse = " "))
+  said <- paste(tail(r$out, 2), collapse = " ")
+  # A way to the person's computer whose key is not known here: trusted
+  # once it is checked (docs/remote.md, Trust), or another named.
+  if (grepl("Host key verification failed", said, fixed = TRUE)) said <- paste0(said, " Trust this way to it (docs/remote.md, Trust), or name one that is trusted with --to=<host>.")
+  fail("could not reach ", host, ": ", said)
 }
 
 # What `git status --porcelain` lists, as paths: a rename's two names
@@ -121,7 +138,7 @@ if (has("--commit")) {
   # one to push until it next fetches.
   upstream <- git("rev-parse", "--symbolic-full-name", q(paste0(branch, "@{upstream}")))$out[1]
   on_remote <- !is.na(upstream) && startsWith(upstream, "refs/remotes/") && identical(git("rev-parse", q(upstream))$out[1], head)
-  pushed <- git("push", "-q", q(paste0(host, ":", rel)), q(paste0("HEAD:", ref)))
+  pushed <- git("push", "-q", q(at(rel)), q(paste0("HEAD:", ref)))
   if (pushed$code != 0L) fail("could not send the commit there: ", paste(pushed$out, collapse = " "))
   r <- there(paste0(
     "cd \"$HOME\"/", q(rel), " || exit 9\n",
@@ -218,7 +235,7 @@ if (!folder) {
   if (length(write)) {
     list <- tempfile()
     writeLines(write, list)
-    r <- run("rsync", c("-rlpc", paste0("--files-from=", q(list)), "-e", q(paste("ssh", paste(ssh_opts, collapse = " "))), q(paste0(root, "/")), q(paste0(host, ":", rel, "/"))))
+    r <- run("rsync", c("-rlpc", paste0("--files-from=", q(list)), "-e", q(ssh_e), q(paste0(root, "/")), q(at(paste0(rel, "/")))))
     if (r$code != 0L) fail("the files did not all arrive: ", paste(tail(r$out, 3), collapse = " "), ". Run it again.")
   }
   if (length(gone)) {
@@ -248,7 +265,7 @@ if (!folder) {
   writeLines(files, list)
   r <- there(paste0("mkdir -p \"$HOME\"/", q(dir)))
   if (r$code != 0L) fail("could not make the folder there")
-  r <- run("rsync", c("-rlpc", paste0("--files-from=", q(list)), "-e", q(paste("ssh", paste(ssh_opts, collapse = " "))), q(paste0(root, "/")), q(paste0(host, ":", dir, "/"))))
+  r <- run("rsync", c("-rlpc", paste0("--files-from=", q(list)), "-e", q(ssh_e), q(paste0(root, "/")), q(at(paste0(dir, "/")))))
   if (r$code != 0L) fail("the files did not all arrive: ", paste(tail(r$out, 3), collapse = " "), ". Run it again.")
   # What is there and no longer here goes, but what was built.
   r <- there(paste0("cd \"$HOME\"/", q(dir), " || exit 9\nfind . -path ./target -prune -o -type f -print | sed 's|^\\./||'"))
@@ -272,7 +289,7 @@ r <- there(paste0("mkdir -p \"$HOME\"/", q(dir), "/target/debug"))
 if (r$code != 0L) fail("could not make the build's folder there")
 # Written beside the one there and moved in, and only what changed sent
 # (rsync's own way, checked by its sums), compressed.
-r <- run("rsync", c("-z", "--partial", "-e", q(paste("ssh", paste(ssh_opts, collapse = " "))), q(bin), q(paste0(host, ":", dir, "/target/debug/Emaki"))))
+r <- run("rsync", c("-z", "--partial", "-e", q(ssh_e), q(bin), q(at(paste0(dir, "/target/debug/Emaki")))))
 if (r$code != 0L) fail("the app did not arrive there: ", paste(tail(r$out, 3), collapse = " "), ". Run it again.")
 say("The app is there.")
 # The relaunch there waits for this turn to end, as it does here, on the

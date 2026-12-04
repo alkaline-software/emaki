@@ -248,11 +248,43 @@ pub fn at_tokens(text: &str) -> Vec<(usize, usize, String)> {
 /// Windows answers for "main.rs." with "main.rs", so the whole would take
 /// the sentence's full stop with it. None when neither is there.
 pub fn named<'a>(cwd: &str, path: &'a str) -> Option<&'a str> {
-    if cwd.is_empty() || path.is_empty() {
+    if cwd.is_empty() {
         return None;
     }
+    named_by(path, |p| resolve(cwd, p).exists())
+}
+
+/// `named`, with `there` saying whether a path is there.
+pub fn named_by<'a>(path: &'a str, there: impl Fn(&str) -> bool) -> Option<&'a str> {
     let bare = path.trim_end_matches(['.', ',', ';', ':', '!', '?', ')', ']', '}']);
-    [bare, path].into_iter().find(|p| !p.is_empty() && resolve(cwd, p).exists())
+    [bare, path].into_iter().find(|p| !p.is_empty() && there(p))
+}
+
+/// Whether a path an "@" names is there under `folder`: on disk for a
+/// folder here; for a remote computer's (`remote::folder`), in what its
+/// list as last read holds (`listed`, its paths as `path_set` makes them
+/// from `list`), or in its copy here (`remote_files`). A remote's folder
+/// is never looked for on this disk: its path there need not be one here,
+/// and where it is, it is another folder.
+pub fn is_there(folder: &str, path: &str, listed: Option<&std::collections::HashSet<String>>) -> bool {
+    if folder.is_empty() || path.is_empty() {
+        return false;
+    }
+    if crate::remote::split(folder).is_none() {
+        return resolve(folder, path).exists();
+    }
+    let rel = path.trim_start_matches("./").trim_end_matches('/');
+    if rel.is_empty() || rel.starts_with('/') || rel.starts_with('~') || rel.split('/').any(|c| c == "..") {
+        return false;
+    }
+    listed.is_some_and(|l| l.contains(rel)) || crate::remote_files::local_of(folder).is_some_and(|copy| copy.join(rel).exists())
+}
+
+/// A folder's list as the paths `is_there` asks for, a folder's without
+/// its slash: made once as the list comes, since a walk of a list of
+/// 30,000 was 48 µs an "@", each draw of each prompt that has one.
+pub fn path_set(entries: &[Entry]) -> std::collections::HashSet<String> {
+    entries.iter().map(|e| e.path.trim_end_matches('/').to_string()).collect()
 }
 
 /// The "@" token the caret is in or just after, while one is being typed:
@@ -289,6 +321,12 @@ pub fn written(path: &str) -> String {
 /// set as inline code, which is how the conversation colors it. Code is
 /// left alone, as in `driver::mark_commands`.
 pub fn mark_mentions(text: &str, cwd: &str) -> String {
+    mark_mentions_by(text, |p| !cwd.is_empty() && resolve(cwd, p).exists())
+}
+
+/// `mark_mentions`, with `there` saying whether a path is there
+/// (`is_there`).
+pub fn mark_mentions_by(text: &str, there: impl Fn(&str) -> bool) -> String {
     let mut out = String::with_capacity(text.len() + 16);
     let mut fenced = false;
     for line in text.split_inclusive('\n') {
@@ -309,12 +347,12 @@ pub fn mark_mentions(text: &str, cwd: &str) -> String {
             // A quoted path is the whole token; a bare one may end in the
             // sentence's punctuation.
             let end = if line[a + 1..].starts_with('"') {
-                if !resolve(cwd, &path).exists() || cwd.is_empty() {
+                if !there(&path) {
                     continue;
                 }
                 b
             } else {
-                match named(cwd, &path) {
+                match named_by(&path, &there) {
                     Some(p) => a + 1 + p.len(),
                     None => continue,
                 }

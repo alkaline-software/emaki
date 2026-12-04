@@ -546,8 +546,21 @@ impl Workbench {
                 // sentence) is set as inline code, so it wears the accent.
                 let cwd = &session.cwd;
                 let prompt = if rnd.prompt.contains('/') { emaki_core::driver::mark_commands(&rnd.prompt, |name| self.hub.knows_command(session.agent, cwd, name)) } else { rnd.prompt.clone() };
-                // And an "@" that names a file under the folder.
-                let prompt = if prompt.contains('@') { emaki_core::files::mark_mentions(&prompt, cwd) } else { prompt };
+                // And an "@" that names a file under the folder: a remote
+                // session's in that computer's list, read once for it,
+                // never on this disk (`files::is_there`).
+                let remote = self.selected_ref().filter(|r| r.is_remote() && r.session_id == session.id).map(|r| r.folder().to_string());
+                let prompt = match remote {
+                    _ if !prompt.contains('@') => prompt,
+                    Some(folder) => {
+                        if !self.files.contains_key(&folder) {
+                            self.files_read(folder.clone(), cx);
+                        }
+                        let listed = self.files_set.get(&folder).cloned();
+                        emaki_core::files::mark_mentions_by(&prompt, |p| emaki_core::files::is_there(&folder, p, listed.as_deref()))
+                    }
+                    None => emaki_core::files::mark_mentions(&prompt, cwd),
+                };
                 bubble = bubble.child(chat_md_view_on(format!("p-{ix}"), prompt, theme.muted, cx));
             }
             // The time and the copy button show while the pointer is over

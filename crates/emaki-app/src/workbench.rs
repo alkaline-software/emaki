@@ -1993,7 +1993,10 @@ pub struct Workbench {
     pub slash_closed: bool,
     /// What "@" offers, by folder: its files and folders with when they
     /// were listed (`want_files`), and the folders being listed now.
-    files: HashMap<String, (Instant, Rc<Vec<emaki_core::files::Entry>>)>,
+    pub(crate) files: HashMap<String, (Instant, Rc<Vec<emaki_core::files::Entry>>)>,
+    /// Each list's paths as a set, for whether an "@" names one
+    /// (`files::is_there`), made as the list comes.
+    pub(crate) files_set: HashMap<String, Rc<HashSet<String>>>,
     files_loading: HashSet<String>,
     pub drivers: HashMap<String, DriverView>,
     /// Explanations that landed since the session showing was loaded, by
@@ -2152,6 +2155,9 @@ pub struct Workbench {
     home_w: Rc<std::cell::Cell<f32>>,
     /// The projects taken off the home page's recent ones (`UiState::home_gone`).
     home_gone: std::collections::BTreeMap<String, f64>,
+    /// What the disk last said of whether each folder is there, and when
+    /// (`folder_there`).
+    folders_seen: std::cell::RefCell<HashMap<String, (bool, Instant)>>,
     /// The one being taken off, fading out, and when its × was pressed;
     /// and how many have gone, which the projects come in again by.
     home_leaving: Option<(String, Instant)>,
@@ -4819,6 +4825,7 @@ impl Workbench {
             slash_sel: 0,
             slash_closed: false,
             files: HashMap::new(),
+            files_set: HashMap::new(),
             files_loading: HashSet::new(),
             drivers: HashMap::new(),
             explanations: HashMap::new(),
@@ -4892,6 +4899,7 @@ impl Workbench {
             home_fig: Default::default(),
             home_w: Rc::new(std::cell::Cell::new(HOME_W)),
             home_gone: ui.home_gone.clone(),
+            folders_seen: Default::default(),
             home_leaving: None,
             home_gone_serial: 0,
             sidebar_peek: false,
@@ -12133,7 +12141,7 @@ impl Workbench {
             let folder = r.folder();
             // Taken off the list, until a session of it is newer than that.
             let gone = self.home_gone.get(folder).is_some_and(|at| r.active <= *at);
-            if gone || r.remote_id() != place || !emaki_core::remote::is_there(folder) || emaki_core::paths::is_temp_dir(folder) || folder.starts_with(&own) || folder.starts_with(&legacy) || self.hidden.contains(&r.project()) {
+            if gone || r.remote_id() != place || !self.folder_there(folder) || emaki_core::paths::is_temp_dir(folder) || folder.starts_with(&own) || folder.starts_with(&legacy) || self.hidden.contains(&r.project()) {
                 continue;
             }
             if !out.iter().any(|c| c == folder) {
@@ -12144,6 +12152,25 @@ impl Workbench {
             }
         }
         out
+    }
+
+    /// Whether a folder is there, for what is drawn from it at every
+    /// frame: a remote's as its saved devices say, from memory; one here
+    /// as the disk said it less than `FOLDER_LOOK_AGAIN` ago, so a frame asks the
+    /// disk nothing.
+    pub(crate) fn folder_there(&self, folder: &str) -> bool {
+        if emaki_core::remote::is_remote(folder) || folder.is_empty() {
+            return emaki_core::remote::is_there(folder);
+        }
+        let mut seen = self.folders_seen.borrow_mut();
+        if let Some((there, at)) = seen.get(folder) {
+            if at.elapsed() < FOLDER_LOOK_AGAIN {
+                return *there;
+            }
+        }
+        let there = std::path::Path::new(folder).is_dir();
+        seen.insert(folder.to_string(), (there, Instant::now()));
+        there
     }
 
     /// Whether an agent is busy on this session right now.
@@ -18673,16 +18700,38 @@ impl Workbench {
             let text = state.value();
             text.contains('@') && emaki_core::files::at_token_at(&text, state.cursor()).is_some()
         };
-        if !typing || cwd.is_empty() || self.files_loading.contains(&cwd) || self.files.get(&cwd).is_some_and(|(at, _)| at.elapsed() < FILES_FRESH) {
+        if !typing || cwd.is_empty() || self.files.get(&cwd).is_some_and(|(at, _)| at.elapsed() < FILES_FRESH) {
             return;
         }
-        self.files_loading.insert(cwd.clone());
+        self.files_read(cwd, cx);
+    }
+
+    /// Lists a folder off the main thread, unless it is being listed:
+    /// for "@" in the composer, and for a remote session's sent "@"s,
+    /// which are looked for in it (`files::is_there`). The composer's
+    /// marks are set again from the list once it is in.
+    pub(crate) fn files_read(&mut self, cwd: String, cx: &mut Context<Self>) {
+        if cwd.is_empty() || !self.files_loading.insert(cwd.clone()) {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let folder = cwd.clone();
-            let list = cx.background_executor().spawn(async move { emaki_core::files::list(&folder) }).await;
+            let (list, set) = cx
+                .background_executor()
+                .spawn(async move {
+                    let list = emaki_core::files::list(&folder);
+                    let set = emaki_core::files::path_set(&list);
+                    (list, set)
+                })
+                .await;
             this.update(cx, |this, cx| {
                 this.files_loading.remove(&cwd);
+                let mine = this.composer_cwd() == cwd;
+                this.files_set.insert(cwd.clone(), Rc::new(set));
                 this.files.insert(cwd, (Instant::now(), Rc::new(list)));
+                if mine {
+                    this.mark_slash(cx);
+                }
                 cx.notify();
             })
             .ok();
@@ -19070,11 +19119,14 @@ impl Workbench {
         // And every "@" that names a file or folder that is there.
         if text.contains('@') {
             let cwd = self.composer_cwd();
+            // A remote's folder is asked of its list, not of this disk.
+            let listed = self.files_set.get(&cwd).cloned();
+            let there = |p: &str| emaki_core::files::is_there(&cwd, p, listed.as_deref());
             for (a, b, path) in emaki_core::files::at_tokens(&text) {
                 let end = if text[a + 1..].starts_with('"') {
-                    (!cwd.is_empty() && emaki_core::files::resolve(&cwd, &path).exists()).then_some(b)
+                    there(&path).then_some(b)
                 } else {
-                    emaki_core::files::named(&cwd, &path).map(|p| a + 1 + p.len())
+                    emaki_core::files::named_by(&path, &there).map(|p| a + 1 + p.len())
                 };
                 if let Some(end) = end {
                     marks.push((a..end, code));
@@ -21047,6 +21099,9 @@ struct SlashAt {
 /// old the folder's list may be before it is read again.
 const FILE_ROWS: usize = 40;
 const FILES_FRESH: Duration = Duration::from_secs(10);
+/// How long what the disk said of a folder being there stands
+/// (`folder_there`).
+const FOLDER_LOOK_AGAIN: Duration = Duration::from_secs(1);
 
 /// A key the slash-command list takes from the composer.
 #[derive(Clone, Copy)]

@@ -375,6 +375,9 @@ fn in_order(mut l: Listing, purpose: Purpose) -> Listing {
     l
 }
 
+/// How many of the longest names `picker_name_fit` shapes.
+const FIT_SHAPED: usize = 64;
+
 /// The last step of a path, the path itself at the top.
 fn step_name(path: &str) -> String {
     std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string())
@@ -726,6 +729,10 @@ impl Workbench {
     fn picker_can_go(&self, cx: &App) -> bool {
         if !matches!(self.picker.read, Read::Ready(_)) {
             return false;
+        }
+        // Nothing chosen: no rows to look through, as at most draws.
+        if self.picker.chosen.is_empty() {
+            return self.picker.purpose == Purpose::Project;
         }
         let rows = self.picker_rows(cx);
         let chosen: Vec<&Row> = rows.iter().filter(|r| self.picker.chosen.contains(&r.path)).collect();
@@ -1507,9 +1514,15 @@ impl Workbench {
     /// How wide Name's column must be for the longest name showing,
     /// counted again only when what shows changes.
     fn picker_name_fit(&mut self, window: &Window, cx: &App) -> f32 {
-        let rows = self.picker_rows(cx);
         let q = self.picker.search.as_ref().map(|s| s.read(cx).value().to_string()).unwrap_or_default();
-        let key = (self.picker.serial, self.picker.fold_serial, self.picker.hide, q, rows.len());
+        // The key by a count of the rows, not the rows: built at every
+        // draw only to be counted, a folder of 3,000 was copied whole.
+        let n = match &self.picker.read {
+            Read::Ready(l) if q.trim().is_empty() => count_rows(self, &l.path, &l.entries),
+            Read::Ready(l) => l.entries.len(),
+            _ => 0,
+        };
+        let key = (self.picker.serial, self.picker.fold_serial, self.picker.hide, q, n);
         if let Some((k, w)) = &self.picker.name_fit {
             if *k == key {
                 return *w;
@@ -1518,6 +1531,14 @@ impl Workbench {
         let font = font(cx.theme().font_family.clone());
         let home = self.picker.homes.get(&self.picker.place).map(|(h, _)| h.clone());
         let mut most = 0f32;
+        // The widest name is among the longest: those are shaped, not all
+        // of a folder of thousands, whose first draw took a tenth of a
+        // second to shape every name.
+        let mut rows = self.picker_rows(cx);
+        if rows.len() > FIT_SHAPED {
+            rows.sort_by_cached_key(|r| std::cmp::Reverse(r.depth * 4 + folder_title(&r.path, home.as_deref()).chars().count()));
+            rows.truncate(FIT_SHAPED);
+        }
         for r in &rows {
             let text = folder_title(&r.path, home.as_deref());
             let run = TextRun { len: text.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
@@ -2424,7 +2445,11 @@ impl Workbench {
         let takes = self.picker_takes(r);
         let live = !flat.is_empty();
         let on = live && self.picker.chosen.contains(&r.path);
-        let ix = flat.iter().position(|x| x.path == r.path);
+        // Where it stands among the rows, for whether the rows beside it
+        // are chosen too: asked only of a chosen row. Asked of every row,
+        // the walk made a folder of 3,000 rows millions of comparisons a
+        // frame.
+        let ix = if on { flat.iter().position(|x| x.path == r.path) } else { None };
         let near = |d: isize| ix.and_then(|i| flat.get((i as isize + d) as usize).filter(|_| i as isize + d >= 0)).is_some_and(|x| self.picker.chosen.contains(&x.path));
         let joined = (on && near(-1), on && near(1));
         let open = r.entry.dir && self.picker.open.contains(&r.path);

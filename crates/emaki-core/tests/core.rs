@@ -2515,6 +2515,14 @@ fn at_names_files_under_the_folder() {
     assert_eq!(files::named(&cwd, "src/main.rs."), Some("src/main.rs"));
     assert_eq!(files::named(&cwd, "nope,"), None);
     assert_eq!(files::mark_mentions(text, &cwd), "see `@src/main.rs`. and (`@README.md`) not a@b.com or @nope, `@\"my file.txt\"`");
+    // A remote computer's folder: its "@"s are looked for in its list,
+    // never on this disk, where its path may be another folder or none.
+    let far = emaki_core::remote::folder("far", "/nowhere/proj");
+    let set = files::path_set(&all);
+    assert!(files::is_there(&far, "src/main.rs", Some(&set)) && files::is_there(&far, "src/deep/", Some(&set)));
+    assert!(!files::is_there(&far, "src/main.rs", None));
+    assert!(!files::is_there(&far, "../src/main.rs", Some(&set)) && !files::is_there(&far, "nope", Some(&set)));
+    assert_eq!(files::mark_mentions_by("see @src/main.rs. or @nope", |p| files::is_there(&far, p, Some(&set))), "see `@src/main.rs`. or @nope");
     assert_eq!(files::at_token_at("look at @src/ma", 15), Some((8, 15, "src/ma".to_string())));
     assert_eq!(files::at_token_at("mail a@b", 8), None);
     assert_eq!(files::at_token_at("(@RE", 4), Some((1, 4, "RE".to_string())));
