@@ -48,8 +48,6 @@ const REMOTE_ROW_H: f32 = 52.;
 const WAY_ROW_H: f32 = 40.;
 /// Where a saved computer's name starts, and the rows under it.
 const REMOTE_INDENT: f32 = 14. + 34. + 12.;
-/// The sign-in line under a saved computer's row (`sign_strip`).
-const SIGN_H: f32 = 44.;
 /// How long the agents' sign-in, as a remote said it, stands before
 /// Connected Devices asks again.
 const SIGN_CHECK_EVERY: Duration = Duration::from_secs(30);
@@ -1997,10 +1995,11 @@ impl Workbench {
         if self.remote_way_leaving.as_ref().is_some_and(|(_, _, _, at)| at.elapsed() >= FOLD_ANIM) {
             self.remote_way_leaving = None;
         }
-        // An entry is its computer's row, its sign-in line while one goes,
-        // and a row a way to it; the first entry has no line over it.
+        // An entry is its computer's row and a row a way to it; the first
+        // entry has no line over it. A sign-in going on there stands over
+        // its ways, in their room, and takes none of its own.
         let signs: Vec<bool> = list.iter().map(|(d, _)| self.sign_shown(d, cx)).collect();
-        let heights: Vec<f32> = list.iter().zip(&signs).enumerate().map(|(i, ((d, _), s))| REMOTE_ROW_H + WAY_ROW_H * d.ways.len() as f32 + if i > 0 { 1. } else { 0. } + if *s { SIGN_H } else { 0. }).collect();
+        let heights: Vec<f32> = list.iter().enumerate().map(|(i, (d, _))| REMOTE_ROW_H + WAY_ROW_H * d.ways.len() as f32 + if i > 0 { 1. } else { 0. }).collect();
         let full: f32 = heights.iter().sum();
         // Cut at an entry's end, never partway through one: the last shown
         // fades at its foot, which says there are more.
@@ -2021,12 +2020,14 @@ impl Workbench {
             .iter()
             .enumerate()
             .map(|(i, (d, motion))| {
+                let last = i + 1 == list.len();
                 let row = v_flex()
+                    .relative()
                     .flex_shrink_0()
                     .when(i > 0, |d| d.border_t_1().border_color(theme.border))
                     .child(self.remote_row(d, &theme, cx))
-                    .children(signs[i].then(|| self.sign_strip(d, &theme, cx)))
-                    .children(self.way_rows(d, &theme, cx));
+                    .children(self.way_rows(d, &theme, cx))
+                    .children(signs[i].then(|| self.sign_strip(d, last, &theme, cx)));
                 let tall = heights[i];
                 match motion.filter(|_| !whole) {
                     Some(coming) => row
@@ -2395,6 +2396,8 @@ impl Workbench {
                     LinkState::Connected => h_flex().gap(px(5.)).items_center().text_color(theme.green).child(Icon::new(IconName::Check).with_size(px(13.))).child(t("Connected")).into_any_element(),
                     LinkState::Connecting => quiet(t("Connecting…").into()),
                     LinkState::Copying(done, total) => quiet(tf("Copying… {percent}%", &[("percent", &(done * 100 / (*total).max(1)))]).into()),
+                    LinkState::Asleep => h_flex().gap(px(5.)).items_center().text_color(theme.muted_foreground).child(Icon::default().path("icons/moon.svg").with_size(px(13.))).child(t("Asleep")).into_any_element(),
+                    LinkState::Unreachable => quiet(t("Out of reach").into()),
                     LinkState::Failed(_) => quiet(t("Connection failed").into()),
                 })
                 .or_else(|| changed.then(|| div().text_color(theme.warning).child(t("Key changed")).into_any_element()));
@@ -2495,14 +2498,14 @@ impl Workbench {
     /// code it shows typed here (`remote_sign_in`). It grows in and folds
     /// away as the sidebar's small things do (`presence`), its words held
     /// at the indent of the row's name.
-    fn sign_strip(&self, d: &emaki_core::remote::Remote, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn sign_strip(&self, d: &emaki_core::remote::Remote, last: bool, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> AnyElement {
         let key = format!("remote-sign-{}", d.id);
         let (on, serial) = self.presences.borrow().get(&key).map(|p| (p.0, p.2)).unwrap_or((true, 0));
         let stage = self.remote_login.as_ref().filter(|l| l.id == d.id).map(|l| l.stage.clone());
         let agent = self.remote_login.as_ref().filter(|l| l.id == d.id).map(|l| l.account).unwrap_or(Account::Agent(AgentId::ClaudeCode));
         let id = d.id.clone();
         let quiet = |words: String| div().min_w_0().truncate().text_color(theme.muted_foreground).child(words);
-        let mut line = h_flex().h(px(SIGN_H)).pl(px(REMOTE_INDENT)).pr(px(14.)).gap(px(10.)).items_center().text_size(px(12.));
+        let mut line = h_flex().size_full().pr(px(14.)).gap(px(10.)).items_center().text_size(px(12.));
         let going = stage.is_some();
         line = match stage {
             // Folding away, the sign-in over.
@@ -2607,17 +2610,42 @@ impl Workbench {
                     .child(Icon::new(IconName::Close).with_size(px(14.))),
             )
         });
-        // Its height runs with the change, the line cut by it; at rest it
-        // stays under the name of the last change, so the field keeps its
-        // state.
+        // Over the computer's ways, in their room, on the card's ground
+        // with their hairline over it: opened at a press on a mark, it
+        // moves nothing on the page (`docs/design.md`, A press moves
+        // nothing), and the ways it covers wait while an agent there signs
+        // in. It scrolls with its row. In the card's last entry it is
+        // rounded at the card's foot. It fades in and out where it stands;
+        // at rest it stays under the name of the last change, so the field
+        // keeps its state. Tried and dropped: a line under the row, which
+        // pushed every row under it down; and a card floating from the row,
+        // which stayed on the page when the list scrolled the row away.
+        let tall = WAY_ROW_H * d.ways.len().max(1) as f32;
         div()
-            .overflow_hidden()
-            .child(line)
+            .absolute()
+            .top(px(REMOTE_ROW_H))
+            .left_0()
+            .right_0()
+            .h(px(tall))
+            // Opaque: the card's light ground is a tint, and the ways
+            // showed through it.
+            .bg(theme.background.blend(card_ground(theme)))
+            .when(last, |d| d.rounded_b(px(11.)))
+            .pl(px(REMOTE_INDENT))
+            .child(div().size_full().border_t_1().border_color(theme.border).child(line))
             .with_animation(ElementId::Name(format!("remote-sign-{}-{serial}", d.id).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |el, t| {
                 let k = if serial == 0 { 1. } else if on { t } else { 1. - t };
-                el.h(px(SIGN_H * k)).opacity(k)
+                el.opacity(k)
             })
             .into_any_element()
+    }
+
+    /// `EMAKI_GO=signdemo:<id>`: the sign-in card under that saved
+    /// computer as Codex's waiting on its code shows it, with a code of
+    /// none's and nothing started, to be looked at.
+    pub(crate) fn sign_demo(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.remote_login = Some(RemoteLogin { id: id.to_string(), account: Account::Agent(AgentId::Codex), serial: 0, stage: LoginStage::Device { url: "https://example.com/device".into(), code: "ABCD-1234".into() }, login: None, fresh: false });
+        cx.notify();
     }
 
     /// Sign an agent, or GitHub, in on a remote: its own sign-in started
@@ -3403,10 +3431,15 @@ impl Workbench {
     /// Updates, at About's foot, as little as possible:
     /// what a check found, and one button that is "Check for updates"
     /// until a check finds something and "Update to x" after, in the
-    /// same place, with the new release's notes under the name then.
+    /// same place. What a check found, or the new release's notes, stand
+    /// beside the row's name, in room the row has in every state, and go
+    /// after `UPDATE_NOTE_FOR`: a line under the name grew the row and
+    /// moved the card under it (`docs/design.md`, A press moves nothing).
+    /// A download's progress stays while it runs.
     fn updates_group(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let u = &self.update;
+        let lasting = u.installing;
         let update_line = if u.installing {
             match u.progress {
                 Some((done, Some(total))) if total > 0 => tf("Downloading… {percent}%", &[("percent", &(done * 100 / total))]),
@@ -3438,24 +3471,57 @@ impl Workbench {
         };
         let (link_color, link_hover) = (theme.muted_foreground, theme.primary);
         // The version is on the title card above; the line says only what
-        // a check found, and links the new release's notes.
-        let has_note = !update_line.is_empty() || notes_url.is_some();
-        let version_note = v_flex().gap(px(1.)).when(!update_line.is_empty(), |d| d.child(div().child(update_line))).when_some(notes_url, |d, url| {
-            d.child(
+        // a check found, or links the new release's notes.
+        let words: Option<SharedString> = (!update_line.is_empty()).then(|| update_line.clone().into());
+        let note: Option<AnyElement> = match (words, notes_url) {
+            (Some(w), _) => {
+                let whole = w.clone();
+                Some(div().id("update-said").min_w_0().truncate().managed_tooltip(move |window, cx| crate::workbench::tip(whole.clone(), window, cx)).child(w).into_any_element())
+            }
+            (None, Some(url)) => Some(
                 div()
                     .id("update-notes")
-                    .self_start()
+                    .flex_shrink_0()
                     .cursor_pointer()
                     .text_color(link_color)
                     .text_decoration_1()
                     .text_decoration_color(link_color.opacity(0.6))
                     .hover(move |s| s.text_color(link_hover).text_decoration_color(link_hover))
                     .on_click(move |_, _, cx| cx.open_url(&url))
-                    .child(t("Release notes")),
-            )
+                    .child(t("Release notes"))
+                    .into_any_element(),
+            ),
+            (None, None) => None,
+        };
+        // Its time runs from when it is first drawn; past it, it fades and
+        // goes. A frame is asked for at each end, since nothing else moves.
+        let note = note.and_then(|n| {
+            if lasting {
+                return Some(n);
+            }
+            let since = u.said.get().unwrap_or_else(|| {
+                let now = Instant::now();
+                u.said.set(Some(now));
+                for wait in [UPDATE_NOTE_FOR, UPDATE_NOTE_FOR + NOTE_FADE] {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(wait).await;
+                        this.update(cx, |_, cx| cx.notify()).ok();
+                    })
+                    .detach();
+                }
+                now
+            });
+            let shown = since.elapsed();
+            if shown >= UPDATE_NOTE_FOR + NOTE_FADE {
+                None
+            } else if shown >= UPDATE_NOTE_FOR {
+                Some(div().child(n).with_animation("update-note-out", Animation::new(NOTE_FADE).with_easing(ease_out_quint()), |d, t| d.opacity(1. - t)).into_any_element())
+            } else {
+                Some(div().child(n).with_animation("update-note-in", Animation::new(NOTE_FADE).with_easing(ease_out_quint()), |d, t| d.opacity(t)).into_any_element())
+            }
         });
         let auto_check = self.switch("update-auto", self.cfg.app.check_updates, Rc::new(|this, on, _, cx| this.set_check_updates(on, cx)), cx);
-        group(None, None, vec![line(t("Updates"), has_note.then(|| version_note.into_any_element()), button, &theme), line(t("Check automatically"), None, auto_check, &theme)], &theme)
+        group(None, None, vec![line_noted(t("Updates"), note, button, &theme), line(t("Check automatically"), None, auto_check, &theme)], &theme)
     }
 
     /// Who makes Emaki: the app on a title card, a sentence naming the
@@ -3635,6 +3701,35 @@ fn card_ground(theme: &gpui_component::Theme) -> Hsla {
 
 /// A row of a card: its name, and under it a line where the name does
 /// not say it all; its control at the right.
+/// How long a note beside a row's name stands before it goes, and how long
+/// it takes to come and go.
+const UPDATE_NOTE_FOR: Duration = Duration::from_secs(6);
+const NOTE_FADE: Duration = Duration::from_millis(400);
+
+/// A row whose name has a passing note beside it, on the name's own line,
+/// in room the row has in every state: the row is one height with the
+/// note or without it.
+fn line_noted(title: impl Into<SharedString>, note: Option<AnyElement>, control: AnyElement, theme: &gpui_component::Theme) -> AnyElement {
+    let title: SharedString = title.into();
+    h_flex()
+        .min_h(px(46.))
+        .px(px(14.))
+        .py(px(8.))
+        .gap(px(16.))
+        .items_center()
+        .child(
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .gap(px(10.))
+                .items_baseline()
+                .child(div().flex_shrink_0().text_size(px(13.)).child(title))
+                .children(note.map(|n| div().min_w_0().flex().text_size(px(11.5)).text_color(theme.muted_foreground).child(n))),
+        )
+        .child(div().flex_shrink_0().child(control))
+        .into_any_element()
+}
+
 fn line(title: impl Into<SharedString>, detail: Option<AnyElement>, control: AnyElement, theme: &gpui_component::Theme) -> AnyElement {
     let title: SharedString = title.into();
     h_flex()

@@ -2211,6 +2211,15 @@ impl Workbench {
         if pty.app_cursor() && bytes.len() == 3 && bytes.starts_with(b"\x1b[") && matches!(bytes[2], b'A'..=b'D' | b'H' | b'F') {
             bytes[1] = b'O';
         }
+        // Escape while the agent works is a stop, as the window's own
+        // Escape is: the prompt it takes back is watched for
+        // (`Workbench::watch_stop`). Read off the screen before the key,
+        // which is all that knows yet of a message sent a moment ago.
+        if agent && bytes == b"\x1b" && emaki_core::driver::working_on_screen(&pty.styled()).is_some() {
+            if let Some(sid) = self.term_owner().map(|r| r.session_id.clone()) {
+                self.watch_stop(sid);
+            }
+        }
         self.term_send(agent, &pty, &bytes);
         self.view_mut(agent).back = 0;
         self.view_mut(agent).sel = None;

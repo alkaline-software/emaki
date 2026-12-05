@@ -37,6 +37,25 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 
 Newest first. Each entry: the version and date, the commit range covered, what was looked at, what was found and done with numbers, and what was left for later.
 
+### v0.6.1, 2026-12-05
+
+Covers `2f10eec..` the commit that adds this entry: a connected computer asleep, out of reach and woken (the knock, the local network's names, its power and lid in the watch), the home page's computer tabs, a `!` command's output while it runs, the Updates row's notes and the sign-in strip over a computer's ways, and a stopped message kept in step with the terminal (the window's check, and the transcript's rule for a prompt taken back with no marker). Counts from `time` on the remote's script here, twenty runs, the second of two; from a stopwatch in a throwaway test (release) over this session's own transcript of 23,095 rows; and from the running dev build's processes. The home page, the Updates row and the sign-in strip were checked in a probe copy (`docs/probing.md`) as they were made; the power script and a link's rest by their tests.
+
+| | Before | This pass |
+|---|---|---|
+| The watch on a connected Mac, its power each second, plugged in | 18 ms of CPU: `pmset`, `head` and a search of the IO registry for the lid | 4.8 ms: `pmset` alone, the lid asked only on its battery |
+| The same on its battery | 18 ms | 13 ms: no `head` |
+| A link resting (a computer asleep, between knocks) | awake four times a second; a poke seen up to 250 ms late | once a second, for this Mac's own sleep; a poke at once |
+| The prompts taken back, a transcript of 23,095 rows, at each read of the conversation | 7.9 ms, 14 rows found | 5.9 ms, 19: each prompt's rows walked only until the agent's first |
+
+Found and fixed: the power check added to the watch ran three programs a second on the remote for as long as it was linked, the most of it for a lid that only matters on a battery; and a link waited by looking four times a second, which a computer asleep most of the day now does all day (Rules, nothing woken for what is not used).
+
+Measured and left as they are: the local network's browser, one `dns-sd` for the app, 0.04 s of CPU in nearly three hours and 1.4 MB; a knock every five seconds while a computer sleeps, a connection tried and its address kept ten minutes; during a Mac's dark wake, one short ssh a knock for a minute at the most, which is what says its lid opened; a long session read whole at each write while its agent works, 55 ms for 23,095 rows, off the window's thread. Read and not measured: the window's stop check, which returns at once unless a stop or a message sent from here is waiting, and reads the terminal's screen only then; the home page's tabs and the sidebar's Asleep line, from memory; a `!` command's screen read only while one runs.
+
+Left for later:
+- From the last pass, still open: the picture paths of a markdown file parsed at every key (`pictures_from`); a Quarto file's includes read from disk at every key (`quarto::expand`); the rendered editor drawn afresh at every frame, and the structure's heads hashed (`file_heads_now`); a change of width laying every line out again, and `piece_h` keeping a height for every key a piece has had; the file's spelling sync walking the whole text at each draw while it is unchanged; `sync_folders` asking every session whether it is live at every draw of the window; the history building every row of its sheet at each draw; a table in a conversation painting all its cells; a key that widens its column laying that column out in every row, and a file's tables laid out twice as it opens; the composer laid out four times a draw; the opening panel laying out every row of a folder at each draw; the sidebar copying every session of its computer into its project's list at each draw.
+- A Claude Code session showing is built again from all its rows at each write while its agent works (`LiveRows::build`), 55 ms for 23,095: building on from the last round, as its rows are read on, would be the new rows' cost.
+
 ### v0.6.0, 2026-12-04
 
 Covers `dac887f..` the commit that adds this entry: a saved computer's kept keys forgotten when it is removed, and a key that changed shown on its way with Trust New Key; besides, the release scripts for a release made from a remote computer, which the app does not run. Counts from a stopwatch in a throwaway test (release) and from `time` on the real calls, the second of two runs, taken out when done; a probe copy here (`docs/probing.md`) with a saved computer at this Mac's own address and a wrong key kept for it checked Key changed, Trust New Key and the key taken after.

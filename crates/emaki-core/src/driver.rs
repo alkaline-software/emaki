@@ -982,6 +982,64 @@ pub fn warning_on_screen(text: &str) -> Option<ScreenWarning> {
     Some(ScreenWarning { title, color, detail })
 }
 
+/// What a command run in the shell (`!cmd`) has printed so far, as the
+/// screen shows it while it runs: the transcript has its output only once
+/// it ends, and a command that prints a code and waits (a sign-in) waited
+/// unseen. Claude Code writes the command after its "!" mark, then the
+/// output under it from a "⎿", each further line at the same indent.
+/// Its "Running…" and the hint how to send it to the background are not
+/// output. `None` when the command is not on the screen (scrolled off, or
+/// not begun); empty when it has printed nothing yet.
+pub fn shell_output_on_screen(text: &str, command: &str) -> Option<String> {
+    let lines: Vec<String> = text.lines().map(strip_sgr).collect();
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let want = squash(command);
+    let head: String = want.chars().take(24).collect();
+    if head.is_empty() {
+        return None;
+    }
+    let at = (0..lines.len()).rev().find(|&i| {
+        let l = lines[i].trim_start();
+        l.strip_prefix('!').is_some_and(|rest| {
+            let rest = squash(rest);
+            !rest.is_empty() && (head.starts_with(&rest) || rest.starts_with(&head))
+        })
+    })?;
+    // The command may run on over a few rows before its output begins.
+    let Some(first) = (at + 1..lines.len().min(at + 8)).find(|&i| lines[i].trim_start().starts_with('⎿')) else { return Some(String::new()) };
+    let lead = lines[first].chars().position(|c| c == '⎿').unwrap_or(0);
+    let after: String = lines[first].chars().skip(lead + 1).collect();
+    let col = lead + 1 + after.chars().take_while(|c| *c == ' ').count();
+    let mut out: Vec<String> = vec![after.trim_start().to_string()];
+    let mut i = first + 1;
+    while i < lines.len() {
+        let l = &lines[i];
+        let indent = l.chars().take_while(|c| *c == ' ').count();
+        if l.trim().is_empty() {
+            // A blank row is the output's when what follows it still is.
+            let next = (i + 1..lines.len()).find(|&j| !lines[j].trim().is_empty());
+            match next {
+                Some(j) if lines[j].chars().take_while(|c| *c == ' ').count() >= col => out.push(String::new()),
+                _ => break,
+            }
+        } else if indent >= col {
+            out.push(l.chars().skip(col).collect());
+        } else {
+            break;
+        }
+        i += 1;
+    }
+    let out: Vec<String> = out
+        .into_iter()
+        .map(|l| l.trim_end().to_string())
+        .filter(|l| {
+            let t = l.trim();
+            !(t == "Running…" || t == "Running..." || (t.starts_with('(') && t.contains("ctrl+")))
+        })
+        .collect();
+    Some(out.join("\n").trim_matches('\n').to_string())
+}
+
 /// Whether Claude Code's prompt is in its shell mode: "!" where "❯" is,
 /// and what is typed there runs as a command, not a message.
 pub fn shell_on_screen(text: &str) -> bool {
@@ -2309,6 +2367,22 @@ impl Drop for Driver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shell_commands_output_is_read_while_it_runs() {
+        let cmd = "gh auth refresh -h github.com -s workflow";
+        let screen = "  Once the scope is added, I'll push the branch.\n\n✻ Cogitated for 2m 15s\n\n!  gh auth refresh -h github.com -s workflow\n  ⎿  ! One-time code (ECCB-B3D7) copied to clipboard\n     Open this URL to continue in your web browser: https://github.com/login/device\n\n────────────────────────\n! \n────────────────────────\n";
+        assert_eq!(shell_output_on_screen(screen, cmd).as_deref(), Some("! One-time code (ECCB-B3D7) copied to clipboard\nOpen this URL to continue in your web browser: https://github.com/login/device"));
+        // Begun and silent so far: nothing printed, and not "Running…".
+        let begun = "!  gh auth refresh -h github.com -s workflow\n  ⎿  Running…\n\n──────\n";
+        assert_eq!(shell_output_on_screen(begun, cmd).as_deref(), Some(""));
+        // A blank row inside the output is kept; the next item ends it.
+        let gap = "! ls\n  ⎿  a\n\n     b\n\n  Then the agent says.\n";
+        assert_eq!(shell_output_on_screen(gap, "ls").as_deref(), Some("a\n\nb"));
+        // Scrolled off the screen, or another command: not read.
+        assert_eq!(shell_output_on_screen("  ⎿  a\n", "ls"), None);
+        assert_eq!(shell_output_on_screen("! pwd\n  ⎿  /tmp\n", "ls"), None);
+    }
 
     #[test]
     fn a_registry_path_has_its_variables_filled_in() {

@@ -9692,6 +9692,42 @@
     "de": "Verbindung verloren",
     "es": "Conexión perdida"
   },
+  "Asleep": {
+    "zh-Hans": "已睡眠",
+    "zh-Hant": "已睡眠",
+    "ja": "スリープ中",
+    "ko": "잠자기 중",
+    "fr": "En veille",
+    "de": "Im Ruhezustand",
+    "es": "En reposo"
+  },
+  "Out of reach": {
+    "zh-Hans": "无法访问",
+    "zh-Hant": "無法存取",
+    "ja": "到達できません",
+    "ko": "연결할 수 없음",
+    "fr": "Injoignable",
+    "de": "Nicht erreichbar",
+    "es": "Fuera de alcance"
+  },
+  "Open its lid or plug it in": {
+    "zh-Hans": "打开它的盖子或接上电源",
+    "zh-Hant": "打開它的上蓋或接上電源",
+    "ja": "蓋を開けるか電源につないでください",
+    "ko": "덮개를 열거나 전원을 연결하세요",
+    "fr": "Ouvrez son écran ou branchez-le",
+    "de": "Klappe ihn auf oder schließe ihn an den Strom an",
+    "es": "Abre la tapa o conéctalo a la corriente"
+  },
+  "Wake it to connect": {
+    "zh-Hans": "唤醒它即可连接",
+    "zh-Hant": "喚醒它即可連線",
+    "ja": "スリープを解除すると接続します",
+    "ko": "깨우면 연결됩니다",
+    "fr": "Réveillez-le pour vous connecter",
+    "de": "Wecke ihn auf, um dich zu verbinden",
+    "es": "Actívalo para conectarte"
+  },
   "Not connected": {
     "zh-Hans": "未连接",
     "zh-Hant": "未連線",

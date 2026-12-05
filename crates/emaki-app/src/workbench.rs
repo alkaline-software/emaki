@@ -777,6 +777,11 @@ const HOME_GAP: f32 = 10.;
 /// the ×'s column.
 const HOME_X: f32 = 20.;
 const HOME_X_CLEAR: f32 = 12.;
+/// A computer tab on the home page: every one this wide, whatever its
+/// name, and this tall; the gap between two.
+const HOME_TAB_W: f32 = 150.;
+const HOME_TAB_H: f32 = 36.;
+const HOME_TAB_GAP: f32 = 2.;
 /// Between the home page's frame and the projects in it: its corners as
 /// round again, so the two curves run together.
 const HOME_FRAME_PAD: f32 = 8.;
@@ -1253,6 +1258,9 @@ pub struct UpdateView {
     pub progress: Option<(u64, Option<u64>)>,
     pub installing: bool,
     pub install_error: String,
+    /// When the line beside "Updates" was first drawn, for the time it
+    /// stands (`UPDATE_NOTE_FOR`); none again at each new answer.
+    pub said: std::cell::Cell<Option<Instant>>,
 }
 
 /// A tool body's scroll position and the wheel stroke in progress over it.
@@ -1332,6 +1340,13 @@ const CARD_LEAST: Pixels = px(150.);
 
 /// How far in from an end of the strip its tabs fade.
 const TABS_FADE: f32 = 28.;
+/// How long after a stop its prompt may still be handed back: the index
+/// passes in that time (one every `scan_interval_ms`) look again, for a
+/// stop a slow disk or a slow agent was late to show.
+const STOP_SEEN_FOR: Duration = Duration::from_secs(20);
+/// When, after a stop, the index is asked for once, not left to its next
+/// pass: the registry flips a moment after the key lands.
+const STOP_LOOK: Duration = Duration::from_millis(500);
 
 /// How fast a dialog's strip of tabs comes to where it is going: the
 /// share of the way left that goes in this many seconds is 1 - 1/e.
@@ -1962,6 +1977,11 @@ pub struct Workbench {
     term_focus_due: Option<bool>,
     /// A screen change is waiting to be read (`on_screen`).
     screen_due: bool,
+    /// What a shell command running in the showing session's hidden
+    /// terminal has printed so far, by session id, read off its screen as
+    /// it changes (`driver::shell_output_on_screen`) and drawn under the
+    /// command until the transcript has its output.
+    pub(crate) shell_live: Option<(String, String)>,
     /// `EMAKI_GO`, done once the session it names is open.
     go_probe: Option<String>,
     /// `EMAKI_GO=send:<words>`: sent once the session is open.
@@ -2038,9 +2058,14 @@ pub struct Workbench {
     dots_drawn: u64,
     /// When each session's dot was last seen blue, while the app runs.
     blue_at: HashMap<String, f64>,
-    /// The prompt handed back to the composer while it was still a round
-    /// in the transcript: the session's key and the round's `uuid`.
-    handed_back: Option<(String, String)>,
+    /// The prompt last handed back to the composer: the session's key,
+    /// the round's `uuid` and its words. While it is still a round in the
+    /// transcript, the window takes it out (`set_detail`).
+    handed_back: Option<(String, String, String)>,
+    /// A prompt handed back that the agent turned out to have begun on:
+    /// its words leave the composer at the next draw, if they are still
+    /// all it holds.
+    unhand_due: Option<String>,
     /// What is marked in the composer as misspelled or ungrammatical, and
     /// the text it was found in: marks are bytes of that text and no
     /// other.
@@ -2067,6 +2092,12 @@ pub struct Workbench {
     /// A turn was just stopped: put its prompt back in the composer at
     /// the next draw, which is where a window is at hand.
     restore_due: bool,
+    /// A stop of a terminal session, and when: asked from here (Stop,
+    /// Escape), pressed in its CLI view, or read in the index. Until
+    /// `STOP_SEEN_FOR` is over, the prompt goes back to the composer as
+    /// soon as the session reads as stopped or the terminal's input holds
+    /// it (`settle_stop`).
+    stop_seen: Option<(String, Instant)>,
     /// The update check and install, as the settings panel shows them.
     pub update: UpdateView,
     /// A line for the person at the right end of the row under the
@@ -2153,6 +2184,13 @@ pub struct Workbench {
     /// The home page's column as last drawn, which the scroll over it is
     /// as wide as.
     home_w: Rc<std::cell::Cell<f32>>,
+    /// The home page's computer tabs, which scroll sideways past the
+    /// column's width.
+    home_tabs_scroll: ScrollHandle,
+    /// The tab the line under the computer tabs stands under, the one it
+    /// came from, and how many times it moved, set at the draw that sees
+    /// the computer change so the line slides from one to the other.
+    home_tab_line: std::cell::Cell<(usize, usize, u32)>,
     /// The projects taken off the home page's recent ones (`UiState::home_gone`).
     home_gone: std::collections::BTreeMap<String, f64>,
     /// What the disk last said of whether each folder is there, and when
@@ -4815,6 +4853,7 @@ impl Workbench {
             term_focus: cx.focus_handle(),
             term_focus_due: None,
             screen_due: false,
+            shell_live: None,
             go_probe: std::env::var("EMAKI_GO").ok().filter(|_| !reopened),
             send_probe: std::env::var("EMAKI_GO").ok().filter(|_| !reopened).and_then(|g| g.strip_prefix("send:").map(str::to_string)),
             term_keys_probe: std::env::var("EMAKI_TERM_KEYS").ok(),
@@ -4864,6 +4903,8 @@ impl Workbench {
             cap_refused: None,
             learned: emaki_core::check::learned(),
             restore_due: false,
+            stop_seen: None,
+            unhand_due: None,
             update: {
                 let s = UpdateState::load();
                 UpdateView { last_check: s.last_check, latest: s.latest, ..Default::default() }
@@ -4901,6 +4942,8 @@ impl Workbench {
             home_scroll: ScrollHandle::new(),
             home_fig: Default::default(),
             home_w: Rc::new(std::cell::Cell::new(HOME_W)),
+            home_tabs_scroll: ScrollHandle::new(),
+            home_tab_line: std::cell::Cell::new((0, 0, 0)),
             home_gone: ui.home_gone.clone(),
             folders_seen: Default::default(),
             home_leaving: None,
@@ -5395,13 +5438,12 @@ impl Workbench {
                 // turn's prompt back when `/compact` ended.
                 let shown = self.selected_ref().filter(|_| self.page == Page::Session).cloned();
                 let working = shown.as_ref().filter(|r| self.is_working(r) && r.state.activity_kind != "busy").map(|r| r.session_id.clone());
-                if let (Some(was), Some(r)) = (&self.was_working, &shown) {
-                    if *was == r.session_id && working.is_none() && r.state.activity_kind == "stop" {
-                        self.restore_due = true;
-                        cx.notify();
-                    }
+                let stopped = shown.as_ref().filter(|r| self.was_working.as_deref() == Some(r.session_id.as_str()) && working.is_none() && r.state.activity_kind == "stop");
+                if let Some(sid) = stopped.map(|r| r.session_id.clone()) {
+                    self.watch_stop(sid);
                 }
                 self.was_working = working;
+                self.settle_stop(cx);
                 self.note_blue();
                 self.hold_display();
                 if let Some(prefix) = self.startup_open.take() {
@@ -5870,7 +5912,10 @@ impl Workbench {
 
     fn on_update_event(&mut self, ev: UpdateEvent, cx: &mut Context<Self>) {
         match ev {
-            UpdateEvent::Checking => self.update.checking = true,
+            UpdateEvent::Checking => {
+                self.update.checking = true;
+                self.update.said.set(None);
+            }
             UpdateEvent::UpToDate { latest } => {
                 self.update.checking = false;
                 self.update.answered = true;
@@ -5909,6 +5954,9 @@ impl Workbench {
                 self.update.install_error = e;
             }
         }
+        // What the line beside "Updates" says changed: it stands its time
+        // again from when it is drawn.
+        self.update.said.set(None);
         cx.notify();
     }
 
@@ -6901,7 +6949,6 @@ impl Workbench {
             Some(t) if t.starts_with("pickmode:") => self.pill_picked(Pill::Mode, &t["pickmode:".len()..], cx),
             Some("pick:agent") => self.pick_toggle(PickFor::Agent, cx),
             Some("pick:place") => self.pick_toggle(PickFor::Place, cx),
-            Some("pick:homeplace") => self.pick_toggle(PickFor::HomePlace, cx),
             // Connect's left saying it could not, as a failed connect does.
             Some("remotefailed") => self.remote_failed(cx),
             // The bin on a saved computer's row, Settings open on Connected Devices.
@@ -6925,6 +6972,7 @@ impl Workbench {
             // Sign In under a saved computer, and the code typed and
             // handed to it (the page is printed, not opened).
             Some("remotecancel") => self.remote_sign_in_cancel(cx),
+            Some(t) if t.starts_with("signdemo:") => self.sign_demo(&t["signdemo:".len()..], cx),
             Some(t) if t.starts_with("remotesign:") => {
                 let rest = &t["remotesign:".len()..];
                 use emaki_core::remote::Account;
@@ -7633,6 +7681,9 @@ impl Workbench {
                     this.request_live_explanations();
                 }
                 this.after_detail_loaded(cx);
+                // The conversation may be the last to know of a stop the
+                // index has read already.
+                this.settle_stop(cx);
                 if std::mem::take(&mut this.reload_wanted) {
                     if let Some(r) = this.refs.iter().find(|r| key_of(r) == key).cloned() {
                         this.load_detail(r, cx);
@@ -7756,11 +7807,17 @@ impl Workbench {
         // A prompt handed back to the composer is no round, as the
         // terminal takes it off its screen: until the transcript says so
         // itself (its marker, or the next prompt written beside it), the
-        // window does. One the agent has since begun on is a round again.
-        if let Some((_, uuid)) = self.handed_back.clone().filter(|(k, _)| *k == key) {
+        // window does. One the agent has since begun on is a round again,
+        // and its words leave the composer (`unhand_due`): the stop came
+        // after the agent had it, and the terminal kept it.
+        if let Some((_, uuid, words)) = self.handed_back.clone().filter(|(k, uuid, _)| *k == key && !uuid.is_empty()) {
             let untouched = |r: &emaki_core::model::Round| !r.items.iter().any(|it| !matches!(it, Item::Notice { .. }));
             match session.rounds.last() {
                 Some(last) if last.uuid == uuid && untouched(last) => session.withdrawn = session.rounds.pop(),
+                Some(last) if last.uuid == uuid => {
+                    self.handed_back = None;
+                    self.unhand_due = Some(words);
+                }
                 // Already taken out: the conversation showing, set again.
                 _ if session.withdrawn.as_ref().is_some_and(|w| w.uuid == uuid) => {}
                 _ => self.handed_back = None,
@@ -8914,7 +8971,7 @@ impl Workbench {
             }
             // Every computer, by its icon in its link's color, then under
             // a line the way to connect another.
-            PickFor::Place | PickFor::HomePlace => {
+            PickFor::Place => {
                 let places = self.side_places();
                 let now = self.side_place_now(&places).unwrap_or_else(|| LOCAL_PLACE.to_string());
                 let mut rows: Vec<PickRow> = places
@@ -9030,8 +9087,8 @@ impl Workbench {
             PickFor::CodexModel => self.codex_next_set(Pill::Model, key, cx),
             PickFor::CodexEffort => self.codex_next_set(Pill::Effort, key, cx),
             PickFor::Language => self.set_language(key, cx),
-            PickFor::Place | PickFor::HomePlace if key == ADD_PLACE => self.open_settings(Some("remote"), cx),
-            PickFor::Place | PickFor::HomePlace => self.side_place_go(Some(key.to_string()).filter(|k| k != LOCAL_PLACE), cx),
+            PickFor::Place if key == ADD_PLACE => self.open_settings(Some("remote"), cx),
+            PickFor::Place => self.side_place_go(Some(key.to_string()).filter(|k| k != LOCAL_PLACE), cx),
             PickFor::HelperClaude => self.set_helper_model(AgentId::ClaudeCode, key, cx),
             PickFor::HelperCodex => self.set_helper_model(AgentId::Codex, key, cx),
         }
@@ -9069,7 +9126,7 @@ impl Workbench {
             .min_w(px(250.))
             .max_w(px(380.))
             // The computers' list is as wide as the card it rises from.
-            .when(matches!(what, PickFor::Place | PickFor::HomePlace), |d| d.min_w(px(0.)).w(menu.by.size.width))
+            .when(matches!(what, PickFor::Place), |d| d.min_w(px(0.)).w(menu.by.size.width))
             .py(px(5.))
             .overflow_hidden()
             .rounded(px(12.))
@@ -10053,6 +10110,27 @@ impl Workbench {
             self.read_terminal_mode(sid, cx);
             self.read_working(cx);
             self.read_dialog(cx);
+            self.read_shell_output(sid, cx);
+            self.settle_stop(cx);
+        }
+    }
+
+    /// A shell command the showing session runs, read off its hidden
+    /// terminal's screen while the transcript has nothing of it yet: the
+    /// last round a shell command whose call has not ended.
+    fn read_shell_output(&mut self, sid: &str, cx: &mut Context<Self>) {
+        use emaki_core::model::{CallStatus, Item, Source};
+        let running = self.detail.as_ref().filter(|d| d.session.id == sid).and_then(|d| d.session.rounds.last()).filter(|r| {
+            r.source == Source::Shell && r.items.iter().find_map(Item::as_tool).is_none_or(|c| c.status == CallStatus::Pending)
+        });
+        let live = running.and_then(|r| {
+            let screen = self.hub.terminal_for(sid)?.text();
+            driver::shell_output_on_screen(&screen, &r.prompt)
+        });
+        let now = live.map(|text| (sid.to_string(), text));
+        if now != self.shell_live {
+            self.shell_live = now;
+            cx.notify();
         }
     }
 
@@ -10869,6 +10947,7 @@ impl Workbench {
             self.notice = Some(Notice::said(tf("starting {agent}…", &[("agent", &self.agent_now().speaker().to_lowercase())])));
         }
         self.last_sent = self.selected.clone().map(|key| (key, typed.trim().to_string(), self.attachments.clone()));
+        self.stop_seen = None;
         self.show_outgoing(typed.trim().to_string(), self.attachments.clone());
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         self.attachments.clear();
@@ -10886,7 +10965,8 @@ impl Workbench {
     /// (pictures included, which a driver takes as blocks and the
     /// transcript keeps no path for); else what the transcript's last
     /// round holds, files and kept pictures by their paths. Nothing is
-    /// touched when the composer already has something in it.
+    /// touched when the composer already has something in it, and a
+    /// prompt is handed back once.
     fn restore_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_draft(window, cx);
         self.writing_sync(cx);
@@ -10894,30 +10974,17 @@ impl Workbench {
         if !self.composer.read(cx).value().trim().is_empty() || !self.attachments.is_empty() {
             return;
         }
-        // The prompt the stop withdrew; or, when the marker of the stop
-        // is not in the transcript yet (a driver is stopped at the
-        // click), the last round while it is still only a prompt, by the
-        // rule the withdrawal goes by (`build::handle_user`).
-        let untouched = |r: &&emaki_core::model::Round| !r.items.iter().any(|it| !matches!(it, Item::Notice { .. }));
-        let Some(rnd) = self.shown_session().and_then(|s| s.withdrawn.as_ref().or_else(|| s.rounds.iter().rev().find(|r| !r.queued && r.uuid != OUTGOING).filter(untouched))) else {
+        let Some(rnd) = self.withdrawal() else { return };
+        if self.handed_back.as_ref().is_some_and(|(_, uuid, _)| *uuid == rnd.uuid && !uuid.is_empty()) {
+            self.stop_seen = None;
             return;
-        };
+        }
         // Still a round: the stop left no marker (Escape pressed at
         // once). It is taken out of the conversation once its words are
         // in the composer.
         let still_shown = self.shown_session().is_some_and(|s| s.withdrawn.is_none() && s.rounds.last().is_some_and(|l| l.uuid == rnd.uuid));
         let uuid = rnd.uuid.clone();
-        if !matches!(rnd.source, emaki_core::model::Source::User | emaki_core::model::Source::Web) {
-            return;
-        }
         let prompt = rnd.prompt.trim().to_string();
-        // A command that acts by itself (`/compact`) is not a message to
-        // hand back: it has no reply, so its round is only ever a prompt,
-        // and one that ran to its end read as stopped for a scan whenever
-        // the registry said idle before its rows were in the file.
-        if prompt.strip_prefix('/').is_some_and(|rest| acts_alone(rest.split_whitespace().next().unwrap_or(""))) {
-            return;
-        }
         let from_round: Vec<PathBuf> = rnd.attachments.iter().filter(|a| !a.path.is_empty()).map(|a| PathBuf::from(&a.path)).collect();
         let sent = self.last_sent.clone().filter(|(key, text, _)| Some(key) == self.selected.as_ref() && *text == prompt);
         match sent {
@@ -10934,11 +11001,108 @@ impl Workbench {
             self.mark_slash(cx);
         }
         self.notice = Some(Notice::said(t("stopped; your message is back in the box")));
-        if still_shown && !uuid.is_empty() {
-            if let (Some(key), Some((path, session))) = (self.selected.clone(), self.detail.as_ref().map(|d| (d.path.clone(), (*d.session).clone()))) {
-                self.handed_back = Some((key.clone(), uuid));
-                self.set_detail(key, path, session);
+        self.stop_seen = None;
+        if let Some(key) = self.selected.clone() {
+            self.handed_back = Some((key.clone(), uuid.clone(), prompt));
+            if still_shown && !uuid.is_empty() {
+                if let Some((path, session)) = self.detail.as_ref().map(|d| (d.path.clone(), (*d.session).clone())) {
+                    self.set_detail(key, path, session);
+                }
             }
+        }
+        cx.notify();
+    }
+
+    /// The prompt a stop of the session showing takes back, as the
+    /// window has it: the one the transcript says was withdrawn, or,
+    /// while the stop has left no mark there (Escape pressed at once, or
+    /// a driver stopped at the click), the last round while it is still
+    /// only a prompt, by the rule the withdrawal goes by
+    /// (`build::handle_user`). A command that acts by itself (`/compact`)
+    /// is no message to hand back: it has no reply, so its round is only
+    /// ever a prompt, and one that ran to its end read as stopped for a
+    /// scan whenever the registry said idle before its rows were in the
+    /// file.
+    fn withdrawal(&self) -> Option<emaki_core::model::Round> {
+        let untouched = |r: &&emaki_core::model::Round| !r.items.iter().any(|it| !matches!(it, Item::Notice { .. }));
+        let rnd = self.shown_session().and_then(|s| s.withdrawn.as_ref().or_else(|| s.rounds.iter().rev().find(|r| !r.queued && r.uuid != OUTGOING).filter(untouched)))?;
+        let alone = rnd.prompt.trim().strip_prefix('/').is_some_and(|rest| acts_alone(rest.split_whitespace().next().unwrap_or("")));
+        (matches!(rnd.source, emaki_core::model::Source::User | emaki_core::model::Source::Web) && !alone).then(|| rnd.clone())
+    }
+
+    /// Whether the input of the session's hidden terminal holds these
+    /// words: Claude Code put them back there, so they are not sent,
+    /// whatever the index has read yet. Spaces are not compared: the
+    /// screen breaks a long line where it likes.
+    fn input_holds(&self, sid: &str, words: &str) -> bool {
+        self.hub.agent_screen(sid).is_some_and(|p| input_holds_words(&p.styled(), words))
+    }
+
+    /// Whether the session's hidden terminal shows its agent at work: a
+    /// message sent a moment ago is at work there before the index has
+    /// read it so.
+    fn terminal_working(&self, sid: &str) -> bool {
+        self.hub.agent_screen(sid).is_some_and(|p| driver::working_on_screen(&p.styled()).is_some())
+    }
+
+    /// A stop of a terminal session, asked from here, pressed in its CLI
+    /// view or read in the index. Its prompt is looked for at every
+    /// index, conversation read and change of the screen until
+    /// `STOP_SEEN_FOR` is over: a stop read at once is handed back at
+    /// once, and one the disk or the agent was slow to show is caught at
+    /// a later pass. The index is asked for once, `STOP_LOOK` after.
+    pub(crate) fn watch_stop(&mut self, sid: String) {
+        self.stop_seen = Some((sid, Instant::now()));
+        let hub = Arc::clone(&self.hub);
+        std::thread::spawn(move || {
+            std::thread::sleep(STOP_LOOK);
+            hub.refresh();
+        });
+    }
+
+    /// The window as the terminal has it after a stop: the prompt the
+    /// stop took back goes to the composer and out of the conversation as
+    /// soon as the session reads as stopped, or the terminal's input
+    /// holds it again, whoever stopped it and however late the index or
+    /// the conversation is to say so. A message just sent from here that
+    /// the terminal's input holds again was taken back too, with no stop
+    /// seen.
+    fn settle_stop(&mut self, cx: &mut Context<Self>) {
+        if self.stop_seen.as_ref().is_some_and(|(_, at)| at.elapsed() > STOP_SEEN_FOR) {
+            self.stop_seen = None;
+        }
+        // It runs at every change of the screen: with no stop and no
+        // message from here to look for, it is over at once.
+        let Some(r) = self.selected_ref().filter(|_| self.page == Page::Session) else { return };
+        let seen = self.stop_seen.as_ref().is_some_and(|(sid, _)| *sid == r.session_id);
+        let sent = self.last_sent.as_ref().filter(|(key, _, _)| Some(key) == self.selected.as_ref()).map(|(_, text, _)| text.as_str());
+        if !seen && sent.is_none() {
+            return;
+        }
+        let Some(rnd) = self.withdrawal() else { return };
+        if self.handed_back.as_ref().is_some_and(|(_, uuid, _)| *uuid == rnd.uuid && !uuid.is_empty()) {
+            return;
+        }
+        let just_sent = sent == Some(rnd.prompt.trim());
+        let back = (seen && !self.is_working(r)) || ((seen || just_sent) && self.input_holds(&r.session_id, &rnd.prompt));
+        if back {
+            self.restore_due = true;
+            cx.notify();
+        }
+    }
+
+    /// A prompt handed back that the agent had begun on after all: the
+    /// terminal kept it as sent, so the composer lets it go, while it
+    /// holds those words and nothing the person has typed since.
+    fn unhand_prompt(&mut self, words: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_draft(window, cx);
+        if self.composer.read(cx).value().trim() != words.trim() {
+            return;
+        }
+        self.composer.update(cx, |s, cx| s.set_value("", window, cx));
+        self.attachments.clear();
+        if self.notice.as_ref().is_some_and(|n| n.text == t("stopped; your message is back in the box")) {
+            self.notice = None;
         }
         cx.notify();
     }
@@ -11011,7 +11175,9 @@ impl Workbench {
     /// showing, as it does in the terminal and as the Stop pill does.
     /// False when there is no turn to stop.
     fn escape_stops(&mut self, cx: &mut Context<Self>) -> bool {
-        let working = self.page == Page::Session && self.selected_ref().is_some_and(|r| self.is_working(r));
+        // A message sent a moment ago is at work in the terminal before
+        // the index reads it so: Escape stops it there too.
+        let working = self.page == Page::Session && self.selected_ref().is_some_and(|r| self.is_working(r) || self.terminal_working(&r.session_id));
         if working {
             self.interrupt(cx);
         }
@@ -11883,15 +12049,16 @@ impl Workbench {
         } else if let Some(peer) = self.hub.peer_for(&sid) {
             let hub = Arc::clone(&self.hub);
             self.notice = Some(Notice::said(t("stopping…")));
-            std::thread::spawn(move || match crate::sys::key_in_terminal(peer.pid, crate::sys::TerminalKey::Escape) {
-                Ok(_) => {
-                    // The registry flips a moment after the key lands.
-                    for wait in [400, 1200] {
-                        std::thread::sleep(Duration::from_millis(wait));
-                        hub.refresh();
-                    }
+            // A message stopped a moment after it was sent never read as
+            // working here: the index saw it only once it had stopped, and
+            // its prompt stayed out of the composer while Claude Code's
+            // own box had it back. The registry flips a moment after the
+            // key lands, and the watch asks for the index again.
+            self.watch_stop(sid.clone());
+            std::thread::spawn(move || {
+                if let Err(e) = crate::sys::key_in_terminal(peer.pid, crate::sys::TerminalKey::Escape) {
+                    hub.say(e);
                 }
-                Err(e) => hub.say(e),
             });
         } else {
             self.notice = Some(Notice::error(if self.agent_now() == AgentId::Codex { t("stop it where it is running: this turn was not started here") } else { t("nothing here can stop it: the session has no terminal and no driver") }));
@@ -13425,6 +13592,10 @@ impl Workbench {
         if from == to {
             return;
         }
+        // A computer chosen that does not answer is knocked on at once.
+        if let Some(id) = to.as_deref().filter(|id| self.remote_links.get(*id).is_some_and(|s| s.state.resting())) {
+            self.hub.retry_remote(id);
+        }
         self.side_place = to;
         self.side_marked.clear();
         self.side_sessions.clear();
@@ -13450,9 +13621,17 @@ impl Workbench {
         let (icon, said) = match &remote {
             Some(d) if d.off => ("icons/unlink.svg", t("Disconnected")),
             _ if connecting => (REMOTE_ICON, t("Connecting…")),
+            _ if state == Some(&LinkState::Asleep) => ("icons/moon.svg", t("Asleep")),
+            _ if state == Some(&LinkState::Unreachable) => ("icons/unlink.svg", t("Out of reach")),
             _ if self.remote_ever.contains(id) => ("icons/unlink.svg", t("Connection lost")),
             _ => ("icons/unlink.svg", t("Not connected")),
         };
+        // Asleep, what wakes it, by what it last said of itself: nothing
+        // here can, and it connects by itself once it is awake.
+        let wake = (state == Some(&LinkState::Asleep)).then(|| {
+            let shut = self.remote_links.get(id).and_then(|s| s.probe.clone()).or_else(|| emaki_core::remote::probed(id)).is_some_and(|p| p.lid_closed == Some(true));
+            if shut { t("Open its lid or plug it in") } else { t("Wake it to connect") }
+        });
         let tile = div()
             .size(px(44.))
             .rounded_full()
@@ -13518,7 +13697,19 @@ impl Workbench {
             swallow_click(window, cx);
             this.open_settings(Some("remote"), cx);
         }));
-        v_flex().flex_1().min_h_0().overflow_hidden().items_center().justify_center().px(px(16.)).pb(px(12.)).child(tile).child(div().mt(px(12.)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(said)).child(card).child(settings)
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .overflow_hidden()
+            .items_center()
+            .justify_center()
+            .px(px(16.))
+            .pb(px(12.))
+            .child(tile)
+            .child(div().mt(px(12.)).text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(said))
+            .children(wake.map(|w| div().mt(px(4.)).text_size(px(11.5)).text_color(theme.muted_foreground).child(w)))
+            .child(card)
+            .child(settings)
     }
 
     /// The computers as two cards. The open one is the card its projects
@@ -13546,6 +13737,11 @@ impl Workbench {
             _ if !emaki_core::remote::is_on(id) => (None, t("Disconnected").into()),
             Some(LinkState::Connected | LinkState::Copying(..)) => (Some(theme.green), t("Connected").into()),
             None | Some(LinkState::Connecting) => (None, t("Connecting…").into()),
+            // Asleep is no fault: it waits on its person, in the warning's
+            // ink, and connects by itself once woken.
+            Some(LinkState::Asleep) => (Some(theme.warning), t("Asleep").into()),
+            Some(LinkState::Unreachable) if self.remote_ever.contains(id) => (Some(theme.danger), t("Out of reach").into()),
+            Some(LinkState::Unreachable) => (None, t("Out of reach").into()),
             Some(LinkState::Failed(_)) if self.remote_ever.contains(id) => (Some(theme.danger), t("Connection lost").into()),
             Some(LinkState::Failed(_)) => (None, t("Not connected").into()),
         }
@@ -19905,68 +20101,108 @@ impl Workbench {
                                 .inset_0(),
                             )
                             .child(h_flex().justify_center().child(self.home_scroll(&theme, cx)))
-                            .child(
-                                // In a narrow window the computer goes under
-                                // the greeting rather than cut it.
-                                h_flex()
-                                    .mt(px(26.))
-                                    .flex_wrap()
-                                    .justify_between()
-                                    .gap_x(px(16.))
-                                    .gap_y(px(14.))
-                                    .items_center()
-                                    .child(div().whitespace_nowrap().text_size(px(34.)).faced(display, cx).child(greeting(&self.user_name)))
-                                    .child(self.home_place(cx)),
-                            )
+                            // The greeting has a row of its own, centered under
+                            // the scroll: nothing stands beside it, so none of
+                            // the page moves with its length.
+                            .child(h_flex().mt(px(26.)).w_full().justify_center().child(div().min_w_0().truncate().text_size(px(34.)).faced(display, cx).child(greeting(&self.user_name))))
                             .children(self.no_agent_note(cx).map(|n| div().mt(px(16.)).child(n)))
+                            .child(self.home_tabs(cx))
                             .child(self.home_projects_grid(cx))
                     }),
                 ),
             ),
         ))
     }
-    /// The computer over the home page's projects, as the sidebar's foot
-    /// shows it: its icon in its link's color, its name, the sign of a
-    /// list. A press lists the computers (`PickFor::HomePlace`), hanging
-    /// from it and as wide as it; the one chosen is the sidebar's too.
-    fn home_place(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The computers as tabs over the home page's projects, left at the
+    /// column's edge, each as wide as the next (`HOME_TAB_W`): its icon in
+    /// its link's color and its name, the one showing in the ink with the
+    /// accent's line under it, which slides to the next chosen. A tab
+    /// chosen is the sidebar's computer too: one choice, wherever it is
+    /// made. Past the column's width they scroll sideways, fading at the
+    /// side where more lies; the + at the row's right end stays there and
+    /// opens Settings on Connected Devices. A hairline under the row.
+    fn home_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let dark = theme.mode.is_dark();
-        let places = self.side_places();
+        let places: Vec<(Option<String>, String)> = self.side_places().into_iter().filter(|(p, _)| p.as_deref() != Some(ADD_PLACE)).collect();
         let now = self.side_place_now(&places);
-        let name = places.iter().find(|(p, _)| *p == now).map(|(_, n)| n.clone()).unwrap_or_default();
-        let (icon, _, tint) = self.place_look(now.as_deref(), &theme);
-        let listing = self.pick.as_ref().is_some_and(|p| p.what == PickFor::HomePlace);
-        let wash = |k: f32| theme.foreground.opacity(if dark { k } else { k * 0.7 });
-        h_flex()
-            .id("home-place")
+        let at = places.iter().position(|(p, _)| *p == now).unwrap_or(0);
+        let (was, from, serial) = self.home_tab_line.get();
+        let (from, serial) = if was != at {
+            self.home_tab_line.set((at, was, serial + 1));
+            (was, serial + 1)
+        } else {
+            (from, serial)
+        };
+        let x_of = |i: usize| i as f32 * (HOME_TAB_W + HOME_TAB_GAP);
+        let tabs = places.iter().enumerate().map(|(i, (p, name))| {
+            let (icon, hover_words, tint) = self.place_look(p.as_deref(), &theme);
+            let on = i == at;
+            let to = p.clone();
+            let fg = theme.foreground;
+            h_flex()
+                .id(("home-tab", i))
+                .flex_shrink_0()
+                .w(px(HOME_TAB_W))
+                .h(px(HOME_TAB_H))
+                .px(px(10.))
+                .gap(px(7.))
+                .items_center()
+                .cursor_pointer()
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if on { fg } else { theme.muted_foreground })
+                .hover(move |s| s.text_color(fg))
+                .when_some(hover_words, |d, said| d.managed_tooltip(move |window, cx| tip(said.clone(), window, cx)))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    swallow_click(window, cx);
+                    this.side_place_go(to.clone(), cx);
+                }))
+                .child(Icon::default().path(icon).with_size(px(14.)).flex_shrink_0().text_color(tint.unwrap_or(theme.muted_foreground)))
+                .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+        });
+        let line = div()
+            .absolute()
+            .bottom_0()
+            .left(px(x_of(at)))
+            .w(px(HOME_TAB_W))
+            .h(px(2.))
+            .rounded(px(1.))
+            .bg(theme.primary)
+            .with_animation(ElementId::Name(format!("home-tab-line-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| d.left(px(x_of(from) + (x_of(at) - x_of(from)) * t)));
+        // What runs past an end fades into the page's ground there.
+        let handle = &self.home_tabs_scroll;
+        let (offset, most) = (f32::from(handle.offset().x), f32::from(handle.max_offset().x));
+        let ground = theme.background;
+        let fade = |right: bool, shown: bool| {
+            let (a, b) = if right { (ground.opacity(0.), ground) } else { (ground, ground.opacity(0.)) };
+            div().absolute().top_0().bottom_0().w(px(TABS_FADE)).map(|d| if right { d.right_0() } else { d.left_0() }).bg(linear_gradient(90., linear_color_stop(a, 0.), linear_color_stop(b, 1.))).opacity(if shown { 1. } else { 0. })
+        };
+        let strip = div()
             .relative()
+            .flex_1()
+            .min_w_0()
+            .child(div().id("home-tabs").w_full().overflow_x_scroll().track_scroll(handle).child(h_flex().relative().gap(px(HOME_TAB_GAP)).children(tabs).child(line)))
+            .child(fade(false, offset < -0.5))
+            .child(fade(true, most > 0.5 && offset > -most + 0.5));
+        let hover = if dark { theme.foreground.opacity(0.06) } else { theme.foreground.opacity(0.04) };
+        let add = div()
+            .id("home-tab-add")
+            .size(px(28.))
             .flex_shrink_0()
-            .w(px(240.))
-            .h(px(36.))
-            .pl(px(11.))
-            .pr(px(10.))
-            .gap(px(9.))
+            .rounded(px(8.))
+            .flex()
             .items_center()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(if dark { theme.sidebar } else { theme.muted.opacity(0.4) })
-            .text_size(px(13.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme.foreground)
+            .justify_center()
             .cursor_pointer()
-            .group("home-place")
-            .child(crate::look::row_plate(10., (false, false)).id("home-place-plate").map(|d| if listing { d.bg(wash(0.08)) } else { d.group_hover("home-place", |s| s.bg(wash(0.05))).group_active("home-place", |s| s.bg(wash(0.08))) }))
+            .hover(move |s| s.bg(hover))
+            .managed_tooltip(|window, cx| tip(t("Connected Devices"), window, cx))
             .on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
-                this.pick_toggle(PickFor::HomePlace, cx);
+                this.open_settings(Some("remote"), cx);
             }))
-            .child(Icon::default().path(icon).with_size(px(14.)).flex_shrink_0().text_color(tint.unwrap_or(theme.muted_foreground)))
-            .child(div().flex_1().min_w_0().truncate().child(name).with_animation(ElementId::Name(format!("home-place-{}", now.as_deref().unwrap_or(LOCAL_PLACE)).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), |d, t| d.opacity(0.35 + 0.65 * t)))
-            .child(Icon::default().path("icons/chevrons-up-down.svg").with_size(px(13.)).flex_shrink_0().text_color(theme.muted_foreground))
-            .child(self.pick_mark(PickFor::HomePlace, cx))
-            .into_any_element()
+            .child(Icon::default().path(OPEN_ICON).with_size(px(14.)).text_color(theme.muted_foreground));
+        h_flex().mt(px(24.)).w_full().items_center().gap(px(6.)).border_b_1().border_color(theme.border).child(strip).child(add).into_any_element()
     }
 
     /// A recent project's ×: it fades out where it is, and is then taken
@@ -20029,7 +20265,8 @@ impl Workbench {
                     .rounded(px(10.))
                     .border_1()
                     .border_color(theme.border)
-                    .bg(if dark { theme.sidebar } else { theme.muted.opacity(0.4) })
+                    // On the frame's ground, a shade apart from it.
+                    .bg(theme.popover)
                     .cursor_pointer()
                     .group(group.clone())
                     .child(crate::look::row_plate(10., (false, false)).group_hover(group, move |s| s.bg(hover)))
@@ -20105,15 +20342,18 @@ impl Workbench {
         };
         let rows = HOME_FOLDERS.div_ceil(2) as f32;
         let frame = div()
-            .mt(px(26.))
+            .mt(px(12.))
             .w_full()
             .h(px(rows * HOME_CARD_H + (rows - 1.) * HOME_GAP + 2. * HOME_FRAME_PAD + 2.))
             .p(px(HOME_FRAME_PAD))
             .rounded(px(10. + HOME_FRAME_PAD))
             .border_1()
             .border_color(theme.border)
+            // The ground the settings' cards stand on, so the frame reads
+            // as one in every state, empty too.
+            .bg(if dark { theme.sidebar } else { theme.muted.opacity(0.4) })
             .child(div().size_full().child(held).with_animation(ElementId::Name(format!("home-projects-{}-{}-{}", place.as_deref().unwrap_or(LOCAL_PLACE), projects.len(), self.home_gone_serial).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), |d, t| d.opacity(0.35 + 0.65 * t)));
-        v_flex().w_full().items_center().child(frame).child(div().mt(px(22.)).child(open)).into_any_element()
+        v_flex().w_full().child(frame).child(h_flex().mt(px(14.)).w_full().justify_end().child(open)).into_any_element()
     }
 
     // -- lightbox --------------------------------------------------------------
@@ -21636,9 +21876,6 @@ pub(crate) enum PickFor {
     /// The computers, from the one at the sidebar's foot: each, and
     /// the way to connect another.
     Place,
-    /// The same list, from the computer over the home page's projects:
-    /// one choice, the sidebar's, wherever it is made.
-    HomePlace,
     /// The window's language, in Settings at Appearance's title.
     Language,
     /// The model each agent's sessions are asked of for explanations and
@@ -21820,6 +22057,10 @@ impl Render for Workbench {
         if std::mem::take(&mut self.restore_due) {
             let this = cx.entity();
             window.defer(cx, move |window, cx| this.update(cx, |this, cx| this.restore_prompt(window, cx)));
+        }
+        if let Some(words) = self.unhand_due.take() {
+            let this = cx.entity();
+            window.defer(cx, move |window, cx| this.update(cx, |this, cx| this.unhand_prompt(&words, window, cx)));
         }
         let theme = cx.theme().clone();
         // The native window's ground follows the frame (`sys::set_window_ground`).
@@ -22328,6 +22569,41 @@ impl Render for Workbench {
                 let ambient = self.ambient.clone();
                 canvas(|_, _, _| {}, move |_, _, window, cx| crate::ambient::after_frame(&ambient, window, cx)).absolute().size_0()
             })
+    }
+}
+
+/// Whether Claude Code's input on this screen holds these words, the
+/// spaces aside (`Workbench::input_holds`).
+fn input_holds_words(screen: &str, words: &str) -> bool {
+    let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let want = bare(words);
+    !want.is_empty() && driver::prompt_words(screen).is_some_and(|typed| bare(&typed) == want)
+}
+
+#[cfg(test)]
+mod stop_tests {
+    use super::input_holds_words;
+
+    fn screen(input: &[&str]) -> String {
+        let rule = "─".repeat(40);
+        let mut lines = vec!["⏺ The last reply.".to_string(), String::new(), rule.clone()];
+        lines.extend(input.iter().map(|l| l.to_string()));
+        lines.push(rule);
+        lines.push("  ⏵⏵ auto mode on".into());
+        lines.join("\n")
+    }
+
+    /// A message Claude Code put back in its input is known for the one
+    /// sent, broken over lines where the screen likes; an empty input, or
+    /// other words, is not it.
+    #[test]
+    fn a_message_put_back_in_the_input_is_known() {
+        let sent = "Cool. This is a test. I'll see if it comes back.";
+        assert!(input_holds_words(&screen(&["❯ Cool. This is a test. I'll see if it co", "  mes back."]), sent));
+        assert!(input_holds_words(&screen(&[&format!("❯ {sent}")]), sent));
+        assert!(!input_holds_words(&screen(&["❯ "]), sent));
+        assert!(!input_holds_words(&screen(&["❯ Cool. This is a test."]), sent));
+        assert!(!input_holds_words(&screen(&["❯ "]), ""));
     }
 }
 

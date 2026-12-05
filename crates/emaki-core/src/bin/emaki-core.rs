@@ -533,7 +533,10 @@ fn main() {
                     let id = args.get(2).expect("remote link <id>");
                     let secs: u64 = args.iter().position(|a| a == "--secs").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(30);
                     let d = remote::find(id).expect("no such remote");
-                    let link = remote::Link::start(d, std::sync::Arc::new(|id: &str, st: remote::LinkStatus| println!("{id}: {:?}", st.state)), std::sync::Arc::new(|| println!("copy changed")));
+                    // Each line with the seconds since the start, to time
+                    // how soon a computer woken or put to sleep is told.
+                    let t0 = std::time::Instant::now();
+                    let link = remote::Link::start(d, std::sync::Arc::new(move |id: &str, st: remote::LinkStatus| println!("{:>7.1}s {id}: {:?}", t0.elapsed().as_secs_f32(), st.state)), std::sync::Arc::new(move || println!("{:>7.1}s copy changed", t0.elapsed().as_secs_f32())));
                     std::thread::sleep(std::time::Duration::from_secs(secs));
                     link.stop();
                 }

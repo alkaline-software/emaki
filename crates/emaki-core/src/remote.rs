@@ -25,7 +25,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -34,6 +34,20 @@ use crate::paths;
 
 /// How long a remote has to answer at all before it is taken as not there.
 pub const REACH: Duration = Duration::from_secs(5);
+
+/// What a link says of a computer that does not answer at all: asleep,
+/// off, or on no network this one reaches (`out_of_reach`).
+pub const UNREACHABLE: &str = "it could not be reached";
+const NO_NAME: &str = "no computer has that name";
+const DENIED: &str = "permission denied";
+const REFUSED: &str = "it refused the connection: is Remote Login on?";
+const SLOW: &str = "it did not answer in time";
+
+/// How long a knock waits for an answer (`knock`).
+const KNOCK: Duration = Duration::from_secs(3);
+
+/// How often a computer that does not answer is knocked on.
+const KNOCK_EVERY: u64 = 5;
 
 /// How a remote's folder begins.
 pub const SCHEME: &str = "ssh://";
@@ -645,7 +659,7 @@ pub(crate) fn wait_output(mut child: Child, timeout: Duration) -> Result<(Option
             _ => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("it did not answer in time".into());
+                return Err(SLOW.into());
             }
         }
     };
@@ -691,19 +705,19 @@ pub fn ssh_error(stderr: &str, code: Option<i32>) -> String {
     let line = stderr.lines().map(str::trim).filter(|l| !l.is_empty()).last().unwrap_or("");
     let lower = stderr.to_lowercase();
     if lower.contains("permission denied") {
-        return "permission denied".into();
+        return DENIED.into();
     }
     if lower.contains("host key verification failed") || lower.contains("remote host identification has changed") {
         return KEY_CHANGED.into();
     }
     if lower.contains("could not resolve hostname") {
-        return "no computer has that name".into();
+        return NO_NAME.into();
     }
     if lower.contains("connection refused") {
-        return "it refused the connection: is Remote Login on?".into();
+        return REFUSED.into();
     }
-    if lower.contains("timed out") || lower.contains("no route to host") || lower.contains("network is unreachable") {
-        return "it could not be reached".into();
+    if lower.contains("timed out") || lower.contains("not responding") || lower.contains("no route to host") || lower.contains("network is unreachable") || lower.contains("host is down") {
+        return UNREACHABLE.into();
     }
     if !line.is_empty() {
         return line.chars().take(200).collect();
@@ -712,6 +726,14 @@ pub fn ssh_error(stderr: &str, code: Option<i32>) -> String {
         Some(c) => format!("ssh ended with {c}"),
         None => "ssh was stopped".into(),
     }
+}
+
+/// Whether a failure is the computer not answering at all, which its
+/// waking puts right: a time-out, no route, and for a computer that
+/// answered before (`known`) its name not found, which is how a Mac's
+/// name on the local network reads while it sleeps.
+pub fn out_of_reach(e: &str, known: bool) -> bool {
+    e == UNREACHABLE || e == SLOW || (known && e == NO_NAME)
 }
 
 // ------------------------------------------------------------ the probe
@@ -767,9 +789,36 @@ pub struct Probe {
     /// The account that answered.
     #[serde(default)]
     pub user: String,
+    /// Whether it runs on its battery, as it last said: a laptop on its
+    /// battery sleeps where nothing from the network wakes it. `None`
+    /// where it has none or did not say.
+    #[serde(default)]
+    pub on_battery: Option<bool>,
+    /// Whether its lid is shut, as it last said; `None` with no lid.
+    #[serde(default)]
+    pub lid_closed: Option<bool>,
 }
 
 impl Probe {
+    /// Asleep where nothing reaches it until its person wakes it: on its
+    /// battery. Plugged in, a Mac asleep wakes for a connection.
+    pub fn sleeps_unreached(&self) -> bool {
+        self.on_battery == Some(true)
+    }
+
+    /// Its power as a watch line says it (`power=<battery> <lid>`, each
+    /// 1, 0 or nothing).
+    fn take_power(&mut self, v: &str) {
+        let mut it = v.split(' ');
+        let bit = |b: Option<&str>| match b.map(str::trim) {
+            Some("1") => Some(true),
+            Some("0") => Some(false),
+            _ => None,
+        };
+        self.on_battery = bit(it.next());
+        self.lid_closed = bit(it.next());
+    }
+
     /// The name a computer is kept under when it is first saved: its
     /// person's name for it, else its host's name without the network's
     /// part.
@@ -916,6 +965,34 @@ x=$(command -v codex 2>/dev/null); echo "codex=$x"
 g=$(command -v gh 2>/dev/null); echo "gh=$g"
 "#;
 
+/// A shell function that prints `power=<battery> <lid>`: 1 on its battery
+/// or with its lid shut, 0 plugged in or open, nothing where it has no
+/// battery or no lid. A Mac's from `pmset` and the IO registry; Linux's
+/// from its power supplies and ACPI's lid. The watch asks it every
+/// second: a Mac's lid, which only matters on its battery, is asked only
+/// there, the search of the IO registry being most of what it costs.
+const POWER: &str = r#"
+emaki_power() {
+  b=; l=
+  if command -v pmset >/dev/null 2>&1; then
+    case "$(pmset -g batt 2>/dev/null)" in *"Battery Power"*) b=1 ;; *"AC Power"*) b=0 ;; esac
+    [ "$b" = 1 ] && case "$(ioreg -r -k AppleClamshellState -d 1 2>/dev/null)" in *'"AppleClamshellState" = Yes'*) l=1 ;; *'"AppleClamshellState" = No'*) l=0 ;; esac
+  else
+    for s in /sys/class/power_supply/*; do
+      [ -r "$s/type" ] || continue
+      case "$(cat "$s/type" 2>/dev/null)" in
+        Mains|USB) [ "$(cat "$s/online" 2>/dev/null)" = 1 ] && b=0 ;;
+        Battery) [ -z "$b" ] && b=1 ;;
+      esac
+    done
+    for s in /proc/acpi/button/lid/*/state; do
+      [ -r "$s" ] && case "$(cat "$s" 2>/dev/null)" in *closed*) l=1 ;; *open*) l=0 ;; esac
+    done
+  fi
+  echo "power=$b $l"
+}
+"#;
+
 /// What the agents there say of their sign-in, with `$c`, `$x` and `$g`
 /// the paths of Claude Code, Codex and GitHub's tool. Codex says it on
 /// stderr. GitHub's is asked of GitHub itself, whose answer says whether
@@ -935,7 +1012,7 @@ echo "end=1"
 pub fn probe(d: &Remote) -> Result<Probe, String> {
     let way = reach(d)?;
     // The probe, its login shell started, may take longer than `REACH`.
-    let out = run_at(&way, &format!("{PROBE}{AUTH}"), Duration::from_secs(30))?;
+    let out = run_at(&way, &format!("{PROBE}{POWER}emaki_power\n{AUTH}"), Duration::from_secs(30))?;
     let mut p = Probe { way: Some(way), ..Probe::default() };
     let mut ended = false;
     let mut github: (Option<String>, String) = (None, String::new());
@@ -960,6 +1037,7 @@ pub fn probe(d: &Remote) -> Result<Probe, String> {
             "gh" => p.gh = v,
             "github_auth" => github.0 = Some(v),
             "github_git" => github.1 = v,
+            "power" => p.take_power(&v),
             "end" => ended = true,
             _ => {}
         }
@@ -1979,7 +2057,21 @@ pub enum LinkState {
     /// Copying what it has, so much of so much.
     Copying(u64, u64),
     Connected,
+    /// Asleep where nothing reaches it, a laptop on its battery: it is
+    /// knocked on until it wakes, and connected at once then.
+    Asleep,
+    /// Not answering at all, and not known to be asleep: off, or on a
+    /// network this computer does not reach. Knocked on as one asleep.
+    Unreachable,
     Failed(String),
+}
+
+impl LinkState {
+    /// Down, and waiting on the computer itself to be back rather than
+    /// on anything the person can change here.
+    pub fn resting(&self) -> bool {
+        matches!(self, LinkState::Asleep | LinkState::Unreachable)
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1990,24 +2082,40 @@ pub struct LinkStatus {
 
 /// The watch kept running on a remote while it is linked: once a second,
 /// each file of the copied ones changed since the look before, as `FIND`
-/// says it, then a `.` so a link that broke is known by its silence and a
-/// watch whose link broke ends at its next write. The mark it compares
-/// with is a file of its own in the remote's temporary folder.
+/// says it, its power as `POWER` says it when that changed (`@power=…`),
+/// then a `.` so a link that broke is known by its silence and a watch
+/// whose link broke ends at its next write. The mark it compares with is
+/// a file of its own in the remote's temporary folder.
 const WATCH: &str = r#"
 cd "$HOME" || exit 1
 m="${TMPDIR:-/tmp}/emaki-watch-$$"
 : > "$m"
 trap 'rm -f "$m" "$m.n"' EXIT
 trap 'exit 0' INT TERM HUP PIPE
+w=
 while :; do
   : > "$m.n"
   N="-newer $m"
   emaki_find
   mv -f "$m.n" "$m"
+  n=$(emaki_power)
+  [ "$n" = "$w" ] || { echo "@$n"; w=$n; }
   echo .
   sleep 1
 done
 "#;
+
+/// How a watch ended.
+enum Ended {
+    /// Stopped from here.
+    Stopped,
+    /// Gone to sleep where nothing reaches it: it said so itself, its lid
+    /// shut on its battery, or its name left the network on its battery.
+    Asleep,
+    /// Gone quiet or cut off, as a computer asleep, off or away is.
+    Silent,
+    Failed(String),
+}
 
 /// A remote's link: its sessions copied and kept up to date for as long
 /// as it runs, reconnecting after a break. `changed` is told each time
@@ -2016,12 +2124,18 @@ pub struct Link {
     pub remote: Remote,
     stop: Arc<AtomicBool>,
     poke: Arc<AtomicBool>,
+    /// Rung with a stop or a poke, which are set under its lock, so a
+    /// link resting wakes at once (`rest`).
+    bell: Arc<(Mutex<()>, Condvar)>,
+    /// Its computer's name left the local network (`nearby`).
+    gone: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
 }
 
 impl Link {
     pub fn start(remote: Remote, status: Arc<dyn Fn(&str, LinkStatus) + Send + Sync>, changed: Arc<dyn Fn() + Send + Sync>) -> Arc<Link> {
-        let link = Arc::new(Link { remote, stop: Arc::new(AtomicBool::new(false)), poke: Arc::new(AtomicBool::new(false)), child: Arc::new(Mutex::new(None)) });
+        let link = Arc::new(Link { remote, stop: Arc::new(AtomicBool::new(false)), poke: Arc::new(AtomicBool::new(false)), bell: Arc::default(), gone: Arc::new(AtomicBool::new(false)), child: Arc::new(Mutex::new(None)) });
+        nearby::follow(&link);
         let me = Arc::clone(&link);
         let _ = std::thread::Builder::new().name(format!("emaki-remote-{}", me.remote.id)).spawn(move || me.run(status, changed));
         link
@@ -2029,23 +2143,110 @@ impl Link {
 
     /// Stop it for good: the remote was removed or the app quits.
     pub fn stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.ring(&self.stop);
         if let Some(mut c) = self.child.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = c.kill();
             let _ = c.wait();
         }
     }
 
-    /// Try again now, not after the wait a failure set.
-    pub fn retry(&self) {
-        self.poke.store(true, Ordering::Relaxed);
+    fn stopped(&self) -> bool {
+        self.stop.load(Ordering::Relaxed)
     }
 
+    /// Try again now, not after the wait a failure set.
+    pub fn retry(&self) {
+        self.ring(&self.poke);
+    }
+
+    /// Set a flag `rest` wakes for, and wake it.
+    fn ring(&self, flag: &AtomicBool) {
+        let (lock, bell) = &*self.bell;
+        let _held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        flag.store(true, Ordering::Relaxed);
+        bell.notify_all();
+    }
+
+    /// Wait `secs`, or less: until it is stopped, poked (at once, by the
+    /// bell), or this computer itself slept, which the wall's clock
+    /// passing the steady one shows (a steady clock stands still while
+    /// the computer sleeps), looked at once a second. Woken, the network
+    /// it is on may be another, and what was out of reach is asked again
+    /// at once.
     fn rest(&self, secs: u64) {
         let until = Instant::now() + Duration::from_secs(secs);
-        while Instant::now() < until && !self.stop.load(Ordering::Relaxed) && !self.poke.swap(false, Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(250));
+        let (mut steady, mut wall) = (Instant::now(), std::time::SystemTime::now());
+        let (lock, bell) = &*self.bell;
+        let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
+        while !self.stopped() && !self.poke.swap(false, Ordering::Relaxed) {
+            let Some(left) = until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else { break };
+            held = bell.wait_timeout(held, left.min(Duration::from_secs(1))).unwrap_or_else(|e| e.into_inner()).0;
+            let (s, w) = (Instant::now(), std::time::SystemTime::now());
+            if w.duration_since(wall).unwrap_or_default() > s.duration_since(steady) + Duration::from_secs(3) {
+                break;
+            }
+            (steady, wall) = (s, w);
         }
+    }
+
+    /// How a computer that does not answer stands: asleep where it is a
+    /// laptop on its battery as it last said, else out of reach.
+    fn resting_state(&self) -> LinkState {
+        if probed(&self.remote.id).is_some_and(|p| p.sleeps_unreached()) { LinkState::Asleep } else { LinkState::Unreachable }
+    }
+
+    /// Knock until the computer answers, for as long as the link runs:
+    /// at once, then every `KNOCK_EVERY` seconds, and at once again when
+    /// poked (its name back on the network, this computer awake, the
+    /// person's Connect). `state` is said once a knock has gone
+    /// unanswered, or before the first when `sure` (it said it sleeps), so
+    /// a link cut for a moment goes back up without a word. False once
+    /// stopped.
+    fn wait_awake(&self, state: LinkState, sure: bool, say: &dyn Fn(LinkState, Option<Probe>)) -> bool {
+        // A poke from before (its name seen on the network while it was
+        // linked) is not a sign it woke.
+        self.poke.store(false, Ordering::Relaxed);
+        if sure {
+            say(state.clone(), probed(&self.remote.id));
+            // It sleeps within seconds of saying so, and a knock before
+            // then is answered.
+            self.rest(KNOCK_EVERY);
+        }
+        let mut said = sure;
+        // Answers while its lid is shut on its battery, one after another.
+        let mut dozing = 0;
+        while !self.stopped() {
+            if knock(&self.remote.way()) {
+                // Asleep, a Mac wakes in the background now and then for
+                // a while (a dark wake) with its lid still shut, and goes
+                // back to sleep: its power is asked, and only a lid opened
+                // or a charger plugged in is woken. Answering for a minute
+                // on end, it is kept awake by other means.
+                if state != LinkState::Asleep || dozing >= 60 / KNOCK_EVERY || !self.doze() {
+                    return !self.stopped();
+                }
+                dozing += 1;
+            } else {
+                dozing = 0;
+            }
+            if !said {
+                say(state.clone(), probed(&self.remote.id));
+                said = true;
+            }
+            self.rest(KNOCK_EVERY);
+        }
+        false
+    }
+
+    /// Whether the computer, answering, is shut on its battery as it was
+    /// when it slept: asked in one short command, and kept.
+    fn doze(&self) -> bool {
+        let Ok(out) = run_at(&self.remote.way(), &format!("{POWER}emaki_power\n"), REACH) else { return false };
+        let Some(v) = out.lines().find_map(|l| l.strip_prefix("power=")) else { return false };
+        let Some(mut p) = probed(&self.remote.id) else { return false };
+        p.take_power(v);
+        keep_probe(&self.remote.id, &p);
+        p.sleeps_unreached() && p.lid_closed == Some(true)
     }
 
     fn run(self: Arc<Self>, status: Arc<dyn Fn(&str, LinkStatus) + Send + Sync>, changed: Arc<dyn Fn() + Send + Sync>) {
@@ -2054,17 +2255,30 @@ impl Link {
         // the same remote speaks for it, and a word from a probe this one
         // was still waiting on came after the new one's.
         let say = |state: LinkState, probe: Option<Probe>| {
-            if !self.stop.load(Ordering::Relaxed) {
+            if !self.stopped() {
                 status(&id, LinkStatus { state, probe })
             }
         };
+        let known = || probed(&id).is_some();
         let mut wait = 5;
-        while !self.stop.load(Ordering::Relaxed) {
+        // Set while the computer does not answer: knocked on until it
+        // does, and whether it is known to sleep.
+        let mut resting: Option<(LinkState, bool)> = None;
+        while !self.stopped() {
+            if let Some((state, sure)) = resting.take() {
+                if !self.wait_awake(state, sure, &say) {
+                    return;
+                }
+            }
             say(LinkState::Connecting, probed(&id));
             let probe = match probe(&self.remote) {
                 Ok(p) => {
                     fill_account(&id, &p);
                     p
+                }
+                Err(e) if out_of_reach(&e, known()) => {
+                    resting = Some((self.resting_state(), false));
+                    continue;
                 }
                 Err(e) => {
                     say(LinkState::Failed(e), probed(&id));
@@ -2085,42 +2299,51 @@ impl Link {
                 }
                 None => Ok(()),
             };
-            if let Err(e) = copied {
-                say(LinkState::Failed(e), Some(probe));
-                self.rest(wait);
-                wait = (wait * 2).min(120);
-                continue;
+            match copied {
+                Err(e) if out_of_reach(&e, true) => {
+                    resting = Some((self.resting_state(), false));
+                    continue;
+                }
+                Err(e) => {
+                    say(LinkState::Failed(e), Some(probe));
+                    self.rest(wait);
+                    wait = (wait * 2).min(120);
+                    continue;
+                }
+                Ok(()) => {}
             }
             changed();
             say(LinkState::Connected, Some(probe.clone()));
             wait = 5;
-            let ended = self.watch(&changed, &mut copier);
-            if self.stop.load(Ordering::Relaxed) {
-                return;
+            self.gone.store(false, Ordering::Relaxed);
+            match self.watch(&changed, &mut copier) {
+                Ended::Stopped => return,
+                Ended::Asleep => resting = Some((LinkState::Asleep, true)),
+                Ended::Silent => resting = Some((self.resting_state(), false)),
+                Ended::Failed(e) => {
+                    say(LinkState::Failed(e), Some(probe));
+                    self.rest(wait);
+                }
             }
-            say(LinkState::Failed(ended), Some(probe));
-            self.rest(wait);
         }
     }
 
     /// Follow the remote's files until the link breaks: each change
     /// copied as it is told, while this Emaki is the one that copies
     /// (`copier`); the other only follows, for how the link stands, and
-    /// takes over at the first tick it can. What broke it, in words.
-    fn watch(&self, changed: &Arc<dyn Fn() + Send + Sync>, copier: &mut Option<std::fs::File>) -> String {
-        let script = format!("{FIND}\n{WATCH}");
+    /// takes over at the first tick it can. How it ended.
+    fn watch(&self, changed: &Arc<dyn Fn() + Send + Sync>, copier: &mut Option<std::fs::File>) -> Ended {
+        let script = format!("{FIND}\n{POWER}\n{WATCH}");
         let mut cmd = command(&self.remote, &script, false);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = match cmd.spawn() {
             Ok(c) => c,
-            Err(e) => return format!("could not start ssh: {e}"),
+            Err(e) => return Ended::Failed(format!("could not start ssh: {e}")),
         };
         let out = child.stdout.take();
         let err = child.stderr.take();
         *self.child.lock().unwrap_or_else(|e| e.into_inner()) = Some(child);
-        let Some(out) = out else { return "no answer".into() };
-        // A line comes every second; fifteen without one is a link gone
-        // quiet, ended so it is made again.
+        let Some(out) = out else { return Ended::Failed("no answer".into()) };
         let last = Arc::new(Mutex::new(Instant::now()));
         let (tx, rx) = std::sync::mpsc::channel::<Option<String>>();
         {
@@ -2137,29 +2360,58 @@ impl Link {
                 let _ = tx.send(None);
             });
         }
+        let id = &self.remote.id;
         let mut pending: HashMap<String, Stat> = HashMap::new();
+        // The watch says its power first as it begins: shut on its battery
+        // then, it is kept awake by other means, and only a change to
+        // that is a sleep.
+        let mut first_power = true;
+        // A failure of a copy is the link's own when the computer stopped
+        // answering under it.
+        let broke = |e: String| if out_of_reach(&e, true) { Ended::Silent } else { Ended::Failed(e) };
         let ended = loop {
-            if self.stop.load(Ordering::Relaxed) {
-                break String::new();
+            if self.stopped() {
+                break Ended::Stopped;
             }
+            // A line comes every second. Plugged in, a Mac asleep wakes
+            // for each and the lines come in bursts, so fifteen seconds
+            // without one is a link gone; on its battery nothing wakes it,
+            // and six is.
+            let battery = probed(id).is_some_and(|p| p.sleeps_unreached());
+            if self.gone.swap(false, Ordering::Relaxed) && battery {
+                break Ended::Asleep;
+            }
+            let quiet = Duration::from_secs(if battery { 6 } else { 15 });
             match rx.recv_timeout(Duration::from_millis(500)) {
                 Ok(Some(line)) if line == "." => {
                     if copier.is_none() {
                         pending.clear();
                         // The other Emaki let go: the copy is brought up
                         // to the remote's whole, as the link's start does.
-                        if let Some(lock) = self::copier(&mirror_dir(&self.remote.id)) {
+                        if let Some(lock) = self::copier(&mirror_dir(id)) {
                             *copier = Some(lock);
                             match catch_up(&self.remote, &|_, _| {}) {
                                 Ok(()) => changed(),
-                                Err(e) => break e,
+                                Err(e) => break broke(e),
                             }
                         }
                     } else if !pending.is_empty() {
                         let files: Vec<Stat> = pending.drain().map(|(_, s)| s).collect();
                         match bring(&self.remote, &files, &|_, _| {}) {
                             Ok(()) => changed(),
-                            Err(e) => break e,
+                            Err(e) => break broke(e),
+                        }
+                    }
+                }
+                Ok(Some(line)) if line.starts_with("@power=") => {
+                    // Kept with what it said of itself, so a link made
+                    // again later knows it as the computer last said.
+                    if let Some(mut p) = probed(id) {
+                        p.take_power(&line["@power=".len()..]);
+                        keep_probe(id, &p);
+                        // Shut on its battery, it sleeps in a moment.
+                        if !std::mem::take(&mut first_power) && p.sleeps_unreached() && p.lid_closed == Some(true) {
+                            break Ended::Asleep;
                         }
                     }
                 }
@@ -2168,8 +2420,8 @@ impl Link {
                         pending.insert(s.path.clone(), s);
                     }
                 }
-                Ok(None) => break "the connection closed".into(),
-                Err(_) if last.lock().unwrap_or_else(|e| e.into_inner()).elapsed() > Duration::from_secs(15) => break "the remote stopped answering".into(),
+                Ok(None) => break Ended::Silent,
+                Err(_) if last.lock().unwrap_or_else(|e| e.into_inner()).elapsed() > quiet => break Ended::Silent,
                 Err(_) => {}
             }
         };
@@ -2177,20 +2429,331 @@ impl Link {
             let _ = c.kill();
             let _ = c.wait();
         }
-        if let Some(mut e) = err {
+        // ssh's own word on why the connection closed: a refusal, a key
+        // or a sign-in is a failure to show, anything else (a pipe broken,
+        // a server not responding) the link gone quiet.
+        if let (Ended::Silent, Some(mut e)) = (&ended, err) {
             let mut s = String::new();
             let _ = e.read_to_string(&mut s);
-            if !s.trim().is_empty() && !ended.is_empty() {
-                return ssh_error(&s, None);
+            let e = ssh_error(&s, None);
+            if [KEY_CHANGED, DENIED, REFUSED].contains(&e.as_str()) {
+                return Ended::Failed(e);
             }
         }
-        if ended.is_empty() { "stopped".into() } else { ended }
+        ended
+    }
+}
+
+/// Whether anything answers at a way's ssh port, without signing in or
+/// running anything there: cheap enough to ask every few seconds of a
+/// computer asleep, which on its battery does not wake for it. A refusal
+/// is an answer (it is awake, its ssh server off), and the link's own
+/// connection says why. A way that goes through another host
+/// (`ProxyJump`, `ProxyCommand`) is asked by ssh itself.
+pub fn knock(w: &Way) -> bool {
+    let Some((host, port)) = knock_target(w) else {
+        return match run_at(w, "echo emaki", REACH) {
+            Ok(_) => true,
+            Err(e) => !out_of_reach(&e, true),
+        };
+    };
+    let (tx, rx) = std::sync::mpsc::channel::<bool>();
+    // Names are looked up and every address tried at once: a Mac's name
+    // on the local network has several, of which some lead nowhere.
+    std::thread::spawn(move || {
+        use std::net::ToSocketAddrs;
+        let Ok(addrs) = (host.as_str(), port).to_socket_addrs() else {
+            let _ = tx.send(false);
+            return;
+        };
+        for a in addrs {
+            let tx = tx.clone();
+            std::thread::spawn(move || {
+                let up = match std::net::TcpStream::connect_timeout(&a, KNOCK) {
+                    Ok(_) => true,
+                    Err(e) => e.kind() == std::io::ErrorKind::ConnectionRefused,
+                };
+                let _ = tx.send(up);
+            });
+        }
+    });
+    let until = Instant::now() + KNOCK;
+    while let Some(left) = until.checked_duration_since(Instant::now()) {
+        match rx.recv_timeout(left) {
+            Ok(true) => return true,
+            Ok(false) => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// Where a way's ssh connects to, as ssh's own settings make it (`ssh -G`:
+/// a host of `~/.ssh/config`, its `HostName` and `Port`), kept a while;
+/// `None` for a way that goes through another host.
+fn knock_target(w: &Way) -> Option<(String, u16)> {
+    static SEEN: Mutex<Option<HashMap<Way, (Instant, Option<(String, u16)>)>>> = Mutex::new(None);
+    if let Some((at, t)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(w) {
+        if at.elapsed() < Duration::from_secs(600) {
+            return t.clone();
+        }
+    }
+    let mut cmd = crate::process::command("ssh");
+    cmd.arg("-G");
+    if w.port != 0 {
+        cmd.args(["-p", &w.port.to_string()]);
+    }
+    if !w.user.is_empty() {
+        cmd.args(["-l", &w.user]);
+    }
+    cmd.arg(&w.host).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let out = cmd.spawn().ok().and_then(|c| wait_output(c, Duration::from_secs(3)).ok()).map(|o| o.1).unwrap_or_default();
+    let t = knock_target_from(&out, w);
+    SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(w.clone(), (Instant::now(), t.clone()));
+    t
+}
+
+fn knock_target_from(config: &str, w: &Way) -> Option<(String, u16)> {
+    let (mut host, mut port) = (w.host.trim_matches(['[', ']']).to_string(), if w.port != 0 { w.port } else { 22 });
+    for line in config.lines() {
+        let Some((k, v)) = line.split_once(' ') else { continue };
+        let v = v.trim();
+        match k {
+            "hostname" => host = v.trim_matches(['[', ']']).to_string(),
+            "port" => port = v.parse().unwrap_or(port),
+            "proxyjump" | "proxycommand" if !v.is_empty() && v != "none" => return None,
+            _ => {}
+        }
+    }
+    Some((host, port))
+}
+
+/// The computers on the local network, as they come and go: each one's
+/// ssh service, which a Mac announces when it wakes and withdraws when it
+/// sleeps (Bonjour; `dns-sd` on a Mac, Avahi's `avahi-browse` on Linux).
+/// A link's computer coming is knocked on at once; one going while it is
+/// on its battery is asleep, said before its link goes quiet. Nothing
+/// else listens, so where neither program is there the links knock on
+/// their own clock alone.
+mod nearby {
+    use super::*;
+    use std::sync::Weak;
+
+    static LINKS: Mutex<Vec<Weak<Link>>> = Mutex::new(Vec::new());
+    static STARTED: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn follow(link: &Arc<Link>) {
+        let mut links = LINKS.lock().unwrap_or_else(|e| e.into_inner());
+        links.retain(|l| l.strong_count() > 0);
+        links.push(Arc::downgrade(link));
+        drop(links);
+        if !STARTED.swap(true, Ordering::Relaxed) {
+            let _ = std::thread::Builder::new().name("emaki-nearby".into()).spawn(listen);
+        }
+    }
+
+    /// The browser to run, and how its lines read.
+    fn browser() -> Option<(Command, fn(&str) -> Option<(bool, String)>)> {
+        if cfg!(target_os = "macos") {
+            let mut c = crate::process::command("dns-sd");
+            c.args(["-B", "_ssh._tcp", "local."]);
+            Some((c, from_dns_sd))
+        } else if cfg!(target_os = "linux") {
+            let mut c = crate::process::command("avahi-browse");
+            c.args(["-p", "_ssh._tcp"]);
+            Some((c, from_avahi))
+        } else {
+            None
+        }
+    }
+
+    fn listen() {
+        loop {
+            let Some((mut cmd, read)) = browser() else { return };
+            cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+            let Ok(mut child) = cmd.spawn() else { return };
+            if let Some(out) = child.stdout.take() {
+                for line in BufReader::new(out).lines() {
+                    let Ok(line) = line else { break };
+                    if let Some((came, name)) = read(&line) {
+                        told(came, &name);
+                    }
+                }
+            }
+            let _ = child.kill();
+            let _ = child.wait();
+            // Ended by itself (the system's service restarted): begun
+            // again in a while.
+            std::thread::sleep(Duration::from_secs(30));
+        }
+    }
+
+    fn told(came: bool, name: &str) {
+        let links: Vec<Arc<Link>> = LINKS.lock().unwrap_or_else(|e| e.into_inner()).iter().filter_map(Weak::upgrade).collect();
+        for l in links {
+            let Some(p) = probed(&l.remote.id) else { continue };
+            let ours = [p.name(), host_name(&p.hostname)].iter().any(|n| !n.is_empty() && n.eq_ignore_ascii_case(name));
+            if !ours {
+                continue;
+            }
+            if came {
+                l.retry();
+            } else {
+                l.gone.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// `12:05:20.553  Add  3  13 local.  _ssh._tcp.  Mac mini`: the
+    /// instance's name is the rest of the line after six fields.
+    pub(super) fn from_dns_sd(line: &str) -> Option<(bool, String)> {
+        let mut rest = line.trim_start();
+        let mut fields = Vec::new();
+        for _ in 0..6 {
+            let end = rest.find(char::is_whitespace)?;
+            fields.push(&rest[..end]);
+            rest = rest[end..].trim_start();
+        }
+        if fields[5] != "_ssh._tcp." || rest.is_empty() {
+            return None;
+        }
+        match fields[1] {
+            "Add" => Some((true, rest.trim_end().to_string())),
+            "Rmv" => Some((false, rest.trim_end().to_string())),
+            _ => None,
+        }
+    }
+
+    /// `+;eth0;IPv4;my\032laptop;_ssh._tcp;local`, Avahi's parsable form,
+    /// its names escaped as `\DDD`.
+    pub(super) fn from_avahi(line: &str) -> Option<(bool, String)> {
+        let f: Vec<&str> = line.split(';').collect();
+        if f.len() < 6 || f[4] != "_ssh._tcp" {
+            return None;
+        }
+        let came = match f[0] {
+            "+" => true,
+            "-" => false,
+            _ => return None,
+        };
+        let mut name = Vec::new();
+        let b = f[3].as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            if b[i] == b'\\' && i + 3 < b.len() && b[i + 1..i + 4].iter().all(u8::is_ascii_digit) {
+                name.push(std::str::from_utf8(&b[i + 1..i + 4]).ok()?.parse::<u8>().ok()?);
+                i += 4;
+            } else if b[i] == b'\\' && i + 1 < b.len() {
+                name.push(b[i + 1]);
+                i += 2;
+            } else {
+                name.push(b[i]);
+                i += 1;
+            }
+        }
+        Some((came, String::from_utf8_lossy(&name).into_owned()))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A link resting wakes the moment it is poked or stopped, not at its
+    /// next look.
+    #[test]
+    fn a_link_resting_wakes_when_poked() {
+        let link = Arc::new(Link { remote: Remote::default(), stop: Arc::default(), poke: Arc::default(), bell: Arc::default(), gone: Arc::default(), child: Arc::default() });
+        for stop in [false, true] {
+            let l = Arc::clone(&link);
+            let began = Instant::now();
+            let rested = std::thread::spawn(move || {
+                l.rest(30);
+                began.elapsed()
+            });
+            std::thread::sleep(Duration::from_millis(100));
+            if stop { link.stop() } else { link.retry() }
+            let took = rested.join().unwrap();
+            assert!(took < Duration::from_millis(600), "rested {took:?}");
+        }
+    }
+
+    #[test]
+    fn a_computer_that_does_not_answer_is_told_from_one_that_refuses() {
+        let reach = |e: &str| out_of_reach(&ssh_error(e, Some(255)), true);
+        assert!(reach("ssh: connect to host far port 22: Operation timed out\n"));
+        assert!(reach("ssh: connect to host far port 22: No route to host\n"));
+        assert!(reach("ssh: connect to host far port 22: Host is down\n"));
+        assert!(reach("Timeout, server far not responding.\n"));
+        assert!(out_of_reach(SLOW, false));
+        // A name gone from the network is asleep for a computer reached
+        // before, and a mistake for one never reached.
+        let gone = ssh_error("ssh: Could not resolve hostname far.local: nodename nor servname provided, or not known\n", Some(255));
+        assert!(out_of_reach(&gone, true));
+        assert!(!out_of_reach(&gone, false));
+        assert!(!reach("ssh: connect to host far port 22: Connection refused\n"));
+        assert!(!reach("x@far: Permission denied (publickey,password).\n"));
+        assert!(!reach("Host key verification failed.\n"));
+    }
+
+    #[test]
+    fn a_knock_is_answered_by_a_listener_and_by_a_refusal() {
+        let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = open.local_addr().unwrap().port();
+        let at = |port| Way { host: "127.0.0.1".into(), user: String::new(), port };
+        assert!(knock(&at(port)));
+        // Nothing listens there once it is closed: refused, so awake.
+        drop(open);
+        assert!(knock(&at(port)));
+        // An address that leads nowhere is not answered, in a knock's time.
+        let started = Instant::now();
+        assert!(!knock(&Way { host: "192.0.2.1".into(), user: String::new(), port: 22 }));
+        assert!(started.elapsed() < KNOCK + Duration::from_secs(2));
+    }
+
+    #[test]
+    fn a_knock_goes_where_ssh_would() {
+        let w = Way { host: "air".into(), user: String::new(), port: 0 };
+        assert_eq!(knock_target_from("hostname air.local\nport 2222\nproxyjump none\n", &w), Some(("air.local".into(), 2222)));
+        assert_eq!(knock_target_from("", &w), Some(("air".into(), 22)));
+        assert_eq!(knock_target_from("hostname air.local\nproxyjump gate\n", &w), None);
+        assert_eq!(knock_target_from("hostname fe80::1%en0\n", &Way { host: "[fe80::1%en0]".into(), user: String::new(), port: 0 }), Some(("fe80::1%en0".into(), 22)));
+    }
+
+    #[test]
+    fn computers_coming_and_going_are_read_from_the_browsers() {
+        assert_eq!(nearby::from_dns_sd("12:05:20.553  Add        3  13 local.               _ssh._tcp.           小茶壶的MacBook Air"), Some((true, "小茶壶的MacBook Air".into())));
+        assert_eq!(nearby::from_dns_sd("12:05:25.587  Rmv        0  15 local.               _ssh._tcp.           Mac mini"), Some((false, "Mac mini".into())));
+        assert_eq!(nearby::from_dns_sd("Timestamp     A/R    Flags  if Domain               Service Type         Instance Name"), None);
+        assert_eq!(nearby::from_dns_sd("12:05:20.553  ...STARTING..."), None);
+        assert_eq!(nearby::from_avahi("+;wlan0;IPv4;my\\032laptop;_ssh._tcp;local"), Some((true, "my laptop".into())));
+        assert_eq!(nearby::from_avahi("-;wlan0;IPv6;box;_ssh._tcp;local"), Some((false, "box".into())));
+        assert_eq!(nearby::from_avahi("=;wlan0;IPv4;box;_ssh._tcp;local;box.local;10.0.0.2;22;"), None);
+    }
+
+    #[test]
+    fn a_laptop_on_its_battery_is_known_to_sleep_unreached() {
+        let mut p = Probe::default();
+        p.take_power("1 1");
+        assert_eq!((p.on_battery, p.lid_closed), (Some(true), Some(true)));
+        assert!(p.sleeps_unreached());
+        p.take_power("0 1");
+        assert!(!p.sleeps_unreached(), "plugged in, a Mac asleep wakes for a connection");
+        p.take_power(" ");
+        assert_eq!((p.on_battery, p.lid_closed), (None, None));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_power_script_says_its_power() {
+        let out = std::process::Command::new("/bin/sh").arg("-c").arg(format!("{POWER}\nemaki_power")).output().unwrap();
+        let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        let v = line.strip_prefix("power=").unwrap_or_else(|| panic!("{line}"));
+        let mut p = Probe::default();
+        p.take_power(v);
+        // Each is 1, 0 or nothing, never another word.
+        assert!(v.split(' ').all(|b| ["", "0", "1"].contains(&b)), "{line}");
+    }
 
     #[test]
     fn a_changed_key_is_told_from_other_failures() {

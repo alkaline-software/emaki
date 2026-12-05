@@ -1120,8 +1120,33 @@ fn a_prompt_taken_back_at_once_is_no_round() {
     rows.push(chained(json!({"type": "attachment", "timestamp": "2026-01-01T10:04:00Z", "attachment": {"type": "date"}}), "t5", "m5"));
     rows.push(chained(user("look here", "2026-01-01T10:04:20Z"), "u6", "a2"));
     let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
-    assert_eq!(s.rounds.iter().map(|r| r.prompt.as_str()).collect::<Vec<_>>(), vec!["hello", "try again, and also this", "another way", "look here"]);
+    // "another way" had no answer, and the conversation went on from the
+    // reply before it: it was taken back too.
+    assert_eq!(s.rounds.iter().map(|r| r.prompt.as_str()).collect::<Vec<_>>(), vec!["hello", "try again, and also this", "look here"]);
     assert!(s.rounds.iter().all(|r| r.attachments.is_empty()));
+
+    // A local command run next writes an `isMeta` row first, beside the
+    // prompt taken back, and the next prompt under that; a compaction
+    // after a prompt taken back starts a chain of its own (2.1.337). Each
+    // goes on without the prompt.
+    let mut caveat = chained(user("<local-command-caveat>…</local-command-caveat>", "2026-01-01T10:06:00Z"), "m7", "a2");
+    caveat["isMeta"] = json!(true);
+    let rows = vec![
+        chained(user("hello", "2026-01-01T10:00:00Z"), "u1", ""),
+        chained(assistant(vec![json!({"type": "text", "text": "hi"})], "end_turn", "2026-01-01T10:00:02Z"), "a2", "u1"),
+        chained(user("a test", "2026-01-01T10:05:00Z"), "u7", "a2"),
+        caveat,
+        chained(user("then this", "2026-01-01T10:06:03Z"), "u8", "m7"),
+        chained(json!({"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted", "logicalParentUuid": "m7", "timestamp": "2026-01-01T10:08:00Z"}), "b9", ""),
+        chained(user("after the summary", "2026-01-01T10:09:00Z"), "u9", "b9"),
+        chained(assistant(vec![json!({"type": "text", "text": "sure"})], "end_turn", "2026-01-01T10:09:02Z"), "a9", "u9"),
+    ];
+    let prompts = |rows: &[Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false }).rounds.iter().map(|r| r.prompt.clone()).filter(|p| !p.is_empty()).collect::<Vec<_>>();
+    let all = prompts(&rows);
+    assert!(!all.iter().any(|p| p == "a test" || p == "then this"), "{all:?}");
+    assert!(all.iter().any(|p| p == "after the summary"), "{all:?}");
+    // With nothing written after it, the last prompt is still a round.
+    assert_eq!(prompts(&rows[..3]).last().map(String::as_str), Some("a test"));
 }
 
 /// Codex says a stop twice, as an event and inside the next user row;

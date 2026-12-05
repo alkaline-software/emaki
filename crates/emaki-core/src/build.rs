@@ -941,42 +941,49 @@ pub struct BuildInput<'a> {
 /// The prompts taken back before the agent began on them, and the rows
 /// written with each, by `uuid`. Escape pressed at once leaves no
 /// "[Request interrupted by user]" (2.1.293): the prompt's row stays,
-/// nothing of the agent's is ever written under it, and the next prompt
-/// is written beside it, under the same parent. The terminal takes such
-/// a prompt off its screen and back into its input, so it is no round
-/// here either. What Claude Code writes with a prompt hangs under it all
-/// the same (where a picture came from, in an `isMeta` row, and its
-/// `attachment` rows), and goes with it. A prompt the agent had started
-/// on has a row of another kind under it and is not one of these.
+/// nothing of the agent's is ever written under it, and the conversation
+/// goes on without it. The terminal takes such a prompt off its screen
+/// and back into its input, so it is no round here either. What Claude
+/// Code writes with a prompt hangs under it all the same (where a picture
+/// came from, in an `isMeta` row, and its `attachment` rows), and goes
+/// with it. A prompt the agent had started on has a row of another kind
+/// under it and is not one of these.
+///
+/// What tells it is any row of the conversation written after it that is
+/// not its own: the next prompt beside it under the same parent, the
+/// `isMeta` row a local command writes first with the next prompt under
+/// that, or a compaction's boundary, which starts a chain of its own.
+/// Only the last prompt of the file, with nothing after it, cannot be
+/// told from one just sent; the window looks after that one.
 fn taken_back(rows: &[Value]) -> HashSet<&str> {
     let prompt = |r: &Value| str_of(r, "type") == "user" && !bool_of(r, "isSidechain") && !bool_of(r, "isMeta") && !blocks(r).iter().any(|x| block_type(x) == "tool_result");
     let with_prompt = |r: &Value| str_of(r, "type") == "attachment" || str_of(r, "type") == "user" && bool_of(r, "isMeta");
+    // A row of the conversation, linked into its chain: a compaction's
+    // boundary by `logicalParentUuid`, every other row by its parent.
+    let talk = |r: &Value| matches!(str_of(r, "type"), "user" | "assistant" | "system") && !bool_of(r, "isSidechain") && !(str_of(r, "parentUuid").is_empty() && str_of(r, "logicalParentUuid").is_empty());
     let mut under: HashMap<&str, Vec<&Value>> = HashMap::new();
-    // The last prompt written under each parent.
-    let mut last: HashMap<&str, usize> = HashMap::new();
-    for (ix, r) in rows.iter().enumerate().filter(|(_, r)| !str_of(r, "parentUuid").is_empty()) {
+    for r in rows.iter().filter(|r| !str_of(r, "parentUuid").is_empty()) {
         under.entry(str_of(r, "parentUuid")).or_default().push(r);
-        if prompt(r) {
-            last.insert(str_of(r, "parentUuid"), ix);
-        }
     }
     let mut taken = HashSet::new();
     for (ix, r) in rows.iter().enumerate().filter(|(_, r)| prompt(r) && !str_of(r, "uuid").is_empty()) {
-        if !last.get(str_of(r, "parentUuid")).is_some_and(|l| *l > ix) {
-            continue;
-        }
-        let (mut its, mut todo) = (vec![str_of(r, "uuid")], vec![str_of(r, "uuid")]);
+        // Its own rows, walked until one is the agent's: for a prompt
+        // that was answered, its first.
+        let mut its: HashSet<&str> = HashSet::from([str_of(r, "uuid")]);
+        let mut todo = vec![str_of(r, "uuid")];
         let mut begun = false;
-        while let Some(uuid) = todo.pop() {
+        'walk: while let Some(uuid) = todo.pop() {
             for row in under.get(uuid).into_iter().flatten() {
-                begun |= !with_prompt(row);
-                if !str_of(row, "uuid").is_empty() {
-                    its.push(str_of(row, "uuid"));
+                if !with_prompt(row) {
+                    begun = true;
+                    break 'walk;
+                }
+                if its.insert(str_of(row, "uuid")) {
                     todo.push(str_of(row, "uuid"));
                 }
             }
         }
-        if !begun {
+        if !begun && rows[ix + 1..].iter().any(|x| talk(x) && !its.contains(str_of(x, "uuid"))) {
             taken.extend(its);
         }
     }
@@ -1960,3 +1967,4 @@ pub fn build_from_path(path: &Path, cwd_hint: &str) -> Session {
         nested: false,
     })
 }
+
