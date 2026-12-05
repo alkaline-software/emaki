@@ -2,6 +2,15 @@
 
 Each release has a section here, and `release.yml` puts that section on the GitHub Release as its notes. Write it for the person installing the app, as a numbered list: a topic in bold, then one sentence on what changed for them, with small fixes gathered under **Fixes**. Ten items at most. The reasoning belongs in AGENTS.md and `docs/`.
 
+## v0.6.1
+
+1. **Sleeping computers**: A connected laptop that sleeps shows as Asleep at once, with what wakes it, one that is off or away shows as Out of reach, and either connects within moments of waking.
+2. **Home page**: Your computers are tabs over your recent projects, with a + that opens Connected Devices, and nothing on the page moves as you switch between them.
+3. **Stopping a message**: Esc right after sending, in either view, puts the message back in the box and takes it out of the conversation as Claude Code does, and one taken back no longer stays after a command or a compaction.
+4. **Shell commands**: A `!` command's output shows while it runs, so a sign-in code is there to copy.
+5. **Settings**: The Updates row's notes stand beside its name and fade, and signing an agent in on a connected computer no longer pushes the page down.
+6. **Fixes**: A connected Mac does less work each second while linked, and the window waits on a sleeping computer with less waking.
+
 ## v0.6.0
 
 1. **Open a Project**: ⌘O opens Emaki's own panel on this computer or a connected one, with your pinned and recent folders, the files panel's moves and menu, and the system's hidden files left out; the project you pick moves to the sidebar's top with a new session.
