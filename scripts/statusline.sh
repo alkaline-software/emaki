@@ -6,8 +6,8 @@
 # seven-day rate limits. Those limits reach no file a terminal session
 # leaves behind, so this script does two things with them:
 #
-#   1. Leaves a copy in ~/.alkaline/emaki/state/rate_limits.json
-#      (EMAKI_HOME overrides ~/.alkaline/emaki), written whole and renamed
+#   1. Leaves a copy in state/rate_limits.json of the data folder it is
+#      installed in (EMAKI_HOME overrides it), written whole and renamed
 #      into place, so the
 #      Emaki app can show the same numbers under its composer. Only when
 #      that directory already exists: the app made it, and nothing here
@@ -35,7 +35,10 @@ exec 2>/dev/null
 input=$(cat)
 
 # 1. The handoff, before anything that could fail.
-emaki_state="${EMAKI_HOME:-$HOME/.alkaline/emaki}/state"
+# The data folder is the one the app installed this script in
+# (<folder>/bin/statusline.sh): ~/.alkaline/emaki, or ~/.emaki while an
+# older Emaki beside it keeps the folder from moving.
+emaki_state="${EMAKI_HOME:-$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)}/state"
 if [ -d "$emaki_state" ] && [ -n "$input" ]; then
   tmp="$emaki_state/rate_limits.json.tmp$$"
   if printf '%s' "$input" | jq -c '{rate_limits: (.rate_limits // {}), seen_at: now}' > "$tmp"; then
