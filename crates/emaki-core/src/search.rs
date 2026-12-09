@@ -3,7 +3,7 @@
 //! SQLite FTS5, one document per *item*: a prompt, a reply paragraph, a
 //! thought, a tool call. Sync is incremental on (size, mtime), and in
 //! the app a session still being written waits its turn (`sync_paced`). The database is
-//! `~/.emaki/search.db`, separate from the Python daemon's `index.db` so the
+//! `~/.alkaline/emaki/search.db`, separate from the Python daemon's `index.db` so the
 //! two never fight over a schema version.
 
 use std::path::{Path, PathBuf};
@@ -165,15 +165,17 @@ impl SearchIndex {
         format!("{}:{}", r.agent.as_str(), r.session_id)
     }
 
+    /// A session whose file moved is read again too: a move keeps its size
+    /// and time, and the row would name where it was.
     pub fn needs_reindex(&self, r: &SessionRef) -> bool {
-        let row: Option<(i64, f64)> = self
+        let row: Option<(i64, f64, String)> = self
             .conn
-            .query_row("SELECT size, mtime FROM sources WHERE key=?1", params![Self::key(r)], |row| Ok((row.get(0)?, row.get(1)?)))
+            .query_row("SELECT size, mtime, path FROM sources WHERE key=?1", params![Self::key(r)], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?.unwrap_or_default())))
             .optional()
             .unwrap_or(None);
         match row {
             None => true,
-            Some((size, mtime)) => size as u64 != r.size || (mtime - r.mtime).abs() > 0.001,
+            Some((size, mtime, path)) => size as u64 != r.size || (mtime - r.mtime).abs() > 0.001 || path != r.path.to_string_lossy(),
         }
     }
 

@@ -1,6 +1,5 @@
 //! Emaki: every coding-agent session on this machine, kept for good, in one
-//! window you can also talk to. (The crates and `~/.emaki` keep the old
-//! name until the repository moves.)
+//! window you can also talk to.
 
 // No console window beside the app on Windows. A debug build keeps one
 // for its log; children are started without one (`emaki_core::process`).

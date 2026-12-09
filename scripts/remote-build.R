@@ -133,7 +133,8 @@ if (is.na(branch)) fail("no branch is checked out here")
 
 # The relaunch there waits for this turn to end, as it does here, on the
 # copy of this session's record that the window there keeps
-# (`~/.emaki/remote/<id>/.claude/sessions/<pid>.json`): without it the
+# (`~/.alkaline/emaki/remote/<id>/.claude/sessions/<pid>.json`, or under
+# `~/.emaki` for an Emaki there from before the folder moved): without it the
 # countdown began when the script ran, and quit a dev build the session
 # may be in while the turn was still being written. ` --record <file>`
 # for relaunch.sh there, or nothing.
@@ -152,7 +153,7 @@ waits_there <- function() {
     text <- paste(readLines(record, warn = FALSE), collapse = "")
     sid <- sub(".*\"([^\"]+)\"$", "\\1", regmatches(text, regexpr("\"sessionId\" *: *\"[^\"]+\"", text)))
     if (length(sid) == 1) {
-      r <- there(paste0("for f in \"$HOME\"/.emaki/remote/*/.claude/sessions/", basename(record), "; do grep -q ", q(sid), " \"$f\" 2>/dev/null && { echo \"$f\"; break; }; done"))
+      r <- there(paste0("for f in \"$HOME\"/.alkaline/emaki/remote/*/.claude/sessions/", basename(record), " \"$HOME\"/.emaki/remote/*/.claude/sessions/", basename(record), "; do grep -q ", q(sid), " \"$f\" 2>/dev/null && { echo \"$f\"; break; }; done"))
       if (length(r$out) && nzchar(r$out[1])) return(paste(" --record", q(r$out[1])))
     }
   }

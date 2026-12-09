@@ -6,8 +6,9 @@
 # seven-day rate limits. Those limits reach no file a terminal session
 # leaves behind, so this script does two things with them:
 #
-#   1. Leaves a copy in ~/.emaki/state/rate_limits.json (EMAKI_HOME
-#      overrides ~/.emaki), written whole and renamed into place, so the
+#   1. Leaves a copy in ~/.alkaline/emaki/state/rate_limits.json
+#      (EMAKI_HOME overrides ~/.alkaline/emaki), written whole and renamed
+#      into place, so the
 #      Emaki app can show the same numbers under its composer. Only when
 #      that directory already exists: the app made it, and nothing here
 #      makes directories. Beside it, state/context/<session>.json holds
@@ -23,7 +24,7 @@
 # command that fails only makes the line go blank, but the habit is
 # worth keeping for anything Claude Code runs. Needs jq.
 #
-# The app installs it at ~/.emaki/bin/statusline.sh from the copy built
+# The app installs it at ~/.alkaline/emaki/bin/statusline.sh from the copy built
 # into the binary (Settings, "Status line") and points Claude Code's
 # `statusLine` setting at that path; the file in the repository is the
 # source. Based on the status line in tw93/Waza (MIT), simplified: no
@@ -34,7 +35,7 @@ exec 2>/dev/null
 input=$(cat)
 
 # 1. The handoff, before anything that could fail.
-emaki_state="${EMAKI_HOME:-$HOME/.emaki}/state"
+emaki_state="${EMAKI_HOME:-$HOME/.alkaline/emaki}/state"
 if [ -d "$emaki_state" ] && [ -n "$input" ]; then
   tmp="$emaki_state/rate_limits.json.tmp$$"
   if printf '%s' "$input" | jq -c '{rate_limits: (.rate_limits // {}), seen_at: now}' > "$tmp"; then

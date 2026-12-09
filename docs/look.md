@@ -103,7 +103,7 @@ The window also sets `driver.default_mode` and `driver.default_model`. The termi
 
 `app.avatar` and `app.user_name`, the first two rows of Settings, Appearance: Avatar and Name.
 
-- `Workbench::pick_avatar` opens the file picker. `avatar_keep` writes `~/.emaki/avatar/<time>.png` with the `image` crate gpui already builds: turned the way its camera says, cut to the square at its middle, capped in size. Beside it goes a Lanczos copy for each size in `AVATAR_SIZES` (`<time>@28.png`, twice the points across). A picture kept before the copies existed gets them at launch.
+- `Workbench::pick_avatar` opens the file picker. `avatar_keep` writes `~/.alkaline/emaki/avatar/<time>.png` with the `image` crate gpui already builds: turned the way its camera says, cut to the square at its middle, capped in size. Beside it goes a Lanczos copy for each size in `AVATAR_SIZES` (`<time>@28.png`, twice the points across). A picture kept before the copies existed gets them at launch.
 - `set_avatar` deletes the picture it replaces and its copies.
 - Remove is a pill of our own in the danger color. The toolkit's outline button sets its own ink under the pointer and turned the red black.
 - The name is a field (`name_input`, in the focus wrapper every own input has), saved at each change.

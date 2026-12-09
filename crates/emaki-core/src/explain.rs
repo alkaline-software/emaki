@@ -15,7 +15,7 @@
 //! The model is asked through the `claude` binary itself (`claude -p
 //! --model claude-haiku-4-5`), so it runs on the person's own subscription
 //! with no key and no HTTP client of ours. The child is a real Claude Code
-//! session: it runs with `cwd` under `~/.emaki/run/explain` so the index
+//! session: it runs with `cwd` under `~/.alkaline/emaki/run/explain` so the index
 //! recognizes and drops its transcripts (`paths::is_explainer_cwd`), with no
 //! settings, no MCP servers and no tools, and never with `--bare`, which
 //! reads auth only from `ANTHROPIC_API_KEY` and breaks subscription users.

@@ -22,7 +22,7 @@
 //!   new `.deb` and has apt install it, through the system's password
 //!   prompt (`pkexec`), then starts the new binary.
 //!
-//! What was learned is kept in `~/.emaki/state/update.json`: when the last
+//! What was learned is kept in `~/.alkaline/emaki/state/update.json`: when the last
 //! check ran and what it found, so an automatic check runs once a day and
 //! the settings panel can say when it last looked.
 

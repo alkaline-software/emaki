@@ -136,9 +136,9 @@ pub fn load_path(path: &Path) -> Session {
 /// earlier Emaki kept of one is not read.
 pub fn index_all(min_size: u64, enabled: &[String]) -> Vec<SessionRef> {
     // Sessions that ran under our own directory (the explainer's) are not
-    // conversations; the directory's old name counts too.
+    // conversations; the directory's old places count too.
     let own = paths::root().to_string_lossy().to_string();
-    let legacy = paths::legacy_root().to_string_lossy().to_string();
+    let legacy = paths::legacy_roots();
     let mut refs: Vec<SessionRef> = Vec::new();
     let mut seen: HashSet<(AgentId, String)> = HashSet::new();
     for adapter in all() {
@@ -163,7 +163,7 @@ pub fn index_all(min_size: u64, enabled: &[String]) -> Vec<SessionRef> {
                 continue;
             }
             let mut r = adapter.peek(&path);
-            if !r.cwd.is_empty() && (paths::is_explainer_cwd(&r.cwd, &own) || r.cwd.starts_with(&legacy)) {
+            if !r.cwd.is_empty() && (paths::is_explainer_cwd(&r.cwd, &own) || legacy.iter().any(|old| Path::new(&r.cwd).starts_with(old))) {
                 continue;
             }
             if seen.contains(&(r.agent, r.session_id.clone())) {
@@ -206,7 +206,7 @@ pub fn index_all(min_size: u64, enabled: &[String]) -> Vec<SessionRef> {
             }
             for mut r in adapter.list(min_size) {
                 // An Emaki there has its explainer's sessions too.
-                if r.cwd.is_empty() || paths::is_explainer_cwd(&r.cwd, "") || r.cwd.contains("/.emaki/") || !seen.insert((r.agent, r.session_id.clone())) {
+                if r.cwd.is_empty() || paths::is_explainer_cwd(&r.cwd, "") || r.cwd.contains("/.alkaline/emaki/") || r.cwd.contains("/.emaki/") || !seen.insert((r.agent, r.session_id.clone())) {
                     continue;
                 }
                 r.cwd = crate::remote::folder(&d.id, &r.cwd);

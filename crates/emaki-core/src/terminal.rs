@@ -58,7 +58,7 @@ pub fn script(cwd: &str, argv: &[String]) -> String {
     format!("#!/bin/bash\n{UNSET_LINE}\ncd {} && exec {}\n", shell_quote(cwd), words.join(" "))
 }
 
-/// Where the script for `session_id` lives: `~/.emaki/run/terminal/`, one
+/// Where the script for `session_id` lives: `~/.alkaline/emaki/run/terminal/`, one
 /// file per session, rewritten on every open. The `.command` extension is
 /// what macOS recognizes as "run me in a terminal".
 pub fn script_path(session_id: &str) -> PathBuf {

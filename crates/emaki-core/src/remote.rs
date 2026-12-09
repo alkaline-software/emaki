@@ -10,7 +10,7 @@
 //!
 //! Its sessions are copied here as they are written (`Link`): every file
 //! of Claude Code's projects and of Codex's sessions, into
-//! `~/.emaki/remote/<id>/`, a file's new bytes at a time. The copy is
+//! `~/.alkaline/emaki/remote/<id>/`, a file's new bytes at a time. The copy is
 //! read as the agents' own folders are, so a session there is listed,
 //! rendered and searched as one here is. What Claude Code deletes there
 //! after its thirty days stays here, as the archive keeps what it deletes
@@ -2005,7 +2005,7 @@ fn bring(d: &Remote, files: &[Stat], progress: &dyn Fn(u64, u64)) -> Result<(), 
 }
 
 /// One Emaki at a time writes a remote's copy: the copy is in
-/// `~/.emaki`, which the installed Emaki and a dev build beside it share,
+/// `~/.alkaline/emaki`, which the installed Emaki and a dev build beside it share,
 /// and each has a link to the remote. Two writing it, one's append found
 /// the copy changed under it and took the whole file again as it was a
 /// second before, over the other's newer rows: the conversation's last

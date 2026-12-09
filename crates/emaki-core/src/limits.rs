@@ -11,9 +11,9 @@
 //! model's `contextWindow`. And the terminal's own status line: the
 //! status-line command Claude Code runs is handed the same windows on
 //! stdin, and Emaki's script (`statusline.rs`, installed from the
-//! settings panel) leaves a copy in `~/.emaki/state/rate_limits.json`,
+//! settings panel) leaves a copy in `~/.alkaline/emaki/state/rate_limits.json`,
 //! which `refresh_from_statusline` reads, so a terminal session keeps the
-//! row current too. What was learned is kept in `~/.emaki/state/limits.json`
+//! row current too. What was learned is kept in `~/.alkaline/emaki/state/limits.json`
 //! with the time it was seen, and the newer source wins.
 //!
 //! The context percentage is two numbers. The tokens in use need no wire:

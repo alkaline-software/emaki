@@ -3515,9 +3515,9 @@ impl Workbench {
             if shown >= UPDATE_NOTE_FOR + NOTE_FADE {
                 None
             } else if shown >= UPDATE_NOTE_FOR {
-                Some(div().child(n).with_animation("update-note-out", Animation::new(NOTE_FADE).with_easing(ease_out_quint()), |d, t| d.opacity(1. - t)).into_any_element())
+                Some(div().min_w_0().child(n).with_animation("update-note-out", Animation::new(NOTE_FADE).with_easing(ease_out_quint()), |d, t| d.opacity(1. - t)).into_any_element())
             } else {
-                Some(div().child(n).with_animation("update-note-in", Animation::new(NOTE_FADE).with_easing(ease_out_quint()), |d, t| d.opacity(t)).into_any_element())
+                Some(div().min_w_0().child(n).with_animation("update-note-in", Animation::new(NOTE_FADE).with_easing(ease_out_quint()), |d, t| d.opacity(t)).into_any_element())
             }
         });
         let auto_check = self.switch("update-auto", self.cfg.app.check_updates, Rc::new(|this, on, _, cx| this.set_check_updates(on, cx)), cx);

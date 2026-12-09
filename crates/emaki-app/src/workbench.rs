@@ -5676,6 +5676,7 @@ impl Workbench {
         }
         self.update.last_check = self.now;
         self.update.automatic = true;
+        self.update.error.clear();
         self.hub.check_updates();
     }
 
@@ -5936,9 +5937,9 @@ impl Workbench {
             UpdateEvent::CheckFailed(e) => {
                 self.update.checking = false;
                 self.update.answered = true;
-                if !self.update.automatic {
-                    self.update.error = e;
-                }
+                // Said for the daily check too: the person learns GitHub
+                // could not be reached without having pressed anything.
+                self.update.error = e;
             }
             UpdateEvent::Downloading { done, total } => self.update.progress = Some((done, total)),
             UpdateEvent::Installing => self.update.progress = None,
@@ -12317,12 +12318,12 @@ impl Workbench {
     pub(crate) fn home_projects_on(&self, place: Option<&str>) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let own = emaki_core::paths::root().to_string_lossy().to_string();
-        let legacy = emaki_core::paths::legacy_root().to_string_lossy().to_string();
+        let legacy = emaki_core::paths::legacy_roots();
         for r in &self.refs {
             let folder = r.folder();
             // Taken off the list, until a session of it is newer than that.
             let gone = self.home_gone.get(folder).is_some_and(|at| r.active <= *at);
-            if gone || r.remote_id() != place || !self.folder_there(folder) || emaki_core::paths::is_temp_dir(folder) || folder.starts_with(&own) || folder.starts_with(&legacy) || self.hidden.contains(&r.project()) {
+            if gone || r.remote_id() != place || !self.folder_there(folder) || emaki_core::paths::is_temp_dir(folder) || folder.starts_with(&own) || legacy.iter().any(|old| std::path::Path::new(folder).starts_with(old)) || self.hidden.contains(&r.project()) {
                 continue;
             }
             if !out.iter().any(|c| c == folder) {

@@ -119,7 +119,7 @@ crates/emaki-core/        everything without a window
   src/remote_files.rs        a remote computer's folders copied here as the files panel opens them, kept the same both ways; the tree's moves made there too
   src/browse.rs              a folder of any computer for the opening panel: what it holds, each one's size and when it was changed, in the order a person reads names; a new folder made there
   src/render_md.rs store.rs  model -> CommonMark on disk
-  src/search.rs              FTS5 over every item, ~/.emaki/search.db
+  src/search.rs              FTS5 over every item, ~/.alkaline/emaki/search.db
   src/driver.rs              a headless `claude -p` child on stream-json, and `Drive`, what any agent's child answers to
   src/codex.rs               Codex driven through its app server: turns, approvals, questions, its modes and models
   src/outline.rs             a conversation's outline: an entry a round, and the labels a small model writes for them
@@ -142,7 +142,7 @@ crates/emaki-core/        everything without a window
   src/update.rs              the newest release, its installer, and putting it in place
   src/process.rs             every child process started, with no console window on Windows
   src/web.rs                 a picture a markdown file shows from an address, fetched
-  src/statusline.rs          scripts/statusline.sh built in, installed to ~/.emaki/bin at launch, and the one setting
+  src/statusline.rs          scripts/statusline.sh built in, installed to ~/.alkaline/emaki/bin at launch, and the one setting
   src/terminal.rs            the agent's resume command as a script a terminal can be handed
   src/pty.rs                 a terminal of our own with no window: an interactive `claude` on a pty, its screen kept in memory
   src/shell_marks.rs         the shell terminal's shell, started so its prompt marks where what is typed begins (OSC 133)
@@ -173,7 +173,7 @@ crates/emaki-app/         the window
   src/term_panel.rs          the shell terminal at a conversation's right, and the agent terminal, the agent's hidden terminal drawn whole in the CLI layout
   src/main.rs                menus, key bindings, the window
   src/sys.rs                 open, reveal, the person's name: per OS; a session's hidden terminal by its pid
-  src/ui_state.rs            ~/.emaki/state/ui.json, what the window remembers
+  src/ui_state.rs            ~/.alkaline/emaki/state/ui.json, what the window remembers
   src/shortcuts.rs           the commands whose keys Settings, Shortcuts, changes, the window's and the file editor's: their keys, the bindings made from them, the labels that name them
   src/i18n.rs                the window's words in the person's language; locales/words.json holds them
   assets/icon/               the icon in every size, drawn by scripts/icon/icon.html
@@ -204,7 +204,7 @@ CHANGELOG.md               one section per release; the release job reads it
 
 ## Running it
 
-**One dev build at a time.** Two copies share `~/.emaki` and both write `state/ui.json`, and the Dock shows two identical icons. The person keeps the installed Emaki open beside the dev build on purpose; a second dev build is a mistake. A probe copy has its own `EMAKI_HOME` (`docs/probing.md`).
+**One dev build at a time.** Two copies share `~/.alkaline/emaki` and both write `state/ui.json`, and the Dock shows two identical icons. The person keeps the installed Emaki open beside the dev build on purpose; a second dev build is a mistake. A probe copy has its own `EMAKI_HOME` (`docs/probing.md`).
 
 **After a change to the app, relaunch it with `scripts/relaunch.sh`.** The person develops Emaki in Emaki, so at the end of any task that changed the app, build it (`cargo build -p emaki-app`) and run `scripts/relaunch.sh` as the last command before the final reply, without being asked. A change to documents alone needs no relaunch. The script returns at once; fifteen seconds after the turn is over it quits the dev build and starts the new one (`scripts/dev-app.sh`). Those seconds are the person's, to read the reply and start typing: counted from the script's run, they were gone by the end of a long reply, and the app quit under the person's typing. The installed Emaki is never quit: the person works in it beside the dev build. The agent's session is a child of the app, so quitting the app ends the session: the script waits while the session's registry record says `busy`. Never `pkill` by hand from inside the app, and look at a change before the relaunch with a probe copy.
 

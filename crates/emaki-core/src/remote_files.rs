@@ -4,7 +4,7 @@
 //! a remote computer's as it reads its own.
 //!
 //! A remote's folder `ssh://<remote>/<path>` is copied to
-//! `~/.emaki/remote-files/<remote>/<path>` (`local_of`, `place_of`). Not
+//! `~/.alkaline/emaki/remote-files/<remote>/<path>` (`local_of`, `place_of`). Not
 //! all of it: a folder is copied when the tree lists it (`want`), its
 //! files and the names of the folders in it, and a file larger than
 //! `BIG` stands empty until it is opened (`open_file`). A session in a
@@ -947,11 +947,13 @@ emaki_stat "$p"
 /// `$p` moved to the trash there, the Mac's or the freedesktop one,
 /// under a name nothing has there; where it went printed. Where the
 /// trash cannot be written (a Mac's, over ssh, without the access it
-/// asks for), a folder of Emaki's in the home.
+/// asks for), a folder of Emaki's in the studio's folder in the home,
+/// beside the data folder and never in it: an Emaki there not yet moved
+/// to `~/.alkaline/emaki` would find that folder made and not move.
 const TRASH: &str = r#"
 n=$(basename "$p")
-for t in "$HOME/.Trash" "${XDG_DATA_HOME:-$HOME/.local/share}/Trash/files" "$HOME/.emaki-removed"; do
-  case "$t" in */Trash/files) [ "$(uname)" = Darwin ] && continue; mkdir -p "$t" 2>/dev/null ;; */.emaki-removed) mkdir -p "$t" ;; esac
+for t in "$HOME/.Trash" "${XDG_DATA_HOME:-$HOME/.local/share}/Trash/files" "$HOME/.alkaline/emaki-removed"; do
+  case "$t" in */Trash/files) [ "$(uname)" = Darwin ] && continue; mkdir -p "$t" 2>/dev/null ;; */.alkaline/emaki-removed) mkdir -p "$t" ;; esac
   [ -d "$t" ] || continue
   d="$t/$n"; i=2
   while [ -e "$d" ]; do d="$t/$n $i"; i=$((i + 1)); done

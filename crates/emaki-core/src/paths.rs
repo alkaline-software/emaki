@@ -1,11 +1,12 @@
 //! Filesystem layout for emaki.
 //!
-//! Everything Emaki owns lives under `~/.emaki` (mode 0700), deliberately
-//! outside every repository. The layout is the one the Python Emaki used, so
-//! an existing archive, log tree and project registry are picked up as-is:
+//! Everything Emaki owns lives under `~/.alkaline/emaki` (mode 0700),
+//! deliberately outside every repository, in the folder each of the studio's
+//! apps keeps its own in. The layout is the one the Python Emaki used, so an
+//! existing archive, log tree and project registry are picked up as-is:
 //!
 //! ```text
-//! ~/.emaki/
+//! ~/.alkaline/emaki/
 //!   config.json
 //!   archive/<project-slug>/<session>.jsonl        (+ <session>/subagents, tool-results)
 //!   archive/_codex/<project-slug>/<file>.jsonl    other agents, under a leading underscore
@@ -47,12 +48,24 @@ pub fn expand_tilde(s: &str) -> PathBuf {
     }
 }
 
-/// The Emaki data directory. `EMAKI_HOME` overrides (tests use it).
+/// The studio's folder in the home folder, where each of its apps keeps
+/// a folder of its own.
+pub fn studio() -> PathBuf {
+    home().join(".alkaline")
+}
+
+/// The Emaki data directory, `~/.alkaline/emaki`. `EMAKI_HOME` overrides
+/// (tests use it).
 ///
-/// The first time this runs after the rename, `~/.scribe` is moved to
-/// `~/.emaki` whole: the archive, logs, state and uploads come along and
-/// nothing is copied. A failed move leaves the old directory in place and
-/// starts fresh, never half of each.
+/// The first time this runs, a folder from before the move is moved here
+/// whole (`settle`): `~/.emaki`, or `~/.scribe` from before the rename. The
+/// archive, logs, state and uploads come along and nothing is copied.
+///
+/// The move waits for a launch with no other Emaki running. One running
+/// now (the installed app beside a build) works in the folder from before
+/// and opens its files there by name: moved under it, it would make an
+/// empty folder there and write half the data to that. Until then this
+/// one works in the folder from before too.
 ///
 /// The move is looked for once a run, not at every call: every path the
 /// app names starts here, many times a frame.
@@ -60,34 +73,73 @@ pub fn root() -> PathBuf {
     if let Some(p) = env_path("EMAKI_HOME") {
         return p;
     }
-    let new = home().join(".emaki");
-    static MOVED: std::sync::Once = std::sync::Once::new();
-    MOVED.call_once(|| {
-        if !new.exists() {
-            let old = legacy_root();
-            if old.is_dir() {
-                let _ = fs::rename(&old, &new);
+    static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    ROOT.get_or_init(|| {
+        let (new, old) = (studio().join("emaki"), legacy_roots());
+        if !new.exists() && other_emaki_running() {
+            if let Some(from) = old.iter().find(|p| p.is_dir()) {
+                return from.clone();
             }
         }
-    });
-    new
+        settle(&new, &old)
+    })
+    .clone()
 }
 
-/// Where the data lived before the rename. Only for recognizing sessions
-/// that ran under it (the explainer's) and paths written then, never for
+/// Whether an Emaki other than this process is running on this machine
+/// now. Its ancestors count: the CLI run in a terminal of an Emaki is
+/// that Emaki's child, and a Mac's `pgrep` leaves ancestors out unless
+/// asked (`-a`, which on Linux means something else). Off Unix none is
+/// known.
+fn other_emaki_running() -> bool {
+    if !cfg!(unix) {
+        return false;
+    }
+    let args: &[&str] = if cfg!(target_os = "macos") { &["-a", "-x", "Emaki"] } else { &["-x", "Emaki"] };
+    let Ok(out) = crate::process::command("pgrep").args(args).output() else { return false };
+    let own = std::process::id();
+    String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.trim().parse::<u32>().ok()).any(|pid| pid != own)
+}
+
+/// Where the data is: `new`, moved there from the first of `old` that is
+/// a folder when `new` is not there yet. The move is a rename, whole, so
+/// the data is never half in each; nothing is copied. A move that fails
+/// leaves the data where it was and that folder is used, so nothing goes
+/// missing; another copy of the app that moved it first is no failure.
+pub fn settle(new: &Path, old: &[PathBuf]) -> PathBuf {
+    if new.exists() {
+        return new.to_path_buf();
+    }
+    let Some(from) = old.iter().find(|p| p.is_dir()) else {
+        return new.to_path_buf();
+    };
+    if let Some(parent) = new.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    match fs::rename(from, new) {
+        Ok(()) => new.to_path_buf(),
+        Err(_) if new.exists() => new.to_path_buf(),
+        Err(_) => from.clone(),
+    }
+}
+
+/// Where the data lived before, newest first: `~/.emaki`, and `~/.scribe`
+/// before the rename. Only for the move, for recognizing sessions that ran
+/// under them (the explainer's) and for paths written then, never for
 /// reading or writing.
-pub fn legacy_root() -> PathBuf {
-    home().join(".scribe")
+pub fn legacy_roots() -> Vec<PathBuf> {
+    vec![home().join(".emaki"), home().join(".scribe")]
 }
 
-/// A path a transcript recorded under the old data directory, pointed at
+/// A path recorded under a data directory from before the move, pointed at
 /// where the file is now. Anything else comes back unchanged.
 pub fn relocate_legacy(path: &str) -> String {
-    let old = legacy_root();
-    if let Ok(rest) = Path::new(path).strip_prefix(&old) {
-        let moved = root().join(rest);
-        if !Path::new(path).exists() && moved.exists() {
-            return moved.to_string_lossy().to_string();
+    for old in legacy_roots() {
+        if let Ok(rest) = Path::new(path).strip_prefix(&old) {
+            let moved = root().join(rest);
+            if !Path::new(path).exists() && moved.exists() {
+                return moved.to_string_lossy().to_string();
+            }
         }
     }
     path.to_string()
@@ -463,6 +515,58 @@ mod tests {
         assert_eq!(slugify("", 48), "untitled");
         assert_eq!(safe_component("../../etc/passwd"), "_.._etc_passwd");
         assert_eq!(safe_component("C:\\Users\\jp"), "C_Users_jp");
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("emaki-settle-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn settle_moves_the_first_old_folder_whole() {
+        let dir = scratch("move");
+        let (new, older, oldest) = (dir.join("studio/emaki"), dir.join(".emaki"), dir.join(".scribe"));
+        fs::create_dir_all(older.join("state")).unwrap();
+        fs::write(older.join("state/ui.json"), "{}").unwrap();
+        fs::create_dir_all(&oldest).unwrap();
+        assert_eq!(settle(&new, &[older.clone(), oldest.clone()]), new);
+        assert_eq!(fs::read_to_string(new.join("state/ui.json")).unwrap(), "{}");
+        assert!(!older.exists());
+        assert!(oldest.exists(), "only the first old folder moves");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settle_keeps_a_new_folder_and_leaves_the_old() {
+        let dir = scratch("keep");
+        let (new, old) = (dir.join("studio/emaki"), dir.join(".emaki"));
+        fs::create_dir_all(&new).unwrap();
+        fs::create_dir_all(&old).unwrap();
+        assert_eq!(settle(&new, &[old.clone()]), new);
+        assert!(old.exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settle_with_nothing_to_move_is_the_new_folder() {
+        let dir = scratch("none");
+        let new = dir.join("studio/emaki");
+        assert_eq!(settle(&new, &[dir.join(".emaki")]), new);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settle_uses_the_old_folder_when_the_move_fails() {
+        let dir = scratch("fail");
+        // The studio's folder is a file, so nothing can be made in it.
+        fs::write(dir.join("studio"), "").unwrap();
+        let (new, old) = (dir.join("studio/emaki"), dir.join(".emaki"));
+        fs::create_dir_all(&old).unwrap();
+        assert_eq!(settle(&new, &[old.clone()]), old);
+        assert!(old.exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

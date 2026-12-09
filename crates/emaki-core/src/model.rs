@@ -44,7 +44,7 @@ impl AgentId {
         }
     }
 
-    /// Where this agent's sessions live inside `~/.emaki/archive`: a folder
+    /// Where this agent's sessions live inside `~/.alkaline/emaki/archive`: a folder
     /// an agent, and in it a folder a project. An archive from before
     /// Claude Code had a folder of its own is moved into this shape
     /// (`archive::settle_layout`).

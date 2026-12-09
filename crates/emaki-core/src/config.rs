@@ -1,4 +1,4 @@
-//! Configuration: defaults, `~/.emaki/config.json`, environment overrides.
+//! Configuration: defaults, `~/.alkaline/emaki/config.json`, environment overrides.
 //! Loading never fails; a malformed file falls back to the defaults.
 
 use serde::{Deserialize, Serialize};
@@ -399,6 +399,9 @@ impl Config {
         let mut cfg: Config = paths::read_json(&paths::config_file())
             .and_then(|v| serde_json::from_value(v).ok())
             .unwrap_or_default();
+        // A picture kept in the data folder before it moved is in the
+        // moved folder now.
+        cfg.app.avatar = paths::relocate_legacy(&cfg.app.avatar);
         if let Ok(v) = std::env::var("EMAKI_DRIVER_MODE") {
             if !v.is_empty() {
                 cfg.driver.default_mode = v;

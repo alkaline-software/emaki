@@ -7,7 +7,7 @@
 //! `~/.claude/settings.json`. The first version of the row leaned on a
 //! script outside the repository, patched by hand; the patch was lost and
 //! the row froze. Now the script is `scripts/statusline.sh`, compiled in
-//! as `SCRIPT`, and `install` copies it to `~/.emaki/bin/statusline.sh`
+//! as `SCRIPT`, and `install` copies it to `~/.alkaline/emaki/bin/statusline.sh`
 //! (a stable path outside any checkout, which is the lesson of the Python
 //! daemon's hooks) and sets `statusLine` to run it.
 //!
@@ -23,7 +23,7 @@
 
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
@@ -32,7 +32,7 @@ use crate::paths;
 /// `scripts/statusline.sh`, byte for byte.
 pub const SCRIPT: &str = include_str!("../../../scripts/statusline.sh");
 
-/// Where the script is installed: `~/.emaki/bin/statusline.sh`.
+/// Where the script is installed: `~/.alkaline/emaki/bin/statusline.sh`.
 pub fn script_path() -> PathBuf {
     paths::root().join("bin").join("statusline.sh")
 }
@@ -85,7 +85,7 @@ fn current_command(settings: &Map<String, Value>) -> Option<String> {
 }
 
 /// A path as a bash line spells it: forward slashes whatever the OS
-/// builds it with. On Windows `~\.emaki\bin\statusline.sh` would reach
+/// builds it with. On Windows `~\.alkaline\emaki\bin\statusline.sh` would reach
 /// bash as escapes, and a setting written that way would not be
 /// recognized as ours afterwards.
 fn slashed(path: &str) -> String {
@@ -93,11 +93,17 @@ fn slashed(path: &str) -> String {
 }
 
 /// Does this `statusLine.command` run our script, at either spelling of
-/// the path (full or `~`), with either slash?
+/// the path (full or `~`), with either slash? The script where a data
+/// folder from before the move kept it (`paths::legacy_roots`) is ours
+/// too: the setting still names it after the folder moved, and is
+/// pointed at the new place without being kept as the one to restore.
 fn is_ours(command: &str) -> bool {
     let command = slashed(command);
-    let full = script_path().to_string_lossy().to_string();
-    command.contains(&slashed(&full)) || command.contains(&slashed(&paths::tilde(&full)))
+    let tail = Path::new("bin").join("statusline.sh");
+    std::iter::once(script_path()).chain(paths::legacy_roots().into_iter().map(|old| old.join(&tail))).any(|script| {
+        let full = script.to_string_lossy().to_string();
+        command.contains(&slashed(&full)) || command.contains(&slashed(&paths::tilde(&full)))
+    })
 }
 
 pub fn state() -> State {

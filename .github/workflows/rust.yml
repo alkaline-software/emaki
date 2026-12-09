@@ -49,7 +49,7 @@ jobs:
       - name: Tests
         run: cargo test -p emaki-core --locked
         env:
-          # Never let a CI run touch a real ~/.emaki or ~/.claude.
+          # Never let a CI run touch a real ~/.alkaline/emaki or ~/.claude.
           EMAKI_HOME: ${{ runner.temp }}/emaki-home
           CLAUDE_CONFIG_DIR: ${{ runner.temp }}/claude
           CODEX_HOME: ${{ runner.temp }}/codex

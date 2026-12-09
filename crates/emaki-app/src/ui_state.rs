@@ -1,6 +1,6 @@
 //! What the window remembers between launches: its bounds, whether the
 //! sidebar was open, the page, the open tabs and the open folders.
-//! `~/.emaki/state/ui.json`, written when any of that changes and again at
+//! `~/.alkaline/emaki/state/ui.json`, written when any of that changes and again at
 //! quit. An unreadable file means defaults, never a refusal to start.
 
 use emaki_core::paths;

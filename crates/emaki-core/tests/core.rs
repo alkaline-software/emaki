@@ -2043,7 +2043,7 @@ mod explain_tests {
     fn the_scratch_workdir_is_one_the_index_drops() {
         let (_home, _guard) = isolated();
         // The child is a real Claude Code session and gets a transcript.
-        // Running it under ~/.emaki is what lets the index skip it.
+        // Running it under ~/.alkaline/emaki is what lets the index skip it.
         let wd = explain::workdir();
         let own = emaki_core::paths::root().to_string_lossy().to_string();
         assert!(emaki_core::paths::is_explainer_cwd(&wd.to_string_lossy(), &own));
