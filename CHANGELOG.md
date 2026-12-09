@@ -2,6 +2,12 @@
 
 Each release has a section here, and `release.yml` puts that section on the GitHub Release as its notes. Write it for the person installing the app, as a numbered list: a topic in bold, then one sentence on what changed for them, with small fixes gathered under **Fixes**. Ten items at most. The reasoning belongs in AGENTS.md and `docs/`.
 
+## v0.6.2
+
+1. **One folder for the studio's apps.** Emaki keeps its data in `~/.alkaline/emaki`, beside the studio's other apps, and moves it there by itself the first time it opens with no other Emaki running; sessions, settings, your picture and the status line follow it.
+2. **Failed checks are told.** When the daily check for updates cannot reach GitHub, About says so, and the words go once a later check gets through.
+3. **Fixes**: A long note beside Updates ends in an ellipsis instead of running under the button, the note fades out in full, and the status line, the sidebar and the index do less work as they go.
+
 ## v0.6.1
 
 1. **Sleeping computers**: A connected laptop that sleeps shows as Asleep at once, with what wakes it, one that is off or away shows as Out of reach, and either connects within moments of waking.
