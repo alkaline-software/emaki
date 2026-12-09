@@ -3493,32 +3493,13 @@ impl Workbench {
             ),
             (None, None) => None,
         };
-        // Its time runs from when it is first drawn; past it, it fades and
-        // goes. A frame is asked for at each end, since nothing else moves.
         let note = note.and_then(|n| {
             if lasting {
                 return Some(n);
             }
-            let since = u.said.get().unwrap_or_else(|| {
-                let now = Instant::now();
-                u.said.set(Some(now));
-                for wait in [UPDATE_NOTE_FOR, UPDATE_NOTE_FOR + NOTE_FADE] {
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(wait).await;
-                        this.update(cx, |_, cx| cx.notify()).ok();
-                    })
-                    .detach();
-                }
-                now
-            });
-            let shown = since.elapsed();
-            if shown >= UPDATE_NOTE_FOR + NOTE_FADE {
-                None
-            } else if shown >= UPDATE_NOTE_FOR {
-                Some(div().min_w_0().child(n).with_animation("update-note-out", Animation::new(NOTE_FADE).with_easing(ease_out_quint()), |d, t| d.opacity(1. - t)).into_any_element())
-            } else {
-                Some(div().min_w_0().child(n).with_animation("update-note-in", Animation::new(NOTE_FADE).with_easing(ease_out_quint()), |d, t| d.opacity(t)).into_any_element())
-            }
+            let out = passing(&u.said, cx)?;
+            let (key, from, to) = if out { ("update-note-out", 1., 0.) } else { ("update-note-in", 0., 1.) };
+            Some(div().min_w_0().child(n).with_animation(key, Animation::new(NOTE_FADE).with_easing(ease_out_quint()), move |d, t| d.opacity(from + (to - from) * t)).into_any_element())
         });
         let auto_check = self.switch("update-auto", self.cfg.app.check_updates, Rc::new(|this, on, _, cx| this.set_check_updates(on, cx)), cx);
         group(None, None, vec![line_noted(t("Updates"), note, button, &theme), line(t("Check automatically"), None, auto_check, &theme)], &theme)
@@ -3705,6 +3686,50 @@ fn card_ground(theme: &gpui_component::Theme) -> Hsla {
 /// it takes to come and go.
 const UPDATE_NOTE_FOR: Duration = Duration::from_secs(6);
 const NOTE_FADE: Duration = Duration::from_millis(400);
+
+/// Where a passing note is in its time: not drawn yet, drawn since an
+/// instant, or fading out since one. `New` again at each new saying.
+#[derive(Clone, Copy, Default)]
+pub enum Said {
+    #[default]
+    New,
+    Since(Instant),
+    Going(Instant),
+}
+
+/// Whether a passing note, drawn now, fades out (`Some(true)`) or stands,
+/// having faded in as it was first drawn (`Some(false)`); `None` once it
+/// has gone. It stands `UPDATE_NOTE_FOR`, then fades out over
+/// `NOTE_FADE` from the first frame after that. A frame is asked for at
+/// each end, since nothing else moves then. The fade out is timed from
+/// the frame that starts it: the system wakes a timer of six seconds up
+/// to a tenth of its wait late, to gather wakeups, and a fade timed from
+/// the note's first drawing was cut short, or to nothing.
+fn passing(said: &std::cell::Cell<Said>, cx: &mut Context<Workbench>) -> Option<bool> {
+    fn wake(wait: Duration, cx: &mut Context<Workbench>) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(wait).await;
+            this.update(cx, |_, cx| cx.notify()).ok();
+        })
+        .detach();
+    }
+    let now = Instant::now();
+    match said.get() {
+        Said::New => {
+            said.set(Said::Since(now));
+            wake(UPDATE_NOTE_FOR, cx);
+            Some(false)
+        }
+        Said::Since(at) if now.duration_since(at) < UPDATE_NOTE_FOR => Some(false),
+        Said::Since(_) => {
+            said.set(Said::Going(now));
+            wake(NOTE_FADE, cx);
+            Some(true)
+        }
+        Said::Going(at) if now.duration_since(at) < NOTE_FADE => Some(true),
+        Said::Going(_) => None,
+    }
+}
 
 /// A row whose name has a passing note beside it, on the name's own line,
 /// in room the row has in every state: the row is one height with the

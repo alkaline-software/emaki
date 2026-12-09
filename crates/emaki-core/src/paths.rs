@@ -68,7 +68,9 @@ pub fn studio() -> PathBuf {
 /// one works in the folder from before too.
 ///
 /// The move is looked for once a run, not at every call: every path the
-/// app names starts here, many times a frame.
+/// app names starts here, many times a frame. Another Emaki is asked
+/// after (`pgrep`) only when there is a folder to move: a first launch
+/// has none, and the question was most of its first call.
 pub fn root() -> PathBuf {
     if let Some(p) = env_path("EMAKI_HOME") {
         return p;
@@ -76,8 +78,8 @@ pub fn root() -> PathBuf {
     static ROOT: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
     ROOT.get_or_init(|| {
         let (new, old) = (studio().join("emaki"), legacy_roots());
-        if !new.exists() && other_emaki_running() {
-            if let Some(from) = old.iter().find(|p| p.is_dir()) {
+        if !new.exists() {
+            if let Some(from) = old.iter().find(|p| p.is_dir()).filter(|_| other_emaki_running()) {
                 return from.clone();
             }
         }
@@ -129,6 +131,16 @@ pub fn settle(new: &Path, old: &[PathBuf]) -> PathBuf {
 /// reading or writing.
 pub fn legacy_roots() -> Vec<PathBuf> {
     vec![home().join(".emaki"), home().join(".scribe")]
+}
+
+/// Whether `path` is `dir` or inside it, by the names alone: `dir` at its
+/// start, ending at a separator (`~/.emaki-old` is not in `~/.emaki`).
+/// Asked of sessions as the home page is drawn and as the index is made,
+/// so it is a comparison of two strings, `dir` made once by the caller:
+/// `Path::starts_with` takes both apart into components first, at a
+/// hundred times the cost.
+pub fn is_within(path: &str, dir: &str) -> bool {
+    path.strip_prefix(dir).is_some_and(|rest| rest.is_empty() || rest.starts_with(std::path::is_separator))
 }
 
 /// A path recorded under a data directory from before the move, pointed at
@@ -522,6 +534,16 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn is_within_goes_by_whole_names() {
+        let dir = "/Users/jp/.emaki";
+        assert!(is_within("/Users/jp/.emaki", dir));
+        assert!(is_within("/Users/jp/.emaki/run/explain", dir));
+        assert!(!is_within("/Users/jp/.emaki-removed", dir));
+        assert!(!is_within("/Users/jp/.emak", dir));
+        assert!(!is_within("/Users/jp/Documents/x", dir));
     }
 
     #[test]

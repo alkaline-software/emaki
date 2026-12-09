@@ -167,16 +167,27 @@ impl SearchIndex {
 
     /// A session whose file moved is read again too: a move keeps its size
     /// and time, and the row would name where it was.
+    ///
+    /// Asked of every session at each sync, so the statement is kept
+    /// (`prepare_cached`) and the path compared where it stands.
     pub fn needs_reindex(&self, r: &SessionRef) -> bool {
-        let row: Option<(i64, f64, String)> = self
-            .conn
-            .query_row("SELECT size, mtime, path FROM sources WHERE key=?1", params![Self::key(r)], |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<String>>(2)?.unwrap_or_default())))
-            .optional()
-            .unwrap_or(None);
-        match row {
-            None => true,
-            Some((size, mtime, path)) => size as u64 != r.size || (mtime - r.mtime).abs() > 0.001 || path != r.path.to_string_lossy(),
-        }
+        let path = r.path.to_string_lossy();
+        self.conn
+            .prepare_cached("SELECT size, mtime, path FROM sources WHERE key=?1")
+            .and_then(|mut stmt| {
+                stmt.query_row(params![Self::key(r)], |row| {
+                    let (size, mtime): (i64, f64) = (row.get(0)?, row.get(1)?);
+                    let moved = match row.get_ref(2)? {
+                        rusqlite::types::ValueRef::Text(was) => was != path.as_bytes(),
+                        _ => !path.is_empty(),
+                    };
+                    Ok(size as u64 != r.size || (mtime - r.mtime).abs() > 0.001 || moved)
+                })
+                .optional()
+            })
+            .ok()
+            .flatten()
+            .unwrap_or(true)
     }
 
     /// When the session was last indexed, in seconds since the epoch.

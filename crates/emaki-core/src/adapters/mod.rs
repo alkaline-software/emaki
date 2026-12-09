@@ -138,7 +138,7 @@ pub fn index_all(min_size: u64, enabled: &[String]) -> Vec<SessionRef> {
     // Sessions that ran under our own directory (the explainer's) are not
     // conversations; the directory's old places count too.
     let own = paths::root().to_string_lossy().to_string();
-    let legacy = paths::legacy_roots();
+    let legacy: Vec<String> = paths::legacy_roots().iter().map(|old| old.to_string_lossy().to_string()).collect();
     let mut refs: Vec<SessionRef> = Vec::new();
     let mut seen: HashSet<(AgentId, String)> = HashSet::new();
     for adapter in all() {
@@ -163,7 +163,7 @@ pub fn index_all(min_size: u64, enabled: &[String]) -> Vec<SessionRef> {
                 continue;
             }
             let mut r = adapter.peek(&path);
-            if !r.cwd.is_empty() && (paths::is_explainer_cwd(&r.cwd, &own) || legacy.iter().any(|old| Path::new(&r.cwd).starts_with(old))) {
+            if !r.cwd.is_empty() && (paths::is_explainer_cwd(&r.cwd, &own) || legacy.iter().any(|old| paths::is_within(&r.cwd, old))) {
                 continue;
             }
             if seen.contains(&(r.agent, r.session_id.clone())) {

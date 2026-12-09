@@ -37,8 +37,11 @@ input=$(cat)
 # 1. The handoff, before anything that could fail.
 # The data folder is the one the app installed this script in
 # (<folder>/bin/statusline.sh): ~/.alkaline/emaki, or ~/.emaki while an
-# older Emaki beside it keeps the folder from moving.
-emaki_state="${EMAKI_HOME:-$(cd "$(dirname "$0")/.." 2>/dev/null && pwd)}/state"
+# older Emaki beside it keeps the folder from moving. Taken from the
+# script's own path with no program run for it: this runs at every
+# refresh of every session's line.
+case "$0" in */*) here="${0%/*}" ;; *) here=. ;; esac
+emaki_state="${EMAKI_HOME:-$here/..}/state"
 if [ -d "$emaki_state" ] && [ -n "$input" ]; then
   tmp="$emaki_state/rate_limits.json.tmp$$"
   if printf '%s' "$input" | jq -c '{rate_limits: (.rate_limits // {}), seen_at: now}' > "$tmp"; then

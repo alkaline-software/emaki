@@ -1258,9 +1258,9 @@ pub struct UpdateView {
     pub progress: Option<(u64, Option<u64>)>,
     pub installing: bool,
     pub install_error: String,
-    /// When the line beside "Updates" was first drawn, for the time it
-    /// stands (`UPDATE_NOTE_FOR`); none again at each new answer.
-    pub said: std::cell::Cell<Option<Instant>>,
+    /// Where the line beside "Updates" is in its time (`settings::Said`);
+    /// `New` again at each new answer.
+    pub said: std::cell::Cell<settings::Said>,
 }
 
 /// A tool body's scroll position and the wheel stroke in progress over it.
@@ -5915,7 +5915,7 @@ impl Workbench {
         match ev {
             UpdateEvent::Checking => {
                 self.update.checking = true;
-                self.update.said.set(None);
+                self.update.said.set(settings::Said::New);
             }
             UpdateEvent::UpToDate { latest } => {
                 self.update.checking = false;
@@ -5957,7 +5957,7 @@ impl Workbench {
         }
         // What the line beside "Updates" says changed: it stands its time
         // again from when it is drawn.
-        self.update.said.set(None);
+        self.update.said.set(settings::Said::New);
         cx.notify();
     }
 
@@ -12318,12 +12318,12 @@ impl Workbench {
     pub(crate) fn home_projects_on(&self, place: Option<&str>) -> Vec<String> {
         let mut out: Vec<String> = Vec::new();
         let own = emaki_core::paths::root().to_string_lossy().to_string();
-        let legacy = emaki_core::paths::legacy_roots();
+        let legacy: Vec<String> = emaki_core::paths::legacy_roots().iter().map(|old| old.to_string_lossy().to_string()).collect();
         for r in &self.refs {
             let folder = r.folder();
             // Taken off the list, until a session of it is newer than that.
             let gone = self.home_gone.get(folder).is_some_and(|at| r.active <= *at);
-            if gone || r.remote_id() != place || !self.folder_there(folder) || emaki_core::paths::is_temp_dir(folder) || folder.starts_with(&own) || legacy.iter().any(|old| std::path::Path::new(folder).starts_with(old)) || self.hidden.contains(&r.project()) {
+            if gone || r.remote_id() != place || !self.folder_there(folder) || emaki_core::paths::is_temp_dir(folder) || folder.starts_with(&own) || legacy.iter().any(|old| emaki_core::paths::is_within(folder, old)) || self.hidden.contains(&r.project()) {
                 continue;
             }
             if !out.iter().any(|c| c == folder) {
