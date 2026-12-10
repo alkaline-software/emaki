@@ -1809,13 +1809,16 @@ impl Workbench {
         let agent = self.settings_agent;
         // The same lists the pills under the composer open, since both
         // are whatever the agent offers: each agent's own three.
-        let (mode, model, effort) = if agent == AgentId::Codex {
-            let codex = self.new_options(AgentId::Codex);
-            let model = if self.codex_next[1].is_empty() { codex.models.first().map(|m| m.key.clone()).unwrap_or_default() } else { self.codex_next[1].clone() };
+        let (mode, model, effort) = if agent.wired() {
+            let picks = if agent == AgentId::Antigravity { [PickFor::AgyMode, PickFor::AgyModel, PickFor::AgyEffort] } else { [PickFor::CodexMode, PickFor::CodexModel, PickFor::CodexEffort] };
+            let ids = if agent == AgentId::Antigravity { ["agy-mode", "agy-model", "agy-effort"] } else { ["codex-mode", "codex-model", "codex-effort"] };
+            let options = self.new_options(agent);
+            let next = self.next_of(agent).clone();
+            let model = if next[1].is_empty() { options.models.first().map(|m| m.key.clone()).unwrap_or_default() } else { next[1].clone() };
             (
-                self.pick_field(PickFor::CodexMode, "codex-mode", "icons/shield.svg", PillText { tail: "", ..mode_pill(&codex, &self.codex_next[0], &theme) }, cx),
-                self.pick_field(PickFor::CodexModel, "codex-model", "icons/box.svg", PillText::plain(model_name(&codex, &model)), cx),
-                self.pick_field(PickFor::CodexEffort, "codex-effort", "icons/gauge.svg", PillText { tail: "", ..effort_pill(&codex, &model, &self.codex_next[2], &theme) }, cx),
+                self.pick_field(picks[0], ids[0], "icons/shield.svg", PillText { tail: "", ..mode_pill(&options, &next[0], &theme) }, cx),
+                self.pick_field(picks[1], ids[1], "icons/box.svg", PillText::plain(model_name(&options, &model)), cx),
+                self.pick_field(picks[2], ids[2], "icons/gauge.svg", PillText { tail: "", ..effort_pill(&options, &model, &next[2], &theme) }, cx),
             )
         } else {
             let options = self.new_options(AgentId::ClaudeCode);
@@ -2138,10 +2141,13 @@ impl Workbench {
                     let a = *a;
                     let name = a.display_name();
                     let signed = probe.as_ref().and_then(|p| p.account_signed_in(a));
-                    let can_sign = connected && !signing && signed == Some(false);
+                    // The Antigravity CLI is signed in at that computer's own
+                    // screen: its mark says how it stands, and offers nothing.
+                    let can_sign = connected && !signing && signed == Some(false) && a != Account::Agent(AgentId::Antigravity);
                     let tip: SharedString = match signed {
                         Some(true) => format!("{name} \u{b7} {}", t("Signed in")).into(),
                         Some(false) if can_sign => tf("Sign in to {agent}", &[("agent", &name)]).into(),
+                        Some(false) if a == Account::Agent(AgentId::Antigravity) => format!("{name} \u{b7} {}", t("Not signed in")).into(),
                         Some(false) if !connected => format!("{name} \u{b7} {} \u{b7} {}", t("Not signed in"), t("Connect to sign in")).into(),
                         Some(false) => format!("{name} \u{b7} {}", t("Not signed in")).into(),
                         None => name.into(),
@@ -2950,7 +2956,7 @@ impl Workbench {
         use emaki_core::remote::LinkState;
         let Some(d) = emaki_core::remote::find(id) else { return };
         let probe = self.remote_links.get(id).and_then(|s| s.probe.clone()).or_else(|| emaki_core::remote::probed(id));
-        if probe.and_then(|p| p.account_signed_in(agent)) != Some(false) {
+        if probe.and_then(|p| p.account_signed_in(agent)) != Some(false) || agent == Account::Agent(AgentId::Antigravity) {
             return;
         }
         let reaching = !d.off && self.remote_links.get(id).is_some_and(|s| matches!(s.state, LinkState::Connecting | LinkState::Connected | LinkState::Copying(..)));

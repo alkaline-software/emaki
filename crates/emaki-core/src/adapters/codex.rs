@@ -195,8 +195,60 @@ impl Adapter for CodexAdapter {
         if !name.is_empty() {
             s.title = name;
         }
+        // Each subagent's own rounds in its call, from its rollout, which
+        // Codex writes beside its parent's; its last words are its answer.
+        let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+        let mut agents = Vec::new();
+        for round in &mut s.rounds {
+            for item in &mut round.items {
+                let Item::Tool(c) = item else { continue };
+                let thread = c.input.get("thread_id").and_then(Value::as_str).unwrap_or("").to_string();
+                if c.name != "Agent" || thread.is_empty() {
+                    continue;
+                }
+                let sub = find_rollout(&dir, &self.roots, &thread).map(|child| build_codex(&read_all(&child), cwd_hint));
+                // A subagent runs beside its parent, which may go on or
+                // wait for it: background work until its own turn is over,
+                // as Claude Code's agents sent to the background are.
+                let over = sub.as_ref().is_some_and(|sub| sub.turn_open == Some(false));
+                agents.push(Shell {
+                    id: thread.clone(),
+                    agent: true,
+                    command: c.agent_name.clone(),
+                    description: c.subject.clone(),
+                    started: c.ts.clone(),
+                    ended: if over { sub.as_ref().map(|sub| sub.updated.clone()).unwrap_or_default() } else { String::new() },
+                    status: if over { "completed".into() } else { String::new() },
+                    ..Default::default()
+                });
+                let Some(sub) = sub else { continue };
+                // `spawn_agent`'s own output is only the task's name.
+                let said = sub.rounds.last().map(Round::reply_markdown).unwrap_or_default();
+                if !said.is_empty() {
+                    c.result_text = said;
+                }
+                c.subagent = sub.rounds;
+            }
+        }
+        s.shells = agents;
         s
     }
+}
+
+/// The rollout of thread `id`: in `dir` first, where a subagent's is
+/// beside its parent's, else anywhere under the roots.
+fn find_rollout(dir: &Path, roots: &[PathBuf], id: &str) -> Option<PathBuf> {
+    let named = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(&format!("-{id}.jsonl")));
+    if let Ok(rd) = fs::read_dir(dir) {
+        if let Some(p) = rd.filter_map(Result::ok).map(|e| e.path()).find(|p| named(p)) {
+            return Some(p);
+        }
+    }
+    let mut all = Vec::new();
+    for root in roots {
+        walk(root, &mut all);
+    }
+    all.into_iter().find(|p| named(p))
 }
 
 /// The name the person gave a thread, or nothing. Codex keeps names apart
@@ -233,6 +285,7 @@ static RE_WRAPPERS: LazyLock<Regex> = LazyLock::new(|| {
 
 /// A script's call of the shell tool, up to the end of its command, which
 /// the model writes as a JSON string.
+static RE_SCRIPT_WEB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"tools\.web__run\(\s*\{.*?\b(q|ref_id)"?\s*:\s*("(?:[^"\\]|\\.)*")"#).unwrap());
 static RE_SCRIPT_CMD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"tools\.exec_command\(\s*\{\s*"?cmd"?\s*:\s*("(?:[^"\\]|\\.)*")"#).unwrap());
 
 static RE_HUNK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^@@ -(\d+)(?:,\d+)? \+(\d+)").unwrap());
@@ -575,17 +628,27 @@ fn script_output(text: &str) -> String {
 fn script_call(id: &str, script: &str, ts: &str, cwd: &str) -> ToolCall {
     let mut input = Map::new();
     let command = RE_SCRIPT_CMD.captures(script).filter(|_| script.matches("tools.").count() == 1).and_then(|c| serde_json::from_str::<String>(&c[1]).ok()).filter(|c| !c.trim().is_empty());
-    let (name, subject) = match command {
-        Some(command) => {
+    // A web search run from a script (`tools.web__run({search_query:
+    // [{q: …}]})`) is a search, under its first query, and a page it
+    // opens (`open: [{ref_id: …}]`) a fetch.
+    let web = (script.matches("tools.").count() == 1).then(|| RE_SCRIPT_WEB.captures(script)).flatten();
+    let (name, subject, kind) = match (command, web) {
+        (Some(command), _) => {
             input.insert("command".into(), command.into());
-            ("Bash", tool_subject("Bash", &input, cwd))
+            ("Bash", tool_subject("Bash", &input, cwd), ToolKind::Bash)
         }
-        None => {
+        (None, Some(w)) => {
+            let said: String = serde_json::from_str(&w[2]).unwrap_or_else(|_| w[2].trim_matches('"').to_string());
+            let (name, key) = if &w[1] == "q" { ("WebSearch", "query") } else { ("WebFetch", "url") };
+            input.insert(key.into(), said.into());
+            (name, tool_subject(name, &input, cwd), ToolKind::Web)
+        }
+        (None, None) => {
             input.insert("command".into(), script.into());
-            ("exec", one_line(script.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("//")).unwrap_or(""), 110))
+            ("exec", one_line(script.lines().map(str::trim).find(|l| !l.is_empty() && !l.starts_with("//")).unwrap_or(""), 110), ToolKind::Bash)
         }
     };
-    ToolCall { ts: ts.into(), id: id.into(), name: name.into(), tool_kind: ToolKind::Bash, subject, input, ..Default::default() }
+    ToolCall { ts: ts.into(), id: id.into(), name: name.into(), tool_kind: kind, subject, input, ..Default::default() }
 }
 
 /// A shell tool's result where it is JSON around the output
@@ -915,7 +978,9 @@ impl Builder {
     /// call before it when that is the code-mode wrapper, which can run
     /// anything, or a call of its own family.
     fn tool_item(&mut self, call: ToolCall) {
-        if let Some((open, kind)) = &self.open_call {
+        // An item under the call that started it, never the call itself:
+        // a subagent's item has its `spawn_agent` call's id.
+        if let Some((open, kind)) = self.open_call.as_ref().filter(|(open, _)| *open != call.id) {
             if self.scripts.contains(open) || *kind == call.tool_kind || (*kind == ToolKind::Edit && call.tool_kind == ToolKind::Write) {
                 let inner = self.inner.entry(open.clone()).or_default();
                 if !inner.contains(&call.id) {
@@ -1197,6 +1262,26 @@ impl Builder {
                 let review = str_of(item, "review").trim();
                 if !review.is_empty() {
                     self.push(Item::Text { uuid: id.into(), ts: ts.into(), md: review.into() });
+                }
+            }
+            // A subagent started (`spawn_agent`): Claude Code's Agent
+            // call, its own rounds read from its rollout when the session
+            // is loaded (`CodexAdapter::load_path`).
+            "subagentactivity" => {
+                if str_of(item, "kind") == "started" {
+                    let path = str_of(item, "agent_path");
+                    let name = crate::options::humanize(path.rsplit('/').next().unwrap_or(path));
+                    let mut input = Map::new();
+                    input.insert("description".into(), name.clone().into());
+                    input.insert("thread_id".into(), str_of(item, "agent_thread_id").into());
+                    let call = ToolCall { ts: ts.into(), id: id.into(), name: "Agent".into(), tool_kind: ToolKind::Task, subject: one_line(&name, 110), agent_name: name, input, status: CallStatus::Ok, ..Default::default() };
+                    self.tool_item(call);
+                }
+            }
+            // Waiting on a subagent says nothing its card does not.
+            "collabagenttoolcall" if str_of(item, "tool") == "wait" => {
+                if let Some(rnd) = self.rounds.last_mut() {
+                    rnd.items.retain(|i| !matches!(i, Item::Tool(c) if !id.is_empty() && c.id == id));
                 }
             }
             other => {

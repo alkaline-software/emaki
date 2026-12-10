@@ -178,8 +178,8 @@ pub fn row_plate(radius: f32, joined: (bool, bool)) -> gpui::Div {
 }
 
 /// The colors of the agents' own marks, their makers': Claude's
-/// terracotta and Codex's green, whatever accent the window wears. Not
-/// accents: no window wears them.
+/// terracotta, Codex's green and Google's blue for the Antigravity CLI,
+/// whatever accent the window wears. Not accents: no window wears them.
 pub fn agent_hex(agent: emaki_core::model::AgentId, dark: bool) -> &'static str {
     match agent {
         emaki_core::model::AgentId::ClaudeCode => "#D97757",
@@ -188,6 +188,14 @@ pub fn agent_hex(agent: emaki_core::model::AgentId, dark: bool) -> &'static str 
                 "#79B487"
             } else {
                 "#5F9E6E"
+            }
+        }
+        // Google's blue, in its own shades for a light and a dark page.
+        emaki_core::model::AgentId::Antigravity => {
+            if dark {
+                "#8AB4F8"
+            } else {
+                "#1A73E8"
             }
         }
     }

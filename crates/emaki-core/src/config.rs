@@ -341,8 +341,9 @@ impl Explain {
     pub fn chosen(&self, agent: crate::model::AgentId) -> &str {
         match agent {
             crate::model::AgentId::Codex => self.codex_model.as_str(),
-            _ if self.model == FAST_CLAUDE => "",
-            _ => self.model.as_str(),
+            crate::model::AgentId::Antigravity => "",
+            crate::model::AgentId::ClaudeCode if self.model == FAST_CLAUDE => "",
+            crate::model::AgentId::ClaudeCode => self.model.as_str(),
         }
     }
 

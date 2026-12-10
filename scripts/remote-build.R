@@ -2,7 +2,7 @@
 # From a session on a remote computer (Connected Devices): build the dev
 # build here, where the computing power is, and relaunch it on the
 # person's computer, keeping their checkout of this repository in step
-# with this one (AGENTS.md, Running it). Nothing is compiled there: the
+# with this one (docs/running.md). Nothing is compiled there: the
 # person's computer may be a small one.
 #
 #   Rscript scripts/remote-build.R            send the changes there, build here, send the app, relaunch there

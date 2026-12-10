@@ -68,6 +68,9 @@ pub struct Limits {
     /// Whether Codex's plan allows ordinary usage now, as its app server
     /// last said (`ordinaryUsageAllowed`); none until it has.
     pub codex_ordinary: Option<bool>,
+    /// The Antigravity CLI's limits, a bucket a group of models (Gemini's,
+    /// and Claude's and GPT's), as `agy usage` last said them.
+    pub antigravity_limits: Vec<crate::model::UsageBucket>,
 }
 
 /// What the status line was last handed about one session:
@@ -199,6 +202,17 @@ impl Limits {
             }
         }
         learned
+    }
+
+    /// What `agy usage` said of the account's limits: all of them at
+    /// once, so the list is taken whole. Returns whether it changed.
+    pub fn absorb_antigravity(&mut self, buckets: &[crate::model::UsageBucket]) -> bool {
+        let same = self.antigravity_limits.len() == buckets.len() && self.antigravity_limits.iter().zip(buckets).all(|(a, b)| a.id == b.id && a.windows == b.windows);
+        if same || buckets.is_empty() {
+            return false;
+        }
+        self.antigravity_limits = buckets.to_vec();
+        true
     }
 
     /// Where the terminal's status line leaves the windows it was handed:

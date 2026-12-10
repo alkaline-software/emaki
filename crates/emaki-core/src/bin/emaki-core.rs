@@ -238,6 +238,17 @@ fn main() {
                 println!("{} no longer published{}", stale.len(), stale.iter().map(|c| format!("\n  {c}")).collect::<String>());
                 return;
             }
+            // `emaki-core agents --updates`: the newest release of each
+            // agent that does not update itself, and its update command.
+            if args.get(1).is_some_and(|a| a == "--updates") {
+                for (id, f) in emaki_core::agents::detect_all() {
+                    let Some(a) = emaki_core::agents::by_id(&id) else { continue };
+                    let Some(latest) = emaki_core::agents::latest_version(a) else { continue };
+                    let command = f.path.as_deref().and_then(|p| emaki_core::agents::update_command(a, p)).unwrap_or("");
+                    println!("{id:<12} {} -> {latest}{}  {command}", f.version, if emaki_core::agents::newer(&latest, &f.version) { " (newer)" } else { "" });
+                }
+                return;
+            }
             for (id, f) in emaki_core::agents::detect_all() {
                 match &f.path {
                     Some(p) => println!("{id:<14} {:<10} {}  {}", if f.version.is_empty() { "?" } else { f.version.as_str() }, if f.signed { "signed in" } else { "no sign-in seen" }, p.display()),
@@ -369,6 +380,46 @@ fn main() {
                 Ok(latest) => println!("{current} is the newest release (GitHub has {latest})"),
                 Err(e) => println!("could not check: {e}"),
             }
+        }
+        "tty" => {
+            // emaki-core tty <cwd> [--step <secs>:<keys>]... -- <argv>... :
+            // any program on a pty with no window; each step waits that
+            // long after the one before, sends its keys (\r, \t, \e, \Z
+            // for ⇧Tab, \C for Ctrl+C) and prints the screen. A probe of
+            // an agent's own terminal.
+            let cwd = args.get(1).expect("tty <cwd> [--step <secs>:<keys>]... -- <argv>...").clone();
+            let mut steps: Vec<(f64, String)> = Vec::new();
+            let mut it = args[2..].iter();
+            let mut argv: Vec<String> = Vec::new();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--step" => {
+                        let s = it.next().cloned().unwrap_or_default();
+                        let (secs, keys) = s.split_once(':').unwrap_or((&s, ""));
+                        steps.push((secs.parse().unwrap_or(1.0), keys.replace("\\r", "\r").replace("\\t", "\t").replace("\\Z", "\x1b[Z").replace("\\C", "\x03").replace("\\e", "\x1b").replace("\\n", "\n")));
+                    }
+                    "--" => {
+                        argv = it.by_ref().cloned().collect();
+                    }
+                    _ => {}
+                }
+            }
+            let pty = emaki_core::pty::Pty::spawn(&argv, &cwd, std::sync::Arc::new(|| {})).expect("spawn");
+            for (i, (secs, keys)) in steps.iter().enumerate() {
+                std::thread::sleep(std::time::Duration::from_secs_f64(*secs));
+                if !keys.is_empty() {
+                    pty.write(keys.as_bytes());
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                }
+                println!("===== step {i} after {secs}s keys {:?} alive {}", keys, pty.alive());
+                let screen = if std::env::var_os("EMAKI_TTY_STYLED").is_some() { pty.styled() } else { pty.text() };
+                for line in screen.lines() {
+                    if !line.trim().is_empty() {
+                        println!("{line}");
+                    }
+                }
+            }
+            pty.kill();
         }
         "pty" => {
             // emaki-core pty <cwd> [--resume <id>] [--secs <n>] [--keys <text>]... :
@@ -547,7 +598,7 @@ fn main() {
                 }
             }
         }
-        "codex" => {
+        "codex" | "agy" => {
             // emaki-core codex options [cwd]: what a Codex session can be
             // set to and the commands it takes; no model call.
             // emaki-core codex drive <cwd> [--resume <id>] [--mode <m>]
@@ -555,11 +606,21 @@ fn main() {
             // one turn through the app server (a real model call),
             // printing each event; leave is given, or with --deny refused,
             // and a question is answered with its first option.
+            // `agy` in place of `codex` does the same with the Antigravity
+            // CLI, whose leave is refused unless `--allow` says to give
+            // it; `agy usage` prints the account's limits.
             use emaki_core::driver::Event;
+            let agy = args[0] == "agy";
+            let agent = if agy { emaki_core::model::AgentId::Antigravity } else { emaki_core::model::AgentId::Codex };
             match args.get(1).map(String::as_str) {
+                Some("usage") if agy => match emaki_core::antigravity::usage() {
+                    Ok(buckets) => println!("{}", serde_json::to_string_pretty(&buckets).unwrap()),
+                    Err(e) => println!("error: {e}"),
+                },
                 Some("options") => {
                     let cwd = args.get(2).cloned().unwrap_or_default();
-                    match emaki_core::codex::catalog(&cwd) {
+                    let catalog = if agy { emaki_core::antigravity::catalog(&cwd) } else { emaki_core::codex::catalog(&cwd) };
+                    match catalog {
                         Ok(c) => {
                             println!("{}", serde_json::to_string_pretty(&c.options).unwrap());
                             for cmd in c.commands.iter().take(12) {
@@ -579,13 +640,18 @@ fn main() {
                         (i < rest.len()).then(|| rest.remove(i))
                     };
                     let (resume, mode, model, effort, stop) = (take("--resume"), take("--mode"), take("--model"), take("--effort"), take("--stop"));
+                    // `--then <secs>:<message>`: a second message that many
+                    // seconds in, sent as the window sends one mid-turn.
+                    let mut then: Option<(std::time::Instant, String)> = take("--then").and_then(|t| t.split_once(':').and_then(|(secs, msg)| Some((std::time::Instant::now() + std::time::Duration::from_secs(secs.parse().ok()?), msg.to_string()))));
                     // A picture goes as the window sends one: base64 in a block.
                     let images: Vec<serde_json::Value> = take("--image").and_then(|p| emaki_core::driver::image_block(std::path::Path::new(&p), "image/png")).into_iter().collect();
                     let deny = rest.iter().position(|a| a == "--deny").map(|i| rest.remove(i)).is_some();
+                    let allow = rest.iter().position(|a| a == "--allow").map(|i| rest.remove(i)).is_some();
+                    let deny = deny || (agy && !allow);
                     let text = rest.join(" ");
                     let (tx, rx) = std::sync::mpsc::channel();
                     let started = std::time::Instant::now();
-                    let d = match emaki_core::driver::start(emaki_core::model::AgentId::Codex, resume.as_deref().unwrap_or(""), &cwd, resume.is_some(), mode.as_deref().unwrap_or(""), model.as_deref().unwrap_or(""), tx) {
+                    let d = match emaki_core::driver::start(agent, resume.as_deref().unwrap_or(""), &cwd, resume.is_some(), mode.as_deref().unwrap_or(""), model.as_deref().unwrap_or(""), tx) {
                         Ok(d) => d,
                         Err(e) => {
                             println!("could not start: {e}");
@@ -600,11 +666,17 @@ fn main() {
                     println!("send: {:?}", d.send(&text, images).map_err(|e| e.0));
                     let stop_at = stop.and_then(|s| s.parse::<u64>().ok()).map(|s| std::time::Instant::now() + std::time::Duration::from_secs(s));
                     let mut plans = 0;
+                    let mut stopped = false;
                     loop {
-                        if stop_at.is_some_and(|at| std::time::Instant::now() > at) {
-                            println!("interrupt: {:?}", d.interrupt().map_err(|e| e.0));
+                        if !stopped && stop_at.is_some_and(|at| std::time::Instant::now() > at) {
+                            stopped = true;
+                            println!("{:.0}s interrupt: {:?} state={:?} queued={:?}", started.elapsed().as_secs_f64(), d.interrupt().map_err(|e| e.0), d.state(), d.queued());
                         }
-                        match rx.recv_timeout(std::time::Duration::from_secs(if stop_at.is_some() { 1 } else { 240 })) {
+                        if then.as_ref().is_some_and(|(at, _)| std::time::Instant::now() > *at) {
+                            let (_, msg) = then.take().unwrap();
+                            println!("{:.0}s then: {:?} state={:?}", started.elapsed().as_secs_f64(), d.send(&msg, Vec::new()).map_err(|e| e.0), d.state());
+                        }
+                        match rx.recv_timeout(std::time::Duration::from_secs(if stop_at.is_some() || then.is_some() { 1 } else { 240 })) {
                             Ok(Event::Permission(p)) => {
                                 println!("asks: {} {}", p.tool_name, serde_json::to_string(&p.input).unwrap().chars().take(600).collect::<String>());
                                 if p.is_question() {
@@ -624,7 +696,7 @@ fn main() {
                                 }
                             }
                             Ok(Event::Result(r)) => {
-                                println!("result: {} error={} {}ms queued={} state={:?} mode={}", r.subtype, r.is_error, r.duration_ms, r.queued, d.state(), d.mode());
+                                println!("{:.0}s result: {} error={} {}ms queued={} state={:?} mode={}", started.elapsed().as_secs_f64(), r.subtype, r.is_error, r.duration_ms, r.queued, d.state(), d.mode());
                                 // A plan's go-ahead starts one more turn.
                                 std::thread::sleep(std::time::Duration::from_millis(300));
                                 if d.state() != emaki_core::driver::State::Running && d.pending_permissions().is_empty() && plans != 1 {
@@ -638,7 +710,7 @@ fn main() {
                             }
                             Ok(Event::Init(c)) => println!("now: mode={} model={}", c.mode, c.model),
                             Ok(other) => println!("event: {other:?}"),
-                            Err(_) if stop_at.is_some() => {}
+                            Err(_) if stop_at.is_some() || then.is_some() => {}
                             Err(_) => {
                                 println!("timeout");
                                 break;
@@ -649,7 +721,7 @@ fn main() {
                     d.stop();
                     println!("session {id}");
                 }
-                _ => eprintln!("usage: emaki-core codex options [cwd] | codex drive <cwd> [--resume <id>] [--mode <m>] [--model <m>] [--effort <e>] [--deny] [--stop <secs>] <message>"),
+                _ => eprintln!("usage: emaki-core codex options [cwd] | codex drive <cwd> [--resume <id>] [--mode <m>] [--model <m>] [--effort <e>] [--deny] [--stop <secs>] <message> | agy options [cwd] | agy usage | agy drive <cwd> [--resume <id>] [--mode <m>] [--model <m>] [--effort <e>] [--allow] [--stop <secs>] <message>"),
             }
         }
         _ => {

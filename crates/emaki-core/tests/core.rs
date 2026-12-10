@@ -27,6 +27,7 @@ fn isolated() -> (Home, std::sync::MutexGuard<'static, ()>) {
     std::env::set_var("EMAKI_HOME", dir.path().join("emaki"));
     std::env::set_var("CLAUDE_CONFIG_DIR", dir.path().join("claude"));
     std::env::set_var("CODEX_HOME", dir.path().join("codex"));
+    std::env::set_var("ANTIGRAVITY_CLI_HOME", dir.path().join("antigravity-cli"));
     (Home { _dir: dir }, guard)
 }
 
@@ -755,6 +756,19 @@ fn dialog_on_screen_is_the_question_and_its_choices() {
     let d = dialog_on_screen(&screen).unwrap();
     assert_eq!(d.body, vec!["Review your answers", "Which fruit?", "→ Banana", "Ready to submit your answers?"]);
     assert_eq!(d.options.len(), 2);
+    // The tabs and the review as 2.1.345 draws them: "Ask" a word of the
+    // row's own, a tick after a tab answered, the one showing reversed;
+    // each answer "Fruit:  Apple" under no heading.
+    let screen = format!("{rule}\n  \x1b[1mAsk\x1b[0m  Fruit ✔  \x1b[1m\x1b[7m Color \x1b[0m  Submit\n  Which color do you prefer?\n  ❯ 1. Red\n       Red\n    2. Blue\n       Blue\n    3. Type something else\n  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel\n");
+    let d = dialog_on_screen(&screen).unwrap();
+    assert_eq!(d.tabs, vec![("Fruit".to_string(), true), ("Color".to_string(), false), ("Submit".to_string(), false)]);
+    assert_eq!(d.current, Some(1));
+    assert_eq!(d.body, vec!["Which color do you prefer?"]);
+    let screen = format!("{rule}\n  \x1b[1mAsk\x1b[0m  Fruit ✔   Color ✔  \x1b[1m\x1b[7m Submit \x1b[0m\n  \x1b[1mFruit:\x1b[0m  Apple\n  \x1b[1mColor:\x1b[0m  Red\n  ❯ 1. Submit answers\n    2. Cancel\n  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel\n");
+    let d = dialog_on_screen(&screen).unwrap();
+    assert_eq!(d.current, Some(2));
+    assert_eq!(d.body, vec!["Review your answers", "Fruit", "→ Apple", "Color", "→ Red"]);
+    assert_eq!(d.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), vec!["Submit answers", "Cancel"]);
     let screen = format!("⏺ earlier\n{rule}\n❯ old\n{rule}\n Bash command\n{}\n │ touch x\n{}\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /tmp/a\n      from this project\n   3. No\n Esc to cancel · Tab to amend\n", "╌".repeat(40), "╌".repeat(40));
     let d = dialog_on_screen(&screen).unwrap();
     assert_eq!(d.body, vec!["Bash command", "touch x", "Do you want to proceed?"]);
@@ -5758,4 +5772,194 @@ fn projects_of_one_name_are_told_apart_by_their_folders() {
     assert_eq!(distinct_names(&["/x/apple", "/y/apple", "/x/apple/apple", "/y/apple/apple"]), ["x/apple", "y/apple", "x/apple/apple", "y/apple/apple"]);
     // A remote's folder by its path there.
     assert_eq!(distinct_names(&["ssh://mini/fruit/apple", "ssh://mini/fav/apple"]), ["fruit/apple", "fav/apple"]);
+}
+
+// The Antigravity CLI: rows as its 1.5.28 writes them in
+// `transcript_full.jsonl`, and the summaries database beside it.
+
+fn agy_rows() -> Vec<Value> {
+    vec![
+        json!({"step_index": 0, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-10T08:31:23Z",
+            "content": "<USER_REQUEST>\nRead notes.md, then run ls -la\n</USER_REQUEST>\n<ADDITIONAL_METADATA>\nThe current local time is: 2026-12-10T19:31:23+11:00.\n</ADDITIONAL_METADATA>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from None to Gemini 4 Neon (High). No need to comment on this change.\n</USER_SETTINGS_CHANGE>"}),
+        json!({"step_index": 1, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-10T08:31:23Z", "model": "gemini-4-neon-high",
+            "input_tokens": 9222, "cache_read_tokens": 100, "output_tokens": 382, "thinking": "Read it first.\n\n",
+            "tool_calls": [{"name": "read_file", "args": {"Path": "/w/notes.md"}}, {"name": "run_command", "args": {"CommandLine": "ls -la", "toolSummary": "List directory contents"}}]}),
+        json!({"step_index": 2, "source": "MODEL", "type": "GENERIC", "status": "DONE", "created_at": "2026-12-10T08:31:29Z",
+            "content": "Created At: 2026-12-10T19:31:29+11:00\nCompleted At: 2026-12-10T19:31:30+11:00\nShowing lines 1-2 of 2\n1: line one\n2: line two"}),
+        json!({"step_index": 3, "source": "MODEL", "type": "GENERIC", "status": "ERROR", "error": "user denied permission to run command: ls -la", "created_at": "2026-12-10T08:31:29Z",
+            "content": "Created At: 2026-12-10T19:31:29+11:00\nCompleted At: 2026-12-10T19:31:29+11:00\nEncountered error in step execution: user denied permission to run command: ls -la"}),
+        json!({"step_index": 4, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-10T08:31:31Z", "model": "gemini-4-neon-high",
+            "input_tokens": 2353, "cache_read_tokens": 7026, "output_tokens": 60, "content": "The first line is `line one`."}),
+        json!({"step_index": 5, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": "2026-12-10T08:40:00Z",
+            "content": "<USER_REQUEST>\nNow edit it\n</USER_REQUEST>\n<USER_SETTINGS_CHANGE>\nThe user changed setting `Model Selection` from Gemini 4 Neon (High) to Gemini 4 Carbon (Medium). No need to comment.\n</USER_SETTINGS_CHANGE>"}),
+        json!({"step_index": 6, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": "2026-12-10T08:40:01Z", "model": "gemini-4-carbon-medium",
+            "input_tokens": 100, "cache_read_tokens": 0, "output_tokens": 10,
+            "tool_calls": [{"name": "replace_file_content", "args": {"TargetFile": "/w/notes.md", "TargetContent": "line two", "ReplacementContent": "line 2"}},
+                           {"name": "write_to_file", "args": {"TargetFile": "/w/hello.py", "CodeContent": "print('hi')\n"}}]}),
+    ]
+}
+
+#[test]
+fn an_antigravity_transcript_is_rounds_of_the_calls_the_window_draws() {
+    use emaki_core::adapters::antigravity::build_antigravity;
+    let s = build_antigravity(&agy_rows(), "/w");
+    assert_eq!(s.agent, AgentId::Antigravity);
+    assert_eq!(s.rounds.len(), 2);
+    let first = &s.rounds[0];
+    // What the CLI put around the prompt is not the prompt.
+    assert_eq!(first.prompt, "Read notes.md, then run ls -la");
+    let calls: Vec<&emaki_core::model::ToolCall> = first.tool_calls().collect();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].name, "Read");
+    assert_eq!(calls[0].status, CallStatus::Ok);
+    assert!(calls[0].result_text.starts_with("Showing lines 1-2"), "the time lines are dropped: {:?}", calls[0].result_text);
+    assert_eq!(calls[0].duration_ms, 1000);
+    assert_eq!(calls[1].name, "Bash");
+    assert_eq!(calls[1].subject, "ls -la");
+    assert_eq!(calls[1].status, CallStatus::Error);
+    assert!(calls[1].result_text.contains("denied"));
+    assert!(matches!(first.items.first(), Some(Item::Thinking { .. })));
+    assert_eq!(first.reply_markdown(), "The first line is `line one`.");
+    // The model changed before the second prompt: said at the first
+    // round's foot, the first choice not at all.
+    assert!(matches!(first.items.last(), Some(Item::Notice { variant: emaki_core::model::NoticeVariant::Model, text, .. }) if text == "Gemini 4 Carbon (Medium)"));
+    let second: Vec<&emaki_core::model::ToolCall> = s.rounds[1].tool_calls().collect();
+    assert_eq!(second[0].name, "Edit");
+    assert_eq!((second[0].old_string.as_str(), second[0].new_string.as_str()), ("line two", "line 2"));
+    assert_eq!(second[1].name, "Write");
+    assert_eq!(second[1].file_path, "/w/hello.py");
+    // Calls with no result yet are running.
+    assert_eq!(second[0].status, CallStatus::Pending);
+    assert_eq!(s.context_tokens, 100);
+    assert_eq!(s.usage.output_tokens, 452);
+}
+
+#[test]
+fn antigravity_conversations_are_listed_with_their_folder_and_title() {
+    let _h = isolated();
+    let home = PathBuf::from(std::env::var("ANTIGRAVITY_CLI_HOME").unwrap());
+    let id = "d87a83ce-ebfa-4b4d-b9de-8eccec252378";
+    let logs = home.join("brain").join(id).join(".system_generated").join("logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    let text: String = agy_rows().iter().map(|r| format!("{r}\n")).collect();
+    std::fs::write(logs.join("transcript_full.jsonl"), text).unwrap();
+    // A conversation made and never spoken in has no transcript.
+    std::fs::create_dir_all(home.join("brain").join("2565d493-e1ba-46d4-8066-ef7a0273da8f")).unwrap();
+    let db = rusqlite::Connection::open(home.join("conversation_summaries.db")).unwrap();
+    db.execute_batch("create table conversation_summaries (conversation_id text, title text not null default '', workspace_uris text not null, status text not null default '', parent_conversation_id text not null default '', primary key (conversation_id));").unwrap();
+    db.execute("insert into conversation_summaries values (?1, 'Read Notes File', '[\"file:///w/my%20project\"]', 'CASCADE_RUN_STATUS_IDLE', '')", [id]).unwrap();
+    drop(db);
+    let adapter = emaki_core::adapters::antigravity::AntigravityAdapter::new();
+    use emaki_core::adapters::Adapter;
+    let refs = adapter.list(0);
+    assert_eq!(refs.len(), 1);
+    let r = &refs[0];
+    assert_eq!(r.session_id, id);
+    assert_eq!(r.cwd, "/w/my project");
+    assert_eq!(r.title, "Read Notes File");
+    assert!(adapter.owns(&r.path));
+    assert_eq!(emaki_core::adapters::agent_for_path(&r.path), AgentId::Antigravity);
+    let s = adapter.load(r);
+    assert_eq!(s.title, "Read Notes File");
+    assert_eq!(s.turn_open, Some(false));
+    assert_eq!(s.rounds.len(), 2);
+}
+
+#[test]
+fn antigravity_tasks_subagents_questions_plans_and_stops_read_as_claude_codes() {
+    use emaki_core::adapters::antigravity::build_antigravity;
+    use emaki_core::model::{NoticeVariant, ToolKind};
+    let t = |n: u32| format!("2026-12-10T10:{:02}:00Z", 30 + n);
+    let res = |n: u32, body: &str| json!({"step_index": n, "source": "MODEL", "type": "GENERIC", "status": "DONE", "created_at": t(n), "content": format!("Created At: 2026-12-10T21:30:00+11:00\nCompleted At: 2026-12-10T21:30:01+11:00\n{body}")});
+    let plan = |n: u32, calls: Value, said: &str| json!({"step_index": n, "source": "MODEL", "type": "PLANNER_RESPONSE", "status": "DONE", "created_at": t(n), "model": "gemini-4-neon-high", "content": said, "tool_calls": calls});
+    let user = |n: u32, words: &str| json!({"step_index": n, "source": "USER_EXPLICIT", "type": "USER_INPUT", "status": "DONE", "created_at": t(n), "content": format!("<USER_REQUEST>\n{words}\n</USER_REQUEST>")});
+    let system = |n: u32, sender: &str, said: &str| json!({"step_index": n, "source": "SYSTEM", "type": "SYSTEM_MESSAGE", "status": "DONE", "created_at": t(n), "content": format!("The following is a <SYSTEM_MESSAGE> not actually sent by the user.\n\n<SYSTEM_MESSAGE>\n[Message] timestamp=x sender={sender} priority=MESSAGE_PRIORITY_HIGH content={said}\n</SYSTEM_MESSAGE>")});
+    let rows = vec![
+        user(0, "do it all"),
+        plan(1, json!([{"name": "update_steps", "args": {"steps": [{"status": "done", "title": "List"}, {"status": "in_progress", "title": "Edit"}]}},
+                       {"name": "write_file", "args": {"Path": "/w/todo.md", "Content": "a\n", "Overwrite": true}},
+                       {"name": "edit_file", "args": {"Path": "/w/c.txt", "Edits": [{"Target": "name=old", "Replacement": "name=new"}, {"Target": "port=1", "Replacement": "port=2"}]}},
+                       {"name": "run_command", "args": {"CommandLine": "echo hi && false", "toolSummary": "fail"}}]), ""),
+        res(2, "OK"),
+        res(3, "Created file."),
+        res(4, "Applied 2 edits (2 replacements) in /w/c.txt (+2/-2 lines)."),
+        res(5, "Command exited with code 1.\n\nCommand output:\nhi\r\n"),
+        plan(6, json!([{"name": "run_command", "args": {"CommandLine": "sleep 20 && echo done", "toolSummary": "wait"}}]), ""),
+        json!({"step_index": 7, "source": "MODEL", "type": "GENERIC", "status": "RUNNING", "created_at": t(7), "content": "Created At: x\nTool is running as a background task with task id: c1/task-7\nTask Description: sleep 20 && echo done\nTask logs are available at: file:///h/tasks/task-7.log"}),
+        plan(8, json!([{"name": "invoke_subagent", "args": {"Prompt": "Count the lines", "Role": "Line Counter", "TypeName": "research"}}]), ""),
+        res(9, "Created the following subagent:\n{\n  \"conversationId\":  \"8a92af3b-efb2-4f85-8980-ea64e2c59382\",\n  \"workspaceUris\":  []\n}"),
+        system(10, "c1/task-7", "Task id \"c1/task-7\" finished with result:\nDuration: 20s\nCommand exited with code 0.\n\nCommand output:\ndone"),
+        system(11, "8a92af3b-efb2-4f85-8980-ea64e2c59382", "notes.md has 3 lines."),
+        plan(12, json!([{"name": "ask_question", "args": {"questions": [{"question": "Red or blue?", "options": ["Red", "Blue"], "is_multi_select": false}]}}]), ""),
+        res(13, "A1: Red"),
+        user(14, "/compact"),
+        json!({"step_index": 15, "source": "SYSTEM", "type": "CHECKPOINT", "status": "DONE", "created_at": t(15), "output_tokens": 1658, "content": "# Resuming from a compaction"}),
+        user(16, "/plan Plan a README"),
+        plan(17, json!([{"name": "write_file", "args": {"Path": "/h/implementation_plan.md", "Content": "# Add README", "ArtifactMetadata": {"RequestFeedback": true}}},
+                        {"name": "run_command", "args": {"CommandLine": "ls"}}, {"name": "read_file", "args": {"Path": "/w/a"}}]), ""),
+        res(18, "Created file."),
+        json!({"step_index": 19, "source": "MODEL", "type": "GENERIC", "status": "ERROR", "error": "user denied permission to run command: ls", "created_at": t(19), "content": "Created At: x\nCompleted At: x\nEncountered error"}),
+        json!({"step_index": 20, "source": "MODEL", "type": "GENERIC", "status": "CANCELED", "created_at": t(20), "content": "Created At: x\nCompleted At: x\nStep was canceled"}),
+        user(21, "run sleep 40"),
+        plan(22, json!([{"name": "run_command", "args": {"CommandLine": "sleep 40"}}]), ""),
+        json!({"step_index": 23, "source": "MODEL", "type": "GENERIC", "status": "CANCELED", "created_at": t(23), "content": "Created At: x\nCompleted At: x\nStep was canceled"}),
+    ];
+    let s = build_antigravity(&rows, "/w");
+    let calls: Vec<&emaki_core::model::ToolCall> = s.rounds[0].tool_calls().collect();
+    let names: Vec<&str> = calls.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["TodoWrite", "Write", "MultiEdit", "Bash", "Bash", "Agent", "AskUserQuestion"]);
+    assert_eq!(calls[0].input["todos"][0]["status"], "completed");
+    assert_eq!(calls[1].file_path, "/w/todo.md");
+    assert_eq!(calls[2].patch.len(), 2, "a hunk a replacement");
+    assert_eq!((calls[3].status, calls[3].stdout.as_str()), (CallStatus::Error, "hi"));
+    assert!(calls[3].result_text.starts_with("Exit code 1"));
+    // The background task, over when the CLI said it finished.
+    let task = s.shells.iter().find(|sh| sh.id == "c1/task-7").expect("a background task");
+    assert_eq!((task.command.as_str(), task.status.as_str(), task.output_path.as_str()), ("sleep 20 && echo done", "completed", "/h/tasks/task-7.log"));
+    // The subagent: its report is its call's answer, and it is a task
+    // that ended when it reported.
+    assert_eq!(calls[5].result_text, "notes.md has 3 lines.");
+    assert_eq!(calls[5].agent_name, "Line Counter");
+    assert!(s.shells.iter().any(|sh| sh.agent && sh.ended == t(11)));
+    assert_eq!(calls[6].answers, vec![("Red or blue?".to_string(), "Red".to_string())]);
+    // A slash command is its own round; a compaction its notice.
+    assert_eq!((s.rounds[1].prompt.as_str(), s.rounds[1].source), ("/compact", Source::Command));
+    assert!(matches!(s.rounds[1].items.last(), Some(Item::Notice { variant: NoticeVariant::Compact, .. })));
+    assert_eq!(s.context_tokens, 1658);
+    // Plan mode: the words as typed, the plan waiting, and the calls a
+    // refusal took down not a stop.
+    let r = &s.rounds[2];
+    assert_eq!(r.prompt, "Plan a README");
+    let c: Vec<&emaki_core::model::ToolCall> = r.tool_calls().collect();
+    assert_eq!((c[0].tool_kind, c[0].status), (ToolKind::Plan, CallStatus::Ok), "the next prompt settles it");
+    assert_eq!(c[2].status, CallStatus::NoResult);
+    assert!(!r.items.iter().any(|i| matches!(i, Item::Notice { variant: NoticeVariant::Interrupted, .. })));
+    // A stop by the person.
+    let last = s.rounds.last().unwrap();
+    assert_eq!(last.tool_calls().next().unwrap().status, CallStatus::Interrupted);
+    assert!(matches!(last.items.last(), Some(Item::Notice { variant: NoticeVariant::Interrupted, .. })));
+}
+
+#[test]
+fn a_codex_subagent_is_an_agent_call_and_a_scripts_search_a_search() {
+    use cx::*;
+    let mut rows = vec![started("01")];
+    rows.extend(prompt("01", "count the lines with a subagent"));
+    rows.push(resp("02", json!({"type": "function_call", "name": "spawn_agent", "namespace": "collaboration", "arguments": "{\"task_name\":\"count_notes\",\"message\":\"gAAAA\"}", "call_id": "call_s"})));
+    rows.push(item("03", json!({"type": "SubAgentActivity", "id": "call_s", "kind": "started", "agent_thread_id": "01a25fb1-eef7", "agent_path": "/root/count_notes"})));
+    rows.push(resp("04", json!({"type": "function_call", "name": "wait_agent", "namespace": "collaboration", "arguments": "{\"timeout_ms\":60000}", "call_id": "call_w"})));
+    rows.push(item("05", json!({"type": "SubAgentActivity", "id": "subagent-completed-x", "kind": "completed", "agent_thread_id": "01a25fb1-eef7", "agent_path": "/root/count_notes"})));
+    rows.push(item("06", json!({"type": "CollabAgentToolCall", "id": "call_w", "tool": "wait", "status": "completed"})));
+    rows.push(script("07", "x1", "const r = await tools.web__run({search_query:[{q:\"Rust 2024 edition release date\"}],response_length:\"short\"});\ntext(r);"));
+    rows.push(script_out("08", "x1", "Announcing Rust 1.85.0 and Rust 2024"));
+    rows.extend(says("09", "notes.md has 3 lines.", "final_answer"));
+    rows.push(complete("10"));
+    let s = build_codex(&rows, "");
+    let calls: Vec<&emaki_core::model::ToolCall> = s.rounds[0].tool_calls().collect();
+    let names: Vec<&str> = calls.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Agent", "WebSearch"], "the wait says nothing the card does not");
+    assert_eq!(calls[0].input["thread_id"], "01a25fb1-eef7");
+    assert_eq!(calls[0].agent_name, "Count notes");
+    assert_eq!(calls[0].status, CallStatus::Ok);
+    assert_eq!(calls[1].input["query"], "Rust 2024 edition release date");
 }

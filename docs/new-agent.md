@@ -1,16 +1,18 @@
 # Adding an agent
 
-What it takes to bring a coding agent into Emaki, in the order to do it, with what was learned doing it for Codex. Each step names the doc that has the detail; this file is the list and the order.
+What it takes to bring a coding agent into Emaki, in the order to do it, with what was learned doing it for Codex and the Antigravity CLI. Each step names the doc that has the detail; this file is the list and the order.
 
-An agent comes in by stages, and each stage is a release-worthy place to stop: its sessions **read**, then **driven** from the window, then its own **terminal** on the panel. Codex has all three.
+**The session is the agent's own CLI.** Every agent runs as the program the person would run in a terminal (`claude`, `codex`, `agy`), on a terminal of ours with no window, started once and kept for as long as the session is open. The rendered layout is a view of that CLI: it reads the conversation from the agent's transcript, types the composer's message into the CLI as the person would, and reads the CLI's screen for what it is doing and what it asks. The CLI layout draws the same terminal whole. Changing layouts changes what is drawn and nothing else: nothing starts, stops or restarts. Claude Code's way of doing this came first, and every agent takes the same path, supplying only its particulars (`emaki_core::cli`).
+
+An agent comes in by two stages, each a release-worthy place to stop: its sessions **read**, then its **CLI as the session**. Claude Code, Codex and the Antigravity CLI have both.
 
 ## Rules
 
 - The rules in `AGENTS.md` hold for every agent, not for Claude Code alone: nothing writes to its transcript, nothing enters its context, no hooks, one writer a transcript, nothing typed in a terminal of the person's.
 - Copy first. The agent's sessions are in the archive before anything of its is parsed.
 - The window draws an agent's tool calls as the calls it already draws. A new agent adds an adapter and a driver, not cards of its own.
-- An agent is driven by a wire its maker gives for that (Claude Code's stream-json, Codex's app server), never by reading its screen where a wire exists.
-- Its terminal on the panel is a second view of the one process that has the session, never a second process on the same file.
+- **One process a session, and it is the agent's CLI.** No editor protocol (`agy acp`), no app server (`codex app-server`), no headless child beside it. Both were tried and dropped: a second process on a conversation either had to be closed for the CLI to be shown, so the CLI restarted at every change of layout, or kept the CLI out altogether. The one exception is Claude Code's headless `claude -p`, which a setting chooses in place of its CLI, never beside it.
+- **Nothing in the CLI is answered blind.** A question on its screen is never read as its input (`cli::prompt_words` gives none while `dialog_on_screen` reads one). Codex asks at its start whether to update, with "› 1. Update now" over its foot; once read as the input, a message sent from the window was typed there, Return chose the update, and Codex updated itself and exited with the message lost.
 - Every `match` on `AgentId` names each agent. A `_` arm, or an `if` that tests for one agent and gives the rest to the other, sends the new agent down a path written for another. Codex's sessions were handed to `claude --resume` this way.
 - No model is called from a test. A driver is checked by hand in a probe copy.
 
@@ -24,10 +26,10 @@ Answer these from the agent's documentation and a session run by hand. The answe
 4. **What does a row say, and what does it say twice?** A Codex rollout has the same prompt as a `response_item` and as an item event. Find which is the source before writing a parser.
 5. **Where is what the transcript lacks?** A session's name, its folder, its mode. Codex keeps names in `session_index.jsonl`. Open nothing in the agent's home beyond what is needed, and never a credential.
 6. **How does it say a turn began and ended?** Explicit rows, or something to infer. The working row and "one writer" both rest on this.
-7. **Is there a wire to drive it?** What starts a session, resumes one, sends a turn, stops one; how it asks leave and asks a question; how a mode, a model and an effort are set and listed.
-8. **Who names a session's id?** Claude Code takes ours. Codex names its own, so the window begins under an id of its own and adopts the real one (`HubEvent::Adopted`).
-9. **Can its terminal join a process that is already running the session?** Codex's can (`--remote`). If not, the terminal is the process, as Claude Code's hidden terminal is, and there is no headless child beside it.
-10. **Can it tell whose turn is running?** Claude Code has a registry. Codex has none, so a rollout that reads as mid-turn with no child of ours is refused.
+7. **What does its CLI's screen show?** Run it on a pty with `emaki-core tty <folder> --step <secs>:<keys>… -- <argv>` (`EMAKI_TTY_STYLED=1` for the colors, `EMAKI_PTY_LOG=<file>` for every byte it writes) and read: where its input is and how its hint is drawn, a turn running, a message it holds while one runs, each question it asks (leave for a command, a folder to trust, an update at its start) and the key that answers each, the key that stops a turn, where it names its mode, model and effort, and the commands that change them. Then what it shows of its own that the others do not: notes and warnings (Codex's "⚠ 1 warning", the Antigravity CLI's box over its input), panels it opens over its input, lists a command opens, and its keys (`?` in it, its docs: every one has to reach it, `docs/channels.md`, The terminal panel). Each agent has things of its own; whatever its CLI shows the rendered layout shows too, in the place Claude Code's like thing has: a note behind the bell, background work behind its toggle, a question on its card, anything else on the terminal card as the screen itself. Where the CLI shows only that there is something (a count, a key to view it), the window reads the words itself before the person looks (`Hub::peek_note`), so a card never needs a second press.
+8. **Who names a session's id?** Claude Code takes ours (`--session-id`). Codex and the Antigravity CLI name their own at the first message, so the window begins under an id of its own and the terminal follows the CLI's once found (`cli::found_session`, `HubEvent::Moved`, `Workbench::adopt`).
+9. **How is a session resumed in its CLI, and a new one begun in a mode, a model and an effort?** Its flags (`cli::argv`).
+10. **Can it tell whose turn is running?** Claude Code has a registry. The others have none: the hub writes each of our terminals a record from its screen (`Hub::cli_records`), and a session that reads as mid-turn with no terminal of ours is refused.
 11. **Where does it say how full the context is and how much of the account's allowance is spent?** Claude Code writes neither to its transcript and hands both to a status-line script. Codex writes both on every request, so nothing is installed for it. Find the lengths of its usage windows too: they go by plan (five hours and a week on one, thirty days alone on another), so they are read, not assumed.
 12. **What is its maker's color?** Its mark and its page wear it.
 
@@ -50,34 +52,22 @@ Read `docs/core.md` (Adapters) and `docs/transcript-format.md` first.
 - `tests/core.rs`: `isolated()` sets the agent's home variable. Tests build rows by hand and parse them: the doubled rows, a stopped turn, a failed turn, a session from an older release of the agent.
 - Check on real sessions: `emaki-core list`, `render`, `search`, then the conversation in a probe copy.
 
-## Stage two: driven from the window
+## Stage two: its CLI as the session
 
-Read `docs/channels.md`, `docs/modes.md` and `docs/live-turn.md` first.
+Read `docs/channels.md` (The hidden terminal, The terminal panel), `docs/modes.md` and `docs/live-turn.md` first.
 
-- A driver that is a `driver::Drive`, and an arm in `driver::start`. The hub and the window hold `Arc<dyn Drive>` and nothing else, so Stop, the queue, the cards and the pills' setters come with it.
-- What the agent asks becomes the tool call the cards draw (`PermissionRequest`): leave for a command, leave for a patch with its diff, a question with its options. A request settled elsewhere takes its card away (`Event::PermissionSettled`).
-- A turn anyone begins is said to the window (`Event::Turn`), not only one the driver sent.
-- `Adapter::catalog`: its modes, models, effort levels and slash commands, asked of the agent with no model call and no session. Models are named as the agent's own list names them (`driver::model_label`). The list is the agent's answer for the account signed in, less what it marks hidden; no model's name is written into the code.
-- Its modes as one key in `Session::mode` and on the pill (`docs/modes.md`). A mode that lets everything through is picked from a list, never stepped to.
-- The channel in `reply_via_for`, and when sending is refused.
-- A constant for the release it was checked against (`TESTED_CODEX_VERSION`), and a note when the one found is newer.
-- `emaki-core drive` takes the agent, so a turn can be run with no window.
-- Whatever is Unix-only (a socket, a signal) has a stated fallback (`docs/platform.md`).
-
-## Stage three: its terminal on the panel
-
-Read `docs/channels.md` (The terminal panel) first.
-
-- `Drive::attach` gives the command that joins the agent's own terminal to the driver's process. The hub runs it on a pty (`Hub::attach_terminal`) and the panel draws it (`agent_screen`).
-- The terminal lives as long as the driver: looked at with no driver, one is started; a driver whose terminal shows is not reaped for being idle; when the driver goes, the terminal goes.
-- The window types nothing into it. An agent's terminal can open on a question of its own (an update, a folder to trust), and a Return typed blind answers it. Typing blind into Codex's ran an upgrade.
-- The panel's words for the agent: starting, closed with a way to start, and why not on a system where it cannot be.
+- `cli.rs`, an arm in each function: `binary`, `argv`, `names_its_sessions`, `known_sessions` and `found_session`; its screen read by `prompt_words`, `prompt_text`, `working_on_screen`, `dialog_on_screen`, `trust_on_screen`, `held_on_screen`, `shell_on_screen`, `mode_on_screen`, `model_on_screen`, `queued_on_screen` and `notes_on_screen`; and `model_command` and `effort_command`. Every reader is written against screens captured from the agent (`emaki-core tty`) and tested on them in `cli.rs`.
+- Nothing else in the hub or the window names the agent to run it. `Hub::start_terminal` runs `cli::argv`, types with `type_message`, stops a turn with the CLI's own key, and gives the window a registry record for an agent with none (`Hub::cli_records`: `busy`, `waiting`, `idle` from the screen). The window's terminal path (`reply_via_for` gives `pty`, `via_terminal`, `read_dialog`, `read_working`, the pills through the CLI's own commands and ⇧Tab read back from the screen) then works as it does for Claude Code.
+- What it asks comes up on the terminal card, a question with numbered choices as the card's choices, and anything else as the screen itself.
+- What surrounds the conversation is Claude Code's, unchanged: the tray, the toggles under the composer and their cards (`docs/live-turn.md`, The toggles). The agent fills the model they are drawn from: `notes_on_screen` for the bell, in the CLI's own colors; `Session::shells` for its background commands and subagents, from its transcript, with an end once they are over (background work running keeps the session blue); `Session::artifacts` for published pages. Nothing is drawn differently for one agent.
+- `Adapter::catalog`: its modes, models, effort levels and slash commands, asked of the agent with no model call and no session. Models are named as the agent's own list names them. No model's name is written into the code.
+- A constant for the release its screen was read against, and a note when the one found is newer.
 
 ## The window, at each stage
 
 Search `crates/emaki-app` for `AgentId::` and read every place. The ones that were wrong for Codex:
 
-- Anything that starts a `claude` process: the warm-up, the rename, the hidden terminal. Guard by `== AgentId::ClaudeCode`.
+- Anything that starts a process: through `Hub::start_terminal` with the session's agent, never `claude` by name.
 - The mode the window says before the transcript does (`unwritten_mode`): an agent that writes a setting when it is made needs none.
 - A new session's pills and what it is sent (`codex_next`).
 - The row under the composer (`render_limits`), which was drawn for Claude Code alone and named its two windows by hand.
@@ -91,7 +81,9 @@ On an install of the agent with no config of the person's, since a config hides 
 
 In a probe copy (`docs/probing.md`), with `EMAKI_GO` steps:
 
-- A new session, and the id adopted.
+- A new session, and the id the CLI named followed.
+- The CLI layout and back, twice: the same process, its screen as it was, nothing restarted.
+- A question at the CLI's start (an update, a folder to trust) on the card, a message sent meanwhile waiting for it.
 - A session resumed, and a patch shown as a diff card.
 - Leave asked: allowed by click, denied by click, answered in the agent's terminal with the card leaving the window.
 - A question: drawn, an option clicked, an answer typed.
@@ -113,10 +105,10 @@ In a probe copy (`docs/probing.md`), with `EMAKI_GO` steps:
 ## Writing it down
 
 - `docs/core.md`: a section under Adapters on its transcript.
-- `docs/channels.md`: a section on its wire and its terminal.
+- `docs/channels.md`: a section on its CLI: its screen, its questions, its keys.
 - `docs/modes.md`: its modes.
 - `docs/composer.md`: where its context and usage windows come from.
 - `docs/agents.md`: the count in Two lists.
-- `AGENTS.md`: the layout's lines, and "What this is" where it names the agents.
+- `docs/layout.md`: the agent's files; `AGENTS.md`, "What this is" where it names the agents.
 - `README.md` and `CHANGELOG.md`: what the person installing it gets.
 - What is not done for it, in its section of `docs/channels.md`.

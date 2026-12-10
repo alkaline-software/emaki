@@ -116,5 +116,5 @@ exec env -i \
     PATH=/usr/bin:/bin:/usr/sbin:/sbin \
     TMPDIR="$(getconf DARWIN_USER_TEMP_DIR)" \
     SSH_AUTH_SOCK="$(launchctl getenv SSH_AUTH_SOCK)" \
-    $(env | grep -E '^(EMAKI_[A-Z_]+|CLAUDE_CONFIG_DIR|CODEX_HOME)=' | grep -v ' ' ) \
+    $(env | grep -E '^(EMAKI_[A-Z_]+|CLAUDE_CONFIG_DIR|CODEX_HOME|ANTIGRAVITY_CLI_HOME)=' | grep -v ' ' ) \
     /usr/bin/open -n "$@"

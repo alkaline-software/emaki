@@ -189,9 +189,10 @@ impl Workbench {
         Some(Line { key, on, moving, row: row.into_any_element(), free: false })
     }
 
-    /// Claude Code's own notes for the session showing, off its screen.
-    /// Only a hidden terminal of ours has a screen to read. One read at
-    /// a time, off the main thread.
+    /// The agent's own notes and warning for the session showing, off its
+    /// CLI's screen (`cli::notes_on_screen`, `cli::warning_on_screen`).
+    /// Only a terminal of ours has a screen to read. One read at a time,
+    /// off the main thread.
     pub(super) fn read_notes(&mut self, cx: &mut Context<Self>) {
         let target = self.selected_ref().filter(|_| self.page == Page::Session).and_then(|r| self.hub.terminal_for(&r.session_id).map(|p| (r.session_id.clone(), p.pid)));
         let Some((sid, pid)) = target else { return };
@@ -199,8 +200,9 @@ impl Workbench {
             return;
         }
         self.notes_reading = true;
+        let agent = self.hub.agent_of(pid);
         cx.spawn(async move |this, cx| {
-            let seen = cx.background_spawn(async move { crate::sys::terminal_styled(pid).map(|t| (emaki_core::driver::notes_on_screen(&t), emaki_core::driver::warning_on_screen(&t))) }).await;
+            let seen = cx.background_spawn(async move { crate::sys::terminal_styled(pid).map(|t| (emaki_core::cli::notes_on_screen(agent, &t), emaki_core::cli::warning_on_screen(agent, &t))) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.notes_reading = false;
                 let (seen, warning) = seen.unwrap_or_default();
@@ -213,8 +215,18 @@ impl Workbench {
                 }
                 let before = notes.said.as_ref().map(|n| n.0.text.clone());
                 if let Some(note) = seen.into_iter().rfind(|n| !gone.contains(&n.text)) {
-                    notes.read &= before.as_deref() == Some(note.text.as_str());
-                    notes.said = Some((note, now));
+                    // A note that only says there is something to read
+                    // (Codex's "1 warning") leaves the words already read
+                    // in its place, kept as long as they would be.
+                    let richer = note.view.is_some() && notes.said.as_ref().is_some_and(|(kept, _)| kept.view.is_none() && kept.color == note.color);
+                    if richer {
+                        if let Some((_, at)) = notes.said.as_mut() {
+                            *at = now;
+                        }
+                    } else {
+                        notes.read &= before.as_deref() == Some(note.text.as_str());
+                        notes.said = Some((note, now));
+                    }
                 }
                 notes.said = notes.said.take().filter(|(_, at)| now - at < NOTE_KEPT_SECS);
                 let after = notes.said.as_ref().map(|n| n.0.text.clone());
@@ -224,6 +236,34 @@ impl Workbench {
                 if before != after {
                     cx.notify();
                 }
+                // A note that only says there is something to read is read
+                // in full once, so the bell opens on its words as it does
+                // on Claude Code's.
+                let bare = this.notes.get(&sid).and_then(|n| n.said.as_ref()).is_some_and(|(n, _)| n.view.is_some());
+                if bare && this.notes_peeked.insert(pid) {
+                    let hub = this.hub.clone();
+                    cx.spawn(async move |this, cx| {
+                        let seen = cx.background_spawn(async move { hub.peek_note(pid) }).await;
+                        let _ = this.update(cx, |this, cx| {
+                            let note = match seen {
+                                Ok(Some(note)) => note,
+                                Ok(None) => return,
+                                // Not the moment (something typed, a turn
+                                // running): asked again at a later read.
+                                Err(()) => {
+                                    this.notes_peeked.remove(&pid);
+                                    return;
+                                }
+                            };
+                            let now = this.now;
+                            let notes = this.notes.entry(sid).or_default();
+                            notes.read = false;
+                            notes.said = Some((note, now));
+                            cx.notify();
+                        });
+                    })
+                    .detach();
+                }
             });
         })
         .detach();
@@ -232,7 +272,7 @@ impl Workbench {
     /// A note as if it had been read, for a probe (`note:`, a word for
     /// the space that a probe's value cannot hold).
     pub(super) fn note_probe(&mut self, sid: String, text: &str, now: f64) {
-        let note = emaki_core::driver::ScreenNote { text: text.replace('_', " "), color: Some(0xFFC107) };
+        let note = emaki_core::driver::ScreenNote { text: text.replace('_', " "), color: Some(0xFFC107), view: None };
         self.notes.insert(sid, Notes { said: Some((note, now + 600.)), read: false, warning: None });
     }
 
@@ -405,7 +445,7 @@ impl Workbench {
         (!toggles.is_empty()).then(|| h_flex().flex_shrink_0().mr(px(TOGGLES_END)).items_center().children(toggles).into_any_element())
     }
 
-    /// What the bell opens: Claude Code's note in its own color, at the
+    /// What the bell opens: the agent's note in its own color, at the
     /// conversation's end, and its ×.
     pub(super) fn render_notes_card(&self, r: &SessionRef, cx: &mut Context<Self>) -> Option<AnyElement> {
         let live = self.notes.get(&r.session_id).is_some_and(|n| n.said.is_some());
@@ -439,7 +479,20 @@ impl Workbench {
                     cx.notify();
                 }))
             });
-        let row = h_flex().w_full().px(px(8.)).py(px(2.)).gap(px(10.)).items_center().child(Icon::default().path("icons/bell.svg").with_size(px(15.)).text_color(ink).flex_shrink_0()).child(div().flex_1().min_w_0().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(ink).child(note.text)).child(close);
+        // A CLI that shows only that there is something to read opens its
+        // words by a key of its own, pressed here only when asked; what
+        // opens covers its input, and the terminal card shows it.
+        let show = note.view.clone().filter(|_| on).map(|keys| {
+            let sid = r.session_id.clone();
+            crate::branches::small_pill("note-show", "icons/eye.svg", t("Show"), crate::workbench::Press::Quiet, false, &theme).on_click(cx.listener(move |this, _, window, cx| {
+                swallow_click(window, cx);
+                if let Some(pty) = this.hub.terminal_for(&sid) {
+                    pty.write(keys.as_bytes());
+                }
+                cx.notify();
+            }))
+        });
+        let row = h_flex().w_full().px(px(8.)).py(px(2.)).gap(px(10.)).items_center().child(Icon::default().path("icons/bell.svg").with_size(px(15.)).text_color(ink).flex_shrink_0()).child(div().flex_1().min_w_0().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(ink).child(note.text)).children(show).child(close);
         // The card's own words are the window's face, not the chat's.
         let card = v_flex().w_full().p(px(6.)).rounded(px(10.)).border_1().border_color(theme.border).bg(theme.muted.opacity(0.25)).font_family(theme.font_family.clone()).child(row);
         self.card_fold(key, on, card.into_any_element(), cx)

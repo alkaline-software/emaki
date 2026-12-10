@@ -80,6 +80,11 @@ fn key_bindings() -> Vec<KeyBinding> {
         // move to the next field.
         KeyBinding::new("tab", TermTab, Some(TERMINAL_CONTEXT)),
         KeyBinding::new("shift-tab", TermBackTab, Some(TERMINAL_CONTEXT)),
+        // Escape is the CLI's too (a panel it shows, a list, a stop):
+        // the window's own binding is undone there, and the key reaches
+        // the terminal's listener, which closes what floats over the page
+        // first (`Workbench::floating_up`).
+        KeyBinding::new("escape", NoAction, Some(TERMINAL_CONTEXT)),
         // The terminal panel's own: where it does not take one (the
         // agent's side has no tabs) the window's binding is next. ⌘W is
         // not here: the panel answers the global `CloseTab` below itself,

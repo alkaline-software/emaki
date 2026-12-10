@@ -55,7 +55,7 @@ const OUTLINE_MAX: Pixels = px(440.);
 /// between a seam's end and the composer; and the knob's size.
 pub(crate) const SEAM_ROOM: Pixels = px(20.);
 const SEAM_OUT: f32 = 18.;
-const SEAM_IN: f32 = 14.;
+pub(crate) const SEAM_IN: f32 = 14.;
 const SEAM_TOP: f32 = 10.;
 const SEAM_GAP: f32 = 16.;
 const KNOB: f32 = 28.;
@@ -67,7 +67,7 @@ const KNOB: f32 = 28.;
 /// the padding on both sides, so there a seam shows over its own reach
 /// into the column (`SEAM_IN`) and no further.
 const SEAM_PAD: f32 = 24.;
-const SEAM_CLEAR: f32 = 8.;
+pub(crate) const SEAM_CLEAR: f32 = 8.;
 /// How far out from a seam, away from the column, the pointer still shows
 /// it: further out it is in the margin for nothing.
 const SEAM_NEAR: f32 = 96.;

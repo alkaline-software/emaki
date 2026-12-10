@@ -266,15 +266,27 @@ pub enum Helper {
     Codex,
 }
 
+/// Whether a session of `agent`'s can be explained at all: by its own
+/// agent, which the Antigravity CLI is not yet. Cheap, for the button
+/// on each call; whether the agent is installed is `helper`'s to say.
+pub fn explains(agent: crate::model::AgentId) -> bool {
+    match agent {
+        crate::model::AgentId::ClaudeCode | crate::model::AgentId::Codex => true,
+        crate::model::AgentId::Antigravity => false,
+    }
+}
+
 /// A session's own agent, when it is installed here: Claude Code's
 /// Haiku for a Claude Code session, Codex's light model for a Codex
 /// one. Never the other's: someone who works in one agent is not
 /// billed, or shown a sign-in, by the one they did not choose, and
-/// nobody answers when the session's own is not here.
+/// nobody answers when the session's own is not here. The Antigravity
+/// CLI is asked nothing yet: its sessions have no helper.
 pub fn helper(agent: crate::model::AgentId) -> Option<Helper> {
     match agent {
         crate::model::AgentId::Codex => crate::codex::codex_binary().map(|_| Helper::Codex),
-        _ => driver::claude_binary().map(|_| Helper::Claude),
+        crate::model::AgentId::ClaudeCode => driver::claude_binary().map(|_| Helper::Claude),
+        crate::model::AgentId::Antigravity => None,
     }
 }
 
@@ -300,8 +312,8 @@ pub fn helper_model(cfg: &Explain, agent: crate::model::AgentId) -> Option<Strin
 pub fn fast_model(agent: crate::model::AgentId, options: &crate::options::Options) -> Option<String> {
     let fast = light_of(options.models.iter().map(|m| (m.key.as_str(), m.detail.as_str())));
     match agent {
-        crate::model::AgentId::Codex => fast,
-        _ => {
+        crate::model::AgentId::Codex | crate::model::AgentId::Antigravity => fast,
+        crate::model::AgentId::ClaudeCode => {
             let kept = crate::config::FAST_CLAUDE;
             let listed = options.models.is_empty() || options.models.iter().any(|m| m.key == kept || m.resolved.starts_with(kept));
             Some(if listed { kept.to_string() } else { fast.unwrap_or_else(|| "haiku".to_string()) })

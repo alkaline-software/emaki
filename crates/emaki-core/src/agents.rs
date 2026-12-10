@@ -98,7 +98,9 @@ pub struct Agent {
     /// there says nothing, since most agents can keep a sign-in in the
     /// system's keyring instead.
     pub signed: &'static [&'static str],
-    /// On a Mac, the keychain item a sign-in leaves, or empty.
+    /// On a Mac, the keychain item a sign-in leaves, or empty: its
+    /// service, and after a `/` its account where the service alone
+    /// could be another program's.
     pub keychain: &'static str,
     /// What it is asked its version with.
     pub version_arg: &'static str,
@@ -204,6 +206,34 @@ const ALL: &[Agent] = &[
         site: "https://developers.openai.com/codex",
         docs: "https://developers.openai.com/codex/cli",
         reads: Some(AgentId::Codex),
+        apps: &[],
+        download: "",
+        with_emaki: "",
+        accent: "",
+    },
+    Agent {
+        id: "antigravity",
+        name: "Antigravity CLI",
+        maker: "Google",
+        about: "Google's coding agent for the terminal, on Gemini models.",
+        bins: &["agy"],
+        install: &[
+            Way { os: UNIX, by: "Script", command: "curl -fsSL https://antigravity.google/cli/install.sh | bash" },
+            Way { os: MAC, by: "Homebrew", command: "brew install --cask antigravity-cli" },
+            Way { os: WINDOWS, by: "PowerShell", command: "irm https://antigravity.google/cli/install.ps1 | iex" },
+            Way { os: WINDOWS, by: "winget", command: "winget install Google.AntigravityCLI" },
+        ],
+        sign_in: "agy",
+        sign_in_how: "Choose Google OAuth and finish in the browser. Google may ask you to verify the account first.",
+        plans: "Works with a personal Google account, free or on Google AI Pro or Ultra; not with Google Workspace.",
+        key_env: &["GEMINI_API_KEY"],
+        home: "~/.gemini/antigravity-cli",
+        signed: &[],
+        keychain: "gemini/antigravity",
+        version_arg: "--version",
+        site: "https://antigravity.google/product/antigravity-cli/",
+        docs: "https://antigravity.google/docs/cli",
+        reads: Some(AgentId::Antigravity),
         apps: &[],
         download: "",
         with_emaki: "",
@@ -362,6 +392,10 @@ pub fn search_dirs() -> Vec<PathBuf> {
         if let Some(appdata) = std::env::var_os("APPDATA") {
             dirs.push(PathBuf::from(appdata).join("npm"));
         }
+        // The Antigravity CLI's installer.
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local).join("agy").join("bin"));
+        }
     } else {
         dirs.push(PathBuf::from("/opt/homebrew/bin"));
         dirs.push(PathBuf::from("/usr/local/bin"));
@@ -449,12 +483,17 @@ pub fn version_of(program: &Path, arg: &str, dirs: &[PathBuf]) -> String {
 /// Whether a Mac's keychain holds an item of that name. Its attributes
 /// are asked for and never its secret, so the system asks the person
 /// nothing.
-fn in_keychain(service: &str) -> bool {
-    if !cfg!(target_os = "macos") || service.is_empty() {
+fn in_keychain(item: &str) -> bool {
+    if !cfg!(target_os = "macos") || item.is_empty() {
         return false;
     }
+    let mut args = vec!["find-generic-password", "-s"];
+    match item.split_once('/') {
+        Some((service, account)) => args.extend([service, "-a", account]),
+        None => args.push(item),
+    }
     crate::process::command("/usr/bin/security")
-        .args(["find-generic-password", "-s", service])
+        .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -534,4 +573,49 @@ pub fn stale_commands() -> Vec<&'static str> {
         let jobs: Vec<_> = asked.iter().map(|(command, url)| (*command, s.spawn(|| published(url)))).collect();
         jobs.into_iter().filter_map(|(command, j)| (j.join().ok().flatten() == Some(false)).then_some(command)).collect()
     })
+}
+
+/// Where an agent that does not update itself publishes its releases, as
+/// GitHub's `owner/repository`. Claude Code and the Antigravity CLI update
+/// themselves as they run; Codex asks in its terminal, which the window
+/// does not show unless the CLI layout is open.
+fn releases_of(agent: &Agent) -> Option<&'static str> {
+    match agent.id {
+        "codex" => Some("openai/codex"),
+        _ => None,
+    }
+}
+
+/// The newest release of an agent that does not update itself, as a
+/// dotted number: GitHub's latest release, its tag's number (`rust-v0.166.0`
+/// is `0.166.0`). None for an agent that updates itself, and when the
+/// network does not say. Blocking.
+pub fn latest_version(agent: &Agent) -> Option<String> {
+    let repo = releases_of(agent)?;
+    let http = ureq::AgentBuilder::new().redirects(4).timeout(Duration::from_secs(12)).user_agent(&format!("emaki/{}", crate::version())).build();
+    let text = http.get(&format!("https://api.github.com/repos/{repo}/releases/latest")).set("Accept", "application/vnd.github+json").call().ok()?.into_string().ok()?;
+    let body: serde_json::Value = serde_json::from_str(&text).ok()?;
+    // `rust-v0.175.0`: the number after the tag's words.
+    let v = version_from(body.get("tag_name")?.as_str()?.trim_start_matches(|c: char| !c.is_ascii_digit()));
+    (!v.is_empty()).then_some(v)
+}
+
+/// Whether dotted number `a` is newer than `b`.
+pub fn newer(a: &str, b: &str) -> bool {
+    crate::update::is_newer(a, b)
+}
+
+/// The command that updates an agent installed at `path`, by how it was
+/// installed: the maker's own words where the agent gives them (Codex's
+/// terminal offers its installer, unattended), else the package manager's
+/// upgrade of what its install command put there.
+pub fn update_command(agent: &Agent, path: &Path) -> Option<&'static str> {
+    let p = path.to_string_lossy();
+    match agent.id {
+        "codex" if p.contains("/homebrew/") || p.contains("/Caskroom/") || p.contains("/usr/local/bin") => Some("brew upgrade --cask codex"),
+        "codex" if p.contains("node_modules") || p.contains("npm") => Some("npm install -g @openai/codex@latest"),
+        "codex" if cfg!(windows) => Some("powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\""),
+        "codex" => Some("curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh"),
+        _ => None,
+    }
 }

@@ -78,7 +78,7 @@ pub(crate) fn choice_icon(control: &str, key: &str) -> Option<&'static str> {
 
 /// The agents with a mark of their own in `assets/icons/agents`; the
 /// rest wear the first letter of their name.
-const MARKS: &[&str] = &["codex", "github"];
+const MARKS: &[&str] = &["codex", "antigravity", "github"];
 
 /// The color everything of an agent's wears on this page where the
 /// accent would stand: its own, or the accent for one with none.
@@ -132,6 +132,9 @@ impl Workbench {
         // Whether what each install command fetches is still published:
         // asked of the network at the button, and otherwise once a day,
         // on a visit to the page. Never at launch.
+        if self.page == Page::Agents {
+            self.check_agent_updates(cx);
+        }
         if self.page == Page::Agents && (force || self.agents_commands_checked.is_none_or(|at| at.elapsed() > COMMANDS_FRESH)) {
             self.agents_commands_checked = Some(Instant::now());
             let asked = cx.background_spawn(async move { agents::stale_commands() });
@@ -146,6 +149,43 @@ impl Workbench {
         }
         self.look_for_agents(cx);
     }
+
+    /// A newer release of an agent that does not update itself than the
+    /// one installed here, and the command that updates it.
+    pub(crate) fn agent_update(&self, a: &Agent) -> Option<(String, &'static str)> {
+        let f = self.agent_found(a.id)?;
+        let latest = self.agents_latest.get(a.id)?;
+        let path = f.path.as_deref()?;
+        (!f.version.is_empty() && agents::newer(latest, &f.version)).then(|| agents::update_command(a, path).map(|c| (latest.clone(), c))).flatten()
+    }
+
+    /// Ask each agent that does not update itself for its newest release
+    /// (Codex's), once a day: on a visit to the agents page and when one
+    /// of its sessions is shown, never at launch. A Codex session shown
+    /// says so once a version.
+    pub(crate) fn check_agent_updates(&mut self, cx: &mut Context<Self>) {
+        if self.agents_latest_at.is_some_and(|at| at.elapsed() < COMMANDS_FRESH) {
+            return;
+        }
+        self.agents_latest_at = Some(Instant::now());
+        let task = cx.background_spawn(async move {
+            let latest: Vec<(&'static str, String)> = agents::all().iter().filter_map(|a| agents::latest_version(a).map(|v| (a.id, v))).collect();
+            let found = if latest.is_empty() { Vec::new() } else { agents::detect_all() };
+            (latest, found)
+        });
+        cx.spawn(async move |this, cx| {
+            let (latest, found) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if !found.is_empty() {
+                    this.agents_found = found.into_iter().collect();
+                }
+                this.agents_latest = latest.into_iter().collect();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
 
     /// Look for the agents and git on this machine, and nothing on the
     /// network. Also every few seconds while the shell is open beside an
@@ -220,7 +260,10 @@ impl Workbench {
             .min_h_0()
             .h_full()
             .vertical_scrollbar(&self.agents_page_scroll)
-            .child(v_flex().id("agents-page").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.agents_page_scroll).px(px(24.)).items_center().child(body))
+            // The cards stand in the middle of the page's height, the
+            // room left over shared above and below; taller than the
+            // page, they start at its top and scroll.
+            .child(v_flex().id("agents-page").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.agents_page_scroll).px(px(24.)).items_center().child(if open.is_none() { v_flex().w_full().min_h_full().items_center().justify_center().child(body).into_any_element() } else { body }))
             // What is selected on the page is copied as it is in a
             // conversation: a right click on a word selects it first.
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.conversation_menu(ev.position, window, cx)));
@@ -394,6 +437,9 @@ impl Workbench {
         let signed = found.is_some_and(|f| f.signed);
         let sessions = self.agent_sessions(a).len();
         let version = found.filter(|f| !f.version.is_empty()).map(|f| format!("v{}", f.version)).unwrap_or_default();
+        // A newer release of an agent that does not update itself: after
+        // the version, and the card's foot says Update.
+        let update = self.agent_update(a).map(|(latest, _)| latest);
         // What stands: the program, a sign-in when one is seen (one not
         // seen is not "signed out", so the line says only that), and the
         // sessions kept.
@@ -406,11 +452,11 @@ impl Workbench {
             .child(self.agent_fact(signed, if signed { t("Signed in") } else { t("No sign-in seen") }, String::new(), ink, cx))
             // Sessions are an agent's to have.
             .when(a.with_emaki.is_empty(), |d| d.child(self.agent_fact(sessions > 0, if sessions > 0 { t("Sessions kept") } else { t("No sessions yet") }, if sessions > 0 { sessions.to_string() } else { String::new() }, ink, cx)));
-        let ready = installed && signed;
+        let ready = installed && signed && update.is_none();
         let foot = h_flex()
             .gap(px(6.))
             .items_center()
-            .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(if ready { theme.muted_foreground } else { ink }).child(if ready { t("Details") } else { t("Set up") }))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(if ready { theme.muted_foreground } else { ink }).child(if ready { t("Details").to_string() } else if let Some(latest) = &update { tf("Update to v{version}", &[("version", latest)]) } else { t("Set up").to_string() }))
             .child(Icon::new(IconName::ChevronRight).with_size(px(14.)).text_color(if ready { theme.muted_foreground.opacity(0.7) } else { ink }));
         let id = a.id;
         v_flex()
@@ -938,9 +984,22 @@ impl Workbench {
                 .child(self.agent_step(3, known, true, t("Name your commits").into(), None, who, ink, cx)),
             // An agent's own: git is optional for Emaki and has a page of
             // its own, so it is no step here.
-            _ => card
-                .child(self.agent_step(1, installed, false, tf("Install {agent}", &[("agent", &a.name)]), here, install, ink, cx))
-                .child(self.agent_step(2, signed, true, t("Sign in").into(), None, sign, ink, cx)),
+            // An agent that does not update itself, with a newer release:
+            // the update, between installing and signing in.
+            _ => match self.agent_update(a) {
+                Some((latest, command)) => {
+                    let body = v_flex()
+                        .gap(px(8.))
+                        .child(prose(tf("Version {latest} is out. Run in the terminal:", &[("latest", &latest)]), cx))
+                        .child(self.command_box(format!("agent-update-{}", Os::here().as_str()), command.into(), true, cx));
+                    card.child(self.agent_step(1, installed, false, tf("Install {agent}", &[("agent", &a.name)]), here, install, ink, cx))
+                        .child(self.agent_step(2, false, false, tf("Update {agent}", &[("agent", &a.name)]), None, body, ink, cx))
+                        .child(self.agent_step(3, signed, true, t("Sign in").into(), None, sign, ink, cx))
+                }
+                None => card
+                    .child(self.agent_step(1, installed, false, tf("Install {agent}", &[("agent", &a.name)]), here, install, ink, cx))
+                    .child(self.agent_step(2, signed, true, t("Sign in").into(), None, sign, ink, cx)),
+            },
         };
 
         // The way to the sessions themselves: All Sessions, narrowed to

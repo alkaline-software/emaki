@@ -117,13 +117,6 @@ pub enum HubEvent {
     RewindAsked { session_id: String, error: String },
 }
 
-/// One thing a session can be set to, for `Hub::set_on_driver`.
-#[derive(Debug, Clone)]
-pub enum Setting {
-    Mode(String),
-    Model(String),
-    Effort(String),
-}
 
 #[derive(Debug, Clone)]
 pub enum UpdateEvent {
@@ -152,14 +145,17 @@ pub struct Hub {
     /// Sessions a driver is being started on for a setting.
     starting: Mutex<HashSet<String>>,
     /// The terminals of our own, with no window, each running an
-    /// interactive Claude Code on one session (`emaki_core::pty`).
+    /// agent's CLI on one session (`emaki_core::pty`, `emaki_core::cli`):
+    /// the session itself, which the rendered layout types into and the
+    /// CLI layout draws.
     terminals: Mutex<HashMap<String, Arc<Pty>>>,
-    /// Terminals of an agent's own joined to its driver's child
-    /// (`Drive::attach`): Codex's, a session each. One is a second view
-    /// of the session the driver holds, and goes when the driver does.
-    attached: Mutex<HashMap<String, Arc<Pty>>>,
-    /// Sessions one of those is being started for.
-    attaching: Mutex<HashSet<String>>,
+    /// Each terminal's CLI by its process: the agent, and for an agent
+    /// that keeps no registry of its own the record its screen gives
+    /// (`cli_records`).
+    clis: Mutex<HashMap<i32, CliTerm>>,
+    /// The CLIs whose panel over the input is open for a moment by us,
+    /// to read what it says (`peek_note`): not a question for the person.
+    peeking: Mutex<HashSet<i32>>,
     /// The session showing in the window: its hidden terminal is kept
     /// for as long as it shows, however idle.
     showing: Mutex<Option<String>>,
@@ -227,10 +223,10 @@ impl Hub {
             look_again: std::sync::atomic::AtomicBool::new(false),
             search_tx: Mutex::new(search_tx),
             starting: Mutex::new(HashSet::new()),
-            attached: Mutex::new(HashMap::new()),
-            attaching: Mutex::new(HashSet::new()),
             drivers: Mutex::new(HashMap::new()),
             terminals: Mutex::new(HashMap::new()),
+            clis: Mutex::new(HashMap::new()),
+            peeking: Mutex::new(HashSet::new()),
             showing: Mutex::new(None),
             lost: Mutex::new(HashMap::new()),
             typing: Mutex::new(HashSet::new()),
@@ -642,7 +638,108 @@ impl Hub {
                 all.push(Peer { pid: here, cwd: emaki_core::remote::folder(&id, &p.cwd), ..p });
             }
         }
+        all.extend(self.cli_records());
         all
+    }
+
+    /// The record of each terminal whose agent keeps no registry, as
+    /// Claude Code's would read, from its screen: `busy` while its working
+    /// line shows, `waiting` while it asks, `idle` at its input, and none
+    /// until one of those has been seen (a CLI still starting has not
+    /// registered). Its session is the one its CLI named, once a new
+    /// session's has been found (`cli::found_session`), so the terminal
+    /// follows it there as it follows Claude Code's `/clear`.
+    fn cli_records(&self) -> Vec<Peer> {
+        let ptys: Vec<(String, Arc<Pty>)> = self.terminals.lock().unwrap().iter().filter(|(_, p)| p.alive()).map(|(s, p)| (s.clone(), Arc::clone(p))).collect();
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let mut out = Vec::new();
+        let mut clis = self.clis.lock().unwrap();
+        for (sid, pty) in ptys {
+            let Some(term) = clis.get_mut(&pty.pid).filter(|t| t.agent != AgentId::ClaudeCode) else { continue };
+            let screen = pty.styled();
+            let agent = term.agent;
+            let peeking = self.peeking.lock().unwrap().contains(&pty.pid);
+            let status = if peeking {
+                term.status.as_str()
+            } else if emaki_core::cli::working_on_screen(agent, &screen).is_some() {
+                "busy"
+            } else if emaki_core::cli::dialog_on_screen(agent, &screen).is_some() || emaki_core::cli::trust_on_screen(agent, &screen) || matches!(emaki_core::cli::held_on_screen(agent, &screen), driver::Held::Covered(_)) {
+                // A question, or a panel over the input (Codex's
+                // warnings): the CLI stands on it until the person
+                // answers, and the terminal card shows it.
+                "waiting"
+            } else if emaki_core::cli::prompt_on_screen(agent, &screen).is_some() {
+                "idle"
+            } else {
+                term.status.as_str()
+            };
+            if status != term.status {
+                term.status = status.to_string();
+                term.status_at = now;
+            }
+            if term.status.is_empty() {
+                continue;
+            }
+            if term.named.is_none() {
+                term.named = emaki_core::cli::found_session(agent, pty.pid, term.born, &term.known);
+            }
+            out.push(Peer {
+                session_id: term.named.clone().unwrap_or(sid),
+                pid: pty.pid,
+                cwd: term.cwd.clone(),
+                kind: "interactive".into(),
+                status: term.status.clone(),
+                status_at: term.status_at,
+                started_at: term.born_at,
+                ..Default::default()
+            });
+        }
+        out
+    }
+
+
+    /// The agent whose CLI is process `pid`, Claude Code's when it is no
+    /// terminal of ours.
+    /// What a note says in full where the CLI shows only that there is
+    /// one (Codex's "⚠ 1 warning · f2 to view"): the panel its key opens,
+    /// read, and closed again by `k`, which keeps it. Only while its input
+    /// is empty and nothing runs or asks, and `k` only once the panel is
+    /// seen, so nothing is ever typed into the input. Blocking: off the
+    /// window's thread. `Err` when it was not the moment, to be asked
+    /// again; `Ok(None)` when the panel never came.
+    pub fn peek_note(&self, pid: i32) -> Result<Option<driver::ScreenNote>, ()> {
+        use emaki_core::cli;
+        let pty = self.terminals.lock().unwrap().values().find(|p| p.pid == pid && p.alive()).cloned().ok_or(())?;
+        let agent = self.agent_of(pid);
+        let ready = |s: &str| cli::prompt_words(agent, s).as_deref() == Some("") && cli::working_on_screen(agent, s).is_none() && cli::dialog_on_screen(agent, s).is_none();
+        let screen = pty.styled();
+        let keys = cli::notes_on_screen(agent, &screen).into_iter().find_map(|n| n.view).filter(|_| ready(&screen)).ok_or(())?;
+        self.peeking.lock().unwrap().insert(pid);
+        pty.write(keys.as_bytes());
+        let look = || std::thread::sleep(std::time::Duration::from_millis(50));
+        let mut seen = None;
+        for _ in 0..40 {
+            look();
+            seen = cli::notes_on_screen(agent, &pty.styled()).into_iter().find(|n| n.view.is_none());
+            if seen.is_some() {
+                break;
+            }
+        }
+        if seen.is_some() {
+            pty.write(b"k");
+            for _ in 0..40 {
+                look();
+                if ready(&pty.styled()) {
+                    break;
+                }
+            }
+        }
+        self.peeking.lock().unwrap().remove(&pid);
+        Ok(seen)
+    }
+
+    pub fn agent_of(&self, pid: i32) -> AgentId {
+        self.clis.lock().unwrap().get(&pid).map(|t| t.agent).unwrap_or(AgentId::ClaudeCode)
     }
 
     /// The registry read again, and which of its processes are adrift
@@ -878,68 +975,9 @@ impl Hub {
         self.terminals.lock().unwrap().get(session_id).filter(|p| p.alive()).cloned()
     }
 
-    /// The agent's terminal the panel draws for a session: the hidden
-    /// one it runs in, or one joined to its driver.
+    /// The agent's terminal the panel draws for a session: its CLI.
     pub fn agent_screen(&self, session_id: &str) -> Option<Arc<Pty>> {
-        self.terminal_for(session_id).or_else(|| self.attached.lock().unwrap().get(session_id).filter(|p| p.alive()).cloned())
-    }
-
-    /// Whether a joined terminal is on its way for the session.
-    pub fn attaching(&self, session_id: &str) -> bool {
-        self.attaching.lock().unwrap().contains(session_id)
-    }
-
-    /// Start the agent's own terminal on a session, joined to its
-    /// driver, which is started first when none is behind it. Nothing is
-    /// typed there by the window: it is the person's to use, and what
-    /// they do in it reaches the driver as the agent's own events.
-    pub fn attach_terminal(self: &Arc<Self>, agent: AgentId, session_id: &str, cwd: &str) {
-        if self.agent_screen(session_id).is_some() || !self.attaching.lock().unwrap().insert(session_id.to_string()) {
-            return;
-        }
-        let hub = Arc::clone(self);
-        let (sid, cwd) = (session_id.to_string(), cwd.to_string());
-        thread::spawn(move || {
-            let made = hub.driver_or_start(agent, &sid, &cwd).and_then(|d| d.attach()).map(|argv| Pty::spawn(&argv, &cwd, Arc::new(|| {})));
-            match made {
-                Some(Ok(pty)) => {
-                    hub.attached.lock().unwrap().insert(sid.clone(), pty);
-                }
-                Some(Err(e)) => hub.send(HubEvent::Note(tf("could not start {agent}'s terminal: {error}", &[("agent", &agent.display_name()), ("error", &e)]))),
-                None => hub.send(HubEvent::Note(tf("{agent} has no terminal to show here", &[("agent", &agent.display_name())]))),
-            }
-            hub.attaching.lock().unwrap().remove(&sid);
-            hub.send(HubEvent::Screen(sid));
-        });
-    }
-
-    /// Let a session's joined terminal go.
-    fn stop_attached(&self, session_id: &str) {
-        if let Some(pty) = self.attached.lock().unwrap().remove(session_id) {
-            pty.kill();
-        }
-    }
-
-    /// The driver behind a session, started on it and waited for when
-    /// there is none. One starting already is waited for, not started
-    /// twice. Blocks: for a thread of its own.
-    fn driver_or_start(self: &Arc<Self>, agent: AgentId, sid: &str, cwd: &str) -> Option<Arc<dyn Drive>> {
-        loop {
-            if let Some(d) = self.driver_for(sid) {
-                return Some(d);
-            }
-            if !self.starting.lock().unwrap().insert(sid.to_string()) {
-                thread::sleep(Duration::from_millis(100));
-                continue;
-            }
-            self.spawn_driver_and_send(agent, sid.to_string(), cwd.to_string(), true, String::new(), String::new(), String::new(), None);
-            let began = Instant::now();
-            while self.driver_for(sid).is_none() && began.elapsed() < Duration::from_secs(40) && self.starting.lock().unwrap().contains(sid) {
-                thread::sleep(Duration::from_millis(50));
-            }
-            self.starting.lock().unwrap().remove(sid);
-            return self.driver_for(sid);
-        }
+        self.terminal_for(session_id)
     }
 
     /// Which session the window shows, or none.
@@ -953,7 +991,7 @@ impl Hub {
     /// has made sure no other process is behind the session. The screen
     /// changing arrives as `HubEvent::Screen`, a moment after it does,
     /// so a burst of drawing is one event.
-    pub fn start_terminal(self: &Arc<Self>, session_id: &str, cwd: &str, resume: bool, mode: &str, model: &str, effort: &str) -> Result<(), String> {
+    pub fn start_terminal(self: &Arc<Self>, agent: AgentId, session_id: &str, cwd: &str, resume: bool, mode: &str, model: &str, effort: &str) -> Result<(), String> {
         if self.terminal_for(session_id).is_some() || self.terminal_starting(session_id) {
             return Ok(());
         }
@@ -970,7 +1008,7 @@ impl Hub {
                 peer::end(pid);
                 hub.adrift.lock().unwrap().remove(&pid);
                 hub.peers.lock().unwrap().remove(&sid);
-                let started = hub.spawn_terminal(&sid, &cwd, resume, &mode, &model, &effort);
+                let started = hub.spawn_terminal(agent, &sid, &cwd, resume, &mode, &model, &effort);
                 hub.terminals_starting.lock().unwrap().remove(&sid);
                 if let Err(e) = started {
                     hub.say(tf("could not start it: {e}", &[("e", &e)]));
@@ -980,7 +1018,7 @@ impl Hub {
             });
             return Ok(());
         }
-        self.spawn_terminal(session_id, cwd, resume, mode, model, effort)
+        self.spawn_terminal(agent, session_id, cwd, resume, mode, model, effort)
     }
 
     /// Whether the session's hidden terminal is on its way
@@ -991,13 +1029,20 @@ impl Hub {
 
     /// The hidden terminal started, with nothing left adrift on its
     /// session.
-    fn spawn_terminal(self: &Arc<Self>, session_id: &str, cwd: &str, resume: bool, mode: &str, model: &str, effort: &str) -> Result<(), String> {
+    fn spawn_terminal(self: &Arc<Self>, agent: AgentId, session_id: &str, cwd: &str, resume: bool, mode: &str, model: &str, effort: &str) -> Result<(), String> {
         let (tx, rx) = mpsc::channel::<()>();
         let tx = Mutex::new(tx);
-        let argv = emaki_core::pty::claude_argv(session_id, resume, mode, model, effort);
+        let argv = emaki_core::cli::argv(agent, session_id, resume, mode, model, effort);
         // On another computer, Claude Code there over `ssh -tt`, started
         // from home here.
         let place = emaki_core::remote::split(cwd).map(|(id, _)| id.to_string());
+        if place.is_some() && agent != AgentId::ClaudeCode {
+            return Err(tf("{agent} does not run on another computer from here yet", &[("agent", &agent.display_name())]));
+        }
+        let born = std::time::SystemTime::now();
+        // The sessions the agent has before its CLI starts, for the one
+        // it names to be told from them.
+        let known = if resume || !emaki_core::cli::names_its_sessions(agent) { HashSet::new() } else { emaki_core::cli::known_sessions(agent) };
         let (argv, at) = match &place {
             Some(_) => (emaki_core::remote::terminal_argv(cwd, &argv[1..])?, emaki_core::paths::home().to_string_lossy().to_string()),
             None => (argv, cwd.to_string()),
@@ -1009,6 +1054,9 @@ impl Hub {
         if let Some(id) = place {
             self.remote_terminals.lock().unwrap().insert(pid, id);
         }
+        let born_at = born.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
+        let named = (resume || !emaki_core::cli::names_its_sessions(agent)).then(|| session_id.to_string());
+        self.clis.lock().unwrap().insert(pid, CliTerm { agent, cwd: cwd.to_string(), born, born_at, known, named, status: String::new(), status_at: 0.0 });
         self.terminals.lock().unwrap().insert(session_id.to_string(), pty);
         self.ended.lock().unwrap().remove(session_id);
         let hub = Arc::clone(self);
@@ -1023,6 +1071,7 @@ impl Hub {
             }
             let sid = hub.terminal_session(pid).unwrap_or(sid);
             hub.remote_terminals.lock().unwrap().remove(&pid);
+            hub.clis.lock().unwrap().remove(&pid);
             // The child is gone. Still held here, nobody let it go: it
             // went by itself, and the foot of its screen says why.
             if let Some(pty) = hub.terminals.lock().unwrap().remove(&sid) {
@@ -1112,7 +1161,7 @@ impl Hub {
     }
 
     fn rewind_pick(&self, sid: &str, prompt: &str, nth: usize) -> Result<(), String> {
-        let Some(pty) = self.terminal_for(sid) else { return Err(t("claude is not running; try again").into()) };
+        let Some(pty) = self.terminal_for(sid) else { return Err(t("its CLI is not running; try again").into()) };
         let look = Duration::from_millis(60);
         // The screen as it stands once it has changed from `before`, or
         // as it is when it does not (the list's top, a key lost).
@@ -1205,7 +1254,8 @@ impl Hub {
         while self.terminal_for(sid).is_none() && self.terminal_starting(sid) {
             thread::sleep(Duration::from_millis(60));
         }
-        let Some(pty) = self.terminal_for(sid) else { return Err(t("claude is not running; try again").into()) };
+        let Some(pty) = self.terminal_for(sid) else { return Err(t("its CLI is not running; try again").into()) };
+        let agent = self.agent_of(pty.pid);
         let look = Duration::from_millis(60);
         let started = Instant::now();
         let mut asked = false;
@@ -1217,15 +1267,15 @@ impl Hub {
                 if held.is_some() {
                     self.send(HubEvent::Held { session_id: sid.to_string(), held: None });
                 }
-                return Err(t("claude exited before it took the message").into());
+                return Err(tf("{agent} exited before it took the message", &[("agent", &agent.display_name())]));
             }
             // Claude Code up and registered: its own record, or, for a
             // session its daemon runs as a job, the job's, since a
             // terminal that joins a job (`claude attach`, which a resume
             // of one becomes) writes none and waited here for ever.
-            let registered = !peer::available() || self.registry().iter().any(|p| p.pid == pty.pid || (!p.job.is_empty() && p.session_id == sid));
+            let registered = (agent == AgentId::ClaudeCode && !peer::available()) || self.registry().iter().any(|p| p.pid == pty.pid || (!p.job.is_empty() && p.session_id == sid));
             let screen = pty.styled();
-            if registered && driver::prompt_on_screen(&screen).is_some() {
+            if registered && emaki_core::cli::prompt_on_screen(agent, &screen).is_some() {
                 if held.is_some() {
                     self.send(HubEvent::Held { session_id: sid.to_string(), held: None });
                 }
@@ -1236,8 +1286,8 @@ impl Hub {
             // The person is told at once, while the message waits. The
             // question whether to trust the folder comes before Claude
             // Code registers, and it waits on that too.
-            if ask && (registered || driver::trust_on_screen(&screen)) && started.elapsed() > HELD_AFTER && pty.quiet_for() > HELD_STILL {
-                let now = driver::held_on_screen(&screen);
+            if ask && (registered || emaki_core::cli::trust_on_screen(agent, &screen)) && started.elapsed() > HELD_AFTER && pty.quiet_for() > HELD_STILL {
+                let now = emaki_core::cli::held_on_screen(agent, &screen);
                 if held.as_ref() != Some(&now) {
                     held = Some(now.clone());
                     self.send(HubEvent::Held { session_id: sid.to_string(), held: Some(now) });
@@ -1248,7 +1298,7 @@ impl Hub {
                 self.send(HubEvent::TerminalNeeded(sid.to_string()));
             }
             if started.elapsed() > Duration::from_secs(600) {
-                return Err(t("claude never came to its prompt").into());
+                return Err(tf("{agent} never came to its prompt", &[("agent", &agent.display_name())]));
             }
             thread::sleep(look);
         }
@@ -1276,7 +1326,7 @@ impl Hub {
         // What is there is taken out a line at a time (to the line's end,
         // back to its start, and the break before it) until the prompt
         // is empty, each step once the screen shows the one before.
-        empty_input(&pty);
+        empty_input(agent, &pty);
         let marks = |screen: &str| screen.matches("[Image #").count();
         // A Claude Code on another computer reads a path there: each
         // picture is put there first.
@@ -1289,9 +1339,17 @@ impl Hub {
             };
             let before = marks(&pty.styled());
             let noted = emaki_core::pty::paste_marks(&pty.text());
-            pty.paste(&path);
-            pty.note_paste(noted, vec![emaki_core::pty::Pasted::Picture(local.to_string_lossy().to_string())]);
-            until(&|screen| marks(screen) > before);
+            // An agent that marks no picture it is handed takes its path
+            // as words, with a space after it.
+            if agent == AgentId::ClaudeCode {
+                pty.paste(&path);
+                pty.note_paste(noted, vec![emaki_core::pty::Pasted::Picture(local.to_string_lossy().to_string())]);
+                until(&|screen| marks(screen) > before);
+            } else {
+                let words_before = emaki_core::cli::prompt_words(agent, &pty.styled());
+                pty.paste(&format!("{path} "));
+                until(&|screen| emaki_core::cli::prompt_words(agent, screen) != words_before);
+            }
         }
         // The prompt's shell mode runs what is typed as a command. A
         // command (`!ls`) pasted whole puts the prompt in it; one typed
@@ -1299,35 +1357,35 @@ impl Hub {
         // shell would read as its own. Words for the agent leave it
         // first, with the one key that does.
         let mut words = text.trim();
-        if driver::shell_on_screen(&pty.styled()) {
+        if emaki_core::cli::shell_on_screen(agent, &pty.styled()) {
             match words.strip_prefix('!') {
                 Some(command) => words = command.trim_start(),
                 None => {
                     pty.write(b"\x7f");
-                    until(&|screen| !driver::shell_on_screen(screen));
+                    until(&|screen| !emaki_core::cli::shell_on_screen(agent, screen));
                 }
             }
         }
         // Words after pictures stand a space after their marks, as
         // Claude Code puts a picture pasted in its own prompt.
         let spaced;
-        let words = if !images.is_empty() && !words.is_empty() {
+        let words = if !images.is_empty() && !words.is_empty() && agent == AgentId::ClaudeCode {
             spaced = format!(" {words}");
             spaced.as_str()
         } else {
             words
         };
         if !words.is_empty() {
-            let before = driver::prompt_words(&pty.styled());
+            let before = emaki_core::cli::prompt_words(agent, &pty.styled());
             let noted = emaki_core::pty::paste_marks(&pty.text());
             pty.paste(words);
             pty.note_paste(noted, vec![emaki_core::pty::Pasted::Words(words.trim_start().to_string())]);
-            until(&|screen| driver::prompt_words(screen) != before);
+            until(&|screen| emaki_core::cli::prompt_words(agent, screen) != before);
         }
         if !submit {
             return Ok(());
         }
-        until(&|screen| driver::prompt_on_screen(screen) == Some(false));
+        until(&|screen| emaki_core::cli::prompt_on_screen(agent, screen) == Some(false));
         // Claude Code takes a long paste in over a moment and folds it
         // ("[Pasted text #5 +15 lines]"), and a Return that comes in that
         // moment is a line of the paste, not a send: the words stayed in
@@ -1335,17 +1393,17 @@ impl Hub {
         // pasted first the prompt was not empty before the words came,
         // so nothing above had waited for them.
         let began = Instant::now();
-        let mut last = driver::prompt_words(&pty.styled());
+        let mut last = emaki_core::cli::prompt_words(agent, &pty.styled());
         let mut still = Instant::now();
         while still.elapsed() < PROMPT_STILL && began.elapsed() < PROMPT_STILL_MOST && pty.alive() {
             thread::sleep(look);
-            let now = driver::prompt_words(&pty.styled());
+            let now = emaki_core::cli::prompt_words(agent, &pty.styled());
             if now != last {
                 last = now;
                 still = Instant::now();
             }
         }
-        self.press_return(&pty)
+        self.press_return(agent, &pty)
     }
 
     /// Return, and looking to see it was taken: the prompt empty, or
@@ -1353,12 +1411,12 @@ impl Hub {
     /// a moment, it is pressed again, and only then: on an empty prompt
     /// Return takes a suggested prompt. A message that will not leave
     /// says so; the window must never show as sent what is still there.
-    fn press_return(&self, pty: &Pty) -> Result<(), String> {
+    fn press_return(&self, agent: AgentId, pty: &Pty) -> Result<(), String> {
         let look = Duration::from_millis(60);
         for tried in 0..RETURN_TRIES {
-            match driver::prompt_on_screen(&pty.styled()) {
+            match emaki_core::cli::prompt_on_screen(agent, &pty.styled()) {
                 // The paste never showed: there is nothing to send.
-                Some(true) if tried == 0 => return Err(t("the message did not reach Claude Code's input").into()),
+                Some(true) if tried == 0 => return Err(tf("the message did not reach {agent}'s input", &[("agent", &agent.display_name())])),
                 Some(false) => {}
                 // A prompt too tall for the screen reads as none, so the
                 // first press does not go by that.
@@ -1369,15 +1427,15 @@ impl Hub {
             let pressed = Instant::now();
             while pressed.elapsed() < RETURN_LOOK {
                 if !pty.alive() {
-                    return Err(t("claude exited before it took the message").into());
+                    return Err(tf("{agent} exited before it took the message", &[("agent", &agent.display_name())]));
                 }
-                if driver::prompt_on_screen(&pty.styled()) != Some(false) {
+                if emaki_core::cli::prompt_on_screen(agent, &pty.styled()) != Some(false) {
                     return Ok(());
                 }
                 thread::sleep(look);
             }
         }
-        Err(t("the message is still in Claude Code's input").into())
+        Err(tf("the message is still in {agent}'s input", &[("agent", &agent.display_name())]))
     }
 
     /// Back to Claude Code's prompt from whatever list or panel is over
@@ -1390,9 +1448,10 @@ impl Hub {
         let sid = session_id.to_string();
         thread::spawn(move || {
             let Some(pty) = hub.terminal_for(&sid) else { return };
+            let agent = hub.agent_of(pty.pid);
             for _ in 0..6 {
                 let screen = pty.styled();
-                if !pty.alive() || !matches!(driver::held_on_screen(&screen), driver::Held::Covered(_)) {
+                if !pty.alive() || !matches!(emaki_core::cli::held_on_screen(agent, &screen), driver::Held::Covered(_)) {
                     break;
                 }
                 pty.write(b"\x1b");
@@ -1493,7 +1552,6 @@ impl Hub {
                     }
                     hub2.send(HubEvent::Driver { session_id: sid.clone(), event: ev });
                     if exit {
-                        hub2.stop_attached(&sid);
                         hub2.drivers.lock().unwrap().remove(&sid);
                         hub2.ended.lock().unwrap().insert(sid.clone(), Instant::now());
                         hub2.refresh();
@@ -1539,28 +1597,6 @@ impl Hub {
         });
     }
 
-    /// Change what a session is set to through a driver, started first
-    /// when none is behind it: for an agent whose settings are its
-    /// driver's to hold and nothing is typed anywhere. What the agent
-    /// then holds comes back as `Driver` events.
-    pub fn set_on_driver(self: &Arc<Self>, agent: AgentId, session_id: &str, cwd: &str, what: Setting) {
-        let hub = Arc::clone(self);
-        let (sid, cwd) = (session_id.to_string(), cwd.to_string());
-        thread::spawn(move || {
-            let Some(d) = hub.driver_or_start(agent, &sid, &cwd) else { return };
-            let options = hub.options_for(agent, &d.cwd());
-            let failed = match &what {
-                Setting::Mode(m) => d.set_mode(m).err().map(|e| (options.mode(m).map(|c| c.label.clone()).unwrap_or_else(|| m.clone()), e)),
-                Setting::Model(m) => d.set_model(m).err().map(|e| (options.model(m).map(|c| c.label.clone()).unwrap_or_else(|| m.clone()), e)),
-                Setting::Effort(e) => d.set_effort(e).err().map(|err| (tf("{level} effort", &[("level", &options.effort_label(&d.model(), e))]), err)),
-            };
-            if let Some((name, e)) = failed {
-                hub.send(HubEvent::Note(tf("could not switch to {name}: {error}", &[("name", &name), ("error", &e.0)])));
-            }
-            hub.send(HubEvent::Driver { session_id: sid.clone(), event: driver::Event::Mode(d.mode()) });
-            hub.send(HubEvent::Driver { session_id: sid, event: driver::Event::Init(d.caps()) });
-        });
-    }
 
     pub fn send_to_driver(self: &Arc<Self>, session_id: &str, text: String, images: Vec<serde_json::Value>) -> bool {
         let Some(d) = self.driver_for(session_id) else { return false };
@@ -1702,7 +1738,6 @@ impl Hub {
 
     pub fn stop_driver(&self, session_id: &str) {
         let d = self.drivers.lock().unwrap().remove(session_id);
-        self.stop_attached(session_id);
         if let Some(d) = d {
             thread::spawn(move || d.stop());
         }
@@ -1724,9 +1759,6 @@ impl Hub {
         for (_, pty) in self.terminals.lock().unwrap().drain() {
             pty.kill();
         }
-        for (_, pty) in self.attached.lock().unwrap().drain() {
-            pty.kill();
-        }
         for (_, link) in self.links.lock().unwrap_or_else(|e| e.into_inner()).drain() {
             link.stop();
         }
@@ -1735,17 +1767,12 @@ impl Hub {
     fn reap_drivers(&self) {
         let idle_min = self.cfg.read().unwrap().driver.idle_min;
         let limit = Duration::from_secs(idle_min.max(1) * 60);
-        // A driver whose joined terminal is in front of the person is
-        // kept, however idle: the terminal would go with it.
-        let showing = self.showing.lock().unwrap().clone();
-        let attached: HashSet<String> = self.attached.lock().unwrap().iter().filter(|(_, p)| p.alive()).map(|(k, _)| k.clone()).collect();
-        let watched = |sid: &String| showing.as_ref() == Some(sid) && attached.contains(sid);
         let stale: Vec<String> = self
             .drivers
             .lock()
             .unwrap()
             .iter()
-            .filter(|(sid, d)| !d.alive() || (d.idle_for() > limit && !watched(sid)))
+            .filter(|(_, d)| !d.alive() || d.idle_for() > limit)
             .map(|(k, _)| k.clone())
             .collect();
         for k in stale {
@@ -1773,19 +1800,44 @@ impl Hub {
 /// back to its start, and the break before it) until it is empty, each
 /// step once the screen shows the one before. Nothing when the prompt is
 /// not on the screen.
-fn empty_input(pty: &Pty) {
+fn empty_input(agent: AgentId, pty: &Pty) {
     let look = Duration::from_millis(60);
     for _ in 0..400 {
-        if driver::prompt_on_screen(&pty.styled()) != Some(false) || !pty.alive() {
+        if emaki_core::cli::prompt_on_screen(agent, &pty.styled()) != Some(false) || !pty.alive() {
             break;
         }
         let before = pty.styled();
         pty.write(b"\x05\x15\x7f");
+        let mut moved = false;
         for _ in 0..20 {
             if pty.styled() != before {
+                moved = true;
                 break;
             }
             thread::sleep(look);
         }
+        // Keys its input does not take leave it as it was: not pressed
+        // again for ever.
+        if !moved {
+            break;
+        }
     }
+}
+
+/// A terminal's CLI, as the hub keeps it by its process.
+struct CliTerm {
+    agent: AgentId,
+    cwd: String,
+    /// When it was started, and the same in Unix seconds.
+    born: std::time::SystemTime,
+    born_at: f64,
+    /// The agent's sessions before it started, for a new one's id.
+    known: HashSet<String>,
+    /// The session it is on, by the CLI's own id: the one it was resumed
+    /// on, or the one it named once found.
+    named: Option<String>,
+    /// For an agent with no registry, what its screen last said
+    /// (`Hub::cli_records`) and since when.
+    status: String,
+    status_at: f64,
 }

@@ -7,6 +7,7 @@
 //! agent still has on disk with what emaki archived, so a session the agent
 //! deleted stays listed, searchable and readable.
 
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 
@@ -94,13 +95,14 @@ pub trait Adapter: Send + Sync {
 }
 
 pub fn all() -> Vec<Box<dyn Adapter>> {
-    vec![Box::new(claude::ClaudeAdapter::new()), Box::new(codex::CodexAdapter::new())]
+    vec![Box::new(claude::ClaudeAdapter::new()), Box::new(codex::CodexAdapter::new()), Box::new(antigravity::AntigravityAdapter::new())]
 }
 
 pub fn for_agent(agent: AgentId) -> Box<dyn Adapter> {
     match agent {
         AgentId::ClaudeCode => Box::new(claude::ClaudeAdapter::new()),
         AgentId::Codex => Box::new(codex::CodexAdapter::new()),
+        AgentId::Antigravity => Box::new(antigravity::AntigravityAdapter::new()),
     }
 }
 
@@ -110,6 +112,9 @@ pub fn for_ref(r: &SessionRef) -> Box<dyn Adapter> {
     match (r.remote_id(), r.agent) {
         (Some(d), AgentId::ClaudeCode) => Box::new(claude::ClaudeAdapter::at(crate::remote::claude_projects(d))),
         (Some(d), AgentId::Codex) => Box::new(codex::CodexAdapter::at(crate::remote::codex_home(d))),
+        // A remote's Antigravity CLI is not copied here yet: its sessions
+        // are none of this computer's.
+        (Some(_), AgentId::Antigravity) => Box::new(antigravity::AntigravityAdapter::at(PathBuf::new())),
         (None, agent) => for_agent(agent),
     }
 }
@@ -238,6 +243,13 @@ pub fn delete_session(r: &SessionRef, trash: impl Fn(&Path) -> Result<(), String
 /// working and not: words said in an open turn are commentary on the way,
 /// and a call left pending in a turn that is over is not running.
 pub fn turn_state_from_session(s: &Session) -> TurnState {
+    // What it set running in the background and is still running, which
+    // keeps the session at work between turns as Claude Code's does.
+    let background = s.shells.iter().filter(|sh| sh.ended.is_empty()).map(|sh| sh.started.clone()).collect();
+    TurnState { background, ..turn_of(s) }
+}
+
+fn turn_of(s: &Session) -> TurnState {
     use crate::model::{Item, NoticeVariant, ToolKind};
     let mut st = TurnState::default();
     let Some(last) = s.rounds.last() else { return st };

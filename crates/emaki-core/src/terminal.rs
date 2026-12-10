@@ -31,6 +31,7 @@ pub fn resume_argv(agent: AgentId, session_id: &str) -> Vec<String> {
             vec![bin, "--resume".into(), session_id.into()]
         }
         AgentId::Codex => vec!["codex".into(), "resume".into(), session_id.into()],
+        AgentId::Antigravity => vec!["agy".into(), "--conversation".into(), session_id.into()],
     }
 }
 

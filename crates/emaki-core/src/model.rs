@@ -17,15 +17,17 @@ use serde_json::{Map, Value};
 pub enum AgentId {
     ClaudeCode,
     Codex,
+    Antigravity,
 }
 
 impl AgentId {
-    pub const ALL: [AgentId; 2] = [AgentId::ClaudeCode, AgentId::Codex];
+    pub const ALL: [AgentId; 3] = [AgentId::ClaudeCode, AgentId::Codex, AgentId::Antigravity];
 
     pub fn as_str(self) -> &'static str {
         match self {
             AgentId::ClaudeCode => "claude-code",
             AgentId::Codex => "codex",
+            AgentId::Antigravity => "antigravity",
         }
     }
 
@@ -33,6 +35,7 @@ impl AgentId {
         match self {
             AgentId::ClaudeCode => "Claude Code",
             AgentId::Codex => "Codex",
+            AgentId::Antigravity => "Antigravity CLI",
         }
     }
 
@@ -40,6 +43,7 @@ impl AgentId {
         match s {
             "claude-code" => Some(AgentId::ClaudeCode),
             "codex" => Some(AgentId::Codex),
+            "antigravity" => Some(AgentId::Antigravity),
             _ => None,
         }
     }
@@ -52,6 +56,18 @@ impl AgentId {
         match self {
             AgentId::ClaudeCode => "claude",
             AgentId::Codex => "codex",
+            AgentId::Antigravity => "antigravity",
+        }
+    }
+
+    /// Whether the window drives it over the wire its maker gives for a
+    /// program (Codex's app server, the Antigravity CLI's ACP), with its
+    /// settings picked from lists, and not through a hidden terminal of
+    /// its own as Claude Code is.
+    pub fn wired(self) -> bool {
+        match self {
+            AgentId::ClaudeCode => false,
+            AgentId::Codex | AgentId::Antigravity => true,
         }
     }
 
@@ -60,6 +76,7 @@ impl AgentId {
         match self {
             AgentId::ClaudeCode => "Claude",
             AgentId::Codex => "Codex",
+            AgentId::Antigravity => "Antigravity",
         }
     }
 }

@@ -1,0 +1,822 @@
+//! Every agent's session is its own CLI, on a terminal of ours with no
+//! window (`pty::Pty`): the process the person would run in a terminal,
+//! started once and kept for as long as the session is open. The rendered
+//! layout reads the conversation from the agent's transcript and types
+//! into that CLI as the person would; the CLI layout draws the same
+//! terminal whole. Changing layouts changes what is drawn and nothing
+//! else. There is no second process on a session, and nothing in the way
+//! of the CLI (no editor protocol, no app server of its own).
+//!
+//! What differs from one agent to the next is here and nowhere else: how
+//! its CLI is started and resumed, and how its screen is read (where its
+//! input is and what is typed there, whether a turn runs, what it asks,
+//! which mode it is in), the commands that change its model and effort,
+//! and where a new session's id is found once its CLI has named it.
+//! Claude Code's readers are `driver`'s, which came first; each other
+//! agent's are written here against its own screens. A new agent is an
+//! arm in each function (`docs/new-agent.md`).
+
+use std::collections::HashSet;
+use std::path::PathBuf;
+use std::time::SystemTime;
+
+use crate::driver::{self, is_rule, sgr_spans, strip_sgr, Dialog, DialogOption, Held, Working};
+use crate::model::AgentId;
+use crate::options::Choice;
+
+/// The command that runs the agent's CLI on a session: resumed, or begun
+/// in `mode` with `model` and `effort` (each empty for the CLI's own).
+/// The program is found as the agents page finds it.
+pub fn argv(agent: AgentId, session_id: &str, resume: bool, mode: &str, model: &str, effort: &str) -> Vec<String> {
+    match agent {
+        AgentId::ClaudeCode => crate::pty::claude_argv(session_id, resume, mode, model, effort),
+        AgentId::Antigravity => {
+            let bin = crate::antigravity::agy_binary().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "agy".into());
+            let mut argv = vec![bin];
+            // A new conversation is named by the CLI at its first message
+            // (`found_session`); it takes no id of ours.
+            if resume {
+                argv.extend(["--conversation".into(), session_id.into()]);
+            }
+            // `--mode` lists no `default`: the CLI's own setting is it.
+            if !mode.is_empty() && mode != "default" {
+                argv.extend(["--mode".into(), mode.into()]);
+            }
+            if !model.is_empty() && model != "default" {
+                argv.extend(["--model".into(), model.into()]);
+            }
+            if !effort.is_empty() && effort != "default" {
+                argv.extend(["--effort".into(), effort.into()]);
+            }
+            argv
+        }
+        AgentId::Codex => {
+            let bin = crate::codex::codex_binary().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "codex".into());
+            let mut argv = vec![bin];
+            if resume {
+                argv.extend(["resume".into(), session_id.into()]);
+            }
+            if !model.is_empty() && model != "default" {
+                argv.extend(["--model".into(), model.into()]);
+            }
+            if !effort.is_empty() && effort != "default" {
+                argv.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
+            }
+            argv
+        }
+    }
+}
+
+/// Where the agent's CLI is, as the agents page finds it.
+pub fn binary(agent: AgentId) -> Option<PathBuf> {
+    match agent {
+        AgentId::ClaudeCode => driver::claude_binary(),
+        AgentId::Codex => crate::codex::codex_binary(),
+        AgentId::Antigravity => crate::antigravity::agy_binary(),
+    }
+}
+
+/// Whether the agent's CLI names a new session itself, so the window
+/// begins it under an id of its own and follows it to the CLI's once
+/// that is known (`found_session`). Claude Code takes ours
+/// (`--session-id`).
+pub fn names_its_sessions(agent: AgentId) -> bool {
+    !matches!(agent, AgentId::ClaudeCode)
+}
+
+/// The id the agent's CLI (process `pid`, started at `since` in `cwd`)
+/// gave the session it began, once it has: `known` are the ids there
+/// were before it started. The Antigravity CLI holds a lock of each
+/// conversation it has open (`presence/<id>.lock`), made at the
+/// conversation's first message; the one made since it started, and held
+/// by its process where that can be asked, is its own.
+pub fn found_session(agent: AgentId, pid: i32, since: SystemTime, known: &HashSet<String>) -> Option<String> {
+    match agent {
+        AgentId::ClaudeCode => None,
+        AgentId::Antigravity => {
+            let dir = crate::paths::antigravity_home().join("presence");
+            let fresh: Vec<String> = std::fs::read_dir(&dir)
+                .ok()?
+                .flatten()
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().strip_suffix(".lock")?.to_string();
+                    let made = e.metadata().ok()?.modified().ok()?;
+                    (!known.contains(&name) && made >= since).then_some(name)
+                })
+                .collect();
+            match fresh.len() {
+                0 => None,
+                1 => fresh.into_iter().next(),
+                _ => fresh.into_iter().find(|id| holds(pid, &dir.join(format!("{id}.lock")))),
+            }
+        }
+        AgentId::Codex => {
+            // The rollout file the CLI writes, made since it started, in
+            // today's folder of its sessions, and open in its process.
+            let root = crate::paths::codex_home().join("sessions");
+            let mut fresh: Vec<(String, PathBuf)> = Vec::new();
+            let now = chrono_day_dirs(&root);
+            for day in now {
+                for e in std::fs::read_dir(&day).into_iter().flatten().flatten() {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    let Some(stem) = name.strip_suffix(".jsonl") else { continue };
+                    let id = stem.get(stem.len().saturating_sub(36)..).unwrap_or("").to_string();
+                    let made = e.metadata().ok().and_then(|m| m.modified().ok());
+                    if id.len() == 36 && !known.contains(&id) && made.is_some_and(|m| m >= since) {
+                        fresh.push((id, e.path()));
+                    }
+                }
+            }
+            match fresh.len() {
+                0 => None,
+                1 => fresh.into_iter().next().map(|(id, _)| id),
+                _ => fresh.into_iter().find(|(_, p)| holds(pid, p)).map(|(id, _)| id),
+            }
+        }
+    }
+}
+
+/// The ids of the sessions the agent has now, for `found_session` to
+/// tell a new one from.
+pub fn known_sessions(agent: AgentId) -> HashSet<String> {
+    match agent {
+        AgentId::ClaudeCode => HashSet::new(),
+        AgentId::Antigravity => std::fs::read_dir(crate::paths::antigravity_home().join("presence"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".lock").map(str::to_string))
+            .collect(),
+        AgentId::Codex => {
+            let root = crate::paths::codex_home().join("sessions");
+            chrono_day_dirs(&root)
+                .into_iter()
+                .flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten())
+                .filter_map(|e| {
+                    let name = e.file_name().to_string_lossy().to_string();
+                    let stem = name.strip_suffix(".jsonl")?;
+                    stem.get(stem.len().saturating_sub(36)..).map(str::to_string)
+                })
+                .collect()
+        }
+    }
+}
+
+/// Codex's folders of sessions (`YYYY/MM/DD`) for the days either side of
+/// today's in UTC: Codex names the folder by the local date, which is a
+/// day ahead or behind UTC's for part of every day in most zones.
+fn chrono_day_dirs(root: &std::path::Path) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for back in [-1i64, 0, 1] {
+        let secs = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0) - back * 86_400;
+        let (y, m, d) = civil(secs.div_euclid(86_400));
+        out.push(root.join(format!("{y:04}")).join(format!("{m:02}")).join(format!("{d:02}")));
+    }
+    out
+}
+
+/// A day counted from 1970-01-01 as its year, month and day.
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
+}
+
+/// Whether process `pid` has `path` open, where that can be asked
+/// (`lsof`); where it cannot, nothing is known to hold it.
+fn holds(pid: i32, path: &std::path::Path) -> bool {
+    if !cfg!(unix) {
+        return false;
+    }
+    let Ok(out) = crate::process::command("lsof").args(["-p", &pid.to_string(), "-Fn"]).output() else { return false };
+    let want = path.to_string_lossy();
+    String::from_utf8_lossy(&out.stdout).lines().any(|l| l.strip_prefix('n').is_some_and(|n| n == want))
+}
+
+/// The command that sets the session's model, typed at the prompt; None
+/// where the CLI has none that takes a name.
+pub fn model_command(agent: AgentId, model: &str) -> Option<String> {
+    match agent {
+        AgentId::ClaudeCode | AgentId::Antigravity => Some(format!("/model {model}")),
+        AgentId::Codex => None,
+    }
+}
+
+/// The command that sets the session's effort, typed at the prompt.
+pub fn effort_command(agent: AgentId, effort: &str) -> Option<String> {
+    match agent {
+        AgentId::ClaudeCode | AgentId::Antigravity => Some(format!("/effort {effort}")),
+        AgentId::Codex => None,
+    }
+}
+
+/// What is typed in the agent's input, when its input is on the screen
+/// (`text` with its colors): None while something else stands there.
+pub fn prompt_words(agent: AgentId, text: &str) -> Option<String> {
+    // A question on the screen is never the input, whatever stands near
+    // it: words typed there and Return would answer it. Codex's update
+    // question at its start ("› 1. Update now") was once read as its
+    // input, and a message sent from the window chose to update.
+    if agent != AgentId::ClaudeCode && dialog_on_screen(agent, text).is_some() {
+        return None;
+    }
+    match agent {
+        AgentId::ClaudeCode => driver::prompt_words(text),
+        AgentId::Antigravity => agy_input(text).map(|(_, typed)| typed),
+        AgentId::Codex => codex_input(text),
+    }
+}
+
+/// Whether the agent's input is on the screen and empty.
+pub fn prompt_on_screen(agent: AgentId, text: &str) -> Option<bool> {
+    prompt_words(agent, text).map(|t| t.is_empty())
+}
+
+/// What is typed in the agent's input as it was typed, line breaks and
+/// all, and whether the input is in a shell mode.
+pub fn prompt_text(agent: AgentId, text: &str) -> Option<(String, bool)> {
+    match agent {
+        AgentId::ClaudeCode => driver::prompt_text(text),
+        AgentId::Antigravity => agy_input_lines(text).map(|rows| (rows.join("\n"), false)),
+        AgentId::Codex => codex_input(text).map(|t| (t, false)),
+    }
+}
+
+/// The line that says a turn is running, when one is.
+pub fn working_on_screen(agent: AgentId, text: &str) -> Option<Working> {
+    match agent {
+        AgentId::ClaudeCode => driver::working_on_screen(text),
+        AgentId::Antigravity => spinner_line(text),
+        AgentId::Codex => codex_working(text),
+    }
+}
+
+/// A question the agent waits on, with numbered choices a digit picks.
+pub fn dialog_on_screen(agent: AgentId, text: &str) -> Option<Dialog> {
+    match agent {
+        AgentId::ClaudeCode => driver::dialog_on_screen(text),
+        AgentId::Antigravity => numbered_dialog(text, '>'),
+        AgentId::Codex => numbered_dialog(text, '›'),
+    }
+}
+
+/// The question the agent's CLI asks as it starts in a folder it has not
+/// been told to trust.
+pub fn trust_on_screen(agent: AgentId, text: &str) -> bool {
+    match agent {
+        AgentId::ClaudeCode => driver::trust_on_screen(text),
+        AgentId::Antigravity => text.lines().map(strip_sgr).any(|l| l.trim().trim_start_matches('>').trim() == "Yes, I trust this folder"),
+        // Codex asks it as a numbered question, which its card answers.
+        AgentId::Codex => false,
+    }
+}
+
+/// What stands where the input should be.
+pub fn held_on_screen(agent: AgentId, text: &str) -> Held {
+    match agent {
+        AgentId::ClaudeCode => driver::held_on_screen(text),
+        _ => {
+            if dialog_on_screen(agent, text).is_some() && !trust_on_screen(agent, text) {
+                return Held::Asked;
+            }
+            if trust_on_screen(agent, text) {
+                return Held::Other;
+            }
+            // A list or picker over the input says what Esc does at its
+            // foot ("esc to cancel", "esc Go Back").
+            let foot: Vec<String> = text.lines().map(strip_sgr).filter(|l| !l.trim().is_empty()).rev().take(3).collect();
+            if prompt_on_screen(agent, text).is_none() && foot.iter().any(|l| l.to_lowercase().contains("esc ")) {
+                Held::Covered(String::new())
+            } else {
+                Held::Other
+            }
+        }
+    }
+}
+
+/// Whether the agent's input is in its shell mode, where what is typed
+/// runs as a command.
+pub fn shell_on_screen(agent: AgentId, text: &str) -> bool {
+    match agent {
+        AgentId::ClaudeCode => driver::shell_on_screen(text),
+        _ => false,
+    }
+}
+
+/// The mode the agent's CLI says it is in, by the key of one of `modes`.
+pub fn mode_on_screen(agent: AgentId, text: &str, modes: &[Choice]) -> Option<String> {
+    match agent {
+        AgentId::ClaudeCode => driver::mode_on_screen(text, modes),
+        AgentId::Antigravity => {
+            let (mode, _, _) = agy_footer(text)?;
+            let key = if mode.is_empty() { "default".to_string() } else { mode };
+            modes.iter().find(|m| m.key == key).map(|m| m.key.clone()).or(Some(key))
+        }
+        AgentId::Codex => None,
+    }
+}
+
+/// The model's name and the effort the agent's CLI shows it is on, where
+/// its screen says (the Antigravity CLI's foot does).
+pub fn model_on_screen(agent: AgentId, text: &str) -> Option<(String, String)> {
+    match agent {
+        AgentId::Antigravity => agy_footer(text).map(|(_, model, effort)| (model, effort)),
+        AgentId::Codex => codex_footer(text),
+        AgentId::ClaudeCode => None,
+    }
+}
+
+/// What the agent's CLI puts up for the person to read that is not part
+/// of the conversation, which the rendered layout keeps behind the bell
+/// under the composer, in its own color: Claude Code's line beside its
+/// prompt, the Antigravity CLI's box over its input ("┃ Auto is now the
+/// default agent mode"), Codex's warnings, in its panel's words or as its
+/// foot's "⚠ 1 warning" with the key that opens the panel.
+pub fn notes_on_screen(agent: AgentId, text: &str) -> Vec<driver::ScreenNote> {
+    match agent {
+        AgentId::ClaudeCode => driver::notes_on_screen(text),
+        AgentId::Codex => codex_note(text).into_iter().collect(),
+        AgentId::Antigravity => agy_note(text).into_iter().collect(),
+    }
+}
+
+/// A warning the agent's CLI holds under its prompt while it stands in
+/// the way of the turn, which the rendered layout says in the tray:
+/// Claude Code's usage limit reached. The others' warnings are notes.
+pub fn warning_on_screen(agent: AgentId, text: &str) -> Option<driver::ScreenWarning> {
+    match agent {
+        AgentId::ClaudeCode => driver::warning_on_screen(text),
+        _ => None,
+    }
+}
+
+/// The messages the agent's CLI holds to send when the turn running is
+/// over, as it lists them over its input.
+pub fn queued_on_screen(agent: AgentId, text: &str) -> Vec<String> {
+    match agent {
+        AgentId::Antigravity => text
+            .lines()
+            .map(strip_sgr)
+            .filter_map(|l| l.trim_start().strip_prefix("▸ ").and_then(|r| r.strip_suffix("(alt+m to send immediately)")).map(|r| r.trim().to_string()))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+// -- the Antigravity CLI's screen (1.5.28) ---------------------------------
+//
+// Its input is a box of two rules as wide as the screen with "> " and what
+// is typed between them, its hint drawn in gray; under it the foot, keys
+// at the left ("? for shortcuts", "esc to cancel" while a turn runs) and
+// at the right "<mode> · <model> · <effort>", the mode left out for the
+// default. Each message in the conversation stands under a shorter rule,
+// so the box is the last two rules of one length. A turn running has a
+// braille spinner over the input ("⡿  Generating...", "Running
+// command... 6s"); a message sent while it runs waits over the input
+// ("▸ say hi (alt+m to send immediately)"). Leave for a command is a
+// question under a rule: "Requesting permission for:", the command, "Run
+// this command?", numbered choices the pointer ">" is on, a digit picks
+// one, and a no ends the turn.
+
+/// The gray the Antigravity CLI draws its hints in.
+const AGY_HINT: u32 = 0x666666;
+
+/// The input box's rows (the first without its "> "), and its words.
+fn agy_input(text: &str) -> Option<(Vec<String>, String)> {
+    let rows = agy_input_lines(text)?;
+    let typed = rows.join(" ").trim().to_string();
+    Some((rows, typed))
+}
+
+fn agy_input_lines(text: &str) -> Option<Vec<String>> {
+    let styled: Vec<&str> = text.lines().collect();
+    let plain: Vec<String> = styled.iter().map(|l| strip_sgr(l)).collect();
+    let below = (0..plain.len()).rev().find(|i| is_rule(&plain[*i]))?;
+    let above = (0..below).rev().find(|i| is_rule(&plain[*i]))?;
+    let width = |i: usize| plain[i].trim().chars().count();
+    if below - above < 2 || width(above) != width(below) || !plain[above + 1].trim_start().starts_with('>') {
+        return None;
+    }
+    let rows: Vec<String> = styled[above + 1..below]
+        .iter()
+        .enumerate()
+        .map(|(ix, l)| {
+            let lit: String = sgr_spans(l).into_iter().filter(|(_, c)| *c != Some(AGY_HINT)).map(|(t, _)| t).collect();
+            let lit = if ix == 0 { lit.trim_start().trim_start_matches('>').to_string() } else { lit };
+            let lit = lit.strip_prefix(' ').unwrap_or(&lit).to_string();
+            let lit = if ix > 0 { lit.strip_prefix(' ').unwrap_or(&lit).to_string() } else { lit };
+            lit.trim_end().to_string()
+        })
+        .collect();
+    Some(rows)
+}
+
+/// The box the Antigravity CLI puts over its input, each row behind a
+/// bar in its color: a title in bold, what it says, and "esc to dismiss"
+/// in its gray, which is left out.
+fn agy_note(text: &str) -> Option<driver::ScreenNote> {
+    let styled: Vec<&str> = text.lines().collect();
+    let plain: Vec<String> = styled.iter().map(|l| strip_sgr(l)).collect();
+    let below = (0..plain.len()).rev().find(|i| is_rule(&plain[*i]))?;
+    let above = (0..below).rev().find(|i| is_rule(&plain[*i]))?;
+    let top = (0..above).rev().take_while(|i| plain[*i].trim_start().starts_with('┃')).last()?;
+    let mut color = None;
+    let mut lines = Vec::new();
+    for l in &styled[top..above] {
+        let spans = sgr_spans(l);
+        color = color.or_else(|| spans.iter().find(|(t, _)| t.contains('┃')).and_then(|(_, c)| *c));
+        let words: String = spans.into_iter().filter(|(t, c)| !t.contains('┃') && *c != Some(AGY_HINT)).map(|(t, _)| t).collect();
+        let words = words.trim();
+        if !words.is_empty() {
+            lines.push(words.to_string());
+        }
+    }
+    let mut said = String::new();
+    for l in lines {
+        if !said.is_empty() {
+            said.push_str(if said.ends_with(['.', '!', '?', ':']) { " " } else { ". " });
+        }
+        said.push_str(&l);
+    }
+    (!said.is_empty()).then(|| driver::ScreenNote { text: said, color, view: None })
+}
+
+/// The Antigravity CLI's foot: its mode (empty for the default), the
+/// model's name and the effort.
+fn agy_footer(text: &str) -> Option<(String, String, String)> {
+    let last = text.lines().map(strip_sgr).rfind(|l| !l.trim().is_empty())?;
+    let right = last.trim_end().rsplit("  ").next()?.trim().to_string();
+    let parts: Vec<&str> = right.split(" · ").map(str::trim).collect();
+    match parts.as_slice() {
+        [mode, model, effort] => Some((mode.to_string(), model.to_string(), effort.to_string())),
+        [model, effort] => Some((String::new(), model.to_string(), effort.to_string())),
+        _ => None,
+    }
+}
+
+/// A spinner of braille dots, two spaces and what is going on, ending in
+/// "..." and the time it has taken: the working line of the CLIs that
+/// draw one so.
+fn spinner_line(text: &str) -> Option<Working> {
+    text.lines().rev().filter(|l| !strip_sgr(l).trim().is_empty()).take(14).find_map(|line| {
+        let spans = sgr_spans(line);
+        let plain: String = spans.iter().map(|(t, _)| t.as_str()).collect();
+        let t = plain.trim_start();
+        let mark = t.chars().next()?;
+        if !('\u{2801}'..='\u{28ff}').contains(&mark) {
+            return None;
+        }
+        let rest = t[mark.len_utf8()..].trim_start();
+        let end = rest.find("...")? + 3;
+        let verb = rest[..end].trim();
+        if verb.is_empty() || !verb.chars().next()?.is_alphabetic() {
+            return None;
+        }
+        let detail = rest[end..].trim();
+        Some(Working { verb: verb.replace("...", "…"), color: spans.iter().find(|(t, _)| t.contains(mark)).and_then(|(_, c)| *c), detail: if detail.is_empty() { Vec::new() } else { vec![(detail.to_string(), None)] } })
+    })
+}
+
+/// A question with numbered choices under the last rule on the screen:
+/// the lines over the first choice are what is asked, a choice's own
+/// lines under it are its detail, and the foot of keys is left out.
+/// `pointer` is the mark the CLI puts on the choice it is on.
+fn numbered_dialog(text: &str, pointer: char) -> Option<Dialog> {
+    let plain: Vec<String> = text.lines().map(strip_sgr).collect();
+    let end = plain.iter().rposition(|l| !l.trim().is_empty())? + 1;
+    let start = (0..end).rev().find(|i| is_rule(&plain[*i])).map(|i| i + 1).unwrap_or(0);
+    let option = |l: &str| -> Option<(u32, bool, String)> {
+        let t = l.trim_start();
+        let cursor = t.starts_with(pointer);
+        let t = t.trim_start_matches(pointer).trim_start();
+        let dot = t.find(". ")?;
+        let n: u32 = t[..dot].parse().ok()?;
+        let label = t[dot + 2..].trim();
+        (!label.is_empty()).then(|| (n, cursor, label.to_string()))
+    };
+    // What is asked is the run of lines just over the first choice, to a
+    // blank line or the rule: on a screen with no rule over its question
+    // (Codex's) the conversation above is no part of it.
+    let first = (start..end).find(|i| option(&plain[*i]).is_some())?;
+    // Blank lines just over the choices are passed over first.
+    let over = (start..first).rev().find(|i| !plain[*i].trim().is_empty()).map(|i| i + 1).unwrap_or(start);
+    let start = (start..over).rev().find(|i| plain[*i].trim().is_empty()).map(|i| i + 1).unwrap_or(start).max(over.saturating_sub(10));
+    let mut d = Dialog::default();
+    for l in &plain[start..end] {
+        let t = l.trim();
+        // The choices end at a blank line: what stands under it is the
+        // screen's foot, no part of the question.
+        if t.is_empty() && !d.options.is_empty() {
+            break;
+        }
+        let lower = t.to_lowercase();
+        if t.is_empty() || lower.starts_with("esc to") || lower.contains("navigate") || lower.contains("enter continue") || lower.contains("enter confirm") || lower.contains(" · ") && d.options.len() >= 2 && option(l).is_none() {
+            continue;
+        }
+        // Several questions at once, one at a time: "Question 1/2 (2
+        // unanswered)" over Codex's, "Question 1/2: Fruit" over the
+        // Antigravity CLI's, whose words after the colon are what is
+        // asked. Each is a tab, and ← and → go between them.
+        if d.options.is_empty() && d.body.is_empty() {
+            if let Some((at, of, rest)) = question_of(t) {
+                d.tabs = (1..=of).map(|k| (format!("Question {k}"), false)).collect();
+                d.current = Some(at - 1);
+                if !rest.is_empty() {
+                    d.body.push(rest);
+                }
+                continue;
+            }
+        }
+        if let Some((n, cursor, label)) = option(l) {
+            // A choice and what it means side by side, in two columns
+            // (Codex's "Apple              Select Apple.").
+            let (label, detail) = match label.split_once("  ") {
+                Some((a, b)) if !b.trim().is_empty() => (a.trim().to_string(), b.trim().to_string()),
+                _ => (label, String::new()),
+            };
+            d.options.push(DialogOption { n, label, detail, checked: None, cursor });
+            continue;
+        }
+        match d.options.last_mut() {
+            Some(o) => {
+                if !o.label.is_empty() && l.starts_with("     ") && o.detail.is_empty() {
+                    o.label.push(' ');
+                    o.label.push_str(t);
+                } else {
+                    if !o.detail.is_empty() {
+                        o.detail.push(' ');
+                    }
+                    o.detail.push_str(t);
+                }
+            }
+            None => d.body.push(t.to_string()),
+        }
+    }
+    (d.options.len() >= 2 && !d.body.is_empty() && d.options.first().is_some_and(|o| o.n == 1)).then_some(d)
+}
+
+/// "Question 1/2 (2 unanswered)" or "Question 1/2: Fruit": which of how
+/// many, and what follows a colon.
+fn question_of(t: &str) -> Option<(usize, usize, String)> {
+    let rest = t.strip_prefix("Question ")?;
+    let (at, rest) = rest.split_once('/')?;
+    let digits = rest.chars().take_while(char::is_ascii_digit).count();
+    let (of, rest) = rest.split_at(digits);
+    let (at, of): (usize, usize) = (at.parse().ok()?, of.parse().ok()?);
+    let words = rest.trim().strip_prefix(':').map(|w| w.trim().to_string()).unwrap_or_default();
+    (at >= 1 && at <= of && of >= 2).then_some((at, of, words))
+}
+
+// -- Codex's screen (0.162) -----------------------------------------------
+//
+// Its input is "› " and what is typed, with no rules, over its foot: a
+// line naming the model and its effort and the folder ("GPT-6-Luna low ·
+// /path", a spinner after it while a turn runs) and one of keys ("? for
+// shortcuts"). The hint in the input is drawn dim. A turn running says so
+// over the input ("• Working (3s • esc to interrupt)"). What it asks
+// (leave for a command, the folder's trust, an update at its start) is a
+// question with numbered choices, the pointer "›" on one, a digit picks.
+
+fn codex_working(text: &str) -> Option<Working> {
+    text.lines().map(strip_sgr).rev().filter(|l| !l.trim().is_empty()).take(10).find_map(|l| {
+        let t = l.trim_start().trim_start_matches('•').trim_start();
+        let open = t.find(" (")?;
+        let inside = t[open + 2..].strip_suffix(')')?;
+        inside.contains("esc to interrupt").then(|| Working { verb: format!("{}…", t[..open].trim()), color: None, detail: vec![(inside.split(" • ").next().unwrap_or("").trim().to_string(), None)] })
+    })
+}
+
+/// The ink of Codex's "1 warning" in its foot.
+const CODEX_WARNING: u32 = 0xC4A767;
+
+/// Codex's warning: its panel's words while the panel is open ("Warnings
+/// · 1 of 1 · Startup", the words, "k keep & next · esc dismiss &
+/// close"), else its foot's "⚠ 1 warning · f2 to view", with F2.
+fn codex_note(text: &str) -> Option<driver::ScreenNote> {
+    let plain: Vec<String> = text.lines().map(strip_sgr).collect();
+    if let Some(head) = plain.iter().rposition(|l| l.trim_start().starts_with("Warnings · ")) {
+        let end = (head + 1..plain.len()).find(|i| plain[*i].contains("esc dismiss") || plain[*i].contains("keep & next")).unwrap_or(plain.len());
+        let words = plain[head + 1..end].iter().map(|l| l.trim()).filter(|l| !l.is_empty()).collect::<Vec<_>>().join(" ");
+        if !words.is_empty() {
+            return Some(driver::ScreenNote { text: words, color: Some(CODEX_WARNING), view: None });
+        }
+    }
+    let foot = plain.iter().rev().take(4).find(|l| l.contains('⚠') && l.contains("to view"))?;
+    let after = foot[foot.find('⚠')? + '⚠'.len_utf8()..].trim();
+    let said = after.split(" · ").next()?.trim().to_string();
+    Some(driver::ScreenNote { text: said, color: Some(CODEX_WARNING), view: Some("\x1bOQ".into()) })
+}
+
+/// Codex's foot: the model's name and its effort.
+fn codex_footer(text: &str) -> Option<(String, String)> {
+    let plain: Vec<String> = text.lines().map(strip_sgr).collect();
+    let keys = plain.iter().rposition(|l| l.contains("? for shortcuts") || l.contains("esc to interrupt"))?;
+    // The line that names the folder; a long one wraps, and what comes
+    // after it on the next line ("Main [default]") is no model.
+    let line = plain[..keys].iter().rev().take(4).find(|l| l.contains(" · /") || l.contains(" · ~"))?;
+    let first = line.trim().split(" · ").next()?.trim();
+    let (model, effort) = first.rsplit_once(' ')?;
+    Some((model.to_string(), effort.to_string()))
+}
+
+fn codex_input(text: &str) -> Option<String> {
+    let styled: Vec<&str> = text.lines().collect();
+    let plain: Vec<String> = styled.iter().map(|l| strip_sgr(l)).collect();
+    let keys = plain.iter().rposition(|l| l.contains("? for shortcuts") || l.contains("esc to interrupt"))?;
+    // The line naming the model stands between the input and the keys.
+    let foot = (0..keys).rev().find(|i| plain[*i].contains(" · /") || plain[*i].contains(" · ~")).unwrap_or(keys);
+    let at = (0..foot).rev().find(|i| plain[*i].trim_start().starts_with('›'))?;
+    let mut typed = String::new();
+    for (ix, l) in styled[at..foot].iter().enumerate() {
+        let lit = undim(l);
+        let lit = if ix == 0 { lit.trim_start().trim_start_matches('›').to_string() } else { lit };
+        if plain[at + ix].trim().is_empty() {
+            continue;
+        }
+        if !typed.is_empty() {
+            typed.push(' ');
+        }
+        typed.push_str(lit.trim());
+    }
+    Some(typed.trim().to_string())
+}
+
+/// A line's text less what was written dim.
+fn undim(line: &str) -> String {
+    let mut out = String::new();
+    let mut dim = false;
+    let mut rest = line;
+    while let Some(i) = rest.find('\x1b') {
+        if !dim {
+            out.push_str(&rest[..i]);
+        }
+        let tail = &rest[i..];
+        let end = tail.find('m').map(|e| e + 1).unwrap_or(tail.len());
+        let params = tail.get(2..end.saturating_sub(1)).unwrap_or("");
+        for p in params.split(';') {
+            match p {
+                "2" => dim = true,
+                "22" | "0" | "" => dim = false,
+                _ => {}
+            }
+        }
+        rest = &tail[end..];
+    }
+    if !dim {
+        out.push_str(rest);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RULE96: &str = "────────────────────────────────────────────────────────────────────────────────────────────────";
+    const RULE60: &str = "────────────────────────────────────────────────────────────";
+
+    fn gray(s: &str) -> String {
+        format!("\x1b[0m\x1b[38;2;102;102;102m{s}\x1b[0m")
+    }
+
+    fn agy_screen(input: &str, foot: &str) -> String {
+        [RULE60.to_string(), "> Reply with the word PONG.".into(), "  PONG".into(), gray(RULE96), input.to_string(), gray(RULE96), foot.to_string()].join("\n")
+    }
+
+    #[test]
+    fn the_antigravity_clis_input_is_the_box_under_the_conversation() {
+        let empty = agy_screen(&format!("\x1b[0m\x1b[38;2;59;142;234m>\x1b[0m {}", gray("Auto mode: edits & safe commands auto-approved (shift+tab to cycle)")), "? for shortcuts      auto · Gemini 4 Neon · low");
+        assert_eq!(prompt_on_screen(AgentId::Antigravity, &empty), Some(true));
+        let typed = agy_screen("\x1b[0m\x1b[38;2;59;142;234m>\x1b[0m hello there", "      auto · Gemini 4 Neon · low");
+        assert_eq!(prompt_words(AgentId::Antigravity, &typed).as_deref(), Some("hello there"));
+        // The rule over a message in the conversation is shorter: a
+        // question under the last rule is no input.
+        let asked = [RULE60, "> Run the shell command: mkdir x", RULE96, "Requesting permission for:", "   mkdir x", "Run this command?", "> 1. Yes, run command", "  2. Yes, and always allow in this conversation for commands that start with 'mkdir'", "  4. No, cancel", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel                         Gemini 4 Neon · low"].join("\n");
+        assert_eq!(prompt_words(AgentId::Antigravity, &asked), None);
+        let d = dialog_on_screen(AgentId::Antigravity, &asked).expect("the question");
+        assert_eq!(d.body, vec!["Requesting permission for:", "mkdir x", "Run this command?"]);
+        assert_eq!(d.options.iter().map(|o| o.n).collect::<Vec<_>>(), vec![1, 2, 4]);
+        assert!(d.options[0].cursor && d.options[2].label == "No, cancel");
+        assert_eq!(held_on_screen(AgentId::Antigravity, &asked), Held::Asked);
+    }
+
+    #[test]
+    fn the_antigravity_clis_foot_says_its_mode_model_and_effort() {
+        let modes: Vec<Choice> = ["default", "auto", "plan", "accept-edits"].iter().map(|k| Choice { key: k.to_string(), ..Default::default() }).collect();
+        let auto = agy_screen("> ", "? for shortcuts                                                       auto · Gemini 4 Neon · low");
+        assert_eq!(mode_on_screen(AgentId::Antigravity, &auto, &modes).as_deref(), Some("auto"));
+        assert_eq!(model_on_screen(AgentId::Antigravity, &auto), Some(("Gemini 4 Neon".into(), "low".into())));
+        let default = agy_screen("> ", "esc to cancel                                                               Gemini 4 Neon · high");
+        assert_eq!(mode_on_screen(AgentId::Antigravity, &default, &modes).as_deref(), Some("default"));
+    }
+
+    #[test]
+    fn a_braille_spinner_is_a_turn_running_and_a_message_it_holds_is_queued() {
+        let running = [RULE60, "> Run the shell command: sleep 6 && echo done", "● Running (sleep 6 && echo done) (ctrl+o to expand)", "⢿  Running command... 1s", "▸ say hi (alt+m to send immediately)", RULE96, ">", RULE96, "  Press up to edit queued messages                                   auto · Gemini 4 Neon · high"].join("\n");
+        let w = working_on_screen(AgentId::Antigravity, &running).expect("working");
+        assert_eq!(w.verb, "Running command…");
+        assert_eq!(queued_on_screen(AgentId::Antigravity, &running), vec!["say hi"]);
+        let idle = agy_screen("> ", "? for shortcuts      auto · Gemini 4 Neon · high");
+        assert!(working_on_screen(AgentId::Antigravity, &idle).is_none());
+    }
+
+    #[test]
+    fn the_antigravity_cli_asks_to_trust_a_folder() {
+        let s = "Do you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit\n  ↑/↓ Navigate · enter Confirm";
+        assert!(trust_on_screen(AgentId::Antigravity, s));
+        assert_eq!(held_on_screen(AgentId::Antigravity, s), Held::Other);
+    }
+
+    #[test]
+    fn codexs_question_at_its_start_is_a_numbered_dialog() {
+        let s = "  Update available · 0.162.1 → 0.175.0\n  Release notes: https://github.com/openai/codex/releases/latest\n› 1. Update now (runs `sh -c 'curl -fsSL https://chatgpt.com/codex/install.sh |\n     CODEX_NON_INTERACTIVE=1 sh'`)\n  2. Skip\n  3. Skip until next version\n  enter continue · esc skip";
+        let d = dialog_on_screen(AgentId::Codex, s).expect("the question");
+        assert_eq!(d.options.len(), 3);
+        assert!(d.options[0].cursor && d.options[0].label.starts_with("Update now"));
+        assert_eq!(d.body[0], "Update available · 0.162.1 → 0.175.0");
+    }
+
+    #[test]
+    fn codexs_input_its_foot_and_a_turn_running() {
+        let idle = "› Reply with the word PONG.\n• PONG\n  Worked for <1s • 12:27 AM\n› \x1b[2mAsk Codex to do anything\x1b[0m\n  GPT-6-Luna low · /tmp/cdx1 · Reply with PONG\n  ← for agents · ? for shortcuts";
+        assert_eq!(prompt_on_screen(AgentId::Codex, idle), Some(true));
+        assert_eq!(model_on_screen(AgentId::Codex, idle), Some(("GPT-6-Luna".into(), "low".into())));
+        assert!(working_on_screen(AgentId::Codex, idle).is_none());
+        let wrapped = "› \x1b[2mAsk Codex to do anything\x1b[0m\n  GPT-6-Luna low · /tmp/cdx1 · Reply with PONG ·\n  Main [default]\n  ← for agents · ? for shortcuts";
+        assert_eq!(model_on_screen(AgentId::Codex, wrapped), Some(("GPT-6-Luna".into(), "low".into())));
+        assert_eq!(prompt_on_screen(AgentId::Codex, wrapped), Some(true));
+        let typed = "• ok\n› Reply with the word PONG.\n  GPT-6-Luna low · /tmp/cdx1\n  ← for agents · ? for shortcuts";
+        assert_eq!(prompt_words(AgentId::Codex, typed).as_deref(), Some("Reply with the word PONG."));
+        let running = "› Reply with the word PONG.\n• Working (0s • esc to interrupt)\n› \x1b[2mAsk Codex to do anything\x1b[0m\n  GPT-6-Luna low · /tmp/cdx1 · ⠏\n  ← for agents · ? for shortcuts";
+        let w = working_on_screen(AgentId::Codex, running).expect("working");
+        assert_eq!(w.verb, "Working…");
+    }
+
+    #[test]
+    fn several_questions_one_at_a_time_are_tabs() {
+        // Codex 0.175 in Plan mode: each choice and what it means in two
+        // columns, the keys under them with no blank line between.
+        let codex = "  \x1b[2mQuestion 1/2 (2 unanswered)\x1b[0m\n  Choose a fruit.\n  \x1b[1m\x1b[7m› 1. Apple              \x1b[0m\x1b[7mSelect Apple.\x1b[0m\n    2. Pear               \x1b[2mSelect Pear.\x1b[0m\n    3. None of the above  \x1b[2mOptionally, add details in notes (tab)\x1b[0m\n  tab to add notes | enter to submit answer | ←/→ to navigate questions | esc to interrupt";
+        let d = dialog_on_screen(AgentId::Codex, codex).expect("Codex's question");
+        assert_eq!(d.tabs, vec![("Question 1".to_string(), false), ("Question 2".to_string(), false)]);
+        assert_eq!(d.current, Some(0));
+        assert_eq!(d.body, vec!["Choose a fruit.".to_string()]);
+        assert_eq!((d.options[0].label.as_str(), d.options[0].detail.as_str(), d.options[0].cursor), ("Apple", "Select Apple.", true));
+        assert_eq!(d.options.len(), 3);
+        // The Antigravity CLI 1.5.28: what is asked after the colon.
+        let rule = "─".repeat(60);
+        let agy = format!("{rule}\n\x1b[1mQuestion 2/2: Color\x1b[0m\n\x1b[38;2;59;142;234m> 1. Red\x1b[0m\n  2. Blue\n  3. Write-in...\n  ↑/↓ Navigate · ← Back · enter Submit All · esc Cancel\nesc to cancel                     auto · Gemini 4 Neon · low");
+        let d = dialog_on_screen(AgentId::Antigravity, &agy).expect("the Antigravity CLI's question");
+        assert_eq!((d.tabs.len(), d.current), (2, Some(1)));
+        assert_eq!(d.body, vec!["Color".to_string()]);
+        assert_eq!(d.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), vec!["Red", "Blue", "Write-in..."]);
+    }
+
+    #[test]
+    fn a_question_on_the_screen_is_never_the_input() {
+        // Codex's question at its start, drawn over its foot.
+        let s = "  Update available · 0.162.1 → 0.175.0\n  Release notes: https://github.com/openai/codex/releases/latest\n\n› 1. Update now (runs `sh -c 'curl -fsSL https://chatgpt.com/codex/install.sh | sh'`)\n  2. Skip\n  3. Skip until next version\n  enter continue · esc skip\n  GPT-6-Luna low · /tmp/cdx1\n  ← for agents · ? for shortcuts";
+        assert_eq!(prompt_words(AgentId::Codex, s), None);
+        assert_eq!(held_on_screen(AgentId::Codex, s), Held::Asked);
+        let d = dialog_on_screen(AgentId::Codex, &s.replace("enter continue · esc skip\n", "enter continue · esc skip\n\n")).expect("the question");
+        assert_eq!(d.options[2].detail, "");
+    }
+
+    #[test]
+    fn codexs_warning_is_a_note_from_its_panel_or_its_foot() {
+        let foot = "› \x1b[2mAsk Codex to do anything\x1b[0m\n  GPT-6-Luna default · /tmp/cdx2\n  ← for agents · ? for shortcuts                                       ⚠ 1 warning · f2 to view";
+        let n = notes_on_screen(AgentId::Codex, foot).pop().expect("the foot's warning");
+        assert_eq!((n.text.as_str(), n.view.as_deref()), ("1 warning", Some("\x1bOQ")));
+        let panel = "  Warnings · 1 of 1 · Startup\n\n  Combined user instructions use 35077 bytes, above the 32768-byte `project_doc_max_bytes`\n  setting. The total includes global and thread instructions. The limit applies only to\n  project files.\n\n  k keep & next · esc dismiss & close · ^o copy";
+        let n = notes_on_screen(AgentId::Codex, panel).pop().expect("the panel's warning");
+        assert_eq!(n.text, "Combined user instructions use 35077 bytes, above the 32768-byte `project_doc_max_bytes` setting. The total includes global and thread instructions. The limit applies only to project files.");
+        assert_eq!(n.view, None);
+        assert_eq!(warning_on_screen(AgentId::Codex, panel), None);
+        assert_eq!(held_on_screen(AgentId::Codex, panel), Held::Covered(String::new()));
+    }
+
+    #[test]
+    fn the_antigravity_clis_box_over_its_input_is_a_note() {
+        let bar = "\x1b[38;2;229;229;16m┃\x1b[0m ";
+        let rule = format!("\x1b[38;2;102;102;102m{}\x1b[0m", "─".repeat(60));
+        let s = format!(" {bar}\x1b[1mAuto is now the default agent mode\x1b[0m\n {bar}Press Shift+Tab to switch agent modes, or change Agent Mode in /config.\n {bar}\x1b[38;2;102;102;102mesc to dismiss\x1b[0m\n{rule}\n\x1b[38;2;59;142;234m>\x1b[0m \x1b[38;2;102;102;102mAuto mode: edits & safe commands auto-approved\x1b[0m\n{rule}\n\x1b[38;2;102;102;102m? for shortcuts\x1b[0m        auto · Gemini 4 Neon · high");
+        let n = notes_on_screen(AgentId::Antigravity, &s).pop().expect("the box");
+        assert_eq!(n.text, "Auto is now the default agent mode. Press Shift+Tab to switch agent modes, or change Agent Mode in /config.");
+        assert_eq!(n.color, Some(0xE5E510));
+        assert_eq!(prompt_words(AgentId::Antigravity, &s).as_deref(), Some(""));
+        let none = s.lines().skip(3).collect::<Vec<_>>().join("\n");
+        assert!(notes_on_screen(AgentId::Antigravity, &none).is_empty());
+    }
+
+    #[test]
+    fn a_day_is_its_date() {
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(20_798), (2026, 12, 11));
+    }
+}

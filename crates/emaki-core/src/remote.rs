@@ -834,6 +834,15 @@ pub struct Probe {
     /// The same of Codex (`codex login status`).
     #[serde(default)]
     pub codex_signed_in: Option<bool>,
+    /// The Antigravity CLI there, empty when it has none, and its version.
+    #[serde(default)]
+    pub agy: String,
+    #[serde(default)]
+    pub agy_version: String,
+    /// Whether it is signed in there, as `agy models` says over ssh; a
+    /// Mac's keychain locked to ssh can make it say no, as Claude Code's.
+    #[serde(default)]
+    pub agy_signed_in: Option<bool>,
     /// GitHub's command-line tool there, empty when it has none.
     #[serde(default)]
     pub gh: String,
@@ -912,6 +921,7 @@ impl Probe {
         match agent {
             crate::model::AgentId::ClaudeCode => !self.claude.is_empty(),
             crate::model::AgentId::Codex => !self.codex.is_empty(),
+            crate::model::AgentId::Antigravity => !self.agy.is_empty(),
         }
     }
 
@@ -921,6 +931,7 @@ impl Probe {
         match agent {
             crate::model::AgentId::ClaudeCode => self.claude_signed_in,
             crate::model::AgentId::Codex => self.codex_signed_in,
+            crate::model::AgentId::Antigravity => self.agy_signed_in,
         }
     }
 
@@ -1033,6 +1044,8 @@ c=$(command -v claude 2>/dev/null); echo "claude=$c"
 [ -n "$c" ] && echo "claude_version=$(claude --version 2>/dev/null | head -n 1)"
 x=$(command -v codex 2>/dev/null); echo "codex=$x"
 [ -n "$x" ] && echo "codex_version=$(codex --version 2>/dev/null | head -n 1)"
+a=$(command -v agy 2>/dev/null); echo "agy=$a"
+[ -n "$a" ] && echo "agy_version=$(agy --version 2>/dev/null | head -n 1)"
 g=$(command -v gh 2>/dev/null); echo "gh=$g"
 "#;
 
@@ -1064,14 +1077,17 @@ emaki_power() {
 }
 "#;
 
-/// What the agents there say of their sign-in, with `$c`, `$x` and `$g`
-/// the paths of Claude Code, Codex and GitHub's tool. Codex says it on
+/// What the agents there say of their sign-in, with `$c`, `$x`, `$a` and
+/// `$g` the paths of Claude Code, Codex, the Antigravity CLI and GitHub's
+/// tool. The Antigravity CLI has no command for it: its list of models,
+/// which calls no model, is refused without a sign-in. Codex says it on
 /// stderr. GitHub's is asked of GitHub itself, whose answer says whether
 /// the sign-in it holds is good (the account's name) or why not, and of
 /// git, which helper it takes GitHub's sign-in from.
 const AUTH: &str = r#"
 [ -n "$c" ] && echo "claude_auth=$(claude auth status 2>/dev/null | tr -d ' \t\n\r')"
 [ -n "$x" ] && echo "codex_auth=$(codex login status 2>&1 | head -n 1)"
+[ -n "$a" ] && echo "agy_auth=$(agy models 2>&1 | tail -n 1)"
 if [ -n "$g" ]; then
   l=$(gh api user --hostname github.com --jq .login 2>&1); s=$?; echo "github_auth=$s:$(printf '%s\n' "$l" | tail -n 1)"
   echo "github_git=$(git config --get-urlmatch credential.helper https://github.com 2>/dev/null)"
@@ -1105,6 +1121,9 @@ pub fn probe(d: &Remote) -> Result<Probe, String> {
             "codex_version" => p.codex_version = v.split_whitespace().last().unwrap_or("").to_string(),
             "claude_auth" => p.claude_signed_in = signed_in_from(&v),
             "codex_auth" => p.codex_signed_in = codex_signed_in_from(&v),
+            "agy" => p.agy = v,
+            "agy_version" => p.agy_version = v.split_whitespace().last().unwrap_or("").to_string(),
+            "agy_auth" => p.agy_signed_in = agy_signed_in_from(&v),
             "gh" => p.gh = v,
             "github_auth" => github.0 = Some(v),
             "github_git" => github.1 = v,
@@ -1256,6 +1275,18 @@ fn codex_signed_in_from(said: &str) -> Option<bool> {
     }
 }
 
+/// Whether the Antigravity CLI's list of models came, from its last line:
+/// a model's slug and name, or the refusal of one not signed in.
+fn agy_signed_in_from(said: &str) -> Option<bool> {
+    if said.contains("sign in") {
+        Some(false)
+    } else if said.contains('\t') {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 /// Whether git there signs in to GitHub with no one at the screen, from
 /// what GitHub's tool said of its sign-in (`<exit>:<its last line>`,
 /// the account's name when it is good) and the helper git takes GitHub's
@@ -1280,20 +1311,21 @@ pub fn check_sign_ins(remote: &str) -> Result<Probe, String> {
         Some(p) if !p.path.is_empty() => p,
         _ => return probe(&d),
     };
-    let script = format!("PATH={}; export PATH; c=$(command -v claude 2>/dev/null); x=$(command -v codex 2>/dev/null); g=$(command -v gh 2>/dev/null)\n{AUTH}", sh_quote(&p.path));
+    let script = format!("PATH={}; export PATH; c=$(command -v claude 2>/dev/null); x=$(command -v codex 2>/dev/null); a=$(command -v agy 2>/dev/null); g=$(command -v gh 2>/dev/null)\n{AUTH}", sh_quote(&p.path));
     let out = run(&d, &script, Duration::from_secs(30))?;
-    let (mut claude, mut codex) = (None, None);
+    let (mut claude, mut codex, mut agy) = (None, None, None);
     let mut github: (Option<String>, String) = (None, String::new());
     for line in out.lines() {
         match line.split_once('=') {
             Some(("claude_auth", v)) => claude = signed_in_from(v.trim()),
             Some(("codex_auth", v)) => codex = codex_signed_in_from(v.trim()),
+            Some(("agy_auth", v)) => agy = agy_signed_in_from(v.trim()),
             Some(("github_auth", v)) => github.0 = Some(v.trim().to_string()),
             Some(("github_git", v)) => github.1 = v.trim().to_string(),
             _ => {}
         }
     }
-    (p.claude_signed_in, p.codex_signed_in) = (claude, codex);
+    (p.claude_signed_in, p.codex_signed_in, p.agy_signed_in) = (claude, codex, agy);
     p.github_signed_in = github.0.and_then(|a| github_from(&a, &github.1));
     keep_probe(remote, &p);
     Ok(p)
@@ -1338,6 +1370,7 @@ impl Login {
         let (program, args): (&str, Vec<String>) = match account {
             Account::Agent(crate::model::AgentId::ClaudeCode) => ("claude", vec!["auth".into(), "login".into()]),
             Account::Agent(crate::model::AgentId::Codex) => ("codex", vec!["login".into(), "--device-auth".into()]),
+            Account::Agent(crate::model::AgentId::Antigravity) => return Err("the Antigravity CLI signs in on the remote's own screen".into()),
             // The code is not put on the remote's clipboard: it is shown
             // and copied here.
             Account::GitHub => ("gh", ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web", "--clipboard=false", "--skip-ssh-key", "--insecure-storage"].map(String::from).to_vec()),
@@ -3137,6 +3170,9 @@ mod tests {
         assert_eq!(codex_signed_in_from("Logged in using ChatGPT"), Some(true));
         assert_eq!(codex_signed_in_from("Not logged in"), Some(false));
         assert_eq!(codex_signed_in_from("bash: codex: command not found"), None);
+        assert_eq!(agy_signed_in_from("claude-sonnet-5-5-high\tClaude Sonnet 5.5 (High)"), Some(true));
+        assert_eq!(agy_signed_in_from("Error: Please sign in to view available models. Launch the CLI without arguments to sign in."), Some(false));
+        assert_eq!(agy_signed_in_from("Fetching available models..."), None);
         // GitHub: signed in and git taking it from the tool; signed in and
         // git not; refused; no network.
         assert_eq!(github_from("0:octocat", "!/opt/homebrew/bin/gh auth git-credential"), Some(true));

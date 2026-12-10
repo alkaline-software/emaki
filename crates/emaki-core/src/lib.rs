@@ -11,6 +11,8 @@ pub mod archive;
 pub mod browse;
 pub mod build;
 pub mod check;
+pub mod cli;
+pub mod antigravity;
 pub mod codex;
 pub mod config;
 pub mod doc_edit;

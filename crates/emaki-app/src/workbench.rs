@@ -1155,6 +1155,9 @@ pub struct Outgoing {
     /// Claude Code has it: the prompt let it go, or the wire took it.
     /// Until the transcript has it too, the bubble says so.
     pub delivered: bool,
+    /// Held in a driver's queue behind the running turn, sent when it
+    /// ends (Codex, the Antigravity CLI).
+    pub queued: bool,
 }
 
 /// Why nothing that needs Claude Code is done on a session begun here
@@ -1570,6 +1573,10 @@ pub struct Workbench {
     /// The install commands whose source is no longer published, and
     /// when the network was last asked (`agents::stale_commands`).
     pub(crate) agents_stale: HashSet<&'static str>,
+    /// The newest release of each agent that does not update itself, by
+    /// its id, and when that was asked (`check_agent_updates`).
+    pub(crate) agents_latest: HashMap<&'static str, String>,
+    pub(crate) agents_latest_at: Option<Instant>,
     pub(crate) agents_commands_checked: Option<Instant>,
     /// The agent the agents page is inside; none is its cards.
     pub(crate) agent_open: Option<&'static str>,
@@ -1618,6 +1625,10 @@ pub struct Workbench {
     /// What a new Codex session starts in: its mode, model and effort,
     /// each empty for Codex's own.
     codex_next: [String; 3],
+    /// The same three for a new session of the Antigravity CLI's.
+    agy_next: [String; 3],
+    /// When the Antigravity CLI's limits were last asked of it.
+    agy_usage_at: Option<Instant>,
     /// The mode ⇧Tab left for Codex's plan mode, to go back to.
     codex_before_plan: String,
     pub detail: Option<Detail>,
@@ -1969,6 +1980,8 @@ pub struct Workbench {
     /// has put away.
     notes: HashMap<String, tray::Notes>,
     notes_reading: bool,
+    /// The CLIs whose note was read in full once (`Hub::peek_note`).
+    notes_peeked: HashSet<i32>,
     notes_kept: std::cell::RefCell<Option<emaki_core::driver::ScreenNote>>,
     /// The session whose note's card is open.
     notes_open: Option<String>,
@@ -2123,6 +2136,8 @@ pub struct Workbench {
     /// A turn was just stopped: put its prompt back in the composer at
     /// the next draw, which is where a window is at hand.
     restore_due: bool,
+    /// Messages a stop took out of a driver's queue, for the composer.
+    unqueue_due: Option<String>,
     /// A stop of a terminal session, and when: asked from here (Stop,
     /// Escape), pressed in its CLI view, or read in the index. Until
     /// `STOP_SEEN_FOR` is over, the prompt goes back to the composer as
@@ -2466,6 +2481,9 @@ pub struct Workbench {
     /// The sidebar's live projects in the order they became live
     /// (`side_order`).
     live_order: std::cell::RefCell<Vec<String>>,
+    /// The live sessions in the order they became live, which they keep
+    /// at the head of their project's list (`side_session_order`).
+    session_live_order: std::cell::RefCell<Vec<String>>,
     /// The projects a new session was opened in, the last first: they
     /// stand at the head of the list while it is not sent to, and after
     /// while it is live (`side_order`).
@@ -4708,6 +4726,8 @@ impl Workbench {
             agents_checking: false,
             agents_checked: None,
             agents_stale: HashSet::new(),
+            agents_latest: HashMap::new(),
+            agents_latest_at: None,
             agents_commands_checked: None,
             agent_open: None,
             agent_os: emaki_core::agents::Os::here(),
@@ -4732,6 +4752,8 @@ impl Workbench {
             new_agent: ui.new_agent.as_deref().and_then(AgentId::parse).unwrap_or(AgentId::ClaudeCode),
             codex_before_plan: String::new(),
             codex_next: ui.codex_next.clone().unwrap_or_else(|| ["workspace".into(), String::new(), String::new()]),
+            agy_next: ui.agy_next.clone().unwrap_or_else(|| ["default".into(), String::new(), String::new()]),
+            agy_usage_at: None,
             detail: None,
             loading: None,
             loaded_as: None,
@@ -4876,6 +4898,7 @@ impl Workbench {
             warning_kept: Default::default(),
             notes: HashMap::new(),
             notes_reading: false,
+            notes_peeked: HashSet::new(),
             notes_kept: Default::default(),
             notes_open: None,
             notes_gone: HashSet::new(),
@@ -4944,6 +4967,7 @@ impl Workbench {
             cap_refused: None,
             learned: emaki_core::check::learned(),
             restore_due: false,
+            unqueue_due: None,
             stop_seen: None,
             unhand_due: None,
             update: {
@@ -4999,6 +5023,7 @@ impl Workbench {
             changes_drag: false,
             changes_sheet: Default::default(),
             live_order: Default::default(),
+            session_live_order: Default::default(),
             top_order: Default::default(),
             tails_asked: false,
             changes_fit_wanted: false,
@@ -5615,7 +5640,13 @@ impl Workbench {
                 cx.notify();
             }
             HubEvent::Adopted { agent, from, to } => self.adopt(agent, &from, &to, cx),
-            HubEvent::Moved { from, to } => self.follow(&from, &to, cx),
+            // A session begun here whose CLI names its own sessions has
+            // its name once its first message has gone: the tab takes it
+            // (`adopt`). Any other move is the CLI going on to another.
+            HubEvent::Moved { from, to } => match self.begun.iter().find(|d| d.session_id == from && emaki_core::cli::names_its_sessions(d.agent)).map(|d| d.agent) {
+                Some(agent) => self.adopt(agent, &from, &to, cx),
+                None => self.follow(&from, &to, cx),
+            },
             HubEvent::DriverFailed { session_id, error } => {
                 let view = self.drivers.entry(session_id.clone()).or_default();
                 view.starting = false;
@@ -5636,7 +5667,13 @@ impl Workbench {
                 } else {
                     self.deliver_outgoing(&session_id);
                     if queued {
-                        self.notice = Some(Notice::said(t("queued behind the running turn")));
+                        let tail = format!(":{session_id}");
+                        for (_, out) in self.outgoing.iter_mut().filter(|(key, _)| key.ends_with(&tail)) {
+                            out.queued = true;
+                        }
+                        if let Some(v) = self.drivers.get_mut(&session_id) {
+                            v.queued += 1;
+                        }
                     }
                 }
                 if let Some(v) = self.drivers.get_mut(&session_id) {
@@ -6293,6 +6330,11 @@ impl Workbench {
                     let _ = self.limits.save();
                 }
             }
+            driver::Event::Buckets { buckets, .. } if self.hub.driver_for(&session_id).is_some_and(|d| d.agent() == AgentId::Antigravity) => {
+                if self.limits.absorb_antigravity(&buckets) {
+                    let _ = self.limits.save();
+                }
+            }
             driver::Event::Buckets { buckets, ordinary } => {
                 let learned = self.limits.absorb_codex(&buckets);
                 if ordinary.is_some() && self.limits.codex_ordinary != ordinary {
@@ -6369,7 +6411,7 @@ impl Workbench {
     /// index lists nowhere, so it stands here as one begun does until
     /// the index has it.
     fn follow(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
-        let agent = AgentId::ClaudeCode;
+        let agent = self.refs.iter().chain(self.begun.iter()).find(|r| r.session_id == from).map(|r| r.agent).unwrap_or(AgentId::ClaudeCode);
         let (old, new) = (format!("{}:{from}", agent.as_str()), format!("{}:{to}", agent.as_str()));
         // The index can have the new session's first rows before this is
         // heard: its record is then kept, and lent what it lacks.
@@ -6455,12 +6497,13 @@ impl Workbench {
         showing
     }
 
-    /// Set what a Codex session is set to. One not started keeps it for
-    /// when it is (`codex_next`); a started one is told through its
-    /// driver, which is started for the purpose when none is behind it.
+    /// Set what a session of an agent driven over its wire (Codex, the
+    /// Antigravity CLI) is set to. One not started keeps it for when it
+    /// is (`next_of`); a started one is told through its driver, which
+    /// is started for the purpose when none is behind it.
     fn codex_set(&mut self, pill: Pill, key: &str, cx: &mut Context<Self>) {
         if self.codex_unstarted() {
-            return self.codex_next_set(pill, key, cx);
+            return self.codex_next_set(self.agent_now(), pill, key, cx);
         }
         let Some(r) = self.selected_ref().cloned() else { return };
         let (via, why) = self.reply_via_for(&r);
@@ -6469,23 +6512,31 @@ impl Workbench {
             cx.notify();
             return;
         }
-        let what = match pill {
-            Pill::Mode => crate::hub::Setting::Mode(key.to_string()),
-            Pill::Model => crate::hub::Setting::Model(key.to_string()),
-            Pill::Effort => crate::hub::Setting::Effort(key.to_string()),
+        // A session going: the agent's own command for it, typed in its
+        // CLI as the person would (the terminal started first when it is
+        // not up), and the mode by its own key, one press at a time read
+        // back from the screen. Where the CLI takes no name after its
+        // command, its own list opens on the terminal card.
+        // The Antigravity CLI takes a model with its level in one name
+        // (`gemini-4-carbon-low`); the family alone starts on its own
+        // level, so the one the session is on goes with it where the
+        // family has it.
+        let slug;
+        let key = if r.agent == AgentId::Antigravity && pill == Pill::Model {
+            let effort = self.current_effort();
+            let takes = self.options().efforts_for(key).iter().any(|e| e.key == effort);
+            slug = if takes { format!("{key}-{effort}") } else { key.to_string() };
+            slug.as_str()
+        } else {
+            key
         };
-        // Shown at once; the driver's answer puts it right if it differs.
-        let view = self.drivers.entry(r.session_id.clone()).or_default();
-        match pill {
-            Pill::Mode => view.mode = key.to_string(),
-            Pill::Model => view.model = key.to_string(),
-            Pill::Effort => view.effort = key.to_string(),
-        }
-        if pill == Pill::Mode {
-            self.touch_mode(&r.session_id, key.to_string());
-        }
-        self.hub.set_on_driver(AgentId::Codex, &r.session_id, r.folder(), what);
-        cx.notify();
+        let command = match pill {
+            Pill::Mode => return self.walk_mode(&r, key, cx),
+            Pill::Model => emaki_core::cli::model_command(r.agent, key).unwrap_or_else(|| "/model".into()),
+            Pill::Effort => emaki_core::cli::effort_command(r.agent, key).unwrap_or_else(|| "/model".into()),
+        };
+        self.ctx_watch_until = self.now + 20.0;
+        self.run_in_terminal(command, cx);
     }
 
     /// A session begun here that no message has gone to yet: there is
@@ -6839,7 +6890,7 @@ impl Workbench {
             Some(t) if t.starts_with("dialogkey:") => self.dialog_send(vec![DialogStep { keys: t["dialogkey:".len()..].to_string(), until: None }], cx),
             Some(t) if t == "rounds" => {
                 let said: Vec<String> = self.shown_session().map(|s| s.rounds.iter().map(|r| r.prompt.clone()).collect()).unwrap_or_default();
-                let input = self.selected_ref().and_then(|r| self.hub.agent_screen(&r.session_id)).map(|p| driver::prompt_words(&p.styled()));
+                let input = self.selected_ref().and_then(|r| self.hub.agent_screen(&r.session_id)).map(|p| emaki_core::cli::prompt_words(self.hub.agent_of(p.pid), &p.styled()));
                 let files: Vec<String> = self.attachments.iter().map(|a| a.name.clone()).collect();
                 eprintln!("rounds: {said:?} terminal input: {input:?} attachments: {files:?}");
             }
@@ -7000,14 +7051,17 @@ impl Workbench {
             // New sessions' fields opened there.
             Some(t) if t.starts_with("settings:") => self.open_settings(SETTINGS_SECTIONS.iter().map(|(k, _, _)| *k).find(|k| *k == &t["settings:".len()..]), cx),
             Some(t) if t.starts_with("setpick:") => {
-                let codex = self.settings_agent == AgentId::Codex;
-                let what = match &t["setpick:".len()..] {
-                    "model" if codex => PickFor::CodexModel,
-                    "model" => PickFor::DefaultModel,
-                    "effort" if codex => PickFor::CodexEffort,
-                    "effort" => PickFor::DefaultEffort,
-                    _ if codex => PickFor::CodexMode,
-                    _ => PickFor::DefaultMode,
+                let agent = self.settings_agent;
+                let what = match (&t["setpick:".len()..], agent) {
+                    ("model", AgentId::Codex) => PickFor::CodexModel,
+                    ("model", AgentId::Antigravity) => PickFor::AgyModel,
+                    ("model", AgentId::ClaudeCode) => PickFor::DefaultModel,
+                    ("effort", AgentId::Codex) => PickFor::CodexEffort,
+                    ("effort", AgentId::Antigravity) => PickFor::AgyEffort,
+                    ("effort", AgentId::ClaudeCode) => PickFor::DefaultEffort,
+                    (_, AgentId::Codex) => PickFor::CodexMode,
+                    (_, AgentId::Antigravity) => PickFor::AgyMode,
+                    (_, AgentId::ClaudeCode) => PickFor::DefaultMode,
                 };
                 self.pick_toggle_in(what, true, cx);
             }
@@ -7128,7 +7182,8 @@ impl Workbench {
             }
             Some(t) if t.starts_with("newagent:") => self.pick_chosen(PickFor::Agent, &t["newagent:".len()..], cx),
             Some(t) if t.starts_with("say:") => {
-                self.send_probe = Some(t["say:".len()..].to_string());
+                // A space cannot reach a probe's variable: `+` stands for one.
+                self.send_probe = Some(t["say:".len()..].replace('+', " "));
                 cx.notify();
             }
             // A driver's question: `choose:<label>` is a click on that
@@ -7161,6 +7216,20 @@ impl Workbench {
                 let sid = self.selected_ref().map(|r| r.session_id.clone()).unwrap_or_default();
                 let rule = "─".repeat(40);
                 let screen = format!("{rule}\nWhich fruit?\n❯ 1. Apple\n     Crisp and sweet\n  2. Banana\n{rule}\n  3. Chat about this\nEnter to select · Esc to cancel\n");
+                self.dialog_demo = true;
+                self.dialog_seen = emaki_core::driver::dialog_on_screen(&screen).map(|d| (sid, d));
+                cx.notify();
+            }
+            // Several questions as Claude Code 2.1.345 draws them: the
+            // second showing, or the review.
+            Some(t @ ("dialogdemo:tabs" | "dialogdemo:review")) => {
+                let sid = self.selected_ref().map(|r| r.session_id.clone()).unwrap_or_default();
+                let rule = "─".repeat(60);
+                let screen = if t == "dialogdemo:tabs" {
+                    format!("{rule}\n  \x1b[1mAsk\x1b[0m  Onyx ✔  \x1b[1m\x1b[7m Standards \x1b[0m  Submit\n  Standards has uncommitted work from another session. How should I handle Standards?\n  ❯ 1. Commit theirs first (Recommended)\n       Commit the sidebar-grid work as its own commit, then the docs change on top.\n    2. Fold theirs in\n       Let it go out inside my docs commit.\n    3. Type something else\n  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel\n")
+                } else {
+                    format!("{rule}\n  \x1b[1mAsk\x1b[0m  Onyx ✔   Standards ✔  \x1b[1m\x1b[7m Submit \x1b[0m\n  \x1b[1mOnyx:\x1b[0m  Switch, commit both\n  \x1b[1mStandards:\x1b[0m  Commit theirs first (Recommended)\n  ❯ 1. Submit answers\n    2. Cancel\n  ↑/↓ to navigate · ←/→ to switch · enter to select · esc to cancel\n")
+                };
                 self.dialog_demo = true;
                 self.dialog_seen = emaki_core::driver::dialog_on_screen(&screen).map(|d| (sid, d));
                 cx.notify();
@@ -7621,6 +7690,7 @@ impl Workbench {
             new_agent: Some(self.new_agent.as_str().to_string()),
             mode_cycle: Some(self.mode_cycle.clone()).filter(|c| !c.is_empty()),
             codex_next: Some(self.codex_next.clone()),
+            agy_next: Some(self.agy_next.clone()),
             page: page.into(),
             // A session begun here with nothing sent is not kept: there
             // is nothing on disk for its tab to come back to.
@@ -7754,6 +7824,7 @@ impl Workbench {
                     this.request_live_explanations();
                 }
                 this.after_detail_loaded(cx);
+                this.agy_usage(cx);
                 // The conversation may be the last to know of a stop the
                 // index has read already.
                 this.settle_stop(cx);
@@ -7813,6 +7884,8 @@ impl Workbench {
             prompt,
             source,
             attachments: as_sent(&out.attached),
+            // Held in the driver's queue behind a running turn.
+            queued: out.queued,
             ..Default::default()
         });
     }
@@ -7834,7 +7907,7 @@ impl Workbench {
         if text.is_empty() && attached.is_empty() || slash_command(&text).is_some() {
             self.outgoing.remove(&key);
         } else {
-            self.outgoing.insert(key.clone(), Outgoing { text, attached, at: now_secs(), base, error: String::new(), delivered: false });
+            self.outgoing.insert(key.clone(), Outgoing { text, attached, at: now_secs(), base, error: String::new(), delivered: false, queued: false });
         }
         self.set_detail(key, path, session);
     }
@@ -8272,18 +8345,53 @@ impl Workbench {
         self.hub.options_for(agent, &cwd)
     }
 
-    /// Keep one of the three a new Codex session starts in. "default"
-    /// for the effort is none asked for.
-    fn codex_next_set(&mut self, pill: Pill, key: &str, cx: &mut Context<Self>) {
+    /// Ask the Antigravity CLI its limits, for the row under the composer
+    /// of an Antigravity session shown: once a few minutes at most, since
+    /// a driven turn's end asks too (`Event::Buckets`). No model is called.
+    fn agy_usage(&mut self, cx: &mut Context<Self>) {
+        if self.shown_session().is_none_or(|s| s.agent != AgentId::Antigravity) || self.agy_usage_at.is_some_and(|at| at.elapsed() < Duration::from_secs(300)) {
+            return;
+        }
+        self.agy_usage_at = Some(Instant::now());
+        let task = cx.background_spawn(async move { emaki_core::antigravity::usage() });
+        cx.spawn(async move |this, cx| {
+            let Ok(buckets) = task.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.limits.absorb_antigravity(&buckets) {
+                    let _ = this.limits.save();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// What a new session of an agent driven over its wire starts in:
+    /// its mode, model and effort, each empty for the agent's own.
+    pub(crate) fn next_of(&self, agent: AgentId) -> &[String; 3] {
+        match agent {
+            AgentId::Antigravity => &self.agy_next,
+            AgentId::Codex | AgentId::ClaudeCode => &self.codex_next,
+        }
+    }
+
+    /// Keep one of the three a new session of `agent`'s starts in.
+    /// "default" for the effort is none asked for.
+    fn codex_next_set(&mut self, agent: AgentId, pill: Pill, key: &str, cx: &mut Context<Self>) {
         let slot = match pill {
             Pill::Mode => 0,
             Pill::Model => 1,
             Pill::Effort => 2,
         };
-        self.codex_next[slot] = if pill == Pill::Effort && key == "default" { String::new() } else { key.to_string() };
+        let options = self.new_options(agent);
+        let next = match agent {
+            AgentId::Antigravity => &mut self.agy_next,
+            AgentId::Codex | AgentId::ClaudeCode => &mut self.codex_next,
+        };
+        next[slot] = if pill == Pill::Effort && key == "default" { String::new() } else { key.to_string() };
         // A level the model chosen does not take is not kept.
-        if pill == Pill::Model && !self.new_options(AgentId::Codex).efforts_for(key).iter().any(|e| e.key == self.codex_next[2]) {
-            self.codex_next[2] = String::new();
+        if pill == Pill::Model && !options.efforts_for(key).iter().any(|e| e.key == next[2]) {
+            next[2] = String::new();
         }
         self.save_ui(true);
         cx.notify();
@@ -8809,8 +8917,8 @@ impl Workbench {
         // pills are the home page's.
         let draft = self.selected_ref().is_some_and(|r| self.is_draft(&r.session_id));
         // Codex's three are lists wherever the composer is, a session
-        // not started included: there is no Settings page for them.
-        if self.agent_now() == AgentId::Codex {
+        // not started included, and so are the Antigravity CLI's.
+        if self.agent_now().wired() {
             return self.pick_toggle(
                 match pill {
                     Pill::Mode => PickFor::Mode,
@@ -8986,6 +9094,7 @@ impl Workbench {
         let options = match what {
             PickFor::DefaultMode | PickFor::DefaultModel | PickFor::DefaultEffort => self.new_options(AgentId::ClaudeCode),
             PickFor::CodexMode | PickFor::CodexModel | PickFor::CodexEffort | PickFor::HelperCodex => self.new_options(AgentId::Codex),
+            PickFor::AgyMode | PickFor::AgyModel | PickFor::AgyEffort => self.new_options(AgentId::Antigravity),
             PickFor::HelperClaude => self.new_options(AgentId::ClaudeCode),
             _ => self.options(),
         };
@@ -9002,22 +9111,24 @@ impl Workbench {
             rows.extend(levels.iter().enumerate().map(|(ix, e)| PickRow::tinted(e.key.clone(), e.label.clone(), e.detail.clone(), tint_of(&levels, ix, theme))));
             (rows, now)
         };
-        let codex_model = |this: &Self| {
-            let chosen = this.codex_next[1].clone();
+        let next_model = |this: &Self, agent: AgentId| {
+            let chosen = this.next_of(agent)[1].clone();
             if chosen.is_empty() { options.models.first().map(|m| m.key.clone()).unwrap_or_default() } else { chosen }
         };
+        let agy = matches!(what, PickFor::AgyMode | PickFor::AgyModel | PickFor::AgyEffort);
+        let next_agent = if agy { AgentId::Antigravity } else { AgentId::Codex };
         match what {
             PickFor::Effort => efforts(&self.current_model(), &self.current_effort(), self.codex_unstarted()),
             PickFor::DefaultEffort => {
                 let model = if self.next_model.is_empty() { options.default_model.clone() } else { self.next_model.clone() };
                 efforts(&model, &self.next_effort, true)
             }
-            PickFor::CodexEffort => efforts(&codex_model(self), &self.codex_next[2], true),
-            PickFor::CodexModel => {
-                let now = codex_model(self);
+            PickFor::CodexEffort | PickFor::AgyEffort => efforts(&next_model(self, next_agent), &self.next_of(next_agent)[2], true),
+            PickFor::CodexModel | PickFor::AgyModel => {
+                let now = next_model(self, next_agent);
                 (options.models.iter().map(|m| PickRow::plain(m.key.clone(), plain_default(&m.label), m.detail.clone())).collect(), now)
             }
-            PickFor::CodexMode => (options.modes.iter().map(|m| PickRow::tinted(m.key.clone(), m.label.clone(), m.detail.clone(), mode_color(&options, &m.key, theme))).collect(), self.codex_next[0].clone()),
+            PickFor::CodexMode | PickFor::AgyMode => (options.modes.iter().map(|m| PickRow::tinted(m.key.clone(), m.label.clone(), m.detail.clone(), mode_color(&options, &m.key, theme))).collect(), self.next_of(next_agent)[0].clone()),
             PickFor::Model => {
                 let now = options.model(&self.current_model()).map(|m| m.key.clone()).unwrap_or_default();
                 (options.models.iter().map(|m| PickRow::plain(m.key.clone(), plain_default(&m.label), m.detail.clone())).collect(), now)
@@ -9165,9 +9276,12 @@ impl Workbench {
             PickFor::DefaultMode => self.set_default_mode(key, cx),
             PickFor::DefaultModel => self.set_default_model(key, cx),
             PickFor::DefaultEffort => self.set_default_effort(key, cx),
-            PickFor::CodexMode => self.codex_next_set(Pill::Mode, key, cx),
-            PickFor::CodexModel => self.codex_next_set(Pill::Model, key, cx),
-            PickFor::CodexEffort => self.codex_next_set(Pill::Effort, key, cx),
+            PickFor::CodexMode => self.codex_next_set(AgentId::Codex, Pill::Mode, key, cx),
+            PickFor::CodexModel => self.codex_next_set(AgentId::Codex, Pill::Model, key, cx),
+            PickFor::CodexEffort => self.codex_next_set(AgentId::Codex, Pill::Effort, key, cx),
+            PickFor::AgyMode => self.codex_next_set(AgentId::Antigravity, Pill::Mode, key, cx),
+            PickFor::AgyModel => self.codex_next_set(AgentId::Antigravity, Pill::Model, key, cx),
+            PickFor::AgyEffort => self.codex_next_set(AgentId::Antigravity, Pill::Effort, key, cx),
             PickFor::Language => self.set_language(key, cx),
             PickFor::Place if key == ADD_PLACE => self.open_settings(Some("remote"), cx),
             PickFor::Place => self.side_place_go(Some(key.to_string()).filter(|k| k != LOCAL_PLACE), cx),
@@ -9298,7 +9412,7 @@ impl Workbench {
     /// question the command asks (Claude Code's "Switch model?") is the
     /// terminal's, and its card comes up for it as for any other.
     fn pill_picked(&mut self, pill: Pill, key: &str, cx: &mut Context<Self>) {
-        if self.agent_now() == AgentId::Codex {
+        if self.agent_now().wired() {
             return self.codex_set(pill, key, cx);
         }
         let Some(r) = self.selected_ref().cloned() else { return };
@@ -9370,10 +9484,8 @@ impl Workbench {
         // The terminal is one of our own, with no window. No terminal app
         // of the person's is ever opened: where ours cannot be had
         // (another agent, the setting off), the thing is not done.
-        let opened = if r.agent == AgentId::ClaudeCode && self.hub.hidden_terminals() {
-            self.hub.start_terminal(&r.session_id, r.folder(), true, "", "", "")
-        } else if r.agent != AgentId::ClaudeCode {
-            Err(tf("that needs {agent}'s own terminal, which Emaki does not run yet", &[("agent", &r.agent.display_name())]))
+        let opened = if r.agent != AgentId::ClaudeCode || self.hub.hidden_terminals() {
+            self.hub.start_terminal(r.agent, &r.session_id, r.folder(), true, "", "", "")
         } else {
             Err(t("the hidden terminal is off (driver.hidden_terminal in config.json)").to_string())
         };
@@ -9448,11 +9560,15 @@ impl Workbench {
                 self.notice = Some(self.opening(&sid));
                 if !self.terminal_probing {
                     self.terminal_probing = true;
-                    let modes = self.hub.options_for(AgentId::ClaudeCode, &peer.cwd).modes;
+                    let agent = self.hub.agent_of(peer.pid);
+                    let modes = self.hub.options_for(agent, &peer.cwd).modes;
                     cx.spawn(async move |this, cx| {
                         let up = cx
                             .background_spawn(async move {
                                 match crate::sys::terminal_text(peer.pid) {
+                                    // An agent whose screen names no mode
+                                    // is up once its input is there.
+                                    Some(text) if agent != AgentId::ClaudeCode => emaki_core::cli::prompt_on_screen(agent, &text).is_some(),
                                     Some(text) if !modes.is_empty() => emaki_core::driver::mode_on_screen(&text, &modes).is_some(),
                                     _ => true,
                                 }
@@ -9613,8 +9729,9 @@ impl Workbench {
             return;
         }
         self.working_reading = true;
+        let agent = self.hub.agent_of(pid);
         cx.spawn(async move |this, cx| {
-            let seen = cx.background_spawn(async move { crate::sys::terminal_styled(pid).and_then(|t| emaki_core::driver::working_on_screen(&t)) }).await;
+            let seen = cx.background_spawn(async move { crate::sys::terminal_styled(pid).and_then(|t| emaki_core::cli::working_on_screen(agent, &t)) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.working_reading = false;
                 // A screen without the line for a moment (a dialog over
@@ -9656,8 +9773,9 @@ impl Workbench {
             return;
         }
         self.suggestion_reading = true;
+        let claude = self.hub.agent_of(pid) == AgentId::ClaudeCode;
         cx.spawn(async move |this, cx| {
-            let words = cx.background_spawn(async move { crate::sys::terminal_styled(pid).and_then(|t| emaki_core::driver::suggestion_on_screen(&t)) }).await;
+            let words = cx.background_spawn(async move { crate::sys::terminal_styled(pid).filter(|_| claude).and_then(|t| emaki_core::driver::suggestion_on_screen(&t)) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.suggestion_reading = false;
                 let seen = words.map(|w| (sid, w));
@@ -9798,19 +9916,20 @@ impl Workbench {
             return;
         }
         self.dialog_reading = true;
+        let agent = self.hub.agent_of(pid);
         cx.spawn(async move |this, cx| {
-            // Also read: whether the screen still shows Claude Code's
+            // Also read: whether the screen still shows the agent's
             // prompt and nothing over it, which is a screen the question
             // has not been drawn on yet.
             let (seen, at_prompt, nothing) = cx
                 .background_spawn(async move {
                     let text = crate::sys::terminal_styled(pid);
                     let picker = text.as_deref().is_some_and(|t| t.lines().any(|l| l.chars().filter(|c| *c == '▔').count() >= 20));
-                    let at_prompt = !picker && text.as_deref().is_some_and(|t| emaki_core::driver::prompt_on_screen(t).is_some());
+                    let at_prompt = !picker && text.as_deref().is_some_and(|t| emaki_core::cli::prompt_on_screen(agent, t).is_some());
                     // Nothing asked: no screen, an empty one, or a turn at work.
                     let blank = emaki_core::pty::for_pid(pid).is_none_or(|p| p.text().trim().is_empty());
-                    let nothing = blank || text.as_deref().is_none_or(|t| emaki_core::driver::working_on_screen(t).is_some());
-                    (text.and_then(|t| emaki_core::driver::dialog_on_screen(&t)), at_prompt, nothing)
+                    let nothing = blank || text.as_deref().is_none_or(|t| emaki_core::cli::working_on_screen(agent, t).is_some());
+                    (text.and_then(|t| emaki_core::cli::dialog_on_screen(agent, &t)), at_prompt, nothing)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -9942,6 +10061,7 @@ impl Workbench {
         }
         self.dialog_sending = true;
         let pid = peer.pid;
+        let agent = self.hub.agent_of(pid);
         cx.spawn(async move |this, cx| {
             let sent = cx
                 .background_spawn(async move {
@@ -9954,7 +10074,7 @@ impl Workbench {
                         let mut shown = false;
                         for _ in 0..40 {
                             std::thread::sleep(Duration::from_millis(60));
-                            let dialog = crate::sys::terminal_styled(pid).and_then(|t| emaki_core::driver::dialog_on_screen(&t));
+                            let dialog = crate::sys::terminal_styled(pid).and_then(|t| emaki_core::cli::dialog_on_screen(agent, &t));
                             if dialog.is_some_and(|d| until.holds(&d)) {
                                 shown = true;
                                 break;
@@ -10079,12 +10199,9 @@ impl Workbench {
         if self.is_draft(&r.session_id) {
             return;
         }
-        // Claude Code's alone: the hidden terminal is an interactive
-        // `claude`, and started on another agent's session it ends at
-        // once with "No conversation found". Codex has no warming to do,
-        // its driver starts in a tenth of a second.
-        if r.agent == AgentId::ClaudeCode && self.reply_via_for(&r).0 == "spawn" && self.hub.hidden_terminals() {
-            let _ = self.hub.start_terminal(&r.session_id, r.folder(), true, "", "", "");
+        // Each agent's own CLI, resumed on the session (`cli::argv`).
+        if self.reply_via_for(&r).0 == "spawn" && (r.agent != AgentId::ClaudeCode || self.hub.hidden_terminals()) {
+            let _ = self.hub.start_terminal(r.agent, &r.session_id, r.folder(), true, "", "", "");
         }
     }
 
@@ -10309,7 +10426,7 @@ impl Workbench {
     /// Code's own prompt agree whichever is written in. Only then, never
     /// while either is typed in.
     fn sync_inputs(&mut self, cli: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sid) = self.selected_ref().filter(|r| r.agent == AgentId::ClaudeCode).map(|r| r.session_id.clone()) else { return };
+        let Some(sid) = self.selected_ref().map(|r| r.session_id.clone()) else { return };
         self.sync_draft(window, cx);
         match (cli, self.hub.terminal_for(&sid)) {
             (true, Some(pty)) => self.input_to_terminal(&sid, &pty, cx),
@@ -10331,8 +10448,8 @@ impl Workbench {
     /// shell, and the pictures and long pastes Emaki put there in place
     /// of their marks (`Pty::unfold`). None when the prompt is not on the
     /// screen.
-    fn terminal_input(pty: &emaki_core::pty::Pty) -> Option<(String, Vec<PathBuf>)> {
-        let (text, shell) = driver::prompt_text(&pty.styled())?;
+    fn terminal_input(agent: AgentId, pty: &emaki_core::pty::Pty) -> Option<(String, Vec<PathBuf>)> {
+        let (text, shell) = emaki_core::cli::prompt_text(agent, &pty.styled())?;
         let (text, pictures) = pty.unfold(&text);
         let text = if shell { format!("!{text}") } else { text };
         Some((text.trim().to_string(), pictures.into_iter().map(PathBuf::from).collect()))
@@ -10358,7 +10475,7 @@ impl Workbench {
     fn input_to_terminal(&mut self, sid: &str, pty: &emaki_core::pty::Pty, cx: &mut Context<Self>) {
         let typed = self.composer.read(cx).value().to_string();
         let (words, pictures) = self.terminal_words(&typed);
-        if Self::terminal_input(pty).is_some_and(|(there, files)| there == words.trim() && files == pictures) {
+        if Self::terminal_input(self.hub.agent_of(pty.pid), pty).is_some_and(|(there, files)| there == words.trim() && files == pictures) {
             return;
         }
         self.hub.set_input(sid, words, pictures);
@@ -10372,7 +10489,7 @@ impl Workbench {
         if self.hub.typing_in(sid) {
             return;
         }
-        let Some((text, pictures)) = Self::terminal_input(pty) else { return };
+        let Some((text, pictures)) = Self::terminal_input(self.hub.agent_of(pty.pid), pty) else { return };
         let mut lines: Vec<&str> = text.lines().collect();
         let mut files: Vec<PathBuf> = Vec::new();
         while let Some(path) = lines.last().and_then(|l| l.strip_prefix("Attached file: ")).map(PathBuf::from).filter(|p| p.is_file()) {
@@ -10430,7 +10547,8 @@ impl Workbench {
             self.pending_terminal = None;
         }
         self.hide_terminal(cx);
-        self.notice = Some(Notice::error(if why.is_empty() { t("claude exited").to_string() } else { tf("claude exited: {why}", &[("why", &why)]) }));
+        let agent = self.agent_now().display_name();
+        self.notice = Some(Notice::error(if why.is_empty() { tf("{agent} exited", &[("agent", &agent)]) } else { tf("{agent} exited: {why}", &[("agent", &agent), ("why", &why)]) }));
         cx.notify();
     }
 
@@ -10453,14 +10571,15 @@ impl Workbench {
             self.mode_read_again = Some(sid.to_string());
             return;
         }
-        let modes = self.hub.options_for(AgentId::ClaudeCode, &peer.cwd).modes;
+        let agent = self.hub.agent_of(peer.pid);
+        let modes = self.hub.options_for(agent, &peer.cwd).modes;
         if modes.is_empty() {
             return;
         }
         self.mode_reading = true;
         let sid = sid.to_string();
         cx.spawn(async move |this, cx| {
-            let mode = cx.background_spawn(async move { crate::sys::terminal_text(peer.pid).and_then(|t| emaki_core::driver::mode_on_screen(&t, &modes)) }).await;
+            let mode = cx.background_spawn(async move { crate::sys::terminal_text(peer.pid).and_then(|t| emaki_core::cli::mode_on_screen(agent, &t, &modes)) }).await;
             let _ = this.update(cx, |this, cx| {
                 this.mode_reading = false;
                 // A key pressed from here with no screen to read it back
@@ -10521,12 +10640,6 @@ impl Workbench {
     /// `via_terminal` does, and nothing is typed there.
     pub(crate) fn start_hidden_terminal(&mut self, cx: &mut Context<Self>) {
         let Some(r) = self.selected_ref().cloned() else { return };
-        // Codex's terminal joins its driver and takes nothing's place.
-        if r.agent == AgentId::Codex {
-            self.hub.attach_terminal(r.agent, &r.session_id, r.folder());
-            cx.notify();
-            return;
-        }
         if let Err(why) = self.terminal_check(&r) {
             self.notice = Some(Notice::error(why));
             return;
@@ -10534,7 +10647,7 @@ impl Workbench {
         if self.drivers.remove(&r.session_id).is_some() {
             self.hub.stop_driver(&r.session_id);
         }
-        match self.hub.start_terminal(&r.session_id, r.folder(), true, "", "", "") {
+        match self.hub.start_terminal(r.agent, &r.session_id, r.folder(), true, "", "", "") {
             Ok(()) => self.hub.refresh(),
             Err(e) => self.notice = Some(Notice::error(tf("could not start it: {e}", &[("e", &e)]))),
         }
@@ -11003,33 +11116,34 @@ impl Workbench {
             let name = remote_name(r.folder()).unwrap_or_else(|| id.to_string());
             return ("", tf("{computer} is disconnected: connect it in Settings, Connected Devices", &[("computer", &name)]));
         }
-        // Codex is driven through its app server and nothing else: no
-        // terminal of ours, no inbox. With no driver behind the session
-        // one is started on it, unless a turn is running somewhere else,
-        // which a second Codex must not join.
-        if r.agent == AgentId::Codex {
-            if r.archived {
-                return ("", t("archived. To continue it, unarchive it from its menu in the sidebar").into());
-            }
-            if !self.cfg.driver.enabled {
-                return ("", t("the driver is off in config").into());
-            }
-            if emaki_core::codex::codex_binary().is_none() {
-                return ("", t("Codex is not installed").into());
-            }
-            if !self.is_draft(&r.session_id) && self.is_working(r) {
-                return ("", t("Codex is mid-turn somewhere else; this works here once the turn is over").into());
-            }
-            if !emaki_core::remote::is_there(r.folder()) {
-                return ("", t("the session's folder is gone").into());
-            }
-            return ("spawn", String::new());
-        }
         // A terminal of our own behind the session: the message is typed
         // at its prompt. Asked before the registry, where its Claude Code
         // has an inbox like any other.
         if self.own_terminal(&r.session_id) {
             return ("pty", String::new());
+        }
+        // Every other agent's CLI the same way, started on the session
+        // with none behind it. It keeps no inbox: a turn running in a
+        // terminal of the person's is left to finish, since a second CLI
+        // must not join it.
+        if r.agent != AgentId::ClaudeCode {
+            let name = r.agent.display_name();
+            if r.is_remote() {
+                return ("", tf("a {agent} session on another computer is read here, not continued", &[("agent", &name)]));
+            }
+            if r.archived {
+                return ("", t("archived. To continue it, unarchive it from its menu in the sidebar").into());
+            }
+            if emaki_core::cli::binary(r.agent).is_none() {
+                return ("", tf("{agent} is not installed", &[("agent", &name)]));
+            }
+            if !self.is_draft(&r.session_id) && self.is_working(r) {
+                return ("", tf("{agent} is mid-turn somewhere else; this works here once the turn is over", &[("agent", &name)]));
+            }
+            if !emaki_core::remote::is_there(r.folder()) {
+                return ("", t("the session's folder is gone").into());
+            }
+            return ("spawn", String::new());
         }
         // A terminal session with an inbox takes the message directly; the
         // driver is checked first because its child registers an inbox too.
@@ -11089,7 +11203,7 @@ impl Workbench {
         let via = if !shell {
             via
         } else if self.agent_now() != AgentId::ClaudeCode {
-            self.notice = Some(Notice::error(tf("that needs {agent}'s own terminal, which Emaki does not run yet", &[("agent", &self.agent_now().display_name())])));
+            self.notice = Some(Notice::error(tf("{agent} has no shell of its own to run that in", &[("agent", &self.agent_now().display_name())])));
             cx.notify();
             return;
         } else if via == "inbox" {
@@ -11146,9 +11260,28 @@ impl Workbench {
             // A session begun from a folder's plus is started, not
             // resumed: there is nothing of it to resume.
             let Some((sid, cwd, resume)) = self.selected_ref().map(|r| (r.session_id.clone(), r.folder().to_string(), !self.is_draft(&r.session_id))) else { return };
-            let started = self.agent_now() == AgentId::ClaudeCode && self.hub.hidden_terminals() && self.hub.start_terminal(&sid, &cwd, resume, &self.next_mode, &self.next_model, &self.next_effort).is_ok();
-            if started {
+            let agent = self.agent_now();
+            // What a new session starts in, each agent its own; a resumed
+            // one goes on in whatever it was left in.
+            let (mode, model, effort) = match agent {
+                AgentId::ClaudeCode => (self.next_mode.clone(), self.next_model.clone(), if resume { String::new() } else { self.next_effort.clone() }),
+                _ if resume => (String::new(), String::new(), String::new()),
+                _ => {
+                    let next = self.next_of(agent).clone();
+                    (next[0].clone(), next[1].clone(), next[2].clone())
+                }
+            };
+            // Every agent but Claude Code runs as its CLI and nothing
+            // else; Claude Code as its headless child only where the
+            // setting says so.
+            let terminal = agent != AgentId::ClaudeCode || self.hub.hidden_terminals();
+            let started = if terminal { self.hub.start_terminal(agent, &sid, &cwd, resume, &mode, &model, &effort) } else { Err(String::new()) };
+            if started.is_ok() {
                 "pty"
+            } else if agent != AgentId::ClaudeCode {
+                self.notice = Some(Notice::error(tf("could not start it: {e}", &[("e", &started.err().unwrap_or_default())])));
+                cx.notify();
+                return;
             } else if shell {
                 // The headless child has no shell to run it in.
                 self.notice = Some(Notice::error(t("claude is not running; try again")));
@@ -11171,9 +11304,10 @@ impl Workbench {
                 // `waiting` too (`/status`), and is no question: the
                 // message waits for it, and the tray says so with the
                 // way back (`HubEvent::Held`).
-                let covered = self.hub.terminal_for(&sid).is_some_and(|p| driver::cover_on_screen(&p.styled()).is_some());
+                let agent = self.agent_now();
+                let covered = self.hub.terminal_for(&sid).is_some_and(|p| matches!(emaki_core::cli::held_on_screen(agent, &p.styled()), driver::Held::Covered(_)));
                 if !covered && self.hub.peer_for(&sid).is_some_and(|p| p.status == "waiting") {
-                    self.notice = Some(Notice::error(t("Claude is waiting for an answer first")));
+                    self.notice = Some(Notice::error(tf("{agent} is waiting for an answer first", &[("agent", &agent.speaker())])));
                     cx.notify();
                     return;
                 }
@@ -11205,6 +11339,9 @@ impl Workbench {
                     // The model the pill shows, said outright: Codex's config
                     // may name one the account cannot use.
                     AgentId::Codex => (self.codex_next[0].clone(), self.current_model(), self.codex_next[2].clone()),
+                    // The Antigravity CLI's own model when none is chosen.
+                    AgentId::Antigravity if resume => (String::new(), String::new(), String::new()),
+                    AgentId::Antigravity => (self.agy_next[0].clone(), self.agy_next[1].clone(), self.agy_next[2].clone()),
                     AgentId::ClaudeCode => (self.next_mode.clone(), self.next_model.clone(), if resume { String::new() } else { self.next_effort.clone() }),
                 };
                 self.drivers.insert(sid.clone(), DriverView { starting: true, state: "starting".into(), mode: mode.clone(), model: model.clone(), effort: effort.clone(), ..Default::default() });
@@ -11311,14 +11448,14 @@ impl Workbench {
     /// whatever the index has read yet. Spaces are not compared: the
     /// screen breaks a long line where it likes.
     fn input_holds(&self, sid: &str, words: &str) -> bool {
-        self.hub.agent_screen(sid).is_some_and(|p| input_holds_words(&p.styled(), words))
+        self.hub.agent_screen(sid).is_some_and(|p| input_holds_words(self.hub.agent_of(p.pid), &p.styled(), words))
     }
 
     /// Whether the session's hidden terminal shows its agent at work: a
     /// message sent a moment ago is at work there before the index has
     /// read it so.
     fn terminal_working(&self, sid: &str) -> bool {
-        self.hub.agent_screen(sid).is_some_and(|p| driver::working_on_screen(&p.styled()).is_some())
+        self.hub.agent_screen(sid).is_some_and(|p| emaki_core::cli::working_on_screen(self.hub.agent_of(p.pid), &p.styled()).is_some())
     }
 
     /// A stop of a terminal session, asked from here, pressed in its CLI
@@ -11462,7 +11599,29 @@ impl Workbench {
 
     /// What Escape closes, nearest first: the lightbox, then the search;
     /// with nothing open, it stops the running turn.
-    fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Whether something floats over the page that Escape closes: a menu,
+    /// a sheet asking something, the lightbox, the opening panel. A
+    /// terminal with the keyboard gives Escape to them first, and to its
+    /// program otherwise (`term_panel_key`).
+    pub(crate) fn floating_up(&self) -> bool {
+        self.rail_fly_up()
+            || self.open_ask.is_some()
+            || self.manage_ask.is_some()
+            || self.discard_ask.is_some()
+            || self.file_ask.is_some()
+            || self.file_peek.is_some()
+            || self.pick.is_some()
+            || self.menu.is_some()
+            || self.git_gate.is_some()
+            || self.branch_ask.is_some()
+            || self.branch_delete.is_some()
+            || self.repo_menu.is_some()
+            || self.branch_menu.is_some()
+            || self.file_prompt.is_some()
+            || self.lightbox.is_some()
+    }
+
+    pub(crate) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.rail_fly_up() {
             self.rail_fly_close(cx);
         } else if self.open_ask.is_some() {
@@ -11813,7 +11972,7 @@ impl Workbench {
     /// yet: the home page, or a session begun and not sent to. Its pills
     /// are then what that session will start in (`codex_next`).
     fn codex_unstarted(&self) -> bool {
-        self.agent_now() == AgentId::Codex && (self.page != Page::Session || self.selected_ref().is_some_and(|r| self.is_draft(&r.session_id)))
+        self.agent_now().wired() && (self.page != Page::Session || self.selected_ref().is_some_and(|r| self.is_draft(&r.session_id)))
     }
 
     /// The modes the picker offers: every one the agent lists, the one
@@ -11896,12 +12055,14 @@ impl Workbench {
     /// behind the session, else the transcript's for a terminal session,
     /// else what the next session will start in.
     fn current_mode(&self) -> String {
-        if self.agent_now() == AgentId::Codex {
+        if self.agent_now().wired() {
             if self.codex_unstarted() {
-                return self.codex_next[0].clone();
+                return self.next_of(self.agent_now())[0].clone();
             }
-            let sid = self.selected_ref().map(|r| r.session_id.clone()).unwrap_or_default();
-            return self.drivers.get(&sid).map(|v| v.mode.clone()).filter(|m| !m.is_empty()).or_else(|| self.shown_session().map(|s| s.mode.clone())).unwrap_or_default();
+            if let Some(seen) = self.terminal_mode_seen() {
+                return seen.unwrap_or_default();
+            }
+            return self.shown_session().map(|s| s.mode.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| "default".into());
         }
         let r = self.selected_ref();
         let sid = r.map(|r| r.session_id.clone()).unwrap_or_default();
@@ -11936,11 +12097,14 @@ impl Workbench {
         if self.codex_unstarted() {
             // Codex's own choice when none is made: the one it marks so,
             // which its list puts first.
-            let chosen = self.codex_next[1].clone();
+            let chosen = self.next_of(self.agent_now())[1].clone();
             return if chosen.is_empty() { self.options().models.first().map(|m| m.key.clone()).unwrap_or_default() } else { chosen };
         }
         if let Some(m) = self.terminal_ctx().map(|c| c.model.clone()).filter(|m| !m.is_empty()) {
             return m;
+        }
+        if let Some((model, _)) = self.screen_model() {
+            return model;
         }
         let sid = self.selected_ref().map(|r| r.session_id.clone()).unwrap_or_default();
         let m = self
@@ -11948,6 +12112,7 @@ impl Workbench {
             .get(&sid)
             .map(|v| v.model.clone())
             .filter(|m| !m.is_empty())
+            .or_else(|| self.agy_slug_parts().map(|(family, _)| family))
             .or_else(|| self.shown_session().and_then(|s| s.models.last().cloned()))
             .unwrap_or_else(|| self.next_model.clone());
         if m.is_empty() { "default".into() } else { m }
@@ -11956,7 +12121,7 @@ impl Workbench {
     /// The effort level the transcript last recorded; empty when none.
     fn current_effort(&self) -> String {
         if self.codex_unstarted() {
-            return self.codex_next[2].clone();
+            return self.next_of(self.agent_now())[2].clone();
         }
         // A Claude Code session not started: what one starts at.
         if self.page != Page::Session || self.begun_showing().is_some() {
@@ -11969,11 +12134,39 @@ impl Workbench {
         if let Some(e) = self.terminal_ctx().map(|c| c.effort.clone()).filter(|e| !e.is_empty()) {
             return e;
         }
+        if let Some((_, effort)) = self.screen_model() {
+            return effort;
+        }
+        // The Antigravity CLI names a model and its level in one slug.
+        if let Some((_, level)) = self.agy_slug_parts() {
+            return level;
+        }
         self.shown_session().map(|s| s.effort.clone()).unwrap_or_default()
     }
 
+    /// The model and effort the session's CLI shows at its foot, where it
+    /// shows them (`cli::model_on_screen`), as the pills' keys: the model
+    /// found by its name in the agent's list.
+    fn screen_model(&self) -> Option<(String, String)> {
+        let r = self.selected_ref().filter(|_| self.page == Page::Session)?;
+        let pty = self.hub.terminal_for(&r.session_id)?;
+        let (name, effort) = emaki_core::cli::model_on_screen(r.agent, &pty.text())?;
+        let options = self.options();
+        let model = options.models.iter().find(|m| m.label.eq_ignore_ascii_case(&name)).map(|m| m.key.clone()).unwrap_or(name);
+        Some((model, effort.to_lowercase()))
+    }
+
+    /// The family and level the Antigravity session showing last ran on,
+    /// from the slug its transcript names (`gemini-4-neon-high`), as the
+    /// pills' lists have them (`antigravity::family_of`).
+    fn agy_slug_parts(&self) -> Option<(String, String)> {
+        let s = self.shown_session().filter(|s| s.agent == AgentId::Antigravity)?;
+        let slug = s.models.last()?;
+        emaki_core::antigravity::family_of(&self.options(), slug)
+    }
+
     fn set_effort(&mut self, effort: &str, cx: &mut Context<Self>) {
-        if self.agent_now() == AgentId::Codex {
+        if self.agent_now().wired() {
             return self.codex_set(Pill::Effort, effort, cx);
         }
         if self.terminal_peer().is_some() {
@@ -12030,6 +12223,9 @@ impl Workbench {
         let window = match s.agent {
             AgentId::ClaudeCode => self.limits.window_for(model, s.context_tokens, own),
             AgentId::Codex => s.context_window,
+            // What `usage_update` said of the window, kept by the model's
+            // slug and its family (`Limits::absorb_model_usage`).
+            AgentId::Antigravity => self.limits.context_windows.get(model).copied().unwrap_or(0),
         };
         let ctx_pct = if s.context_tokens > 0 { (s.context_tokens * 100 / window.max(1)).min(999) } else { 0 };
         let ctx_color = if ctx_pct >= 85 { theme.danger } else if ctx_pct >= 70 { theme.warning } else { theme.success };
@@ -12041,7 +12237,7 @@ impl Workbench {
         }
         let usage_color = |pct: u64| if pct >= 90 { theme.danger } else if pct >= 70 { theme.magenta } else { theme.blue };
         // A Codex session's model is the driver's word when it has one.
-        let model = self.drivers.get(&s.id).map(|v| v.model.as_str()).filter(|m| !m.is_empty() && s.agent == AgentId::Codex).unwrap_or(model);
+        let model = self.drivers.get(&s.id).map(|v| v.model.as_str()).filter(|m| !m.is_empty() && s.agent.wired()).unwrap_or(model);
         let windows_of = |b: &emaki_core::model::UsageBucket| b.windows.iter().map(|w| (format!("{}:", w.label()), Some(emaki_core::limits::Window { utilization: w.used, resets_at: w.resets_at }))).collect::<Vec<_>>();
         // What the row answers is how much further this model goes. For
         // Codex that is the model's own bucket where it has one, first
@@ -12081,6 +12277,14 @@ impl Workbench {
                 }
                 (windows, heads)
             }
+            // The Antigravity CLI's limits go by group: Claude's and GPT's
+            // models share one, Gemini's the other.
+            AgentId::Antigravity => {
+                let third = ["claude", "gpt"].iter().any(|p| model.to_ascii_lowercase().starts_with(p));
+                let buckets = &self.limits.antigravity_limits;
+                let bucket = buckets.iter().find(|b| third == ["claude", "gpt"].iter().any(|p| b.name.to_ascii_lowercase().contains(p))).or(buckets.first());
+                (bucket.map(windows_of).unwrap_or_default(), Vec::new())
+            }
         };
         if !ctx_known && windows.is_empty() && heads.is_empty() {
             return None;
@@ -12117,7 +12321,7 @@ impl Workbench {
     /// Claude Code actually holds, so a refused switch shows on the status
     /// row and the pill goes back.
     fn set_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
-        if self.agent_now() == AgentId::Codex {
+        if self.agent_now().wired() {
             return self.codex_set(Pill::Mode, mode, cx);
         }
         if self.terminal_peer().is_some() {
@@ -12149,6 +12353,15 @@ impl Workbench {
                 self.codex_before_plan = now;
                 emaki_core::codex::PLAN.to_string()
             };
+            return self.codex_set(Pill::Mode, &to, cx);
+        }
+        // The Antigravity CLI's own ⇧Tab steps down its list and round
+        // again: default, accept edits, auto, plan.
+        if self.agent_now() == AgentId::Antigravity {
+            let modes: Vec<String> = self.options().modes.iter().map(|m| m.key.clone()).collect();
+            let now = self.current_mode();
+            let at = modes.iter().position(|m| *m == now).map(|i| i + 1).unwrap_or(0);
+            let Some(to) = modes.get(at % modes.len().max(1)).cloned() else { return };
             return self.codex_set(Pill::Mode, &to, cx);
         }
         if let Some(r) = self.selected_ref().filter(|_| self.page == Page::Session).cloned() {
@@ -12207,7 +12420,7 @@ impl Workbench {
             self.mode_walk = None;
             return false;
         }
-        let modes = self.hub.options_for(AgentId::ClaudeCode, &self.selected_ref().map(|r| r.folder().to_string()).unwrap_or_default()).modes.len();
+        let modes = self.selected_ref().map(|r| self.hub.options_for(r.agent, r.folder()).modes.len()).unwrap_or(0);
         let peer = self.terminal_peer().filter(|(s, _)| s == sid);
         // Round to where it began, or further than the list is long:
         // this session's ⇧Tab does not reach that mode.
@@ -12297,7 +12510,7 @@ impl Workbench {
     }
 
     fn set_model(&mut self, model: &str, cx: &mut Context<Self>) {
-        if self.agent_now() == AgentId::Codex {
+        if self.agent_now().wired() {
             return self.codex_set(Pill::Model, model, cx);
         }
         if self.terminal_peer().is_some() {
@@ -12323,9 +12536,24 @@ impl Workbench {
     fn interrupt(&mut self, cx: &mut Context<Self>) {
         let sid = self.selected_ref().map(|r| r.session_id.clone()).unwrap_or_default();
         if let Some(d) = self.hub.driver_for(&sid) {
+            // Messages waiting behind the turn come back to the composer,
+            // as Claude Code's terminal puts them back in its box: a stop
+            // takes the queue with it.
+            let held = if d.agent().wired() { d.queued() } else { Vec::new() };
             std::thread::spawn(move || {
                 let _ = d.interrupt();
             });
+            if !held.is_empty() {
+                self.outgoing.remove(self.selected.as_deref().unwrap_or_default());
+                self.unqueue_due = Some(held.join("\n\n"));
+                // Its bubble goes from the conversation with it.
+                if let Some(d) = self.detail.as_ref().filter(|d| self.selected.as_deref() == Some(d.key.as_str())) {
+                    let (key, path) = (d.key.clone(), d.path.clone());
+                    let mut s = (*d.session).clone();
+                    s.rounds.retain(|r| r.uuid != OUTGOING);
+                    self.set_detail(key, path, s);
+                }
+            }
             self.restore_due = true;
         } else if let Some(peer) = self.hub.peer_for(&sid) {
             let hub = Arc::clone(&self.hub);
@@ -12342,7 +12570,7 @@ impl Workbench {
                 }
             });
         } else {
-            self.notice = Some(Notice::error(if self.agent_now() == AgentId::Codex { t("stop it where it is running: this turn was not started here") } else { t("nothing here can stop it: the session has no terminal and no driver") }));
+            self.notice = Some(Notice::error(if self.agent_now().wired() { t("stop it where it is running: this turn was not started here") } else { t("nothing here can stop it: the session has no terminal and no driver") }));
         }
         cx.notify();
     }
@@ -12854,6 +13082,7 @@ impl Workbench {
                 None => folders.push((p, vec![r.clone()])),
             }
         }
+        self.side_session_order(&mut folders);
         // A project whose sessions just went to its folder's new place is
         // drawn from what it held, where it stood, while it closes.
         let leaving: Vec<(String, Vec<SessionRef>, u64, Instant)> = self.leaving.iter().filter(|(p, list, _, _)| !list.is_empty() && list[0].remote_id() == place.as_deref() && !folders.iter().any(|(q, _)| q == entry_base(p))).cloned().collect();
@@ -14221,6 +14450,34 @@ impl Workbench {
     /// pinned and of each. A pinned project is among the pinned though
     /// its folder is temporary, and a hidden one is hidden whatever else
     /// it is.
+    /// Inside a project the live sessions come first, in the order they
+    /// became live: the first at work keeps the top, and one that comes
+    /// to life after it stands under it however much newer its last row
+    /// is, so two sessions at work never trade places at each row of
+    /// either. Those at rest follow, newest first. The projects keep the
+    /// same rule (`side_order`).
+    fn side_session_order(&self, folders: &mut [(String, Vec<SessionRef>)]) {
+        let live: HashSet<String> = self.refs.iter().filter(|r| self.dot_of(r).is_some()).map(key_of).collect();
+        let mut order = self.session_live_order.borrow_mut();
+        order.retain(|k| live.contains(k));
+        for r in self.refs.iter() {
+            let k = key_of(r);
+            if live.contains(&k) && !order.contains(&k) {
+                order.push(k);
+            }
+        }
+        if order.is_empty() {
+            return;
+        }
+        for (_, list) in folders.iter_mut() {
+            // Stable: those at rest keep the index's order.
+            list.sort_by_cached_key(|r| {
+                let k = key_of(r);
+                order.iter().position(|o| *o == k).unwrap_or(usize::MAX)
+            });
+        }
+    }
+
     fn side_order(&self, natural: &[String], live: &HashSet<String>, temp: &HashSet<String>, old: &HashSet<String>, opened: &[String]) -> (Vec<String>, usize, usize, usize, usize, usize) {
         // Those opened and still begun or live keep their place, and one
         // folding away as its session closes stands where it was while it
@@ -15471,7 +15728,7 @@ impl Workbench {
             if self.drivers.remove(&r.session_id).is_some() {
                 self.hub.stop_driver(&r.session_id);
             }
-            let started = self.hub.start_terminal(&r.session_id, r.folder(), true, "", "", "");
+            let started = self.hub.start_terminal(r.agent, &r.session_id, r.folder(), true, "", "", "");
             let Some(w) = self.renames.get_mut(&key) else { continue };
             w.asked += 1;
             match started {
@@ -18005,9 +18262,16 @@ impl Workbench {
         let Some(sid) = self.agents_open.clone() else { return false };
         let Some(detail) = self.detail.as_ref().filter(|d| d.session.id == sid) else { return false };
         let mut steps = HashMap::new();
+        let claude = detail.session.agent == AgentId::ClaudeCode;
         for sh in detail.session.shells.iter().filter(|sh| sh.agent && sh.ended.is_empty()) {
-            let path = emaki_core::build::agent_transcript(&detail.session.transcript_path, &sh.id);
-            if let Some(step) = emaki_core::build::agent_step(&path) {
+            // Claude Code's agent writes a transcript of its own; another
+            // agent's steps are in its call, read with the session.
+            let step = if claude {
+                emaki_core::build::agent_step(&emaki_core::build::agent_transcript(&detail.session.transcript_path, &sh.id))
+            } else {
+                subagent_step(&detail.session, &sh.id)
+            };
+            if let Some(step) = step {
                 steps.insert(sh.id.clone(), step);
             }
         }
@@ -18135,8 +18399,14 @@ impl Workbench {
         // card: it is the same dialog, as it is.
         let terminal = self.render_terminal(r, cx);
         let dialog = if terminal.is_some() { None } else { self.render_dialog(r, cx) };
-        v_flex()
+        // The cards stand in from the column's edges by as far as a seam
+        // reaches into it and the air a seam keeps from words: as wide
+        // as the composer, a card's edge lay under each seam's knob, the
+        // outline's and the layout's.
+        let inset = 2. * (crate::panels::SEAM_IN + crate::panels::SEAM_CLEAR);
+        let cards = v_flex()
             .w_full()
+            .max_w(CONTENT_W - px(inset))
             .items_center()
             .children(self.render_notes_card(r, cx))
             .children(self.render_artifacts_card(r, cx))
@@ -18145,8 +18415,8 @@ impl Workbench {
             .children(self.render_shells_card(r, &of(TaskKind::Commands), TaskKind::Commands, cx))
             .children(terminal)
             .children(dialog)
-            .child(self.render_permissions(cx))
-            .into_any_element()
+            .child(self.render_permissions(cx));
+        h_flex().w_full().justify_center().child(cards).into_any_element()
     }
 
     /// A round as the conversation's list draws it, and under the last
@@ -18314,9 +18584,11 @@ impl Workbench {
         // picker gone and the conversation back on the screen. A screen
         // with Claude Code's prompt on it is waiting on nothing.
         let live = self.term_open.as_ref().filter(|s| **s == r.session_id).and_then(|sid| {
-            let screen = self.hub.terminal_for(sid)?.rows();
+            let pty = self.hub.terminal_for(sid)?;
+            let agent = self.hub.agent_of(pty.pid);
+            let screen = pty.rows();
             let waiting = self.term_auto || self.hub.peer_for(sid).is_some_and(|p| p.status == "waiting");
-            if !emaki_core::pty::picker_up(&screen) && (!waiting || driver::prompt_on_screen(&emaki_core::pty::styled(&screen)).is_some()) {
+            if !emaki_core::pty::picker_up(&screen) && (!waiting || emaki_core::cli::prompt_on_screen(agent, &emaki_core::pty::styled(&screen)).is_some()) {
                 return None;
             }
             Some(emaki_core::pty::panel_rows(screen))
@@ -18467,11 +18739,16 @@ impl Workbench {
                 .bg(ground)
                 .shadow_sm()
                 .overflow_hidden()
-                .on_key_down(cx.listener(|this, e: &KeyDownEvent, _, cx| {
+                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     // ⌘V pastes, as in the agent terminal: the code a
                     // sign-in page shows goes in so.
                     if e.keystroke.modifiers.secondary() && e.keystroke.key == "v" {
                         this.term_paste(true, cx);
+                        cx.stop_propagation();
+                        return;
+                    }
+                    if e.keystroke.key == "escape" && this.floating_up() {
+                        this.escape(window, cx);
                         cx.stop_propagation();
                         return;
                     }
@@ -18726,6 +19003,12 @@ impl Workbench {
             title = d.body.join(" ");
             before = Vec::new();
         }
+        // A review that ends on an answer (2.1.345) asks nothing after
+        // the answers: all of it is the answers.
+        if review && title.starts_with("→ ") {
+            before = d.body.clone();
+            title = String::new();
+        }
         // A plan's dialog: the question runs over two lines of the
         // screen and is one sentence here, and the plan is drawn from
         // its file, whole, in place of the lines of it the screen has.
@@ -18853,7 +19136,7 @@ impl Workbench {
                     )
                 })
                 .children(plan_box)
-                .when(!approval, |el| el.child(div().text_size(px(14.)).when_some(chat_font.clone(), |d, f| d.faced(f, cx)).child(title)))
+                .when(!approval && !title.is_empty(), |el| el.child(div().text_size(px(14.)).when_some(chat_font.clone(), |d, f| d.faced(f, cx)).child(title)))
                 .when(!chosen_below, |el| el.child(v_flex().gap(px(4.)).when_some(chat_font.clone(), |d, f| d.faced(f, cx)).children(rows)))
                 // The picture of the choice the pointer is on, as the
                 // terminal draws it: text in columns, so in the mono
@@ -20294,7 +20577,7 @@ impl Workbench {
                         // (`pill_picked`). A model that takes no level
                         // has no list to show.
                         let model_text = PillText::plain(model_name(&options, &model));
-                        let codex = self.agent_now() == AgentId::Codex;
+                        let codex = self.agent_now().wired();
                         // A Claude Code session not started: its three
                         // are what one starts in, the lists Settings has.
                         let fresh = !on_session && !codex;
@@ -21351,6 +21634,7 @@ pub(crate) fn agent_icon_path(agent: AgentId) -> &'static str {
     match agent {
         AgentId::ClaudeCode => "icons/claude.svg",
         AgentId::Codex => "icons/agents/codex.svg",
+        AgentId::Antigravity => "icons/agents/antigravity.svg",
     }
 }
 
@@ -21395,7 +21679,19 @@ pub fn agent_glyph(agent: AgentId, size: Pixels, color: Hsla, working: bool) -> 
                 .into_any_element()
         }
         AgentId::Codex => div().child(agent_icon(agent, size, color)).opacity(crate::ambient::pulse(0.3, 1.0, crate::ambient::phase(Duration::from_millis(1200)))).into_any_element(),
+        // The Antigravity CLI's mark floats: up and down a little, once
+        // every 1.6 s.
+        AgentId::Antigravity => {
+            let lift = agy_lift(crate::ambient::phase(Duration::from_millis(1600)));
+            div().size(size).flex_shrink_0().relative().child(div().absolute().top(size * lift).left_0().child(agent_icon(agent, size, color))).into_any_element()
+        }
     }
+}
+
+/// How far the Antigravity CLI's mark is lifted at a point of its float,
+/// a share of its height: a tenth above where it stands and back.
+fn agy_lift(t: f32) -> f32 {
+    -0.05 - 0.05 * (t * std::f32::consts::TAU).sin()
 }
 
 /// The sidebar beside the content, in a view of its own that the window
@@ -21452,7 +21748,10 @@ pub(crate) fn paint_agent_glyph(agent: AgentId, color: Hsla, bounds: Bounds<Pixe
             (1.0 - 0.18 * breath, 1.0 - 0.45 * breath, t * std::f32::consts::TAU)
         }
         AgentId::Codex => (1.0, crate::ambient::pulse(0.3, 1.0, crate::ambient::phase(Duration::from_millis(1200))), 0.),
+        AgentId::Antigravity => (1.0, 1.0, 0.),
     };
+    let lift = if agent == AgentId::Antigravity { agy_lift(crate::ambient::phase(Duration::from_millis(1600))) } else { 0. };
+    let bounds = Bounds { origin: bounds.origin + point(px(0.), bounds.size.height * lift), size: bounds.size };
     let center = bounds.center();
     let drawn = Bounds::from_corners(center - (center - bounds.origin) * scale, center + (bounds.bottom_right() - center) * scale);
     let sf = window.scale_factor();
@@ -21830,6 +22129,9 @@ pub(crate) fn term_bytes(k: &Keystroke) -> Option<Vec<u8>> {
     if m.platform {
         return None;
     }
+    if let Some(bytes) = mac_meta(k) {
+        return Some(bytes);
+    }
     let pc = !cfg!(target_os = "macos");
     // AltGr is Ctrl and Alt to the window, and types a character of its own.
     if pc && m.control && m.alt {
@@ -21922,6 +22224,38 @@ pub(crate) fn term_bytes(k: &Keystroke) -> Option<Vec<u8>> {
     }
     let typed = k.key_char.clone().or_else(|| (k.key.chars().count() == 1).then(|| if m.shift { k.key.to_uppercase() } else { k.key.clone() }))?;
     Some(meta(typed.into_bytes()))
+}
+
+/// What a subagent was last seen doing, from the steps in its call: the
+/// call whose id, or whose thread (Codex's), is the background agent's.
+fn subagent_step(session: &Session, id: &str) -> Option<String> {
+    let call = session.rounds.iter().flat_map(|r| r.tool_calls()).find(|c| c.id == id || c.input.get("thread_id").and_then(|v| v.as_str()) == Some(id))?;
+    let last = call.subagent.iter().flat_map(|r| r.tool_calls()).last()?;
+    let label = last.name.to_lowercase();
+    Some(if last.subject.is_empty() { label } else { format!("{label}  {}", last.subject.lines().next().unwrap_or("")) })
+}
+
+/// On a Mac, ⌥ with a letter, a digit or a sign is the program's Alt,
+/// Escape and then the key, as the agents' own keys want it (Claude
+/// Code's ⌥P and ⌥T, the Antigravity CLI's ⌥M, readline's ⌥D), and ⌥↩ a
+/// new line that sends nothing. Not where ⌥ types a character the
+/// keyboard needs from it in ASCII (a German keyboard's @ and [), which
+/// is typed.
+pub(crate) fn mac_meta(k: &Keystroke) -> Option<Vec<u8>> {
+    let m = &k.modifiers;
+    if !cfg!(target_os = "macos") || !m.alt || m.control || m.platform {
+        return None;
+    }
+    if k.key == "enter" {
+        return Some(b"\x1b\r".to_vec());
+    }
+    let mut chars = k.key.chars();
+    let c = chars.next().filter(|c| chars.next().is_none() && c.is_ascii_graphic())?;
+    if k.key_char.as_ref().is_some_and(|t| !t.is_empty() && t.is_ascii()) {
+        return None;
+    }
+    let c = if m.shift { c.to_ascii_uppercase() } else { c };
+    Some(vec![0x1b, c as u8])
 }
 
 /// A mode being walked to on a terminal session: ⇧Tab is the only thing
@@ -22305,6 +22639,10 @@ pub(crate) enum PickFor {
     CodexMode,
     CodexModel,
     CodexEffort,
+    /// And for the Antigravity CLI.
+    AgyMode,
+    AgyModel,
+    AgyEffort,
     /// The computers, from the one at the sidebar's foot: each, and
     /// the way to connect another.
     Place,
@@ -22499,6 +22837,17 @@ impl Render for Workbench {
         if let Some(rnd) = self.rewind_due.take() {
             let this = cx.entity();
             window.defer(cx, move |window, cx| this.update(cx, |this, cx| this.rewind_words(rnd, window, cx)));
+        }
+        if let Some(words) = self.unqueue_due.take() {
+            let this = cx.entity();
+            window.defer(cx, move |window, cx| {
+                this.update(cx, |this, cx| {
+                    let now = this.composer.read(cx).value().to_string();
+                    let words = if now.trim().is_empty() { words } else { format!("{}\n\n{words}", now.trim_end()) };
+                    this.composer.update(cx, |s, cx| s.set_value(words, window, cx));
+                    cx.notify();
+                })
+            });
         }
         if let Some(words) = self.unhand_due.take() {
             let this = cx.entity();
@@ -23017,10 +23366,10 @@ impl Render for Workbench {
 
 /// Whether Claude Code's input on this screen holds these words, the
 /// spaces aside (`Workbench::input_holds`).
-fn input_holds_words(screen: &str, words: &str) -> bool {
+fn input_holds_words(agent: AgentId, screen: &str, words: &str) -> bool {
     let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     let want = bare(words);
-    !want.is_empty() && driver::prompt_words(screen).is_some_and(|typed| bare(&typed) == want)
+    !want.is_empty() && emaki_core::cli::prompt_words(agent, screen).is_some_and(|typed| bare(&typed) == want)
 }
 
 #[cfg(test)]
@@ -23042,11 +23391,11 @@ mod stop_tests {
     #[test]
     fn a_message_put_back_in_the_input_is_known() {
         let sent = "Cool. This is a test. I'll see if it comes back.";
-        assert!(input_holds_words(&screen(&["❯ Cool. This is a test. I'll see if it co", "  mes back."]), sent));
-        assert!(input_holds_words(&screen(&[&format!("❯ {sent}")]), sent));
-        assert!(!input_holds_words(&screen(&["❯ "]), sent));
-        assert!(!input_holds_words(&screen(&["❯ Cool. This is a test."]), sent));
-        assert!(!input_holds_words(&screen(&["❯ "]), ""));
+        assert!(input_holds_words(emaki_core::model::AgentId::ClaudeCode, &screen(&["❯ Cool. This is a test. I'll see if it co", "  mes back."]), sent));
+        assert!(input_holds_words(emaki_core::model::AgentId::ClaudeCode, &screen(&[&format!("❯ {sent}")]), sent));
+        assert!(!input_holds_words(emaki_core::model::AgentId::ClaudeCode, &screen(&["❯ "]), sent));
+        assert!(!input_holds_words(emaki_core::model::AgentId::ClaudeCode, &screen(&["❯ Cool. This is a test."]), sent));
+        assert!(!input_holds_words(emaki_core::model::AgentId::ClaudeCode, &screen(&["❯ "]), ""));
     }
 }
 
@@ -23102,6 +23451,13 @@ mod term_key_tests {
         }
         if cfg!(target_os = "macos") {
             assert_eq!(bytes("ctrl-left"), Some(b"\x1b[D".to_vec()));
+            // ⌥ is the agents' Alt: Claude Code's ⌥P, the Antigravity
+            // CLI's ⌥M; ⌥↩ a new line.
+            assert_eq!(bytes("alt-p"), Some(b"\x1bp".to_vec()));
+            assert_eq!(bytes("alt-shift-m"), Some(b"\x1bM".to_vec()));
+            assert_eq!(bytes("alt-enter"), Some(b"\x1b\r".to_vec()));
+            let at = Keystroke { key_char: Some("@".into()), ..Keystroke::parse("alt-l").unwrap() };
+            assert_eq!(term_bytes(&at), Some(b"@".to_vec()));
         }
     }
 }

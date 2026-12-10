@@ -508,6 +508,15 @@ pub fn archive_ref(r: &SessionRef, state: &mut State, stats: &mut Stats) {
     let target = archived_main(r);
     mirror_file(&r.path, &target, state, stats);
 
+    // The Antigravity CLI's subagents are conversations of their own,
+    // each in its own folder: their transcripts go beside the parent's.
+    if r.agent == AgentId::Antigravity {
+        for (child, src) in crate::adapters::antigravity::subagents_of(&r.path) {
+            if src.is_file() {
+                mirror_file(&src, &crate::adapters::antigravity::subagent_copy(&target, &child), state, stats);
+            }
+        }
+    }
     if r.agent == AgentId::ClaudeCode {
         let sidecar_src = r.path.with_extension("");
         if sidecar_src.is_dir() {
@@ -549,8 +558,10 @@ fn archived_main(r: &SessionRef) -> PathBuf {
     }
     let slug = if r.cwd.is_empty() { paths::safe_component(&r.project_dir) } else { paths::project_slug(&r.cwd) };
     let file_name = match r.agent {
-        AgentId::ClaudeCode => format!("{}.jsonl", r.session_id),
-        _ => r.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| format!("{}.jsonl", r.session_id)),
+        // Every conversation of the Antigravity CLI's has a transcript of
+        // the same name, in a folder named for it.
+        AgentId::ClaudeCode | AgentId::Antigravity => format!("{}.jsonl", r.session_id),
+        AgentId::Codex => r.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| format!("{}.jsonl", r.session_id)),
     };
     session_archive_path(r.agent, &slug, &file_name)
 }
@@ -649,6 +660,7 @@ pub fn restore_target(r: &SessionRef) -> Result<PathBuf, String> {
             let day = name.strip_prefix("rollout-").and_then(|rest| rest.get(..10)).filter(|d| d.len() == 10 && d.as_bytes()[4] == b'-' && d.as_bytes()[7] == b'-').ok_or("its file's name has no day in it")?;
             Ok(paths::codex_home().join("sessions").join(&day[..4]).join(&day[5..7]).join(&day[8..10]).join(&name))
         }
+        AgentId::Antigravity => Err("the Antigravity CLI keeps its conversations in its own database, which Emaki does not write".into()),
     }
 }
 
@@ -709,9 +721,25 @@ pub fn restore(r: &SessionRef) -> Result<PathBuf, String> {
 pub fn everything_of(r: &SessionRef) -> Vec<PathBuf> {
     let mut out = Vec::new();
     if !(r.kept || is_inside_archive(&r.path)) {
-        out.push(r.path.clone());
-        if r.agent == AgentId::ClaudeCode {
-            out.push(r.path.with_extension(""));
+        match r.agent {
+            AgentId::ClaudeCode => {
+                out.push(r.path.clone());
+                out.push(r.path.with_extension(""));
+            }
+            AgentId::Codex => out.push(r.path.clone()),
+            // The Antigravity CLI's conversation whole: its folder, the
+            // transcript in it, and its database with the database's
+            // log, so that putting it back gives the CLI all of it.
+            AgentId::Antigravity => match r.path.ancestors().nth(3).filter(|d| d.parent().is_some_and(|b| b.ends_with("brain"))) {
+                Some(dir) => {
+                    out.push(dir.to_path_buf());
+                    if let Some(home) = dir.parent().and_then(Path::parent) {
+                        let db = ["db", "db-wal", "db-shm"].map(|ext| home.join("conversations").join(format!("{}.{ext}", r.session_id)));
+                        out.extend(db.into_iter().filter(|p| p.exists()));
+                    }
+                }
+                None => out.push(r.path.clone()),
+            },
         }
     }
     // Its copy in the archive, and any other a project's folder has of

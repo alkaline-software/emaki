@@ -603,17 +603,37 @@ pub fn dialog_on_screen(text: &str) -> Option<Dialog> {
         if t.is_empty() || is_rule(l) || t.chars().all(|c| c == '╌') || t.contains("Esc to ") || t.contains("esc to ") {
             continue;
         }
-        if d.options.is_empty() && d.body.is_empty() && (t.contains('☐') || t.contains('☒')) {
-            for part in t.split("  ").map(|p| p.trim()).filter(|p| !p.is_empty()) {
-                let done = part.starts_with('☒');
-                let name = part.trim_start_matches(['☐', '☒', '✔', '←', '→']).trim();
-                if !name.is_empty() && (part.starts_with(['☐', '☒', '✔'])) {
-                    d.tabs.push((name.to_string(), done));
+        // The tabs, two ways: "← ☐ Fruit ☒ Colors ✔ Submit →" (2.1.289),
+        // and "Ask  Fruit ✔  Color  Submit" (2.1.345), "Ask" a word of
+        // the row's own, a tick after a tab answered. The one showing is
+        // on a ground of its own (reversed, in the later).
+        let parts: Vec<&str> = t.split("  ").map(|p| p.trim()).filter(|p| !p.is_empty()).collect();
+        let boxed = t.contains('☐') || t.contains('☒');
+        let ticked = parts.len() >= 2 && parts.last().map(|p| p.trim_end_matches('✔').trim()) == Some("Submit");
+        if d.options.is_empty() && d.body.is_empty() && (boxed || ticked) {
+            for part in &parts {
+                let name = part.trim_start_matches(['☐', '☒', '✔', '←', '→']).trim_end_matches('✔').trim();
+                let tab = if boxed { part.starts_with(['☐', '☒', '✔']) } else { name != "Ask" };
+                if !name.is_empty() && tab {
+                    d.tabs.push((name.to_string(), part.starts_with('☒') || (!boxed && part.ends_with('✔'))));
                 }
             }
             let lit = lit_text(styled[start + 1 + at]);
-            d.current = d.tabs.iter().position(|(name, _)| !lit.is_empty() && lit.contains(name.as_str()));
+            d.current = d.tabs.iter().position(|(name, _)| !lit.is_empty() && lit.trim() == name.as_str()).or_else(|| d.tabs.iter().position(|(name, _)| !lit.is_empty() && lit.contains(name.as_str())));
             continue;
+        }
+        // The review (2.1.345) says each answer as "Fruit:  Apple" under
+        // no heading of its own: read as the earlier review was, its
+        // question and then its answer behind an arrow.
+        if d.options.is_empty() && !d.tabs.is_empty() && d.current == Some(d.tabs.len() - 1) {
+            if let Some((q, a)) = t.split_once(':').filter(|(q, a)| !a.trim().is_empty() && d.tabs.iter().any(|(n, _)| n == q.trim())) {
+                if d.body.is_empty() {
+                    d.body.push("Review your answers".into());
+                }
+                d.body.push(q.trim().to_string());
+                d.body.push(format!("→ {}", a.trim()));
+                continue;
+            }
         }
         if let Some((n, checked, label)) = option(l) {
             d.multi |= checked.is_some();
@@ -750,7 +770,7 @@ fn escape_at(s: &str) -> (usize, Option<&str>) {
 /// A line of terminal output as stretches of text, each with the
 /// foreground color set for it: true color only (`38:2::r:g:b` as
 /// WezTerm writes it, or `38;2;r;g;b`), which is what Claude Code uses.
-fn sgr_spans(line: &str) -> Vec<(String, Option<u32>)> {
+pub(crate) fn sgr_spans(line: &str) -> Vec<(String, Option<u32>)> {
     let mut out: Vec<(String, Option<u32>)> = Vec::new();
     let mut color = None;
     let mut rest = line;
@@ -830,7 +850,7 @@ fn is_bar(line: &str) -> bool {
     !l.is_empty() && l.chars().all(|c| c == '▔') && l.chars().count() >= 10
 }
 
-fn is_rule(line: &str) -> bool {
+pub(crate) fn is_rule(line: &str) -> bool {
     let l = line.trim();
     l.starts_with("───") && l.ends_with('─') && l.chars().filter(|c| *c == '─').count() >= 10
 }
@@ -985,6 +1005,10 @@ pub struct ScreenNote {
     /// The color it is drawn in, `0xRRGGBB`, when the screen was read
     /// with its colors.
     pub color: Option<u32>,
+    /// The keys that open its words in the CLI, where the CLI shows only
+    /// that there is something to read (Codex's "⚠ 1 warning · f2 to
+    /// view").
+    pub view: Option<String>,
 }
 
 /// Whether a line set to the right says what the session is set to:
@@ -1027,7 +1051,7 @@ pub fn notes_on_screen(text: &str) -> Vec<ScreenNote> {
         }
         if indent >= 6 && line.chars().count() + 3 >= right {
             if !says_a_setting(words) {
-                notes.push(ScreenNote { text: words.to_string(), color });
+                notes.push(ScreenNote { text: words.to_string(), color, view: None });
             }
         } else if !words.starts_with(SPINNER_MARKS) {
             break;
@@ -1232,7 +1256,7 @@ fn lit_text(line: &str) -> String {
     out
 }
 
-fn strip_sgr(line: &str) -> String {
+pub(crate) fn strip_sgr(line: &str) -> String {
     sgr_spans(line).into_iter().map(|(t, _)| t).collect()
 }
 
@@ -2462,13 +2486,13 @@ impl Drive for Driver {
     }
 }
 
-/// Start a child of `agent`'s on a session: resumed by its id, or new.
-/// A new session of an agent that names its own has another id than the
-/// one asked for; `Drive::session_id` says which.
+/// Start Claude Code's headless child on a session, where the setting
+/// chooses it over its CLI: resumed by its id, or new. Every other agent
+/// runs as its CLI and nothing else (`cli`), and is refused here.
 pub fn start(agent: AgentId, session_id: &str, cwd: &str, resume: bool, mode: &str, model: &str, events: Sender<Event>) -> Result<Arc<dyn Drive>, DriverError> {
     match agent {
         AgentId::ClaudeCode => Driver::start(session_id, cwd, resume, mode, model, events).map(|d| d as Arc<dyn Drive>),
-        AgentId::Codex => crate::codex::CodexDriver::start(session_id, cwd, resume, mode, model, events).map(|d| d as Arc<dyn Drive>),
+        AgentId::Codex | AgentId::Antigravity => Err(DriverError(format!("{} runs as its own CLI on a terminal of ours, never as a child beside it", agent.display_name()))),
     }
 }
 

@@ -15,9 +15,9 @@ About `crates/emaki-core/src/agents.rs` and `crates/emaki-app/src/agents_page.rs
 
 ## Two lists
 
-`agents::all()` is every agent the window can speak of; `AgentId` and `adapters` are the ones whose sessions are read, which today is both. `Agent::reads` joins them. An agent with no adapter gets a card and a page, and its page says its sessions are not read. A new adapter sets `reads` on its entry and nothing else here changes.
+`agents::all()` is every agent the window can speak of; `AgentId` and `adapters` are the ones whose sessions are read, which today is all three. `Agent::reads` joins them. An agent with no adapter gets a card and a page, and its page says its sessions are not read. A new adapter sets `reads` on its entry and nothing else here changes.
 
-The catalog is two on purpose: Claude Code and Codex. Twelve were listed at first, and nine were cut: a card for an agent whose sessions are not read promised more than the app does. Gemini CLI was the third and was cut too, once Google closed it to personal accounts (June 2026): its sign-in fails for most people, and a saved sign-in file says nothing of whether Google still serves the account.
+The catalog is three on purpose: Claude Code, Codex and the Antigravity CLI. Twelve were listed at first, and nine were cut: a card for an agent whose sessions are not read promised more than the app does. Gemini CLI was cut too, once Google closed it to personal accounts (June 2026); the Antigravity CLI (`agy`) took its place for them, and is Google's agent here. Its sign-in leaves no file: on a Mac it is the keychain item of service `gemini` and account `antigravity`, both named (`keychain: "gemini/antigravity"`), since `gemini` alone could be another program's. Elsewhere the keyring cannot be seen and the card says no sign-in seen. Google may stop a new account at a verification step of its own before the first turn.
 
 ## Beside the agents
 
@@ -28,6 +28,10 @@ The catalog is two on purpose: Claude Code and Codex. Twelve were listed at firs
 - Naming commits always shows its fields and command: git refuses a commit without a name and email, and signing in sets neither. The fields hold this machine's own (`git config --global`), never anything built in, and the title's right says nothing, the fields saying it. It says, that the name can be anything, and that GitHub credits a commit by its email (as GitHub's docs have it; `gh auth login` sets no name or email, and GitHub Desktop's set-up writes both to git's global settings, so a machine set up with it has the step ticked already): read as one more sign-in beside gh's, it looked like the two could conflict. Its fields hold what git has (`git_fill`, put in at the next draw), so they and the line under them agree; empty fields under a filled line read as a mistake.
 - The agents' pages have no git step: git is optional for Emaki and this page has it.
 - An agent's last step says Emaki keeps sessions the agent has deleted only where Emaki keeps copies (Claude Code); Codex archives its own and deletes none (`archives_itself`).
+
+## Updates
+
+Claude Code and the Antigravity CLI update themselves as they run. Codex does not: its CLI asks at its start whether to update ("Update now", "Skip", "Skip until next version"), and since a Codex session is its CLI (`docs/channels.md`, Every agent's CLI), that question comes up on the terminal card at the conversation's end, answered there, with a message sent meanwhile waiting for it. The agents page says it too: for an agent with a release source (`releases_of`, Codex's GitHub releases; its installer takes the same newest release) the window asks for the newest version (`latest_version`) at most once a day, on a visit to the agents page, never at launch (`check_agent_updates`). Newer than the version installed here, the agent's card says "Update to v…" at its foot, and its page has an Update step between installing and signing in with the command for the way it was installed (`update_command`: Codex's own unattended installer line for the script, Homebrew's or npm's upgrade). Nothing here runs the update: the page's shell is beside the command. Tried and dropped: a notice under the composer, and the shell panel opened with the command typed; the person wants the update where the agent asks it.
 
 ## Looking
 
@@ -44,6 +48,7 @@ The commands are part of the build and change only with a release. What can be a
 Two levels, as the sessions page has (`Workbench::agent_open`).
 
 - Under the agents' row, a second headed "GitHub": a tool's card (`tool_card`), low and as wide as the row over it, so the page has no empty half.
+- The cards and the tools under them are one block in the middle of the page's height, the room left over shared above and below; a window too short for them starts them at the top and scrolls. With three agents the cards are short, and at the top they left the page's lower half empty.
 - The cards: side by side in the catalog's order, whatever is installed, so a card stays where it is when that changes. The head is the name and the refresh button and nothing else; a line under it appears only when an install command's source is gone. A card is the mark, the name, the maker, what the agent is, then three lines of where it stands (the program and its version, a sign-in, the sessions kept), each with a tick when it is so, and at its foot "Set up" in the accent until it is installed and signed in, "Details" after. The sign-in line without a tick says "No sign-in seen", never "signed out".
 - Inside one, the page's words can be selected and copied as a conversation's can (`Workbench::selectable`: each is drawn by the markdown view with markdown's marks escaped, and a right click is the conversation's own menu). The agents' names and the cards are not.
 - Inside one, a button at the strip's right opens a shell in the home folder at the page's right, for the commands the page gives: the conversation's terminal panel with the shell terminal alone (`docs/channels.md`, The terminal panel).
@@ -60,7 +65,7 @@ Two levels, as the sessions page has (`Workbench::agent_open`).
 
 ## Marks
 
-`agent_mark`: Claude's own, then a file in `assets/icons/agents/` for the agents and Git in `MARKS` (Simple Icons' drawings of the makers' marks, CC0), then the first letter of the name, for an agent added with no mark yet.
+`agent_mark`: Claude's own, then a file in `assets/icons/agents/` for the agents and Git in `MARKS` (Simple Icons' drawings of the makers' marks, CC0; the Antigravity CLI's is Google's own one-color icon from its press kit, which Simple Icons does not have), then the first letter of the name, for an agent added with no mark yet.
 
 A mark's color is its agent's and never the accent's: Claude's terracotta, Codex's green (`workbench::agent_color`, from `look::agent_hex`, each with its shade for the appearance). Neither is an accent the window can wear (`docs/design.md`). The words beside a mark that say the agent is at work wear the same. Two places keep a mark gray until there is a reason: an idle session's row, and the terminal button in the top strip until it is pointed at or its side shows. A folder is not a mark and follows the accent. The list of agents on a new session has the mark before each name, and the maker's line under it starts where the name does.
 

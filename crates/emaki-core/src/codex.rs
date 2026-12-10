@@ -1550,6 +1550,10 @@ impl Drive for CodexDriver {
         if turn.is_empty() {
             return Ok(());
         }
+        // What waited behind the turn goes with it: the window, which
+        // asked for it first (`Drive::queued`), hands it back to the
+        // composer, as Claude Code's own terminal does on Escape.
+        crate::held(&self.inner).queue.clear();
         self.request("turn/interrupt", json!({"threadId": thread, "turnId": turn}), REQUEST_TIMEOUT).map(|_| ())
     }
 

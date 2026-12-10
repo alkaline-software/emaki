@@ -170,6 +170,13 @@ pub fn codex_home() -> PathBuf {
     env_path("CODEX_HOME").unwrap_or_else(|| home().join(".codex"))
 }
 
+/// The Antigravity CLI's own folder, `~/.gemini/antigravity-cli`. The CLI
+/// reads no variable that moves it, so `ANTIGRAVITY_CLI_HOME` is ours, for
+/// tests and probes.
+pub fn antigravity_home() -> PathBuf {
+    env_path("ANTIGRAVITY_CLI_HOME").unwrap_or_else(|| home().join(".gemini").join("antigravity-cli"))
+}
+
 
 pub fn config_file() -> PathBuf {
     root().join("config.json")

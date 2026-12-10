@@ -489,7 +489,10 @@ impl Workbench {
         let undelivered = (rnd.uuid == OUTGOING).then(|| self.outgoing.get(&detail.key).map(|o| o.error.clone())).flatten().filter(|e| !e.is_empty());
         // On its way, or with Claude Code and not yet in the transcript.
         // A second is the time it usually takes, and goes unsaid.
-        let going = (rnd.uuid == OUTGOING && undelivered.is_none()).then(|| self.outgoing.get(&detail.key).filter(|o| o.delivered || self.now - o.at >= 1.).map(|o| o.delivered)).flatten();
+        // Held in a driver's queue: the round as sent is, or the message
+        // just sent the driver took to keep.
+        let queued = rnd.queued || (rnd.uuid == OUTGOING && self.outgoing.get(&detail.key).is_some_and(|o| o.queued));
+        let going = (rnd.uuid == OUTGOING && undelivered.is_none() && !queued).then(|| self.outgoing.get(&detail.key).filter(|o| o.delivered || self.now - o.at >= 1.).map(|o| o.delivered)).flatten();
 
         let mut column = v_flex().w_full().max_w(CONTENT_W).px(px(24.)).pt(px(14.)).pb(if is_last { px(28.) } else { px(6.) }).gap(px(12.));
 
@@ -587,7 +590,7 @@ impl Workbench {
                         // A message still in the queue says so, all the
                         // time: it is the one thing under a prompt worth
                         // reading without being asked.
-                        .when(!rnd.queued && undelivered.is_none() && going.is_none(), |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.)))
+                        .when(!queued && undelivered.is_none() && going.is_none(), |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.)))
                         // So does one that did not go, with the reason
                         // under the pointer. Its words are still here to
                         // be copied.
@@ -610,7 +613,9 @@ impl Workbench {
                         .when_some(going, |d, delivered| {
                             d.child(if delivered { h_flex().gap(px(4.)).items_center().child(Icon::new(IconName::Check).with_size(px(12.))).child(t("Delivered")) } else { h_flex().child(t("Sending…")) })
                         })
-                        .when(rnd.queued, |d| d.child(div().child(tf("Queued, {agent} will read it at its next step", &[("agent", &session.agent.speaker())]))))
+                        // Claude Code reads a queued message mid-turn; a
+                        // driver's queue sends it when the turn is over.
+                        .when(queued, |d| d.child(div().child(if session.agent.wired() { tf("Queued, it goes to {agent} when this turn ends", &[("agent", &session.agent.speaker())]) } else { tf("Queued, {agent} will read it at its next step", &[("agent", &session.agent.speaker())]) })))
                         .children(who.map(|w| div().child(w)))
                         .child(div().child(sent))
                         .children(rewind)
@@ -1279,7 +1284,10 @@ impl Workbench {
         let explanation = self.explanation_for(call);
         let explaining = self.explaining.contains(&call.id);
         let ex_open = self.detail.as_ref().map(|d| d.open_explanations.contains(&call.id)).unwrap_or(false);
-        let can_explain = self.hub.explainer.cfg().enabled;
+        // A session whose agent has no helper here is explained by nobody
+        // (`explain::helper`): the Antigravity CLI's, today.
+        let agent = self.detail.as_ref().map(|d| d.session.agent).unwrap_or_default();
+        let can_explain = self.hub.explainer.cfg().enabled && emaki_core::explain::explains(agent);
         let pill = {
             let (id, cname, input, has_text) = (call.id.clone(), call.name.clone(), call.input.clone(), !explanation.is_empty());
             // Off is an outline in the muted ink; on is filled with the
@@ -1412,7 +1420,11 @@ impl Workbench {
         let theme = cx.theme().clone();
         let qs = questions_of(&call.input);
         let pending = call.status == CallStatus::Pending;
-        let held_here = self.permissions.iter().any(|(_, p)| p.tool_use_id == call.id);
+        // The card under the conversation holds it: by the call's id, or,
+        // for an agent whose wire names the call otherwise than its
+        // transcript (the Antigravity CLI), by the same first question.
+        let first = qs.first().map(|q| q.question.clone());
+        let held_here = self.permissions.iter().any(|(_, p)| p.tool_use_id == call.id || (p.is_question() && first.is_some() && questions_of(&p.input).first().map(|q| q.question.clone()) == first));
         let state = if pending {
             if held_here { t("waiting for your answer below") } else { t("waiting for your answer in your terminal") }
         } else if call.answers.is_empty() {

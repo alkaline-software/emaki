@@ -712,13 +712,6 @@ impl Workbench {
     /// The agent terminal started where it joins, and the CLI layout;
     /// whether the layout could be had.
     fn agent_terminal_up(&mut self, cx: &mut Context<Self>) -> bool {
-        if let Some(r) = self.selected_ref().cloned() {
-            match r.agent {
-                AgentId::Codex => self.hub.attach_terminal(r.agent, &r.session_id, r.folder()),
-                // Its hidden terminal is what asked, and is already there.
-                AgentId::ClaudeCode => {}
-            }
-        }
         if !self.cli_possible() {
             return false;
         }
@@ -734,6 +727,14 @@ impl Workbench {
         }
         self.cli_layout = cli;
         self.inputs_due = Some(cli);
+        // The layout changes what is drawn and nothing else: the agent's
+        // CLI goes on as it was. One that ended by itself is started
+        // again when the CLI layout is next looked at (`side_term_tried`).
+        if !cli {
+            if let Some(r) = self.selected_ref().cloned() {
+                self.side_term_tried.remove(&r.session_id);
+            }
+        }
         self.agent_view.back = 0;
         self.agent_view.sel = None;
         self.end_scroll_gesture();
@@ -1000,7 +1001,7 @@ impl Workbench {
     }
 
     /// The pty of one side, when there is one.
-    fn term_pty_of(&self, agent: bool) -> Option<Arc<Pty>> {
+    pub(crate) fn term_pty_of(&self, agent: bool) -> Option<Arc<Pty>> {
         let r = self.term_owner()?;
         if agent {
             self.hub.agent_screen(&r.session_id)
@@ -2146,9 +2147,16 @@ impl Workbench {
     /// selects (`term_select_key`), and some keys scroll back
     /// (`term_scroll_key`); any other key with ⌘ is the window's. Off a
     /// Mac, `term_pc_key` has the panel's own.
-    fn term_panel_key(&mut self, agent: bool, e: &KeyDownEvent, cx: &mut Context<Self>) {
-        let Some(pty) = self.term_pty_of(agent).filter(|p| p.alive()) else { return };
+    fn term_panel_key(&mut self, agent: bool, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        // Escape is the program's, but what floats over the page closes
+        // first (`floating_up`).
+        if k.key == "escape" && !k.modifiers.modified() && self.floating_up() {
+            self.escape(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        let Some(pty) = self.term_pty_of(agent).filter(|p| p.alive()) else { return };
         if self.term_pc_key(agent, k, cx) || self.term_select_key(agent, k) || self.term_scroll_key(agent, k) {
             self.term_unhover(agent);
             cx.stop_propagation();
@@ -2158,7 +2166,7 @@ impl Workbench {
         // With part of the line being typed selected, Backspace and Delete,
         // with ⌥ or ⌘ too, take the selection, as they do in the composer,
         // and a letter typed takes its place.
-        let typed = k.key_char.clone().filter(|c| !k.modifiers.platform && !k.modifiers.control && !c.is_empty() && !c.chars().any(char::is_control));
+        let typed = k.key_char.clone().filter(|c| !k.modifiers.platform && !k.modifiers.control && !c.is_empty() && !c.chars().any(char::is_control) && crate::workbench::mac_meta(k).is_none());
         if self.view(agent).sel.is_some() && (matches!(k.key.as_str(), "backspace" | "delete") || typed.is_some()) && self.term_delete_sel(agent, typed.map(String::into_bytes).unwrap_or_default()) {
             self.term_unhover(agent);
             cx.stop_propagation();
@@ -2243,7 +2251,7 @@ impl Workbench {
         // Escape is: the prompt it takes back is watched for
         // (`Workbench::watch_stop`). Read off the screen before the key,
         // which is all that knows yet of a message sent a moment ago.
-        if agent && bytes == b"\x1b" && emaki_core::driver::working_on_screen(&pty.styled()).is_some() {
+        if agent && bytes == b"\x1b" && emaki_core::cli::working_on_screen(self.hub.agent_of(pty.pid), &pty.styled()).is_some() {
             if let Some(sid) = self.term_owner().map(|r| r.session_id.clone()) {
                 self.watch_stop(sid);
             }
@@ -2568,7 +2576,7 @@ impl Workbench {
                 this.term_drop(agent, paths.paths(), cx);
                 window.focus(&this.view(agent).focus, cx);
             }))
-            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, _, cx| this.term_panel_key(agent, e, cx)))
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| this.term_panel_key(agent, e, window, cx)))
             .on_action(cx.listener(move |this, _: &TermTab, _, cx| {
                 if let Some(pty) = this.term_pty_of(agent) {
                     pty.write(b"\t");
@@ -2723,35 +2731,7 @@ impl Workbench {
     /// Whether the agent's hidden terminal can be started for the
     /// session now, by the window itself.
     fn agent_startable(&self, r: &SessionRef) -> bool {
-        match r.agent {
-            AgentId::ClaudeCode => self.hub.hidden_terminals() && !self.in_own_terminal(r) && self.terminal_ok(r).is_ok(),
-            AgentId::Codex => self.codex_terminal_ok(r).is_ok(),
-        }
-    }
-
-    /// Whether Codex's terminal can be started for the session, joined
-    /// to its driver, and why not when it cannot. A turn under way is no
-    /// bar when the driver is ours: the terminal joins it and shows it.
-    fn codex_terminal_ok(&self, r: &SessionRef) -> Result<(), String> {
-        if !cfg!(unix) {
-            return Err(t("Codex's terminal is not shown on Windows yet. It is driven from the composer, and what it does is in the conversation.").into());
-        }
-        if self.is_draft(&r.session_id) {
-            return Err(t("Codex starts with your first message.").into());
-        }
-        if self.hub.driver_for(&r.session_id).is_some() {
-            return Ok(());
-        }
-        match self.reply_via_for(r) {
-            (_, why) if !why.is_empty() => {
-                let mut why = why;
-                if let Some(first) = why.get(..1).map(str::to_uppercase) {
-                    why.replace_range(..1, &first);
-                }
-                Err(tf("{why}.", &[("why", &why)]))
-            }
-            _ => Ok(()),
-        }
+        (r.agent != AgentId::ClaudeCode || self.hub.hidden_terminals()) && !self.in_own_terminal(r) && self.terminal_ok(r).is_ok() && self.reply_via_for(r).0 != ""
     }
 
     fn render_agent_absent(&self, r: &SessionRef, cx: &mut Context<Self>) -> AnyElement {
@@ -2763,18 +2743,7 @@ impl Workbench {
             // Its terminal went with the Emaki that started it, and a
             // terminal cannot be joined again: the turn runs on unseen.
             (tf("This turn began before Emaki was last quit. {agent} is still running it, with no terminal left to show, and its work appears in the conversation. When the turn is over, {agent} can be started here. Stopping it now ends the turn.", &[("agent", &name)]), true)
-        } else if r.agent == AgentId::Codex {
-            // Codex's own terminal, joined to the app server its driver
-            // runs: one session, one writer.
-            if self.hub.attaching(&r.session_id) {
-                (t("Starting Codex…").to_string(), false)
-            } else {
-                match self.codex_terminal_ok(r) {
-                    Err(why) => (why, false),
-                    Ok(()) => (t("Codex's terminal is closed for this session.").to_string(), true),
-                }
-            }
-        } else if r.agent != AgentId::ClaudeCode || !self.hub.hidden_terminals() {
+        } else if r.agent == AgentId::ClaudeCode && !self.hub.hidden_terminals() {
             (tf("{agent} runs here only for Claude Code sessions, with the hidden terminal on.", &[("agent", &name)]), false)
         } else if self.in_own_terminal(r) {
             (tf("A turn is running in a terminal of yours. When it is over, {agent} can be started here.", &[("agent", &name)]), false)

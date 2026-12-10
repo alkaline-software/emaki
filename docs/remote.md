@@ -58,7 +58,7 @@ At the end of a task that changed the app, `Rscript scripts/remote-build.R` in p
 
 ## The relaunch there
 
-The relaunch waits for the turn to end, as it does on one computer (`AGENTS.md`, Running it), on the copy of this session's registry record that the window there keeps (`scripts/relaunch.sh --record`): the turn is the remote's, and the window there sees it through its copy. Any dev build there is quit, the checkout's or the folder of its own's, since they are the same app twice.
+The relaunch waits for the turn to end, as it does on one computer (`docs/running.md`), on the copy of this session's registry record that the window there keeps (`scripts/relaunch.sh --record`): the turn is the remote's, and the window there sees it through its copy. Any dev build there is quit, the checkout's or the folder of its own's, since they are the same app twice.
 
 ## Signing over ssh
 

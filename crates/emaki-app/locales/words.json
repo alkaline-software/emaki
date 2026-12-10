@@ -773,15 +773,6 @@
     "de": "Claude ist in einem anderen Terminal mitten in einem Durchgang; das geht hier, sobald er vorbei ist",
     "es": "Claude está en mitad de un turno en otro terminal; esto funcionará aquí cuando termine el turno"
   },
-  "Claude is waiting for an answer first": {
-    "zh-Hans": "Claude 正在等待回答",
-    "zh-Hant": "Claude 正在等待回答",
-    "ja": "Claude はまず回答を待っています",
-    "ko": "Claude가 먼저 답변을 기다리고 있습니다",
-    "fr": "Claude attend d’abord une réponse",
-    "de": "Claude wartet zuerst auf eine Antwort",
-    "es": "Claude espera primero una respuesta"
-  },
   "Clear": {
     "zh-Hans": "清除",
     "zh-Hant": "清除",
@@ -871,51 +862,6 @@
     "fr": "Code",
     "de": "Code",
     "es": "Código"
-  },
-  "Codex is mid-turn somewhere else; this works here once the turn is over": {
-    "zh-Hans": "Codex 正在别处进行回合；回合结束后即可在此操作",
-    "zh-Hant": "Codex 正在別處進行回合；回合結束後即可在此操作",
-    "ja": "Codex は別の場所でターン中です。ターンが終わるとここで使えます",
-    "ko": "Codex가 다른 곳에서 턴을 진행 중입니다. 턴이 끝나면 여기서 사용할 수 있습니다",
-    "fr": "Codex est en plein tour ailleurs ; cela fonctionnera ici une fois le tour terminé",
-    "de": "Codex ist anderswo mitten in einem Durchgang; das geht hier, sobald er vorbei ist",
-    "es": "Codex está en mitad de un turno en otro sitio; esto funcionará aquí cuando termine el turno"
-  },
-  "Codex is not installed": {
-    "zh-Hans": "未安装 Codex",
-    "zh-Hant": "未安裝 Codex",
-    "ja": "Codex がインストールされていません",
-    "ko": "Codex가 설치되어 있지 않습니다",
-    "fr": "Codex n’est pas installé",
-    "de": "Codex ist nicht installiert",
-    "es": "Codex no está instalado"
-  },
-  "Codex starts with your first message.": {
-    "zh-Hans": "Codex 会在你发送第一条消息时启动。",
-    "zh-Hant": "Codex 會在你傳送第一則訊息時啟動。",
-    "ja": "Codex は最初のメッセージで起動します。",
-    "ko": "Codex는 첫 메시지를 보내면 시작됩니다.",
-    "fr": "Codex démarre avec votre premier message.",
-    "de": "Codex startet mit deiner ersten Nachricht.",
-    "es": "Codex se inicia con tu primer mensaje."
-  },
-  "Codex's terminal is closed for this session.": {
-    "zh-Hans": "此会话的 Codex 终端已关闭。",
-    "zh-Hant": "此工作階段的 Codex 終端機已關閉。",
-    "ja": "このセッションの Codex ターミナルは閉じています。",
-    "ko": "이 세션의 Codex 터미널이 닫혀 있습니다.",
-    "fr": "Le terminal de Codex est fermé pour cette session.",
-    "de": "Das Terminal von Codex ist für diese Sitzung geschlossen.",
-    "es": "La terminal de Codex está cerrada para esta sesión."
-  },
-  "Codex's terminal is not shown on Windows yet. It is driven from the composer, and what it does is in the conversation.": {
-    "zh-Hans": "Windows 上暂不显示 Codex 的终端。它由输入框驱动，它所做的一切都在对话中。",
-    "zh-Hant": "Windows 上暫不顯示 Codex 的終端機。它由輸入框驅動，它所做的一切都在對話中。",
-    "ja": "Windows では Codex のターミナルはまだ表示されません。入力欄から操作し、その動作は会話に表示されます。",
-    "ko": "Windows에서는 아직 Codex의 터미널이 표시되지 않습니다. 입력창에서 조작하며, 수행한 작업은 대화에 표시됩니다.",
-    "fr": "Le terminal de Codex n’est pas encore affiché sous Windows. Il est piloté depuis la zone de saisie, et ce qu’il fait figure dans la conversation.",
-    "de": "Das Terminal von Codex wird unter Windows noch nicht angezeigt. Codex wird über das Eingabefeld gesteuert, und was es tut, steht in der Unterhaltung.",
-    "es": "La terminal de Codex aún no se muestra en Windows. Se maneja desde el cuadro de texto y lo que hace aparece en la conversación."
   },
   "Collapse All Folders": {
     "zh-Hans": "折叠所有文件夹",
@@ -4715,15 +4661,6 @@
     "de": "{agent} starten",
     "es": "Iniciar {agent}"
   },
-  "Starting Codex…": {
-    "zh-Hans": "正在启动 Codex…",
-    "zh-Hant": "正在啟動 Codex…",
-    "ja": "Codex を起動中…",
-    "ko": "Codex 시작 중…",
-    "fr": "Démarrage de Codex…",
-    "de": "Codex wird gestartet …",
-    "es": "Iniciando Codex…"
-  },
   "Starting {agent}, one moment…": {
     "zh-Hans": "正在启动 {agent}，请稍候…",
     "zh-Hant": "正在啟動 {agent}，請稍候…",
@@ -5849,33 +5786,6 @@
     "de": "wähle in {app}; zurück hierher, sobald es eingestellt ist",
     "es": "elige en {app}; volverás aquí cuando esté ajustado"
   },
-  "claude exited": {
-    "zh-Hans": "claude 已退出",
-    "zh-Hant": "claude 已結束",
-    "ja": "claude が終了しました",
-    "ko": "claude가 종료되었습니다",
-    "fr": "claude s’est fermé",
-    "de": "claude wurde beendet",
-    "es": "claude se ha cerrado"
-  },
-  "claude exited before it took the message": {
-    "zh-Hans": "claude 在接收消息前退出了",
-    "zh-Hant": "claude 在接收訊息前結束了",
-    "ja": "claude はメッセージを受け取る前に終了しました",
-    "ko": "claude가 메시지를 받기 전에 종료되었습니다",
-    "fr": "claude s’est arrêté avant de recevoir le message",
-    "de": "claude wurde beendet, bevor es die Nachricht übernahm",
-    "es": "claude salió antes de recibir el mensaje"
-  },
-  "claude exited: {why}": {
-    "zh-Hans": "claude 已退出：{why}",
-    "zh-Hant": "claude 已結束：{why}",
-    "ja": "claude が終了しました: {why}",
-    "ko": "claude가 종료되었습니다: {why}",
-    "fr": "claude s’est fermé : {why}",
-    "de": "claude wurde beendet: {why}",
-    "es": "claude se ha cerrado: {why}"
-  },
   "claude is not running; try again": {
     "zh-Hans": "claude 未在运行，请重试",
     "zh-Hant": "claude 未在執行，請再試一次",
@@ -5884,15 +5794,6 @@
     "fr": "claude n’est pas lancé ; réessayez",
     "de": "claude läuft nicht; versuche es noch einmal",
     "es": "claude no se está ejecutando; vuelve a intentarlo"
-  },
-  "claude never came to its prompt": {
-    "zh-Hans": "claude 始终没有到达它的 prompt",
-    "zh-Hant": "claude 始終沒有到達它的 prompt",
-    "ja": "claude は prompt に到達しませんでした",
-    "ko": "claude가 prompt에 도달하지 못했습니다",
-    "fr": "claude n’est jamais arrivé à son prompt",
-    "de": "claude kam nie bei seinem Prompt an",
-    "es": "claude nunca llegó a su prompt"
   },
   "close": {
     "zh-Hans": "关闭",
@@ -6046,15 +5947,6 @@
     "fr": "impossible de démarrer l’agent : {error}",
     "de": "Agent konnte nicht gestartet werden: {error}",
     "es": "no se ha podido iniciar el agent: {error}"
-  },
-  "could not start {agent}'s terminal: {error}": {
-    "zh-Hans": "无法启动 {agent} 的终端：{error}",
-    "zh-Hant": "無法啟動 {agent} 的終端機：{error}",
-    "ja": "{agent} のターミナルを起動できませんでした: {error}",
-    "ko": "{agent}의 터미널을 시작할 수 없음: {error}",
-    "fr": "impossible de lancer le terminal de {agent} : {error}",
-    "de": "Terminal von {agent} konnte nicht gestartet werden: {error}",
-    "es": "no se pudo iniciar la terminal de {agent}: {error}"
   },
   "could not switch to {name}: {error}": {
     "zh-Hans": "无法切换到 {name}：{error}",
@@ -6695,15 +6587,6 @@
     "de": "in Warteschlange",
     "es": "en cola"
   },
-  "queued behind the running turn": {
-    "zh-Hans": "已排在正在进行的回合之后",
-    "zh-Hant": "已排在進行中的回合之後",
-    "ja": "実行中のターンの後に待機中",
-    "ko": "진행 중인 턴 뒤에 대기 중",
-    "fr": "en file d’attente après le tour en cours",
-    "de": "hinter dem laufenden Durchgang eingereiht",
-    "es": "en cola tras el turno en curso"
-  },
   "reading this folder's commands…": {
     "zh-Hans": "正在读取此文件夹的命令…",
     "zh-Hant": "正在讀取此資料夾的指令…",
@@ -7000,15 +6883,6 @@
     "fr": "ce n’est pas un nom valide",
     "de": "das ist kein gültiger Name",
     "es": "no es un nombre válido"
-  },
-  "that needs {agent}'s own terminal, which Emaki does not run yet": {
-    "zh-Hans": "这需要 {agent} 自己的终端，Emaki 尚不支持运行",
-    "zh-Hant": "這需要 {agent} 自己的終端機，Emaki 尚不支援執行",
-    "ja": "これには {agent} 独自のターミナルが必要ですが、Emaki はまだ実行できません",
-    "ko": "{agent} 자체 터미널이 필요하지만 Emaki는 아직 실행할 수 없습니다",
-    "fr": "cela demande le propre terminal de {agent}, qu’Emaki ne fait pas encore tourner",
-    "de": "dafür braucht es das eigene Terminal von {agent}, das Emaki noch nicht ausführt",
-    "es": "eso necesita el terminal propio de {agent}, que Emaki todavía no ejecuta"
   },
   "the agent exited: {error}": {
     "zh-Hans": "agent 已退出：{error}",
@@ -7352,15 +7226,6 @@
     "de": "{agent} hat einen Plan",
     "es": "{agent} tiene un plan"
   },
-  "{agent} has no terminal to show here": {
-    "zh-Hans": "{agent} 在这里没有可显示的终端",
-    "zh-Hant": "{agent} 在這裡沒有可顯示的終端機",
-    "ja": "{agent} にはここに表示できるターミナルがありません",
-    "ko": "{agent}에는 여기에 표시할 터미널이 없습니다",
-    "fr": "{agent} n’a pas de terminal à afficher ici",
-    "de": "{agent} hat hier kein Terminal zum Anzeigen",
-    "es": "{agent} no tiene una terminal que mostrar aquí"
-  },
   "{agent} has stopped for this session.": {
     "zh-Hans": "{agent} 已为此会话停止。",
     "zh-Hant": "{agent} 已為此工作階段停止。",
@@ -7603,15 +7468,6 @@
     "fr": "{host} n’a pas accepté la connexion de cette machine, donc Emaki n’a pas pu mettre à jour {branch}. Rien n’a été modifié.",
     "de": "{host} hat die Anmeldung dieses Rechners nicht angenommen, daher konnte Emaki {branch} nicht aktualisieren. Nichts wurde geändert.",
     "es": "{host} no aceptó el inicio de sesión de este equipo, así que Emaki no pudo actualizar {branch}. No se cambió nada."
-  },
-  "{level} effort": {
-    "zh-Hans": "{level} effort",
-    "zh-Hant": "{level} effort",
-    "ja": "{level} effort",
-    "ko": "{level} effort",
-    "fr": "{level} effort",
-    "de": "{level} effort",
-    "es": "{level} effort"
   },
   "{month} {day}": {
     "zh-Hans": "{month}{day}日",
@@ -8612,15 +8468,6 @@
     "de": "{who} möchte {tool} ausführen",
     "es": "{who} quiere ejecutar {tool}"
   },
-  "{why}.": {
-    "zh-Hans": "{why}。",
-    "zh-Hant": "{why}。",
-    "ja": "{why}。",
-    "ko": "{why}.",
-    "fr": "{why}.",
-    "de": "{why}.",
-    "es": "{why}."
-  },
   "“{name}” is not a name git takes for a branch": {
     "zh-Hans": "“{name}”不是 git 接受的分支名称",
     "zh-Hant": "「{name}」不是 git 接受的分支名稱",
@@ -9448,24 +9295,6 @@
     "fr": "{agent} n'est pas à sa saisie",
     "de": "{agent} ist nicht bei seiner Eingabe",
     "es": "{agent} no está en su entrada"
-  },
-  "the message is still in Claude Code's input": {
-    "zh-Hans": "消息还留在 Claude Code 的输入框里",
-    "zh-Hant": "訊息還留在 Claude Code 的輸入框裡",
-    "ja": "メッセージは Claude Code の入力欄に残っています",
-    "ko": "메시지가 아직 Claude Code 입력란에 남아 있습니다",
-    "fr": "le message est encore dans la saisie de Claude Code",
-    "de": "die Nachricht steht noch in der Eingabe von Claude Code",
-    "es": "el mensaje sigue en la entrada de Claude Code"
-  },
-  "the message did not reach Claude Code's input": {
-    "zh-Hans": "消息没有到达 Claude Code 的输入框",
-    "zh-Hant": "訊息沒有到達 Claude Code 的輸入框",
-    "ja": "メッセージは Claude Code の入力欄に届きませんでした",
-    "ko": "메시지가 Claude Code 입력란에 도달하지 못했습니다",
-    "fr": "le message n'a pas atteint la saisie de Claude Code",
-    "de": "die Nachricht hat die Eingabe von Claude Code nicht erreicht",
-    "es": "el mensaje no llegó a la entrada de Claude Code"
   },
   "Send again": {
     "zh-Hans": "重新发送",
@@ -10483,5 +10312,194 @@
     "fr": "retour",
     "de": "zurück",
     "es": "retroceso"
+  },
+  "Google": {
+    "zh-Hans": "Google",
+    "zh-Hant": "Google",
+    "ja": "Google",
+    "ko": "Google",
+    "fr": "Google",
+    "de": "Google",
+    "es": "Google"
+  },
+  "Google's coding agent for the terminal, on Gemini models.": {
+    "zh-Hans": "Google 的终端编程智能体，运行 Gemini 模型。",
+    "zh-Hant": "Google 的終端機程式設計代理程式，執行 Gemini 模型。",
+    "ja": "Google のターミナル用コーディングエージェント。Gemini モデルで動きます。",
+    "ko": "Gemini 모델로 동작하는 Google의 터미널용 코딩 에이전트입니다.",
+    "fr": "L’agent de code de Google pour le terminal, sur les modèles Gemini.",
+    "de": "Googles Coding-Agent für das Terminal, mit Gemini-Modellen.",
+    "es": "El agente de programación de Google para la terminal, con modelos Gemini."
+  },
+  "Choose Google OAuth and finish in the browser. Google may ask you to verify the account first.": {
+    "zh-Hans": "选择 Google OAuth，并在浏览器中完成。Google 可能会先要求验证账号。",
+    "zh-Hant": "選擇 Google OAuth，並在瀏覽器中完成。Google 可能會先要求驗證帳號。",
+    "ja": "Google OAuth を選び、ブラウザで完了します。先にアカウントの確認を求められることがあります。",
+    "ko": "Google OAuth를 선택하고 브라우저에서 마칩니다. Google이 먼저 계정 확인을 요청할 수 있습니다.",
+    "fr": "Choisissez Google OAuth et terminez dans le navigateur. Google peut d’abord demander de vérifier le compte.",
+    "de": "Wählen Sie Google OAuth und schließen Sie im Browser ab. Google kann zuerst eine Bestätigung des Kontos verlangen.",
+    "es": "Elige Google OAuth y termina en el navegador. Google puede pedir primero que verifiques la cuenta."
+  },
+  "Works with a personal Google account, free or on Google AI Pro or Ultra; not with Google Workspace.": {
+    "zh-Hans": "适用于个人 Google 账号（免费版或 Google AI Pro、Ultra）；不适用于 Google Workspace。",
+    "zh-Hant": "適用於個人 Google 帳號（免費版或 Google AI Pro、Ultra）；不適用於 Google Workspace。",
+    "ja": "個人の Google アカウント（無料、Google AI Pro、Ultra）で使えます。Google Workspace では使えません。",
+    "ko": "개인 Google 계정(무료, Google AI Pro, Ultra)에서 사용할 수 있으며 Google Workspace에서는 사용할 수 없습니다.",
+    "fr": "Fonctionne avec un compte Google personnel, gratuit ou avec Google AI Pro ou Ultra ; pas avec Google Workspace.",
+    "de": "Funktioniert mit einem privaten Google-Konto, kostenlos oder mit Google AI Pro oder Ultra; nicht mit Google Workspace.",
+    "es": "Funciona con una cuenta personal de Google, gratuita o con Google AI Pro o Ultra; no con Google Workspace."
+  },
+  "Queued, it goes to {agent} when this turn ends": {
+    "zh-Hans": "已排队，本回合结束后发给 {agent}",
+    "zh-Hant": "已排隊，本回合結束後傳給 {agent}",
+    "ja": "キュー中。このターンが終わると {agent} に送られます",
+    "ko": "대기 중. 이 턴이 끝나면 {agent}에게 보내집니다",
+    "fr": "En attente, envoyé à {agent} à la fin de ce tour",
+    "de": "In der Warteschlange, geht an {agent}, wenn dieser Durchgang endet",
+    "es": "En cola, se envía a {agent} cuando termine este turno"
+  },
+  "Update {agent}": {
+    "zh-Hans": "更新 {agent}",
+    "zh-Hant": "更新 {agent}",
+    "ja": "{agent} をアップデート",
+    "ko": "{agent} 업데이트",
+    "fr": "Mettre à jour {agent}",
+    "de": "{agent} aktualisieren",
+    "es": "Actualizar {agent}"
+  },
+  "Version {latest} is out. Run in the terminal:": {
+    "zh-Hans": "{latest} 版已发布。在终端中运行：",
+    "zh-Hant": "{latest} 版已發布。在終端機中執行：",
+    "ja": "バージョン {latest} が出ています。ターミナルで実行します：",
+    "ko": "{latest} 버전이 나왔습니다. 터미널에서 실행하세요:",
+    "fr": "La version {latest} est sortie. Exécutez dans le terminal :",
+    "de": "Version {latest} ist erschienen. Im Terminal ausführen:",
+    "es": "Ya salió la versión {latest}. Ejecuta en la terminal:"
+  },
+  "Update to v{version}": {
+    "zh-Hans": "更新到 v{version}",
+    "zh-Hant": "更新到 v{version}",
+    "ja": "v{version} にアップデート",
+    "ko": "v{version}(으)로 업데이트",
+    "fr": "Mettre à jour vers v{version}",
+    "de": "Auf v{version} aktualisieren",
+    "es": "Actualizar a v{version}"
+  },
+  "a {agent} session on another computer is read here, not continued": {
+    "zh-Hans": "另一台电脑上的 {agent} 会话在这里只能阅读，不能继续",
+    "zh-Hant": "另一台電腦上的 {agent} 工作階段在這裡只能閱讀，不能繼續",
+    "ja": "別のコンピュータの {agent} セッションはここでは読むだけで、続けられません",
+    "ko": "다른 컴퓨터의 {agent} 세션은 여기서 읽기만 하고 이어갈 수 없습니다",
+    "fr": "une session {agent} d’un autre ordinateur se lit ici, sans se poursuivre",
+    "de": "eine {agent}-Sitzung auf einem anderen Computer wird hier gelesen, nicht fortgesetzt",
+    "es": "una sesión de {agent} en otro ordenador se lee aquí, no se continúa"
+  },
+  "{agent} is not installed": {
+    "zh-Hans": "未安装 {agent}",
+    "zh-Hant": "未安裝 {agent}",
+    "ja": "{agent} がインストールされていません",
+    "ko": "{agent}이(가) 설치되어 있지 않습니다",
+    "fr": "{agent} n’est pas installé",
+    "de": "{agent} ist nicht installiert",
+    "es": "{agent} no está instalado"
+  },
+  "{agent} is mid-turn somewhere else; this works here once the turn is over": {
+    "zh-Hans": "{agent} 正在别处进行回合；回合结束后即可在此操作",
+    "zh-Hant": "{agent} 正在別處進行回合；回合結束後即可在此操作",
+    "ja": "{agent} は別の場所でターン中です。ターンが終わるとここで使えます",
+    "ko": "{agent}이(가) 다른 곳에서 턴을 진행 중입니다. 턴이 끝나면 여기서 사용할 수 있습니다",
+    "fr": "{agent} est en plein tour ailleurs ; cela fonctionnera ici une fois le tour terminé",
+    "de": "{agent} ist anderswo mitten in einem Durchgang; das geht hier, sobald er vorbei ist",
+    "es": "{agent} está a mitad de un turno en otro sitio; esto funcionará aquí cuando termine"
+  },
+  "{agent} has no shell of its own to run that in": {
+    "zh-Hans": "{agent} 没有自己的 shell 来运行它",
+    "zh-Hant": "{agent} 沒有自己的 shell 來執行它",
+    "ja": "{agent} にはそれを実行する自前のシェルがありません",
+    "ko": "{agent}에는 그것을 실행할 자체 셸이 없습니다",
+    "fr": "{agent} n’a pas de shell à lui pour exécuter cela",
+    "de": "{agent} hat keine eigene Shell, um das auszuführen",
+    "es": "{agent} no tiene un shell propio donde ejecutarlo"
+  },
+  "{agent} is waiting for an answer first": {
+    "zh-Hans": "{agent} 正在先等待一个回答",
+    "zh-Hant": "{agent} 正在先等待一個回答",
+    "ja": "{agent} は先に回答を待っています",
+    "ko": "{agent}이(가) 먼저 답을 기다리고 있습니다",
+    "fr": "{agent} attend d’abord une réponse",
+    "de": "{agent} wartet zuerst auf eine Antwort",
+    "es": "{agent} espera primero una respuesta"
+  },
+  "{agent} does not run on another computer from here yet": {
+    "zh-Hans": "{agent} 暂时还不能从这里在另一台电脑上运行",
+    "zh-Hant": "{agent} 暫時還不能從這裡在另一台電腦上執行",
+    "ja": "{agent} はまだここから別のコンピュータで実行できません",
+    "ko": "{agent}은(는) 아직 여기서 다른 컴퓨터로 실행할 수 없습니다",
+    "fr": "{agent} ne se lance pas encore d’ici sur un autre ordinateur",
+    "de": "{agent} läuft von hier noch nicht auf einem anderen Computer",
+    "es": "{agent} todavía no se ejecuta desde aquí en otro ordenador"
+  },
+  "its CLI is not running; try again": {
+    "zh-Hans": "它的 CLI 没有在运行；请重试",
+    "zh-Hant": "它的 CLI 沒有在執行；請重試",
+    "ja": "その CLI は動いていません。もう一度お試しください",
+    "ko": "해당 CLI가 실행 중이 아닙니다. 다시 시도하세요",
+    "fr": "son CLI ne tourne pas ; réessayez",
+    "de": "sein CLI läuft nicht; versuchen Sie es erneut",
+    "es": "su CLI no se está ejecutando; inténtalo de nuevo"
+  },
+  "{agent} exited before it took the message": {
+    "zh-Hans": "{agent} 在接收消息前就退出了",
+    "zh-Hant": "{agent} 在接收訊息前就結束了",
+    "ja": "{agent} はメッセージを受け取る前に終了しました",
+    "ko": "{agent}이(가) 메시지를 받기 전에 종료되었습니다",
+    "fr": "{agent} s’est arrêté avant de prendre le message",
+    "de": "{agent} wurde beendet, bevor es die Nachricht annahm",
+    "es": "{agent} se cerró antes de recibir el mensaje"
+  },
+  "{agent} never came to its prompt": {
+    "zh-Hans": "{agent} 一直没有回到输入提示",
+    "zh-Hant": "{agent} 一直沒有回到輸入提示",
+    "ja": "{agent} はプロンプトに戻りませんでした",
+    "ko": "{agent}이(가) 프롬프트로 돌아오지 않았습니다",
+    "fr": "{agent} n’est jamais revenu à son invite",
+    "de": "{agent} kam nie zu seiner Eingabe zurück",
+    "es": "{agent} nunca volvió a su indicador"
+  },
+  "the message did not reach {agent}'s input": {
+    "zh-Hans": "消息没有进入 {agent} 的输入框",
+    "zh-Hant": "訊息沒有進入 {agent} 的輸入框",
+    "ja": "メッセージが {agent} の入力欄に届きませんでした",
+    "ko": "메시지가 {agent}의 입력란에 들어가지 않았습니다",
+    "fr": "le message n’a pas atteint la saisie de {agent}",
+    "de": "die Nachricht hat die Eingabe von {agent} nicht erreicht",
+    "es": "el mensaje no llegó a la entrada de {agent}"
+  },
+  "the message is still in {agent}'s input": {
+    "zh-Hans": "消息仍在 {agent} 的输入框里",
+    "zh-Hant": "訊息仍在 {agent} 的輸入框裡",
+    "ja": "メッセージはまだ {agent} の入力欄にあります",
+    "ko": "메시지가 아직 {agent}의 입력란에 있습니다",
+    "fr": "le message est toujours dans la saisie de {agent}",
+    "de": "die Nachricht steht noch in der Eingabe von {agent}",
+    "es": "el mensaje sigue en la entrada de {agent}"
+  },
+  "{agent} exited": {
+    "zh-Hans": "{agent} 已退出",
+    "zh-Hant": "{agent} 已結束",
+    "ja": "{agent} が終了しました",
+    "ko": "{agent}이(가) 종료되었습니다",
+    "fr": "{agent} s’est arrêté",
+    "de": "{agent} wurde beendet",
+    "es": "{agent} se cerró"
+  },
+  "{agent} exited: {why}": {
+    "zh-Hans": "{agent} 已退出：{why}",
+    "zh-Hant": "{agent} 已結束：{why}",
+    "ja": "{agent} が終了しました: {why}",
+    "ko": "{agent}이(가) 종료되었습니다: {why}",
+    "fr": "{agent} s’est arrêté : {why}",
+    "de": "{agent} wurde beendet: {why}",
+    "es": "{agent} se cerró: {why}"
   }
 }
