@@ -1005,9 +1005,74 @@ fn taken_back(rows: &[Value]) -> HashSet<&str> {
     taken
 }
 
+/// The rows of the branches the conversation left, by `uuid`. Claude
+/// Code's rewind (Escape twice, or `/rewind`) keeps every row; the next
+/// prompt is written beside the one rewound to, under the same parent,
+/// and "Summarize from here" writes its compaction's boundary there (its
+/// `logicalParentUuid`). Where a row has two such heads under it, the one
+/// the conversation's last row comes down from is the conversation, and
+/// the other is left with everything under it, answers too, as the
+/// terminal leaves it. A prompt taken back with Escape at once and sent
+/// again beside itself is the same shape, with nothing under it.
+///
+/// "Summarize up to here" names a logical parent that is in no row; its
+/// boundary goes on from the end of the messages it kept
+/// (`preservedSegment.tailUuid`), which are written before it.
+fn dead_branches<'a>(rows: &'a [Value]) -> HashSet<&'a str> {
+    let chain = |r: &Value| !bool_of(r, "isSidechain") && !str_of(r, "uuid").is_empty() && matches!(str_of(r, "type"), "user" | "assistant" | "system" | "attachment");
+    let boundary = |r: &Value| str_of(r, "subtype") == "compact_boundary";
+    // What a row hangs under: its parent, or a boundary's logical one.
+    let known: HashSet<&str> = rows.iter().filter(|r| chain(r)).map(|r| str_of(r, "uuid")).collect();
+    fn link<'a>(r: &'a Value, known: &HashSet<&str>) -> &'a str {
+        match str_of(r, "parentUuid") {
+            "" if str_of(r, "subtype") == "compact_boundary" => {
+                let logical = str_of(r, "logicalParentUuid");
+                let kept = r.get("compactMetadata").and_then(|m| m.get("preservedSegment")).map(|p| str_of(p, "tailUuid")).unwrap_or("");
+                if known.contains(logical) || kept.is_empty() {
+                    logical
+                } else {
+                    kept
+                }
+            }
+            p => p,
+        }
+    }
+    let link = |r: &'a Value| link(r, &known);
+    let head = |r: &Value| boundary(r) || (str_of(r, "type") == "user" && !bool_of(r, "isMeta") && !blocks(r).iter().any(|x| block_type(x) == "tool_result"));
+    let mut dead = HashSet::new();
+    let Some(leaf) = rows.iter().rev().find(|r| chain(r)) else { return dead };
+    let up: HashMap<&str, &str> = rows.iter().filter(|r| chain(r)).map(|r| (str_of(r, "uuid"), link(r))).collect();
+    let mut live: HashSet<&str> = HashSet::new();
+    let mut at = str_of(leaf, "uuid");
+    while !at.is_empty() && live.insert(at) {
+        at = up.get(at).copied().unwrap_or("");
+    }
+    let mut heads: HashMap<&str, Vec<&str>> = HashMap::new();
+    let mut under: HashMap<&str, Vec<&str>> = HashMap::new();
+    for r in rows.iter().filter(|r| chain(r)) {
+        under.entry(link(r)).or_default().push(str_of(r, "uuid"));
+        if head(r) {
+            heads.entry(link(r)).or_default().push(str_of(r, "uuid"));
+        }
+    }
+    // Prompts with no parent are a fork only where the rows are linked:
+    // in Claude Code's own file only a first prompt has none (a rewind to
+    // it writes the next beside it), while rows written with no links at
+    // all would be one fork of every prompt.
+    let linked = rows.iter().filter(|r| chain(r)).any(|r| !link(r).is_empty()) && rows.iter().filter(|r| chain(r)).all(|r| !link(r).is_empty() || head(r));
+    let mut todo: Vec<&str> = heads.iter().filter(|(k, hs)| (linked || !k.is_empty()) && hs.len() > 1 && hs.iter().any(|h| live.contains(h))).flat_map(|(_, hs)| hs.iter().copied().filter(|h| !live.contains(h))).collect();
+    while let Some(uuid) = todo.pop() {
+        if !live.contains(uuid) && dead.insert(uuid) {
+            todo.extend(under.get(uuid).into_iter().flatten().copied());
+        }
+    }
+    dead
+}
+
 pub fn build(input: BuildInput) -> Session {
     let rows = input.rows;
     let taken_back = taken_back(rows);
+    let dead = if input.nested { HashSet::new() } else { dead_branches(rows) };
     let mut session = Session { agent: AgentId::ClaudeCode, transcript_path: input.transcript_path.into(), ..Default::default() };
 
     let (main_rows, side_rows): (Vec<&Value>, Vec<&Value>) = if input.nested {
@@ -1069,7 +1134,7 @@ pub fn build(input: BuildInput) -> Session {
         if rtype == "permission-mode" || rtype == "user" {
             b.saw_mode(str_of(row, "permissionMode"), ts);
         }
-        if IGNORED_TYPES.contains(&rtype) {
+        if IGNORED_TYPES.contains(&rtype) || dead.contains(str_of(row, "uuid")) {
             continue;
         }
         match rtype {

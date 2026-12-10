@@ -112,6 +112,9 @@ pub enum HubEvent {
     /// not, and why. The name is the session's only once its transcript
     /// says so.
     Renamed { session_id: String, error: String },
+    /// The hidden terminal was taken to the rewind's question for a
+    /// message (`rewind_in_terminal`), or could not be.
+    RewindAsked { session_id: String, error: String },
 }
 
 /// One thing a session can be set to, for `Hub::set_on_driver`.
@@ -1049,7 +1052,7 @@ impl Hub {
         let hub = Arc::clone(self);
         let sid = session_id.to_string();
         thread::spawn(move || {
-            let sent = hub.type_message(&sid, &text, &images, true);
+            let sent = hub.type_message(&sid, &text, &images, true, true);
             hub.send(HubEvent::Sent { session_id: sid, queued: false, error: sent.err().unwrap_or_default() });
             hub.refresh();
         });
@@ -1064,10 +1067,105 @@ impl Hub {
         let sid = session_id.to_string();
         let text = format!("/rename {name}");
         thread::spawn(move || {
-            let sent = hub.type_message(&sid, &text, &[], false);
+            let sent = hub.type_message(&sid, &text, &[], false, true);
             hub.send(HubEvent::Renamed { session_id: sid, error: sent.err().unwrap_or_default() });
             hub.refresh();
         });
+    }
+
+    /// What the composer holds, put in the hidden terminal's prompt in
+    /// place of what is there, as a message is typed but with no Return:
+    /// the two inputs agree when the layout is switched (`Workbench::
+    /// input_to_terminal`). An empty composer empties the prompt.
+    pub fn set_input(self: &Arc<Self>, session_id: &str, text: String, images: Vec<PathBuf>) {
+        let hub = Arc::clone(self);
+        let sid = session_id.to_string();
+        thread::spawn(move || {
+            if let Err(e) = hub.type_message(&sid, &text, &images, false, false) {
+                hub.say(e);
+            }
+        });
+    }
+
+    /// Whether something is being typed into the session's hidden
+    /// terminal now: a message, or the composer's words (`set_input`).
+    pub fn typing_in(&self, session_id: &str) -> bool {
+        self.typing.lock().unwrap().contains(session_id)
+    }
+
+    /// Take the hidden terminal to the question Claude Code's rewind asks
+    /// about a message: `/rewind` typed as a command, then the list's
+    /// pointer moved up one entry at a time, each once the screen shows
+    /// the one before, to the `nth` entry from the end that names the
+    /// prompt (`driver::rewind_names`), then Return. What to do there is
+    /// the person's, on the question's card. Nothing is chosen for them,
+    /// and a message the list does not have (one from before the last
+    /// compaction) leaves the list with Escape.
+    pub fn rewind_in_terminal(self: &Arc<Self>, session_id: &str, prompt: &str, nth: usize) {
+        let hub = Arc::clone(self);
+        let sid = session_id.to_string();
+        let prompt = prompt.to_string();
+        thread::spawn(move || {
+            let asked = hub.type_message(&sid, "/rewind", &[], false, true).and_then(|_| hub.rewind_pick(&sid, &prompt, nth.max(1)));
+            hub.send(HubEvent::RewindAsked { session_id: sid, error: asked.err().unwrap_or_default() });
+        });
+    }
+
+    fn rewind_pick(&self, sid: &str, prompt: &str, nth: usize) -> Result<(), String> {
+        let Some(pty) = self.terminal_for(sid) else { return Err(t("claude is not running; try again").into()) };
+        let look = Duration::from_millis(60);
+        // The screen as it stands once it has changed from `before`, or
+        // as it is when it does not (the list's top, a key lost).
+        let next = |before: &str| {
+            for _ in 0..50 {
+                let now = pty.styled();
+                if now != before || !pty.alive() {
+                    return now;
+                }
+                thread::sleep(look);
+            }
+            pty.styled()
+        };
+        let mut screen = pty.styled();
+        for _ in 0..100 {
+            if driver::rewind_on_screen(&screen).is_some() {
+                break;
+            }
+            screen = next(&screen);
+        }
+        let mut found = 0;
+        for _ in 0..2000 {
+            match driver::rewind_on_screen(&screen) {
+                Some(driver::RewindScreen::List { entries, at }) => {
+                    if let Some(on) = at.and_then(|i| entries.get(i)) {
+                        if driver::rewind_names(on, prompt) {
+                            found += 1;
+                            if found == nth {
+                                pty.write(b"\r");
+                                let asked = next(&screen);
+                                return match driver::rewind_on_screen(&asked) {
+                                    Some(driver::RewindScreen::Confirm { .. }) => Ok(()),
+                                    _ => Err(t("the rewind did not open; try it in the terminal").into()),
+                                };
+                            }
+                        }
+                    }
+                    let was = (entries.clone(), at);
+                    pty.write(b"\x1b[A");
+                    screen = next(&screen);
+                    // At the top: the pointer stayed where it was.
+                    if let Some(driver::RewindScreen::List { entries, at }) = driver::rewind_on_screen(&screen) {
+                        if (entries, at) == was {
+                            pty.write(b"\x1b");
+                            return Err(t("that message is from before the last compaction, which the rewind cannot reach").into());
+                        }
+                    }
+                }
+                _ => return Err(t("the rewind did not open; try it in the terminal").into()),
+            }
+        }
+        pty.write(b"\x1b");
+        Err(t("the rewind did not open; try it in the terminal").into())
     }
 
     /// Type a command at the hidden terminal's prompt and run it, as a
@@ -1081,7 +1179,7 @@ impl Hub {
         let sid = session_id.to_string();
         let text = command.to_string();
         thread::spawn(move || {
-            if let Err(e) = hub.type_message(&sid, &text, &[], true) {
+            if let Err(e) = hub.type_message(&sid, &text, &[], true, true) {
                 hub.say(e);
             }
             hub.refresh();
@@ -1091,16 +1189,18 @@ impl Hub {
     /// `ask` puts a terminal that is not at its prompt in front of the
     /// person. One message at a time is typed into a terminal: a second
     /// waits for the first to be sent, or the two arrive as one.
-    fn type_message(&self, sid: &str, text: &str, images: &[PathBuf], ask: bool) -> Result<(), String> {
+    /// `submit` presses Return once it is all there; without it the
+    /// words and pictures are left in the prompt (`set_input`).
+    fn type_message(&self, sid: &str, text: &str, images: &[PathBuf], ask: bool, submit: bool) -> Result<(), String> {
         while !self.typing.lock().unwrap().insert(sid.to_string()) {
             thread::sleep(Duration::from_millis(60));
         }
-        let sent = self.type_message_now(sid, text, images, ask);
+        let sent = self.type_message_now(sid, text, images, ask, submit);
         self.typing.lock().unwrap().remove(sid);
         sent
     }
 
-    fn type_message_now(&self, sid: &str, text: &str, images: &[PathBuf], ask: bool) -> Result<(), String> {
+    fn type_message_now(&self, sid: &str, text: &str, images: &[PathBuf], ask: bool, submit: bool) -> Result<(), String> {
         // A terminal on its way is waited for (`start_terminal`).
         while self.terminal_for(sid).is_none() && self.terminal_starting(sid) {
             thread::sleep(Duration::from_millis(60));
@@ -1176,30 +1276,21 @@ impl Hub {
         // What is there is taken out a line at a time (to the line's end,
         // back to its start, and the break before it) until the prompt
         // is empty, each step once the screen shows the one before.
-        for _ in 0..400 {
-            if driver::prompt_on_screen(&pty.styled()) != Some(false) || !pty.alive() {
-                break;
-            }
-            let before = pty.styled();
-            pty.write(b"\x05\x15\x7f");
-            for _ in 0..20 {
-                if pty.styled() != before {
-                    break;
-                }
-                thread::sleep(look);
-            }
-        }
+        empty_input(&pty);
         let marks = |screen: &str| screen.matches("[Image #").count();
         // A Claude Code on another computer reads a path there: each
         // picture is put there first.
         let place = self.remote_terminals.lock().unwrap().get(&pty.pid).cloned();
-        for path in images.iter() {
+        for local in images.iter() {
+            let path = local;
             let path = match &place {
                 Some(id) => emaki_core::remote::put_file(id, path).map_err(|e| tf("could not send the picture: {e}", &[("e", &e)]))?,
                 None => path.to_string_lossy().to_string(),
             };
             let before = marks(&pty.styled());
+            let noted = emaki_core::pty::paste_marks(&pty.text());
             pty.paste(&path);
+            pty.note_paste(noted, vec![emaki_core::pty::Pasted::Picture(local.to_string_lossy().to_string())]);
             until(&|screen| marks(screen) > before);
         }
         // The prompt's shell mode runs what is typed as a command. A
@@ -1217,10 +1308,24 @@ impl Hub {
                 }
             }
         }
+        // Words after pictures stand a space after their marks, as
+        // Claude Code puts a picture pasted in its own prompt.
+        let spaced;
+        let words = if !images.is_empty() && !words.is_empty() {
+            spaced = format!(" {words}");
+            spaced.as_str()
+        } else {
+            words
+        };
         if !words.is_empty() {
             let before = driver::prompt_words(&pty.styled());
+            let noted = emaki_core::pty::paste_marks(&pty.text());
             pty.paste(words);
+            pty.note_paste(noted, vec![emaki_core::pty::Pasted::Words(words.trim_start().to_string())]);
             until(&|screen| driver::prompt_words(screen) != before);
+        }
+        if !submit {
+            return Ok(());
         }
         until(&|screen| driver::prompt_on_screen(screen) == Some(false));
         // Claude Code takes a long paste in over a moment and folds it
@@ -1660,6 +1765,27 @@ impl Hub {
         match SearchIndex::open() {
             Ok(idx) => idx.search(query, 300, 4),
             Err(e) => search::Results { query: query.into(), error: e.to_string(), ..Default::default() },
+        }
+    }
+}
+
+/// What the prompt holds, taken out a line at a time (to the line's end,
+/// back to its start, and the break before it) until it is empty, each
+/// step once the screen shows the one before. Nothing when the prompt is
+/// not on the screen.
+fn empty_input(pty: &Pty) {
+    let look = Duration::from_millis(60);
+    for _ in 0..400 {
+        if driver::prompt_on_screen(&pty.styled()) != Some(false) || !pty.alive() {
+            break;
+        }
+        let before = pty.styled();
+        pty.write(b"\x05\x15\x7f");
+        for _ in 0..20 {
+            if pty.styled() != before {
+                break;
+            }
+            thread::sleep(look);
         }
     }
 }

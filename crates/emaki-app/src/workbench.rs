@@ -2076,6 +2076,23 @@ pub struct Workbench {
     /// the round's `uuid` and its words. While it is still a round in the
     /// transcript, the window takes it out (`set_detail`).
     handed_back: Option<(String, String, String)>,
+    /// A rewind of the hidden terminal's: the session the window is
+    /// taking to the rewind's question (`rewind_in_terminal`) and the
+    /// round's `uuid`, the question seen there (the session, the message
+    /// it quotes, and that round when the window took it there), and the
+    /// conversation as the terminal
+    /// has it after one: the session's key, the `uuid` of the first
+    /// round it left, and those words, which go to the composer at the
+    /// next draw (`rewind_due`). Claude Code writes nothing of a rewind
+    /// until the next message, so until then the window takes the rounds
+    /// out (`set_detail`), and after it the transcript does.
+    rewind_driving: Option<(String, String)>,
+    rewind_seen: Option<(String, String, Option<String>)>,
+    rewound: Option<(String, String, String)>,
+    rewind_due: Option<emaki_core::model::Round>,
+    /// The layout was switched, to the CLI's or not: the inputs are made
+    /// to agree at the next draw (`sync_inputs`).
+    pub(crate) inputs_due: Option<bool>,
     /// A prompt handed back that the agent turned out to have begun on:
     /// its words leave the composer at the next draw, if they are still
     /// all it holds.
@@ -4912,6 +4929,11 @@ impl Workbench {
             dots_drawn: 0,
             blue_at: HashMap::new(),
             handed_back: None,
+            rewind_driving: None,
+            rewind_seen: None,
+            rewound: None,
+            rewind_due: None,
+            inputs_due: None,
             issues: Vec::new(),
             issues_for: String::new(),
             check_serial: 0,
@@ -5638,6 +5660,15 @@ impl Workbench {
             // prompt: the person has to see what it shows.
             // The name was typed, or was not. Typed is not taken: the
             // transcript says when it is the session's.
+            HubEvent::RewindAsked { session_id, error } => {
+                if !error.is_empty() {
+                    if self.rewind_driving.as_ref().is_some_and(|(s, _)| *s == session_id) {
+                        self.rewind_driving = None;
+                    }
+                    self.notice = Some(Notice::error(error));
+                }
+                cx.notify();
+            }
             HubEvent::Renamed { session_id, error } => {
                 let size = self.refs.iter().find(|r| r.session_id == session_id).map(|r| (key_of(r), r.size));
                 if let Some((key, size)) = size {
@@ -6795,6 +6826,23 @@ impl Workbench {
                 };
                 cx.notify();
             }
+            // The rewind button of that round, counted from 0.
+            Some(t) if t.starts_with("rewind:") => {
+                let ix: usize = t["rewind:".len()..].parse().unwrap_or(0);
+                let squash = |p: &str| p.split_whitespace().collect::<Vec<_>>().join(" ");
+                let picked = self.shown_session().and_then(|s| s.rounds.get(ix).map(|r| (r.uuid.clone(), r.prompt.clone(), 1 + s.rounds[ix + 1..].iter().filter(|o| squash(&o.prompt) == squash(&r.prompt)).count())));
+                if let Some((uuid, words, nth)) = picked {
+                    self.via_terminal(TerminalAction::Rewind(uuid, words, nth), cx);
+                }
+            }
+            // Those keys sent to the terminal's dialog, as a click on a choice sends them.
+            Some(t) if t.starts_with("dialogkey:") => self.dialog_send(vec![DialogStep { keys: t["dialogkey:".len()..].to_string(), until: None }], cx),
+            Some(t) if t == "rounds" => {
+                let said: Vec<String> = self.shown_session().map(|s| s.rounds.iter().map(|r| r.prompt.clone()).collect()).unwrap_or_default();
+                let input = self.selected_ref().and_then(|r| self.hub.agent_screen(&r.session_id)).map(|p| driver::prompt_words(&p.styled()));
+                let files: Vec<String> = self.attachments.iter().map(|a| a.name.clone()).collect();
+                eprintln!("rounds: {said:?} terminal input: {input:?} attachments: {files:?}");
+            }
             Some(t) if t.starts_with("name:") => {
                 if let Some(key) = self.selected.clone() {
                     self.set_title(&key, &t["name:".len()..], cx);
@@ -7846,6 +7894,15 @@ impl Workbench {
                 // Already taken out: the conversation showing, set again.
                 _ if session.withdrawn.as_ref().is_some_and(|w| w.uuid == uuid) => {}
                 _ => self.handed_back = None,
+            }
+        }
+        // Rounds a rewind left, while the terminal that rewound runs and
+        // the transcript has nothing after it to say so itself.
+        if let Some((_, uuid, _)) = self.rewound.clone().filter(|(k, _, _)| *k == key) {
+            let running = self.hub.terminal_for(&session.id).is_some();
+            match session.rounds.iter().position(|r| r.uuid == uuid) {
+                Some(at) if running => session.rounds.truncate(at),
+                _ => self.rewound = None,
             }
         }
         self.wear_outgoing(&key, &mut session);
@@ -9341,6 +9398,13 @@ impl Workbench {
                     self.step_mode(sid, peer, cx);
                 }
             }
+            TerminalAction::Rewind(uuid, words, nth) => {
+                if let Some(sid) = self.selected_ref().map(|r| r.session_id.clone()) {
+                    self.rewind_driving = Some((sid.clone(), uuid));
+                    self.hub.rewind_in_terminal(&sid, &words, nth);
+                    cx.notify();
+                }
+            }
         }
     }
 
@@ -9751,6 +9815,12 @@ impl Workbench {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.dialog_reading = false;
+                // The window walking the rewind's list to a message: the
+                // list is no question of the person's, and its card does
+                // not come up for the moment it is there.
+                if seen.is_none() && this.rewind_driving.as_ref().is_some_and(|(s, _)| *s == sid) {
+                    return;
+                }
                 // With no wait said, the screen says there is none: the
                 // prompt, a turn at work, nothing drawn yet. And one
                 // that has not stood still for long enough is not yet
@@ -10142,7 +10212,194 @@ impl Workbench {
             self.read_dialog(cx);
             self.read_shell_output(sid, cx);
             self.settle_stop(cx);
+            self.watch_rewind(sid, cx);
         }
+    }
+
+    /// Rewinds the conversation as the hidden terminal does, whoever
+    /// rewound there: the window from a message's button, or the person
+    /// in the terminal itself. The question names the message; once the
+    /// prompt is back with that message in its input, the conversation
+    /// was rewound to before it ("Restore conversation", "Summarize from
+    /// here"), and its rounds from that one on leave, the words going to
+    /// the composer, as the terminal puts them in its input. Back at the
+    /// prompt with anything else in it, nothing was rewound: "Never mind",
+    /// "Summarize up to here", Escape. "Never mind" goes back to the list,
+    /// which the window leaves too when it was the window that came.
+    fn watch_rewind(&mut self, sid: &str, cx: &mut Context<Self>) {
+        let Some(pty) = self.hub.agent_screen(sid) else { return };
+        let screen = pty.styled();
+        match driver::rewind_on_screen(&screen) {
+            Some(driver::RewindScreen::Confirm { message }) => {
+                let driven = match self.rewind_driving.take() {
+                    Some((s, uuid)) if s == sid => Some(uuid),
+                    other => {
+                        self.rewind_driving = other;
+                        self.rewind_seen.as_ref().filter(|(s, _, _)| s == sid).and_then(|(_, _, uuid)| uuid.clone())
+                    }
+                };
+                self.rewind_seen = Some((sid.to_string(), message, driven));
+            }
+            Some(driver::RewindScreen::List { .. }) => {
+                if self.rewind_seen.as_ref().is_some_and(|(s, _, uuid)| s == sid && uuid.is_some()) {
+                    self.rewind_seen = None;
+                    pty.write(b"\x1b");
+                }
+            }
+            None => {
+                let Some((_, message, driven)) = self.rewind_seen.clone().filter(|(s, _, _)| s == sid) else { return };
+                if driver::prompt_on_screen(&screen).is_none() {
+                    return;
+                }
+                self.rewind_seen = None;
+                let Some(words) = driver::prompt_words(&screen) else { return };
+                if !driver::rewind_names(&message, &words) {
+                    return;
+                }
+                let Some(key) = self.selected.clone() else { return };
+                let found = self.shown_session().and_then(|s| match &driven {
+                    Some(uuid) => s.rounds.iter().find(|r| r.uuid == *uuid).cloned(),
+                    None => s.rounds.iter().rev().find(|r| driver::rewind_names(&message, &r.prompt)).cloned(),
+                });
+                // Gone already: "Summarize from here" wrote its boundary,
+                // and the transcript left the rounds itself. The words
+                // are the terminal's.
+                let Some(rnd) = found else {
+                    self.rewind_due = Some(emaki_core::model::Round { prompt: words, ..Default::default() });
+                    cx.notify();
+                    return;
+                };
+                self.rewound = Some((key.clone(), rnd.uuid.clone(), rnd.prompt.clone()));
+                self.rewind_due = Some(rnd);
+                if let Some((path, session)) = self.detail.as_ref().filter(|d| d.key == key).map(|d| (d.path.clone(), (*d.session).clone())) {
+                    self.set_detail(key, path, session);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// The words of a message rewound to, in the composer, as the
+    /// terminal has them in its input: with its files, and not over
+    /// anything typed there already.
+    fn rewind_words(&mut self, rnd: emaki_core::model::Round, window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_draft(window, cx);
+        self.notice = Some(Notice::said(t("rewound; your message is back in the box")));
+        if !self.composer.read(cx).value().trim().is_empty() || !self.attachments.is_empty() {
+            cx.notify();
+            return;
+        }
+        let prompt = rnd.prompt.trim().to_string();
+        let files: Vec<PathBuf> = rnd.attachments.iter().filter(|a| !a.path.is_empty()).map(|a| PathBuf::from(&a.path)).collect();
+        self.attach_paths(&files, cx);
+        if !prompt.is_empty() {
+            let end = prompt.lines().count().saturating_sub(1) as u32;
+            let col = prompt.lines().last().map(|l| l.encode_utf16().count()).unwrap_or(0) as u32;
+            self.composer.update(cx, |s, cx| {
+                s.set_value(prompt.clone(), window, cx);
+                s.set_cursor_position(gpui_component::input::Position::new(end, col), window, cx);
+            });
+            self.mark_slash(cx);
+        }
+        cx.notify();
+    }
+
+    /// The layout was switched: the input of the side now shown takes
+    /// what the other held, words and files, so the composer and Claude
+    /// Code's own prompt agree whichever is written in. Only then, never
+    /// while either is typed in.
+    fn sync_inputs(&mut self, cli: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sid) = self.selected_ref().filter(|r| r.agent == AgentId::ClaudeCode).map(|r| r.session_id.clone()) else { return };
+        self.sync_draft(window, cx);
+        match (cli, self.hub.terminal_for(&sid)) {
+            (true, Some(pty)) => self.input_to_terminal(&sid, &pty, cx),
+            // The CLI's terminal on its way: the words wait for its prompt.
+            (true, None) if self.hub.terminal_starting(&sid) => {
+                let typed = self.composer.read(cx).value().to_string();
+                let (words, pictures) = self.terminal_words(&typed);
+                if !words.trim().is_empty() || !pictures.is_empty() {
+                    self.hub.set_input(&sid, words, pictures);
+                }
+            }
+            (false, Some(pty)) => self.input_from_terminal(&sid, &pty, window, cx),
+            _ => {}
+        }
+    }
+
+    /// What the hidden terminal's prompt holds, as the composer would:
+    /// its words with its line breaks, "!" before a command for the
+    /// shell, and the pictures and long pastes Emaki put there in place
+    /// of their marks (`Pty::unfold`). None when the prompt is not on the
+    /// screen.
+    fn terminal_input(pty: &emaki_core::pty::Pty) -> Option<(String, Vec<PathBuf>)> {
+        let (text, shell) = driver::prompt_text(&pty.styled())?;
+        let (text, pictures) = pty.unfold(&text);
+        let text = if shell { format!("!{text}") } else { text };
+        Some((text.trim().to_string(), pictures.into_iter().map(PathBuf::from).collect()))
+    }
+
+    /// The composer's message as the terminal takes it: its words with
+    /// every file that is not a picture as a line of its own, and its
+    /// pictures, each pasted as its path.
+    fn terminal_words(&self, typed: &str) -> (String, Vec<PathBuf>) {
+        let pictures: Vec<PathBuf> = self.attachments.iter().filter(|a| a.image).map(|a| a.path.clone()).collect();
+        let lines: Vec<String> = self.attachments.iter().filter(|a| !a.image).map(|a| format!("Attached file: {}", a.path.display())).collect();
+        let mut out = typed.trim_end().to_string();
+        if !lines.is_empty() {
+            if !out.trim().is_empty() {
+                out.push_str("\n\n");
+            }
+            out.push_str(&lines.join("\n"));
+        }
+        (out, pictures)
+    }
+
+    /// The composer into Claude Code's prompt, unless it holds that already.
+    fn input_to_terminal(&mut self, sid: &str, pty: &emaki_core::pty::Pty, cx: &mut Context<Self>) {
+        let typed = self.composer.read(cx).value().to_string();
+        let (words, pictures) = self.terminal_words(&typed);
+        if Self::terminal_input(pty).is_some_and(|(there, files)| there == words.trim() && files == pictures) {
+            return;
+        }
+        self.hub.set_input(sid, words, pictures);
+    }
+
+    /// Claude Code's prompt into the composer, unless it holds that
+    /// already: its words, its pictures as chips, and the files a line
+    /// "Attached file:" names as chips too. Not while something is being
+    /// typed there, which is the composer's on its way.
+    fn input_from_terminal(&mut self, sid: &str, pty: &emaki_core::pty::Pty, window: &mut Window, cx: &mut Context<Self>) {
+        if self.hub.typing_in(sid) {
+            return;
+        }
+        let Some((text, pictures)) = Self::terminal_input(pty) else { return };
+        let mut lines: Vec<&str> = text.lines().collect();
+        let mut files: Vec<PathBuf> = Vec::new();
+        while let Some(path) = lines.last().and_then(|l| l.strip_prefix("Attached file: ")).map(PathBuf::from).filter(|p| p.is_file()) {
+            files.insert(0, path);
+            lines.pop();
+        }
+        let body = lines.join("\n").trim_end().to_string();
+        let mut want: Vec<PathBuf> = pictures.into_iter().filter(|p| p.is_file()).collect();
+        want.extend(files);
+        let mut have: Vec<PathBuf> = self.attachments.iter().map(|a| a.path.clone()).collect();
+        let mut sorted = want.clone();
+        have.sort();
+        sorted.sort();
+        if body == self.composer.read(cx).value().trim_end() && have == sorted {
+            return;
+        }
+        self.attachments.clear();
+        self.attach_paths(&want, cx);
+        let end = body.lines().count().saturating_sub(1) as u32;
+        let col = body.lines().last().map(|l| l.encode_utf16().count()).unwrap_or(0) as u32;
+        self.composer.update(cx, |s, cx| {
+            s.set_value(body.clone(), window, cx);
+            s.set_cursor_position(gpui_component::input::Position::new(end, col), window, cx);
+        });
+        self.mark_slash(cx);
+        self.sync_draft(window, cx);
+        cx.notify();
     }
 
     /// A shell command the showing session runs, read off its hidden
@@ -10923,18 +11180,7 @@ impl Workbench {
                 // Claude Code takes a picture as the path of its file,
                 // pasted by itself; any other file stays a line of the
                 // message, as on the inbox.
-                let pictures: Vec<PathBuf> = self.attachments.iter().filter(|a| a.image).map(|a| a.path.clone()).collect();
-                let words = {
-                    let lines: Vec<String> = self.attachments.iter().filter(|a| !a.image).map(|a| format!("Attached file: {}", a.path.display())).collect();
-                    let mut out = typed.trim_end().to_string();
-                    if !lines.is_empty() {
-                        if !out.trim().is_empty() {
-                            out.push_str("\n\n");
-                        }
-                        out.push_str(&lines.join("\n"));
-                    }
-                    out
-                };
+                let (words, pictures) = self.terminal_words(&typed);
                 self.hub.send_to_terminal(&sid, words, pictures);
                 let _ = text;
             }
@@ -18489,12 +18735,24 @@ impl Workbench {
             title = d.body[at..].join(" ");
             before = if plan.is_some() { Vec::new() } else { d.body[..at].to_vec() };
         }
+        // The rewind's question: the message it goes back to before, as
+        // a quote, and what that does in Claude Code's words under it.
+        // Its heading and how long ago the message was sent are left to
+        // the card's own head.
+        let rewind = driver::is_rewind_dialog(d);
+        if rewind {
+            let ago = d.body.iter().position(|l| l.starts_with('(') && l.ends_with(" ago)")).unwrap_or(d.body.len());
+            before = vec![d.body[2.min(ago)..ago].join(" ")];
+            title = d.body[(ago + 1).min(d.body.len())..].join(" ");
+        }
         let busy = self.dialog_sending || leaving;
         // Where the choices are buttons of the decision line, the card
         // says what they are about and has none of its own.
         let chosen_below = approval || review || plan_at.is_some();
-        let head = if plan_at.is_some() { t("plan") } else if approval { t("approval") } else if review { t("review") } else { t("question") };
-        let says = if plan_at.is_some() { tf("{agent} has a plan", &[("agent", &r.agent.speaker())]) } else if approval { tf("{agent} asks to go ahead", &[("agent", &r.agent.speaker())]) } else { tf("{agent} asks", &[("agent", &r.agent.speaker())]) };
+        let head = if rewind { t("rewind") } else if plan_at.is_some() { t("plan") } else if approval { t("approval") } else if review { t("review") } else { t("question") };
+        let says = if rewind {
+            t("Rewind to before this message").to_string()
+        } else if plan_at.is_some() { tf("{agent} has a plan", &[("agent", &r.agent.speaker())]) } else if approval { tf("{agent} asks to go ahead", &[("agent", &r.agent.speaker())]) } else { tf("{agent} asks", &[("agent", &r.agent.speaker())]) };
         // The plan scrolls in a box of its own, so the choices under it
         // stay in view however long it is.
         let plan_box = plan.map(|text| {
@@ -21694,6 +21952,10 @@ pub enum TerminalAction {
     Run(String),
     /// ⇧Tab, for the next mode.
     StepMode,
+    /// The rewind's question about a message: its round's `uuid`, its
+    /// words, and which of the rounds with those words it is, counted
+    /// from the end.
+    Rewind(String, String, usize),
 }
 
 /// Which of the three pills under the composer.
@@ -22229,6 +22491,14 @@ impl Render for Workbench {
         if std::mem::take(&mut self.restore_due) {
             let this = cx.entity();
             window.defer(cx, move |window, cx| this.update(cx, |this, cx| this.restore_prompt(window, cx)));
+        }
+        if let Some(cli) = self.inputs_due.take() {
+            let this = cx.entity();
+            window.defer(cx, move |window, cx| this.update(cx, |this, cx| this.sync_inputs(cli, window, cx)));
+        }
+        if let Some(rnd) = self.rewind_due.take() {
+            let this = cx.entity();
+            window.defer(cx, move |window, cx| this.update(cx, |this, cx| this.rewind_words(rnd, window, cx)));
         }
         if let Some(words) = self.unhand_due.take() {
             let this = cx.entity();

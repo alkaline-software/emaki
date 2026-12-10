@@ -1105,11 +1105,13 @@ fn a_prompt_taken_back_at_once_is_no_round() {
     // it is still the last round, for the window to hand back.
     let s = build(BuildInput { rows: &rows[..3], transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
     assert_eq!(s.rounds.len(), 2);
-    // A prompt the agent answered is kept, whatever is written beside it.
+    // A prompt written beside one the agent answered is a rewind to it:
+    // the conversation is the new prompt's, as the terminal shows it
+    // (`a_rewound_branch_is_left_out`).
     let mut rows = rows;
     rows.push(chained(user("another way", "2026-01-01T10:03:00Z"), "u4", "a1"));
     let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
-    assert_eq!(s.rounds.iter().map(|r| r.prompt.as_str()).collect::<Vec<_>>(), vec!["hello", "try again, and also this", "another way"]);
+    assert_eq!(s.rounds.iter().map(|r| r.prompt.as_str()).collect::<Vec<_>>(), vec!["hello", "another way"]);
     // A prompt sent with a picture has rows of its own under it, which
     // are not the agent's: it is taken back all the same, and its
     // picture is not left on the round before.
@@ -1173,6 +1175,143 @@ fn a_prompt_taken_back_at_once_is_no_round() {
         chained(assistant(vec![json!({"type": "text", "text": "both"})], "end_turn", "2026-01-01T10:00:05Z"), "a2", "u2"),
     ];
     assert_eq!(prompts(&rows), ["first", "second"]);
+}
+
+/// A rewind keeps every row: the next prompt is written beside the one
+/// rewound to, and "Summarize from here" writes its boundary there. The
+/// branch left goes, answers too, as the terminal leaves it (2.1.341).
+#[test]
+fn a_rewound_branch_is_left_out() {
+    let chained = |mut row: Value, uuid: &str, parent: &str| {
+        row["uuid"] = json!(uuid);
+        row["parentUuid"] = if parent.is_empty() { Value::Null } else { json!(parent) };
+        row
+    };
+    let typed = |text: &str, uuid: &str, parent: &str| {
+        let mut row = chained(user(text, "2026-12-10T04:27:00Z"), uuid, parent);
+        row["promptSource"] = json!("typed");
+        row
+    };
+    let said = |text: &str, uuid: &str, parent: &str| chained(assistant(vec![json!({"type": "text", "text": text})], "end_turn", "2026-12-10T04:27:01Z"), uuid, parent);
+    let ended = |uuid: &str, parent: &str| chained(json!({"type": "system", "subtype": "turn_duration", "durationMs": 1000, "timestamp": "2026-12-10T04:27:02Z"}), uuid, parent);
+    let prompts = |rows: &[Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false }).rounds.iter().map(|r| r.prompt.clone()).filter(|p| !p.is_empty()).collect::<Vec<_>>();
+    let mut rows = vec![
+        typed("ONE", "u1", ""),
+        said("one", "a1", "u1"),
+        ended("s1", "a1"),
+        typed("TWO", "u2", "s1"),
+        said("two", "a2", "u2"),
+        ended("s2", "a2"),
+        typed("THREE", "u3", "s2"),
+        said("three", "a3", "u3"),
+        ended("s3", "a3"),
+    ];
+    // Until something is sent after the rewind, nothing says it.
+    assert_eq!(prompts(&rows), ["ONE", "TWO", "THREE"]);
+    // Rewound to TWO, and FOUR sent: written beside TWO.
+    rows.extend([typed("FOUR", "u4", "s1"), said("four", "a4", "u4"), ended("s4", "a4")]);
+    assert_eq!(prompts(&rows), ["ONE", "FOUR"]);
+    // Rewound to the very first message: beside it, with no parent.
+    let mut first = rows.clone();
+    first.extend([typed("ZERO", "u0", ""), said("zero", "a0", "u0")]);
+    assert_eq!(prompts(&first), ["ZERO"]);
+    // FIVE, then "Summarize from here" on FOUR: the boundary hangs where
+    // FOUR did, and FOUR and FIVE go into the summary.
+    rows.extend([typed("FIVE", "u5", "s4"), said("five", "a5", "u5"), ended("s5", "a5")]);
+    let boundary = |uuid: &str, logical: &str, tail: &str| {
+        chained(json!({"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted", "logicalParentUuid": logical, "timestamp": "2026-12-10T04:30:00Z", "compactMetadata": {"trigger": "manual", "postTokens": 100, "preservedSegment": {"headUuid": "u1", "anchorUuid": uuid, "tailUuid": tail}}}), uuid, "")
+    };
+    let summary = |uuid: &str, parent: &str| {
+        let mut row = chained(user("This session is being continued from a previous conversation.", "2026-12-10T04:30:01Z"), uuid, parent);
+        row["isCompactSummary"] = json!(true);
+        row
+    };
+    rows.extend([boundary("b1", "s1", "s1"), summary("m1", "b1")]);
+    assert_eq!(prompts(&rows), ["ONE"]);
+    // SIX and SEVEN, then "Summarize up to here" on SIX: its boundary's
+    // logical parent is in no row, and it goes on from the end of what it
+    // kept, so nothing is left out.
+    rows.extend([typed("SIX", "u6", "m1"), said("six", "a6", "u6"), ended("s6", "a6"), typed("SEVEN", "u7", "s6"), said("seven", "a7", "u7"), ended("s7", "a7")]);
+    rows.extend([boundary("b2", "gone", "s7"), summary("m2", "b2")]);
+    assert_eq!(prompts(&rows), ["ONE", "SIX", "SEVEN"]);
+}
+
+/// What is typed in Claude Code's prompt, read back off its screen with
+/// its line breaks: a row ends in a break where the next row's first word
+/// would have fit on it, and was wrapped where it would not, or cut where
+/// one word is longer than a row (rows as 2.1.341 drew them in a box of
+/// 96). The marks of pastes are read with their numbers.
+#[test]
+fn the_prompt_is_read_back_as_it_was_typed() {
+    use emaki_core::driver::prompt_text;
+    let rule = "─".repeat(96);
+    let screen = [
+        "⏺ The last reply.",
+        &rule,
+        "❯ First line that is long enough to wrap around the edge of the input box when the terminal is",
+        "  only as wide as this one, so we can see where it breaks words.",
+        "  A second line.",
+        "",
+        "  After a blank line, a word: supercalifragilisticexpialidocioussupercalifragilisticexpialidoc",
+        "  ioussupercalifragilisticexpialidocious end.",
+        &rule,
+        "  ⏵⏵ auto mode on",
+    ]
+    .join("\n");
+    let want = "First line that is long enough to wrap around the edge of the input box when the terminal is only as wide as this one, so we can see where it breaks words.\nA second line.\n\nAfter a blank line, a word: supercalifragilisticexpialidocioussupercalifragilisticexpialidocioussupercalifragilisticexpialidocious end.";
+    assert_eq!(prompt_text(&screen), Some((want.to_string(), false)));
+    let shell = [rule.as_str(), "! ls -la", rule.as_str()].join("\n");
+    assert_eq!(prompt_text(&shell), Some(("ls -la".to_string(), true)));
+    assert_eq!(emaki_core::pty::paste_marks("[Image #3] look [Pasted text #4 +15 lines] and [Image #12]"), vec![("Image #3".to_string(), 3), ("Pasted text #4".to_string(), 4), ("Image #12".to_string(), 12)]);
+}
+
+/// The rewind's two screens, as Claude Code draws them (2.1.341): the
+/// list, the pointer on a message or on "(current)", and the question
+/// about the message chosen, whose choices are a dialog the window draws.
+#[test]
+fn the_rewind_is_read_off_the_screen() {
+    use emaki_core::driver::{dialog_on_screen, rewind_names, rewind_on_screen, RewindScreen};
+    let bar = "▔".repeat(60);
+    let list = |at: Option<usize>| {
+        let mut lines = vec!["❯ Reply with just the word THREE".to_string(), "⏺ THREE".into(), bar.clone(), "  Rewind".into(), "  Restore the code and/or conversation to the point before…".into()];
+        for (i, m) in ["Reply with just the word ONE", "Reply with just the word TWO", "A long message that the list cuts…"].iter().enumerate() {
+            lines.push(format!("  {}{m}", if at == Some(i) { "❯ " } else { "  " }));
+            lines.push("    No code changes".into());
+        }
+        lines.push(format!("  {}(current)", if at.is_none() { "❯ " } else { "  " }));
+        lines.push("  ↑/↓ to navigate · enter to continue · esc to cancel".into());
+        lines.join("\n")
+    };
+    let entries: Vec<String> = ["Reply with just the word ONE", "Reply with just the word TWO", "A long message that the list cuts…"].iter().map(|s| s.to_string()).collect();
+    assert_eq!(rewind_on_screen(&list(None)), Some(RewindScreen::List { entries: entries.clone(), at: None }));
+    assert_eq!(rewind_on_screen(&list(Some(1))), Some(RewindScreen::List { entries: entries.clone(), at: Some(1) }));
+    // Scrolled so the first line shown is a message's line about the code.
+    let scrolled: String = list(Some(2)).lines().filter(|l| !l.contains("word ONE")).collect::<Vec<_>>().join("\n");
+    assert_eq!(rewind_on_screen(&scrolled), Some(RewindScreen::List { entries: entries[1..].to_vec(), at: Some(1) }));
+    assert!(rewind_names(&entries[2], "A long message that the list cuts short, with more after it"));
+    assert!(!rewind_names(&entries[1], "Reply with just the word TWO, please"));
+
+    let confirm = [
+        "❯ Reply with just the word THREE",
+        &bar,
+        "  Rewind",
+        "  Restore to the point before you sent this message:",
+        "  │ Reply with just the word TWO",
+        "  │ (20s ago)",
+        "  The conversation goes back to before this message.",
+        "  The code will be unchanged.",
+        "  ❯ 1. Restore conversation",
+        "    2. Summarize from here",
+        "    3. Summarize up to here",
+        "    4. Never mind",
+        "  enter to confirm · esc to go back",
+    ]
+    .join("\n");
+    assert_eq!(rewind_on_screen(&confirm), Some(RewindScreen::Confirm { message: "Reply with just the word TWO".into() }));
+    let d = dialog_on_screen(&confirm).expect("the question is a dialog");
+    assert_eq!(d.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Restore conversation", "Summarize from here", "Summarize up to here", "Never mind"]);
+    assert!(d.body.iter().any(|l| l == "Reply with just the word TWO"));
+    assert!(rewind_on_screen("❯ \n  Context 5%").is_none());
 }
 
 /// Codex says a stop twice, as an event and inside the next user row;

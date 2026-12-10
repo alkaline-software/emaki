@@ -119,6 +119,17 @@ In `build`, `handle_user` moves a prompt stopped before the agent wrote or ran a
 - Codex: the reason of its `turn_aborted` event, or where only the next user row says it, the first sentence inside `<turn_aborted>`. Both shapes are from Codex's source, not a real rollout. The line is also the state: `turn_state_from_session` reads a round ending on it as your turn, where a prompt with no reply read as working for ever.
 - The terminal's own line ("Interrupted · What should Claude do instead?") is not shown: it is in no transcript and gone at the next prompt.
 
+## Rewinding
+
+As Claude Code's terminal does: the messages from the one rewound to leave the conversation, and its words go back in the composer.
+
+- A prompt of the person's has a rewind button beside its copy button (`rewind_button`), where the terminal's list has the message: a Claude Code session, sent and in the transcript, after the last compaction, between turns. It takes the hidden terminal to the rewind's question about it (`TerminalAction::Rewind`, `Hub::rewind_in_terminal`): `/rewind` typed as a command, the list's pointer moved up one entry at a time, each once the screen shows the one before, to the entry that names the prompt (`driver::rewind_names`, the nth from the end among those with its words), then Return. Escape twice opens the list only when the two come close together, which is a length of time; the command is a state. While the window walks the list, the terminal card does not come up for it.
+- The question is a dialog the card reads (`driver::is_rewind_dialog`): the message quoted, Claude Code's words on what it does, its choices. A digit takes a choice at once.
+- `watch_rewind`, at every change of the screen, whoever rewound (the window, or the person in the terminal): the question names the message (`RewindScreen::Confirm`); back at the prompt with that message in its input, the conversation was rewound to before it, and its round and those after it leave (`rewound`, applied in `set_detail` while the terminal runs and the transcript still has them) and the words go to the composer (`rewind_words`, not over anything typed there). The round is the one the window chose, or the last that the quote names. Back at the prompt with anything else in it, nothing was rewound. "Never mind" goes back to the list, which the window leaves with Escape when it was the window that came.
+- The words are then in both the composer and the terminal's input, as the terminal puts them in its own; the two agree again whenever the layout is switched (`docs/composer.md`, The CLI's prompt).
+- After "Summarize from here" the boundary is in the file before the prompt is back, and the transcript has left the rounds already: the words are the terminal's.
+- Claude Code keeps a rewind not followed by a message in memory only: resumed, the conversation is whole again. So is the window's once that terminal is gone.
+
 ## A question from a driver
 
 `AskUserQuestion` is a tool call, drawn as a card wherever it was asked (`transcript::render_question_call`): each question with its header chip and options, the chosen one ticked once the result's sidecar carries `answers` (`ToolCall::answers`), typed words quoted, "not answered" when declined. It never folds into a run of tool calls.

@@ -78,6 +78,17 @@ After the boundary, Claude Code writes the summary it hands the model as a `user
 
 The boundary row's `compactMetadata.postTokens` becomes `context_tokens` at that point, so the row under the composer drops to the summary's size when compaction lands, not at the next assistant row.
 
+## Rewinding
+
+Claude Code's rewind (`/rewind`, or Escape twice at an empty prompt) keeps every row in the file and writes nothing when it is done (2.1.341). What it changes is where the next row hangs:
+
+- "Restore conversation": the next prompt is written beside the one rewound to, under the same parent. The messages after that point, answers included, stay in the file as a branch nothing comes down from.
+- "Summarize from here": a compaction's boundary is written at once, its `logicalParentUuid` the same parent, its `compactMetadata.preservedSegment` the messages kept before it (its `anchorUuid` is the boundary itself). The messages from the point on are the summary.
+- "Summarize up to here": a boundary whose `logicalParentUuid` is in no row; it goes on from the messages it kept after the summary (`preservedSegment`, its `tailUuid` the last of them, written before the boundary). Nothing is left. The terminal draws the summary before the messages kept; the window keeps its notice where the boundary is written, as for any compaction, whose boundaries carry a `preservedSegment` too.
+- The list only reaches back to the last compaction, and each entry is the message's first line, cut short with "…", over a line about what it changed in the code.
+
+`build::dead_branches` leaves out the branches the conversation left: where a row has two heads under it (prompts, or a boundary by its logical parent, or by the preserved tail when that is in no row), the one the file's last row comes down from is the conversation. A prompt taken back with Escape at once and sent again beside itself is the same shape. Until a row is written after a rewind the file cannot tell it, and the window takes the rounds out itself (`docs/live-turn.md`, Rewinding).
+
 ## The inbox
 
 Claude Code 2.1 registers every session in `~/.claude/sessions/<pid>.json` with a `messagingSocketPath` and publishes the token a peer must present in `<pid>.<hash>.key` beside it. The wire is two JSON lines on that socket: an `auth` frame, then a `user` frame whose content is wrapped in Claude Code's own `<cross-session-message from-name="emaki">` envelope. The envelope is what makes the transcript row carry `origin.name` and a clean `origin.body`. `build` keys on those, so a message from the window renders as yours and one from another Claude session as a peer.

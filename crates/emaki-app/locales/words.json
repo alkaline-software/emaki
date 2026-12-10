@@ -10438,5 +10438,50 @@
     "fr": "Vos projets récents apparaîtront ici…",
     "de": "Hier erscheinen deine letzten Projekte …",
     "es": "Aquí aparecerán tus proyectos recientes…"
-    }
+  },
+  "Rewind to before this message": {
+    "zh-Hans": "回退到这条消息之前",
+    "zh-Hant": "回退到這則訊息之前",
+    "ja": "このメッセージの前まで巻き戻す",
+    "ko": "이 메시지 이전으로 되감기",
+    "fr": "Revenir à avant ce message",
+    "de": "Zurück zu vor dieser Nachricht",
+    "es": "Retroceder a antes de este mensaje"
+  },
+  "rewound; your message is back in the box": {
+    "zh-Hans": "已回退；你的消息已放回输入框",
+    "zh-Hant": "已回退；你的訊息已放回輸入框",
+    "ja": "巻き戻しました。メッセージは入力欄に戻されました",
+    "ko": "되감았습니다. 메시지가 입력창으로 돌아왔습니다",
+    "fr": "revenu en arrière ; votre message est de retour dans la zone de saisie",
+    "de": "zurückgespult; deine Nachricht ist wieder im Eingabefeld",
+    "es": "retrocedido; tu mensaje ha vuelto al cuadro de mensaje"
+  },
+  "the rewind did not open; try it in the terminal": {
+    "zh-Hans": "回退没有打开；请在终端中试试",
+    "zh-Hant": "回退沒有開啟；請在終端機中試試",
+    "ja": "巻き戻しが開きませんでした。ターミナルで試してください",
+    "ko": "되감기가 열리지 않았습니다. 터미널에서 시도해 보세요",
+    "fr": "le retour en arrière ne s'est pas ouvert ; essayez dans le terminal",
+    "de": "das Zurückspulen hat sich nicht geöffnet; versuche es im Terminal",
+    "es": "el retroceso no se abrió; pruébalo en el terminal"
+  },
+  "that message is from before the last compaction, which the rewind cannot reach": {
+    "zh-Hans": "这条消息在上次压缩之前，回退无法到达",
+    "zh-Hant": "這則訊息在上次壓縮之前，回退無法到達",
+    "ja": "このメッセージは前回の圧縮より前のもので、巻き戻しでは戻れません",
+    "ko": "이 메시지는 마지막 압축 이전의 것이라 되감기로 갈 수 없습니다",
+    "fr": "ce message date d'avant le dernier compactage, que le retour en arrière ne peut atteindre",
+    "de": "diese Nachricht stammt von vor der letzten Verdichtung, die das Zurückspulen nicht erreicht",
+    "es": "ese mensaje es de antes de la última compactación, a la que el retroceso no llega"
+  },
+  "rewind": {
+    "zh-Hans": "回退",
+    "zh-Hant": "回退",
+    "ja": "巻き戻し",
+    "ko": "되감기",
+    "fr": "retour",
+    "de": "zurück",
+    "es": "retroceso"
+  }
 }

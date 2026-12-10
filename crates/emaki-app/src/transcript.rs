@@ -568,6 +568,7 @@ impl Workbench {
             // laid out, so nothing moves when they appear.
             let group = SharedString::from(format!("prompt-{ix}"));
             let copy = has_text.then(|| self.copy_button(ix, false, cx));
+            let rewind = self.rewind_button(ix, cx);
             let printed = (rnd.source == Source::Shell).then(|| self.render_shell_output(ix, rnd, cx));
             column = column.child(
                 // The bubble is in a row of its own, which it shrinks to
@@ -612,6 +613,7 @@ impl Workbench {
                         .when(rnd.queued, |d| d.child(div().child(tf("Queued, {agent} will read it at its next step", &[("agent", &session.agent.speaker())]))))
                         .children(who.map(|w| div().child(w)))
                         .child(div().child(sent))
+                        .children(rewind)
                         .children(copy),
                 ),
             );
@@ -824,6 +826,45 @@ impl Workbench {
     /// it was written, not the rendered text: the prompt's words, or every
     /// text item of the reply (`Round::reply_markdown`), read out of the
     /// session at the click. The icon is a tick for a moment afterwards.
+    /// Claude Code's rewind to before this prompt, beside its copy
+    /// button: the hidden terminal is taken to the rewind's question
+    /// about it, which comes up as its card. Only where the terminal's
+    /// list has the message: a Claude Code session's own prompt, sent and
+    /// in the transcript, after the last compaction, between turns.
+    fn rewind_button(&self, ix: usize, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let session = self.detail.as_ref()?.session.clone();
+        let rnd = session.rounds.get(ix)?;
+        let r = self.selected_ref()?;
+        let typed = matches!(rnd.source, Source::User | Source::Web) && !rnd.prompt.trim().is_empty() && !rnd.prompt.trim_start().starts_with(['/', '!']);
+        let compacted = |r: &emaki_core::model::Round| r.items.iter().any(|it| matches!(it, Item::Notice { variant: NoticeVariant::Compact, .. }));
+        let after_compaction = !session.rounds[ix..].iter().any(compacted);
+        if session.agent != AgentId::ClaudeCode || !typed || rnd.queued || rnd.uuid.is_empty() || rnd.uuid == OUTGOING || !after_compaction || self.is_working(r) {
+            return None;
+        }
+        let squash = |p: &str| p.split_whitespace().collect::<Vec<_>>().join(" ");
+        let nth = 1 + session.rounds[ix + 1..].iter().filter(|o| squash(&o.prompt) == squash(&rnd.prompt)).count();
+        let (uuid, words) = (rnd.uuid.clone(), rnd.prompt.clone());
+        let theme = cx.theme().clone();
+        let hover_bg = theme.muted;
+        Some(
+            div()
+                .id(SharedString::from(format!("rewind-{ix}")))
+                .size(px(24.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover_bg))
+                .managed_tooltip(|window, cx| crate::workbench::tip(t("Rewind to before this message"), window, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    swallow_click(window, cx);
+                    this.via_terminal(crate::workbench::TerminalAction::Rewind(uuid.clone(), words.clone(), nth), cx);
+                }))
+                .child(Icon::default().path("icons/undo-2.svg").with_size(px(14.)).text_color(theme.muted_foreground)),
+        )
+    }
+
     fn copy_button(&self, ix: usize, reply: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let key = SharedString::from(format!("copy-{}-{ix}", if reply { "reply" } else { "prompt" }));

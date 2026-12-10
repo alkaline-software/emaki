@@ -733,6 +733,7 @@ impl Workbench {
             return;
         }
         self.cli_layout = cli;
+        self.inputs_due = Some(cli);
         self.agent_view.back = 0;
         self.agent_view.sel = None;
         self.end_scroll_gesture();
@@ -1583,17 +1584,31 @@ impl Workbench {
         // or file is put there first, and that path pasted.
         let remote = self.term_owner().and_then(|r| r.remote_id().map(str::to_string));
         let mut said: Vec<Result<String, Vec<std::path::PathBuf>>> = Vec::new();
+        // What each mark Claude Code makes of the paste stands for, noted
+        // for the composer (`Pty::note_paste`).
+        let mut pieces: Vec<emaki_core::pty::Pasted> = Vec::new();
+        let picture = |p: &std::path::Path| crate::pictures::is_picture(&p.to_string_lossy());
         for entry in item.entries() {
             match entry {
                 ClipboardEntry::Image(img) => match crate::workbench::keep_image(&dir, img.format.mime_type(), &img.bytes) {
-                    Ok(path) if remote.is_some() => said.push(Err(vec![path])),
-                    Ok(path) => said.push(Ok(path.to_string_lossy().to_string())),
+                    Ok(path) => {
+                        pieces.push(emaki_core::pty::Pasted::Picture(path.to_string_lossy().to_string()));
+                        said.push(if remote.is_some() { Err(vec![path]) } else { Ok(path.to_string_lossy().to_string()) });
+                    }
                     Err(e) => self.notice = Some(crate::workbench::Notice::error(e)),
                 },
-                ClipboardEntry::ExternalPaths(paths) if remote.is_some() => said.push(Err(paths.paths().iter().filter(|p| p.is_file()).cloned().collect())),
-                ClipboardEntry::ExternalPaths(paths) => said.push(Ok(path_words(paths.paths()))),
-                ClipboardEntry::String(s) => said.push(Ok(s.text().to_string())),
+                ClipboardEntry::ExternalPaths(paths) => {
+                    pieces.extend(paths.paths().iter().filter(|p| picture(p)).map(|p| emaki_core::pty::Pasted::Picture(p.to_string_lossy().to_string())));
+                    said.push(if remote.is_some() { Err(paths.paths().iter().filter(|p| p.is_file()).cloned().collect()) } else { Ok(path_words(paths.paths())) });
+                }
+                ClipboardEntry::String(s) => {
+                    pieces.push(emaki_core::pty::Pasted::Words(s.text().to_string()));
+                    said.push(Ok(s.text().to_string()));
+                }
             }
+        }
+        if !agent {
+            pieces.clear();
         }
         if said.is_empty() {
             return cx.notify();
@@ -1621,7 +1636,11 @@ impl Workbench {
                     match words {
                         Ok(words) if pty.alive() => {
                             let bytes = pty.paste_bytes(&words);
+                            let before = emaki_core::pty::paste_marks(&pty.text());
                             this.term_send(agent, &pty, &bytes);
+                            if !pieces.is_empty() {
+                                pty.note_paste(before, pieces);
+                            }
                         }
                         Ok(_) => {}
                         Err(e) => this.notice = Some(crate::workbench::Notice::error(tf("could not send the picture: {e}", &[("e", &e)]))),
@@ -1635,8 +1654,12 @@ impl Workbench {
         let said: Vec<String> = said.into_iter().filter_map(Result::ok).collect();
         // A selection in what is being typed is what the paste replaces.
         let words = pty.paste_bytes(&said.join(" "));
+        let before = emaki_core::pty::paste_marks(&pty.text());
         if !self.term_delete_sel(agent, words.clone()) {
             self.term_send(agent, &pty, &words);
+        }
+        if !pieces.is_empty() {
+            pty.note_paste(before, pieces);
         }
         self.view_mut(agent).back = 0;
         self.view_mut(agent).sel = None;
@@ -1999,7 +2022,12 @@ impl Workbench {
         if paths.is_empty() {
             return;
         }
+        let before = emaki_core::pty::paste_marks(&pty.text());
         pty.paste(&format!("{} ", path_words(paths)));
+        let pictures: Vec<emaki_core::pty::Pasted> = paths.iter().filter(|p| crate::pictures::is_picture(&p.to_string_lossy())).map(|p| emaki_core::pty::Pasted::Picture(p.to_string_lossy().to_string())).collect();
+        if agent && !pictures.is_empty() {
+            pty.note_paste(before, pictures);
+        }
         self.view_mut(agent).back = 0;
         self.view_mut(agent).sel = None;
         cx.notify();

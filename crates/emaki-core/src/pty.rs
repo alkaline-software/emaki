@@ -106,6 +106,33 @@ pub struct Pty {
     /// (`ANNOUNCE`), 0 until it has: a Claude Code there started over
     /// `ssh -tt`, whose registry record carries that pid, not this one.
     announced: std::sync::atomic::AtomicI32,
+    /// What Claude Code's marks for a paste stand for ("Image #3", a
+    /// picture's file here; "Pasted text #2", the words), for every paste
+    /// noted (`note_paste`): its prompt shows the mark and never again
+    /// what was pasted.
+    noted: Mutex<std::collections::HashMap<String, String>>,
+}
+
+/// What one paste held, for `Pty::note_paste`: a picture by its file
+/// here (pasted as its path, here or on another computer), or words.
+#[derive(Debug, Clone)]
+pub enum Pasted {
+    Picture(String),
+    Words(String),
+}
+
+static PASTE_MARK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\[(Image #(\d+)|Pasted text #(\d+))[^\]]*\]").unwrap());
+
+/// The marks Claude Code shows for pastes in `text` ("Image #3",
+/// "Pasted text #2"), each with its number.
+pub fn paste_marks(text: &str) -> Vec<(String, u32)> {
+    PASTE_MARK
+        .captures_iter(text)
+        .filter_map(|c| {
+            let n = c.get(2).or(c.get(3))?.as_str().parse().ok()?;
+            Some((c[1].to_string(), n))
+        })
+        .collect()
 }
 
 /// What a script started on another computer prints before it becomes
@@ -330,6 +357,7 @@ impl Pty {
             last_output: Mutex::new(Instant::now()),
             copied: Mutex::new(None),
             announced: std::sync::atomic::AtomicI32::new(0),
+            noted: Mutex::new(std::collections::HashMap::new()),
         });
         held(&LIVE).push(Arc::clone(&pty));
         let log = std::env::var_os("EMAKI_PTY_LOG").and_then(|p| std::fs::File::create(p).ok());
@@ -451,6 +479,70 @@ impl Pty {
     /// them stay new lines and send nothing.
     pub fn paste(&self, text: &str) {
         self.write(&self.paste_bytes(text));
+    }
+
+    /// Notes what the marks a paste brings stand for, once Claude Code
+    /// has drawn them: `before` is `paste_marks` of the screen before the
+    /// paste. Pictures become "Image #n" in their order, and words long
+    /// enough to fold become "Pasted text #n". Looked at on a thread of
+    /// its own, for as long as Claude Code takes to fold a long paste.
+    pub fn note_paste(self: &Arc<Self>, before: Vec<(String, u32)>, pasted: Vec<Pasted>) {
+        let pty = Arc::clone(self);
+        std::thread::spawn(move || {
+            let pictures: Vec<String> = pasted.iter().filter_map(|p| if let Pasted::Picture(f) = p { Some(f.clone()) } else { None }).collect();
+            let words: Option<String> = pasted.iter().rev().find_map(|p| if let Pasted::Words(w) = p { Some(w.clone()) } else { None });
+            let started = Instant::now();
+            while started.elapsed() < std::time::Duration::from_secs(3) && pty.alive() {
+                std::thread::sleep(std::time::Duration::from_millis(60));
+                let mut new: Vec<(String, u32)> = paste_marks(&pty.text()).into_iter().filter(|m| !before.contains(m)).collect();
+                new.sort_by_key(|m| m.1);
+                new.dedup();
+                let images: Vec<&(String, u32)> = new.iter().filter(|m| m.0.starts_with("Image")).collect();
+                let text = new.iter().find(|m| m.0.starts_with("Pasted text"));
+                let mut noted = held(&pty.noted);
+                for (mark, file) in images.iter().zip(&pictures) {
+                    noted.insert(mark.0.clone(), file.clone());
+                }
+                if let (Some(mark), Some(w)) = (text, &words) {
+                    noted.insert(mark.0.clone(), w.clone());
+                }
+                if images.len() >= pictures.len() && (words.is_none() || text.is_some()) {
+                    return;
+                }
+            }
+        });
+    }
+
+    /// What is typed in the prompt with each mark of a noted paste put
+    /// back: words in their place, pictures taken out (with the space
+    /// after the mark) and given by their files here. A mark nothing was
+    /// noted for stays as Claude Code wrote it.
+    pub fn unfold(&self, text: &str) -> (String, Vec<String>) {
+        let noted = held(&self.noted).clone();
+        let mut out = String::new();
+        let mut pictures = Vec::new();
+        let mut at = 0;
+        for c in PASTE_MARK.captures_iter(text) {
+            let whole = c.get(0).unwrap();
+            let Some(stands) = noted.get(&c[1]) else { continue };
+            out.push_str(&text[at..whole.start()]);
+            at = whole.end();
+            if c[1].starts_with("Image") {
+                pictures.push(stands.clone());
+                if text[at..].starts_with(' ') {
+                    at += 1;
+                }
+            } else {
+                out.push_str(stands);
+            }
+        }
+        out.push_str(&text[at..]);
+        (out, pictures)
+    }
+
+    /// What a paste's mark stands for, when it was noted.
+    pub fn noted(&self, mark: &str) -> Option<String> {
+        held(&self.noted).get(mark).cloned()
     }
 
     /// What `paste` sends for these words.

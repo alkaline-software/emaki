@@ -73,6 +73,7 @@ EMAKI_GO="x;term:shell;termfocus;panes;winw:970;panes" EMAKI_OPEN=<id> ./target/
 EMAKI_GO=gitlicense EMAKI_OPEN=<id> ./target/debug/Emaki  # the Files panel's strip as a Mac with the Xcode license not agreed to has it (the panel must be open: `files_open` in ui.json)
 EMAKI_GO=shells EMAKI_OPEN=<id> ./target/debug/Emaki  # open the card of commands running in the background; agents is the subagents' card
 EMAKI_GO=menu EMAKI_OPEN=<id> ./target/debug/Emaki  # the session's right-click menu; renaming shows the rename field, name:<words> names it
+EMAKI_GO="x;rewind:3;x;x;dialogkey:1;x;rounds;composercaret" EMAKI_OPEN=<id> ./target/debug/Emaki  # the rewind button of round 3 (from 0), a key sent to the question's dialog as a click on a choice sends it, the rounds the conversation has; `scripts/dev-app.sh --stderr <file>` keeps what the copy prints
 EMAKI_GO=dialog:2 EMAKI_OPEN=<id> ./target/debug/Emaki  # press that in the terminal's dialog (a digit, or tab); answer:<words> types an answer, goto:<n> goes to that tab
 EMAKI_KEYS=down,down,tab EMAKI_TYPE=/mod ./target/debug/Emaki  # press the slash list's keys (up, down, tab, esc)
 EMAKI_KEYS=rename,up,caret EMAKI_OPEN=<id> ./target/debug/Emaki  # open the rename field on that session, press keys in it, print where the caret is

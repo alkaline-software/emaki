@@ -532,6 +532,8 @@ impl Workbench {
         let mut pills: Vec<AnyElement> = self.show_pill(left_behind, cx).into_iter().collect();
         let said = if approval {
             d.body.last().cloned()
+        } else if emaki_core::driver::is_rewind_dialog(d) {
+            Some(t("Rewind to before this message").to_string())
         } else if plan {
             Some(tf("{agent} has a plan", &[("agent", &r.agent.speaker())]))
         } else if review {

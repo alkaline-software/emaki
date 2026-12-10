@@ -514,6 +514,8 @@ pub struct DialogOption {
 /// the number is what a click in the window sends. None when the foot
 /// of the screen is the prompt, not a dialog.
 pub fn dialog_on_screen(text: &str) -> Option<Dialog> {
+    // A picker's own rule (the rewind's, 2.1.341) is a bar of "▔" over it.
+    let is_rule = |l: &str| is_rule(l) || is_bar(l);
     // The colors are read for one thing, the tab that is showing.
     let styled: Vec<&str> = text.lines().collect();
     let plain: Vec<String> = styled.iter().map(|l| strip_sgr(l)).collect();
@@ -598,7 +600,7 @@ pub fn dialog_on_screen(text: &str) -> Option<Dialog> {
             _ => l,
         };
         let t = l.trim();
-        if t.is_empty() || is_rule(l) || t.chars().all(|c| c == '╌') || t.contains("Esc to ") {
+        if t.is_empty() || is_rule(l) || t.chars().all(|c| c == '╌') || t.contains("Esc to ") || t.contains("esc to ") {
             continue;
         }
         if d.options.is_empty() && d.body.is_empty() && (t.contains('☐') || t.contains('☒')) {
@@ -647,6 +649,68 @@ pub fn dialog_on_screen(text: &str) -> Option<Dialog> {
         }
     }
     (!d.options.is_empty() && !d.body.is_empty()).then_some(d)
+}
+
+/// What Claude Code's rewind shows on a terminal session's screen
+/// (`/rewind`, or Escape twice; 2.1.341), under a bar of "▔" headed
+/// "Rewind".
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RewindScreen {
+    /// The messages since the last compaction, oldest first, each as its
+    /// line in the list (cut short with "…"), and the one the pointer is
+    /// on; none when it is on "(current)", the list's end.
+    List { entries: Vec<String>, at: Option<usize> },
+    /// How to rewind to one, after it was chosen: the message as the
+    /// screen quotes it. The choices are a dialog (`dialog_on_screen`).
+    Confirm { message: String },
+}
+
+/// The rewind on the screen, if it is there. In the list each message
+/// has a line under it saying what it changed in the code ("No code
+/// changes"), and the list scrolls, so the messages are told by where
+/// they stand from the line the pointer is on, or from "(current)".
+pub fn rewind_on_screen(text: &str) -> Option<RewindScreen> {
+    let lines: Vec<String> = text.lines().map(|l| strip_sgr(l).trim().to_string()).collect();
+    let head = lines.iter().rposition(|l| l == "Rewind")?;
+    let rest: Vec<&str> = lines[head + 1..].iter().map(String::as_str).filter(|l| !l.is_empty()).collect();
+    let (intro, rest) = rest.split_first()?;
+    if intro.starts_with("Restore to the point before") {
+        let quoted: Vec<&str> = rest.iter().take_while(|l| l.starts_with('│')).map(|l| l.trim_start_matches('│').trim()).collect();
+        // Its last line says how long ago it was sent: "(20s ago)".
+        let words = match quoted.split_last() {
+            Some((last, before)) if last.starts_with('(') && last.ends_with(" ago)") => before,
+            _ => &quoted[..],
+        };
+        let message = words.join(" ");
+        return (!message.is_empty()).then_some(RewindScreen::Confirm { message });
+    }
+    if !intro.starts_with("Restore the code") {
+        return None;
+    }
+    let items: Vec<(&str, bool)> = rest.iter().take_while(|l| !l.contains("to navigate")).map(|l| (l.trim_start_matches('❯').trim(), l.starts_with('❯'))).collect();
+    let current = items.iter().position(|(t, _)| *t == "(current)");
+    let anchor = items.iter().position(|(t, on)| *on && *t != "(current)").or(current)?;
+    let entries: Vec<(&str, bool)> = items.iter().enumerate().filter(|(i, _)| Some(*i) != current && i % 2 == anchor % 2).map(|(_, it)| *it).collect();
+    let at = entries.iter().position(|(_, on)| *on);
+    Some(RewindScreen::List { entries: entries.into_iter().map(|(t, _)| t.to_string()).collect(), at })
+}
+
+/// Whether a dialog is the rewind's question (`RewindScreen::Confirm`):
+/// headed "Rewind", then the line naming the point it goes back to.
+pub fn is_rewind_dialog(d: &Dialog) -> bool {
+    d.body.first().is_some_and(|l| l == "Rewind") && d.body.get(1).is_some_and(|l| l.starts_with("Restore to the point"))
+}
+
+/// Whether a line of the rewind (an entry of its list, or the message
+/// its confirmation quotes) is this prompt: the same words, spaces aside,
+/// or their start where the line is cut short.
+pub fn rewind_names(line: &str, prompt: &str) -> bool {
+    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (line, prompt) = (squash(line), squash(prompt));
+    match line.strip_suffix('…') {
+        Some(start) => !start.trim().is_empty() && prompt.starts_with(start.trim_end()),
+        None => !line.is_empty() && line == prompt,
+    }
 }
 
 /// The file a plan's dialog names as the plan, as the screen has it
@@ -760,6 +824,12 @@ pub fn suggestion_on_screen(text: &str) -> Option<String> {
 /// is a line that begins and ends as one and is mostly one, not a line
 /// of nothing else: read that way, a renamed session had no prompt, and
 /// a message typed for it waited for one that was already there.
+/// The bar a picker is drawn under, a row of "▔".
+fn is_bar(line: &str) -> bool {
+    let l = line.trim();
+    !l.is_empty() && l.chars().all(|c| c == '▔') && l.chars().count() >= 10
+}
+
 fn is_rule(line: &str) -> bool {
     let l = line.trim();
     l.starts_with("───") && l.ends_with('─') && l.chars().filter(|c| *c == '─').count() >= 10
@@ -794,6 +864,55 @@ pub fn prompt_words(text: &str) -> Option<String> {
     }).collect();
     Some(typed.trim_matches(|c: char| c.is_whitespace() || c == '\u{a0}').to_string())
 }
+
+/// What is typed in Claude Code's prompt as it was typed, line breaks
+/// and all, and whether the prompt is in its shell mode ("!"). The input
+/// box wraps a long line at a word, and the screen keeps no mark of where
+/// it did: a row ends where a line was broken when the next row's first
+/// word would have fit on it, and was wrapped when it would not.
+pub fn prompt_text(text: &str) -> Option<(String, bool)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let plain: Vec<String> = lines.iter().map(|l| strip_sgr(l)).collect();
+    let below = (0..plain.len()).rev().find(|i| is_rule(&plain[*i]))?;
+    let above = (0..below).rev().find(|i| is_rule(&plain[*i]))?;
+    let first = plain.get(above + 1)?.trim_start();
+    if below - above < 2 || !first.starts_with(['❯', '!']) {
+        return None;
+    }
+    let shell = first.starts_with('!');
+    // The rows' room: the box's width less the mark and the space after it.
+    let room = plain[above].trim_end().chars().count().saturating_sub(PROMPT_INSET);
+    let rows: Vec<String> = lines[above + 1..below]
+        .iter()
+        .map(|l| {
+            let lit = dim_text(l).1;
+            let lit: String = lit.chars().skip(2).collect();
+            lit.trim_end_matches(|c: char| c.is_whitespace() || c == '\u{a0}').to_string()
+        })
+        .collect();
+    let mut out = String::new();
+    for (ix, row) in rows.iter().enumerate() {
+        if ix > 0 {
+            let prev = rows[ix - 1].chars().count();
+            let word = row.split(' ').next().unwrap_or("").chars().count();
+            let last = rows[ix - 1].rsplit(' ').next().unwrap_or("").chars().count();
+            if prev >= room && last + word > room {
+                // A word longer than a row, cut at its edge.
+            } else if !row.is_empty() && !rows[ix - 1].is_empty() && prev + 1 + word > room {
+                out.push(' ');
+            } else {
+                out.push('\n');
+            }
+        }
+        out.push_str(row);
+    }
+    Some((out.trim_end().to_string(), shell))
+}
+
+/// How many columns of the input box's width a row of what is typed does
+/// not get (`prompt_text`): the mark and its space, and two at the right
+/// (2.1.341, a box of 96 holds rows of 92).
+const PROMPT_INSET: usize = 4;
 
 /// What keeps a message from Claude Code's prompt while the terminal
 /// has registered and stands still.
