@@ -1,9 +1,11 @@
 //! The files of a folder, for "@" in the composer: what Claude Code's own
 //! prompt offers when "@" is typed, a path under the working directory.
 //! The list is git's when the folder is in a repository (tracked files and
-//! untracked ones git does not ignore), else a walk that leaves out hidden
-//! folders and the usual build output. Folders are listed too, with a
-//! trailing slash, as the terminal lists them.
+//! untracked ones git does not ignore), else a walk, nearest first, that
+//! names hidden folders without going into them and leaves out the usual
+//! build output. Folders are listed too, with a trailing slash, as the
+//! terminal lists them; one listed but not gone into is read when a path
+//! typed names it (`unread_folder`, `folder`).
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -107,32 +109,112 @@ fn walk_there(folder: &str) -> Vec<String> {
     let Some((id, path)) = crate::remote::split(folder) else { return Vec::new() };
     let Some(d) = crate::remote::find(id) else { return Vec::new() };
     let skip: String = SKIPPED.iter().map(|n| format!(" -o -name {n}")).collect();
-    let script = format!("cd {} || exit 1; find . \\( -name '.*' ! -name .{skip} \\) -prune -o -type f -print 2>/dev/null | head -n {MAX_FILES}", crate::remote::sh_quote(path));
+    // A hidden folder is named and not gone into, as a walk here does.
+    let script = format!(
+        "cd {} || exit 1; find . \\( -name .git{skip} \\) -prune -o \\( -name '.*' ! -name . -type d \\) -prune -exec printf '%s/\\n' {{}} + -o -type d ! -name . -exec printf '%s/\\n' {{}} + -o -type f -print 2>/dev/null | head -n {MAX_FILES}",
+        crate::remote::sh_quote(path)
+    );
     let Ok(out) = crate::remote::run(&d, &script, std::time::Duration::from_secs(30)) else { return Vec::new() };
     out.lines().filter_map(|l| l.strip_prefix("./")).map(str::to_string).collect()
 }
 
+/// The folders macOS asks the person about before an app reads them
+/// (Desktop, Documents, Downloads, the media folders, Library and the
+/// drives), when they are under the folder walked. Elsewhere, none.
+fn guarded(root: &Path) -> Vec<PathBuf> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    let home = dirs::home_dir().unwrap_or_default();
+    let mut all: Vec<PathBuf> = ["Desktop", "Documents", "Downloads", "Pictures", "Movies", "Music", "Library"].iter().map(|n| home.join(n)).collect();
+    all.push(PathBuf::from("/Volumes"));
+    all.retain(|p| p.starts_with(root) && p != root);
+    all
+}
+
+/// The folder, nearest first, so a tree larger than the cap (a home
+/// folder) is cut deep rather than at its top. A hidden folder is named,
+/// with its slash, and not gone into, and so is one macOS guards
+/// (`guarded`): a walk of the home folder that went into Documents or
+/// Photos would have macOS ask the person about each, for a list nobody
+/// asked to see. Build output and `.git` are left out. No link is
+/// followed.
 fn walk(root: &Path) -> Vec<String> {
+    let guarded = guarded(root);
     let mut out = Vec::new();
-    let mut stack: Vec<PathBuf> = vec![root.to_path_buf()];
-    while let Some(dir) = stack.pop() {
+    let mut queue: std::collections::VecDeque<PathBuf> = [root.to_path_buf()].into();
+    while let Some(dir) = queue.pop_front() {
         let Ok(read) = std::fs::read_dir(&dir) else { continue };
         for entry in read.flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             let Ok(kind) = entry.file_type() else { continue };
+            let Ok(rel) = entry.path().strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")) else { continue };
             if kind.is_dir() {
-                if !name.starts_with('.') && !SKIPPED.contains(&name.as_str()) {
-                    stack.push(entry.path());
+                if name == ".git" || SKIPPED.contains(&name.as_str()) {
+                    continue;
                 }
-            } else if let Ok(rel) = entry.path().strip_prefix(root) {
-                out.push(rel.to_string_lossy().replace('\\', "/"));
-                if out.len() >= MAX_FILES {
-                    return out;
+                out.push(format!("{rel}/"));
+                if !name.starts_with('.') && !guarded.contains(&entry.path()) {
+                    queue.push_back(entry.path());
                 }
+            } else {
+                out.push(rel);
+            }
+            if out.len() >= MAX_FILES {
+                return out;
             }
         }
     }
     out
+}
+
+/// A folder of the list that a path typed after "@" goes into and that
+/// was not read (a hidden folder, one macOS guards, or one past the cap),
+/// now that the person asks for it: its path, with
+/// its slash, to be read by `folder` and added with `with`.
+pub fn unread_folder(entries: &[Entry], typed: &str) -> Option<String> {
+    let needle = typed.trim_start_matches("./");
+    let dir = &needle[..needle.rfind('/')? + 1];
+    let listed = entries.iter().any(|e| e.path == dir);
+    (listed && !entries.iter().any(|e| e.path.len() > dir.len() && e.path.starts_with(dir))).then(|| dir.to_string())
+}
+
+/// What one folder of the list holds, its folders with their slash, as
+/// paths from `cwd`. Nothing for a folder that is a link out of `cwd`.
+pub fn folder(cwd: &str, dir: &str) -> Vec<String> {
+    let dir = dir.trim_end_matches('/');
+    if dir.is_empty() || dir.split('/').any(|c| c == ".." || c.is_empty()) {
+        return Vec::new();
+    }
+    let named = |name: &str, is_dir: bool| format!("{dir}/{name}{}", if is_dir { "/" } else { "" });
+    if let Some((id, path)) = crate::remote::split(cwd) {
+        let Some(d) = crate::remote::find(id) else { return Vec::new() };
+        let script = format!("cd {} || exit 1; ls -Ap", crate::remote::sh_quote(&format!("{}/{dir}", path.trim_end_matches('/'))));
+        let Ok(out) = crate::remote::run(&d, &script, std::time::Duration::from_secs(15)) else { return Vec::new() };
+        return out.lines().filter(|l| !l.is_empty()).map(|l| format!("{dir}/{l}")).collect();
+    }
+    let root = Path::new(cwd);
+    let at = root.join(dir);
+    let (Ok(top), Ok(real)) = (root.canonicalize(), at.canonicalize()) else { return Vec::new() };
+    if !real.starts_with(&top) {
+        return Vec::new();
+    }
+    let Ok(read) = std::fs::read_dir(&at) else { return Vec::new() };
+    read.flatten()
+        .filter_map(|e| {
+            let is_dir = e.file_type().ok()?.is_dir();
+            Some(named(&e.file_name().to_string_lossy(), is_dir))
+        })
+        .take(MAX_FILES)
+        .collect()
+}
+
+/// The list with more paths in it (`folder`'s), each once, in its order.
+pub fn with(entries: &[Entry], more: Vec<String>) -> Vec<Entry> {
+    let had: std::collections::HashSet<&str> = entries.iter().map(|e| e.path.as_str()).collect();
+    let mut add: Vec<String> = more.into_iter().filter(|p| !had.contains(p.as_str())).collect();
+    add.sort_by_key(|p| (!p.ends_with('/'), p.to_lowercase()));
+    entries.iter().cloned().chain(add.into_iter().map(Entry::new)).collect()
 }
 
 /// The entries that answer what is typed after "@", best first, at most
@@ -144,9 +226,12 @@ fn walk(root: &Path) -> Vec<String> {
 pub fn matches<'a>(entries: &'a [Entry], typed: &str, limit: usize) -> Vec<&'a Entry> {
     let needle = typed.trim_start_matches("./").to_lowercase();
     if needle.is_empty() {
-        return entries.iter().filter(|e| e.parent().is_empty()).take(limit).collect();
+        return entries.iter().filter(|e| e.parent().is_empty() && !e.name().starts_with('.')).take(limit).collect();
     }
-    let mut ranked: Vec<(u8, usize, &Entry)> = Vec::new();
+    // A hidden name comes after the rest unless the words typed start one.
+    let dotted = needle.starts_with('.') || needle.contains("/.");
+    let hidden = |e: &Entry| !dotted && (e.path.starts_with('.') || e.path.contains("/."));
+    let mut ranked: Vec<(u8, bool, usize, &Entry)> = Vec::new();
     for e in entries {
         let name = &e.lower[e.lower_name_at..];
         let rank = if needle.ends_with('/') {
@@ -177,11 +262,11 @@ pub fn matches<'a>(entries: &'a [Entry], typed: &str, limit: usize) -> Vec<&'a E
             None
         };
         if let Some(r) = rank {
-            ranked.push((r, e.path.len(), e));
+            ranked.push((r, hidden(e), e.path.len(), e));
         }
     }
-    ranked.sort_by_key(|(r, len, _)| (*r, *len));
-    ranked.into_iter().take(limit).map(|(_, _, e)| e).collect()
+    ranked.sort_by_key(|(r, h, len, _)| (*r, *h, *len));
+    ranked.into_iter().take(limit).map(|(_, _, _, e)| e).collect()
 }
 
 /// Whether `needle`'s characters all appear in `hay`, in order.

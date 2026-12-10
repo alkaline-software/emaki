@@ -371,6 +371,20 @@ pub const WIDE_TAIL_BYTES: u64 = 8 * 1024 * 1024;
 const HEAD_LINES: usize = 40;
 const TAIL_BYTES: u64 = 262_144;
 
+/// The rows of a transcript that start or end something in the
+/// background, by path: how far the file was read, and the rows. A
+/// command or an agent started before the tail runs on all the same:
+/// read from the tail alone, a long turn after it left the session's dot
+/// green while the tray still counted it. The file is read whole once,
+/// then from where it was read to as it grows.
+static BACKGROUND_ROWS: LazyLock<Mutex<HashMap<PathBuf, (u64, Vec<Value>)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+/// What a row that starts or ends a background task holds, one of them
+/// at least (`build::shells_of` reads them).
+static BACKGROUND_MARK: LazyLock<regex::bytes::Regex> = LazyLock::new(|| regex::bytes::Regex::new(r"backgroundTaskId|timeoutMs|resumedAgentId|isAsync|task-notification|KillShell|KillBash|TaskStop").unwrap());
+/// A transcript not written to for longer than this has nothing running
+/// behind it that is worth reading the whole file for.
+const BACKGROUND_FOR: f64 = 2. * 24. * 3600.;
+
 /// Cheap metadata read: a few lines from the front, a slice from the back.
 pub fn peek(path: &Path) -> SessionRef {
     let mut r = SessionRef {
@@ -415,6 +429,25 @@ fn tail_rows(fh: &mut fs::File, size: u64, tail_bytes: u64) -> Vec<Value> {
         pieces.remove(0);
     }
     pieces.into_iter().filter_map(parse_row).collect()
+}
+
+/// `BACKGROUND_ROWS` of a transcript, read on from where it was last
+/// read to its last whole line. A file that got shorter is read again.
+fn background_rows(path: &Path, fh: &mut fs::File, size: u64) -> Option<Vec<Value>> {
+    let (mut from, mut rows) = BACKGROUND_ROWS.lock().ok()?.get(path).cloned().unwrap_or_default();
+    if from > size {
+        (from, rows) = (0, Vec::new());
+    }
+    if from < size {
+        fh.seek(SeekFrom::Start(from)).ok()?;
+        let mut blob = Vec::new();
+        fh.take(size - from).read_to_end(&mut blob).ok()?;
+        let whole = blob.iter().rposition(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0);
+        rows.extend(blob[..whole].split(|b| *b == b'\n').filter(|line| BACKGROUND_MARK.is_match(line)).filter_map(parse_row));
+        from += whole as u64;
+        BACKGROUND_ROWS.lock().ok()?.insert(path.to_path_buf(), (from, rows.clone()));
+    }
+    Some(rows)
 }
 
 fn peek_into(r: &mut SessionRef, st: &fs::Metadata) {
@@ -506,6 +539,12 @@ fn peek_into(r: &mut SessionRef, st: &fs::Metadata) {
         r.title = if r.slug.is_empty() { "Untitled session".into() } else { r.slug.clone() };
     }
     r.state = turn_state(state_rows, &r.cwd);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.);
+    if st.len() > TAIL_BYTES && now - r.mtime < BACKGROUND_FOR {
+        if let Some(rows) = background_rows(&r.path, &mut fh, st.len()) {
+            r.state.background = crate::build::background_started(&rows.iter().collect::<Vec<_>>());
+        }
+    }
     r.blank = whole && !head.iter().any(says_something);
     r.continued_in = tail.iter().rev().find(|row| str_of(row, "type") == "continued-in").map(|row| str_of(row, "continuedInSessionId").to_string()).unwrap_or_default();
 }

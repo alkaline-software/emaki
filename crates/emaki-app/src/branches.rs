@@ -380,13 +380,14 @@ impl Workbench {
             .children(self.undo_pill(cx).filter(|_| on))
             .children(what.filter(|_| on).and_then(|pull| self.sync_pill(pull, cx)));
         let wrap = v_flex().w_full().flex_shrink_0().justify_end().overflow_hidden().child(row);
+        // Off the presence's clock on a box with no id, so the strip's
+        // buttons keep their ids as it comes to rest (`docs/design.md`, A
+        // motion keeps no id).
         Some(match moving {
-            Some((coming, n)) => wrap
-                .with_animation(ElementId::Name(format!("strip-sync-{n}").into()), Animation::new(crate::workbench::FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                    let t = if coming { t } else { 1. - t };
-                    d.h(px((STRIP_H * t).round())).opacity(t)
-                })
-                .into_any_element(),
+            Some((coming, _)) => {
+                let t = Workbench::amount_of(coming, self.progress("strip-sync"));
+                wrap.h(px((STRIP_H * t).round())).opacity(t).child(crate::workbench::next_frame()).into_any_element()
+            }
             None => wrap.into_any_element(),
         })
     }

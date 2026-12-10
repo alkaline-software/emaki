@@ -2973,25 +2973,21 @@ impl Workbench {
 
     /// A panel as it arrives and as it goes: it widens from nothing and
     /// fades in, and put away it narrows and fades out. `anim` is the
-    /// panel's last change and `w` its width. The wrapper is there at
-    /// rest too, under the same name: an animation inside the panel is
-    /// kept by the names above it, and began again when the wrapper went.
-    fn panel_in(name: &str, anim: Option<(bool, bool, std::time::Instant, u32)>, w: Pixels, el: Div) -> AnyElement {
-        let play = anim.filter(|(from, to, at, _)| from != to && at.elapsed() < crate::workbench::PANEL_ANIM).map(|(_, to, _, _)| to);
-        let serial = anim.map(|(_, _, _, n)| n + 1).unwrap_or(0);
-        div()
-            .h_full()
-            .flex_shrink_0()
-            .overflow_hidden()
-            .child(el)
-            .with_animation(ElementId::Name(format!("{name}-{serial}").into()), Animation::new(crate::workbench::PANEL_ANIM).with_easing(ease_out_quint()), move |d, t| match play {
-                Some(comes) => {
-                    let t = if comes { t } else { 1. - t };
-                    d.w((w * t).round()).opacity(t)
-                }
-                None => d,
-            })
-            .into_any_element()
+    /// panel's last change and `w` its width. Drawn off the change's own
+    /// clock on a box with no id: an animation inside the panel is kept by
+    /// the ids above it, and one keyed on the change's number gave every
+    /// element in the panel a new id at each change, so what plays once
+    /// in it played again (`docs/design.md`, A motion keeps no id).
+    fn panel_in(anim: Option<(bool, bool, std::time::Instant, u32)>, w: Pixels, el: Div) -> AnyElement {
+        let play = anim.filter(|(from, to, at, _)| from != to && at.elapsed() < crate::workbench::PANEL_ANIM).map(|(_, to, at, _)| (to, at));
+        let d = div().h_full().flex_shrink_0().overflow_hidden().child(el);
+        match play {
+            Some((comes, at)) => {
+                let t = Workbench::amount_of(comes, crate::workbench::run(at, crate::workbench::PANEL_ANIM).0);
+                d.w((w * t).round()).opacity(t).child(crate::workbench::next_frame()).into_any_element()
+            }
+            None => d.into_any_element(),
+        }
     }
 
     // -- the panel's edge ---------------------------------------------------
@@ -6986,7 +6982,7 @@ impl Workbench {
                 .detach();
             }
         }
-        let born: HashSet<PathBuf> = self.tree.born.keys().cloned().collect();
+        let born: HashMap<PathBuf, std::time::Instant> = self.tree.born.clone();
         let mut ghosts: HashMap<Option<PathBuf>, Vec<Seen>> = HashMap::new();
         for ghost in &self.tree.gone {
             ghosts.entry(ghost.after.clone()).or_default().push(ghost.row.clone());
@@ -7019,12 +7015,12 @@ impl Workbench {
         // with what has just gone from under it after it.
         let put = |list: Div, ghosts: &mut HashMap<Option<PathBuf>, Vec<Seen>>, key: Option<PathBuf>, row: AnyElement| -> Div {
             let row = match &key {
-                Some(path) if born.contains(path) => div()
-                    .overflow_hidden()
-                    .flex_shrink_0()
-                    .child(row)
-                    .with_animation(ElementId::Name(format!("tree-in-{}", path.display()).into()), Animation::new(TREE_ANIM).with_easing(ease_out_quint()), |d, t| d.h(TREE_ROW_H * t).opacity(t))
-                    .into_any_element(),
+                // Off its own clock on a box with no id, so the row keeps its
+                // id as it comes to rest (`docs/design.md`, A motion keeps no id).
+                Some(path) if born.get(path).is_some_and(|at| at.elapsed() < TREE_ANIM) => {
+                    let t = crate::workbench::run(born[path], TREE_ANIM).0;
+                    div().overflow_hidden().flex_shrink_0().h(TREE_ROW_H * t).opacity(t).child(row).child(crate::workbench::next_frame()).into_any_element()
+                }
                 _ => row,
             };
             let list = list.child(row);
@@ -7477,7 +7473,7 @@ impl Workbench {
             }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.file_structure_let_go()))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.file_structure_let_go()));
-        Self::panel_in("panel-files", self.panel_anim, self.panel_w_now(), el)
+        Self::panel_in(self.panel_anim, self.panel_w_now(), el)
     }
 
     fn file_structure_let_go(&mut self) {
@@ -7766,7 +7762,7 @@ impl Workbench {
             .on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
                 this.file_structure_open = !this.file_structure_open;
-                this.file_structure_flip += 1;
+                this.file_structure_flip = Some(std::time::Instant::now());
                 this.save_ui(true);
                 cx.notify();
             }))
@@ -7795,11 +7791,12 @@ impl Workbench {
             });
         // The list opens and folds over a moment, from and to the head.
         let list = div().overflow_hidden().flex_shrink_0().child(div().h(h).child(body));
-        let list = if self.file_structure_flip == 0 {
-            list.h(if open { h } else { px(0.) }).into_any_element()
-        } else {
-            list.with_animation(ElementId::Name(format!("file-structure-{}", self.file_structure_flip).into()), Animation::new(STRUCTURE_FLIP).with_easing(ease_out_quint()), move |d, t| d.h(h * if open { t } else { 1. - t }))
-                .into_any_element()
+        // Off the turn's own clock on the box itself, with no id: keyed on
+        // the turn's number, its headings had new ids at every turn
+        // (`docs/design.md`, A motion keeps no id).
+        let list = match self.file_structure_flip.map(|at| crate::workbench::run(at, STRUCTURE_FLIP)).filter(|(_, runs)| *runs) {
+            Some((t, _)) => list.h(h * Workbench::amount_of(open, t)).child(crate::workbench::next_frame()).into_any_element(),
+            None => list.h(if open { h } else { px(0.) }).into_any_element(),
         };
         Some(v_flex().flex_shrink_0().child(head).child(list).into_any_element())
     }
@@ -9828,9 +9825,15 @@ impl Workbench {
                             .into_any_element()
                     }),
             )
-            // Going, it fades where it is.
+            // Going, it fades where it is, off its own clock on the view
+            // itself: an animation's box there only while it went gave
+            // everything in it a new id as it began to go (`docs/design.md`,
+            // A motion keeps no id).
             .map(|d| match c.closing {
-                Some(_) => d.with_animation("changes-out", Animation::new(CHANGES_OUT), |d, t| d.opacity(1. - t)).into_any_element(),
+                Some(at) => {
+                    let left = 1. - (at.elapsed().as_secs_f32() / CHANGES_OUT.as_secs_f32()).min(1.);
+                    d.opacity(left).when(left > 0., |d| d.child(crate::workbench::next_frame())).into_any_element()
+                }
                 None => d.into_any_element(),
             })
     }
@@ -9864,8 +9867,7 @@ impl Workbench {
         let live = self.file_anim.filter(|(_, at, _)| at.elapsed() < FILE_ANIM);
         let (v, leaving) = self.file_drawn()?;
         let w = self.file_pane_w();
-        let serial = self.file_anim.map(|(_, _, n)| n).unwrap_or(0);
-        let play = live.map(|(opening, _, _)| opening);
+        let play = live.map(|(opening, at, _)| (opening, at));
         Some(
             div()
                 .h_full()
@@ -9874,10 +9876,11 @@ impl Workbench {
                 // A picture a markdown file shows is read through the
                 // pane's pictures, and goes with them.
                 .child(gpui::image_cache(self.file_pictures.clone()).h_full().child(gpui_base::ElementExt::text_selection_region(div().h_full().child(self.file_pane(v, w, leaving, cx)), crate::workbench::SELECT_FILE)))
-                .with_animation(ElementId::Name(format!("file-pane-{serial}").into()), Animation::new(FILE_ANIM).with_easing(ease_out_quint()), move |d, t| match play {
-                    Some(opening) => {
-                        let t = if opening { t } else { 1. - t };
-                        d.w((w * t).round()).opacity(t)
+                // Off the change's own clock with no id, as `panel_in`.
+                .map(|d| match play {
+                    Some((opening, at)) => {
+                        let t = Workbench::amount_of(opening, crate::workbench::run(at, FILE_ANIM).0);
+                        d.w((w * t).round()).opacity(t).child(crate::workbench::next_frame())
                     }
                     None => d,
                 })
@@ -10343,9 +10346,8 @@ impl Workbench {
                         }))
                         .into_any_element()
                 };
-                let serial = self.pdf_side_anim.map(|(_, _, n)| n).unwrap_or(0);
                 // (widens or narrows, comes or goes)
-                let play = side_live.map(|(was, _, _)| (was.is_none(), self.pdf_side.is_some()));
+                let play = side_live.map(|(was, at, _)| (was.is_none(), self.pdf_side.is_some(), at));
                 self.inner_scroller(&self.pdf_side_scroll, crate::workbench::Inner::Held);
                 Some(
                     div()
@@ -10353,10 +10355,11 @@ impl Workbench {
                         .flex_shrink_0()
                         .overflow_hidden()
                         .child(div().relative().h_full().child(div().id("pdf-side").w(px(PDF_SIDE_W)).h_full().border_r_1().border_color(theme.border).bg(theme.muted.opacity(0.25)).overflow_y_scroll().track_scroll(&self.pdf_side_scroll).px(px(6.)).py(px(8.)).child(list)).vertical_scrollbar(&self.pdf_side_scroll))
-                        .with_animation(ElementId::Name(format!("pdf-side-{serial}").into()), Animation::new(FILE_ANIM).with_easing(ease_out_quint()), move |d, t| match play {
-                            Some((wide, comes)) if wide || !comes => {
-                                let t = if comes { t } else { 1. - t };
-                                d.w(px((PDF_SIDE_W * t).round())).opacity(t)
+                        // Off the change's own clock with no id, as `panel_in`.
+                        .map(|d| match play {
+                            Some((wide, comes, at)) if wide || !comes => {
+                                let t = Workbench::amount_of(comes, crate::workbench::run(at, FILE_ANIM).0);
+                                d.w(px((PDF_SIDE_W * t).round())).opacity(t).child(crate::workbench::next_frame())
                             }
                             _ => d,
                         }),
@@ -10425,13 +10428,14 @@ impl Workbench {
                 .child(tool("file-find-next", Icon::new(IconName::ChevronDown), t("Next (↩)"), n > 0).on_click(cx.listener(move |this, _, _, cx| if text_find { this.text_find_step(1, cx) } else { this.pdf_find_step(1, cx) })))
                 .child(tool("file-find-close", Icon::new(IconName::Close), t("Close (esc)"), true).on_click(cx.listener(move |this, _, window, cx| if text_find { this.text_find_close(window, cx) } else { this.pdf_find_close(window, cx) })));
             let shell = div().w_full().flex_shrink_0().overflow_hidden().child(div().w_full().flex_shrink_0().px(px(8.)).pt(px(6.)).pb(px(4.)).child(card));
+            // Off the presence's clock on a box with no id, so its field and
+            // buttons keep their ids as it comes to rest (`docs/design.md`,
+            // A motion keeps no id).
             match moving {
-                Some((coming, serial)) => shell
-                    .with_animation(ElementId::Name(format!("file-find-{serial}").into()), Animation::new(crate::workbench::FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                        let k = if coming { t } else { 1. - t };
-                        d.max_h(px(FIND_CARD_H * k)).opacity(k)
-                    })
-                    .into_any_element(),
+                Some((coming, _)) => {
+                    let k = Workbench::amount_of(coming, self.progress("file-find"));
+                    shell.max_h(px(FIND_CARD_H * k)).opacity(k).child(crate::workbench::next_frame()).into_any_element()
+                }
                 None => shell.into_any_element(),
             }
         });
@@ -10982,7 +10986,7 @@ impl Workbench {
                 });
             let at = div().absolute().right_0().top_0().bottom_0().flex().items_center().child(update);
             match moving {
-                Some((coming, n)) => at.with_animation(ElementId::Name(format!("overview-update-{h}-{n}").into()), Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()), move |d, t| d.opacity(if coming { t } else { 1. - t })).into_any_element(),
+                Some((coming, _)) => at.opacity(Workbench::amount_of(coming, self.progress(&format!("overview-update-{h}")))).child(crate::workbench::next_frame()).into_any_element(),
                 None => at.into_any_element(),
             }
         });
@@ -11680,7 +11684,7 @@ impl Workbench {
             // a click on its nth heading in a file as it reads.
             "filehead:fold" => {
                 self.file_structure_open = !self.file_structure_open;
-                self.file_structure_flip += 1;
+                self.file_structure_flip = Some(std::time::Instant::now());
             }
             t if t.starts_with("filehead:") => {
                 if let Ok(ix) = t["filehead:".len()..].parse::<usize>() {

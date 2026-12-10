@@ -1249,8 +1249,11 @@ impl Workbench {
             // run of calls flashed the accent as the run opened or shut.
             let (off_border, off_bg, off_ink) = (theme.border, theme.transparent, theme.muted_foreground);
             let (on_border, on_bg, on_ink) = (theme.primary.opacity(0.6), theme.primary.opacity(0.14), theme.primary);
-            let anim: SharedString = format!("explain-{ix}-{jx}-{}", if ex_open { "on" } else { "off" }).into();
-            let flipped = self.explain_flip.as_ref().is_some_and(|(id, at)| *id == call.id && at.elapsed() < EXPLAIN_FLIP);
+            // The flip off its own clock on the button itself: an
+            // animation's box around it until the flip was over gave the
+            // button a new id as it went, its press and tooltip with it
+            // (`docs/design.md`, A motion keeps no id).
+            let flipped = self.explain_flip.as_ref().filter(|(id, at)| *id == call.id && at.elapsed() < EXPLAIN_FLIP).map(|(_, at)| *at);
             let button = h_flex()
                 .id(SharedString::from(format!("explain-{ix}-{jx}")))
                 .flex_shrink_0()
@@ -1268,13 +1271,9 @@ impl Workbench {
                     this.toggle_explain(&id, &cname, &input, has_text, cx);
                 }))
                 .child(if ex_open && explaining && !has_text { t("Explaining…") } else { t("Explain") });
-            if flipped {
-                button
-                    .with_animation(ElementId::Name(anim), Animation::new(EXPLAIN_FLIP).with_easing(ease_out_quint()), move |d, t| {
-                        let t = if ex_open { t } else { 1. - t };
-                        d.border_color(mix(off_border, on_border, t)).bg(mix(off_bg, on_bg, t)).text_color(mix(off_ink, on_ink, t))
-                    })
-                    .into_any_element()
+            if let Some(at) = flipped {
+                let t = Workbench::amount_of(ex_open, crate::workbench::run(at, EXPLAIN_FLIP).0);
+                button.border_color(mix(off_border, on_border, t)).bg(mix(off_bg, on_bg, t)).text_color(mix(off_ink, on_ink, t)).child(crate::workbench::next_frame()).into_any_element()
             } else if ex_open {
                 button.border_color(on_border).bg(on_bg).text_color(on_ink).into_any_element()
             } else {

@@ -648,8 +648,14 @@ pub fn turn_state(rows: &[Value], cwd: &str) -> TurnState {
         decided = true;
     }
     let all: Vec<&Value> = rows.iter().collect();
-    state.background = shells_of(&all).into_iter().filter(|sh| sh.ended.is_empty()).map(|sh| sh.started).collect();
+    state.background = background_started(&all);
     state
+}
+
+/// When each command, monitor or agent still running in the background
+/// was started, from rows that hold its start and whatever ended it.
+pub fn background_started(rows: &[&Value]) -> Vec<String> {
+    shells_of(rows).into_iter().filter(|sh| sh.ended.is_empty()).map(|sh| sh.started).collect()
 }
 
 fn request_id(row: &Value) -> String {
@@ -950,14 +956,20 @@ pub struct BuildInput<'a> {
 /// under it and is not one of these.
 ///
 /// What tells it is any row of the conversation written after it that is
-/// not its own: the next prompt beside it under the same parent, the
-/// `isMeta` row a local command writes first with the next prompt under
-/// that, or a compaction's boundary, which starts a chain of its own.
+/// not its own: the next prompt beside it under the same parent, or (from
+/// 2.1.341) under its own last attachment, the `isMeta` row a local
+/// command writes first with the next prompt under that, or a
+/// compaction's boundary, which starts a chain of its own. A prompt the
+/// person typed under it is the next one, never the agent beginning; one
+/// drained from the queue (`promptSource: "queued"`) hangs under the one
+/// before it in the same turn and is the agent going on, as are the rows
+/// a command or a compaction writes, which carry no `promptSource`.
 /// Only the last prompt of the file, with nothing after it, cannot be
 /// told from one just sent; the window looks after that one.
 fn taken_back(rows: &[Value]) -> HashSet<&str> {
     let prompt = |r: &Value| str_of(r, "type") == "user" && !bool_of(r, "isSidechain") && !bool_of(r, "isMeta") && !blocks(r).iter().any(|x| block_type(x) == "tool_result");
     let with_prompt = |r: &Value| str_of(r, "type") == "attachment" || str_of(r, "type") == "user" && bool_of(r, "isMeta");
+    let next_prompt = |r: &Value| prompt(r) && !machine_authored(r) && !matches!(str_of(r, "promptSource"), "" | "queued");
     // A row of the conversation, linked into its chain: a compaction's
     // boundary by `logicalParentUuid`, every other row by its parent.
     let talk = |r: &Value| matches!(str_of(r, "type"), "user" | "assistant" | "system") && !bool_of(r, "isSidechain") && !(str_of(r, "parentUuid").is_empty() && str_of(r, "logicalParentUuid").is_empty());
@@ -974,6 +986,9 @@ fn taken_back(rows: &[Value]) -> HashSet<&str> {
         let mut begun = false;
         'walk: while let Some(uuid) = todo.pop() {
             for row in under.get(uuid).into_iter().flatten() {
+                if next_prompt(row) {
+                    continue;
+                }
                 if !with_prompt(row) {
                     begun = true;
                     break 'walk;

@@ -9,6 +9,9 @@
 use emaki_core::remote::Account;
 use super::*;
 
+/// How long the settings take to fade into a new language.
+const LANG_FADE: Duration = Duration::from_millis(240);
+
 /// The window's size when it opens, and the least it is dragged to.
 /// Every section fits the first unscrolled. It is never narrower than
 /// it opens: the rows are laid out for that width (the controls'
@@ -544,8 +547,12 @@ impl Workbench {
                 h_flex()
                     .size_full()
                     .items_stretch()
-                    // A new language is faded into, rail and page alike.
-                    .with_animation(ElementId::NamedInteger("settings-lang".into(), self.lang_serial as u64), Animation::new(Duration::from_millis(240)).with_easing(ease_out_quint()), |d, t| d.opacity(t))
+                    // A new language is faded into, rail and page alike, off
+                    // the change's own clock: an animation keyed on it gave
+                    // every element of the settings a new id, and each
+                    // page's own coming played again under the fade
+                    // (`docs/design.md`, A motion keeps no id).
+                    .when_some(self.lang_at.map(|at| crate::workbench::run(at, LANG_FADE)).filter(|(_, runs)| *runs), |d, (t, _)| d.opacity(t).child(crate::workbench::next_frame()))
                     .child(self.settings_rail(cx))
                     .child(
                         v_flex()
@@ -984,11 +991,10 @@ impl Workbench {
         // moment. Small and in the very corner, it stands over the
         // sample's line: lower, it met the monospace sample's end.
         let clear_key = format!("font-clear-{slot:?}");
-        let moving = self.presence(&clear_key, !none, cx);
+        let moving = self.amount(&clear_key, !none, cx);
         let clear = (!none || moving.is_some()).then(|| {
             let over = if theme.mode.is_dark() { theme.foreground.opacity(0.12) } else { theme.muted };
             let ink = theme.foreground;
-            let fade_in = moving.is_none_or(|(on, _)| on);
             div()
                 .id(SharedString::from(format!("{clear_key}-x")))
                 .absolute()
@@ -1012,7 +1018,10 @@ impl Workbench {
                     }
                 }))
                 .child(Icon::default().path("icons/close.svg").with_size(px(10.)))
-                .with_animation(ElementId::Name(format!("{clear_key}-{}", moving.map(|(_, n)| n).unwrap_or(0)).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| d.opacity(if moving.is_none() { 1. } else if fade_in { t } else { 1. - t }))
+                // Off the presence's clock on the button itself: an id
+                // with the change's number gave it a new one as it came to
+                // rest (`docs/design.md`, A motion keeps no id).
+                .when_some(moving, |d, k| d.opacity(k).child(crate::workbench::next_frame()))
         });
         let tile = if tall {
             let (primary, edge) = (theme.primary, theme.border);
@@ -1508,7 +1517,7 @@ impl Workbench {
             .managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx))
             .child(Icon::default().path("icons/rotate.svg").with_size(px(14.)).text_color(theme.muted_foreground));
         Some(match moving {
-            Some((coming, n)) => button.with_animation(ElementId::Name(format!("{id}-{n}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| d.opacity(if coming { t } else { 1. - t })).into_any_element(),
+            Some((coming, _)) => button.opacity(Self::amount_of(coming, self.progress(&id))).child(crate::workbench::next_frame()).into_any_element(),
             None => button.into_any_element(),
         })
     }
@@ -1928,7 +1937,10 @@ impl Workbench {
             .justify_center()
             .when(ready, |d| d.on_click(cx.listener(|this, _, _, cx| this.remote_add(cx))));
         let pill = match moving {
-            Some((coming, n)) => pill.with_animation(ElementId::NamedInteger("remote-connect-fade".into(), n as u64), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| d.opacity(if coming { 0.4 + 0.6 * t } else { 1. - 0.6 * t })).into_any_element(),
+            Some((coming, _)) => {
+                let t = self.progress("remote-connect");
+                pill.opacity(if coming { 0.4 + 0.6 * t } else { 1. - 0.6 * t }).child(crate::workbench::next_frame()).into_any_element()
+            }
             None => pill.into_any_element(),
         };
         let words = self.remote_said.filter(|at| at.elapsed() < REMOTE_SAID_FOR && !adding).map(|_| {
@@ -1957,6 +1969,10 @@ impl Workbench {
         let mut list: Vec<(emaki_core::remote::Remote, Option<bool>)> = emaki_core::remote::remotes().into_iter().map(|d| (d, None)).collect();
         let born = self.remote_born.clone().filter(|(_, at)| at.elapsed() < FOLD_ANIM).map(|(id, _)| id);
         let leaving = self.remote_leaving.clone().filter(|(_, _, at)| at.elapsed() < FOLD_ANIM);
+        // How far in a computer coming or going stands, off its own clock,
+        // drawn on its row with no id (`docs/design.md`, A motion keeps no id).
+        let (born_at, leaving_at) = (self.remote_born.as_ref().map(|(_, at)| *at), self.remote_leaving.as_ref().map(|(_, _, at)| *at));
+        let amount = move |coming: bool| Self::amount_of(coming, if coming { born_at } else { leaving_at }.map(|at| crate::workbench::run(at, FOLD_ANIM).0).unwrap_or(1.));
         let alone = list.len() <= 1;
         if let Some((ix, d, _)) = &leaving {
             list.insert((*ix).min(list.len()), (d.clone(), Some(false)));
@@ -2030,13 +2046,10 @@ impl Workbench {
                     .children(signs[i].then(|| self.sign_strip(d, last, &theme, cx)));
                 let tall = heights[i];
                 match motion.filter(|_| !whole) {
-                    Some(coming) => row
-                        .overflow_hidden()
-                        .with_animation(ElementId::Name(format!("remote-row-{}-{coming}", d.id).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |r, t| {
-                            let k = if coming { t } else { 1. - t };
-                            r.h(px(tall * k)).opacity(k)
-                        })
-                        .into_any_element(),
+                    Some(coming) => {
+                        let k = amount(coming);
+                        row.overflow_hidden().h(px(tall * k)).opacity(k).child(crate::workbench::next_frame()).into_any_element()
+                    }
                     None => row.into_any_element(),
                 }
             })
@@ -2079,13 +2092,8 @@ impl Workbench {
             // height (docs/window.md, Motion).
             Some(coming) => {
                 let total = GROUP_GAP + 26. + shown + 2.;
-                group
-                    .overflow_hidden()
-                    .with_animation(ElementId::Name(format!("saved-group-{coming}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |g, t| {
-                        let k = if coming { t } else { 1. - t };
-                        g.h(px(total * k)).pt(px(GROUP_GAP * k)).opacity(k)
-                    })
-                    .into_any_element()
+                let k = amount(coming);
+                group.overflow_hidden().h(px(total * k)).pt(px(GROUP_GAP * k)).opacity(k).child(crate::workbench::next_frame()).into_any_element()
             }
             None => group.into_any_element(),
         })
@@ -2437,14 +2445,18 @@ impl Workbench {
                         .child(action)
                         .child(cross),
                 );
+                // Off the way's own clock on its row, with no id (`docs/design.md`,
+                // A motion keeps no id).
                 match motion {
-                    Some(coming) => row
-                        .overflow_hidden()
-                        .with_animation(ElementId::Name(format!("remote-way-{key}-{coming}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |r, t| {
-                            let k = if coming { t } else { 1. - t };
-                            r.h(px(WAY_ROW_H * k)).opacity(k)
-                        })
-                        .into_any_element(),
+                    Some(coming) => {
+                        let at = if coming {
+                            self.remote_way_born.iter().find(|(id, b, _)| *id == d.id && *b == w).map(|(_, _, at)| *at)
+                        } else {
+                            self.remote_way_leaving.as_ref().map(|(_, _, _, at)| *at)
+                        };
+                        let k = Self::amount_of(coming, at.map(|at| crate::workbench::run(at, FOLD_ANIM).0).unwrap_or(1.));
+                        row.overflow_hidden().h(px(WAY_ROW_H * k)).opacity(k).child(crate::workbench::next_frame()).into_any_element()
+                    }
                     None => row.into_any_element(),
                 }
             })
@@ -2615,9 +2627,9 @@ impl Workbench {
         // moves nothing on the page (`docs/design.md`, A press moves
         // nothing), and the ways it covers wait while an agent there signs
         // in. It scrolls with its row. In the card's last entry it is
-        // rounded at the card's foot. It fades in and out where it stands;
-        // at rest it stays under the name of the last change, so the field
-        // keeps its state. Tried and dropped: a line under the row, which
+        // rounded at the card's foot. It fades in and out where it stands,
+        // off the presence's clock on a box with no id, so the field keeps
+        // its state. Tried and dropped: a line under the row, which
         // pushed every row under it down; and a card floating from the row,
         // which stayed on the page when the list scrolled the row away.
         let tall = WAY_ROW_H * d.ways.len().max(1) as f32;
@@ -2633,9 +2645,11 @@ impl Workbench {
             .when(last, |d| d.rounded_b(px(11.)))
             .pl(px(REMOTE_INDENT))
             .child(div().size_full().border_t_1().border_color(theme.border).child(line))
-            .with_animation(ElementId::Name(format!("remote-sign-{}-{serial}", d.id).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |el, t| {
-                let k = if serial == 0 { 1. } else if on { t } else { 1. - t };
-                el.opacity(k)
+            // Off the presence's clock with no id: keyed on the change's
+            // number, the field in it had a new id as it began to go.
+            .map(|el| {
+                let t = self.progress(&key);
+                if serial == 0 || t >= 1. { el.opacity(if serial == 0 || on { 1. } else { 0. }) } else { el.opacity(Self::amount_of(on, t)).child(crate::workbench::next_frame()) }
             })
             .into_any_element()
     }
@@ -3303,7 +3317,7 @@ impl Workbench {
             .managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx))
             .child(Icon::default().path("icons/rotate.svg").with_size(px(13.)).text_color(theme.muted_foreground));
         Some(match moving {
-            Some((coming, n)) => button.with_animation(ElementId::Name(format!("{key}-{n}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| d.opacity(if coming { t } else { 1. - t })).into_any_element(),
+            Some((coming, _)) => button.opacity(Self::amount_of(coming, self.progress(&key))).child(crate::workbench::next_frame()).into_any_element(),
             None => button.into_any_element(),
         })
     }

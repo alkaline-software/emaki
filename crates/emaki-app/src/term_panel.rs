@@ -2243,14 +2243,13 @@ impl Workbench {
 
     /// The shell terminal's panel as it is drawn, and for a moment as it
     /// goes: it widens from the window's edge and fades in, and put away
-    /// it narrows and fades out, drawn as it was. The wrapper is there at
-    /// rest too, under the same name (`docs/panels.md`).
+    /// it narrows and fades out, drawn as it was, off its own clock on a
+    /// box with no id (`docs/design.md`, A motion keeps no id).
     pub(crate) fn render_term_panel(&mut self, r: &SessionRef, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.term_stage() {
             return None;
         }
         let live = self.side_term_anim.filter(|(_, _, at, _)| at.elapsed() < TERM_PANEL_ANIM);
-        let serial = self.side_term_anim.map(|(_, _, _, n)| n + 1).unwrap_or(0);
         let on = self.term_on();
         let going = !on && live.is_some_and(|(from, _, _, _)| from);
         if !on && !going {
@@ -2258,17 +2257,19 @@ impl Workbench {
         }
         let w = self.term_panel_w();
         let panel = self.render_term_side(false, going, r, window, cx);
-        let play = live.map(|(_, to, _, _)| to);
+        let play = live.map(|(_, to, at, _)| (to, at));
         Some(
             div()
                 .h_full()
                 .flex_shrink_0()
                 .overflow_hidden()
                 .child(panel)
-                .with_animation(ElementId::Name(format!("term-panel-{serial}").into()), Animation::new(TERM_PANEL_ANIM).with_easing(ease_out_quint()), move |d, t| match play {
-                    Some(comes) => {
-                        let t = if comes { t } else { 1. - t };
-                        d.w((w * t).round()).opacity(t)
+                // Off the change's own clock with no id, as the files panel's
+                // (`panel_in`).
+                .map(|d| match play {
+                    Some((comes, at)) => {
+                        let t = Workbench::amount_of(comes, crate::workbench::run(at, TERM_PANEL_ANIM).0);
+                        d.w((w * t).round()).opacity(t).child(crate::workbench::next_frame())
                     }
                     None => d,
                 })
@@ -2310,6 +2311,13 @@ impl Workbench {
             self.view_mut(agent).size.set(size);
             self.view_mut(agent).cell_w = cell_w;
             self.view_mut(agent).pad = (pad, pad_foot);
+        }
+        // A screen drawn is a screen watched, however it came to show: a
+        // tab switched to, or the way back from the agents page, shows the
+        // panel without opening it, and the watch had stopped while no
+        // terminal showed.
+        if !leaving {
+            self.term_watch_on(cx);
         }
 
         // What shows: the shell, started when first looked at, or the

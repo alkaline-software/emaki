@@ -396,6 +396,8 @@ upstream revision finds them.
 
 91. `crates/ui/src/highlighter/languages.rs`, `languages/{c,cpp,graphql,proto}/highlights.scm`, `registry.rs` (`lua_matches`): every language with a grammar colors its code. C++ took only its own grammar's query, which extends C's and colors next to nothing alone; it now has both, its own first. In both, C's catch-all `(identifier) @variable`, first in C's file, goes last, since here the first pattern to match a node colors it. Swift, C# and CMake take their crates' queries, Protobuf its crate's file (which the crate does not export), and GraphQL one written here (its crate has none); upstream gave all five an empty query. A query written for Neovim has its `#lua-match?` tests made `#match?` with each Lua pattern as a regex: tree-sitter ignores the first, so CMake's shebang pattern colored every first comment as a keyword. The test is the application's (`panels::highlight_tests`), since this crate's tests do not run from the repository's root.
 
+92. `crates/ui/src/input/search.rs` (`SearchPanel::render`): the panel keeps one animation id from its opening to the end of its close (`search-panel-{opened}`), and its close is drawn off `SearchSession::closed_at`; the replace row's turn is drawn off `replace_turn`'s time on a box with no id; the frames for both are asked for in `render`. Keyed on the way it went, the panel's id changed as it began to close, every element in it had a new one and lost its state, and a chevron turned in the session played its turn again as the panel went (Emaki's `docs/design.md`, A motion keeps no id). Marked `(Studio addition.)`.
+
 ## Updating
 
 Check out the new upstream revision, copy the four crates over these, re-apply

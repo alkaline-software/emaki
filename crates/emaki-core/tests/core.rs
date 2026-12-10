@@ -1147,6 +1147,32 @@ fn a_prompt_taken_back_at_once_is_no_round() {
     assert!(all.iter().any(|p| p == "after the summary"), "{all:?}");
     // With nothing written after it, the last prompt is still a round.
     assert_eq!(prompts(&rows[..3]).last().map(String::as_str), Some("a test"));
+
+    // From 2.1.341 the prompt typed again hangs under the last attachment
+    // of the one taken back, the first of a session here; one drained
+    // from the queue hangs the same way and is the agent going on.
+    let typed = |text: &str, uuid: &str, parent: &str, source: &str| {
+        let mut row = chained(user(text, "2026-01-01T10:00:00Z"), uuid, parent);
+        row["promptSource"] = json!(source);
+        row
+    };
+    let attached = |uuid: &str, parent: &str| chained(json!({"type": "attachment", "timestamp": "2026-01-01T10:00:00Z", "attachment": {"type": "prompt_snapshot"}}), uuid, parent);
+    let rows = vec![
+        typed("smoother animation", "u1", "", "typed"),
+        attached("t1", "u1"),
+        attached("t2", "t1"),
+        typed("smoother effect", "u2", "t2", "typed"),
+        attached("t3", "u2"),
+        chained(assistant(vec![json!({"type": "text", "text": "on it"})], "end_turn", "2026-01-01T10:00:05Z"), "a2", "t3"),
+    ];
+    assert_eq!(prompts(&rows), ["smoother effect"]);
+    let rows = vec![
+        typed("first", "u1", "", "typed"),
+        attached("t1", "u1"),
+        typed("second", "u2", "t1", "queued"),
+        chained(assistant(vec![json!({"type": "text", "text": "both"})], "end_turn", "2026-01-01T10:00:05Z"), "a2", "u2"),
+    ];
+    assert_eq!(prompts(&rows), ["first", "second"]);
 }
 
 /// Codex says a stop twice, as an event and inside the next user row;
@@ -2452,6 +2478,32 @@ fn turn_state_lists_background_work_until_it_ends() {
     assert!(emaki_core::build::turn_state(&rows, "").background.is_empty());
 }
 
+/// The index reads what runs in the background over the whole file: a
+/// command started before the tail it reads, with a long turn after it,
+/// is still running, until its notification is written.
+#[test]
+fn the_index_keeps_background_work_started_before_its_tail() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s1.jsonl");
+    let start = json!({"type": "user", "uuid": "r-bg1", "timestamp": "2026-10-06T03:37:44.000Z", "sessionId": "s1",
+        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "Command running in background with ID: bg1."}]},
+        "toolUseResult": {"stdout": "", "backgroundTaskId": "bg1"}});
+    let mut text = format!("{start}\n");
+    let said = "x".repeat(2000);
+    for i in 0..400 {
+        let row = json!({"type": "assistant", "uuid": format!("a{i}"), "timestamp": "2026-10-06T03:40:00.000Z", "sessionId": "s1",
+            "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": said}]}});
+        text.push_str(&format!("{row}\n"));
+    }
+    std::fs::write(&path, &text).unwrap();
+    assert_eq!(emaki_core::transcript::peek(&path).state.background, vec!["2026-10-06T03:37:44.000Z".to_string()]);
+    let end = json!({"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-10-06T03:50:00.000Z", "sessionId": "s1",
+        "content": "<task-notification>\n<task-id>bg1</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>"});
+    text.push_str(&format!("{end}\n"));
+    std::fs::write(&path, &text).unwrap();
+    assert!(emaki_core::transcript::peek(&path).state.background.is_empty());
+}
+
 /// A subagent launched without waiting for it is a background task too:
 /// it starts at the `Agent` result that says `isAsync`, ends at the
 /// notification for its id, and what it is on is the end of its own
@@ -2533,6 +2585,22 @@ fn at_names_files_under_the_folder() {
     std::fs::write(root.join("İİ/日本.md"), "x").unwrap();
     let all = files::list(&cwd);
     assert_eq!(files::matches(&all, "日本", 20)[0].path, "İİ/日本.md");
+    // A hidden folder is named, not gone into, and offered for words
+    // that start with its dot; it is read when a path goes into it.
+    std::fs::create_dir_all(root.join(".tool/inner")).unwrap();
+    std::fs::create_dir_all(root.join("empty")).unwrap();
+    std::fs::write(root.join(".tool/conf.toml"), "x").unwrap();
+    let all = files::list(&cwd);
+    let paths: Vec<&str> = all.iter().map(|e| e.path.as_str()).collect();
+    assert!(paths.contains(&".tool/") && paths.contains(&"empty/") && !paths.contains(&".tool/conf.toml"), "{paths:?}");
+    assert_eq!(files::matches(&all, ".to", 20)[0].path, ".tool/");
+    assert!(!files::matches(&all, "", 20).iter().any(|e| e.path.starts_with('.')));
+    assert_eq!(files::unread_folder(&all, ".tool/co").as_deref(), Some(".tool/"));
+    assert_eq!(files::unread_folder(&all, "src/ma"), None);
+    let all = files::with(&all, files::folder(&cwd, ".tool/"));
+    let inside: Vec<&str> = files::matches(&all, ".tool/", 20).iter().map(|e| e.path.as_str()).collect();
+    assert_eq!(inside, [".tool/inner/", ".tool/conf.toml"]);
+    assert_eq!(files::unread_folder(&all, ".tool/co"), None);
 
     let text = "see @src/main.rs. and (@README.md) not a@b.com or @nope, @\"my file.txt\"";
     let toks: Vec<String> = files::at_tokens(text).into_iter().map(|(_, _, p)| p).collect();
@@ -5375,6 +5443,62 @@ fn a_remote_session_is_listed_under_its_computer_and_never_archived_here() {
     assert!(find().is_none());
     emaki_core::remote::add("mac-mini.local", "me", 0, "").unwrap();
     assert!(find().is_some());
+}
+
+/// A link that fails to connect is never left at Connecting: a computer
+/// that does not answer is knocked on, one whose knock was answered and
+/// still did not let ssh through is tried by a new connection, and only
+/// what ssh or its keys explain waits longer.
+#[test]
+fn a_link_that_cannot_connect_knows_what_to_do_next() {
+    use emaki_core::remote::{retry_for, ssh_error, Retry, KEY_CHANGED, UNREACHABLE};
+    let timed_out = ssh_error("ssh: connect to host air.local port 22: Operation timed out\n", Some(255));
+    assert_eq!(timed_out, UNREACHABLE);
+    // Asleep, off or away: knocked on.
+    assert_eq!(retry_for(&timed_out, true, false), Retry::Knock);
+    // Its port answered, and ssh's own way to it did not: a connection
+    // shared from before, or an address that leads nowhere. Knocked on
+    // again, the knock was answered at once, and so on for good.
+    assert_eq!(retry_for(&timed_out, true, true), Retry::Afresh);
+    // A connection cut, closed or broken is tried again soon, not after
+    // two minutes.
+    for said in ["Connection closed by 192.0.2.10 port 22\n", "kex_exchange_identification: read: Connection reset by peer\n", "mux_client_request_session: read from master failed: Broken pipe\n"] {
+        assert_eq!(retry_for(&ssh_error(said, Some(255)), true, false), Retry::Afresh, "{said}");
+    }
+    // What the person has to put right waits longer, answered or not.
+    for said in ["ssh: connect to host air.local port 22: Connection refused\n", "me@air.local: Permission denied (publickey,password).\n", "Host key verification failed.\n"] {
+        assert_eq!(retry_for(&ssh_error(said, Some(255)), true, true), Retry::Later, "{said}");
+    }
+    assert_eq!(retry_for(KEY_CHANGED, true, false), Retry::Later);
+    // A name never reached is a mistake; one reached before is asleep.
+    let no_name = ssh_error("ssh: Could not resolve hostname air.local: nodename nor servname provided, or not known\n", Some(255));
+    assert_eq!(retry_for(&no_name, false, false), Retry::Later);
+    assert_eq!(retry_for(&no_name, true, false), Retry::Knock);
+}
+
+/// This computer's sleep is told by the wall's clock passing the steady
+/// one, which stands still while it sleeps.
+#[test]
+fn this_computer_sleeping_is_told_by_its_clocks() {
+    use emaki_core::remote::slept_between;
+    use std::time::Duration;
+    let s = Duration::from_secs;
+    assert!(!slept_between(s(1), s(1)));
+    assert!(!slept_between(s(1), s(3)), "a second's drift of the wall's clock is not a sleep");
+    assert!(slept_between(s(1), s(600)));
+    assert!(!slept_between(s(5), Duration::ZERO), "the wall's clock set back is not a sleep");
+}
+
+/// The address a knock was answered at is given to ssh as its `HostName`
+/// takes it: a link-local address with its scope, the `%` doubled.
+#[test]
+fn an_address_is_written_as_ssh_takes_it() {
+    use emaki_core::remote::ssh_host_name;
+    use std::net::{Ipv6Addr, SocketAddr, SocketAddrV6};
+    assert_eq!(ssh_host_name(&"192.0.2.10:22".parse().unwrap()), "192.0.2.10");
+    assert_eq!(ssh_host_name(&"[2001:db8::1]:22".parse().unwrap()), "2001:db8::1");
+    let scoped = SocketAddr::V6(SocketAddrV6::new("fe80::1".parse::<Ipv6Addr>().unwrap(), 22, 0, 9));
+    assert_eq!(ssh_host_name(&scoped), "fe80::1%%9");
 }
 
 /// A file another program moves, or whose folder it renames, is found

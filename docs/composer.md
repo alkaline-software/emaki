@@ -13,7 +13,7 @@ About the composer parts of `crates/emaki-app/src/workbench.rs`, `crates/emaki-a
 - A thumbnail is never a crop.
 - The row under the composer always takes `NOTICE_H`, so the composer does not jump as a notice comes and goes.
 - Do nothing to "@path" in a message. Claude Code reads it out of a prompt itself, typed or pasted.
-- "@" lists the composer's folder and nothing outside it: no link is followed out of it, and in a folder inside a repository git lists that folder alone. Every read is charged to Emaki by macOS, so a walk that wandered would ask for Desktop, Photos and every drive by name. (`at_lists_nothing_outside_the_folder`)
+- "@" lists the composer's folder and nothing outside it: no link is followed out of it, and in a folder inside a repository git lists that folder alone. Every read is charged to Emaki by macOS, so a walk that wandered would ask for Desktop, Photos and every drive by name. The same holds inside it: a session in the home folder has Desktop, Documents, Downloads, the media folders and Library under it, and a walk that went into them had macOS ask about each. The walk names those folders and goes into one only when a path typed after "@" does (`files::guarded`). A command run from an agent's terminal inside Emaki is charged to Emaki too, so `emaki-core files ~` from a session asks the same questions. (`at_lists_nothing_outside_the_folder`)
 - `escape_at` is the one place that says how long an escape sequence is, for all four screen readers.
 - Setting the textarea's value is not a change event, so bringing a draft back starts no hidden terminal. Keep it that way.
 
@@ -142,7 +142,9 @@ A message that starts with `!` is a command for the agent's shell, as Claude Cod
 
 "@" at the start of a word opens the slash list's card, with its keys, on the folder's files and folders, as Claude Code's own prompt does. `files.rs` is all of it:
 
-- `list`: git's own (`ls-files`, tracked and untracked, ignored left out) or, outside a repository, a walk that skips hidden folders and build output. Folders are added behind a slash. Capped.
+- `list`: git's own (`ls-files`, tracked and untracked, ignored left out) or, outside a repository, a walk nearest first, so a home folder is cut deep and not at its top. It names hidden folders and the folders macOS guards without going into them, and skips build output. Every folder is listed, behind a slash. Capped.
+- `unread_folder`, `folder`, `with`: a folder named but not gone into is read when a path typed goes into it (`Workbench::folder_read`, once a list, so an empty one is not read again).
+- `matches`: a hidden name comes after the rest unless the words typed start with a dot; with nothing typed, none is offered.
 - `matches`: a name starting with the words, then a name holding them, a path holding them, letters in order. "dir/" lists what is in it; nothing typed shows the top.
 - `at_token_at`, `at_tokens`: `a@b.com` is not a token, and a path with a space is `@"my file.txt"`, as Claude Code writes it.
 - `mark_mentions`: an "@" whose path is on disk becomes inline code in a sent prompt (after `mark_commands`), trailing punctuation left out. In the composer it wears the same marks a command does. On a remote computer's session the path is looked for in that computer's list (`files::is_there`: the folder's list as last read, or its copy here), never on this disk, where the composer's folder (`remote://…`) is no path and the transcript's could be another folder of the same name; the composer's marks are set again once the list is in (`files_read`), and the transcript asks for the list the first time it draws an "@" of a remote session.

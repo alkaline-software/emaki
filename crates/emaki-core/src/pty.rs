@@ -721,15 +721,16 @@ fn lines_of(parser: &mut vt100::Parser, from: i64, to: i64) -> (i64, Vec<(Vec<Sp
     let first = at;
     let mut out = Vec::new();
     while at <= to {
-        // The look whose top row is `at`, or the screen itself.
+        // The look whose top row is `at`, or the screen itself, and of it
+        // the rows asked for alone. Read whole, a line asked for cost a
+        // screen, and a walk up a long run of output (`term_typing` where
+        // the prompt has no mark) a screen a line.
         let back = (-at).max(0);
         parser.screen_mut().set_scrollback(back as usize);
-        let shown = rows_of(parser.screen());
-        for r in (at + back)..rows {
-            if at > to {
-                break;
-            }
-            out.push((shown[r as usize].clone(), parser.screen().row_wrapped(r as u16)));
+        let top = at + back;
+        let foot = (top + to - at).min(rows - 1);
+        for (r, row) in (top..=foot).zip(rows_in(parser.screen(), top as u16..foot as u16 + 1)) {
+            out.push((row, parser.screen().row_wrapped(r as u16)));
             at += 1;
         }
     }
@@ -740,8 +741,13 @@ fn lines_of(parser: &mut vt100::Parser, from: i64, to: i64) -> (i64, Vec<(Vec<Sp
 /// A screen as stretches of text, a row at a time, blank to the right
 /// of the last thing written.
 pub fn rows_of(screen: &vt100::Screen) -> Vec<Vec<Span>> {
-    let (rows, cols) = screen.size();
-    (0..rows)
+    rows_in(screen, 0..screen.size().0)
+}
+
+/// `rows_of`, of those rows of the screen alone.
+fn rows_in(screen: &vt100::Screen, rows: std::ops::Range<u16>) -> Vec<Vec<Span>> {
+    let cols = screen.size().1;
+    rows
         .map(|r| {
             let mut out: Vec<Span> = Vec::new();
             for c in 0..cols {

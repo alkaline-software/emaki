@@ -565,10 +565,15 @@ impl<T: FindTarget> Focusable for SearchPanel<T> {
 }
 
 impl<T: FindTarget> Render for SearchPanel<T> {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.session.open;
         if !open && !self.session.closing() {
             return Empty.into_any_element();
+        }
+        // (Studio addition.) The close and the replace row's turn are drawn
+        // off their own clocks, so the frames are asked for here.
+        if self.session.closing() || self.replace_turn.is_some_and(|(_, at, _)| at.elapsed() < SEARCH_ANIM) {
+            window.request_animation_frame();
         }
 
         let theme = cx.theme().clone();
@@ -695,17 +700,18 @@ impl<T: FindTarget> Render for SearchPanel<T> {
                 })
                 .child(self.tool("search-replace-one", Icon::new(IconName::Replace), "Replace (↩)", false, has_matches, TOOL, cx, |this, window, cx| this.replace_next(window, cx)))
                 .child(self.tool("search-replace-all", Icon::default().path("icons/replace-all.svg"), "Replace All (⌘↩)", false, has_matches, TOOL, cx, |this, window, cx| this.replace_all(window, cx)));
-            div().overflow_hidden().child(row).with_animation(
-                ElementId::Name(format!("search-replace-row-{row_serial}").into()),
-                Animation::new(SEARCH_ANIM).with_easing(ease_out_cubic),
-                move |d, t| {
-                    if turned_at_open || (row_on && t >= 1.) {
-                        return d;
-                    }
-                    let k = if row_on { t } else { 1. - t };
-                    d.max_h(px((ROW_H + 4.) * k)).opacity(k)
-                },
-            )
+            // (Studio addition.) Off the turn's clock on a box with no id:
+            // one keyed on the turn gave the field in it a new id as the
+            // row began to go, and its state was lost.
+            let run = row_at.elapsed().as_secs_f32() / SEARCH_ANIM.as_secs_f32();
+            let wrap = div().overflow_hidden().child(row);
+            if turned_at_open || (row_on && run >= 1.) {
+                wrap
+            } else {
+                let t = ease_out_cubic(run.min(1.));
+                let k = if row_on { t } else { 1. - t };
+                wrap.max_h(px((ROW_H + 4.) * k)).opacity(k)
+            }
         });
 
         let card = v_flex()
@@ -755,8 +761,13 @@ impl<T: FindTarget> Render for SearchPanel<T> {
         let rows = 1. + if narrow { 1. } else { 0. } + if replace_mode { 1. } else { 0. };
         let guess = 5. * 2. + 2. + ROW_H * rows + 4. * (rows - 1.);
         let most = 6. + 4. + if self.height > Pixels::ZERO { f32::from(self.height) } else { guess };
+        // (Studio addition.) One id from the panel's opening to the end of
+        // its close: keyed on the way it went, its id changed as it began
+        // to close, every element in it had a new one, and the chevron's
+        // turn played again as it went. The close is drawn off its own
+        // clock (`closed_at`).
         let opened = self.session.opened;
-        let (key, going) = if open { ("search-panel-in", false) } else { ("search-panel-out", true) };
+        let going = (!open).then(|| self.session.closed_at.map_or(1., |at| ease_out_cubic((at.elapsed().as_secs_f32() / SEARCH_ANIM.as_secs_f32()).min(1.))));
         // The room around the card is inside what is cut: on the box
         // that closes, padding is the least it shrinks to, and the close
         // stood still at it before the panel went.
@@ -766,13 +777,14 @@ impl<T: FindTarget> Render for SearchPanel<T> {
             .overflow_hidden()
             .child(div().w_full().flex_shrink_0().px(px(8.)).pt(px(6.)).pb(px(4.)).child(card))
             .with_animation(
-                ElementId::Name(format!("{key}-{opened}").into()),
+                ElementId::Name(format!("search-panel-{opened}").into()),
                 Animation::new(SEARCH_ANIM).with_easing(ease_out_cubic),
                 move |d, t| {
-                    if !going && t >= 1. {
-                        return d;
-                    }
-                    let k = if going { 1. - t } else { t };
+                    let k = match going {
+                        Some(gone) => 1. - gone,
+                        None if t >= 1. => return d,
+                        None => t,
+                    };
                     d.max_h(px(most * k)).opacity(k)
                 },
             )

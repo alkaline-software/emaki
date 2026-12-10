@@ -71,12 +71,13 @@ const SIDEBAR_FOLD_AT: Pixels = px(170.);
 /// How wide the strip at the sidebar's edge that takes the drag is.
 const SIDEBAR_GRIP: Pixels = px(8.);
 /// What a right click offers: where it was made, and the choices.
-/// `serial` names its arrival, so each opening plays it once.
 #[derive(Clone)]
 pub(crate) struct Menu {
     at: Point<Pixels>,
     items: Vec<(&'static str, MenuDo)>,
-    serial: u32,
+    /// When it was first drawn, shared by its copies: its coming is drawn
+    /// off this, from the frame it first shows.
+    born: Rc<std::cell::Cell<Option<Instant>>>,
     /// Opened in the settings window, and drawn there.
     in_settings: bool,
 }
@@ -108,6 +109,8 @@ pub(crate) enum EditDo {
 pub(crate) enum RenameAt {
     Side,
     Tab,
+    /// In its row on the sessions page.
+    Page,
     Sheet,
 }
 
@@ -595,7 +598,6 @@ struct TabWidth {
     from: f32,
     to: f32,
     at: Instant,
-    serial: u32,
 }
 
 impl TabWidth {
@@ -1043,10 +1045,10 @@ struct Fold {
 
 /// A fold to be drawn: open, or shutting for a moment more.
 pub(crate) struct FoldDraw {
-    what: (u8, usize, usize),
     opening: bool,
     moving: bool,
-    serial: u32,
+    /// When it last turned: its motion is drawn off this.
+    at: Instant,
     h: Rc<std::cell::Cell<f32>>,
 }
 
@@ -1676,6 +1678,13 @@ pub struct Workbench {
     closed_tabs: Vec<String>,
     rename_at: RenameAt,
     rename_drawn: std::cell::Cell<bool>,
+    /// Whether the sidebar's own view had the name's field in a row at
+    /// its last draw, none until it draws once the name is asked for;
+    /// and whether the sidebar is drawn at this draw. That view draws
+    /// after the window's own draw, too late for `rename_drawn`: read
+    /// so, the sheet came up over the field in the row.
+    side_named: std::cell::Cell<Option<bool>>,
+    side_in_view: std::cell::Cell<bool>,
     pub(crate) rename_input: Entity<InputState>,
     /// The name's field in the settings, made with their window.
     name_input: Option<Entity<InputState>>,
@@ -1784,10 +1793,10 @@ pub struct Workbench {
     lightbox_set: Vec<Lightbox>,
     lightbox_at: usize,
     lightbox_focus: bool,
-    /// The picture a step left, which fades out under the one arrived at,
-    /// and a count of steps, which names each fade.
+    /// The picture a step left, which fades out under the one arrived at.
     lightbox_from: Option<usize>,
-    lightbox_steps: u32,
+    /// When the lightbox last stepped: the step's fades are drawn off this.
+    lightbox_step_at: Option<Instant>,
     /// The pictures the lightbox shows, whole; they go when it closes.
     lightbox_pictures: Option<Entity<crate::pictures::Kept>>,
     /// The composer's chips' pictures; they go once it holds none.
@@ -1830,6 +1839,8 @@ pub struct Workbench {
     /// How many times the window's language was changed, so the settings
     /// window fades into a new one (`set_language`).
     lang_serial: u32,
+    /// When the language was last changed: the settings fade into it.
+    lang_at: Option<Instant>,
     /// The `lang_serial` the fields' placeholders were last put in
     /// (`word_inputs`).
     worded: u32,
@@ -2018,6 +2029,9 @@ pub struct Workbench {
     /// (`files::is_there`), made as the list comes.
     pub(crate) files_set: HashMap<String, Rc<HashSet<String>>>,
     files_loading: HashSet<String>,
+    /// The folders of a list read since it was (`folder_read`), as
+    /// folder and path, so an empty one is read once.
+    folders_read: HashSet<String>,
     pub drivers: HashMap<String, DriverView>,
     /// Explanations that landed since the session showing was loaded, by
     /// call id; a reload folds them into the model from the cache.
@@ -2299,7 +2313,7 @@ pub struct Workbench {
     labels: HashMap<String, String>,
     /// A project whose sessions just went to its folder's new place: its
     /// row, drawn from what it held, closing where it stood.
-    leaving: Vec<(String, Vec<SessionRef>, u64)>,
+    leaving: Vec<(String, Vec<SessionRef>, u64, Instant)>,
     leaving_serial: u64,
     /// Rows a project comes back with: its move was taken back. Each
     /// grows in where the index puts it (`fold_row`), until its time is up.
@@ -2663,7 +2677,9 @@ pub struct Workbench {
     /// last marked as where one is, and the count of glides the file has
     /// been given (a newer one takes over).
     pub(crate) file_structure_open: bool,
-    pub(crate) file_structure_flip: u64,
+    /// When the structure list last opened or folded: its motion runs
+    /// off this.
+    pub(crate) file_structure_flip: Option<Instant>,
     pub(crate) file_glide: u64,
     pub(crate) file_structure_h: Pixels,
     pub(crate) file_structure_drag: Option<(Pixels, Pixels)>,
@@ -3592,14 +3608,13 @@ impl Workbench {
         for key in keys.iter() {
             match self.tab_widths.get_mut(key) {
                 None => {
-                    self.tab_widths.insert(key.clone(), TabWidth { from: if moved { 0. } else { target }, to: target, at: now, serial: 0 });
+                    self.tab_widths.insert(key.clone(), TabWidth { from: if moved { 0. } else { target }, to: target, at: now });
                 }
                 Some(w) if (w.to - target).abs() > 0.5 => {
                     let running = w.at.elapsed() < TAB_ANIM;
                     w.from = if moved || running { w.now() } else { target };
                     w.to = target;
                     w.at = now;
-                    w.serial += 1;
                 }
                 _ => {}
             }
@@ -4726,6 +4741,8 @@ impl Workbench {
             closed_tabs: Vec::new(),
             rename_at: RenameAt::Sheet,
             rename_drawn: Default::default(),
+            side_named: Default::default(),
+            side_in_view: Default::default(),
             rename_input,
             name_input: None,
             remote_input: None,
@@ -4770,7 +4787,7 @@ impl Workbench {
             lightbox_at: 0,
             lightbox_focus: false,
             lightbox_from: None,
-            lightbox_steps: 0,
+            lightbox_step_at: None,
             lightbox_pictures: None,
             composer_pictures: crate::pictures::Kept::new(cx),
             search_input,
@@ -4792,6 +4809,7 @@ impl Workbench {
             pick_w: Rc::new(Cell::new(px(380.))),
             settings_section,
             lang_serial: 0,
+            lang_at: None,
             worded: u32::MAX,
             settings_agent: ui.new_agent.as_deref().and_then(AgentId::parse).unwrap_or(AgentId::ClaudeCode),
             search_results: None,
@@ -4869,6 +4887,7 @@ impl Workbench {
             files: HashMap::new(),
             files_set: HashMap::new(),
             files_loading: HashSet::new(),
+            folders_read: HashSet::new(),
             drivers: HashMap::new(),
             explanations: HashMap::new(),
             explaining: HashSet::new(),
@@ -5059,7 +5078,7 @@ impl Workbench {
             file_drag: false,
             csd_room: Default::default(),
             file_structure_open: ui.file_structure_open.unwrap_or(false),
-            file_structure_flip: 0,
+            file_structure_flip: None,
             file_glide: 0,
             file_structure_h: px(ui.file_structure_h.unwrap_or(f32::from(crate::panels::STRUCTURE_H))),
             file_structure_drag: None,
@@ -5814,6 +5833,7 @@ impl Workbench {
         cx.set_menus(crate::app_menus());
         self.cfg.app.language = choice.clone();
         self.lang_serial += 1;
+        self.lang_at = Some(Instant::now());
         if let Err(e) = Config::edit(move |c| c.app.language = choice) {
             self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
         }
@@ -6098,7 +6118,7 @@ impl Workbench {
             }
         }
         let moving = f.at.elapsed() < FOLD_ANIM && f.serial > 0;
-        (open || moving).then(|| FoldDraw { what, opening: open, moving, serial: f.serial, h: f.h.clone() })
+        (open || moving).then(|| FoldDraw { opening: open, moving, at: f.at, h: f.h.clone() })
     }
 
     /// What a fold holds, in a box whose height runs up from nothing as
@@ -6130,20 +6150,17 @@ impl Workbench {
             .inset_0(),
         );
         let outer = v_flex().w_full().overflow_hidden().child(inner);
-        if !f.moving {
+        // Off the fold's own clock on a box with no id, so what it holds
+        // keeps its ids as the motion starts and ends (`docs/design.md`,
+        // A motion keeps no id).
+        let (t, runs) = run(f.at, FOLD_ANIM);
+        if !f.moving || !runs {
             return outer.into_any_element();
         }
-        let (tall, opening) = (f.h.clone(), f.opening);
-        outer
-            .with_animation(ElementId::Name(format!("fold-{}-{}-{}-{}", f.what.0, f.what.1, f.what.2, f.serial).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                if opening && t >= 1. {
-                    return d;
-                }
-                let t = if opening { t } else { 1. - t };
-                let h = tall.get();
-                if h <= 0. { d.h(px(0.)).opacity(0.) } else { d.h(px(h * t)).opacity(t) }
-            })
-            .into_any_element()
+        let t = Self::amount_of(f.opening, t);
+        let h = f.h.get();
+        let outer = if h <= 0. { outer.h(px(0.)).opacity(0.) } else { outer.h(px(h * t)).opacity(t) };
+        outer.child(next_frame()).into_any_element()
     }
 
     /// A folder's session rows as they are about to be drawn, against
@@ -6773,6 +6790,7 @@ impl Workbench {
                 self.rename_at = match t {
                     "renaming:side" => RenameAt::Side,
                     "renaming:tab" => RenameAt::Tab,
+                    "renaming:page" => RenameAt::Page,
                     _ => RenameAt::Sheet,
                 };
                 cx.notify();
@@ -7015,6 +7033,12 @@ impl Workbench {
                         })
                     });
                 });
+            }
+            // The window's language chosen, as Settings, General's list
+            // does (`setlang:fr`, `setlang:system`).
+            Some(t) if t.starts_with("setlang:") => {
+                let code = t["setlang:".len()..].to_string();
+                self.set_language(&code, cx);
             }
             // A picture of the settings window as it is now.
             Some(t) if t.starts_with("settingsshot:") => {
@@ -9034,7 +9058,7 @@ impl Workbench {
         }
         self.pick_serial += 1;
         self.pick_gone = None;
-        self.pick = Some(PickMenu { what, rows: Rc::new(rows), current, by, serial: self.pick_serial, in_settings });
+        self.pick = Some(PickMenu { what, rows: Rc::new(rows), current, by, serial: self.pick_serial, born: Rc::default(), in_settings });
         cx.notify();
     }
 
@@ -9195,10 +9219,15 @@ impl Workbench {
         // Where it rests: its foot over the pill, or its head under it.
         let rest = if up { view.height - menu.by.top() + gap } else { menu.by.bottom() + gap };
         let place = move |d: Stateful<Div>, off: Pixels| if up { d.bottom(rest - off) } else { d.top(rest - off) };
+        // Both ways off the list's own clocks on the card itself, never in
+        // an animation's box with an id, which gave every row a new id as
+        // it began to go (`docs/design.md`, A motion keeps no id).
         if gone {
-            return card.with_animation(ElementId::Name(format!("pick-out-{}", menu.serial).into()), Animation::new(MENU_OUT), move |d, t| place(d, px(0.)).opacity(1. - t)).into_any_element();
+            let left = self.pick_gone.as_ref().map(|(_, at)| 1. - (at.elapsed().as_secs_f32() / MENU_OUT.as_secs_f32()).min(1.)).unwrap_or(0.);
+            return place(card, px(0.)).opacity(left).when(left > 0., |d| d.child(next_frame())).into_any_element();
         }
-        let card = card.with_animation(ElementId::Name(format!("pick-in-{}", menu.serial).into()), Animation::new(MENU_IN).with_easing(ease_out_quint()), move |d, t| place(d, px(6.) * (1. - t)).opacity(t));
+        let (t, runs) = run(born_at(&menu.born), MENU_IN);
+        let card = place(card, px(6.) * (1. - t)).opacity(t).when(runs, |d| d.child(next_frame()));
         let shut = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| this.close_pick(cx);
         div().id("pick-sheet").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut)).child(card).into_any_element()
     }
@@ -11296,7 +11325,7 @@ impl Workbench {
             return;
         }
         self.lightbox_from = Some(self.lightbox_at);
-        self.lightbox_steps += 1;
+        self.lightbox_step_at = Some(Instant::now());
         self.lightbox_at = to as usize;
         self.lightbox = self.lightbox_set.get(self.lightbox_at).cloned();
         cx.notify();
@@ -11730,12 +11759,17 @@ impl Workbench {
         // The terminal's line, word for word: `Context 32% | 5h: 5% (4h45m)
         // | 7d: 11% (6d2h)`, the same colors at the same thresholds as
         // scripts/statusline.sh. No tooltip: the line is the whole story.
+        // It is in the mono face the person chose, as the terminal's, and
+        // the context's share under ten keeps a digit's room after it, so
+        // going from one session to another moves nothing after it (the
+        // limits are the account's, the same in every session).
         let part = |label: String, pct: u64, color: Hsla, tail: String| {
+            let figure = if pct < 10 && tail.is_empty() { format!("{pct}%\u{a0}") } else { format!("{pct}%") };
             h_flex()
                 .gap(px(4.))
                 .items_center()
                 .child(div().text_color(muted).child(label))
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(color).child(format!("{pct}%")))
+                .child(div().font_weight(FontWeight::MEDIUM).text_color(color).whitespace_nowrap().child(figure))
                 .when(!tail.is_empty(), |d| d.child(div().text_color(muted).child(tail)))
         };
         let bar = || div().text_color(muted.opacity(0.6)).child("|");
@@ -11744,7 +11778,7 @@ impl Workbench {
         // wrap to a second line the row's height hides: they go whole,
         // and nothing is cut through.
         let piece = |first: bool, what: AnyElement| h_flex().h(NOTICE_H).gap(px(8.)).items_center().when(!first, |d| d.child(bar())).child(what);
-        let mut row = h_flex().min_w_0().h(NOTICE_H).flex_wrap().overflow_hidden().gap_x(px(8.)).items_center();
+        let mut row = h_flex().min_w_0().h(NOTICE_H).flex_wrap().overflow_hidden().gap_x(px(8.)).items_center().font_family(theme.mono_font_family.clone());
         let model = s.models.last().map(String::as_str).unwrap_or("");
         let own = self.session_ctx.as_ref().filter(|(id, _)| *id == s.id).map(|(_, c)| c);
         let window = match s.agent {
@@ -12439,6 +12473,7 @@ impl Workbench {
     /// view it is in.
     fn kept_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let typing = self.renaming.is_some() && self.rename_at == RenameAt::Side;
+        self.side_in_view.set(true);
         let side = self.side_view.clone();
         let marks = side.read(cx).marks.clone();
         let view = if typing { side.into_any_element() } else { AnyView::from(side).cached(StyleRefinement::default().size_full()).into_any_element() };
@@ -12575,8 +12610,8 @@ impl Workbench {
         }
         // A project whose sessions just went to its folder's new place is
         // drawn from what it held, where it stood, while it closes.
-        let leaving: Vec<(String, Vec<SessionRef>, u64)> = self.leaving.iter().filter(|(p, list, _)| !list.is_empty() && list[0].remote_id() == place.as_deref() && !folders.iter().any(|(q, _)| q == entry_base(p))).cloned().collect();
-        for (p, list, _) in &leaving {
+        let leaving: Vec<(String, Vec<SessionRef>, u64, Instant)> = self.leaving.iter().filter(|(p, list, _, _)| !list.is_empty() && list[0].remote_id() == place.as_deref() && !folders.iter().any(|(q, _)| q == entry_base(p))).cloned().collect();
+        for (p, list, _, _) in &leaving {
             let at = folders.iter().position(|(_, l)| l[0].active < list[0].active).unwrap_or(folders.len());
             folders.insert(at, (p.clone(), list.clone()));
         }
@@ -12688,10 +12723,10 @@ impl Workbench {
             }
             // The project leaving is drawn as any other, into a box of
             // its own that closes (`close_leaving`).
-            let leaving_now = leaving.iter().find(|(q, _, _)| *q == p).map(|(_, _, serial)| (false, *serial));
-            let leaving_now = leaving_now.or_else(|| self.arriving.iter().find(|(q, at, _)| *q == p && at.elapsed() < Duration::from_secs(3)).map(|(_, _, serial)| (true, *serial)));
+            let leaving_now = leaving.iter().find(|(q, _, _, _)| *q == p).map(|(_, _, _, at)| (false, *at));
+            let leaving_now = leaving_now.or_else(|| self.arriving.iter().find(|(q, at, _)| *q == p && at.elapsed() < Duration::from_secs(3)).map(|(_, at, _)| (true, *at)));
             // One just pinned or let go grows in where it now stands.
-            let leaving_now = leaving_now.or_else(|| pin_moves.iter().find(|m| m.project == p && section.is_none()).map(|m| (true, m.serial)));
+            let leaving_now = leaving_now.or_else(|| pin_moves.iter().find(|m| m.project == p && section.is_none()).map(|m| (true, m.at)));
             let mut leaving_box = v_flex().flex_shrink_0();
             if leaving_now.is_some() {
                 std::mem::swap(&mut scroll, &mut leaving_box);
@@ -12859,13 +12894,13 @@ impl Workbench {
                             }),
                     ),
             );
-            let anim = self.folder_anim.get(&p).filter(|(_, at, _)| at.elapsed() < FOLDER_ANIM).map(|(opening, _, serial)| (*opening, *serial));
+            let anim = self.folder_anim.get(&p).filter(|(_, at, _)| at.elapsed() < FOLDER_ANIM).map(|(opening, at, _)| (*opening, *at));
             if !open && anim.is_none() {
                 self.side_prev.borrow_mut().remove(&p);
                 self.side_tall.borrow_mut().insert(p.clone(), f32::from(SIDE_ROW_H));
-                if let Some((coming, serial)) = leaving_now {
+                if let Some((coming, at)) = leaving_now {
                     std::mem::swap(&mut scroll, &mut leaving_box);
-                    scroll = scroll.child(fold_row(leaving_box, f32::from(SIDE_ROW_H), coming, serial));
+                    scroll = scroll.child(fold_row(leaving_box, f32::from(SIDE_ROW_H), coming, at));
                 }
                 if let Some(section) = section {
                     std::mem::swap(&mut scroll, &mut section_box[section]);
@@ -12924,7 +12959,7 @@ impl Workbench {
                 let working = self.mark_turns(&r);
                 let glyph_color = if dot.is_some() { agent_color(r.agent, &theme) } else { theme.muted_foreground.opacity(0.75) };
                 let menu_key = key.clone();
-                let (born, after) = (self.side_born.borrow().contains_key(&key), key.clone());
+                let (born, after) = (self.side_born.borrow().get(&key).map(|at| run(*at, FOLD_ANIM)).filter(|(_, runs)| *runs).map(|(t, _)| t), key.clone());
                 let naming = self.rename_at == RenameAt::Side && self.renaming.as_deref() == Some(key.as_str());
                 // A session with a tab wears a bar at its row's left,
                 // in the accent for the one showing.
@@ -13011,16 +13046,11 @@ impl Workbench {
                         // In the end column, under the project's count.
                         .when_some(dot, |d, c| d.child(div().w(px(SIDE_ICON_COL)).flex_shrink_0().flex().justify_center().child(div().size(px(7.)).rounded_full().bg(c))))
                         .when(r.archived && dot.is_none(), |d| d.child(div().w(px(SIDE_ICON_COL)).flex_shrink_0().flex().justify_center().child(Icon::new(IconName::HardDrive).with_size(px(12.)).text_color(theme.muted_foreground.opacity(0.7)))));
-                // One that has just come grows in from nothing.
-                body = body.child(if born {
-                    div()
-                        .overflow_hidden()
-                        .flex_shrink_0()
-                        .child(row)
-                        .with_animation(ElementId::Name(format!("side-in-{after}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), |d, t| d.h(SIDE_SESSION_H * t).opacity(t))
-                        .into_any_element()
-                } else {
-                    row.into_any_element()
+                // One that has just come grows in from nothing, in a box
+                // with no id, so the row keeps its own as it comes to rest.
+                body = body.child(match born {
+                    Some(t) => div().overflow_hidden().flex_shrink_0().h(SIDE_SESSION_H * t).opacity(t).child(row).child(next_frame()).into_any_element(),
+                    None => row.into_any_element(),
                 });
                 body = body.children(ghosts(Some(after.as_str())));
                 body_h += f32::from(SIDE_SESSION_H);
@@ -13048,14 +13078,13 @@ impl Workbench {
             }
             scroll = scroll.child(match anim {
                 // Opening runs the box from nothing to its height, closing
-                // back again, the rows fading with it; the id carries the
-                // click's number so each one plays once.
-                Some((opening, serial)) => body
-                    .with_animation(ElementId::Name(format!("folder-body-{p}-{serial}").into()), Animation::new(FOLDER_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                        let t = if opening { t } else { 1. - t };
-                        d.h(px(body_h * t)).opacity(t)
-                    })
-                    .into_any_element(),
+                // back again, the rows fading with it, off the click's own
+                // clock on a box with no id, so the rows keep theirs
+                // (`docs/design.md`, A motion keeps no id).
+                Some((opening, at)) => {
+                    let t = Self::amount_of(opening, run(at, FOLDER_ANIM).0);
+                    body.h(px(body_h * t)).opacity(t).child(next_frame()).into_any_element()
+                }
                 None => body.into_any_element(),
             });
             if self.folder_anim.get(&p).is_some_and(|(opening, at, _)| *opening && at.elapsed() < FOLDER_ANIM + FOOT_STAY) {
@@ -13067,9 +13096,9 @@ impl Workbench {
                     body_h + f32::from(SIDE_ROW_H),
                 ));
             }
-            if let Some((coming, serial)) = leaving_now {
+            if let Some((coming, at)) = leaving_now {
                 std::mem::swap(&mut scroll, &mut leaving_box);
-                scroll = scroll.child(fold_row(leaving_box, f32::from(SIDE_ROW_H) + body_h, coming, serial));
+                scroll = scroll.child(fold_row(leaving_box, f32::from(SIDE_ROW_H) + body_h, coming, at));
             }
             self.side_tall.borrow_mut().insert(p.clone(), f32::from(SIDE_ROW_H) + body_h);
             if let Some(section) = section {
@@ -13094,12 +13123,10 @@ impl Workbench {
                 let full = shelf_fit(section_h[section] + f32::from(SIDE_RULE_H));
                 let block = v_flex().flex_shrink_0().overflow_hidden().child(side_rule(&theme)).child(block);
                 shelf = shelf.child(match section_moving[section] {
-                    Some((coming, serial)) => block
-                        .with_animation(ElementId::Name(format!("{id}-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                            let t = if coming { t } else { 1. - t };
-                            d.h(px(full * t)).opacity(t)
-                        })
-                        .into_any_element(),
+                    Some((coming, _)) => {
+                        let t = Self::amount_of(coming, self.progress(id));
+                        block.h(px(full * t)).opacity(t).child(next_frame()).into_any_element()
+                    }
                     None => block.into_any_element(),
                 });
             }
@@ -13193,26 +13220,19 @@ impl Workbench {
                     let row = SideRow { key: key_of(r), title: r.title.clone(), agent: r.agent };
                     let days = self.trash.get(&row.key).map(|e| e.days_left(now)).unwrap_or(emaki_core::trash::KEEP_DAYS as u32);
                     let el = row_of(&row, Some(days), &theme, cx);
-                    block = block.child(if self.side_born.borrow().contains_key(&row.key) {
-                        div()
-                            .overflow_hidden()
-                            .flex_shrink_0()
-                            .child(el)
-                            .with_animation(ElementId::Name(format!("trash-in-{}", row.key).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), |d, t| d.h(SIDE_SESSION_H * t).opacity(t))
-                            .into_any_element()
-                    } else {
-                        el.into_any_element()
+                    let born = self.side_born.borrow().get(&row.key).map(|at| run(*at, FOLD_ANIM)).filter(|(_, runs)| *runs).map(|(t, _)| t);
+                    block = block.child(match born {
+                        Some(t) => div().overflow_hidden().flex_shrink_0().h(SIDE_SESSION_H * t).opacity(t).child(el).child(next_frame()).into_any_element(),
+                        None => el.into_any_element(),
                     });
                     block = block.children(ghosts(Some(row.key.as_str()), &theme, cx));
                 }
                 let full = shelf_fit(f32::from(SIDE_SESSION_H) * count as f32 + f32::from(SIDE_RULE_H));
                 shelf = shelf.child(match moving {
-                    Some((coming, serial)) => block
-                        .with_animation(ElementId::Name(format!("side-trash-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                            let t = if coming { t } else { 1. - t };
-                            d.h(px(full * t)).opacity(t)
-                        })
-                        .into_any_element(),
+                    Some((coming, _)) => {
+                        let t = Self::amount_of(coming, self.progress("side-trash"));
+                        block.h(px(full * t)).opacity(t).child(next_frame()).into_any_element()
+                    }
                     None => block.into_any_element(),
                 });
             } else {
@@ -13503,12 +13523,10 @@ impl Workbench {
             let w = wide(counts[3].max(1)) + SIDE_INSET;
             let el = div().flex_shrink_0().overflow_hidden().pl(px(SIDE_INSET)).child(small("put-hidden", 3, "icons/eye-off.svg", phrase("Hidden"), cx));
             match hidden_moving {
-                Some((coming, serial)) => el
-                    .with_animation(ElementId::Name(format!("put-hidden-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                        let t = if coming { t } else { 1. - t };
-                        d.w(px(w * t)).opacity(t)
-                    })
-                    .into_any_element(),
+                Some((coming, _)) => {
+                    let t = Self::amount_of(coming, self.progress("put-hidden"));
+                    el.w(px(w * t)).opacity(t).child(next_frame()).into_any_element()
+                }
                 None => el.into_any_element(),
             }
         });
@@ -13962,7 +13980,7 @@ impl Workbench {
         // folding away as its session closes stands where it was while it
         // does; those opened since go before them.
         let mut top = self.top_order.borrow_mut();
-        top.retain(|p| opened.contains(p) || live.contains(p) || self.leaving.iter().any(|(q, _, _)| q == p));
+        top.retain(|p| opened.contains(p) || live.contains(p) || self.leaving.iter().any(|(q, _, _, _)| q == p));
         for p in opened.iter().rev() {
             if !top.contains(p) && !live.contains(p) {
                 top.insert(0, p.clone());
@@ -14357,11 +14375,11 @@ impl Workbench {
     fn side_fold_away(&mut self, project: String, draft: SessionRef, cx: &mut Context<Self>) {
         self.leaving_serial += 1;
         let serial = self.leaving_serial;
-        self.leaving.push((project, vec![draft], serial));
+        self.leaving.push((project, vec![draft], serial, Instant::now()));
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FOLDER_ANIM + Duration::from_millis(20)).await;
             let _ = this.update(cx, |this, cx| {
-                this.leaving.retain(|(_, _, n)| *n != serial);
+                this.leaving.retain(|(_, _, n, _)| *n != serial);
                 cx.notify();
             });
         })
@@ -14405,6 +14423,27 @@ impl Workbench {
             }
         }
         (p.2 > 0 && p.1.elapsed() < FOLD_ANIM).then_some((on, p.2))
+    }
+
+    /// How far a presence's change has run, eased as it is drawn, and 1
+    /// once it is over or was never asked.
+    pub(crate) fn progress(&self, id: &str) -> f32 {
+        self.presences.borrow().get(id).map(|p| ease_out_quint()((p.1.elapsed().as_secs_f32() / FOLD_ANIM.as_secs_f32()).min(1.))).unwrap_or(1.)
+    }
+
+    /// How far in something that comes and goes stands while it moves,
+    /// eased, from 0, away, to 1, there; nothing at rest (`presence`).
+    /// Drawn on the thing itself or on a box with no id, with
+    /// `next_frame` in it while it moves, never with `with_animation`
+    /// around what has an id (`docs/design.md`, A motion keeps no id).
+    pub(crate) fn amount(&self, id: &str, on: bool, cx: &mut Context<Self>) -> Option<f32> {
+        let (coming, _) = self.presence(id, on, cx)?;
+        Some(Self::amount_of(coming, self.progress(id)))
+    }
+
+    /// A change's eased run as how far in its thing stands.
+    pub(crate) fn amount_of(coming: bool, t: f32) -> f32 {
+        if coming { t } else { 1. - t }
     }
 
     /// Whether something `presence` keeps is there or still going.
@@ -14458,14 +14497,15 @@ impl Workbench {
         let inner = div().relative().w_full().flex_shrink_0().child(card).children(measure).when(!on, |d| d.child(div().absolute().inset_0().occlude()));
         let gap_box = div().h(px(gap)).flex_shrink_0();
         let wrap = v_flex().w_full().max_w(CONTENT_W).justify_end().overflow_hidden().child(inner).child(gap_box);
+        // Off the presence's clock on a box with no id: a question's or a
+        // permission's buttons keep their ids as the card comes to rest.
         Some(match moving {
-            Some((coming, n)) => wrap
-                .with_animation(ElementId::Name(format!("{key}-{n}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                    let t = if coming { t } else { 1. - t };
-                    let h = tall.get();
-                    if h <= 0. { d.h(px(0.)).opacity(0.) } else { d.h(px(((h + gap) * t).ceil())).opacity(t) }
-                })
-                .into_any_element(),
+            Some((coming, _)) => {
+                let t = Self::amount_of(coming, self.progress(&key));
+                let h = tall.get();
+                let wrap = if h <= 0. { wrap.h(px(0.)).opacity(0.) } else { wrap.h(px(((h + gap) * t).ceil())).opacity(t) };
+                wrap.child(next_frame()).into_any_element()
+            }
             None => wrap.into_any_element(),
         })
     }
@@ -14698,7 +14738,7 @@ impl Workbench {
             // parts them.
             for (name, part) in self.split_archived(vec![(old.clone(), list)]) {
                 self.leaving_serial += 1;
-                self.leaving.push((name, part, self.leaving_serial));
+                self.leaving.push((name, part, self.leaving_serial, Instant::now()));
             }
             gone_keys.push(old);
         }
@@ -14709,7 +14749,7 @@ impl Workbench {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(FOLDER_ANIM + Duration::from_millis(20)).await;
                 let _ = this.update(cx, |this, cx| {
-                    this.leaving.retain(|(_, _, n)| *n > last);
+                    this.leaving.retain(|(_, _, n, _)| *n > last);
                     for old in &gone_keys {
                         this.pinned.retain(|p| p != old);
                         this.hidden.retain(|p| p != old);
@@ -14817,7 +14857,7 @@ impl Workbench {
     pub(crate) fn open_menu(&mut self, at: Point<Pixels>, items: Vec<(&'static str, MenuDo)>, cx: &mut Context<Self>) {
         self.menu_serial += 1;
         self.menu_gone = None;
-        self.menu = Some(Menu { at, items, serial: self.menu_serial, in_settings: false });
+        self.menu = Some(Menu { at, items, born: Rc::default(), in_settings: false });
         cx.notify();
     }
 
@@ -14988,6 +15028,7 @@ impl Workbench {
             MenuDo::Term(what) => self.term_do(what, window, cx),
             MenuDo::Rename(key, at) => {
                 self.rename_at = at;
+                self.side_named.set(None);
                 // A name on its way is the one to change, not the one
                 // it replaces.
                 let now = match self.renames.get(&key) {
@@ -15005,6 +15046,22 @@ impl Workbench {
             }
         }
         cx.notify();
+    }
+
+    /// Whether the name is asked for on the sheet: where it was asked
+    /// for there, or where neither a row nor a tab draws its field. The
+    /// sidebar's row says so from its own view (`side_named`), which has
+    /// not drawn yet when this is asked; until it has, the row is taken
+    /// to hold the field.
+    fn rename_sheet(&self) -> bool {
+        if self.renaming.is_none() {
+            return false;
+        }
+        if self.rename_at == RenameAt::Sheet {
+            return true;
+        }
+        let in_side = self.rename_at == RenameAt::Side && self.side_in_view.get() && self.side_named.get() != Some(false);
+        !self.rename_drawn.get() && !in_side
     }
 
     /// The name in the field becomes the session's (`set_title`); an
@@ -15342,12 +15399,14 @@ impl Workbench {
                     .child(words),
             );
         }
-        if gone.is_some() {
-            return card
-                .with_animation(ElementId::Name(format!("menu-out-{}", menu.serial).into()), Animation::new(MENU_OUT), move |d, t| d.top(y).opacity(1. - t))
-                .into_any_element();
+        // Both ways off the menu's own clocks on the card itself (as the
+        // pick list's, `render_pick`).
+        if let Some(gone) = gone {
+            let left = 1. - (gone.as_secs_f32() / MENU_OUT.as_secs_f32()).min(1.);
+            return card.top(y).opacity(left).when(left > 0., |d| d.child(next_frame())).into_any_element();
         }
-        let card = card.with_animation(ElementId::Name(format!("menu-in-{}", menu.serial).into()), Animation::new(MENU_IN).with_easing(ease_out_quint()), move |d, t| d.top(y - px(5.) * (1. - t)).opacity(t));
+        let (t, runs) = run(born_at(&menu.born), MENU_IN);
+        let card = card.top(y - px(5.) * (1. - t)).opacity(t).when(runs, |d| d.child(next_frame()));
         let shut = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| this.close_menu(cx);
         div().id("menu-sheet").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut)).child(card).into_any_element()
     }
@@ -15481,7 +15540,7 @@ impl Workbench {
                 .size_full(),
             );
         let hints = self.tab_hints || self.tab_hints_probe;
-        let settled = TabWidth { from: TAB_MAX, to: TAB_MAX, at: Instant::now(), serial: 0 };
+        let settled = TabWidth { from: TAB_MAX, to: TAB_MAX, at: Instant::now() };
         let mut ix: usize = 0;
         for (project, keys) in self.tab_groups.clone() {
             let widths: Vec<TabWidth> = keys.iter().map(|k| self.tab_widths.get(k).copied().unwrap_or(settled)).collect();
@@ -15566,10 +15625,9 @@ impl Workbench {
                 let plate = (ix < 9).then_some(ix + 1).filter(|_| hints).map(|n| tab_hint_plate(n, &theme));
                 ix += 1;
                 let slot = div().relative().h(px(TAB_H)).flex_shrink_0().child(self.render_page_tab(hints, cx)).children(plate);
-                pill = pill.child(slot.with_animation(ElementId::Name(format!("tab-w-{key}-{}", width.serial).into()), Animation::new(TAB_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                    let d = d.w(px(width.now()));
-                    if fresh { d.opacity(t) } else { d }
-                }));
+                // Off the width's own clock with no id (below).
+                let (t, runs) = run(width.at, TAB_ANIM);
+                pill = pill.child(slot.w(px(width.now())).when(fresh, |d| d.opacity(t)).when(runs, |d| d.child(next_frame())));
                 continue;
             }
             let r = self.refs.iter().find(|r| key_of(r) == key).cloned();
@@ -15678,19 +15736,23 @@ impl Workbench {
             let digit = (ix < 9).then_some(ix + 1);
             let plate = digit.filter(|_| hints).map(|n| tab_hint_plate(n, &theme));
             // The width is read off the clock the plate reads, so the two
-            // never part by a frame.
+            // never part by a frame, on the slot itself with no id: keyed
+            // on the width's change, the tab had a new id at every change
+            // of any width (a tab opened, the sidebar moved), and a press
+            // on a moving tab, its rename field and its number's fade were
+            // lost (`docs/design.md`, A motion keeps no id).
             let slot = div().relative().h(px(TAB_H)).flex_shrink_0().child(tab).children(plate);
-            pill = pill.child(slot.with_animation(ElementId::Name(format!("tab-w-{key}-{}", width.serial).into()), Animation::new(TAB_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                let d = d.w(px(width.now())).left(px(shift.map(|s| s.now()).unwrap_or(0.)));
-                if fresh { d.opacity(t) } else { d }
-            }));
+            let (t, runs) = run(width.at, TAB_ANIM);
+            let moving = runs || shift.is_some_and(|s| !s.done());
+            pill = pill.child(slot.w(px(width.now())).left(px(shift.map(|s| s.now()).unwrap_or(0.))).when(fresh, |d| d.opacity(t)).when(moving, |d| d.child(next_frame())));
             ix += 1;
         }
             // A pill that has just come opens out from nothing, as its
-            // tab does: its track is let out with the tab's width.
-            // The wrapper stays as long as the plate's move is live: taken
-            // off sooner, the plate under it is a new element and plays
-            // its move again.
+            // tab does: its track is let out with the tab's width, off the
+            // pill's own clock on the pill itself, with no id: an
+            // animation's box around it, dropped as it ended, gave the
+            // plate under it a new id and its move played again
+            // (`docs/design.md`, A motion keeps no id).
             // The page tab closing: its pill is drawn closing up, the
             // gap after it too, and takes no click.
             // What it takes up, the gap with it, goes to nothing in step
@@ -15710,19 +15772,11 @@ impl Workbench {
                 }));
                 continue;
             }
-            let born = self.pill_born.get(&project).copied().filter(|at| at.elapsed() < TAB_ANIM + Duration::from_millis(80));
+            let born = self.pill_born.get(&project).map(|at| run(*at, TAB_ANIM)).filter(|(_, runs)| *runs).map(|(t, _)| t);
             row = row.child(match born {
-                Some(at) => {
-                    let widths = widths.clone();
-                    // The pill itself is let out, not a clip around it: a
-                    // clip is a rectangle, and its end stood square.
-                    pill.overflow_hidden()
-                        .with_animation(ElementId::Name(format!("pill-born-{project}").into()), Animation::new(TAB_ANIM).with_easing(ease_out_quint()), move |d, _| {
-                            let t = ease_out_quint()((at.elapsed().as_secs_f32() / TAB_ANIM.as_secs_f32()).min(1.));
-                            d.w(px(pill_chrome(widths.len()) * t + widths.iter().map(|w| w.now()).sum::<f32>()))
-                        })
-                        .into_any_element()
-                }
+                // The pill itself is let out, not a clip around it: a clip
+                // is a rectangle, and its end stood square.
+                Some(t) => pill.overflow_hidden().w(px(pill_chrome(widths.len()) * t + widths.iter().map(|w| w.now()).sum::<f32>())).child(next_frame()).into_any_element(),
                 // The pill being moved passes over the ones it changes
                 // places with, not under them: painted after the row.
                 None if self.pill_top.as_deref() == Some(project.as_str()) => deferred(pill).into_any_element(),
@@ -16605,7 +16659,7 @@ impl Workbench {
                 }
                 let remote = list.first().and_then(|r| remote_name(r.folder()));
                 let open = self.sessions_open.contains(&p);
-                let anim = self.sessions_anim.as_ref().filter(|(name, _, at, _)| *name == p && at.elapsed() < FOLDER_ANIM).map(|(_, opening, _, serial)| (*opening, *serial));
+                let anim = self.sessions_anim.as_ref().filter(|(name, _, at, _)| *name == p && at.elapsed() < FOLDER_ANIM).map(|(_, opening, at, _)| (*opening, *at));
                 let name = p.clone();
                 let keys: Vec<String> = list.iter().map(key_of).collect();
                 self.page_proj_drawn.borrow_mut().push((p.clone(), keys.clone()));
@@ -16700,6 +16754,7 @@ impl Workbench {
                     let working = self.mark_turns(&r);
                     let glyph_color = if dot.is_some() { agent_color(r.agent, &theme) } else { theme.muted_foreground.opacity(0.75) };
                     let menu_key = key.clone();
+                    let naming = self.rename_at == RenameAt::Page && self.renaming.as_deref() == Some(key.as_str());
                     let session_box = pick_box(format!("s-{key}"), state_of(std::slice::from_ref(&key)), &theme);
                     self.page_sess_drawn.borrow_mut().push(key.clone());
                     body = body.child(
@@ -16719,7 +16774,7 @@ impl Workbench {
                             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| if this.manage { this.pick_click(None, std::slice::from_ref(&key), ev.modifiers().shift, cx) } else { this.open_and_focus(&key, window, cx) }))
                             .on_mouse_down(
                                 MouseButton::Right,
-                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_menu(ev.position, this.session_menu(&menu_key, RenameAt::Sheet), cx)),
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.open_menu(ev.position, this.session_menu(&menu_key, RenameAt::Page), cx)),
                             )
                             .children(session_box)
                             .child(div().w(px(24.)).flex().justify_center().child(agent_glyph(r.agent, px(15.), glyph_color, working)))
@@ -16732,8 +16787,15 @@ impl Workbench {
                                         h_flex()
                                             .gap(px(8.))
                                             .items_center()
-                                            .child(div().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).when(self.unnamed(&r), |d| d.italic()).child(r.title.clone()))
-                                            .children(self.rename_mark(&r, "page", cx))
+                                            .map(|d| {
+                                                if naming {
+                                                    // The name is written here, in the row.
+                                                    self.rename_drawn.set(true);
+                                                    d.child(self.name_field("page-name", &self.rename_input, 14., t("Session name"), |this, window, cx| this.close_rename(window, cx), cx).on_click(|_, window, cx| swallow_click(window, cx)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()))
+                                                } else {
+                                                    d.child(div().min_w_0().truncate().text_size(px(14.)).font_weight(FontWeight::MEDIUM).when(self.unnamed(&r), |d| d.italic()).child(r.title.clone())).children(self.rename_mark(&r, "page", cx))
+                                                }
+                                            })
                                             // Under "Archived" every row is.
                                             .when(r.archived && section != 1, |d| d.child(badge(t("archived"), theme.muted, theme.muted_foreground)))
                                             .when(r.agent != AgentId::ClaudeCode, |d| d.child(badge(r.agent.display_name(), theme.muted, theme.muted_foreground))),
@@ -16745,13 +16807,13 @@ impl Workbench {
                             .child(div().w(px(14.)).flex_shrink_0()),
                     );
                 }
+                // Off the click's clock on a box with no id, so the rows
+                // keep theirs (`docs/design.md`, A motion keeps no id).
                 let body = match anim {
-                    Some((opening, serial)) => body
-                        .with_animation(ElementId::Name(format!("sessions-body-{p}-{serial}").into()), Animation::new(FOLDER_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                            let t = if opening { t } else { 1. - t };
-                            d.h(px(body_h * t)).opacity(t)
-                        })
-                        .into_any_element(),
+                    Some((opening, at)) => {
+                        let t = Self::amount_of(opening, run(at, FOLDER_ANIM).0);
+                        body.h(px(body_h * t)).opacity(t).child(next_frame()).into_any_element()
+                    }
                     None => body.into_any_element(),
                 };
                 // Opened by a click, its foot is kept in view as it grows.
@@ -16764,13 +16826,10 @@ impl Workbench {
             // to nothing with it, in step with the height.
             let block = v_flex().w_full().flex_shrink_0().gap(px(PAGE_ROW_GAP)).children(sec_rows);
             rows.push(match moving {
-                Some((coming, serial)) => block
-                    .overflow_hidden()
-                    .with_animation(ElementId::Name(format!("page-section-{section}-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                        let t = if coming { t } else { 1. - t };
-                        d.h(px((sec_h + PAGE_SECTION_AFTER) * t)).pb(px(PAGE_SECTION_AFTER * t)).opacity(t)
-                    })
-                    .into_any_element(),
+                Some((coming, _)) => {
+                    let t = Self::amount_of(coming, self.progress(&format!("page-section-{section}")));
+                    block.overflow_hidden().h(px((sec_h + PAGE_SECTION_AFTER) * t)).pb(px(PAGE_SECTION_AFTER * t)).opacity(t).child(next_frame()).into_any_element()
+                }
                 None => block.pb(px(PAGE_SECTION_AFTER)).into_any_element(),
             });
         }
@@ -16876,10 +16935,10 @@ impl Workbench {
         let ground = theme.muted;
         let plate = move |d: Div, t: f32| d.h(px(MANAGE_BAR_H)).px(px(12. * t)).rounded(px(12.)).bg(ground.opacity(t));
         let row = h_flex().w_full().flex_shrink_0().items_center().child(tools("", cx)).child(canvas(move |bounds, _, _| plate_y.set(Some(bounds.top())), |_, _, _, _| {}).absolute().top_0().left_0().size_0());
+        // Off the presence's clock on the row itself, so its buttons keep
+        // their ids as the plate comes and goes.
         let row = match moving {
-            Some((coming, serial)) => row
-                .with_animation(ElementId::Name(format!("manage-row-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| plate(d, if coming { t } else { 1. - t }))
-                .into_any_element(),
+            Some((coming, _)) => plate(row, Self::amount_of(coming, self.progress("manage-bar"))).child(next_frame()).into_any_element(),
             None => plate(row, if manage { 1. } else { 0. }).into_any_element(),
         };
         // Whether the plate has gone up out of the list's view.
@@ -16901,12 +16960,10 @@ impl Workbench {
                 .child(tools("-f", cx));
             let over = div().absolute().top(px(8.)).left_0().right_0().px(px(24.)).flex().justify_center();
             match floats {
-                Some((coming, serial)) => over
-                    .child(card.with_animation(ElementId::Name(format!("manage-float-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                        let t = if coming { t } else { 1. - t };
-                        d.opacity(t).mt(px(-6. * (1. - t)))
-                    }))
-                    .into_any_element(),
+                Some((coming, _)) => {
+                    let t = Self::amount_of(coming, self.progress("manage-float"));
+                    over.child(card.opacity(t).mt(px(-6. * (1. - t))).child(next_frame())).into_any_element()
+                }
                 None => over.child(card).into_any_element(),
             }
         });
@@ -16965,7 +17022,6 @@ impl Workbench {
             return None;
         }
         let theme = cx.theme().clone();
-        let serial = self.unread_anim.map(|(_, _, n)| n).unwrap_or(0);
         let pill = h_flex()
             .id("unread-pill")
             .h(px(30.))
@@ -16998,11 +17054,16 @@ impl Workbench {
                 .bottom(px(14.))
                 .flex()
                 .justify_center()
-                .child(pill.with_animation(ElementId::Name(format!("unread-pill-{serial}").into()), Animation::new(UNREAD_ANIM).with_easing(ease_out_quint()), move |d, t| match live {
-                    Some((true, _, _)) => d.opacity(t).mt(px(6. * (1. - t))),
-                    Some((false, _, _)) => d.opacity(1. - t),
-                    None => d,
-                }))
+                // Off its own clock on the pill itself: an id carrying the
+                // change's number gave the pill a new one as it began to go.
+                .child(match live {
+                    Some((coming, at, _)) => {
+                        let t = run(at, UNREAD_ANIM).0;
+                        let d = if coming { pill.opacity(t).mt(px(6. * (1. - t))) } else { pill.opacity(1. - t) };
+                        d.child(next_frame()).into_any_element()
+                    }
+                    None => pill.into_any_element(),
+                })
                 .into_any_element(),
         )
     }
@@ -17220,7 +17281,7 @@ impl Workbench {
         let (marks, kept) = { let c = conversation.read(cx); (c.marks.clone(), c.kept.clone()) };
         // Fading in, it is drawn afresh: a frame kept from the cache keeps
         // the opacity it was painted at.
-        let arriving = self.detail_in.as_ref().filter(|(k, at, _)| *k == key_of(&r) && at.elapsed() < PAGE_IN).map(|(_, _, n)| *n);
+        let arriving = self.detail_in.as_ref().filter(|(k, at, _)| *k == key_of(&r) && at.elapsed() < PAGE_IN).map(|(_, at, _)| *at);
         // The layouts' cross-fade: the list is drawn afresh while it
         // fades too.
         self.layout_seen(&key_of(&r), cx);
@@ -17463,8 +17524,8 @@ impl Workbench {
                     .child(crate::transcript::words_at(&self.words_at))
                     .children(foot_cards)
                     .children(tray)
-                    .children(status.map(tray::foot_line))
-                    .children(waiting.map(tray::foot_line))
+                    .children(status.map(|l| tray::foot_line(self, l)))
+                    .children(waiting.map(|l| tray::foot_line(self, l)))
                     .child({
                         // Where the composer stands, for the seams beside
                         // it to end above.
@@ -17571,8 +17632,15 @@ impl Workbench {
             });
         // A tab's first read come in: what it left empty under the tabs
         // fades and rises into place, as a page's content does (`page_in`).
+        // Off the arrival's own clock on the page itself: an animation's
+        // box there only while it came gave everything in the
+        // conversation a new id as it came to rest, and every fade in it
+        // played again (`docs/design.md`, A motion keeps no id).
         let main = match arriving {
-            Some(n) => v_flex().flex_1().min_w_0().h_full().child(main.relative().with_animation(ElementId::Name(format!("detail-in-{n}").into()), Animation::new(PAGE_IN).with_easing(ease_out_quint()), |d, t| d.opacity(t).top(px(8. * (1. - t))))),
+            Some(at) => {
+                let t = run(at, PAGE_IN).0;
+                main.relative().opacity(t).top(px(8. * (1. - t))).child(next_frame())
+            }
             None => main,
         };
         v_flex()
@@ -18026,7 +18094,7 @@ impl Workbench {
         // The card comes and goes over a moment (`TERM_ANIM`): once the
         // screen has nothing for it, it is drawn that long again from the
         // rows it last had, fading, and takes no click meanwhile.
-        let (rows, leaving, serial) = {
+        let (rows, leaving, at) = {
             let mut shown = self.term_shown.borrow_mut();
             let now = std::time::Instant::now();
             match live {
@@ -18039,7 +18107,7 @@ impl Workbench {
                     }
                     shown.live = now;
                     shown.rows = rows.clone();
-                    (rows, false, shown.serial)
+                    (rows, false, shown.at)
                 }
                 None => {
                     if shown.on {
@@ -18061,7 +18129,7 @@ impl Workbench {
                     if shown.sid != r.session_id || shown.rows.is_empty() || now.duration_since(shown.at) >= TERM_ANIM {
                         return None;
                     }
-                    (shown.rows.clone(), true, shown.serial)
+                    (shown.rows.clone(), true, shown.at)
                 }
             }
         };
@@ -18217,9 +18285,13 @@ impl Workbench {
                 .overflow_hidden()
                 .child(card)
                 .child(div().h(px(gap)).flex_shrink_0())
-                .with_animation(ElementId::Name(format!("terminal-card-{serial}").into()), Animation::new(TERM_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                    let t = if leaving { 1. - t } else { t };
-                    d.h(px(((tall + gap) * t).round())).opacity(t)
+                // Off the card's own clock with no id: keyed on the change's
+                // number, its rows had new ids as it began to go
+                // (`docs/design.md`, A motion keeps no id).
+                .map(|d| {
+                    let (t, runs) = run(at, TERM_ANIM);
+                    let t = Self::amount_of(!leaving, t);
+                    d.h(px(((tall + gap) * t).round())).opacity(t).when(runs, |d| d.child(next_frame()))
                 })
                 .into_any_element(),
         )
@@ -18356,7 +18428,7 @@ impl Workbench {
         // does: once there is no dialog it is drawn that long again from
         // the one it last had, closing, and takes no click meanwhile.
         let live = self.dialog_seen.as_ref().filter(|(sid, _)| *sid == r.session_id).map(|(_, d)| d.clone());
-        let (d, leaving, serial) = {
+        let (d, leaving, at) = {
             let mut shown = self.dialog_shown.borrow_mut();
             let now = Instant::now();
             match live {
@@ -18369,7 +18441,7 @@ impl Workbench {
                         self.dialog_h.set(0.);
                     }
                     shown.dialog = Some(d.clone());
-                    (d, false, shown.serial)
+                    (d, false, shown.at)
                 }
                 None => {
                     if shown.on {
@@ -18383,7 +18455,7 @@ impl Workbench {
                         .detach();
                     }
                     let d = shown.dialog.clone().filter(|_| shown.sid == r.session_id && now.duration_since(shown.at) < TERM_ANIM)?;
-                    (d, true, shown.serial)
+                    (d, true, shown.at)
                 }
             }
         };
@@ -18592,15 +18664,19 @@ impl Workbench {
                 .overflow_hidden()
                 .child(card)
                 .child(div().h(px(gap)).flex_shrink_0())
-                .with_animation(ElementId::Name(format!("dialog-card-{serial}").into()), Animation::new(TERM_ANIM).with_easing(ease_out_quint()), move |d, t| {
+                // Off the card's own clock with no id, as the terminal
+                // card's (`render_terminal`).
+                .map(|d| {
+                    let (t, runs) = run(at, TERM_ANIM);
                     // At rest the card has its own height: one set here,
                     // a rounded number, cut the card's top border off.
-                    if !leaving && t >= 1. {
+                    if !leaving && !runs {
                         return d;
                     }
-                    let t = if leaving { 1. - t } else { t };
+                    let t = Self::amount_of(!leaving, t);
                     let h = tall.get();
-                    if h <= 0. { d.h(px(0.)).opacity(0.) } else { d.h(px(((h + gap) * t).ceil())).opacity(t) }
+                    let d = if h <= 0. { d.h(px(0.)).opacity(0.) } else { d.h(px(((h + gap) * t).ceil())).opacity(t) };
+                    d.child(next_frame())
                 })
                 .into_any_element(),
         )
@@ -18911,10 +18987,48 @@ impl Workbench {
             let text = state.value();
             text.contains('@') && emaki_core::files::at_token_at(&text, state.cursor()).is_some()
         };
-        if !typing || cwd.is_empty() || self.files.get(&cwd).is_some_and(|(at, _)| at.elapsed() < FILES_FRESH) {
+        if !typing || cwd.is_empty() {
             return;
         }
-        self.files_read(cwd, cx);
+        match self.files.get(&cwd) {
+            Some((at, _)) if at.elapsed() < FILES_FRESH => self.folder_read(cwd, cx),
+            _ => self.files_read(cwd, cx),
+        }
+    }
+
+    /// Reads a folder of the list that was named but not gone into (a
+    /// hidden one), once a path typed after "@" goes into it, and adds
+    /// what it holds to the list.
+    fn folder_read(&mut self, cwd: String, cx: &mut Context<Self>) {
+        let typed = {
+            let state = self.composer.read(cx);
+            emaki_core::files::at_token_at(&state.value(), state.cursor()).map(|(_, _, p)| p)
+        };
+        let Some(dir) = typed.and_then(|t| self.files.get(&cwd).and_then(|(_, all)| emaki_core::files::unread_folder(all, &t))) else { return };
+        let key = format!("{cwd}\0{dir}");
+        if self.folders_read.contains(&key) || !self.files_loading.insert(key.clone()) {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let (folder, rel) = (cwd.clone(), dir.clone());
+            let more = cx.background_executor().spawn(async move { emaki_core::files::folder(&folder, &rel) }).await;
+            this.update(cx, |this, cx| {
+                this.files_loading.remove(&key);
+                this.folders_read.insert(key);
+                let Some((at, all)) = this.files.get(&cwd) else { return };
+                let list = emaki_core::files::with(all, more);
+                let set = emaki_core::files::path_set(&list);
+                let at = *at;
+                this.files_set.insert(cwd.clone(), Rc::new(set));
+                this.files.insert(cwd.clone(), (at, Rc::new(list)));
+                if this.composer_cwd() == cwd {
+                    this.mark_slash(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Lists a folder off the main thread, unless it is being listed:
@@ -18937,6 +19051,8 @@ impl Workbench {
                 .await;
             this.update(cx, |this, cx| {
                 this.files_loading.remove(&cwd);
+                let gone = format!("{cwd}\0");
+                this.folders_read.retain(|k| !k.starts_with(&gone));
                 let mine = this.composer_cwd() == cwd;
                 this.files_set.insert(cwd.clone(), Rc::new(set));
                 this.files.insert(cwd, (Instant::now(), Rc::new(list)));
@@ -20251,7 +20367,7 @@ impl Workbench {
             let count = self.refs.iter().filter(|r| r.folder() == cwd.as_str()).count();
             let group: SharedString = format!("home-project-{ix}").into();
             let group_x = group.clone();
-            let leaving = self.home_leaving.as_ref().filter(|(c, _)| c == cwd).map(|_| 1f32);
+            let leaving = self.home_leaving.as_ref().filter(|(c, _)| c == cwd).map(|(_, at)| *at);
             grid = grid.child(
                 h_flex()
                     .id(("home-project", ix))
@@ -20314,8 +20430,14 @@ impl Workbench {
                             }))
                             .child(Icon::default().path("icons/close.svg").with_size(px(10.)))
                     })
+                    // Off its own clock on the card itself, so the card keeps
+                    // its id as it begins to go (`docs/design.md`, A motion
+                    // keeps no id).
                     .map(|d| match leaving {
-                        Some(at) => d.with_animation(ElementId::Name(format!("home-leave-{ix}-{}", self.home_gone_serial).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| d.opacity(at * (1. - t))).into_any_element(),
+                        Some(at) => {
+                            let (t, runs) = run(at, FOLD_ANIM);
+                            d.opacity(1. - t).when(runs, |d| d.child(next_frame())).into_any_element()
+                        }
                         None => d.into_any_element(),
                     }),
             );
@@ -20424,7 +20546,11 @@ impl Workbench {
             // the one left, which fades under it.
             .child({
                 let set = if self.lightbox_set.is_empty() { vec![lb.clone()] } else { self.lightbox_set.clone() };
-                let (at, from, steps) = (self.lightbox_at.min(set.len() - 1), self.lightbox_from, self.lightbox_steps);
+                let (at, from) = (self.lightbox_at.min(set.len() - 1), self.lightbox_from);
+                // A step's fades, off its own clock on the place with no id,
+                // so a picture keeps its id (and a GIF its frame) as it comes
+                // and goes (`docs/design.md`, A motion keeps no id).
+                let step_r = self.lightbox_step_at.map(|at| (at.elapsed().as_secs_f32() / LIGHTBOX_STEP.as_secs_f32()).min(1.)).unwrap_or(1.);
                 // The one shown is drawn last, over the one it fades in on.
                 let mut order: Vec<(usize, Lightbox)> = set.into_iter().enumerate().collect();
                 let top = order.remove(at);
@@ -20443,13 +20569,13 @@ impl Workbench {
                     };
                     let frame = img(source).id(("lightbox-img", i)).size_full().object_fit(ObjectFit::Contain).rounded(px(12.));
                     let place = div().absolute().inset_0().flex().items_center().justify_center();
-                    let step = Animation::new(LIGHTBOX_STEP);
+                    let runs = step_r < 1.;
                     if shown && from.is_some() {
-                        place.child(frame).with_animation(ElementId::Name(format!("lightbox-in-{steps}").into()), step.with_easing(ease_out_quint()), |d, t| d.opacity(t)).into_any_element()
+                        place.child(frame).opacity(ease_out_quint()(step_r)).when(runs, |d| d.child(next_frame())).into_any_element()
                     } else if shown {
                         place.child(frame).into_any_element()
                     } else if from == Some(i) {
-                        place.child(frame).with_animation(ElementId::Name(format!("lightbox-out-{steps}").into()), step, |d, t| d.opacity(1. - t)).into_any_element()
+                        place.child(frame).opacity(1. - step_r).when(runs, |d| d.child(next_frame())).into_any_element()
                     } else {
                         place.opacity(0.).child(frame).into_any_element()
                     }
@@ -20863,6 +20989,32 @@ fn flag_of(control: &str, key: &str) -> Option<&'static str> {
 /// How long a page's content takes to come in (`page_in`, `detail_in`).
 const PAGE_IN: Duration = Duration::from_millis(240);
 
+/// Asks for the next frame while it is drawn, and takes no room: what a
+/// motion drawn off our own clock puts in what it moves while it runs,
+/// where `with_animation` would have asked for the frames. It has no id,
+/// so whether it is there changes the id of nothing near it.
+pub(crate) fn next_frame() -> AnyElement {
+    canvas(|_, window, _| window.request_animation_frame(), |_, _, _, _| ()).absolute().size_0().into_any_element()
+}
+
+/// When a thing that comes in from its first draw was first drawn: now,
+/// the first time this is asked.
+pub(crate) fn born_at(born: &std::cell::Cell<Option<Instant>>) -> Instant {
+    born.get().unwrap_or_else(|| {
+        let now = Instant::now();
+        born.set(Some(now));
+        now
+    })
+}
+
+/// How far a motion that began at `at` and runs `len` has come, eased,
+/// and whether it still runs: for a motion with a clock of its own,
+/// drawn with no id (`next_frame`).
+pub(crate) fn run(at: Instant, len: Duration) -> (f32, bool) {
+    let r = at.elapsed().as_secs_f32() / len.as_secs_f32();
+    (ease_out_quint()(r.min(1.)), r < 1.)
+}
+
 pub fn page_in(id: &'static str, el: Div) -> AnyElement {
     el.with_animation(ElementId::Name(id.into()), Animation::new(PAGE_IN).with_easing(ease_out_quint()), |d, t| d.opacity(t).pt(px(8. * (1. - t)))).into_any_element()
 }
@@ -21010,7 +21162,25 @@ impl Render for SideView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.marks.clear();
         let _here = crate::ambient::Within::enter(None, self.marks.clone());
-        self.workbench.upgrade().map(|wb| wb.update(cx, |wb, cx| wb.render_sidebar(cx))).unwrap_or_else(|| div().into_any_element())
+        self.workbench
+            .upgrade()
+            .map(|wb| {
+                wb.update(cx, |wb, cx| {
+                    // Whether a row drew the name's field, told to the
+                    // window, which draws again when that changed: its
+                    // sheet goes by it (`rename_sheet`).
+                    let was = wb.side_named.get();
+                    let drawn = wb.rename_drawn.replace(false);
+                    let side = wb.render_sidebar(cx);
+                    let named = wb.rename_drawn.replace(drawn);
+                    wb.side_named.set(Some(named));
+                    if wb.renaming.is_some() && wb.rename_at == RenameAt::Side && was != Some(named) {
+                        cx.notify();
+                    }
+                    side
+                })
+            })
+            .unwrap_or_else(|| div().into_any_element())
     }
 }
 
@@ -21615,14 +21785,13 @@ fn lend_begun(r: &mut SessionRef, draft: &SessionRef) {
 /// stood or opening where they come: the project went to its folder's
 /// new place (`relocated`), and what it held is under another row now, or
 /// that move was taken back. `h` is how tall it stands.
-fn fold_row(block: Div, h: f32, coming: bool, serial: u64) -> AnyElement {
-    block
-        .overflow_hidden()
-        .with_animation(ElementId::Name(format!("side-fold-row-{coming}-{serial}").into()), Animation::new(FOLDER_ANIM).with_easing(ease_out_quint()), move |d, t| {
-            let t = if coming { t } else { 1. - t };
-            d.h(px(h * t)).opacity(t)
-        })
-        .into_any_element()
+/// Drawn off the change's own clock (`at`) with no id: the box stood for
+/// three seconds after a project arrived, and gave its rows new ids as it
+/// went (`docs/design.md`, A motion keeps no id).
+fn fold_row(block: Div, h: f32, coming: bool, at: Instant) -> AnyElement {
+    let (t, runs) = run(at, FOLDER_ANIM);
+    let t = Workbench::amount_of(coming, t);
+    block.overflow_hidden().h(px(h * t)).opacity(t).when(runs, |d| d.child(next_frame())).into_any_element()
 }
 
 /// The name of a project's row under "Archived": the project's key with a
@@ -21894,6 +22063,8 @@ pub(crate) struct PickMenu {
     current: String,
     by: Bounds<Pixels>,
     serial: u32,
+    /// When it was first drawn, as a menu's (`Menu::born`).
+    born: Rc<std::cell::Cell<Option<Instant>>>,
     /// Opened from a field in the settings window, and drawn there.
     in_settings: bool,
 }
@@ -22283,6 +22454,7 @@ impl Render for Workbench {
             window.focus(&self.focus_handle, cx);
         }
         self.rename_drawn.set(false);
+        self.side_in_view.set(false);
         if std::mem::take(&mut self.pending_panes) {
             eprintln!(
                 "panes: w={} sidebar={} left={} term={} keys={}",
@@ -22541,7 +22713,7 @@ impl Render for Workbench {
             .when_some(self.lightbox.clone(), |d, lb| d.child(fade_in("lightbox-in", self.render_lightbox(lb, cx))))
             // The sheet, when the name was asked for where there is no
             // row and no tab to write it in, or neither is drawn.
-            .when(self.renaming.is_some() && (self.rename_at == RenameAt::Sheet || !self.rename_drawn.get()), |d| d.child(fade_in("rename-in", self.render_rename(cx))))
+            .when(self.rename_sheet(), |d| d.child(fade_in("rename-in", self.render_rename(cx))))
             .when_some(self.branch_menu, |d, at| d.child(fade_in("branch-menu-in", self.render_branch_menu(at, window, cx))))
             .when_some(self.repo_menu, |d, at| d.child(fade_in("repo-menu-in", self.render_repo_menu(at, window, cx))))
             .when(self.branch_new.is_some(), |d| d.child(fade_in("branch-new-in", self.render_branch_new(cx))))

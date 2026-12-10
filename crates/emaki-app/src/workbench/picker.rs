@@ -1313,12 +1313,11 @@ impl Workbench {
         let room = window.viewport_size();
         let x = f32::from(at.x).min(f32::from(room.width) - 228.).max(8.);
         let y = if f32::from(at.y) + tall > f32::from(room.height) - 8. { (f32::from(at.y) - tall).max(8.) } else { f32::from(at.y) };
-        let coming = moving.map(|(c, _)| c).unwrap_or(true);
-        let serial = moving.map(|(_, s)| s).unwrap_or(0);
-        let menu = div().absolute().left(px(x)).top(px(y)).child(menu).with_animation(ElementId::Name(format!("picker-menu-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-            let t = if moving.is_none() { 1. } else if coming { t } else { 1. - t };
-            d.opacity(t).mt(px(-3. * (1. - t)))
-        });
+        // Off the presence's clock on a box with no id: keyed on the
+        // change's number, its rows had new ids as it came to rest
+        // (`docs/design.md`, A motion keeps no id).
+        let t = moving.map(|(coming, _)| Self::amount_of(coming, self.progress("picker-menu"))).unwrap_or(1.);
+        let menu = div().absolute().left(px(x)).top(px(y)).child(menu).opacity(t).mt(px(-3. * (1. - t))).children(moving.map(|_| crate::workbench::next_frame()));
         Some(
             div()
                 .id("picker-menu-over")
@@ -1744,14 +1743,19 @@ impl Workbench {
             let pin = self.picker_pin(SharedString::from(format!("picker-recent-pin-{path}")), path.clone(), motion == Some(false), group.clone(), cx);
             let row = row(format!("picker-recent-{path}").into(), line_icon("icons/folder.svg"), folder_name(&path), on, group).child(pin).on_click(cx.listener(move |this, _, _, cx| this.picker_go(place.clone(), to.clone(), true, cx)));
             let wrap = div().overflow_hidden().flex_shrink_0().child(row);
-            let serial = p.places_serial;
+            // Off its own clock on a box with no id, so the row and its pin
+            // keep their ids as it comes to rest (`docs/design.md`, A motion
+            // keeps no id).
             side = side.child(match motion {
-                Some(coming) => wrap
-                    .with_animation(ElementId::Name(format!("picker-recent-{path}-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                        let t = if coming { t } else { 1. - t };
-                        d.h(px(PLACE_H * t)).opacity(t)
-                    })
-                    .into_any_element(),
+                Some(coming) => {
+                    let at = if coming {
+                        p.places_gone.iter().find(|(k, x, _, _)| *k == key && *x == path).map(|(_, _, _, at)| *at)
+                    } else {
+                        p.places_coming.get(&path).map(|(at, _)| *at)
+                    };
+                    let t = Self::amount_of(coming, at.map(|at| crate::workbench::run(at, FOLD_ANIM).0).unwrap_or(1.));
+                    wrap.h(px(PLACE_H * t)).opacity(t).child(crate::workbench::next_frame()).into_any_element()
+                }
                 None => wrap.into_any_element(),
             });
         }
@@ -1859,13 +1863,9 @@ impl Workbench {
                     })),
             );
         }
-        let coming = moving.map(|(c, _)| c).unwrap_or(true);
-        let serial = moving.map(|(_, s)| s).unwrap_or(0);
         let top = if cfg!(target_os = "macos") { BAR_H - 8. } else { 8. } + SWITCH_H + 4.;
-        let menu = div().absolute().left(px(10.)).top(px(top)).child(menu).with_animation(ElementId::Name(format!("picker-computers-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-            let t = if moving.is_none() { 1. } else if coming { t } else { 1. - t };
-            d.opacity(t).mt(px(-4. * (1. - t)))
-        });
+        let t = moving.map(|(coming, _)| Self::amount_of(coming, self.progress("picker-computers"))).unwrap_or(1.);
+        let menu = div().absolute().left(px(10.)).top(px(top)).child(menu).opacity(t).mt(px(-4. * (1. - t))).children(moving.map(|_| crate::workbench::next_frame()));
         Some(
             div()
                 .id("picker-computers-over")
@@ -1985,10 +1985,15 @@ impl Workbench {
             block = block.child(if going {
                 let serial = p.places_gone.iter().position(|(_, x, _, _)| *x == path).unwrap_or(0);
                 wrap.with_animation(ElementId::Name(format!("picker-place-out-{path}-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), |d, t| d.h(px(PLACE_H * (1. - t))).opacity(1. - t)).into_any_element()
-            } else if let Some((_, serial)) = coming {
-                wrap.with_animation(ElementId::Name(format!("picker-place-in-{path}-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), |d, t| d.h(px(PLACE_H * t)).opacity(t)).into_any_element()
-            } else if let Some((rows, _, serial)) = slide {
-                wrap.overflow_hidden().relative().with_animation(ElementId::Name(format!("picker-place-slide-{path}-{serial}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| d.top(px(rows * PLACE_H * (1. - t)))).into_any_element()
+            // Coming and sliding, off their own clocks on the box with no id,
+            // so the row and its pin keep their ids as they come to rest
+            // (`docs/design.md`, A motion keeps no id).
+            } else if let Some((at, _)) = coming {
+                let t = crate::workbench::run(at, FOLD_ANIM).0;
+                wrap.h(px(PLACE_H * t)).opacity(t).child(crate::workbench::next_frame()).into_any_element()
+            } else if let Some((rows, at, _)) = slide {
+                let t = crate::workbench::run(at, FOLD_ANIM).0;
+                wrap.overflow_hidden().relative().top(px(rows * PLACE_H * (1. - t))).child(crate::workbench::next_frame()).into_any_element()
             } else {
                 wrap.into_any_element()
             });
@@ -2168,16 +2173,8 @@ impl Workbench {
         menu = menu.child(div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(theme.border)).child(
             item("picker-crumb-computer".into(), Icon::default().path(icon).with_size(px(15.)).when_some(tint, |i, c| i.text_color(c)).into_any_element(), computer, false).on_click(cx.listener(move |this, _, _, cx| this.picker_go(place.clone(), String::new(), true, cx))),
         );
-        let coming = moving.map(|(c, _)| c).unwrap_or(true);
-        let serial = moving.map(|(_, s)| s).unwrap_or(0);
-        let menu = div().flex().justify_center().pt(px(BAR_H - 6.)).child(menu).with_animation(
-            ElementId::Name(format!("picker-crumbs-{serial}").into()),
-            Animation::new(FOLD_ANIM).with_easing(ease_out_quint()),
-            move |d, t| {
-                let t = if moving.is_none() { 1. } else if coming { t } else { 1. - t };
-                d.opacity(t).mt(px(-4. * (1. - t)))
-            },
-        );
+        let t = moving.map(|(coming, _)| Self::amount_of(coming, self.progress("picker-crumbs"))).unwrap_or(1.);
+        let menu = div().flex().justify_center().pt(px(BAR_H - 6.)).child(menu).opacity(t).mt(px(-4. * (1. - t))).children(moving.map(|_| crate::workbench::next_frame()));
         Some(
             div()
                 .id("picker-crumbs-over")
@@ -2400,8 +2397,11 @@ impl Workbench {
             let path = join(dir, &e.name);
             let row = self.picker_row(&Row { path: path.clone(), entry: e.clone(), depth }, flat, cx);
             out.push(match self.picker.rows_coming.get(&path).filter(|t| t.elapsed() < FOLDER_ANIM) {
-                Some(_) => {
-                    div().overflow_hidden().flex_shrink_0().child(row).with_animation(ElementId::Name(format!("picker-row-in-{path}-{}", self.picker.reload_serial).into()), Animation::new(FOLDER_ANIM).with_easing(ease_out_quint()), |d, t| d.h(px(ROW_H * t)).opacity(t)).into_any_element()
+                // Off its own clock on a box with no id, so the row keeps its
+                // id as it comes to rest (`docs/design.md`, A motion keeps no id).
+                Some(at) => {
+                    let t = crate::workbench::run(*at, FOLDER_ANIM).0;
+                    div().overflow_hidden().flex_shrink_0().h(px(ROW_H * t)).opacity(t).child(row).child(crate::workbench::next_frame()).into_any_element()
                 }
                 None => row,
             });
@@ -2419,12 +2419,10 @@ impl Workbench {
             let n = count_rows(self, &path, &l.entries) as f32;
             let body = v_flex().overflow_hidden().children(inner);
             out.push(match fold {
-                Some((opening, _, serial)) => body
-                    .with_animation(ElementId::Name(format!("picker-fold-{path}-{serial}").into()), Animation::new(FOLDER_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                        let t = if opening { t } else { 1. - t };
-                        d.h(px(n * ROW_H * t)).opacity(t)
-                    })
-                    .into_any_element(),
+                Some((opening, at, _)) => {
+                    let t = Self::amount_of(opening, crate::workbench::run(at, FOLDER_ANIM).0);
+                    body.h(px(n * ROW_H * t)).opacity(t).child(crate::workbench::next_frame()).into_any_element()
+                }
                 None => body.into_any_element(),
             });
         }

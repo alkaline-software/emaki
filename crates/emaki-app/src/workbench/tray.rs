@@ -71,16 +71,17 @@ pub(super) enum Asked {
 /// the tray's rows are, so its mark and its button stand in their
 /// columns. It opens up from the composer and closes back to it, the air
 /// over it part of what moves.
-pub(super) fn foot_line(line: Line) -> AnyElement {
+/// Drawn off its presence's clock on a box with no id, so the line's
+/// button keeps its id as it comes to rest (`docs/design.md`, A motion
+/// keeps no id).
+pub(super) fn foot_line(this: &Workbench, line: Line) -> AnyElement {
     let tall = ROW_H + FOOT_AIR;
     let wrap = v_flex().w_full().max_w(CONTENT_W).px(px(ROWS_IN)).justify_end().overflow_hidden().child(div().w_full().h(px(ROW_H)).flex_shrink_0().child(line.row));
     match line.moving {
-        Some((coming, n)) => wrap
-            .with_animation(ElementId::Name(format!("{}-{n}", line.key).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                let t = if coming { t } else { 1. - t };
-                d.h(px((tall * t).round())).opacity(t)
-            })
-            .into_any_element(),
+        Some((coming, _)) => {
+            let t = Workbench::amount_of(coming, this.progress(&line.key));
+            wrap.h(px((tall * t).round())).opacity(t).child(crate::workbench::next_frame()).into_any_element()
+        }
         None => wrap.h(px(tall)).into_any_element(),
     }
 }
@@ -131,13 +132,12 @@ impl Workbench {
             }
             let tall = LINE_H + if i > 0 { 1. } else { 0. };
             let wrap = v_flex().w_full().justify_end().overflow_hidden().child(row.h(px(tall)));
+            // Off its presence's clock on a box with no id, as `foot_line`.
             match line.moving.filter(|_| !whole) {
-                Some((coming, n)) => wrap
-                    .with_animation(ElementId::Name(format!("{}-{n}", line.key).into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                        let t = if coming { t } else { 1. - t };
-                        d.h(px((tall * t).round())).opacity(t)
-                    })
-                    .into_any_element(),
+                Some((coming, _)) => {
+                    let t = Self::amount_of(coming, self.progress(&line.key));
+                    wrap.h(px((tall * t).round())).opacity(t).child(crate::workbench::next_frame()).into_any_element()
+                }
                 None => wrap.h(px(tall)).into_any_element(),
             }
         }));
@@ -331,26 +331,22 @@ impl Workbench {
                     cx.notify();
                 }))
             });
+        // Both motions off their presences' clocks with no id: a press
+        // wrapped the toggle in an animation's box until the turn was over,
+        // and the toggle, its tooltip under the pointer with it, had a new
+        // id as the box went (`docs/design.md`, A motion keeps no id).
         let face = match flip {
-            Some((coming, step)) => face
-                .with_animation(ElementId::Name(format!("{key}-open-{step}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                    let k = if coming { t } else { 1. - t };
-                    d.bg(Hsla { a: plate.a * k, ..plate }).text_color(crate::transcript::mix(rest, lit, k))
-                })
-                .into_any_element(),
+            Some((coming, _)) => {
+                let k = Self::amount_of(coming, self.progress(&format!("{key}-open")));
+                face.bg(Hsla { a: plate.a * k, ..plate }).text_color(crate::transcript::mix(rest, lit, k)).child(crate::workbench::next_frame()).into_any_element()
+            }
             None => face.into_any_element(),
         };
         Some(match moving {
-            Some((coming, step)) => div()
-                .h(px(TOGGLE_H))
-                .flex_shrink_0()
-                .overflow_hidden()
-                .child(face)
-                .with_animation(ElementId::Name(format!("{key}-{step}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| {
-                    let t = if coming { t } else { 1. - t };
-                    d.w(px((wide * t).round())).opacity(t)
-                })
-                .into_any_element(),
+            Some((coming, _)) => {
+                let t = Self::amount_of(coming, self.progress(&key));
+                div().h(px(TOGGLE_H)).flex_shrink_0().overflow_hidden().w(px((wide * t).round())).opacity(t).child(face).child(crate::workbench::next_frame()).into_any_element()
+            }
             None => face,
         })
     }

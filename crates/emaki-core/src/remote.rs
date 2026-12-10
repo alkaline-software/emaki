@@ -42,6 +42,8 @@ const NO_NAME: &str = "no computer has that name";
 const DENIED: &str = "permission denied";
 const REFUSED: &str = "it refused the connection: is Remote Login on?";
 const SLOW: &str = "it did not answer in time";
+const NO_ADDRESS: &str = "it has no address";
+const NOT_UNIX: &str = "it answered, but not as a Mac or Linux does";
 
 /// How long a knock waits for an answer (`knock`).
 const KNOCK: Duration = Duration::from_secs(3);
@@ -588,21 +590,90 @@ fn ssh_at(d: &Way, tty: bool) -> Command {
     // A terminal has a connection of its own: one that goes through the
     // shared connection never tells the remote of a new size, and a
     // program there kept drawing for the size it began at.
-    #[cfg(unix)]
-    if !tty {
-        cmd.args(["-o", "ControlMaster=auto", "-o", &format!("ControlPath={}", control_path()), "-o", "ControlPersist=600"]);
-    }
+    where_args(&mut cmd, d, !tty);
     cmd.arg(if tty { "-tt" } else { "-T" });
-    if d.port != 0 {
-        cmd.args(["-p", &d.port.to_string()]);
-    }
-    if !d.user.is_empty() {
-        cmd.args(["-l", &d.user]);
-    }
-    cmd.arg(&d.host).arg("--");
+    cmd.args(target_args(d)).arg("--");
     // Locale and terminal are sent as the system's ssh sends them.
     cmd
 }
+
+/// Where ssh connects for a way: to the address its last knock was
+/// answered at, when there is one, with the computer's key checked under
+/// the name it is kept by; and on Unix, when `shared`, through the
+/// connection its commands share.
+fn where_args(cmd: &mut Command, d: &Way, shared: bool) {
+    if let Some((addr, alias)) = answered_at(d) {
+        cmd.args(["-o", &format!("HostName={}", ssh_host_name(&addr)), "-o", &format!("HostKeyAlias={alias}")]);
+    }
+    #[cfg(unix)]
+    if shared {
+        cmd.args(["-o", "ControlMaster=auto", "-o", &format!("ControlPath={}", control_path()), "-o", "ControlPersist=600"]);
+    }
+    #[cfg(not(unix))]
+    let _ = shared;
+}
+
+/// The port, account and host ssh is given for a way.
+fn target_args(d: &Way) -> Vec<String> {
+    let mut args = Vec::new();
+    if d.port != 0 {
+        args.extend(["-p".to_string(), d.port.to_string()]);
+    }
+    if !d.user.is_empty() {
+        args.extend(["-l".to_string(), d.user.clone()]);
+    }
+    args.push(d.host.clone());
+    args
+}
+
+/// An address as ssh's `HostName` takes it: a link-local IPv6 address
+/// with its scope, whose `%` is doubled since ssh expands `%` there.
+pub fn ssh_host_name(addr: &std::net::SocketAddr) -> String {
+    match addr {
+        std::net::SocketAddr::V6(a) if a.scope_id() != 0 => format!("{}%%{}", a.ip(), a.scope_id()),
+        a => a.ip().to_string(),
+    }
+}
+
+/// The address each way's last knock was answered at, with the name its
+/// key is kept under (`knock`).
+static ANSWERED: Mutex<Option<HashMap<Way, (std::net::SocketAddr, String)>>> = Mutex::new(None);
+
+fn answered_at(d: &Way) -> Option<(std::net::SocketAddr, String)> {
+    ANSWERED.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(d).cloned()
+}
+
+fn set_answered(d: &Way, at: Option<(std::net::SocketAddr, String)>) {
+    let mut kept = ANSWERED.lock().unwrap_or_else(|e| e.into_inner());
+    let kept = kept.get_or_insert_with(HashMap::new);
+    match at {
+        Some(at) => kept.insert(d.clone(), at),
+        None => kept.remove(d),
+    };
+}
+
+/// Let go of the connection a way's commands share, for new ones: its
+/// master stops taking them (`-O stop`) and ends once the sessions it
+/// carries end, so a session still running on it goes on, and the next
+/// command opens a connection of its own, which the rest then share. For
+/// a connection that may have died with this computer's sleep or with the
+/// network it was made on: ssh learns that only from its keep-alives,
+/// seconds later, and every command meanwhile waits on it.
+#[cfg(unix)]
+fn drop_shared(d: &Way) {
+    let mut cmd = crate::process::command("ssh");
+    cmd.args(["-o", "BatchMode=yes", "-o", "LogLevel=QUIET"]);
+    where_args(&mut cmd, d, true);
+    cmd.args(["-O", "stop"]).args(target_args(d));
+    cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    if let Ok(c) = cmd.spawn() {
+        let _ = wait_output(c, Duration::from_secs(2));
+    }
+}
+
+/// Off Unix no connection is shared, and each command makes its own.
+#[cfg(not(unix))]
+fn drop_shared(_d: &Way) {}
 
 /// ssh running `script` in a POSIX shell there, whatever the account's
 /// own shell is.
@@ -1043,7 +1114,7 @@ pub fn probe(d: &Remote) -> Result<Probe, String> {
         }
     }
     if !ended || p.home.is_empty() {
-        return Err("it answered, but not as a Mac or Linux does".into());
+        return Err(NOT_UNIX.into());
     }
     p.github_signed_in = github.0.and_then(|a| github_from(&a, &github.1));
     // Kept before its person's name for it was asked, under its host's
@@ -1064,7 +1135,7 @@ pub fn probe(d: &Remote) -> Result<Probe, String> {
 pub fn reach(d: &Remote) -> Result<Way, String> {
     let way = d.way();
     if way.host.is_empty() {
-        return Err("it has no address".into());
+        return Err(NO_ADDRESS.into());
     }
     run_at(&way, "echo emaki", REACH)?;
     Ok(way)
@@ -1872,10 +1943,7 @@ fn fetch(d: &Remote, dir: &Path, wants: &[Want], records: &mut Vec<(String, Vec<
     if result.is_err() {
         let _ = child.kill();
     }
-    let mut err = String::new();
-    if let Some(mut e) = child.stderr.take() {
-        let _ = e.read_to_string(&mut err);
-    }
+    let err = child.stderr.take().map(|e| said_within(e, Duration::from_secs(2))).unwrap_or_default();
     let status = child.wait().ok();
     match result {
         Ok(()) => Ok(again),
@@ -2080,6 +2148,82 @@ pub struct LinkStatus {
     pub probe: Option<Probe>,
 }
 
+/// What a link does after an attempt to connect failed (`retry_for`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Retry {
+    /// The computer does not answer at all: it is knocked on until it
+    /// does, and connected at once then.
+    Knock,
+    /// It answers, and ssh did not get through: the connection shared
+    /// before is let go and it is tried at once by a new one, then every
+    /// few seconds, saying why, with a knock before each.
+    Afresh,
+    /// ssh or its keys explain it (refused, a sign-in, a key, an answer
+    /// that is not a Mac's or Linux's): said, and tried again after a
+    /// wait that doubles to two minutes.
+    Later,
+}
+
+/// What a link does after an attempt failed with `e`. `known`: the
+/// computer answered once (`out_of_reach`). `answered`: its knock was
+/// answered since the last time ssh got through, so a failure that reads
+/// as no answer is ssh's own way to it, not the computer: a connection
+/// shared from before that died with a sleep or a network, or an address
+/// that leads nowhere. Knocked on again instead, the knock was answered
+/// at once and the link stood at Connecting for good.
+pub fn retry_for(e: &str, known: bool, answered: bool) -> Retry {
+    let lasting = [DENIED, KEY_CHANGED, REFUSED, NO_ADDRESS, NOT_UNIX].contains(&e) || e.starts_with("could not start ssh") || (e == NO_NAME && !known);
+    if lasting {
+        Retry::Later
+    } else if out_of_reach(e, known) && !answered {
+        Retry::Knock
+    } else {
+        Retry::Afresh
+    }
+}
+
+/// Whether this computer slept between two looks that were `steady`
+/// apart on the steady clock and `wall` on the wall's: the steady clock
+/// stands still while the computer sleeps.
+pub fn slept_between(steady: Duration, wall: Duration) -> bool {
+    wall > steady + Duration::from_secs(3)
+}
+
+/// The two clocks, to tell when this computer slept (`slept_between`).
+struct Clocks {
+    steady: Instant,
+    wall: std::time::SystemTime,
+}
+
+impl Clocks {
+    fn now() -> Clocks {
+        Clocks { steady: Instant::now(), wall: std::time::SystemTime::now() }
+    }
+
+    /// Whether this computer slept since the last look, and look again.
+    fn slept(&mut self) -> bool {
+        let now = Clocks::now();
+        let slept = slept_between(now.steady.duration_since(self.steady), now.wall.duration_since(self.wall).unwrap_or_default());
+        *self = now;
+        slept
+    }
+}
+
+/// What a killed child said on stderr, waited on for `within` at most.
+/// Through the shared connection the stream is held by ssh's master as
+/// well, which closes it only once the remote closes the session: over a
+/// connection that died, not until ssh's keep-alives end the master.
+fn said_within(err: impl Read + Send + 'static, within: Duration) -> String {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut err = err;
+        let mut s = String::new();
+        let _ = err.read_to_string(&mut s);
+        let _ = tx.send(s);
+    });
+    rx.recv_timeout(within).unwrap_or_default()
+}
+
 /// The watch kept running on a remote while it is linked: once a second,
 /// each file of the copied ones changed since the look before, as `FIND`
 /// says it, its power as `POWER` says it when that changed (`@power=…`),
@@ -2129,12 +2273,15 @@ pub struct Link {
     bell: Arc<(Mutex<()>, Condvar)>,
     /// Its computer's name left the local network (`nearby`).
     gone: Arc<AtomicBool>,
+    /// This computer slept while the link rested (`rest`): the connection
+    /// shared from before is let go before the next attempt.
+    woke: Arc<AtomicBool>,
     child: Arc<Mutex<Option<Child>>>,
 }
 
 impl Link {
     pub fn start(remote: Remote, status: Arc<dyn Fn(&str, LinkStatus) + Send + Sync>, changed: Arc<dyn Fn() + Send + Sync>) -> Arc<Link> {
-        let link = Arc::new(Link { remote, stop: Arc::new(AtomicBool::new(false)), poke: Arc::new(AtomicBool::new(false)), bell: Arc::default(), gone: Arc::new(AtomicBool::new(false)), child: Arc::new(Mutex::new(None)) });
+        let link = Arc::new(Link { remote, stop: Arc::new(AtomicBool::new(false)), poke: Arc::new(AtomicBool::new(false)), bell: Arc::default(), gone: Arc::new(AtomicBool::new(false)), woke: Arc::new(AtomicBool::new(false)), child: Arc::new(Mutex::new(None)) });
         nearby::follow(&link);
         let me = Arc::clone(&link);
         let _ = std::thread::Builder::new().name(format!("emaki-remote-{}", me.remote.id)).spawn(move || me.run(status, changed));
@@ -2175,17 +2322,16 @@ impl Link {
     /// at once.
     fn rest(&self, secs: u64) {
         let until = Instant::now() + Duration::from_secs(secs);
-        let (mut steady, mut wall) = (Instant::now(), std::time::SystemTime::now());
+        let mut clocks = Clocks::now();
         let (lock, bell) = &*self.bell;
         let mut held = lock.lock().unwrap_or_else(|e| e.into_inner());
         while !self.stopped() && !self.poke.swap(false, Ordering::Relaxed) {
             let Some(left) = until.checked_duration_since(Instant::now()).filter(|d| !d.is_zero()) else { break };
             held = bell.wait_timeout(held, left.min(Duration::from_secs(1))).unwrap_or_else(|e| e.into_inner()).0;
-            let (s, w) = (Instant::now(), std::time::SystemTime::now());
-            if w.duration_since(wall).unwrap_or_default() > s.duration_since(steady) + Duration::from_secs(3) {
+            if clocks.slept() {
+                self.woke.store(true, Ordering::Relaxed);
                 break;
             }
-            (steady, wall) = (s, w);
         }
     }
 
@@ -2264,11 +2410,46 @@ impl Link {
         // Set while the computer does not answer: knocked on until it
         // does, and whether it is known to sleep.
         let mut resting: Option<(LinkState, bool)> = None;
+        // Its knock was answered since ssh last got through (`retry_for`).
+        let mut answered = false;
+        // Attempts by a new connection since ssh last got through.
+        let mut afresh = 0u32;
+        // After a failed attempt, what `retry_for` says done; a resting
+        // state when it is to be knocked on.
+        let failed = |e: String, known: bool, answered: bool, afresh: &mut u32, wait: &mut u64, probe: Option<Probe>| -> Option<(LinkState, bool)> {
+            match retry_for(&e, known, answered) {
+                Retry::Knock => Some((self.resting_state(), false)),
+                Retry::Afresh => {
+                    drop_shared(&self.remote.way());
+                    *afresh += 1;
+                    // The first at once, without a word: the connection
+                    // let go is most often all that was wrong.
+                    if *afresh == 1 {
+                        return None;
+                    }
+                    say(LinkState::Failed(e), probe);
+                    self.rest(KNOCK_EVERY);
+                    Some((self.resting_state(), false))
+                }
+                Retry::Later => {
+                    say(LinkState::Failed(e), probe);
+                    self.rest(*wait);
+                    *wait = (*wait * 2).min(120);
+                    None
+                }
+            }
+        };
         while !self.stopped() {
             if let Some((state, sure)) = resting.take() {
                 if !self.wait_awake(state, sure, &say) {
                     return;
                 }
+                answered = true;
+            }
+            // This computer slept: the connection shared from before may
+            // have died with it, and nothing waits on it to find out.
+            if self.woke.swap(false, Ordering::Relaxed) {
+                drop_shared(&self.remote.way());
             }
             say(LinkState::Connecting, probed(&id));
             let probe = match probe(&self.remote) {
@@ -2276,14 +2457,8 @@ impl Link {
                     fill_account(&id, &p);
                     p
                 }
-                Err(e) if out_of_reach(&e, known()) => {
-                    resting = Some((self.resting_state(), false));
-                    continue;
-                }
                 Err(e) => {
-                    say(LinkState::Failed(e), probed(&id));
-                    self.rest(wait);
-                    wait = (wait * 2).min(120);
+                    resting = failed(e, known(), answered, &mut afresh, &mut wait, probed(&id));
                     continue;
                 }
             };
@@ -2300,21 +2475,15 @@ impl Link {
                 None => Ok(()),
             };
             match copied {
-                Err(e) if out_of_reach(&e, true) => {
-                    resting = Some((self.resting_state(), false));
-                    continue;
-                }
                 Err(e) => {
-                    say(LinkState::Failed(e), Some(probe));
-                    self.rest(wait);
-                    wait = (wait * 2).min(120);
+                    resting = failed(e, true, answered, &mut afresh, &mut wait, Some(probe));
                     continue;
                 }
                 Ok(()) => {}
             }
             changed();
             say(LinkState::Connected, Some(probe.clone()));
-            wait = 5;
+            (wait, answered, afresh) = (5, false, 0);
             self.gone.store(false, Ordering::Relaxed);
             match self.watch(&changed, &mut copier) {
                 Ended::Stopped => return,
@@ -2369,9 +2538,15 @@ impl Link {
         // A failure of a copy is the link's own when the computer stopped
         // answering under it.
         let broke = |e: String| if out_of_reach(&e, true) { Ended::Silent } else { Ended::Failed(e) };
+        let mut clocks = Clocks::now();
         let ended = loop {
             if self.stopped() {
                 break Ended::Stopped;
+            }
+            // This computer slept: what starts from now opens a connection
+            // of its own, and the watch goes on while its lines do.
+            if clocks.slept() {
+                drop_shared(&self.remote.way());
             }
             // A line comes every second. Plugged in, a Mac asleep wakes
             // for each and the lines come in bursts, so fifteen seconds
@@ -2432,9 +2607,8 @@ impl Link {
         // ssh's own word on why the connection closed: a refusal, a key
         // or a sign-in is a failure to show, anything else (a pipe broken,
         // a server not responding) the link gone quiet.
-        if let (Ended::Silent, Some(mut e)) = (&ended, err) {
-            let mut s = String::new();
-            let _ = e.read_to_string(&mut s);
+        if let (Ended::Silent, Some(e)) = (&ended, err) {
+            let s = said_within(e, Duration::from_secs(1));
             let e = ssh_error(&s, None);
             if [KEY_CHANGED, DENIED, REFUSED].contains(&e.as_str()) {
                 return Ended::Failed(e);
@@ -2450,49 +2624,76 @@ impl Link {
 /// is an answer (it is awake, its ssh server off), and the link's own
 /// connection says why. A way that goes through another host
 /// (`ProxyJump`, `ProxyCommand`) is asked by ssh itself.
+///
+/// The address that took the connection is kept, and ssh connects there
+/// after (`where_args`): ssh tries a name's addresses one after another,
+/// all within its one `ConnectTimeout`, and a Mac's name on the local
+/// network has several (Wi-Fi, a cable between two Macs, AWDL), of which
+/// some lead nowhere for a while after a wake. The knock, trying them all
+/// at once, is answered while ssh by the name can spend its time on one
+/// that leads nowhere.
 pub fn knock(w: &Way) -> bool {
-    let Some((host, port)) = knock_target(w) else {
+    let Some(((host, port), alias)) = knock_target(w) else {
         return match run_at(w, "echo emaki", REACH) {
             Ok(_) => true,
             Err(e) => !out_of_reach(&e, true),
         };
     };
-    let (tx, rx) = std::sync::mpsc::channel::<bool>();
-    // Names are looked up and every address tried at once: a Mac's name
-    // on the local network has several, of which some lead nowhere.
+    // What one address said: it took the connection, it refused it, or
+    // nothing.
+    enum Said {
+        Took(std::net::SocketAddr),
+        Refused,
+        Nothing,
+    }
+    let (tx, rx) = std::sync::mpsc::channel::<Said>();
+    // Names are looked up and every address tried at once.
     std::thread::spawn(move || {
         use std::net::ToSocketAddrs;
         let Ok(addrs) = (host.as_str(), port).to_socket_addrs() else {
-            let _ = tx.send(false);
+            let _ = tx.send(Said::Nothing);
             return;
         };
         for a in addrs {
             let tx = tx.clone();
             std::thread::spawn(move || {
-                let up = match std::net::TcpStream::connect_timeout(&a, KNOCK) {
-                    Ok(_) => true,
-                    Err(e) => e.kind() == std::io::ErrorKind::ConnectionRefused,
+                let said = match std::net::TcpStream::connect_timeout(&a, KNOCK) {
+                    Ok(_) => Said::Took(a),
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused => Said::Refused,
+                    Err(_) => Said::Nothing,
                 };
-                let _ = tx.send(up);
+                let _ = tx.send(said);
             });
         }
     });
     let until = Instant::now() + KNOCK;
     while let Some(left) = until.checked_duration_since(Instant::now()) {
         match rx.recv_timeout(left) {
-            Ok(true) => return true,
-            Ok(false) => {}
-            Err(_) => return false,
+            Ok(Said::Took(a)) => {
+                set_answered(w, Some((a, alias)));
+                return true;
+            }
+            // Awake with its ssh server off: ssh, by the name, says so.
+            Ok(Said::Refused) => {
+                set_answered(w, None);
+                return true;
+            }
+            Ok(Said::Nothing) => {}
+            Err(_) => break,
         }
     }
+    set_answered(w, None);
     false
 }
 
 /// Where a way's ssh connects to, as ssh's own settings make it (`ssh -G`:
-/// a host of `~/.ssh/config`, its `HostName` and `Port`), kept a while;
-/// `None` for a way that goes through another host.
-fn knock_target(w: &Way) -> Option<(String, u16)> {
-    static SEEN: Mutex<Option<HashMap<Way, (Instant, Option<(String, u16)>)>>> = Mutex::new(None);
+/// a host of `~/.ssh/config`, its `HostName` and `Port`), and the name its
+/// key is kept under there, kept a while; `None` for a way that goes
+/// through another host.
+type Target = ((String, u16), String);
+
+fn knock_target(w: &Way) -> Option<Target> {
+    static SEEN: Mutex<Option<HashMap<Way, (Instant, Option<Target>)>>> = Mutex::new(None);
     if let Some((at, t)) = SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(w) {
         if at.elapsed() < Duration::from_secs(600) {
             return t.clone();
@@ -2508,9 +2709,26 @@ fn knock_target(w: &Way) -> Option<(String, u16)> {
     }
     cmd.arg(&w.host).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let out = cmd.spawn().ok().and_then(|c| wait_output(c, Duration::from_secs(3)).ok()).map(|o| o.1).unwrap_or_default();
-    let t = knock_target_from(&out, w);
+    let t = knock_target_from(&out, w).map(|t| {
+        let alias = key_alias_from(&out, &t);
+        (t, alias)
+    });
     SEEN.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).insert(w.clone(), (Instant::now(), t.clone()));
     t
+}
+
+/// The name ssh keeps a way's key under in `known_hosts`: its
+/// `HostKeyAlias` where `~/.ssh/config` gives one, else the host it
+/// connects to, with the port in brackets where that is not 22. Given to
+/// ssh with an address in place of the name, so the key is checked as it
+/// was by the name, never taken anew under the address.
+fn key_alias_from(config: &str, (host, port): &(String, u16)) -> String {
+    let given = config.lines().find_map(|l| l.strip_prefix("hostkeyalias ")).map(str::trim).filter(|v| !v.is_empty() && *v != "none");
+    match given {
+        Some(a) => a.to_string(),
+        None if *port == 22 => host.clone(),
+        None => format!("[{host}]:{port}"),
+    }
 }
 
 fn knock_target_from(config: &str, w: &Way) -> Option<(String, u16)> {
@@ -2663,7 +2881,7 @@ mod tests {
     /// next look.
     #[test]
     fn a_link_resting_wakes_when_poked() {
-        let link = Arc::new(Link { remote: Remote::default(), stop: Arc::default(), poke: Arc::default(), bell: Arc::default(), gone: Arc::default(), child: Arc::default() });
+        let link = Arc::new(Link { remote: Remote::default(), stop: Arc::default(), poke: Arc::default(), bell: Arc::default(), gone: Arc::default(), woke: Arc::default(), child: Arc::default() });
         for stop in [false, true] {
             let l = Arc::clone(&link);
             let began = Instant::now();
@@ -2718,6 +2936,29 @@ mod tests {
         assert_eq!(knock_target_from("", &w), Some(("air".into(), 22)));
         assert_eq!(knock_target_from("hostname air.local\nproxyjump gate\n", &w), None);
         assert_eq!(knock_target_from("hostname fe80::1%en0\n", &Way { host: "[fe80::1%en0]".into(), user: String::new(), port: 0 }), Some(("fe80::1%en0".into(), 22)));
+    }
+
+    /// ssh is sent where the knock was answered, its key checked under the
+    /// name `known_hosts` keeps it by; a knock unanswered sends it by the
+    /// name again.
+    #[test]
+    fn ssh_goes_where_the_knock_was_answered() {
+        assert_eq!(key_alias_from("hostname air.local\nport 22\nhostkeyalias none\n", &("air.local".into(), 22)), "air.local");
+        assert_eq!(key_alias_from("", &("air.local".into(), 2222)), "[air.local]:2222");
+        assert_eq!(key_alias_from("hostkeyalias air\n", &("air.local".into(), 2222)), "air");
+        let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let w = Way { host: "127.0.0.1".into(), user: String::new(), port: open.local_addr().unwrap().port() };
+        assert!(knock(&w));
+        let (at, alias) = answered_at(&w).expect("kept where it answered");
+        assert_eq!(at, open.local_addr().unwrap());
+        assert!(alias.starts_with("[127.0.0.1]:"), "{alias}");
+        let args: Vec<String> = ssh_at(&w, true).get_args().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert!(args.contains(&"HostName=127.0.0.1".to_string()), "{args:?}");
+        assert!(args.contains(&format!("HostKeyAlias={alias}")), "{args:?}");
+        // Refused once it is closed: awake, and ssh by the name says why.
+        drop(open);
+        assert!(knock(&w));
+        assert!(answered_at(&w).is_none());
     }
 
     #[test]
