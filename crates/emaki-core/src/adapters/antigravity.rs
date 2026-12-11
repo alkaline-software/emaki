@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 use regex::Regex;
 use serde_json::{Map, Value};
 
-use super::{turn_state_from_session, Adapter};
+use super::{turn_state_from_session, Adapter, Stamp};
 use crate::build::{elapsed_ms, one_line, push_interrupted, tool_subject};
 use crate::json::*;
 use crate::model::*;
@@ -180,19 +180,38 @@ impl AntigravityAdapter {
         Self::transcript_in(&self.brain().join(child)).or_else(|| Some(subagent_copy(parent, child)).filter(|p| p.is_file()))
     }
 
-    /// The ref, and whether it is a subagent's conversation.
+    /// The ref, and whether it is a subagent's conversation: kept by
+    /// path until the transcript, its summary or whether a CLI runs
+    /// changes, as Claude Code's peek is kept (`transcript::peek`). Read
+    /// at every scan, every transcript was parsed every few seconds.
     fn peek_with(&self, path: &Path, summaries: &HashMap<String, Summary>) -> (SessionRef, bool) {
+        type Key = (Stamp, Summary, Option<bool>);
+        static PEEKS: LazyLock<Mutex<HashMap<PathBuf, (Key, (SessionRef, bool))>>> = LazyLock::new(Default::default);
+        let summary = summaries.get(&conversation_id(path)).cloned().unwrap_or_default();
+        let open = (!summary.status.is_empty()).then(|| summary.status == "CASCADE_RUN_STATUS_RUNNING" && cli_running());
+        let Some(own) = super::stamp(path) else { return self.peek_read(path, &summary, open) };
+        let key = (own, summary, open);
+        if let Some((k, hit)) = PEEKS.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
+            if *k == key {
+                return hit.clone();
+            }
+        }
+        let got = self.peek_read(path, &key.1, open);
+        PEEKS.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (key, got.clone()));
+        got
+    }
+
+    fn peek_read(&self, path: &Path, summary: &Summary, open: Option<bool>) -> (SessionRef, bool) {
         let id = conversation_id(path);
         let mut r = SessionRef { agent: AgentId::Antigravity, path: path.to_path_buf(), session_id: id.clone(), ..Default::default() };
         let Ok(st) = fs::metadata(path) else { return (r, false) };
         r.size = st.len();
         r.mtime = mtime_secs(&st);
-        let summary = summaries.get(&id).cloned().unwrap_or_default();
         let rows = read_all(path);
         let mut s = build_antigravity(&rows, &summary.cwd);
         s.id = id;
-        if !summary.status.is_empty() {
-            s.turn_open = Some(summary.status == "CASCADE_RUN_STATUS_RUNNING" && cli_running());
+        if open.is_some() {
+            s.turn_open = open;
         }
         settle_shells(&mut s);
         r.cwd = summary.cwd.clone();
@@ -251,7 +270,7 @@ fn settle_shells(s: &mut Session) {
 }
 
 /// What `conversation_summaries.db` says of a conversation.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Summary {
     pub title: String,
     pub cwd: String,

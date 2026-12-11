@@ -94,6 +94,15 @@ pub trait Adapter: Send + Sync {
     }
 }
 
+/// A file's size and modified time, in nanoseconds: what a peek kept by
+/// path is checked against.
+pub(crate) type Stamp = (u64, u128);
+
+pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
+    let st = std::fs::metadata(path).ok()?;
+    Some((st.len(), crate::transcript::mtime_ns(&st)))
+}
+
 pub fn all() -> Vec<Box<dyn Adapter>> {
     vec![Box::new(claude::ClaudeAdapter::new()), Box::new(codex::CodexAdapter::new()), Box::new(antigravity::AntigravityAdapter::new())]
 }

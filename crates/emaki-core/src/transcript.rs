@@ -194,7 +194,7 @@ pub fn active_secs(updated: &str, mtime: f64) -> f64 {
     chrono::DateTime::parse_from_rfc3339(updated).map(|t| t.timestamp_millis() as f64 / 1000.0).unwrap_or(mtime)
 }
 
-fn mtime_ns(st: &fs::Metadata) -> u128 {
+pub(crate) fn mtime_ns(st: &fs::Metadata) -> u128 {
     st.modified()
         .ok()
         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())

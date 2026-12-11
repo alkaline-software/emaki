@@ -34,7 +34,7 @@ use std::sync::{LazyLock, Mutex};
 use regex::Regex;
 use serde_json::{Map, Value};
 
-use super::{turn_state_from_session, Adapter};
+use super::{turn_state_from_session, Adapter, Stamp};
 use crate::build::{elapsed_ms, media_type_for, one_line, push_interrupted, strip_ansi, tool_subject};
 use crate::json::*;
 use crate::model::*;
@@ -155,8 +155,40 @@ impl Adapter for CodexAdapter {
     }
 
     fn peek(&self, path: &Path) -> SessionRef {
-        // Rollouts are small next to Claude transcripts; a full parse is the
-        // cheap path, and it is cached on (size, mtime) like Claude's peek.
+        // A rollout is read whole, with its subagents' (`load_from`): the
+        // ref is kept by path until the rollout, a subagent's rollout read
+        // with it, or the session's name changes, as Claude Code's peek is
+        // kept (`transcript::peek`). Read at every scan, every rollout on
+        // the machine was parsed every few seconds.
+        static PEEKS: LazyLock<Mutex<HashMap<PathBuf, (Stamp, Vec<(PathBuf, Option<Stamp>)>, SessionRef)>>> = LazyLock::new(Default::default);
+        let own = super::stamp(path);
+        if let Some(own) = own {
+            let peeks = PEEKS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((was, read, r)) = peeks.get(path) {
+                if *was == own && read.iter().all(|(p, s)| super::stamp(p) == *s) && thread_name(&self.names, &r.session_id) == r.named {
+                    return r.clone();
+                }
+            }
+        }
+        let mut read = Vec::new();
+        let r = self.peek_from(path, &mut read);
+        if let Some(own) = own.filter(|_| !r.session_id.is_empty()) {
+            let read = read.into_iter().map(|p| {
+                let s = super::stamp(&p);
+                (p, s)
+            });
+            PEEKS.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (own, read.collect(), r.clone()));
+        }
+        r
+    }
+
+    fn load_path(&self, path: &Path, cwd_hint: &str) -> Session {
+        self.load_from(path, cwd_hint, &mut Vec::new())
+    }
+}
+
+impl CodexAdapter {
+    fn peek_from(&self, path: &Path, read: &mut Vec<PathBuf>) -> SessionRef {
         let mut r = SessionRef {
             agent: AgentId::Codex,
             path: path.to_path_buf(),
@@ -166,7 +198,7 @@ impl Adapter for CodexAdapter {
         let Ok(st) = fs::metadata(path) else { return r };
         r.size = st.len();
         r.mtime = mtime_secs(&st);
-        let s = self.load_path(path, "");
+        let s = self.load_from(path, "", read);
         r.session_id = s.id.clone();
         r.cwd = s.cwd.clone();
         r.title = s.title.clone();
@@ -184,7 +216,9 @@ impl Adapter for CodexAdapter {
         r
     }
 
-    fn load_path(&self, path: &Path, cwd_hint: &str) -> Session {
+    /// The session, with each subagent's rollout read into its call;
+    /// the subagents' rollouts looked for are put in `read`, found or not.
+    fn load_from(&self, path: &Path, cwd_hint: &str, read: &mut Vec<PathBuf>) -> Session {
         let rows = read_all(path);
         let mut s = build_codex(&rows, cwd_hint);
         s.transcript_path = path.to_string_lossy().to_string();
@@ -206,7 +240,11 @@ impl Adapter for CodexAdapter {
                 if c.name != "Agent" || thread.is_empty() {
                     continue;
                 }
-                let sub = find_rollout(&dir, &self.roots, &thread).map(|child| build_codex(&read_all(&child), cwd_hint));
+                let child = find_rollout(&dir, &self.roots, &thread);
+                // One not found yet is looked for again once it is
+                // written beside its parent.
+                read.push(child.clone().unwrap_or_else(|| dir.clone()));
+                let sub = child.map(|child| build_codex(&read_all(&child), cwd_hint));
                 // A subagent runs beside its parent, which may go on or
                 // wait for it: background work until its own turn is over,
                 // as Claude Code's agents sent to the background are.

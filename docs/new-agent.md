@@ -39,7 +39,7 @@ Read `docs/core.md` (Adapters) and `docs/transcript-format.md` first.
 
 - `model.rs`: a variant of `AgentId`, in `ALL`, with its id, name, archive folder and speaker.
 - `paths.rs`: its home, moved by the variable the agent itself reads (`CODEX_HOME`), so a test can point it at a temp tree.
-- `adapters/<agent>.rs`: an `Adapter`. `data_roots` feeds the watcher and the sweep; `owns` must answer for an archived copy too, since the archive keeps the agent's layout; `list` and `peek` are cheap, a stat and the head of a file.
+- `adapters/<agent>.rs`: an `Adapter`. `data_roots` feeds the watcher and the sweep; `owns` must answer for an archived copy too, since the archive keeps the agent's layout; `list` and `peek` are cheap, a stat and the head of a file; an agent whose file has to be read whole to say what a ref says keeps each peek by path until the file, or anything else it was read from, changes (Codex's subagents' rollouts and its session names, the Antigravity CLI's summary and whether a CLI runs), as `transcript::peek` does, since the scan lists every session every few seconds.
 - `adapters/mod.rs`: in `all()` and `for_agent`.
 - An agent with an archive of its own (Codex's `archived_sessions`) says so (`archives_itself`): `list` flags what is in it as archived, and `archive`, `unarchive` and `delete_own` are the agent's own commands, and the archive copies none of its sessions: an agent that deletes nothing by age has nothing to rescue.
 - `archive.rs`: what a session's files are for it. The main file is mirrored for any agent; files beside it are Claude Code's alone until the new agent's are named.

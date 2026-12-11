@@ -1582,6 +1582,8 @@ pub(crate) struct GridPull {
     back: Option<(std::time::Instant, (f32, f32))>,
     /// Fingers on the pad.
     touch: bool,
+    /// When the timer set for a hold's end fires (`grid_wake`).
+    wake: Option<std::time::Instant>,
 }
 
 /// What a pull past a grid's edge moves its cells by: all of a little,
@@ -5741,6 +5743,32 @@ impl Workbench {
         g.first.get_or_insert(now);
         g.last = Some(now);
         self.grid_pull.set(g);
+    }
+
+    /// Whether a grid's cells, standing off their place, are moving and
+    /// want the next frame: only on their way back. Held, nothing moves
+    /// until the hold ends, so a timer draws the window once then
+    /// (`grid_band` lets go at that draw), and none is set again while
+    /// one waits; one that fires before a hold moved on sets the next.
+    pub(crate) fn grid_wake(&self, cx: &mut Context<Self>) -> bool {
+        let mut g = self.grid_pull.get();
+        if g.back.is_some() {
+            return true;
+        }
+        let Some(last) = g.last else { return false };
+        let now = std::time::Instant::now();
+        let due = if g.touch { last + GRID_HOLD_TOUCH } else { (last + GRID_HOLD).min(g.first.map_or(last + GRID_HOLD, |f| f + GRID_HOLD_MOST)) };
+        if g.wake.is_some_and(|w| w > now) {
+            return false;
+        }
+        g.wake = Some(due);
+        self.grid_pull.set(g);
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(due.saturating_duration_since(std::time::Instant::now())).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        false
     }
 
     /// How far a grid's cells and heads stand off their place now: a
@@ -10833,7 +10861,7 @@ impl Workbench {
                                 // wheel past an edge pulls (`grid_push`).
                                 Some((top, side)) => {
                                     let band = self.grid_band();
-                                    let moving = band != (0., 0.);
+                                    let moving = band != (0., 0.) && self.grid_wake(cx);
                                     let cells = div().relative().left(px(band.0)).top(px(band.1)).child(body).when(moving, |d| d.child(crate::workbench::next_frame()));
                                     let scroller = scroller.items_start().overflow_scroll().on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
                                         this.grid_push(e.delta.pixel_delta(px(20.)), e.touch_phase);
