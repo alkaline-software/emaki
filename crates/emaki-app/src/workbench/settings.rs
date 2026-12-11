@@ -47,6 +47,12 @@ const REMOTE_SAID_FOR: Duration = Duration::from_millis(3600);
 const CONNECT_W: Pixels = px(118.);
 /// A saved computer's own row, at the head of its entry.
 const REMOTE_ROW_H: f32 = 52.;
+/// A credential's round mark beside a saved computer's name, the gap
+/// between two, and the room before the first, in the drawer that the
+/// Credentials button slides out.
+const MARK_D: f32 = 24.;
+const MARK_GAP: f32 = 4.;
+const DRAWER_PAD: f32 = 6.;
 /// A way to a saved computer, a row under its own.
 const WAY_ROW_H: f32 = 40.;
 /// Where a saved computer's name starts, and the rows under it.
@@ -2113,143 +2119,158 @@ impl Workbench {
         use emaki_core::remote::LinkState;
         let status = self.remote_links.get(&d.id).cloned().unwrap_or_default();
         let probe = status.probe.clone().or_else(|| emaki_core::remote::probed(&d.id));
-        // The agents it has, as it last said them, by their marks in their
-        // own colors, each named on the hover; their versions are on the
-        // agents page. After them GitHub, where its tool is there: signed
-        // in, git there pushes and pulls with no one at its screen.
-        let agents: Vec<Account> = probe.as_ref().map(|p| p.accounts()).unwrap_or_default();
-        // Each wears how it is signed in there at its top right, as it last
-        // said: a tick, or a mark that it is not. One not signed in is a
-        // button while the computer is connected: a click starts its
-        // sign-in (`remote_sign_in`).
-        // Connected counts while it copies what it has, as everywhere a
-        // link is asked of: with Connected alone the pill began to grow,
-        // went at the copy, and grew again.
+        // What it can be signed in to, as it last said: the three agents
+        // and GitHub, behind a button of a key and an arrow (named
+        // Credentials on the hover) whose arrow slides them
+        // out at its right, so the row holds one control however many
+        // agents there are. Each is its mark in its own color, named on
+        // the hover, with how it stands there at its top right: a tick, or
+        // a mark that it is not signed in. One not installed there is pale
+        // and offers nothing. One not signed in that a press can start
+        // (`agent_mark_pressed`: its sign-in while connected, else the note
+        // to connect first) is a round button, an edge and a hover around
+        // its mark. The Antigravity CLI signs in at that computer's own
+        // screen, so it offers nothing. The button's dot says, while the
+        // marks are away, that one is waiting to be signed in.
         let connected = !d.off && self.remote_linked(&d.id);
-        // No way to it is up or on its way: a sign-in has to wait for a
-        // Connect below, and a click on a mark not signed in says so.
         let reaching = !d.off && self.remote_links.get(&d.id).is_some_and(|s| matches!(s.state, LinkState::Connecting | LinkState::Connected | LinkState::Copying(..)));
         let signing = self.remote_login.as_ref().is_some_and(|l| l.id == d.id);
-        let agents_said = if !agents.is_empty() {
-            let ring = theme.background.blend(card_ground(theme));
-            let glyph = theme.background;
-            let (green, warning) = (theme.green, theme.warning);
-            h_flex()
-                .gap(px(2.))
-                .items_center()
-                .children(agents.iter().map(|a| {
-                    let a = *a;
-                    let name = a.display_name();
-                    let signed = probe.as_ref().and_then(|p| p.account_signed_in(a));
-                    // The Antigravity CLI is signed in at that computer's own
-                    // screen: its mark says how it stands, and offers nothing.
-                    let can_sign = connected && !signing && signed == Some(false) && a != Account::Agent(AgentId::Antigravity);
-                    let tip: SharedString = match signed {
-                        Some(true) => format!("{name} \u{b7} {}", t("Signed in")).into(),
-                        Some(false) if can_sign => tf("Sign in to {agent}", &[("agent", &name)]).into(),
-                        Some(false) if a == Account::Agent(AgentId::Antigravity) => format!("{name} \u{b7} {}", t("Not signed in")).into(),
-                        Some(false) if !connected => format!("{name} \u{b7} {} \u{b7} {}", t("Not signed in"), t("Connect to sign in")).into(),
-                        Some(false) => format!("{name} \u{b7} {}", t("Not signed in")).into(),
-                        None => name.into(),
-                    };
-                    // How it stands there is a status, drawn on the mark;
-                    // what can be pressed is a button. One that can be
-                    // signed in is a pill: the mark, then "Sign in", with
-                    // an edge and a hover. Its words and edge grow out of
-                    // the mark and back as that comes and goes, so the
-                    // marks after it move with it, never at a jump.
-                    let badge_of = move |ok: bool| {
-                        let disc = div().absolute().top(px(-1.)).right(px(-1.)).size(px(10.)).rounded_full().border(px(1.5)).border_color(ring).flex().items_center().justify_center();
-                        if ok {
-                            disc.bg(green).child(Icon::new(IconName::Check).with_size(px(7.)).text_color(glyph))
-                        } else {
-                            disc.bg(warning).child(v_flex().items_center().gap(px(0.5)).child(div().w(px(1.5)).h(px(3.)).rounded_full().bg(glyph)).child(div().size(px(1.5)).rounded_full().bg(glyph)))
-                        }
-                    };
-                    let word: SharedString = t("Sign in").into();
-                    // The words' width as last drawn, for the pill's growth:
-                    // they are laid out whole inside it every frame, cut
-                    // by it, and measured there. Never drawn yet, a guess.
-                    let measured = self.sign_word_w.clone();
-                    let word_w = if measured.get() > 0. { measured.get() } else { word.chars().count() as f32 * 7. };
-                    let (ink, edge, mark_color) = (theme.foreground, theme.foreground.opacity(0.16), account_color(a, theme));
-                    let pill = move |open: f32| {
-                        h_flex()
-                            .h(px(22.))
-                            .items_center()
+        let agents_said = match probe.as_ref() {
+            Some(p) => {
+                let all: Vec<Account> = AgentId::ALL.iter().copied().map(Account::Agent).chain([Account::GitHub]).collect();
+                let has = |a: Account| match a {
+                    Account::Agent(id) => p.has(id),
+                    Account::GitHub => !p.gh.is_empty(),
+                };
+                let waiting = all.iter().any(|a| has(*a) && p.account_signed_in(*a) == Some(false));
+                let open = self.remote_creds_open.contains(&d.id);
+                let key = format!("remote-creds-{}", d.id);
+                let moving = self.amount(&key, open, cx);
+                let k = moving.unwrap_or(if open { 1. } else { 0. });
+                let ring = theme.background.blend(card_ground(theme));
+                let glyph = theme.background;
+                let (green, warning, ink) = (theme.green, theme.warning, theme.foreground);
+                let badge_of = move |ok: bool| {
+                    let disc = div().absolute().top(px(-1.)).right(px(-1.)).size(px(10.)).rounded_full().border(px(1.5)).border_color(ring).flex().items_center().justify_center();
+                    if ok {
+                        disc.bg(green).child(Icon::new(IconName::Check).with_size(px(7.)).text_color(glyph))
+                    } else {
+                        disc.bg(warning).child(v_flex().items_center().gap(px(0.5)).child(div().w(px(1.5)).h(px(3.)).rounded_full().bg(glyph)).child(div().size(px(1.5)).rounded_full().bg(glyph)))
+                    }
+                };
+                let marks: Vec<AnyElement> = all
+                    .iter()
+                    .map(|a| {
+                        let a = *a;
+                        let name = a.display_name();
+                        let there = has(a);
+                        let signed = if there { p.account_signed_in(a) } else { None };
+                        let agy = a == Account::Agent(AgentId::Antigravity);
+                        let pressable = signed == Some(false) && !agy && !signing && (connected || !reaching);
+                        let tip: SharedString = match signed {
+                            _ if !there => format!("{name} \u{b7} {}", t("Not installed")).into(),
+                            Some(true) => format!("{name} \u{b7} {}", t("Signed in")).into(),
+                            Some(false) if agy => format!("{name} \u{b7} {} \u{b7} {}", t("Not signed in"), t("Sign in on that computer")).into(),
+                            Some(false) if pressable && connected => tf("Sign in to {agent}", &[("agent", &name)]).into(),
+                            Some(false) if !connected => format!("{name} \u{b7} {} \u{b7} {}", t("Not signed in"), t("Connect to sign in")).into(),
+                            Some(false) => format!("{name} \u{b7} {}", t("Not signed in")).into(),
+                            None => name.into(),
+                        };
+                        // The edge comes and goes as the mark becomes a
+                        // button or stops being one.
+                        let edge = self.amount(&format!("remote-sign-{}-{}", d.id, a.as_str()), pressable, cx).unwrap_or(if pressable { 1. } else { 0. });
+                        let id = d.id.clone();
+                        div()
+                            .id(SharedString::from(format!("remote-agent-{}-{}", d.id, a.as_str())))
+                            .relative()
+                            .size(px(MARK_D))
+                            .flex_shrink_0()
                             .rounded_full()
                             .border_1()
-                            .border_color(edge.opacity(open))
-                            .pl(px(3. * open))
-                            .pr(px(10. * open))
-                            .child(div().relative().size(px(20.)).flex_shrink_0().flex().items_center().justify_center().child(account_icon(a, px(14.), mark_color)).children(signed.map(badge_of)))
-                            .child({
-                                let measured = measured.clone();
-                                let words = div()
-                                    .relative()
-                                    .flex_shrink_0()
-                                    .whitespace_nowrap()
-                                    .text_size(px(12.))
-                                    .text_color(ink)
-                                    .child(word.clone())
-                                    .child(gpui::canvas(move |b, _, _| measured.set(f32::from(b.size.width)), |_, _, _, _| {}).absolute().inset_0());
-                                // At rest the words take their own width;
-                                // only the growth goes by the measure.
-                                div()
-                                    .overflow_hidden()
-                                    .opacity(open)
-                                    .pl(px(3. * open))
-                                    .when(open < 1., |d| d.max_w(px(word_w * open)))
-                                    .child(words)
+                            .border_color(ink.opacity(0.22 * edge))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(div().flex().opacity(if there { 1. } else { 0.3 }).child(account_icon(a, px(14.), account_color(a, theme))))
+                            .children(signed.map(badge_of))
+                            .when(pressable, |d| {
+                                d.cursor_pointer().hover(move |s| s.bg(ink.opacity(0.07)).border_color(ink.opacity(0.32))).on_click(cx.listener(move |this, _, window, cx| {
+                                    swallow_click(window, cx);
+                                    this.agent_mark_pressed(&id, a, cx);
+                                }))
                             })
-                    };
-                    let key = format!("remote-sign-{}-{}", d.id, a.as_str());
-                    let (from, to, len, n) = self.sign_fold(&key, can_sign, cx);
-                    let id = d.id.clone();
-                    let drawn = if len.is_zero() {
-                        div().child(pill(to)).into_any_element()
-                    } else {
-                        div().with_animation(ElementId::Name(format!("{key}-{n}").into()), Animation::new(len).with_easing(ease_out_quint()), move |d, t| d.child(pill(from + (to - from) * t))).into_any_element()
-                    };
-                    let slot = div().id(SharedString::from(format!("remote-agent-{}-{}", d.id, a.as_str()))).flex_shrink_0().rounded_full().child(drawn);
-                    let slot = if can_sign {
-                        slot.cursor_pointer().hover(|s| s.bg(ink.opacity(0.06))).on_click(cx.listener(move |this, _, window, cx| {
-                            swallow_click(window, cx);
-                            this.remote_sign_in(&id, a, cx);
-                        }))
-                    } else if !reaching && signed == Some(false) {
-                        // A status still, so no pointer of a button; but a
-                        // press on it is meant, and is answered.
-                        slot.on_click(cx.listener(move |this, _, window, cx| {
-                            swallow_click(window, cx);
-                            this.connect_first(&id, a, cx);
-                        }))
-                    } else {
-                        slot
-                    };
-                    slot.managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx))
-                }))
-                .children(self.connect_first.as_ref().filter(|f| f.0 == d.id && f.2.elapsed() < REMOTE_SAID_FOR && !reaching).map(|(_, agent, _, serial)| {
-                    let total = REMOTE_SAID_FOR.as_secs_f32();
-                    h_flex()
-                        .ml(px(8.))
-                        .min_w_0()
-                        .gap(px(4.))
-                        .items_center()
-                        .text_size(px(12.))
-                        .text_color(theme.muted_foreground)
-                        .child(Icon::default().path("icons/arrow-down.svg").with_size(px(12.)).text_color(theme.muted_foreground))
-                        .child(div().min_w_0().truncate().child(tf("Connect below to sign in to {agent}", &[("agent", &agent.display_name())])))
-                        .with_animation(ElementId::NamedInteger("connect-first".into(), u64::from(*serial)), Animation::new(REMOTE_SAID_FOR), move |d, t| {
-                            let s = t * total;
-                            d.opacity((s / 0.24).min(1.).min((total - s) / 0.4).clamp(0., 1.))
+                            .managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx))
+                            .into_any_element()
+                    })
+                    .collect();
+                let n = marks.len() as f32;
+                let full = DRAWER_PAD + n * MARK_D + (n - 1.) * MARK_GAP;
+                // The drawer: its width and its words run on one clock out
+                // of the button and back, cut at its right, where it fades
+                // while it moves. At rest shut it is not drawn.
+                let ground = card_ground(theme);
+                let drawer = (k > 0.).then(|| {
+                    div()
+                        .relative()
+                        .flex_shrink_0()
+                        .h(px(MARK_D + 4.))
+                        .w(px(full * k))
+                        .overflow_hidden()
+                        .child(h_flex().absolute().left(px(DRAWER_PAD)).top(px(2.)).gap(px(MARK_GAP)).opacity(k).children(marks))
+                        .when(moving.is_some(), |d| {
+                            d.child(div().absolute().top_0().bottom_0().right_0().w(px(14.)).bg(linear_gradient(90., linear_color_stop(ground.opacity(0.), 0.), linear_color_stop(ground, 1.))))
+                                .child(crate::workbench::next_frame())
                         })
-                }))
-                .into_any_element()
-        } else if probe.is_some() {
-            div().text_size(px(11.5)).text_color(theme.muted_foreground).child(t("No agent found")).into_any_element()
-        } else {
-            div().into_any_element()
+                });
+                let creds_id = d.id.clone();
+                let button = h_flex()
+                    .id(SharedString::from(format!("remote-creds-{}", d.id)))
+                    .relative()
+                    .h(px(24.))
+                    .px(px(7.))
+                    .gap(px(3.))
+                    .flex_shrink_0()
+                    .items_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(ink.opacity(0.16))
+                    .bg(ink.opacity(0.05 * k))
+                    .text_size(px(12.))
+                    .text_color(ink)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(ink.opacity(0.07)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        swallow_click(window, cx);
+                        this.remote_creds_toggle(&creds_id, cx);
+                    }))
+                    .managed_tooltip(|window, cx| crate::workbench::tip(t("Credentials"), window, cx))
+                    .child(Icon::default().path("icons/key.svg").with_size(px(13.)).text_color(theme.muted_foreground))
+                    .child(Icon::default().path("icons/chevron-right.svg").with_size(px(13.)).text_color(theme.muted_foreground).rotate(gpui::Radians(std::f32::consts::PI * k)))
+                    .when(waiting && k < 1., |d| d.child(div().absolute().top(px(-2.)).right(px(-2.)).size(px(8.)).rounded_full().border(px(1.5)).border_color(ring).bg(warning).opacity(1. - k)));
+                h_flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .child(button)
+                    .children(drawer)
+                    .children(self.connect_first.as_ref().filter(|f| f.0 == d.id && f.2.elapsed() < REMOTE_SAID_FOR && !reaching).map(|(_, agent, _, serial)| {
+                        let total = REMOTE_SAID_FOR.as_secs_f32();
+                        h_flex()
+                            .ml(px(8.))
+                            .min_w_0()
+                            .gap(px(4.))
+                            .items_center()
+                            .text_size(px(12.))
+                            .text_color(theme.muted_foreground)
+                            .child(Icon::default().path("icons/arrow-down.svg").with_size(px(12.)).text_color(theme.muted_foreground))
+                            .child(div().min_w_0().truncate().child(tf("Connect below to sign in to {agent}", &[("agent", &agent.display_name())])))
+                            .with_animation(ElementId::NamedInteger("connect-first".into(), u64::from(*serial)), Animation::new(REMOTE_SAID_FOR), move |d, t| {
+                                let s = t * total;
+                                d.opacity((s / 0.24).min(1.).min((total - s) / 0.4).clamp(0., 1.))
+                            })
+                    }))
+                    .into_any_element()
+            }
+            None => div().into_any_element(),
         };
         let lit = !d.off && status.state == LinkState::Connected;
         let id = d.id.clone();
@@ -2967,6 +2988,14 @@ impl Workbench {
         }
     }
 
+    /// Open or shut a saved computer's credentials beside its name.
+    pub(crate) fn remote_creds_toggle(&mut self, id: &str, cx: &mut Context<Self>) {
+        if !self.remote_creds_open.remove(id) {
+            self.remote_creds_open.insert(id.to_string());
+        }
+        cx.notify();
+    }
+
     /// A press on an agent's mark that cannot sign in until the computer
     /// is reached: the words to the marks' right say so, and fade by
     /// themselves, as "Connection failed" does.
@@ -2985,42 +3014,6 @@ impl Workbench {
         })
         .detach();
         cx.notify();
-    }
-
-    /// How far an agent's Sign in pill stands, open 1 or shut 0, as
-    /// (from, to, length, serial): a change runs from where it stood
-    /// toward where it goes, over the share of `FOLD_ANIM` left to it, so
-    /// one turned back part way goes back from there, not from its far
-    /// end. At rest the length is zero. The view is drawn again once a
-    /// run is over, so it rests there.
-    fn sign_fold(&self, key: &str, open: bool, cx: &mut Context<Self>) -> (f32, f32, Duration, u32) {
-        let mut all = self.sign_folds.borrow_mut();
-        let now = Instant::now();
-        let to = if open { 1. } else { 0. };
-        let at = |from: f32, to: f32, since: Instant| {
-            let len = FOLD_ANIM.mul_f32((to - from).abs());
-            if len.is_zero() {
-                return to;
-            }
-            let t = (since.elapsed().as_secs_f32() / len.as_secs_f32()).min(1.);
-            from + (to - from) * ease_out_quint()(t)
-        };
-        let fold = all.entry(key.to_string()).or_insert((open, to, now, 0));
-        if fold.0 != open {
-            let was = at(fold.1, if fold.0 { 1. } else { 0. }, fold.2);
-            *fold = (open, was, now, fold.3 + 1);
-            let len = FOLD_ANIM.mul_f32((to - was).abs());
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(len + Duration::from_millis(20)).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        }
-        let len = FOLD_ANIM.mul_f32((to - fold.1).abs());
-        if fold.2.elapsed() >= len {
-            return (to, to, Duration::ZERO, fold.3);
-        }
-        (fold.1, to, len, fold.3)
     }
 
     pub(crate) fn remote_failed(&mut self, cx: &mut Context<Self>) {
@@ -3705,7 +3698,7 @@ fn card_ground(theme: &gpui_component::Theme) -> Hsla {
 /// How long a note beside a row's name stands before it goes, and how long
 /// it takes to come and go.
 const UPDATE_NOTE_FOR: Duration = Duration::from_secs(6);
-const NOTE_FADE: Duration = Duration::from_millis(400);
+pub(crate) const NOTE_FADE: Duration = Duration::from_millis(400);
 
 /// Where a passing note is in its time: not drawn yet, drawn since an
 /// instant, or fading out since one. `New` again at each new saying.
@@ -3725,7 +3718,7 @@ pub enum Said {
 /// the frame that starts it: the system wakes a timer of six seconds up
 /// to a tenth of its wait late, to gather wakeups, and a fade timed from
 /// the note's first drawing was cut short, or to nothing.
-fn passing(said: &std::cell::Cell<Said>, cx: &mut Context<Workbench>) -> Option<bool> {
+pub(crate) fn passing(said: &std::cell::Cell<Said>, cx: &mut Context<Workbench>) -> Option<bool> {
     fn wake(wait: Duration, cx: &mut Context<Workbench>) {
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;

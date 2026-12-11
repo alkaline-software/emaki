@@ -228,7 +228,9 @@ const ALL: &[Agent] = &[
         plans: "Works with a personal Google account, free or on Google AI Pro or Ultra; not with Google Workspace.",
         key_env: &["GEMINI_API_KEY"],
         home: "~/.gemini/antigravity-cli",
-        signed: &[],
+        // Where the keychain refuses it a write, its token goes to a file
+        // instead, and the keychain's item is gone.
+        signed: &["~/.gemini/antigravity-cli/antigravity-oauth-token"],
         keychain: "gemini/antigravity",
         version_arg: "--version",
         site: "https://antigravity.google/product/antigravity-cli/",
@@ -598,6 +600,30 @@ pub fn latest_version(agent: &Agent) -> Option<String> {
     // `rust-v0.175.0`: the number after the tag's words.
     let v = version_from(body.get("tag_name")?.as_str()?.trim_start_matches(|c: char| !c.is_ascii_digit()));
     (!v.is_empty()).then_some(v)
+}
+
+/// Run an agent's update command (`update_command`) for the agent at
+/// `path`, at the person's press, through the system's shell with no
+/// input: the last lines it printed when it fails. Blocking, for as
+/// long as the installer takes.
+pub fn run_update(agent: &Agent, path: &Path) -> Result<(), String> {
+    let line = update_command(agent, path).ok_or_else(String::new)?;
+    let mut cmd = if cfg!(windows) {
+        let mut c = crate::process::command("cmd");
+        c.args(["/C", line]);
+        c
+    } else {
+        let mut c = crate::process::command("/bin/sh");
+        c.args(["-c", line]);
+        c
+    };
+    let out = cmd.stdin(Stdio::null()).output().map_err(|e| e.to_string())?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let said = format!("{}\n{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let lines: Vec<&str> = said.lines().map(str::trim_end).filter(|l| !l.trim().is_empty()).collect();
+    Err(lines[lines.len().saturating_sub(6)..].join("\n"))
 }
 
 /// Whether dotted number `a` is newer than `b`.

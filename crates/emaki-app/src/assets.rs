@@ -241,6 +241,7 @@ pub(crate) const OWN: &[(&str, &[u8])] = &[
     ("icons/thumbs-down.svg", include_bytes!("../assets/icons/thumbs-down.svg")),
     ("icons/thumbs-up.svg", include_bytes!("../assets/icons/thumbs-up.svg")),
     ("icons/triangle-alert.svg", include_bytes!("../assets/icons/triangle-alert.svg")),
+    ("icons/key.svg", include_bytes!("../assets/icons/key.svg")),
     ("icons/undo-2.svg", include_bytes!("../assets/icons/undo-2.svg")),
     ("icons/undo.svg", include_bytes!("../assets/icons/undo.svg")),
     ("icons/user.svg", include_bytes!("../assets/icons/user.svg")),

@@ -431,6 +431,15 @@
     "de": "Von einem symbolischen Link zu einer Datei geändert.",
     "es": "Cambió de enlace simbólico a archivo."
   },
+  "Click to try again.": {
+    "zh-Hans": "点按以重试。",
+    "zh-Hant": "點按以重試。",
+    "ja": "クリックしてやり直します。",
+    "ko": "클릭하여 다시 시도합니다.",
+    "fr": "Cliquez pour réessayer.",
+    "de": "Klicken, um es erneut zu versuchen.",
+    "es": "Haz clic para volver a intentarlo."
+  },
   "Collapse All Projects": {
     "zh-Hans": "折叠所有项目",
     "zh-Hant": "收合所有專案",
@@ -448,6 +457,15 @@
     "fr": "Copié, sans ligne modifiée.",
     "de": "Kopiert, ohne geänderte Zeilen.",
     "es": "Copiado, sin líneas cambiadas."
+  },
+  "Credentials": {
+    "zh-Hans": "凭据",
+    "zh-Hant": "憑證",
+    "ja": "認証情報",
+    "ko": "자격 증명",
+    "fr": "Identifiants",
+    "de": "Anmeldedaten",
+    "es": "Credenciales"
   },
   "File mode changed from {from} to {to}.": {
     "zh-Hans": "文件模式从 {from} 改为 {to}。",
@@ -1817,6 +1835,15 @@
     "de": "Nur Leerraum wurde geändert.",
     "es": "Solo cambiaron los espacios en blanco."
   },
+  "Or run it in the terminal:": {
+    "zh-Hans": "或在终端中运行：",
+    "zh-Hant": "或在終端機中執行：",
+    "ja": "またはターミナルで実行:",
+    "ko": "또는 터미널에서 실행:",
+    "fr": "Ou lancez-la dans le terminal :",
+    "de": "Oder im Terminal ausführen:",
+    "es": "O ejecútalo en la terminal:"
+  },
   "Raw editor": {
     "zh-Hans": "原始编辑器",
     "zh-Hant": "原始編輯器",
@@ -2609,6 +2636,15 @@
     "de": "In {folder} bewegen",
     "es": "Mover a {folder}"
   },
+  "Sign in on that computer": {
+    "zh-Hans": "请在那台电脑上登录",
+    "zh-Hant": "請在那台電腦上登入",
+    "ja": "そのコンピュータでサインイン",
+    "ko": "그 컴퓨터에서 로그인",
+    "fr": "Connectez-vous sur cet ordinateur",
+    "de": "Auf diesem Computer anmelden",
+    "es": "Inicia sesión en ese ordenador"
+  },
   "The submodule is gone. It was at {from}.": {
     "zh-Hans": "子模块已移除。它原在 {from}。",
     "zh-Hant": "子模組已移除。它原在 {from}。",
@@ -2654,6 +2690,15 @@
     "de": "Das Submodul ging von {from} zu {to}.",
     "es": "El submódulo pasó de {from} a {to}."
   },
+  "The update ran, but this computer still finds v{version}.": {
+    "zh-Hans": "更新已运行，但这台电脑找到的仍是 v{version}。",
+    "zh-Hant": "更新已執行，但這台電腦找到的仍是 v{version}。",
+    "ja": "更新は実行されましたが、このコンピュータではまだ v{version} が見つかります。",
+    "ko": "업데이트가 실행되었지만 이 컴퓨터에서는 여전히 v{version}이(가) 보입니다.",
+    "fr": "La mise à jour s’est lancée, mais cet ordinateur trouve encore la v{version}.",
+    "de": "Die Aktualisierung lief, aber dieser Computer findet noch v{version}.",
+    "es": "La actualización se ejecutó, pero este ordenador sigue encontrando la v{version}."
+  },
   "Undo Relocation": {
     "zh-Hans": "撤销迁移",
     "zh-Hant": "撤銷遷移",
@@ -2662,6 +2707,51 @@
     "fr": "Annuler le déplacement",
     "de": "Verlegung widerrufen",
     "es": "Deshacer la reubicación"
+  },
+  "Update": {
+    "zh-Hans": "更新",
+    "zh-Hant": "更新",
+    "ja": "更新",
+    "ko": "업데이트",
+    "fr": "Mettre à jour",
+    "de": "Aktualisieren",
+    "es": "Actualizar"
+  },
+  "Update failed": {
+    "zh-Hans": "更新失败",
+    "zh-Hant": "更新失敗",
+    "ja": "更新できませんでした",
+    "ko": "업데이트 실패",
+    "fr": "Échec de la mise à jour",
+    "de": "Aktualisierung fehlgeschlagen",
+    "es": "No se pudo actualizar"
+  },
+  "Updated": {
+    "zh-Hans": "已更新",
+    "zh-Hant": "已更新",
+    "ja": "更新しました",
+    "ko": "업데이트됨",
+    "fr": "Mis à jour",
+    "de": "Aktualisiert",
+    "es": "Actualizado"
+  },
+  "Updated to v{version}": {
+    "zh-Hans": "已更新到 v{version}",
+    "zh-Hant": "已更新至 v{version}",
+    "ja": "v{version} に更新しました",
+    "ko": "v{version}(으)로 업데이트됨",
+    "fr": "Mis à jour vers v{version}",
+    "de": "Auf v{version} aktualisiert",
+    "es": "Actualizado a v{version}"
+  },
+  "Version {latest} is out.": {
+    "zh-Hans": "版本 {latest} 已发布。",
+    "zh-Hant": "版本 {latest} 已發布。",
+    "ja": "バージョン {latest} が出ています。",
+    "ko": "버전 {latest}이(가) 나왔습니다.",
+    "fr": "La version {latest} est disponible.",
+    "de": "Version {latest} ist erschienen.",
+    "es": "Ya está la versión {latest}."
   },
   "the move could not be taken back: {error}": {
     "zh-Hans": "无法撤销迁移：{error}",
@@ -9764,15 +9854,6 @@
     "de": "Gespeicherte Computer",
     "es": "Ordenadores guardados"
   },
-  "No agent found": {
-    "zh-Hans": "未找到智能体",
-    "zh-Hant": "未找到智慧代理",
-    "ja": "エージェントが見つかりません",
-    "ko": "에이전트를 찾을 수 없음",
-    "fr": "Aucun agent trouvé",
-    "de": "Kein Agent gefunden",
-    "es": "No se encontró ningún agente"
-  },
   "Connected": {
     "zh-Hans": "已连接",
     "zh-Hant": "已連線",
@@ -10366,15 +10447,6 @@
     "fr": "Mettre à jour {agent}",
     "de": "{agent} aktualisieren",
     "es": "Actualizar {agent}"
-  },
-  "Version {latest} is out. Run in the terminal:": {
-    "zh-Hans": "{latest} 版已发布。在终端中运行：",
-    "zh-Hant": "{latest} 版已發布。在終端機中執行：",
-    "ja": "バージョン {latest} が出ています。ターミナルで実行します：",
-    "ko": "{latest} 버전이 나왔습니다. 터미널에서 실행하세요:",
-    "fr": "La version {latest} est sortie. Exécutez dans le terminal :",
-    "de": "Version {latest} ist erschienen. Im Terminal ausführen:",
-    "es": "Ya salió la versión {latest}. Ejecuta en la terminal:"
   },
   "Update to v{version}": {
     "zh-Hans": "更新到 v{version}",

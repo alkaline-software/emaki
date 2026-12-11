@@ -48,6 +48,7 @@ mod picker;
 mod settings;
 mod tray;
 pub use settings::SETTINGS_CONTEXT;
+pub(crate) use settings::{passing, Said, NOTE_FADE};
 
 actions!(emaki, [ReopenTab, ToggleRaw, ToggleChanges, ToggleSearch, Refresh, GoHome, OpenProject, NewSessionHere, NewBranch, GoAgents, GoSessions, ToggleSidebar, ToggleFiles, ToggleOutline, ToggleShell, ToggleAgent, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, Escape, Send, ComposerUnderline, ComposerStrike, CloseTab, OpenSettings, FindInPage, FindNext, FindPrev, SaveFile, TermTab, TermBackTab, TermClear, TermNewTab]);
 
@@ -1577,6 +1578,12 @@ pub struct Workbench {
     /// its id, and when that was asked (`check_agent_updates`).
     pub(crate) agents_latest: HashMap<&'static str, String>,
     pub(crate) agents_latest_at: Option<Instant>,
+    /// An update run at the agents page's button, by the agent's id, and
+    /// how it went (`update_agent`).
+    pub(crate) agents_updating: HashMap<&'static str, crate::agents_page::AgentRun>,
+    /// When the window was made: the agents' releases are asked a while
+    /// after, never at launch.
+    pub(crate) launched: Instant,
     pub(crate) agents_commands_checked: Option<Instant>,
     /// The agent the agents page is inside; none is its cards.
     pub(crate) agent_open: Option<&'static str>,
@@ -1776,9 +1783,9 @@ pub struct Workbench {
     reload_wanted: bool,
     /// The rows of the session showing, kept between its reads.
     live_rows: Option<(String, emaki_core::build::LiveRows)>,
-    /// The width "Sign in" was last drawn at, beside a saved computer's
-    /// agent, for its pill to grow by (`remote_row`).
-    pub(super) sign_word_w: Rc<std::cell::Cell<f32>>,
+    /// The saved computers whose credentials stand open beside their
+    /// names in Settings (`remote_creds_toggle`).
+    pub(crate) remote_creds_open: HashSet<String>,
     /// The file showing in the pane, held open so it is found again when
     /// another program moves it (`file_moved_away`).
     pub(crate) file_held: Option<(PathBuf, std::fs::File)>,
@@ -1786,10 +1793,6 @@ pub struct Workbench {
     /// is reached: which computer and agent, when, and a serial for its
     /// fade (`connect_first`).
     pub(crate) connect_first: Option<(String, emaki_core::remote::Account, Instant, u32)>,
-    /// Each agent's Sign in pill, shut or open: whether open, where it
-    /// stood when that last changed, when, and how many changes
-    /// (`sign_fold`).
-    pub(crate) sign_folds: std::cell::RefCell<HashMap<String, (bool, f32, Instant, u32)>>,
     /// The folders just opened or closed: whether each was opened, when,
     /// and the change's number, for the moment its sessions take to
     /// unfold or fold away. Several close at once with Collapse All.
@@ -4247,6 +4250,7 @@ impl Workbench {
                         }
                     }
                     this.check_updates_daily();
+                    this.check_agent_updates_daily(cx);
                     if this.notice.as_ref().is_some_and(|n| this.now - n.at > NOTICE_SECS) {
                         this.notice = None;
                         cx.notify();
@@ -4728,6 +4732,8 @@ impl Workbench {
             agents_stale: HashSet::new(),
             agents_latest: HashMap::new(),
             agents_latest_at: None,
+            agents_updating: HashMap::new(),
+            launched: Instant::now(),
             agents_commands_checked: None,
             agent_open: None,
             agent_os: emaki_core::agents::Os::here(),
@@ -4816,10 +4822,9 @@ impl Workbench {
             renamed: HashMap::new(),
             reload_wanted: false,
             live_rows: None,
-            sign_word_w: Rc::new(std::cell::Cell::new(0.)),
+            remote_creds_open: HashSet::new(),
             file_held: None,
             connect_first: None,
-            sign_folds: Default::default(),
             draft_of: None,
             lightbox: None,
             lightbox_set: Vec::new(),
@@ -7090,6 +7095,9 @@ impl Workbench {
                 }
             }
             Some("settings:remote") => self.open_settings(Some("remote"), cx),
+            // A saved computer's Credentials button, which slides its
+            // marks out beside its name, or back.
+            Some(t) if t.starts_with("remotecreds:") => self.remote_creds_toggle(&t["remotecreds:".len()..], cx),
             // Sign In under a saved computer, and the code typed and
             // handed to it (the page is printed, not opened).
             Some("remotecancel") => self.remote_sign_in_cancel(cx),
@@ -16343,6 +16351,11 @@ impl Workbench {
             }
             None => on.map(|i| plate(at_of(i)).into_any_element()),
         };
+        // An agent with a newer release to update to: a dot on Agents, as
+        // the gear has one for a newer Emaki.
+        let outdated = self.agents_outdated();
+        let agents_dot = self.presence(if rail { "rail-agents-dot" } else { "nav-agents-dot" }, outdated, cx);
+        let dot_color = theme.primary;
         let segment = |i: usize, id: &'static str, icon: &'static str, tip: String, cx: &mut Context<Self>| {
             let active = on == Some(i);
             let group = SharedString::from(format!("{id}-row"));
@@ -16381,6 +16394,14 @@ impl Workbench {
                     }
                 }))
                 .child(Icon::default().path(icon).with_size(px(if rail { 18. } else { 14. })))
+                .when(i == 1 && (outdated || agents_dot.is_some()), |d| {
+                    let at = if rail { 5. } else { 4. };
+                    let dot = div().absolute().top(px(at)).right(px(at)).size(px(6.)).rounded_full().bg(dot_color);
+                    d.child(match agents_dot {
+                        Some((coming, n)) => dot.with_animation(ElementId::Name(format!("{id}-dot-{n}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| d.opacity(if coming { t } else { 1. - t })).into_any_element(),
+                        None => dot.into_any_element(),
+                    })
+                })
         };
         let sessions = segment(0, if rail { "rail-sessions" } else { "nav-sessions" }, "icons/scroll.svg", crate::shortcuts::keyed(t("All Sessions (⌘L)"), "all-sessions"), cx);
         let agents = segment(1, if rail { "rail-agents" } else { "nav-agents" }, "icons/sparkles.svg", crate::shortcuts::keyed(t("Agents (⌘E)"), "agents"), cx);

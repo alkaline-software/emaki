@@ -438,6 +438,13 @@ pub(crate) struct Editor {
     wheel_on: Option<(Option<usize>, Instant)>,
     /// A table's columns as a drag has them: its first line, and each width.
     hold: Option<(usize, Vec<f32>)>,
+    /// Whether a block of code has a copy button at its top right while
+    /// the pointer is on it, as the conversation's have (the rendered
+    /// editor's, not the composer's); the block under the pointer by its
+    /// first line and since when; and the one just copied, and when.
+    block_copy: bool,
+    code_hover: Option<(usize, Instant)>,
+    code_copied: Option<(usize, Instant)>,
 }
 
 /// A style the view lays over some words (`Editor::set_marks`): a color,
@@ -637,6 +644,9 @@ impl Editor {
             marks: Vec::new(),
             decor_for: String::new(),
             hover: None,
+            block_copy: false,
+            code_hover: None,
+            code_copied: None,
             table_drag: None,
             wheel_on: None,
             hold: None,
@@ -1003,6 +1013,90 @@ impl Editor {
     }
 
     /// A text that takes no change, and still selects, copies and finds.
+    /// Give each block of code a copy button under the pointer.
+    pub fn set_block_copy(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.block_copy != on {
+            self.block_copy = on;
+            self.code_hover = None;
+            cx.notify();
+        }
+    }
+
+    /// The block of code drawn on a plate under a point from the
+    /// element's top left: its first and last line.
+    fn code_block_under(&self, x: f32, y: f32) -> Option<(usize, usize)> {
+        if !self.block_copy {
+            return None;
+        }
+        let cache = self.cache.borrow();
+        let reader = self.reader();
+        self.analysis.code_blocks.iter().filter(|b| b.markup.is_none() && !self.shut.iter().any(|(f, l, _)| *f <= b.first && b.last <= *l)).find_map(|b| {
+            let top = *cache.tops.get(b.first)?;
+            let bottom = cache.tops.get(b.last)? + cache.entries.get(b.last)?.height;
+            let inset = reader.column_of(self.analysis.lines.get(b.first)?);
+            (y >= top && y < bottom && x >= inset && x <= cache.width).then_some((b.first, b.last))
+        })
+    }
+
+    /// Where a block's copy button stands, from the element's top left:
+    /// in the plate's top right corner, or where its language's mark is
+    /// there, just left of the mark and centered on it.
+    fn code_copy_box(&self, first: usize) -> Option<Bounds<Pixels>> {
+        let cache = self.cache.borrow();
+        let top = *cache.tops.get(first)?;
+        let mark = match cache.entries.get(first).map(|e| &*e.row) {
+            Some(Row::Pad { lang: Some((l, ..)), .. }) => Some(f32::from(l.width()) + MARK_IN - MARK_BEARING + MARK_ICON + 5.),
+            _ => None,
+        };
+        let (right, y) = match mark {
+            Some(w) => (cache.width - w - COPY_GAP, top + MARK_IN - MARK_ICON_PAD + MARK_ICON / 2. - COPY_SIDE / 2.),
+            None => (cache.width - COPY_IN, top + COPY_IN),
+        };
+        Some(Bounds::new(point(px(right - COPY_SIDE), px(y)), size(px(COPY_SIDE), px(COPY_SIDE))))
+    }
+
+    /// Follow the pointer over the blocks of code; whether that changed.
+    fn point_at_code(&mut self, x: f32, y: f32) -> bool {
+        let under = self.code_block_under(x, y).map(|(f, _)| f);
+        if under != self.code_hover.map(|(f, _)| f) {
+            self.code_hover = under.map(|f| (f, Instant::now()));
+            return true;
+        }
+        false
+    }
+
+    /// Whether a point is on the copy button of the block under it.
+    fn on_code_copy(&self, x: f32, y: f32) -> bool {
+        self.code_hover.and_then(|(f, _)| self.code_copy_box(f)).is_some_and(|b| b.contains(&point(px(x), px(y))))
+    }
+
+    /// A press on a block's copy button: its code, as written, to the
+    /// clipboard, its fences and the indent it stands at left out.
+    fn press_code_copy(&mut self, x: f32, y: f32, cx: &mut Context<Self>) -> bool {
+        if !self.on_code_copy(x, y) {
+            return false;
+        }
+        let Some((first, _)) = self.code_hover else { return false };
+        let Some(b) = self.analysis.code_blocks.iter().find(|b| b.first == first) else { return false };
+        let fence = self.doc.line(b.first);
+        let indent = fence.len() - fence.trim_start().len();
+        let last = if b.closed { b.last.saturating_sub(1) } else { b.last };
+        let code: Vec<&str> = (b.first + 1..=last).filter(|&l| l < self.doc.line_count()).map(|l| {
+            let line = self.doc.line(l);
+            let cut = line.len() - line.trim_start().len();
+            &line[cut.min(indent)..]
+        }).collect();
+        cx.write_to_clipboard(ClipboardItem::new_string(code.join("\n")));
+        self.code_copied = Some((first, Instant::now()));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(COPIED_FOR).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
+        true
+    }
+
     pub fn set_read_only(&mut self, read_only: bool, cx: &mut Context<Self>) {
         if self.read_only != read_only {
             self.read_only = read_only;
@@ -2734,6 +2828,10 @@ struct PaintInfo {
     controls: Option<Controls>,
     /// Where a dragged row or column would go: a line, from the element's top left.
     drop_line: Option<Bounds<Pixels>>,
+    /// The copy button of the block of code under the pointer, from the
+    /// element's top left: where, how far in it has faded, whether the
+    /// pointer is on it, and whether it has just copied.
+    code_copy: Option<(Bounds<Pixels>, f32, bool, bool)>,
 }
 
 impl IntoElement for EditorElement {
@@ -2795,6 +2893,15 @@ fn paint_flow(flow: &super::layout::Flow, origin: Point<Pixels>, line: usize, pa
         window.paint_quad(fill(Bounds::new(point(b.origin.x, b.origin.y + px(lh) - px(2.)), size(b.size.width, px(1.))), inks.ink));
     }
 }
+
+/// A block of code's copy button: how far in from the plate's top and
+/// right, its side, its icon's, and how long its tick stays.
+const COPY_IN: f32 = 6.;
+const COPY_SIDE: f32 = 22.;
+const COPY_ICON: f32 = 13.;
+/// Between the copy button and a language's mark.
+const COPY_GAP: f32 = 8.;
+const COPIED_FOR: Duration = Duration::from_millis(1500);
 
 /// A code block's language mark: how far in from the plate's top and
 /// right it sits, its icon's size, and its name's (`layout.rs` shapes the
@@ -3139,6 +3246,21 @@ impl Element for EditorElement {
                 window.request_animation_frame();
             }
         }
+        // A block of code's copy button, over its language's mark: a
+        // tile of the plate's ground with an edge, the copy icon, a tick
+        // once it has copied.
+        if let Some((b, k, on, copied)) = info.code_copy {
+            let b = Bounds::new(point(px(ox) + b.origin.x, px(oy) + b.origin.y), b.size);
+            let ground = inks.ground.blend(inks.plate);
+            window.paint_quad(quad(b, px(6.), ground.blend(inks.ink.opacity(if on { 0.06 } else { 0. })).opacity(k), px(1.), inks.border.opacity(k), BorderStyle::default()));
+            let side = px(COPY_ICON);
+            let ib = Bounds::new(point(b.origin.x + (b.size.width - side) / 2., b.origin.y + (b.size.height - side) / 2.), size(side, side));
+            let (icon, ink) = if copied { ("icons/check.svg", inks.accent) } else { ("icons/copy.svg", if on { inks.ink } else { inks.muted }) };
+            let _ = window.paint_svg(ib, SharedString::from(icon), None, TransformationMatrix::unit(), ink.opacity(k), cx);
+            if k < 1. {
+                window.request_animation_frame();
+            }
+        }
         if let Some(b) = info.drop_line {
             window.paint_quad(fill(Bounds::new(point(px(ox) + b.origin.x, px(oy) + b.origin.y), b.size), inks.accent));
         }
@@ -3180,7 +3302,7 @@ impl Element for EditorElement {
                 return;
             }
             let (x, y) = (f32::from(ev.position.x - bounds.origin.x), f32::from(ev.position.y - bounds.origin.y));
-            let taken = wide.is_hovered(window) && ed.update(cx, |e, cx| e.press_control(x, y, ev.position, cx));
+            let taken = (hitbox.is_hovered(window) && ed.update(cx, |e, cx| e.press_code_copy(x, y, cx))) || (wide.is_hovered(window) && ed.update(cx, |e, cx| e.press_control(x, y, ev.position, cx)));
             if taken {
                 crate::workbench::swallow_click(window, cx);
                 return;
@@ -3278,7 +3400,13 @@ impl Element for EditorElement {
                     e.pointer_at = (x, y);
                     e.point_at_table(x, y, cx);
                     let inside = window.mouse_position().x >= bounds.origin.x;
-                    let pointer = match e.control_at(x, y) {
+                    let in_box = x >= 0. && y >= 0. && x <= f32::from(bounds.size.width) && y <= f32::from(bounds.size.height);
+                    let was_on = e.on_code_copy(x, y);
+                    if e.point_at_code(if in_box { x } else { -1. }, y) || (e.code_hover.is_some() && was_on != e.on_code_copy(x, y)) {
+                        cx.notify();
+                    }
+                    let pointer = if e.on_code_copy(x, y) { Some(CursorStyle::PointingHand) } else { None };
+                    let pointer = pointer.unwrap_or_else(|| match e.control_at(x, y) {
                         Some(cells::Control::Edge(_)) => CursorStyle::ResizeColumn,
                         Some(_) => CursorStyle::PointingHand,
                         None => match e.hit(x, y) {
@@ -3286,7 +3414,7 @@ impl Element for EditorElement {
                             Some(Hit::Task(_)) if inside && !e.read_only => CursorStyle::PointingHand,
                             _ => CursorStyle::IBeam,
                         },
-                    };
+                    });
                     if pointer != e.pointer {
                         e.pointer = pointer;
                         cx.notify();
@@ -3391,6 +3519,12 @@ impl Editor {
             cuts,
             controls,
             drop_line,
+            code_copy: self.code_hover.and_then(|(first, since)| {
+                let b = self.code_copy_box(first)?;
+                let on = b.contains(&point(px(self.pointer_at.0), px(self.pointer_at.1)));
+                let copied = self.code_copied.is_some_and(|(f, at)| f == first && at.elapsed() < COPIED_FOR);
+                Some((b, (since.elapsed().as_secs_f32() / 0.12).min(1.), on, copied))
+            }),
         }
     }
 

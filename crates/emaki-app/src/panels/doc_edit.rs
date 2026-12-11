@@ -140,6 +140,7 @@ impl Workbench {
                 });
                 e.set_dialect(dialect, cx);
                 e.set_header(dialect.is_none(), cx);
+                e.set_block_copy(true, cx);
                 e.set_text(&source, cx);
                 e.scroll = scroll;
                 // A press in the pane's margin beside the words or over

@@ -17,7 +17,7 @@ use emaki_core::agents::{self, Agent, Found, Os};
 use emaki_core::transcript::SessionRef;
 
 use crate::i18n::{count, phrase, t, tf};
-use crate::workbench::{page_in, Page, Press, Scope, Workbench, CONTENT_W};
+use crate::workbench::{page_in, passing, Page, Press, Said, Scope, Workbench, CONTENT_W, NOTE_FADE};
 
 /// How old what was found may be before a visit to the page looks again.
 const AGENTS_FRESH: Duration = Duration::from_secs(20);
@@ -27,6 +27,17 @@ const COMMAND_H: f32 = 38.;
 
 /// How long the network's word on the install commands stands.
 const COMMANDS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
+/// How long after launch the agents' releases are first asked for.
+const AGENTS_ASKED_AFTER: Duration = Duration::from_secs(60);
+
+/// An agent's update run at its button (`Workbench::update_agent`).
+pub(crate) enum AgentRun {
+    Running,
+    /// Done, said in the button's place for a while.
+    Done(std::cell::Cell<Said>),
+    /// What the installer said last.
+    Failed(String),
+}
 
 /// How long what a choice of the install step shows takes to change.
 const SWAP_ANIM: Duration = Duration::from_millis(240);
@@ -124,6 +135,12 @@ impl Workbench {
     /// its version, which takes a moment. Not `force`d, what was found a
     /// moment ago stands.
     pub(crate) fn check_agents(&mut self, force: bool, cx: &mut Context<Self>) {
+        // The agents' releases, once a day, on a visit to the page: asked
+        // before what was found a moment ago cuts this short, or a visit
+        // in the first seconds after launch asked nothing.
+        if self.page == Page::Agents {
+            self.check_agent_updates(cx);
+        }
         if self.agents_checking || (!force && self.agents_checked.is_some_and(|at| at.elapsed() < AGENTS_FRESH)) {
             return;
         }
@@ -132,9 +149,6 @@ impl Workbench {
         // Whether what each install command fetches is still published:
         // asked of the network at the button, and otherwise once a day,
         // on a visit to the page. Never at launch.
-        if self.page == Page::Agents {
-            self.check_agent_updates(cx);
-        }
         if self.page == Page::Agents && (force || self.agents_commands_checked.is_none_or(|at| at.elapsed() > COMMANDS_FRESH)) {
             self.agents_commands_checked = Some(Instant::now());
             let asked = cx.background_spawn(async move { agents::stale_commands() });
@@ -157,6 +171,153 @@ impl Workbench {
         let latest = self.agents_latest.get(a.id)?;
         let path = f.path.as_deref()?;
         (!f.version.is_empty() && agents::newer(latest, &f.version)).then(|| agents::update_command(a, path).map(|c| (latest.clone(), c))).flatten()
+    }
+
+    /// Whether any agent here has a newer release to update to: the dot
+    /// on the sidebar's Agents button.
+    pub(crate) fn agents_outdated(&self) -> bool {
+        agents::all().iter().any(|a| self.agent_update(a).is_some() && !matches!(self.agents_updating.get(a.id), Some(AgentRun::Running)))
+    }
+
+    /// The daily ask of the agents' releases, from the window's tick: a
+    /// minute after launch and then once a day, while Emaki's own
+    /// updates are looked for, so the Agents button's dot comes without
+    /// a visit to the page.
+    pub(crate) fn check_agent_updates_daily(&mut self, cx: &mut Context<Self>) {
+        if self.cfg.app.check_updates && self.launched.elapsed() > AGENTS_ASKED_AFTER {
+            self.check_agent_updates(cx);
+        }
+    }
+
+    /// Update an agent at its button, with the command its page shows
+    /// (`agents::run_update`), off the main thread, then look for it
+    /// again. One that ran and left this machine finding the old version
+    /// (another copy first on the PATH) failed.
+    pub(crate) fn update_agent(&mut self, a: &'static Agent, cx: &mut Context<Self>) {
+        if matches!(self.agents_updating.get(a.id), Some(AgentRun::Running)) {
+            return;
+        }
+        let Some(path) = self.agent_found(a.id).and_then(|f| f.path.clone()) else {
+            return;
+        };
+        self.agents_updating.insert(a.id, AgentRun::Running);
+        cx.notify();
+        let task = cx.background_spawn(async move { (agents::run_update(a, &path), agents::detect_all()) });
+        cx.spawn(async move |this, cx| {
+            let (ran, found) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.agents_found = found.into_iter().collect();
+                let run = match ran {
+                    Ok(()) => match this.agent_found(a.id).map(|f| f.version.clone()) {
+                        Some(v) if this.agent_update(a).is_some() => AgentRun::Failed(tf("The update ran, but this computer still finds v{version}.", &[("version", &v)])),
+                        _ => AgentRun::Done(Default::default()),
+                    },
+                    Err(e) => AgentRun::Failed(e),
+                };
+                this.agents_updating.insert(a.id, run);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The button that updates an agent, at its card's top right and on
+    /// its page's Update step: "Update to v…", "Updating…" with a turning
+    /// mark while it runs, and in its place after, for a few seconds,
+    /// "Updated to v…". One that failed says so in the warning's ink and
+    /// tries again; what the installer said is on the hover and on the
+    /// page. Nothing for an agent that has nothing to update.
+    pub(crate) fn update_button(&self, a: &'static Agent, place: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let ink = agent_ink(a, &theme);
+        let id = SharedString::from(format!("agent-update-{place}-{}", a.id));
+        let run = self.agents_updating.get(a.id);
+        // On a card, beside the tile, the short words; the version is on
+        // the hover. On the page, the whole.
+        let card = place == "card";
+        if matches!(run, Some(AgentRun::Running)) {
+            let spin = Icon::new(IconName::LoaderCircle).with_size(px(13.)).text_color(ink).rotate(gpui::Radians(crate::ambient::phase(Duration::from_millis(900)) * std::f32::consts::TAU));
+            return Some(
+                h_flex()
+                    .id(id)
+                    .h(px(28.))
+                    .px(px(12.))
+                    .gap(px(6.))
+                    .flex_shrink_0()
+                    .items_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(ink.opacity(0.35))
+                    .bg(ink.opacity(0.08))
+                    .text_size(px(12.5))
+                    .text_color(ink)
+                    .on_click(|_, window, cx| crate::workbench::swallow_click(window, cx))
+                    .child(spin)
+                    .child(t("Updating…"))
+                    .into_any_element(),
+            );
+        }
+        if let Some((latest, _)) = self.agent_update(a) {
+            let failed = match run {
+                Some(AgentRun::Failed(e)) => Some(e.clone()),
+                _ => None,
+            };
+            let pill = match &failed {
+                Some(_) => crate::workbench::choice_pill(id, "icons/triangle-alert.svg", t("Update failed"), Press::Warning, false, &theme),
+                // A quiet pill in the agent's own color, as its ticks are.
+                None => h_flex()
+                    .id(id)
+                    .h(px(28.))
+                    .px(px(12.))
+                    .gap(px(6.))
+                    .flex_shrink_0()
+                    .items_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(ink.opacity(0.45))
+                    .text_size(px(12.5))
+                    .text_color(ink)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(ink.opacity(0.1)))
+                    .child(Icon::default().path("icons/ways/download.svg").with_size(px(14.)))
+                    .child(if card { t("Update").to_string() } else { tf("Update to v{version}", &[("version", &latest)]) }),
+            };
+            let pill = pill.on_click(cx.listener(move |this, _, window, cx| {
+                crate::workbench::swallow_click(window, cx);
+                this.update_agent(a, cx);
+            }));
+            return Some(match failed {
+                Some(e) => {
+                    let tip: SharedString = format!("{}\n\n{}", e.lines().last().unwrap_or(""), t("Click to try again.")).into();
+                    pill.managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx)).into_any_element()
+                }
+                None if card => {
+                    let tip: SharedString = tf("Update to v{version}", &[("version", &latest)]).into();
+                    pill.managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx)).into_any_element()
+                }
+                None => pill.into_any_element(),
+            });
+        }
+        // Updated: said in the button's place, then gone.
+        let Some(AgentRun::Done(said)) = run else {
+            return None;
+        };
+        let out = passing(said, cx)?;
+        let version = self.agent_found(a.id).map(|f| f.version.clone()).unwrap_or_default();
+        let (key, from, to) = if out { ("agent-updated-out", 1., 0.) } else { ("agent-updated-in", 0., 1.) };
+        Some(
+            h_flex()
+                .h(px(28.))
+                .gap(px(5.))
+                .flex_shrink_0()
+                .items_center()
+                .text_size(px(12.5))
+                .text_color(ink)
+                .child(Icon::new(IconName::Check).with_size(px(13.)))
+                .child(if card { t("Updated").to_string() } else { tf("Updated to v{version}", &[("version", &version)]) })
+                .with_animation(ElementId::Name(format!("{key}-{place}-{}", a.id).into()), Animation::new(NOTE_FADE).with_easing(ease_out_quint()), move |d, t| d.opacity(from + (to - from) * t))
+                .into_any_element(),
+        )
     }
 
     /// Ask each agent that does not update itself for its newest release
@@ -439,7 +600,7 @@ impl Workbench {
         let version = found.filter(|f| !f.version.is_empty()).map(|f| format!("v{}", f.version)).unwrap_or_default();
         // A newer release of an agent that does not update itself: after
         // the version, and the card's foot says Update.
-        let update = self.agent_update(a).map(|(latest, _)| latest);
+        let update_button = self.update_button(a, "card", cx);
         // What stands: the program, a sign-in when one is seen (one not
         // seen is not "signed out", so the line says only that), and the
         // sessions kept.
@@ -452,11 +613,11 @@ impl Workbench {
             .child(self.agent_fact(signed, if signed { t("Signed in") } else { t("No sign-in seen") }, String::new(), ink, cx))
             // Sessions are an agent's to have.
             .when(a.with_emaki.is_empty(), |d| d.child(self.agent_fact(sessions > 0, if sessions > 0 { t("Sessions kept") } else { t("No sessions yet") }, if sessions > 0 { sessions.to_string() } else { String::new() }, ink, cx)));
-        let ready = installed && signed && update.is_none();
+        let ready = installed && signed;
         let foot = h_flex()
             .gap(px(6.))
             .items_center()
-            .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(if ready { theme.muted_foreground } else { ink }).child(if ready { t("Details").to_string() } else if let Some(latest) = &update { tf("Update to v{version}", &[("version", latest)]) } else { t("Set up").to_string() }))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(if ready { theme.muted_foreground } else { ink }).child(if ready { t("Details") } else { t("Set up") }))
             .child(Icon::new(IconName::ChevronRight).with_size(px(14.)).text_color(if ready { theme.muted_foreground.opacity(0.7) } else { ink }));
         let id = a.id;
         v_flex()
@@ -472,7 +633,8 @@ impl Workbench {
             .cursor_pointer()
             .hover(move |s| s.border_color(ink.opacity(0.55)).bg(ink.opacity(0.05)))
             .on_click(cx.listener(move |this, _, _, cx| this.show_agents(Some(id), cx)))
-            .child(self.agent_tile(a, px(52.), cx))
+            // The update, at the tile's right, so the cards stay one height.
+            .child(h_flex().h(px(52.)).gap(px(10.)).items_center().justify_between().child(self.agent_tile(a, px(52.), cx)).children(update_button))
             .child(
                 v_flex()
                     .gap(px(2.))
@@ -988,9 +1150,19 @@ impl Workbench {
             // the update, between installing and signing in.
             _ => match self.agent_update(a) {
                 Some((latest, command)) => {
+                    // The button first, then the command it runs, for a
+                    // terminal of the person's; what a failed run said
+                    // under them.
+                    let failed = match self.agents_updating.get(a.id) {
+                        Some(AgentRun::Failed(e)) => Some(e.clone()),
+                        _ => None,
+                    };
                     let body = v_flex()
                         .gap(px(8.))
-                        .child(prose(tf("Version {latest} is out. Run in the terminal:", &[("latest", &latest)]), cx))
+                        .child(prose(tf("Version {latest} is out.", &[("latest", &latest)]), cx))
+                        .child(h_flex().children(self.update_button(a, "page", cx)))
+                        .children(failed.map(|e| div().text_size(px(12.)).text_color(theme.warning).font_family(theme.mono_font_family.clone()).child(e)))
+                        .child(prose(t("Or run it in the terminal:").into(), cx))
                         .child(self.command_box(format!("agent-update-{}", Os::here().as_str()), command.into(), true, cx));
                     card.child(self.agent_step(1, installed, false, tf("Install {agent}", &[("agent", &a.name)]), here, install, ink, cx))
                         .child(self.agent_step(2, false, false, tf("Update {agent}", &[("agent", &a.name)]), None, body, ink, cx))
