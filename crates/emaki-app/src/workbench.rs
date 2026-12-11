@@ -2854,6 +2854,10 @@ pub struct Workbench {
     /// A press on a table's cell is held: moving over other cells takes
     /// the choice to them.
     pub(crate) table_drag: bool,
+    /// How far a scroll has pulled a grid past its edges, sideways and
+    /// down (`grid_push`), and when it last pulled: the cells and their
+    /// heads stand off by a little of it and come back (`grid_band`).
+    pub(crate) grid_pull: std::cell::Cell<crate::panels::GridPull>,
     pub(crate) table_input: Entity<InputState>,
     /// The field in the files tree a file or folder is named in.
     pub(crate) tree_input: Entity<InputState>,
@@ -4342,7 +4346,10 @@ impl Workbench {
             }
             // A right click: the corrections of a marked word, else the
             // field's own choices.
-            crate::live::EditorEvent::Menu(at, _) => this.composer_menu(*at, cx),
+            crate::live::EditorEvent::Menu(at, menu) => match &menu.link {
+                Some(l) => this.open_menu(*at, link_items(&l.url, &l.words, &l.raw), cx),
+                None => this.composer_menu(*at, cx),
+            },
             crate::live::EditorEvent::OpenLink(url) => this.open_link(url, window, cx),
             _ => {}
         })
@@ -5208,6 +5215,7 @@ impl Workbench {
             pdf_find_input,
             table_at: None,
             table_drag: false,
+            grid_pull: Default::default(),
             sheet_at: None,
             table_input,
             tree_input,
@@ -10936,8 +10944,11 @@ impl Workbench {
             }
             let delta = e.delta.pixel_delta(px(20.));
             let held = |handle: &ScrollHandle| {
-                let at = handle.offset() + delta;
-                handle.set_offset(point(at.x, at.y.clamp(-handle.max_offset().y, px(0.))));
+                // Held to its room both ways: what is drawn from the
+                // offset before the scroller's layout holds it (a grid's
+                // heads) ran past the end with it.
+                let (at, max) = (handle.offset() + delta, handle.max_offset());
+                handle.set_offset(point(at.x.clamp(-max.x.max(px(0.)), px(0.)), at.y.clamp(-max.y.max(px(0.)), px(0.))));
             };
             match (owner, &self.changes) {
                 (Pane::Branches, _) if self.branch_menu.is_some() => held(&self.branch_scroll),
@@ -11071,6 +11082,9 @@ impl Workbench {
                 if owner == Pane::File {
                     self.file_glide += 1;
                 }
+                if owner == Pane::File {
+                    self.grid_push(delta, e.touch_phase);
+                }
                 let handle = match owner {
                     Pane::Files => self.files_scroll.clone(),
                     Pane::File => self.file_scroller(),
@@ -11078,8 +11092,11 @@ impl Workbench {
                     Pane::Shelf => self.shelf_scroll.clone(),
                     _ => self.side_scroll.clone(),
                 };
-                let at = handle.offset() + delta;
-                handle.set_offset(point(at.x, at.y.clamp(-handle.max_offset().y, px(0.))));
+                // Held to its room both ways: what is drawn from the
+                // offset before the scroller's layout holds it (a grid's
+                // heads) ran past the end with it.
+                let (at, max) = (handle.offset() + delta, handle.max_offset());
+                handle.set_offset(point(at.x.clamp(-max.x.max(px(0.)), px(0.)), at.y.clamp(-max.y.max(px(0.)), px(0.))));
             }
             Pane::Content => match self.page {
                 Page::Session => {
@@ -23018,7 +23035,10 @@ impl Render for Workbench {
             window.defer(cx, move |window, cx| {
                 window.dispatch_event(gpui::PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers: Modifiers::default() }), cx);
                 // An infinite step is a right click (`rightat:`).
-                if how == Some(f32::INFINITY) {
+                // Less than none: fingers lifted off the pad (`wheelend:`).
+                if how == Some(f32::NEG_INFINITY) {
+                    window.dispatch_event(gpui::PlatformInput::ScrollWheel(ScrollWheelEvent { position: at, delta: ScrollDelta::Pixels(point(px(0.), px(0.))), modifiers: Modifiers::default(), touch_phase: TouchPhase::Ended }), cx);
+                } else if how == Some(f32::INFINITY) {
                     window.dispatch_event(gpui::PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Right, position: at, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }), cx);
                     window.dispatch_event(gpui::PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position: at, modifiers: Modifiers::default(), click_count: 1 }), cx);
                 } else if let Some(dy) = how.filter(|dy| *dy != 0.) {
@@ -23559,13 +23579,24 @@ pub(crate) fn link_clicked(url: &SharedString, ev: &ClickEvent, window: &mut Win
 
 pub(crate) fn link_menu_items() -> Option<Vec<(&'static str, MenuDo)>> {
     let (link, words) = gpui_component::text::right_clicked_link()?;
-    let mut items = vec![(t("Copy Link"), MenuDo::CopyAs("icons/link.svg", link.url.to_string()))];
-    if !words.trim().is_empty() {
+    Some(link_items(&link.url, &words, link.raw.as_deref().unwrap_or("")))
+}
+
+/// What a right click on a link offers, wherever it is drawn (the
+/// conversation, a file as it reads, the rendered editor, the composer):
+/// its address, the words it shows, and the markdown as written. Each
+/// only where it copies something the ones before it do not: a bare
+/// address is its own words and its own markdown.
+pub(crate) fn link_items(url: &str, words: &str, raw: &str) -> Vec<(&'static str, MenuDo)> {
+    let mut items = vec![(t("Copy Link"), MenuDo::CopyAs("icons/link.svg", url.to_string()))];
+    let (words, raw) = (words.trim(), raw.trim());
+    let bare = |s: &str| s.trim_start_matches('<').trim_end_matches('>') == url;
+    if !words.is_empty() && !bare(words) {
         items.push((t("Copy Text"), MenuDo::CopyAs("icons/typography.svg", words.to_string())));
     }
-    if let Some(raw) = link.raw.filter(|r| !r.trim().is_empty()) {
+    if !raw.is_empty() && !bare(raw) && raw != words {
         items.push((t("Copy Markdown"), MenuDo::CopyAs("icons/markdown.svg", raw.to_string())));
     }
-    Some(items)
+    items
 }
 

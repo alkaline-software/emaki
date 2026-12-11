@@ -1556,6 +1556,46 @@ pub(crate) struct TableAt {
 /// A table's grid: a row's height, the head's, and the width of the
 /// column of row numbers.
 const GRID_ROW: f32 = 26.;
+/// A grid pulled past an edge (`Workbench::grid_band`): the most its
+/// cells and heads stand off; how long a pull holds after its last
+/// step, and at the most after its first; how long it takes to come
+/// back; and the pause that ends a stroke, after which a step pulls
+/// again.
+const GRID_BAND: f32 = 24.;
+const GRID_HOLD: Duration = Duration::from_millis(40);
+const GRID_HOLD_MOST: Duration = Duration::from_millis(120);
+const GRID_BACK: Duration = Duration::from_millis(160);
+const GRID_QUIET: Duration = Duration::from_millis(90);
+/// How long fingers on the pad may hold a pull with no step before it
+/// is let go all the same, should their lifting never be heard.
+const GRID_HOLD_TOUCH: Duration = Duration::from_millis(1500);
+
+/// A grid's pull past its edges (`Workbench::grid_push`): how far each
+/// way, the first and last steps of the stroke, once let go when and
+/// from where it comes back, and whether fingers are on the pad.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct GridPull {
+    x: f32,
+    y: f32,
+    first: Option<std::time::Instant>,
+    last: Option<std::time::Instant>,
+    back: Option<(std::time::Instant, (f32, f32))>,
+    /// Fingers on the pad.
+    touch: bool,
+}
+
+/// What a pull past a grid's edge moves its cells by: all of a little,
+/// less and less of more, never `GRID_BAND`.
+fn band(pull: f32) -> f32 {
+    pull * GRID_BAND / (pull.abs() + GRID_BAND)
+}
+
+/// The pull that moves a grid's cells by `b` (`band`'s inverse).
+fn unband(b: f32) -> f32 {
+    let b = b.clamp(-GRID_BAND * 0.99, GRID_BAND * 0.99);
+    b * GRID_BAND / (GRID_BAND - b.abs())
+}
+
 const GRID_HEAD: f32 = 24.;
 const GRID_NUM: f32 = 46.;
 
@@ -5580,7 +5620,15 @@ impl Workbench {
     /// the scroller put around its content.
     fn render_table_heads(&self, v: &FileView, rows: usize, widths: &[usize], cx: &App) -> (AnyElement, AnyElement) {
         let theme = cx.theme().clone();
-        let off = self.file_view_scroll.offset();
+        // The offset held to the cells' room, as their layout holds it:
+        // a wheel that reaches an edge pushes the handle's offset past it
+        // (gpui's scroller adds each step and clamps only when it lays
+        // its content out, which is after this is drawn), and read as it
+        // was the heads ran past the cells by a step and sprang back at
+        // every step of a scroll into the edge.
+        let (off, max) = (self.file_view_scroll.offset(), self.file_view_scroll.max_offset());
+        let band = self.grid_band();
+        let off = point(off.x.clamp(-max.x.max(px(0.)), px(0.)) + px(band.0), off.y.clamp(-max.y.max(px(0.)), px(0.)) + px(band.1));
         let block = self.table_at.as_ref().filter(|at| at.path == v.path).and_then(|_| self.table_range());
         let (line, head_bg, lit) = (theme.border, theme.sidebar, theme.primary.opacity(0.16));
         let head = |here: bool, d: Div| d.flex_shrink_0().flex().items_center().justify_center().border_color(line).text_color(if here { theme.foreground } else { theme.muted_foreground }).when(here, |d| d.bg(lit));
@@ -5604,6 +5652,125 @@ impl Workbench {
             .into_any_element();
         let side = div().w(px(GRID_NUM)).h_full().flex_shrink_0().overflow_hidden().bg(head_bg).border_r_1().border_color(line).text_size(px(11.)).child(numbers).into_any_element();
         (top, side)
+    }
+
+    /// A scroll step over a grid: what of it goes past an edge the cells
+    /// stand at pulls them that way (`grid_pull`), as a Mac's lists
+    /// stretch at their ends, in two parts. While fingers are on the pad
+    /// (from `TouchPhase::Started` to `Ended`) the cells follow them out,
+    /// for as long as they push; lifted, the cells come back over
+    /// `GRID_BACK`. What has no fingers behind it (a mouse's wheel, the
+    /// momentum after they lift) bounces by itself: let go `GRID_HOLD`
+    /// after its last step or `GRID_HOLD_MOST` after its first, and the
+    /// steps that go on pushing with no pause pull nothing more. A step
+    /// the other way lets go at once.
+    pub(crate) fn grid_push(&self, delta: Point<Pixels>, phase: TouchPhase) {
+        if !self.file_view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Table(..) | FileBody::Sheets(..))) {
+            return;
+        }
+        let (off, max) = (self.file_view_scroll.offset(), self.file_view_scroll.max_offset());
+        // From the offset held to the room: the scroller's own step may
+        // have run it past the edge already.
+        let past = |at: Pixels, d: Pixels, max: Pixels| {
+            let max = f32::from(max).max(0.);
+            let (at, d) = (f32::from(at).clamp(-max, 0.), f32::from(d));
+            let to = at + d;
+            if to > 0. && d > 0. {
+                to.min(d)
+            } else if to < -max && d < 0. {
+                (to + max).max(d)
+            } else {
+                0.
+            }
+        };
+        let (dx, dy) = (past(off.x, delta.x, max.x), past(off.y, delta.y, max.y));
+        let now = std::time::Instant::now();
+        let mut g = self.grid_pull.get();
+        let pushing = dx != 0. || dy != 0.;
+        // Fingers put down begin a stroke of their own; lifted, what they
+        // pulled comes back.
+        match phase {
+            TouchPhase::Started => {
+                g.touch = true;
+                g.last = None;
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                g.touch = false;
+                if g.back.is_none() && (g.x != 0. || g.y != 0.) {
+                    g.back = Some((now, (band(g.x), band(g.y))));
+                }
+                g.last = Some(now);
+                self.grid_pull.set(g);
+                return;
+            }
+            TouchPhase::Moved => {}
+        }
+        let still = g.last.is_some_and(|l| now.duration_since(l) < GRID_QUIET);
+        if g.back.is_some() {
+            // Let go: what goes on pushing into the edge with no pause
+            // and no fingers (a flick's momentum) pulls nothing. A step
+            // that pushes nowhere ends that, and so does a pause or a
+            // touch: the next push pulls anew, from where the cells
+            // stand on their way back.
+            if pushing && still && !g.touch {
+                g.last = Some(now);
+                self.grid_pull.set(g);
+                return;
+            }
+            if !pushing {
+                g.last = None;
+                self.grid_pull.set(g);
+                return;
+            }
+            let (bx, by) = self.grid_band();
+            g = GridPull { x: unband(bx), y: unband(by), touch: g.touch, ..Default::default() };
+        }
+        let turned = |pull: f32, d: f32| pull != 0. && d != 0. && d.signum() == -pull.signum();
+        if turned(g.x, f32::from(delta.x)) || turned(g.y, f32::from(delta.y)) {
+            g.back = Some((now, (band(g.x), band(g.y))));
+            g.last = Some(now);
+            self.grid_pull.set(g);
+            return;
+        }
+        if !pushing {
+            self.grid_pull.set(g);
+            return;
+        }
+        g.x += dx;
+        g.y += dy;
+        g.first.get_or_insert(now);
+        g.last = Some(now);
+        self.grid_pull.set(g);
+    }
+
+    /// How far a grid's cells and heads stand off their place now: a
+    /// little of the pull past its edges, never more than `GRID_BAND`,
+    /// and once let go, that coming back to nothing over `GRID_BACK`,
+    /// easing out. Held by fingers it waits for them, or for
+    /// `GRID_HOLD_TOUCH` with no step, should their lifting go unseen.
+    pub(crate) fn grid_band(&self) -> (f32, f32) {
+        let mut g = self.grid_pull.get();
+        let now = std::time::Instant::now();
+        if g.back.is_none() && (g.x != 0. || g.y != 0.) {
+            let since_last = g.last.map(|l| now.duration_since(l)).unwrap_or_default();
+            let let_go = if g.touch { since_last >= GRID_HOLD_TOUCH } else { since_last >= GRID_HOLD || g.first.is_some_and(|f| now.duration_since(f) >= GRID_HOLD_MOST) };
+            if let_go {
+                g.back = Some((now, (band(g.x), band(g.y))));
+                self.grid_pull.set(g);
+            }
+        }
+        match g.back {
+            Some((at, (bx, by))) => {
+                let t = (now.duration_since(at).as_secs_f32() / GRID_BACK.as_secs_f32()).min(1.);
+                if t >= 1. {
+                    return (0., 0.);
+                }
+                // What is left of it: a cubic ease out, quick at first.
+                let k = (1. - t).powi(3);
+                (bx * k, by * k)
+            }
+            None => (band(g.x), band(g.y)),
+        }
     }
 
     /// The file showing as it reads or as it is written, whichever it is
@@ -10660,7 +10827,20 @@ impl Workbench {
                                 // A grid: the letters over the cells'
                                 // scroller and the numbers at its left,
                                 // outside it (`render_table_heads`).
-                                Some((top, side)) => d.child(top).child(h_flex().flex_1().min_h_0().items_stretch().child(side).child(v_flex().relative().flex_1().min_w_0().min_h_0().child(scroller.items_start().overflow_scroll().child(body)).vertical_scrollbar(&self.file_view_scroll))),
+                                // The cells stand off by what a pull
+                                // past an edge has left (`grid_band`),
+                                // as the heads do, and a step of the
+                                // wheel past an edge pulls (`grid_push`).
+                                Some((top, side)) => {
+                                    let band = self.grid_band();
+                                    let moving = band != (0., 0.);
+                                    let cells = div().relative().left(px(band.0)).top(px(band.1)).child(body).when(moving, |d| d.child(crate::workbench::next_frame()));
+                                    let scroller = scroller.items_start().overflow_scroll().on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
+                                        this.grid_push(e.delta.pixel_delta(px(20.)), e.touch_phase);
+                                        cx.notify();
+                                    }));
+                                    d.child(top).child(h_flex().flex_1().min_h_0().items_stretch().child(side).child(v_flex().relative().flex_1().min_w_0().min_h_0().child(scroller.child(cells)).vertical_scrollbar(&self.file_view_scroll)))
+                                }
                                 // What is cut says so: the file fades into
                                 // the pane at an edge with more past it.
                                 None => d
@@ -11566,10 +11746,10 @@ impl Workbench {
             // left, as the mouse moves it: pointer:832:166; clickat: is
             // a press and a release there.
             // wheel:<x>:<y>:<dy> is a scroll of that many points there.
-            t if t.starts_with("pointer:") || t.starts_with("clickat:") || t.starts_with("rightat:") || t.starts_with("wheel:") => {
+            t if t.starts_with("pointer:") || t.starts_with("clickat:") || t.starts_with("rightat:") || t.starts_with("wheel:") || t.starts_with("wheelend:") => {
                 let mut at = t.splitn(2, ':').nth(1).unwrap_or("").split(':').filter_map(|v| v.parse::<f32>().ok());
                 if let (Some(x), Some(y)) = (at.next(), at.next()) {
-                    let how = if t.starts_with("clickat:") { Some(0.) } else if t.starts_with("rightat:") { Some(f32::INFINITY) } else if t.starts_with("wheel:") { Some(at.next().unwrap_or(-200.)) } else { None };
+                    let how = if t.starts_with("clickat:") { Some(0.) } else if t.starts_with("rightat:") { Some(f32::INFINITY) } else if t.starts_with("wheelend:") { Some(f32::NEG_INFINITY) } else if t.starts_with("wheel:") { Some(at.next().unwrap_or(-200.)) } else { None };
                     self.pending_pointer.push((point(px(x), px(y)), how));
                     cx.notify();
                 }

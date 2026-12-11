@@ -151,7 +151,11 @@ impl Workbench {
             });
             let subs = vec![cx.subscribe_in(&editor, window, |this, editor, ev: &EditorEvent, window, cx| match ev {
                 EditorEvent::Changed => this.doc_changed(window, cx),
-                EditorEvent::Menu(at, _) => this.doc_menu(editor, *at, cx),
+                // On a link, what the conversation offers on one.
+                EditorEvent::Menu(at, menu) => match &menu.link {
+                    Some(l) => this.open_menu(*at, crate::workbench::link_items(&l.url, &l.words, &l.raw), cx),
+                    None => this.doc_menu(editor, *at, cx),
+                },
                 EditorEvent::OpenLink(url) => this.open_link(&SharedString::from(url.clone()), window, cx),
                 _ => {}
             })];
