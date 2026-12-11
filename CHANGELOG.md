@@ -2,6 +2,18 @@
 
 Each release has a section here, and `release.yml` puts that section on the GitHub Release as its notes. Write it for the person installing the app, as a numbered list: a topic in bold, then one sentence on what changed for them, with small fixes gathered under **Fixes**. Ten items at most. The reasoning belongs in AGENTS.md and `docs/`.
 
+## v0.7.0
+
+1. **Antigravity CLI**: Google's coding agent joins Claude Code and Codex, so its sessions are kept, searched and continued from the window, with its models, thinking levels, limits and questions.
+2. **Every agent is its own CLI**: Codex and Antigravity sessions run in their CLI as Claude Code's do, so switching between the rendered view and the CLI never restarts anything, and their notices, background work and questions show the same way.
+3. **Agent updates**: When an agent that doesn't update itself has a newer version, the Agents button shows a dot and its card updates it in one press.
+4. **Rewind**: Rewinding in Claude Code is followed in the window, and each of your messages has a rewind button.
+5. **Two inputs in step**: What you've typed and attached moves between the composer and the CLI's input when you switch layouts.
+6. **Questions**: The question card has a tab for each question and a review page, for all three agents, and stands clear of the panels' edges.
+7. **Connected Devices**: A computer's sign-ins slide out from its Credentials button, Antigravity's among them, and one not signed in is pressed to sign in.
+8. **Rendered editor**: Code blocks have a copy button, a link's right click copies it, and a table's row numbers and column letters stay with the cells, with a small bounce at the edges.
+9. **Fixes**: "@" lists files that start with a dot, renaming in the sidebar no longer opens a sheet, background work keeps a session blue and the display awake, the status line uses your mono font, a connected computer comes back after either Mac sleeps, Esc and Option keys reach the CLI, working sessions keep their places in the sidebar, and a message taken back right after sending no longer shows twice.
+
 ## v0.6.2
 
 1. **One folder for the studio's apps.** Emaki keeps its data in `~/.alkaline/emaki`, beside the studio's other apps, and moves it there by itself the first time it opens with no other Emaki running; sessions, settings, your picture and the status line follow it.
