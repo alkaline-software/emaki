@@ -66,7 +66,7 @@ The check holds the commit to everything the tag will be held to: the version in
 git push origin HEAD                 # the branch
 git push origin HEAD:main            # fast-forward main; starts rust.yml
 gh run list --repo alkaline-software/emaki --workflow rust --limit 1
-gh run watch <run-id> --repo alkaline-software/emaki --exit-status
+gh run watch <run-id> --interval 60 --repo alkaline-software/emaki --exit-status
 git tag -a vX.Y.Z -m "Emaki vX.Y.Z"
 git push origin vX.Y.Z
 ```
@@ -77,7 +77,7 @@ The tag push starts `release.yml`. It takes about twenty minutes (the cold GPUI 
 
 ```
 gh run list --repo alkaline-software/emaki --workflow release --limit 3
-gh run watch <run-id> --repo alkaline-software/emaki --exit-status
+gh run watch <run-id> --interval 60 --repo alkaline-software/emaki --exit-status
 ```
 
 ### 5. Build, sign and notarize the Mac images here
@@ -274,6 +274,7 @@ The store page (snapcraft.io/emaki) takes its icon, screenshots and links from t
 Every failure met while cutting a release gets a line here once it is solved, with what would have caught it, and the steps above are changed so it is caught before the tag next time.
 
 - **A test passes here and fails on Windows or Linux** (the `rust` workflow goes red after the push): the tests only run on the other systems in CI, which is why step 4 waits for that run before tagging. Windows has failed on its own rules: a file name's trailing dot is ignored, so `main.rs.` answered as `main.rs` (v0.1.6, after the tag).
+- **"API rate limit exceeded" from `gh`** (v0.7.0, with Kotoba's release beside it): GitHub allows an account 5,000 requests an hour, shared by every tool signed in to it (`gh`, each agent's session, GitHub Desktop), and `gh run watch` asks every 3 seconds unless told otherwise, several requests each time, so two releases watched at once spent the hour and publishing was refused until it reset. Step 4 watches once a minute (`--interval 60`); keep to one watcher a run, and a loop of your own that asks GitHub waits a minute between asks too. `gh api rate_limit` says what is left and does not count against it.
 - **A test that makes a git repository fails on Windows only, on a line end**: Git for Windows has `core.autocrlf` on, so a file it checks out or restores comes back with `\r\n`. A test's own repository sets `core.autocrlf false` with `git config`, not `-c` on the test's own commands: the code under test runs git itself and reads the repository's settings.
 - **A git test fails on Windows only, on a remote that is a folder**: a test's remote is a temp folder, `C:/Users/...` there, and a parser of remotes that takes `x:y` for `host:path` reads it as a host "C". One letter before the colon is a drive (`git::host_of`), as git has it.
 - **A path test fails on Windows only, `…\alkaline\kotoba` against `…\alkaline/kotoba`**: the test joined `"alkaline/kotoba"` to a folder as one string, which keeps its `/` on Windows, while the code joins a part at a time, as every folder a session names is written there (v0.5.0, before the tag). A test's paths are joined a part at a time too.
