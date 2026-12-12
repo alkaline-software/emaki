@@ -4317,6 +4317,67 @@ fn the_catalog_of_agents_holds_together() {
     }
 }
 
+/// What installed an agent is told by where its program really is, and
+/// says what updates it. Only Codex's own installer, following the
+/// newest release, is updated with nobody asking whatever runs.
+#[cfg(unix)]
+#[test]
+fn an_agent_is_updated_by_what_installed_it() {
+    use emaki_core::agents::{self, InstalledBy};
+    let codex = agents::by_id("codex").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    // A program at `real`, and the command on the PATH a link to it.
+    let put = |link: &str, real: &str| {
+        let (link, real) = (root.join(link), root.join(real));
+        for p in [&link, &real] {
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        }
+        std::fs::write(&real, "").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        link
+    };
+    let script = put("local/bin/codex", ".codex/packages/standalone/releases/0.177.1-aarch64-apple-darwin/bin/codex");
+    let nvm = put(".nvm/versions/node/v24/bin/codex", ".nvm/versions/node/v24/lib/node_modules/@openai/codex/bin/codex.js");
+    // Homebrew's node puts npm's packages under Homebrew's folder.
+    let brew_npm = put("homebrew/bin/codex", "homebrew/lib/node_modules/@openai/codex/bin/codex.js");
+    let brew = put("usr/bin/codex", "homebrew/Caskroom/codex/0.177.1/codex");
+    let bun = put(".bun/bin/codex", ".bun/install/global/node_modules/@openai/codex/bin/codex.js");
+    let by_hand = put("opt/bin/codex", "opt/codex-build/codex");
+    let cases = [
+        (&script, InstalledBy::Script, "install.sh"),
+        (&nvm, InstalledBy::Npm, "npm install"),
+        (&brew_npm, InstalledBy::Npm, "npm install"),
+        (&brew, InstalledBy::Homebrew, "brew upgrade"),
+        (&by_hand, InstalledBy::Other, "install.sh"),
+    ];
+    for (path, by, command) in cases {
+        assert_eq!(agents::installed_by(path), by, "{}", path.display());
+        assert!(agents::update_command(codex, path).unwrap().contains(command), "{}", path.display());
+    }
+    assert!(agents::update_command(agents::by_id("claude-code").unwrap(), &script).is_none(), "it updates itself");
+
+    // Never unasked: what nothing here installed, and what another
+    // package manager keeps.
+    assert!(!agents::updates_unasked(codex, &by_hand) && !agents::updates_unasked(codex, &bun));
+    // Codex's installer names the release it chose as the newest. With no
+    // such name, or another's, the person chose this one.
+    let chosen = root.join(".codex/packages/standalone/auto-update-version");
+    assert!(!agents::updates_unasked(codex, &script), "pinned");
+    std::fs::write(&chosen, "0.177.1-aarch64-apple-darwin").unwrap();
+    assert!(agents::updates_unasked(codex, &script));
+    std::fs::write(&chosen, "0.176.1-aarch64-apple-darwin").unwrap();
+    assert!(!agents::updates_unasked(codex, &script), "another release is chosen");
+
+    // A Codex running, by itself or as npm's script.
+    for line in ["codex", "/opt/homebrew/bin/codex resume 1", "node /usr/local/bin/codex --model x"] {
+        assert!(agents::runs(line, codex.bins), "{line}");
+    }
+    for line in ["", "/usr/bin/ssh -T host codex", "codex-code-mode-host"] {
+        assert!(!agents::runs(line, codex.bins), "{line}");
+    }
+}
+
 /// An app with a window is found where it is installed, with no program
 /// of its name on `PATH`, and is not run to be asked its version.
 #[test]

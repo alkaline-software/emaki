@@ -173,23 +173,24 @@ impl Workbench {
         (!f.version.is_empty() && agents::newer(latest, &f.version)).then(|| agents::update_command(a, path).map(|c| (latest.clone(), c))).flatten()
     }
 
-    /// Whether any agent here has a newer release to update to: the dot
-    /// on the sidebar's Agents button.
+    /// Whether any agent here has a newer release that waits on the
+    /// person, one the window could not bring in by itself: the dot on the
+    /// sidebar's Agents button.
     pub(crate) fn agents_outdated(&self) -> bool {
         agents::all().iter().any(|a| self.agent_update(a).is_some() && !matches!(self.agents_updating.get(a.id), Some(AgentRun::Running)))
     }
 
     /// The daily ask of the agents' releases, from the window's tick: a
     /// minute after launch and then once a day, while Emaki's own
-    /// updates are looked for, so the Agents button's dot comes without
-    /// a visit to the page.
+    /// updates are looked for, so an agent is kept up to date without a
+    /// visit to the page.
     pub(crate) fn check_agent_updates_daily(&mut self, cx: &mut Context<Self>) {
         if self.cfg.app.check_updates && self.launched.elapsed() > AGENTS_ASKED_AFTER {
             self.check_agent_updates(cx);
         }
     }
 
-    /// Update an agent at its button, with the command its page shows
+    /// Update an agent, by itself or at its button, with the command its page shows
     /// (`agents::run_update`), off the main thread, then look for it
     /// again. One that ran and left this machine finding the old version
     /// (another copy first on the PATH) failed.
@@ -320,31 +321,54 @@ impl Workbench {
         )
     }
 
-    /// Ask each agent that does not update itself for its newest release
-    /// (Codex's), once a day: on a visit to the agents page and when one
-    /// of its sessions is shown, never at launch. A Codex session shown
-    /// says so once a version.
+    /// Ask for the newest release of each agent that does not update
+    /// itself (Codex), once a day: on a visit to the agents page and from
+    /// the window's tick, never at launch. One that may be updated with
+    /// nobody asking (`agents::updates_unasked`) is, while Emaki's own
+    /// updates are looked for. A copy run with `EMAKI_HOME` updates
+    /// nothing by itself: what is installed is the person's, and not the
+    /// scratch tree's.
     pub(crate) fn check_agent_updates(&mut self, cx: &mut Context<Self>) {
         if self.agents_latest_at.is_some_and(|at| at.elapsed() < COMMANDS_FRESH) {
             return;
         }
         self.agents_latest_at = Some(Instant::now());
+        let allowed = self.cfg.app.check_updates && std::env::var_os("EMAKI_HOME").is_none_or(|v| v.is_empty());
         let task = cx.background_spawn(async move {
-            let latest: Vec<(&'static str, String)> = agents::all().iter().filter_map(|a| agents::latest_version(a).map(|v| (a.id, v))).collect();
-            let found = if latest.is_empty() { Vec::new() } else { agents::detect_all() };
-            (latest, found)
+            let found: std::collections::HashMap<&'static str, agents::Found> = agents::detect_all().into_iter().collect();
+            let newest: Vec<(&'static Agent, String, bool)> = agents::all()
+                .iter()
+                .filter_map(|a| {
+                    let f = found.get(a.id)?;
+                    let path = f.path.as_deref()?;
+                    let latest = agents::latest_version(a, path)?;
+                    let unasked = allowed && agents::newer(&latest, &f.version) && agents::updates_unasked(a, path);
+                    Some((a, latest, unasked))
+                })
+                .collect();
+            (newest, found)
         });
         cx.spawn(async move |this, cx| {
-            let (latest, found) = task.await;
+            let (newest, found) = task.await;
             let _ = this.update(cx, |this, cx| {
-                if !found.is_empty() {
-                    this.agents_found = found.into_iter().collect();
-                }
-                this.agents_latest = latest.into_iter().collect();
-                cx.notify();
+                this.agents_found = found;
+                this.agents_newest(newest, cx);
             });
         })
         .detach();
+    }
+
+    /// The newest release of each agent, as just asked, and whether one
+    /// newer than what is here is brought in now. It starts in the same
+    /// breath as it is known, so the dot never shows for it.
+    pub(crate) fn agents_newest(&mut self, newest: Vec<(&'static Agent, String, bool)>, cx: &mut Context<Self>) {
+        self.agents_latest = newest.iter().map(|(a, latest, _)| (a.id, latest.clone())).collect();
+        for (a, _, unasked) in newest {
+            if unasked && self.agent_update(a).is_some() {
+                self.update_agent(a, cx);
+            }
+        }
+        cx.notify();
     }
 
 

@@ -89,7 +89,10 @@ pub struct AppConfig {
     /// The accent color, by name; see `ACCENTS`.
     pub accent: String,
     /// Ask GitHub for the newest release once a day and say so in the
-    /// settings panel when there is one. Nothing is installed unasked.
+    /// settings panel when there is one; Emaki itself is not installed
+    /// unasked. The agents that do not update themselves are asked for
+    /// too, and updated where that disturbs nothing
+    /// (`agents::updates_unasked`).
     pub check_updates: bool,
     /// What the window calls the person; empty for the machine's own
     /// account name.

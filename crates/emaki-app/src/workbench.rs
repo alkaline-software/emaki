@@ -1578,8 +1578,8 @@ pub struct Workbench {
     /// its id, and when that was asked (`check_agent_updates`).
     pub(crate) agents_latest: HashMap<&'static str, String>,
     pub(crate) agents_latest_at: Option<Instant>,
-    /// An update run at the agents page's button, by the agent's id, and
-    /// how it went (`update_agent`).
+    /// An update run, by itself or at the agents page's button, by the
+    /// agent's id, and how it went (`update_agent`).
     pub(crate) agents_updating: HashMap<&'static str, crate::agents_page::AgentRun>,
     /// When the window was made: the agents' releases are asked a while
     /// after, never at launch.
@@ -6961,6 +6961,13 @@ impl Workbench {
                 cx.notify();
             }
             Some("agents:check") => self.check_agents(true, cx),
+            // A release of an agent found, which the window brings in by
+            // itself: the agent's real update is run.
+            Some(t) if t.starts_with("agentnewer:") => {
+                if let Some((a, version)) = t["agentnewer:".len()..].split_once(':').and_then(|(id, v)| Some((emaki_core::agents::by_id(id)?, v))) {
+                    self.agents_newest(vec![(a, version.to_string(), true)], cx);
+                }
+            }
             // An update to `version` begins as the settings' button begins
             // one, whatever the release says (with `EMAKI_UPDATE_FEED` on
             // Windows, from a feed of one's own).
@@ -16368,8 +16375,8 @@ impl Workbench {
             }
             None => on.map(|i| plate(at_of(i)).into_any_element()),
         };
-        // An agent with a newer release to update to: a dot on Agents, as
-        // the gear has one for a newer Emaki.
+        // An agent with a newer release the window could not bring in by
+        // itself: a dot on Agents, as the gear has one for a newer Emaki.
         let outdated = self.agents_outdated();
         let agents_dot = self.presence(if rail { "rail-agents-dot" } else { "nav-agents-dot" }, outdated, cx);
         let dot_color = theme.primary;

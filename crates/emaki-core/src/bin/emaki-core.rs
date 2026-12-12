@@ -239,13 +239,16 @@ fn main() {
                 return;
             }
             // `emaki-core agents --updates`: the newest release of each
-            // agent that does not update itself, and its update command.
+            // agent that does not update itself, whether the window updates
+            // it by itself, and its update command.
             if args.get(1).is_some_and(|a| a == "--updates") {
                 for (id, f) in emaki_core::agents::detect_all() {
                     let Some(a) = emaki_core::agents::by_id(&id) else { continue };
-                    let Some(latest) = emaki_core::agents::latest_version(a) else { continue };
-                    let command = f.path.as_deref().and_then(|p| emaki_core::agents::update_command(a, p)).unwrap_or("");
-                    println!("{id:<12} {} -> {latest}{}  {command}", f.version, if emaki_core::agents::newer(&latest, &f.version) { " (newer)" } else { "" });
+                    let Some(path) = f.path.as_deref() else { continue };
+                    let Some(latest) = emaki_core::agents::latest_version(a, path) else { continue };
+                    let command = emaki_core::agents::update_command(a, path).unwrap_or("");
+                    let how = if emaki_core::agents::updates_unasked(a, path) { "by itself" } else { "at the button" };
+                    println!("{id:<12} {} -> {latest}{}  {:?}, {how}  {command}", f.version, if emaki_core::agents::newer(&latest, &f.version) { " (newer)" } else { "" }, emaki_core::agents::installed_by(path));
                 }
                 return;
             }

@@ -577,34 +577,110 @@ pub fn stale_commands() -> Vec<&'static str> {
     })
 }
 
-/// Where an agent that does not update itself publishes its releases, as
-/// GitHub's `owner/repository`. Claude Code and the Antigravity CLI update
-/// themselves as they run; Codex asks in its terminal, which the window
-/// does not show unless the CLI layout is open.
-fn releases_of(agent: &Agent) -> Option<&'static str> {
-    match agent.id {
-        "codex" => Some("openai/codex"),
-        _ => None,
+/// What put an agent's program where it is, and so what updates it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstalledBy {
+    /// Codex's own installer, which keeps each release in a folder of its
+    /// own and a link to the one in use.
+    Script,
+    Homebrew,
+    Npm,
+    Other,
+}
+
+/// What installed the agent found at `path`, told by where the program
+/// really is: the command on the `PATH` is a link for every one of these,
+/// and npm's under nvm says nothing of npm by itself.
+pub fn installed_by(path: &Path) -> InstalledBy {
+    let p = real_path(path);
+    if p.contains("/packages/standalone/") {
+        InstalledBy::Script
+    } else if p.contains("/node_modules/") || p.contains("/npm/") {
+        InstalledBy::Npm
+    } else if p.contains("/Caskroom/") || p.contains("/Cellar/") {
+        InstalledBy::Homebrew
+    } else {
+        InstalledBy::Other
     }
 }
 
+/// `path` with its links followed, its separators `/` on every system.
+fn real_path(path: &Path) -> String {
+    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf()).to_string_lossy().replace('\\', "/")
+}
+
 /// The newest release of an agent that does not update itself, as a
-/// dotted number: GitHub's latest release, its tag's number (`rust-v0.166.0`
-/// is `0.166.0`). None for an agent that updates itself, and when the
-/// network does not say. Blocking.
-pub fn latest_version(agent: &Agent) -> Option<String> {
-    let repo = releases_of(agent)?;
+/// dotted number, asked of what installed the one at `path`: Homebrew's
+/// cask follows a release by hours, and its upgrade to a version it does
+/// not have yet would read as failed. Claude Code and the Antigravity CLI
+/// update themselves as they run; Codex asks in its terminal, which the
+/// window does not show unless the CLI layout is open. None for an agent
+/// that updates itself, and when the network does not say. Blocking.
+pub fn latest_version(agent: &Agent, path: &Path) -> Option<String> {
+    if agent.id != "codex" {
+        return None;
+    }
+    let (url, key) = match installed_by(path) {
+        InstalledBy::Homebrew => ("https://formulae.brew.sh/api/cask/codex.json", "version"),
+        InstalledBy::Npm => ("https://registry.npmjs.org/@openai/codex/latest", "version"),
+        InstalledBy::Script | InstalledBy::Other => ("https://api.github.com/repos/openai/codex/releases/latest", "tag_name"),
+    };
     let http = ureq::AgentBuilder::new().redirects(4).timeout(Duration::from_secs(12)).user_agent(&format!("emaki/{}", crate::version())).build();
-    let text = http.get(&format!("https://api.github.com/repos/{repo}/releases/latest")).set("Accept", "application/vnd.github+json").call().ok()?.into_string().ok()?;
+    let text = http.get(url).set("Accept", "application/json").call().ok()?.into_string().ok()?;
     let body: serde_json::Value = serde_json::from_str(&text).ok()?;
     // `rust-v0.175.0`: the number after the tag's words.
-    let v = version_from(body.get("tag_name")?.as_str()?.trim_start_matches(|c: char| !c.is_ascii_digit()));
+    let v = version_from(body.get(key)?.as_str()?.trim_start_matches(|c: char| !c.is_ascii_digit()));
     (!v.is_empty()).then_some(v)
 }
 
+/// Whether the agent at `path` may be updated with nobody asking: only
+/// where that takes nothing from under an agent at work and moves nothing
+/// the person set. Everything else keeps its button.
+///
+/// Codex's own installer puts a release beside the others and removes none
+/// that is open, so a Codex running goes on as it was; one the person
+/// pinned to a release stays there (`follows_latest`). Homebrew and npm
+/// put the new files where the old ones were, so they wait until no Codex
+/// runs, and on Windows, where that is not asked, for the person.
+pub fn updates_unasked(agent: &Agent, path: &Path) -> bool {
+    match installed_by(path) {
+        InstalledBy::Script => follows_latest(path),
+        InstalledBy::Npm if ["/.bun/", "/pnpm/"].iter().any(|other| real_path(path).contains(other)) => false,
+        InstalledBy::Homebrew | InstalledBy::Npm => !is_running(agent),
+        InstalledBy::Other => false,
+    }
+}
+
+/// Whether the release of Codex's own installer at `path` is the one it
+/// chose as the newest: it writes that release's name in
+/// `auto-update-version`, and takes the file away when told a release.
+fn follows_latest(path: &Path) -> bool {
+    let real = real_path(path);
+    let Some((root, rest)) = real.split_once("/packages/standalone/releases/") else { return false };
+    let release = rest.split('/').next().unwrap_or("");
+    std::fs::read_to_string(format!("{root}/packages/standalone/auto-update-version")).is_ok_and(|v| !release.is_empty() && v.trim() == release)
+}
+
+/// Whether the agent's program runs anywhere on this computer, in a
+/// terminal of the person's too. Said to when it cannot be asked.
+fn is_running(agent: &Agent) -> bool {
+    if !cfg!(unix) {
+        return true;
+    }
+    match crate::process::command("ps").args(["-axo", "args="]).output() {
+        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout).lines().any(|l| runs(l, agent.bins)),
+        _ => true,
+    }
+}
+
+/// Whether a process's command line is one of `bins`: by itself, or as
+/// the script its interpreter was given (`node …/bin/codex`).
+pub fn runs(line: &str, bins: &[&str]) -> bool {
+    line.split_whitespace().take(2).any(|w| bins.contains(&w.rsplit('/').next().unwrap_or(w)))
+}
+
 /// Run an agent's update command (`update_command`) for the agent at
-/// `path`, at the person's press, through the system's shell with no
-/// input: the last lines it printed when it fails. Blocking, for as
+/// `path`, through the system's shell with no input: the last lines it printed when it fails. Blocking, for as
 /// long as the installer takes.
 pub fn run_update(agent: &Agent, path: &Path) -> Result<(), String> {
     let line = update_command(agent, path).ok_or_else(String::new)?;
@@ -636,12 +712,13 @@ pub fn newer(a: &str, b: &str) -> bool {
 /// terminal offers its installer, unattended), else the package manager's
 /// upgrade of what its install command put there.
 pub fn update_command(agent: &Agent, path: &Path) -> Option<&'static str> {
-    let p = path.to_string_lossy();
-    match agent.id {
-        "codex" if p.contains("/homebrew/") || p.contains("/Caskroom/") || p.contains("/usr/local/bin") => Some("brew upgrade --cask codex"),
-        "codex" if p.contains("node_modules") || p.contains("npm") => Some("npm install -g @openai/codex@latest"),
-        "codex" if cfg!(windows) => Some("powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\""),
-        "codex" => Some("curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh"),
-        _ => None,
+    if agent.id != "codex" {
+        return None;
     }
+    Some(match installed_by(path) {
+        InstalledBy::Homebrew => "brew upgrade --cask codex",
+        InstalledBy::Npm => "npm install -g @openai/codex@latest",
+        InstalledBy::Script | InstalledBy::Other if cfg!(windows) => "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"",
+        InstalledBy::Script | InstalledBy::Other => "curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh",
+    })
 }
