@@ -204,7 +204,7 @@ fn parse_inlines(paragraph: &mut Paragraph, children: &[mdast::Node], cx: &mut N
         match child {
             // Math, as Unicode and in italics; what Pandoc would not
             // read as math is the words it was, dollars and all.
-            Node::InlineMath(val) if super::quarto::is_math(&val.value) => {
+            Node::InlineMath(val) if super::quarto::is_math(&val.value) && !super::quarto::is_money(&val.value, children.get(ix + 1)) => {
                 let node = super::quarto::inline_math(&val.value, cx);
                 text.push_str(&node.text);
                 paragraph.push(node);

@@ -336,6 +336,36 @@ fn mask_bare_marks(text: &str) -> std::borrow::Cow<'_, str> {
     out.map_or(std::borrow::Cow::Borrowed(text), std::borrow::Cow::Owned)
 }
 
+/// Whether what the parser took for `$…$` at `r` is math as Pandoc reads
+/// it, and so as Quarto renders it: no space just inside either dollar,
+/// no digit right after the last, and no other dollar between the two.
+/// "A$275K to A$395K" is two amounts; `$a + b$` is math.
+fn is_math(text: &str, r: &Range<usize>) -> bool {
+    let inner = &text[r.start + 1..r.end - 1];
+    let dollar = inner.bytes().enumerate().any(|(i, b)| b == b'$' && (i == 0 || inner.as_bytes()[i - 1] != b'\\'));
+    !inner.starts_with(char::is_whitespace) && !inner.ends_with(char::is_whitespace) && !dollar && !text[r.end..].starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// The first dollar of each pair that is no math (`is_math`), masked for
+/// the parser alone, and what is left read again until every pair is: the
+/// parser reads nothing between two dollars, so the words there had lost
+/// their own marks, and the second dollar of a wrong pair may begin a
+/// right one ("$5 and $x$").
+fn mask_amounts<'a>(masked: std::borrow::Cow<'a, str>, opts: Options) -> std::borrow::Cow<'a, str> {
+    let mut masked = masked;
+    while masked.bytes().filter(|b| *b == b'$').nth(1).is_some() {
+        let wrong: Vec<usize> = Parser::new_ext(&masked, opts).into_offset_iter().filter_map(|(e, r)| (matches!(e, Event::InlineMath(_)) && !is_math(&masked, &r)).then_some(r.start)).collect();
+        if wrong.is_empty() {
+            break;
+        }
+        let mut text = masked.into_owned();
+        // Punctuation as the dollar is, and a mark of nothing.
+        wrong.iter().for_each(|&at| text.replace_range(at..at + 1, "%"));
+        masked = text.into();
+    }
+    masked
+}
+
 fn read(text: &str, header: bool) -> Analysis {
     let line_starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let n = line_starts.len();
@@ -358,7 +388,7 @@ fn read(text: &str, header: bool) -> Analysis {
     if header {
         opts.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
     }
-    let masked = mask_bare_marks(text);
+    let masked = mask_amounts(mask_bare_marks(text), opts);
     let events = Parser::new_ext(&masked, opts).into_offset_iter();
 
     // The lists open around the parser's place, as indices into `a.lists`.
@@ -1300,6 +1330,25 @@ mod tests {
         assert_eq!(&text[s.inner()], "hi");
         let s = find(&SpanKind::Math);
         assert_eq!(&text[s.inner()], "x^2");
+    }
+
+    #[test]
+    fn dollars_are_math_as_pandoc_reads_them() {
+        let math = |text: &str| analyze(text).spans.iter().filter(|s| s.kind == SpanKind::Math).map(|s| text[s.range.clone()].to_string()).collect::<Vec<_>>();
+        for text in ["$2$", "$x^2$", "$\\alpha_{i}$", "$2 3$", "$a + b$", "$E = mc^2$", "$x \\$ y$"] {
+            assert_eq!(math(&format!("so {text} is")), [text], "{text}");
+        }
+        for text in ["- **Level and pay:** A$275K to A$395K plus equity", "$5 and $10", "$5-$10", "from $5", "a $ b$", "a $b $", "a $\u{a0}b$", "\\$x$"] {
+            assert!(math(text).is_empty(), "{text}: {:?}", math(text));
+        }
+        // An amount before math takes nothing from it.
+        assert_eq!(math("costs $5 and $x$ more"), ["$x$"]);
+        assert_eq!(math("A$275K to A$395K, or $x + 1$ and $y$"), ["$x + 1$", "$y$"]);
+        assert_eq!(math("A$5 to $x$ then $y$"), ["$x$", "$y$"]);
+        // A formula on two dollars is as it was.
+        assert_eq!(math("$$a + b$$"), ["$$a + b$$"]);
+        // Words no longer taken for math are words: their marks are read.
+        assert!(analyze("A$5 for **two** to A$9").spans.iter().any(|s| s.kind == SpanKind::Strong));
     }
 
     #[test]

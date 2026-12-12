@@ -393,6 +393,16 @@ pub(super) fn is_math(value: &str) -> bool {
     !value.is_empty() && !value.starts_with(char::is_whitespace) && !value.ends_with(char::is_whitespace)
 }
 
+/// Whether `$…$` holding `value`, with `next` after it, is two amounts of
+/// money ("A$275K to A$395K"): a number in the dollars and one right after
+/// them. Pandoc closes no math right before a digit; LaTeX does, and its
+/// documents are read by this too (`5$\times$10`), so only a number in the
+/// dollars makes it money.
+pub(super) fn is_money(value: &str, next: Option<&markdown::mdast::Node>) -> bool {
+    let digit = |s: &str| s.starts_with(|c: char| c.is_ascii_digit());
+    digit(value) && matches!(next, Some(markdown::mdast::Node::Text(t)) if digit(&t.value))
+}
+
 /// TeX math as Unicode, for a view with no math typesetting: Greek and
 /// the operators as their characters, `^` and `_` as super- and
 /// subscripts where Unicode has them all (else `^(…)`), a fraction as
@@ -810,5 +820,8 @@ mod tests {
         assert_eq!(tex(r"\text{if } x > 0 \tag{2}"), "if x > 0 \u{2003}\u{2003}(2)");
         assert_eq!(tex(r"\left( \frac{1}{2} \right)"), "( 1/2 )");
         assert!(is_math("x^2") && !is_math("5 and ") && !is_math(""));
+        let text = |s: &str| markdown::mdast::Node::Text(markdown::mdast::Text { value: s.into(), position: None });
+        assert!(super::is_money("275K to A", Some(&text("395K plus equity"))));
+        assert!(!super::is_money("2 + 3", Some(&text(" is five"))) && !super::is_money(r"\times", Some(&text("10"))) && !super::is_money("2", None));
     }
 }
