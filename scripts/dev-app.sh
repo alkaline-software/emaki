@@ -3,6 +3,10 @@
 # shell starts a program.
 #
 #   scripts/dev-app.sh [arguments for `open`]
+#   scripts/dev-app.sh --bundle
+#
+# With --bundle the bundle is made and nothing is started: another app of
+# the studio's starts it itself, as a panel (docs/beside.md).
 #
 # On a Mac a bare executable is nobody's app. Opened from the Dock or the
 # Finder it is run inside the default terminal app, in a window of that
@@ -33,6 +37,8 @@
 # Elsewhere the build is simply run.
 
 cd "$(dirname "$0")/.." || exit 1
+only=""
+[ "$1" = --bundle ] && { only=1; shift; }
 bin=target/debug/Emaki
 [ -x "$bin" ] || { echo "no $bin: cargo build -p emaki-app" >&2; exit 1; }
 [ "$(uname)" = Darwin ] || exec "./$bin"
@@ -59,6 +65,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>EmakiBeside</key><integer>1</integer>
   <key>CFBundleLocalizations</key><array><string>en</string><string>zh-Hans</string><string>zh-Hant</string><string>ja</string><string>ko</string><string>fr</string><string>de</string><string>es</string></array>
 </dict>
 </plist>
@@ -106,6 +113,8 @@ elif [ -s "$pwf" ] && security unlock-keychain -p "$(cat "$pwf")" "$kc" 2>/dev/n
 else
     false
 fi || codesign --force --sign - "$app" >/dev/null 2>&1
+
+[ -n "$only" ] && { echo "$app"; exit 0; }
 
 # `open` hands the app the opener's environment, so the opener's is made
 # the one the Dock would give: no shell's PATH, no terminal's marks, the

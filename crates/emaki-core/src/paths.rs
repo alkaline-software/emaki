@@ -329,12 +329,16 @@ pub fn tilde(path: &str) -> String {
 
 static REGISTRY_LOCK: Mutex<()> = Mutex::new(());
 
-/// Stable, friendly directory name for a project.
+/// A project's key: the name of its directory in the archive and the logs,
+/// and what `ui.json` knows it by. Never shown to a person, who sees the
+/// folder's own name (`project_name`): a key is plain letters, so a folder
+/// named in Chinese has "untitled" for one.
 ///
-/// The basename is what a human recognizes. Two checkouts sharing a basename
-/// would collide, so the first cwd to claim a slug keeps it and later ones get
-/// a short hash suffix. The claim is recorded in `state/projects.json` so the
-/// answer never changes underneath an existing log directory.
+/// Two folders of one name would collide, so the first to claim a key keeps
+/// it and a later one takes the folders it is in before its name (`free_slug`).
+/// Until v0.8.0 it took six digits of a hash after it, and those claimed then
+/// stand. The claim is recorded in `state/projects.json` so the answer never
+/// changes underneath an existing log directory.
 ///
 /// A claim never changes, so each answer is kept for the life of the
 /// process (per registry file, since tests and `EMAKI_HOME` move it). The
@@ -352,20 +356,30 @@ pub fn project_slug(cwd: &str) -> String {
     slug
 }
 
-/// A project's name before any claim: its folder's name as a slug. Two
-/// folders of one name have this alike, and `project_slug` tells them
-/// apart.
-pub fn project_base(cwd: &str) -> String {
-    let base_name = absolute(cwd)
-        .file_name()
-        .map(|s| s.to_string_lossy().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "root".into());
-    slugify(&base_name, 48)
+/// A project's name: its folder's own, as the person wrote it. Two folders
+/// may share one, and `distinct_names` tells them apart.
+pub fn project_name(cwd: &str) -> String {
+    absolute(crate::remote::path_of(cwd)).file_name().map(|s| s.to_string_lossy().nfc().collect::<String>()).filter(|s| !s.is_empty()).unwrap_or_else(|| "/".into())
+}
+
+/// The name of the project with this key, by the folder that claimed it:
+/// for one known by its key alone, whose sessions are no longer listed.
+/// None where no folder has it.
+pub fn name_of_slug(slug: &str) -> Option<String> {
+    static NAMES: Mutex<BTreeMap<(PathBuf, String), Option<String>>> = Mutex::new(BTreeMap::new());
+    let key = (state_dir().join("projects.json"), slug.to_string());
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    names
+        .entry(key)
+        .or_insert_with_key(|(path, slug)| {
+            let claims: BTreeMap<String, String> = read_json(path).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+            claims.iter().find(|(_, s)| *s == slug).map(|(cwd, _)| project_name(cwd))
+        })
+        .clone()
 }
 
 /// The names that tell apart projects whose folders have one name
-/// (`project_base`), as a person would: each takes as many of the folders
+/// (`project_name`, read without regard to case), as a person would: each takes as many of the folders
 /// it is in as it needs, `fruit/apple` beside `fav/apple`, and
 /// `fruit/today/apple` beside `fav/today/apple`. A folder that holds
 /// another of them keeps the shorter name, since the other's names it:
@@ -375,15 +389,15 @@ pub fn distinct_names(folders: &[&str]) -> Vec<String> {
     let paths: Vec<PathBuf> = folders.iter().map(|f| absolute(crate::remote::path_of(f))).collect();
     let parts: Vec<Vec<String>> = paths
         .iter()
-        .map(|p| p.components().filter_map(|c| if let std::path::Component::Normal(n) = c { Some(slugify(&n.to_string_lossy(), 48)) } else { None }).collect())
+        .map(|p| p.components().filter_map(|c| if let std::path::Component::Normal(n) = c { Some(n.to_string_lossy().nfc().collect::<String>()) } else { None }).collect())
         .collect();
     let mut take: Vec<usize> = parts.iter().map(|p| p.len().min(1)).collect();
     let name = |i: usize, take: &[usize]| {
         let p = &parts[i];
-        if p.is_empty() { "root".to_string() } else { p[p.len() - take[i]..].join("/") }
+        if p.is_empty() { "/".to_string() } else { p[p.len() - take[i]..].join("/") }
     };
     loop {
-        let names: Vec<String> = (0..parts.len()).map(|i| name(i, &take)).collect();
+        let names: Vec<String> = (0..parts.len()).map(|i| name(i, &take).to_lowercase()).collect();
         let mut grow = Vec::new();
         for i in 0..parts.len() {
             let same: Vec<usize> = (0..parts.len()).filter(|&j| j != i && names[j] == names[i]).collect();
@@ -396,7 +410,7 @@ pub fn distinct_names(folders: &[&str]) -> Vec<String> {
             }
         }
         if grow.is_empty() {
-            return names;
+            return (0..parts.len()).map(|i| name(i, &take)).collect();
         }
         for i in grow {
             take[i] += 1;
@@ -405,7 +419,6 @@ pub fn distinct_names(folders: &[&str]) -> Vec<String> {
 }
 
 fn claim_project_slug(cwd: &str) -> String {
-    let base = project_base(cwd);
     let key = absolute(cwd).to_string_lossy().to_string();
 
     let _guard = REGISTRY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -416,17 +429,24 @@ fn claim_project_slug(cwd: &str) -> String {
     if let Some(found) = registry.get(&key) {
         return found.clone();
     }
-    let taken: std::collections::HashSet<&String> = registry.values().collect();
-    let slug = if taken.contains(&base) {
-        let digest = sha1_smol::Sha1::from(key.as_bytes()).digest().to_string();
-        format!("{base}-{}", &digest[..6])
-    } else {
-        base
-    };
+    let slug = free_slug(&key, &registry.values().map(String::as_str).collect());
     registry.insert(key, slug.clone());
     let _ = ensure_dirs();
     let _ = write_json(&registry_path, &serde_json::to_value(&registry).unwrap_or(Value::Null));
     slug
+}
+
+/// A key nobody has for the folder at `path`: its name as a slug, then as
+/// many of the folders it is in before it as make one of its own, and a
+/// count after it once those run out.
+fn free_slug(path: &str, taken: &std::collections::HashSet<&str>) -> String {
+    let parts: Vec<String> = Path::new(path).components().filter_map(|c| if let std::path::Component::Normal(n) = c { Some(slugify(&n.to_string_lossy(), 48)) } else { None }).collect();
+    let base = parts.last().cloned().unwrap_or_else(|| "root".into());
+    (1..=parts.len().max(1))
+        .map(|n| if parts.is_empty() { base.clone() } else { parts[parts.len() - n..].join("-") })
+        .chain((2..).map(|n| format!("{base}-{n}")))
+        .find(|slug| slug.len() <= 120 && !taken.contains(slug.as_str()))
+        .unwrap_or(base)
 }
 
 pub fn absolute(p: &str) -> PathBuf {
@@ -534,6 +554,23 @@ mod tests {
         assert_eq!(slugify("", 48), "untitled");
         assert_eq!(safe_component("../../etc/passwd"), "_.._etc_passwd");
         assert_eq!(safe_component("C:\\Users\\jp"), "C_Users_jp");
+    }
+
+    #[test]
+    fn a_project_is_named_for_its_folder_and_keyed_without_a_hash() {
+        assert_eq!(project_name("/Users/me/iCloud/日常"), "日常");
+        assert_eq!(project_name("/Users/me/My Project/"), "My Project");
+        assert_eq!(project_name("ssh://mini/Users/me/Onyx"), "Onyx");
+        assert_eq!(project_name("/"), "/");
+        // One name written two ways is one name.
+        assert_eq!(project_name("/x/cafe\u{301}"), "café");
+        let taken = |t: &[&'static str]| t.iter().copied().collect::<std::collections::HashSet<&str>>();
+        assert_eq!(free_slug("/a/b/onyx", &taken(&[])), "onyx");
+        assert_eq!(free_slug("/a/b/onyx", &taken(&["onyx"])), "b-onyx");
+        assert_eq!(free_slug("/a/b/onyx", &taken(&["onyx", "b-onyx"])), "a-b-onyx");
+        assert_eq!(free_slug("/b/onyx", &taken(&["onyx", "b-onyx"])), "onyx-2");
+        assert_eq!(free_slug("/me/日常", &taken(&["untitled"])), "me-untitled");
+        assert_eq!(free_slug("/", &taken(&["root"])), "root-2");
     }
 
     fn scratch(name: &str) -> PathBuf {

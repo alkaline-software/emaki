@@ -87,6 +87,9 @@ gpui-component-assets = { path = "vendor/gpui-component/crates/assets" }
 # toolkit included, so there is still one copy.
 [patch."https://github.com/zed-industries/zed"]
 gpui = { path = "vendor/gpui/crates/gpui" }
+# Its renderer for a Mac, which draws into a surface another app shows
+# (`docs/beside.md`).
+gpui_apple = { path = "vendor/gpui/crates/gpui_apple" }
 
 # Stylo's derive, with one line changed so it builds beside gpui
 # (`vendor/stylo_derive/UPSTREAM.md`). Blitz, which draws an HTML file,

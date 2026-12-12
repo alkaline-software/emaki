@@ -44,6 +44,7 @@ use crate::i18n::{count, phrase, t, tf};
 use emaki_core::update::{self, UpdateState};
 use gpui_component::checkbox::Checkbox;
 
+mod folder_home;
 mod picker;
 mod settings;
 mod tray;
@@ -481,7 +482,9 @@ const PILL_PAD: f32 = 3.;
 const PILL_HANDLE: f32 = 20.;
 const PILL_GAP: f32 = 6.;
 /// What a pill is wide besides its tabs, and where its first tab starts.
-const PILL_LEAD: f32 = PILL_PAD + PILL_HANDLE + TAB_GAP;
+fn pill_lead() -> f32 {
+    if crate::beside::on() { PILL_PAD } else { PILL_PAD + PILL_HANDLE + TAB_GAP }
+}
 /// The page tab's key and its pill's name (`page_tab`): no session's key
 /// starts with this character.
 const PAGE_TAB: &str = "\u{1}page";
@@ -554,7 +557,7 @@ const SIDE_END_TRAIL: f32 = SIDE_LEAD;
 const SIDE_END_STEP: f32 = SIDE_ICON_COL + SIDE_ICON_GAP;
 
 fn pill_chrome(tabs: usize) -> f32 {
-    PILL_LEAD + PILL_PAD + TAB_GAP * (tabs.max(1) as f32 - 1.)
+    pill_lead() + PILL_PAD + TAB_GAP * (tabs.max(1) as f32 - 1.)
 }
 /// How long ⌘ (Ctrl elsewhere) is held, alone, before every tab shows the
 /// number that goes to it.
@@ -683,7 +686,13 @@ struct UnreadGlide {
 /// The frame's width: the window's own ground, the sidebar's, showing
 /// around the content's card at its top, right and foot, and at its left
 /// when the sidebar is away.
-pub const FRAME: Pixels = px(4.);
+const FRAME: Pixels = px(4.);
+
+/// The frame round the content's card: none for a panel beside another
+/// app, whose window is the card (`beside.rs`).
+pub fn frame() -> Pixels {
+    if crate::beside::on() { px(0.) } else { FRAME }
+}
 /// The card's strip at its two ends: what its tracks of buttons, 30
 /// high in a strip of 45, have over and under them, so a track is as far
 /// from the card's side as from its top.
@@ -2279,6 +2288,8 @@ pub struct Workbench {
     /// The showing tab changed and has not been brought into the row
     /// yet: the row's width was not known.
     tabs_reveal: bool,
+    /// A draw is due once the tabs have grown to their widths.
+    tabs_reveal_due: bool,
     /// The row's width when the showing tab was last looked for in it.
     tabs_row_seen: f32,
     tab_widths: HashMap<String, TabWidth>,
@@ -2838,6 +2849,20 @@ pub struct Workbench {
     pub(crate) tree_focus_back: bool,
     /// `EMAKI_GO=newin:<folder>`: the plus on that folder, at the next draw.
     pending_new_in: Option<String>,
+    /// Beside another app: the folder it is to show, until the index is
+    /// in and a session of it can be gone to; and whether the host has
+    /// been told the panel is drawn (`beside.rs`).
+    beside_due: Option<PathBuf>,
+    /// The index whole, for when the host's folder is another.
+    beside_all: Vec<SessionRef>,
+    beside_ready: bool,
+    /// The caret goes to the composer once the conversation is drawn.
+    beside_keys: bool,
+    /// The panel's home is to be gone to at the next draw.
+    beside_home: bool,
+    /// How many sessions the home's bar last said were chosen.
+    home_chosen: std::cell::Cell<usize>,
+    indexed: bool,
     /// `EMAKI_GO=file:ask:<answer>`, likewise.
     pub(crate) pending_answer: Option<crate::panels::FileAnswer>,
     /// Beside a PDF's pages: the pages small (`true`), its table of
@@ -3117,6 +3142,9 @@ fn plain_tail(text: &str, lines: usize) -> String {
 
 /// Narrower than this, the sidebar no longer sits beside the content.
 const NARROW_W: Pixels = px(880.);
+/// How long a panel beside another app waits for the index before it
+/// shows without it.
+const BESIDE_WAIT: Duration = Duration::from_secs(3);
 /// How far past the width a side panel was put away at the window is
 /// dragged back before it comes back (`side_away`).
 pub(crate) const FOLD_SLACK: Pixels = px(40.);
@@ -3219,8 +3247,8 @@ impl Workbench {
             .id("side-grip")
             .group("side-grip")
             .absolute()
-            .top(FRAME)
-            .bottom(FRAME)
+            .top(frame())
+            .bottom(frame())
             .left(edge - SIDEBAR_GRIP / 2.)
             .w(SIDEBAR_GRIP)
             .occlude()
@@ -3253,6 +3281,11 @@ impl Workbench {
 
     /// The sidebar button, or its key: shows or hides it.
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        // The sidebar is the way between projects: a panel beside another
+        // app has its project's sessions in its place.
+        if crate::beside::on() {
+            return self.show_sessions(Scope::All, cx);
+        }
         self.rail_fly_close(cx);
         if self.sidebar_pinned() {
             self.hide_sidebar();
@@ -3266,6 +3299,9 @@ impl Workbench {
     /// macOS, at the edge elsewhere, past the window's own buttons where
     /// the system puts them at the left (`csd.rs`).
     fn strip_left(&self) -> Pixels {
+        if crate::beside::on() {
+            return STRIP_PAD;
+        }
         if cfg!(target_os = "macos") { TRAFFIC_W + px(2.) } else { px(10.) + self.csd_room.get().0 }
     }
 
@@ -3274,7 +3310,7 @@ impl Workbench {
     /// window's own, which asks about what is not saved.
     fn csd_chrome(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let this = cx.entity().downgrade();
-        crate::csd::chrome(window, px(1.) + FRAME / 2. + TITLEBAR_H / 2. - px(12.), move |window, cx| {
+        crate::csd::chrome(window, px(1.) + frame() / 2. + TITLEBAR_H / 2. - px(12.), move |window, cx| {
             let _ = this.update(cx, |w, cx| w.close_window(window, cx));
         }, cx)
     }
@@ -3285,13 +3321,14 @@ impl Workbench {
     /// away, moving between the two with the sidebar. Both places are on
     /// the frame, so they are in the sidebar's inks.
     fn render_strip(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = Self::shell_theme(cx);
+        // With no frame round the card the buttons are on the card itself.
+        let theme = if crate::beside::on() { cx.theme().clone() } else { Self::shell_theme(cx) };
         let k = self.strip_t();
         let size = STRIP_BTN + (RAIL_ENTRY - STRIP_BTN) * (1. - k);
         // In the rail a tip goes beside its button, as the rail's own do:
         // above it, it is under the traffic lights.
         let side = (k < 0.5).then_some(Placement::Right);
-        let button = |id: &'static str, icon: IconName, tip: SharedString, lit: bool| {
+        let button = |id: &'static str, icon: Icon, tip: SharedString, lit: bool| {
             let hover = theme.foreground.opacity(0.07);
             div()
                 .id(id)
@@ -3308,13 +3345,13 @@ impl Workbench {
                     Some(side) => d.managed_tooltip_at(side, move |window, cx| crate::workbench::tip(tip.clone(), window, cx)),
                     None => d.managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx)),
                 })
-                .child(Icon::new(icon).with_size(px(16.) + px(2.) * (1. - k)).text_color(theme.muted_foreground))
+                .child(icon.with_size(px(16.) + px(2.) * (1. - k)).text_color(theme.muted_foreground))
         };
         // In the title row the lights' centers are at 26.25: the middle
         // of the card's strip, which starts a frame down. In the rail the
         // two stand one under the other, under the middle light, at the
         // size of the rail's own entries.
-        let row_y = px(1.) + FRAME / 2. + (TITLEBAR_H - STRIP_BTN) / 2.;
+        let row_y = px(1.) + frame() / 2. + (TITLEBAR_H - STRIP_BTN) / 2.;
         let rail_x = self.rail_mid() - RAIL_ENTRY / 2.;
         let at = |i: f32| {
             let (x, y) = (self.strip_left() + STRIP_BTN * i, row_y);
@@ -3322,15 +3359,25 @@ impl Workbench {
             (rx + (x - rx) * k, ry + (y - ry) * k)
         };
         let ((sx, sy), (qx, qy)) = (at(0.), at(1.));
+        // Beside another app: the folder's sessions and a new one, which
+        // are one page.
+        if crate::beside::on() {
+            return div().absolute().top_0().left_0().child(
+                button("strip-home", Icon::new(IconName::Plus), crate::shortcuts::keyed(t("New Session (⌘T)"), "new-session-here").into(), self.folder_home_up()).absolute().left(sx).top(sy).on_click(cx.listener(|this, _, window, cx| {
+                    swallow_click(window, cx);
+                    this.folder_home(window, cx);
+                })),
+            );
+        }
         div()
             .absolute()
             .top_0()
             .left_0()
-            .child(button("strip-sidebar", IconName::PanelLeft, crate::shortcuts::keyed(t("Sidebar (⌘⇧B)"), "sidebar").into(), false).absolute().left(sx).top(sy).on_click(cx.listener(|this, _, window, cx| {
+            .child(button("strip-sidebar", Icon::new(IconName::PanelLeft), crate::shortcuts::keyed(t("Sidebar (⌘⇧B)"), "sidebar").into(), false).absolute().left(sx).top(sy).on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
                 this.toggle_sidebar(cx);
             })))
-            .child(button("strip-search", IconName::Search, crate::shortcuts::keyed(t("Search (⌘K)"), "search").into(), false).absolute().left(qx).top(qy).on_click(cx.listener(|this, _, window, cx| {
+            .child(button("strip-search", Icon::new(IconName::Search), crate::shortcuts::keyed(t("Search (⌘K)"), "search").into(), false).absolute().left(qx).top(qy).on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
                 this.open_search(window, cx);
             })))
@@ -3485,7 +3532,7 @@ impl Workbench {
                         .absolute()
                         .left(self.rail_w() + px(4.) - px(12.) * (1. - shown))
                         .top(RAIL_TOP)
-                        .bottom(FRAME * 2.)
+                        .bottom(frame() * 2.)
                         .w(self.sidebar_w)
                         .rounded(px(12.))
                         .overflow_hidden()
@@ -3509,6 +3556,10 @@ impl Workbench {
     /// the strip took the press first (`press_taken`: a child's listener
     /// runs before its parent's), and a double click is the title bar's.
     fn drag_region(el: Div, cx: &mut Context<Self>) -> Div {
+        // A panel beside another app stands where the host keeps it.
+        if crate::beside::on() {
+            return el;
+        }
         el.on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, ev: &MouseDownEvent, window, _| {
@@ -3623,7 +3674,21 @@ impl Workbench {
         // the window resized): the tab shown stays in it.
         let reveal = (self.tabs_reveal || (row - self.tabs_row_seen).abs() > 0.5) && row > 0.;
         if reveal {
-            self.tabs_reveal = false;
+            // Until the tabs stand at their widths: a tab still growing in
+            // leaves the row too short to scroll as far as its end.
+            let growing = (n != self.tabs_n && !first) || self.tab_widths.values().any(|w| w.at.elapsed() < TAB_ANIM);
+            if growing && !self.tabs_reveal_due {
+                self.tabs_reveal_due = true;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(TAB_ANIM + Duration::from_millis(20)).await;
+                    let _ = this.update(cx, |this, cx| {
+                        this.tabs_reveal_due = false;
+                        cx.notify();
+                    });
+                })
+                .detach();
+            }
+            self.tabs_reveal = growing;
             self.tabs_row_seen = row;
         }
         if reveal && chrome + target * n as f32 > row {
@@ -3631,8 +3696,8 @@ impl Workbench {
             let mut span = None;
             for (_, keys) in &self.tab_groups {
                 if let Some(i) = keys.iter().position(|k| Some(k) == self.tab_plate.to.as_ref()) {
-                    let left = x + PILL_LEAD + i as f32 * (target + TAB_GAP);
-                    span = Some((left - PILL_LEAD, left + target + PILL_PAD));
+                    let left = x + pill_lead() + i as f32 * (target + TAB_GAP);
+                    span = Some((left - pill_lead(), left + target + PILL_PAD));
                 }
                 x += pill_chrome(keys.len()) + target * keys.len() as f32 + PILL_GAP;
             }
@@ -3700,7 +3765,7 @@ impl Workbench {
         let Some(from) = self.tabs.iter().position(|t| t == key) else { return };
         let Some(first) = keys.iter().position(|k| k == key).and_then(|i| from.checked_sub(i)) else { return };
         let w = self.tab_widths.get(key).map(|w| w.to).unwrap_or(TAB_MAX);
-        let to = (first + (((f32::from(x) - left - PILL_LEAD) / (w + TAB_GAP)).floor().max(0.) as usize).min(keys.len() - 1)).min(self.tabs.len() - 1);
+        let to = (first + (((f32::from(x) - left - pill_lead()) / (w + TAB_GAP)).floor().max(0.) as usize).min(keys.len() - 1)).min(self.tabs.len() - 1);
         if self.drag_tab.as_deref() != Some(key) {
             self.drag_tab = Some(key.to_string());
             cx.notify();
@@ -3864,6 +3929,9 @@ impl Workbench {
     /// window's corner. Wider where the system's buttons at the left are
     /// the window's own (`csd.rs`).
     pub(crate) fn rail_w(&self) -> Pixels {
+        if crate::beside::on() {
+            return px(0.);
+        }
         if cfg!(target_os = "macos") { RAIL_W } else { RAIL_W.max(self.csd_room.get().0 + px(12.)) }
     }
 
@@ -3874,7 +3942,7 @@ impl Workbench {
     /// Elsewhere the window's buttons are in the title row, which a sheet
     /// keeps clear.
     pub(crate) fn lights_box(&self) -> Bounds<Pixels> {
-        if !cfg!(target_os = "macos") {
+        if !cfg!(target_os = "macos") || crate::beside::on() {
             return Bounds::default();
         }
         // A button is 14 wide, 20 from the next; the row's first at
@@ -3911,6 +3979,10 @@ impl Workbench {
     /// the title row, from 0 to 1: up there while the sidebar is beside
     /// the content or stands over the scrim.
     fn strip_t(&self) -> f32 {
+        // A panel beside another app has no rail for them to fold to.
+        if crate::beside::on() {
+            return 1.;
+        }
         self.side_t().max(Self::shown_t(self.peek_anim, self.narrow && self.sidebar_peek))
     }
 
@@ -5192,6 +5264,13 @@ impl Workbench {
             pending_unarchive: None,
             tree_focus_back: false,
             pending_new_in: None,
+            beside_due: crate::beside::hello().and_then(|h| h.folder.clone()),
+            beside_all: Vec::new(),
+            beside_ready: false,
+            beside_keys: false,
+            beside_home: false,
+            home_chosen: std::cell::Cell::new(0),
+            indexed: false,
             pending_answer: None,
             pdf_side: match ui.pdf_side.as_deref() {
                 Some("pages") => Some(true),
@@ -5286,6 +5365,7 @@ impl Workbench {
             tabs_row_w: Rc::new(std::cell::Cell::new(0.)),
             tabs_scroll: ScrollHandle::new(),
             tabs_reveal: true,
+            tabs_reveal_due: false,
             tabs_row_seen: 0.,
             tab_widths: HashMap::new(),
             tabs_n: 0,
@@ -5368,6 +5448,14 @@ impl Workbench {
     fn on_hub_event(&mut self, ev: HubEvent, cx: &mut Context<Self>) {
         match ev {
             HubEvent::Index(mut refs) => {
+                self.indexed = true;
+                // A panel beside another app is for one folder, and its
+                // sessions are all there are in it: what is drawn, found,
+                // counted and opened all goes by these.
+                if let Some(folder) = crate::beside::folder() {
+                    self.beside_all = refs.clone();
+                    refs.retain(|r| std::path::Path::new(r.folder()) == folder);
+                }
                 // A session nothing was said in (what `/clear` leaves
                 // behind) is listed nowhere, unless the person has it
                 // showing or it is one of ours getting under way.
@@ -5768,7 +5856,8 @@ impl Workbench {
     /// Once a day, when the setting allows: the same check the button
     /// makes, but quiet unless it finds something.
     fn check_updates_daily(&mut self) {
-        if !self.cfg.app.check_updates || self.update.checking || self.update.installing || emaki_core::update::from_store() {
+        // The person's own Emaki sees to its updates.
+        if crate::beside::on() || !self.cfg.app.check_updates || self.update.checking || self.update.installing || emaki_core::update::from_store() {
             return;
         }
         if self.now - self.update.last_check < 86_400.0 {
@@ -6573,6 +6662,10 @@ impl Workbench {
     /// behind, since nothing was started. A folder's empty one is gone
     /// back to, not made twice.
     pub(crate) fn new_session_in(&mut self, cwd: &str, window: &mut Window, cx: &mut Context<Self>) {
+        // Beside another app a session is begun in its folder, or nowhere.
+        if crate::beside::folder().is_some_and(|f| std::path::Path::new(cwd) != f) {
+            return;
+        }
         if !emaki_core::remote::is_there(cwd) {
             self.notice = Some(Notice::error(t("that folder is gone")));
             cx.notify();
@@ -6611,6 +6704,9 @@ impl Workbench {
     /// again it is the same empty session, as the plus is. With no
     /// session showing there is no folder to mean, and it is ⌘O.
     fn new_session_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(folder) = crate::beside::folder() {
+            return self.new_session_in(&folder.to_string_lossy(), window, cx);
+        }
         match self.selected_ref().filter(|_| self.page == Page::Session).map(|r| r.folder().to_string()) {
             Some(cwd) => self.new_session_in(&cwd, window, cx),
             None => self.picker_open(cx),
@@ -6673,6 +6769,9 @@ impl Workbench {
             self.tabs.push(key.to_string());
         }
         self.tab_view_switch(key);
+        if crate::beside::on() {
+            self.side_sessions.clear();
+        }
         self.page = Page::Session;
         self.selected = Some(key.to_string());
         self.last_session = Some(key.to_string());
@@ -7058,6 +7157,8 @@ impl Workbench {
             Some("pick:model") => self.pick_toggle(PickFor::Model, cx),
             // Open a Project's folder picker.
             Some("picker") => self.picker_open(cx),
+            // Settings, Files, the pinned folders' Reset.
+            Some("pinreset") => self.picker_places_reset(cx),
             Some("panel:attach") => self.pick_files(cx),
             // The appearance for this run only, as the settings' shots set it.
             Some(t) if t.starts_with("look:") => {
@@ -7570,6 +7671,10 @@ impl Workbench {
     /// other page changes its name over a moment; one coming up comes in
     /// whole, name and all.
     pub(crate) fn show_page_tab(&mut self, page: Page) {
+        // Beside another app the strip's button says the page is up.
+        if crate::beside::on() {
+            return;
+        }
         if self.page_tab && self.page_last != page {
             self.page_swap = Some((self.page_last, Instant::now()));
         }
@@ -7614,6 +7719,11 @@ impl Workbench {
 
     pub fn close_tab(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(ix) = self.tabs.iter().position(|t| t == key) else { return };
+        // Beside another app there is always the home, so its tab closed
+        // with no other left puts the panel away, as a window closes.
+        if self.tabs.len() == 1 && self.folder_home_up() {
+            return self.close_window(window, cx);
+        }
         self.tabs.remove(ix);
         self.outgoing.remove(key);
         // A session begun here with nothing sent goes with its tab, and
@@ -7737,6 +7847,85 @@ impl Workbench {
         self.last_ui_save = std::time::Instant::now();
     }
 
+    /// Beside another app: its folder is this one now. Each folder has
+    /// its own tabs, kept under its own name, and nothing of the one left
+    /// stays on the page.
+    pub(crate) fn beside_folder(&mut self, folder: PathBuf, cx: &mut Context<Self>) {
+        if crate::beside::folder().as_ref() == Some(&folder) {
+            return;
+        }
+        self.save_ui(true);
+        crate::beside::set_folder(folder.clone());
+        let ui = UiState::load();
+        self.tabs = ui.tabs;
+        self.closed_tabs.clear();
+        self.begun.clear();
+        self.begun_sent.clear();
+        self.selected = None;
+        self.last_session = ui.active;
+        self.detail = None;
+        self.loading = None;
+        self.load_task = None;
+        self.page = Page::Session;
+        self.side_sessions.clear();
+        let all = std::mem::take(&mut self.beside_all);
+        self.on_hub_event(HubEvent::Index(all), cx);
+        self.beside_due = Some(folder);
+        cx.notify();
+    }
+
+    /// The keyboard has come to the panel: to what had it here, else to
+    /// what is being written.
+    pub(crate) fn beside_focused(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.beside_keys |= window.focused(cx).is_none_or(|f| f == self.focus_handle);
+        cx.notify();
+    }
+
+    /// The host has gone, and this goes with it, the tabs and what is not
+    /// saved in a file kept, as at a quit.
+    pub(crate) fn beside_over(&mut self, cx: &mut Context<Self>) {
+        self.keep_drafts(cx);
+        self.save_ui(true);
+        cx.quit();
+    }
+
+    /// At each draw beside another app: the host's folder gone to once
+    /// the index is in, at the tab last shown of it, else a new session
+    /// there; and the first draw of that said, which is when the host
+    /// shows the panel.
+    fn beside_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::beside::on() {
+            return;
+        }
+        if self.indexed || self.launched.elapsed() > BESIDE_WAIT {
+            if let Some(folder) = self.beside_due.take() {
+                let cwd = folder.to_string_lossy().to_string();
+                let of = |key: &String| self.refs.iter().any(|r| key_of(r) == *key && r.folder() == cwd);
+                let key = self.selected.clone().or_else(|| self.last_session.clone()).filter(|k| self.tabs.contains(k) && of(k)).or_else(|| self.tabs.iter().rev().find(|k| of(k)).cloned());
+                match key {
+                    Some(key) => self.open_and_focus(&key, window, cx),
+                    None => self.new_session_in(&cwd, window, cx),
+                }
+                self.beside_keys = true;
+            }
+            if std::mem::take(&mut self.beside_home) {
+                self.folder_home(window, cx);
+            }
+            if !std::mem::replace(&mut self.beside_ready, true) {
+                window.on_next_frame(|_, _| crate::beside::say(crate::beside::Say::Ready { version: env!("CARGO_PKG_VERSION").into(), speaks: crate::beside::SPEAKS }));
+            }
+        }
+        if !self.beside_ready {
+            window.request_animation_frame();
+        }
+        // Once the composer has been drawn: the keyboard is the window's
+        // again wherever what has it is not on the page (`keep_focus`).
+        if self.beside_keys && self.page == Page::Session && self.detail.is_some() {
+            self.beside_keys = false;
+            cx.on_next_frame(window, |this, window, cx| this.focus_composer(window, cx));
+        }
+    }
+
     /// Open a session and put the caret in the composer, as a click on a
     /// recent does.
     pub fn open_and_focus(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -7755,6 +7944,12 @@ impl Workbench {
     /// The sessions page, narrowed to `scope`. With a project named, that
     /// one is open onto its sessions and the page is brought to it.
     pub(crate) fn show_sessions_in(&mut self, scope: Scope, folder: Option<String>, cx: &mut Context<Self>) {
+        // A panel beside another app has them on its home.
+        if crate::beside::on() {
+            self.beside_home = true;
+            cx.notify();
+            return;
+        }
         if self.page != Page::Sessions {
             self.sessions_scroll.set_offset(point(px(0.), px(0.)));
         }
@@ -8091,6 +8286,9 @@ impl Workbench {
     /// in last and Open a Project. It has no field, so the keyboard is the
     /// window's.
     fn show_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::beside::on() {
+            return self.folder_home(window, cx);
+        }
         self.page = Page::New;
         self.selected = None;
         self.sidebar_peek = false;
@@ -8105,6 +8303,9 @@ impl Workbench {
     /// neither (the home page come to some other way), the session shown
     /// last, else All Sessions.
     fn home_toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::beside::on() {
+            return self.show_sessions(Scope::All, cx);
+        }
         if self.page != Page::New {
             self.home_from = Some((self.page, self.selected.clone()));
             self.show_new(window, cx);
@@ -8281,7 +8482,7 @@ impl Workbench {
             cx,
         );
         crate::look::install(&self.cfg.app.accent, choice, cx);
-        crate::look::apply(&self.cfg.app.appearance, Some(window), cx);
+        crate::look::apply(&crate::appearance(), Some(window), cx);
     }
 
     /// A preset of text sizes, or `custom`: the person's own, kept while
@@ -8323,7 +8524,7 @@ impl Workbench {
     fn set_appearance(&mut self, choice: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.cfg.app.appearance = choice.to_string();
         self.save_app_config();
-        crate::look::apply(choice, Some(window), cx);
+        crate::look::apply(&crate::beside::look().unwrap_or_else(|| choice.to_string()), Some(window), cx);
         cx.notify();
     }
 
@@ -8333,7 +8534,7 @@ impl Workbench {
         self.cfg.app.accent = choice.to_string();
         self.save_app_config();
         crate::look::install(choice, &self.cfg.terminal.font, cx);
-        crate::look::apply(&self.cfg.app.appearance, Some(window), cx);
+        crate::look::apply(&crate::appearance(), Some(window), cx);
         cx.notify();
     }
 
@@ -8827,6 +9028,11 @@ impl Workbench {
     // -- search ------------------------------------------------------------
 
     fn open_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // It finds in every project's sessions, and a panel beside
+        // another app has one's.
+        if crate::beside::on() {
+            return;
+        }
         self.search_open = true;
         self.search_input.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();
@@ -9106,7 +9312,13 @@ impl Workbench {
             .child(Icon::new(IconName::Folder).with_size(px(14.)).flex_shrink_0())
             .child(div().flex_shrink_0().max_w(px(280.)).truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(name))
             .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(theme.muted_foreground).child(parent));
-        let strip = h_flex().w_full().items_center().child(strip).child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(theme.border)).child(agent_control);
+        // Beside another app the folder is the host's to show, and the
+        // agent stands alone.
+        let strip = h_flex()
+            .w_full()
+            .items_center()
+            .map(|d| if crate::beside::on() { d.justify_end() } else { d.child(strip).child(div().w(px(1.)).h(px(16.)).flex_shrink_0().bg(theme.border)) })
+            .child(agent_control);
         v_flex().w_full().max_w(CONTENT_W).rounded(px(20.)).bg(if theme.mode.is_dark() { theme.tab_bar_segmented } else { theme.muted }).child(card).child(strip).into_any_element()
     }
 
@@ -11865,6 +12077,12 @@ impl Workbench {
 
     /// Attach: the file panel, for files of this computer.
     fn pick_files(&mut self, cx: &mut Context<Self>) {
+        // Beside another app the panel is the host's, over its window: one
+        // of this app's could not come forward, and it is not in front.
+        if crate::beside::on() {
+            crate::beside::say(crate::beside::Say::Choose("files"));
+            return;
+        }
         self.panel_open(picker::Purpose::Attach, None, cx);
     }
 
@@ -13045,7 +13263,7 @@ impl Workbench {
         // this strip, and the name takes the room to their right, centerd
         // on the traffic lights as they are. No line under it: the
         // content's card is what the sidebar ends against.
-        let header = Self::drag_region(h_flex().h(TITLEBAR_H).flex_shrink_0().pt(px(2.) + FRAME).pr(px(16.)).justify_end().items_center().child(brand), cx);
+        let header = Self::drag_region(h_flex().h(TITLEBAR_H).flex_shrink_0().pt(px(2.) + frame()).pr(px(16.)).justify_end().items_center().child(brand), cx);
         // Open a Project and the pair of pages on one line, each drawn as
         // the card of the other computers at the sidebar's foot is: the
         // card's ground, edge and corners, its inset, and inside it a row
@@ -14113,6 +14331,9 @@ impl Workbench {
 
     /// Show another computer's projects in the sidebar.
     fn side_place_go(&mut self, to: Option<String>, cx: &mut Context<Self>) {
+        if crate::beside::on() {
+            return;
+        }
         let places = self.side_places();
         let from = self.side_place_now(&places);
         if from == to {
@@ -15101,16 +15322,13 @@ impl Workbench {
         self.card_fold(key, on, card.into_any_element(), cx)
     }
 
-    /// The name a project is shown by. A project is its folder's name
-    /// (`paths::project_base`), and the registry's own name tells two of
-    /// one name apart (`emaki-e00272`), which is no name for a person.
-    /// So projects of one name whose folders are there take as many of
-    /// the folders they are in as tell them apart
-    /// (`paths::distinct_names`): `fruit/apple`, `fav/apple`. One whose
-    /// folder is gone is "-old" beside them, the newest first. Only the
-    /// name shown changes: the registry's stays the project's key, which
-    /// the archive and `ui.json` go by, and everything that shows a
-    /// project's name, a drag's too, shows this one (`label`).
+    /// The name every project is shown by: its folder's own
+    /// (`paths::project_name`). Projects of one name whose folders are
+    /// there take as many of the folders they are in as tell them apart
+    /// (`paths::distinct_names`): `fruit/apple`, `fav/apple`. Those whose
+    /// folders are gone are named among themselves, under "Old". Only the
+    /// name shown is this: the project's key (`paths::project_slug`) is
+    /// what the archive and `ui.json` go by, and is never shown.
     fn relabel(&mut self) {
         let mut order: Vec<(String, String)> = Vec::new();
         for r in &self.refs {
@@ -15123,19 +15341,19 @@ impl Workbench {
         // name stands beside them (`remote_chip`).
         let mut groups: Vec<((Option<String>, String), Vec<usize>)> = Vec::new();
         for (ix, (_, folder)) in order.iter().enumerate().filter(|(_, (_, f))| !f.is_empty()) {
-            let key = (emaki_core::remote::split(folder).map(|(d, _)| d.to_string()), emaki_core::paths::project_base(folder));
+            let key = (emaki_core::remote::split(folder).map(|(d, _)| d.to_string()), emaki_core::paths::project_name(folder).to_lowercase());
             match groups.iter_mut().find(|(k, _)| *k == key) {
                 Some((_, list)) => list.push(ix),
                 None => groups.push((key, vec![ix])),
             }
         }
         let mut labels: HashMap<String, String> = HashMap::new();
-        for ((_, base), list) in groups {
+        for (_, list) in groups {
             let gone = |ix: usize| self.folders.gone.contains(&order[ix].1);
             let (live, away): (Vec<usize>, Vec<usize>) = list.iter().partition(|ix| !gone(**ix));
             let named = |ixs: &[usize]| -> Vec<String> {
                 if ixs.len() == 1 {
-                    vec![base.clone()]
+                    vec![emaki_core::paths::project_name(&order[ixs[0]].1)]
                 } else {
                     emaki_core::paths::distinct_names(&ixs.iter().map(|&ix| order[ix].1.as_str()).collect::<Vec<_>>())
                 }
@@ -15145,21 +15363,17 @@ impl Workbench {
             let mut names: Vec<(usize, String)> = live.iter().copied().zip(named(&live)).collect();
             names.extend(away.iter().copied().zip(named(&away)));
             for (ix, name) in names {
-                if name != order[ix].0 {
-                    labels.insert(order[ix].0.clone(), name);
-                }
+                labels.insert(order[ix].0.clone(), name);
             }
         }
-        // A name that is another project's own is left to it.
-        let own: HashSet<&String> = order.iter().filter(|(_, f)| !emaki_core::remote::is_remote(f)).map(|(p, _)| p).filter(|p| !labels.contains_key(*p)).collect();
-        let remote: HashSet<&String> = order.iter().filter(|(_, f)| emaki_core::remote::is_remote(f)).map(|(p, _)| p).collect();
-        labels.retain(|p, name| remote.contains(p) || !own.contains(name));
         self.labels = labels;
     }
 
-    /// The name a project is shown by (`relabel`).
+    /// The name a project is shown by (`relabel`), and by its folder's
+    /// for one with no session listed: one just closed, or found by
+    /// search. The only way a project's name gets on the screen.
     fn label(&self, project: &str) -> String {
-        self.labels.get(project).cloned().unwrap_or_else(|| project.to_string())
+        self.labels.get(project).cloned().or_else(|| emaki_core::paths::name_of_slug(project)).unwrap_or_else(|| project.to_string())
     }
 
     /// Whether every session of a project was run in a folder that is
@@ -16029,7 +16243,8 @@ impl Workbench {
         let theme = cx.theme().clone();
         let dark = theme.mode.is_dark();
         let track_bg = if dark { theme.tab_bar_segmented } else { theme.muted };
-        let plate_bg = if dark { theme.secondary_active } else { theme.popover };
+        // With no track under it the tab shown has the track's own color.
+        let plate_bg = if crate::beside::on() { track_bg } else if dark { theme.secondary_active } else { theme.popover };
         let row_w = self.tabs_row_w.clone();
         let entity = cx.entity().downgrade();
         // The tabs at their widths, against the row: in the middle while
@@ -16093,11 +16308,11 @@ impl Workbench {
                 let (o_a, o_b) = (if a.is_some() || !live { 1. } else { 0. }, if b.is_some() { 1. } else { 0. });
                 let widths = widths.clone();
                 let shifts = shifts.clone();
-                div().absolute().top(px(PILL_PAD)).h(px(TAB_H)).rounded(px(7.)).bg(plate_bg).shadow_sm().with_animation(
+                div().absolute().top(px(PILL_PAD)).h(px(TAB_H)).rounded(px(7.)).bg(plate_bg).when(!crate::beside::on(), |d| d.shadow_sm()).with_animation(
                     ElementId::Name(format!("tab-plate-{project}-{}", self.tab_plate.serial).into()),
                     Animation::new(TAB_ANIM).with_easing(ease_out_quint()),
                     move |d, t| {
-                        let place = |i: usize| (PILL_LEAD + widths[..i].iter().map(|w| w.now() + TAB_GAP).sum::<f32>() + shifts[i].map(|s| s.now()).unwrap_or(0.), widths[i].now());
+                        let place = |i: usize| (pill_lead() + widths[..i].iter().map(|w| w.now() + TAB_GAP).sum::<f32>() + shifts[i].map(|s| s.now()).unwrap_or(0.), widths[i].now());
                         let ((xa, wa), (xb, wb)) = (place(ia), place(ib));
                         d.left(px(xa + (xb - xa) * t)).w(px(wa + (wb - wa) * t)).opacity(o_a + (o_b - o_a) * t)
                     },
@@ -16105,9 +16320,13 @@ impl Workbench {
             });
             // The pill is moved by its handle, which says whose it is. The
             // page tab's stands still and wears its page's mark.
-            let name = project.clone();
+            // A panel beside another app has one folder, and its tabs stand
+            // in the row by themselves: no track, and no handle.
             let ghost = self.label(&project);
-            let handle = if project == PAGE_TAB {
+            let name = ghost.clone();
+            let handle = if crate::beside::on() {
+                None
+            } else if project == PAGE_TAB {
                 // The pages' pill wears a mark of its own where a folder's
                 // has the folder, and is moved by it as any pill is.
                 let ghost = self.page_title().to_string();
@@ -16125,6 +16344,7 @@ impl Workbench {
                     .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.press_taken = true))
                     .when(self.page_tab, |d| d.on_drag(DragPill(PAGE_TAB.to_string()), move |_, _, _, cx| cx.new(|_| TabGhost(ghost.clone()))))
                     .child(Icon::default().path("icons/layout-dashboard.svg").with_size(px(13.)))
+                    .into()
             } else {
                 div()
                 .id(ElementId::Name(format!("pill-handle-{project}").into()))
@@ -16139,8 +16359,9 @@ impl Workbench {
                 .hover(|s| s.text_color(theme.foreground))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.press_taken = true))
                 .on_drag(DragPill(project.clone()), move |_, _, _, cx| cx.new(|_| TabGhost(ghost.clone())))
-                .when(!name.starts_with('\u{0}'), |d| d.managed_tooltip(move |window, cx| crate::workbench::tip(name.clone(), window, cx)))
+                .when(!project.starts_with('\u{0}'), |d| d.managed_tooltip(move |window, cx| crate::workbench::tip(name.clone(), window, cx)))
                 .child(Icon::new(IconName::Folder).with_size(px(13.)))
+                .into()
             };
             let mut pill = h_flex()
                 .relative()
@@ -16148,11 +16369,11 @@ impl Workbench {
                 .p(px(PILL_PAD))
                 .gap(px(TAB_GAP))
                 .rounded(px(9.))
-                .bg(track_bg)
+                .when(!crate::beside::on(), |d| d.bg(track_bg))
                 .when(self.drag_pill.as_deref() == Some(project.as_str()), |d| d.opacity(0.45))
                 .when_some(self.pill_shift.get(&project), |d, s| d.left(px(s.now())))
                 .children(plate)
-                .child(handle);
+                .children(handle);
         for ((key, width), shift) in keys.into_iter().zip(widths.iter().copied()).zip(shifts.iter().copied()) {
             if key == PAGE_TAB {
                 let fresh = width.from == 0. && width.at.elapsed() < TAB_ANIM;
@@ -16529,11 +16750,17 @@ impl Workbench {
         // nothing, never move them.
         // The card starts at the sidebar's edge or at the rail's, never
         // under the traffic lights, so its strip keeps no room for them.
-        let left_end = h_flex().min_w(px(STRIP_END)).flex_shrink_0().items_center().gap(px(6.)).children(left);
+        // With no rail the sidebar's button and search stand here, over
+        // the content's own.
+        let own = if crate::beside::on() { STRIP_BTN } else { px(0.) };
+        // In a panel too narrow for the panes' buttons the tabs have
+        // their room.
+        let end = if crate::beside::on() && left.is_empty() && right.is_empty() { STRIP_BTN } else { px(STRIP_END) };
+        let left_end = h_flex().min_w(end).pl(own).flex_shrink_0().items_center().gap(px(6.)).children(left);
         // The card starts a frame down, and its strip ends where the
         // sidebar's does.
         Self::drag_region(h_flex(), cx)
-            .h(TITLEBAR_H - FRAME)
+            .h(TITLEBAR_H - frame())
             .flex_shrink_0()
             .pl(STRIP_PAD)
             // The window's own buttons stand at the right where the
@@ -16542,7 +16769,7 @@ impl Workbench {
             .items_center()
             .child(left_end)
             .child(center)
-            .child(h_flex().min_w(px(STRIP_END)).flex_shrink_0().justify_end().items_center().gap(px(6.)).children(right))
+            .child(h_flex().min_w(end).flex_shrink_0().justify_end().items_center().gap(px(6.)).children(right))
     }
 
     // -- the sessions page ----------------------------------------------------
@@ -17753,9 +17980,9 @@ impl Workbench {
         // Each button at the end of the strip over its panel's side.
         let left = if self.files_right() {
             right.extend(self.panel_buttons(cx));
-            vec![self.term_shell_button(cx)]
+            self.term_shell_button_here(cx).into_iter().collect()
         } else {
-            right.push(self.term_shell_button(cx));
+            right.extend(self.term_shell_button_here(cx));
             self.panel_buttons(cx)
         };
         let remote = r.is_remote();
@@ -17807,7 +18034,9 @@ impl Workbench {
                         .child(div().flex_shrink_0().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(name.to_string())),
                 )
         });
-        let path_line = h_flex()
+        // A panel beside another app is for the folder the host shows
+        // already, so it has no line for it.
+        let path_line = (!crate::beside::on()).then(|| h_flex()
             .w_full()
             .h(px(31.))
             .flex_shrink_0()
@@ -17817,7 +18046,7 @@ impl Workbench {
             .border_t_1()
             .border_b_1()
             .border_color(theme.border)
-            .child(h_flex().flex_1().min_w_0().justify_center().children(path_bar));
+            .child(h_flex().flex_1().min_w_0().justify_center().children(path_bar)));
 
         let chat_font = crate::fonts::chat_family(&self.cfg.app.chat_font, cx);
         // The list is a view the window keeps between frames
@@ -17835,6 +18064,7 @@ impl Workbench {
         self.layout_seen(&key_of(&r), cx);
         let cli_live = self.cli_anim.filter(|(_, at, _)| at.elapsed() < crate::term_panel::CLI_ANIM);
         let list_view = if other || arriving.is_some() || cli_live.is_some() { conversation.into_any_element() } else { AnyView::from(conversation).cached(StyleRefinement::default().size_full()).into_any_element() };
+        let home = self.folder_home_up();
         let transcript = div()
             .flex_1()
             .min_h_0()
@@ -18059,7 +18289,7 @@ impl Workbench {
             // The find bar opens down from the strip, what is under it
             // moving with it.
             .when(self.find_open, |d| d.child(div().w_full().flex_shrink_0().overflow_hidden().child(self.render_find_bar(cx)).with_animation("find-bar-in", Animation::new(MENU_IN).with_easing(ease_out_quint()), |d, t| if t >= 1. { d } else { d.max_h(px(FIND_BAR_MOST * t)).opacity(t) })))
-            .child(transcript)
+            .child(if home { self.render_folder_home(cx) } else { transcript.into_any_element() })
             // The tray and each card bring their own air, which moves
             // with them as they come and go, so the column has no gap.
             .child(
@@ -18115,7 +18345,8 @@ impl Workbench {
         // (below), the CLI's standing to its right: the outline goes with it.
         let shuffle = crate::term_panel::CLI_SHUFFLE;
         let rendered_at = if cli_live.is_some() { (-shuffle * cli_k, 0.) } else { (0., 0.) };
-        let margins = self.render_margins(pane_w, f32::from(pane.size.height), cli_k, rendered_at, window, cx);
+        // The home's rows run to the column's edges, and it has no other layout.
+        let margins = if home { Vec::new() } else { self.render_margins(pane_w, f32::from(pane.size.height), cli_k, rendered_at, window, cx) };
         let content: AnyElement = match cli_live {
             Some((to_cli, at, _)) => {
                 window.request_animation_frame();
@@ -18152,7 +18383,7 @@ impl Workbench {
             .flex_1()
             .min_w_0()
             .h_full()
-            .child(path_line)
+            .children(path_line)
             .child({
                 // The pane measured as it is laid out, for its margins.
                 let bounds = self.conv_bounds.clone();
@@ -21303,7 +21534,7 @@ impl Workbench {
                                         .gap(px(8.))
                                         .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(s.title.clone()))
                                         .when(s.archived, |d| d.child(badge(t("archived"), theme.muted, theme.muted_foreground)))
-                                        .child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(format!("{} · {}", s.project, count(s.hits, "{n} hit", "{n} hits")))),
+                                        .child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(format!("{} · {}", self.label(&s.project), count(s.hits, "{n} hit", "{n} hits")))),
                                 )
                                 .children(s.matches.into_iter().take(3).map(|m| {
                                     let theme = cx.theme().clone();
@@ -22745,7 +22976,10 @@ impl PickRow {
 impl Render for Workbench {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.csd_room.set(crate::csd::room(window, cx));
-        crate::sys::fold_lights(window, self.strip_t(), f32::from(self.rail_mid()));
+        if !crate::beside::on() {
+            crate::sys::fold_lights(window, self.strip_t(), f32::from(self.rail_mid()));
+        }
+        self.beside_sync(window, cx);
         if self.worded != self.lang_serial {
             self.word_inputs(window, cx);
         }
@@ -22900,7 +23134,7 @@ impl Render for Workbench {
         }
         let theme = cx.theme().clone();
         // The native window's ground follows the frame (`sys::set_window_ground`).
-        if self.window_ground.get() != Some(theme.title_bar) {
+        if self.window_ground.get() != Some(theme.title_bar) && !crate::beside::on() {
             self.window_ground.set(Some(theme.title_bar));
             crate::sys::set_window_ground(window, theme.title_bar.into());
         }
@@ -22916,7 +23150,7 @@ impl Render for Workbench {
             window.resize(size(px(w), window.viewport_size().height));
         }
         // What the content has of the window: up to the frame at the right.
-        let vw = window.viewport_size().width - FRAME;
+        let vw = window.viewport_size().width - frame();
         // The side panels asked for that do not fit beside the
         // conversation with the sidebar away go, the lowest in their rank
         // first (`side_rank`): the panel at the left and the terminal
@@ -22943,8 +23177,10 @@ impl Render for Workbench {
         // the room of those put away for the window's width
         // (`side_away`), leave it no room.
         let held = if sides > px(0.) { self.side_away.iter().fold(px(0.), |a, s| a + s.least()) } else { px(0.) };
-        self.win_w = vw + FRAME;
-        self.narrow = vw < NARROW_W || (sides > px(0.) && vw < self.sidebar_w + crate::panels::CONVERSATION_MIN + sides + held);
+        self.win_w = vw + frame();
+        // A panel beside another app has its sidebar over the content at
+        // any width: the host has one of its own.
+        self.narrow = crate::beside::on() || vw < NARROW_W || (sides > px(0.) && vw < self.sidebar_w + crate::panels::CONVERSATION_MIN + sides + held);
         if !self.narrow {
             self.sidebar_peek = false;
         }
@@ -23142,7 +23378,7 @@ impl Render for Workbench {
             window.request_animation_frame();
         }
         // The content's right edge, and its width: the frame is not its.
-        self.view_w = window.viewport_size().width - FRAME;
+        self.view_w = window.viewport_size().width - frame();
         self.view_h = window.viewport_size().height;
         self.pane_w = self.view_w - self.content_left();
         if std::mem::take(&mut self.changes_fit_wanted) {
@@ -23351,7 +23587,7 @@ impl Render for Workbench {
                 // in gpui is a rectangle, and a panel's ground would
                 // stand square in a rounded corner.
                 .child(
-                    div().flex_1().min_w_0().h_full().pt(FRAME).pb(FRAME).pr(FRAME).pl(self.content_left() - (self.sidebar_w * side_t).round()).child(
+                    div().flex_1().min_w_0().h_full().pt(frame()).pb(frame()).pr(frame()).pl(self.content_left() - (self.sidebar_w * side_t).round()).child(
                         h_flex()
                             .relative()
                             .size_full()
@@ -23362,7 +23598,7 @@ impl Render for Workbench {
                                 Page::Session => this.child(self.render_detail(window, cx)),
                                 Page::Agents => this.child(self.render_agents(window, cx)),
                             })
-                            .child(card_corners(CARD_R, theme.title_bar)),
+                            .when(!crate::beside::on(), |d| d.child(card_corners(CARD_R, theme.title_bar))),
                     ),
                 ),
             )

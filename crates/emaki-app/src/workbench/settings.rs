@@ -189,6 +189,11 @@ impl Workbench {
     /// comes forward, or opens. It is opened once the update asking for
     /// it is over, since its first draw is the workbench's.
     pub(crate) fn open_settings(&mut self, section: Option<&'static str>, cx: &mut Context<Self>) {
+        // The settings are the person's Emaki's, and a panel beside
+        // another app follows them.
+        if crate::beside::on() {
+            return;
+        }
         if let Some(name) = section {
             self.settings_go(name, cx);
             if self.pick.as_ref().is_some_and(|p| p.in_settings) {
@@ -3434,8 +3439,13 @@ impl Workbench {
             .into_any_element();
         let raw = self.cfg.app.file_view == "raw";
         let view = div().w(CONTROL_W).child(self.segmented("file-view", vec![("rendered", t("Rendered").into(), None), ("raw", t("Raw").into(), None)], if raw { "raw" } else { "rendered" }, Rc::new(|this, key, _, cx| this.set_file_view(key == "raw", cx)), cx)).into_any_element();
+        let made = self.picker_places_made();
+        let pinned = crate::branches::small_pill("pinned-reset", "icons/rotate.svg", t("Reset"), Press::Quiet, !made, &theme)
+            .h(CONTROL_H)
+            .when(made, |d| d.on_click(cx.listener(|this, _, _, cx| this.picker_places_reset(cx))))
+            .into_any_element();
         vec![
-            group(None, None, vec![line(t("Open files as"), Some(div().child(t("For supported files.")).into_any_element()), view, &theme)], &theme),
+            group(None, None, vec![line(t("Open files as"), Some(div().child(t("For supported files.")).into_any_element()), view, &theme), line(t("Folders pinned in Open a Project"), None, pinned, &theme)], &theme),
             group(None, None, vec![line(t("Format on save"), Some(div().child(t("A file saved from its pane is put in its language's form.")).into_any_element()), format_on_save, &theme)], &theme),
             group(Some(t("Languages")), None, vec![lists], &theme),
         ]

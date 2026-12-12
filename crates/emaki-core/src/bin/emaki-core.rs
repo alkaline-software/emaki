@@ -146,7 +146,7 @@ fn main() {
             let idx = search::SearchIndex::open().expect("open search index");
             let res = idx.search(&q, 300, 4);
             for s in &res.sessions {
-                println!("{} {} [{}] {} hits: {}", s.agent, s.id, s.project, s.hits, s.title);
+                println!("{} {} [{}] {} hits: {}", s.agent, s.id, emaki_core::paths::name_of_slug(&s.project).unwrap_or_else(|| s.project.clone()), s.hits, s.title);
                 for m in &s.matches {
                     println!("    r{} {} {}", m.round, m.kind, m.snippet.replace('\x02', "[").replace('\x03', "]").replace('\n', " "));
                 }

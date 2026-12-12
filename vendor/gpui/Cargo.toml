@@ -6,7 +6,7 @@
 # and patches the git source with this path.
 [workspace]
 resolver = "2"
-members = ["crates/gpui"]
+members = ["crates/gpui", "crates/gpui_apple"]
 
 [workspace.package]
 publish = false

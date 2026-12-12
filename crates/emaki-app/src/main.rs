@@ -10,6 +10,7 @@ mod agents_page;
 mod ambient;
 mod sublime;
 mod assets;
+mod beside;
 mod branches;
 mod csd;
 mod fetch;
@@ -273,8 +274,15 @@ fn filled(b: Bounds<Pixels>, area: Bounds<Pixels>) -> Bounds<Pixels> {
     Bounds::from_corners(point(left, top), point(right, bottom))
 }
 
+/// The appearance asked for: the host's beside another app, else the
+/// settings'.
+fn appearance() -> String {
+    beside::look().unwrap_or_else(|| emaki_core::config::Config::load().app.appearance)
+}
+
 fn open_main_window(cx: &mut App) -> anyhow::Result<WindowHandle<Root>> {
-    let bounds = remembered_bounds(cx).unwrap_or_else(|| Bounds::centered(None, size(px(1180.), px(760.)), cx));
+    let beside = beside::on();
+    let bounds = remembered_bounds(cx).filter(|_| !beside).unwrap_or_else(|| Bounds::centered(None, size(px(if beside { 480. } else { 1180. }), px(760.)), cx));
     let titlebar = if cfg!(target_os = "macos") {
         TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(sys::LIGHTS_ROW.0), px(sys::LIGHTS_ROW.1))) }
     } else {
@@ -300,11 +308,10 @@ fn open_main_window(cx: &mut App) -> anyhow::Result<WindowHandle<Root>> {
             // a pinned appearance is re-asserted on every system change.
             window
                 .observe_window_appearance(|window, cx| {
-                    let appearance = emaki_core::config::Config::load().app.appearance;
-                    look::apply(&appearance, Some(window), cx);
+                    look::apply(&appearance(), Some(window), cx);
                 })
                 .detach();
-            look::apply(&emaki_core::config::Config::load().app.appearance, Some(window), cx);
+            look::apply(&appearance(), Some(window), cx);
             a11y::install_window_focus_forwarder(window);
             let workbench = cx.new(|cx| Workbench::new(window, cx));
             window.focus(&workbench.read(cx).focus_handle(cx), cx);
@@ -333,6 +340,10 @@ fn open_main_window(cx: &mut App) -> anyhow::Result<WindowHandle<Root>> {
 /// A click on the Dock icon, or a second launch: the main window opened
 /// again when it was closed, and brought forward.
 pub(crate) fn reopen(cx: &mut App) {
+    // A panel beside another app has no Dock icon to click.
+    if beside::on() {
+        return;
+    }
     let main = cx.try_global::<MainWorkbench>().map(|m| m.1);
     if !main.is_some_and(|h| cx.windows().contains(&h)) {
         if let Err(e) = open_main_window(cx) {
@@ -351,6 +362,11 @@ fn main() {
         velopack::VelopackApp::build().run();
         emaki_core::update::drop_nsis_install();
     }
+    // Started by another app to be its panel, it is its own app all the
+    // same, and one with no Dock icon.
+    if std::env::args_os().any(|a| a == "--beside") {
+        sys::beside::own();
+    }
     // Started from the Dock there is no shell above us, and the PATH is
     // the system's: the person's own is asked of their shell, before any
     // thread or child is started, so that everything Claude Code runs
@@ -360,7 +376,16 @@ fn main() {
             std::env::set_var("PATH", path);
         }
     }
-    let app = gpui_platform::application().with_assets(assets::Assets);
+    // Beside another app when one started it (`beside.rs`). A host that is
+    // gone by now leaves nothing to be.
+    let host = match beside::join() {
+        Ok(host) => host,
+        Err(e) => {
+            eprintln!("emaki: beside: {e}");
+            std::process::exit(1);
+        }
+    };
+    let app = if host.is_some() { beside::application() } else { gpui_platform::application() }.with_assets(assets::Assets);
     // A click on the Dock icon, or a second launch, after the window was
     // closed (⌘W on the last tab): open it again, or bring it forward.
     // The settings window alone is no main window.
@@ -371,7 +396,11 @@ fn main() {
         // The toolkit's own hover labels (the editor's find) draw their
         // keys as every label here does.
         gpui_component::tooltip::set_label(|text, window, cx| workbench::tip(text, window, cx));
-        sys::install_dock_icon();
+        if host.is_some() {
+            sys::beside::no_dock();
+        } else {
+            sys::install_dock_icon();
+        }
         // The palette (cream and charcoal, one config per appearance) with
         // the accent from config painted in, then the appearance it asks for.
         let cfg = emaki_core::config::Config::load();
@@ -395,7 +424,7 @@ fn main() {
         fonts::install(&app_cfg.chat_font, &app_cfg.cjk_font, fonts::Custom::of(&app_cfg, &cfg.terminal), cx);
         look::install(&app_cfg.accent, &cfg.terminal.font, cx);
         look::install_languages();
-        look::apply(&app_cfg.appearance, None, cx);
+        look::apply(&appearance(), None, cx);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
         // Close Window and ⌘W that no view heard: the focus is on nothing
@@ -421,6 +450,9 @@ fn main() {
             eprintln!("emaki: could not open a window: {e}");
             std::process::exit(1);
         }
-        cx.activate(true);
+        match host {
+            Some(words) => beside::follow(words, cx),
+            None => cx.activate(true),
+        }
     });
 }

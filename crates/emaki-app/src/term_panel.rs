@@ -870,6 +870,12 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The shell terminal's button beside a conversation: none in a panel
+    /// beside another app too narrow for both (`beside.rs`).
+    pub(crate) fn term_shell_button_here(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        (!crate::beside::on() || self.term_on() || self.view_w >= crate::panels::CONVERSATION_MIN + TERM_MIN).then(|| self.term_shell_button(cx))
+    }
+
     /// The shell terminal's button at the top strip's right end, as the
     /// files panel's is at its left: its icon alone, with the accent's
     /// line under it while the panel shows. Inside an agent on the agents
@@ -1263,8 +1269,8 @@ impl Workbench {
                 .group("term-grip")
                 .absolute()
                 .top(crate::workbench::TITLEBAR_H)
-                .bottom(crate::workbench::FRAME)
-                .map(|d| if self.files_right() { d.left(self.content_left() + self.term_panel_w() - TERM_GRIP / 2.) } else { d.right(crate::workbench::FRAME + self.term_panel_w() - TERM_GRIP / 2.) })
+                .bottom(crate::workbench::frame())
+                .map(|d| if self.files_right() { d.left(self.content_left() + self.term_panel_w() - TERM_GRIP / 2.) } else { d.right(crate::workbench::frame() + self.term_panel_w() - TERM_GRIP / 2.) })
                 .w(TERM_GRIP)
                 .occlude()
                 .cursor(CursorStyle::ResizeLeftRight)

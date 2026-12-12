@@ -5879,6 +5879,9 @@ fn projects_of_one_name_are_told_apart_by_their_folders() {
     assert_eq!(distinct_names(&[inner, outer]), ["surveydown/surveydown", "surveydown"]);
     // Two that each hold one of their own.
     assert_eq!(distinct_names(&["/x/apple", "/y/apple", "/x/apple/apple", "/y/apple/apple"]), ["x/apple", "y/apple", "x/apple/apple", "y/apple/apple"]);
+    // By their own names, two that differ in case alone being one name.
+    assert_eq!(distinct_names(&["/a/日常", "/b/日常"]), ["a/日常", "b/日常"]);
+    assert_eq!(distinct_names(&["/Documents/Website", "/me/website"]), ["Documents/Website", "me/website"]);
     // A remote's folder by its path there.
     assert_eq!(distinct_names(&["ssh://mini/fruit/apple", "ssh://mini/fav/apple"]), ["fruit/apple", "fav/apple"]);
 }

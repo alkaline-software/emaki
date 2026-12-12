@@ -2510,9 +2510,10 @@ impl Workbench {
     }
 
     /// Whether the outline is drawn on a conversation: asked for, and
-    /// the layout the rendered one, whose rounds it is a list of.
+    /// the layout the rendered one, whose rounds it is a list of. A panel
+    /// beside another app has none.
     pub(crate) fn outline_drawn(&self) -> bool {
-        self.outline_on && !self.cli_shown()
+        self.outline_on && !self.cli_shown() && !crate::beside::on()
     }
 
     /// A panel's button or key was pressed: the files panel's, or the
@@ -2603,7 +2604,7 @@ impl Workbench {
     /// window's width, so they come back when it is wide enough again
     /// (`side_away`).
     pub(crate) fn fit_sides(&mut self, held: bool, cx: &mut Context<Self>) {
-        for side in self.sides_fit(self.view_w - crate::workbench::FRAME).0 {
+        for side in self.sides_fit(self.view_w - crate::workbench::frame()).0 {
             match side {
                 Side::Left => self.panel_go(false, cx),
                 Side::Outline => self.outline_show(false, cx),
@@ -2676,7 +2677,7 @@ impl Workbench {
 
     /// The outline comes or goes, and the change is drawn.
     pub(crate) fn outline_show(&mut self, to: bool, cx: &mut Context<Self>) {
-        if self.outline_on == to {
+        if self.outline_on == to || crate::beside::on() {
             return;
         }
         self.side_away.retain(|s| *s != Side::Outline);
@@ -2706,6 +2707,11 @@ impl Workbench {
     /// alone, with the accent's line under it while the panel shows, as
     /// the shell terminal's is at the right end.
     pub(crate) fn panel_buttons(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        // A panel beside another app with no room for the files has no
+        // button for them.
+        if crate::beside::on() && self.view_w < CONVERSATION_MIN + PANEL_MIN {
+            return Vec::new();
+        }
         let on = self.files_on;
         let (was, serial) = self.panel_anim.map(|(from, _, at, n)| (crate::workbench::pressed_from(from, on, at), n + 1)).unwrap_or((on, 0));
         vec![self.toggle_button("panel-files", "icons/tree-view.svg", &crate::shortcuts::keyed(t("Files (⌘⇧F)"), "files"), (was, on, serial), Rc::new(|this, _, cx| this.toggle_panel(true, cx)), cx)]
@@ -2718,7 +2724,7 @@ impl Workbench {
                 let p = ease_out_quint()(at.elapsed().as_secs_f32() / crate::workbench::PANEL_ANIM.as_secs_f32());
                 if to { p } else { 1. - p }
             }
-            _ if self.outline_on => 1.,
+            _ if self.outline_on && !crate::beside::on() => 1.,
             _ => 0.,
         }
     }
@@ -2958,7 +2964,7 @@ impl Workbench {
         let icon = |icon: Icon, dx: f32, dy: f32, o: f32| div().absolute().left(px((KNOB - 2. - 14.) / 2. + dx)).top(px((KNOB - 2. - 14.) / 2. + dy)).opacity(o).child(icon.with_size(px(14.))).into_any_element();
 
         // The outline's, at the drawer's outer edge as it slides.
-        if shown > 0. {
+        if shown > 0. && !crate::beside::on() {
             let icons = vec![
                 icon(Icon::default().path("icons/list-bullets.svg"), if mirrored { 6. } else { -6. } * out, 0., 1. - out),
                 icon(Icon::new(if mirrored { IconName::ChevronLeft } else { IconName::ChevronRight }), if mirrored { -6. } else { 6. } * (1. - out), 0., out),
@@ -3045,7 +3051,7 @@ impl Workbench {
     /// when the files panel stands at the right. Its own inverse, so a
     /// pointer's place is read back the same way.
     pub(crate) fn row_x(&self, x: Pixels) -> Pixels {
-        if self.files_right() { self.content_left() + self.view_w - crate::workbench::FRAME - x } else { x }
+        if self.files_right() { self.content_left() + self.view_w - crate::workbench::frame() - x } else { x }
     }
 
     /// The widest the panel may be dragged: the conversation keeps
@@ -3271,7 +3277,7 @@ impl Workbench {
                 .group("file-grip")
                 .absolute()
                 .top(crate::workbench::TITLEBAR_H)
-                .bottom(crate::workbench::FRAME)
+                .bottom(crate::workbench::frame())
                 .left(self.grip_left(x))
                 .w(PANEL_GRIP)
                 .occlude()
@@ -3441,7 +3447,7 @@ impl Workbench {
             .group(id)
             .absolute()
             .top(top)
-            .bottom(crate::workbench::FRAME)
+            .bottom(crate::workbench::frame())
             .left(self.grip_left(x))
             .w(PANEL_GRIP)
             .occlude()
@@ -3689,6 +3695,15 @@ impl Workbench {
     /// comes in motion when there was none; another file takes the place
     /// of the one showing.
     pub(crate) fn file_preview(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
+        // Beside another app, a file of its folder is its to show; any
+        // other is the system's where the panel has no room for a pane.
+        if crate::beside::open(path) {
+            return;
+        }
+        if crate::beside::on() && self.view_w < CONVERSATION_MIN + FILE_MIN {
+            crate::sys::open_path(path);
+            return;
+        }
         // Of a folder of checkouts, the one the file is in is the one in use.
         self.use_repo_of(path);
         // A file opened has the keyboard (`file_focus_due`), so ⌘F finds
@@ -4995,6 +5010,11 @@ impl Workbench {
 
     /// Close the window, once no file has changes not saved.
     pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Beside another app the window stays, and the host puts it away.
+        if crate::beside::on() {
+            crate::beside::say(crate::beside::Say::Away(true));
+            return;
+        }
         if self.file_guard(FileThen::CloseWindow, cx) {
             self.keep_composers(cx);
             self.close_settings(cx);

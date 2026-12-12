@@ -188,6 +188,9 @@ pub(crate) struct Picker {
     name_now: f32,
     /// A row took this press, so the list's own lets the chosen be.
     row_pressed: bool,
+    /// iCloud Drive, where this computer has it, looked for as the panel
+    /// opens.
+    cloud: Option<String>,
     /// Places as the person made them, a computer's under its id ("" for
     /// this one); those coming, going (computer, path, where it stood)
     /// and moving to another place in the list (by how many rows).
@@ -344,14 +347,43 @@ fn open_picker_window(workbench: WeakEntity<Workbench>, title: SharedString, cx:
 }
 
 /// A folder in another, as the computer writes it.
+/// One that is whole as it is, an app's in iCloud Drive (`read_folder`),
+/// is itself.
 fn join(path: &str, name: &str) -> String {
-    if path.ends_with('/') || path.ends_with('\\') {
+    if crate::sys::cloud::is_app(name) {
+        name.to_string()
+    } else if path.ends_with('/') || path.ends_with('\\') {
         format!("{path}{name}")
     } else if cfg!(windows) && !path.starts_with('/') {
         format!("{path}\\{name}")
     } else {
         format!("{path}/{name}")
     }
+}
+
+/// The folder a folder is in. What an app has in iCloud Drive is in
+/// iCloud Drive, which is in nothing, as the Finder has them.
+fn parent_of(path: &str) -> Option<String> {
+    if crate::sys::cloud::is_drive(path) {
+        return None;
+    }
+    if crate::sys::cloud::is_app(path) {
+        return crate::sys::cloud::drive();
+    }
+    emaki_core::browse::parent(path)
+}
+
+/// A folder read, iCloud Drive with what the apps have in it beside the
+/// person's own: each an entry named by its whole path, in its name's
+/// place among the folders.
+fn read_folder(place: Option<&str>, path: &str) -> Result<Listing, String> {
+    let mut l = emaki_core::browse::list(place, path)?;
+    if place.is_none() && crate::sys::cloud::is_drive(&l.path) {
+        let modified = |at: &str| std::fs::metadata(at).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64);
+        l.entries.extend(crate::sys::cloud::apps().into_iter().map(|at| Entry { modified: modified(&at), name: at, dir: true, size: None }));
+        l.entries.sort_by_cached_key(|e| (!e.dir, emaki_core::browse::natural_key(&step_name(&e.name))));
+    }
+    Ok(l)
 }
 
 /// What the list shows: what the files panel shows (`browse::left_out`),
@@ -375,11 +407,25 @@ fn in_order(mut l: Listing, purpose: Purpose) -> Listing {
     l
 }
 
+/// These less what is an app's own folder in iCloud Drive, which is not
+/// the person's to move, copy or throw away: everything the app keeps is
+/// in it.
+fn not_an_apps(paths: Vec<String>) -> Vec<String> {
+    paths.into_iter().filter(|p| !crate::sys::cloud::is_app(p)).collect()
+}
+
 /// How many of the longest names `picker_name_fit` shapes.
 const FIT_SHAPED: usize = 64;
 
-/// The last step of a path, the path itself at the top.
+/// The last step of a path, the path itself at the top; iCloud Drive by
+/// its name, and an app's folder in it by the app's.
 fn step_name(path: &str) -> String {
+    if crate::sys::cloud::is_drive(path) {
+        return t("iCloud Drive").to_string();
+    }
+    if let Some(app) = crate::sys::cloud::app_title(path) {
+        return app;
+    }
     std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string())
 }
 
@@ -388,7 +434,7 @@ fn step_name(path: &str) -> String {
 /// manager names it in theirs; any other by its name.
 fn folder_title(path: &str, home: Option<&str>) -> String {
     let name = step_name(path);
-    if home.is_some_and(|h| emaki_core::browse::parent(path).as_deref() == Some(h)) {
+    if home.is_some_and(|h| parent_of(path).as_deref() == Some(h)) {
         if let Some(own) = OWN_FOLDERS.iter().find(|k| **k == name) {
             return t(own).to_string();
         }
@@ -401,7 +447,10 @@ fn place_icon(path: &str, home: Option<&str>) -> &'static str {
     if home == Some(path) {
         return "icons/house.svg";
     }
-    match (home.is_some_and(|h| emaki_core::browse::parent(path).as_deref() == Some(h)), step_name(path).as_str()) {
+    if crate::sys::cloud::is_drive(path) {
+        return "icons/cloud.svg";
+    }
+    match (home.is_some_and(|h| parent_of(path).as_deref() == Some(h)), step_name(path).as_str()) {
         (true, "Desktop") => "icons/device-desktop.svg",
         (true, "Documents") => "icons/file-text.svg",
         (true, "Downloads") => "icons/download.svg",
@@ -414,6 +463,10 @@ impl Workbench {
     /// folder chosen opens as its plus opens a folder (`pending_new_in`,
     /// at the main window's next draw).
     pub(crate) fn picker_open(&mut self, cx: &mut Context<Self>) {
+        // A panel beside another app has its project.
+        if crate::beside::on() {
+            return;
+        }
         let place = self.side_place_now(&self.side_places());
         self.panel_open(Purpose::Project, place, cx);
     }
@@ -423,6 +476,7 @@ impl Workbench {
     /// in, else the computer's home.
     pub(crate) fn panel_open(&mut self, purpose: Purpose, place: Option<String>, cx: &mut Context<Self>) {
         let place = place.filter(|_| purpose.remote_ok());
+        self.picker.cloud = crate::sys::cloud::drive();
         let retitle = self.picker.purpose != purpose;
         if self.picker.window.is_none() || retitle || self.picker.place != place {
             self.picker.purpose = purpose;
@@ -510,7 +564,7 @@ impl Workbench {
         let (serial, purpose) = (p.serial, p.purpose);
         let task = cx.background_spawn({
             let place = place.clone();
-            async move { emaki_core::browse::list(place.as_deref(), &path) }
+            async move { read_folder(place.as_deref(), &path) }
         });
         cx.spawn(async move |this, cx| {
             let got = task.await;
@@ -556,7 +610,7 @@ impl Workbench {
         let q = self.picker.search.as_ref().map(|s| s.read(cx).value().trim().to_lowercase()).unwrap_or_default();
         let mut out = Vec::new();
         if !q.is_empty() {
-            out.extend(listing.entries.iter().filter(|e| shown(e, self.picker.hide) && e.name.to_lowercase().contains(&q)).map(|e| Row { path: join(&listing.path, &e.name), entry: e.clone(), depth: 0 }));
+            out.extend(listing.entries.iter().filter(|e| shown(e, self.picker.hide) && step_name(&e.name).to_lowercase().contains(&q)).map(|e| Row { path: join(&listing.path, &e.name), entry: e.clone(), depth: 0 }));
             return out;
         }
         self.rows_into(&listing.path, &listing.entries, 0, &mut out);
@@ -602,7 +656,7 @@ impl Workbench {
         }
         p.kids.insert(path.to_string(), Read::Asking);
         let (place, serial, at) = (p.place.clone(), p.serial, path.to_string());
-        let task = cx.background_spawn(async move { emaki_core::browse::list(place.as_deref(), &at) });
+        let task = cx.background_spawn(async move { read_folder(place.as_deref(), &at) });
         let at = path.to_string();
         cx.spawn(async move |this, cx| {
             let got = task.await;
@@ -646,7 +700,7 @@ impl Workbench {
     }
 
     fn picker_up(&mut self, cx: &mut Context<Self>) {
-        if let Some(up) = emaki_core::browse::parent(&self.picker.path) {
+        if let Some(up) = parent_of(&self.picker.path) {
             self.picker.choose_after = Some(self.picker.path.clone());
             self.picker_go(self.picker.place.clone(), up, true, cx);
         }
@@ -754,7 +808,7 @@ impl Workbench {
         match purpose {
             Purpose::Project => {
                 let path = chosen.first().map(|r| r.path.clone()).unwrap_or_else(|| self.picker.path.clone());
-                self.picker.last.insert((purpose, place.clone()), emaki_core::browse::parent(&path).filter(|_| !chosen.is_empty()).unwrap_or_else(|| path.clone()));
+                self.picker.last.insert((purpose, place.clone()), parent_of(&path).filter(|_| !chosen.is_empty()).unwrap_or_else(|| path.clone()));
                 self.pending_new_in = Some(match &place {
                     Some(id) => emaki_core::remote::folder(id, &path),
                     None => path,
@@ -879,7 +933,7 @@ impl Workbench {
         p.reload_serial += 1;
         let (serial, again, place) = (p.serial, p.reload_serial, p.place.clone());
         let dirs: Vec<String> = std::iter::once(p.path.clone()).chain(p.open.iter().cloned()).collect();
-        let task = cx.background_spawn(async move { dirs.into_iter().map(|d| { let got = emaki_core::browse::list(place.as_deref(), &d); (d, got) }).collect::<Vec<_>>() });
+        let task = cx.background_spawn(async move { dirs.into_iter().map(|d| { let got = read_folder(place.as_deref(), &d); (d, got) }).collect::<Vec<_>>() });
         cx.spawn(async move |this, cx| {
             let got = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -907,9 +961,9 @@ impl Workbench {
                     p.rows_coming.insert(r.path.clone(), now);
                 }
                 for (ix, r) in before.iter().enumerate().filter(|(_, r)| !after.iter().any(|a| a.path == r.path)) {
-                    let dir = emaki_core::browse::parent(&r.path).unwrap_or_default();
+                    let dir = parent_of(&r.path).unwrap_or_default();
                     // Its place among its own folder's rows.
-                    let at = before[..ix].iter().filter(|b| b.depth == r.depth && emaki_core::browse::parent(&b.path).as_deref() == Some(dir.as_str())).count();
+                    let at = before[..ix].iter().filter(|b| b.depth == r.depth && parent_of(&b.path).as_deref() == Some(dir.as_str())).count();
                     p.rows_gone.push((dir, at, r.clone(), now));
                 }
                 p.chosen.retain(|c| after.iter().any(|a| a.path == *c));
@@ -932,6 +986,7 @@ impl Workbench {
     /// exactly, and reach the system's trash once it no longer can. One
     /// that cannot be held goes to the trash at once.
     fn picker_trash(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        let paths = not_an_apps(paths);
         if !self.picker_local() || paths.is_empty() {
             return;
         }
@@ -976,7 +1031,8 @@ impl Workbench {
             return;
         }
         let to_dir = PathBuf::from(&dir);
-        if !to_dir.is_dir() {
+        let paths = not_an_apps(paths);
+        if !to_dir.is_dir() || paths.is_empty() {
             return;
         }
         let (mut moves, mut made, mut refused) = (Vec::new(), Vec::new(), None);
@@ -1053,6 +1109,7 @@ impl Workbench {
 
     /// ⌘D: a copy of each beside it, under a free name.
     fn picker_duplicate(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        let paths = not_an_apps(paths);
         if !self.picker_local() || paths.is_empty() {
             return;
         }
@@ -1082,7 +1139,7 @@ impl Workbench {
     /// extension chosen, as a file manager has it; ↩ keeps it, Escape
     /// lets it be.
     fn picker_rename_start(&mut self, path: String, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.picker_local() {
+        if !self.picker_local() || crate::sys::cloud::is_app(&path) {
             return;
         }
         let name = step_name(&path);
@@ -1255,6 +1312,9 @@ impl Workbench {
             if let [one] = picked.as_slice() {
                 out.push(Some(("icons/folder-open.svg", t(crate::sys::REVEAL_LABEL).into(), PanelDo::Reveal(one.path.clone()), false)));
             }
+            if targets.iter().any(|p| crate::sys::cloud::is_app(p)) {
+                return out;
+            }
             out.push(None);
             if let [one] = picked.as_slice() {
                 out.push(Some(("icons/pencil-simple.svg", t("Rename").into(), PanelDo::Rename(one.path.clone()), false)));
@@ -1418,7 +1478,7 @@ impl Workbench {
                         self.picker_twist(&r.path, cx);
                     } else if k.key == "left" && r.depth > 0 {
                         // To the folder it is in.
-                        if let Some(up) = emaki_core::browse::parent(&r.path).and_then(|u| rows.iter().find(|x| x.path == u).cloned()) {
+                        if let Some(up) = parent_of(&r.path).and_then(|u| rows.iter().find(|x| x.path == u).cloned()) {
                             one(&mut self.picker, &up);
                             self.picker_reveal(&up.path, cx);
                         }
@@ -1454,7 +1514,7 @@ impl Workbench {
                     self.picker.typed.0.push_str(&c.to_lowercase());
                     self.picker.typed.1 = Some(Instant::now());
                     let typed = self.picker.typed.0.clone();
-                    if let Some(r) = rows.iter().find(|r| r.entry.name.to_lowercase().starts_with(&typed)).cloned() {
+                    if let Some(r) = rows.iter().find(|r| step_name(&r.entry.name).to_lowercase().starts_with(&typed)).cloned() {
                         one(&mut self.picker, &r);
                         self.picker_reveal(&r.path, cx);
                     }
@@ -1597,20 +1657,32 @@ impl Workbench {
     }
 
     /// The places of the computer showing: as the person made them, else
-    /// its home, then its Desktop, Documents and Downloads where it has
-    /// them.
+    /// as they are to begin with.
     fn picker_places(&self) -> Vec<String> {
-        if let Some(list) = self.picker.places.get(self.picker.place.as_deref().unwrap_or("")) {
-            return list.clone();
-        }
-        let Some((home, names)) = self.picker.homes.get(&self.picker.place) else { return Vec::new() };
-        let mut out = vec![home.clone()];
-        for n in ["Desktop", "Documents", "Downloads"] {
-            if names.iter().any(|x| x == n) {
-                out.push(join(home, n));
-            }
-        }
-        out
+        self.picker.places.get(self.picker.place.as_deref().unwrap_or("")).cloned().unwrap_or_else(|| self.picker_places_own())
+    }
+
+    /// The places a computer begins with: its home, the Documents in it,
+    /// and on a Mac its iCloud Drive, which is nowhere a person would
+    /// look for it on the disk.
+    fn picker_places_own(&self) -> Vec<String> {
+        let p = &self.picker;
+        let Some((home, names)) = p.homes.get(&p.place) else { return Vec::new() };
+        let documents = names.iter().any(|n| n == "Documents").then(|| join(home, "Documents"));
+        std::iter::once(home.clone()).chain(documents).chain(p.cloud.clone().filter(|_| p.place.is_none())).collect()
+    }
+
+    /// Whether the person has made any computer's places their own.
+    pub(super) fn picker_places_made(&self) -> bool {
+        !self.picker.places.is_empty()
+    }
+
+    /// Every computer's places as they are to begin with (Settings,
+    /// Files).
+    pub(super) fn picker_places_reset(&mut self, cx: &mut Context<Self>) {
+        let old = self.picker_places();
+        self.picker.places.clear();
+        self.picker_places_moved(old, cx);
     }
 
     /// Places as they are to be, kept, each change in motion: one that
@@ -1621,6 +1693,20 @@ impl Workbench {
         if old == list {
             return;
         }
+        let key = self.picker.place.clone().unwrap_or_default();
+        // Back as they began, they are the computer's again.
+        if list == self.picker_places_own() {
+            self.picker.places.remove(&key);
+        } else {
+            self.picker.places.insert(key, list);
+        }
+        self.picker_places_moved(old, cx);
+    }
+
+    /// The places of the computer showing go from what they were to what
+    /// they are, in motion, and are kept.
+    fn picker_places_moved(&mut self, old: Vec<String>, cx: &mut Context<Self>) {
+        let list = self.picker_places();
         let key = self.picker.place.clone().unwrap_or_default();
         let now = Instant::now();
         let p = &mut self.picker;
@@ -1640,7 +1726,6 @@ impl Workbench {
                 }
             }
         }
-        p.places.insert(key, list);
         self.save_ui(true);
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(FOLD_ANIM + Duration::from_millis(20)).await;
@@ -2136,7 +2221,7 @@ impl Workbench {
         let mut steps: Vec<String> = Vec::new();
         let mut at = Some(p.path.clone()).filter(|s| !s.is_empty());
         while let Some(path) = at {
-            at = emaki_core::browse::parent(&path);
+            at = parent_of(&path);
             steps.push(path);
         }
         let item = |id: SharedString, icon: AnyElement, name: String, on: bool| {
@@ -2529,7 +2614,7 @@ impl Workbench {
                     .items_center()
                     .pl(px(STEP * r.depth as f32))
                     .child(twist)
-                    .child(img(crate::file_icons::path(&r.entry.name, r.entry.dir, open, dark)).size(px(ICON_W)).flex_shrink_0())
+                    .child(img(crate::file_icons::path(&step_name(&r.entry.name), r.entry.dir, open, dark)).size(px(ICON_W)).flex_shrink_0())
                     .child(div().w(px(ICON_GAP)).flex_shrink_0())
                     .child(name),
             )

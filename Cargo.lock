@@ -4083,15 +4083,18 @@ dependencies = [
  "gpui-base",
  "gpui-component",
  "gpui-component-assets",
+ "gpui_apple",
  "gpui_platform",
  "hayro 0.8.0",
  "http_client",
  "image",
  "markdown",
+ "metal 0.33.0",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "opener",
+ "parking_lot",
  "pulldown-cmark",
  "raw-window-handle",
  "regex",
@@ -5811,7 +5814,6 @@ dependencies = [
 [[package]]
 name = "gpui_apple"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed#ce48461eaadd16c65c31f835511ab96bd3b6e746"
 dependencies = [
  "anyhow",
  "block",

@@ -15,6 +15,13 @@ Each is marked `(Emaki addition.)` in the source, so a diff against the upstream
 3. `crates/gpui/src/elements/image_cache.rs`, `ImageCacheElement::prepaint`: the cache is on the stack for the children's prepaint, as it is for their layout and paint. An element that lays out what it holds as it is placed (the toolkit's markdown view measures its pictures there) found no cache and read each picture through the app's asset cache, decoded whole and kept until the app quits, and with a cache that hands out another picture at paint (a moving one's next frame) the frame laid out was not the one painted.
 4. `crates/gpui/src/elements/img.rs`, `Img::paint`: the frame painted is one the picture painted has. The picture is asked for again to paint and may not be the one laid out; a frame index past its last aborted the app in `paint_image`.
 
+### `crates/gpui_apple`
+
+gpui's Metal renderer for a Mac, from the same revision, carried beside gpui because its build reads gpui's source in the folder next to it. Each change is marked `(Emaki addition.)`.
+
+1. `src/metal_renderer.rs`, `new_offscreen`, `surface_texture` and `render_to_texture`: a renderer with no layer, and a scene drawn into a texture of an IOSurface with word given once the graphics processor is done. A panel beside another app is drawn so (`docs/beside.md`). Upstream's own offscreen renderer is for tests and reads the pixels back.
+2. `src/gpui_apple.rs`: two lints allowed that zed's workspace sets.
+
 ## When this copy can go
 
-Upstream's wrapper on `main` was rewritten on UAX #14 boundaries (`unicode_segmentation`, October 2026). The second change has no upstream counterpart and has to be carried over to a new copy, and so do the third and fourth unless upstream has made them. When the pin moves to a revision with that wrapper and the grid is no longer wanted, delete `vendor/gpui`, the `[patch."https://github.com/zed-industries/zed"]` section of the root Cargo.toml, and the note in docs/platform.md.
+Upstream's wrapper on `main` was rewritten on UAX #14 boundaries (`unicode_segmentation`, October 2026). The second change has no upstream counterpart and has to be carried over to a new copy, and so do the third and fourth unless upstream has made them. When the pin moves to a revision with that wrapper and the grid is no longer wanted, delete `vendor/gpui` (less `crates/gpui_apple`, which the panel needs), the `[patch."https://github.com/zed-industries/zed"]` section of the root Cargo.toml, and the note in docs/platform.md.

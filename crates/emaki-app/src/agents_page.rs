@@ -119,6 +119,9 @@ pub fn agent_mark(a: &Agent, size: Pixels, color: Hsla, theme: &gpui_component::
 impl Workbench {
     /// The agents page: the cards, or inside one agent.
     pub(crate) fn show_agents(&mut self, agent: Option<&'static str>, cx: &mut Context<Self>) {
+        if crate::beside::on() {
+            return;
+        }
         if self.agent_open != agent || self.page != Page::Agents {
             self.agents_page_scroll.set_offset(point(px(0.), px(0.)));
         }

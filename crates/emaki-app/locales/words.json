@@ -10573,5 +10573,41 @@
     "fr": "{agent} s’est arrêté : {why}",
     "de": "{agent} wurde beendet: {why}",
     "es": "{agent} se cerró: {why}"
+  },
+  "New Session (⌘T)": {
+    "zh-Hans": "新会话 (⌘T)",
+    "zh-Hant": "新工作階段 (⌘T)",
+    "ja": "新規セッション (⌘T)",
+    "ko": "새로운 세션 (⌘T)",
+    "fr": "Nouvelle session (⌘T)",
+    "de": "Neue Sitzung (⌘T)",
+    "es": "Nueva sesión (⌘T)"
+  },
+  "iCloud Drive": {
+    "zh-Hans": "iCloud 云盘",
+    "zh-Hant": "iCloud 雲碟",
+    "ja": "iCloud Drive",
+    "ko": "iCloud Drive",
+    "fr": "iCloud Drive",
+    "de": "iCloud Drive",
+    "es": "iCloud Drive"
+  },
+  "Reset": {
+    "zh-Hans": "重置",
+    "zh-Hant": "重設",
+    "ja": "リセット",
+    "ko": "재설정",
+    "fr": "Réinitialiser",
+    "de": "Zurücksetzen",
+    "es": "Restablecer"
+  },
+  "Folders pinned in Open a Project": {
+    "zh-Hans": "“打开项目”中置顶的文件夹",
+    "zh-Hant": "「開啟專案」中釘選的資料夾",
+    "ja": "「プロジェクトを開く」でピン留めしたフォルダ",
+    "ko": "‘프로젝트 열기’에 고정된 폴더",
+    "fr": "Dossiers épinglés dans Ouvrir un projet",
+    "de": "Angeheftete Ordner in „Projekt öffnen“",
+    "es": "Carpetas fijadas en Abrir un proyecto"
   }
 }

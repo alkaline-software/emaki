@@ -29,6 +29,8 @@ Each is here because breaking it lost data or brought back a fixed bug. Why, and
 - Nothing writes to a transcript, and nothing enters a session's context. (`docs/channels.md`)
 - Copy first: `archive::sweep` before anything renders. (`docs/transcript-format.md`)
 - No hooks, ever. (`docs/core.md`)
+- A project is shown by its folder's name, through `Workbench::label`; its key never reaches the screen. (`docs/window.md`)
+- A word of the panel's protocol is never renamed, changed or required: apps that host it stay as they are. (`docs/beside.md`)
 - One writer per transcript: never a second Claude Code on a running turn. (`docs/channels.md`)
 - Nothing is typed in, sent to or ended in a terminal of the person's, and no terminal app is asked anything. (`docs/channels.md`)
 - Never `--bare` on a `claude` child; strip every `CLAUDE*` variable but `CLAUDE_CONFIG_DIR`. (`docs/channels.md`)
@@ -70,6 +72,7 @@ Open the doc for a file before changing that file. This is not optional for a sm
 | The sidebar, sessions page, tabs, menus, rename, `route_scroll`, the top strip in `workbench.rs`; `workbench/picker.rs`; `main.rs`; `ui_state.rs`; `format.rs`; `i18n.rs`, `locales/words.json`, any word the window shows | `docs/window.md` |
 | Anything a person sees, new or changed: a control, a color, a layout; `workbench/settings.rs`; `look::ACCENTS`; `scripts/icon/`; the README's picture, `scripts/readme/` | `docs/design.md`, then the doc of the part it is in (the settings window: `docs/window.md`) |
 | `look.rs`, `fonts.rs`, `assets.rs`, `assets/`, `themes/`, the avatar; `scripts/home-scroll.py` | `docs/look.md` |
+| `emaki-app/src/beside.rs`, `beside/`, `sys::beside`, `vendor/gpui/crates/gpui_apple`, `beside::on()` anywhere, a new way between projects: the panel in another app's window, its protocol | `docs/beside.md` |
 | `emaki-core/src/agents.rs`; `emaki-app/src/agents_page.rs`; the Agents entry in the sidebar | `docs/agents.md` |
 | `emaki-core/src/build.rs`, `transcript.rs`, `archive.rs`, `model.rs`; anything that reads a Claude Code row or its registry | `docs/transcript-format.md` |
 | Bringing in a new agent: a variant of `AgentId`, an adapter, a driver | `docs/new-agent.md`, then the docs it names |

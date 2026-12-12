@@ -146,6 +146,91 @@ pub const REVEAL_SESSION_LABEL: &str = if cfg!(target_os = "macos") {
 /// What moving a file to the trash is called where we are.
 pub const TRASH_LABEL: &str = if cfg!(target_os = "windows") { phrase("Move to Recycle Bin") } else { phrase("Move to Trash") };
 
+/// iCloud Drive, as the Finder shows it: the person's own files in it, and
+/// beside them a folder an app that keeps one there. On the disk those are
+/// apart, each app's under a name of its own making
+/// (`iCloud~com~alkalinesoftware~onyx/Documents`), and which of them are
+/// for the person to see, and what each is called, the system says.
+/// Nothing anywhere but on a Mac.
+pub mod cloud {
+    /// Where the person's own files in it are, on a Mac that has it.
+    pub fn drive() -> Option<String> {
+        if !cfg!(target_os = "macos") {
+            return None;
+        }
+        let at = root().join("com~apple~CloudDocs");
+        at.is_dir().then(|| at.to_string_lossy().to_string())
+    }
+
+    fn root() -> std::path::PathBuf {
+        emaki_core::paths::home().join("Library/Mobile Documents")
+    }
+
+    /// Whether this folder is iCloud Drive itself.
+    pub fn is_drive(path: &str) -> bool {
+        cfg!(target_os = "macos") && std::path::Path::new(path) == root().join("com~apple~CloudDocs")
+    }
+
+    /// The folder iCloud keeps for an app, when `path` is what an app has
+    /// in iCloud Drive.
+    fn app_of(path: &str) -> Option<std::path::PathBuf> {
+        let path = std::path::Path::new(path);
+        let app = path.parent().filter(|_| cfg!(target_os = "macos") && path.file_name().is_some_and(|n| n == "Documents"))?;
+        (app.parent() == Some(root().as_path())).then(|| app.to_path_buf())
+    }
+
+    pub fn is_app(path: &str) -> bool {
+        app_of(path).is_some()
+    }
+
+    /// The app's name for what it has there. Kept, since the panel asks
+    /// for every row at every frame.
+    pub fn app_title(path: &str) -> Option<String> {
+        static TITLES: std::sync::Mutex<std::collections::BTreeMap<String, Option<String>>> = std::sync::Mutex::new(std::collections::BTreeMap::new());
+        let app = app_of(path)?;
+        TITLES.lock().unwrap_or_else(|e| e.into_inner()).entry(path.to_string()).or_insert_with(|| seen(&app).map(|(name, _)| name)).clone()
+    }
+
+    /// What the apps have there that the Finder shows. Asks the disk.
+    pub fn apps() -> Vec<String> {
+        let Some(all) = drive().and_then(|_| std::fs::read_dir(root()).ok()) else { return Vec::new() };
+        all.flatten()
+            .map(|e| e.path().join("Documents"))
+            .filter(|at| at.is_dir() && at.parent().and_then(seen).is_some_and(|(_, hidden)| !hidden))
+            .map(|at| at.to_string_lossy().to_string())
+            .collect()
+    }
+
+    /// What the system calls an app's folder, and whether it hides it.
+    #[cfg(target_os = "macos")]
+    fn seen(app: &std::path::Path) -> Option<(String, bool)> {
+        use objc2_foundation::{NSArray, NSNumber, NSString, NSURL, NSURLIsHiddenKey, NSURLLocalizedNameKey};
+        let url = NSURL::fileURLWithPath(&NSString::from_str(&app.to_string_lossy()));
+        // SAFETY: two of Foundation's own constants.
+        let (name, hidden) = unsafe { (NSURLLocalizedNameKey, NSURLIsHiddenKey) };
+        let said = url.resourceValuesForKeys_error(&NSArray::from_slice(&[name, hidden])).ok()?;
+        let title = said.objectForKey(name)?.downcast::<NSString>().ok()?.to_string();
+        Some((title, said.objectForKey(hidden).and_then(|v| v.downcast::<NSNumber>().ok()).is_none_or(|n| n.as_bool())))
+    }
+    #[cfg(not(target_os = "macos"))]
+    fn seen(_: &std::path::Path) -> Option<(String, bool)> {
+        None
+    }
+
+    #[cfg(all(test, target_os = "macos"))]
+    mod tests {
+        #[test]
+        fn an_apps_folder_is_told_by_where_it_is() {
+            let at = |p: &str| super::root().join(p).to_string_lossy().to_string();
+            assert!(super::is_app(&at("iCloud~com~x~y/Documents")));
+            assert!(!super::is_app(&at("iCloud~com~x~y/Documents/Notes")));
+            assert!(!super::is_app(&at("com~apple~CloudDocs")));
+            assert!(super::is_drive(&at("com~apple~CloudDocs")));
+            assert!(!super::is_app("/Users/me/Documents"));
+        }
+    }
+}
+
 /// Put a file on the clipboard as a file, so the file manager and any
 /// other app can paste it. False where that is not done (off a Mac, for
 /// now), and the caller keeps the path itself.
@@ -811,4 +896,95 @@ mod display {
         let _ = h.0.kill();
         let _ = h.0.wait();
     }
+}
+
+/// The panel beside another app (`beside.rs`): what a Mac is asked for
+/// its process. Elsewhere there is none yet, and `beside::join` says so.
+#[cfg(target_os = "macos")]
+pub mod beside {
+    use std::ffi::{c_char, c_void};
+
+    use objc2::{msg_send, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSApplicationActivationPolicy};
+
+    extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+    }
+
+    fn symbol<F: Copy>(name: &std::ffi::CStr) -> Option<F> {
+        // SAFETY: looked up among what is loaded (RTLD_DEFAULT); the type
+        // is the function's own, at the call below.
+        unsafe {
+            let p = dlsym(-2isize as *mut c_void, name.as_ptr());
+            (!p.is_null()).then(|| std::mem::transmute_copy::<*mut c_void, F>(&p))
+        }
+    }
+
+    const OWN: &str = "EMAKI_BESIDE_OWN";
+
+    /// Before anything else in a panel's process, twice. First it starts
+    /// again in its own place, no longer in the host's name: the system
+    /// lays what a child reads (the Documents folder, the Desktop) at the
+    /// door of the app that started it, so the host would be asked about
+    /// for every folder an agent works in, and what the person allowed
+    /// Emaki would not count. Then, before there is an application, it is
+    /// said to be one with no Dock icon: said later, the icon came and
+    /// went as it started. Where the system has no such call it goes on as
+    /// it was started.
+    pub fn own() {
+        use std::ffi::CString;
+        use std::os::unix::ffi::{OsStrExt, OsStringExt};
+        if std::env::var_os(OWN).is_some() {
+            std::env::remove_var(OWN);
+            let info = objc2_foundation::NSBundle::mainBundle().infoDictionary();
+            if let Some(info) = info {
+                let (key, yes) = (objc2_foundation::NSString::from_str("LSUIElement"), objc2_foundation::NSString::from_str("1"));
+                // SAFETY: the bundle keeps its dictionary as one that can
+                // be changed, which is asked first.
+                unsafe {
+                    let can: bool = msg_send![&*info, respondsToSelector: objc2::sel!(setObject:forKey:)];
+                    if can {
+                        let _: () = msg_send![&*info, setObject: &*yes, forKey: &*key];
+                    }
+                }
+            }
+            return;
+        }
+        type Disclaim = unsafe extern "C" fn(*mut *mut c_void, i32) -> i32;
+        extern "C" {
+            fn posix_spawnattr_init(attr: *mut *mut c_void) -> i32;
+            fn posix_spawnattr_setflags(attr: *mut *mut c_void, flags: i16) -> i32;
+            fn posix_spawn(pid: *mut i32, path: *const c_char, actions: *const c_void, attr: *const *mut c_void, argv: *const *const c_char, env: *const *const c_char) -> i32;
+        }
+        // In this process's own place, as `exec` is.
+        const SET_EXEC: i16 = 0x0040;
+        let (Ok(me), Some(disclaim)) = (std::env::current_exe(), symbol::<Disclaim>(c"responsibility_spawnattrs_setdisclaim")) else { return };
+        let Ok(path) = CString::new(me.as_os_str().as_bytes()) else { return };
+        let args: Vec<CString> = std::env::args_os().filter_map(|a| CString::new(a.into_vec()).ok()).collect();
+        let env: Vec<CString> = std::env::vars_os()
+            .chain([(OWN.into(), "1".into())])
+            .filter_map(|(k, v)| CString::new([k.as_bytes(), b"=", v.as_bytes()].concat()).ok())
+            .collect();
+        let list = |of: &[CString]| of.iter().map(|s| s.as_ptr()).chain([std::ptr::null()]).collect::<Vec<_>>();
+        // SAFETY: the lists end in a null and outlive the call, which
+        // does not come back when it goes through.
+        unsafe {
+            let mut attr = std::ptr::null_mut();
+            if posix_spawnattr_init(&mut attr) == 0 && posix_spawnattr_setflags(&mut attr, SET_EXEC) == 0 && disclaim(&mut attr, 1) == 0 {
+                posix_spawn(std::ptr::null_mut(), path.as_ptr(), std::ptr::null(), &attr, list(&args).as_ptr(), list(&env).as_ptr());
+            }
+        }
+    }
+
+    /// No Dock icon and no place in ⌘-Tab: the host has both.
+    pub fn no_dock() {
+        if let Some(mtm) = MainThreadMarker::new() {
+            NSApplication::sharedApplication(mtm).setActivationPolicy(NSApplicationActivationPolicy::Accessory);
+        }
+    }
+}
+#[cfg(not(target_os = "macos"))]
+pub mod beside {
+    pub fn own() {}
+    pub fn no_dock() {}
 }

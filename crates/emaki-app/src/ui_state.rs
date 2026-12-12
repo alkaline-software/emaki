@@ -97,8 +97,19 @@ pub struct UiState {
     pub home_gone: std::collections::BTreeMap<String, f64>,
 }
 
+/// A panel beside another app remembers its own, a host and a folder
+/// each: it runs beside the person's Emaki, and its tabs are not that
+/// one's. The folder's path is in the name as a number, the same at every
+/// launch.
 fn file() -> std::path::PathBuf {
-    paths::state_dir().join("ui.json")
+    paths::state_dir().join(match crate::beside::app() {
+        Some(app) => {
+            let folder = crate::beside::folder().unwrap_or_default();
+            let n = folder.as_os_str().as_encoded_bytes().iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x0100_0000_01b3));
+            format!("beside-{app}-{n:016x}.json")
+        }
+        None => "ui.json".into(),
+    })
 }
 
 impl UiState {

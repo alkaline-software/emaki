@@ -98,6 +98,11 @@ core-text = "21"
 objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSRunningApplication", "NSWorkspace", "NSSpellChecker", "NSPasteboard", "NSColor", "NSSound"] }
 objc2-foundation = { version = "0.3", features = ["NSData", "NSString", "NSURL", "NSArray", "NSRange", "NSDictionary", "NSUserDefaults", "NSBundle"] }
 raw-window-handle = "0.6"
+# The renderer of a panel another app shows (`beside/pane.rs`): gpui's own,
+# from the same revision.
+gpui_apple = { git = "https://github.com/zed-industries/zed" }
+parking_lot = "0.12"
+metal = "0.33"
 
 # An HTML file as a browser shows it: the system's own web view set in
 # the file's pane (`html_web.rs`).
@@ -140,7 +145,8 @@ binaries = [{ path = "Emaki", main = true }]
 
 [package.metadata.packager.macos]
 minimumSystemVersion = "14.0"
-# Merged into the bundle's Info.plist: the languages the window speaks
+# Merged into the bundle's Info.plist: that this Emaki can be a panel
+# beside another app (docs/beside.md), and the languages the window speaks
 # (`i18n::LANGS`), so System Settings, Language & Region, Applications
 # can give Emaki its own.
 infoPlistPath = "macos/Info.plist"
