@@ -1119,7 +1119,8 @@ pub fn build(input: BuildInput) -> Session {
     let mut queue = Queue::default();
     if !input.nested {
         session.shells = shells_of(&main_rows);
-        session.artifacts = artifacts_of(&main_rows);
+        let theirs = input.subagents.into_iter().flat_map(|subs| subs.values().flatten()).flat_map(|r| &r.rows);
+        session.artifacts = artifacts_of(rows.iter().chain(theirs));
     }
 
     for row in &main_rows {
@@ -1324,10 +1325,14 @@ fn shells_of(rows: &[&Value]) -> Vec<Shell> {
 /// makes or publishes one (`MCP_PUBLISHES`), whose result is the page's
 /// record as JSON text, its title on the record or on the call. A page
 /// published again is the same one, its title and time the newest.
-fn artifacts_of(rows: &[&Value]) -> Vec<Artifact> {
+///
+/// `rows` is the conversation's and every subagent's, one file after
+/// another: a subagent's publish is in its own transcript alone. What was
+/// published is put in the order of its time, whichever file it is in.
+fn artifacts_of<'a>(rows: impl Iterator<Item = &'a Value>) -> Vec<Artifact> {
     // The calls that publish, with the title each was given.
     let mut publishes: HashMap<String, String> = HashMap::new();
-    let mut out: Vec<Artifact> = Vec::new();
+    let mut published: Vec<Artifact> = Vec::new();
     for row in rows {
         match str_of(row, "type") {
             "assistant" => {
@@ -1363,21 +1368,26 @@ fn artifacts_of(rows: &[&Value]) -> Vec<Artifact> {
                 let ts = str_of(row, "timestamp");
                 let title = Some(str_of(&record, "title")).filter(|t| !t.is_empty()).unwrap_or(asked_title.as_str());
                 let (icon, path) = (str_of(&record, "icon"), str_of(&record, "path"));
-                match out.iter_mut().find(|a| a.url == url) {
-                    Some(a) => {
-                        a.last = ts.into();
-                        a.times += 1;
-                        if !title.is_empty() {
-                            a.title = title.into();
-                        }
-                        if a.icon.is_empty() {
-                            a.icon = icon.into();
-                        }
-                    }
-                    None => out.push(Artifact { url: url.into(), title: title.into(), icon: icon.into(), path: path.into(), first: ts.into(), last: ts.into(), times: 1 }),
-                }
+                published.push(Artifact { url: url.into(), title: title.into(), icon: icon.into(), path: path.into(), first: ts.into(), last: ts.into(), times: 1 });
             }
             _ => {}
+        }
+    }
+    published.sort_by(|a, b| a.last.cmp(&b.last));
+    let mut out: Vec<Artifact> = Vec::new();
+    for new in published {
+        match out.iter_mut().find(|a| a.url == new.url) {
+            Some(a) => {
+                a.last = new.last;
+                a.times += 1;
+                if !new.title.is_empty() {
+                    a.title = new.title;
+                }
+                if a.icon.is_empty() {
+                    a.icon = new.icon;
+                }
+            }
+            None => out.push(new),
         }
     }
     out

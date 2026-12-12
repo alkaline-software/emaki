@@ -199,6 +199,8 @@ It has a toggle of its own (`TaskKind::Monitors`), and its card has the script a
 
 A page the agent published with Claude's Artifact tool is the session's (`build::artifacts_of`, into `Session::artifacts`): an `Artifact` result whose sidecar names the page (`url`, `artifact_id`, `title`, `icon`, `path`), from a call that publishes (no `action`, or `publish`) and does not upload an asset. A read or a list names a page too and is not one. So is a page made or published through the artifacts' MCP server (`mcp__<server>__publish_version`, `publish_files`, `edit_version`, `create_from_type`), whose result is the page's record as JSON text, its title on the record or on the call (`mcp_record`); a session with that server and not the tool showed no toggle. A page published again is the same one, its title and time the newest.
 
+A subagent's publish is in the subagent's own transcript and nowhere in the conversation's, so the rows of every subagent are read with the conversation's and what was published is put in the order of its time, whichever file it is in. The toggle comes as the subagent publishes, while it still runs: a change to any file in the session's folder reads the session showing again (`HubEvent::Changed`).
+
 Its toggle is there for as long as the session has any. It is not the background work's kind of thing, which comes and goes with what runs; it stays. A press opens a card at the conversation's end (`render_artifacts_card`) with each page, newest first: its title, where it is, when it was last published, and Open. A click anywhere on a page's row opens it too.
 
 ## The permission card's keys

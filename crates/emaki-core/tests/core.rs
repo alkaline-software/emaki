@@ -5050,6 +5050,54 @@ fn published_artifacts_are_the_sessions() {
     assert_eq!((a.first.as_str(), a.last.as_str()), (at(1).as_str(), at(3).as_str()));
 }
 
+/// A page a subagent published is in the subagent's own transcript alone,
+/// and is the session's all the same: there as soon as that file has it,
+/// with the main one unchanged, and one page with what the conversation
+/// published at the same address, the newest title whichever wrote it.
+#[test]
+fn a_subagents_artifacts_are_the_sessions() {
+    let (_home, _g) = isolated();
+    let dir = emaki_core::paths::projects_dir().join("-tmp-pages");
+    let side = dir.join("pages-1").join("subagents");
+    std::fs::create_dir_all(&side).unwrap();
+    let at = |s: u32| format!("2026-12-11T23:{s:02}:00.000Z");
+    let publish = |id: &str, title: &str, url: &str, sidechain: bool, s: u32| {
+        let text = json!([{"type": "text", "text": json!({"slug": "abc", "title": title, "url": url, "version": "1"}).to_string()}]);
+        let rows = [
+            json!({"type": "assistant", "uuid": format!("a-{id}"), "timestamp": at(s), "sessionId": "pages-1", "isSidechain": sidechain,
+                "message": {"role": "assistant", "content": [{"type": "tool_use", "id": id, "name": "mcp__claude-artifacts__publish_files", "input": {"title": title, "files": []}}]}}),
+            json!({"type": "user", "uuid": format!("r-{id}"), "timestamp": at(s), "sessionId": "pages-1", "isSidechain": sidechain,
+                "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": id, "content": text.clone()}]}, "toolUseResult": text}),
+        ];
+        rows.iter().map(|r| format!("{r}\n")).collect::<String>()
+    };
+    let main = dir.join("pages-1.jsonl");
+    let asked = json!({"type": "user", "uuid": "u1", "timestamp": at(0), "sessionId": "pages-1", "cwd": "/tmp/pages", "message": {"role": "user", "content": "design some bars"}});
+    std::fs::write(&main, format!("{asked}\n")).unwrap();
+    let mut live = emaki_core::build::LiveRows::new(&main);
+    assert!(live.build("").artifacts.is_empty());
+
+    // The subagent publishes: only its own file changes.
+    let (bars, other) = ("https://claude.ai/artifact/BARS", "https://claude.ai/artifact/OTHER");
+    std::fs::write(side.join("agent-x.jsonl"), publish("s1", "Onyx bars", bars, true, 10)).unwrap();
+    let s = live.build("");
+    assert_eq!(s.artifacts.iter().map(|a| (a.url.as_str(), a.title.as_str(), a.times)).collect::<Vec<_>>(), [(bars, "Onyx bars", 1)]);
+    assert_eq!(s.artifacts, emaki_core::build::build_from_path(&main, "").artifacts);
+
+    // The conversation published the page before and after it, and a
+    // second subagent a page of its own in between.
+    std::fs::write(&main, format!("{asked}\n{}{}", publish("m1", "First bars", bars, false, 5), publish("m2", "Bars, chosen", bars, false, 20))).unwrap();
+    std::fs::write(side.join("agent-y.jsonl"), publish("s2", "Other", other, true, 15)).unwrap();
+    let s = emaki_core::build::build_from_path(&main, "");
+    assert_eq!(s.artifacts.iter().map(|a| (a.url.as_str(), a.title.as_str(), a.times)).collect::<Vec<_>>(), [(bars, "Bars, chosen", 3), (other, "Other", 1)]);
+    assert_eq!((s.artifacts[0].first.as_str(), s.artifacts[0].last.as_str()), (at(5).as_str(), at(20).as_str()));
+
+    // Published last by the subagent, the title is the subagent's.
+    std::fs::write(side.join("agent-x.jsonl"), publish("s1", "Onyx bars", bars, true, 30)).unwrap();
+    let s = emaki_core::build::build_from_path(&main, "");
+    assert_eq!((s.artifacts[0].title.as_str(), s.artifacts[0].last.as_str()), ("Onyx bars", at(30).as_str()));
+}
+
 /// A transcript Claude Code moved into a background session says where
 /// the conversation went on (`continued-in`), with its last rows after it.
 #[test]
