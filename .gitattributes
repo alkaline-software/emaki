@@ -1,2 +1,5 @@
 # Auto detect text files and perform LF normalization
 * text=auto
+# Scripts handed to a Unix shell, on Windows too.
+*.sh text eol=lf
+crates/emaki-core/guides/* text eol=lf
