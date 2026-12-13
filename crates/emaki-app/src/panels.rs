@@ -652,18 +652,13 @@ fn diff_sel_text(d: &git::Diff, s: &DiffSel) -> String {
         .join("\n")
 }
 
-/// The word around byte `at` of `t`, as a double click takes it: a run of
-/// letters, digits and `_`, or the one other character there.
+/// The word around byte `at` of `t`, as a double click takes it, or the
+/// one other character there.
 fn word_at(t: &str, at: usize) -> std::ops::Range<usize> {
-    let is = |c: char| c.is_alphanumeric() || c == '_';
     // The character at `at`, or the last one when `at` is the line's end.
     let Some((start, c)) = t.char_indices().filter(|(i, _)| *i <= at).last() else { return 0..0 };
-    if !is(c) {
-        return start..start + c.len_utf8();
-    }
-    let from = t[..start].char_indices().rev().take_while(|(_, c)| is(*c)).last().map_or(start, |(i, _)| i);
-    let to = t[start..].char_indices().find(|(_, c)| !is(*c)).map_or(t.len(), |(i, _)| start + i);
-    from..to
+    let word = gpui_base::words::around(t, start);
+    if word.contains(&start) { word } else { start..start + c.len_utf8() }
 }
 
 /// A line's own marks with the selection laid over them: the selection's
@@ -12156,6 +12151,7 @@ mod diff_selection_tests {
         assert_eq!(word_at("let line_40 = x;", 12), 12..13);
         assert_eq!(word_at("let line_40 = x;", 16), 15..16);
         assert_eq!(word_at("caf\u{e9} au lait", 2), 0..5);
+        assert_eq!(word_at("比较严重的问题", 9), 6..12);
         assert_eq!(word_at("", 0), 0..0);
     }
 

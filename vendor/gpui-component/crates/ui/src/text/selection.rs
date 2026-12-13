@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use gpui_base::words;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CharType {
     /// a-z, A-Z, 0-9, _
@@ -54,6 +56,18 @@ pub(crate) fn word_range_from_chars(
     prev_chars: impl Iterator<Item = char>,
     next_chars: impl Iterator<Item = char>,
 ) -> Range<usize> {
+    // The word it is a letter of, as every other place finds it
+    // (`words.rs`). (Emaki addition.)
+    if !c.is_whitespace() {
+        let mut line: Vec<char> = prev_chars.take(128).take_while(|c| *c != '\n').collect();
+        line.reverse();
+        let before = line.iter().map(|c| c.len_utf8()).sum::<usize>();
+        line.push(c);
+        line.extend(next_chars.take(128).take_while(|c| *c != '\n'));
+        let word = words::around(&line.iter().collect::<String>(), before);
+        return if word.contains(&before) { offset - before + word.start..offset - before + word.end } else { offset..offset + c.len_utf8() };
+    }
+
     let char_type = CharType::from(c);
     let mut start = offset;
     let mut end = offset + c.len_utf8();
@@ -148,8 +162,8 @@ mod tests {
             (4, Some(" ")),
             (10, Some("abcde")),
             (15, Some(" ")),
-            (16, Some("中")),
-            (19, Some("文")),
+            (16, Some("中文")),
+            (19, Some("中文")),
             (22, Some("🎉")),
             (27, Some("test")),
             (37, Some("[")),

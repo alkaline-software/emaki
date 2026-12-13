@@ -15,6 +15,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use gpui_base::words;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::scroll::ScrollableElement as _;
@@ -124,6 +125,26 @@ fn word_char(c: char) -> bool {
     !c.is_whitespace() && c != '\0' && !"{}[]()\"'-".contains(c)
 }
 
+/// The letters of a row, each with its cell: a wide one's second cell is
+/// no letter.
+fn letters_of(row: &[char]) -> Vec<(usize, char)> {
+    row.iter().copied().enumerate().filter(|(_, c)| *c != '\0').collect()
+}
+
+/// The cells of the words either side of cell `at`: where the one before
+/// it begins, and where the one after it ends. Chinese and Japanese, with
+/// no space between words, go by `gpui_base::words`.
+fn words_by(row: &[char], at: usize) -> (usize, usize) {
+    let letters = letters_of(row);
+    let n = letters.iter().take_while(|(cell, _)| *cell < at).count();
+    let lo = n - letters[..n].iter().rev().take_while(|(_, c)| word_char(*c)).count();
+    let hi = n + letters[n..].iter().take_while(|(_, c)| word_char(*c)).count();
+    let run: String = letters[lo..hi].iter().map(|(_, c)| *c).collect();
+    let byte = letters[lo..n].iter().map(|(_, c)| c.len_utf8()).sum();
+    let cell = |byte: usize| letters.get(lo + run[..byte].chars().count()).map_or(row.len(), |(cell, _)| *cell);
+    (if lo < n { cell(words::start_before(&run, byte)) } else { at }, if n < hi { cell(words::end_after(&run, byte)) } else { at })
+}
+
 impl Sel {
     /// The two ends, the earlier first.
     fn ends(&self) -> ((i64, u16), (i64, u16)) {
@@ -154,14 +175,18 @@ impl Sel {
         let (mut from, mut to) = (a.1 as usize, b.1 as usize + (self.unit > 0) as usize);
         match self.unit {
             2 => {
+                // The letter a cell is of: a wide one's second cell is its.
+                let letter = |row: &[char], cell: usize| if row.get(cell) == Some(&'\0') { cell.saturating_sub(1) } else { cell };
                 if let Some(row) = at(a.0).map(|i| &cells[i]) {
-                    while from > 0 && from <= row.len() && row.get(from).is_some_and(|c| word_char(*c)) && word_char(row[from - 1]) {
-                        from -= 1;
+                    from = letter(row, from);
+                    if row.get(from).is_some_and(|c| word_char(*c)) {
+                        from = words_by(row, from + 1).0;
                     }
                 }
                 if let Some(row) = at(b.0).map(|i| &cells[i]) {
-                    while to < row.len() && word_char(row[to - 1]) && word_char(row[to]) {
-                        to += 1;
+                    let cell = letter(row, to - 1);
+                    if row.get(cell).is_some_and(|c| word_char(*c)) {
+                        to = words_by(row, cell).1;
                     }
                 }
             }
@@ -1965,9 +1990,7 @@ impl Workbench {
                 while c < row.len() && !word_char(row[c]) {
                     c += 1;
                 }
-                while c < row.len() && word_char(row[c]) {
-                    c += 1;
-                }
+                c = words_by(&row, c).1;
             }
             By::Word => {
                 if c == 0 && l > top {
@@ -1979,9 +2002,7 @@ impl Workbench {
                 while c > 0 && !word_char(row[c - 1]) {
                     c -= 1;
                 }
-                while c > 0 && word_char(row[c - 1]) {
-                    c -= 1;
-                }
+                c = words_by(&row, c).0;
             }
             By::Line => c = if on { row.len() } else { 0 },
             By::Row => l = (l + if on { 1 } else { -1 }).clamp(top, rows - 1),
@@ -3272,7 +3293,24 @@ fn block_shape(c: char) -> Option<(Vec<(f32, f32, f32, f32)>, f32)> {
 
 #[cfg(test)]
 mod tests {
-    use super::{cell_face, link_at, narrow_emoji, Target};
+    use super::{cell_face, link_at, narrow_emoji, words_by, Sel, Target};
+
+    #[test]
+    fn a_word_of_wide_letters_is_found_by_its_cells() {
+        // Each Chinese letter has two cells, the second a NUL.
+        let row: Vec<char> = "ab 比较严重的问题 cd".chars().flat_map(|c| if c.is_ascii() { vec![c] } else { vec![c, '\0'] }).collect();
+        // 比较 from cell 3, 严重 from 7, 的 from 11, 问题 from 13 to 17.
+        assert_eq!(words_by(&row, 7), (3, 11));
+        assert_eq!(words_by(&row, 17), (13, 17));
+        assert_eq!(words_by(&row, 2), (0, 2));
+        let double = |cell: u16| Sel { anchor: (0, cell), head: (0, cell), unit: 2, block: false }.spans(0, std::slice::from_ref(&row))[0];
+        for cell in 7..11 {
+            assert_eq!(double(cell), Some((7, 11)), "cell {cell}");
+        }
+        assert_eq!(double(0), Some((0, 2)));
+        assert_eq!(double(2), Some((2, 3)));
+        assert_eq!(double(19), Some((18, 20)));
+    }
 
     #[test]
     fn an_emoji_in_one_column_is_drawn_as_text() {

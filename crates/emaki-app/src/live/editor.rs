@@ -940,6 +940,7 @@ impl Editor {
     fn drag_at(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
         let Some((grain, a, b)) = self.drag else { return };
         let Some(p) = self.pos_at(x, y.max(0.), &self.cache.borrow()) else { return };
+        let p = if grain == Grain::Word { self.letter_under(x, y.max(0.), p) } else { p };
         let (pa, pb) = self.grain_range(p, grain);
         let (anchor, head) = if pa < a { (b, pa) } else { (a, pb.max(b)) };
         let head = self.held_to(anchor, head);
@@ -1420,7 +1421,7 @@ impl Editor {
         if a != b && a <= p && p <= b {
             return;
         }
-        let (from, to) = self.grain_range(p, Grain::Word);
+        let (from, to) = self.grain_range(self.letter_under(x, y, p), Grain::Word);
         self.sel = if from != to && !self.doc.slice(from, to).trim().is_empty() { Sel { anchor: from, head: to } } else { Sel::caret(p) };
         self.preferred_x = None;
         self.kick_blink(cx);
@@ -2544,6 +2545,32 @@ impl Editor {
         Some(self.doc.clamp(p))
     }
 
+    /// The letter a point of the page is on, where `p` is the caret's
+    /// place nearest it (`pos_at`). Past the middle of a letter that is
+    /// the letter's end, which with no space after the word is the next
+    /// word's first letter: asked for Chinese and Japanese alone.
+    fn letter_under(&self, x: f32, y: f32, p: Pos) -> Pos {
+        let Some(c) = self.doc.line(p.line)[..p.col].chars().next_back().filter(|c| gpui_base::words::unspaced(*c)) else { return p };
+        let cache = self.cache.borrow();
+        let (Some(entry), Some(top)) = (cache.entries.get(p.line), cache.tops.get(p.line)) else { return p };
+        let (cx, cy) = match &*entry.row {
+            Row::Text(r) => {
+                let (cx, cy) = r.flow.caret(p.col);
+                (cx + r.inset, cy + r.top_pad)
+            }
+            Row::Table(t) => {
+                let column = t.column_at(t.within(x) - t.left());
+                let (Some(flow), Some(at)) = (t.cells.get(column), t.grid.xs.get(column)) else { return p };
+                let (cx, cy) = flow.caret(p.col);
+                // Where the cell is drawn now, scrolled or not.
+                (cx + at + CELL_X + x - (t.within(x) - t.left()), cy + t.cell_y)
+            }
+            _ => return p,
+        };
+        // Right of the point, or at the start of the row under it.
+        if cx > x || top + cy > y { Pos::new(p.line, p.col - c.len_utf8()) } else { p }
+    }
+
     /// What a press lands on besides words: a task's box, a link.
     fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let cache = self.cache.borrow();
@@ -3349,7 +3376,7 @@ impl Element for EditorElement {
                             }
                         }
                         let grain = Grain::of_clicks(ev.click_count);
-                        let (a, b) = e.grain_range(p, grain);
+                        let (a, b) = e.grain_range(if grain == Grain::Word { e.letter_under(x, y, p) } else { p }, grain);
                         if ev.modifiers.shift && grain == Grain::Char {
                             e.sel.head = e.held_to(e.sel.anchor, p);
                         } else {

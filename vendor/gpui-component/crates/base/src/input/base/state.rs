@@ -36,7 +36,7 @@ use crate::input::movement::MoveDirection;
 use crate::input::{
     InputExtras as _, Position, RopeExt as _, Selection, element::RIGHT_MARGIN, layout::LastLayout,
 };
-use crate::{AutoScroll, StepAction};
+use crate::{AutoScroll, StepAction, words};
 
 #[derive(Action, Clone, PartialEq, Eq, Deserialize)]
 #[action(namespace = input, no_json)]
@@ -973,6 +973,24 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.handle_right_click_menu(position, offset, window, cx);
     }
 
+    /// The letter a point of the window is on, where `offset` is the
+    /// caret's place nearest it. Past the middle of a letter that is the
+    /// letter's end, which with no space after the word is the next
+    /// word's first letter: asked for Chinese and Japanese alone.
+    /// (Emaki addition.)
+    fn letter_under(&self, position: Point<Pixels>, offset: usize) -> usize {
+        let Some(before) = self.text.chars_at(offset).reversed().next().filter(|c| words::unspaced(*c)) else {
+            return offset;
+        };
+        let letter = offset - before.len_utf8();
+        let (Some(from), Some(to)) = (self.range_to_bounds(&(letter..letter)), self.range_to_bounds(&(offset..offset))) else {
+            return offset;
+        };
+        let wrapped = to.origin.y > from.origin.y;
+        let on = position.y >= from.top() && position.y < from.bottom() && position.x >= from.left() && (wrapped || position.x < to.left());
+        if on { letter } else { offset }
+    }
+
     /// Select the word under a point of the window, as a double click
     /// there does, unless something is selected already: a right click
     /// inside a selection keeps it, and one outside has put the caret at
@@ -980,7 +998,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// (Emaki addition.)
     pub fn select_word_at(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.selected_range.is_empty() {
-            let offset = self.index_for_mouse_position(position);
+            let offset = self.letter_under(position, self.index_for_mouse_position(position));
             self.select_word(offset, window, cx);
             // The word is not one a drag is extending.
             self.selected_word_range = None;
@@ -1477,6 +1495,19 @@ impl<M: InputModeKind> InputBaseState<M> {
         // FIXME: Avoid to_string
         let left_part = self.text.slice(0..offset).to_string();
 
+        // A word as every other place finds it (`words.rs`), by the whole
+        // line, the caret inside one or after it. (Emaki addition.)
+        let end = left_part.trim_end().len();
+        let start = left_part[..end].rfind('\n').map_or(0, |i| i + 1);
+        let mut line = left_part[start..].to_string();
+        if !line.contains('\n') {
+            line.extend(self.text.chars_at(offset).take_while(|c| *c != '\n'));
+        }
+        let word = start + words::left(&line, end - start);
+        if word < end {
+            return word;
+        }
+
         UnicodeSegmentation::split_word_bound_indices(left_part.as_str())
             .rfind(|(_, s)| !s.trim_start().is_empty())
             .map(|(i, _)| i)
@@ -1487,6 +1518,24 @@ impl<M: InputModeKind> InputBaseState<M> {
     pub(super) fn next_end_of_word(&mut self, offset: usize) -> usize {
         let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
         let right_part = self.text.slice(offset..self.text.len()).to_string();
+
+        // As `previous_start_of_word`. (Emaki addition.)
+        let gap = right_part.len() - right_part.trim_start().len();
+        let mut before: Vec<char> = if right_part[..gap].contains('\n') {
+            Vec::new()
+        } else {
+            self.text.chars_at(offset).reversed().take_while(|c| *c != '\n').collect()
+        };
+        before.reverse();
+        let from = right_part[..gap].rfind('\n').map_or(0, |i| i + 1);
+        let to = right_part[gap..].find('\n').map_or(right_part.len(), |i| gap + i);
+        let mut line: String = before.into_iter().collect();
+        let here = line.len() + gap - from;
+        line.push_str(&right_part[from..to]);
+        let word = words::right(&line, here);
+        if word > here {
+            return offset + gap + word - here;
+        }
 
         UnicodeSegmentation::split_word_bound_indices(right_part.as_str())
             .find(|(_, s)| !s.trim_start().is_empty())
@@ -2047,7 +2096,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         // Double click to select word
         if event.button == MouseButton::Left && event.click_count == 2 {
-            self.select_word(offset, window, cx);
+            self.select_word(self.letter_under(event.position, offset), window, cx);
             return;
         }
 

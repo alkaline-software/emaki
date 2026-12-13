@@ -11,6 +11,7 @@
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
+use gpui_base::words;
 use unicode_segmentation::UnicodeSegmentation as _;
 
 /// A place in the text: a line, and a byte offset in that line.
@@ -223,27 +224,18 @@ impl Doc {
         Pos::new(p.line, p.col - step)
     }
 
-    /// The start of the word before `p`, as ⌥← finds it: back over
-    /// spaces, then over the word.
+    /// The start of the word before `p`, as ⌥← finds it: back over what is
+    /// no word, then over the word. What a word is, here and everywhere
+    /// else, is `gpui_base::words`.
     pub fn word_left(&self, p: Pos) -> Pos {
         if p.col == 0 {
             return self.prev_grapheme(p);
         }
         let text = self.line(p.line);
-        let mut col = p.col;
-        let is_word = |c: char| c.is_alphanumeric() || c == '_';
-        let before = |col: usize| text[..col].chars().next_back();
-        while let Some(c) = before(col).filter(|c| !is_word(*c)) {
-            col -= c.len_utf8();
-            if is_word(c) {
-                break;
-            }
-            if col == 0 || before(col).is_some_and(is_word) {
-                break;
-            }
-        }
-        while let Some(c) = before(col).filter(|c| is_word(*c)) {
-            col -= c.len_utf8();
+        let (mut at, mut col) = (p.col, words::left(text, p.col));
+        while col == at && at > 0 {
+            at = self.prev_grapheme(Pos::new(p.line, at)).col;
+            col = words::left(text, at);
         }
         Pos::new(p.line, col)
     }
@@ -254,14 +246,10 @@ impl Doc {
         if p.col >= text.len() {
             return self.next_grapheme(p);
         }
-        let mut col = p.col;
-        let is_word = |c: char| c.is_alphanumeric() || c == '_';
-        let after = |col: usize| text[col..].chars().next();
-        while let Some(c) = after(col).filter(|c| !is_word(*c)) {
-            col += c.len_utf8();
-        }
-        while let Some(c) = after(col).filter(|c| is_word(*c)) {
-            col += c.len_utf8();
+        let (mut at, mut col) = (p.col, words::right(text, p.col));
+        while col == at && at < text.len() {
+            at = self.next_grapheme(Pos::new(p.line, at)).col;
+            col = words::right(text, at);
         }
         Pos::new(p.line, col)
     }
@@ -269,16 +257,7 @@ impl Doc {
     /// The word under `p`, for a double click.
     pub fn word_at(&self, p: Pos) -> Range<usize> {
         let text = self.line(p.line);
-        let is_word = |c: char| c.is_alphanumeric() || c == '_';
-        let mut start = p.col.min(text.len());
-        while let Some(c) = text[..start].chars().next_back().filter(|c| is_word(*c)) {
-            start -= c.len_utf8();
-        }
-        let mut end = p.col.min(text.len());
-        while let Some(c) = text[end..].chars().next().filter(|c| is_word(*c)) {
-            end += c.len_utf8();
-        }
-        start..end
+        words::around(text, p.col.min(text.len()))
     }
 
     // -- edits ----------------------------------------------------------------
@@ -573,6 +552,44 @@ mod tests {
         assert_eq!(d.word_right(Pos::new(0, 0)), Pos::new(0, 6));
         assert_eq!(d.word_right(Pos::new(0, 6)), Pos::new(0, 17));
         assert_eq!(d.word_at(Pos::new(0, 9)), 7..17);
+    }
+
+    #[test]
+    fn words_of_chinese_and_japanese_are_found_with_no_space_between_them() {
+        // Every stop of ⌥← from the end and of ⌥→ from the start, as the
+        // pieces between them.
+        let stops = |text: &str| {
+            let d = Doc::from_text(text);
+            let (mut left, mut p) = (Vec::new(), Pos::new(0, text.len()));
+            while p.col > 0 {
+                let q = d.word_left(p);
+                left.insert(0, text[q.col..p.col].to_string());
+                p = q;
+            }
+            let (mut right, mut p) = (Vec::new(), Pos::new(0, 0));
+            while p.col < text.len() {
+                let q = d.word_right(p);
+                right.push(text[p.col..q.col].to_string());
+                p = q;
+            }
+            (left.join("|"), right.join("|"))
+        };
+        // Words the Mac's tokenizer and ICU's dictionary both find.
+        let same = |s: &str| (s.to_string(), s.to_string());
+        assert_eq!(stops("比较严重的问题"), same("比较|严重|的|问题"));
+        assert_eq!(stops("日本語の文章"), if cfg!(target_os = "macos") { same("日本|語|の|文章") } else { same("日本語|の|文章") });
+        assert_eq!(stops("在Emaki上用foo_bar中文"), same("在|Emaki|上|用|foo_bar|中文"));
+        assert_eq!(stops("中文，问题 test"), ("中文，|问题 |test".into(), "中文|，问题| test".into()));
+        assert_eq!(stops("don't 문장을"), ("don't |문장을".into(), "don't| 문장을".into()));
+        assert_eq!(stops("foo.bar 3.14"), ("foo.|bar |3.14".into(), "foo|.bar| 3.14".into()));
+
+        // From inside a word, its own ends.
+        let d = Doc::from_text("比较严重的问题");
+        assert_eq!(d.word_left(Pos::new(0, 9)), Pos::new(0, 6));
+        assert_eq!(d.word_right(Pos::new(0, 9)), Pos::new(0, 12));
+        assert_eq!(d.word_at(Pos::new(0, 9)), 6..12);
+        assert_eq!(d.word_at(Pos::new(0, 6)), 6..12);
+        assert_eq!(d.word_at(Pos::new(0, 21)), 15..21);
     }
 
     #[test]

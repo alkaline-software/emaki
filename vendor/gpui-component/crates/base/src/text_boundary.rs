@@ -1,5 +1,7 @@
 use std::ops::Range;
 
+use crate::words;
+
 #[derive(Clone, Copy)]
 enum CharacterKind {
     Word,
@@ -31,6 +33,17 @@ pub(crate) fn word_range_from_chars(
     previous: impl Iterator<Item = char>,
     following: impl Iterator<Item = char>,
 ) -> Range<usize> {
+    // The word it is a letter of, as every other place finds it
+    // (`words.rs`). (Emaki addition.)
+    if !character.is_whitespace() {
+        let mut line: Vec<char> = previous.take(128).take_while(|c| *c != '\n').collect();
+        line.reverse();
+        let before = line.iter().map(|c| c.len_utf8()).sum::<usize>();
+        line.push(character);
+        line.extend(following.take(128).take_while(|c| *c != '\n'));
+        let word = words::around(&line.iter().collect::<String>(), before);
+        return if word.contains(&before) { offset - before + word.start..offset - before + word.end } else { offset..offset + character.len_utf8() };
+    }
     let kind = CharacterKind::from(character);
     let connects = |next| {
         matches!(

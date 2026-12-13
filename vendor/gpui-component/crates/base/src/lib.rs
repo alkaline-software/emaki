@@ -65,6 +65,7 @@ mod toggle_group;
 mod tooltip;
 mod tree;
 mod virtual_list;
+pub mod words;
 
 pub use accordion::{Accordion, AccordionHeader, AccordionItem, AccordionPanel, AccordionTrigger};
 pub use alert_dialog::{

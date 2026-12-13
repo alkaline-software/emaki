@@ -398,6 +398,8 @@ upstream revision finds them.
 
 92. `crates/ui/src/input/search.rs` (`SearchPanel::render`): the panel keeps one animation id from its opening to the end of its close (`search-panel-{opened}`), and its close is drawn off `SearchSession::closed_at`; the replace row's turn is drawn off `replace_turn`'s time on a box with no id; the frames for both are asked for in `render`. Keyed on the way it went, the panel's id changed as it began to close, every element in it had a new one and lost its state, and a chevron turned in the session played its turn again as the panel went (Emaki's `docs/design.md`, A motion keeps no id). Marked `(Studio addition.)`.
 
+93. `crates/base/src/words.rs`, new, and `pub mod words` in `lib.rs`: what a word is, in one place, with Chinese, Japanese and Thai cut by the Mac's `CFStringTokenizer` and by ICU's dictionary elsewhere (`Cargo.toml` takes `core-foundation-sys` or `icu_segmenter` for it). `text_boundary.rs`, `crates/ui/src/text/selection.rs` and `previous_start_of_word` and `next_end_of_word` in `input/base/state.rs` ask it; what is no word they treat as before. `letter_under` in `state.rs` gives a double click the letter the pointer is on, since the caret's place nearest it may be the next word's start.
+
 ## Updating
 
 Check out the new upstream revision, copy the four crates over these, re-apply

@@ -40,7 +40,13 @@ smol.workspace = true
 [target.'cfg(target_family = "wasm")'.dependencies]
 async-channel = "2.3.1"
 
+# Where words end in Chinese, Japanese and Thai (`words.rs`): the Mac's
+# own tokenizer, ICU's dictionary elsewhere. (Emaki addition.)
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+icu_segmenter = "2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
+core-foundation-sys = "0.8"
 raw-window-handle.workspace = true
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow"] }

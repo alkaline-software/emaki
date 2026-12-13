@@ -18,6 +18,7 @@
 use std::ops::Range;
 
 use gpui::{actions, AnyElement, Context, InteractiveElement as _, IntoElement as _, KeyBinding, ParentElement as _, Styled as _, Window, div, point, px};
+use gpui_base::words;
 use gpui_component::input::{DeleteToBeginningOfLine, DeleteToEndOfLine};
 
 use crate::workbench::Workbench;
@@ -166,15 +167,12 @@ fn indent_of(line: &str) -> &str {
     &line[..line.len() - line.trim_start_matches([' ', '\t']).len()]
 }
 
-fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
-}
-
 /// The word the caret is in or next to; empty where there is none.
 fn word_at(text: &str, at: usize) -> Range<usize> {
-    let start = text[..at].char_indices().rev().take_while(|(_, c)| is_word(*c)).last().map_or(at, |(i, _)| i);
-    let end = text[at..].char_indices().find(|(_, c)| !is_word(*c)).map_or(text.len(), |(i, _)| at + i);
-    start..end
+    let start = text[..at].rfind('\n').map_or(0, |i| i + 1);
+    let end = text[at..].find('\n').map_or(text.len(), |i| at + i);
+    let word = words::around(&text[start..end], at - start);
+    start + word.start..start + word.end
 }
 
 /// What is selected, or the word the caret is in: what Sublime Text's
@@ -584,6 +582,10 @@ pub(crate) fn subword_end(text: &str, at: usize) -> usize {
         return text.len();
     }
     let first = kind(chars[i].1);
+    if words::unspaced(chars[i].1) {
+        let run = words::unspaced_run(text, chars[i].0);
+        return run.start + words::end_after(&text[run.clone()], chars[i].0 - run.start);
+    }
     i += 1;
     match first {
         Kind::Upper => {
@@ -621,6 +623,11 @@ pub(crate) fn subword_start(text: &str, at: usize) -> usize {
         return 0;
     }
     let last = kind(chars[i - 1].1);
+    if words::unspaced(chars[i - 1].1) {
+        let end = chars[i - 1].0 + chars[i - 1].1.len_utf8();
+        let run = words::unspaced_run(text, end);
+        return run.start + words::start_before(&text[run.clone()], end - run.start);
+    }
     i -= 1;
     match last {
         Kind::Lower => {
@@ -962,5 +969,8 @@ mod tests {
         assert_eq!(expand_to_line("a\nb\nc", 0..2, false), 0..4);
         assert_eq!(change_case("say hi", 5..5, true).map(|e| apply("say hi", &e)), Some("say HI".into()));
         assert_eq!(word_at("one two", 5), 4..7);
+        assert_eq!(word_at("比较严重的问题", 6), 6..12);
+        assert_eq!(subword_end("比较严重的问题", 6), 12);
+        assert_eq!(subword_start("比较严重的问题", 12), 6);
     }
 }
