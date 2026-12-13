@@ -208,7 +208,7 @@ pub fn agent_hex(agent: emaki_core::model::AgentId, dark: bool) -> &'static str 
             }
         }
         // A harness of the person's: the accent they gave it.
-        emaki_core::model::AgentId::Pi(h) => accent_hex(&h.entry().accent, dark),
+        emaki_core::model::AgentId::Pi(h) => h.read(|e| accent_hex(&e.accent, dark)),
     }
 }
 

@@ -346,26 +346,6 @@ fn is_math(text: &str, r: &Range<usize>) -> bool {
     !inner.starts_with(char::is_whitespace) && !inner.ends_with(char::is_whitespace) && !dollar && !text[r.end..].starts_with(|c: char| c.is_ascii_digit())
 }
 
-/// The first dollar of each pair that is no math (`is_math`), masked for
-/// the parser alone, and what is left read again until every pair is: the
-/// parser reads nothing between two dollars, so the words there had lost
-/// their own marks, and the second dollar of a wrong pair may begin a
-/// right one ("$5 and $x$").
-fn mask_amounts<'a>(masked: std::borrow::Cow<'a, str>, opts: Options) -> std::borrow::Cow<'a, str> {
-    let mut masked = masked;
-    while masked.bytes().filter(|b| *b == b'$').nth(1).is_some() {
-        let wrong: Vec<usize> = Parser::new_ext(&masked, opts).into_offset_iter().filter_map(|(e, r)| (matches!(e, Event::InlineMath(_)) && !is_math(&masked, &r)).then_some(r.start)).collect();
-        if wrong.is_empty() {
-            break;
-        }
-        let mut text = masked.into_owned();
-        // Punctuation as the dollar is, and a mark of nothing.
-        wrong.iter().for_each(|&at| text.replace_range(at..at + 1, "%"));
-        masked = text.into();
-    }
-    masked
-}
-
 fn read(text: &str, header: bool) -> Analysis {
     let line_starts: Vec<usize> = std::iter::once(0).chain(text.match_indices('\n').map(|(i, _)| i + 1)).collect();
     let n = line_starts.len();
@@ -388,8 +368,25 @@ fn read(text: &str, header: bool) -> Analysis {
     if header {
         opts.insert(Options::ENABLE_YAML_STYLE_METADATA_BLOCKS);
     }
-    let masked = mask_amounts(mask_bare_marks(text), opts);
-    let events = Parser::new_ext(&masked, opts).into_offset_iter();
+    // The first dollar of each pair that is no math (`is_math`) is masked
+    // for the parser alone, and what is left read again until every pair
+    // is: the parser reads nothing between two dollars, so the words there
+    // had lost their own marks, and the second dollar of a wrong pair may
+    // begin a right one ("$5 and $x$"). The last reading is the one used,
+    // so a text with no wrong pair in it is read once.
+    let mut masked = mask_bare_marks(text);
+    let events = loop {
+        let events: Vec<(Event, Range<usize>)> = Parser::new_ext(&masked, opts).into_offset_iter().collect();
+        let wrong: Vec<usize> = events.iter().filter(|(e, r)| matches!(e, Event::InlineMath(_)) && !is_math(&masked, r)).map(|(_, r)| r.start).collect();
+        if wrong.is_empty() {
+            break events;
+        }
+        drop(events);
+        let mut text = masked.into_owned();
+        // Punctuation as the dollar is, and a mark of nothing.
+        wrong.iter().for_each(|&at| text.replace_range(at..at + 1, "%"));
+        masked = text.into();
+    };
 
     // The lists open around the parser's place, as indices into `a.lists`.
     let mut lists: Vec<usize> = Vec::new();

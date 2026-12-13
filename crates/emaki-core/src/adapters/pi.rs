@@ -54,7 +54,9 @@ impl PiAdapter {
         AgentId::Pi(self.harness)
     }
 
-    fn built(&self, path: &Path, rows: &[Value], cwd_hint: &str) -> Session {
+    /// The session a file is, and whether its program was asked after to
+    /// say so (`runs`): only where the file leaves a turn open.
+    fn built(&self, path: &Path, rows: &[Value], cwd_hint: &str) -> (Session, Option<bool>) {
         let mut s = build_pi(rows, self.harness, cwd_hint);
         if s.id.is_empty() {
             // Cut short before its first line: the file's name has the id.
@@ -63,7 +65,8 @@ impl PiAdapter {
         s.transcript_path = path.to_string_lossy().to_string();
         // A turn left open by a program that was killed is never closed:
         // with none of them running, nothing is.
-        if s.turn_open == Some(true) && !runs(self.harness) {
+        let running = (s.turn_open == Some(true)).then(|| runs(self.harness));
+        if running == Some(false) {
             s.turn_open = Some(false);
             for call in s.rounds.last_mut().into_iter().flat_map(|r| r.items.iter_mut()).filter_map(Item::as_tool_mut) {
                 if call.status == CallStatus::Pending {
@@ -71,7 +74,7 @@ impl PiAdapter {
                 }
             }
         }
-        s
+        (s, running)
     }
 
     fn files(&self) -> Vec<PathBuf> {
@@ -108,22 +111,22 @@ impl Adapter for PiAdapter {
         self.files().into_iter().filter(|p| fs::metadata(p).is_ok_and(|m| m.len() >= min_size)).map(|p| self.peek(&p)).filter(|r| !r.session_id.is_empty() && !r.blank).collect()
     }
 
-    /// Kept by path until the file, or whether its program runs, changes,
-    /// as `transcript::peek` is: the scan lists every session every few
-    /// seconds, and a ref says what only the whole file does.
+    /// Kept by path until the file changes, as `transcript::peek` is: the
+    /// scan lists every session every few seconds, and a ref says what only
+    /// the whole file does. One whose file leaves a turn open is kept until
+    /// its program starts or stops as well, and only such a one asks, since
+    /// the asking starts a process.
     fn peek(&self, path: &Path) -> SessionRef {
-        type Key = (Stamp, AgentId, bool);
+        type Key = (Stamp, AgentId, Option<bool>);
         static PEEKS: LazyLock<Mutex<HashMap<PathBuf, (Key, SessionRef)>>> = LazyLock::new(Default::default);
         let mut r = SessionRef { agent: self.agent(), path: path.to_path_buf(), ..Default::default() };
         let (Some(stamp), Ok(st)) = (super::stamp(path), fs::metadata(path)) else { return r };
-        let key = (stamp, self.agent(), runs(self.harness));
-        if let Some((k, hit)) = PEEKS.lock().unwrap_or_else(|e| e.into_inner()).get(path) {
-            if *k == key {
-                return hit.clone();
-            }
+        let kept = PEEKS.lock().unwrap_or_else(|e| e.into_inner()).get(path).filter(|((at, agent, _), _)| *at == stamp && *agent == self.agent()).cloned();
+        if let Some((_, hit)) = kept.filter(|((.., running), _)| running.is_none_or(|was| was == runs(self.harness))) {
+            return hit;
         }
         let rows = read_all(path);
-        let s = self.built(path, &rows, "");
+        let (s, running) = self.built(path, &rows, "");
         r.session_id = s.id.clone();
         r.size = st.len();
         r.mtime = mtime_secs(&st);
@@ -136,12 +139,12 @@ impl Adapter for PiAdapter {
         r.updated = s.updated.clone();
         r.blank = s.rounds.is_empty();
         r.state = turn_state_from_session(&s);
-        PEEKS.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), (key, r.clone()));
+        PEEKS.lock().unwrap_or_else(|e| e.into_inner()).insert(path.to_path_buf(), ((stamp, self.agent(), running), r.clone()));
         r
     }
 
     fn load_path(&self, path: &Path, cwd_hint: &str) -> Session {
-        self.built(path, &read_all(path), cwd_hint)
+        self.built(path, &read_all(path), cwd_hint).0
     }
     fn catalog(&self, cwd: &str) -> crate::options::Catalog {
         crate::pi::catalog(self.harness, cwd).unwrap_or_default()

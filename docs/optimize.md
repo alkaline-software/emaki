@@ -20,6 +20,7 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 - **Work whose result is thrown away is not done.** A branch that returns early returns before the work only the other branch uses: a LaTeX or Typst file's pieces are its folds, so it is not written as markdown and diffed against its text at every key to be dropped.
 - **What runs at every draw compares in place or by a count, never by a copy.** The composer's sync asks its count of readings (`version`) first; the file's spelling sync compares the field's text where it stands.
 - **A caret blinks only in the window in front**, as the toolkit's fields do: behind another app's it is not drawn, and it does not draw the window twice a second.
+- **A program is started to ask something only where its answer is used.** Whether a CLI runs matters only to a session whose file leaves a turn open, so only such a one asks (`adapters::pi`): asked for every list, it started `pgrep` at every scan of a person whose Pi sessions were all over.
 - **Work leaves the main thread** (reading files, git, ssh, a model's answer), and a clock runs only while it has something to move (`docs/window.md`, Frames).
 
 ## A pass
@@ -36,6 +37,27 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 ## Log
 
 Newest first. Each entry: the version and date, the commit range covered, what was looked at, what was found and done with numbers, and what was left for later.
+
+### v0.8.0, 2026-12-13
+
+Covers `2354acb..` the commit that adds this entry: Pi and the agents built on it (their reader, their CLI, the agents page in lanes, the pages that build one, the guide, the folders looked at by the scanner), Codex updated by itself, shell commands kept for the agents that do not write them, Emaki as a panel in another app, iCloud Drive in Open a Project, words found in Chinese and Japanese, amounts of money told from math, the writing checker in mixed text, the strip on every page and the scroll in an empty sidebar. Counts from a stopwatch in throwaway tests (release), five or seven runs and the median, over 40 made-up Pi sessions of 200 lines, eight agents built here, a folder of 3,000 files and markdown files of 64 to 83 KB; the window's draws from a stopwatch in a probe copy (`docs/probing.md`, debug) with no session and one agent built; all taken out when done. The same probe copy, without it, checked an agent's page while a prompt was put in its folder, a note with amounts and a formula in the rendered editor, and Open a Project in a folder of 60 files.
+
+| | Before | This pass |
+|---|---|---|
+| Pi's sessions listed, each scan (every few seconds), no turn open | 47 ms, `pgrep` started for each harness with sessions, nearly every scan | 0.3 to 1.1 ms, no process |
+| A built agent's page, each draw, what its folder has | 43 µs: four folders and two files read | from memory |
+| Pi's page, each draw, whether the skill is there | 2.9 µs: three looks at the disk | from memory |
+| The folders of eight agents looked at, each scan | 0.20 ms | 0.47 ms, with what each has, off the window's thread |
+| The color of an added agent's mark, a row a draw | 0.74 µs: the list of agents copied | 0.02 µs; its name 0.04 µs |
+| Names in Open a Project, 3,000 rows a draw | 1.5 ms: where the home is asked for each, for iCloud Drive | 0.13 to 0.24 ms: asked for a folder of that name alone |
+| A key in a markdown file with a formula, 72 KB | 1.4 ms, 0.4 ms of it a second reading to find amounts | 1.1 to 1.2 ms: read once |
+
+Found and fixed: the reader of Pi's sessions asked whether the program runs for every session at every scan, for an answer only a turn left open uses; the pages of the agents built here read the disk at every draw, and showed a part a builder added only when something else drew the window (now the scanner says so); a harness's name and color copied every entry to find one; Open a Project's check for iCloud Drive built the path of the person's home for each row; and a markdown file with two dollars in it was parsed once to look for amounts and again to be read.
+
+Measured and left as they are: the window at rest with the empty sidebar's scroll, on the home page, the agents page, a built agent's page and the guide, at most two draws in five seconds; the guide written from its template at each draw of its page, 6 µs; the English check, 29 ms for 22 KB and 11 ms for 30 KB of Chinese with English in it, off the window's thread, the part that finds the Latin words 0.03 ms of it; every agent's adapter made, 0.03 ms a scan. Read and not measured: a word found with ⌥ or a double click reads its line's letters once; the terminal card reads its screen a second time at a draw to place what is typed; a shell command's output read off the screen only while one runs; a panel beside another app asks for frames only until it is first drawn and stops its clock while it is put away; the agents' releases asked once a day.
+
+Left for later:
+- From the last pass, still open: the picture paths of a markdown file parsed at every key (`pictures_from`); a Quarto file's includes read from disk at every key (`quarto::expand`); the rendered editor drawn afresh at every frame, and the structure's heads hashed (`file_heads_now`); a change of width laying every line out again, and `piece_h` keeping a height for every key a piece has had; the file's spelling sync walking the whole text at each draw while it is unchanged; `sync_folders` asking every session whether it is live at every draw of the window; the history building every row of its sheet at each draw; a table in a conversation painting all its cells; a key that widens its column laying that column out in every row, and a file's tables laid out twice as it opens; the composer laid out four times a draw; the opening panel laying out every row of a folder at each draw; the sidebar copying every session of its computer into its project's list at each draw; a Claude Code session showing built again from all its rows at each write while its agent works (`LiveRows::build`).
 
 ### v0.7.0, 2026-12-11
 
