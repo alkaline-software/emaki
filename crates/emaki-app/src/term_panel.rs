@@ -617,7 +617,7 @@ impl Workbench {
     /// the home folder and nothing else: there is no session there, so
     /// no agent's terminal to show.
     fn term_at_agents(&self) -> bool {
-        self.page == Page::Agents && self.agent_open.is_some()
+        self.page == Page::Agents && self.agent_open.and_then(emaki_core::agents::by_id).is_some()
     }
 
     /// Whose terminals the panel shows: the session showing, or, inside

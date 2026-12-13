@@ -58,6 +58,7 @@ pub mod typst_doc;
 pub mod update;
 pub mod watcher;
 pub mod web;
+pub mod workshop;
 
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")

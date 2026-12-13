@@ -43,6 +43,44 @@ pub struct Issue {
     pub rule: String,
 }
 
+/// A character of Chinese, Japanese or Korean, or of their punctuation:
+/// written with no space between it and a Latin word beside it
+/// ("model的事情"), so it ends that word as a space does.
+fn is_block(c: char) -> bool {
+    matches!(c as u32, 0x1100..=0x11FF | 0x2E80..=0x303F | 0x3040..=0x31FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xA960..=0xA97F | 0xAC00..=0xD7FF | 0xF900..=0xFAFF | 0xFE30..=0xFE4F | 0xFF00..=0xFFEF | 0x20000..=0x3FFFF)
+}
+
+/// Whether words are a sentence of such a script, with Latin words in it
+/// or none, and not a Latin sentence with a name in it ("I met 张伟
+/// yesterday"): as many of its characters as there are Latin words.
+fn in_block_script(words: &str) -> bool {
+    let block = words.chars().filter(|c| is_block(*c) && c.is_alphabetic()).count();
+    let latin = words.split(|c: char| is_block(c) || !(c.is_alphanumeric() || matches!(c, '\'' | '’' | '-' | '_'))).filter(|w| !w.is_empty()).count();
+    block > 0 && block >= latin
+}
+
+/// The sentence the byte at `at` is in: from the end of the one before to
+/// its own, or to the line's.
+fn sentence_at(text: &str, at: usize) -> &str {
+    let ends = |c: char| matches!(c, '\n' | '.' | '!' | '?' | '。' | '！' | '？');
+    let start = text[..at].rfind(ends).map_or(0, |i| i + text[i..].chars().next().map_or(1, char::len_utf8));
+    let end = text[at..].find(ends).map_or(text.len(), |i| at + i);
+    &text[start..end]
+}
+
+/// `text` with every character of such a script a space: the Latin words
+/// of it, each a word by itself and each where it was. A checker of Latin
+/// words reads the two run together as one word it does not know. `wide`
+/// gives how many spaces stand for a character, so the checker's count of
+/// the text stays the text's.
+pub fn latin_of(text: &str, wide: impl Fn(char) -> usize) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_block(c) { out.extend(std::iter::repeat_n(' ', wide(c))) } else { out.push(c) }
+    }
+    out
+}
+
 struct English {
     dictionary: Arc<FstDictionary>,
     american: LintGroup,
@@ -96,7 +134,7 @@ pub fn english(text: &str, british: bool) -> Vec<Issue> {
     // Harper is another's, and this runs in a task of gpui's, where a
     // panic aborts the app: a text it panics on is marked nowhere.
     let Ok(by_rule) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let document = Document::new(text, &PlainEnglish, &checker.dictionary);
+        let document = Document::new(&latin_of(text, |_| 1), &PlainEnglish, &checker.dictionary);
         if british { checker.british.organized_lints(&document) } else { checker.american.organized_lints(&document) }
     })) else {
         return Vec::new();
@@ -117,6 +155,12 @@ pub fn english(text: &str, british: bool) -> Vec<Issue> {
             continue;
         }
         let was = &text[start..end];
+        // Grammar is of a whole sentence: what is left of a Chinese one
+        // once its characters are out is no sentence, and two words with
+        // some of them between ("agent的agent") are not one after another.
+        if kind == Kind::Grammar && (was.contains(is_block) || in_block_script(sentence_at(text, start))) {
+            continue;
+        }
         let mut fixes: Vec<String> = Vec::new();
         for suggestion in &lint.suggestions {
             let fix = match suggestion {
@@ -200,7 +244,19 @@ pub fn not_prose(text: &str) -> Vec<Range<usize>> {
             continue;
         }
         let end = i + rest.find(char::is_whitespace).unwrap_or(rest.len());
-        if !is_word(&text[i..end]) {
+        let token = &text[i..end];
+        // A path may have such characters in its names, and is one whole.
+        // Anything else is the words between them, each by itself.
+        if token.contains(is_block) && !token.contains(['/', '\\']) {
+            let mut at = i;
+            for part in token.split(is_block) {
+                if !is_word(part) {
+                    out.push(at..at + part.len());
+                }
+                at += part.len();
+                at += text[at..end].chars().next().map_or(0, char::len_utf8);
+            }
+        } else if !is_word(token) {
             out.push(i..end);
         }
         i = end;
@@ -355,7 +411,7 @@ pub fn capital(text: &str, caret: usize, english: bool) -> Option<(Range<usize>,
         if upper.chars().count() != 1 || upper.starts_with(c) {
             return None;
         }
-        return starts_sentence(&text[..at]).then_some((at..caret, upper));
+        return (starts_sentence(&text[..at]) && !after_block_script(&text[..at])).then_some((at..caret, upper));
     }
     if english && matches!(c, ' ' | '\n' | '\'' | '’' | ',' | '!' | '?') {
         let head = &text[..at];
@@ -363,6 +419,13 @@ pub fn capital(text: &str, caret: usize, english: bool) -> Option<(Range<usize>,
         return lone.then(|| (at - 1..at, "I".to_string()));
     }
     None
+}
+
+/// Whether the last line with words before here is of such a script: a
+/// Latin word at the head of the next is as likely a Chinese sentence's
+/// first as an English one's, and has no capital there.
+fn after_block_script(before: &str) -> bool {
+    before.lines().rev().find(|l| l.chars().any(char::is_alphanumeric)).is_some_and(in_block_script)
 }
 
 /// The rule a sentence left small is marked under.
@@ -376,7 +439,9 @@ pub const CAPITAL_RULE: &str = "SentenceCapital";
 /// says so, and its Ignore is the choice. The same places `capital`
 /// knows: the start of the message or of a line, or after a full stop,
 /// "!" or "?" and a space; not after an abbreviation or an ellipsis,
-/// and not in code. Harper's own rule for this passes over a short
+/// and not in code. A sentence of Chinese that starts with a Latin word
+/// ("model的事情") is none of English and has no capital to want, nor has
+/// one after a line of Chinese. Harper's own rule for this passes over a short
 /// sentence, which is what a prompt often starts with.
 pub fn capitals(text: &str) -> Vec<Issue> {
     let mut issues = Vec::new();
@@ -391,8 +456,11 @@ pub fn capitals(text: &str) -> Vec<Issue> {
         if upper.chars().count() != 1 || upper.starts_with(c) || !starts_sentence(&text[..at]) || in_code(&text[..at]) {
             continue;
         }
+        if in_block_script(sentence_at(text, at)) || after_block_script(&text[..at]) {
+            continue;
+        }
         let rest = &text[at + c.len_utf8()..];
-        let end = at + c.len_utf8() + rest.find(|x: char| !(x.is_alphanumeric() || matches!(x, '\'' | '’'))).unwrap_or(rest.len());
+        let end = at + c.len_utf8() + rest.find(|x: char| is_block(x) || !(x.is_alphanumeric() || matches!(x, '\'' | '’'))).unwrap_or(rest.len());
         let word = &text[at..end];
         issues.push(Issue { range: at..end, kind: Kind::Grammar, message: "This sentence does not start with a capital letter".to_string(), fixes: vec![format!("{upper}{}", &word[c.len_utf8()..])], rule: CAPITAL_RULE.to_string() });
     }

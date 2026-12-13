@@ -97,7 +97,7 @@ Gemini CLI had an adapter for one commit and lost it: in June 2026 Google closed
 - **A tool is an extension's as often as Pi's.** Pi has few of its own (`read`, `bash`, `edit`, `write` and the searches), which map onto Claude Code's calls. Any other is drawn by its own name with the argument that says the most. One named for a question, with a question's arguments, is `AskUserQuestion`.
 - **The archive** keeps a transcript under its own name, in a folder of the harness's id (`archive/pi`, `archive/pi-<name>`).
 
-**A harness is an `AgentId` of its own** (`AgentId::Pi(Harness)`, `harness.rs`), so its sessions, pills, color and archive are its own, while one adapter and one set of screen readers do for all. Pi is `pi`; one the person added on the Agents page is `pi-<name>` and an entry in `config.json` (`harnesses`): a name, the command that starts it, the folder of its sessions, a color.
+**A harness is an `AgentId` of its own** (`AgentId::Pi(Harness)`, `harness.rs`), so its sessions, pills, color and archive are its own, while one adapter and one set of screen readers do for all. Pi is `pi`; one the person added on the Agents page is `pi-<name>` and an entry in `config.json` (`harnesses`): a name, the command that starts it, the folder of its sessions, a color. One built here is a folder in place of the entry (`workshop.rs`; `docs/agents.md`, Building one). `harness::listed` is the first kind, `harness::added` both.
 
 - The id never changes, whatever the entry is called later: it names the archive's folder and stands in what is saved.
 - `AgentId::all()` is a function for this reason: the list changes while the app runs.

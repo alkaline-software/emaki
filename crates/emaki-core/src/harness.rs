@@ -6,7 +6,8 @@
 //!
 //! An entry is the command that starts it and the folder its sessions are
 //! in, with the name and the color the window gives it. Pi's own is made
-//! here; the others are in `config.json` (`Config::harnesses`).
+//! here; the others are in `config.json` (`Config::harnesses`), or each a
+//! folder of its own (`workshop`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -46,6 +47,16 @@ pub struct Entry {
     pub sessions: String,
     /// The key of its color, one of `look::ACCENTS`.
     pub accent: String,
+    /// What it does, in a line, for one built here.
+    #[serde(skip)]
+    pub about: String,
+    /// The folder of one built here (`workshop`), which says the rest of
+    /// this; none for one added by its command.
+    #[serde(skip)]
+    pub dir: Option<PathBuf>,
+    /// And what that folder has so far, as last looked at (`look`).
+    #[serde(skip)]
+    pub parts: crate::workshop::Parts,
 }
 
 impl Harness {
@@ -74,8 +85,20 @@ impl Harness {
         added().into_iter().find(|e| e.id == self.0).unwrap_or_else(|| Entry { id: self.0.into(), name: self.0[ADDED.len()..].into(), ..Default::default() })
     }
 
+    /// What `f` reads of its entry where it is kept, for what a row asks at
+    /// every frame: `entry` copies the list to find one.
+    pub fn read<R>(self, f: impl Fn(&Entry) -> R) -> R {
+        for list in [&ADDED_NOW, &BUILT_NOW] {
+            let list = list.read().unwrap_or_else(|e| e.into_inner());
+            if let Some(e) = list.iter().flatten().find(|e| e.id == self.0) {
+                return f(e);
+            }
+        }
+        f(&self.entry())
+    }
+
     pub fn name(self) -> &'static str {
-        if self == Harness::PI { "Pi" } else { kept(&self.entry().name) }
+        if self == Harness::PI { "Pi" } else { self.read(|e| kept(&e.name)) }
     }
 
     /// The program and what it always takes. The program is looked for
@@ -90,6 +113,9 @@ impl Harness {
         }?;
         let mut argv = vec![found.to_string_lossy().into_owned()];
         argv.extend(words.map(|w| if w.starts_with("~/") { paths::expand_tilde(&w).to_string_lossy().into_owned() } else { w }));
+        if let Some(dir) = &self.entry().dir {
+            argv.extend(crate::workshop::args(dir));
+        }
         // Pi started as another harness keeps that one's sessions apart
         // from its own.
         if self != Harness::PI && self.is_pi() {
@@ -139,8 +165,25 @@ pub fn all() -> Vec<Harness> {
     std::iter::once(Harness::PI).chain(added().iter().filter_map(|e| Harness::of(&e.id))).collect()
 }
 
-/// The person's, as last told (`set`), or as `config.json` has them.
+/// The person's, in their order: those added by a command, then those built
+/// here.
 pub fn added() -> Vec<Entry> {
+    let mut list = listed();
+    let built = {
+        let built = BUILT_NOW.read().unwrap_or_else(|e| e.into_inner()).clone();
+        built.unwrap_or_else(|| {
+            look();
+            BUILT_NOW.read().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default()
+        })
+    };
+    // Added by its command first, one is that and not the folder's.
+    list.extend(built.into_iter().filter(|b| !list.iter().any(|e| e.id == b.id)).collect::<Vec<_>>());
+    list
+}
+
+/// Those added by a command, as last told (`set`), or as `config.json` has
+/// them.
+pub fn listed() -> Vec<Entry> {
     if let Some(list) = ADDED_NOW.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
         return list.clone();
     }
@@ -152,6 +195,18 @@ pub fn added() -> Vec<Entry> {
 /// The list changed.
 pub fn set(list: Vec<Entry>) {
     *ADDED_NOW.write().unwrap_or_else(|e| e.into_inner()) = Some(list);
+}
+
+/// The folders of those built here looked at again, and whether what they
+/// say or have changed: one made, changed or taken away by anything at
+/// all. The skill that leads to their guide is looked for with them. What
+/// the window draws of either is what this found.
+pub fn look() -> bool {
+    let now = Some(crate::workshop::all());
+    let mut kept = BUILT_NOW.write().unwrap_or_else(|e| e.into_inner());
+    let changed = *kept != now;
+    *kept = now;
+    crate::workshop::look_for_skill() | changed
 }
 
 /// An id for a new one called `name`, unlike any there is.
@@ -166,6 +221,7 @@ pub fn new_id(name: &str, list: &[Entry]) -> String {
 }
 
 static ADDED_NOW: RwLock<Option<Vec<Entry>>> = RwLock::new(None);
+static BUILT_NOW: RwLock<Option<Vec<Entry>>> = RwLock::new(None);
 
 /// A word kept for good, once: the few ids and names there are.
 fn kept(word: &str) -> &'static str {

@@ -153,12 +153,14 @@ pub const TRASH_LABEL: &str = if cfg!(target_os = "windows") { phrase("Move to R
 /// for the person to see, and what each is called, the system says.
 /// Nothing anywhere but on a Mac.
 pub mod cloud {
+    const DRIVE: &str = "com~apple~CloudDocs";
+
     /// Where the person's own files in it are, on a Mac that has it.
     pub fn drive() -> Option<String> {
         if !cfg!(target_os = "macos") {
             return None;
         }
-        let at = root().join("com~apple~CloudDocs");
+        let at = root().join(DRIVE);
         at.is_dir().then(|| at.to_string_lossy().to_string())
     }
 
@@ -166,16 +168,20 @@ pub mod cloud {
         emaki_core::paths::home().join("Library/Mobile Documents")
     }
 
-    /// Whether this folder is iCloud Drive itself.
+    /// Whether this folder is iCloud Drive itself. Asked of every row at
+    /// every frame, so its name first, and where the home is only for one
+    /// of that name.
     pub fn is_drive(path: &str) -> bool {
-        cfg!(target_os = "macos") && std::path::Path::new(path) == root().join("com~apple~CloudDocs")
+        cfg!(target_os = "macos") && path.trim_end_matches('/').ends_with(DRIVE) && std::path::Path::new(path) == root().join(DRIVE)
     }
 
     /// The folder iCloud keeps for an app, when `path` is what an app has
     /// in iCloud Drive.
     fn app_of(path: &str) -> Option<std::path::PathBuf> {
-        let path = std::path::Path::new(path);
-        let app = path.parent().filter(|_| cfg!(target_os = "macos") && path.file_name().is_some_and(|n| n == "Documents"))?;
+        if !cfg!(target_os = "macos") || !path.trim_end_matches('/').ends_with("/Documents") {
+            return None;
+        }
+        let app = std::path::Path::new(path).parent()?;
         (app.parent() == Some(root().as_path())).then(|| app.to_path_buf())
     }
 
@@ -543,7 +549,9 @@ pub fn spelling(text: &str, language: &str) -> impl std::future::Future<Output =
             let _ = tx.send(ranges);
         }
     });
-    let string = NSString::from_str(text);
+    // The Latin words of it, each by itself (`check::latin_of`): the
+    // checker's count is of UTF-16 units, and stays the text's.
+    let string = NSString::from_str(&emaki_core::check::latin_of(text, char::len_utf16));
     let orthography = NSOrthography::defaultOrthographyForLanguage(&NSString::from_str(language));
     // SAFETY: the key is AppKit's, and an orthography is what it takes.
     let options: objc2::rc::Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::from_slices(&[unsafe { NSTextCheckingOrthographyKey }], &[orthography.as_ref() as &AnyObject]);

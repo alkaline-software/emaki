@@ -10717,5 +10717,239 @@
     "fr": "Vos projets et vos sessions apparaîtront ici…",
     "de": "Hier erscheinen deine Projekte und Sitzungen …",
     "es": "Aquí aparecerán tus proyectos y sesiones…"
+  },
+  "Build One": {
+    "zh-Hans": "新建一个",
+    "zh-Hant": "新建一個",
+    "ja": "新しく作る",
+    "ko": "새로 만들기",
+    "fr": "En créer un",
+    "de": "Neu bauen",
+    "es": "Crear uno"
+  },
+  "Add by Command": {
+    "zh-Hans": "用命令添加",
+    "zh-Hant": "用指令加入",
+    "ja": "コマンドで追加",
+    "ko": "명령으로 추가",
+    "fr": "Ajouter par commande",
+    "de": "Per Befehl hinzufügen",
+    "es": "Añadir por comando"
+  },
+  "What should it do?": {
+    "zh-Hans": "它要做什么？",
+    "zh-Hant": "它要做什麼？",
+    "ja": "何をさせますか？",
+    "ko": "무엇을 하게 할까요?",
+    "fr": "Que doit-il faire ?",
+    "de": "Was soll er tun?",
+    "es": "¿Qué debe hacer?"
+  },
+  "How can you tell it is done?": {
+    "zh-Hans": "怎样算做完？",
+    "zh-Hant": "怎樣算做完？",
+    "ja": "何をもって完了としますか？",
+    "ko": "무엇이 되면 끝난 건가요?",
+    "fr": "À quoi voit-on que c'est fini ?",
+    "de": "Woran erkennt man, dass es fertig ist?",
+    "es": "¿Cómo se sabe que ha terminado?"
+  },
+  "Build it with": {
+    "zh-Hans": "由谁来搭建",
+    "zh-Hant": "由誰來搭建",
+    "ja": "作成を任せる Agent",
+    "ko": "만드는 Agent",
+    "fr": "Le créer avec",
+    "de": "Bauen mit",
+    "es": "Crearlo con"
+  },
+  "Start Building": {
+    "zh-Hans": "开始搭建",
+    "zh-Hant": "開始搭建",
+    "ja": "作成を始める",
+    "ko": "만들기 시작",
+    "fr": "Commencer",
+    "de": "Bau starten",
+    "es": "Empezar"
+  },
+  "Keep Building": {
+    "zh-Hans": "继续搭建",
+    "zh-Hant": "繼續搭建",
+    "ja": "作成を続ける",
+    "ko": "계속 만들기",
+    "fr": "Continuer",
+    "de": "Weiterbauen",
+    "es": "Seguir creando"
+  },
+  "What it does": {
+    "zh-Hans": "它做什么",
+    "zh-Hant": "它做什麼",
+    "ja": "役割",
+    "ko": "하는 일",
+    "fr": "Ce qu'il fait",
+    "de": "Was er tut",
+    "es": "Qué hace"
+  },
+  "The one chosen in Pi": {
+    "zh-Hans": "用 Pi 里选的",
+    "zh-Hant": "用 Pi 裡選的",
+    "ja": "Pi で選んだもの",
+    "ko": "Pi에서 고른 것",
+    "fr": "Celui choisi dans Pi",
+    "de": "Das in Pi gewählte",
+    "es": "El elegido en Pi"
+  },
+  "Show Folder": {
+    "zh-Hans": "显示文件夹",
+    "zh-Hant": "顯示檔案夾",
+    "ja": "フォルダを表示",
+    "ko": "폴더 보기",
+    "fr": "Afficher le dossier",
+    "de": "Ordner zeigen",
+    "es": "Mostrar carpeta"
+  },
+  "Guide": {
+    "zh-Hans": "指南",
+    "zh-Hant": "指南",
+    "ja": "ガイド",
+    "ko": "가이드",
+    "fr": "Guide",
+    "de": "Anleitung",
+    "es": "Guía"
+  },
+  "Instructions": {
+    "zh-Hans": "指令",
+    "zh-Hant": "指令",
+    "ja": "指示",
+    "ko": "지침",
+    "fr": "Instructions",
+    "de": "Anweisungen",
+    "es": "Instrucciones"
+  },
+  "Skills": {
+    "zh-Hans": "Skills",
+    "zh-Hant": "Skills",
+    "ja": "Skills",
+    "ko": "Skills",
+    "fr": "Skills",
+    "de": "Skills",
+    "es": "Skills"
+  },
+  "Prompts": {
+    "zh-Hans": "提示词",
+    "zh-Hant": "提示詞",
+    "ja": "プロンプト",
+    "ko": "프롬프트",
+    "fr": "Prompts",
+    "de": "Prompts",
+    "es": "Prompts"
+  },
+  "Build an Agent": {
+    "zh-Hans": "搭建 Agent",
+    "zh-Hant": "搭建 Agent",
+    "ja": "Agent を作る",
+    "ko": "Agent 만들기",
+    "fr": "Créer un agent",
+    "de": "Agent bauen",
+    "es": "Crear un agente"
+  },
+  "Build your own": {
+    "zh-Hans": "搭建你自己的 Agent",
+    "zh-Hant": "搭建你自己的 Agent",
+    "ja": "自分の Agent を作る",
+    "ko": "나만의 Agent 만들기",
+    "fr": "Créez le vôtre",
+    "de": "Einen eigenen bauen",
+    "es": "Crea el tuyo"
+  },
+  "Say what it should do, and how you can tell it is done.": {
+    "zh-Hans": "说清楚它要做什么，以及怎样算做完。",
+    "zh-Hant": "說清楚它要做什麼，以及怎樣算做完。",
+    "ja": "何をさせるか、何をもって完了とするかを書きます。",
+    "ko": "무엇을 하게 할지, 무엇이 되면 끝인지 적습니다.",
+    "fr": "Dites ce qu'il doit faire et à quoi on voit que c'est fini.",
+    "de": "Sagen Sie, was er tun soll und woran man erkennt, dass es fertig ist.",
+    "es": "Di qué debe hacer y cómo se sabe que ha terminado."
+  },
+  "A coding agent asks what it needs to know, writes it and tests it with you.": {
+    "zh-Hans": "编程 agent 会问清需要知道的事，和你一起写好并测试。",
+    "zh-Hant": "程式設計 agent 會問清需要知道的事，和你一起寫好並測試。",
+    "ja": "コーディング agent が必要なことを尋ね、一緒に作ってテストします。",
+    "ko": "코딩 agent가 필요한 것을 묻고, 함께 만들고 테스트합니다.",
+    "fr": "Un agent de code demande ce qu'il lui faut, l'écrit et le teste avec vous.",
+    "de": "Ein Coding-Agent fragt nach, schreibt ihn und testet ihn mit Ihnen.",
+    "es": "Un agente de programación pregunta lo necesario, lo escribe y lo prueba contigo."
+  },
+  "It joins the Pi family. Come back to the same session to change it.": {
+    "zh-Hans": "它会出现在 Pi 家族里。想改的时候，回到同一个会话。",
+    "zh-Hant": "它會出現在 Pi 家族裡。想改的時候，回到同一個工作階段。",
+    "ja": "Pi ファミリーに加わります。変更するときは同じセッションに戻ります。",
+    "ko": "Pi 패밀리에 추가됩니다. 바꾸려면 같은 세션으로 돌아오세요.",
+    "fr": "Il rejoint la famille Pi. Revenez à la même session pour le modifier.",
+    "de": "Er kommt zur Pi-Familie. Zum Ändern kehren Sie in dieselbe Sitzung zurück.",
+    "es": "Se une a la familia Pi. Vuelve a la misma sesión para cambiarlo."
+  },
+  "Or ask in any session:": {
+    "zh-Hans": "也可以在任意会话里说：",
+    "zh-Hant": "也可以在任意工作階段裡說：",
+    "ja": "またはどのセッションでも次のように頼めます：",
+    "ko": "또는 아무 세션에서나 이렇게 요청하세요:",
+    "fr": "Ou demandez dans n'importe quelle session :",
+    "de": "Oder in einer beliebigen Sitzung:",
+    "es": "O pídelo en cualquier sesión:"
+  },
+  "Build a Pi agent for Emaki with me, following {guide}": {
+    "zh-Hans": "和我一起为 Emaki 搭建一个 Pi agent，按照 {guide} 来做",
+    "zh-Hant": "和我一起為 Emaki 搭建一個 Pi agent，按照 {guide} 來做",
+    "ja": "{guide} に従って、Emaki 用の Pi agent を一緒に作ってください",
+    "ko": "{guide}에 따라 Emaki용 Pi agent를 함께 만들어 주세요",
+    "fr": "Crée avec moi un agent Pi pour Emaki, en suivant {guide}",
+    "de": "Baue mit mir einen Pi-Agent für Emaki, nach {guide}",
+    "es": "Crea conmigo un agente Pi para Emaki, siguiendo {guide}"
+  },
+  "Build this Pi agent with me. AGENTS.md in this folder says how.": {
+    "zh-Hans": "和我一起搭建这个 Pi agent。做法见这个文件夹里的 AGENTS.md。",
+    "zh-Hant": "和我一起搭建這個 Pi agent。做法見這個檔案夾裡的 AGENTS.md。",
+    "ja": "この Pi agent を一緒に作ってください。進め方はこのフォルダの AGENTS.md にあります。",
+    "ko": "이 Pi agent를 함께 만들어 주세요. 방법은 이 폴더의 AGENTS.md에 있습니다.",
+    "fr": "Crée cet agent Pi avec moi. AGENTS.md, dans ce dossier, explique comment.",
+    "de": "Baue diesen Pi-Agent mit mir. Wie, steht in AGENTS.md in diesem Ordner.",
+    "es": "Crea este agente Pi conmigo. AGENTS.md, en esta carpeta, explica cómo."
+  },
+  "Any session knows how": {
+    "zh-Hans": "让任意会话都会搭建",
+    "zh-Hant": "讓任意工作階段都會搭建",
+    "ja": "どのセッションでも作れるようにする",
+    "ko": "모든 세션에서 만들 수 있게",
+    "fr": "Toute session sait faire",
+    "de": "Jede Sitzung kann es",
+    "es": "Cualquier sesión sabe hacerlo"
+  },
+  "Adds a skill to Claude Code, Codex, Antigravity CLI and Pi, so asking for a Pi agent is enough.": {
+    "zh-Hans": "给 Claude Code、Codex、Antigravity CLI 和 Pi 加一个 skill，之后只要说想搭 Pi agent 就行。",
+    "zh-Hant": "給 Claude Code、Codex、Antigravity CLI 和 Pi 加一個 skill，之後只要說想搭 Pi agent 就行。",
+    "ja": "Claude Code、Codex、Antigravity CLI、Pi に skill を追加し、Pi agent を頼むだけで済むようにします。",
+    "ko": "Claude Code, Codex, Antigravity CLI, Pi에 skill을 추가해, Pi agent를 요청하기만 하면 됩니다.",
+    "fr": "Ajoute un skill à Claude Code, Codex, Antigravity CLI et Pi : il suffit alors de demander un agent Pi.",
+    "de": "Fügt Claude Code, Codex, Antigravity CLI und Pi einen Skill hinzu; dann genügt die Bitte um einen Pi-Agent.",
+    "es": "Añade un skill a Claude Code, Codex, Antigravity CLI y Pi; así basta con pedir un agente Pi."
+  },
+  "A check before it finishes": {
+    "zh-Hans": "收尾前的检查",
+    "zh-Hant": "收尾前的檢查",
+    "ja": "終了前のチェック",
+    "ko": "끝내기 전 검사",
+    "fr": "Un contrôle avant de finir",
+    "de": "Eine Prüfung vor dem Abschluss",
+    "es": "Una comprobación antes de terminar"
+  },
+  "Tools": {
+    "zh-Hans": "工具",
+    "zh-Hant": "工具",
+    "ja": "ツール",
+    "ko": "도구",
+    "fr": "Outils",
+    "de": "Werkzeuge",
+    "es": "Herramientas"
   }
 }

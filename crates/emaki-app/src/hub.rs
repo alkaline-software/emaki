@@ -74,6 +74,9 @@ pub enum HubEvent {
     /// (`emaki_core::remote::join_same`).
     RemoteJoined(String, usize, emaki_core::remote::Remote),
     Changed(PathBuf),
+    /// An agent built here was made, changed or taken away
+    /// (`emaki_core::workshop`).
+    Built,
     DriverStarted { session_id: String },
     /// A new session's agent gave it an id of its own: what the window
     /// began under `from` is the session `to`.
@@ -393,6 +396,11 @@ impl Hub {
                 let mut taken: HashMap<String, (u64, f64, Instant)> = HashMap::new();
                 let mut packed_at: Option<Instant> = None;
                 let mut purged_at: Option<Instant> = None;
+                // This build's guide to building an agent, where any can
+                // read it.
+                if let Err(e) = emaki_core::workshop::write_guide() {
+                    eprintln!("emaki: the guide to building an agent: {e}");
+                }
                 loop {
                     let (interval, agents) = {
                         let cfg = hub.cfg.read().unwrap();
@@ -402,6 +410,9 @@ impl Hub {
                     // read before the rows it follows would settle a turn
                     // that ended by itself as a stopped one.
                     hub.refresh_peers();
+                    if emaki_core::harness::look() {
+                        hub.send(HubEvent::Built);
+                    }
                     let mut refs = adapters::index_all(200, &agents);
                     hub.settle_stopped(&mut refs);
                     // Where gone folders went is looked for at launch, when

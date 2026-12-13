@@ -679,7 +679,7 @@ impl Workbench {
     /// accent and a knob that slides to its end, both over a moment as it
     /// is turned (`presence`). A press anywhere on it turns it.
     #[allow(clippy::type_complexity)]
-    fn switch(&self, id: &'static str, on: bool, turn: Rc<dyn Fn(&mut Self, bool, &mut Window, &mut Context<Self>)>, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn switch(&self, id: &'static str, on: bool, turn: Rc<dyn Fn(&mut Self, bool, &mut Window, &mut Context<Self>)>, cx: &mut Context<Self>) -> AnyElement {
         const W: f32 = 36.;
         const H: f32 = 20.;
         const KNOB: f32 = 16.;

@@ -116,6 +116,13 @@ pub(crate) fn choice_icon(control: &str, key: &str) -> Option<&'static str> {
             _ => "icons/device-desktop.svg",
         });
     }
+    // Who builds an agent: each by its mark, in the pill's ink.
+    if control == "harness-builder" {
+        return emaki_core::model::AgentId::parse(key).map(crate::workbench::agent_icon_path);
+    }
+    if control == "harness-way" {
+        return Some(if key == "build" { "icons/sparkles.svg" } else { "icons/terminal.svg" });
+    }
     if !control.starts_with("agent-way") {
         return None;
     }
@@ -486,7 +493,7 @@ impl Workbench {
         let theme = cx.theme().clone();
         self.harness_fill(window, cx);
         let open = self.agent_open.and_then(agents::by_id);
-        let own = self.harness_page_open();
+        let own = self.harness_page_open() || self.agent_open == Some(crate::harness_page::GUIDE);
         self.selectable_n.set(0);
         for lane in &self.agents_lanes {
             lane.step(self.agents_w(), window);
@@ -497,6 +504,7 @@ impl Workbench {
         }
         let body = match open {
             Some(a) => page_in("page-agent", self.agent_inside(a, cx)),
+            None if self.agent_open == Some(crate::harness_page::GUIDE) => page_in("page-guide", self.guide_inside(cx)),
             None if own => page_in("page-agent", self.harness_inside(cx)),
             None => page_in("page-agents", self.agents_cards(cx)),
         };
@@ -771,7 +779,10 @@ impl Workbench {
             .group("agent-card")
             .w(px(w))
             .flex_shrink_0()
-            .p(px(air.at(15., 22.)))
+            // The sides have more air only in a card wide enough to spare
+            // it: in a tall, narrow window it cut the names short.
+            .px(px(15. + (air.at(15., 22.) - 15.) * ((w - 260.) / 40.).clamp(0., 1.)))
+            .py(px(air.at(15., 22.)))
             .gap(px(air.at(9., 16.)))
             .rounded(px(16.))
             .border_1()
@@ -1366,11 +1377,14 @@ impl Workbench {
             },
         };
 
+        // On Pi's page, the way to one of the person's own.
+        let own = (a.reads == Some(AgentId::Pi(Harness::PI))).then(|| self.build_your_own(ink, cx));
+
         // The way to the sessions themselves: All Sessions, narrowed to
         // this agent. One row and not a list, which said it twice.
         let kept = a.reads.filter(|_| !sessions.is_empty()).map(|id| self.sessions_row(id, sessions.len(), ink, cx));
 
-        v_flex().w_full().max_w(CONTENT_W).pt(px(20.)).pb(px(40.)).gap(px(16.)).child(crumb).child(head).child(prose(t(a.about).to_string(), cx)).child(links).child(steps).children(kept)
+        v_flex().w_full().max_w(CONTENT_W).pt(px(20.)).pb(px(40.)).gap(px(16.)).child(crumb).child(head).child(prose(t(a.about).to_string(), cx)).child(links).child(steps).children(own).children(kept)
     }
 }
 

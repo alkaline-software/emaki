@@ -1598,6 +1598,9 @@ pub struct Workbench {
     pub(crate) agents_commands_checked: Option<Instant>,
     /// The agent the agents page is inside; none is its cards.
     pub(crate) agent_open: Option<&'static str>,
+    /// A press on Start Building waiting for a draw, which has the
+    /// window, and whether the first message is sent.
+    pub(crate) harness_build_due: Option<bool>,
     /// The fields of a harness's page (`harness_page`).
     pub(crate) harness_fields: crate::harness_page::Fields,
     /// The system whose install commands an agent's page shows.
@@ -2033,6 +2036,8 @@ pub struct Workbench {
     go_probe: Option<String>,
     /// `EMAKI_GO=send:<words>`: sent once the session is open.
     send_probe: Option<String>,
+    /// What a session just begun is told first, once it is up.
+    pub(crate) say_due: Option<String>,
     /// `EMAKI_TERM_KEYS=right,enter`: pressed in the terminal card a
     /// moment after it first shows.
     term_keys_probe: Option<String>,
@@ -4837,6 +4842,7 @@ impl Workbench {
             agents_commands_checked: None,
             agent_open: None,
             harness_fields,
+            harness_build_due: None,
             agent_os: emaki_core::agents::Os::here(),
             agent_way: "",
             agent_swap: None,
@@ -5024,6 +5030,7 @@ impl Workbench {
             go_probe: std::env::var("EMAKI_GO").ok().filter(|_| !reopened),
             send_probe: std::env::var("EMAKI_GO").ok().filter(|_| !reopened).and_then(|g| g.strip_prefix("send:").map(str::to_string)),
             term_keys_probe: std::env::var("EMAKI_TERM_KEYS").ok(),
+            say_due: None,
             mode_read_again: None,
             mode_pressed: None,
             mode_walk: None,
@@ -5694,6 +5701,7 @@ impl Workbench {
                 }
                 cx.notify();
             }
+            HubEvent::Built => self.harness_built(cx),
             HubEvent::Folders(survey) => {
                 self.folders = survey;
                 self.relabel();
@@ -7319,9 +7327,25 @@ impl Workbench {
                 let mut of = t["harness:fill:".len()..].replace('+', " ");
                 of.push_str(",,");
                 let v: Vec<&str> = of.split(',').collect();
+                self.harness_fields.way = "command";
                 self.harness_fields.fill = Some(emaki_core::harness::Entry { name: v[0].into(), command: v[1].into(), sessions: v[2].into(), ..Default::default() });
                 cx.notify();
             }
+            // The page that builds one: its fields as typed
+            // (harness:want:<name>,<what it does>,<how it is done>), and its
+            // button without the first message, which would call a model
+            // (harness:begin; harness:build sends it).
+            Some(t) if t.starts_with("harness:want:") => {
+                let of = t["harness:want:".len()..].replace('+', " ");
+                let mut v = of.splitn(3, ',').map(str::to_string);
+                self.harness_fields.way = "build";
+                self.harness_fields.want = Some((v.next().unwrap_or_default(), v.next().unwrap_or_default(), v.next().unwrap_or_default()));
+                cx.notify();
+            }
+            Some(t) if t.starts_with("harness:with:") => self.harness_fields.builder = AgentId::parse(&t["harness:with:".len()..]),
+            Some("harness:begin") => self.harness_build_due = Some(false),
+            Some("harness:build") => self.harness_build_due = Some(true),
+            Some("guide") => self.show_agents(Some(crate::harness_page::GUIDE), cx),
             Some(t) if t.starts_with("harness:remove:") => {
                 if let Some(h) = emaki_core::harness::Harness::of(&t["harness:remove:".len()..]) {
                     self.harness_remove(h.id(), cx);
@@ -23385,7 +23409,8 @@ impl Render for Workbench {
             }
             _ => {}
         }
-        if let Some(words) = self.send_probe.take_if(|_| self.page == Page::Session && self.detail.is_some()) {
+        let begun = self.page == Page::Session && self.detail.is_some();
+        if let Some(words) = self.send_probe.take_if(|_| begun).or_else(|| self.say_due.take_if(|_| begun)) {
             self.composer.update(cx, |s, cx| s.set_value(words, window, cx));
             self.send_message(window, cx);
         }

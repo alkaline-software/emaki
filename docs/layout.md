@@ -22,6 +22,8 @@ crates/emaki-core/        everything without a window
   src/antigravity.rs         what the Antigravity CLI says with no session: its models, modes and thinking levels, its limits
   src/pi.rs                  what Pi says with no session: its models, thinking levels and commands
   src/harness.rs             the harnesses built on Pi: Pi and the person's own, what starts each and where its sessions are
+  src/workshop.rs            the agents built here, each a folder Pi is started with; the guide to building one, and the skill that names it
+  guides/pi-agent.md         the guide itself, written out to ~/.alkaline/emaki/guides at launch
   src/shell_said.rs          commands run in an agent's shell that its transcript does not have, kept and set among the rounds
   src/outline.rs             a conversation's outline: an entry a round, and the labels a small model writes for them
   src/agents.rs              the coding agents there are: whether each is installed here, and how to install one and sign in

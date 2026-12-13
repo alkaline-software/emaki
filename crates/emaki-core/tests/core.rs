@@ -31,6 +31,7 @@ fn isolated() -> (Home, std::sync::MutexGuard<'static, ()>) {
     std::env::set_var("PI_CODING_AGENT_DIR", dir.path().join("pi"));
     std::env::remove_var("PI_CODING_AGENT_SESSION_DIR");
     emaki_core::harness::set(Vec::new());
+    emaki_core::harness::look();
     (Home { _dir: dir }, guard)
 }
 
@@ -3880,6 +3881,38 @@ fn changed_lines_are_marked_against_what_git_has() {
     assert_eq!(git::base_text(&root.join("sub/a.txt")).as_deref(), Some("changed\n"));
 }
 
+/// Chinese, Japanese and Korean stand against a Latin word with no space
+/// between, and end it as a space would.
+#[test]
+fn a_latin_word_run_into_chinese_is_a_word_by_itself() {
+    use emaki_core::check::{capital, capitals, english, keep, latin_of, Kind};
+    let (none, marks) = (std::collections::HashSet::new(), |text: &str| {
+        let mut found = english(text, false);
+        found.extend(capitals(text));
+        found
+    });
+    let seen = |text: &str| keep(text, marks(text), &none, &none).into_iter().map(|i| (text[i.range].to_string(), i.kind)).collect::<Vec<_>>();
+    // A Chinese sentence that starts with a Latin word wants no capital,
+    // and nothing of it is marked.
+    assert_eq!(seen("嗯 我知道model + harness = agent\nmodel的事情随用户的喜好和财力选择 用户可以选择免费的"), []);
+    assert_eq!(seen("agentの設定とagentの名前"), []);
+    assert_eq!(seen("agent는 model과 harness로 이루어진다"), []);
+    // Nor does the line after one, which is as likely Chinese.
+    assert_eq!(seen("我们研究的就是这个\nmodel + harness"), []);
+    // A misspelling is marked alone, wherever the characters stand.
+    assert_eq!(seen("这个modle的事情"), [("modle".to_string(), Kind::Spelling)]);
+    assert_eq!(seen("帮我看看definately这个词"), [("definately".to_string(), Kind::Spelling)]);
+    // English with a name in it is English still.
+    assert_eq!(seen("yesterday I met 张伟 at the station."), [("yesterday".to_string(), Kind::Grammar)]);
+    // The capital given as a letter is typed goes by the same.
+    assert_eq!(capital("我知道\nm", "我知道\nm".len(), true), None);
+    assert_eq!(capital("I know\nm", 8, true).map(|c| c.1), Some("M".to_string()));
+    // Each character is as wide as it was to whoever counts.
+    let text = "𠮷model的";
+    assert_eq!(latin_of(text, |_| 1).chars().count(), text.chars().count());
+    assert_eq!(latin_of(text, char::len_utf16).encode_utf16().count(), text.encode_utf16().count());
+}
+
 #[test]
 fn a_sentence_left_small_is_marked() {
     use emaki_core::check::{capitals, keep, Kind};
@@ -6218,6 +6251,67 @@ fn a_pi_session_is_read() {
     assert_eq!(emaki_core::model::questions_of(&c.input)[0].options, [("A".to_string(), "first".to_string())]);
 }
 
+/// An agent built here is a folder, whoever wrote it, and is started with
+/// what the folder has and no more.
+#[test]
+fn a_folder_with_a_card_is_an_agent() {
+    use emaki_core::harness::{self, Harness};
+    use emaki_core::workshop::{self, Wanted};
+    let (_home, _guard) = isolated();
+    let wanted = Wanted { name: "Paper Reviewer".into(), goal: "Check a draft against its journal's rules.\nIn plain words.".into(), done: "Every rule is marked.".into(), accent: "teal".into() };
+    let id = harness::new_id(&wanted.name, &harness::added());
+    let dir = workshop::begin(&id, &wanted).unwrap();
+    assert!(workshop::begin(&id, &wanted).is_err(), "never over one that is there");
+    assert!(harness::look() && !harness::look(), "seen once as a change");
+    let e = harness::added().remove(0);
+    assert_eq!((e.id.as_str(), e.name.as_str(), e.about.as_str(), e.accent.as_str()), ("pi-paper-reviewer", "Paper Reviewer", "Check a draft against its journal's rules.", "teal"));
+    let h = Harness::of(&e.id).unwrap();
+    assert!(h.is_pi());
+    // The guide is where the folder's own note says it is.
+    let note = std::fs::read_to_string(dir.join("AGENTS.md")).unwrap();
+    assert!(note.contains(&workshop::guide_name()) && workshop::guide_file().is_file());
+    let guide = std::fs::read_to_string(workshop::guide_file()).unwrap();
+    assert!(!guide.contains("{agents}") && !guide.contains("{most}"));
+    // The last step is there from the start, and counts once it checks.
+    assert_eq!(workshop::args(&dir)[0], "--extension");
+    assert!(!workshop::parts(&dir).check && workshop::parts(&dir).tools == 0);
+    std::fs::write(dir.join("checks/check.sh"), "test -f out.md\n").unwrap();
+    assert!(workshop::parts(&dir).check && guide.contains("agent_before_settle") && !guide.contains("{check}"));
+    // With instructions alone Pi would not start on it as an extension.
+    std::fs::remove_dir_all(dir.join("extensions")).unwrap();
+    let system = dir.join("SYSTEM.md").to_string_lossy().into_owned();
+    assert_eq!(workshop::args(&dir), ["--append-system-prompt", &system]);
+    std::fs::create_dir_all(dir.join("skills/style")).unwrap();
+    assert_eq!(workshop::args(&dir).len(), 2, "a folder with nothing in it is no skill");
+    std::fs::write(dir.join("skills/style/SKILL.md"), "x").unwrap();
+    let mut card = workshop::card(&dir).unwrap();
+    card.model = "openai-codex/gpt-6-luna".into();
+    card.args = vec!["--thinking".into(), "low".into()];
+    card.more.insert("theirs".into(), json!(1));
+    workshop::write_card(&dir, &card).unwrap();
+    assert_eq!(workshop::args(&dir), ["--extension", &dir.to_string_lossy(), "--append-system-prompt", &system, "--model", "openai-codex/gpt-6-luna", "--thinking", "low"]);
+    assert_eq!(workshop::card(&dir).unwrap().more["theirs"], 1, "what is not ours in the card is kept");
+    assert_eq!((workshop::parts(&dir).skills, workshop::parts(&dir).instructions), (1, true));
+    // What the page draws is what the last look found, and a look says so
+    // when only a part came.
+    emaki_core::harness::look();
+    let skills = || emaki_core::harness::added().iter().find(|e| e.id == id).unwrap().parts.skills;
+    assert!(!emaki_core::harness::look() && skills() == 1);
+    std::fs::create_dir_all(dir.join("skills/more")).unwrap();
+    std::fs::write(dir.join("skills/more/SKILL.md"), "x").unwrap();
+    assert!(skills() == 1 && emaki_core::harness::look() && skills() == 2);
+    std::fs::remove_dir_all(dir.join("skills/more")).unwrap();
+    emaki_core::harness::look();
+    // Nothing of it goes in the settings, and one gone is gone.
+    assert!(harness::listed().is_empty());
+    std::fs::remove_dir_all(&dir).unwrap();
+    assert!(harness::look() && harness::added().is_empty());
+    // A folder with no card, or one that cannot be read, is none yet.
+    std::fs::create_dir_all(workshop::dir().join("half")).unwrap();
+    std::fs::write(workshop::dir().join("half/agent.json"), "{\"name\": ").unwrap();
+    assert!(!harness::look());
+}
+
 /// A harness the person added keeps its sessions apart, under its own id in
 /// the archive, and is still itself once off the list.
 #[test]
@@ -6233,7 +6327,7 @@ fn a_harness_built_on_pi_is_an_agent_of_its_own() {
     // Pi's folder a project, and another harness's with none between.
     write(&root.join("pi/sessions/--tmp-proj--"), "own");
     write(&root.join("mine"), "theirs");
-    let list = vec![Entry { id: "pi-mine".into(), name: "Mine".into(), command: "mine --fast".into(), sessions: root.join("mine").to_string_lossy().into_owned(), accent: "jade".into() }];
+    let list = vec![Entry { id: "pi-mine".into(), name: "Mine".into(), command: "mine --fast".into(), sessions: root.join("mine").to_string_lossy().into_owned(), accent: "jade".into(), ..Default::default() }];
     harness::set(list.clone());
     let mine = AgentId::parse("pi-mine").unwrap();
     assert_eq!(AgentId::all().last(), Some(&mine));
