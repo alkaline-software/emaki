@@ -2,6 +2,19 @@
 
 Each release has a section here, and `release.yml` puts that section on the GitHub Release as its notes. Write it for the person installing the app, as a numbered list: a topic in bold, then one sentence on what changed for them, with small fixes gathered under **Fixes**. Ten items at most. The reasoning belongs in AGENTS.md and `docs/`.
 
+## v0.8.0
+
+1. **Pi**: Pi joins as the fourth agent, with its sessions kept, searched and continued from the window, and works with a ChatGPT plan, an API key from most providers, or a model on your computer.
+2. **Your own agents**: Say what an agent should do and how you can tell it is done, pick who builds it, and Emaki starts a session that makes a Pi agent of your own, with a check that runs before it finishes.
+3. **Agents page**: The popular agents, your Pi family and GitHub each have a part of their own, with cards that go sideways.
+4. **Codex updates itself**: A newer Codex is brought in without asking where nothing running is disturbed; otherwise the Update button is there.
+5. **Shell commands**: A message that starts with `!` runs as a shell command in every agent, and its output shows in the conversation.
+6. **Chinese and Japanese**: Option with the arrows and a double click go word by word, input methods work in both terminals, and English words among Chinese are spell-checked by themselves.
+7. **Emaki beside your work**: Other Alkaline Software apps can show a folder's sessions as a panel in their own window, once they have a place for it.
+8. **iCloud Drive**: It is pinned in Open a Project, with each app's folder under its own name.
+9. **The window**: The files and terminal buttons stay in place on every page, and an empty sidebar has a small handscroll.
+10. **Fixes**: Dollar amounts are no longer read as math, a connected computer no longer stays at Connecting… after the window is reopened, artifacts published by subagents are listed, projects are shown by their folder's own name, and the tab strip scrolls to the whole of a new tab.
+
 ## v0.7.0
 
 1. **Antigravity CLI**: Google's coding agent joins Claude Code and Codex, so its sessions are kept, searched and continued from the window, with its models, thinking levels, limits and questions.
