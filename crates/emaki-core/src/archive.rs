@@ -388,7 +388,7 @@ pub fn settle_layout() -> bool {
         }
     }
     let mut done = true;
-    for home in AgentId::ALL.map(AgentId::archive_subdir) {
+    for home in AgentId::all().into_iter().map(AgentId::archive_subdir) {
         let old = root.join(format!("_{home}"));
         if old.is_dir() {
             done &= move_into(&old, &root.join(home));
@@ -397,7 +397,8 @@ pub fn settle_layout() -> bool {
     // A project left at the top since: an Emaki from before the change
     // was run on this archive again.
     for (name, dir) in folders() {
-        if !name.starts_with('_') && AgentId::ALL.iter().all(|a| a.archive_subdir() != name) {
+        // One of a harness since taken off the list is its own still.
+        if !name.starts_with('_') && AgentId::all().iter().all(|a| a.archive_subdir() != name) && crate::harness::Harness::of(&name).is_none() {
             done &= move_into(&dir, &root.join(claude).join(name));
         }
     }
@@ -561,7 +562,7 @@ fn archived_main(r: &SessionRef) -> PathBuf {
         // Every conversation of the Antigravity CLI's has a transcript of
         // the same name, in a folder named for it.
         AgentId::ClaudeCode | AgentId::Antigravity => format!("{}.jsonl", r.session_id),
-        AgentId::Codex => r.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| format!("{}.jsonl", r.session_id)),
+        AgentId::Codex | AgentId::Pi(_) => r.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| format!("{}.jsonl", r.session_id)),
     };
     session_archive_path(r.agent, &slug, &file_name)
 }
@@ -661,6 +662,7 @@ pub fn restore_target(r: &SessionRef) -> Result<PathBuf, String> {
             Ok(paths::codex_home().join("sessions").join(&day[..4]).join(&day[5..7]).join(&day[8..10]).join(&name))
         }
         AgentId::Antigravity => Err("the Antigravity CLI keeps its conversations in its own database, which Emaki does not write".into()),
+        AgentId::Pi(h) => crate::adapters::pi::file_for(h, &r.cwd, &name).ok_or_else(|| "its folder is not known".into()),
     }
 }
 
@@ -726,7 +728,7 @@ pub fn everything_of(r: &SessionRef) -> Vec<PathBuf> {
                 out.push(r.path.clone());
                 out.push(r.path.with_extension(""));
             }
-            AgentId::Codex => out.push(r.path.clone()),
+            AgentId::Codex | AgentId::Pi(_) => out.push(r.path.clone()),
             // The Antigravity CLI's conversation whole: its folder, the
             // transcript in it, and its database with the database's
             // log, so that putting it back gives the CLI all of it.
@@ -939,7 +941,7 @@ pub fn summary() -> Summary {
         }
     }
     walk(&root, &mut s);
-    for agent in AgentId::ALL {
+    for agent in AgentId::all() {
         s.sessions += iter_archived(agent).len() as u64;
     }
     s

@@ -188,6 +188,8 @@ pub struct Hub {
     /// over the composer on a session no driver of ours is behind; an
     /// empty entry is a folder being asked about now.
     commands: Mutex<HashMap<(AgentId, String), Vec<driver::CommandInfo>>>,
+    /// The agents' folders of sessions being watched.
+    watched: Mutex<Vec<PathBuf>>,
     /// What each agent said a session can be set to (its modes, models
     /// and effort levels), by folder as each is asked; under the empty
     /// folder, the last answer from anywhere, which at launch is the one
@@ -250,7 +252,8 @@ impl Hub {
             inbox_last: Mutex::new(HashMap::new()),
             cfg: RwLock::new(cfg),
             commands: Mutex::new(HashMap::new()),
-            options: Mutex::new(AgentId::ALL.iter().map(|a| ((*a, String::new()), Options::cached(*a))).filter(|(_, o)| !o.is_empty()).collect()),
+            watched: Mutex::new(Vec::new()),
+            options: Mutex::new(AgentId::all().into_iter().map(|a| ((a, String::new()), Options::cached(a))).filter(|(_, o)| !o.is_empty()).collect()),
             explainer,
             links: Mutex::new(HashMap::new()),
             standing: Mutex::default(),
@@ -575,6 +578,7 @@ impl Hub {
                 for a in adapters::all() {
                     roots.extend(a.data_roots());
                 }
+                *hub.watched.lock().unwrap() = roots.clone();
                 // What the status line leaves per session is watched too:
                 // a model, an effort or a mode changed in a terminal reruns
                 // it, and that file is the only word of it until the next
@@ -596,6 +600,27 @@ impl Hub {
                 }
             })
             .ok();
+    }
+
+    /// The harnesses the person added changed: what each offers is asked
+    /// again, and a folder of sessions not yet watched is.
+    pub fn harnesses_changed(self: &Arc<Self>) {
+        self.commands.lock().unwrap().retain(|(a, _), _| !matches!(a, AgentId::Pi(_)));
+        let added = |a: &AgentId| matches!(a, AgentId::Pi(h) if *h != emaki_core::harness::Harness::PI);
+        self.options.lock().unwrap().retain(|(a, _), _| !added(a));
+        let roots: Vec<PathBuf> = adapters::all().iter().flat_map(|a| a.data_roots()).filter(|r| r.is_dir() && !self.watched.lock().unwrap().contains(r)).collect();
+        if !roots.is_empty() {
+            self.watched.lock().unwrap().extend(roots.clone());
+            let hub = Arc::clone(self);
+            thread::spawn(move || {
+                let Ok(watcher) = Watcher::start(&roots, Duration::from_millis(250)) else { return };
+                while let Ok(path) = watcher.events.recv() {
+                    hub.send(HubEvent::Changed(path));
+                    hub.refresh();
+                }
+            });
+        }
+        self.refresh();
     }
 
     // -- presence ---------------------------------------------------------
@@ -1384,6 +1409,14 @@ impl Hub {
         // shell would read as its own. Words for the agent leave it
         // first, with the one key that does.
         let mut words = text.trim();
+        // One whose shell mode is a key's alone gets the key first.
+        if emaki_core::cli::shell_by_key(agent) && images.is_empty() && crate::workbench::shell_command(words).is_some() && !emaki_core::cli::shell_on_screen(agent, &pty.styled()) {
+            pty.write(b"!");
+            until(&|screen| emaki_core::cli::shell_on_screen(agent, screen));
+            if !emaki_core::cli::shell_on_screen(agent, &pty.styled()) {
+                return Err(tf("the message did not reach {agent}'s input", &[("agent", &agent.display_name())]));
+            }
+        }
         if emaki_core::cli::shell_on_screen(agent, &pty.styled()) {
             match words.strip_prefix('!') {
                 Some(command) => words = command.trim_start(),

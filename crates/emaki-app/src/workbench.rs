@@ -516,6 +516,8 @@ fn tab_hint_plate(n: usize, theme: &gpui_component::Theme) -> Div {
 /// The width of either end of the top strip on every page: room for two
 /// buttons, so the tabs keep one center line whatever stands there.
 const STRIP_END: f32 = 68.;
+/// How strong a strip's button stands where it has nothing to act on.
+const PALE: f32 = 0.4;
 /// A panel's button in the top strip.
 const QUIET_W: f32 = 28.;
 /// The sidebar's pair of pages, All Sessions and Agents: a segment's
@@ -1596,6 +1598,8 @@ pub struct Workbench {
     pub(crate) agents_commands_checked: Option<Instant>,
     /// The agent the agents page is inside; none is its cards.
     pub(crate) agent_open: Option<&'static str>,
+    /// The fields of a harness's page (`harness_page`).
+    pub(crate) harness_fields: crate::harness_page::Fields,
     /// The system whose install commands an agent's page shows.
     pub(crate) agent_os: emaki_core::agents::Os,
     /// The way of installing an agent's page shows, by its name; the
@@ -1619,6 +1623,9 @@ pub struct Workbench {
     pub(crate) git_fill: Option<(String, String)>,
     pub(crate) git_email_input: Entity<InputState>,
     pub(crate) agents_page_scroll: ScrollHandle,
+    /// The agents page's two rows of cards that go sideways: the agents,
+    /// and Pi with what is built on it.
+    pub(crate) agents_lanes: [crate::lane::Lane; 2],
     /// How many texts of the page have been drawn selectable in this
     /// draw: each needs a name of its own.
     pub(crate) selectable_n: std::cell::Cell<usize>,
@@ -1634,7 +1641,7 @@ pub struct Workbench {
     /// (`new_session_in`): each a record of our own making, under the
     /// id Claude Code is started with at the first message. `sent` are
     /// the ones a message has gone to, waiting for their transcript.
-    begun: Vec<SessionRef>,
+    pub(crate) begun: Vec<SessionRef>,
     begun_sent: HashSet<String>,
     /// The agent a new session is begun with.
     pub(crate) new_agent: AgentId,
@@ -1643,6 +1650,8 @@ pub struct Workbench {
     codex_next: [String; 3],
     /// The same three for a new session of the Antigravity CLI's.
     agy_next: [String; 3],
+    /// And of Pi's and of each harness built on it, by its id.
+    pi_next: std::collections::BTreeMap<String, [String; 3]>,
     /// When the Antigravity CLI's limits were last asked of it.
     agy_usage_at: Option<Instant>,
     /// The mode ⇧Tab left for Codex's plan mode, to go back to.
@@ -1868,7 +1877,7 @@ pub struct Workbench {
     /// (`word_inputs`).
     worded: u32,
     /// Whose new sessions the New sessions section is showing.
-    settings_agent: AgentId,
+    pub(crate) settings_agent: AgentId,
     pub search_results: Option<Results>,
     search_task: Option<Task<()>>,
     /// Find inside the conversation showing (⌘F): the field, whether the
@@ -2009,15 +2018,17 @@ pub struct Workbench {
     /// The card as last drawn, for its coming and going (`TermShown`).
     term_shown: std::cell::RefCell<TermShown>,
     term_focus: FocusHandle,
+    /// What an input method is composing on the terminal card.
+    term_composing: crate::term_ime::Composing,
     /// The focus is owed to the terminal card, or back to the composer.
     term_focus_due: Option<bool>,
     /// A screen change is waiting to be read (`on_screen`).
     screen_due: bool,
     /// What a shell command running in the showing session's hidden
     /// terminal has printed so far, by session id, read off its screen as
-    /// it changes (`driver::shell_output_on_screen`) and drawn under the
-    /// command until the transcript has its output.
-    pub(crate) shell_live: Option<(String, String)>,
+    /// it changes (`cli::shell_output_on_screen`), and whether it runs
+    /// still; drawn under the command until the transcript has its output.
+    pub(crate) shell_live: Option<(String, String, bool)>,
     /// `EMAKI_GO`, done once the session it names is open.
     go_probe: Option<String>,
     /// `EMAKI_GO=send:<words>`: sent once the session is open.
@@ -2088,6 +2099,9 @@ pub struct Workbench {
     /// by tab: each is drawn at the conversation's end from the moment
     /// it is sent (`wear_outgoing`), and marked when it did not go.
     pub(crate) outgoing: HashMap<String, Outgoing>,
+    /// Commands run in an agent's shell that its transcript does not have
+    /// (`emaki_core::shell_said`), by session id.
+    shell_said: HashMap<String, Vec<emaki_core::shell_said::Said>>,
     /// The session that was showing and working at the last index, to
     /// notice the moment it is stopped.
     was_working: Option<String>,
@@ -2239,6 +2253,8 @@ pub struct Workbench {
     home_scroll: ScrollHandle,
     /// The handscroll over the greeting, as it answers the pointer.
     home_fig: Rc<std::cell::RefCell<HomeFig>>,
+    /// And the short one's, in a sidebar with nothing in it.
+    side_fig: Rc<std::cell::RefCell<HomeFig>>,
     /// The home page's column as last drawn, which the scroll over it is
     /// as wide as.
     home_w: Rc<std::cell::Cell<f32>>,
@@ -2322,7 +2338,7 @@ pub struct Workbench {
     /// The segment the pair's plate stood on at the last draw.
     nav_was: Option<Option<usize>>,
     /// The session shown last, which the page tab closing goes back to.
-    last_session: Option<String>,
+    pub(crate) last_session: Option<String>,
     /// The page and session the wordmark left for the home page, which
     /// its next press goes back to (`home_toggle`).
     home_from: Option<(Page, Option<String>)>,
@@ -2620,7 +2636,7 @@ pub struct Workbench {
     /// The frame's color as the native window last had it.
     window_ground: Cell<Option<Hsla>>,
     /// The window's height at the last draw.
-    view_h: Pixels,
+    pub(crate) view_h: Pixels,
     pub(crate) tree: crate::panels::Tree,
     pub(crate) files_scroll: ScrollHandle,
     pub(crate) outline_scroll: ScrollHandle,
@@ -2826,9 +2842,13 @@ pub struct Workbench {
     /// A probe's step (`winw:<w>`): the window is made that wide at the
     /// next draw, as a drag of its edge would.
     pending_win_w: Option<f32>,
+    /// `EMAKI_GO=winh:<h>`.
+    pending_win_h: Option<f32>,
     /// `EMAKI_GO=treefocus`: the keyboard to the files panel, at the next draw.
     pub(crate) pending_tree_focus: bool,
     pub(crate) pending_press: Vec<String>,
+    /// What `sys::type_natively` is to do at the next draw, for a probe.
+    pub(crate) pending_native: Vec<String>,
     /// Where `EMAKI_GO=pointer:<x>:<y>` moves the pointer to.
     /// None a move, Some(0) a click, Some(dy) a scroll of dy points.
     pub(crate) pending_pointer: Vec<(Point<Pixels>, Option<f32>)>,
@@ -3242,7 +3262,7 @@ impl Workbench {
     fn render_side_grip(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let line = cx.theme().primary.opacity(0.55);
         let held = self.side_drag;
-        let edge = if self.sidebar_open { self.sidebar_w } else { self.rail_w() };
+        let edge = self.side_w_now();
         div()
             .id("side-grip")
             .group("side-grip")
@@ -4374,6 +4394,7 @@ impl Workbench {
         let commit_body = cx.new(|cx| TextareaState::new(window, cx).auto_grow(3, 8));
         // The GitHub page's two fields: what is typed is written into the
         // line it gives, as it is typed.
+        let harness_fields = crate::harness_page::Fields::new(window, cx);
         let git_name_input = cx.new(|cx| InputState::new(window, cx));
         let git_email_input = cx.new(|cx| InputState::new(window, cx));
         for input in [&git_name_input, &git_email_input] {
@@ -4815,6 +4836,7 @@ impl Workbench {
             launched: Instant::now(),
             agents_commands_checked: None,
             agent_open: None,
+            harness_fields,
             agent_os: emaki_core::agents::Os::here(),
             agent_way: "",
             agent_swap: None,
@@ -4826,6 +4848,7 @@ impl Workbench {
             git_fill: None,
             git_email_input,
             agents_page_scroll: ScrollHandle::new(),
+            agents_lanes: Default::default(),
             selectable_n: std::cell::Cell::new(0),
             agents_shell: false,
             page,
@@ -4834,10 +4857,11 @@ impl Workbench {
             pending_select: None,
             begun: Vec::new(),
             begun_sent: HashSet::new(),
-            new_agent: ui.new_agent.as_deref().and_then(AgentId::parse).unwrap_or(AgentId::ClaudeCode),
+            new_agent: ui.new_agent.as_deref().and_then(AgentId::parse).filter(|a| AgentId::all().contains(a)).unwrap_or(AgentId::ClaudeCode),
             codex_before_plan: String::new(),
             codex_next: ui.codex_next.clone().unwrap_or_else(|| ["workspace".into(), String::new(), String::new()]),
             agy_next: ui.agy_next.clone().unwrap_or_else(|| ["default".into(), String::new(), String::new()]),
+            pi_next: ui.pi_next.clone(),
             agy_usage_at: None,
             detail: None,
             loading: None,
@@ -4934,7 +4958,7 @@ impl Workbench {
             lang_serial: 0,
             lang_at: None,
             worded: u32::MAX,
-            settings_agent: ui.new_agent.as_deref().and_then(AgentId::parse).unwrap_or(AgentId::ClaudeCode),
+            settings_agent: ui.new_agent.as_deref().and_then(AgentId::parse).filter(|a| AgentId::all().contains(a)).unwrap_or(AgentId::ClaudeCode),
             search_results: None,
             search_task: None,
             find_input,
@@ -4993,6 +5017,7 @@ impl Workbench {
             term_shown: std::cell::RefCell::new(TermShown::default()),
             term_dismissed: None,
             term_focus: cx.focus_handle(),
+            term_composing: Default::default(),
             term_focus_due: None,
             screen_due: false,
             shell_live: None,
@@ -5032,6 +5057,7 @@ impl Workbench {
             ctx_watch_until: 0.0,
             last_sent: None,
             outgoing: HashMap::new(),
+            shell_said: HashMap::new(),
             was_working: None,
             dots_drawn: 0,
             blue_at: HashMap::new(),
@@ -5090,6 +5116,7 @@ impl Workbench {
             sessions_scroll: ScrollHandle::new(),
             home_scroll: ScrollHandle::new(),
             home_fig: Default::default(),
+            side_fig: Default::default(),
             home_w: Rc::new(std::cell::Cell::new(HOME_W)),
             home_tabs_scroll: ScrollHandle::new(),
             home_tab_line: std::cell::Cell::new((0, 0, 0)),
@@ -5254,8 +5281,10 @@ impl Workbench {
             pending_save: false,
             pending_cell: None,
             pending_win_w: None,
+            pending_win_h: None,
             pending_tree_focus: false,
             pending_press: Vec::new(),
+            pending_native: Vec::new(),
             pending_pointer: Vec::new(),
             pending_sideways: Vec::new(),
             pending_flick: Vec::new(),
@@ -5449,6 +5478,11 @@ impl Workbench {
         match ev {
             HubEvent::Index(mut refs) => {
                 self.indexed = true;
+                // With no session asked for, the steps begin here: the way
+                // to look at a window that has none.
+                if std::env::var_os("EMAKI_OPEN").is_none() && self.send_probe.is_none() {
+                    self.probe_steps(cx);
+                }
                 // A panel beside another app is for one folder, and its
                 // sessions are all there are in it: what is drawn, found,
                 // counted and opened all goes by these.
@@ -5767,6 +5801,7 @@ impl Workbench {
                     self.notice = Some(Notice::error(tf("not sent: {error}", &[("error", &error)])));
                 } else {
                     self.deliver_outgoing(&session_id);
+                    self.read_shell_said(&session_id, cx);
                     if queued {
                         let tail = format!(":{session_id}");
                         for (_, out) in self.outgoing.iter_mut().filter(|(key, _)| key.ends_with(&tail)) {
@@ -6495,6 +6530,13 @@ impl Workbench {
         if let Some(out) = self.outgoing.remove(&old) {
             self.outgoing.insert(new.clone(), out);
         }
+        if let Some(said) = self.shell_said.remove(from) {
+            if !emaki_core::cli::writes_shell(agent) {
+                emaki_core::shell_said::save(to, &said);
+                emaki_core::shell_said::remove(from);
+            }
+            self.shell_said.insert(to.to_string(), said);
+        }
         for (sid, _) in self.permissions.iter_mut().filter(|(s, _)| s == from) {
             *sid = to.to_string();
         }
@@ -6645,6 +6687,19 @@ impl Workbench {
     /// no Claude Code behind it and no transcript, only its tab.
     pub(crate) fn is_draft(&self, session_id: &str) -> bool {
         !self.begun_sent.contains(session_id) && self.begun.iter().any(|d| d.session_id == session_id)
+    }
+
+    /// Whether a session begun here has nothing on disk to come back to:
+    /// nothing was sent, or what was did not go, or only commands for the shell, which Pi does not
+    /// write until the session has a message and the Antigravity CLI
+    /// never does.
+    fn unwritten(&self, key: &str) -> bool {
+        let shell_alone = |d: &SessionRef| match self.outgoing.get(key) {
+            Some(o) => shell_command(&o.text).is_some(),
+            None => self.shell_said.get(&d.session_id).is_some_and(|s| !s.is_empty()),
+        };
+        let failed = self.outgoing.get(key).is_some_and(|o| !o.error.is_empty());
+        self.begun.iter().any(|d| key_of(d) == key && (failed || !self.begun_sent.contains(&d.session_id) || matches!(d.agent, AgentId::Pi(_) | AgentId::Antigravity) && shell_alone(d)))
     }
 
     /// Whether the session still goes by the name it was begun under,
@@ -6816,25 +6871,31 @@ impl Workbench {
             self.hub.show(Some(r.session_id.clone()));
             self.read_terminal_mode(&r.session_id, cx);
             self.read_dialog(cx);
+            // What ended while another session showed.
+            self.read_shell_said(&r.session_id, cx);
             self.load_detail(r, cx);
             // `EMAKI_GO=terminal` presses the go-to-terminal action once the
             // session is open, `EMAKI_GO=type:<text>` types that into its
             // terminal, and `EMAKI_GO=pill:mode` (or `model`, `effort`)
             // clicks that pill, for a check from a script.
             // Several, with `;` between, are done five seconds apart.
-            if let Some(go) = self.go_probe.take() {
-                for (ix, step) in go.split(';').map(str::to_string).enumerate() {
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(Duration::from_secs(5 * ix as u64)).await;
-                        let _ = this.update(cx, |this, cx| this.probe_go(&step, cx));
-                    })
-                    .detach();
-                }
-            }
+            self.probe_steps(cx);
         } else {
             self.pending_select = Some(key.to_string());
         }
         cx.notify();
+    }
+
+    /// The steps of `EMAKI_GO`, five seconds apart.
+    fn probe_steps(&mut self, cx: &mut Context<Self>) {
+        let Some(go) = self.go_probe.take() else { return };
+        for (ix, step) in go.split(';').map(str::to_string).enumerate() {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(5 * ix as u64)).await;
+                let _ = this.update(cx, |this, cx| this.probe_go(&step, cx));
+            })
+            .detach();
+        }
     }
 
     /// One step of `EMAKI_GO`, on the session showing.
@@ -6976,6 +7037,7 @@ impl Workbench {
             Some(t) if t.starts_with("homewind:") => {
                 if let Some((across, down)) = t["homewind:".len()..].split_once(',').and_then(|(a, d)| Some((a.parse().ok()?, d.parse().ok()?))) {
                     self.home_fig.borrow_mut().to = (across, down);
+                    self.side_fig.borrow_mut().to = (across, down);
                     cx.notify();
                 }
             }
@@ -6999,7 +7061,11 @@ impl Workbench {
                 }
             }
             // Those keys sent to the terminal's dialog, as a click on a choice sends them.
-            Some(t) if t.starts_with("dialogkey:") => self.dialog_send(vec![DialogStep { keys: t["dialogkey:".len()..].to_string(), until: None }], cx),
+            Some(t) if t.starts_with("dialogkey:") => {
+                let key = &t["dialogkey:".len()..];
+                let keys = key.parse().map(|n| self.choice_keys(n)).unwrap_or_else(|_| key.to_string());
+                self.dialog_send(vec![DialogStep { keys, until: None }], cx)
+            }
             Some(t) if t == "rounds" => {
                 let said: Vec<String> = self.shown_session().map(|s| s.rounds.iter().map(|r| r.prompt.clone()).collect()).unwrap_or_default();
                 let input = self.selected_ref().and_then(|r| self.hub.agent_screen(&r.session_id)).map(|p| emaki_core::cli::prompt_words(self.hub.agent_of(p.pid), &p.styled()));
@@ -7060,6 +7126,35 @@ impl Workbench {
                 cx.notify();
             }
             Some("agents:check") => self.check_agents(true, cx),
+            // An arrow of the page's first row of cards or its second:
+            // agents:lane:1:right.
+            Some(t) if t.starts_with("agents:lane:") => {
+                let at = usize::from(t.contains(":1:"));
+                self.agents_lanes[at].go(t.ends_with("right"));
+                cx.notify();
+            }
+            // An agent drawn as if it stood so, with nothing run or
+            // looked for: agentas:codex:gone, signedout, newer, updating,
+            // failed.
+            Some(t) if t.starts_with("agentas:") => {
+                use crate::agents_page::AgentRun;
+                if let Some((a, how)) = t["agentas:".len()..].split_once(':').and_then(|(id, how)| Some((emaki_core::agents::by_id(id)?, how))) {
+                    let found = self.agents_found.entry(a.id).or_default();
+                    match how {
+                        "gone" => *found = Default::default(),
+                        "signedout" => found.signed = false,
+                        _ => {
+                            self.agents_latest.insert(a.id, "99.0.0".into());
+                        }
+                    }
+                    match how {
+                        "updating" => self.agents_updating.insert(a.id, AgentRun::Running),
+                        "failed" => self.agents_updating.insert(a.id, AgentRun::Failed("no network".into())),
+                        _ => None,
+                    };
+                    cx.notify();
+                }
+            }
             // A release of an agent found, which the window brings in by
             // itself: the agent's real update is run.
             Some(t) if t.starts_with("agentnewer:") => {
@@ -7177,6 +7272,8 @@ impl Workbench {
                     ("model", AgentId::Codex) => PickFor::CodexModel,
                     ("model", AgentId::Antigravity) => PickFor::AgyModel,
                     ("model", AgentId::ClaudeCode) => PickFor::DefaultModel,
+                    ("model", AgentId::Pi(_)) => PickFor::PiModel(agent),
+                    (_, AgentId::Pi(_)) => PickFor::PiEffort(agent),
                     ("effort", AgentId::Codex) => PickFor::CodexEffort,
                     ("effort", AgentId::Antigravity) => PickFor::AgyEffort,
                     ("effort", AgentId::ClaudeCode) => PickFor::DefaultEffort,
@@ -7211,6 +7308,30 @@ impl Workbench {
                 }
             }
             Some("settings:remote") => self.open_settings(Some("remote"), cx),
+            // The agents page's own half: a harness's page or the one that
+            // adds (harness:new), its fields as typed
+            // (harness:fill:<name>,<command>,<folder>, + for a space), and
+            // the button that keeps it (harness:add) or takes it off the
+            // list (harness:remove:<id>).
+            Some("harness:new") => self.show_harness(crate::harness_page::NEW, cx),
+            Some("harness:add") => self.harness_add(cx),
+            Some(t) if t.starts_with("harness:fill:") => {
+                let mut of = t["harness:fill:".len()..].replace('+', " ");
+                of.push_str(",,");
+                let v: Vec<&str> = of.split(',').collect();
+                self.harness_fields.fill = Some(emaki_core::harness::Entry { name: v[0].into(), command: v[1].into(), sessions: v[2].into(), ..Default::default() });
+                cx.notify();
+            }
+            Some(t) if t.starts_with("harness:remove:") => {
+                if let Some(h) = emaki_core::harness::Harness::of(&t["harness:remove:".len()..]) {
+                    self.harness_remove(h.id(), cx);
+                }
+            }
+            Some(t) if t.starts_with("harness:open:") => {
+                if let Some(h) = emaki_core::harness::Harness::of(&t["harness:open:".len()..]) {
+                    self.show_harness(h.id(), cx);
+                }
+            }
             // A saved computer's Credentials button, which slides its
             // marks out beside its name, or back.
             Some(t) if t.starts_with("remotecreds:") => self.remote_creds_toggle(&t["remotecreds:".len()..], cx),
@@ -7296,6 +7417,13 @@ impl Workbench {
                 cx.notify();
             }
             // A press on a computer's row in the sidebar's card: `local` or a remote's id.
+            // A saved computer drawn as connected, with nothing reached:
+            // linkas:<id>.
+            Some(t) if t.starts_with("linkas:") => {
+                let status = emaki_core::remote::LinkStatus { state: emaki_core::remote::LinkState::Connected, probe: None };
+                self.remote_links.insert(t["linkas:".len()..].to_string(), status);
+                cx.notify();
+            }
             Some(t) if t.starts_with("sideplace:") => {
                 let to = &t["sideplace:".len()..];
                 if to == ADD_PLACE {
@@ -7381,6 +7509,10 @@ impl Workbench {
                 // No narrower than a hand can drag it (`main::MIN_W`):
                 // a resize from code is not held to the window's least.
                 self.pending_win_w = t["winw:".len()..].parse::<f32>().ok().map(|w| w.max(f32::from(crate::MIN_W)));
+                cx.notify();
+            }
+            Some(t) if t.starts_with("winh:") => {
+                self.pending_win_h = t["winh:".len()..].parse::<f32>().ok().map(|h| h.max(f32::from(crate::MIN_H)));
                 cx.notify();
             }
             Some("toolopen") => {
@@ -7824,11 +7956,12 @@ impl Workbench {
             mode_cycle: Some(self.mode_cycle.clone()).filter(|c| !c.is_empty()),
             codex_next: Some(self.codex_next.clone()),
             agy_next: Some(self.agy_next.clone()),
+            pi_next: self.pi_next.clone(),
             page: page.into(),
             // A session begun here with nothing sent is not kept: there
             // is nothing on disk for its tab to come back to.
-            tabs: self.tabs.iter().filter(|t| !self.begun.iter().any(|d| key_of(d) == **t && !self.begun_sent.contains(&d.session_id))).cloned().collect(),
-            active: self.selected.clone().filter(|_| self.page == Page::Session).filter(|k| !self.begun.iter().any(|d| key_of(d) == *k && !self.begun_sent.contains(&d.session_id))),
+            tabs: self.tabs.iter().filter(|t| !self.unwritten(t)).cloned().collect(),
+            active: self.selected.clone().filter(|_| self.page == Page::Session).filter(|k| !self.unwritten(k)),
             folders_open: self.folders_open.as_ref().map(|f| {
                 let mut v: Vec<String> = f.iter().cloned().collect();
                 v.sort();
@@ -8121,6 +8254,8 @@ impl Workbench {
             }
         };
         let base = session.rounds.iter().filter(|r| r.uuid != OUTGOING).count();
+        // One sent before it that its transcript will not have is kept.
+        self.keep_shell(&key);
         // A command is not a message: it has no round to wait for.
         if text.is_empty() && attached.is_empty() || slash_command(&text).is_some() {
             self.outgoing.remove(&key);
@@ -8194,6 +8329,14 @@ impl Workbench {
             match session.rounds.iter().position(|r| r.uuid == uuid) {
                 Some(at) if running => session.rounds.truncate(at),
                 _ => self.rewound = None,
+            }
+        }
+        if let Some(sid) = key.split_once(':').map(|(_, sid)| sid.to_string()) {
+            if !emaki_core::cli::writes_shell(session.agent) {
+                self.shell_said.entry(sid.clone()).or_insert_with(|| emaki_core::shell_said::load(&sid));
+            }
+            if let Some(said) = self.shell_said.get(&sid) {
+                emaki_core::shell_said::weave(&mut session, said, self.hub.terminal_for(&sid).is_some());
             }
         }
         self.wear_outgoing(&key, &mut session);
@@ -8593,7 +8736,9 @@ impl Workbench {
     /// What a new session of an agent driven over its wire starts in:
     /// its mode, model and effort, each empty for the agent's own.
     pub(crate) fn next_of(&self, agent: AgentId) -> &[String; 3] {
+        static NONE: [String; 3] = [String::new(), String::new(), String::new()];
         match agent {
+            AgentId::Pi(h) => self.pi_next.get(h.id()).unwrap_or(&NONE),
             AgentId::Antigravity => &self.agy_next,
             AgentId::Codex | AgentId::ClaudeCode => &self.codex_next,
         }
@@ -8610,6 +8755,7 @@ impl Workbench {
         let options = self.new_options(agent);
         let next = match agent {
             AgentId::Antigravity => &mut self.agy_next,
+            AgentId::Pi(h) => self.pi_next.entry(h.id().to_string()).or_default(),
             AgentId::Codex | AgentId::ClaudeCode => &mut self.codex_next,
         };
         next[slot] = if pill == Pill::Effort && key == "default" { String::new() } else { key.to_string() };
@@ -8642,11 +8788,15 @@ impl Workbench {
     /// with a short line of the accent under it. `state` is whether the
     /// panel showed before the last press, whether it shows now, and that
     /// press's number: the line grows out from its middle and shrinks
-    /// back.
-    #[allow(clippy::type_complexity)]
-    pub(crate) fn toggle_button(&self, id: &'static str, icon: &'static str, tip: &str, (was, on, serial): (bool, bool, u32), click: Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>, cx: &mut Context<Self>) -> AnyElement {
+    /// back. Not `live`, it has nothing to act on here: pale in its place
+    /// and deaf to the pointer, fading between the two.
+    #[allow(clippy::type_complexity, clippy::too_many_arguments)]
+    pub(crate) fn toggle_button(&self, id: &'static str, icon: &'static str, tip: &str, live: bool, (was, on, serial): (bool, bool, u32), click: Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let lit = theme.foreground;
+        let (was, on) = (was && live, on && live);
+        let fading = self.amount(&format!("{id}-live"), live, cx);
+        let ink = theme.muted_foreground.opacity(PALE + (1. - PALE) * fading.unwrap_or(if live { 1. } else { 0. }));
         let wash = crate::panels::row_hover(&theme, theme.mode.is_dark());
         let words: SharedString = tip.to_string().into();
         h_flex()
@@ -8658,19 +8808,24 @@ impl Workbench {
             .items_center()
             .justify_center()
             .rounded(px(7.))
-            .cursor_pointer()
-            .text_color(if on { lit } else { theme.muted_foreground })
-            // On the lit one too, where it changes nothing: gpui keeps
-            // "the pointer is over this" for the text's color and only
-            // hears the pointer leave while a hover style is set
-            // (`docs/window.md`).
-            .hover(move |s| s.bg(wash).text_color(lit))
-            .managed_tooltip(move |window, cx| crate::workbench::tip(words.clone(), window, cx))
+            .text_color(if on { lit } else { ink })
+            // Pale, a press on it is still no press on the strip, which
+            // moves the window.
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.press_taken = true))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                swallow_click(window, cx);
-                click(this, window, cx);
-            }))
+            .when(live, |d| {
+                // On the lit one too, where it changes nothing: gpui keeps
+                // "the pointer is over this" for the text's color and only
+                // hears the pointer leave while a hover style is set
+                // (`docs/window.md`).
+                d.cursor_pointer()
+                    .hover(move |s| s.bg(wash).text_color(lit))
+                    .managed_tooltip(move |window, cx| crate::workbench::tip(words.clone(), window, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        swallow_click(window, cx);
+                        click(this, window, cx);
+                    }))
+            })
+            .children(fading.map(|_| next_frame()))
             .child(Icon::default().path(icon).with_size(px(15.)))
             .children((on || was).then(|| quiet_mark(format!("{id}-mark-{serial}"), (was, on), 14., theme.primary)))
             .into_any_element()
@@ -9330,6 +9485,7 @@ impl Workbench {
             PickFor::DefaultMode | PickFor::DefaultModel | PickFor::DefaultEffort => self.new_options(AgentId::ClaudeCode),
             PickFor::CodexMode | PickFor::CodexModel | PickFor::CodexEffort | PickFor::HelperCodex => self.new_options(AgentId::Codex),
             PickFor::AgyMode | PickFor::AgyModel | PickFor::AgyEffort => self.new_options(AgentId::Antigravity),
+            PickFor::PiModel(agent) | PickFor::PiEffort(agent) => self.new_options(agent),
             PickFor::HelperClaude => self.new_options(AgentId::ClaudeCode),
             _ => self.options(),
         };
@@ -9350,16 +9506,19 @@ impl Workbench {
             let chosen = this.next_of(agent)[1].clone();
             if chosen.is_empty() { options.models.first().map(|m| m.key.clone()).unwrap_or_default() } else { chosen }
         };
-        let agy = matches!(what, PickFor::AgyMode | PickFor::AgyModel | PickFor::AgyEffort);
-        let next_agent = if agy { AgentId::Antigravity } else { AgentId::Codex };
+        let next_agent = match what {
+            PickFor::AgyMode | PickFor::AgyModel | PickFor::AgyEffort => AgentId::Antigravity,
+            PickFor::PiModel(agent) | PickFor::PiEffort(agent) => agent,
+            _ => AgentId::Codex,
+        };
         match what {
             PickFor::Effort => efforts(&self.current_model(), &self.current_effort(), self.codex_unstarted()),
             PickFor::DefaultEffort => {
                 let model = if self.next_model.is_empty() { options.default_model.clone() } else { self.next_model.clone() };
                 efforts(&model, &self.next_effort, true)
             }
-            PickFor::CodexEffort | PickFor::AgyEffort => efforts(&next_model(self, next_agent), &self.next_of(next_agent)[2], true),
-            PickFor::CodexModel | PickFor::AgyModel => {
+            PickFor::CodexEffort | PickFor::AgyEffort | PickFor::PiEffort(_) => efforts(&next_model(self, next_agent), &self.next_of(next_agent)[2], true),
+            PickFor::CodexModel | PickFor::AgyModel | PickFor::PiModel(_) => {
                 let now = next_model(self, next_agent);
                 (options.models.iter().map(|m| PickRow::plain(m.key.clone(), plain_default(&m.label), m.detail.clone())).collect(), now)
             }
@@ -9382,13 +9541,18 @@ impl Workbench {
                 (rows, now)
             }
             PickFor::Agent => {
-                let rows = AgentId::ALL
-                    .iter()
+                let rows = AgentId::all()
+                    .into_iter()
                     .map(|a| {
                         let known = emaki_core::agents::by_id(a.as_str());
                         let here = self.agent_found(a.as_str()).is_none_or(|f| f.installed());
-                        let line = if here { known.map(|k| k.maker.to_string()).unwrap_or_default() } else { t("Not installed; set it up on the Agents page").to_string() };
-                        PickRow { mark: Some(*a), ..PickRow::plain(a.as_str().to_string(), a.display_name().to_string(), line) }
+                        let line = match (here, a) {
+                            (false, _) => t("Not installed; set it up on the Agents page").to_string(),
+                            // One the person added, by what it starts.
+                            (true, AgentId::Pi(h)) if known.is_none() => h.entry().command,
+                            (true, _) => known.map(|k| k.maker.to_string()).unwrap_or_default(),
+                        };
+                        PickRow { mark: Some(a), ..PickRow::plain(a.as_str().to_string(), a.display_name().to_string(), line) }
                     })
                     .collect();
                 (rows, self.agent_now().as_str().to_string())
@@ -9517,6 +9681,8 @@ impl Workbench {
             PickFor::AgyMode => self.codex_next_set(AgentId::Antigravity, Pill::Mode, key, cx),
             PickFor::AgyModel => self.codex_next_set(AgentId::Antigravity, Pill::Model, key, cx),
             PickFor::AgyEffort => self.codex_next_set(AgentId::Antigravity, Pill::Effort, key, cx),
+            PickFor::PiModel(agent) => self.codex_next_set(agent, Pill::Model, key, cx),
+            PickFor::PiEffort(agent) => self.codex_next_set(agent, Pill::Effort, key, cx),
             PickFor::Language => self.set_language(key, cx),
             PickFor::Place if key == ADD_PLACE => self.open_settings(Some("remote"), cx),
             PickFor::Place => self.side_place_go(Some(key.to_string()).filter(|k| k != LOCAL_PLACE), cx),
@@ -10334,6 +10500,14 @@ impl Workbench {
         .detach();
     }
 
+    /// What takes choice `n` of the dialog showing (`cli::choice_keys`).
+    pub(crate) fn choice_keys(&self, n: u32) -> String {
+        match &self.dialog_seen {
+            Some((sid, d)) => emaki_core::cli::choice_keys(self.hub.terminal_for(sid).map(|p| self.hub.agent_of(p.pid)).unwrap_or_default(), d, n),
+            None => n.to_string(),
+        }
+    }
+
     /// Go to another of the dialog's questions, or to its review, as the
     /// arrow keys do in the terminal: one arrow a step, each once the
     /// screen shows the tab before it. `to` is the tab's place.
@@ -10512,10 +10686,15 @@ impl Workbench {
 
     /// A key pressed on the terminal card goes to Claude Code.
     fn term_key(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
-        if let Some(pty) = self.term_open.as_ref().and_then(|sid| self.hub.terminal_for(sid)) {
+        if let Some(pty) = self.card_pty() {
             pty.write(bytes);
             cx.notify();
         }
+    }
+
+    /// The terminal the card shows.
+    pub(crate) fn card_pty(&self) -> Option<Arc<emaki_core::pty::Pty>> {
+        self.term_open.as_ref().and_then(|sid| self.hub.terminal_for(sid))
     }
 
     /// The hidden terminal's screen changed. The card is drawn again at
@@ -10562,6 +10741,7 @@ impl Workbench {
             self.read_terminal_mode(sid, cx);
             self.read_working(cx);
             self.read_dialog(cx);
+            self.read_shell_said(sid, cx);
             self.read_shell_output(sid, cx);
             self.settle_stop(cx);
             self.watch_rewind(sid, cx);
@@ -10754,19 +10934,65 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The shell command just sent to a session whose transcript does not
+    /// take it: kept with the others of its kind (`shell_said`), where it
+    /// stands from now on. Whether there was one.
+    fn keep_shell(&mut self, key: &str) -> bool {
+        let Some((agent, sid)) = key.split_once(':') else { return false };
+        let written = AgentId::parse(agent).is_none_or(emaki_core::cli::writes_shell);
+        let pi_begun = agent.starts_with("pi") && self.begun.iter().any(|d| d.session_id == sid);
+        if written && !pi_begun {
+            return false;
+        }
+        let Some(command) = self.outgoing.get(key).filter(|o| o.error.is_empty()).and_then(|o| Some((o.at, shell_command(&o.text)?.to_string()))) else { return false };
+        self.outgoing.remove(key);
+        self.shell_said.entry(sid.to_string()).or_default().push(emaki_core::shell_said::Said { at: command.0, command: command.1, ..Default::default() });
+        true
+    }
+
+    /// Those of the session's that have not ended, as its screen has them
+    /// now; the conversation drawn again with what changed.
+    fn read_shell_said(&mut self, sid: &str, cx: &mut Context<Self>) {
+        let Some(key) = self.selected.clone().filter(|k| k.ends_with(&format!(":{sid}"))) else { return };
+        let agent = self.agent_now();
+        let mut changed = self.outgoing.get(&key).is_some_and(|o| o.delivered) && self.keep_shell(&key);
+        if let (Some(said), Some(pty)) = (self.shell_said.get_mut(sid).filter(|s| s.iter().any(|s| !s.done)), self.hub.terminal_for(sid)) {
+            let screen = pty.styled();
+            for s in said.iter_mut().filter(|s| !s.done) {
+                if let Some((output, runs)) = emaki_core::cli::shell_output_on_screen(agent, &screen, &s.command) {
+                    changed |= s.output != output || !runs;
+                    (s.output, s.done) = (output, !runs);
+                }
+            }
+        }
+        if !changed {
+            return;
+        }
+        if let Some(said) = self.shell_said.get(sid).filter(|_| !emaki_core::cli::writes_shell(agent)) {
+            emaki_core::shell_said::save(sid, said);
+        }
+        if let Some((path, session)) = self.detail.as_ref().filter(|d| d.key == key).map(|d| (d.path.clone(), (*d.session).clone())) {
+            self.set_detail(key, path, session);
+        }
+        cx.notify();
+    }
+
     /// A shell command the showing session runs, read off its hidden
     /// terminal's screen while the transcript has nothing of it yet: the
     /// last round a shell command whose call has not ended.
     fn read_shell_output(&mut self, sid: &str, cx: &mut Context<Self>) {
         use emaki_core::model::{CallStatus, Item, Source};
-        let running = self.detail.as_ref().filter(|d| d.session.id == sid).and_then(|d| d.session.rounds.last()).filter(|r| {
+        // By the key: a session with nothing on disk yet has no id of its
+        // own to go by.
+        let tail = format!(":{sid}");
+        let running = self.detail.as_ref().filter(|d| d.key.ends_with(&tail)).and_then(|d| d.session.rounds.last()).filter(|r| {
             r.source == Source::Shell && r.items.iter().find_map(Item::as_tool).is_none_or(|c| c.status == CallStatus::Pending)
         });
         let live = running.and_then(|r| {
             let screen = self.hub.terminal_for(sid)?.text();
-            driver::shell_output_on_screen(&screen, &r.prompt)
+            emaki_core::cli::shell_output_on_screen(self.agent_now(), &screen, &r.prompt)
         });
-        let now = live.map(|text| (sid.to_string(), text));
+        let now = live.map(|(text, runs)| (sid.to_string(), text, runs));
         if now != self.shell_live {
             self.shell_live = now;
             cx.notify();
@@ -11446,10 +11672,6 @@ impl Workbench {
         let shell = shell_command(&typed).is_some() && self.attachments.is_empty();
         let via = if !shell {
             via
-        } else if self.agent_now() != AgentId::ClaudeCode {
-            self.notice = Some(Notice::error(tf("{agent} has no shell of its own to run that in", &[("agent", &self.agent_now().display_name())])));
-            cx.notify();
-            return;
         } else if via == "inbox" {
             self.notice = Some(Notice::error(tf("this session runs in a terminal of yours: type {text} there", &[("text", &typed.trim())])));
             cx.notify();
@@ -11586,6 +11808,8 @@ impl Workbench {
                     // The Antigravity CLI's own model when none is chosen.
                     AgentId::Antigravity if resume => (String::new(), String::new(), String::new()),
                     AgentId::Antigravity => (self.agy_next[0].clone(), self.agy_next[1].clone(), self.agy_next[2].clone()),
+                    AgentId::Pi(_) if resume => (String::new(), String::new(), String::new()),
+                    AgentId::Pi(_) => self.next_of(agent).clone().into(),
                     AgentId::ClaudeCode => (self.next_mode.clone(), self.next_model.clone(), if resume { String::new() } else { self.next_effort.clone() }),
                 };
                 self.drivers.insert(sid.clone(), DriverView { starting: true, state: "starting".into(), mode: mode.clone(), model: model.clone(), effort: effort.clone(), ..Default::default() });
@@ -12402,7 +12626,10 @@ impl Workbench {
         let pty = self.hub.terminal_for(&r.session_id)?;
         let (name, effort) = emaki_core::cli::model_on_screen(r.agent, &pty.text())?;
         let options = self.options();
-        let model = options.models.iter().find(|m| m.label.eq_ignore_ascii_case(&name)).map(|m| m.key.clone()).unwrap_or(name);
+        // Pi names a model by its id, the provider before it only where
+        // there are several; the transcript's last says which it is.
+        let last = self.shown_session().and_then(|s| s.models.last().cloned()).filter(|m| m.ends_with(&format!("/{name}")));
+        let model = options.models.iter().find(|m| m.label.eq_ignore_ascii_case(&name)).map(|m| m.key.clone()).or(last).or_else(|| options.models.iter().find(|m| m.key.split_once('/').is_some_and(|(_, id)| id == name)).map(|m| m.key.clone())).unwrap_or(name);
         Some((model, effort.to_lowercase()))
     }
 
@@ -12476,6 +12703,9 @@ impl Workbench {
             // What `usage_update` said of the window, kept by the model's
             // slug and its family (`Limits::absorb_model_usage`).
             AgentId::Antigravity => self.limits.context_windows.get(model).copied().unwrap_or(0),
+            // Pi lists what each model holds. No account's windows: what a
+            // turn costs goes by whichever provider it runs on.
+            AgentId::Pi(_) => self.hub.options_for(s.agent, &s.cwd).model(model).map(|m| m.window).unwrap_or(0),
         };
         let ctx_pct = if s.context_tokens > 0 { (s.context_tokens * 100 / window.max(1)).min(999) } else { 0 };
         let ctx_color = if ctx_pct >= 85 { theme.danger } else if ctx_pct >= 70 { theme.warning } else { theme.success };
@@ -12535,6 +12765,7 @@ impl Workbench {
                 let bucket = buckets.iter().find(|b| third == ["claude", "gpt"].iter().any(|p| b.name.to_ascii_lowercase().contains(p))).or(buckets.first());
                 (bucket.map(windows_of).unwrap_or_default(), Vec::new())
             }
+            AgentId::Pi(_) => (Vec::new(), Vec::new()),
         };
         if !ctx_known && windows.is_empty() && heads.is_empty() {
             return None;
@@ -12613,6 +12844,15 @@ impl Workbench {
             let at = modes.iter().position(|m| *m == now).map(|i| i + 1).unwrap_or(0);
             let Some(to) = modes.get(at % modes.len().max(1)).cloned() else { return };
             return self.codex_set(Pill::Mode, &to, cx);
+        }
+        // Pi has no modes, and its own ⇧Tab steps through the thinking
+        // levels and round again.
+        if matches!(self.agent_now(), AgentId::Pi(_)) {
+            let levels: Vec<String> = self.options().efforts_for(&self.current_model()).iter().map(|e| e.key.clone()).collect();
+            let now = self.current_effort();
+            let at = levels.iter().position(|l| *l == now).map(|i| i + 1).unwrap_or(0);
+            let Some(to) = levels.get(at % levels.len().max(1)).cloned() else { return };
+            return self.codex_set(Pill::Effort, &to, cx);
         }
         if let Some(r) = self.selected_ref().filter(|_| self.page == Page::Session).cloned() {
             if self.theirs_busy(&r, cx) {
@@ -14063,6 +14303,12 @@ impl Workbench {
             div().absolute().left(left - room.left()).top(top - room.top()).w((right - left).max(px(0.))).h((bottom - top).max(px(0.))).rounded(px(3.)).border_1().border_color(theme.primary.opacity(0.7)).bg(theme.primary.opacity(0.12))
         });
         let room = self.side_room.clone();
+        // Nothing in the list: no project of the computer's, as far as it
+        // has been read (the first index, a remote's first copy).
+        let read = self.indexed && place.as_deref().is_none_or(|id| self.remote_links.get(id).is_some_and(|s| s.state == emaki_core::remote::LinkState::Connected));
+        let empty = read && archived_from == 0;
+        let coming = self.arrival("side-empty", empty, cx).map(|(coming, _)| Self::amount_of(coming, self.progress("side-empty")));
+        let nothing = (empty || coming.is_some()).then(|| self.side_nothing(coming.unwrap_or(1.), &theme, cx).children(coming.map(|_| next_frame())));
         // Beside the rail the card is as far from the panel's edge at its
         // top and foot as at its sides.
         let folders_card = card().flex_1().min_h_0().child(
@@ -14133,6 +14379,7 @@ impl Workbench {
                         .relative()
                         .flex_1()
                         .min_h_0()
+                        .children(nothing)
                         .child(v_flex().id("side-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.side_scroll).px(px(SIDE_INSET)).child(scroll.pt(px(SIDE_INSET))))
                         // What is cut says so: the projects fade into the
                         // card at an edge with more past it.
@@ -16219,16 +16466,35 @@ impl Workbench {
     /// Agents is the sidebar's pair (`nav_pair`), not a second one here.
     pub(crate) fn render_topbar(&self, title: String, right: Vec<AnyElement>, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        // The new-session page is the whole card, tabs and all.
+        let (left, right) = self.strip_ends(right, cx);
+        // The home page has no tabs over it, and the rest of the strip.
         if self.page == Page::New {
-            return self.render_topbar_ends(Vec::new(), div().flex_1().into_any_element(), right, cx);
+            return self.render_topbar_ends(left, div().flex_1().into_any_element(), right, cx);
         }
         let center = if self.tab_groups.is_empty() {
             div().flex_1().min_w_0().text_center().truncate().text_size(px(13.5)).font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(title).into_any_element()
         } else {
             self.render_tabs(cx)
         };
-        self.render_topbar_ends(Vec::new(), center, right, cx)
+        self.render_topbar_ends(left, center, right, cx)
+    }
+
+    /// What stands at the strip's two ends, on every page: the files
+    /// panel's button and the shell terminal's, each over its panel's
+    /// side, with `more` before whichever is at the right. Where one has
+    /// nothing to act on it is pale in its place (`toggle_button`).
+    fn strip_ends(&self, mut more: Vec<AnyElement>, cx: &mut Context<Self>) -> (Vec<AnyElement>, Vec<AnyElement>) {
+        let files = self.panel_buttons(cx);
+        let term: Vec<AnyElement> = self.term_shell_button_here(cx).into_iter().collect();
+        let (left, right) = if self.files_right() { (term, files) } else { (files, term) };
+        more.extend(right);
+        (left, more)
+    }
+
+    /// Whether the files panel's button and the shell terminal's have a
+    /// session to act on.
+    pub(crate) fn session_showing(&self) -> bool {
+        self.page == Page::Session && self.selected.is_some()
     }
 
     /// One tab per open session in the top strip: the agent's mark (turning
@@ -17230,7 +17496,7 @@ impl Workbench {
                 .child(label)
         };
         let mut filters = h_flex().gap(px(6.)).flex_wrap().child(filter("f-all".into(), tf("All · {n}", &[("n", &self.refs.len())]), Scope::All, cx));
-        for a in AgentId::ALL {
+        for a in AgentId::all() {
             let n = self.refs.iter().filter(|r| r.agent == a).count();
             if n > 0 || scope == Scope::Agent(a) {
                 filters = filters.child(filter(format!("f-{}", a.as_str()).into(), format!("{} · {n}", a.display_name()), Scope::Agent(a), cx));
@@ -17964,7 +18230,7 @@ impl Workbench {
         // word to flash by.
         let Some(detail) = &self.detail else {
             let tabs = self.render_tabs(cx);
-            let (left, right) = if self.files_right() { (Vec::new(), self.panel_buttons(cx)) } else { (self.panel_buttons(cx), Vec::new()) };
+            let (left, right) = self.strip_ends(Vec::new(), cx);
             return v_flex().flex_1().h_full().child(self.render_topbar_ends(left, tabs, right, cx)).into_any_element();
         };
         let session = detail.session.clone();
@@ -17977,14 +18243,7 @@ impl Workbench {
         }
         // The shell terminal is the panel at the right (`term_panel.rs`);
         // the person's own terminal app is on the session's menu.
-        // Each button at the end of the strip over its panel's side.
-        let left = if self.files_right() {
-            right.extend(self.panel_buttons(cx));
-            self.term_shell_button_here(cx).into_iter().collect()
-        } else {
-            right.extend(self.term_shell_button_here(cx));
-            self.panel_buttons(cx)
-        };
+        let (left, right) = self.strip_ends(right, cx);
         let remote = r.is_remote();
         let folder_tip = if remote { t("These files are on another computer.") } else if Self::folder_exists(&r) { t("Open the project folder") } else { t(FOLDER_GONE) };
         let computer = remote_name(r.folder());
@@ -18883,6 +19142,16 @@ impl Workbench {
         })
     }
 
+    /// Where what is typed on the terminal card goes: the cursor's cell,
+    /// by the rows the card keeps of the screen, or the end of its last
+    /// row where the cursor is on none of them.
+    fn card_caret(&self, rows: &[Vec<emaki_core::pty::Span>]) -> (usize, usize) {
+        let end = || (rows.len().saturating_sub(1), rows.last().map_or(0, |row| crate::term_panel::cells_before(row, usize::MAX)));
+        let Some(pty) = self.card_pty() else { return end() };
+        let (row, col) = pty.caret();
+        emaki_core::pty::panel_kept(&pty.rows()).iter().position(|r| *r == row as usize).filter(|r| *r < rows.len()).map_or_else(end, |r| (r, col as usize))
+    }
+
     fn render_terminal(&self, r: &SessionRef, cx: &mut Context<Self>) -> Option<AnyElement> {
         let live = self.terminal_screen(r);
         // The card comes and goes over a moment (`TERM_ANIM`): once the
@@ -18962,6 +19231,28 @@ impl Workbench {
             )
         });
         let mut presses: Vec<_> = presses.collect();
+        // What is typed here goes through the system's input method, and
+        // what it composes stands at the cursor.
+        let typing = (!leaving).then(|| {
+            use crate::term_ime::{Into, TermInput};
+            let (row, col) = self.card_caret(&rows);
+            let at = point(px(col as f32 * cell_w), px(row as f32 * lh));
+            let (workbench, keyboard, composing) = (cx.weak_entity(), self.term_focus.clone(), self.term_composing.clone());
+            let words = composing.borrow().clone();
+            let spot = canvas(
+                |_, _, _| {},
+                move |b, _, window, cx| {
+                    if !keyboard.is_focused(window) {
+                        composing.borrow_mut().clear();
+                    }
+                    window.handle_input(&keyboard, TermInput { workbench, into: Into::Card, composing, spot: b }, cx);
+                },
+            );
+            (
+                spot.absolute().left(at.x).top(at.y).w(px(cell_w)).h(px(lh)),
+                (!words.is_empty()).then(|| crate::term_panel::composed(&words, at, cell_w, lh, ground, ink)),
+            )
+        });
         // A web address opens in the browser here at a click, every row it
         // runs over: Claude Code's sign-in page is one, cut into rows.
         if !leaving {
@@ -19001,7 +19292,7 @@ impl Workbench {
         let wide = rows.iter().map(|row| crate::term_panel::cells_before(row, usize::MAX)).max().unwrap_or(0) as f32 * cell_w;
         // A picker's choices are at the screen's foot, so a screen
         // taller than the card starts there.
-        let screen = self.card_scroll_inset("card-terminal", Some(px(wide)), true, px(14.), div().py(px(12.)).child(div().relative().font(look.font).text_size(px(look.text)).text_color(ink).children(lines).children(presses)));
+        let screen = self.card_scroll_inset("card-terminal", Some(px(wide)), true, px(14.), div().py(px(12.)).child(div().relative().font(look.font).text_size(px(look.text)).text_color(ink).children(lines).children(typing.map(|(spot, words)| words.into_iter().map(|w| w.into_any_element()).chain([spot.into_any_element()]).collect::<Vec<_>>()).unwrap_or_default()).children(presses)));
         let card =
             v_flex()
                 .id("terminal-card")
@@ -19026,6 +19317,11 @@ impl Workbench {
                     if e.keystroke.key == "escape" && this.floating_up() {
                         this.escape(window, cx);
                         cx.stop_propagation();
+                        return;
+                    }
+                    // A character is the system's to hand over, through
+                    // the input method (`term_ime`).
+                    if crate::term_ime::types(&e.keystroke) {
                         return;
                     }
                     if let Some(bytes) = term_bytes(&e.keystroke) {
@@ -19362,7 +19658,7 @@ impl Workbench {
                         let steps = match (previews, pointed) {
                             (true, true) => vec![take],
                             (true, false) => vec![DialogStep { keys: n.to_string(), until: Some(DialogUntil::CursorOn(n)) }, take],
-                            _ => vec![DialogStep { keys: n.to_string(), until: None }],
+                            _ => vec![DialogStep { keys: this.choice_keys(n), until: None }],
                         };
                         this.dialog_send(steps, cx);
                     }
@@ -20877,6 +21173,11 @@ impl Workbench {
                         } else {
                             composer_pill("model", "icons/box.svg", model_text, &fold(2), cx).on_click(to(Pill::Model)).into_any_element()
                         };
+                        // An agent with no modes has no pill for one (Pi).
+                        let modeless = options.modes.is_empty() && matches!(self.agent_now(), AgentId::Pi(_));
+                        if modeless {
+                            self.pill_words_w[0].set(px(0.));
+                        }
                         let mode_el: AnyElement = if fresh && !options.modes.is_empty() {
                             self.pick_pill(PickFor::DefaultMode, "mode", "icons/shield.svg", mode_text, &fold(0), cx)
                         } else if on_session && !options.modes.is_empty() {
@@ -20899,8 +21200,9 @@ impl Workbench {
                                 if said <= px(0.) {
                                     return;
                                 }
-                                let around = COMPOSER_ATTACH + COMPOSER_SEND + 5. * COMPOSER_GAP + PILLS_AIR;
-                                let open = 3. * (2. * PILL_END + PILL_ICON + PILL_ICON_GAP);
+                                let pills_n = if modeless { 2. } else { 3. };
+                                let around = COMPOSER_ATTACH + COMPOSER_SEND + (pills_n + 2.) * COMPOSER_GAP + PILLS_AIR;
+                                let open = pills_n * (2. * PILL_END + PILL_ICON + PILL_ICON_GAP);
                                 let folds = row < said + px(around + open);
                                 let now = pills.get();
                                 if folds != now.1 {
@@ -20914,7 +21216,7 @@ impl Workbench {
                         )
                         .absolute()
                         .inset_0();
-                        d.child(arrow_over(mode_el))
+                        d.when(!modeless, |d| d.child(arrow_over(mode_el)))
                             .child(arrow_over(effort_el))
                             .child(div().flex_1())
                             .child(arrow_over(model_el))
@@ -21667,8 +21969,39 @@ impl Workbench {
     /// any width at any moment and are drawn exactly; the landscape is
     /// one picture a layer, only moved. All of it follows on a spring
     /// (`HomeFig`), a frame asked for while it moves and none at rest.
-    #[allow(non_snake_case)]
     fn home_scroll(&self, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        handscroll("home-scroll", &self.home_fig, 400., (self.home_w.get() / 400.).clamp(1., HOME_W / 400.), theme, cx.entity_id())
+    }
+
+    /// What stands behind the sidebar's list while there is nothing in it,
+    /// whichever computer it shows: the home page's handscroll, let out
+    /// only a little, which winds under the pointer as that one does, and
+    /// under it what goes there. It is the ground the list is on and takes
+    /// no press. `shown` is how far in it stands.
+    fn side_nothing(&self, shown: f32, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> Div {
+        let k = ((f32::from(self.sidebar_w) - 2. * SIDE_GUTTER - 2. * SIDE_EMPTY_IN) / SIDE_SCROLL_W).clamp(0.8, 1.25);
+        v_flex()
+            .absolute()
+            .inset_0()
+            .items_center()
+            .justify_center()
+            .overflow_hidden()
+            .gap(px(14.))
+            // A little above the middle, where the eye has it.
+            .pb(px(40.))
+            .opacity(shown)
+            .child(handscroll("side-empty-scroll", &self.side_fig, SIDE_SCROLL_W, k, theme, cx.entity_id()))
+            .child(div().max_w_full().px(px(SIDE_EMPTY_IN)).text_center().text_size(px(14.)).line_height(relative(1.35)).text_color(theme.muted_foreground).faced(crate::fonts::display_family(cx), cx).child(t("Projects and sessions go here…")))
+    }
+}
+
+/// `Workbench::home_scroll`'s drawing, `long` of the website's units from
+/// end to end at `K` times their size: the home page's banner, or the short
+/// one of a sidebar with nothing in it, the same scroll with less of it let
+/// out. Its place in its answer to the pointer is `fig`, and `view` is drawn
+/// again as the pointer moves it.
+#[allow(non_snake_case)]
+fn handscroll(id: &'static str, fig: &Rc<std::cell::RefCell<HomeFig>>, long: f32, K: f32, theme: &gpui_component::Theme, view: EntityId) -> impl IntoElement {
         // The drawing's box, a roll's two ends, the sheet's two edges: the
         // website's figure (emaki.lol's `_hero.html`), whose sheet is as
         // long as the landscape's strip still covers it at the farthest
@@ -21676,8 +22009,7 @@ impl Workbench {
         // the column under it, its lines as thin: 1.6 at the column's
         // width, less in a narrow window, never under the website's own
         // (`scripts/home-scroll.py` writes the landscape at 1.6).
-        let K = (self.home_w.get() / 400.).clamp(1., HOME_W / 400.);
-        let W = 400. * K;
+        let W = long * K;
         let H = 110. * K;
         let TOP = 12. * K;
         let FOOT = 98. * K;
@@ -21689,7 +22021,7 @@ impl Workbench {
         let STRIP = 640. * K;
         let RANGE = 150. * K;
         let (wind, lift, moving) = {
-            let mut fig = self.home_fig.borrow_mut();
+            let mut fig = fig.borrow_mut();
             let moving = fig.step();
             (fig.wind, fig.lift, moving)
         };
@@ -21722,34 +22054,34 @@ impl Workbench {
         // faded red.
         let dark = theme.mode.is_dark();
         let (mark, seal) = if dark { (rgb(0xFFB83E), rgb(0xD49A90)) } else { (rgb(0xD99A1F), rgb(0xA8665B)) };
-        let sun = div().absolute().left(px((214. + (400. - 300.) / 2. - 7.) * K - wind * RANGE * 0.08 - sheet_x)).top(px((17. - lift * 5. - 7.) * K)).size(px(14. * K)).rounded_full().border(px(SW)).border_color(mark);
+        let sun = div().absolute().left(px((long * 0.66 - 7.) * K - wind * RANGE * 0.08 - sheet_x)).top(px((17. - lift * 5. - 7.) * K)).size(px(14. * K)).rounded_full().border(px(SW)).border_color(mark);
         // The name in its own characters, written down the sheet's sky at
         // its head as a handscroll carries its title, in a heavy Mincho
         // face. It stays while the picture winds, and the sheet's edge
         // cuts it as the left roll takes the paper.
         let mincho = if cfg!(target_os = "macos") { "Hiragino Mincho ProN" } else if cfg!(windows) { "Yu Mincho" } else { "Noto Serif CJK JP" };
         let title = |ch: &'static str, y: f32| div().absolute().left(px((46. - 7.) * K - sheet_x)).top(px((y - 7.) * K - TOP - EDGE)).w(px(14. * K)).h(px(14. * K)).flex().items_center().justify_center().font_family(mincho).font_weight(FontWeight::BOLD).text_size(px(11.5 * K)).line_height(px(14. * K)).text_color(seal).child(ch);
-        let fig = self.home_fig.clone();
+        let (laid, moved, left) = (fig.clone(), fig.clone(), fig.clone());
         div()
-            .id("home-scroll")
+            .id(id)
             .relative()
             .w(px(W))
             .h(px(H))
             .flex_shrink_0()
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
-                this.home_fig.borrow_mut().ask(Some(e.position));
-                cx.notify();
-            }))
-            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+            .on_mouse_move(move |e: &MouseMoveEvent, _, cx| {
+                moved.borrow_mut().ask(Some(e.position));
+                cx.notify(view);
+            })
+            .on_hover(move |over: &bool, _, cx| {
                 if !*over {
-                    this.home_fig.borrow_mut().ask(None);
-                    cx.notify();
+                    left.borrow_mut().ask(None);
+                    cx.notify(view);
                 }
-            }))
+            })
             // Where it is, for the pointer's place on it; and the next
             // frame, while the spring has not settled.
             .child(
-                canvas(move |bounds, _, _| fig.borrow_mut().bounds = bounds, move |_, _, window, _| {
+                canvas(move |bounds, _, _| laid.borrow_mut().bounds = bounds, move |_, _, window, _| {
                     if moving {
                         window.request_animation_frame();
                     }
@@ -21785,7 +22117,6 @@ impl Workbench {
             .child(knob(left_x, left_w, false))
             .child(knob(right_x, right_w, true))
             .child(knob(right_x, right_w, false))
-    }
 }
 
 /// The flag a language of the composer's wears in Settings.
@@ -21911,6 +22242,7 @@ pub(crate) fn agent_icon_path(agent: AgentId) -> &'static str {
         AgentId::ClaudeCode => "icons/claude.svg",
         AgentId::Codex => "icons/agents/codex.svg",
         AgentId::Antigravity => "icons/agents/antigravity.svg",
+        AgentId::Pi(_) => "icons/agents/pi.svg",
     }
 }
 
@@ -21926,7 +22258,7 @@ pub fn agent_color(agent: AgentId, theme: &gpui_component::Theme) -> Hsla {
     gpui::Rgba::try_from(crate::look::agent_hex(agent, theme.mode.is_dark())).map(Hsla::from).unwrap_or(theme.primary)
 }
 
-/// The agent's glyph, turning (Claude) or breathing (Codex) while the agent
+/// The agent's glyph, turning (Claude) or breathing (Codex, Pi) while the agent
 /// is at work, still otherwise, on the window's clock (`ambient`).
 pub fn agent_glyph(agent: AgentId, size: Pixels, color: Hsla, working: bool) -> AnyElement {
     if !working {
@@ -21954,7 +22286,7 @@ pub fn agent_glyph(agent: AgentId, size: Pixels, color: Hsla, working: bool) -> 
                 .child(agent_icon(agent, size, color).rotate(gpui::Radians(t * std::f32::consts::TAU)).with_size(size * (1.0 - 0.18 * breath)).opacity(1.0 - 0.45 * breath))
                 .into_any_element()
         }
-        AgentId::Codex => div().child(agent_icon(agent, size, color)).opacity(crate::ambient::pulse(0.3, 1.0, crate::ambient::phase(Duration::from_millis(1200)))).into_any_element(),
+        AgentId::Codex | AgentId::Pi(_) => div().child(agent_icon(agent, size, color)).opacity(crate::ambient::pulse(0.3, 1.0, crate::ambient::phase(Duration::from_millis(1200)))).into_any_element(),
         // The Antigravity CLI's mark floats: up and down a little, once
         // every 1.6 s.
         AgentId::Antigravity => {
@@ -21963,6 +22295,11 @@ pub fn agent_glyph(agent: AgentId, size: Pixels, color: Hsla, working: bool) -> 
         }
     }
 }
+
+/// The short handscroll of a sidebar with nothing in it, from end to end in
+/// the website's units, and the room at either side of it on its card.
+const SIDE_SCROLL_W: f32 = 230.;
+const SIDE_EMPTY_IN: f32 = 14.;
 
 /// How far the Antigravity CLI's mark is lifted at a point of its float,
 /// a share of its height: a tenth above where it stands and back.
@@ -22023,7 +22360,7 @@ pub(crate) fn paint_agent_glyph(agent: AgentId, color: Hsla, bounds: Bounds<Pixe
             let breath = 0.5 - 0.5 * (t * 4.0 * std::f32::consts::PI).cos();
             (1.0 - 0.18 * breath, 1.0 - 0.45 * breath, t * std::f32::consts::TAU)
         }
-        AgentId::Codex => (1.0, crate::ambient::pulse(0.3, 1.0, crate::ambient::phase(Duration::from_millis(1200))), 0.),
+        AgentId::Codex | AgentId::Pi(_) => (1.0, crate::ambient::pulse(0.3, 1.0, crate::ambient::phase(Duration::from_millis(1200))), 0.),
         AgentId::Antigravity => (1.0, 1.0, 0.),
     };
     let lift = if agent == AgentId::Antigravity { agy_lift(crate::ambient::phase(Duration::from_millis(1600))) } else { 0. };
@@ -22919,6 +23256,9 @@ pub(crate) enum PickFor {
     AgyMode,
     AgyModel,
     AgyEffort,
+    /// And the two Pi has, or a harness built on it: no modes.
+    PiModel(AgentId),
+    PiEffort(AgentId),
     /// The computers, from the one at the sidebar's foot: each, and
     /// the way to connect another.
     Place,
@@ -23149,6 +23489,9 @@ impl Render for Workbench {
         if let Some(w) = self.pending_win_w.take() {
             window.resize(size(px(w), window.viewport_size().height));
         }
+        if let Some(h) = self.pending_win_h.take() {
+            window.resize(size(window.viewport_size().width, px(h)));
+        }
         // What the content has of the window: up to the frame at the right.
         let vw = window.viewport_size().width - frame();
         // The side panels asked for that do not fit beside the
@@ -23186,8 +23529,8 @@ impl Render for Workbench {
         }
         // The sidebar comes and goes in motion, whoever asked: its
         // button, the key, a window dragged narrower or wider, a panel
-        // that needed its room. Not under a drag of its own edge, where
-        // it is the pointer's, and not at the first draw.
+        // that needed its room, its own edge dragged past where it folds.
+        // Not at the first draw.
         // All Sessions and Agents in the sidebar: their plate moves whenever the page
         // that shows does, whoever changed it.
         let nav = self.nav_on();
@@ -23200,7 +23543,7 @@ impl Render for Workbench {
         }
         let beside = self.sidebar_open && !self.narrow;
         if self.side_was != Some(beside) {
-            if self.side_was.is_some() && !self.side_drag {
+            if self.side_was.is_some() {
                 Self::turn(&mut self.side_anim, beside);
             }
             self.side_was = Some(beside);
@@ -23328,6 +23671,9 @@ impl Render for Workbench {
                     }
                 }
             });
+        }
+        for what in std::mem::take(&mut self.pending_native) {
+            crate::sys::type_natively(window, &what);
         }
         if std::mem::take(&mut self.pending_tree_focus) {
             window.focus(&self.tree_focus, cx);
@@ -23523,8 +23869,9 @@ impl Render for Workbench {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
-            .on_action(cx.listener(|this, _: &ToggleFiles, _, cx| this.toggle_panel(true, cx)))
-            .on_action(cx.listener(|this, _: &ToggleOutline, _, cx| this.toggle_panel(false, cx)))
+            // Where the button is pale its key does nothing either.
+            .on_action(cx.listener(|this, _: &ToggleFiles, _, cx| if this.session_showing() { this.toggle_panel(true, cx) }))
+            .on_action(cx.listener(|this, _: &ToggleOutline, _, cx| if this.session_showing() { this.toggle_panel(false, cx) }))
             // Off a Mac the same keys are the terminal's paste, which
             // keeps them while the keyboard is there.
             .on_action(cx.listener(|this, _: &ToggleRaw, window, cx| {
@@ -23603,7 +23950,8 @@ impl Render for Workbench {
                 ),
             )
             .children(self.render_rail(cx))
-            .when(sidebar_open || (!self.narrow && !self.sidebar_open && !side_moving), |d| d.child(self.render_side_grip(cx)))
+            // Held, it stays through the motion a drag sets off.
+            .when(sidebar_open || (!self.narrow && (self.side_drag || !self.sidebar_open && !side_moving)), |d| d.child(self.render_side_grip(cx)))
             .children(self.render_panel_grip(cx))
             .children(self.render_file_grip(cx))
             .children(self.render_term_grip(cx))

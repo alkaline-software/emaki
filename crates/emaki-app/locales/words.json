@@ -1466,15 +1466,6 @@
     "de": "Beschreibung",
     "es": "Descripción"
   },
-  "Details": {
-    "zh-Hans": "详细信息",
-    "zh-Hant": "詳細資訊",
-    "ja": "詳細",
-    "ko": "세부 정보",
-    "fr": "Détails",
-    "de": "Details",
-    "es": "Detalles"
-  },
   "Discard": {
     "zh-Hans": "放弃",
     "zh-Hant": "捨棄",
@@ -2999,11 +2990,11 @@
   "No GitHub sign-in seen": {
     "zh-Hans": "未发现 GitHub 登录",
     "zh-Hant": "未發現 GitHub 登入",
-    "ja": "GitHub のサインインが見つかりません",
+    "ja": "GitHub サインイン未確認",
     "ko": "GitHub 로그인 확인 안 됨",
-    "fr": "Aucune connexion GitHub détectée",
-    "de": "Keine GitHub-Anmeldung gefunden",
-    "es": "No se ve ningún inicio de sesión en GitHub"
+    "fr": "Connexion GitHub non vue",
+    "de": "GitHub unklar",
+    "es": "Sesión de GitHub no vista"
   },
   "No account yet?": {
     "zh-Hans": "还没有账户？",
@@ -3116,11 +3107,11 @@
   "No sign-in seen": {
     "zh-Hans": "未发现登录",
     "zh-Hant": "未發現登入",
-    "ja": "サインインが見つかりません",
+    "ja": "サインイン未確認",
     "ko": "로그인 확인 안 됨",
-    "fr": "Aucune connexion détectée",
-    "de": "Keine Anmeldung gefunden",
-    "es": "No se ve ningún inicio de sesión"
+    "fr": "Connexion non vue",
+    "de": "Anmeldung unklar",
+    "es": "Sesión no vista"
   },
   "No spelling found": {
     "zh-Hans": "未找到拼写建议",
@@ -10404,13 +10395,13 @@
     "es": "Google"
   },
   "Google's coding agent for the terminal, on Gemini models.": {
-    "zh-Hans": "Google 的终端编程智能体，运行 Gemini 模型。",
-    "zh-Hant": "Google 的終端機程式設計代理程式，執行 Gemini 模型。",
+    "zh-Hans": "Google 的终端编程 agent，运行 Gemini 模型。",
+    "zh-Hant": "Google 的終端機程式設計 agent，執行 Gemini 模型。",
     "ja": "Google のターミナル用コーディングエージェント。Gemini モデルで動きます。",
     "ko": "Gemini 모델로 동작하는 Google의 터미널용 코딩 에이전트입니다.",
     "fr": "L’agent de code de Google pour le terminal, sur les modèles Gemini.",
     "de": "Googles Coding-Agent für das Terminal, mit Gemini-Modellen.",
-    "es": "El agente de programación de Google para la terminal, con modelos Gemini."
+    "es": "Agente de programación de Google para la terminal, con Gemini."
   },
   "Choose Google OAuth and finish in the browser. Google may ask you to verify the account first.": {
     "zh-Hans": "选择 Google OAuth，并在浏览器中完成。Google 可能会先要求验证账号。",
@@ -10483,15 +10474,6 @@
     "fr": "{agent} est en plein tour ailleurs ; cela fonctionnera ici une fois le tour terminé",
     "de": "{agent} ist anderswo mitten in einem Durchgang; das geht hier, sobald er vorbei ist",
     "es": "{agent} está a mitad de un turno en otro sitio; esto funcionará aquí cuando termine"
-  },
-  "{agent} has no shell of its own to run that in": {
-    "zh-Hans": "{agent} 没有自己的 shell 来运行它",
-    "zh-Hant": "{agent} 沒有自己的 shell 來執行它",
-    "ja": "{agent} にはそれを実行する自前のシェルがありません",
-    "ko": "{agent}에는 그것을 실행할 자체 셸이 없습니다",
-    "fr": "{agent} n’a pas de shell à lui pour exécuter cela",
-    "de": "{agent} hat keine eigene Shell, um das auszuführen",
-    "es": "{agent} no tiene un shell propio donde ejecutarlo"
   },
   "{agent} is waiting for an answer first": {
     "zh-Hans": "{agent} 正在先等待一个回答",
@@ -10609,5 +10591,131 @@
     "fr": "Dossiers épinglés dans Ouvrir un projet",
     "de": "Angeheftete Ordner in „Projekt öffnen“",
     "es": "Carpetas fijadas en Abrir un proyecto"
+  },
+  "Earendil": {
+    "zh-Hans": "Earendil",
+    "zh-Hant": "Earendil",
+    "ja": "Earendil",
+    "ko": "Earendil",
+    "fr": "Earendil",
+    "de": "Earendil",
+    "es": "Earendil"
+  },
+  "A minimal agent for the terminal to build your own on, with any model.": {
+    "zh-Hans": "终端里的精简 agent，可以用任意 model，在它上面搭建你自己的 agent。",
+    "zh-Hant": "終端機裡的精簡 agent，可以用任意 model，在它上面打造你自己的 agent。",
+    "ja": "ターミナル用の最小限の agent。どの model でも使え、自分の agent の土台になります。",
+    "ko": "터미널용 최소 agent입니다. 어떤 model이든 쓸 수 있고, 나만의 agent를 만드는 바탕이 됩니다.",
+    "fr": "Agent minimal pour le terminal, base du vôtre, avec tout modèle.",
+    "de": "Minimaler Terminal-Agent für jedes Modell, Basis für Ihren eigenen.",
+    "es": "Agente mínimo para la terminal, base del tuyo, con cualquier modelo."
+  },
+  "Type /login and choose a subscription or an API key, then /model to choose a model.": {
+    "zh-Hans": "输入 /login，选择订阅或 API key，再用 /model 选择 model。",
+    "zh-Hant": "輸入 /login，選擇訂閱或 API key，再用 /model 選擇 model。",
+    "ja": "/login と入力してサブスクリプションか API key を選び、/model で model を選びます。",
+    "ko": "/login을 입력해 구독이나 API key를 고른 다음 /model로 model을 고르세요.",
+    "fr": "Tapez /login et choisissez un abonnement ou une clé API, puis /model pour choisir un modèle.",
+    "de": "Geben Sie /login ein und wählen Sie ein Abo oder einen API-Schlüssel, dann /model für das Modell.",
+    "es": "Escribe /login y elige una suscripción o una clave de API; luego /model para elegir un modelo."
+  },
+  "Works with a ChatGPT plan, an API key from most providers, or a model on this computer.": {
+    "zh-Hans": "可以用 ChatGPT 订阅、大多数服务商的 API key，或这台电脑上的 model。",
+    "zh-Hant": "可以用 ChatGPT 訂閱、大多數服務商的 API key，或這台電腦上的 model。",
+    "ja": "ChatGPT のプラン、ほとんどのプロバイダーの API key、またはこのコンピューター上の model で使えます。",
+    "ko": "ChatGPT 요금제, 대부분 제공업체의 API key, 또는 이 컴퓨터의 model로 쓸 수 있습니다.",
+    "fr": "Fonctionne avec un abonnement ChatGPT, une clé API de la plupart des fournisseurs, ou un modèle sur cet ordinateur.",
+    "de": "Funktioniert mit einem ChatGPT-Abo, einem API-Schlüssel der meisten Anbieter oder einem Modell auf diesem Computer.",
+    "es": "Funciona con un plan de ChatGPT, una clave de API de la mayoría de los proveedores o un modelo en este ordenador."
+  },
+  "Built on Pi": {
+    "zh-Hans": "基于 Pi",
+    "zh-Hant": "基於 Pi",
+    "ja": "Pi ベース",
+    "ko": "Pi 기반",
+    "fr": "Basé sur Pi",
+    "de": "Auf Pi aufgebaut",
+    "es": "Basado en Pi"
+  },
+  "Add Agent": {
+    "zh-Hans": "添加 Agent",
+    "zh-Hant": "加入 Agent",
+    "ja": "Agent を追加",
+    "ko": "Agent 추가",
+    "fr": "Ajouter un agent",
+    "de": "Agent hinzufügen",
+    "es": "Añadir agente"
+  },
+  "New agent": {
+    "zh-Hans": "新 agent",
+    "zh-Hant": "新 agent",
+    "ja": "新しい agent",
+    "ko": "새 agent",
+    "fr": "Nouvel agent",
+    "de": "Neuer Agent",
+    "es": "Nuevo agente"
+  },
+  "Command not found": {
+    "zh-Hans": "找不到命令",
+    "zh-Hant": "找不到指令",
+    "ja": "コマンドが見つかりません",
+    "ko": "명령을 찾을 수 없음",
+    "fr": "Commande introuvable",
+    "de": "Befehl nicht gefunden",
+    "es": "Comando no encontrado"
+  },
+  "Sessions folder": {
+    "zh-Hans": "会话文件夹",
+    "zh-Hant": "工作階段資料夾",
+    "ja": "セッションのフォルダー",
+    "ko": "세션 폴더",
+    "fr": "Dossier des sessions",
+    "de": "Sitzungsordner",
+    "es": "Carpeta de sesiones"
+  },
+  "Color": {
+    "zh-Hans": "颜色",
+    "zh-Hant": "顏色",
+    "ja": "カラー",
+    "ko": "색상",
+    "fr": "Couleur",
+    "de": "Farbe",
+    "es": "Color"
+  },
+  "Popular agents": {
+    "zh-Hans": "主流 Agent",
+    "zh-Hant": "主流 Agent",
+    "ja": "主要な Agent",
+    "ko": "주요 Agent",
+    "fr": "Agents populaires",
+    "de": "Beliebte Agents",
+    "es": "Agentes populares"
+  },
+  "Pi family": {
+    "zh-Hans": "Pi 家族",
+    "zh-Hant": "Pi 家族",
+    "ja": "Pi ファミリー",
+    "ko": "Pi 패밀리",
+    "fr": "Famille Pi",
+    "de": "Pi-Familie",
+    "es": "Familia Pi"
+  },
+  "More to come": {
+    "zh-Hans": "敬请期待",
+    "zh-Hant": "敬請期待",
+    "ja": "今後追加予定",
+    "ko": "추가 예정",
+    "fr": "D'autres à venir",
+    "de": "Weitere folgen",
+    "es": "Próximamente más"
+  },
+  "Projects and sessions go here…": {
+    "zh-Hans": "项目和会话会出现在这里……",
+    "zh-Hant": "專案和工作階段會出現在這裡……",
+    "ja": "プロジェクトとセッションがここに並びます…",
+    "ko": "프로젝트와 세션이 여기에 표시됩니다…",
+    "fr": "Vos projets et vos sessions apparaîtront ici…",
+    "de": "Hier erscheinen deine Projekte und Sitzungen …",
+    "es": "Aquí aparecerán tus proyectos y sesiones…"
   }
 }

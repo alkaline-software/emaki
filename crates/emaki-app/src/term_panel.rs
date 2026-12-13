@@ -27,6 +27,7 @@ use emaki_core::transcript::SessionRef;
 use emaki_core::pty::{self, Pty};
 
 use crate::i18n::{phrase, t, tf};
+use crate::term_ime::{self, Composing, TermInput};
 use crate::workbench::{swallow_click, Press, term_bytes, MenuDo, Page, TabGhost, CloseTab, TermBackTab, TermClear, TermNewTab, TermTab, Workbench, TERMINAL_CONTEXT};
 
 /// How wide the panel is to begin with, and the least it is dragged to.
@@ -339,6 +340,8 @@ pub(crate) struct TermView {
     wheel: f32,
     /// A cell's width, as last drawn.
     cell_w: f32,
+    /// What an input method is composing at its cursor.
+    composing: Composing,
     /// What was typed while the cursor was being steered (`term_edit`),
     /// sent once it is there; None while nothing is.
     edit: Arc<Mutex<Option<Vec<u8>>>>,
@@ -453,6 +456,7 @@ impl TermView {
             wheel: 0.,
             cell_w: 0.,
             scroll: TermScroll::default(),
+            composing: Composing::default(),
             edit: Arc::new(Mutex::new(None)),
             mouse: None,
             mouse_cell: (0, 0),
@@ -537,6 +541,23 @@ pub(crate) fn cells_before(row: &[pty::Span], chars: usize) -> usize {
         cols += w as usize;
     }
     cols
+}
+
+/// What an input method is composing, over the cells it will take: on
+/// the screen's own ground, underlined, as a Mac's text has it.
+pub(crate) fn composed(words: &str, at: Point<Pixels>, cell_w: f32, lh: f32, ground: Hsla, ink: Hsla) -> Div {
+    div()
+        .absolute()
+        .left(at.x)
+        .top(at.y)
+        .w(px(term_ime::cells(words) as f32 * cell_w))
+        .h(px(lh))
+        .line_height(px(lh))
+        .whitespace_nowrap()
+        .bg(ground)
+        .text_color(ink)
+        .underline()
+        .child(words.to_string())
 }
 
 /// A row as its cells hold it: a cell's first character, and a wide
@@ -904,12 +925,13 @@ impl Workbench {
     /// The shell terminal's button at the top strip's right end, as the
     /// files panel's is at its left: its icon alone, with the accent's
     /// line under it while the panel shows. Inside an agent on the agents
-    /// page it opens a shell in the home folder.
+    /// page it opens a shell in the home folder; on a page with neither it
+    /// is pale.
     pub(crate) fn term_shell_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let on = self.term_on();
         let (was, serial) = self.side_term_anim.map(|(from, _, at, n)| (crate::workbench::pressed_from(from, on, at), n + 1)).unwrap_or((on, 0));
         let tip = crate::shortcuts::keyed(if self.term_at_agents() { t("Shell Terminal in your home folder (⌘⇧S)") } else { t("Shell Terminal (⌘⇧S)") }, "terminal");
-        self.toggle_button("term-shell", "icons/terminal.svg", &tip, (was, on, serial), Rc::new(|this, window, cx| this.toggle_term(window, cx)), cx)
+        self.toggle_button("term-shell", "icons/terminal.svg", &tip, self.session_showing() || self.term_at_agents(), (was, on, serial), Rc::new(|this, window, cx| this.toggle_term(window, cx)), cx)
     }
 
     /// While the panel shows, the window is drawn again whenever the
@@ -2190,11 +2212,14 @@ impl Workbench {
             cx.notify();
             return;
         }
+        // A character is the system's to hand over, through the input
+        // method: it comes back to `term_typed`.
+        if term_ime::types(k) {
+            return;
+        }
         // With part of the line being typed selected, Backspace and Delete,
-        // with ⌥ or ⌘ too, take the selection, as they do in the composer,
-        // and a letter typed takes its place.
-        let typed = k.key_char.clone().filter(|c| !k.modifiers.platform && !k.modifiers.control && !c.is_empty() && !c.chars().any(char::is_control) && crate::workbench::mac_meta(k).is_none());
-        if self.view(agent).sel.is_some() && (matches!(k.key.as_str(), "backspace" | "delete") || typed.is_some()) && self.term_delete_sel(agent, typed.map(String::into_bytes).unwrap_or_default()) {
+        // with ⌥ or ⌘ too, take the selection, as they do in the composer.
+        if self.view(agent).sel.is_some() && matches!(k.key.as_str(), "backspace" | "delete") && self.term_delete_sel(agent, Vec::new()) {
             self.term_unhover(agent);
             cx.stop_propagation();
             cx.notify();
@@ -2290,6 +2315,44 @@ impl Workbench {
         // A key begins the cursor's blink again, lit.
         self.view_mut(agent).blink.1 = Instant::now();
         cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Words the system typed into a terminal: a key's character, what an
+    /// input method settled on, an emoji picked, words dictated. Part of
+    /// the line selected, they take its place.
+    pub(crate) fn term_typed(&mut self, into: term_ime::Into, words: &str, cx: &mut Context<Self>) {
+        // A line's end among them would send what is typed: those are
+        // pasted.
+        let bytes = |pty: &Pty| if words.chars().any(char::is_control) { pty.paste_bytes(words) } else { words.as_bytes().to_vec() };
+        match into {
+            term_ime::Into::Card => {
+                if let Some(pty) = self.card_pty() {
+                    pty.write(&bytes(&pty));
+                }
+            }
+            term_ime::Into::Side(agent) => {
+                let Some(pty) = self.term_pty_of(agent).filter(|p| p.alive()) else { return };
+                let bytes = bytes(&pty);
+                if self.view(agent).sel.is_none() || !self.term_delete_sel(agent, bytes.clone()) {
+                    self.term_send(agent, &pty, &bytes);
+                }
+                self.view_mut(agent).back = 0;
+                self.view_mut(agent).sel = None;
+                self.term_unhover(agent);
+                // A key begins the cursor's blink again, lit.
+                self.view_mut(agent).blink.1 = Instant::now();
+            }
+        }
+        cx.notify();
+    }
+
+    /// An input method composes at the cursor, which is at the screen's
+    /// foot: one scrolled back comes down to it, as a key brings it.
+    pub(crate) fn term_composing(&mut self, into: term_ime::Into, cx: &mut Context<Self>) {
+        if let term_ime::Into::Side(agent) = into {
+            self.view_mut(agent).back = 0;
+        }
         cx.notify();
     }
 
@@ -2439,6 +2502,12 @@ impl Workbench {
         // A program that hears the mouse has the arrow, a link the hand.
         let grabbed = shown.as_ref().is_ok_and(|p| p.alive() && p.mouse().is_some()) && self.view_mut(agent).back == 0;
         let pointer = if self.view_mut(agent).link.is_some() { CursorStyle::PointingHand } else if grabbed { CursorStyle::Arrow } else { CursorStyle::IBeam };
+        // Where what is typed goes, from the screen's corner, for the
+        // system's input method.
+        let mut spot: Option<Point<Pixels>> = None;
+        if !focused && !leaving {
+            self.view(agent).composing.borrow_mut().clear();
+        }
         let body: AnyElement = match shown {
             Err(el) => el,
             Ok(pty) => {
@@ -2479,8 +2548,19 @@ impl Workbench {
                 if !leaving {
                     self.view_mut(agent).blink_on = self.blink_on(agent);
                 }
+                // What an input method composes stands at the cursor, over
+                // what is there, and the cursor after it.
+                let composing = if leaving { String::new() } else { self.view(agent).composing.borrow().clone() };
+                let (row, col) = pty.caret();
+                let long = term_ime::cells(&composing) as u16;
+                let from = col.min(pty.size().1.saturating_sub(long));
+                if !leaving && pty.alive() {
+                    spot = Some(point(px(pad + from as f32 * cell_w), px(pad + row as f32 * lh)));
+                }
+                let composed = (!composing.is_empty()).then(|| composed(&composing, point(px(pad + from as f32 * cell_w), px(pad + row as f32 * lh)), cell_w, lh, hsla(ground), hsla(ink)));
+                let at = if composed.is_some() { Some((row, from + long)) } else { at };
                 let (shape, blinks) = (self.cfg.terminal.cursor.clone(), self.cfg.terminal.cursor_blink);
-                let cursor = at.filter(|_| !focused || !blinks || self.view_mut(agent).blink_on).map(|(row, col)| {
+                let cursor = at.filter(|_| !focused || !blinks || long > 0 || self.view_mut(agent).blink_on).map(|(row, col)| {
                     let (thin, ink) = (px((2. / scale).max(1.)), hsla(k.cursor));
                     let d = div().absolute().top(px(pad + row as f32 * lh)).left(px(pad + col as f32 * cell_w)).h(px(lh));
                     match shape.as_str() {
@@ -2544,7 +2624,7 @@ impl Workbench {
                     .overflow_hidden()
                     // One shell tab in another's place: it fades in while
                     // the other fades out over it.
-                    .child(screen(lines).children(cursor.filter(|_| starting.is_none())).with_animation(
+                    .child(screen(lines).children(composed).children(cursor.filter(|_| starting.is_none())).with_animation(
                         ElementId::Name(format!("term-screen-{swap_serial}").into()),
                         Animation::new(TAB_ANIM).with_easing(ease_out_quint()),
                         move |d, t| if live { d.opacity(t) } else { d },
@@ -2580,6 +2660,7 @@ impl Workbench {
         let bounds = self.view(agent).bounds.clone();
         let term_scroll = self.view(agent).scroll.clone();
         let entity = cx.entity().downgrade();
+        let (workbench, keyboard, composing) = (entity.clone(), self.view(agent).focus.clone(), self.view(agent).composing.clone());
         let screen = div()
             .id(if agent { "term-agent" } else { "term-panel-shell" })
             .key_context(TERMINAL_CONTEXT)
@@ -2671,7 +2752,12 @@ impl Workbench {
                             }
                         }
                     },
-                    |_, _, _, _| {},
+                    move |b, _, window, cx| {
+                        if let Some(at) = spot {
+                            let spot = Bounds::new(b.origin + at, gpui::size(px(cell_w), px(lh)));
+                            window.handle_input(&keyboard, TermInput { workbench, into: term_ime::Into::Side(agent), composing, spot }, cx);
+                        }
+                    },
                 )
                 .absolute()
                 .size_full(),

@@ -47,6 +47,10 @@ pub struct ModelChoice {
     /// The effort levels this model takes; none when it takes none.
     #[serde(default)]
     pub efforts: Vec<Choice>,
+    /// How many tokens its context holds, where the agent lists it (Pi);
+    /// 0 where it does not.
+    #[serde(default)]
+    pub window: u64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

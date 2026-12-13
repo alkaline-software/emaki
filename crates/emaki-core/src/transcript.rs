@@ -686,7 +686,8 @@ pub fn image_block_bytes(path: &Path, uuid: &str, index: usize) -> Option<(Strin
             continue;
         }
         let Ok(row) = serde_json::from_str::<Value>(&line) else { continue };
-        if row.get("uuid").and_then(|v| v.as_str()) != Some(uuid) {
+        // Pi calls a line's `id`.
+        if row.get("uuid").or_else(|| row.get("id")).and_then(|v| v.as_str()) != Some(uuid) {
             continue;
         }
         // A message sent mid-turn is an attachment row with the blocks under
@@ -698,6 +699,10 @@ pub fn image_block_bytes(path: &Path, uuid: &str, index: usize) -> Option<(Strin
         } else {
             block
         };
+        // Pi's is its bytes with no more around them.
+        if let Some(data) = block.get("data").and_then(|v| v.as_str()) {
+            return Some((block.get("mimeType").and_then(|v| v.as_str()).unwrap_or("image/png").to_string(), crate::driver::base64_decode(data)?));
+        }
         let src = block.get("source")?;
         let media = src.get("media_type").and_then(|v| v.as_str()).unwrap_or("image/png").to_string();
         let data = src.get("data")?.as_str()?;

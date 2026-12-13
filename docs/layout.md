@@ -6,7 +6,7 @@ Where each part of Emaki is, a line a file. `crates/` is all of Emaki: no browse
 Cargo.toml                 workspace; the zed revision is pinned in Cargo.lock
 crates/emaki-core/        everything without a window
   src/model.rs               Session / Round / Item / ToolCall, plus AgentId
-  src/adapters/              one per agent: claude.rs, codex.rs, antigravity.rs; index_all()
+  src/adapters/              one per agent: claude.rs, codex.rs, antigravity.rs, pi.rs; index_all()
   src/transcript.rs          JSONL tail-by-offset, peek(), the cheap index
   src/build.rs               Claude rows -> model, turn_state()
   src/archive.rs             copy-first mirror; runs before anything renders
@@ -20,6 +20,9 @@ crates/emaki-core/        everything without a window
   src/driver.rs              Claude Code's screen readers, and its headless `claude -p` child on stream-json where the setting chooses it
   src/codex.rs               what Codex's app server says with no model called: its models, modes and catalog, archiving a session
   src/antigravity.rs         what the Antigravity CLI says with no session: its models, modes and thinking levels, its limits
+  src/pi.rs                  what Pi says with no session: its models, thinking levels and commands
+  src/harness.rs             the harnesses built on Pi: Pi and the person's own, what starts each and where its sessions are
+  src/shell_said.rs          commands run in an agent's shell that its transcript does not have, kept and set among the rounds
   src/outline.rs             a conversation's outline: an entry a round, and the labels a small model writes for them
   src/agents.rs              the coding agents there are: whether each is installed here, and how to install one and sign in
   src/options.rs             the modes, models and effort levels an agent offers, as it lists them
@@ -61,6 +64,8 @@ crates/emaki-app/         the window
   src/panels/doc_edit.rs     a markdown or Quarto file written in as it reads: the whole file one editor, the composer's, what it does not draw drawn by the reading view over its lines
   src/live/                  the composer's editor, Onyx's live preview: the text drawn as it reads while it is typed, marks hidden unless the caret touches them; field.rs, the names the composer knows it by
   src/agents_page.rs         the agents page: a card an agent, and inside one its set-up steps and sessions
+  src/lane.rs                a row of cards that goes sideways, three in sight, its ends fading: the agents page's two
+  src/harness_page.rs        the agents page's "Pi family": a card for each of the person's own, and the page that adds and changes one
   src/branches.rs            the list of branches and its remote: fetching, making a branch on its sheet, publishing one, the sign-in sheet
   src/file_icons.rs          the tree's icons: Catppuccin's, and which a name gets
   src/pictures.rs            files drawn small: which are pictures, what a thumbnail is drawn from, the tile of any other kind
@@ -72,6 +77,7 @@ crates/emaki-app/         the window
   src/csd.rs                 the window's own buttons and edges where the system draws none (GNOME on Wayland)
   src/html_shot.rs           the same file as a picture by Blitz, where no web view can be set: Linux
   src/term_panel.rs          the shell terminal at a conversation's right, and the agent terminal, the agent's hidden terminal drawn whole in the CLI layout
+  src/term_ime.rs            the terminals as a place an input method types in
   src/main.rs                menus, key bindings, the window
   src/sys.rs                 open, reveal, the person's name: per OS; a session's hidden terminal by its pid
   src/ui_state.rs            ~/.alkaline/emaki/state/ui.json, what the window remembers

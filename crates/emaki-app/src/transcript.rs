@@ -784,11 +784,11 @@ impl Workbench {
         let Some(call) = call.filter(|c| c.status != CallStatus::Pending) else {
             // Running: what it has printed so far, read off the hidden
             // terminal's screen, in the block its output will have.
-            let sid = self.detail.as_ref().map(|d| d.session.id.clone()).unwrap_or_default();
-            let last = self.detail.as_ref().is_some_and(|d| d.session.rounds.len() == ix + 1);
-            return match self.shell_live.as_ref().filter(|(s, text)| last && *s == sid && !text.is_empty()) {
-                Some((_, text)) => div().w_full().pt(px(4.)).text_size(px(12.5)).child(mono_block(format!("shell-out-{ix}"), text, "text", cx)).into_any_element(),
-                None => quiet(t("running…"), theme.primary),
+            let key = self.detail.as_ref().filter(|d| d.session.rounds.len() == ix + 1).map(|d| d.key.clone()).unwrap_or_default();
+            return match self.shell_live.as_ref().filter(|(s, ..)| key.ends_with(&format!(":{s}"))) {
+                Some((_, text, false)) if text.is_empty() => quiet(t("no output"), theme.muted_foreground),
+                Some((_, text, _)) if !text.is_empty() => div().w_full().pt(px(4.)).text_size(px(12.5)).child(mono_block(format!("shell-out-{ix}"), text, "text", cx)).into_any_element(),
+                _ => quiet(t("running…"), theme.primary),
             };
         };
         if call.status == CallStatus::NoResult {

@@ -940,6 +940,12 @@ impl Grid {
         self.col_clamp();
     }
 
+    /// The tab stop before the cursor. (Emaki addition.)
+    pub fn col_tab_back(&mut self) {
+        let col = self.pos.col.saturating_sub(1);
+        self.pos.col = col - col % 8;
+    }
+
     pub fn col_set(&mut self, i: u16) {
         self.pos.col = i;
         self.col_clamp();

@@ -9,25 +9,47 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
+use crate::harness::Harness;
+
 /// Which coding agent wrote a transcript. The archive, the index and the
 /// viewer all key on this; adding an agent means adding a variant here and an
-/// adapter in `adapters/`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
+/// adapter in `adapters/`. Pi's is a family: Pi, and each harness built on
+/// it that the person added (`harness`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum AgentId {
     ClaudeCode,
     Codex,
     Antigravity,
+    Pi(Harness),
+}
+
+/// Written as its id, so what is saved reads the same with or without a
+/// harness in it.
+impl Serialize for AgentId {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for AgentId {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let id = String::deserialize(d)?;
+        AgentId::parse(&id).ok_or_else(|| serde::de::Error::custom(format!("no agent called {id}")))
+    }
 }
 
 impl AgentId {
-    pub const ALL: [AgentId; 3] = [AgentId::ClaudeCode, AgentId::Codex, AgentId::Antigravity];
+    /// Every agent there is here, the person's own harnesses last.
+    pub fn all() -> Vec<AgentId> {
+        [AgentId::ClaudeCode, AgentId::Codex, AgentId::Antigravity].into_iter().chain(crate::harness::all().into_iter().map(AgentId::Pi)).collect()
+    }
 
     pub fn as_str(self) -> &'static str {
         match self {
             AgentId::ClaudeCode => "claude-code",
             AgentId::Codex => "codex",
             AgentId::Antigravity => "antigravity",
+            AgentId::Pi(h) => h.id(),
         }
     }
 
@@ -36,6 +58,7 @@ impl AgentId {
             AgentId::ClaudeCode => "Claude Code",
             AgentId::Codex => "Codex",
             AgentId::Antigravity => "Antigravity CLI",
+            AgentId::Pi(h) => h.name(),
         }
     }
 
@@ -44,7 +67,7 @@ impl AgentId {
             "claude-code" => Some(AgentId::ClaudeCode),
             "codex" => Some(AgentId::Codex),
             "antigravity" => Some(AgentId::Antigravity),
-            _ => None,
+            _ => Harness::of(s).map(AgentId::Pi),
         }
     }
 
@@ -57,6 +80,7 @@ impl AgentId {
             AgentId::ClaudeCode => "claude",
             AgentId::Codex => "codex",
             AgentId::Antigravity => "antigravity",
+            AgentId::Pi(h) => h.id(),
         }
     }
 
@@ -67,7 +91,7 @@ impl AgentId {
     pub fn wired(self) -> bool {
         match self {
             AgentId::ClaudeCode => false,
-            AgentId::Codex | AgentId::Antigravity => true,
+            AgentId::Codex | AgentId::Antigravity | AgentId::Pi(_) => true,
         }
     }
 
@@ -77,6 +101,7 @@ impl AgentId {
             AgentId::ClaudeCode => "Claude",
             AgentId::Codex => "Codex",
             AgentId::Antigravity => "Antigravity",
+            AgentId::Pi(h) => h.name(),
         }
     }
 }

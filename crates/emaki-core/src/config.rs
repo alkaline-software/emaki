@@ -344,7 +344,7 @@ impl Explain {
     pub fn chosen(&self, agent: crate::model::AgentId) -> &str {
         match agent {
             crate::model::AgentId::Codex => self.codex_model.as_str(),
-            crate::model::AgentId::Antigravity => "",
+            crate::model::AgentId::Antigravity | crate::model::AgentId::Pi(_) => "",
             crate::model::AgentId::ClaudeCode if self.model == FAST_CLAUDE => "",
             crate::model::AgentId::ClaudeCode => self.model.as_str(),
         }
@@ -380,6 +380,8 @@ pub struct Config {
     pub active_window_min: u64,
     /// Agents to scan. Empty means every agent with data on this machine.
     pub agents: Vec<String>,
+    /// The harnesses built on Pi the person added (`harness`).
+    pub harnesses: Vec<crate::harness::Entry>,
 }
 
 impl Default for Config {
@@ -394,6 +396,7 @@ impl Default for Config {
             scan_interval_ms: 4000,
             active_window_min: 180,
             agents: Vec::new(),
+            harnesses: Vec::new(),
         }
     }
 }

@@ -301,6 +301,8 @@ mod tests {
             include_str!("panels/doc_edit.rs"),
             include_str!("transcript.rs"),
             include_str!("agents_page.rs"),
+            include_str!("harness_page.rs"),
+            include_str!("lane.rs"),
             include_str!("branches.rs"),
             include_str!("term_panel.rs"),
             include_str!("word.rs"),

@@ -230,7 +230,9 @@ impl LineLayout {
 
             // Here is very similar to `LineWrapper::wrap_line` to determine text wrapping,
             // but there are some differences, so we have to duplicate the code here.
-            let breaks = if LineWrapper::is_word_char(ch) { prev_ch == ' ' && ch != ' ' } else { ch != ' ' };
+            // (Emaki addition.) Where a line may break is that wrapper's
+            // own rule, so no line begins with the mark that ends one.
+            let breaks = LineWrapper::breaks_before(prev_ch, ch);
             // (Emaki addition.) A line that begins with code among words
             // begins with its last narrow space, as `wrap_line`'s do.
             // The character before it in the text, not the glyph before:

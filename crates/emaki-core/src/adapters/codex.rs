@@ -466,6 +466,20 @@ fn command_call(item: &Value, ts: &str, cwd: &str) -> ToolCall {
     }
 }
 
+/// The row that tells the model of a command the person ran in Codex's
+/// shell, as the call its item would be.
+fn shell_row(text: &str, ts: &str) -> Option<ToolCall> {
+    let inner = text.trim().strip_prefix("<user_shell_command>")?.strip_suffix("</user_shell_command>")?;
+    let (command, rest) = inner.split_once("<command>")?.1.split_once("</command>")?;
+    let result = rest.split_once("<result>").and_then(|(_, r)| r.rsplit_once("</result>")).map(|(r, _)| r).unwrap_or("");
+    let code: i64 = result.lines().find_map(|l| l.strip_prefix("Exit code: ")).and_then(|c| c.trim().parse().ok()).unwrap_or(0);
+    let out = strip_ansi(result.split_once("Output:\n").map(|(_, o)| o).unwrap_or("").trim_end());
+    let mut input = Map::new();
+    input.insert("command".into(), command.trim().into());
+    let status = if code == 0 { CallStatus::Ok } else { CallStatus::Error };
+    Some(ToolCall { ts: ts.into(), id: format!("shell-{ts}"), name: "Bash".into(), tool_kind: ToolKind::Bash, subject: one_line(command.trim(), 110), input, status, stdout: out.clone(), result_text: out, ..Default::default() })
+}
+
 /// One file of a patch.
 #[derive(Default)]
 struct Change {
@@ -888,6 +902,11 @@ struct Builder {
     scripts: HashSet<String>,
     /// A model's tool call to the items that say what it ran.
     inner: HashMap<String, Vec<String>>,
+    /// A turn began and nothing is in it yet.
+    fresh: bool,
+    /// A command the person ran in Codex's shell, said once: by its item
+    /// (`true`) or by the row that tells the model of it.
+    shell_once: Option<(bool, String)>,
 }
 
 impl Builder {
@@ -1015,6 +1034,35 @@ impl Builder {
     /// A tool item: what a call of the model's ran. It belongs to the
     /// call before it when that is the code-mode wrapper, which can run
     /// anything, or a call of its own family.
+    /// A command the person ran in Codex's shell (`!ls`), which is a turn
+    /// of its own, and a round as Claude Code's is. Run while a turn goes
+    /// on, it is a call of that turn. Codex says it twice, in either
+    /// order: its item, and the row that tells the model.
+    fn person_shell(&mut self, mut call: ToolCall, ts: &str, item: bool, own: bool) {
+        // The mark of a command that is its round's own, and no card.
+        if !call.id.starts_with("shell-") {
+            call.id = format!("shell-{}", call.id);
+        }
+        let command = call.input.get("command").and_then(Value::as_str).unwrap_or("").to_string();
+        if self.shell_once.take_if(|(was, said)| *was != item && said.trim() == command.trim()).is_some() {
+            let said = self.rounds.last_mut().and_then(|r| r.items.iter_mut().rev().filter_map(Item::as_tool_mut).find(|c| c.tool_kind == ToolKind::Bash));
+            // The item says more than the row.
+            if let Some(said) = said.filter(|_| item) {
+                *said = call;
+            }
+            return;
+        }
+        self.shell_once = Some((item, command.clone()));
+        if !own {
+            return self.push(Item::Tool(call));
+        }
+        self.rounds.push(Round { index: self.rounds.len() + 1, ts: ts.into(), prompt: command, source: Source::Shell, items: vec![Item::Tool(call)], ..Default::default() });
+        self.opened = Opened::Both;
+        self.said.clear();
+        self.open_call = None;
+        self.round_base = self.total.clone();
+    }
+
     fn tool_item(&mut self, call: ToolCall) {
         // An item under the call that started it, never the call itself:
         // a subagent's item has its `spawn_agent` call's id.
@@ -1118,7 +1166,11 @@ impl Builder {
 
     fn event(&mut self, payload: &Value, ts: &str) {
         match str_of(payload, "type") {
-            "task_started" => self.s.turn_open = Some(true),
+            "task_started" => {
+                self.s.turn_open = Some(true);
+                self.fresh = true;
+                self.shell_once = None;
+            }
             "task_complete" => {
                 self.s.turn_open = Some(false);
                 // A turn that failed ends like any other, with the error
@@ -1130,7 +1182,11 @@ impl Builder {
             // The stop as an event of its own, with why: "interrupted".
             "turn_aborted" => {
                 self.s.turn_open = Some(false);
-                if let Some(rnd) = self.rounds.last_mut() {
+                // The person's own command, stopped: its call says so.
+                let shell = self.rounds.last_mut().filter(|r| r.source == Source::Shell).and_then(|r| r.items.iter_mut().find_map(Item::as_tool_mut));
+                if let Some(call) = shell {
+                    call.status = CallStatus::Interrupted;
+                } else if let Some(rnd) = self.rounds.last_mut() {
                     push_interrupted(&mut rnd.items, &crate::options::humanize(str_of(payload, "reason")), ts);
                 }
             }
@@ -1208,6 +1264,7 @@ impl Builder {
         let kind = str_of(item, "type").to_lowercase();
         let id = str_of(item, "id");
         let cwd = self.s.cwd.clone();
+        let fresh = std::mem::take(&mut self.fresh);
         match kind.as_str() {
             "usermessage" => {
                 let (text, images) = content_text(item.get("content"));
@@ -1280,6 +1337,7 @@ impl Builder {
                 self.remember(id, &md);
             }
             "plan" => self.plan(id, str_of(item, "text"), ts),
+            "commandexecution" if fstr(item, "source") == "user_shell" => self.person_shell(command_call(item, ts, &cwd), ts, true, fresh),
             "commandexecution" => self.tool_item(command_call(item, ts, &cwd)),
             "filechange" => {
                 let status = item_status(fstr(item, "status"));
@@ -1332,11 +1390,15 @@ impl Builder {
 
     fn response(&mut self, payload: &Value, ts: &str) {
         let kind = str_of(payload, "type");
+        let fresh = std::mem::take(&mut self.fresh);
         match kind {
             "message" => {
                 let (text, images) = content_text(payload.get("content"));
                 match str_of(payload, "role") {
                     "user" => {
+                        if let Some(call) = shell_row(&text, ts) {
+                            return self.person_shell(call, ts, false, fresh);
+                        }
                         // A stopped turn is told to the model inside the
                         // next user row; its first sentence is what the
                         // conversation says of the stop.
@@ -1348,6 +1410,7 @@ impl Builder {
                         }
                         let text = clean_user_text(&text);
                         if text.is_empty() && images == 0 {
+                            self.fresh = fresh;
                             return;
                         }
                         if self.opened == Opened::Item && self.same_prompt(&text) {
@@ -1366,7 +1429,8 @@ impl Builder {
                         }
                         self.push(Item::Text { uuid: str_of(payload, "id").into(), ts: ts.into(), md: text });
                     }
-                    _ => {}
+                    // What Codex itself tells the model is nothing done.
+                    _ => self.fresh = fresh,
                 }
             }
             "reasoning" => {
@@ -1548,6 +1612,8 @@ pub fn build_codex(rows: &[Value], cwd_hint: &str) -> Session {
         opened: Opened::Both,
         said: Vec::new(),
         open_call: None,
+        fresh: false,
+        shell_once: None,
         scripts: HashSet::new(),
         inner: HashMap::new(),
     };

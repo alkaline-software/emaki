@@ -358,6 +358,7 @@ pub fn options_from(reply: &Value, help: &str) -> Options {
             detail: str_of(m, "description").into(),
             resolved: str_of(m, "resolvedModel").into(),
             efforts: arr_of(m, "supportedEffortLevels").iter().filter_map(Value::as_str).map(effort_choice).collect(),
+            ..Default::default()
         });
     }
     if options.models.iter().any(|m| m.key == "default") {
@@ -2492,7 +2493,7 @@ impl Drive for Driver {
 pub fn start(agent: AgentId, session_id: &str, cwd: &str, resume: bool, mode: &str, model: &str, events: Sender<Event>) -> Result<Arc<dyn Drive>, DriverError> {
     match agent {
         AgentId::ClaudeCode => Driver::start(session_id, cwd, resume, mode, model, events).map(|d| d as Arc<dyn Drive>),
-        AgentId::Codex | AgentId::Antigravity => Err(DriverError(format!("{} runs as its own CLI on a terminal of ours, never as a child beside it", agent.display_name()))),
+        AgentId::Codex | AgentId::Antigravity | AgentId::Pi(_) => Err(DriverError(format!("{} runs as its own CLI on a terminal of ours, never as a child beside it", agent.display_name()))),
     }
 }
 

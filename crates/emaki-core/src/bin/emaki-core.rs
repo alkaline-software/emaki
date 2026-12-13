@@ -414,7 +414,7 @@ fn main() {
                     pty.write(keys.as_bytes());
                     std::thread::sleep(std::time::Duration::from_millis(400));
                 }
-                println!("===== step {i} after {secs}s keys {:?} alive {}", keys, pty.alive());
+                println!("===== step {i} after {secs}s keys {:?} alive {} caret {:?} shown {}", keys, pty.alive(), pty.caret(), pty.cursor().is_some());
                 let screen = if std::env::var_os("EMAKI_TTY_STYLED").is_some() { pty.styled() } else { pty.text() };
                 for line in screen.lines() {
                     if !line.trim().is_empty() {

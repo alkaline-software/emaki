@@ -14,9 +14,12 @@ use gpui_component::tooltip::ManagedTooltipExt as _;
 use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
 
 use emaki_core::agents::{self, Agent, Found, Os};
+use emaki_core::harness::{self, Harness};
+use emaki_core::model::AgentId;
 use emaki_core::transcript::SessionRef;
 
 use crate::i18n::{count, phrase, t, tf};
+use crate::lane::{Lane, GAP};
 use crate::workbench::{page_in, passing, Page, Press, Said, Scope, Workbench, CONTENT_W, NOTE_FADE};
 
 /// How old what was found may be before a visit to the page looks again.
@@ -29,6 +32,44 @@ const COMMAND_H: f32 = 38.;
 const COMMANDS_FRESH: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long after launch the agents' releases are first asked for.
 const AGENTS_ASKED_AFTER: Duration = Duration::from_secs(60);
+
+/// The widest the cards' page is, and the room at either side of it.
+const PAGE_W: f32 = 1040.;
+const PAGE_PAD: f32 = 24.;
+/// A card's mark, its two lines of words and one of its facts.
+pub(crate) const TILE: f32 = 40.;
+const WORDS_H: f32 = 36.;
+const FACT_H: f32 = 24.;
+
+/// How much air the cards' page has, from 0, in a window as low as it
+/// opens, where everything just fits, to 1, in a tall one.
+#[derive(Clone, Copy)]
+pub(crate) struct Air(f32);
+
+impl Air {
+    fn of(window_h: f32) -> Self {
+        Air(((window_h - 760.) / 200.).clamp(0., 1.))
+    }
+
+    pub fn at(self, least: f32, most: f32) -> f32 {
+        least + (most - least) * self.0
+    }
+}
+
+/// Every agent looked for on this machine, the person's own with them:
+/// of those, whether what starts each is there.
+fn find_all() -> Vec<(&'static str, Found)> {
+    let mut found = agents::detect_all();
+    for h in harness::all().into_iter().skip(1) {
+        found.push((h.id(), Found { path: h.argv().map(|a| std::path::PathBuf::from(&a[0])), ..Default::default() }));
+    }
+    found
+}
+
+/// A card's ground on the page.
+fn card_bg(theme: &gpui_component::Theme) -> Hsla {
+    if theme.mode.is_dark() { theme.muted.opacity(0.35) } else { theme.popover }
+}
 
 /// An agent's update run at its button (`Workbench::update_agent`).
 pub(crate) enum AgentRun {
@@ -89,7 +130,7 @@ pub(crate) fn choice_icon(control: &str, key: &str) -> Option<&'static str> {
 
 /// The agents with a mark of their own in `assets/icons/agents`; the
 /// rest wear the first letter of their name.
-const MARKS: &[&str] = &["codex", "antigravity", "github"];
+const MARKS: &[&str] = &["codex", "antigravity", "pi", "github"];
 
 /// The color everything of an agent's wears on this page where the
 /// accent would stand: its own, or the accent for one with none.
@@ -206,7 +247,7 @@ impl Workbench {
         };
         self.agents_updating.insert(a.id, AgentRun::Running);
         cx.notify();
-        let task = cx.background_spawn(async move { (agents::run_update(a, &path), agents::detect_all()) });
+        let task = cx.background_spawn(async move { (agents::run_update(a, &path), find_all()) });
         cx.spawn(async move |this, cx| {
             let (ran, found) = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -225,7 +266,7 @@ impl Workbench {
         .detach();
     }
 
-    /// The button that updates an agent, at its card's top right and on
+    /// The button that updates an agent, where its card has the version and on
     /// its page's Update step: "Update to v…", "Updating…" with a turning
     /// mark while it runs, and in its place after, for a few seconds,
     /// "Updated to v…". One that failed says so in the warning's ink and
@@ -236,16 +277,17 @@ impl Workbench {
         let ink = agent_ink(a, &theme);
         let id = SharedString::from(format!("agent-update-{place}-{}", a.id));
         let run = self.agents_updating.get(a.id);
-        // On a card, beside the tile, the short words; the version is on
+        // On a card, in a line of its facts, the short words; the version is on
         // the hover. On the page, the whole.
         let card = place == "card";
+        let (h, pad, text) = if card { (22., 9., 11.5) } else { (28., 12., 12.5) };
         if matches!(run, Some(AgentRun::Running)) {
             let spin = Icon::new(IconName::LoaderCircle).with_size(px(13.)).text_color(ink).rotate(gpui::Radians(crate::ambient::phase(Duration::from_millis(900)) * std::f32::consts::TAU));
             return Some(
                 h_flex()
                     .id(id)
-                    .h(px(28.))
-                    .px(px(12.))
+                    .h(px(h))
+                    .px(px(pad))
                     .gap(px(6.))
                     .flex_shrink_0()
                     .items_center()
@@ -253,7 +295,7 @@ impl Workbench {
                     .border_1()
                     .border_color(ink.opacity(0.35))
                     .bg(ink.opacity(0.08))
-                    .text_size(px(12.5))
+                    .text_size(px(text))
                     .text_color(ink)
                     .on_click(|_, window, cx| crate::workbench::swallow_click(window, cx))
                     .child(spin)
@@ -266,20 +308,36 @@ impl Workbench {
                 Some(AgentRun::Failed(e)) => Some(e.clone()),
                 _ => None,
             };
+            let warning = theme.warning;
             let pill = match &failed {
+                Some(_) if card => h_flex()
+                    .id(id)
+                    .h(px(h))
+                    .px(px(pad))
+                    .gap(px(5.))
+                    .items_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme.warning.opacity(0.45))
+                    .text_size(px(text))
+                    .text_color(theme.warning)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(warning.opacity(0.1)))
+                    .child(Icon::default().path("icons/triangle-alert.svg").with_size(px(12.)))
+                    .child(t("Try Again")),
                 Some(_) => crate::workbench::choice_pill(id, "icons/triangle-alert.svg", t("Update failed"), Press::Warning, false, &theme),
                 // A quiet pill in the agent's own color, as its ticks are.
                 None => h_flex()
                     .id(id)
-                    .h(px(28.))
-                    .px(px(12.))
+                    .h(px(h))
+                    .px(px(pad))
                     .gap(px(6.))
                     .flex_shrink_0()
                     .items_center()
                     .rounded_full()
                     .border_1()
                     .border_color(ink.opacity(0.45))
-                    .text_size(px(12.5))
+                    .text_size(px(text))
                     .text_color(ink)
                     .cursor_pointer()
                     .hover(move |s| s.bg(ink.opacity(0.1)))
@@ -292,7 +350,8 @@ impl Workbench {
             }));
             return Some(match failed {
                 Some(e) => {
-                    let tip: SharedString = format!("{}\n\n{}", e.lines().last().unwrap_or(""), t("Click to try again.")).into();
+                    // The card's button says what to do, the page's what is so.
+                    let tip: SharedString = format!("{}\n\n{}", e.lines().last().unwrap_or(""), if card { t("Update failed") } else { t("Click to try again.") }).into();
                     pill.managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx)).into_any_element()
                 }
                 None if card => {
@@ -311,11 +370,11 @@ impl Workbench {
         let (key, from, to) = if out { ("agent-updated-out", 1., 0.) } else { ("agent-updated-in", 0., 1.) };
         Some(
             h_flex()
-                .h(px(28.))
+                .h(px(h))
                 .gap(px(5.))
                 .flex_shrink_0()
                 .items_center()
-                .text_size(px(12.5))
+                .text_size(px(text))
                 .text_color(ink)
                 .child(Icon::new(IconName::Check).with_size(px(13.)))
                 .child(if card { t("Updated").to_string() } else { tf("Updated to v{version}", &[("version", &version)]) })
@@ -338,7 +397,7 @@ impl Workbench {
         self.agents_latest_at = Some(Instant::now());
         let allowed = self.cfg.app.check_updates && std::env::var_os("EMAKI_HOME").is_none_or(|v| v.is_empty());
         let task = cx.background_spawn(async move {
-            let found: std::collections::HashMap<&'static str, agents::Found> = agents::detect_all().into_iter().collect();
+            let found: std::collections::HashMap<&'static str, agents::Found> = find_all().into_iter().collect();
             let newest: Vec<(&'static Agent, String, bool)> = agents::all()
                 .iter()
                 .filter_map(|a| {
@@ -381,7 +440,9 @@ impl Workbench {
     /// command has run, with nothing to press.
     pub(crate) fn look_for_agents(&mut self, cx: &mut Context<Self>) {
         self.agents_checking = true;
-        let task = cx.background_spawn(async move { (agents::detect_all(), agents::git_here(), agents::way_programs_in(&agents::search_dirs())) });
+        let task = cx.background_spawn(async move {
+            (find_all(), agents::git_here(), agents::way_programs_in(&agents::search_dirs()))
+        });
         cx.spawn(async move |this, cx| {
             let (found, git, progs) = task.await;
             let _ = this.update(cx, |this, cx| {
@@ -423,20 +484,26 @@ impl Workbench {
 
     pub(crate) fn render_agents(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        self.harness_fill(window, cx);
         let open = self.agent_open.and_then(agents::by_id);
+        let own = self.harness_page_open();
         self.selectable_n.set(0);
+        for lane in &self.agents_lanes {
+            lane.step(self.agents_w(), window);
+        }
         // The install step's change is drawn off the clock.
         if self.agent_swap.is_some_and(|swap| swap.at.elapsed() < SWAP_ANIM) {
             window.request_animation_frame();
         }
         let body = match open {
             Some(a) => page_in("page-agent", self.agent_inside(a, cx)),
+            None if own => page_in("page-agent", self.harness_inside(cx)),
             None => page_in("page-agents", self.agents_cards(cx)),
         };
         // Inside an agent, a shell in the home folder at the page's
-        // right, for the commands the page gives: the conversation's own
-        // terminal panel, its shell side alone (`term_owner`).
-        let right = if open.is_some() { vec![self.term_shell_button(cx)] } else { Vec::new() };
+        // right, or its left with the sides the other way round, for the
+        // commands the page gives: the conversation's own terminal panel,
+        // its shell side alone (`term_owner`).
         let term = match self.term_owner() {
             Some(r) if open.is_some() => self.render_term_panel(&r, window, cx),
             _ => None,
@@ -451,11 +518,13 @@ impl Workbench {
             // The cards stand in the middle of the page's height, the
             // room left over shared above and below; taller than the
             // page, they start at its top and scroll.
-            .child(v_flex().id("agents-page").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.agents_page_scroll).px(px(24.)).items_center().child(if open.is_none() { v_flex().w_full().min_h_full().items_center().justify_center().child(body).into_any_element() } else { body }))
+            .child(v_flex().id("agents-page").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.agents_page_scroll).px(px(PAGE_PAD)).items_center().child(if open.is_none() && !own { v_flex().w_full().min_h_full().flex_shrink_0().items_center().justify_center().child(body).into_any_element() } else { body }))
+            .child(crate::look::edge_fade(&self.agents_page_scroll, theme.background, true))
+            .child(crate::look::edge_fade(&self.agents_page_scroll, theme.background, false))
             // What is selected on the page is copied as it is in a
             // conversation: a right click on a word selects it first.
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.conversation_menu(ev.position, window, cx)));
-        v_flex().flex_1().min_w_0().h_full().bg(theme.background).child(self.render_topbar(String::new(), right, cx)).child(h_flex().flex_1().min_h_0().w_full().items_stretch().child(page).children(term))
+        v_flex().flex_1().min_w_0().h_full().bg(theme.background).child(self.render_topbar(String::new(), Vec::new(), cx)).child(h_flex().flex_1().min_h_0().w_full().items_stretch().map(|d| if self.files_right() { d.children(term).child(page) } else { d.child(page).children(term) }))
     }
 
     /// Words of the page as text that can be selected and copied: drawn
@@ -545,11 +614,40 @@ impl Workbench {
             .into_any_element()
     }
 
+    /// The way from an agent's page to its sessions.
+    pub(crate) fn sessions_row(&self, id: emaki_core::model::AgentId, n: usize, ink: Hsla, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme().clone();
+        h_flex()
+            .id("agent-sessions")
+            .w_full()
+            .px(px(20.))
+            .py(px(14.))
+            .gap(px(12.))
+            .items_center()
+            .rounded(px(14.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(if theme.mode.is_dark() { theme.muted.opacity(0.35) } else { theme.popover })
+            .cursor_pointer()
+            .hover(move |s| s.border_color(ink.opacity(0.55)).bg(ink.opacity(0.05)))
+            .on_click(cx.listener(move |this, _, _, cx| this.show_sessions_in(Scope::Agent(id), None, cx)))
+            .child(Icon::default().path("icons/scroll.svg").with_size(px(16.)).text_color(ink))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(count(n, "{n} session", "{n} sessions")))
+            .child(div().flex_shrink_0().text_size(px(12.5)).text_color(theme.muted_foreground).child(t("See in All Sessions")))
+            .child(Icon::new(IconName::ChevronRight).with_size(px(14.)).text_color(theme.muted_foreground.opacity(0.7)))
+    }
+
     /// The plate an agent's mark stands on.
     fn agent_tile(&self, a: &Agent, side: Pixels, cx: &App) -> Div {
         let theme = cx.theme();
         let installed = self.installed_here(a) == Some(true);
         let ink = if installed { theme.foreground } else { theme.muted_foreground };
+        self.tile_of(side, agent_mark(a, side * 0.5, ink, theme), cx)
+    }
+
+    /// The plate itself, with a mark on it.
+    pub(crate) fn tile_of(&self, side: Pixels, mark: impl IntoElement, cx: &App) -> Div {
+        let theme = cx.theme();
         div()
             .size(side)
             .flex_shrink_0()
@@ -558,46 +656,83 @@ impl Workbench {
             .flex()
             .items_center()
             .justify_center()
-            .child(agent_mark(a, side * 0.5, ink, theme))
+            .child(mark)
     }
 
-    /// The page's top level: the agents side by side, a tall card each.
+    /// The room the cards have across: the page's, up to `PAGE_W`.
+    fn agents_w(&self) -> f32 {
+        (f32::from(self.pane_w) - 2. * PAGE_PAD).clamp(0., PAGE_W)
+    }
+
+    /// The page's top level, its three parts under one another: the
+    /// agents, Pi with what is built on it, and what is worth having
+    /// beside them. All of it is in sight in a window as it opens, and a
+    /// taller one has more air between the same things (`Air`).
     fn agents_cards(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let display = crate::fonts::display_family(cx);
+        let (w, air) = (self.agents_w(), Air::of(f32::from(self.view_h)));
+        let card_w = crate::lane::measure(w).1;
         // Said only when there is something to say: a command whose
         // source is gone.
         let stale = self.agents_stale.len();
-        let warn = (stale > 0).then(|| div().text_size(px(12.5)).text_color(theme.danger).child(count(stale, "{n} install command may be out of date; the agent's page says which.", "{n} install commands may be out of date; the agent's page says which.")));
-        // One row in the catalog's order, whatever is installed: a
-        // card says so itself, and stays where it is when that changes.
-        let cards: Vec<AnyElement> = agents::all().iter().map(|a| self.agent_card(a, cx)).collect();
-        // Under the agents, what is worth having beside them: a card as
-        // wide as an agent's, so the row is filled out with nothing.
-        let tools: Vec<AnyElement> = agents::tools().iter().map(|a| self.tool_card(a, cx)).collect();
+        let warn = (stale > 0).then(|| div().min_w_0().truncate().text_size(px(12.5)).text_color(theme.danger).child(count(stale, "{n} install command may be out of date; the agent's page says which.", "{n} install commands may be out of date; the agent's page says which.")));
+        // In the catalog's order, whatever is installed: a card says so
+        // itself, and stays where it is when that changes.
+        let pi = |a: &&Agent| a.reads == Some(AgentId::Pi(Harness::PI));
+        let mut agents: Vec<AnyElement> = agents::all().iter().filter(|a| !pi(a)).map(|a| self.agent_card(a, card_w, air, cx)).collect();
+        agents.push(self.ghost_card("agents-more", "icons/ellipsis.svg", t("More to come"), false, card_w, cx).into_any_element());
+        let mut family: Vec<AnyElement> = agents::all().iter().filter(pi).map(|a| self.agent_card(a, card_w, air, cx)).collect();
+        family.extend(self.harness_cards(card_w, air, cx));
+        let part = |name: &'static str, buttons: Vec<AnyElement>, body: AnyElement, cx: &App| {
+            v_flex()
+                .w_full()
+                .gap(px(air.at(8., 14.)))
+                .child(h_flex().h(px(28.)).gap(px(2.)).items_center().child(div().flex_1().min_w_0().truncate().text_size(px(19.)).line_height(px(28.)).faced(display.clone(), cx).child(name)).children(buttons))
+                .child(body)
+        };
+        let buttons = |this: &Self, id: &'static str, at: fn(&Workbench) -> &Lane, count: usize, cx: &mut Context<Self>| if crate::lane::runs_past(w, count) { at(this).arrows(id, at, this, cx) } else { Vec::new() };
+        let (first, second): (fn(&Workbench) -> &Lane, fn(&Workbench) -> &Lane) = (|w| &w.agents_lanes[0], |w| &w.agents_lanes[1]);
+        let first_buttons = buttons(self, "agents-lane", first, agents.len(), cx);
+        let mut second_buttons = buttons(self, "family-lane", second, family.len(), cx);
+        if !second_buttons.is_empty() && harness::room() {
+            second_buttons.insert(0, crate::lane::add_button("harness-add", "Add Agent", cx).on_click(cx.listener(|this, _, window, cx| {
+                crate::workbench::swallow_click(window, cx);
+                this.show_harness(crate::harness_page::NEW, cx);
+            })).into_any_element());
+        }
+        let agents = self.agents_lanes[0].row("agents-row", first, agents, cx).into_any_element();
+        let family = self.agents_lanes[1].row("family-row", second, family, cx).into_any_element();
+        let tools = v_flex().w_full().gap(px(GAP)).children(agents::tools().iter().map(|a| self.tool_card(a, w, air, cx)).collect::<Vec<_>>()).into_any_element();
         v_flex()
-            .w_full()
-            .max_w(CONTENT_W)
-            .pt(px(20.))
-            .pb(px(40.))
-            .gap(px(20.))
-            .child(h_flex().items_center().gap(px(12.)).child(div().flex_1().min_w_0().text_size(px(30.)).faced(display.clone(), cx).child(t("Agents"))).child(self.check_button(cx)))
-            .children(warn)
-            .child(h_flex().w_full().gap(px(16.)).items_stretch().children(cards))
-            .when(!tools.is_empty(), |d| {
-                d.child(
-                    v_flex()
-                        .pt(px(12.))
-                        .gap(px(4.))
-                        .child(div().text_size(px(20.)).faced(display, cx).child(t("Version control"))),
-                )
-                .child(v_flex().w_full().gap(px(16.)).children(tools))
-            })
+            .w(px(w))
+            .pt(px(air.at(4., 24.)))
+            .pb(px(air.at(14., 40.)))
+            .gap(px(air.at(16., 36.)))
+            .child(
+                h_flex()
+                    .h(px(38.))
+                    .items_center()
+                    .gap(px(16.))
+                    .child(div().flex_1().flex_shrink_0().text_size(px(30.)).line_height(px(38.)).faced(crate::fonts::display_family(cx), cx).child(t("Agents")))
+                    .children(warn)
+                    .child(self.check_button(cx)),
+            )
+            .child(part(t("Popular agents"), first_buttons, agents, cx))
+            .child(part(t("Pi family"), second_buttons, family, cx))
+            .child(part(t("Version control"), Vec::new(), tools, cx))
     }
 
     /// One line of a card's standing: a tick on a disc when it is so, a
-    /// ring when it is not, and what there is to say of it at the right.
-    fn agent_fact(&self, done: bool, label: &'static str, value: String, ink: Hsla, cx: &App) -> Div {
+    /// ring when it is not, and what there is to say or do of it at the
+    /// right.
+    pub(crate) fn agent_fact(&self, done: bool, label: &'static str, right: Option<AnyElement>, ink: Hsla, cx: &App) -> Div {
+        let theme = cx.theme();
+        self.fact_in(done, label, if done { theme.foreground } else { theme.muted_foreground }, right, ink, cx)
+    }
+
+    /// `agent_fact` with its words in a color of their own.
+    pub(crate) fn fact_in(&self, done: bool, label: &'static str, words: Hsla, right: Option<AnyElement>, ink: Hsla, cx: &App) -> Div {
         let theme = cx.theme();
         let disc = div()
             .size(px(18.))
@@ -608,75 +743,111 @@ impl Workbench {
             .justify_center()
             .map(|d| if done { d.bg(ink.opacity(0.16)).child(Icon::new(IconName::Check).with_size(px(11.)).text_color(ink)) } else { d.border_1().border_color(theme.border) });
         h_flex()
-            .h(px(26.))
+            .h(px(FACT_H))
             .gap(px(10.))
             .items_center()
             .child(disc)
-            .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(if done { theme.foreground } else { theme.muted_foreground }).child(label))
-            .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.muted_foreground).child(value))
+            .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(words).child(label))
+            .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.muted_foreground).children(right))
     }
 
-    fn agent_card(&self, a: &'static Agent, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
+    /// "Set up", on the first line of a card that is not so yet.
+    fn set_up(&self, ink: Hsla) -> AnyElement {
+        div()
+            .text_size(px(12.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(ink)
+            .child(t("Set up"))
+            .into_any_element()
+    }
+
+    /// A card of a lane: the mark, the name and whose it is, what it is in
+    /// two lines, and how it stands here. Every one is as tall as the next.
+    pub(crate) fn lane_card(&self, id: &str, ink: Hsla, w: f32, air: Air, tile: Div, name: SharedString, whose: &'static str, words: Div, facts: Vec<Div>, cx: &App) -> Stateful<Div> {
+        let theme = cx.theme();
         let display = crate::fonts::display_family(cx);
+        v_flex()
+            .id(SharedString::from(format!("agent-card-{id}")))
+            .group("agent-card")
+            .w(px(w))
+            .flex_shrink_0()
+            .p(px(air.at(15., 22.)))
+            .gap(px(air.at(9., 16.)))
+            .rounded(px(16.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(card_bg(theme))
+            .cursor_pointer()
+            .hover(move |s| s.border_color(ink.opacity(0.55)).bg(ink.opacity(0.05)))
+            .child(
+                h_flex()
+                    .gap(px(12.))
+                    .items_center()
+                    .child(tile)
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .child(div().truncate().text_size(px(19.)).line_height(px(24.)).faced(display, cx).child(name))
+                            .child(div().truncate().text_size(px(12.)).line_height(px(17.)).text_color(theme.muted_foreground).child(whose)),
+                    )
+                    .child(Icon::new(IconName::ChevronRight).with_size(px(14.)).text_color(theme.muted_foreground.opacity(0.7))),
+            )
+            .child(words.h(px(WORDS_H)).line_clamp(2).text_ellipsis().text_size(px(12.5)).line_height(px(WORDS_H / 2.)).text_color(theme.foreground.opacity(0.82)))
+            .child(v_flex().pt(px(air.at(8., 14.))).border_t_1().border_color(theme.border).children(facts))
+    }
+
+    /// The outline of a card that is not there. The place to add one is a
+    /// button (`live`): a whole line, in the quiet ink. One to come is
+    /// nothing to press: a broken line, all of it paler.
+    pub(crate) fn ghost_card(&self, id: &'static str, icon: &'static str, name: &'static str, live: bool, w: f32, cx: &App) -> Stateful<Div> {
+        let ink = cx.theme().muted_foreground;
+        v_flex()
+            .id(id)
+            .w(px(w))
+            .flex_shrink_0()
+            .gap(px(10.))
+            .items_center()
+            .justify_center()
+            .rounded(px(16.))
+            .border_1()
+            .when(!live, |d| d.border_dashed())
+            .border_color(ink.opacity(if live { 0.4 } else { 0.28 }))
+            .text_color(if live { ink } else { ink.opacity(0.6) })
+            .child(Icon::default().path(icon).with_size(px(20.)))
+            .child(div().text_size(px(13.)).child(name))
+    }
+
+    fn agent_card(&self, a: &'static Agent, w: f32, air: Air, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
         let ink = agent_ink(a, &theme);
         let found = self.agent_found(a.id);
         let installed = found.is_some_and(|f| f.installed());
         let signed = found.is_some_and(|f| f.signed);
         let sessions = self.agent_sessions(a).len();
-        let version = found.filter(|f| !f.version.is_empty()).map(|f| format!("v{}", f.version)).unwrap_or_default();
-        // A newer release of an agent that does not update itself: after
-        // the version, and the card's foot says Update.
-        let update_button = self.update_button(a, "card", cx);
+        let version = found.filter(|f| !f.version.is_empty()).map(|f| format!("v{}", f.version));
+        // A newer release of an agent that does not update itself has its
+        // button where the version stands.
+        let version = self.update_button(a, "card", cx).or(version.map(|v| v.into_any_element()));
         // What stands: the program, a sign-in when one is seen (one not
         // seen is not "signed out", so the line says only that), and the
         // sessions kept.
-        let facts = v_flex()
-            .py(px(10.))
-            .border_t_1()
-            .border_b_1()
-            .border_color(theme.border)
-            .child(self.agent_fact(installed, if found.is_none() { t("Looking…") } else if installed { t("Installed") } else { t("Not installed") }, version, ink, cx))
-            .child(self.agent_fact(signed, if signed { t("Signed in") } else { t("No sign-in seen") }, String::new(), ink, cx))
-            // Sessions are an agent's to have.
-            .when(a.with_emaki.is_empty(), |d| d.child(self.agent_fact(sessions > 0, if sessions > 0 { t("Sessions kept") } else { t("No sessions yet") }, if sessions > 0 { sessions.to_string() } else { String::new() }, ink, cx)));
-        let ready = installed && signed;
-        let foot = h_flex()
-            .gap(px(6.))
-            .items_center()
-            .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(if ready { theme.muted_foreground } else { ink }).child(if ready { t("Details") } else { t("Set up") }))
-            .child(Icon::new(IconName::ChevronRight).with_size(px(14.)).text_color(if ready { theme.muted_foreground.opacity(0.7) } else { ink }));
+        let facts = vec![
+            self.agent_fact(installed, if found.is_none() { t("Looking…") } else if installed { t("Installed") } else { t("Not installed") }, if found.is_some() && !installed { Some(self.set_up(ink)) } else { version }, ink, cx),
+            self.agent_fact(signed, if signed { t("Signed in") } else { t("No sign-in seen") }, (installed && !signed).then(|| self.set_up(ink)), ink, cx),
+            self.sessions_fact(sessions, ink, cx),
+        ];
         let id = a.id;
-        v_flex()
-            .id(SharedString::from(format!("agent-card-{id}")))
-            .flex_1()
-            .min_w_0()
-            .p(px(24.))
-            .gap(px(18.))
-            .rounded(px(16.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(if theme.mode.is_dark() { theme.muted.opacity(0.35) } else { theme.popover })
-            .cursor_pointer()
-            .hover(move |s| s.border_color(ink.opacity(0.55)).bg(ink.opacity(0.05)))
-            .on_click(cx.listener(move |this, _, _, cx| this.show_agents(Some(id), cx)))
-            // The update, at the tile's right, so the cards stay one height.
-            .child(h_flex().h(px(52.)).gap(px(10.)).items_center().justify_between().child(self.agent_tile(a, px(52.), cx)).children(update_button))
-            .child(
-                v_flex()
-                    .gap(px(2.))
-                    .child(div().truncate().text_size(px(24.)).line_height(px(30.)).faced(display, cx).child(a.name))
-                    .child(div().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(t(a.maker))),
-            )
-            .child(div().flex_1().min_h(px(40.)).text_size(px(13.)).line_height(px(20.)).text_color(theme.foreground.opacity(0.82)).child(t(a.about)))
-            .child(facts)
-            .child(foot)
-            .into_any_element()
+        self.lane_card(id, ink, w, air, self.agent_tile(a, px(TILE), cx), a.name.into(), t(a.maker), div().child(t(a.about)), facts, cx).on_click(cx.listener(move |this, _, _, cx| this.show_agents(Some(id), cx))).into_any_element()
+    }
+
+    pub(crate) fn sessions_fact(&self, n: usize, ink: Hsla, cx: &App) -> Div {
+        self.agent_fact(n > 0, if n > 0 { t("Sessions kept") } else { t("No sessions yet") }, (n > 0).then(|| n.to_string().into_any_element()), ink, cx)
     }
 
     /// A tool's card: low and as wide as the row of agents over it, the
     /// mark and what it is at the left, where it stands at the right.
-    fn tool_card(&self, a: &'static Agent, cx: &mut Context<Self>) -> AnyElement {
+    fn tool_card(&self, a: &'static Agent, w: f32, air: Air, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let display = crate::fonts::display_family(cx);
         let ink = agent_ink(a, &theme);
@@ -685,46 +856,40 @@ impl Workbench {
         let git = self.installed_here(a);
         let installed = git == Some(true);
         let signed = self.agent_found(a.id).is_some_and(|f| f.signed);
-        let ready = installed && signed;
+        let wide = w > 620.;
         let facts = v_flex()
-            .w(px(200.))
+            .w(px(if wide { 248. } else { 190. }))
             .flex_shrink_0()
             .pl(px(20.))
             .border_l_1()
             .border_color(theme.border)
-            .child(self.agent_fact(installed, match git { None => t("Looking…"), Some(true) => t("Git installed"), Some(false) => t("No git") }, String::new(), ink, cx))
-            .child(self.agent_fact(signed, if signed { t("GitHub signed in") } else { t("No GitHub sign-in seen") }, String::new(), ink, cx));
-        let foot = h_flex()
-            .flex_shrink_0()
-            .gap(px(6.))
-            .items_center()
-            .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(if ready { theme.muted_foreground } else { ink }).child(if ready { t("Details") } else { t("Set up") }))
-            .child(Icon::new(IconName::ChevronRight).with_size(px(14.)).text_color(if ready { theme.muted_foreground.opacity(0.7) } else { ink }));
+            .child(self.agent_fact(installed, match git { None => t("Looking…"), Some(true) => t("Git installed"), Some(false) => t("No git") }, (wide && git == Some(false)).then(|| self.set_up(ink)), ink, cx))
+            .child(self.agent_fact(signed, if signed { t("GitHub signed in") } else { t("No GitHub sign-in seen") }, (wide && installed && !signed).then(|| self.set_up(ink)), ink, cx));
         let id = a.id;
         h_flex()
             .id(SharedString::from(format!("agent-card-{id}")))
             .w_full()
-            .p(px(24.))
-            .gap(px(20.))
+            .px(px(air.at(15., 22.)))
+            .py(px(air.at(12., 20.)))
+            .gap(px(12.))
             .items_center()
             .rounded(px(16.))
             .border_1()
             .border_color(theme.border)
-            .bg(if theme.mode.is_dark() { theme.muted.opacity(0.35) } else { theme.popover })
+            .bg(card_bg(&theme))
             .cursor_pointer()
             .hover(move |s| s.border_color(ink.opacity(0.55)).bg(ink.opacity(0.05)))
             .on_click(cx.listener(move |this, _, _, cx| this.show_agents(Some(id), cx)))
-            .child(self.agent_tile(a, px(52.), cx))
+            .child(self.agent_tile(a, px(TILE), cx))
             .child(
                 v_flex()
                     .flex_1()
                     .min_w_0()
-                    .gap(px(4.))
-                    .child(h_flex().gap(px(10.)).items_baseline().child(div().truncate().text_size(px(22.)).line_height(px(28.)).faced(display, cx).child(a.name)).child(div().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(t(a.maker))))
-                    .child(div().text_size(px(13.)).line_height(px(20.)).text_color(theme.foreground.opacity(0.82)).child(t(a.about))),
+                    .child(h_flex().gap(px(8.)).items_baseline().child(div().flex_shrink_0().text_size(px(19.)).line_height(px(24.)).faced(display, cx).child(a.name)).child(div().min_w_0().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(t(a.maker))))
+                    .child(div().line_clamp(2).text_ellipsis().text_size(px(12.5)).line_height(px(WORDS_H / 2.)).text_color(theme.foreground.opacity(0.82)).child(t(a.about))),
             )
             .child(facts)
-            .child(foot)
+            .child(Icon::new(IconName::ChevronRight).with_size(px(14.)).text_color(theme.muted_foreground.opacity(0.7)))
             .into_any_element()
     }
 
@@ -1203,34 +1368,14 @@ impl Workbench {
 
         // The way to the sessions themselves: All Sessions, narrowed to
         // this agent. One row and not a list, which said it twice.
-        let kept = a.reads.filter(|_| !sessions.is_empty()).map(|id| {
-            let n = sessions.len();
-            h_flex()
-                .id("agent-sessions")
-                .w_full()
-                .px(px(20.))
-                .py(px(14.))
-                .gap(px(12.))
-                .items_center()
-                .rounded(px(14.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(if theme.mode.is_dark() { theme.muted.opacity(0.35) } else { theme.popover })
-                .cursor_pointer()
-                .hover(move |s| s.border_color(ink.opacity(0.55)).bg(ink.opacity(0.05)))
-                .on_click(cx.listener(move |this, _, _, cx| this.show_sessions_in(Scope::Agent(id), None, cx)))
-                .child(Icon::default().path("icons/scroll.svg").with_size(px(16.)).text_color(ink))
-                .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(count(n, "{n} session", "{n} sessions")))
-                .child(div().flex_shrink_0().text_size(px(12.5)).text_color(theme.muted_foreground).child(t("See in All Sessions")))
-                .child(Icon::new(IconName::ChevronRight).with_size(px(14.)).text_color(theme.muted_foreground.opacity(0.7)))
-        });
+        let kept = a.reads.filter(|_| !sessions.is_empty()).map(|id| self.sessions_row(id, sessions.len(), ink, cx));
 
         v_flex().w_full().max_w(CONTENT_W).pt(px(20.)).pb(px(40.)).gap(px(16.)).child(crumb).child(head).child(prose(t(a.about).to_string(), cx)).child(links).child(steps).children(kept)
     }
 }
 
 /// A path with the home folder as "~".
-fn tilde(path: &str) -> String {
+pub(crate) fn tilde(path: &str) -> String {
     let home = std::env::var("HOME").unwrap_or_default();
     match path.strip_prefix(home.as_str()) {
         Some(rest) if !home.is_empty() => format!("~{rest}"),

@@ -2709,7 +2709,7 @@ impl Workbench {
         }
         let on = self.files_on;
         let (was, serial) = self.panel_anim.map(|(from, _, at, n)| (crate::workbench::pressed_from(from, on, at), n + 1)).unwrap_or((on, 0));
-        vec![self.toggle_button("panel-files", "icons/tree-view.svg", &crate::shortcuts::keyed(t("Files (⌘⇧F)"), "files"), (was, on, serial), Rc::new(|this, _, cx| this.toggle_panel(true, cx)), cx)]
+        vec![self.toggle_button("panel-files", "icons/tree-view.svg", &crate::shortcuts::keyed(t("Files (⌘⇧F)"), "files"), self.session_showing(), (was, on, serial), Rc::new(|this, _, cx| this.toggle_panel(true, cx)), cx)]
     }
 
     /// How far the outline's drawer is out, from 0 to 1, as it slides.
@@ -11734,6 +11734,9 @@ impl Workbench {
             // A key pressed as the keyboard presses it, through every
             // listener and binding on the way: press:shift-up.
             t if t.starts_with("press:") => self.pending_press.push(t["press:".len()..].to_string()),
+            // The keyboard and an input method by AppKit's own calls:
+            // native:key:ls, native:mark:ni_hao, native:insert:你好.
+            t if t.starts_with("native:") => self.pending_native.push(t["native:".len()..].to_string()),
             // Settings, Shortcuts: a command's tile waiting for its keys,
             // as a press on it leaves it, and a key pressed in the settings
             // window as the keyboard presses it (shortcut:files,

@@ -241,6 +241,33 @@ const ALL: &[Agent] = &[
         with_emaki: "",
         accent: "",
     },
+    Agent {
+        id: "pi",
+        name: "Pi",
+        maker: "Earendil",
+        about: "A minimal agent for the terminal to build your own on, with any model.",
+        bins: &["pi"],
+        install: &[
+            Way { os: UNIX, by: "Script", command: "curl -fsSL https://pi.dev/install.sh | sh" },
+            Way { os: WINDOWS, by: "PowerShell", command: "powershell -c \"irm https://pi.dev/install.ps1 | iex\"" },
+            Way { os: ANY, by: "npm (needs Node.js 22.19 or later)", command: "npm install -g --ignore-scripts @earendil-works/pi-coding-agent" },
+        ],
+        sign_in: "pi",
+        sign_in_how: "Type /login and choose a subscription or an API key, then /model to choose a model.",
+        plans: "Works with a ChatGPT plan, an API key from most providers, or a model on this computer.",
+        key_env: &["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"],
+        home: "~/.pi/agent",
+        signed: &["~/.pi/agent/auth.json"],
+        keychain: "",
+        version_arg: "--version",
+        site: "https://pi.dev",
+        docs: "https://pi.dev/docs/latest",
+        reads: Some(AgentId::Pi(crate::harness::Harness::PI)),
+        apps: &[],
+        download: "",
+        with_emaki: "",
+        accent: "",
+    },
 ];
 
 /// What is worth having with the agents and is not one: git, optional
@@ -420,18 +447,17 @@ fn app_path(path: &str) -> Option<PathBuf> {
 /// The agent's program in `dirs`, the first there is; for an app, where
 /// it is installed.
 pub fn find_in(agent: &Agent, dirs: &[PathBuf]) -> Option<PathBuf> {
+    find_any(agent.bins, dirs).or_else(|| agent.apps.iter().filter_map(|a| app_path(a)).find(|p| p.exists()))
+}
+
+/// The program of that name in `dirs`, the first there is.
+pub fn find_named(bin: &str, dirs: &[PathBuf]) -> Option<PathBuf> {
+    find_any(&[bin], dirs)
+}
+
+fn find_any(bins: &[&str], dirs: &[PathBuf]) -> Option<PathBuf> {
     let suffixes: &[&str] = if cfg!(windows) { &[".exe", ".cmd", ""] } else { &[""] };
-    for dir in dirs {
-        for bin in agent.bins {
-            for suffix in suffixes {
-                let p = dir.join(format!("{bin}{suffix}"));
-                if p.is_file() {
-                    return Some(p);
-                }
-            }
-        }
-    }
-    agent.apps.iter().filter_map(|a| app_path(a)).find(|p| p.exists())
+    dirs.iter().flat_map(|dir| bins.iter().flat_map(move |bin| suffixes.iter().map(move |suffix| dir.join(format!("{bin}{suffix}"))))).find(|p| p.is_file())
 }
 
 /// The dotted number in what a `--version` printed: "2.1.3 (Claude
@@ -580,8 +606,8 @@ pub fn stale_commands() -> Vec<&'static str> {
 /// What put an agent's program where it is, and so what updates it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstalledBy {
-    /// Codex's own installer, which keeps each release in a folder of its
-    /// own and a link to the one in use.
+    /// Codex's own installer or Pi's, which keeps each release in a folder
+    /// of its own and a link to the one in use.
     Script,
     Homebrew,
     Npm,
@@ -593,7 +619,7 @@ pub enum InstalledBy {
 /// and npm's under nvm says nothing of npm by itself.
 pub fn installed_by(path: &Path) -> InstalledBy {
     let p = real_path(path);
-    if p.contains("/packages/standalone/") {
+    if p.contains("/packages/standalone/") || p.ends_with("/agent/bin/pi") {
         InstalledBy::Script
     } else if p.contains("/node_modules/") || p.contains("/npm/") {
         InstalledBy::Npm
@@ -613,14 +639,14 @@ fn real_path(path: &Path) -> String {
 /// dotted number, asked of what installed the one at `path`: Homebrew's
 /// cask follows a release by hours, and its upgrade to a version it does
 /// not have yet would read as failed. Claude Code and the Antigravity CLI
-/// update themselves as they run; Codex asks in its terminal, which the
-/// window does not show unless the CLI layout is open. None for an agent
+/// update themselves as they run; Codex asks in its terminal and Pi says
+/// so there, which the window does not show unless the CLI layout is open. None for an agent
 /// that updates itself, and when the network does not say. Blocking.
 pub fn latest_version(agent: &Agent, path: &Path) -> Option<String> {
-    if agent.id != "codex" {
-        return None;
-    }
     let (url, key) = match installed_by(path) {
+        InstalledBy::Npm if agent.id == "pi" => ("https://registry.npmjs.org/@earendil-works/pi-coding-agent/latest", "version"),
+        _ if agent.id == "pi" => ("https://pi.dev/api/installer/releases/latest", "version"),
+        _ if agent.id != "codex" => return None,
         InstalledBy::Homebrew => ("https://formulae.brew.sh/api/cask/codex.json", "version"),
         InstalledBy::Npm => ("https://registry.npmjs.org/@openai/codex/latest", "version"),
         InstalledBy::Script | InstalledBy::Other => ("https://api.github.com/repos/openai/codex/releases/latest", "tag_name"),
@@ -644,6 +670,9 @@ pub fn latest_version(agent: &Agent, path: &Path) -> Option<String> {
 /// runs, and on Windows, where that is not asked, for the person.
 pub fn updates_unasked(agent: &Agent, path: &Path) -> bool {
     match installed_by(path) {
+        // Pi's installer keeps no word of what it does with a release
+        // that is open, so it waits until no Pi runs.
+        InstalledBy::Script if agent.id == "pi" => !is_running(agent),
         InstalledBy::Script => follows_latest(path),
         InstalledBy::Npm if ["/.bun/", "/pnpm/"].iter().any(|other| real_path(path).contains(other)) => false,
         InstalledBy::Homebrew | InstalledBy::Npm => !is_running(agent),
@@ -712,10 +741,10 @@ pub fn newer(a: &str, b: &str) -> bool {
 /// terminal offers its installer, unattended), else the package manager's
 /// upgrade of what its install command put there.
 pub fn update_command(agent: &Agent, path: &Path) -> Option<&'static str> {
-    if agent.id != "codex" {
-        return None;
-    }
     Some(match installed_by(path) {
+        InstalledBy::Npm if agent.id == "pi" => "npm install -g --ignore-scripts @earendil-works/pi-coding-agent@latest",
+        InstalledBy::Script if agent.id == "pi" => "pi update",
+        _ if agent.id != "codex" => return None,
         InstalledBy::Homebrew => "brew upgrade --cask codex",
         InstalledBy::Npm => "npm install -g @openai/codex@latest",
         InstalledBy::Script | InstalledBy::Other if cfg!(windows) => "powershell -ExecutionPolicy ByPass -c \"irm https://chatgpt.com/codex/install.ps1 | iex\"",

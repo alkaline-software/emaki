@@ -1080,6 +1080,20 @@ impl Screen {
         });
     }
 
+    // CSI I (Emaki addition.)
+    pub(crate) fn cht(&mut self, count: u16) {
+        for _ in 0..count.min(self.grid().size().cols) {
+            self.grid_mut().col_tab();
+        }
+    }
+
+    // CSI Z (Emaki addition.)
+    pub(crate) fn cbt(&mut self, count: u16) {
+        for _ in 0..count.min(self.grid().size().cols) {
+            self.grid_mut().col_tab_back();
+        }
+    }
+
     // CSI J
     pub(crate) fn ed(
         &mut self,

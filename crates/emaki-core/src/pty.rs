@@ -607,6 +607,12 @@ impl Pty {
         (!screen.hide_cursor()).then(|| screen.cursor_position())
     }
 
+    /// Where the cursor is, hidden or not: where what is typed goes, as
+    /// near as a program that draws a cursor of its own lets it be told.
+    pub fn caret(&self) -> (u16, u16) {
+        held(&self.parser).screen().cursor_position()
+    }
+
     /// Whether the program asked for the arrow keys in their application
     /// form (`ESC O A`), as a full-screen editor does.
     pub fn app_cursor(&self) -> bool {
@@ -903,17 +909,24 @@ pub fn picker_up(rows: &[Vec<Span>]) -> bool {
 }
 
 pub fn panel_rows(rows: Vec<Vec<Span>>) -> Vec<Vec<Span>> {
+    let kept = panel_kept(&rows);
+    rows.into_iter().enumerate().filter(|(i, _)| kept.contains(i)).map(|(_, row)| row).collect()
+}
+
+/// Which rows of a screen `panel_rows` keeps, so a place on the screen is
+/// found on the card.
+pub fn panel_kept(rows: &[Vec<Span>]) -> Vec<usize> {
     let text = |row: &Vec<Span>| row.iter().map(|s| s.text.as_str()).collect::<String>();
     let blank = |row: &Vec<Span>| text(row).trim().is_empty();
     let edge = rows.iter().rposition(|row| text(row).chars().filter(|c| *c == '▔').count() >= 20);
-    let mut out: Vec<Vec<Span>> = Vec::new();
-    for row in rows.into_iter().skip(edge.map(|e| e + 1).unwrap_or(0)) {
-        if blank(&row) && out.last().is_none_or(blank) {
+    let mut out: Vec<usize> = Vec::new();
+    for (i, row) in rows.iter().enumerate().skip(edge.map(|e| e + 1).unwrap_or(0)) {
+        if blank(row) && out.last().is_none_or(|last| blank(&rows[*last])) {
             continue;
         }
-        out.push(row);
+        out.push(i);
     }
-    while out.last().is_some_and(blank) {
+    while out.last().is_some_and(|last| blank(&rows[*last])) {
         out.pop();
     }
     out

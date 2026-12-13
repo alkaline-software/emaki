@@ -105,6 +105,7 @@ pub fn put_back(r: &SessionRef) -> Result<(), String> {
 /// every file of it Emaki has.
 pub fn purge(r: &SessionRef) -> Result<(), String> {
     adapters::delete_session(r, remove)?;
+    crate::shell_said::remove(&r.session_id);
     change(|t| {
         t.remove(&key(r));
     })

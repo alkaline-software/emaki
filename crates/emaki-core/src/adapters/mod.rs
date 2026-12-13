@@ -10,6 +10,7 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod pi;
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -104,7 +105,7 @@ pub(crate) fn stamp(path: &Path) -> Option<Stamp> {
 }
 
 pub fn all() -> Vec<Box<dyn Adapter>> {
-    vec![Box::new(claude::ClaudeAdapter::new()), Box::new(codex::CodexAdapter::new()), Box::new(antigravity::AntigravityAdapter::new())]
+    AgentId::all().into_iter().map(for_agent).collect()
 }
 
 pub fn for_agent(agent: AgentId) -> Box<dyn Adapter> {
@@ -112,6 +113,7 @@ pub fn for_agent(agent: AgentId) -> Box<dyn Adapter> {
         AgentId::ClaudeCode => Box::new(claude::ClaudeAdapter::new()),
         AgentId::Codex => Box::new(codex::CodexAdapter::new()),
         AgentId::Antigravity => Box::new(antigravity::AntigravityAdapter::new()),
+        AgentId::Pi(h) => Box::new(pi::PiAdapter::new(h)),
     }
 }
 
@@ -124,7 +126,8 @@ pub fn for_ref(r: &SessionRef) -> Box<dyn Adapter> {
         // A remote's Antigravity CLI is not copied here yet: its sessions
         // are none of this computer's.
         (Some(_), AgentId::Antigravity) => Box::new(antigravity::AntigravityAdapter::at(PathBuf::new())),
-        (None, agent) => for_agent(agent),
+        // Nor is Pi; what is read of one is the file the ref names.
+        (Some(_), agent @ AgentId::Pi(_)) | (None, agent) => for_agent(agent),
     }
 }
 

@@ -341,6 +341,64 @@ fn ns_view(window: &gpui::Window) -> Option<&objc2_app_kit::NSView> {
     unsafe { (handle.ns_view.as_ptr() as *const objc2_app_kit::NSView).as_ref() }
 }
 
+/// What the keyboard or an input method does to the window, for a probe
+/// (`EMAKI_GO`), by the calls AppKit makes: `key:<words>` presses each
+/// letter's key (`key:return`, `key:left`, `key:backspace` those keys),
+/// `mark:<words>` are letters being composed, and `insert:<words>` what
+/// was settled on. After the step, since each comes back into the app.
+#[cfg(target_os = "macos")]
+pub fn type_natively(window: &gpui::Window, what: &str) {
+    use objc2::{msg_send, runtime::AnyObject};
+    use objc2_app_kit::NSView;
+    use objc2_foundation::{NSRange, NSString};
+    use std::ffi::c_void;
+    unsafe extern "C" {
+        static _dispatch_main_q: c_void;
+        fn dispatch_async_f(queue: *const c_void, context: *mut c_void, work: extern "C" fn(*mut c_void));
+    }
+    extern "C" fn run(job: *mut c_void) {
+        // SAFETY: the box this step made, handed to this call alone.
+        let (view, what) = *unsafe { Box::from_raw(job as *mut (objc2::rc::Retained<NSView>, String)) };
+        let none = NSRange::new(objc2_foundation::NSNotFound as usize, 0);
+        // SAFETY: gpui's view answers the calls of a text input client.
+        unsafe {
+            if let Some(words) = what.strip_prefix("mark:") {
+                let at = NSRange::new(words.encode_utf16().count(), 0);
+                let _: () = msg_send![&view, setMarkedText: &*NSString::from_str(words), selectedRange: at, replacementRange: none];
+            } else if let Some(words) = what.strip_prefix("insert:") {
+                let _: () = msg_send![&view, insertText: &*NSString::from_str(words), replacementRange: none];
+            } else if let Some(keys) = what.strip_prefix("key:") {
+                let pressed: Vec<(u16, String)> = match keys {
+                    "return" => vec![(36, "\r".into())],
+                    "backspace" => vec![(51, "\u{7f}".into())],
+                    "left" => vec![(123, "\u{f702}".into())],
+                    _ => {
+                        // Each letter's key on a US keyboard.
+                        let codes = [0, 11, 8, 2, 14, 3, 5, 4, 34, 38, 40, 37, 46, 45, 31, 35, 12, 15, 1, 17, 32, 9, 13, 7, 16, 6];
+                        keys.chars().filter_map(|c| Some((if c == '_' { 49 } else { *codes.get((c as usize).checked_sub('a' as usize)?)? }, if c == '_' { " ".into() } else { c.to_string() }))).collect()
+                    }
+                };
+                let Some(native) = view.window() else { return };
+                for (code, letter) in pressed {
+                    let letter = NSString::from_str(&letter);
+                    let event: *mut AnyObject = msg_send![
+                        objc2::class!(NSEvent), keyEventWithType: 10usize, location: objc2_foundation::NSPoint::new(0., 0.), modifierFlags: 0usize, timestamp: 0f64,
+                        windowNumber: native.windowNumber(), context: std::ptr::null::<AnyObject>(), characters: &*letter, charactersIgnoringModifiers: &*letter, isARepeat: false, keyCode: code
+                    ];
+                    let _: () = msg_send![&view, keyDown: event];
+                }
+            }
+        }
+    }
+    let Some(view) = ns_view(window) else { return };
+    let job = Box::new((objc2::Message::retain(view), what.to_string()));
+    // SAFETY: the main queue, which this is called on; `run` takes the box back.
+    unsafe { dispatch_async_f(&raw const _dispatch_main_q, Box::into_raw(job) as *mut c_void, run) };
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn type_natively(_window: &gpui::Window, _what: &str) {}
+
 /// The Dock icon, for a bare binary run from `target/`. A bundle carries the
 /// same picture as `Emaki.icns`; this makes a `cargo run` look the same.
 #[cfg(target_os = "macos")]

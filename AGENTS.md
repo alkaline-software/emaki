@@ -2,7 +2,7 @@
 
 ## What this is
 
-**Emaki** is a desktop app (Rust + GPUI, `crates/`) that keeps every coding-agent session on this machine byte for byte, renders each to markdown, searches all of them, and lets you continue a Claude Code, Codex or Antigravity CLI session from the window. Nothing here enters a session's context window, and nothing ever writes to a transcript.
+**Emaki** is a desktop app (Rust + GPUI, `crates/`) that keeps every coding-agent session on this machine byte for byte, renders each to markdown, searches all of them, and lets you continue a Claude Code, Codex, Antigravity CLI or Pi session, or one of a harness built on Pi, from the window. Nothing here enters a session's context window, and nothing ever writes to a transcript.
 
 This file is the map: what Emaki is, the rules in a line each, and which doc to read before touching what. The detail is in `docs/`, and each rule's whole story is in `docs/principles.md`.
 
@@ -66,14 +66,14 @@ Open the doc for a file before changing that file. This is not optional for a sm
 | The composer, its attachments, the slash and "@" list, drafts, spelling and capitals, the notice and limits row in `workbench.rs`; `live/`; `a11y.rs`; `pictures.rs`; `emaki-core/src/files.rs`, `check.rs`, `limits.rs`, `statusline.rs`; `scripts/statusline.sh` | `docs/composer.md`; the slash list's keys are in `docs/channels.md` |
 | The pills, pickers, mode/model/effort notices; `emaki-core/src/options.rs`; `mode_*`, `effort_*`, `model_*`, `options_from` in `driver.rs` | `docs/modes.md` |
 | The tray and the toggles (`workbench/tray.rs`), the working row, Stop, `restore_prompt`, question, dialog, permission and background-command cards; the screen readers in `driver.rs` (`*_on_screen`) | `docs/live-turn.md` |
-| `emaki-core/src/cli.rs`, `driver.rs`, `codex.rs`, `antigravity.rs`, `pty.rs`, `shell_marks.rs`, `peer.rs`, `terminal.rs`; `emaki-app/src/hub.rs`, `sys.rs`; `reply_via_for`, `via_terminal`, the terminal card and button in `workbench.rs` | `docs/channels.md` |
-| `emaki-app/src/term_panel.rs` | `docs/channels.md` (The terminal panel) |
+| `emaki-core/src/cli.rs`, `driver.rs`, `codex.rs`, `antigravity.rs`, `pi.rs`, `pty.rs`, `shell_marks.rs`, `shell_said.rs`, `peer.rs`, `terminal.rs`; `emaki-app/src/hub.rs`, `sys.rs`; `reply_via_for`, `via_terminal`, the terminal card and button in `workbench.rs` | `docs/channels.md` |
+| `emaki-app/src/term_panel.rs`, `term_ime.rs` | `docs/channels.md` (The terminal panel) |
 | `emaki-app/src/panels.rs`, `panels/doc_edit.rs`, `branches.rs`, `spelling.rs`, `sublime.rs`, `file_icons.rs`, `html_web.rs`, `html_shot.rs`, `word.rs`, `fetch.rs`; `emaki-core/src/outline.rs`, `doc_edit.rs`, `git.rs`, `fsops.rs`, `indent.rs`, `format.rs`, `office.rs`, `quarto.rs`, `math.rs`, `latex.rs`, `typst_doc.rs`, `parquet_file.rs`, `web.rs`; a table's cells in `files.rs`; the vendored `text/format/quarto.rs` and `text/math.rs` | `docs/panels.md` |
 | The sidebar, sessions page, tabs, menus, rename, `route_scroll`, the top strip in `workbench.rs`; `workbench/picker.rs`; `main.rs`; `ui_state.rs`; `format.rs`; `i18n.rs`, `locales/words.json`, any word the window shows | `docs/window.md` |
 | Anything a person sees, new or changed: a control, a color, a layout; `workbench/settings.rs`; `look::ACCENTS`; `scripts/icon/`; the README's picture, `scripts/readme/` | `docs/design.md`, then the doc of the part it is in (the settings window: `docs/window.md`) |
 | `look.rs`, `fonts.rs`, `assets.rs`, `assets/`, `themes/`, the avatar; `scripts/home-scroll.py` | `docs/look.md` |
 | `emaki-app/src/beside.rs`, `beside/`, `sys::beside`, `vendor/gpui/crates/gpui_apple`, `beside::on()` anywhere, a new way between projects: the panel in another app's window, its protocol | `docs/beside.md` |
-| `emaki-core/src/agents.rs`; `emaki-app/src/agents_page.rs`; the Agents entry in the sidebar | `docs/agents.md` |
+| `emaki-core/src/agents.rs`, `harness.rs`; `emaki-app/src/agents_page.rs`, `harness_page.rs`; the Agents entry in the sidebar | `docs/agents.md` |
 | `emaki-core/src/build.rs`, `transcript.rs`, `archive.rs`, `model.rs`; anything that reads a Claude Code row or its registry | `docs/transcript-format.md` |
 | Bringing in a new agent: a variant of `AgentId`, an adapter, a driver | `docs/new-agent.md`, then the docs it names |
 | `emaki-core/src/adapters/`, `search.rs`, `explain.rs`, `store.rs`, `render_md.rs`, `paths.rs`, `config.rs`, `watcher.rs`, `moves.rs`, `remote.rs`, `remote_files.rs`, `browse.rs` | `docs/core.md` |

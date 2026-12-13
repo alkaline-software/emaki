@@ -224,12 +224,12 @@ pub fn options_from(available: &[(String, String)], config: &[Value], help: &str
                     "" => found.map(|(_, l, _)| l.clone()).unwrap_or_else(|| key.clone()),
                     n => n.to_string(),
                 };
-                out.models.push(ModelChoice { key, label, detail: str_of(o, "description").into(), resolved: String::new(), efforts });
+                out.models.push(ModelChoice { key, label, detail: str_of(o, "description").into(), resolved: String::new(), efforts, ..Default::default() });
             }
         }
         None => {
             for (key, label, efforts) in families {
-                out.models.push(ModelChoice { key, label, detail: String::new(), resolved: String::new(), efforts });
+                out.models.push(ModelChoice { key, label, detail: String::new(), resolved: String::new(), efforts, ..Default::default() });
             }
         }
     }

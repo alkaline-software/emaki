@@ -42,7 +42,7 @@ The markdown a session renders to is byte-identical to the Python renderer's exc
 
 ## Adapters
 
-The shape is borrowed from Wake (`iAmCorey/Wake`): an `Adapter` knows an agent's data roots, lists sessions cheaply, peeks one, and parses one into the shared model. Claude Code, Codex and the Antigravity CLI exist. A new agent is a new file under `adapters/` and a variant of `AgentId`.
+The shape is borrowed from Wake (`iAmCorey/Wake`): an `Adapter` knows an agent's data roots, lists sessions cheaply, peeks one, and parses one into the shared model. Claude Code, Codex, the Antigravity CLI and Pi exist. A new agent is a new file under `adapters/` and a variant of `AgentId`.
 
 The agents a machine can have, read or not, are `agents.rs` (`docs/agents.md`).
 
@@ -86,6 +86,24 @@ Gemini CLI had an adapter for one commit and lost it: in June 2026 Google closed
 - **A conversation made and never spoken in** has a folder and a database and no transcript, and is not listed.
 - **The archive** keeps each transcript as `archive/antigravity/<project>/<id>.jsonl`, since every one has the same name in a folder named for it. The CLI deletes nothing by age; `agy conversations clean` deletes what the person asks it to. Emaki's Archive and Unarchive are refused for it: what the CLI continues is its database, which Emaki does not write, so a transcript put back would not be a conversation it can take up.
 - **Not yet**: a remote's Antigravity sessions are not copied or listed.
+
+### Pi, and the harnesses built on it
+
+`adapters/pi.rs` reads Pi (`pi`, Earendil's) and every harness made from it, which keep one format: a JSONL file a session, `~/.pi/agent/sessions/--<folder>--/<time>_<id>.jsonl`, or straight in the folder where `PI_CODING_AGENT_SESSION_DIR`, `--session-dir` or its settings' `sessionDir` name one. `auth.json` beside it is never opened.
+
+- **A session is a tree.** Every row after the first has an `id` and its `parentId`, and going back (`/tree`) adds a branch to the same file. The conversation is the branch that ends at the last row, as Pi reads it (`branch`).
+- **Nothing is written until the session has a message.** A command for the shell (`!ls`) that comes first is on Pi's screen alone until then (`docs/channels.md`, Pi), read there and kept by the window (`shell_said`) until the transcript has it, so such a session's tab is not kept over a quit (`Workbench::unwritten`).
+- **A picture pasted is its file's path**, first in the words, which the model opens with `read`. The paths a message begins with are read back as its attachments (`lead_pictures`).
+- **A tool is an extension's as often as Pi's.** Pi has few of its own (`read`, `bash`, `edit`, `write` and the searches), which map onto Claude Code's calls. Any other is drawn by its own name with the argument that says the most. One named for a question, with a question's arguments, is `AskUserQuestion`.
+- **The archive** keeps a transcript under its own name, in a folder of the harness's id (`archive/pi`, `archive/pi-<name>`).
+
+**A harness is an `AgentId` of its own** (`AgentId::Pi(Harness)`, `harness.rs`), so its sessions, pills, color and archive are its own, while one adapter and one set of screen readers do for all. Pi is `pi`; one the person added on the Agents page is `pi-<name>` and an entry in `config.json` (`harnesses`): a name, the command that starts it, the folder of its sessions, a color.
+
+- The id never changes, whatever the entry is called later: it names the archive's folder and stands in what is saved.
+- `AgentId::all()` is a function for this reason: the list changes while the app runs.
+- A command that starts Pi itself (`pi --extension ~/mine`) is given `--session-dir`, `~/.alkaline/emaki/harnesses/<id>/sessions` unless the entry names a folder, so its sessions are told from Pi's. A fork is looked for where it would keep its own, `~/.<program>/agent/sessions`.
+- One taken off the list leaves the window, its sessions with it, and nothing on disk is touched. Added again under its name, it has them back.
+- **Not yet**: a remote's Pi sessions are not copied or listed.
 
 ## Moved folders
 

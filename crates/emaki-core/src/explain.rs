@@ -272,7 +272,7 @@ pub enum Helper {
 pub fn explains(agent: crate::model::AgentId) -> bool {
     match agent {
         crate::model::AgentId::ClaudeCode | crate::model::AgentId::Codex => true,
-        crate::model::AgentId::Antigravity => false,
+        crate::model::AgentId::Antigravity | crate::model::AgentId::Pi(_) => false,
     }
 }
 
@@ -286,7 +286,7 @@ pub fn helper(agent: crate::model::AgentId) -> Option<Helper> {
     match agent {
         crate::model::AgentId::Codex => crate::codex::codex_binary().map(|_| Helper::Codex),
         crate::model::AgentId::ClaudeCode => driver::claude_binary().map(|_| Helper::Claude),
-        crate::model::AgentId::Antigravity => None,
+        crate::model::AgentId::Antigravity | crate::model::AgentId::Pi(_) => None,
     }
 }
 
@@ -312,7 +312,7 @@ pub fn helper_model(cfg: &Explain, agent: crate::model::AgentId) -> Option<Strin
 pub fn fast_model(agent: crate::model::AgentId, options: &crate::options::Options) -> Option<String> {
     let fast = light_of(options.models.iter().map(|m| (m.key.as_str(), m.detail.as_str())));
     match agent {
-        crate::model::AgentId::Codex | crate::model::AgentId::Antigravity => fast,
+        crate::model::AgentId::Codex | crate::model::AgentId::Antigravity | crate::model::AgentId::Pi(_) => fast,
         crate::model::AgentId::ClaudeCode => {
             let kept = crate::config::FAST_CLAUDE;
             let listed = options.models.is_empty() || options.models.iter().any(|m| m.key == kept || m.resolved.starts_with(kept));

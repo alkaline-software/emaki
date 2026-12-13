@@ -108,7 +108,7 @@ const FADE_ROOM: f32 = 56.;
 /// How strong an edge's fade stands with this much left to scroll past
 /// it: none at the end, whole once `FADE_ROOM` is left, so it comes and
 /// goes with the scroll and does not snap on at the first pixel.
-fn fade_strength(room: f32) -> f32 {
+pub(crate) fn fade_strength(room: f32) -> f32 {
     let t = (room / FADE_ROOM).clamp(0., 1.);
     t * t * (3. - 2. * t)
 }
@@ -198,6 +198,17 @@ pub fn agent_hex(agent: emaki_core::model::AgentId, dark: bool) -> &'static str 
                 "#1A73E8"
             }
         }
+        // The yellow of Pi's mark, which has a red near Claude's and a
+        // blue near Google's, darker on a light page.
+        emaki_core::model::AgentId::Pi(emaki_core::harness::Harness::PI) => {
+            if dark {
+                "#F1BE58"
+            } else {
+                "#A9770F"
+            }
+        }
+        // A harness of the person's: the accent they gave it.
+        emaki_core::model::AgentId::Pi(h) => accent_hex(&h.entry().accent, dark),
     }
 }
 

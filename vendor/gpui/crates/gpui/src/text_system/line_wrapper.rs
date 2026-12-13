@@ -457,7 +457,7 @@ impl LineWrapper {
     /// two of its characters. Before this, `?` and `/` and every CJK mark
     /// began a line whenever the word before them filled it: "a better
     /// name" ended a line and "?" began the next.
-    fn breaks_before(prev: char, c: char) -> bool {
+    pub(crate) fn breaks_before(prev: char, c: char) -> bool {
         if c == ' ' || Self::no_line_start(c) || Self::no_line_end(prev) {
             return false;
         }
@@ -1184,6 +1184,17 @@ mod tests {
         // Runs res: Run0 { string: abcd, len: 4, ... }, Run1 { string: efgh, len:
         // 4, ... }, Run2 { string: …, len: 3, ... }
         perform_test("abcdefgh…", &[4, 4, 4], &[4, 4, 3]);
+    }
+
+    /// (Emaki addition.) The rule both wrappers go by.
+    #[test]
+    fn test_no_line_begins_with_a_closing_mark() {
+        for (prev, c) in [('好', '。'), ('好', '，'), ('好', '、'), ('好', '」'), ('e', '?'), ('`', '。'), ('（', '好'), ('d', ' ')] {
+            assert!(!LineWrapper::breaks_before(prev, c), "{prev}{c}");
+        }
+        for (prev, c) in [('你', '好'), ('。', '好'), (' ', 'w'), ('好', 'w'), ('好', '（')] {
+            assert!(LineWrapper::breaks_before(prev, c), "{prev}{c}");
+        }
     }
 
     #[test]

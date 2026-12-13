@@ -54,6 +54,8 @@ pub struct UiState {
     /// And what a new Antigravity CLI session starts in.
     #[serde(default)]
     pub agy_next: Option<[String; 3]>,
+    /// And of Pi's and each harness's built on it, by its id.
+    pub pi_next: std::collections::BTreeMap<String, [String; 3]>,
     /// The modes Claude Code's ⇧Tab goes round, as last seen to.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode_cycle: Option<Vec<String>>,

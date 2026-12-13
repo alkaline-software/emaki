@@ -28,6 +28,9 @@ fn isolated() -> (Home, std::sync::MutexGuard<'static, ()>) {
     std::env::set_var("CLAUDE_CONFIG_DIR", dir.path().join("claude"));
     std::env::set_var("CODEX_HOME", dir.path().join("codex"));
     std::env::set_var("ANTIGRAVITY_CLI_HOME", dir.path().join("antigravity-cli"));
+    std::env::set_var("PI_CODING_AGENT_DIR", dir.path().join("pi"));
+    std::env::remove_var("PI_CODING_AGENT_SESSION_DIR");
+    emaki_core::harness::set(Vec::new());
     (Home { _dir: dir }, guard)
 }
 
@@ -1328,6 +1331,32 @@ fn the_rewind_is_read_off_the_screen() {
     assert!(rewind_on_screen("❯ \n  Context 5%").is_none());
 }
 
+/// A command run in Codex's shell is written twice, in either order, and
+/// is one round of the person's (0.177).
+#[test]
+fn a_command_run_in_codexs_shell_is_a_round() {
+    let row = |kind: &str, payload: Value| json!({"timestamp": "2026-12-13T06:01:35.000Z", "type": kind, "payload": payload});
+    let event = |kind: &str| row("event_msg", json!({"type": kind, "reason": "interrupted"}));
+    let item = |cmd: &str, out: &str, code: i64| row("event_msg", json!({"type": "item_completed", "item": {"type": "CommandExecution", "id": "i1", "command": ["/bin/zsh", "-lc", cmd], "source": "user_shell", "status": if code == 0 { "completed" } else { "failed" }, "aggregated_output": out, "exit_code": code}}));
+    let told = |cmd: &str, out: &str, code: i64| row("response_item", json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": format!("<user_shell_command>\n<command>\n{cmd}\n</command>\n<result>\nExit code: {code}\nDuration: 0.1 seconds\nOutput:\n{out}\n</result>\n</user_shell_command>")}]}));
+    let rows = vec![
+        row("session_meta", json!({"id": "s1", "cwd": "/tmp"})),
+        event("task_started"), item("ls", "a\nb\n", 0), told("ls", "a\nb\n", 0), event("task_complete"),
+        event("task_started"), told("sleep 9", "command aborted by user", -1), item("sleep 9", "command aborted by user", -1), event("turn_aborted"),
+        event("task_started"), told("pwd", "/tmp", 0), event("task_complete"),
+        event("task_started"), row("response_item", json!({"type": "message", "role": "user", "content": [{"type": "input_text", "text": "hi"}]})), item("date", "now", 0), told("date", "now", 0),
+    ];
+    let s = build_codex(&rows, "");
+    let said: Vec<_> = s.rounds.iter().map(|r| (r.prompt.as_str(), r.source, r.tool_calls().map(|c| (c.stdout.trim_end(), c.status)).collect::<Vec<_>>(), r.items.len())).collect();
+    assert_eq!(said, [
+        ("ls", Source::Shell, vec![("a\nb", CallStatus::Ok)], 1),
+        ("sleep 9", Source::Shell, vec![("command aborted by user", CallStatus::Interrupted)], 1),
+        ("pwd", Source::Shell, vec![("/tmp", CallStatus::Ok)], 1),
+        ("hi", Source::User, vec![("now", CallStatus::Ok)], 1),
+    ], "one run in a turn is a call of it");
+    assert!(s.rounds[0].tool_calls().all(|c| c.id.starts_with("shell-")));
+}
+
 /// Codex says a stop twice, as an event and inside the next user row;
 /// the round ends on it once, and reads as stopped, not working.
 #[test]
@@ -2278,6 +2307,25 @@ fn terminal_script_quotes_and_resumes() {
         use std::os::unix::fs::PermissionsExt;
         assert_ne!(fs::metadata(&path).unwrap().permissions().mode() & 0o111, 0);
     }
+}
+
+/// The Antigravity CLI comes back to its input by tab stops, and a card
+/// made of part of a screen says which rows it kept.
+#[test]
+fn the_cursor_moves_by_tab_stops() {
+    let caret = |bytes: &str| {
+        let mut parser = vt100::Parser::new(4, 80, 0);
+        parser.process(bytes.as_bytes());
+        parser.screen().cursor_position().1
+    };
+    assert_eq!(caret("> \u{4f60}\u{597d}ab\x1b[9G\x1b[62C\x1b[8Z"), 8);
+    assert_eq!(caret("abc\x1b[Z"), 0);
+    assert_eq!(caret("12345678\x1b[Z"), 0);
+    assert_eq!(caret("abc\x1b[2I"), 16);
+    assert_eq!(caret("abc\x1b[999Z"), 0);
+
+    let rows = emaki_core::pty::rows_after(b"\r\none\r\n\r\n\r\ntwo", 8, 20);
+    assert_eq!(emaki_core::pty::panel_kept(&rows), [1, 2, 4]);
 }
 
 /// The hidden terminal's screen, written out, is what the screen readers
@@ -4301,7 +4349,7 @@ fn the_catalog_of_agents_holds_together() {
     assert_eq!(after, [("claude-code", "PowerShell")]);
 
     // Every agent whose sessions are read is in the catalog.
-    for id in emaki_core::model::AgentId::ALL {
+    for id in emaki_core::model::AgentId::all() {
         assert!(agents::of(id).is_some(), "{}", id.as_str());
     }
 
@@ -5399,7 +5447,7 @@ fn a_helper_runs_on_a_model_its_agent_still_lists() {
     use emaki_core::model::AgentId;
     use emaki_core::options::{ModelChoice, Options};
     let (_home, _g) = isolated();
-    let model = |key: &str, detail: &str| ModelChoice { key: key.into(), label: key.into(), detail: detail.into(), resolved: key.into(), efforts: vec![] };
+    let model = |key: &str, detail: &str| ModelChoice { key: key.into(), label: key.into(), detail: detail.into(), resolved: key.into(), ..Default::default() };
     let chose = |claude: &str, codex: &str| Explain { model: claude.into(), codex_model: codex.into(), ..Explain::default() };
     // No list heard yet: the fast one Emaki knows, and what was chosen.
     assert_eq!(helper_model(&Explain::default(), AgentId::ClaudeCode).as_deref(), Some(FAST_CLAUDE));
@@ -6074,4 +6122,161 @@ fn a_codex_subagent_is_an_agent_call_and_a_scripts_search_a_search() {
     assert_eq!(calls[0].agent_name, "Count notes");
     assert_eq!(calls[0].status, CallStatus::Ok);
     assert_eq!(calls[1].input["query"], "Rust 2024 edition release date");
+}
+
+// ------------------------------------------------------------------ Pi
+
+/// A line of a Pi session: `kind` with its id, its parent and a time.
+fn pi_line(id: &str, parent: &str, n: u32, kind: &str, more: Value) -> Value {
+    let mut v = json!({"type": kind, "id": id, "parentId": if parent.is_empty() { Value::Null } else { parent.into() }, "timestamp": format!("2026-12-13T02:20:{n:02}.000Z")});
+    v.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    v
+}
+
+fn pi_said(id: &str, parent: &str, n: u32, stop: &str, content: Value) -> Value {
+    pi_line(id, parent, n, "message", json!({"message": {"role": "assistant", "content": content, "provider": "openai-codex", "model": "gpt-6-luna", "stopReason": stop,
+        "usage": {"input": 200, "output": 20, "cacheRead": 1000, "cacheWrite": 0}, "errorMessage": if stop == "aborted" { "Operation aborted" } else { "" }}}))
+}
+
+fn pi_result(id: &str, parent: &str, n: u32, call: &str, text: &str, more: Value) -> Value {
+    let mut m = json!({"role": "toolResult", "toolCallId": call, "content": [{"type": "text", "text": text}], "isError": false, "durationMs": 12});
+    m.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+    pi_line(id, parent, n, "message", json!({"message": m}))
+}
+
+fn pi_prompt(id: &str, parent: &str, n: u32, text: &str) -> Value {
+    pi_line(id, parent, n, "message", json!({"message": {"role": "user", "content": [{"type": "text", "text": text}]}}))
+}
+
+/// Pi's calls are the calls the window draws, its edits with the diff Pi
+/// kept, and the conversation is the branch its last line ends.
+#[test]
+fn a_pi_session_is_read() {
+    use emaki_core::adapters::pi::build_pi;
+    use emaki_core::harness::Harness;
+    let call = |id: &str, name: &str, args: Value| json!([{"type": "toolCall", "id": id, "name": name, "arguments": args}]);
+    let rows = vec![
+        json!({"type": "session", "version": 3, "id": "s1", "timestamp": "2026-12-13T02:20:00.000Z", "cwd": "/tmp/proj"}),
+        pi_line("a", "", 1, "model_change", json!({"provider": "openai-codex", "modelId": "gpt-6-luna"})),
+        pi_line("b", "a", 1, "thinking_level_change", json!({"thinkingLevel": "low"})),
+        pi_line("c", "b", 2, "message", json!({"message": {"role": "system", "content": "", "sections": {"preamble": "You are"}}})),
+        pi_prompt("d", "c", 2, "change two"),
+        pi_said("e", "d", 3, "toolUse", call("c1", "edit", json!({"path": "a.txt", "edits": [{"oldText": "two", "newText": "TWO"}]}))),
+        pi_result("f", "e", 4, "c1", "Successfully replaced 1 block(s)", json!({"details": {"patch": "--- a.txt\n+++ a.txt\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three\n"}})),
+        pi_said("g", "f", 5, "toolUse", call("c2", "bash", json!({"command": "ls nothere", "timeout": null}))),
+        pi_result("h", "g", 6, "c2", "ls: nothere: No such file\n\nCommand exited with code 1", json!({"isError": true})),
+        pi_said("i", "h", 7, "stop", json!([{"type": "thinking", "thinking": "hm"}, {"type": "text", "text": "done"}])),
+        // A branch left: said, then gone back from.
+        pi_prompt("x", "i", 8, "never mind this"),
+        pi_said("y", "x", 9, "stop", json!([{"type": "text", "text": "minded"}])),
+        pi_line("j", "i", 10, "model_change", json!({"provider": "openai-codex", "modelId": "gpt-5.6-luna"})),
+        pi_line("k", "j", 10, "model_change", json!({"provider": "openai-codex", "modelId": "gpt-6-luna"})),
+        pi_line("l", "k", 11, "message", json!({"message": {"role": "bashExecution", "command": "echo hi", "output": "hi\n", "exitCode": 0, "cancelled": false}})),
+        pi_line("m", "l", 12, "session_info", json!({"name": "My name"})),
+        pi_prompt("n", "m", 13, "sleep"),
+        pi_said("o", "n", 14, "toolUse", call("c3", "bash", json!({"command": "sleep 12"}))),
+        pi_result("p", "o", 15, "c3", "Command aborted", json!({"isError": true})),
+        pi_said("q", "p", 15, "aborted", json!([])),
+    ];
+    let s = build_pi(&rows, Harness::PI, "");
+    assert_eq!((s.id.as_str(), s.cwd.as_str(), s.title.as_str(), s.effort.as_str()), ("s1", "/tmp/proj", "My name", "low"));
+    assert_eq!(s.rounds.iter().map(|r| r.prompt.as_str()).collect::<Vec<_>>(), ["change two", "echo hi", "sleep"], "the branch left is not in it");
+    assert_eq!(s.models, ["openai-codex/gpt-5.6-luna", "openai-codex/gpt-6-luna"]);
+    assert_eq!((s.context_tokens, s.turn_open), (1200, Some(false)));
+
+    let calls: Vec<&emaki_core::model::ToolCall> = s.rounds.iter().flat_map(|r| r.tool_calls()).collect();
+    assert_eq!(calls.iter().map(|c| (c.name.as_str(), c.status)).collect::<Vec<_>>(), [("Edit", CallStatus::Ok), ("Bash", CallStatus::Error), ("Bash", CallStatus::Ok), ("Bash", CallStatus::Interrupted)]);
+    assert_eq!(calls[0].file_path, "/tmp/proj/a.txt", "the path whole");
+    assert_eq!(calls[0].patch, [json!({"oldStart": 1, "oldLines": 3, "newStart": 1, "newLines": 3, "lines": [" one", "-two", "+TWO", " three"]})]);
+    assert_eq!(s.rounds[1].source, Source::Shell);
+    // Two changes of the model straight after each other are one line.
+    let notices: Vec<String> = s.rounds[0].items.iter().filter_map(|i| if let Item::Notice { text, variant, .. } = i { Some(variant.said(text)) } else { None }).collect();
+    assert_eq!(notices, ["Model GPT-6-Luna"]);
+    assert!(matches!(s.rounds[2].items.last(), Some(Item::Notice { variant: emaki_core::model::NoticeVariant::Interrupted, .. })));
+
+    // Pictures are typed before the words, as their paths.
+    let sent = |text: &str| {
+        let r = build_pi(&[rows[0].clone(), pi_prompt("a", "", 1, text)], Harness::PI, "").rounds.remove(0);
+        (r.prompt, r.attachments.into_iter().map(|a| a.path).collect::<Vec<_>>(), r.source)
+    };
+    assert_eq!(sent("/tmp/a b.png /tmp/c.JPG what is it"), ("what is it".into(), vec!["/tmp/a b.png".into(), "/tmp/c.JPG".into()], Source::User));
+    assert_eq!(sent("/tmp/a.png"), (String::new(), vec!["/tmp/a.png".into()], Source::User));
+    assert_eq!(sent("/compact").2, Source::Command);
+    assert_eq!(sent("/tmp/notes.txt says what"), ("/tmp/notes.txt says what".into(), vec![], Source::User));
+
+    // A call with no answer yet is a turn at work.
+    let s = build_pi(&rows[..rows.len() - 2], Harness::PI, "");
+    assert_eq!(s.turn_open, Some(true));
+    assert_eq!(emaki_core::adapters::turn_state_from_session(&s).phase, Phase::Working);
+
+    // What an extension adds is itself, and a question is Claude Code's.
+    use emaki_core::adapters::pi::tool_call;
+    let args = |v: Value| v.as_object().unwrap().clone();
+    let c = tool_call("deploy", &args(json!({"query": "staging", "dry": true})), "", "1", "/tmp");
+    assert_eq!((c.name.as_str(), c.tool_kind, c.subject.as_str()), ("deploy", emaki_core::model::ToolKind::Other, "staging"));
+    let c = tool_call("question", &args(json!({"question": "Which?", "options": [{"label": "A", "description": "first"}]})), "", "1", "/tmp");
+    assert_eq!(emaki_core::model::questions_of(&c.input)[0].options, [("A".to_string(), "first".to_string())]);
+}
+
+/// A harness the person added keeps its sessions apart, under its own id in
+/// the archive, and is still itself once off the list.
+#[test]
+fn a_harness_built_on_pi_is_an_agent_of_its_own() {
+    use emaki_core::harness::{self, Entry, Harness};
+    let (home, _guard) = isolated();
+    let root = home._dir.path();
+    let write = |dir: &std::path::Path, id: &str| {
+        std::fs::create_dir_all(dir).unwrap();
+        let rows = [json!({"type": "session", "version": 3, "id": id, "timestamp": "2026-12-13T02:20:00.000Z", "cwd": "/tmp/proj"}), pi_prompt("a", "", 1, "hello"), pi_said("b", "a", 2, "stop", json!([{"type": "text", "text": "hi"}]))];
+        std::fs::write(dir.join(format!("2026-12-13T02-20-00-000Z_{id}.jsonl")), rows.iter().map(|r| format!("{r}\n")).collect::<String>()).unwrap();
+    };
+    // Pi's folder a project, and another harness's with none between.
+    write(&root.join("pi/sessions/--tmp-proj--"), "own");
+    write(&root.join("mine"), "theirs");
+    let list = vec![Entry { id: "pi-mine".into(), name: "Mine".into(), command: "mine --fast".into(), sessions: root.join("mine").to_string_lossy().into_owned(), accent: "jade".into() }];
+    harness::set(list.clone());
+    let mine = AgentId::parse("pi-mine").unwrap();
+    assert_eq!(AgentId::all().last(), Some(&mine));
+    assert_eq!((mine.display_name(), mine.as_str(), mine.archive_subdir()), ("Mine", "pi-mine", "pi-mine"));
+    assert_eq!(serde_json::to_value(mine).unwrap(), json!("pi-mine"));
+    assert_eq!(serde_json::from_value::<AgentId>(json!("codex")).unwrap(), AgentId::Codex);
+
+    let refs = emaki_core::adapters::index_all(0, &[]);
+    let mut got: Vec<(AgentId, &str)> = refs.iter().map(|r| (r.agent, r.session_id.as_str())).collect();
+    got.sort();
+    assert_eq!(got, [(AgentId::Pi(Harness::PI), "own"), (mine, "theirs")]);
+    archive::sweep(&refs);
+    assert!(archive::iter_archived(mine).len() == 1 && archive::iter_archived(AgentId::Pi(Harness::PI)).len() == 1);
+
+    // Off the list: no agent to start, and its archive left where it is.
+    harness::set(Vec::new());
+    assert_eq!(AgentId::parse("pi-mine").unwrap(), mine);
+    archive::sweep(&[]);
+    assert_eq!(archive::iter_archived(mine).len(), 1);
+    assert_eq!(AgentId::parse("pi-../x"), None);
+
+    assert_eq!(harness::words_of("pi  --extension '~/my tools/x.ts' -q"), ["pi", "--extension", "~/my tools/x.ts", "-q"]);
+    assert_eq!(harness::new_id("My Agent!", &list), "pi-my-agent");
+    assert_eq!(harness::new_id("mine", &list), "pi-mine-2");
+}
+
+/// Pi's lists come from what it says for programs: each model under its
+/// provider, with the levels it takes, the one a new session starts on
+/// first.
+#[test]
+fn pi_says_its_models_and_commands() {
+    let state = json!({"model": {"provider": "openai-codex", "id": "gpt-6-luna"}});
+    let models = json!({"models": [
+        {"id": "gemini", "name": "Gemini", "provider": "google", "reasoning": true, "contextWindow": 1000000, "type": "chat", "thinkingLevelMap": {"off": null}},
+        {"id": "gpt-6-luna", "name": "GPT-6 Luna", "provider": "openai-codex", "reasoning": true, "contextWindow": 272000, "type": "chat", "thinkingLevelMap": {"xhigh": "xhigh"}},
+        {"id": "plain", "name": "Plain", "provider": "google", "reasoning": false, "contextWindow": 8000},
+        {"id": "jev", "name": "Jev", "provider": "x", "type": "classifier"}]});
+    let o = emaki_core::pi::options_from(&state, &models);
+    assert_eq!(o.models.iter().map(|m| (m.key.as_str(), m.label.as_str(), m.detail.as_str(), m.window)).collect::<Vec<_>>(), [("openai-codex/gpt-6-luna", "GPT-6 Luna", "openai-codex", 272000), ("google/gemini", "Gemini", "google", 1000000), ("google/plain", "Plain", "google", 8000)]);
+    let levels = |m: &str| o.efforts_for(m).iter().map(|e| e.key.clone()).collect::<Vec<_>>();
+    assert_eq!(levels("openai-codex/gpt-6-luna"), ["off", "minimal", "low", "medium", "high", "xhigh"]);
+    assert_eq!(levels("google/gemini"), ["minimal", "low", "medium", "high"]);
+    assert!(levels("google/plain").is_empty() && o.modes.is_empty());
+    let c = emaki_core::pi::commands_from(&json!({"commands": [{"name": "fix-tests", "description": "Fix failing tests", "source": "prompt"}, {"name": "mcp", "sourceInfo": {"source": "builtin"}}]}));
+    assert!(c.iter().any(|c| c.name == "compact" && c.builtin) && c.iter().any(|c| c.name == "fix-tests" && !c.builtin) && c.iter().any(|c| c.name == "mcp" && c.builtin));
 }

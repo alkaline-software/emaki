@@ -177,6 +177,25 @@ pub fn antigravity_home() -> PathBuf {
     env_path("ANTIGRAVITY_CLI_HOME").unwrap_or_else(|| home().join(".gemini").join("antigravity-cli"))
 }
 
+/// Pi's own folder, `~/.pi/agent`, moved by the variable Pi itself reads.
+/// `auth.json` in it is the person's and is never opened.
+pub fn pi_agent_dir() -> PathBuf {
+    env_path("PI_CODING_AGENT_DIR").unwrap_or_else(|| home().join(".pi").join("agent"))
+}
+
+/// Where Pi keeps its sessions: where its variable or its settings
+/// (`sessionDir`) say, else in its own folder.
+pub fn pi_sessions() -> PathBuf {
+    if let Some(dir) = env_path("PI_CODING_AGENT_SESSION_DIR") {
+        return dir;
+    }
+    let home = pi_agent_dir();
+    let set = read_json(&home.join("settings.json")).and_then(|v| v.get("sessionDir").and_then(|d| d.as_str()).map(str::to_string)).filter(|d| !d.is_empty());
+    match set.map(|d| expand_tilde(&d)) {
+        Some(dir) if dir.is_absolute() => dir,
+        _ => home.join("sessions"),
+    }
+}
 
 pub fn config_file() -> PathBuf {
     root().join("config.json")

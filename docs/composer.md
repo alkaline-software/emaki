@@ -131,6 +131,8 @@ What the row answers is how much further the selected model goes, so for Codex i
 
 What was learned is kept in `state/limits.json` with its time; the row says "limits as of …" once stale and `--` until a source has reported. Tried and dropped: a hand-patched script outside the repository, whose patch was lost and the row froze.
 
+**Pi.** Its transcript has each reply's tokens, so the context is the last reply's input with its cache, and the window's size is the model's, as Pi's list says it (`ModelChoice::window`). It says nothing of a plan's limits, so the row has none.
+
 ## The suggested prompt
 
 What the empty composer says is drawn by the window over the textarea's first line (`render_composer_hint`), and the textarea has no placeholder of its own: a suggested prompt is in italics, so it reads as offered and not yet written, and a placeholder cannot be. Nothing says that → or Tab takes it, or that ⌘↩ sends.
@@ -149,7 +151,7 @@ After a turn Claude Code sets dim, untyped words in its input. The composer show
 
 ## Shell commands
 
-A message that starts with `!` is a command for the agent's shell, as Claude Code's prompt takes one: the mark wears the link's ink as it is typed, the send button the terminal's icon, and no spelling, grammar or capital is asked of it. It is typed into the session's own terminal (`Hub::type_message`), the one place it can run: a session behind the headless child goes on in its terminal, and one in a terminal of the person's, or another agent's, says where it can run instead. Until the transcript has it, it stands at the conversation's end as it will read, the command and "running…".
+A message that starts with `!` is a command for the agent's shell, as Claude Code's prompt takes one: the mark wears the link's ink as it is typed, the send button the terminal's icon, and no spelling, grammar or capital is asked of it. It is typed into the session's own terminal (`Hub::type_message`), the one place it can run: a session behind the headless child goes on in its terminal, and one in a terminal of the person's says where it can run instead. Every agent takes one, each in its own way (`docs/channels.md`, Every agent's CLI). Until the transcript has it, it stands at the conversation's end as it will read, the command and what its screen shows of the output, "running…" while there is none. The session is matched by its key there: one with nothing on disk has no id in its model.
 
 ## "@" files
 

@@ -44,6 +44,8 @@ markdown = "1.0.0"
 # The live-preview editor (`live/`): markdown read with every span's place in the text, a caret that steps by grapheme, and a code block's text as the highlighter takes it. Each at the version the lock already has.
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-segmentation = "1"
+# How many cells what an input method composes takes (`term_ime.rs`).
+unicode-width = "0.2"
 ropey = "2.0.0-beta.1"
 # Open-with and the person's name, without shelling out to macOS commands.
 opener = "0.7"

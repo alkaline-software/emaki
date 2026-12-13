@@ -3,7 +3,7 @@
 page, as line drawings a layer each: scripts/home-scroll.py <assets/icons/home>.
 
 The scroll itself (its two rolls, their axles, the sheet's two edges, the
-sun) is drawn by the window, which moves it (`workbench::home_scroll`).
+sun) is drawn by the window, which moves it (`workbench::handscroll`).
 What is here is what is painted on the sheet: a landscape longer than the
 sheet shows, in four layers by how far off each is, so the window can
 wind it past at four speeds. Lines only, in the manner of hairline's
@@ -11,7 +11,7 @@ figures (github.com/lucasmarkes/hairline): nothing is filled, there are
 no words, and what is far is dimmer, which the window does with each
 layer's color. Every layer is the same strip, STRIP wide and SHEET
 high, drawn from its left, and written SCALE times as large with its
-lines as thin, as the window draws the scroll (`home_scroll`'s `K`).
+lines as thin, as the window draws the scroll (`handscroll`'s `K`).
 """
 import re
 import sys

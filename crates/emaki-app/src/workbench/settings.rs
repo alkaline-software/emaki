@@ -489,7 +489,7 @@ impl Workbench {
             "settings-agents",
             div().on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(self.segmented(
                 "new-sessions-agent",
-                AgentId::ALL.iter().map(|a| (a.as_str(), String::new(), None)).collect(),
+                AgentId::all().iter().map(|a| (a.as_str(), String::new(), None)).collect(),
                 self.settings_agent.as_str(),
                 Rc::new(|this, key, _, cx| {
                     if let Some(agent) = AgentId::parse(key) {
@@ -1821,8 +1821,12 @@ impl Workbench {
         // The same lists the pills under the composer open, since both
         // are whatever the agent offers: each agent's own three.
         let (mode, model, effort) = if agent.wired() {
-            let picks = if agent == AgentId::Antigravity { [PickFor::AgyMode, PickFor::AgyModel, PickFor::AgyEffort] } else { [PickFor::CodexMode, PickFor::CodexModel, PickFor::CodexEffort] };
-            let ids = if agent == AgentId::Antigravity { ["agy-mode", "agy-model", "agy-effort"] } else { ["codex-mode", "codex-model", "codex-effort"] };
+            let (picks, ids) = match agent {
+                AgentId::Antigravity => ([PickFor::AgyMode, PickFor::AgyModel, PickFor::AgyEffort], ["agy-mode", "agy-model", "agy-effort"]),
+                // The first is not drawn: Pi has no modes.
+                AgentId::Pi(_) => ([PickFor::PiModel(agent), PickFor::PiModel(agent), PickFor::PiEffort(agent)], ["pi-mode", "pi-model", "pi-effort"]),
+                AgentId::Codex | AgentId::ClaudeCode => ([PickFor::CodexMode, PickFor::CodexModel, PickFor::CodexEffort], ["codex-mode", "codex-model", "codex-effort"]),
+            };
             let options = self.new_options(agent);
             let next = self.next_of(agent).clone();
             let model = if next[1].is_empty() { options.models.first().map(|m| m.key.clone()).unwrap_or_default() } else { next[1].clone() };
@@ -1844,7 +1848,11 @@ impl Workbench {
         // Whose they are; the agent is chosen at the right of the
         // section's name.
         let head = h_flex().gap(px(7.)).items_center().child(agent_icon(agent, px(13.), agent_color(agent, &theme))).child(agent.display_name()).into_any_element();
-        vec![group_with(Some(head), None, vec![line(t("Permission mode"), None, mode, &theme), line(t("Model"), None, model, &theme), line(t("Effort"), None, effort, &theme)], &theme)]
+        let mut lines = vec![line(t("Model"), None, model, &theme), line(t("Effort"), None, effort, &theme)];
+        if !matches!(agent, AgentId::Pi(_)) {
+            lines.insert(0, line(t("Permission mode"), None, mode, &theme));
+        }
+        vec![group_with(Some(head), None, lines, &theme)]
     }
 
     /// Terminal: how it looks, then how it acts, and whose design it is.
@@ -2142,7 +2150,7 @@ impl Workbench {
         let signing = self.remote_login.as_ref().is_some_and(|l| l.id == d.id);
         let agents_said = match probe.as_ref() {
             Some(p) => {
-                let all: Vec<Account> = AgentId::ALL.iter().copied().map(Account::Agent).chain([Account::GitHub]).collect();
+                let all: Vec<Account> = AgentId::all().into_iter().filter(|a| !matches!(a, AgentId::Pi(_))).map(Account::Agent).chain([Account::GitHub]).collect();
                 let has = |a: Account| match a {
                     Account::Agent(id) => p.has(id),
                     Account::GitHub => !p.gh.is_empty(),

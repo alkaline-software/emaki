@@ -922,6 +922,8 @@ impl Probe {
             crate::model::AgentId::ClaudeCode => !self.claude.is_empty(),
             crate::model::AgentId::Codex => !self.codex.is_empty(),
             crate::model::AgentId::Antigravity => !self.agy.is_empty(),
+            // Not looked for on another computer yet.
+            crate::model::AgentId::Pi(_) => false,
         }
     }
 
@@ -932,13 +934,14 @@ impl Probe {
             crate::model::AgentId::ClaudeCode => self.claude_signed_in,
             crate::model::AgentId::Codex => self.codex_signed_in,
             crate::model::AgentId::Antigravity => self.agy_signed_in,
+            crate::model::AgentId::Pi(_) => None,
         }
     }
 
     /// The accounts it can be signed in to from here: each agent it has,
     /// and GitHub where GitHub's tool is there.
     pub fn accounts(&self) -> Vec<Account> {
-        let mut out: Vec<Account> = crate::model::AgentId::ALL.iter().copied().filter(|a| self.has(*a)).map(Account::Agent).collect();
+        let mut out: Vec<Account> = crate::model::AgentId::all().into_iter().filter(|a| self.has(*a)).map(Account::Agent).collect();
         if !self.gh.is_empty() {
             out.push(Account::GitHub);
         }
@@ -1371,6 +1374,7 @@ impl Login {
             Account::Agent(crate::model::AgentId::ClaudeCode) => ("claude", vec!["auth".into(), "login".into()]),
             Account::Agent(crate::model::AgentId::Codex) => ("codex", vec!["login".into(), "--device-auth".into()]),
             Account::Agent(crate::model::AgentId::Antigravity) => return Err("the Antigravity CLI signs in on the remote's own screen".into()),
+            Account::Agent(crate::model::AgentId::Pi(_)) => return Err("Pi signs in on the remote's own screen".into()),
             // The code is not put on the remote's clipboard: it is shown
             // and copied here.
             Account::GitHub => ("gh", ["auth", "login", "--hostname", "github.com", "--git-protocol", "https", "--web", "--clipboard=false", "--skip-ssh-key", "--insecure-storage"].map(String::from).to_vec()),

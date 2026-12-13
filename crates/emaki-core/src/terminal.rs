@@ -32,6 +32,7 @@ pub fn resume_argv(agent: AgentId, session_id: &str) -> Vec<String> {
         }
         AgentId::Codex => vec!["codex".into(), "resume".into(), session_id.into()],
         AgentId::Antigravity => vec!["agy".into(), "--conversation".into(), session_id.into()],
+        AgentId::Pi(_) => crate::cli::argv(agent, session_id, true, "", "", ""),
     }
 }
 

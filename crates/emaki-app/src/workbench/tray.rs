@@ -615,7 +615,7 @@ impl Workbench {
                                     this.notice = Some(Notice::said(t("type your answer in the box and send it")));
                                     cx.notify();
                                 } else {
-                                    this.dialog_send(vec![DialogStep { keys: n.to_string(), until: None }], cx);
+                                    this.dialog_send(vec![DialogStep { keys: this.choice_keys(n), until: None }], cx);
                                 }
                             }))
                         })

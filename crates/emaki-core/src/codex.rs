@@ -163,7 +163,7 @@ pub fn options_from(models: &Value, profiles: &Value, collab: &Value) -> Options
         if key.is_empty() {
             continue;
         }
-        out.models.push(ModelChoice { label: str_of(m, "displayName").into(), detail: str_of(m, "description").into(), resolved: str_of(m, "model").into(), efforts, key });
+        out.models.push(ModelChoice { label: str_of(m, "displayName").into(), detail: str_of(m, "description").into(), resolved: str_of(m, "model").into(), efforts, key, ..Default::default() });
     }
     out
 }
