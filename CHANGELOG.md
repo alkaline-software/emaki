@@ -7,7 +7,7 @@ Each release has a section here, and `release.yml` puts that section on the GitH
 1. **Pi**: Pi joins as the fourth agent, with its sessions kept, searched and continued from the window, and works with a ChatGPT plan, an API key from most providers, or a model on your computer.
 2. **Your own agents**: Say what an agent should do and how you can tell it is done, pick who builds it, and Emaki starts a session that makes a Pi agent of your own, with a check that runs before it finishes.
 3. **Agents page**: The popular agents, your Pi family and GitHub each have a part of their own, with cards that go sideways.
-4. **Codex updates itself**: A newer Codex is brought in without asking where nothing running is disturbed; otherwise the Update button is there.
+4. **Codex updates itself**: On a Mac and Linux, a newer Codex is brought in without asking where nothing running is disturbed; on Windows, the Agents page has the command to run.
 5. **Shell commands**: A message that starts with `!` runs as a shell command in every agent, and its output shows in the conversation.
 6. **Chinese and Japanese**: Option with the arrows and a double click go word by word, input methods work in both terminals, and English words among Chinese are spell-checked by themselves.
 7. **Emaki beside your work**: Other Alkaline Software apps can show a folder's sessions as a panel in their own window, once they have a place for it.
