@@ -13,7 +13,7 @@ Emaki works with Claude Code, Codex, Google's Antigravity CLI and [Pi](https://p
 ## Get Started
 
 1. [Download Emaki](https://github.com/alkaline-software/emaki/releases/latest) for your system.
-2. Install [Claude Code](https://docs.claude.com/en/docs/claude-code), [Codex](https://developers.openai.com/codex/cli) the [Antigravity CLI](https://antigravity.google/docs/cli) or [Pi](https://pi.dev/docs/latest). The Agents page (⌘E) walks you through it.
+2. Install [Claude Code](https://docs.claude.com/en/docs/claude-code), [Codex](https://developers.openai.com/codex/cli), the [Antigravity CLI](https://antigravity.google/docs/cli) or [Pi](https://pi.dev/docs/latest). The Agents page (⌘E) walks you through it.
 3. Optionally, install [Git](https://git-scm.com/downloads) and the [GitHub CLI](https://cli.github.com) to commit, branch and push from Emaki.
 
 The [docs](https://emaki.lol/docs/) cover each part of the window, the settings and the keys.
