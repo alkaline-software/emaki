@@ -23,7 +23,7 @@ About `crates/emaki-app/src/workbench.rs` and `workbench/tray.rs` (the tray over
 - A bare ↩ never answers a question, and "Allow all" skips questions.
 - A session with a name has a rule under the dialog carrying that name, the last line on the screen. `dialog_on_screen` leaves it out: taken for the dialog's own last rule, only "Chat about this" was read, no question was seen, and the raw terminal card came up in place of the question card.
 - A click on "Type something" on the terminal card goes there and does not press Return (`pty::hits`): Return on the empty field ended the question unanswered.
-- A background command with no end counts as running only while a process that registered before it began is behind the session (`Workbench::shells_running`, `Peer::started_at`): one whose Claude Code went away gets no end row.
+- A background command with no end counts as running only while a process that registered before it began is behind the session (`model::runs_still`, `Peer::started_at`): one whose Claude Code went away gets no end row. The sidebar's dot, the turning mark, the display kept on and the toggles all ask `runs_still`, so they agree on what runs.
 - Nothing here stops a background command. That is the agent's or the terminal's to do.
 - No card is held over the composer. A card there took the conversation's room for as long as it was up: with a long question in a low window a few lines of the conversation were left, and nothing the reader did gave them more. What answers a card stands in the tray, a line and not a card (The tray).
 - A scroller drawn inside the conversation's list is named and kept by the list's own drawing (`list_draw`, `in_list`), never by the window's frames. The list is a view the window keeps: a frame from the cache draws none of its scrollers, and kept by the window's frames a card's scroller was forgotten at the second such frame and made anew at its top. That is what took the reader back up a card a second or two after they had scrolled it, and only while something else (a countdown on the card, a dot, the turning mark) was drawing frames.
@@ -191,7 +191,7 @@ A `Monitor` (2.1.316) watches with a script of its own and reports each line it 
 
 - Start: a `Monitor` result whose sidecar names `taskId` and `timeoutMs`, and `persistent` for one that runs for the session.
 - A report is a `<task-notification>` with no `<status>`, its words in `<event>`, kept in `Shell::events`. It ends nothing: taken as an end, a monitor was gone at its first report.
-- End: the notification that says a status (`completed`, "stream ended"), or its time running out, which leaves no row (`shells_running`, `Shell::timeout_ms`).
+- End: the notification that says a status (`completed`, "stream ended"), or its time running out (`Shell::timeout_ms`). Claude Code's notice of that is an event like any other ("Monitor expired after 5m…", no status), so the time decides it (`model::runs_still`). The dot once read the rows alone, and a session whose monitor had expired turned, blue, with the display kept on, for hours after its turn.
 
 It has a toggle of its own (`TaskKind::Monitors`), and its card has the script and what it has reported. The output file is named only by the notification that ends it, and the reports are its contents.
 

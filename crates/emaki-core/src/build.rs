@@ -439,12 +439,12 @@ pub struct TurnState {
     pub since: String,
     pub turn_started: String,
     pub tool: String,
-    /// When each command or subagent the agent left running in the
-    /// background began, of those the rows read have not seen end. One
+    /// Each command, monitor or subagent the agent left running in the
+    /// background whose end the rows read have not seen. One
     /// is running only while the agent that started it is: whoever reads
     /// this holds it against when that agent started.
     #[serde(default)]
-    pub background: Vec<String>,
+    pub background: Vec<Running>,
 }
 
 impl TurnState {
@@ -652,10 +652,10 @@ pub fn turn_state(rows: &[Value], cwd: &str) -> TurnState {
     state
 }
 
-/// When each command, monitor or agent still running in the background
-/// was started, from rows that hold its start and whatever ended it.
-pub fn background_started(rows: &[&Value]) -> Vec<String> {
-    shells_of(rows).into_iter().filter(|sh| sh.ended.is_empty()).map(|sh| sh.started).collect()
+/// Each command, monitor or agent left running in the background whose end
+/// is not in the rows, which hold its start and whatever ended it.
+pub fn background_started(rows: &[&Value]) -> Vec<Running> {
+    shells_of(rows).into_iter().filter(|sh| sh.ended.is_empty()).map(|sh| Running { started: sh.started, timeout_ms: sh.timeout_ms }).collect()
 }
 
 fn request_id(row: &Value) -> String {

@@ -656,6 +656,35 @@ pub struct Shell {
     pub summary: String,
 }
 
+impl Shell {
+    /// Whether it runs still at `now`: see `runs_still`.
+    pub fn runs_at(&self, agent_started: f64, now: f64) -> bool {
+        runs_still(&self.started, self.timeout_ms, agent_started, now)
+    }
+}
+
+/// Something left running in the background whose end the rows have not seen, as a session's state holds it: when it began, and how long a monitor was given (none for a command, a subagent, or a monitor that runs for the session).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct Running {
+    pub started: String,
+    #[serde(default)]
+    pub timeout_ms: u64,
+}
+
+impl Running {
+    /// Whether it runs still at `now`: see `runs_still`.
+    pub fn runs_at(&self, agent_started: f64, now: f64) -> bool {
+        runs_still(&self.started, self.timeout_ms, agent_started, now)
+    }
+}
+
+/// Whether something left running in the background, its end not in the rows, runs still at `now` (Unix seconds). It dies with the agent that started it and no row says so, so it must have begun since the agent now behind the session started (`agent_started`, 0 when none is known). A monitor's time runs out with no status to say so (Claude Code's notice of it is an event like any other), so one past its time is over. The sidebar's dot, the toggles and the lists all ask this, so they agree.
+pub fn runs_still(started: &str, timeout_ms: u64, agent_started: f64, now: f64) -> bool {
+    let began = chrono::DateTime::parse_from_rfc3339(started).map(|t| t.timestamp_millis() as f64 / 1000.).unwrap_or(0.);
+    let over = timeout_ms > 0 && began + timeout_ms as f64 / 1000. < now;
+    !over && (agent_started <= 0. || began + 1. >= agent_started)
+}
+
 /// A page published as a claude.ai artifact: where it is, its title and
 /// icon's word, and when it was last published.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

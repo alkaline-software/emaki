@@ -257,7 +257,7 @@ pub fn delete_session(r: &SessionRef, trash: impl Fn(&Path) -> Result<(), String
 pub fn turn_state_from_session(s: &Session) -> TurnState {
     // What it set running in the background and is still running, which
     // keeps the session at work between turns as Claude Code's does.
-    let background = s.shells.iter().filter(|sh| sh.ended.is_empty()).map(|sh| sh.started.clone()).collect();
+    let background = s.shells.iter().filter(|sh| sh.ended.is_empty()).map(|sh| crate::model::Running { started: sh.started.clone(), timeout_ms: sh.timeout_ms }).collect();
     TurnState { background, ..turn_of(s) }
 }
 

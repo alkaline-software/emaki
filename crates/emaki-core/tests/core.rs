@@ -2674,10 +2674,35 @@ fn turn_state_lists_background_work_until_it_ends() {
         "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Watching the run."}]}});
     let mut rows = vec![call, start, reply];
     let state = emaki_core::build::turn_state(&rows, "");
-    assert_eq!(state.background, vec!["2026-10-06T03:37:44.000Z".to_string()]);
+    assert_eq!(state.background, vec![emaki_core::model::Running { started: "2026-10-06T03:37:44.000Z".into(), timeout_ms: 0 }]);
     rows.push(json!({"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-10-06T03:50:00.000Z", "sessionId": "s1",
         "content": "<task-notification>\n<task-id>bg1</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>"}));
     assert!(emaki_core::build::turn_state(&rows, "").background.is_empty());
+}
+
+/// A monitor whose time ran out leaves only a notice like any of its events, with no status, so the rows never end it. Its time does: past it, the sidebar's dot and the toggles take it as over, as they did not, and a session whose turn was long over turned and kept the display on until the next.
+#[test]
+fn a_monitor_past_its_time_is_not_running() {
+    let call = json!({"type": "assistant", "uuid": "a1", "timestamp": "2026-12-15T00:57:58.000Z", "sessionId": "s1",
+        "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t1", "name": "Monitor", "input": {"command": "until done; do sleep 2; done", "description": "the comparison finishing", "timeout_ms": 300000}}]}});
+    let start = json!({"type": "user", "uuid": "u1", "timestamp": "2026-12-15T00:57:58.913Z", "sessionId": "s1",
+        "toolUseResult": {"taskId": "bm1", "timeoutMs": 300000, "persistent": false},
+        "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "Monitor started"}]}});
+    let expired = json!({"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-12-15T01:02:58.915Z", "sessionId": "s1",
+        "content": "<task-notification>\n<task-id>bm1</task-id>\n<summary>Monitor event: \"the comparison finishing\"</summary>\n<event>[Monitor expired after 5m with no events delivered. Re-arm it if you still need the watch.]</event>\n</task-notification>"});
+    let reply = json!({"type": "assistant", "uuid": "a2", "timestamp": "2026-12-15T01:48:27.075Z", "sessionId": "s1",
+        "message": {"role": "assistant", "stop_reason": "end_turn", "content": [{"type": "text", "text": "Done."}]}});
+    let state = emaki_core::build::turn_state(&[call, start, expired, reply], "");
+    assert_eq!(state.background, vec![emaki_core::model::Running { started: "2026-12-15T00:57:58.913Z".into(), timeout_ms: 300000 }]);
+    let at = |ts: &str| emaki_core::build::parse_ts(ts).unwrap().timestamp_millis() as f64 / 1000.;
+    let agent = at("2026-12-14T12:34:42Z");
+    assert!(state.background[0].runs_at(agent, at("2026-12-15T01:00:00Z")), "within its time");
+    assert!(!state.background[0].runs_at(agent, at("2026-12-15T07:37:00Z")), "past its time");
+    // A command has no time of its own: it runs while the agent that started it does, and not one started before that agent.
+    let command = emaki_core::model::Running { started: "2026-12-15T00:57:58.913Z".into(), timeout_ms: 0 };
+    assert!(command.runs_at(agent, at("2026-12-15T07:37:00Z")));
+    assert!(!command.runs_at(at("2026-12-15T02:00:00Z"), at("2026-12-15T07:37:00Z")));
+    assert!(command.runs_at(0., at("2026-12-15T07:37:00Z")), "no agent known");
 }
 
 /// The index reads what runs in the background over the whole file: a
@@ -2698,7 +2723,7 @@ fn the_index_keeps_background_work_started_before_its_tail() {
         text.push_str(&format!("{row}\n"));
     }
     std::fs::write(&path, &text).unwrap();
-    assert_eq!(emaki_core::transcript::peek(&path).state.background, vec!["2026-10-06T03:37:44.000Z".to_string()]);
+    assert_eq!(emaki_core::transcript::peek(&path).state.background, vec![emaki_core::model::Running { started: "2026-10-06T03:37:44.000Z".into(), timeout_ms: 0 }]);
     let end = json!({"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-10-06T03:50:00.000Z", "sessionId": "s1",
         "content": "<task-notification>\n<task-id>bg1</task-id>\n<status>completed</status>\n<summary>done</summary>\n</task-notification>"});
     text.push_str(&format!("{end}\n"));

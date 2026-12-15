@@ -6126,14 +6126,14 @@ impl Workbench {
     }
 
     /// Whether something the agent left running in the background is
-    /// running still: begun since the agent now behind the session
-    /// started, as `shells_running` has it for the open session.
+    /// running still (`model::runs_still`), as `shells_running` has it
+    /// for the open session.
     fn background_running(&self, r: &SessionRef) -> bool {
         if r.state.background.is_empty() {
             return false;
         }
         let Some(peer) = self.hub.peer_for(&r.session_id) else { return false };
-        r.state.background.iter().any(|ts| peer.started_at <= 0. || emaki_core::build::parse_ts(ts).map(|t| t.timestamp() as f64).unwrap_or(0.) + 1. >= peer.started_at)
+        r.state.background.iter().any(|b| b.runs_at(peer.started_at, self.now))
     }
 
     fn set_check_updates(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -18734,14 +18734,7 @@ impl Workbench {
             return open;
         }
         let Some(peer) = self.hub.peer_for(&r.session_id) else { return Vec::new() };
-        open.into_iter()
-            .filter(|sh| {
-                let began = emaki_core::build::parse_ts(&sh.started).map(|t| t.timestamp() as f64).unwrap_or(0.);
-                // A monitor's time runs out with no row to say so.
-                let over = sh.timeout_ms > 0 && began + sh.timeout_ms as f64 / 1000. < self.now;
-                !over && (peer.started_at <= 0. || began + 1. >= peer.started_at)
-            })
-            .collect()
+        open.into_iter().filter(|sh| sh.runs_at(peer.started_at, self.now)).collect()
     }
 
     /// The end of each running command's output, read again on the
