@@ -402,6 +402,10 @@ pub(crate) struct Editor {
     /// a press was in the window.
     reach: Option<(usize, f32, f32, f32, Option<Point<Pixels>>)>,
     want_scroll: bool,
+    /// The part of the window the element showed in when last painted,
+    /// where a caret out of it is scrolled to, and the scroller's offset
+    /// then, which `origin` is of.
+    view: Option<(Bounds<Pixels>, Pixels)>,
     /// The column ↑ and ↓ keep to, in pixels from the words' left.
     preferred_x: Option<f32>,
     /// Where the element was last painted, for an input method's windows,
@@ -628,6 +632,7 @@ impl Editor {
             pressed_link: None,
             reach: None,
             want_scroll: false,
+            view: None,
             preferred_x: None,
             origin: Point::default(),
             painted: false,
@@ -2604,29 +2609,37 @@ impl Editor {
     /// Whether the scroller was moved.
     fn scroll_to_caret(&mut self, bounds: Bounds<Pixels>, window: &Window) -> bool {
         self.want_scroll = false;
-        let Some((y, h)) = self.caret_at(self.sel.head).map(|at| (at.y, at.h)) else { return false };
-        let view = window.content_mask().bounds;
-        let caret_top = f32::from(bounds.top()) + y;
+        let dy = self.caret_shift(bounds.top(), window.content_mask().bounds, self.scroll.offset().y);
+        if dy.abs() > 0.5 {
+            let offset = self.scroll.offset();
+            self.scroll.set_offset(point(offset.x, offset.y + px(dy)));
+            return true;
+        }
+        false
+    }
+
+    /// How far the scroller moves to bring the caret into a view, with
+    /// the editor's top at `top` while the scroller is at `offset`: none
+    /// when it is in sight.
+    fn caret_shift(&self, top: Pixels, view: Bounds<Pixels>, offset: Pixels) -> f32 {
+        let Some((y, h)) = self.caret_at(self.sel.head).map(|at| (at.y, at.h)) else { return 0. };
+        let caret_top = f32::from(top) + y;
         let caret_bottom = caret_top + h;
         let (vt, vb) = (f32::from(view.top()), f32::from(view.bottom()));
         // No more margin than leaves the caret's line room between the two.
         let margin = self.scroll_margin.min(((vb - vt - h) / 2.).max(0.));
-        let offset = self.scroll.offset();
         let mut dy = 0.;
         if caret_top < vt + margin {
             dy = vt + margin - caret_top;
         } else if caret_bottom > vb - margin {
             dy = (vb - margin) - caret_bottom;
         }
-        if dy.abs() > 0.5 {
-            let max = f32::from(self.scroll.max_offset().y);
-            let y = (f32::from(offset.y) + dy).clamp(-max.max(0.), 0.);
-            if (y - f32::from(offset.y)).abs() > 0.5 {
-                self.scroll.set_offset(point(offset.x, px(y)));
-                return true;
-            }
+        if dy.abs() <= 0.5 {
+            return 0.;
         }
-        false
+        let (offset, max) = (f32::from(offset), f32::from(self.scroll.max_offset().y));
+        let y = (offset + dy).clamp(-max.max(0.), 0.);
+        if (y - offset).abs() > 0.5 { y - offset } else { 0. }
     }
 }
 
@@ -2718,7 +2731,13 @@ impl EntityInputHandler for Editor {
 
     fn bounds_for_range(&mut self, range_utf16: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         let at = self.caret_at(self.doc.pos_of_utf16(range_utf16.start))?;
-        Some(Bounds::new(point(self.origin.x + px(at.x), self.origin.y + px(at.y)), size(px(2.), px(at.h))))
+        // A caret scrolled out of sight is brought back at the next frame,
+        // after AppKit has asked: the candidates stand where it will be,
+        // reckoned from the frame `origin` is of, since a scroll asked for
+        // since has not moved it yet. Asked where it is, a place off the
+        // screen, the system put them in the screen's corner.
+        let dy = self.view.map(|(view, offset)| self.caret_shift(self.origin.y, view, offset)).unwrap_or(0.);
+        Some(Bounds::new(point(self.origin.x + px(at.x), self.origin.y + px(at.y + dy)), size(px(2.), px(at.h))))
     }
 
     fn character_index_for_point(&mut self, point: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
@@ -3160,6 +3179,7 @@ impl Element for EditorElement {
         let near = window.insert_hitbox(Bounds::new(point(bounds.origin.x - reach.left, bounds.origin.y - reach.top), size(bounds.size.width + reach.left + reach.right, bounds.size.height + reach.top + reach.bottom)), HitboxBehavior::Normal);
         let moved = self.editor.update(cx, |e, _| {
             e.origin = bounds.origin;
+            e.view = Some((window.content_mask().bounds, e.scroll.offset().y));
             e.painted = true;
             let reached = e.take_reach(bounds);
             // The table first: it moves the caret the page then goes to.

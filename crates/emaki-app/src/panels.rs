@@ -1225,6 +1225,21 @@ impl PdfDoc {
     /// The glyph at a point of a page, or the nearest on that page: the
     /// nearest line first, then the nearest along it.
     fn glyph_at(&self, page: usize, x: f32, y: f32) -> Option<usize> {
+        self.glyph_near(page, x, y).map(|(ix, _)| ix)
+    }
+
+    /// The glyph a point of a page is on: a letter of a word, not the
+    /// room between words or lines.
+    fn glyph_on(&self, page: usize, x: f32, y: f32) -> Option<usize> {
+        self.pages.get(page)?.glyphs.clone().find(|&ix| {
+            let g = &self.glyphs[ix];
+            !g.text.trim().is_empty() && x >= g.x0 && x <= g.x1 && y >= g.base - g.em * 0.85 && y <= g.base + g.em * 0.3
+        })
+    }
+
+    /// The nearest glyph to a point of a page, and how far it is (0 when
+    /// the point is on it).
+    fn glyph_near(&self, page: usize, x: f32, y: f32) -> Option<(usize, f32)> {
         let range = self.pages.get(page)?.glyphs.clone();
         let mut best: Option<(f32, usize)> = None;
         for ix in range {
@@ -1237,7 +1252,7 @@ impl PdfDoc {
                 best = Some((far, ix));
             }
         }
-        best.map(|(_, ix)| ix)
+        best.map(|(far, ix)| (ix, far))
     }
 
     /// The word a glyph is in, and the line it is on.
@@ -4175,13 +4190,20 @@ impl Workbench {
 
     /// The glyph under a point of the window, on whichever page it is.
     fn pdf_glyph_at(&self, at: Point<Pixels>) -> Option<usize> {
+        self.pdf_glyph(at, false)
+    }
+
+    /// The glyph under a point of the window, the nearest one, or with
+    /// `on` only one the point is on.
+    fn pdf_glyph(&self, at: Point<Pixels>, on: bool) -> Option<usize> {
         let doc = self.pdf_doc()?;
         let bounds = self.pdf_bounds.borrow();
         // The page under the point, or the nearest above or below it.
         let (page, b) = bounds.iter().enumerate().min_by_key(|(_, b)| if at.y < b.top() { f32::from(b.top() - at.y) as i64 } else if at.y > b.bottom() { f32::from(at.y - b.bottom()) as i64 } else { 0 })?;
         let unit = doc.pages.get(page)?.unit;
         let scale = unit.0 / f32::from(b.size.width).max(1.);
-        doc.glyph_at(page, f32::from(at.x - b.left()) * scale, f32::from(at.y - b.top()) * scale)
+        let (x, y) = (f32::from(at.x - b.left()) * scale, f32::from(at.y - b.top()) * scale);
+        if on { doc.glyph_on(page, x, y) } else { doc.glyph_at(page, x, y) }
     }
 
     /// The left button went down on a page: a selection begins there,
@@ -4216,15 +4238,27 @@ impl Workbench {
         }
     }
 
-    /// A right click on a page: Copy for what is selected, Select All,
-    /// and what can be done with the file.
+    /// A right click on a page: Copy for what is selected, and Select
+    /// All. A right click on a word selects it first, as a double click
+    /// does and as words as they read are, so the menu has something to
+    /// copy; inside a selection, or off the words, it changes nothing.
     fn pdf_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.file_focus, cx);
+        let Some(doc) = self.pdf_doc() else { return };
+        if let Some(on) = self.pdf_glyph(at, true) {
+            if !self.pdf_sel.is_some_and(|(from, to)| from <= on && on <= to) {
+                (self.pdf_sel, self.pdf_drag) = (Some(doc.word(on)), None);
+                cx.notify();
+            }
+        }
         let mut items: Vec<(&'static str, MenuDo)> = Vec::new();
         if self.pdf_sel.is_some() {
             items.push((t("Copy"), MenuDo::Pdf(PdfDo::Copy)));
         }
-        items.push((t("Select All"), MenuDo::Pdf(PdfDo::SelectAll)));
+        // A slide's words are not kept: there is nothing to select.
+        if !doc.glyphs.is_empty() {
+            items.push((t("Select All"), MenuDo::Pdf(PdfDo::SelectAll)));
+        }
         self.file_pane_menu(items, at, cx);
     }
 
