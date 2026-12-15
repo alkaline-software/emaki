@@ -2,6 +2,13 @@
 
 Each release has a section here, and `release.yml` puts that section on the GitHub Release as its notes. Write it for the person installing the app, as a numbered list: a topic in bold, then one sentence on what changed for them, with small fixes gathered under **Fixes**. Ten items at most. The reasoning belongs in AGENTS.md and `docs/`.
 
+## v0.8.1
+
+1. **Emaki in two windows**: A session open in both the installed Emaki and another copy stays with the one running its turn, and moves to the other once that turn is over and you send something there.
+2. **Chinese and Japanese**: An input method's candidates stand by the caret when you type at the end of a draft scrolled out of sight.
+3. **PDFs**: A right click on a word selects it, so Copy is in the menu.
+4. **Fixes**: A session no longer shows as working after a monitor runs out of time, the fields on the new agent page are clear in the dark appearance and plainer in the light one, and the attach button shows in the dark composer.
+
 ## v0.8.0
 
 1. **Pi**: Pi joins as the fourth agent, with its sessions kept, searched and continued from the window, and works with a ChatGPT plan, an API key from most providers, or a model on your computer.
