@@ -731,11 +731,7 @@ impl Workbench {
     /// every own input has.
     fn text_field(&self, id: &'static str, input: &Entity<InputState>, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
-        let edge = theme.foreground.opacity(if theme.mode.is_dark() { 0.16 } else { 0.14 });
-        let ring = theme.primary;
-        div()
-            .id(id)
-            .track_focus(&input.read(cx).focus_handle(cx))
+        typed_look(div().id(id).track_focus(&input.read(cx).focus_handle(cx)), &theme)
             .role(Role::TextInput)
             .aria_label(t(label))
             .w(CONTROL_W)
@@ -743,14 +739,7 @@ impl Workbench {
             .px(px(9.))
             .flex()
             .items_center()
-            .rounded(px(8.))
-            .border_1()
-            .border_color(edge)
-            .bg(theme.background)
-            .cursor_text()
             .text_size(px(12.5))
-            .hover(move |s| s.border_color(theme.foreground.opacity(0.28)))
-            .focus(move |s| s.border_color(ring).shadow(vec![gpui::BoxShadow { color: ring.opacity(0.22), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }]))
             .child(Input::new(input).appearance(false).bordered(false).px_0().on_secondary_click(self.input_menu(input, false, cx)))
     }
 
@@ -3843,4 +3832,21 @@ fn account_color(account: Account, theme: &gpui_component::Theme) -> Hsla {
         Account::Agent(a) => agent_color(a, theme),
         Account::GitHub => emaki_core::agents::by_id("github").map(|a| crate::agents_page::agent_ink(a, theme)).unwrap_or(theme.foreground),
     }
+}
+
+/// How a field words are typed in looks, wherever it is (`text_field`, the
+/// fields of a Pi agent's page): on the page's own ground with an edge,
+/// rounded, the edge darker under the pointer, and the accent's with a soft
+/// ring of it while the field has the keyboard. The element is the one that
+/// tracks the field's focus.
+pub(crate) fn typed_look(d: Stateful<Div>, theme: &gpui_component::Theme) -> Stateful<Div> {
+    let edge = theme.foreground.opacity(if theme.mode.is_dark() { 0.16 } else { 0.14 });
+    let (ring, hover) = (theme.primary, theme.foreground.opacity(0.28));
+    d.rounded(px(8.))
+        .border_1()
+        .border_color(edge)
+        .bg(theme.background)
+        .cursor_text()
+        .hover(move |s| s.border_color(hover))
+        .focus(move |s| s.border_color(ring).shadow(vec![gpui::BoxShadow { color: ring.opacity(0.22), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }]))
 }

@@ -47,6 +47,7 @@ use gpui_component::checkbox::Checkbox;
 mod folder_home;
 mod picker;
 mod settings;
+pub(crate) use settings::typed_look;
 mod tray;
 pub use settings::SETTINGS_CONTEXT;
 pub(crate) use settings::{passing, Said, NOTE_FADE};
@@ -10633,6 +10634,13 @@ impl Workbench {
             return;
         }
         // Each agent's own CLI, resumed on the session (`cli::argv`).
+        // Not over another Emaki's: taking a session from that window
+        // ends its Claude Code, which a guess must not do, and two
+        // windows each starting one ahead would take it back and forth.
+        // A message sent, a pill, the terminal's Start take it.
+        if self.hub.elsewhere_for(&r.session_id).is_some() {
+            return;
+        }
         if self.reply_via_for(&r).0 == "spawn" && (r.agent != AgentId::ClaudeCode || self.hub.hidden_terminals()) {
             let _ = self.hub.start_terminal(r.agent, &r.session_id, r.folder(), true, "", "", "");
         }
@@ -11646,7 +11654,16 @@ impl Workbench {
         // left alone, the session is taken up on a hidden one like any
         // session with no process (`spawn` below), and nothing is sent,
         // typed or ended in theirs.
-        if self.hub.peer_for(&r.session_id).is_some_and(|p| !(self.hub.hidden_terminals() && p.status == "idle")) {
+        // Another Emaki's hidden terminal is no terminal of the person's:
+        // its turn is that window's, and words sent into it arrive as
+        // another session's, which an agent does not take as the
+        // person's (no approval, no go-ahead). Between turns the session
+        // is taken up here (`Hub::elsewhere_for`).
+        let elsewhere = self.hub.elsewhere_for(&r.session_id);
+        if elsewhere.is_some_and(|(_, idle)| !idle) {
+            return ("", tf("{agent} is mid-turn in another Emaki window; this works here once the turn is over", &[("agent", &r.agent.display_name())]));
+        }
+        if elsewhere.is_none() && self.hub.peer_for(&r.session_id).is_some_and(|p| !(self.hub.hidden_terminals() && p.status == "idle")) {
             return ("inbox", String::new());
         }
         if r.archived {
@@ -16239,7 +16256,9 @@ impl Workbench {
                 continue;
             }
             let between_turns = matches!(self.card_for(&r).column, Column::YourTurn | Column::Done);
-            if r.agent != AgentId::ClaudeCode || !between_turns || self.reply_via_for(&r).0 == "inbox" || self.terminal_check(&r).is_err() {
+            // Another Emaki's session is that window's to rename: the
+            // name waits until it is taken up here (`warm_now`).
+            if r.agent != AgentId::ClaudeCode || !between_turns || self.reply_via_for(&r).0 == "inbox" || self.hub.elsewhere_for(&r.session_id).is_some() || self.terminal_check(&r).is_err() {
                 continue;
             }
             if self.drivers.remove(&r.session_id).is_some() {
@@ -21141,7 +21160,10 @@ impl Workbench {
                             .items_center()
                             .justify_center()
                             .border_1()
-                            .border_color(theme.border)
+                            // The theme's line is a shade from the dark
+                            // composer's own ground: there the ring read
+                            // as no ring. The edge a typed field has.
+                            .border_color(if theme.mode.is_dark() { theme.foreground.opacity(0.16) } else { theme.border })
                             .text_color(theme.muted_foreground)
                             .cursor_pointer()
                             .hover(|s| s.bg(theme.muted).text_color(theme.foreground))

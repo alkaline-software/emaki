@@ -168,28 +168,63 @@ pub fn adrift(pid: i32) -> bool {
 }
 
 /// Which of these processes are adrift, asked of the system once for all
-/// of them: one `ps` a process, on the window's thread, held it a moment
-/// for each Claude Code running in a terminal of the person's.
-#[cfg(unix)]
+/// of them.
 pub fn adrift_of(pids: &[i32]) -> HashSet<i32> {
+    parents_of(pids).into_iter().filter(|(_, p)| *p == Parent::Adrift).map(|(pid, _)| pid).collect()
+}
+
+/// What started a Claude Code that is not this Emaki's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Parent {
+    /// A terminal of the person's, or anything else.
+    Terminal,
+    /// Nothing any more (`adrift`).
+    Adrift,
+    /// Another Emaki: a hidden terminal of a second copy, the installed
+    /// app beside a build, with its own window on the session.
+    Emaki,
+}
+
+/// What started each of these processes, asked of the system once for
+/// all of them: one `ps` a process, on the window's thread, held it a
+/// moment for each Claude Code running in a terminal of the person's. A
+/// parent is another Emaki when its executable is named as Emaki's is and
+/// it is not this one.
+#[cfg(unix)]
+pub fn parents_of(pids: &[i32]) -> HashMap<i32, Parent> {
     if pids.is_empty() {
-        return HashSet::new();
+        return HashMap::new();
     }
-    let list = pids.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
-    let Ok(out) = crate::process::command("ps").args(["-o", "pid=,ppid=", "-p", &list]).output() else { return HashSet::new() };
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .filter_map(|l| {
-            let mut it = l.split_whitespace();
-            let (pid, ppid) = (it.next()?.parse::<i32>().ok()?, it.next()?);
-            (ppid == "1").then_some(pid)
-        })
+    let ps = |what: &str, list: &[i32]| -> Vec<(i32, String)> {
+        let list = list.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
+        let Ok(out) = crate::process::command("ps").args(["-o", what, "-p", &list]).output() else { return Vec::new() };
+        String::from_utf8_lossy(&out.stdout)
+            .lines()
+            .filter_map(|l| {
+                let l = l.trim_start();
+                let (pid, rest) = l.split_once(char::is_whitespace)?;
+                Some((pid.parse::<i32>().ok()?, rest.trim().to_string()))
+            })
+            .collect()
+    };
+    let parent: Vec<(i32, i32)> = ps("pid=,ppid=", pids).into_iter().filter_map(|(pid, ppid)| Some((pid, ppid.parse::<i32>().ok()?))).collect();
+    let me = std::process::id() as i32;
+    let up: Vec<i32> = parent.iter().map(|&(_, ppid)| ppid).filter(|&p| p != 1 && p != me).collect();
+    let emaki: HashSet<i32> = ps("pid=,comm=", &up).into_iter().filter(|(_, comm)| is_emaki(comm)).map(|(pid, _)| pid).collect();
+    parent
+        .into_iter()
+        .map(|(pid, ppid)| (pid, if ppid == 1 { Parent::Adrift } else if emaki.contains(&ppid) { Parent::Emaki } else { Parent::Terminal }))
         .collect()
 }
 
 #[cfg(not(unix))]
-pub fn adrift_of(_pids: &[i32]) -> HashSet<i32> {
-    HashSet::new()
+pub fn parents_of(_pids: &[i32]) -> HashMap<i32, Parent> {
+    HashMap::new()
+}
+
+/// Whether an executable's path is Emaki's: the app's, a build's.
+pub fn is_emaki(path: &str) -> bool {
+    std::path::Path::new(path).file_name().is_some_and(|n| n == "Emaki" || n == "Emaki.exe")
 }
 
 /// End a process left adrift, and wait until it is gone: asked first,

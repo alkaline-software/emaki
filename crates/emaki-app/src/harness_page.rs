@@ -419,7 +419,6 @@ impl Workbench {
             .child(self.tile_of(px(56.), agent_icon(AgentId::Pi(Harness::PI), px(28.), ink), cx))
             .child(div().flex_1().min_w_0().truncate().text_size(px(30.)).faced(display, cx).child(title));
 
-        let well = if dark { theme.sidebar } else { theme.muted };
         let field = |id: &'static str, label: &'static str, hint: String, mono: bool, note: Option<AnyElement>, input: &Entity<InputState>, cx: &mut Context<Self>| {
             let empty = input.read(cx).value().is_empty();
             v_flex()
@@ -427,16 +426,15 @@ impl Workbench {
                 .gap(px(5.))
                 .child(h_flex().gap(px(8.)).items_center().child(div().flex_1().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(label)).children(note))
                 .child(
-                    div()
-                        .id(id)
+                    // A field words are typed in, as one is everywhere:
+                    // a plate of a shade with no edge read as a bar, and
+                    // in the dark one as nothing on the card.
+                    crate::workbench::typed_look(div().id(id).track_focus(&input.read(cx).focus_handle(cx)), &theme)
                         .relative()
-                        .track_focus(&input.read(cx).focus_handle(cx))
                         .h(px(34.))
                         .px(px(10.))
                         .flex()
                         .items_center()
-                        .rounded(px(8.))
-                        .bg(well)
                         .text_size(px(13.))
                         .when(mono, |d| d.font_family(theme.mono_font_family.clone()).text_size(px(12.5)))
                         // Drawn here and not as the field's own, which is
@@ -469,14 +467,10 @@ impl Workbench {
         // A field of several lines, as tall as what is in it up to a limit.
         let long = |id: &'static str, label: &'static str, input: &Entity<TextareaState>, cx: &mut Context<Self>| {
             v_flex().w_full().gap(px(5.)).child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(label)).child(
-                div()
-                    .id(id)
-                    .track_focus(&input.read(cx).focus_handle(cx))
+                crate::workbench::typed_look(div().id(id).track_focus(&input.read(cx).focus_handle(cx)), &theme)
                     // The field has its own room inside, as wide as the
                     // others' is here.
                     .py(px(2.))
-                    .rounded(px(8.))
-                    .bg(well)
                     .text_size(px(13.))
                     .child(Textarea::new(input).appearance(false).bordered(false).on_secondary_click(self.input_menu(input, false, cx))),
             )

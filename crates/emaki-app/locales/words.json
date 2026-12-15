@@ -62,6 +62,15 @@
     "de": "In einem deiner Terminals läuft gerade ein Durchgang. Wenn er vorbei ist, kann {agent} hier gestartet werden.",
     "es": "Hay un turno en curso en una de tus terminales. Cuando termine, {agent} podrá iniciarse aquí."
   },
+  "A turn is running in another Emaki window. When it is over, {agent} can be started here.": {
+    "zh-Hans": "一轮正在另一个 Emaki 窗口中运行。结束后，可以在这里启动 {agent}。",
+    "zh-Hant": "一輪正在另一個 Emaki 視窗中執行。結束後，可以在這裡啟動 {agent}。",
+    "ja": "別の Emaki のウインドウでターンが実行中です。終わったら、ここで {agent} を起動できます。",
+    "ko": "다른 Emaki 창에서 턴이 실행 중입니다. 끝나면 여기에서 {agent}을(를) 시작할 수 있습니다.",
+    "fr": "Un tour est en cours dans une autre fenêtre d’Emaki. Une fois terminé, {agent} pourra être lancé ici.",
+    "de": "In einem anderen Emaki-Fenster läuft gerade ein Durchgang. Wenn er vorbei ist, kann {agent} hier gestartet werden.",
+    "es": "Hay un turno en curso en otra ventana de Emaki. Cuando termine, {agent} podrá iniciarse aquí."
+  },
   "About": {
     "zh-Hans": "关于",
     "zh-Hant": "關於",
@@ -10465,6 +10474,15 @@
     "fr": "{agent} n’est pas installé",
     "de": "{agent} ist nicht installiert",
     "es": "{agent} no está instalado"
+  },
+  "{agent} is mid-turn in another Emaki window; this works here once the turn is over": {
+    "zh-Hans": "{agent} 正在另一个 Emaki 窗口中进行回合；回合结束后即可在此操作",
+    "zh-Hant": "{agent} 正在另一個 Emaki 視窗中進行回合；回合結束後即可在此操作",
+    "ja": "{agent} は別の Emaki のウインドウでターン中です。ターンが終わるとここで使えます",
+    "ko": "{agent}이(가) 다른 Emaki 창에서 턴을 진행 중입니다. 턴이 끝나면 여기서 사용할 수 있습니다",
+    "fr": "{agent} est en plein tour dans une autre fenêtre d’Emaki ; cela fonctionnera ici une fois le tour terminé",
+    "de": "{agent} ist in einem anderen Emaki-Fenster mitten in einem Durchgang; das geht hier, sobald er vorbei ist",
+    "es": "{agent} está a mitad de un turno en otra ventana de Emaki; esto funcionará aquí cuando termine"
   },
   "{agent} is mid-turn somewhere else; this works here once the turn is over": {
     "zh-Hans": "{agent} 正在别处进行回合；回合结束后即可在此操作",

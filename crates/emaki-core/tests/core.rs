@@ -6399,3 +6399,38 @@ fn pi_says_its_models_and_commands() {
     let c = emaki_core::pi::commands_from(&json!({"commands": [{"name": "fix-tests", "description": "Fix failing tests", "source": "prompt"}, {"name": "mcp", "sourceInfo": {"source": "builtin"}}]}));
     assert!(c.iter().any(|c| c.name == "compact" && c.builtin) && c.iter().any(|c| c.name == "fix-tests" && !c.builtin) && c.iter().any(|c| c.name == "mcp" && c.builtin));
 }
+
+/// A process another Emaki started reads as that Emaki's, one whose
+/// parent is something else as a terminal's, and one with none as adrift.
+#[cfg(unix)]
+#[test]
+fn a_process_started_by_another_emaki_is_told_apart() {
+    use emaki_core::peer::{self, Parent};
+    let dir = tempfile::tempdir().unwrap();
+    let emaki = dir.path().join("Emaki");
+    // A link: a copy of a system program is not let run.
+    std::os::unix::fs::symlink("/bin/sh", &emaki).unwrap();
+    // A child of a program named as Emaki is, which waits on it.
+    let mut app = std::process::Command::new(&emaki).args(["-c", "sleep 60; :"]).spawn().unwrap();
+    let app_pid = app.id() as i32;
+    let mut child = None;
+    for _ in 0..100 {
+        let out = std::process::Command::new("pgrep").args(["-P", &app_pid.to_string()]).output().unwrap();
+        child = String::from_utf8_lossy(&out.stdout).trim().parse::<i32>().ok();
+        if child.is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let child = child.expect("the program started its child");
+    let mut plain = std::process::Command::new("sleep").arg("60").spawn().unwrap();
+    let parents = peer::parents_of(&[child, plain.id() as i32]);
+    assert_eq!(parents.get(&child), Some(&Parent::Emaki), "started by a program named Emaki");
+    assert_eq!(parents.get(&(plain.id() as i32)), Some(&Parent::Terminal), "started by the test");
+    assert!(peer::is_emaki("/Applications/Emaki.app/Contents/MacOS/Emaki") && !peer::is_emaki("/bin/zsh") && !peer::is_emaki("/usr/bin/emaki-core"));
+    let _ = app.kill();
+    let _ = plain.kill();
+    unsafe { libc::kill(child, libc::SIGKILL) };
+    let _ = app.wait();
+    let _ = plain.wait();
+}

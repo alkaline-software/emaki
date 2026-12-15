@@ -2858,6 +2858,8 @@ impl Workbench {
             (tf("This turn began before Emaki was last quit. {agent} is still running it, with no terminal left to show, and its work appears in the conversation. When the turn is over, {agent} can be started here. Stopping it now ends the turn.", &[("agent", &name)]), true)
         } else if r.agent == AgentId::ClaudeCode && !self.hub.hidden_terminals() {
             (tf("{agent} runs here only for Claude Code sessions, with the hidden terminal on.", &[("agent", &name)]), false)
+        } else if r.agent == AgentId::ClaudeCode && self.hub.elsewhere_for(&r.session_id).is_some_and(|(_, idle)| !idle) {
+            (tf("A turn is running in another Emaki window. When it is over, {agent} can be started here.", &[("agent", &name)]), false)
         } else if self.in_own_terminal(r) {
             (tf("A turn is running in a terminal of yours. When it is over, {agent} can be started here.", &[("agent", &name)]), false)
         } else if self.is_draft(&r.session_id) {

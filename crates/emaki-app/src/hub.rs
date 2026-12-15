@@ -170,9 +170,10 @@ pub struct Hub {
     /// Sessions whose driver exited; a fresh mtime alone must not count as a
     /// process for them.
     ended: Mutex<HashMap<String, Instant>>,
-    /// Whether a registered process that is not ours has no parent, by
-    /// its pid, and when that was asked (`peer::adrift`).
-    adrift: Mutex<HashMap<i32, (bool, Instant)>>,
+    /// What started a registered process that is not ours (no parent,
+    /// another Emaki, a terminal), by its pid, and when that was asked
+    /// (`peer::parents_of`).
+    adrift: Mutex<HashMap<i32, (peer::Parent, Instant)>>,
     /// Sessions whose hidden terminal is on its way: the Claude Code
     /// left adrift on it being ended first, off the window's thread.
     terminals_starting: Mutex<HashSet<String>>,
@@ -838,11 +839,11 @@ impl Hub {
             all.iter().filter(|p| p.kind == "interactive" && !ours.contains(&p.pid) && adrift.get(&p.pid).is_none_or(|(_, at)| at.elapsed() > Duration::from_secs(10))).map(|p| p.pid).collect()
         };
         if ask_adrift && !due.is_empty() {
-            let found = peer::adrift_of(&due);
+            let found = peer::parents_of(&due);
             let now = Instant::now();
             let mut adrift = self.adrift.lock().unwrap();
             for pid in due {
-                adrift.insert(pid, (found.contains(&pid), now));
+                adrift.insert(pid, (found.get(&pid).copied().unwrap_or(peer::Parent::Terminal), now));
             }
         }
         // Of several records on one session, ours first, then a job of
@@ -1006,7 +1007,23 @@ impl Hub {
             return None;
         }
         let pid = self.peers.lock().unwrap().get(session_id)?.pid;
-        self.adrift.lock().unwrap().get(&pid).is_some_and(|(is, _)| *is).then_some(pid)
+        self.adrift.lock().unwrap().get(&pid).is_some_and(|(is, _)| *is == peer::Parent::Adrift).then_some(pid)
+    }
+
+    /// The Claude Code another Emaki runs this session in, in its hidden
+    /// terminal, and whether it is between turns. Its turn is that
+    /// window's: a message typed here is not sent into it, where it would
+    /// arrive as another session's words. Between turns the session is
+    /// taken up here, and that one is ended first (`start_terminal`).
+    pub fn elsewhere_for(&self, session_id: &str) -> Option<(i32, bool)> {
+        if self.terminal_for(session_id).is_some() {
+            return None;
+        }
+        let peer = self.peers.lock().unwrap().get(session_id).cloned()?;
+        if !peer.job.is_empty() {
+            return None;
+        }
+        self.adrift.lock().unwrap().get(&peer.pid).is_some_and(|(is, _)| *is == peer::Parent::Emaki).then_some((peer.pid, peer.status == "idle"))
     }
 
     /// Whether something is behind this session: our driver, a registered
@@ -1063,7 +1080,9 @@ impl Hub {
         // waits on it to go, up to seconds, so it is done on a thread of
         // its own and the terminal started after; what types into the
         // terminal meanwhile waits on it (`type_message_now`).
-        if let Some(pid) = self.adrift_for(session_id) {
+        // So is another Emaki's between turns: two on one session, the
+        // one not used would carry on from an old place when typed in.
+        if let Some(pid) = self.adrift_for(session_id).or_else(|| self.elsewhere_for(session_id).filter(|&(_, idle)| idle).map(|(pid, _)| pid)) {
             self.terminals_starting.lock().unwrap().insert(session_id.to_string());
             let hub = Arc::clone(self);
             let (sid, cwd, mode, model, effort) = (session_id.to_string(), cwd.to_string(), mode.to_string(), model.to_string(), effort.to_string());
