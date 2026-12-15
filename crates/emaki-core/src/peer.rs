@@ -185,35 +185,26 @@ pub enum Parent {
     Emaki,
 }
 
-/// What started each of these processes, asked of the system once for
-/// all of them: one `ps` a process, on the window's thread, held it a
-/// moment for each Claude Code running in a terminal of the person's. A
-/// parent is another Emaki when its executable is named as Emaki's is and
-/// it is not this one.
+/// What started each of these processes. A parent is another Emaki when
+/// its name is Emaki's and it is not this one. Asked of the kernel where
+/// it can say (`parent_and_name`), with no program started: `ps` took 1.4
+/// ms a process, twice for one in a terminal, every ten seconds a Claude
+/// Code not ours.
 #[cfg(unix)]
 pub fn parents_of(pids: &[i32]) -> HashMap<i32, Parent> {
-    if pids.is_empty() {
-        return HashMap::new();
-    }
-    let ps = |what: &str, list: &[i32]| -> Vec<(i32, String)> {
-        let list = list.iter().map(i32::to_string).collect::<Vec<_>>().join(",");
-        let Ok(out) = crate::process::command("ps").args(["-o", what, "-p", &list]).output() else { return Vec::new() };
-        String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .filter_map(|l| {
-                let l = l.trim_start();
-                let (pid, rest) = l.split_once(char::is_whitespace)?;
-                Some((pid.parse::<i32>().ok()?, rest.trim().to_string()))
-            })
-            .collect()
-    };
-    let parent: Vec<(i32, i32)> = ps("pid=,ppid=", pids).into_iter().filter_map(|(pid, ppid)| Some((pid, ppid.parse::<i32>().ok()?))).collect();
     let me = std::process::id() as i32;
-    let up: Vec<i32> = parent.iter().map(|&(_, ppid)| ppid).filter(|&p| p != 1 && p != me).collect();
-    let emaki: HashSet<i32> = ps("pid=,comm=", &up).into_iter().filter(|(_, comm)| is_emaki(comm)).map(|(pid, _)| pid).collect();
-    parent
-        .into_iter()
-        .map(|(pid, ppid)| (pid, if ppid == 1 { Parent::Adrift } else if emaki.contains(&ppid) { Parent::Emaki } else { Parent::Terminal }))
+    pids.iter()
+        .filter_map(|&pid| {
+            let (ppid, _) = parent_and_name(pid)?;
+            let parent = if ppid == 1 {
+                Parent::Adrift
+            } else if ppid != me && parent_and_name(ppid).is_some_and(|(_, name)| is_emaki(&name)) {
+                Parent::Emaki
+            } else {
+                Parent::Terminal
+            };
+            Some((pid, parent))
+        })
         .collect()
 }
 
@@ -222,7 +213,39 @@ pub fn parents_of(_pids: &[i32]) -> HashMap<i32, Parent> {
     HashMap::new()
 }
 
-/// Whether an executable's path is Emaki's: the app's, a build's.
+/// A process's parent and its name (the name it was started by, a link's
+/// own), or None when it is gone.
+#[cfg(target_os = "macos")]
+fn parent_and_name(pid: i32) -> Option<(i32, String)> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, &mut info as *mut _ as *mut libc::c_void, size) };
+    if got != size {
+        return None;
+    }
+    let name = unsafe { std::ffi::CStr::from_ptr(info.pbi_comm.as_ptr()) }.to_string_lossy().into_owned();
+    Some((info.pbi_ppid as i32, name))
+}
+
+#[cfg(target_os = "linux")]
+fn parent_and_name(pid: i32) -> Option<(i32, String)> {
+    // The parent is the second field after the name's closing
+    // parenthesis, which may itself hold spaces and parentheses.
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let ppid = stat.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
+    let name = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?.trim_end().to_string();
+    Some((ppid, name))
+}
+
+#[cfg(all(unix, not(any(target_os = "macos", target_os = "linux"))))]
+fn parent_and_name(pid: i32) -> Option<(i32, String)> {
+    let out = crate::process::command("ps").args(["-o", "ppid=,comm=", "-p", &pid.to_string()]).output().ok()?;
+    let line = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let (ppid, comm) = line.split_once(char::is_whitespace)?;
+    Some((ppid.parse().ok()?, comm.trim().to_string()))
+}
+
+/// Whether a program's name or path is Emaki's: the app's, a build's.
 pub fn is_emaki(path: &str) -> bool {
     std::path::Path::new(path).file_name().is_some_and(|n| n == "Emaki" || n == "Emaki.exe")
 }

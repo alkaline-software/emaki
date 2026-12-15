@@ -6408,10 +6408,30 @@ fn a_process_started_by_another_emaki_is_told_apart() {
     use emaki_core::peer::{self, Parent};
     let dir = tempfile::tempdir().unwrap();
     let emaki = dir.path().join("Emaki");
-    // A link: a copy of a system program is not let run.
-    std::os::unix::fs::symlink("/bin/sh", &emaki).unwrap();
+    // A copy of bash named Emaki: the kernel names a process by its file,
+    // a link's target, and a Mac's /bin/sh starts another shell in its
+    // place. There a copy of a system program runs only signed again.
+    // Its bytes alone: a copy with the file's attributes made codesign
+    // fail now and then ("Attribute not found").
+    std::fs::write(&emaki, std::fs::read("/bin/bash").unwrap()).unwrap();
+    std::fs::set_permissions(&emaki, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    #[cfg(target_os = "macos")]
+    {
+        let signed = std::process::Command::new("codesign").args(["-s", "-", "-f"]).arg(&emaki).output().unwrap();
+        assert!(signed.status.success(), "codesign: {}", String::from_utf8_lossy(&signed.stderr));
+    }
     // A child of a program named as Emaki is, which waits on it.
-    let mut app = std::process::Command::new(&emaki).args(["-c", "sleep 60; :"]).spawn().unwrap();
+    // On Linux a file just written is busy for a moment while another
+    // test starts a process (ETXTBSY, 26): tried again then.
+    let mut app = (0..50)
+        .find_map(|_| match std::process::Command::new(&emaki).args(["-c", "sleep 60; :"]).spawn() {
+            Err(e) if e.raw_os_error() == Some(26) => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                None
+            }
+            started => Some(started.unwrap()),
+        })
+        .expect("the copy started");
     let app_pid = app.id() as i32;
     let mut child = None;
     for _ in 0..100 {

@@ -20,7 +20,7 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 - **Work whose result is thrown away is not done.** A branch that returns early returns before the work only the other branch uses: a LaTeX or Typst file's pieces are its folds, so it is not written as markdown and diffed against its text at every key to be dropped.
 - **What runs at every draw compares in place or by a count, never by a copy.** The composer's sync asks its count of readings (`version`) first; the file's spelling sync compares the field's text where it stands.
 - **A caret blinks only in the window in front**, as the toolkit's fields do: behind another app's it is not drawn, and it does not draw the window twice a second.
-- **A program is started to ask something only where its answer is used.** Whether a CLI runs matters only to a session whose file leaves a turn open, so only such a one asks (`adapters::pi`): asked for every list, it started `pgrep` at every scan of a person whose Pi sessions were all over.
+- **A program is started to ask something only where its answer is used.** Whether a CLI runs matters only to a session whose file leaves a turn open, so only such a one asks (`adapters::pi`): asked for every list, it started `pgrep` at every scan of a person whose Pi sessions were all over. What the kernel can say is asked of it and not of a program: a process's parent and name (`peer::parents_of`) come from `proc_pidinfo` on a Mac and `/proc` on Linux.
 - **Work leaves the main thread** (reading files, git, ssh, a model's answer), and a clock runs only while it has something to move (`docs/window.md`, Frames).
 
 ## A pass
@@ -37,6 +37,22 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 ## Log
 
 Newest first. Each entry: the version and date, the commit range covered, what was looked at, what was found and done with numbers, and what was left for later.
+
+### v0.8.1, 2026-12-15
+
+Covers `627ca5f..` the commit that adds this entry: a monitor past its time no longer keeping a session at work (`model::runs_still`, asked by the sidebar's dot, the toggles and the lists), the input method's candidates by a caret scrolled out of sight (`caret_shift`), a right click on a PDF's word, a session handed over between two Emaki windows (`peer::parents_of`, `Hub::elsewhere_for`), the typed fields' look on a Pi agent's page and the composer's plus in the dark. Counts from a stopwatch in throwaway tests (release), 30 and 200,000 runs after three to warm, taken out when done. A probe copy (`docs/probing.md`) checked the candidates' place with a draft of 160 lines scrolled to its top, a right click on a word, on empty room and inside a selection of a PDF, and the agent page and the composer in both appearances; the handover was seen in this session, moved from the installed Emaki to a build.
+
+| | Before | This pass |
+|---|---|---|
+| What started a Claude Code not ours, each scan, every ten seconds a process | 1.4 to 1.7 ms: `ps`; 2.5 ms with a second `ps` for the parent's name, as the handover first had it | 0.4 µs: the kernel asked, no process |
+| Whether another Emaki has the session, at each draw that asks how a message goes | 154 ns: the registry's record copied | 15 ns: three fields read in place |
+
+Found and fixed: the check for another Emaki added a second program to the one the scanner already started for each Claude Code in a terminal of the person's; both are gone, and the test of it runs a copy of bash named Emaki, since the kernel names a process by its file. The record copied under a lock at every draw to read three fields of it.
+
+Measured and left as they are: nothing else. Read and not measured: `runs_still` parses a time for each thing left running at each draw of a session's row, as the code it replaced did; the candidates' place is worked out at each question of the input method, a few a key; a right click on a PDF walks its page's glyphs once.
+
+Left for later:
+- From the last pass, still open: the picture paths of a markdown file parsed at every key (`pictures_from`); a Quarto file's includes read from disk at every key (`quarto::expand`); the rendered editor drawn afresh at every frame, and the structure's heads hashed (`file_heads_now`); a change of width laying every line out again, and `piece_h` keeping a height for every key a piece has had; the file's spelling sync walking the whole text at each draw while it is unchanged; `sync_folders` asking every session whether it is live at every draw of the window; the history building every row of its sheet at each draw; a table in a conversation painting all its cells; a key that widens its column laying that column out in every row, and a file's tables laid out twice as it opens; the composer laid out four times a draw; the opening panel laying out every row of a folder at each draw; the sidebar copying every session of its computer into its project's list at each draw; a Claude Code session showing built again from all its rows at each write while its agent works (`LiveRows::build`).
 
 ### v0.8.0, 2026-12-13
 

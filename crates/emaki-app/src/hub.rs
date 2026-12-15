@@ -1019,11 +1019,13 @@ impl Hub {
         if self.terminal_for(session_id).is_some() {
             return None;
         }
-        let peer = self.peers.lock().unwrap().get(session_id).cloned()?;
-        if !peer.job.is_empty() {
+        // Asked at every draw: what is needed is read in place, the
+        // record not copied.
+        let (pid, job, idle) = self.peers.lock().unwrap().get(session_id).map(|p| (p.pid, !p.job.is_empty(), p.status == "idle"))?;
+        if job {
             return None;
         }
-        self.adrift.lock().unwrap().get(&peer.pid).is_some_and(|(is, _)| *is == peer::Parent::Emaki).then_some((peer.pid, peer.status == "idle"))
+        self.adrift.lock().unwrap().get(&pid).is_some_and(|(is, _)| *is == peer::Parent::Emaki).then_some((pid, idle))
     }
 
     /// Whether something is behind this session: our driver, a registered
