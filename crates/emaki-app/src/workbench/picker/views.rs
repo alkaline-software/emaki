@@ -891,7 +891,26 @@ impl Workbench {
                 items.push(div().overflow_hidden().flex_shrink_0().child(row).with_animation(ElementId::Name(format!("picker-colrow-out-{}-{n}", r.path).into()), Animation::new(FOLDER_ANIM).with_easing(ease_out_quint()), |d, t| d.h(px(ROW_H * (1. - t))).opacity(1. - t)).into_any_element());
             }
         };
-        for (i, r) in rows.iter().enumerate() {
+        // Only the rows in sight are built, with room for the rest above
+        // and below (`docs/optimize.md`): a column of 3,000 built each row
+        // at every draw. While a row comes or goes in it, every row is
+        // built, so each stands where the motion has it.
+        let moving = !gone.is_empty() || rows.iter().any(|r| p.rows_coming.get(&r.path).is_some_and(|w| w.elapsed() < FOLDER_ANIM));
+        let lead = if p.naming.is_some() && active { ROW_H } else { 0. };
+        let (sight, above, below) = if moving {
+            (0..len, 0., 0.)
+        } else {
+            let at = (-f32::from(handle.offset().y) - COLUMN_Y - lead).max(0.);
+            let room = f32::from(handle.bounds().size.height);
+            let room = if room > 0. { room } else { 1200. };
+            let first = ((at / ROW_H).floor() as usize).saturating_sub(1).min(len);
+            let last = (((at + room) / ROW_H).ceil() as usize + 1).clamp(first, len);
+            (first..last, first as f32 * ROW_H, (len - last) as f32 * ROW_H)
+        };
+        if above > 0. {
+            items.push(div().h(px(above)).flex_shrink_0().into_any_element());
+        }
+        for (i, r) in rows.iter().enumerate().take(sight.end).skip(sight.start) {
             ghosts(&mut items, i, self, cx);
             let row = self.col_row(k, r, &rows, active, on_way.as_deref() == Some(r.path.as_str()), true, cx).into_any_element();
             items.push(match p.rows_coming.get(&r.path).filter(|w| w.elapsed() < FOLDER_ANIM) {
@@ -905,6 +924,9 @@ impl Workbench {
             });
         }
         ghosts(&mut items, len, self, cx);
+        if below > 0. {
+            items.push(div().h(px(below)).flex_shrink_0().into_any_element());
+        }
         list = list.children(items).children(failed.map(|e| div().px(px(14.)).py(px(8.)).text_size(px(12.)).text_color(theme.muted_foreground).child(e)));
         let body = div().id(("picker-col", k)).size_full().overflow_y_scroll().track_scroll(&handle).child(list);
         let body = self.ground_events(body, Some(k), dir, cx);

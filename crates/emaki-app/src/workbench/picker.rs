@@ -2600,12 +2600,33 @@ impl Workbench {
                 if let Some(input) = self.picker.naming.clone() {
                     rows = rows.child(self.picker_naming_row(&input, cx));
                 }
-                if searching {
-                    for r in &flat {
+                // At rest the rows are the flat list's, and only those in
+                // sight are built, with room for the rest above and below
+                // (`docs/optimize.md`): a folder of 3,000 built each row at
+                // every draw. While a folder opens or shuts, or a row comes
+                // or goes, the tree is built whole, each row where the
+                // motion has it.
+                let p = &self.picker;
+                let moving = !searching && (p.folds.values().any(|(_, at, _)| at.elapsed() < FOLDER_ANIM) || p.rows_coming.values().any(|at| at.elapsed() < FOLDER_ANIM) || p.rows_gone.iter().any(|(_, _, _, at)| at.elapsed() < FOLDER_ANIM));
+                if moving {
+                    rows = rows.children(self.picker_level(&listing.path, &listing.entries, 0, &flat, cx));
+                } else {
+                    let len = flat.len();
+                    let lead = if p.naming.is_some() { ROW_H } else { 0. };
+                    let at = (-f32::from(p.scroll.offset().y) - lead).max(0.);
+                    let room = f32::from(p.scroll.bounds().size.height);
+                    let room = if room > 0. { room } else { 1200. };
+                    let first = ((at / ROW_H).floor() as usize).saturating_sub(1).min(len);
+                    let last = (((at + room) / ROW_H).ceil() as usize + 1).clamp(first, len);
+                    if first > 0 {
+                        rows = rows.child(div().h(px(first as f32 * ROW_H)).flex_shrink_0());
+                    }
+                    for r in &flat[first..last] {
                         rows = rows.child(self.picker_row(r, &flat, cx));
                     }
-                } else {
-                    rows = rows.children(self.picker_level(&listing.path, &listing.entries, 0, &flat, cx));
+                    if last < len {
+                        rows = rows.child(div().h(px((len - last) as f32 * ROW_H)).flex_shrink_0());
+                    }
                 }
                 let stripe = theme.foreground.opacity(if dark { 0.03 } else { 0.035 });
                 let stripes = canvas(
