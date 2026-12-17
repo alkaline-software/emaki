@@ -951,6 +951,59 @@ pub fn stash_pull(dir: &Path, name: &str) -> Result<(), PullStop> {
     })
 }
 
+/// How a repository's branch stands against its remote's, as the
+/// remote says now (`behind_remote`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RemoteNow {
+    /// The folder is in no repository.
+    NotRepo,
+    /// Nothing to pull from: no remote, no branch checked out, or a
+    /// branch the remote does not have.
+    NoUpstream,
+    /// The remote could not be asked (offline, a sign-in it wants).
+    Unknown,
+    /// The remote's branch has commits this one does not.
+    Behind,
+    /// Nothing new there: the same commit, or one this branch has.
+    Current,
+}
+
+/// Whether the remote's copy of the branch checked out has commits this
+/// one lacks, asked of the remote now with `ls-remote`: one small
+/// question that writes nothing here (no fetch, no lock), so it can be
+/// asked unasked while an agent runs git in the folder. The commit the
+/// remote names is looked for here: not here, there is something to
+/// pull; here and in this branch's history, there is not; here and not
+/// in it (fetched and not pulled), there is.
+pub fn behind_remote(dir: &Path) -> RemoteNow {
+    if !inside(dir) {
+        return RemoteNow::NotRepo;
+    }
+    let (Some(branch), Some(r)) = (line(dir, &["symbolic-ref", "--short", "-q", "HEAD"]), remote(dir)) else { return RemoteNow::NoUpstream };
+    let said = match net_said(dir, &["ls-remote", "--quiet", &r, &format!("refs/heads/{branch}")], true) {
+        Ok(said) => said,
+        Err(_) => return RemoteNow::Unknown,
+    };
+    let Some(theirs) = said.lines().filter_map(|l| l.split_once('\t')).find(|(_, name)| *name == format!("refs/heads/{branch}")).map(|(sha, _)| sha.trim().to_string()) else { return RemoteNow::NoUpstream };
+    let ours = line(dir, &["rev-parse", &format!("refs/heads/{branch}")]).unwrap_or_default();
+    if theirs == ours {
+        return RemoteNow::Current;
+    }
+    if git(dir, &["cat-file", "-e", &format!("{theirs}^{{commit}}")]).is_none() {
+        return RemoteNow::Behind;
+    }
+    if git(dir, &["merge-base", "--is-ancestor", &theirs, &ours]).is_some() { RemoteNow::Current } else { RemoteNow::Behind }
+}
+
+/// Pull now: fetch, then bring the branch checked out up to the
+/// remote's (`pull`), by a fast-forward only. Never a stash, a switch or
+/// a merge; changes here that are in the way stop it, named.
+pub fn pull_now(dir: &Path) -> Result<(), PullStop> {
+    let branch = line(dir, &["symbolic-ref", "--short", "-q", "HEAD"]).ok_or_else(|| PullStop::Said("no branch is checked out".into()))?;
+    fetch(dir).map_err(PullStop::Said)?;
+    pull(dir, &branch)
+}
+
 /// The files git lists as in the way of a merge: the lines it indents
 /// under "would be overwritten by merge:", changed and untracked alike.
 fn in_the_way(said: &str) -> Vec<String> {
@@ -1010,6 +1063,11 @@ const NET_WAIT: std::time::Duration = std::time::Duration::from_secs(40);
 /// would wait for ever. A failure to sign in comes back as one
 /// (`why_net`), and the window says how to sign in.
 fn net(dir: &Path, args: &[&str]) -> Result<(), String> {
+    net_said(dir, args, false).map(|_| ())
+}
+
+/// `net`, and what git printed when `out` asks for it.
+fn net_said(dir: &Path, args: &[&str], out: bool) -> Result<String, String> {
     let mut child = at(dir)
         .args(args)
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -1018,11 +1076,18 @@ fn net(dir: &Path, args: &[&str]) -> Result<(), String> {
         .env("SSH_ASKPASS", "")
         .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes -o ConnectTimeout=15")
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
+        .stdout(if out { std::process::Stdio::piped() } else { std::process::Stdio::null() })
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| format!("git did not run: {e}"))?;
     let mut err = child.stderr.take().ok_or("git did not run")?;
+    let printed = child.stdout.take().map(|mut o| {
+        std::thread::spawn(move || {
+            let mut text = String::new();
+            let _ = std::io::Read::read_to_string(&mut o, &mut text);
+            text
+        })
+    });
     let reader = std::thread::spawn(move || {
         let mut text = String::new();
         let _ = std::io::Read::read_to_string(&mut err, &mut text);
@@ -1041,7 +1106,7 @@ fn net(dir: &Path, args: &[&str]) -> Result<(), String> {
         }
     };
     if status.success() {
-        return Ok(());
+        return Ok(printed.and_then(|p| p.join().ok()).unwrap_or_default());
     }
     let said = reader.join().unwrap_or_default();
     let lines: Vec<&str> = said.lines().map(str::trim).filter(|l| !l.is_empty()).collect();

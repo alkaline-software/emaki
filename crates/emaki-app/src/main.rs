@@ -27,6 +27,7 @@ mod lane;
 mod live;
 mod look;
 mod panels;
+mod pull_all;
 mod pictures;
 mod shortcuts;
 mod spelling;

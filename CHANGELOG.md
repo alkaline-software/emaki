@@ -4,10 +4,11 @@ Each release has a section here, and `release.yml` puts that section on the GitH
 
 ## v0.8.2
 
-1. **Folder views**: Open a Project, Attach and the picture's panel show a folder as a list, in columns or as icons, as the Finder does, chosen at its top or with ⌘1 to ⌘3, the columns sliding across as you go in and out.
-2. **System file browser**: Settings, Files can have this computer's folders and files chosen in the system's own dialog; a remote computer's stay in Emaki's panel.
-3. **Files kept in place**: A file left open in one project is where you left it when you come back from another project's tab, drawn at once if you were away a short while.
-4. **Fixes**: ↓ in the composer moves on from the start of a wrapped line reached by ↑, the layout's handle at the conversation's edge no longer goes and comes back as the pointer nears it in a narrow window, the files panel's Collapse All Folders wears the sidebar's collapse icon and is pale while no folder is open, and a chosen row's icon in the opening panel is white on the accent.
+1. **Pull All Repos**: A GitHub button on the sidebar's computer band pulls every project that is a git repository and is behind, pressable only while one is; a project's menu has Pull, and the branch button in the files panel shows a dot while there is something to pull.
+2. **Folder views**: Open a Project, Attach and the picture's panel show a folder as a list, in columns or as icons, as the Finder does, chosen at its top or with ⌘1 to ⌘3, the columns sliding across as you go in and out.
+3. **System file browser**: Settings, Files can have this computer's folders and files chosen in the system's own dialog; a remote computer's stay in Emaki's panel.
+4. **Files kept in place**: A file left open in one project is where you left it when you come back from another project's tab, drawn at once if you were away a short while.
+5. **Fixes**: Delete and Move to Trash are red in every right-click menu, ↓ in the composer moves on from the start of a wrapped line reached by ↑, the layout's handle at the conversation's edge no longer goes and comes back as the pointer nears it in a narrow window, the files panel's Collapse All Folders wears the sidebar's collapse icon and is pale while no folder is open, a chosen row's icon in the opening panel is white on the accent, and the path's and the computer's menus open under their buttons, lined up with them.
 
 ## v0.8.1
 

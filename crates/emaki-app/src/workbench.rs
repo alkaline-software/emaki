@@ -161,6 +161,8 @@ pub(crate) enum MenuDo {
     File(crate::panels::FileDo, PathBuf),
     /// The same asked of several chosen there at once.
     Files(crate::panels::FileDo, Vec<PathBuf>),
+    /// Pull these projects' repositories (`pull_all.rs`).
+    Pull(Vec<String>),
     /// Ask whether this branch is deleted.
     DeleteBranch(String),
     /// Put these words on the clipboard.
@@ -249,6 +251,7 @@ impl MenuDo {
             MenuDo::File(FileDo::Collapse, _) => "icons/fold.svg",
             MenuDo::CopyAs(icon, _) => icon,
             MenuDo::DeleteBranch(_) => "icons/trash.svg",
+            MenuDo::Pull(_) => "icons/agents/github.svg",
             MenuDo::CopyPath(_) => "icons/link.svg",
             MenuDo::Copy(_) => "icons/copy.svg",
             MenuDo::CopyImage(_) => "icons/image.svg",
@@ -278,6 +281,17 @@ impl MenuDo {
         }
     }
 
+    /// The ink a choice is drawn in: what deletes or throws away in the
+    /// danger's, a pull in GitHub's purple, the rest in the ink.
+    fn ink(&self, theme: &gpui_component::Theme) -> Hsla {
+        use crate::panels::FileDo;
+        match self {
+            MenuDo::Sessions(ManageDo::Delete | ManageDo::Purge, _) | MenuDo::DeleteBranch(_) | MenuDo::Discard(_) | MenuDo::File(FileDo::Trash, _) | MenuDo::Files(FileDo::Trash, _) => theme.danger,
+            MenuDo::Pull(_) => github_ink(theme),
+            _ => theme.foreground,
+        }
+    }
+
     /// The words of a choice, where they are not the same every time.
     fn words(&self, label: &'static str) -> SharedString {
         match self {
@@ -289,6 +303,12 @@ impl MenuDo {
             _ => t(label).into(),
         }
     }
+}
+
+/// GitHub's purple, as the agents page gives it (`agent_ink`): what
+/// pulls from a remote wears it.
+pub(crate) fn github_ink(theme: &gpui_component::Theme) -> Hsla {
+    emaki_core::agents::by_id("github").map(|a| crate::agents_page::agent_ink(a, theme)).unwrap_or(theme.primary)
 }
 
 /// Where the person's own names for sessions are kept, by session key.
@@ -1627,6 +1647,9 @@ pub struct Workbench {
     pub(crate) git_fill: Option<(String, String)>,
     pub(crate) git_email_input: Entity<InputState>,
     pub(crate) agents_page_scroll: ScrollHandle,
+    /// What is known of the sidebar's repositories, for Pull All Repos
+    /// (`pull_all.rs`).
+    pub(crate) repos: crate::pull_all::Repos,
     /// The agents page's two rows of cards that go sideways: the agents,
     /// and Pi with what is built on it.
     pub(crate) agents_lanes: [crate::lane::Lane; 2],
@@ -4287,6 +4310,9 @@ impl Workbench {
             if window.is_window_active() && this.page == Page::Agents {
                 this.check_agents(true, cx);
             }
+            if window.is_window_active() {
+                this.repos_on_active(cx);
+            }
         })
         .detach();
 
@@ -4363,6 +4389,7 @@ impl Workbench {
                     }
                     this.check_updates_daily();
                     this.check_agent_updates_daily(cx);
+                    this.repos_tick(cx);
                     if this.notice.as_ref().is_some_and(|n| this.now - n.at > NOTICE_SECS) {
                         this.notice = None;
                         cx.notify();
@@ -4865,6 +4892,7 @@ impl Workbench {
             git_fill: None,
             git_email_input,
             agents_page_scroll: ScrollHandle::new(),
+            repos: Default::default(),
             agents_lanes: Default::default(),
             selectable_n: std::cell::Cell::new(0),
             agents_shell: false,
@@ -5634,6 +5662,9 @@ impl Workbench {
                     }
                 }
                 self.refs = refs;
+                // The repositories Pull All Repos is for are worked out
+                // again at the next tick.
+                self.repos.stamp = None;
                 self.relabel();
                 // What showed a session that went on now shows where it went.
                 for (old, new) in went_on {
@@ -13864,7 +13895,30 @@ impl Workbench {
                         let (rows, name) = (self.side_rows_at.clone(), p.clone());
                         canvas(move |bounds, _, _| rows.borrow_mut().push((name, bounds, list_kind)), |_, _, _, _| {}).absolute().inset_0()
                     })
-                    .child(div().w(px(SIDE_ICON_COL)).flex().justify_center().child(Icon::new(if open { IconName::FolderOpen } else { IconName::Folder }).with_size(px(15.)).text_color(tint)))
+                    .child({
+                        // A pull asked for stands in the folder's place:
+                        // its arrow in GitHub's purple while it goes, a
+                        // tick in it for a moment after, and the folder in
+                        // the danger's ink, why on the hover, when it did
+                        // not go.
+                        let mark = self.repos.targets.iter().find(|(project, _)| project == entry_base(&p)).and_then(|(_, d)| self.repos.mark(d));
+                        let purple = crate::workbench::github_ink(&theme);
+                        let folder = Icon::new(if open { IconName::FolderOpen } else { IconName::Folder }).with_size(px(15.));
+                        let cell = div().id(SharedString::from(format!("side-pull-mark-{p}"))).w(px(SIDE_ICON_COL)).flex().justify_center();
+                        match mark {
+                            None => cell.child(folder.text_color(tint)).into_any_element(),
+                            Some(m) => {
+                                let words = Self::pull_mark_words(&m);
+                                let cell = cell.managed_tooltip(move |window, cx| crate::workbench::tip(words.clone(), window, cx));
+                                match m {
+                                    crate::pull_all::RowMark::Pulling => cell.child(Icon::default().path("icons/agents/github.svg").with_size(px(15.)).text_color(purple)),
+                                    crate::pull_all::RowMark::Pulled => cell.child(Icon::new(IconName::Check).with_size(px(15.)).text_color(purple)),
+                                    crate::pull_all::RowMark::Failed(_) => cell.child(folder.text_color(theme.danger)),
+                                }
+                                .into_any_element()
+                            }
+                        }
+                    })
                     .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).child(self.label(entry_base(&p))))
                     // The count, and in its place under the pointer a
                     // plus: a new session in this folder. Both are
@@ -14956,6 +15010,24 @@ impl Workbench {
                         })
                         .managed_tooltip(|window, cx| crate::workbench::tip(t("Collapse All Projects"), window, cx)),
                 )
+            })
+            // Pull All Repos, pale until a repository there has commits
+            // on its remote that it lacks, and in GitHub's purple while
+            // they are pulled (`pull_all.rs`).
+            .when(linked, |d| {
+                let (ready, busy) = (self.pull_all_ready(), self.pull_all_busy());
+                let purple = crate::workbench::github_ink(&theme);
+                d.child(
+                    band_button("side-pull-all", "icons/agents/github.svg", ready)
+                        .when(busy, |d| d.opacity(1.).text_color(purple))
+                        .when(ready, |d| {
+                            d.on_click(cx.listener(|this, _, window, cx| {
+                                swallow_click(window, cx);
+                                this.pull_all(cx);
+                            }))
+                        })
+                        .managed_tooltip(move |window, cx| crate::workbench::tip(if busy { t("Pulling…") } else { t("Pull All Repos") }, window, cx)),
+                )
             });
         let band = fade_in(band, format!("side-place-band-{serial}"));
         let content = fade_in(content.flex_1().min_h_0(), format!("side-place-card-{serial}"));
@@ -15302,6 +15374,13 @@ impl Workbench {
             items.push((if paths.len() > 1 { phrase("Copy Paths") } else { phrase("Copy Path") }, MenuDo::CopyPath(paths.join("\n"))));
         }
         items.push(("", MenuDo::Rule));
+        // Pull, for those that are repositories with a remote to pull
+        // from, in GitHub's purple, a group of its own.
+        let repos: Vec<String> = of.iter().filter(|p| self.project_git_dir(p).is_some_and(|d| self.repos.pullable(&d))).cloned().collect();
+        if !repos.is_empty() {
+            items.push((phrase("Pull"), MenuDo::Pull(repos)));
+            items.push(("", MenuDo::Rule));
+        }
         if !several && !hidden && !is_archived_entry(project) {
             items.push(if self.pinned.iter().any(|p| *p == base) { (phrase("Unpin Project"), MenuDo::Unpin(base.clone())) } else { (phrase("Pin Project"), MenuDo::Pin(base.clone())) });
         }
@@ -15332,6 +15411,69 @@ impl Workbench {
     /// A project's folder: the newest session's that is still there.
     fn project_folder(&self, project: &str) -> Option<String> {
         self.refs.iter().filter(|r| r.project() == project).map(|r| r.folder().to_string()).find(|c| emaki_core::remote::is_there(c))
+    }
+
+    /// Where git is asked about a project: its folder here, or a remote
+    /// computer's copy of it there (`remote_files`); none for a folder
+    /// that is gone or a scratch one.
+    pub(crate) fn project_git_dir(&self, project: &str) -> Option<PathBuf> {
+        Self::git_dir_of(&self.project_folder(project)?)
+    }
+
+    /// Where git is asked about a folder (`project_git_dir`).
+    fn git_dir_of(folder: &str) -> Option<PathBuf> {
+        if emaki_core::paths::is_temp_dir(folder) {
+            return None;
+        }
+        if emaki_core::remote::is_remote(folder) {
+            emaki_core::remote_files::copy_of(folder)
+        } else {
+            Some(PathBuf::from(folder))
+        }
+    }
+
+    /// The projects Pull All Repos is for, worked out again when the
+    /// computer the sidebar shows, the sessions listed or the projects
+    /// hidden change, and at each round of asking (`force`), since a
+    /// folder may have gone: the computer's projects not hidden, each
+    /// with the folder git is asked in. None for a computer not linked.
+    pub(crate) fn pull_targets_refresh(&mut self, force: bool) {
+        let place = self.side_place_now(&self.side_places());
+        let stamp = (place.clone(), self.hidden.len());
+        if !force && self.repos.stamp.as_ref() == Some(&stamp) {
+            return;
+        }
+        self.repos.stamp = Some(stamp);
+        if place.as_deref().is_some_and(|id| !self.remote_linked(id)) {
+            self.repos.targets.clear();
+            return;
+        }
+        // One walk of the sessions, newest first, a project's name made
+        // once a folder: a project takes the first of its folders that is
+        // still there (`project_folder`), as the window's order has them.
+        let mut folders: HashSet<&str> = HashSet::new();
+        let mut projects: Vec<(String, Option<&str>)> = Vec::new();
+        for r in self.refs.iter().filter(|r| r.remote_id() == place.as_deref()) {
+            let folder = r.folder();
+            if !folders.insert(folder) {
+                continue;
+            }
+            let project = r.project();
+            if self.hidden.contains(&project) {
+                continue;
+            }
+            let there = emaki_core::remote::is_there(folder);
+            match projects.iter_mut().find(|(p, _)| *p == project) {
+                Some((_, found)) => {
+                    if found.is_none() && there {
+                        *found = Some(folder);
+                    }
+                }
+                None => projects.push((project, there.then_some(folder))),
+            }
+        }
+        let targets = projects.into_iter().filter_map(|(p, folder)| Self::git_dir_of(folder?).map(|d| (p, d))).collect();
+        self.repos.targets = targets;
     }
 
     /// What a project's menu asked, of one or of the several chosen.
@@ -16072,6 +16214,7 @@ impl Workbench {
             MenuDo::Discard(paths) => self.ask_discard(paths, cx),
             MenuDo::Commit(what, sha) => self.commit_do(what, sha, window, cx),
             MenuDo::DeleteBranch(name) => self.branch_delete_ask(name, window, cx),
+            MenuDo::Pull(projects) => self.pull_projects(&projects, cx),
             MenuDo::Web(url) => cx.open_url(&url),
             MenuDo::Sessions(ManageDo::Unarchive, keys) => self.unarchive_sessions(keys, window, cx),
             MenuDo::Sessions(what @ ManageDo::PutBack, keys) => self.manage_straight(what, keys, window, cx),
@@ -16469,7 +16612,8 @@ impl Workbench {
                     .relative()
                     .group("menu-item")
                     .child(crate::look::row_plate(6., (false, false)).group_hover("menu-item", |s| s.bg(if theme.mode.is_dark() { theme.foreground.opacity(0.11) } else { theme.sidebar_accent })))
-                    .when(!bare, |d| d.child(Icon::default().path(what.icon()).with_size(px(icon_w)).text_color(theme.foreground).flex_shrink_0()))
+                    .text_color(what.ink(&theme))
+                    .when(!bare, |d| d.child(Icon::default().path(what.icon()).with_size(px(icon_w)).text_color(what.ink(&theme)).flex_shrink_0()))
                     .on_click(cx.listener(move |this, _, window, cx| this.menu_pick(what.clone(), window, cx)))
                     .child(words),
             );

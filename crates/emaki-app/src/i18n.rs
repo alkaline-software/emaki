@@ -305,6 +305,7 @@ mod tests {
             include_str!("harness_page.rs"),
             include_str!("lane.rs"),
             include_str!("branches.rs"),
+            include_str!("pull_all.rs"),
             include_str!("term_panel.rs"),
             include_str!("word.rs"),
             include_str!("pictures.rs"),

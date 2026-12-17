@@ -11014,5 +11014,41 @@
     "fr": "Outils",
     "de": "Werkzeuge",
     "es": "Herramientas"
+  },
+  "Pull All Repos": {
+    "zh-Hans": "拉取所有仓库",
+    "zh-Hant": "拉取所有儲存庫",
+    "ja": "すべてのリポジトリをプル",
+    "ko": "모든 저장소 풀",
+    "fr": "Tirer tous les dépôts",
+    "de": "Alle Repos pullen",
+    "es": "Extraer todos los repositorios"
+  },
+  "Pulled": {
+    "zh-Hans": "已拉取",
+    "zh-Hant": "已拉取",
+    "ja": "プルしました",
+    "ko": "풀 완료",
+    "fr": "Tiré",
+    "de": "Gepullt",
+    "es": "Extraído"
+  },
+  "Not pulled: {why}": {
+    "zh-Hans": "未拉取：{why}",
+    "zh-Hant": "未拉取：{why}",
+    "ja": "プルしていません：{why}",
+    "ko": "풀하지 않음: {why}",
+    "fr": "Non tiré : {why}",
+    "de": "Nicht gepullt: {why}",
+    "es": "No extraído: {why}"
+  },
+  "changes to {files} are not committed": {
+    "zh-Hans": "{files} 有未提交的更改",
+    "zh-Hant": "{files} 有未提交的變更",
+    "ja": "{files} に未コミットの変更があります",
+    "ko": "{files}에 커밋하지 않은 변경 사항이 있음",
+    "fr": "les modifications de {files} ne sont pas validées",
+    "de": "Änderungen an {files} sind nicht committet",
+    "es": "los cambios en {files} no están confirmados"
   }
 }

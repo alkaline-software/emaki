@@ -3701,6 +3701,11 @@ impl Workbench {
                     cx.notify();
                 }
                 if this.tree.branches != branches {
+                    // How each stands against its remote, for Pull All
+                    // Repos and the branch button's dot (`pull_all.rs`).
+                    for (dir, b) in &branches {
+                        this.repos.branches_read(dir.clone(), b.behind);
+                    }
                     this.tree.branches = branches;
                     cx.notify();
                 }
@@ -8334,9 +8339,15 @@ impl Workbench {
         let b = self.branches()?;
         let open = self.branch_menu.is_some();
         let label = b.label();
+        // The remote has commits this branch lacks: a dot in GitHub's
+        // purple on the button's corner (`pull_all.rs`).
+        let behind = self.git_dir().is_some_and(|d| self.repos.behind(&d));
+        let purple = crate::workbench::github_ink(&theme);
         Some(
             h_flex()
                 .id("branch-pill")
+                .relative()
+                .when(behind, |d| d.child(div().absolute().top(px(-3.)).right(px(-3.)).size(px(7.)).rounded_full().bg(purple).border_1().border_color(theme.background)))
                 .min_w_0()
                 .h(px(21.))
                 .px(px(7.))
