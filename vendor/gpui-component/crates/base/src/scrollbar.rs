@@ -475,6 +475,9 @@ pub struct Scrollbar {
     /// A click in the bar's strip jumps there whether or not the bar is
     /// showing (`click_when_hidden`). (Emaki addition.)
     click_when_hidden: bool,
+    /// Set to whether the bar is drawn, at each paint (`shown`). (Emaki
+    /// addition.)
+    shown: Option<Rc<Cell<bool>>>,
 }
 
 impl Scrollbar {
@@ -491,6 +494,7 @@ impl Scrollbar {
             scroll_handle: Rc::new(scroll_handle.clone()),
             max_fps: 120,
             click_when_hidden: false,
+            shown: None,
             scroll_size: None,
             viewport_bounds: None,
             use_layout_bounds: false,
@@ -587,6 +591,15 @@ impl Scrollbar {
     /// the click is theirs. (Emaki addition.)
     pub fn click_when_hidden(mut self, on: bool) -> Self {
         self.click_when_hidden = on;
+        self
+    }
+
+    /// Say in `flag` whether the bar is drawn, at each paint: showing
+    /// after a scroll, held on the pointer, or dragged; off once it has
+    /// faded. The view is drawn again when it changes, so what keeps
+    /// clear of a bar that shows can follow it. (Emaki addition.)
+    pub fn shown(mut self, flag: Rc<Cell<bool>>) -> Self {
+        self.shown = Some(flag);
         self
     }
 
@@ -1155,6 +1168,15 @@ impl Element for Scrollbar {
             let time = if settling { scrollbar_state.get().last_scroll_time } else { Some(Instant::now()) };
             scrollbar_state.set(scrollbar_state.get().with_last_scroll(self.scroll_handle.offset(), time));
             cx.notify(view_id);
+        }
+        // Whether it is drawn, said once the scroll just made is counted.
+        // (Emaki addition.)
+        if let Some(flag) = &self.shown {
+            let drawn = scrollbar_state.get().is_scrollbar_visible() || mode.is_always() || (is_hover_to_show && scrollbar_state.get().hovered_axis.is_some());
+            if flag.get() != drawn {
+                flag.set(drawn);
+                cx.notify(view_id);
+            }
         }
 
         window.with_content_mask(

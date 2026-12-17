@@ -2806,7 +2806,7 @@ impl Workbench {
                 // layout's conversation has its own: at the column's edge
                 // it stood under the layout's seam, and lit as the pointer
                 // came to the seam from the screen, before the seam did.
-                .vertical_scrollbar(&term_scroll)
+                .child(crate::workbench::shown_scrollbar(&term_scroll, "agent-bar", self.term_bar_up.clone()))
                 .into_any_element();
         }
         // The shell's head is a row of tabs, a tab a shell.

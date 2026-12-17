@@ -422,6 +422,15 @@
     "de": "Automatische Großschreibung",
     "es": "Mayúsculas automáticas"
   },
+  "Built-in": {
+    "zh-Hans": "内置",
+    "zh-Hant": "內建",
+    "ja": "内蔵",
+    "ko": "내장",
+    "fr": "Intégré",
+    "de": "Integriert",
+    "es": "Integrado"
+  },
   "Changed from a file to a symbolic link.": {
     "zh-Hans": "从文件改为符号链接。",
     "zh-Hant": "從檔案改為符號連結。",
@@ -458,6 +467,15 @@
     "de": "Alle Projekte einklappen",
     "es": "Contraer todos los proyectos"
   },
+  "Columns": {
+    "zh-Hans": "分栏",
+    "zh-Hant": "直欄",
+    "ja": "カラム",
+    "ko": "계층",
+    "fr": "Colonnes",
+    "de": "Spalten",
+    "es": "Columnas"
+  },
   "Copied, with no lines changed.": {
     "zh-Hans": "已复制，没有改动任何行。",
     "zh-Hant": "已複製，沒有改動任何行。",
@@ -476,6 +494,15 @@
     "de": "Anmeldedaten",
     "es": "Credenciales"
   },
+  "File browser": {
+    "zh-Hans": "文件浏览器",
+    "zh-Hant": "檔案瀏覽器",
+    "ja": "ファイルブラウザ",
+    "ko": "파일 브라우저",
+    "fr": "Navigateur de fichiers",
+    "de": "Dateibrowser",
+    "es": "Explorador de archivos"
+  },
   "File mode changed from {from} to {to}.": {
     "zh-Hans": "文件模式从 {from} 改为 {to}。",
     "zh-Hant": "檔案模式從 {from} 改為 {to}。",
@@ -484,6 +511,15 @@
     "fr": "Mode du fichier passé de {from} à {to}.",
     "de": "Dateimodus von {from} zu {to} geändert.",
     "es": "El modo del archivo cambió de {from} a {to}."
+  },
+  "Icons": {
+    "zh-Hans": "图标",
+    "zh-Hant": "圖像",
+    "ja": "アイコン",
+    "ko": "아이콘",
+    "fr": "Icônes",
+    "de": "Symbole",
+    "es": "Iconos"
   },
   "Its own files have changes it has not committed.": {
     "zh-Hans": "它自己的文件有尚未提交的改动。",
@@ -502,6 +538,15 @@
     "fr": "Fins de ligne passées de {from} à {to}.",
     "de": "Zeilenenden von {from} zu {to} geändert.",
     "es": "Los finales de línea cambiaron de {from} a {to}."
+  },
+  "List": {
+    "zh-Hans": "列表",
+    "zh-Hant": "列表",
+    "ja": "リスト",
+    "ko": "목록",
+    "fr": "Liste",
+    "de": "Liste",
+    "es": "Lista"
   },
   "Live markdown": {
     "zh-Hans": "实时 Markdown",

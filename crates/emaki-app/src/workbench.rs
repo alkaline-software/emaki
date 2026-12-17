@@ -246,7 +246,7 @@ impl MenuDo {
             MenuDo::File(FileDo::Trash, _) => "icons/trash.svg",
             MenuDo::File(FileDo::Copy, _) => "icons/copy.svg",
             MenuDo::File(FileDo::Paste, _) => "icons/clipboard.svg",
-            MenuDo::File(FileDo::Collapse, _) => "icons/copy-minus.svg",
+            MenuDo::File(FileDo::Collapse, _) => "icons/fold.svg",
             MenuDo::CopyAs(icon, _) => icon,
             MenuDo::DeleteBranch(_) => "icons/trash.svg",
             MenuDo::CopyPath(_) => "icons/link.svg",
@@ -2549,6 +2549,13 @@ pub struct Workbench {
     /// Where the conversation's scrolled area is drawn, whose right edge
     /// its scroll bar stands at (`margin_hover`).
     pub(crate) list_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// Whether the conversation's bar and the agent terminal's are drawn,
+    /// as each says at its paint (`shown_scrollbar`); whether the one in
+    /// use was, at the seams' last look; and where the pointer was then.
+    pub(crate) list_bar_up: Rc<Cell<bool>>,
+    pub(crate) term_bar_up: Rc<Cell<bool>>,
+    pub(crate) bar_up_seen: bool,
+    pub(crate) margin_at: Option<Point<Pixels>>,
     /// Where the composer's top was last drawn, and so how far up from
     /// the pane's foot the seams in its margins end.
     pub(crate) composer_top: Rc<Cell<Pixels>>,
@@ -2782,7 +2789,10 @@ pub struct Workbench {
     /// The folder the pane's file is of, and the file each other folder
     /// had showing: a file is a folder's, not the window's.
     pub(crate) file_root: Option<PathBuf>,
-    pub(crate) file_for: HashMap<PathBuf, PathBuf>,
+    pub(crate) file_for: HashMap<PathBuf, crate::panels::FileLeft>,
+    /// Where a file shown again after its drawing was let go is scrolled
+    /// back to once it is drawn: the file, the offset, since when.
+    pub(crate) file_scroll_back: Option<(PathBuf, Point<Pixels>, Instant)>,
     /// Code in the pane: its editor, under a name for the file and what
     /// it held when the editor was made, and whether the editor shows
     /// line numbers and the language's colors.
@@ -4566,7 +4576,7 @@ impl Workbench {
                             let _ = this.update(cx, |w, cx| w.set_composer(text.clone(), text.len(), window, cx));
                         }
                         "text" => {
-                            let _ = this.update(cx, |w, cx| eprintln!("emaki: composer {:?}", w.composer.read(cx).value()));
+                            let _ = this.update(cx, |w, cx| eprintln!("emaki: composer {:?} selection {:?}", w.composer.read(cx).value(), w.composer.read(cx).selected_range()));
                         }
                         t if t.starts_with("key:") => composer.update(cx, |s, cx| s.put(t["key:".len()..].to_string(), window, cx)),
                         "back" => {
@@ -5157,6 +5167,10 @@ impl Workbench {
             outline_w: ui.outline_w.map(px).unwrap_or(crate::panels::OUTLINE_W),
             conv_bounds: Rc::new(Cell::new(Bounds::default())),
             list_bounds: Rc::new(Cell::new(Bounds::default())),
+            list_bar_up: Rc::new(Cell::new(false)),
+            term_bar_up: Rc::new(Cell::new(false)),
+            bar_up_seen: false,
+            margin_at: None,
             composer_top: Rc::new(Cell::new(px(0.))),
             seam_foot: 180.,
             margin_edges: [-1.; 3],
@@ -5319,6 +5333,7 @@ impl Workbench {
             file_mode_serial: 0,
             file_root: None,
             file_for: HashMap::new(),
+            file_scroll_back: None,
             file_focus: cx.focus_handle(),
             pdf_sel: None,
             pdf_drag: None,
@@ -7883,6 +7898,7 @@ impl Workbench {
         }
         self.tabs.remove(ix);
         self.outgoing.remove(key);
+        self.file_left_forget();
         // A session begun here with nothing sent goes with its tab, and
         // its project goes back to where it stood: a project of its own
         // folds away where it is.
@@ -7998,6 +8014,7 @@ impl Workbench {
             hidden: self.hidden.clone(),
             panel_places: self.picker.places_kept(),
             panel_cols: self.picker.cols_kept(),
+            panel_view: self.picker.view_kept(),
             side_place: self.side_place.clone().filter(|id| id != ADD_PLACE),
             home_gone: self.home_gone.clone(),
         }
@@ -8882,7 +8899,7 @@ impl Workbench {
         // A choice that fills takes the width it is given, the choices
         // sharing it: the settings' rows, whose controls start and end
         // together, and the languages, which stand under their entry.
-        let fill = matches!(control, "writing-language" | "appearance" | "size" | "send-key" | "file-view" | "term-theme" | "term-cursor" | "files-side" | "outline-side");
+        let fill = matches!(control, "writing-language" | "appearance" | "size" | "send-key" | "file-view" | "file-browser" | "term-theme" | "term-cursor" | "files-side" | "outline-side");
         let (from, to) = {
             let mut st = self.seg_state.borrow_mut();
             let e = st.entry(control).or_insert((current, current, None));
@@ -8964,6 +8981,25 @@ impl Workbench {
                         .managed_tooltip(move |window, cx| crate::workbench::tip(agent.display_name(), window, cx))
                         .on_click(cx.listener(move |this, _, window, cx| on(this, key, window, cx)))
                         .child(Icon::default().path(agent_icon_path(agent)).with_size(px(14.)));
+                }
+                // A segment of icons alone names itself on the hover, its
+                // keys with it: the file panel's views.
+                if control == "panel-view" {
+                    let icon = crate::agents_page::choice_icon(control, key).unwrap_or("icons/view-list.svg");
+                    let tip_words: SharedString = label.into();
+                    return h_flex()
+                        .id(SharedString::from(format!("{control}-{key}")))
+                        .h(seg_h)
+                        .px(px(8.))
+                        .items_center()
+                        .rounded(round)
+                        .cursor_pointer()
+                        .when(active && !measured, |d| d.bg(plate_bg).shadow_sm())
+                        .text_color(if active { theme.foreground } else { theme.muted_foreground })
+                        .when(!active, |d| d.hover(|s| s.text_color(theme.foreground)))
+                        .managed_tooltip(move |window, cx| crate::workbench::tip(tip_words.clone(), window, cx))
+                        .on_click(cx.listener(move |this, _, window, cx| on(this, key, window, cx)))
+                        .child(Icon::default().path(icon).with_size(px(15.)));
                 }
                 h_flex()
                     .id(SharedString::from(format!("{control}-{key}")))
@@ -18367,12 +18403,22 @@ impl Workbench {
         let cli_live = self.cli_anim.filter(|(_, at, _)| at.elapsed() < crate::term_panel::CLI_ANIM);
         let list_view = if other || arriving.is_some() || cli_live.is_some() { conversation.into_any_element() } else { AnyView::from(conversation).cached(StyleRefinement::default().size_full()).into_any_element() };
         let home = self.folder_home_up();
+        // The list and its bar reach the pane's right edge, the words
+        // kept in the column: in a narrow pane the column's room at the
+        // right is the seam's, and the bar at the column's edge stood
+        // under the seam, where a press was the bar's or the seam's but
+        // never both.
+        // Not under the outline's drawer, out at the right: the room is
+        // its.
+        let (_, room_r) = self.conv_room(f32::from(self.conv_bounds.get().size.width));
+        let room_r = if self.outline_right() && self.outline_out() > 0. { 0. } else { room_r };
         let transcript = div()
             .flex_1()
             .min_h_0()
             .relative()
+            .mr(px(-room_r))
             .when_some(chat_font, |d, f| d.faced(f, cx))
-            .child(gpui_base::ElementExt::text_selection_region(div().size_full().child(list_view), SELECT_CONVERSATION))
+            .child(gpui_base::ElementExt::text_selection_region(div().size_full().pr(px(room_r)).child(list_view), SELECT_CONVERSATION))
             .child(canvas(move |_, window, cx| kept.keep(window, cx), move |_, _, window, cx| marks.paint(window, cx)).absolute().size_0())
             .child({
                 let at = self.list_bounds.clone();
@@ -18386,8 +18432,10 @@ impl Workbench {
             }))
             // Not while the layouts trade places: the bar would travel
             // with the conversation's card.
-            .when(cli_live.is_none(), |d| d.vertical_scrollbar(&list))
-            .children(unread)
+            .when(cli_live.is_none(), |d| d.child(shown_scrollbar(&list, "conversation-bar", self.list_bar_up.clone())))
+            // Centered on the column, short of the room the list reaches
+            // into.
+            .children(unread.map(|pill| div().absolute().top_0().bottom_0().left_0().right(px(room_r)).child(pill)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, window, cx| this.conversation_menu(ev.position, window, cx)));
 
         // The agent at work, said under the transcript so it is seen without
@@ -22654,6 +22702,14 @@ pub(crate) fn kbd_hint(text: &str, theme: &gpui_component::Theme) -> impl IntoEl
     key_text(text).text_color(theme.muted_foreground)
 }
 
+/// A vertical scroll bar over what it is a child of, as the toolkit's
+/// `vertical_scrollbar` draws it, saying in `flag` whether it is drawn
+/// (`Scrollbar::shown`): the layout's seam keeps off it only while it
+/// shows.
+pub(crate) fn shown_scrollbar<H: gpui_base::ScrollbarHandle + Clone>(handle: &H, id: &'static str, flag: Rc<Cell<bool>>) -> Div {
+    div().absolute().inset_0().child(gpui_base::Scrollbar::new(handle).id(id).axis(gpui_base::ScrollbarAxis::Vertical).viewport_from_layout().shown(flag))
+}
+
 /// A hover's label, with the keys it names drawn (`key_text`): what
 /// every `managed_tooltip` in the window builds.
 pub(crate) fn tip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
@@ -23397,6 +23453,7 @@ impl Render for Workbench {
         }
         self.ui_scale = window.scale_factor();
         self.pdf_fit(cx);
+        self.file_scroll_settle(cx);
         self.html_web_sync(window, cx);
         self.html_fit(cx);
         self.keep_focus(window, cx);

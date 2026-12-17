@@ -15,13 +15,24 @@
 //! (for a folder), Cancel and the panel's own action. The list is in the
 //! files panel's order: folders first, then the files, by name.
 //!
+//! A folder shows four ways, as the Finder offers: as icons, as the
+//! list, in columns and as icons (`View`, the two besides the list in
+//! `views.rs`).
+//!
+//! Where this computer's files are asked for, the person may have the
+//! system's dialog in its place (Settings, Files): a remote's are only
+//! in this panel.
+//!
 //! Its state is the workbench's, as the settings window's is
 //! (`PickerView` draws `render_picker`): its listeners are the
 //! workbench's, and what it reads (the computers, their links, the
 //! projects) is at hand.
 
+mod views;
+
 use super::*;
 use emaki_core::browse::{Entry, Listing};
+pub(crate) use views::View;
 
 const PANEL_CONTEXT: &str = "FilePanel";
 
@@ -64,11 +75,22 @@ const PLACE_H: f32 = 26.;
 const RECENT_HEAD_H: f32 = 33.;
 /// The list of folders the folder showing is in, under its button.
 const CRUMBS_W: f32 = 260.;
+/// From a list's edge to a row's icon (its line, its padding, a row's
+/// padding), and from the computer switcher's and the folder button's
+/// edge to theirs, the same: a list opens flush with its button's left
+/// edge, its rows' icons and names in the button's columns.
+const MENU_IN: f32 = 1. + 5. + 8.;
+/// The sidebar's rows and headings stand in the switcher's column.
+const SWITCH_IN: f32 = MENU_IN;
+const FOLDER_IN: f32 = MENU_IN;
 /// A home's own folders, named in the person's language as the system's
 /// file manager names them.
 const OWN_FOLDERS: [&str; 9] = [phrase("Desktop"), phrase("Documents"), phrase("Downloads"), phrase("Movies"), phrase("Music"), phrase("Pictures"), phrase("Public"), phrase("Applications"), phrase("Library")];
 /// How long typed letters add up to one name to go to.
 const TYPED_FOR: Duration = Duration::from_millis(900);
+
+/// The panel's settings key for the system's dialog in its place.
+pub(crate) const SYSTEM_BROWSER: &str = "system";
 
 /// What the panel is asked for.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
@@ -211,6 +233,45 @@ pub(crate) struct Picker {
     reload_serial: u64,
     rows_coming: HashMap<String, Instant>,
     rows_gone: Vec<(String, usize, Row, Instant)>,
+    /// Where a row stood before the folder was read again, for the
+    /// icons, whose tiles slide to their new place.
+    rows_moved: HashMap<String, (usize, Instant)>,
+    /// How the folder shows.
+    view: View,
+    /// In columns, the folders chosen on the way to the column in use,
+    /// each in the one before, the first in the folder showing.
+    trail: Vec<String>,
+    /// Each column's scroll, by its folder, and the columns' own across.
+    col_scrolls: HashMap<String, ScrollHandle>,
+    cols_scroll: ScrollHandle,
+    /// How many columns stood at the last draw, so a new one is brought
+    /// into sight.
+    cols_seen: usize,
+    /// How many icons a row holds at this draw.
+    grid_cols: usize,
+    /// A row to bring into sight at the next draw, once the view it is
+    /// in has its size.
+    reveal_after: Option<String>,
+    /// The pictures the panel draws, and the folder they are of: let go
+    /// with the folder and with the window.
+    pictures: Option<Entity<crate::pictures::Kept>>,
+    pictures_for: String,
+    /// The one picture shown large (a column's preview),
+    /// and its file: let go as another is shown.
+    preview_pictures: Option<Entity<crate::pictures::Kept>>,
+    preview_for: String,
+    /// The pane's width at this draw.
+    pane_w: f32,
+    /// The theme's icons drawn large, each written at the size it is
+    /// drawn (an icon is drawn at the size it says it is): held while
+    /// the panel's pictures are.
+    big_icons: std::cell::RefCell<HashMap<(SharedString, u32), Arc<gpui::Image>>>,
+    /// The columns sliding across after a column came or went: from
+    /// where, to where, since when.
+    cols_slide: std::cell::Cell<Option<(f32, f32, Instant)>>,
+    /// Where the folder's button was drawn, in the window: its list of
+    /// the folders it is in opens under it.
+    folder_at: Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
 }
 
 /// The list's columns as the person left them: Name's width when dragged
@@ -231,7 +292,8 @@ impl Default for Cols {
 impl Picker {
     /// What the window kept of the panel: Places and the columns.
     pub(crate) fn from_ui(ui: &crate::ui_state::UiState) -> Self {
-        let mut p = Picker { places: ui.panel_places.clone(), ..Default::default() };
+        let view = ui.panel_view.as_deref().and_then(View::parse).unwrap_or_default();
+        let mut p = Picker { places: ui.panel_places.clone(), view, ..Default::default() };
         if let Some((name, size, date)) = ui.panel_cols {
             p.cols = Cols { name: name.map(|n| n.clamp(NAME_MIN, NAME_MOST)), size: size.clamp(SIZE_MIN, COL_MOST), date: date.clamp(DATE_MIN, COL_MOST) };
         }
@@ -244,6 +306,10 @@ impl Picker {
 
     pub(crate) fn cols_kept(&self) -> Option<(Option<f32>, f32, f32)> {
         (self.cols != Cols::default()).then_some((self.cols.name, self.cols.size, self.cols.date))
+    }
+
+    pub(crate) fn view_kept(&self) -> Option<String> {
+        (self.view != View::default()).then(|| self.view.key().to_string())
     }
 }
 
@@ -476,6 +542,54 @@ impl Workbench {
     /// in, else the computer's home.
     pub(crate) fn panel_open(&mut self, purpose: Purpose, place: Option<String>, cx: &mut Context<Self>) {
         let place = place.filter(|_| purpose.remote_ok());
+        if place.is_none() && self.cfg.app.file_browser == SYSTEM_BROWSER {
+            return self.system_open(purpose, cx);
+        }
+        self.panel_builtin(purpose, place, cx);
+    }
+
+    /// The system's dialog in the panel's place, for this computer's
+    /// files: what it gives is taken as the panel's action takes it. Where
+    /// there is none (a Linux desktop without its portal), the panel.
+    fn system_open(&mut self, purpose: Purpose, cx: &mut Context<Self>) {
+        let (_, word) = purpose.action();
+        let asked = cx.prompt_for_paths(PathPromptOptions { files: purpose != Purpose::Project, directories: purpose == Purpose::Project, multiple: purpose == Purpose::Attach, prompt: Some(t(word).into()) });
+        cx.spawn(async move |this, cx| {
+            let got = asked.await;
+            let _ = this.update(cx, |this, cx| match got {
+                Ok(Ok(Some(paths))) => this.system_took(purpose, paths, cx),
+                Ok(Ok(None)) => {}
+                Ok(Err(e)) => {
+                    eprintln!("emaki: the system's dialog did not open: {e}");
+                    this.panel_builtin(purpose, None, cx);
+                }
+                Err(_) => this.panel_builtin(purpose, None, cx),
+            });
+        })
+        .detach();
+    }
+
+    /// What the system's dialog gave, taken as the panel's action takes it.
+    fn system_took(&mut self, purpose: Purpose, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        match purpose {
+            Purpose::Project => {
+                if let Some(dir) = paths.into_iter().find(|p| p.is_dir()) {
+                    self.pending_new_in = Some(dir.to_string_lossy().to_string());
+                }
+            }
+            Purpose::Attach if !paths.is_empty() => self.attach_paths(&paths, cx),
+            Purpose::Picture => {
+                if let Some(pic) = paths.into_iter().find(|p| crate::pictures::is_picture(&p.to_string_lossy())) {
+                    self.use_avatar(pic, cx);
+                }
+            }
+            Purpose::Attach => {}
+        }
+        cx.notify();
+    }
+
+    /// Emaki's own panel, for `purpose` on `place`.
+    fn panel_builtin(&mut self, purpose: Purpose, place: Option<String>, cx: &mut Context<Self>) {
         self.picker.cloud = crate::sys::cloud::drive();
         let retitle = self.picker.purpose != purpose;
         if self.picker.window.is_none() || retitle || self.picker.place != place {
@@ -509,6 +623,7 @@ impl Workbench {
     /// What belongs to the panel's window is made with it.
     fn picker_attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker.window = Some(window.window_handle());
+        self.picker.pictures = Some(crate::pictures::Kept::new(cx));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.picker.focus = Some(focus);
@@ -516,6 +631,7 @@ impl Workbench {
         cx.subscribe_in(&search, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
                 this.picker.chosen.clear();
+                this.picker.trail.clear();
                 cx.notify();
             }
             // ↩ in the search goes into the first folder it leaves.
@@ -539,6 +655,9 @@ impl Workbench {
         self.picker.naming = None;
         self.picker.focus = None;
         self.picker.crumbs = false;
+        self.picker.pictures = None;
+        self.picker.preview_pictures = None;
+        self.picker.big_icons.borrow_mut().clear();
     }
 
     /// Go to a folder of a computer (its home for an empty path), read
@@ -556,6 +675,9 @@ impl Workbench {
         p.open.clear();
         p.kids.clear();
         p.folds.clear();
+        p.trail.clear();
+        p.col_scrolls.clear();
+        p.rows_moved.clear();
         p.naming = None;
         p.naming_failed = None;
         p.crumbs = false;
@@ -587,10 +709,11 @@ impl Workbench {
                         let after = p.choose_after.take().filter(|c| listing.entries.iter().any(|e| join(&listing.path, &e.name) == *c));
                         p.read = Read::Ready(Rc::new(in_order(listing, purpose)));
                         p.scroll.set_offset(point(px(0.), px(0.)));
+                        p.cols_scroll.set_offset(point(px(0.), px(0.)));
                         if let Some(path) = after {
                             p.chosen = vec![path.clone()];
                             p.anchor = Some(path.clone());
-                            this.picker_reveal(&path, cx);
+                            p.reveal_after = Some(path);
                         }
                     }
                     Err(e) => this.picker.read = Read::Failed(e),
@@ -609,12 +732,41 @@ impl Workbench {
         let Read::Ready(listing) = &self.picker.read else { return Vec::new() };
         let q = self.picker.search.as_ref().map(|s| s.read(cx).value().trim().to_lowercase()).unwrap_or_default();
         let mut out = Vec::new();
-        if !q.is_empty() {
+        // In columns, the search narrows the first column alone.
+        let first = self.picker.view != View::Columns || self.picker.trail.is_empty();
+        if !q.is_empty() && first {
             out.extend(listing.entries.iter().filter(|e| shown(e, self.picker.hide) && step_name(&e.name).to_lowercase().contains(&q)).map(|e| Row { path: join(&listing.path, &e.name), entry: e.clone(), depth: 0 }));
             return out;
         }
-        self.rows_into(&listing.path, &listing.entries, 0, &mut out);
+        match self.picker.view {
+            View::List => self.rows_into(&listing.path, &listing.entries, 0, &mut out),
+            // In columns, the column in use: the last folder of the trail's.
+            View::Columns => match self.picker.trail.last() {
+                Some(dir) => {
+                    if let Some(Read::Ready(l)) = self.picker.kids.get(dir) {
+                        out.extend(Self::level_rows(dir, &l.entries, self.picker.hide));
+                    }
+                }
+                None => out.extend(Self::level_rows(&listing.path, &listing.entries, self.picker.hide)),
+            },
+            View::Icons => out.extend(Self::level_rows(&listing.path, &listing.entries, self.picker.hide)),
+        }
         out
+    }
+
+    /// A folder's own rows, none opened.
+    fn level_rows<'a>(dir: &'a str, entries: &'a [Entry], hide: bool) -> impl Iterator<Item = Row> + 'a {
+        entries.iter().filter(move |e| shown(e, hide)).map(move |e| Row { path: join(dir, &e.name), entry: e.clone(), depth: 0 })
+    }
+
+    /// The folder the panel is in for what it does with no row chosen
+    /// (opens it, pins it, makes a folder in it): the one showing, or in
+    /// columns the one whose column is in use.
+    fn picker_here(&self) -> String {
+        match self.picker.view {
+            View::Columns => self.picker.trail.last().cloned().unwrap_or_else(|| self.picker.path.clone()),
+            _ => self.picker.path.clone(),
+        }
     }
 
     fn rows_into(&self, dir: &str, entries: &[Entry], depth: usize, out: &mut Vec<Row>) {
@@ -652,6 +804,17 @@ impl Workbench {
         p.open.insert(path.to_string());
         if matches!(p.kids.get(path), Some(Read::Ready(_))) {
             self.picker_fold(path, true, cx);
+            return;
+        }
+        self.picker_read_kids(path, cx);
+    }
+
+    /// What a folder holds, read off the main thread, once at a time:
+    /// for the list's arrow, which opens it in place once read, and for
+    /// its column.
+    fn picker_read_kids(&mut self, path: &str, cx: &mut Context<Self>) {
+        let p = &mut self.picker;
+        if matches!(p.kids.get(path), Some(Read::Asking)) {
             return;
         }
         p.kids.insert(path.to_string(), Read::Asking);
@@ -714,9 +877,13 @@ impl Workbench {
         self.picker_go(to.0, to.1, false, cx);
     }
 
-    /// Scroll the list so a row is in sight.
+    /// Scroll the list so a row is in sight; in another view, as that
+    /// view has its rows.
     fn picker_reveal(&mut self, path: &str, cx: &App) {
         let Some(ix) = self.picker_rows(cx).iter().position(|r| r.path == path) else { return };
+        if self.picker.view != View::List {
+            return self.view_reveal(ix);
+        }
         let s = &self.picker.scroll;
         let room = f32::from(s.bounds().size.height);
         if room <= 0. {
@@ -807,7 +974,7 @@ impl Workbench {
         let (place, purpose) = (self.picker.place.clone(), self.picker.purpose);
         match purpose {
             Purpose::Project => {
-                let path = chosen.first().map(|r| r.path.clone()).unwrap_or_else(|| self.picker.path.clone());
+                let path = chosen.first().map(|r| r.path.clone()).unwrap_or_else(|| self.picker_here());
                 self.picker.last.insert((purpose, place.clone()), parent_of(&path).filter(|_| !chosen.is_empty()).unwrap_or_else(|| path.clone()));
                 self.pending_new_in = Some(match &place {
                     Some(id) => emaki_core::remote::folder(id, &path),
@@ -859,6 +1026,9 @@ impl Workbench {
         self.picker.naming = Some(input);
         self.picker.naming_failed = None;
         self.picker.scroll.set_offset(point(px(0.), px(0.)));
+        if let Some(s) = self.picker.col_scrolls.get(&self.picker_here()) {
+            s.set_offset(point(px(0.), px(0.)));
+        }
         cx.notify();
     }
 
@@ -867,7 +1037,7 @@ impl Workbench {
         if name.is_empty() {
             return;
         }
-        let (place, path, serial) = (self.picker.place.clone(), self.picker.path.clone(), self.picker.serial);
+        let (place, path, serial) = (self.picker.place.clone(), self.picker_here(), self.picker.serial);
         let task = cx.background_spawn({
             let place = place.clone();
             let (path, name) = (path.clone(), name.clone());
@@ -883,9 +1053,23 @@ impl Workbench {
                     return;
                 }
                 match got {
-                    Ok(made) => {
+                    // In the folder showing, it is read again with the new
+                    // one chosen; in a column further in, that column is.
+                    Ok(made) if path == this.picker.path => {
                         this.picker.choose_after = Some(made);
                         this.picker_go(place, path, false, cx);
+                    }
+                    Ok(made) => {
+                        this.picker.naming = None;
+                        this.picker.chosen = vec![made.clone()];
+                        this.picker.anchor = Some(made.clone());
+                        this.picker.reveal_after = Some(made);
+                        this.picker_reload(cx);
+                    }
+                    // The list says why in the new row; the others at the
+                    // foot.
+                    Err(e) if this.picker.view != View::List => {
+                        this.picker_say(e, true, cx);
                     }
                     Err(e) => {
                         this.picker.naming_failed = Some(e);
@@ -932,7 +1116,14 @@ impl Workbench {
         let p = &mut self.picker;
         p.reload_serial += 1;
         let (serial, again, place) = (p.serial, p.reload_serial, p.place.clone());
-        let dirs: Vec<String> = std::iter::once(p.path.clone()).chain(p.open.iter().cloned()).collect();
+        let mut dirs: Vec<String> = std::iter::once(p.path.clone()).chain(p.open.iter().cloned()).chain(p.trail.iter().cloned()).collect();
+        if let [one] = &p.chosen[..] {
+            if p.view == View::Columns && matches!(p.kids.get(one), Some(Read::Ready(_))) {
+                dirs.push(one.clone());
+            }
+        }
+        dirs.sort();
+        dirs.dedup();
         let task = cx.background_spawn(async move { dirs.into_iter().map(|d| { let got = read_folder(place.as_deref(), &d); (d, got) }).collect::<Vec<_>>() });
         cx.spawn(async move |this, cx| {
             let got = task.await;
@@ -950,6 +1141,9 @@ impl Workbench {
                         Err(_) if dir != p.path => {
                             p.kids.remove(&dir);
                             p.open.remove(&dir);
+                            if let Some(i) = p.trail.iter().position(|t| *t == dir) {
+                                p.trail.truncate(i);
+                            }
                         }
                         Err(e) => p.read = Read::Failed(e),
                     }
@@ -966,12 +1160,22 @@ impl Workbench {
                     let at = before[..ix].iter().filter(|b| b.depth == r.depth && parent_of(&b.path).as_deref() == Some(dir.as_str())).count();
                     p.rows_gone.push((dir, at, r.clone(), now));
                 }
+                // The icons slide a tile that stays to where
+                // it stands now.
+                if p.view == View::Icons {
+                    for (to, r) in after.iter().enumerate() {
+                        if let Some(from) = before.iter().position(|b| b.path == r.path).filter(|from| *from != to) {
+                            p.rows_moved.insert(r.path.clone(), (from, now));
+                        }
+                    }
+                }
                 p.chosen.retain(|c| after.iter().any(|a| a.path == *c));
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(FOLDER_ANIM + Duration::from_millis(20)).await;
                     let _ = this.update(cx, |this, cx| {
                         this.picker.rows_coming.retain(|_, at| at.elapsed() < FOLDER_ANIM);
                         this.picker.rows_gone.retain(|(_, _, _, at)| at.elapsed() < FOLDER_ANIM);
+                        this.picker.rows_moved.retain(|_, (_, at)| at.elapsed() < FOLDER_ANIM);
                         cx.notify();
                     });
                 })
@@ -1266,18 +1470,19 @@ impl Workbench {
             other => other.action(),
         };
         if picked.is_empty() {
+            let here = self.picker_here();
             if self.picker.purpose == Purpose::Project {
                 out.push(Some((icon, t(word).into(), PanelDo::Take(Vec::new()), false)));
                 out.push(None);
             }
-            out.push(Some(if self.picker_places().contains(&self.picker.path) {
-                ("icons/pinned-off.svg", t("Unpin").into(), PanelDo::Unpin(vec![self.picker.path.clone()]), false)
+            out.push(Some(if self.picker_places().contains(&here) {
+                ("icons/pinned-off.svg", t("Unpin").into(), PanelDo::Unpin(vec![here.clone()]), false)
             } else {
-                ("icons/pin.svg", t("Pin").into(), PanelDo::Place(vec![self.picker.path.clone()]), false)
+                ("icons/pin.svg", t("Pin").into(), PanelDo::Place(vec![here.clone()]), false)
             }));
-            out.push(Some(("icons/link.svg", t("Copy Path").into(), PanelDo::CopyPath(vec![self.picker.path.clone()]), false)));
+            out.push(Some(("icons/link.svg", t("Copy Path").into(), PanelDo::CopyPath(vec![here.clone()]), false)));
             if local {
-                out.push(Some(("icons/folder-open.svg", t(crate::sys::REVEAL_LABEL).into(), PanelDo::Reveal(self.picker.path.clone()), false)));
+                out.push(Some(("icons/folder-open.svg", t(crate::sys::REVEAL_LABEL).into(), PanelDo::Reveal(here), false)));
             }
             if self.picker.purpose == Purpose::Project {
                 out.push(None);
@@ -1438,6 +1643,20 @@ impl Workbench {
             cx.notify();
             return;
         }
+        // ⌘1 to ⌘4: the four views, as the Finder has them.
+        if cmd && !shift && !k.modifiers.alt {
+            if let Some(v) = View::ALL.into_iter().find(|v| v.digit() == k.key) {
+                self.picker_set_view(v, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
+        // The arrows, as each view lays its rows out.
+        if self.view_key(k, cx) {
+            cx.stop_propagation();
+            cx.notify();
+            return;
+        }
         let rows: Vec<Row> = self.picker_rows(cx).into_iter().filter(|r| self.picker_takes(r)).collect();
         let last = self.picker.anchor.clone().filter(|a| self.picker.chosen.contains(a)).or_else(|| self.picker.chosen.last().cloned());
         let at = last.as_ref().and_then(|c| rows.iter().position(|r| r.path == *c));
@@ -1547,6 +1766,7 @@ impl Workbench {
             None => self.picker_name_fit(window, cx).clamp(NAME_W, NAME_MAX),
         };
         self.picker.name_now = want.min(room).max(NAME_MIN);
+        self.view_prepare(pane, cx);
         let dragging = self.picker.col_drag.is_some();
         let mut root = div()
             .id("picker-window")
@@ -1566,7 +1786,11 @@ impl Workbench {
         if let Some(f) = &self.picker.focus {
             root = root.track_focus(f);
         }
-        let pane = v_flex().flex_1().min_w_0().min_h_0().relative().child(self.picker_top(cx)).child(self.picker_list(cx)).child(self.picker_foot(cx)).children(self.picker_crumbs(cx));
+        let body = match self.picker.view {
+            View::List => self.picker_list(cx),
+            _ => self.view_body(cx),
+        };
+        let pane = v_flex().flex_1().min_w_0().min_h_0().relative().child(self.picker_top(cx)).child(body).child(self.picker_foot(cx)).children(self.picker_crumbs(cx));
         root.child(h_flex().size_full().items_stretch().child(self.picker_side(cx)).child(pane)).children(self.picker_computers(cx)).children(self.picker_menu(window, cx)).into_any_element()
     }
 
@@ -1773,7 +1997,7 @@ impl Workbench {
             h_flex()
                 .id(id)
                 .h(px(PLACE_H))
-                .px(px(8.))
+                .px(px(SWITCH_IN))
                 .gap(px(8.))
                 .items_center()
                 .cursor_pointer()
@@ -1809,7 +2033,7 @@ impl Workbench {
         let head_moving = self.presence(&format!("picker-recent-head-{key}"), any, cx);
         if any || head_moving.is_some() {
             // As tall as Pinned's head, whose pin button sets its height.
-            let head = h_flex().h(px(RECENT_HEAD_H)).px(px(8.)).pt(px(14.)).pb(px(3.)).items_center().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(t(phrase("Recent")));
+            let head = h_flex().h(px(RECENT_HEAD_H)).px(px(SWITCH_IN)).pt(px(14.)).pb(px(3.)).items_center().text_size(px(11.)).font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(t(phrase("Recent")));
             let wrap = div().overflow_hidden().flex_shrink_0().child(head);
             side = side.child(match head_moving {
                 Some((coming, serial)) => wrap
@@ -1883,7 +2107,7 @@ impl Workbench {
         h_flex()
             .id("picker-switch")
             .h(px(SWITCH_H))
-            .px(px(8.))
+            .px(px(SWITCH_IN - 1.))
             .gap(px(8.))
             .items_center()
             .rounded(px(9.))
@@ -1950,6 +2174,8 @@ impl Workbench {
         }
         let top = if cfg!(target_os = "macos") { BAR_H - 8. } else { 8. } + SWITCH_H + 4.;
         let t = moving.map(|(coming, _)| Self::amount_of(coming, self.progress("picker-computers"))).unwrap_or(1.);
+        // Flush with the switcher, its icons and names in the switcher's
+        // columns (`SWITCH_IN`).
         let menu = div().absolute().left(px(10.)).top(px(top)).child(menu).opacity(t).mt(px(-4. * (1. - t))).children(moving.map(|_| crate::workbench::next_frame()));
         Some(
             div()
@@ -1984,7 +2210,7 @@ impl Workbench {
         let can_add = ready && !list.iter().any(|x| x == here);
         let head = h_flex()
             .id("picker-places-head")
-            .px(px(8.))
+            .px(px(SWITCH_IN))
             .pt(px(14.))
             .pb(px(3.))
             .items_center()
@@ -2027,7 +2253,7 @@ impl Workbench {
             let mut row = h_flex()
                 .id(SharedString::from(format!("picker-place-row-{path}")))
                 .h(px(PLACE_H))
-                .px(px(8.))
+                .px(px(SWITCH_IN))
                 .gap(px(8.))
                 .items_center()
                 .relative()
@@ -2164,10 +2390,11 @@ impl Workbench {
         let name = if p.path.is_empty() { String::new() } else { step_name(&p.path) };
         let folder = div()
             .id("picker-folder")
+            .relative()
             .h(px(28.))
             .max_w(px(CRUMBS_W))
             .min_w_0()
-            .px(px(10.))
+            .px(px(FOLDER_IN))
             .gap(px(7.))
             .flex()
             .items_center()
@@ -2183,13 +2410,18 @@ impl Workbench {
             }))
             .child(img(crate::file_icons::path(&name, true, false, dark)).size(px(16.)).flex_shrink_0())
             .child(div().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
-            .child(Icon::default().path("icons/chevrons-up-down.svg").with_size(px(12.)).flex_shrink_0().text_color(theme.muted_foreground));
+            .child(Icon::default().path("icons/chevrons-up-down.svg").with_size(px(12.)).flex_shrink_0().text_color(theme.muted_foreground))
+            .child({
+                let at = p.folder_at.clone();
+                canvas(move |bounds, _, _| at.set(Some(bounds)), |_, _, _, _| {}).absolute().inset_0()
+            });
         let search = p.search.as_ref().map(|s| {
             h_flex()
                 .id("picker-search")
                 .track_focus(&s.read(cx).focus_handle(cx))
                 .w(px(180.))
-                .flex_shrink_0()
+                .min_w(px(96.))
+                .flex_shrink(1.)
                 .h(px(28.))
                 .px(px(8.))
                 .gap(px(5.))
@@ -2203,6 +2435,7 @@ impl Workbench {
         Self::drag_region(h_flex().h(px(BAR_H)).flex_shrink_0().px(px(14.)).gap(px(10.)).items_center(), cx)
             .child(nav)
             .child(div().flex_1().min_w_0().flex().justify_center().child(folder))
+            .child(self.picker_views(cx))
             .children(search)
             .into_any_element()
     }
@@ -2234,9 +2467,12 @@ impl Workbench {
                 .rounded(px(6.))
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.primary).text_color(theme.primary_foreground))
-                .child(div().w(px(12.)).flex().flex_shrink_0().justify_center().when(on, |d| d.child(Icon::default().path("icons/check.svg").with_size(px(12.)))))
                 .child(div().w(px(16.)).flex().flex_shrink_0().justify_center().child(icon))
                 .child(div().flex_1().min_w_0().truncate().child(name))
+                // The tick at the row's end, as the computers' list has
+                // it: before the icon it pushed the list out past its
+                // button's left edge to line the icons up.
+                .child(div().w(px(12.)).flex().flex_shrink_0().justify_center().when(on, |d| d.child(Icon::default().path("icons/check.svg").with_size(px(12.)))))
         };
         let mut menu = v_flex().w(px(CRUMBS_W)).p(px(5.)).rounded(px(10.)).bg(theme.popover).border_1().border_color(theme.border).shadow(float_shadow(&theme)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
         for (ix, path) in steps.into_iter().enumerate() {
@@ -2259,7 +2495,16 @@ impl Workbench {
             item("picker-crumb-computer".into(), Icon::default().path(icon).with_size(px(15.)).when_some(tint, |i, c| i.text_color(c)).into_any_element(), computer, false).on_click(cx.listener(move |this, _, _, cx| this.picker_go(place.clone(), String::new(), true, cx))),
         );
         let t = moving.map(|(coming, _)| Self::amount_of(coming, self.progress("picker-crumbs"))).unwrap_or(1.);
-        let menu = div().flex().justify_center().pt(px(BAR_H - 6.)).child(menu).opacity(t).mt(px(-4. * (1. - t))).children(moving.map(|_| crate::workbench::next_frame()));
+        // Under the folder's button, flush with its left edge, as the
+        // computers' list is under theirs, and kept inside the pane.
+        let (x, y) = match p.folder_at.get() {
+            // Flush with the button, its icons and names in the button's
+            // columns (`FOLDER_IN`).
+            Some(b) => (f32::from(b.left()) - f32::from(SIDE_W), f32::from(b.bottom()) + 4.),
+            None => (14., BAR_H - 8.),
+        };
+        let x = x.min(p.pane_w - CRUMBS_W - 8.).max(8.);
+        let menu = div().absolute().left(px(x)).top(px(y)).child(menu).opacity(t).mt(px(-4. * (1. - t))).children(moving.map(|_| crate::workbench::next_frame()));
         Some(
             div()
                 .id("picker-crumbs-over")
@@ -2346,23 +2591,7 @@ impl Workbench {
             .child(grip(2))
             .child(div().flex_1());
         let body: AnyElement = match &self.picker.read {
-            Read::Asking => {
-                let words: SharedString = match &self.picker.place {
-                    Some(id) => tf("Asking {remote}…", &[("remote", &emaki_core::remote::find(id).map(|d| d.name).unwrap_or_else(|| id.clone()))]).into(),
-                    None => SharedString::default(),
-                };
-                div().flex_1().flex().items_center().justify_center().text_color(theme.muted_foreground).child(words).into_any_element()
-            }
-            Read::Failed(e) => v_flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .px(px(40.))
-                .child(Icon::default().path("icons/folder-off.svg").with_size(px(26.)).text_color(theme.muted_foreground.opacity(0.7)))
-                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(t("The folders could not be read")))
-                .child(div().text_size(px(12.)).text_color(theme.muted_foreground).text_center().child(e.clone()))
-                .into_any_element(),
+            Read::Asking | Read::Failed(_) => self.picker_waiting(cx).unwrap_or_else(|| div().into_any_element()),
             Read::Ready(listing) => {
                 let listing = listing.clone();
                 let searching = self.picker.search.as_ref().is_some_and(|s| !s.read(cx).value().trim().is_empty());
@@ -2437,7 +2666,7 @@ impl Workbench {
                         let dir = this.picker.path.clone();
                         this.picker_copy_in(d.paths(), dir, cx);
                     }))
-                    .with_animation(ElementId::Name(format!("picker-fade-{}", self.picker.serial).into()), Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(t));
+                    .with_animation(ElementId::Name(format!("picker-fade-{}-list", self.picker.serial).into()), Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(t));
                 let ground = theme.background;
                 div()
                     .relative()
@@ -2451,6 +2680,34 @@ impl Workbench {
             }
         };
         v_flex().flex_1().min_h_0().child(head).child(div().h(px(1.)).flex_shrink_0().bg(theme.border.opacity(0.7))).child(body).into_any_element()
+    }
+
+    /// Where the folder is not read: while a remote's is asked for, it
+    /// says so; one that could not be read says why.
+    fn picker_waiting(&self, cx: &App) -> Option<AnyElement> {
+        let theme = cx.theme();
+        match &self.picker.read {
+            Read::Asking => {
+                let words: SharedString = match &self.picker.place {
+                    Some(id) => tf("Asking {remote}…", &[("remote", &emaki_core::remote::find(id).map(|d| d.name).unwrap_or_else(|| id.clone()))]).into(),
+                    None => SharedString::default(),
+                };
+                Some(div().flex_1().flex().items_center().justify_center().text_color(theme.muted_foreground).child(words).into_any_element())
+            }
+            Read::Failed(e) => Some(
+                v_flex()
+                    .flex_1()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(6.))
+                    .px(px(40.))
+                    .child(Icon::default().path("icons/folder-off.svg").with_size(px(26.)).text_color(theme.muted_foreground.opacity(0.7)))
+                    .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(t("The folders could not be read")))
+                    .child(div().text_size(px(12.)).text_color(theme.muted_foreground).text_center().child(e.clone()))
+                    .into_any_element(),
+            ),
+            Read::Ready(_) => None,
+        }
     }
 
     /// The rows of one folder at one depth, a folder opened in place
@@ -2614,7 +2871,7 @@ impl Workbench {
                     .items_center()
                     .pl(px(STEP * r.depth as f32))
                     .child(twist)
-                    .child(img(crate::file_icons::path(&step_name(&r.entry.name), r.entry.dir, open, dark)).size(px(ICON_W)).flex_shrink_0())
+                    .child(row_icon(crate::file_icons::path(&step_name(&r.entry.name), r.entry.dir, open, dark), on && !dark, ink))
                     .child(div().w(px(ICON_GAP)).flex_shrink_0())
                     .child(name),
             )
@@ -2829,6 +3086,17 @@ impl Workbench {
                 }
             });
         });
+    }
+}
+
+/// A row's icon, in its colors; on a row chosen in the light appearance,
+/// filled with the accent, in the row's ink alone, as its name is, where
+/// the colors are lost on the accent.
+fn row_icon(path: SharedString, on_accent: bool, ink: Hsla) -> AnyElement {
+    if on_accent {
+        svg().path(path).size(px(ICON_W)).flex_shrink_0().text_color(ink).into_any_element()
+    } else {
+        img(path).size(px(ICON_W)).flex_shrink_0().into_any_element()
     }
 }
 

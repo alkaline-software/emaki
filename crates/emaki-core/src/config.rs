@@ -135,6 +135,11 @@ pub struct AppConfig {
     /// How a file that shows two ways opens at each launch: `rendered`
     /// (as it reads) or `raw` (as it is written, in the editor).
     pub file_view: String,
+    /// Where this computer's folders and files are chosen (Open a
+    /// Project, Attach, the picture): `builtin`, Emaki's own panel, or
+    /// `system`, the system's dialog. A remote's are always chosen in
+    /// Emaki's own, which is the only one that can show them.
+    pub file_browser: String,
     /// The window's language: `system`, or a code of the app's
     /// `i18n::CHOICES`. On a Mac the app's own `AppleLanguages` is what
     /// counts, and this follows it.
@@ -153,7 +158,7 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
-        Self { chat_font: "source-serif".into(), cjk_font: "auto".into(), chat_custom: String::new(), cjk_custom: String::new(), chat_custom_style: String::new(), cjk_custom_style: String::new(), chat_preset: String::new(), cjk_preset: String::new(), chat_size: "medium".into(), sizes: None, send_key: "cmd-enter".into(), appearance: "system".into(), accent: "periwinkle".into(), check_updates: true, user_name: String::new(), avatar: String::new(), auto_capitalize: true, check_writing: true, live_markdown: true, writing_language: "en-US".into(), format_on_save: false, format_langs: crate::format::all_keys(), outline: true, outline_summaries: true, fold_runs: true, keep_display_on: false, file_view: "rendered".into(), language: "system".into(), files_side: "left".into(), outline_side: "left".into(), shortcuts: Default::default() }
+        Self { chat_font: "source-serif".into(), cjk_font: "auto".into(), chat_custom: String::new(), cjk_custom: String::new(), chat_custom_style: String::new(), cjk_custom_style: String::new(), chat_preset: String::new(), cjk_preset: String::new(), chat_size: "medium".into(), sizes: None, send_key: "cmd-enter".into(), appearance: "system".into(), accent: "periwinkle".into(), check_updates: true, user_name: String::new(), avatar: String::new(), auto_capitalize: true, check_writing: true, live_markdown: true, writing_language: "en-US".into(), format_on_save: false, format_langs: crate::format::all_keys(), outline: true, outline_summaries: true, fold_runs: true, keep_display_on: false, file_view: "rendered".into(), file_browser: "builtin".into(), language: "system".into(), files_side: "left".into(), outline_side: "left".into(), shortcuts: Default::default() }
     }
 }
 

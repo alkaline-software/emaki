@@ -32,6 +32,12 @@ pub fn is_picture(name: &str) -> bool {
     DRAWN.contains(&ext.as_str()) || MADE.contains(&ext.as_str())
 }
 
+/// Whether gpui draws a picture of this name itself, from the file as
+/// it is, with nothing made from it first.
+pub fn drawn_as_is(name: &str) -> bool {
+    DRAWN.contains(&ext_of(name).as_str())
+}
+
 /// Whether a picture of this name can be drawn here: one gpui reads, or
 /// on a Mac one the system makes a PNG of.
 pub fn can_draw(name: &str) -> bool {

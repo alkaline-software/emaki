@@ -108,6 +108,14 @@ pub(crate) fn choice_icon(control: &str, key: &str) -> Option<&'static str> {
             _ => "icons/os/linux.svg",
         });
     }
+    // The file panel's views, by their icons alone.
+    if control == "panel-view" {
+        return Some(match key {
+            "list" => "icons/view-list.svg",
+            "columns" => "icons/view-columns.svg",
+            _ => "icons/view-icons.svg",
+        });
+    }
     // Settings, Appearance: what each look is.
     if control == "appearance" || control == "term-theme" {
         return Some(match key {

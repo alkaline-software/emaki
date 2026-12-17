@@ -88,6 +88,10 @@ pub struct UiState {
     /// names), Size and Date Modified.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub panel_cols: Option<(Option<f32>, f32, f32)>,
+    /// How the file panel shows a folder (`columns`, `icons`); none for
+    /// its list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel_view: Option<String>,
     /// The computer the sidebar shows, a saved device's id; none for
     /// this one. A launch opens on it.
     #[serde(skip_serializing_if = "Option::is_none")]

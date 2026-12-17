@@ -1392,6 +1392,25 @@ pub enum PdfDo {
     SelectAll,
 }
 
+/// How long a folder's file stays drawn while another folder's session
+/// shows: back sooner, it is there as it was left; later, it is read and
+/// drawn again, at the place it was left.
+const FILE_KEEP: Duration = Duration::from_secs(15 * 60);
+
+/// How long a file drawn again waits to be tall enough to be scrolled
+/// back to where it was left, before it is scrolled as far as it goes.
+const SCROLL_BACK_WAIT: Duration = Duration::from_secs(4);
+
+/// A folder's file as it was left for another folder's session: which,
+/// where it was scrolled to, and for `FILE_KEEP` what was drawn of it.
+pub(crate) struct FileLeft {
+    path: PathBuf,
+    view: Option<FileView>,
+    doc: Option<DocCanvas>,
+    offset: Point<Pixels>,
+    left: std::time::SystemTime,
+}
+
 /// A file shown at the conversation's right.
 #[derive(Clone)]
 pub struct FileView {
@@ -2762,6 +2781,8 @@ impl Workbench {
     /// The pointer moved, anywhere in the window: a margin's seam fades in
     /// while it is over that margin, and out once it has left.
     pub(crate) fn margin_hover(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        self.margin_at = Some(at);
+        self.bar_up_seen = self.bar_drawn();
         let b = self.conv_bounds.get();
         let inside = self.page == Page::Session && self.detail.is_some() && b.contains(&at);
         // The edges are the outline's side first: with the outline at the
@@ -2788,18 +2809,26 @@ impl Workbench {
         if self.cli_shown() { self.agent_view.room.get() } else { self.list_bounds.get() }
     }
 
-    /// Whether the conversation is being scrolled, with the pointer at
-    /// `at`: its scroll bar held, from the press on it until the button
-    /// is let go wherever the pointer has gone (`bar_held`); the pointer
-    /// on the bar's strip at the scrolled area's right edge, which in a
-    /// narrow window lies under the right seam; or the wheel moving it.
-    /// The seams keep away for all of it: dragged, the pointer leaves the
-    /// bar's strip, and the seam came back under it.
+    /// Whether the conversation is being scrolled, or about to be, with
+    /// the pointer at `at`: its scroll bar held, from the press on it
+    /// until the button is let go wherever the pointer has gone
+    /// (`bar_held`); the pointer on the bar while the bar shows, at the
+    /// pane's right edge; or the wheel moving it. The seams keep away
+    /// for all of it, so a press on the bar is the bar's: dragged, the
+    /// pointer leaves the bar's strip, and the seam came back under it.
+    /// A bar faded takes no press, and its strip shows a seam as any
+    /// other place does.
     pub(crate) fn scrolling(&self, at: Point<Pixels>) -> bool {
         let list = self.bar_room();
-        let on_bar = list.contains(&at) && at.x >= list.right() - gpui_base::SCROLLBAR_WIDTH;
+        let on_bar = self.bar_drawn() && list.contains(&at) && at.x >= list.right() - gpui_base::SCROLLBAR_WIDTH;
         let wheeling = self.content_wheel_at.is_some_and(|t| t.elapsed() < crate::workbench::SCROLL_REST);
         self.bar_held || on_bar || wheeling
+    }
+
+    /// Whether the bar in use is drawn, as it said at its last paint:
+    /// the agent terminal's in the CLI layout, else the conversation's.
+    fn bar_drawn(&self) -> bool {
+        if self.cli_shown() { self.term_bar_up.get() } else { self.list_bar_up.get() }
     }
 
     /// The pointer pressed: on the conversation's scroll bar, the bar is
@@ -2845,6 +2874,13 @@ impl Workbench {
             return Vec::new();
         }
         let theme = cx.theme().clone();
+        // The bar came or went under a pointer standing still: the seams
+        // are looked at again, as a move of the pointer would.
+        if self.bar_drawn() != self.bar_up_seen {
+            if let Some(at) = self.margin_at {
+                self.margin_hover(at, cx);
+            }
+        }
         let out = self.outline_out();
         let d = (f32::from(self.outline_w_now()) * out).round();
         // Worked out with the outline's margin at the left, and drawn
@@ -4146,7 +4182,12 @@ impl Workbench {
 
     /// The folder showing changed: the file shown is that folder's own,
     /// kept while another folder's session shows and back when one of
-    /// this folder's does. Nothing moves; the pane is another folder's.
+    /// this folder's does, where it was scrolled to. Back within
+    /// `FILE_KEEP` it is as it was drawn; later, what was drawn has been
+    /// let go, and it is read and drawn again, then scrolled back to its
+    /// place (`file_scroll_settle`). Nothing moves; the pane is another
+    /// folder's. A file closed, or every tab of its folder closed, is
+    /// forgotten, and opens at its top again.
     pub(crate) fn sync_file_root(&mut self, cx: &mut Context<Self>) {
         let root = self.files_root();
         if root == self.file_root {
@@ -4154,7 +4195,17 @@ impl Workbench {
         }
         match (self.file_root.take(), self.file_view.take()) {
             (Some(old), Some(v)) => {
-                self.file_for.insert(old, v.path);
+                let doc = self.doc_canvas.take().filter(|d| d.path == v.path);
+                let path = v.path.clone();
+                let view = Some(v).filter(|v| !matches!(v.body, FileBody::Reading));
+                self.file_for.insert(old.clone(), FileLeft { path, view, doc, offset: self.file_view_scroll.offset(), left: std::time::SystemTime::now() });
+                // What was drawn is let go once it has been away long
+                // enough, its place kept.
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(FILE_KEEP + Duration::from_secs(1)).await;
+                    let _ = this.update(cx, |this, _| this.file_left_sweep());
+                })
+                .detach();
             }
             (Some(old), None) => {
                 self.file_for.remove(&old);
@@ -4164,10 +4215,84 @@ impl Workbench {
         (self.file_gone, self.file_anim) = (None, None);
         self.pdf_reset();
         self.file_root = root.clone();
-        if let Some(path) = root.and_then(|r| self.file_for.get(&r).cloned()).filter(|p| p.is_file()) {
-            self.tree.picked = Some(path.clone());
-            self.show_file(&path, cx);
+        self.file_scroll_back = None;
+        self.file_left_sweep();
+        let Some(left) = root.and_then(|r| self.file_for.get_mut(&r)).filter(|l| l.path.is_file()) else { return };
+        let (path, offset, view, doc) = (left.path.clone(), left.offset, left.view.take(), left.doc.take());
+        self.tree.picked = Some(path.clone());
+        match view {
+            // As it was drawn and where it was; a change on disk since is
+            // read again within a second (`tick_files`).
+            Some(view) => {
+                self.file_view = Some(view);
+                self.doc_canvas = doc;
+                self.file_view_scroll.set_offset(offset);
+            }
+            None => {
+                self.file_view_scroll.set_offset(point(px(0.), px(0.)));
+                self.show_file(&path, cx);
+                self.file_scroll_back = Some((path, offset, std::time::Instant::now()));
+            }
         }
+    }
+
+    /// What was drawn of a folder's file away for `FILE_KEEP` or more is
+    /// let go; where it was scrolled to is kept. Asked by the wall's
+    /// clock, so a night asleep counts.
+    fn file_left_sweep(&mut self) {
+        let now = std::time::SystemTime::now();
+        for left in self.file_for.values_mut() {
+            if now.duration_since(left.left).is_ok_and(|away| away >= FILE_KEEP) {
+                left.view = None;
+                left.doc = None;
+            }
+        }
+    }
+
+    /// A folder none of whose tabs is open any more: its file is
+    /// forgotten, and opens at its top when the folder is opened again.
+    pub(crate) fn file_left_forget(&mut self) {
+        let roots: HashSet<PathBuf> = self
+            .tabs
+            .iter()
+            .filter_map(|k| self.refs.iter().find(|r| crate::workbench::key_of(r) == *k))
+            .filter_map(|r| {
+                let cwd = r.folder();
+                if emaki_core::remote::is_remote(cwd) {
+                    emaki_core::remote_files::copy_of(cwd)
+                } else {
+                    (!cwd.is_empty()).then(|| PathBuf::from(cwd))
+                }
+            })
+            .collect();
+        self.file_for.retain(|root, _| roots.contains(root));
+    }
+
+    /// A file drawn again after its drawing was let go is scrolled back
+    /// to where it was left, once it is tall enough to be, or as far as
+    /// it goes after `SCROLL_BACK_WAIT`. Another file shown first, or a
+    /// scroll of the person's, ends the wait. Called at every draw.
+    pub(crate) fn file_scroll_settle(&mut self, cx: &mut Context<Self>) {
+        let Some((path, to, since)) = self.file_scroll_back.clone() else { return };
+        let Some(v) = self.file_view.as_ref() else { return };
+        if v.path != path || self.file_view_scroll.offset().y != px(0.) {
+            self.file_scroll_back = None;
+            return;
+        }
+        let drawn = !matches!(v.body, FileBody::Reading | FileBody::Pages(None));
+        let most = self.file_view_scroll.max_offset().y;
+        if drawn && (most >= -to.y || since.elapsed() >= SCROLL_BACK_WAIT) {
+            self.file_view_scroll.set_offset(point(to.x, to.y.max(-most)));
+            self.file_scroll_back = None;
+            cx.notify();
+            return;
+        }
+        // Looked at again shortly, while the file is drawn and laid out.
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(50)).await;
+            let _ = this.update(cx, |_, cx| cx.notify());
+        })
+        .detach();
     }
 
     // -- a PDF's text ---------------------------------------------------------
@@ -7650,6 +7775,9 @@ impl Workbench {
         // nothing.
         let root_row = root.as_ref().filter(|_| exists).map(|r| {
             let (open, toggled) = (!self.tree.shut.contains(r), r.clone());
+            // Collapse All Folders, as the sidebar's Collapse All Projects:
+            // pale and taking no press with no folder under it open.
+            let any_open = self.tree.open.iter().any(|p| p.starts_with(r) && p != r);
             let name = r.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| r.to_string_lossy().to_string());
             let tool = |id: &'static str, icon: &'static str, tip: &'static str| Button::new(id).ghost().small().icon(Icon::default().path(icon)).tooltip(tip);
             h_flex()
@@ -7683,10 +7811,12 @@ impl Workbench {
                 .child(div().w(px(10.)).flex_shrink_0().flex().justify_center().child(chevron(open)))
                 .child(img(crate::file_icons::path(&name, true, open, dark)).size(px(16.)).flex_shrink_0())
                 .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(name))
-                .child(tool("tree-collapse", "icons/copy-minus.svg", t("Collapse All Folders")).on_click(cx.listener(|this, _, window, cx| {
-                    swallow_click(window, cx);
-                    this.tree_collapse(cx);
-                })))
+                .child(gpui_component::Disableable::disabled(tool("tree-collapse", "icons/fold.svg", t("Collapse All Folders")), !any_open).when(any_open, |b| {
+                    b.on_click(cx.listener(|this, _, window, cx| {
+                        swallow_click(window, cx);
+                        this.tree_collapse(cx);
+                    }))
+                }))
                 .child(tool("tree-new-file", "icons/file-plus.svg", t("New File")).on_click(cx.listener(|this, _, window, cx| {
                     swallow_click(window, cx);
                     this.tree_new(false, window, cx);
@@ -11565,6 +11695,15 @@ impl Workbench {
         let under = |rel: &str| root.as_ref().map(|r| r.join(rel));
         match step {
             "files" => self.toggle_panel(true, cx),
+            // Where the file's pane is scrolled to, printed; and every
+            // folder's file away as if for longer than `FILE_KEEP`.
+            "fileoffset" => eprintln!("emaki: fileoffset {:?} of {:?}", self.file_view_scroll.offset(), self.file_view_scroll.max_offset()),
+            "fileaged" => {
+                for left in self.file_for.values_mut() {
+                    left.left -= FILE_KEEP;
+                }
+                self.file_left_sweep();
+            }
             // The branch button's click, and words typed in its field.
             "branches" => self.branch_probe = Some(String::new()),
             // The comparison, on the first changed file or on that one.

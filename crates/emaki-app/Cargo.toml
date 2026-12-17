@@ -10,6 +10,8 @@ name = "Emaki"
 path = "src/main.rs"
 
 [dependencies]
+# The theme's icons measured, to be set in the middle of their square; gpui's own version.
+usvg = { version = "0.46.0", default-features = false }
 emaki-core = { path = "../emaki-core" }
 anyhow.workspace = true
 serde.workspace = true

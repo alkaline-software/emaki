@@ -98,6 +98,13 @@ pub fn is_copy(local: &Path) -> bool {
     local.starts_with(root())
 }
 
+/// Where a remote's folder is copied to, whether or not it is being
+/// copied: nothing is started.
+pub fn copy_of(folder: &str) -> Option<PathBuf> {
+    let (id, path) = remote::split(folder)?;
+    Some(local_in(id, path))
+}
+
 /// Start copying a remote's folder, if it is not being copied, and say
 /// where its copy is. Cheap: the window asks as it draws.
 pub fn open(folder: &str) -> Option<PathBuf> {

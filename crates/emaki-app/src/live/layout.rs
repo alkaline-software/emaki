@@ -144,6 +144,27 @@ impl Flow {
         (f32::from(at.x) + p.x_of(row), p.top + f32::from(at.y))
     }
 
+    /// `caret`, drawn at the start of the row a wrapped row runs on to
+    /// when `col` is where it wraps: there the end of the row above and
+    /// the start of the row below are one byte, which `caret` draws at
+    /// the end of the row above.
+    pub fn caret_lower(&self, col: usize) -> (f32, f32) {
+        let up = self.caret(col);
+        let Some(p) = self.para_of(col) else { return up };
+        let row = ((up.1 - p.top) / self.line_h).round().max(0.) as usize;
+        if row + 1 >= p.rows() {
+            return up;
+        }
+        let start = point(px(0.), px((row as f32 + 1.5) * self.line_h));
+        let next = match p.line.closest_index_for_position(start, px(self.line_h)) {
+            Ok(i) | Err(i) => i,
+        };
+        if next != p.shown.to_shown(col) {
+            return up;
+        }
+        (p.x_of(row + 1), p.top + (row + 1) as f32 * self.line_h)
+    }
+
     fn para_at(&self, y: f32) -> Option<&Para> {
         self.paras.iter().rev().find(|p| p.top <= y).or(self.paras.first())
     }

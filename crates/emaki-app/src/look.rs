@@ -155,6 +155,30 @@ pub fn edge_fade_by(room: impl Fn(&App) -> (gpui::Pixels, gpui::Pixels) + 'stati
     if top { edge.top_0() } else { edge.bottom_0() }.child(paint)
 }
 
+/// `edge_fade` at a side of what scrolls across (the file panel's
+/// columns): the ground over what is cut there,
+/// as strong as there is more to see that way.
+pub fn side_fade(handle: &gpui::ScrollHandle, ground: gpui::Hsla, left: bool) -> gpui::Div {
+    use gpui::{canvas, div, fill, linear_color_stop, linear_gradient, px, ParentElement as _, Styled as _};
+    let handle = handle.clone();
+    let paint = canvas(
+        move |_, _, _| {
+            let (at, most) = (-handle.offset().x, handle.max_offset().x);
+            fade_strength(f32::from(if left { at } else { most - at }))
+        },
+        move |bounds, strength, window, _| {
+            if strength <= 0. {
+                return;
+            }
+            let (from, to) = if left { (ground.opacity(strength), ground.opacity(0.)) } else { (ground.opacity(0.), ground.opacity(strength)) };
+            window.paint_quad(fill(bounds, linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.))));
+        },
+    )
+    .size_full();
+    let edge = div().absolute().top_0().bottom_0().w(px(FADE_H));
+    if left { edge.left_0() } else { edge.right_0() }.child(paint)
+}
+
 /// The room between a list row's plate and its edge, at its top and foot.
 pub const ROW_BREATH: f32 = 1.5;
 

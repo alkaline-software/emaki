@@ -408,6 +408,11 @@ pub(crate) struct Editor {
     view: Option<(Bounds<Pixels>, Pixels)>,
     /// The column ↑ and ↓ keep to, in pixels from the words' left.
     preferred_x: Option<f32>,
+    /// A caret at a wrap of a row that stands at the start of the row
+    /// below, where it was put by ↑, ↓ or a press there: the same byte
+    /// is the end of the row above, where it is drawn otherwise. Any
+    /// other move lets it go.
+    lower: Option<Pos>,
     /// Where the element was last painted, for an input method's windows,
     /// and whether it has been.
     origin: Point<Pixels>,
@@ -634,6 +639,7 @@ impl Editor {
             want_scroll: false,
             view: None,
             preferred_x: None,
+            lower: None,
             origin: Point::default(),
             painted: false,
             pointer: CursorStyle::IBeam,
@@ -2102,6 +2108,7 @@ impl Editor {
     // -- moves ----------------------------------------------------------------
 
     fn move_to(&mut self, p: Pos, select: bool, cx: &mut Context<Self>) {
+        self.lower = None;
         let p = self.settled(self.doc.clamp(p), select);
         // A piece the caret is moved into opens, as a press opens it
         // (Emaki); a caret the text was set with leaves it shut.
@@ -2188,6 +2195,7 @@ impl Editor {
         let cache = self.cache.borrow();
         let Some((top, bottom)) = self.flow_span(head, &cache) else { return };
         let target_y = if down { at.y + at.h + 1. } else { at.y - 1. };
+        let mut asked = target_y;
         let target = if target_y >= top && target_y < bottom {
             self.pos_at(x, target_y, &cache)
         } else {
@@ -2208,7 +2216,8 @@ impl Editor {
                 }
                 Some((_, Some(top), Some(entry))) => {
                     let y = if down { top + 1. } else { top + entry.height - 1. };
-                    self.pos_at(x, y.max(0.), &cache)
+                    asked = y.max(0.);
+                    self.pos_at(x, asked, &cache)
                 }
                 // A line the layout has not met yet: its start.
                 Some((line, _, _)) => Some(Pos::new(line, 0)),
@@ -2219,7 +2228,18 @@ impl Editor {
         drop(cache);
         if let Some(p) = target {
             self.move_to(p, select, cx);
+            // The row asked for is where the caret stands, the lower of
+            // two where it is a row's wrap: drawn at the end of the row
+            // above, ↓ again asked for the row it was on and stood still.
+            self.lower = self.lower_for(self.sel.head, asked);
         }
+    }
+
+    /// The caret at `p` belongs to the row below the one it is drawn in
+    /// when it was put at `y`, under that row: `p` is a wrap.
+    fn lower_for(&self, p: Pos, y: f32) -> Option<Pos> {
+        let at = self.caret_at_as(p, false)?;
+        (at.y + at.h <= y).then_some(p)
     }
 
     fn page(&mut self, down: bool, cx: &mut Context<Self>) {
@@ -2455,12 +2475,18 @@ impl Editor {
 
     /// Where the caret at `p` stands, from the element's top left.
     fn caret_at(&self, p: Pos) -> Option<CaretAt> {
+        self.caret_at_as(p, self.lower == Some(p))
+    }
+
+    /// Where the caret at `p` is drawn; `lower`, at the start of the row
+    /// below when `p` is a row's wrap (`Flow::caret_lower`).
+    fn caret_at_as(&self, p: Pos, lower: bool) -> Option<CaretAt> {
         let cache = self.cache.borrow();
         let entry = cache.entries.get(p.line)?;
         let top = *cache.tops.get(p.line)?;
         Some(match &*entry.row {
             Row::Text(r) => {
-                let (x, y) = r.flow.caret(p.col);
+                let (x, y) = if lower { r.flow.caret_lower(p.col) } else { r.flow.caret(p.col) };
                 CaretAt::new(r.inset + x, top + r.top_pad + y, r.flow.line_h, r.flow.caret_h)
             }
             Row::Table(t) => {
@@ -3404,6 +3430,9 @@ impl Element for EditorElement {
                         }
                         e.drag = Some((grain, a, b));
                         e.preferred_x = None;
+                        // A press at the start of a wrapped row is there,
+                        // not at the end of the row above.
+                        e.lower = if e.sel.is_caret() { e.lower_for(e.sel.head, y) } else { None };
                         e.kick_blink(cx);
                         cx.notify();
                     }

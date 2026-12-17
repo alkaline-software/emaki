@@ -400,6 +400,8 @@ upstream revision finds them.
 
 93. `crates/base/src/words.rs`, new, and `pub mod words` in `lib.rs`: what a word is, in one place, with Chinese, Japanese and Thai cut by the Mac's `CFStringTokenizer` and by ICU's dictionary elsewhere (`Cargo.toml` takes `core-foundation-sys` or `icu_segmenter` for it). `text_boundary.rs`, `crates/ui/src/text/selection.rs` and `previous_start_of_word` and `next_end_of_word` in `input/base/state.rs` ask it; what is no word they treat as before. `letter_under` in `state.rs` gives a double click the letter the pointer is on, since the caret's place nearest it may be the next word's start.
 
+94. `crates/base/src/scrollbar.rs` (`Scrollbar::shown`): a bar says in a flag of the app's whether it is drawn, set at each paint, the view drawn again when it changes; off once it has faded. Emaki's conversation and agent terminal keep the layout's seam off their bar only while the bar shows: over a faded bar's strip, a press does nothing for the bar, and the seam hid there for nothing. Marked `(Emaki addition.)`.
+
 ## Updating
 
 Check out the new upstream revision, copy the four crates over these, re-apply
