@@ -1187,10 +1187,15 @@ pub struct Outgoing {
     uuid: String,
     text: String,
     attached: Vec<Attachment>,
-    /// When it was sent, and how many rounds the conversation had then:
-    /// a round after those is the message, written.
+    /// When it was sent, and the rounds the conversation had then, by
+    /// `uuid`: another is the message, written. Never by how many there
+    /// were: a rewind or a stop takes rounds out, and the message written
+    /// in the place of one of them was waited for for good.
     pub at: f64,
-    base: usize,
+    known: HashSet<String>,
+    /// Those that waited in the queue then, by `uuid` and words: taken up,
+    /// each is written under another.
+    waiting: Vec<(String, String)>,
     /// Why it did not go, when it did not.
     pub error: String,
     /// Claude Code has it: the prompt let it go, or the wire took it.
@@ -1199,6 +1204,93 @@ pub struct Outgoing {
     /// Held in a driver's queue behind the running turn, sent when it
     /// ends (Codex, the Antigravity CLI).
     pub queued: bool,
+}
+
+impl Outgoing {
+    fn new(nth: usize, text: String, attached: Vec<Attachment>, at: f64, session: &Session) -> Self {
+        let known = session.rounds.iter().chain(&session.withdrawn).map(|r| r.uuid.clone()).collect();
+        let waiting = session.rounds.iter().filter(|r| r.queued && !is_outgoing(&r.uuid)).map(|r| (r.uuid.clone(), one_spaced(&r.prompt))).collect();
+        Self { uuid: format!("{OUTGOING}-{at:.3}-{nth}"), text, attached, at, known, waiting, error: String::new(), delivered: false, queued: false }
+    }
+}
+
+/// Words with one space between them, to compare.
+fn one_spaced(s: &str) -> String {
+    s.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Leaves in `outs` the messages the conversation does not have yet. One
+/// written since is a round it did not have as the message was sent: by
+/// its words where they say which (a picture or a file puts more in
+/// them), else the oldest on its way.
+fn still_out(outs: &mut Vec<Outgoing>, session: &Session) {
+    use emaki_core::model::{Round, Source};
+    let when = |r: &Round| chrono::DateTime::parse_from_rfc3339(&r.ts).map(|t| t.timestamp_millis() as f64 / 1000.0).unwrap_or(f64::MAX);
+    let here: HashSet<&str> = session.rounds.iter().map(|r| r.uuid.as_str()).collect();
+    let rounds: Vec<(&str, String, f64)> = session.rounds.iter().chain(&session.withdrawn).filter(|r| !matches!(r.source, Source::System | Source::Command) && !is_outgoing(&r.uuid)).map(|r| (r.uuid.as_str(), one_spaced(&r.prompt), when(r))).collect();
+    let mut taken = vec![false; rounds.len()];
+    // One that waited in the queue as `o` was sent, taken up since under
+    // another `uuid`: the first with its words are those.
+    let waited = |o: &Outgoing, ix: usize| {
+        let said = &rounds[ix].1;
+        let up = o.waiting.iter().filter(|(uuid, words)| words == said && !here.contains(uuid.as_str())).count();
+        up > rounds[..ix].iter().filter(|(uuid, words, _)| words == said && !o.known.contains(*uuid)).count()
+    };
+    for exact in [true, false] {
+        outs.retain(|o| {
+            let said = one_spaced(&o.text);
+            let mark = said.trim_start_matches('!').trim_start();
+            let at = (0..rounds.len()).find(|ix| {
+                let (uuid, words, t) = &rounds[*ix];
+                !taken[*ix] && *t >= o.at - 1.0 && !o.known.contains(*uuid) && (!exact || *words == said || words == mark) && !waited(o, *ix)
+            });
+            at.map(|ix| taken[ix] = true).is_none()
+        });
+    }
+}
+
+/// The rewind's question on the hidden terminal's screen: the session,
+/// the message it quotes, whether the window took it there, and the round
+/// it is about, as the conversation had it then.
+struct RewindSeen {
+    sid: String,
+    message: String,
+    ours: bool,
+    rnd: Option<emaki_core::model::Round>,
+}
+
+/// A conversation rewound in its terminal: the session's key, the first
+/// round that left and the one before it, by `uuid`.
+struct Rewound {
+    key: String,
+    first: String,
+    before: Option<String>,
+}
+
+impl Rewound {
+    /// Takes the rounds that left out of the conversation as it was read.
+    /// Whether the rewind is still the window's to say: over once a round
+    /// was written after it, which leaves the others out by itself. One
+    /// they were taken out of before (the conversation showing, set again)
+    /// ends on the round before them, and is no word of that.
+    fn leave(&self, session: &mut Session) -> bool {
+        match session.rounds.iter().position(|r| r.uuid == self.first) {
+            Some(at) => {
+                session.rounds.truncate(at);
+                true
+            }
+            None => session.rounds.iter().rfind(|r| !is_outgoing(&r.uuid)).map(|r| &r.uuid) == self.before.as_ref(),
+        }
+    }
+}
+
+/// The rewind to before this round, for the hidden terminal: the round,
+/// its words, and those of the messages after it, which its list may name
+/// alike.
+pub(crate) fn rewind_to(session: &Session, ix: usize) -> Option<TerminalAction> {
+    let rnd = session.rounds.get(ix)?;
+    let later = session.rounds[ix + 1..].iter().filter(|r| !is_outgoing(&r.uuid)).map(|r| r.prompt.clone()).collect();
+    Some(TerminalAction::Rewind(rnd.uuid.clone(), rnd.prompt.clone(), later))
 }
 
 /// Why nothing that needs Claude Code is done on a session begun here
@@ -2174,17 +2266,15 @@ pub struct Workbench {
     handed_back: Option<(String, String, String)>,
     /// A rewind of the hidden terminal's: the session the window is
     /// taking to the rewind's question (`rewind_in_terminal`) and the
-    /// round's `uuid`, the question seen there (the session, the message
-    /// it quotes, and that round when the window took it there), and the
-    /// conversation as the terminal
-    /// has it after one: the session's key, the `uuid` of the first
-    /// round it left, and those words, which go to the composer at the
+    /// round's `uuid`, the question seen there, and the conversation as
+    /// the terminal has it after one. The words of the first round it
+    /// left go to the composer at the
     /// next draw (`rewind_due`). Claude Code writes nothing of a rewind
     /// until the next message, so until then the window takes the rounds
     /// out (`set_detail`), and after it the transcript does.
     rewind_driving: Option<(String, String)>,
-    rewind_seen: Option<(String, String, Option<String>)>,
-    rewound: Option<(String, String, String)>,
+    rewind_seen: Option<RewindSeen>,
+    rewound: Option<Rewound>,
     rewind_due: Option<emaki_core::model::Round>,
     /// The layout was switched, to the CLI's or not: the inputs are made
     /// to agree at the next draw (`sync_inputs`).
@@ -7250,10 +7340,8 @@ impl Workbench {
             // The rewind button of that round, counted from 0.
             Some(t) if t.starts_with("rewind:") => {
                 let ix: usize = t["rewind:".len()..].parse().unwrap_or(0);
-                let squash = |p: &str| p.split_whitespace().collect::<Vec<_>>().join(" ");
-                let picked = self.shown_session().and_then(|s| s.rounds.get(ix).map(|r| (r.uuid.clone(), r.prompt.clone(), 1 + s.rounds[ix + 1..].iter().filter(|o| squash(&o.prompt) == squash(&r.prompt)).count())));
-                if let Some((uuid, words, nth)) = picked {
-                    self.via_terminal(TerminalAction::Rewind(uuid, words, nth), cx);
+                if let Some(action) = self.shown_session().and_then(|s| rewind_to(s, ix)) {
+                    self.via_terminal(action, cx);
                 }
             }
             // Those keys sent to the terminal's dialog, as a click on a choice sends them.
@@ -8436,21 +8524,7 @@ impl Workbench {
     fn wear_outgoing(&mut self, key: &str, session: &mut Session) {
         use emaki_core::model::{Round, Source};
         let Some(mut outs) = self.outgoing.remove(key) else { return };
-        let when = |r: &Round| chrono::DateTime::parse_from_rfc3339(&r.ts).map(|t| t.timestamp_millis() as f64 / 1000.0).unwrap_or(f64::MAX);
-        // The rounds written since the first of them, each one message:
-        // by its words where they say which (a picture or a file puts
-        // more in them), else the oldest on its way.
-        let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
-        let base = outs.iter().map(|o| o.base).min().unwrap_or(0);
-        let mut written: Vec<(String, f64)> = session.rounds.iter().skip(base).filter(|r| !matches!(r.source, Source::System | Source::Command)).chain(&session.withdrawn).map(|r| (words(&r.prompt), when(r))).collect();
-        for exact in [true, false] {
-            outs.retain(|o| {
-                let said = words(&o.text);
-                let mark = said.trim_start_matches('!').trim_start();
-                let at = written.iter().position(|(w, t)| *t >= o.at - 1.0 && (!exact || *w == said || *w == mark));
-                at.map(|ix| written.remove(ix)).is_none()
-            });
-        }
+        still_out(&mut outs, session);
         for out in &outs {
             let ts = chrono::DateTime::from_timestamp_millis((out.at * 1000.0) as i64).map(|t| t.to_rfc3339()).unwrap_or_default();
             // A shell command stands as the transcript will have it.
@@ -8504,14 +8578,13 @@ impl Workbench {
                 (PathBuf::new(), Session { id: r.session_id.clone(), agent: r.agent, cwd: r.cwd.clone(), ..Default::default() })
             }
         };
-        let base = session.rounds.iter().filter(|r| !is_outgoing(&r.uuid)).count();
         // A command is not a message: it has no round to wait for.
         // One that did not go gives way to what is sent after it.
         let outs = self.outgoing.entry(key.clone()).or_default();
         outs.retain(|o| o.error.is_empty());
         if !(text.is_empty() && attached.is_empty() || slash_command(&text).is_some()) {
             let at = now_secs();
-            outs.push(Outgoing { uuid: format!("{OUTGOING}-{:.3}-{}", at, outs.len()), text, attached, at, base, error: String::new(), delivered: false, queued: false });
+            outs.push(Outgoing::new(outs.len(), text, attached, at, &session));
         }
         if outs.is_empty() {
             self.outgoing.remove(&key);
@@ -8588,11 +8661,10 @@ impl Workbench {
         }
         // Rounds a rewind left, while the terminal that rewound runs and
         // the transcript has nothing after it to say so itself.
-        if let Some((_, uuid, _)) = self.rewound.clone().filter(|(k, _, _)| *k == key) {
+        if let Some(rewound) = self.rewound.as_ref().filter(|r| r.key == key) {
             let running = self.hub.terminal_for(&session.id).is_some();
-            match session.rounds.iter().position(|r| r.uuid == uuid) {
-                Some(at) if running => session.rounds.truncate(at),
-                _ => self.rewound = None,
+            if !running || !rewound.leave(&mut session) {
+                self.rewound = None;
             }
         }
         if let Some(sid) = key.split_once(':').map(|(_, sid)| sid.to_string()) {
@@ -10247,10 +10319,10 @@ impl Workbench {
                     cx.notify();
                 }
             }
-            TerminalAction::Rewind(uuid, words, nth) => {
+            TerminalAction::Rewind(uuid, words, later) => {
                 if let Some(sid) = self.selected_ref().map(|r| r.session_id.clone()) {
                     self.rewind_driving = Some((sid.clone(), uuid));
-                    self.hub.rewind_in_terminal(&sid, &words, nth);
+                    self.hub.rewind_in_terminal(&sid, &words, later);
                     cx.notify();
                 }
             }
@@ -11117,41 +11189,51 @@ impl Workbench {
                     Some((s, uuid)) if s == sid => Some(uuid),
                     other => {
                         self.rewind_driving = other;
-                        self.rewind_seen.as_ref().filter(|(s, _, _)| s == sid).and_then(|(_, _, uuid)| uuid.clone())
+                        None
                     }
                 };
-                self.rewind_seen = Some((sid.to_string(), message, driven));
+                // Read at every change of the screen: the round is found
+                // once, while the conversation still has it.
+                if driven.is_none() && self.rewind_seen.as_ref().is_some_and(|r| r.sid == sid && r.message == message) {
+                    return;
+                }
+                let rnd = self.shown_session().and_then(|s| match &driven {
+                    Some(uuid) => s.rounds.iter().find(|r| r.uuid == *uuid).cloned(),
+                    None => s.rounds.iter().rev().find(|r| driver::rewind_names(&message, &r.prompt)).cloned(),
+                });
+                self.rewind_seen = Some(RewindSeen { sid: sid.to_string(), message, ours: driven.is_some(), rnd });
             }
             Some(driver::RewindScreen::List { .. }) => {
-                if self.rewind_seen.as_ref().is_some_and(|(s, _, uuid)| s == sid && uuid.is_some()) {
+                if self.rewind_seen.as_ref().is_some_and(|r| r.sid == sid && r.ours) {
                     self.rewind_seen = None;
                     pty.write(b"\x1b");
                 }
             }
             None => {
-                let Some((_, message, driven)) = self.rewind_seen.clone().filter(|(s, _, _)| s == sid) else { return };
-                if driver::prompt_on_screen(&screen).is_none() {
+                if self.rewind_seen.as_ref().is_none_or(|r| r.sid != sid) {
                     return;
                 }
-                self.rewind_seen = None;
                 let Some(words) = driver::prompt_words(&screen) else { return };
-                if !driver::rewind_names(&message, &words) {
+                let Some(seen) = self.rewind_seen.take() else { return };
+                let back = match &seen.rnd {
+                    Some(rnd) => driver::put_back(&words, &rnd.prompt),
+                    None => driver::rewind_names(&seen.message, &words),
+                };
+                if !back {
                     return;
                 }
                 let Some(key) = self.selected.clone() else { return };
-                let found = self.shown_session().and_then(|s| match &driven {
-                    Some(uuid) => s.rounds.iter().find(|r| r.uuid == *uuid).cloned(),
-                    None => s.rounds.iter().rev().find(|r| driver::rewind_names(&message, &r.prompt)).cloned(),
-                });
+                let rnd = seen.rnd.unwrap_or_else(|| emaki_core::model::Round { prompt: words, ..Default::default() });
                 // Gone already: "Summarize from here" wrote its boundary,
                 // and the transcript left the rounds itself. The words
-                // are the terminal's.
-                let Some(rnd) = found else {
-                    self.rewind_due = Some(emaki_core::model::Round { prompt: words, ..Default::default() });
+                // are all there is to give back.
+                let Some(at) = self.shown_session().and_then(|s| s.rounds.iter().position(|r| !rnd.uuid.is_empty() && r.uuid == rnd.uuid)) else {
+                    self.rewind_due = Some(rnd);
                     cx.notify();
                     return;
                 };
-                self.rewound = Some((key.clone(), rnd.uuid.clone(), rnd.prompt.clone()));
+                let before = self.shown_session().and_then(|s| s.rounds[..at].last()).map(|r| r.uuid.clone());
+                self.rewound = Some(Rewound { key: key.clone(), first: rnd.uuid.clone(), before });
                 self.rewind_due = Some(rnd);
                 if let Some((path, session)) = self.detail.as_ref().filter(|d| d.key == key).map(|d| (d.path.clone(), (*d.session).clone())) {
                     self.set_detail(key, path, session);
@@ -11172,8 +11254,7 @@ impl Workbench {
             return;
         }
         let prompt = rnd.prompt.trim().to_string();
-        let files: Vec<PathBuf> = rnd.attachments.iter().filter(|a| !a.path.is_empty()).map(|a| PathBuf::from(&a.path)).collect();
-        self.attach_paths(&files, cx);
+        self.attach_from_round(&rnd, cx);
         if !prompt.is_empty() {
             let end = prompt.lines().count().saturating_sub(1) as u32;
             let col = prompt.lines().last().map(|l| l.encode_utf16().count()).unwrap_or(0) as u32;
@@ -12265,11 +12346,10 @@ impl Workbench {
         let still_shown = self.shown_session().is_some_and(|s| s.withdrawn.is_none() && s.rounds.last().is_some_and(|l| l.uuid == rnd.uuid));
         let uuid = rnd.uuid.clone();
         let prompt = rnd.prompt.trim().to_string();
-        let from_round: Vec<PathBuf> = rnd.attachments.iter().filter(|a| !a.path.is_empty()).map(|a| PathBuf::from(&a.path)).collect();
         let sent = self.last_sent.clone().filter(|(key, text, _)| Some(key) == self.selected.as_ref() && *text == prompt);
         match sent {
             Some((_, _, attached)) => self.attachments = attached.into_iter().filter(|a| a.path.is_file()).collect(),
-            None => self.attach_paths(&from_round, cx),
+            None => self.attach_from_round(&rnd, cx),
         }
         if !prompt.is_empty() {
             let end = prompt.lines().count().saturating_sub(1) as u32;
@@ -12313,9 +12393,14 @@ impl Workbench {
     /// Whether the input of the session's hidden terminal holds these
     /// words: Claude Code put them back there, so they are not sent,
     /// whatever the index has read yet. Spaces are not compared: the
-    /// screen breaks a long line where it likes.
-    fn input_holds(&self, sid: &str, words: &str) -> bool {
-        self.hub.agent_screen(sid).is_some_and(|p| input_holds_words(self.hub.agent_of(p.pid), &p.styled(), words))
+    /// screen breaks a long line where it likes. After a stop a long one
+    /// is known by the mark Claude Code folds it into; with none seen the
+    /// mark may be another paste's.
+    fn input_holds(&self, sid: &str, words: &str, stopped: bool) -> bool {
+        self.hub.agent_screen(sid).is_some_and(|p| {
+            let (agent, screen) = (self.hub.agent_of(p.pid), p.styled());
+            input_holds_words(agent, &screen, words) || stopped && agent == AgentId::ClaudeCode && driver::prompt_words(&screen).is_some_and(|typed| driver::put_back(&typed, words))
+        })
     }
 
     /// Whether the session's hidden terminal shows its agent at work: a
@@ -12372,7 +12457,7 @@ impl Workbench {
             return;
         }
         let just_sent = sent == Some(rnd.prompt.trim());
-        let back = (seen && !self.is_working(r) && self.stop_said(r, &rnd)) || ((seen || just_sent) && self.input_holds(&r.session_id, &rnd.prompt));
+        let back = (seen && !self.is_working(r) && self.stop_said(r, &rnd)) || ((seen || just_sent) && self.input_holds(&r.session_id, &rnd.prompt, seen));
         if back {
             self.restore_due = true;
             cx.notify();
@@ -12668,6 +12753,28 @@ impl Workbench {
             self.add_attachment(a);
         }
         cx.notify();
+    }
+
+    /// What came with a message, in the composer again: its files by
+    /// their paths, and the pictures the transcript holds in the row
+    /// itself, read from there off the main thread, since a long
+    /// session's file takes a moment.
+    fn attach_from_round(&mut self, rnd: &emaki_core::model::Round, cx: &mut Context<Self>) {
+        let files: Vec<PathBuf> = rnd.attachments.iter().filter(|a| !a.path.is_empty()).map(|a| PathBuf::from(&a.path)).collect();
+        self.attach_paths(&files, cx);
+        let held: Vec<(String, usize)> = rnd.attachments.iter().filter(|a| a.path.is_empty() && a.kind == "image" && !a.uuid.is_empty()).map(|a| (a.uuid.clone(), a.index)).collect();
+        let Some((key, path)) = self.detail.as_ref().map(|d| (d.key.clone(), d.path.clone())).filter(|_| !held.is_empty()) else { return };
+        cx.spawn(async move |this, cx| {
+            let read = cx.background_executor().spawn(async move { held.iter().filter_map(|(uuid, index)| emaki_core::transcript::image_block_bytes(&path, uuid, *index)).collect::<Vec<_>>() }).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.selected.as_ref() == Some(&key) {
+                    for (mime, bytes) in read {
+                        this.attach_image_bytes(&mime, bytes, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     /// An attachment goes after the others of its group: a picture after
@@ -23524,7 +23631,7 @@ pub enum TerminalAction {
     /// The rewind's question about a message: its round's `uuid`, its
     /// words, and which of the rounds with those words it is, counted
     /// from the end.
-    Rewind(String, String, usize),
+    Rewind(String, String, Vec<String>),
 }
 
 /// Which of the three pills under the composer.
@@ -24669,6 +24776,75 @@ fn input_holds_words(agent: AgentId, screen: &str, words: &str) -> bool {
     let bare = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
     let want = bare(words);
     !want.is_empty() && emaki_core::cli::prompt_words(agent, screen).is_some_and(|typed| bare(&typed) == want)
+}
+
+#[cfg(test)]
+mod outgoing_tests {
+    use super::{still_out, Outgoing, Rewound};
+    use emaki_core::model::{Round, Session};
+
+    fn round(uuid: &str, at: i64, prompt: &str) -> Round {
+        Round { uuid: uuid.into(), ts: chrono::DateTime::from_timestamp(at, 0).unwrap().to_rfc3339(), prompt: prompt.into(), ..Default::default() }
+    }
+
+    fn session(rounds: Vec<Round>) -> Session {
+        Session { rounds, ..Default::default() }
+    }
+
+    fn out(at: i64, words: &str, session: &Session) -> Outgoing {
+        Outgoing::new(0, words.into(), Vec::new(), at as f64, session)
+    }
+
+    /// Written in the place of a round a rewind left, the message is
+    /// there, though the conversation has no more rounds than before.
+    #[test]
+    fn a_message_in_the_place_of_one_that_left_is_written() {
+        let before = session(vec![round("a", 10, "one"), round("b", 20, "two")]);
+        let mut outs = vec![out(30, "two, said better", &before)];
+        still_out(&mut outs, &before);
+        assert_eq!(outs.len(), 1);
+        still_out(&mut outs, &session(vec![round("a", 10, "one"), round("c", 30, "two, said better")]));
+        assert!(outs.is_empty());
+        // The very same words again, and words the transcript has otherwise.
+        for (sent, written) in [("two", "two"), ("two", "two, with a picture")] {
+            let mut outs = vec![out(30, sent, &before)];
+            still_out(&mut outs, &session(vec![round("a", 10, "one"), round("c", 30, written)]));
+            assert!(outs.is_empty(), "{sent} as {written}");
+        }
+    }
+
+    /// A message that waited in the queue is written under another name
+    /// when it is taken up: it is not the one sent after it.
+    #[test]
+    fn a_queued_message_taken_up_is_not_the_one_after_it() {
+        let queued = |uuid: &str, words: &str| Round { queued: true, ..round(uuid, 20, words) };
+        let before = session(vec![round("a", 10, "one"), queued("queued-20", "go on")]);
+        for words in ["and then this", "go on"] {
+            let mut outs = vec![out(25, words, &before)];
+            still_out(&mut outs, &session(vec![round("a", 10, "one"), round("b", 30, "go on")]));
+            assert_eq!(outs.len(), 1, "{words}");
+            still_out(&mut outs, &session(vec![round("a", 10, "one"), round("b", 30, "go on"), round("c", 31, words)]));
+            assert!(outs.is_empty(), "{words}");
+        }
+    }
+
+    /// The rounds a rewind left stay out each time the conversation is set
+    /// again, from the disk or as it shows, until a round is written after.
+    #[test]
+    fn a_rewind_holds_until_a_round_is_written_after_it() {
+        let whole = || session(vec![round("a", 10, "one"), round("b", 20, "two"), round("c", 30, "three")]);
+        let rewound = Rewound { key: String::new(), first: "b".into(), before: Some("a".into()) };
+        let mut shown = whole();
+        assert!(rewound.leave(&mut shown) && shown.rounds.len() == 1);
+        assert!(rewound.leave(&mut shown));
+        shown.rounds.push(round("outgoing-1", 40, "on its way"));
+        assert!(rewound.leave(&mut shown));
+        assert!(rewound.leave(&mut whole()));
+        assert!(!rewound.leave(&mut session(vec![round("a", 10, "one"), round("d", 40, "another")])));
+        let first = Rewound { key: String::new(), first: "a".into(), before: None };
+        let mut shown = whole();
+        assert!(first.leave(&mut shown) && first.leave(&mut shown) && shown.rounds.is_empty());
+    }
 }
 
 #[cfg(test)]

@@ -1381,22 +1381,25 @@ impl Hub {
     /// Take the hidden terminal to the question Claude Code's rewind asks
     /// about a message: `/rewind` typed as a command, then the list's
     /// pointer moved up one entry at a time, each once the screen shows
-    /// the one before, to the `nth` entry from the end that names the
-    /// prompt (`driver::rewind_names`), then Return. What to do there is
+    /// the one before, to the entry that names the prompt
+    /// (`driver::rewind_names`), then Return. An entry is cut short, so
+    /// messages after this one that begin with the same words are named
+    /// by theirs too: those of `later` the entry names are passed over
+    /// first. What to do there is
     /// the person's, on the question's card. Nothing is chosen for them,
     /// and a message the list does not have (one from before the last
     /// compaction) leaves the list with Escape.
-    pub fn rewind_in_terminal(self: &Arc<Self>, session_id: &str, prompt: &str, nth: usize) {
+    pub fn rewind_in_terminal(self: &Arc<Self>, session_id: &str, prompt: &str, later: Vec<String>) {
         let hub = Arc::clone(self);
         let sid = session_id.to_string();
         let prompt = prompt.to_string();
         thread::spawn(move || {
-            let asked = hub.type_message(&sid, "/rewind", &[], false, true).and_then(|_| hub.rewind_pick(&sid, &prompt, nth.max(1)));
+            let asked = hub.type_message(&sid, "/rewind", &[], false, true).and_then(|_| hub.rewind_pick(&sid, &prompt, &later));
             hub.send(HubEvent::RewindAsked { session_id: sid, error: asked.err().unwrap_or_default() });
         });
     }
 
-    fn rewind_pick(&self, sid: &str, prompt: &str, nth: usize) -> Result<(), String> {
+    fn rewind_pick(&self, sid: &str, prompt: &str, later: &[String]) -> Result<(), String> {
         let Some(pty) = self.terminal_for(sid) else { return Err(t("its CLI is not running; try again").into()) };
         let look = Duration::from_millis(60);
         // The screen as it stands once it has changed from `before`, or
@@ -1425,7 +1428,7 @@ impl Hub {
                     if let Some(on) = at.and_then(|i| entries.get(i)) {
                         if driver::rewind_names(on, prompt) {
                             found += 1;
-                            if found == nth {
+                            if found > later.iter().filter(|p| driver::rewind_names(on, p)).count() {
                                 pty.write(b"\r");
                                 let asked = next(&screen);
                                 return match driver::rewind_on_screen(&asked) {

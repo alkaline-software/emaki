@@ -762,16 +762,66 @@ pub fn is_rewind_dialog(d: &Dialog) -> bool {
     d.body.first().is_some_and(|l| l == "Rewind") && d.body.get(1).is_some_and(|l| l.starts_with("Restore to the point"))
 }
 
+/// The mark a picture has in a message Claude Code quotes and in its
+/// input ("[Image #3]"). The number is another each time the message is
+/// put back, and the transcript's prompt has none.
+static IMAGE_MARK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\[Image #\d+\]").unwrap());
+/// A long paste's mark in its input, and how many line breaks it holds.
+static FOLD_MARK: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"\[Pasted text #\d+(?: \+(\d+) lines?)?\]").unwrap());
+/// How a file that is no picture is named in a message sent from the
+/// window, a line each at its end (`Workbench::terminal_words`): the
+/// transcript's prompt has them as attachments.
+const FILE_LINE: &str = "Attached file: ";
+
 /// Whether a line of the rewind (an entry of its list, or the message
-/// its confirmation quotes) is this prompt: the same words, spaces aside,
-/// or their start where the line is cut short.
+/// its confirmation quotes) is this prompt: the same words, spaces, the
+/// marks of pictures and the files named at the end aside, or their start
+/// where the line is cut short.
 pub fn rewind_names(line: &str, prompt: &str) -> bool {
-    let squash = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let squash = |s: &str| IMAGE_MARK.replace_all(s, " ").split_whitespace().collect::<Vec<_>>().join(" ");
     let (line, prompt) = (squash(line), squash(prompt));
-    match line.strip_suffix('…') {
-        Some(start) => !start.trim().is_empty() && prompt.starts_with(start.trim_end()),
-        None => !line.is_empty() && line == prompt,
+    let files = |rest: &str| {
+        let rest = rest.trim();
+        rest.is_empty() || rest.starts_with(FILE_LINE) || FILE_LINE.starts_with(rest)
+    };
+    match line.strip_suffix('…').map(str::trim_end) {
+        Some(start) => !start.is_empty() && !prompt.is_empty() && (prompt.starts_with(start) || start.strip_prefix(prompt.as_str()).is_some_and(files)),
+        None => !line.is_empty() && !prompt.is_empty() && line.strip_prefix(prompt.as_str()).is_some_and(|rest| rest.is_empty() || rest.trim().starts_with(FILE_LINE)),
     }
+}
+
+/// Whether what stands in Claude Code's input is this prompt, put back
+/// there: the same words, spaces, the marks of pictures and the files
+/// named at the end aside. A long one comes back as the mark of a paste
+/// ("[Pasted text #2 +12 lines]"), under a number nothing was noted for;
+/// what is written beside the mark has to be the prompt's, and the mark
+/// about as many lines as the prompt has.
+pub fn put_back(input: &str, prompt: &str) -> bool {
+    let bare = |s: &str| IMAGE_MARK.replace_all(s, "").chars().filter(|c| !c.is_whitespace()).collect::<String>();
+    let file_line = bare(FILE_LINE);
+    let want = bare(prompt);
+    let had = bare(input);
+    if want.is_empty() || had.is_empty() {
+        return false;
+    }
+    if had.strip_prefix(want.as_str()).is_some_and(|rest| rest.is_empty() || rest.starts_with(&file_line)) {
+        return true;
+    }
+    let folded: usize = FOLD_MARK.captures_iter(input).map(|c| c.get(1).and_then(|n| n.as_str().parse().ok()).unwrap_or(0)).sum();
+    let beside: Vec<String> = FOLD_MARK.split(input).map(bare).collect();
+    let [first, .., last] = &beside[..] else { return false };
+    let last = last.split(&file_line).next().unwrap_or("");
+    // The words before the first mark, between the marks and after the
+    // last, each in its place.
+    let Some(mut rest) = want.strip_prefix(first.as_str()).and_then(|r| r.strip_suffix(last)) else { return false };
+    for words in &beside[1..beside.len() - 1] {
+        let Some(at) = rest.find(words.as_str()) else { return false };
+        rest = &rest[at + words.len()..];
+    }
+    let lines = prompt.trim().matches('\n').count();
+    // A break at the paste's own ends is not in the prompt.
+    let near = 2;
+    folded <= lines + near && (!first.is_empty() || !last.is_empty() || beside.len() > 2 || lines <= folded + near)
 }
 
 /// The file a plan's dialog names as the plan, as the screen has it

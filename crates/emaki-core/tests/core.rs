@@ -1294,6 +1294,30 @@ fn the_prompt_is_read_back_as_it_was_typed() {
     assert_eq!(emaki_core::pty::paste_marks("[Image #3] look [Pasted text #4 +15 lines] and [Image #12]"), vec![("Image #3".to_string(), 3), ("Pasted text #4".to_string(), 4), ("Image #12".to_string(), 12)]);
 }
 
+/// A message Claude Code puts back in its input (2.1.357): as it was, or
+/// a long one as the mark of a paste, with its pictures under other
+/// numbers.
+#[test]
+fn a_message_put_back_is_known_folded() {
+    use emaki_core::driver::put_back;
+    let long = (1..=7).map(|i| format!("paragraph {i}")).collect::<Vec<_>>().join("\n\n");
+    assert!(put_back("Reply with just  ONE", "Reply with just ONE"));
+    assert!(put_back("[Image #5] What color?", "What color?"));
+    assert!(put_back("[Pasted text #2 +12 lines]", &long));
+    assert!(put_back("[Image #5] [Pasted text #4 +12 lines]", &long));
+    assert!(put_back("[Pasted text #4 +14 lines]", &long));
+    assert!(put_back("[Pasted text #4]", "one very long line"));
+    assert!(put_back("Look: [Pasted text #4 +12 lines] thanks", &format!("Look: {long} thanks")));
+    assert!(put_back("Read this Attached file: /tmp/a.csv", "Read this"));
+    assert!(!put_back("", &long));
+    assert!(!put_back("", ""));
+    assert!(!put_back("something else", "Reply with just ONE"));
+    assert!(!put_back("[Pasted text #2 +40 lines]", &long));
+    assert!(!put_back("[Pasted text #2]", &long));
+    assert!(!put_back("Other words [Pasted text #4 +12 lines]", &long));
+    assert!(!put_back("[Image #5]", &long));
+}
+
 /// The rewind's two screens, as Claude Code draws them (2.1.341): the
 /// list, the pointer on a message or on "(current)", and the question
 /// about the message chosen, whose choices are a dialog the window draws.
@@ -1319,6 +1343,16 @@ fn the_rewind_is_read_off_the_screen() {
     assert_eq!(rewind_on_screen(&scrolled), Some(RewindScreen::List { entries: entries[1..].to_vec(), at: Some(1) }));
     assert!(rewind_names(&entries[2], "A long message that the list cuts short, with more after it"));
     assert!(!rewind_names(&entries[1], "Reply with just the word TWO, please"));
+
+    // A picture's mark is Claude Code's, and a file is named at the end
+    // (2.1.357); the transcript's prompt has neither.
+    assert!(rewind_names("[Image #1] What color? One word.", "What color? One word."));
+    assert!(rewind_names("[Image #2]  A long message that the list…", "A long message that the list cuts short"));
+    assert!(rewind_names("Read this Attached file: /tmp/a.csv", "Read this"));
+    assert!(rewind_names("Read this Attached fi…", "Read this"));
+    assert!(!rewind_names("Read this again", "Read this"));
+    assert!(!rewind_names("Read this again and…", "Read this"));
+    assert!(!rewind_names("[Image #1]", ""));
 
     let confirm = [
         "❯ Reply with just the word THREE",

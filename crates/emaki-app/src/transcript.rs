@@ -847,9 +847,7 @@ impl Workbench {
         if session.agent != AgentId::ClaudeCode || !typed || rnd.queued || rnd.uuid.is_empty() || is_outgoing(&rnd.uuid) || !after_compaction || self.is_working(r) {
             return None;
         }
-        let squash = |p: &str| p.split_whitespace().collect::<Vec<_>>().join(" ");
-        let nth = 1 + session.rounds[ix + 1..].iter().filter(|o| squash(&o.prompt) == squash(&rnd.prompt)).count();
-        let (uuid, words) = (rnd.uuid.clone(), rnd.prompt.clone());
+        let action = crate::workbench::rewind_to(&session, ix)?;
         let theme = cx.theme().clone();
         let hover_bg = theme.muted;
         Some(
@@ -865,7 +863,7 @@ impl Workbench {
                 .managed_tooltip(|window, cx| crate::workbench::tip(t("Rewind to before this message"), window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     swallow_click(window, cx);
-                    this.via_terminal(crate::workbench::TerminalAction::Rewind(uuid.clone(), words.clone(), nth), cx);
+                    this.via_terminal(action.clone(), cx);
                 }))
                 .child(Icon::default().path("icons/undo-2.svg").with_size(px(14.)).text_color(theme.muted_foreground)),
         )
