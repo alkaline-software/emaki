@@ -11050,5 +11050,14 @@
     "fr": "les modifications de {files} ne sont pas validées",
     "de": "Änderungen an {files} sind nicht committet",
     "es": "los cambios en {files} no están confirmados"
+  },
+  "{command} answered in the CLI layout": {
+    "zh-Hans": "{command} 的结果在 CLI 布局中",
+    "zh-Hant": "{command} 的結果在 CLI 版面中",
+    "ja": "{command} の結果は CLI レイアウトにあります",
+    "ko": "{command}의 결과는 CLI 레이아웃에 있습니다",
+    "fr": "La réponse à {command} est dans la disposition CLI",
+    "de": "Die Antwort auf {command} steht im CLI-Layout",
+    "es": "La respuesta a {command} está en el diseño CLI"
   }
 }

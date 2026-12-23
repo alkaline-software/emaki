@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use std::collections::HashSet;
 
-use crate::workbench::{agent_color, agent_glyph, agent_icon, badge_str, file_kind, fit_thumb, human_size, swallow_click, Workbench, CONTENT_W, OUTGOING};
+use crate::workbench::{agent_color, agent_glyph, agent_icon, badge_str, file_kind, fit_thumb, human_size, swallow_click, Workbench, CONTENT_W, is_outgoing};
 
 const MAX_BODY: usize = 6000;
 /// An opened tool call shows at most this much before it scrolls inside
@@ -486,13 +486,14 @@ impl Workbench {
         let sent = stamp(&rnd.ts);
         // A message sent from here that the transcript does not have yet,
         // and why it did not go when it did not.
-        let undelivered = (rnd.uuid == OUTGOING).then(|| self.outgoing.get(&detail.key).map(|o| o.error.clone())).flatten().filter(|e| !e.is_empty());
+        let out = self.outgoing_of(&detail.key, &rnd.uuid);
+        let undelivered = out.map(|o| o.error.clone()).filter(|e| !e.is_empty());
         // On its way, or with Claude Code and not yet in the transcript.
         // A second is the time it usually takes, and goes unsaid.
         // Held in a driver's queue: the round as sent is, or the message
         // just sent the driver took to keep.
-        let queued = rnd.queued || (rnd.uuid == OUTGOING && self.outgoing.get(&detail.key).is_some_and(|o| o.queued));
-        let going = (rnd.uuid == OUTGOING && undelivered.is_none() && !queued).then(|| self.outgoing.get(&detail.key).filter(|o| o.delivered || self.now - o.at >= 1.).map(|o| o.delivered)).flatten();
+        let queued = rnd.queued || out.is_some_and(|o| o.queued);
+        let going = out.filter(|o| undelivered.is_none() && !queued && (o.delivered || self.now - o.at >= 1.)).map(|o| o.delivered);
 
         let mut column = v_flex().w_full().max_w(CONTENT_W).px(px(24.)).pt(px(14.)).pb(if is_last { px(28.) } else { px(6.) }).gap(px(12.));
 
@@ -843,7 +844,7 @@ impl Workbench {
         let typed = matches!(rnd.source, Source::User | Source::Web) && !rnd.prompt.trim().is_empty() && !rnd.prompt.trim_start().starts_with(['/', '!']);
         let compacted = |r: &emaki_core::model::Round| r.items.iter().any(|it| matches!(it, Item::Notice { variant: NoticeVariant::Compact, .. }));
         let after_compaction = !session.rounds[ix..].iter().any(compacted);
-        if session.agent != AgentId::ClaudeCode || !typed || rnd.queued || rnd.uuid.is_empty() || rnd.uuid == OUTGOING || !after_compaction || self.is_working(r) {
+        if session.agent != AgentId::ClaudeCode || !typed || rnd.queued || rnd.uuid.is_empty() || is_outgoing(&rnd.uuid) || !after_compaction || self.is_working(r) {
             return None;
         }
         let squash = |p: &str| p.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -1264,9 +1265,15 @@ impl Workbench {
 
     fn render_tool(&mut self, ix: usize, jx: usize, call: &ToolCall, open: bool, sub_open: bool, cwd: &str, cx: &mut Context<Self>) -> AnyElement {
         if call.tool_kind == ToolKind::Ask {
+            if call.status == CallStatus::Pending && self.asked_below(false) {
+                return div().into_any_element();
+            }
             return self.render_question_call(call, cx);
         }
         if let Some(plan) = plan_of(call) {
+            if call.status == CallStatus::Pending && self.asked_below(true) {
+                return div().into_any_element();
+            }
             return self.render_plan_call(ix, jx, call, plan, cx);
         }
         let theme = cx.theme().clone();

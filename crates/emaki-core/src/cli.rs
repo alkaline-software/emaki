@@ -38,9 +38,15 @@ pub fn argv(agent: AgentId, session_id: &str, resume: bool, mode: &str, model: &
             if resume {
                 argv.extend(["--conversation".into(), session_id.into()]);
             }
-            // `--mode` lists no `default`: the CLI's own setting is it.
-            if !mode.is_empty() && mode != "default" {
-                argv.extend(["--mode".into(), mode.into()]);
+            // With no `--mode` the CLI starts in the mode it is set up
+            // for: auto, from 1.6, on an account that has it, which its
+            // foot says a second after it is up. `--mode` lists no
+            // `default`, so that one is begun in plan, which is certain,
+            // and gone to from there by its key (`first_steps`).
+            match mode {
+                "" | "auto" => {}
+                "default" => argv.extend(["--mode".into(), "plan".into()]),
+                _ => argv.extend(["--mode".into(), mode.into()]),
             }
             if !model.is_empty() && model != "default" {
                 argv.extend(["--model".into(), model.into()]);
@@ -53,13 +59,25 @@ pub fn argv(agent: AgentId, session_id: &str, resume: bool, mode: &str, model: &
         AgentId::Codex => {
             let bin = crate::codex::codex_binary().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| "codex".into());
             let mut argv = vec![bin];
+            // From 0.180 Codex runs its sessions in one background process
+            // for all its windows. A new one is kept in the process of its
+            // own terminal, which is how the session it names is told from
+            // another begun at the same moment (`found_session`). One
+            // resumed is taken up as Codex does it: that process holds a
+            // session for a while after its last window, and the session
+            // is refused to any other meanwhile.
             if resume {
                 argv.extend(["resume".into(), session_id.into()]);
+            } else {
+                if crate::codex::takes("--no-daemon") {
+                    argv.push("--no-daemon".into());
+                }
+                argv.extend(crate::codex::mode_flags(mode));
             }
             if !model.is_empty() && model != "default" {
                 argv.extend(["--model".into(), model.into()]);
             }
-            if !effort.is_empty() && effort != "default" {
+            if !effort.is_empty() && effort != "default" && crate::codex::takes_config() {
                 argv.extend(["-c".into(), format!("model_reasoning_effort=\"{effort}\"")]);
             }
             argv
@@ -98,13 +116,42 @@ pub fn names_its_sessions(agent: AgentId) -> bool {
     !matches!(agent, AgentId::ClaudeCode | AgentId::Pi(_))
 }
 
+/// Something done in the CLI before a new session's first message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum First {
+    Command(&'static str),
+    /// Its ⇧Tab, until its screen names this mode.
+    Mode(String),
+    Lists(ListPick),
+}
+
+/// What of a new session's mode, model and effort its CLI takes no flag
+/// for (`argv`): Codex's own lists and its `/plan`. Plan comes last, since
+/// it has an effort of its own.
+pub fn first_steps(agent: AgentId, mode: &str, model: &str, effort: &str) -> Vec<First> {
+    if agent == AgentId::Antigravity && mode == "default" {
+        return vec![First::Mode(mode.into())];
+    }
+    if agent != AgentId::Codex {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if !effort.is_empty() && effort != "default" && !crate::codex::takes_config() {
+        out.extend(model_lists(agent, if model == "default" { "" } else { model }, effort).map(First::Lists));
+    }
+    if mode == crate::codex::PLAN {
+        out.push(First::Command("/plan"));
+    }
+    out
+}
+
 /// The id the agent's CLI (process `pid`, started at `since` in `cwd`)
 /// gave the session it began, once it has: `known` are the ids there
 /// were before it started. The Antigravity CLI holds a lock of each
 /// conversation it has open (`presence/<id>.lock`), made at the
 /// conversation's first message; the one made since it started, and held
 /// by its process where that can be asked, is its own.
-pub fn found_session(agent: AgentId, pid: i32, since: SystemTime, known: &HashSet<String>) -> Option<String> {
+pub fn found_session(agent: AgentId, pid: i32, cwd: &str, since: SystemTime, known: &HashSet<String>) -> Option<String> {
     match agent {
         AgentId::ClaudeCode | AgentId::Pi(_) => None,
         AgentId::Antigravity => {
@@ -118,17 +165,14 @@ pub fn found_session(agent: AgentId, pid: i32, since: SystemTime, known: &HashSe
                     (!known.contains(&name) && made >= since).then_some(name)
                 })
                 .collect();
-            match fresh.len() {
-                0 => None,
-                1 => fresh.into_iter().next(),
-                _ => fresh.into_iter().find(|id| holds(pid, &dir.join(format!("{id}.lock")))),
-            }
+            let paths = fresh.into_iter().map(|id| (dir.join(format!("{id}.lock")), id)).collect();
+            its_own(pid, paths)
         }
         AgentId::Codex => {
             // The rollout file the CLI writes, made since it started, in
             // today's folder of its sessions, and open in its process.
             let root = crate::paths::codex_home().join("sessions");
-            let mut fresh: Vec<(String, PathBuf)> = Vec::new();
+            let mut fresh: Vec<(PathBuf, String)> = Vec::new();
             let now = chrono_day_dirs(&root);
             for day in now {
                 for e in std::fs::read_dir(&day).into_iter().flatten().flatten() {
@@ -137,15 +181,14 @@ pub fn found_session(agent: AgentId, pid: i32, since: SystemTime, known: &HashSe
                     let id = stem.get(stem.len().saturating_sub(36)..).unwrap_or("").to_string();
                     let made = e.metadata().ok().and_then(|m| m.modified().ok());
                     if id.len() == 36 && !known.contains(&id) && made.is_some_and(|m| m >= since) {
-                        fresh.push((id, e.path()));
+                        fresh.push((e.path(), id));
                     }
                 }
             }
-            match fresh.len() {
-                0 => None,
-                1 => fresh.into_iter().next().map(|(id, _)| id),
-                _ => fresh.into_iter().find(|(_, p)| holds(pid, p)).map(|(id, _)| id),
-            }
+            let real = |p: &str| std::fs::canonicalize(p).unwrap_or_else(|_| p.into());
+            let here = real(cwd);
+            fresh.retain(|(p, _)| rollout_folder(p).is_none_or(|f| real(&f) == here));
+            its_own(pid, fresh)
         }
     }
 }
@@ -202,15 +245,38 @@ fn civil(days: i64) -> (i64, u32, u32) {
     (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
-/// Whether process `pid` has `path` open, where that can be asked
-/// (`lsof`); where it cannot, nothing is known to hold it.
-fn holds(pid: i32, path: &std::path::Path) -> bool {
-    if !cfg!(unix) {
-        return false;
+/// Which of the new sessions' files the process has open. Another CLI, in a
+/// terminal of the person's or another tab, may have begun one at the same
+/// moment, so one alone is not taken for its own either. Where what a
+/// process has open cannot be asked (`lsof`), one alone is.
+fn its_own(pid: i32, fresh: Vec<(PathBuf, String)>) -> Option<String> {
+    if fresh.is_empty() {
+        return None;
     }
-    let Ok(out) = crate::process::command("lsof").args(["-p", &pid.to_string(), "-Fn"]).output() else { return false };
-    let want = path.to_string_lossy();
-    String::from_utf8_lossy(&out.stdout).lines().any(|l| l.strip_prefix('n').is_some_and(|n| n == want))
+    match open_files(pid) {
+        Some(open) => fresh.into_iter().find(|(p, _)| open.contains(p.to_string_lossy().as_ref())).map(|(_, id)| id),
+        None if fresh.len() == 1 => fresh.into_iter().next().map(|(_, id)| id),
+        None => None,
+    }
+}
+
+/// What process `pid` has open, where that can be asked.
+fn open_files(pid: i32) -> Option<HashSet<String>> {
+    if !cfg!(unix) {
+        return None;
+    }
+    let out = crate::process::command("lsof").args(["-p", &pid.to_string(), "-Fn"]).output().ok()?;
+    let open: HashSet<String> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.strip_prefix('n').map(str::to_string)).collect();
+    (!open.is_empty()).then_some(open)
+}
+
+/// The folder a rollout says it was begun in, from its first row.
+fn rollout_folder(path: &std::path::Path) -> Option<String> {
+    use std::io::BufRead;
+    let mut line = String::new();
+    std::io::BufReader::new(std::fs::File::open(path).ok()?).read_line(&mut line).ok()?;
+    let row: serde_json::Value = serde_json::from_str(&line).ok()?;
+    row.get("payload")?.get("cwd")?.as_str().map(str::to_string)
 }
 
 /// The command that sets the session's model, typed at the prompt; None
@@ -231,6 +297,56 @@ pub fn effort_command(agent: AgentId, effort: &str) -> Option<String> {
     }
 }
 
+/// What is chosen, list after list, once the command that opens them is
+/// typed: each step the choices that would do, the best first, by the words
+/// the CLI's own list has for them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListPick {
+    pub command: &'static str,
+    pub steps: Vec<Vec<String>>,
+}
+
+/// How a mode is set in a CLI that has its own list for it and no command
+/// that takes a name (Codex's `/permissions`).
+pub fn mode_lists(agent: AgentId, mode: &str) -> Option<ListPick> {
+    if agent != AgentId::Codex {
+        return None;
+    }
+    let words: &[&str] = match mode {
+        "read-only" => &["Read Only"],
+        "workspace" => &["Approve for me", "Default", "Auto"],
+        crate::codex::ASK => &["Ask for approval"],
+        "danger-full-access" => &["Full Access"],
+        named => return Some(ListPick { command: "/permissions", steps: vec![vec![named.to_string()]] }),
+    };
+    Some(ListPick { command: "/permissions", steps: vec![words.iter().map(|w| w.to_string()).collect()] })
+}
+
+/// The same for a model and an effort, both in Codex's `/model`: the
+/// model (the one it is on, for none), then its level.
+pub fn model_lists(agent: AgentId, model: &str, effort: &str) -> Option<ListPick> {
+    let model = if model.is_empty() { "(current)" } else { model };
+    (agent == AgentId::Codex).then(|| ListPick { command: "/model", steps: vec![vec![model.to_string()], vec![effort.to_string(), MORE.into(), "(default)".into()]] })
+}
+
+/// The row of a list that opens another with more of the same.
+pub const MORE: &str = "More reasoning";
+
+/// Which choice of a list is the one wanted: the first of `want` the list
+/// has, its words compared by letters and digits alone ("GPT-6-Luna" is
+/// "GPT-6 Luna (current)"). "(default)" is the one the list marks so.
+pub fn listed(d: &Dialog, want: &[String]) -> Option<usize> {
+    let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
+    let label = |s: &str| bare(s.split(" (").next().unwrap_or(s));
+    let said = |w: &str| if w == "xhigh" { "extrahigh".to_string() } else { bare(w) };
+    want.iter().find_map(|w| {
+        if w.starts_with('(') {
+            return d.options.iter().position(|o| o.label.contains(w.as_str()));
+        }
+        d.options.iter().position(|o| label(&o.label) == said(w))
+    })
+}
+
 /// What is typed in the agent's input, when its input is on the screen
 /// (`text` with its colors): None while something else stands there.
 pub fn prompt_words(agent: AgentId, text: &str) -> Option<String> {
@@ -246,6 +362,33 @@ pub fn prompt_words(agent: AgentId, text: &str) -> Option<String> {
         AgentId::Antigravity => agy_input(text).map(|(_, typed)| typed),
         AgentId::Codex => codex_input(text),
         AgentId::Pi(_) => pi_input(text).map(|rows| rows.join(" ").trim().to_string()),
+    }
+}
+
+/// How many pictures the screen says a message has been given: the marks
+/// Claude Code and Codex put in the input ("[Image #1]", those of the
+/// messages above among them), and the line the Antigravity CLI puts over
+/// it ("▸ 📎 2 media attached"). Pi keeps a picture's path as words.
+pub fn pictures_on_screen(agent: AgentId, text: &str) -> usize {
+    match agent {
+        AgentId::ClaudeCode | AgentId::Codex => text.matches("[Image #").count(),
+        AgentId::Antigravity => text.lines().map(strip_sgr).filter_map(|l| l.split_once("📎 ").and_then(|(_, r)| r.split_whitespace().next()?.parse().ok())).next_back().unwrap_or(0),
+        AgentId::Pi(_) => 0,
+    }
+}
+
+/// Whether the agent has come up as far as its input is worth typing in.
+/// Codex 0.180 draws its input the moment it starts, with "? for
+/// shortcuts" alone under it, and may then ask over it whether to trust
+/// the folder; its foot names the model once it is past that.
+pub fn up_on_screen(agent: AgentId, text: &str) -> bool {
+    match agent {
+        AgentId::Codex => codex_footer(text).is_some(),
+        // Its input comes a moment before its foot, and that a moment
+        // before the mode it starts in: with none named yet it reads as in
+        // its default, and a key pressed to leave that one left auto.
+        AgentId::Antigravity => agy_footer(text).is_some_and(|(mode, _, _)| !mode.is_empty()),
+        AgentId::ClaudeCode | AgentId::Pi(_) => true,
     }
 }
 
@@ -310,12 +453,13 @@ pub fn dialog_on_screen(agent: AgentId, text: &str) -> Option<Dialog> {
 }
 
 /// The keys that take choice `n` of the question on the screen: its digit,
-/// or for Pi, whose lists take none, the arrows from the choice its
+/// or for Pi, whose lists take none, and a question of Codex's that a digit
+/// only points in (`Dialog::confirm`), the arrows from the choice the
 /// pointer is on and Return.
 pub fn choice_keys(agent: AgentId, d: &Dialog, n: u32) -> String {
     match agent {
-        AgentId::ClaudeCode | AgentId::Codex | AgentId::Antigravity => n.to_string(),
-        AgentId::Pi(_) => {
+        AgentId::ClaudeCode | AgentId::Codex | AgentId::Antigravity if !d.confirm => n.to_string(),
+        _ => {
             let place = |found: Option<usize>| found.unwrap_or(0) as i64;
             let by = place(d.options.iter().position(|o| o.n == n)) - place(d.options.iter().position(|o| o.cursor));
             format!("{}\r", if by < 0 { "\x1b[A" } else { "\x1b[B" }.repeat(by.unsigned_abs() as usize))
@@ -345,6 +489,11 @@ pub fn held_on_screen(agent: AgentId, text: &str) -> Held {
                 return Held::Asked;
             }
             if trust_on_screen(agent, text) {
+                return Held::Other;
+            }
+            // Codex 0.180 on a session open somewhere else: Esc there
+            // leaves the session for its list of them all.
+            if text.lines().any(|l| strip_sgr(l).contains("This conversation is open in another app")) {
                 return Held::Other;
             }
             // A list or picker over the input says what Esc does at its
@@ -413,8 +562,15 @@ pub fn mode_on_screen(agent: AgentId, text: &str, modes: &[Choice]) -> Option<St
             let key = if mode.is_empty() { "default".to_string() } else { mode };
             modes.iter().find(|m| m.key == key).map(|m| m.key.clone()).or(Some(key))
         }
+        // Codex names its plan mode alone; at its input with no word of it,
+        // it is in whichever other it was in, and the key is empty.
+        AgentId::Codex => {
+            codex_input(text)?;
+            let foot = text.lines().map(strip_sgr).rfind(|l| !l.trim().is_empty())?;
+            Some(if foot.contains("Plan mode") { crate::codex::PLAN.into() } else { String::new() })
+        }
         // Pi has no modes: it asks leave for nothing.
-        AgentId::Codex | AgentId::Pi(_) => None,
+        AgentId::Pi(_) => None,
     }
 }
 
@@ -440,9 +596,7 @@ pub fn notes_on_screen(agent: AgentId, text: &str) -> Vec<driver::ScreenNote> {
         AgentId::ClaudeCode => driver::notes_on_screen(text),
         AgentId::Codex => codex_note(text).into_iter().collect(),
         AgentId::Antigravity => agy_note(text).into_iter().collect(),
-        // What Pi or an extension tells the person is a line of the
-        // conversation there, and goes with it.
-        AgentId::Pi(_) => Vec::new(),
+        AgentId::Pi(_) => pi_note(text).into_iter().collect(),
     }
 }
 
@@ -470,7 +624,7 @@ pub fn queued_on_screen(agent: AgentId, text: &str) -> Vec<String> {
     }
 }
 
-// -- the Antigravity CLI's screen (1.5.28) ---------------------------------
+// -- the Antigravity CLI's screen (1.6.3) ----------------------------------
 //
 // Its input is a box of two rules as wide as the screen with "> " and what
 // is typed between them, its hint drawn in gray; under it the foot, keys
@@ -517,6 +671,15 @@ fn agy_input_lines(text: &str) -> Option<Vec<String>> {
             lit.trim_end().to_string()
         })
         .collect();
+    // A panel of its own ("/usage") stands under the empty input and has
+    // the keys: its foot says what Esc does, where the input's says none.
+    let closes = |l: &String| {
+        let l = l.to_lowercase();
+        l.split(" · ").any(|k| matches!(k.trim(), "esc close" | "esc cancel" | "esc back" | "esc go back"))
+    };
+    if rows.iter().all(|r| r.trim().is_empty()) && plain[below + 1..].iter().any(closes) {
+        return None;
+    }
     Some(rows)
 }
 
@@ -593,10 +756,13 @@ fn despaced(s: &str) -> String {
 fn agy_footer(text: &str) -> Option<(String, String, String)> {
     let last = text.lines().map(strip_sgr).rfind(|l| !l.trim().is_empty())?;
     let right = last.trim_end().rsplit("  ").next()?.trim().to_string();
-    let parts: Vec<&str> = right.split(" · ").map(str::trim).collect();
+    // From 1.6 what waits on the person elsewhere follows ("⚑ 1 needs you ·
+    // alt+[ agents").
+    let mut parts: Vec<&str> = right.split(" · ").map(str::trim).take_while(|p| !p.starts_with(['⚑', '●']) && !p.starts_with("alt+")).collect();
+    let mode = if matches!(parts.first(), Some(&("auto" | "plan" | "accept-edits"))) { parts.remove(0) } else { "" };
     match parts.as_slice() {
-        [mode, model, effort] => Some((mode.to_string(), model.to_string(), effort.to_string())),
-        [model, effort] => Some((String::new(), model.to_string(), effort.to_string())),
+        [model, effort] => Some((mode.into(), model.to_string(), effort.to_string())),
+        [other, model, effort] if mode.is_empty() => Some((other.to_string(), model.to_string(), effort.to_string())),
         _ => None,
     }
 }
@@ -616,7 +782,8 @@ fn spinner_line(text: &str) -> Option<Working> {
         let rest = t[mark.len_utf8()..].trim_start();
         let end = rest.find("...")? + 3;
         let verb = rest[..end].trim();
-        if verb.is_empty() || !verb.chars().next()?.is_alphabetic() {
+        // The Antigravity CLI coming up is no turn.
+        if verb.is_empty() || !verb.chars().next()?.is_alphabetic() || verb == "Signing in..." {
             return None;
         }
         let detail = rest[end..].trim();
@@ -646,17 +813,25 @@ fn numbered_dialog(text: &str, pointer: char) -> Option<Dialog> {
     // (Codex's) the conversation above is no part of it.
     let first = (start..end).find(|i| option(&plain[*i]).is_some())?;
     // Blank lines just over the choices are passed over first.
-    let over = (start..first).rev().find(|i| !plain[*i].trim().is_empty()).map(|i| i + 1).unwrap_or(start);
+    let over = (start..first).rev().find(|i| !matches!(plain[*i].trim(), "" | "↑")).map(|i| i + 1).unwrap_or(start);
     let start = (start..over).rev().find(|i| plain[*i].trim().is_empty()).map(|i| i + 1).unwrap_or(start).max(over.saturating_sub(10));
     let mut d = Dialog::default();
+    // The list's first rows are over what it shows.
+    let scrolled = first > 0 && plain[first - 1].trim() == "↑";
     for l in &plain[start..end] {
         let t = l.trim();
         // The choices end at a blank line: what stands under it is the
         // screen's foot, no part of the question.
         if t.is_empty() && !d.options.is_empty() {
+            d.confirm = plain[start..end].iter().any(|l| l.trim_start().to_lowercase().starts_with("enter continue"));
             break;
         }
         let lower = t.to_lowercase();
+        d.confirm |= lower.starts_with("enter continue");
+        // Codex's marks over and under a list longer than it shows.
+        if t == "↑" || t == "↓" {
+            continue;
+        }
         if t.is_empty() || lower.starts_with("esc to") || lower.contains("navigate") || lower.contains("enter continue") || lower.contains("enter confirm") || lower.contains(" · ") && d.options.len() >= 2 && option(l).is_none() {
             continue;
         }
@@ -699,7 +874,47 @@ fn numbered_dialog(text: &str, pointer: char) -> Option<Dialog> {
             None => d.body.push(t.to_string()),
         }
     }
-    (d.options.len() >= 2 && !d.body.is_empty() && d.options.first().is_some_and(|o| o.n == 1)).then_some(d)
+    // Leave is asked: what for stands over the question, or under it, and
+    // is said with it. Without it the card asked "Accept this file edit?"
+    // and not of which file, or what was changed in it.
+    let yes_no = d.options.first().is_some_and(|o| o.label.starts_with("Yes")) && d.options.iter().any(|o| o.label.starts_with("No"));
+    if yes_no && d.tabs.is_empty() {
+        if let Some((asked, what)) = leave_asked(&plain, first, pointer) {
+            d.body = what;
+            d.body.push(asked);
+            d.approval = true;
+        }
+        for o in &mut d.options {
+            // The key that takes it, which the card's own choices are.
+            if let Some(at) = o.label.rfind(" (").filter(|at| o.label.ends_with(')') && matches!(&o.label[at + 2..o.label.len() - 1], "y" | "n" | "p" | "a" | "d" | "esc")) {
+                o.label.truncate(at);
+            }
+        }
+    }
+    // One choice alone is a list of Codex's with only that in it.
+    let enough = d.options.len() >= 2 || d.options.len() == 1 && plain[start..end].iter().any(|l| l.contains("esc back"));
+    (enough && !d.body.is_empty() && (d.options.first().is_some_and(|o| o.n == 1) || scrolled)).then_some(d)
+}
+
+/// What a CLI asks leave for, and the question: the choices begin at line `first`. Codex puts the question first ("Would you like to run the following command?"), then why and the command; the Antigravity CLI a file and its change, or a command, under its rule, and then the question.
+fn leave_asked(plain: &[String], first: usize, pointer: char) -> Option<(String, Vec<String>)> {
+    let kept = |from: usize, to: usize| -> Vec<String> {
+        let aside = |t: &str| t.is_empty() || t.starts_with("shift+tab ") || t == "Requesting permission for:" || t == "Environment: local";
+        let lines: Vec<&str> = plain[from..to].iter().map(|l| l.trim_end()).filter(|l| !aside(l.trim())).collect();
+        let indent = lines.iter().map(|l| l.len() - l.trim_start().len()).min().unwrap_or(0);
+        lines.iter().map(|l| l[indent..].to_string()).collect()
+    };
+    if pointer == '›' {
+        let at = (first.saturating_sub(60)..first).rev().find(|i| plain[*i].trim_start().starts_with("Would you like to "))?;
+        // A question long enough to wrap ends at its mark.
+        let end = (at..first).find(|i| plain[*i].trim_end().ends_with('?'))?;
+        let asked = plain[at..=end].iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
+        return Some((asked, kept(end + 1, first)));
+    }
+    let rule = (0..first).rev().find(|i| is_rule(&plain[*i]))?;
+    let asked = (rule + 1..first).rev().find(|i| !plain[*i].trim().is_empty())?;
+    let what = kept(rule + 1, asked);
+    (!what.is_empty()).then(|| (plain[asked].trim().to_string(), what))
 }
 
 /// "Question 1/2 (2 unanswered)" or "Question 1/2: Fruit": which of how
@@ -714,7 +929,7 @@ fn question_of(t: &str) -> Option<(usize, usize, String)> {
     (at >= 1 && at <= of && of >= 2).then_some((at, of, words))
 }
 
-// -- Pi's screen (1.10.0) --------------------------------------------------
+// -- Pi's screen (1.11.0) --------------------------------------------------
 //
 // Its input is what stands between the last two rules, with no mark before
 // it and a block for a cursor; a turn running is said in the rule over it
@@ -730,7 +945,8 @@ fn question_of(t: &str) -> Option<(usize, usize, String)> {
 
 /// A rule of Pi's, whole or with words set in it.
 fn pi_rule(plain: &str) -> bool {
-    let l = plain.trim_end();
+    // It may stand a column or two in, after a character counted otherwise.
+    let l = plain.trim();
     l.starts_with("──") && l.ends_with('─') && l.chars().filter(|c| *c == '─').count() >= 10
 }
 
@@ -757,6 +973,19 @@ fn pi_panel(text: &str) -> bool {
     let Some((rows, _)) = pi_box(text) else { return false };
     // The session tree has no line of keys but its place in the list.
     pi_keys(&rows).is_some() || rows.iter().rev().map(|l| strip_sgr(l)).find(|l| !l.trim().is_empty()).is_some_and(|l| l.trim().strip_prefix('(').and_then(|r| r.strip_suffix(')')).is_some_and(|r| r.split_once('/').is_some_and(|(a, b)| a.parse::<u32>().is_ok() && b.parse::<u32>().is_ok())))
+}
+
+/// What Pi says went wrong with a command, as the last thing over its input ("Error: Compaction failed: Nothing to compact (session too small)"). It is in no transcript, and nothing in the rendered layout answered the command.
+fn pi_note(text: &str) -> Option<driver::ScreenNote> {
+    let styled: Vec<&str> = text.lines().collect();
+    let plain: Vec<String> = styled.iter().map(|l| strip_sgr(l)).collect();
+    let below = plain.iter().rposition(|l| pi_rule(l))?;
+    let above = plain[..below].iter().rposition(|l| pi_rule(l))?;
+    let last = plain[..above].iter().rposition(|l| !l.trim().is_empty())?;
+    let first = plain[..last].iter().rposition(|l| l.trim().is_empty()).map_or(0, |i| i + 1);
+    let said = plain[first..=last].iter().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
+    let words = said.strip_prefix("Error: ")?;
+    Some(driver::ScreenNote { text: words.to_string(), color: sgr_spans(styled[first]).iter().find_map(|(t, c)| c.filter(|_| !t.trim().is_empty())), view: None })
 }
 
 fn pi_input(text: &str) -> Option<Vec<String>> {
@@ -911,11 +1140,17 @@ fn codex_note(text: &str) -> Option<driver::ScreenNote> {
 /// input's rule is the last there is.
 fn codex_keys(plain: &[String]) -> Option<usize> {
     let last = plain.iter().rposition(|l| !l.trim().is_empty())?;
-    let names = |l: &String| l.contains(" · /") || l.contains(" · ~");
+    let names = |l: &String| codex_names_folder(l);
     // A row of its own ("tab to queue message") or the model line; a long
     // folder puts that on two.
     let bare = (last.saturating_sub(2)..=last).rev().find(|&i| names(&plain[i])).filter(|&i| i > 0 && is_rule(&plain[i - 1]));
     plain.iter().rposition(|l| l.contains("? for shortcuts") || l.contains("esc to interrupt")).filter(|&k| bare.is_none_or(|b| k > b)).or(bare.map(|_| last + 1))
+}
+
+/// Whether a line of Codex's foot is the one with the model and the folder ("GPT-6-Luna low · /path").
+fn codex_names_folder(l: &str) -> bool {
+    // The folder from the root, from home, or from a drive.
+    l.split(" · ").skip(1).any(|part| part.starts_with(['/', '~']) || part.get(1..3) == Some(":\\"))
 }
 
 /// Codex's foot: the model's name and its effort.
@@ -924,7 +1159,7 @@ fn codex_footer(text: &str) -> Option<(String, String)> {
     let keys = codex_keys(&plain)?;
     // The line that names the folder; a long one wraps, and what comes
     // after it on the next line ("Main [default]") is no model.
-    let line = plain[..keys].iter().rev().take(4).find(|l| l.contains(" · /") || l.contains(" · ~"))?;
+    let line = plain[..keys].iter().rev().take(4).find(|l| codex_names_folder(l))?;
     let first = line.trim().split(" · ").next()?.trim();
     let (model, effort) = first.rsplit_once(' ')?;
     Some((model.to_string(), effort.to_string()))
@@ -961,7 +1196,7 @@ fn codex_input(text: &str) -> Option<String> {
     let keys = if shell { plain.iter().rposition(|l| l.contains(CODEX_SHELL)) } else { codex_keys(&plain) }?;
     let mark = if shell { '!' } else { '›' };
     // The line naming the model stands between the input and the keys.
-    let foot = (0..keys).rev().find(|i| plain[*i].contains(" · /") || plain[*i].contains(" · ~")).unwrap_or(keys);
+    let foot = (0..keys).rev().find(|i| codex_names_folder(&plain[*i])).unwrap_or(keys);
     let at = (0..foot).rev().find(|i| plain[*i].trim_start().starts_with(mark))?;
     let mut typed = String::new();
     for (ix, l) in styled[at..foot].iter().enumerate() {
@@ -1038,7 +1273,7 @@ mod tests {
         let asked = [RULE60, "> Run the shell command: mkdir x", RULE96, "Requesting permission for:", "   mkdir x", "Run this command?", "> 1. Yes, run command", "  2. Yes, and always allow in this conversation for commands that start with 'mkdir'", "  4. No, cancel", "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command", "esc to cancel                         Gemini 4 Neon · low"].join("\n");
         assert_eq!(prompt_words(AgentId::Antigravity, &asked), None);
         let d = dialog_on_screen(AgentId::Antigravity, &asked).expect("the question");
-        assert_eq!(d.body, vec!["Requesting permission for:", "mkdir x", "Run this command?"]);
+        assert_eq!(d.body, vec!["mkdir x", "Run this command?"]);
         assert_eq!(d.options.iter().map(|o| o.n).collect::<Vec<_>>(), vec![1, 2, 4]);
         assert!(d.options[0].cursor && d.options[2].label == "No, cancel");
         assert_eq!(held_on_screen(AgentId::Antigravity, &asked), Held::Asked);
@@ -1220,6 +1455,83 @@ mod tests {
         // The words in a reply are no foot, and a turn over has neither.
         let over = screen("• Press esc to interrupt it (3 times • see the docs).\n\n  Worked for 7s • 5:34 PM", "? for shortcuts");
         assert!(working_on_screen(AgentId::Codex, &over).is_none());
+    }
+
+    #[test]
+    fn a_command_of_pis_that_failed_is_a_note() {
+        let screen = |over: &str| format!(" Blue, red.\n\n{over}\n\n{RULE96}\n\n{RULE96}\n/tmp/pi (master)\n$0.001 (sub) 1.2%/272k (auto)            gpt-6-luna • low");
+        let n = notes_on_screen(AgentId::Pi(crate::harness::Harness::PI), &screen(" \x1b[38;2;204;102;102mError: Compaction failed: Nothing to compact (session\n too small)\x1b[0m"));
+        assert_eq!(n[0].text, "Compaction failed: Nothing to compact (session too small)");
+        assert_eq!(n[0].color, Some(0xCC6666));
+        assert!(notes_on_screen(AgentId::Pi(crate::harness::Harness::PI), &screen(" Thinking level: low")).is_empty());
+    }
+
+    /// Codex 0.180's own lists, captured from it: the models with some
+    /// over the first shown, the one choice behind "More reasoning…", and
+    /// the folder's trust, which a digit does not answer.
+    #[test]
+    fn codexs_lists_are_walked_by_the_words_picked() {
+        let models = "  Select Model and Effort\n\n↑\n  2. GPT-6.2 Astra         Previous generation model.\n  8. GPT-6 Luna (current)  Fast and affordable model.\n› 9. GPT-5.6 Luna          Legacy fast model.\n\n  enter select · esc back";
+        let d = dialog_on_screen(AgentId::Codex, models).expect("the models");
+        assert_eq!(d.body, vec!["Select Model and Effort".to_string()]);
+        let pick = |steps: Option<ListPick>, at: usize| listed(&d, &steps.unwrap().steps[at]);
+        assert_eq!(pick(model_lists(AgentId::Codex, "GPT-6-Luna", "low"), 0), Some(1));
+        assert_eq!(pick(model_lists(AgentId::Codex, "", "low"), 0), Some(1));
+        assert_eq!(pick(model_lists(AgentId::Codex, "gpt-6.3-astra", "low"), 0), None);
+        let levels = "  Select Reasoning Level for GPT-6 Luna\n\n  1. Low               Fast\n› 2. Medium (default)  Balances\n  4. Extra high        Extra\n  5. More reasoning…   Max consumes usage limits faster\n\n  enter default · s session · esc back";
+        let d = dialog_on_screen(AgentId::Codex, levels).expect("the levels");
+        let at = |effort: &str| listed(&d, &model_lists(AgentId::Codex, "", effort).unwrap().steps[1]);
+        assert_eq!((at("low"), at("xhigh"), at("max")), (Some(0), Some(2), Some(3)));
+        let one = "  Advanced Reasoning\n  ⚠ Consumes usage limits faster\n\n› 1. Max  For difficult problems\n\n  enter default · s session · esc back";
+        assert_eq!(dialog_on_screen(AgentId::Codex, one).expect("the one level").options.len(), 1);
+        let trust = "  Trust this folder? Codex can read, edit, and run files here.\n\n› 1. Trust and continue\n  2. Back to Agent Command Center\n\n  enter continue · esc back · ⌃c quit";
+        let d = dialog_on_screen(AgentId::Codex, trust).expect("the trust");
+        assert!(d.confirm);
+        assert_eq!((choice_keys(AgentId::Codex, &d, 1).as_str(), choice_keys(AgentId::Codex, &d, 2).as_str()), ("\r", "\x1b[B\r"));
+    }
+
+    /// Codex 0.180 draws its input before it is up, and may ask over it
+    /// whether to trust the folder: the foot has the model once it is past.
+    #[test]
+    fn codexs_input_is_typed_in_once_its_foot_names_the_model() {
+        let early = format!("  >_ OpenAI Codex (v0.180.0)\n\n{RULE96}\n› \x1b[2mAsk Codex to do anything\x1b[0m\n{RULE96}\n  ? for shortcuts");
+        assert_eq!(prompt_on_screen(AgentId::Codex, &early), Some(true));
+        assert!(!up_on_screen(AgentId::Codex, &early));
+        let up = early.replace("  ? for", "  GPT-6.1 Sol high · /tmp/cdx1\n  ← for agents · ? for");
+        assert!(up_on_screen(AgentId::Codex, &up));
+        assert_eq!(mode_on_screen(AgentId::Codex, &up, &[]).as_deref(), Some(""));
+        assert_eq!(mode_on_screen(AgentId::Codex, &format!("{up}      Plan mode (⇧tab to cycle)"), &[]).as_deref(), Some("plan"));
+        let locked = "› Say hi.\n• Hi!\n  🔒  This conversation is open in another app        r to retry\n   r retry   f fork   ←/esc command center   ⌃c/q exit";
+        assert_eq!(held_on_screen(AgentId::Codex, locked), Held::Other);
+    }
+
+    #[test]
+    fn a_panel_under_the_antigravity_clis_input_has_the_keys() {
+        let under = format!("{RULE96}\n> \n{RULE96}\n└ Models & Quota\n\n  Account: a@b.c\n  (1–26 of 34 lines)\n\n  ↑/↓ Scroll · pgup/pgdown Page · esc Close\n                         auto · Gemini Neon · low");
+        assert_eq!(prompt_words(AgentId::Antigravity, &under), None);
+        assert_eq!(held_on_screen(AgentId::Antigravity, &under), Held::Covered(String::new()));
+        // The list of commands under one being typed leaves it the input.
+        let typed = under.replace("> \n", "> /us\n");
+        assert_eq!(prompt_words(AgentId::Antigravity, &typed).as_deref(), Some("/us"));
+    }
+
+    /// Leave asked by Codex 0.180 and the Antigravity CLI 1.6.3, captured from them: what for is said with the question.
+    #[test]
+    fn leave_says_what_it_is_for() {
+        let codex = "• I’ll run the exact command.\n    ▸ Running touch ../out2.txt\n\n  Would you like to run the following command?\n\n  Environment: local\n  Reason: May I create ../out2.txt?\n\n  $ touch ../out2.txt\n\n› 1. Yes, proceed (y)\n  2. Yes, and don't ask again for commands that start with `touch ../out2.txt` (p)\n  3. No, and tell Codex what to do differently (esc)\n\n  Press enter to confirm or esc to cancel";
+        let d = dialog_on_screen(AgentId::Codex, codex).expect("Codex's");
+        assert!(d.asks_leave());
+        assert_eq!(d.body, ["Reason: May I create ../out2.txt?", "$ touch ../out2.txt", "Would you like to run the following command?"]);
+        assert_eq!(d.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Yes, proceed", "Yes, and don't ask again for commands that start with `touch ../out2.txt`", "No, and tell Codex what to do differently"]);
+        let foot = "esc to cancel                                   Gemini Neon · low · ⚑ 1 needs you · alt+[ agents";
+        let edit = format!("Pending edit\n{RULE96}\n/tmp/agy/calc.py  +1 -1\n\n  1  -      return a - b\n  1  +      return a + b\n\n  shift+tab to auto-approve file edits\n\nAccept this file edit?\n> 1. Yes, accept this change\n  2. No, reject this change\n\n  ↑/↓ Navigate · f full diff\n{foot}");
+        let d = dialog_on_screen(AgentId::Antigravity, &edit).expect("an edit");
+        assert!(d.asks_leave());
+        assert_eq!(d.body, ["/tmp/agy/calc.py  +1 -1", "  1  -      return a - b", "  1  +      return a + b", "Accept this file edit?"]);
+        assert_eq!(model_on_screen(AgentId::Antigravity, &edit), Some(("Gemini Neon".into(), "low".into())));
+        // One that asks with nothing over it is a question.
+        let plan = "  Implement this plan?\n\n› 1. Yes, implement this plan\n  2. No, stay in Plan mode\n\n  Press enter to confirm or esc to go back";
+        assert!(!dialog_on_screen(AgentId::Codex, plan).expect("a plan's").asks_leave());
     }
 
     #[test]

@@ -62,9 +62,32 @@ pub struct Screen {
     modes: u8,
     mouse_protocol_mode: MouseProtocolMode,
     mouse_protocol_encoding: MouseProtocolEncoding,
+
+    /// Where the cursor stood after a joiner written behind a wide
+    /// character: the next one written there is part of that picture.
+    /// (Emaki addition.)
+    joined: Option<crate::grid::Pos>,
 }
 
 impl Screen {
+    /// The wide character that ends where `pos` is. (Emaki addition.)
+    fn wide_before(
+        &mut self,
+        pos: crate::grid::Pos,
+    ) -> Option<&mut crate::Cell> {
+        let half = crate::grid::Pos {
+            row: pos.row,
+            col: pos.col.checked_sub(1)?,
+        };
+        if !self.grid().drawing_cell(half)?.is_wide_continuation() {
+            return None;
+        }
+        self.grid_mut().drawing_cell_mut(crate::grid::Pos {
+            row: pos.row,
+            col: pos.col.checked_sub(2)?,
+        })
+    }
+
     pub(crate) fn new(
         size: crate::grid::Size,
         scrollback_len: usize,
@@ -81,6 +104,7 @@ impl Screen {
             modes: 0,
             mouse_protocol_mode: MouseProtocolMode::default(),
             mouse_protocol_encoding: MouseProtocolEncoding::default(),
+            joined: None,
         }
     }
 
@@ -746,6 +770,24 @@ impl Screen {
             .try_into()
             // width() can only return 0, 1, or 2
             .unwrap();
+
+        // (Emaki addition.) A picture of several, joined (a woman, a
+        // joiner, a laptop) or with a tone of skin, is one picture two
+        // columns wide, as the programs that draw a screen count it.
+        // Counted a character at a time it was four, and all that was
+        // written after it on its row stood two columns off.
+        let picture = matches!(c, '\u{2190}'..='\u{2bff}' | '\u{1f000}'..);
+        let joined = self.joined.take() == Some(pos) && picture;
+        let tone = ('\u{1f3fb}'..='\u{1f3ff}').contains(&c);
+        if width > 0 && (joined || tone) {
+            if let Some(cell) = self.wide_before(pos) {
+                cell.append(c);
+                return;
+            }
+        }
+        if c == '\u{200d}' && self.wide_before(pos).is_some() {
+            self.joined = Some(pos);
+        }
 
         // it doesn't make any sense to wrap if the last column in a row
         // didn't already have contents. don't try to handle the case where a

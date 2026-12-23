@@ -24,7 +24,7 @@ use crate::model::{UsageBucket, UsageWindow};
 use crate::options::{humanize, Catalog, Choice, ModelChoice, Options};
 
 /// The Antigravity CLI release its screen and lists were last read off.
-pub const TESTED_AGY_VERSION: &str = "1.5.28";
+pub const TESTED_AGY_VERSION: &str = "1.6.3";
 
 /// The ids of the three settings a session has, as `configOptions` names
 /// them and as their `category` says.

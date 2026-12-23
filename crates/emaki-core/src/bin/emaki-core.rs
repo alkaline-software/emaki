@@ -284,13 +284,16 @@ fn main() {
             }
         }
         "screen" => {
-            // emaki-core screen < text: what a terminal's screen, piped
-            // in, says the session is doing or asking.
+            // emaki-core screen [agent] < text: what a terminal's screen,
+            // piped in, says the session is doing or asking.
             let mut text = String::new();
             let _ = std::io::Read::read_to_string(&mut std::io::stdin(), &mut text);
-            println!("working: {:?}", emaki_core::driver::working_on_screen(&text));
+            let agent = args.get(1).and_then(|a| emaki_core::model::AgentId::parse(a)).unwrap_or_default();
+            use emaki_core::cli;
+            println!("working: {:?}", cli::working_on_screen(agent, &text));
             println!("suggestion: {:?}", emaki_core::driver::suggestion_on_screen(&text));
-            println!("dialog: {:#?}", emaki_core::driver::dialog_on_screen(&text));
+            println!("input: {:?} held: {:?} mode: {:?} model: {:?}", cli::prompt_words(agent, &text), cli::held_on_screen(agent, &text), cli::mode_on_screen(agent, &text, &[]), cli::model_on_screen(agent, &text));
+            println!("dialog: {:#?}", cli::dialog_on_screen(agent, &text));
         }
         "format" => {
             // emaki-core format <file>: the file as a save would write

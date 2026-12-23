@@ -54,6 +54,14 @@ pub struct UiState {
     /// And what a new Antigravity CLI session starts in.
     #[serde(default)]
     pub agy_next: Option<[String; 3]>,
+    /// The mode in `agy_next` is one its sessions start in. Before 0.8.3
+    /// `default` was kept and never told to the CLI, which started in auto:
+    /// kept from then, it is read as that.
+    #[serde(default)]
+    pub agy_mode_told: bool,
+    /// The mode each session of its was left in, where it is not auto.
+    #[serde(default)]
+    pub agy_modes: std::collections::BTreeMap<String, String>,
     /// And of Pi's and each harness's built on it, by its id.
     pub pi_next: std::collections::BTreeMap<String, [String; 3]>,
     /// The modes Claude Code's ⇧Tab goes round, as last seen to.

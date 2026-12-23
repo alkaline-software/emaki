@@ -46,6 +46,7 @@ use gpui_component::checkbox::Checkbox;
 
 mod folder_home;
 mod picker;
+mod probe;
 mod settings;
 pub(crate) use settings::typed_look;
 mod tray;
@@ -1169,7 +1170,12 @@ const SHELF_MOST: f32 = 0.34;
 
 /// The round a message sent from here stands in until the transcript has
 /// it, by its `uuid`. No row has this one.
-pub const OUTGOING: &str = "outgoing";
+const OUTGOING: &str = "outgoing";
+
+/// Whether a round's `uuid` is that of a message on its way.
+pub fn is_outgoing(uuid: &str) -> bool {
+    uuid.starts_with(OUTGOING)
+}
 
 /// A message as it left the window, shown until the transcript shows it.
 /// An agent takes a moment to write a prompt down, and one that has to
@@ -1177,6 +1183,8 @@ pub const OUTGOING: &str = "outgoing";
 /// nothing for that long, and a new session a bare pane.
 #[derive(Clone)]
 pub struct Outgoing {
+    /// Its round's `uuid` while it is on its way (`is_outgoing`).
+    uuid: String,
     text: String,
     attached: Vec<Attachment>,
     /// When it was sent, and how many rounds the conversation had then:
@@ -1682,7 +1690,7 @@ pub struct Workbench {
     /// When the Antigravity CLI's limits were last asked of it.
     agy_usage_at: Option<Instant>,
     /// The mode ⇧Tab left for Codex's plan mode, to go back to.
-    codex_before_plan: String,
+    codex_before_plan: HashMap<String, String>,
     pub detail: Option<Detail>,
     loading: Option<String>,
     /// The file the conversation showing was last read from, as the
@@ -1935,6 +1943,8 @@ pub struct Workbench {
     /// A terminal's screen is being read for its mode, and the session to
     /// read again once that is back, when its status line ran meanwhile.
     mode_reading: bool,
+    /// When `mode_seen` was last another, in Unix seconds.
+    mode_seen_at: f64,
     mode_read_again: Option<String>,
     /// What a terminal session's screen says it is doing, and when that
     /// was read (`read_working`); and whether a read is out now.
@@ -2131,10 +2141,19 @@ pub struct Workbench {
     /// The last message sent from here, with the tab it went to and what
     /// was attached, so a stopped turn can hand it back whole.
     last_sent: Option<(String, String, Vec<Attachment>)>,
+    /// When that was, in Unix seconds.
+    sent_at: f64,
+    /// The command last typed from here into the CLI of the session
+    /// showing, and what the conversation said then (`HubEvent::Answered`).
+    asked_there: Option<(String, (usize, usize, Option<String>))>,
     /// Messages sent from here that their transcripts do not have yet,
     /// by tab: each is drawn at the conversation's end from the moment
     /// it is sent (`wear_outgoing`), and marked when it did not go.
-    pub(crate) outgoing: HashMap<String, Outgoing>,
+    pub(crate) outgoing: HashMap<String, Vec<Outgoing>>,
+    /// The sessions that went on under another id since the window opened
+    /// (`adopt`, `follow`): what the hub says of one by its old id is the
+    /// new one's.
+    moved_to: HashMap<String, String>,
     /// Commands run in an agent's shell that its transcript does not have
     /// (`emaki_core::shell_said`), by session id.
     shell_said: HashMap<String, Vec<emaki_core::shell_said::Said>>,
@@ -4846,8 +4865,11 @@ impl Workbench {
         // A probe's window over the others, where it draws: under another
         // app's it draws nothing, opens no session and runs no step, and
         // the system no longer lets an app step in front of the one in use.
-        if std::env::var_os("EMAKI_GO").is_some() {
+        if std::env::var_os("EMAKI_GO").is_some() || probe::folder().is_some() {
             crate::sys::keep_on_top(window);
+        }
+        for (sid, mode) in &ui.agy_modes {
+            hub.leave_in_mode(sid, mode);
         }
         let file_raw = cfg.app.file_view == "raw";
         // Keys pressed while a tile in Settings, Shortcuts, waits for its
@@ -4912,9 +4934,17 @@ impl Workbench {
             begun: Vec::new(),
             begun_sent: HashSet::new(),
             new_agent: ui.new_agent.as_deref().and_then(AgentId::parse).filter(|a| AgentId::all().contains(a)).unwrap_or(AgentId::ClaudeCode),
-            codex_before_plan: String::new(),
+            codex_before_plan: HashMap::new(),
             codex_next: ui.codex_next.clone().unwrap_or_else(|| ["workspace".into(), String::new(), String::new()]),
-            agy_next: ui.agy_next.clone().unwrap_or_else(|| ["default".into(), String::new(), String::new()]),
+            agy_next: match ui.agy_next.clone() {
+                Some(mut next) => {
+                    if !ui.agy_mode_told && next[0] == "default" {
+                        next[0] = "auto".into();
+                    }
+                    next
+                }
+                None => ["auto".into(), String::new(), String::new()],
+            },
             pi_next: ui.pi_next.clone(),
             agy_usage_at: None,
             detail: None,
@@ -5024,6 +5054,7 @@ impl Workbench {
             picks: HashMap::new(),
             come_back: None,
             mode_seen: None,
+            mode_seen_at: 0.,
             mode_reading: false,
             working_seen: None,
             working_reading: false,
@@ -5114,7 +5145,10 @@ impl Workbench {
             limits_read: now_secs(),
             ctx_watch_until: 0.0,
             last_sent: None,
+            sent_at: 0.,
+            asked_there: None,
             outgoing: HashMap::new(),
+            moved_to: HashMap::new(),
             shell_said: HashMap::new(),
             was_working: None,
             dots_drawn: 0,
@@ -5539,8 +5573,28 @@ impl Workbench {
 
     fn on_hub_event(&mut self, ev: HubEvent, cx: &mut Context<Self>) {
         match ev {
+            // Pi's "/session" and the like answer on their CLI's screen and
+            // write nothing: with no word of it here the command looked
+            // lost.
+            HubEvent::Answered { session_id, command } => {
+                let here = self.page == Page::Session && self.selected_ref().is_some_and(|r| r.session_id == self.now_called(session_id));
+                let nothing = self.asked_there.take_if(|(c, _)| *c == command).is_some_and(|(_, then)| then == self.said_so_far());
+                if here && nothing && !self.cli_layout {
+                    self.notice = Some(Notice::said(tf("{command} answered in the CLI layout", &[("command", &command)])));
+                    cx.notify();
+                }
+            }
+            HubEvent::ModeSet { session_id, mode } => {
+                let mtime = self.refs.iter().find(|r| r.session_id == session_id).map_or(0.0, |r| r.mtime);
+                self.touch_mode(&session_id, mode.clone());
+                self.mode_seen = Some((session_id, Some(mode), mtime));
+                self.mode_seen_at = now_secs();
+                cx.notify();
+            }
             HubEvent::Index(mut refs) => {
-                self.indexed = true;
+                if !std::mem::replace(&mut self.indexed, true) {
+                    self.probe_live(cx);
+                }
                 // With no session asked for, the steps begin here: the way
                 // to look at a window that has none.
                 if std::env::var_os("EMAKI_OPEN").is_none() && self.send_probe.is_none() {
@@ -5739,7 +5793,10 @@ impl Workbench {
                 // A turn that began after the mode was changed in the
                 // terminal wrote the mode with its prompt.
                 if let Some((sid, _, then)) = &self.mode_seen {
-                    if self.refs.iter().any(|r| r.session_id == *sid && r.mtime > *then && self.is_working(r)) {
+                    // The Antigravity CLI's names one only once it is
+                    // changed, and not each change: its screen, which
+                    // always does, is what goes while it is there.
+                    if self.refs.iter().any(|r| r.session_id == *sid && r.mtime > *then && self.turn_after(&r.state, self.mode_seen_at) && !r.state.mode.is_empty() && !(r.agent == AgentId::Antigravity && self.own_terminal(sid)) && self.is_working(r)) {
                         if self.mode_touched.as_ref().is_some_and(|(s, _)| s == sid) {
                             self.mode_touched = None;
                         }
@@ -5859,6 +5916,7 @@ impl Workbench {
                 cx.notify();
             }
             HubEvent::Sent { session_id, queued, error } => {
+                let session_id = self.now_called(session_id);
                 self.held.remove(&session_id);
                 // A message that went through shows up in the transcript,
                 // which says it better than a "sent" would; only what did
@@ -5871,8 +5929,10 @@ impl Workbench {
                     self.read_shell_said(&session_id, cx);
                     if queued {
                         let tail = format!(":{session_id}");
-                        for (_, out) in self.outgoing.iter_mut().filter(|(key, _)| key.ends_with(&tail)) {
-                            out.queued = true;
+                        for (_, outs) in self.outgoing.iter_mut().filter(|(key, _)| key.ends_with(&tail)) {
+                            if let Some(out) = outs.iter_mut().rfind(|o| o.delivered) {
+                                out.queued = true;
+                            }
                         }
                         if let Some(v) = self.drivers.get_mut(&session_id) {
                             v.queued += 1;
@@ -5923,6 +5983,7 @@ impl Workbench {
             }
             // A message cannot reach the prompt, or now can.
             HubEvent::Held { session_id, held } => {
+                let session_id = self.now_called(session_id);
                 match held {
                     Some(h) => {
                         self.held.insert(session_id, h);
@@ -6571,6 +6632,7 @@ impl Workbench {
     /// with is kept under the one it has, so the tab that was showing is
     /// the same conversation once its file is read.
     fn adopt(&mut self, agent: AgentId, from: &str, to: &str, cx: &mut Context<Self>) {
+        self.moved_to.insert(from.to_string(), to.to_string());
         let (old, new) = (format!("{}:{from}", agent.as_str()), format!("{}:{to}", agent.as_str()));
         if let Some(v) = self.drivers.remove(from) {
             self.drivers.insert(to.to_string(), v);
@@ -6584,6 +6646,8 @@ impl Workbench {
         for t in self.tabs.iter_mut().filter(|t| **t == old) {
             *t = new.clone();
         }
+        // What is typed in its composer meanwhile, and its panels.
+        self.carry_tab(&old, &new);
         for key in [&mut self.selected, &mut self.pending_select].into_iter().flatten().filter(|k| **k == old) {
             *key = new.clone();
         }
@@ -6607,8 +6671,13 @@ impl Workbench {
         for (sid, _) in self.permissions.iter_mut().filter(|(s, _)| s == from) {
             *sid = to.to_string();
         }
-        // The session's file is there by now, or about to be.
-        self.pending_select = Some(new);
+        // The session's file is there by now, or about to be. Read again
+        // where it is the one showing, and only there: taken to it from
+        // another session gone to meanwhile, what was typed for that one
+        // was sent to this.
+        if self.page == Page::Session && self.selected.as_ref() == Some(&new) {
+            self.pending_select = Some(new);
+        }
         self.hub.refresh();
         self.save_ui(true);
         cx.notify();
@@ -6622,6 +6691,8 @@ impl Workbench {
     /// index lists nowhere, so it stands here as one begun does until
     /// the index has it.
     fn follow(&mut self, from: &str, to: &str, cx: &mut Context<Self>) {
+        self.moved_to.insert(from.to_string(), to.to_string());
+        self.moved_to.remove(to);
         let agent = self.refs.iter().chain(self.begun.iter()).find(|r| r.session_id == from).map(|r| r.agent).unwrap_or(AgentId::ClaudeCode);
         let (old, new) = (format!("{}:{from}", agent.as_str()), format!("{}:{to}", agent.as_str()));
         // The index can have the new session's first rows before this is
@@ -6741,6 +6812,17 @@ impl Workbench {
         } else {
             key
         };
+        // Codex's own lists, walked for the person (`Hub::pick_in_lists`).
+        let options = self.options();
+        let label = |model: &str| options.model(model).map_or_else(|| model.to_string(), |m| m.label.clone());
+        let lists = match pill {
+            Pill::Mode => emaki_core::cli::mode_lists(r.agent, key),
+            Pill::Model => emaki_core::cli::model_lists(r.agent, &label(key), &options.effort_label(key, &self.current_effort())),
+            Pill::Effort => emaki_core::cli::model_lists(r.agent, &label(&self.current_model()), &options.effort_label(&self.current_model(), key)),
+        };
+        if let Some(pick) = lists {
+            return self.codex_pick(pill, key, pick, cx);
+        }
         let command = match pill {
             Pill::Mode => return self.walk_mode(&r, key, cx),
             Pill::Model => emaki_core::cli::model_command(r.agent, key).unwrap_or_else(|| "/model".into()),
@@ -6748,6 +6830,32 @@ impl Workbench {
         };
         self.ctx_watch_until = self.now + 20.0;
         self.run_in_terminal(command, cx);
+    }
+
+    /// A pick for a Codex session going, made in Codex's own lists. Plan
+    /// is over whichever permissions it has and is its key's; leaving it
+    /// for those it had needs no list either.
+    fn codex_pick(&mut self, pill: Pill, key: &str, pick: emaki_core::cli::ListPick, cx: &mut Context<Self>) {
+        let now = self.current_mode();
+        let plan = emaki_core::codex::PLAN;
+        let mut pick = Some(pick);
+        let sid = self.selected_ref().map(|r| r.session_id.clone()).unwrap_or_default();
+        if pill == Pill::Mode {
+            if now == key {
+                return;
+            }
+            if now != plan {
+                self.codex_before_plan.insert(sid.clone(), now.clone());
+            }
+            if key == plan || now == plan && self.codex_before_plan.get(&sid).is_some_and(|m| m == key) {
+                pick = None;
+            }
+        }
+        let action = TerminalAction::Lists(pill, key.to_string(), pick);
+        match self.terminal_peer() {
+            Some(_) => self.do_in_terminal(action, cx),
+            None => self.via_terminal(action, cx),
+        }
     }
 
     /// A session begun here that no message has gone to yet: there is
@@ -6762,10 +6870,10 @@ impl Workbench {
     /// never does.
     fn unwritten(&self, key: &str) -> bool {
         let shell_alone = |d: &SessionRef| match self.outgoing.get(key) {
-            Some(o) => shell_command(&o.text).is_some(),
+            Some(o) => o.iter().all(|o| shell_command(&o.text).is_some()),
             None => self.shell_said.get(&d.session_id).is_some_and(|s| !s.is_empty()),
         };
-        let failed = self.outgoing.get(key).is_some_and(|o| !o.error.is_empty());
+        let failed = self.outgoing.get(key).is_some_and(|o| o.iter().all(|o| !o.error.is_empty()));
         self.begun.iter().any(|d| key_of(d) == key && (failed || !self.begun_sent.contains(&d.session_id) || matches!(d.agent, AgentId::Pi(_) | AgentId::Antigravity) && shell_alone(d)))
     }
 
@@ -7741,7 +7849,7 @@ impl Workbench {
             }
             Some("heldshow") => {
                 let sid = self.selected_ref().map(|r| r.session_id.clone()).unwrap_or_default();
-                let out = self.selected.as_ref().and_then(|k| self.outgoing.get(k)).map(|o| (o.delivered, o.error.clone()));
+                let out = self.selected.as_ref().and_then(|k| self.outgoing.get(k)?.last()).map(|o| (o.delivered, o.error.clone()));
                 eprintln!("held {:?} outgoing {:?}", self.held.get(&sid), out);
             }
             Some(t) if t.starts_with("warn:") => {
@@ -8040,6 +8148,8 @@ impl Workbench {
             mode_cycle: Some(self.mode_cycle.clone()).filter(|c| !c.is_empty()),
             codex_next: Some(self.codex_next.clone()),
             agy_next: Some(self.agy_next.clone()),
+            agy_mode_told: true,
+            agy_modes: self.hub.modes_left(),
             pi_next: self.pi_next.clone(),
             page: page.into(),
             // A session begun here with nothing sent is not kept: there
@@ -8301,31 +8411,62 @@ impl Workbench {
     /// withdrawn by a stop. Then the transcript's own round is in its
     /// place, at the same item of the list.
     fn wear_outgoing(&mut self, key: &str, session: &mut Session) {
-        let Some(out) = self.outgoing.get(key) else { return };
-        let since = |r: &emaki_core::model::Round| chrono::DateTime::parse_from_rfc3339(&r.ts).map_or(true, |t| t.timestamp_millis() as f64 / 1000.0 >= out.at - 1.0);
-        let written = session.rounds.iter().skip(out.base).any(|r| !matches!(r.source, emaki_core::model::Source::System | emaki_core::model::Source::Command) && since(r)) || session.withdrawn.as_ref().is_some_and(since);
-        if written {
-            self.outgoing.remove(key);
-            return;
+        use emaki_core::model::{Round, Source};
+        let Some(mut outs) = self.outgoing.remove(key) else { return };
+        let when = |r: &Round| chrono::DateTime::parse_from_rfc3339(&r.ts).map(|t| t.timestamp_millis() as f64 / 1000.0).unwrap_or(f64::MAX);
+        // The rounds written since the first of them, each one message:
+        // by its words where they say which (a picture or a file puts
+        // more in them), else the oldest on its way.
+        let words = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+        let base = outs.iter().map(|o| o.base).min().unwrap_or(0);
+        let mut written: Vec<(String, f64)> = session.rounds.iter().skip(base).filter(|r| !matches!(r.source, Source::System | Source::Command)).chain(&session.withdrawn).map(|r| (words(&r.prompt), when(r))).collect();
+        for exact in [true, false] {
+            outs.retain(|o| {
+                let said = words(&o.text);
+                let mark = said.trim_start_matches('!').trim_start();
+                let at = written.iter().position(|(w, t)| *t >= o.at - 1.0 && (!exact || *w == said || *w == mark));
+                at.map(|ix| written.remove(ix)).is_none()
+            });
         }
-        let ts = chrono::DateTime::from_timestamp_millis((out.at * 1000.0) as i64).map(|t| t.to_rfc3339()).unwrap_or_default();
-        // A shell command stands as the transcript will have it.
-        let (prompt, source) = match shell_command(&out.text) {
-            Some(_) => (out.text.trim_start()[1..].trim_end().to_string(), emaki_core::model::Source::Shell),
-            None => (out.text.clone(), emaki_core::model::Source::Web),
-        };
-        session.rounds.push(emaki_core::model::Round {
-            index: session.rounds.len(),
-            uuid: OUTGOING.into(),
-            end_ts: ts.clone(),
-            ts,
-            prompt,
-            source,
-            attachments: as_sent(&out.attached),
-            // Held in the driver's queue behind a running turn.
-            queued: out.queued,
-            ..Default::default()
-        });
+        for out in &outs {
+            let ts = chrono::DateTime::from_timestamp_millis((out.at * 1000.0) as i64).map(|t| t.to_rfc3339()).unwrap_or_default();
+            // A shell command stands as the transcript will have it.
+            let (prompt, source) = match shell_command(&out.text) {
+                Some(_) => (out.text.trim_start()[1..].trim_end().to_string(), Source::Shell),
+                None => (out.text.clone(), Source::Web),
+            };
+            session.rounds.push(Round {
+                index: session.rounds.len(),
+                uuid: out.uuid.clone(),
+                end_ts: ts.clone(),
+                ts,
+                prompt,
+                source,
+                attachments: as_sent(&out.attached),
+                // Held in the driver's queue behind a running turn.
+                queued: out.queued,
+                ..Default::default()
+            });
+        }
+        if !outs.is_empty() {
+            self.outgoing.insert(key.to_string(), outs);
+        }
+    }
+
+    /// The message on its way that a round stands for.
+    pub(crate) fn outgoing_of(&self, key: &str, uuid: &str) -> Option<&Outgoing> {
+        self.outgoing.get(key)?.iter().find(|o| o.uuid == uuid)
+    }
+
+    /// The id a session goes by now.
+    fn now_called(&self, mut sid: String) -> String {
+        for _ in 0..16 {
+            match self.moved_to.get(&sid) {
+                Some(to) => sid = to.clone(),
+                None => break,
+            }
+        }
+        sid
     }
 
     /// Show the message just sent to the session showing, before any of
@@ -8340,14 +8481,17 @@ impl Workbench {
                 (PathBuf::new(), Session { id: r.session_id.clone(), agent: r.agent, cwd: r.cwd.clone(), ..Default::default() })
             }
         };
-        let base = session.rounds.iter().filter(|r| r.uuid != OUTGOING).count();
-        // One sent before it that its transcript will not have is kept.
-        self.keep_shell(&key);
+        let base = session.rounds.iter().filter(|r| !is_outgoing(&r.uuid)).count();
         // A command is not a message: it has no round to wait for.
-        if text.is_empty() && attached.is_empty() || slash_command(&text).is_some() {
+        // One that did not go gives way to what is sent after it.
+        let outs = self.outgoing.entry(key.clone()).or_default();
+        outs.retain(|o| o.error.is_empty());
+        if !(text.is_empty() && attached.is_empty() || slash_command(&text).is_some()) {
+            let at = now_secs();
+            outs.push(Outgoing { uuid: format!("{OUTGOING}-{:.3}-{}", at, outs.len()), text, attached, at, base, error: String::new(), delivered: false, queued: false });
+        }
+        if outs.is_empty() {
             self.outgoing.remove(&key);
-        } else {
-            self.outgoing.insert(key.clone(), Outgoing { text, attached, at: now_secs(), base, error: String::new(), delivered: false, queued: false });
         }
         self.set_detail(key, path, session);
     }
@@ -8355,8 +8499,11 @@ impl Workbench {
     /// A message did not go: its bubble says so, and stays to be copied.
     fn fail_outgoing(&mut self, session_id: &str, error: &str) {
         let tail = format!(":{session_id}");
-        for (_, out) in self.outgoing.iter_mut().filter(|(key, _)| key.ends_with(&tail)) {
-            out.error = error.to_string();
+        for (_, outs) in self.outgoing.iter_mut().filter(|(key, _)| key.ends_with(&tail)) {
+            // They go in the order they were sent.
+            if let Some(out) = outs.iter_mut().find(|o| !o.delivered && o.error.is_empty()) {
+                out.error = error.to_string();
+            }
         }
     }
 
@@ -8364,8 +8511,10 @@ impl Workbench {
     /// transcript has it.
     fn deliver_outgoing(&mut self, session_id: &str) {
         let tail = format!(":{session_id}");
-        for (_, out) in self.outgoing.iter_mut().filter(|(key, _)| key.ends_with(&tail)) {
-            out.delivered = true;
+        for (_, outs) in self.outgoing.iter_mut().filter(|(key, _)| key.ends_with(&tail)) {
+            if let Some(out) = outs.iter_mut().find(|o| !o.delivered && o.error.is_empty()) {
+                out.delivered = true;
+            }
         }
     }
 
@@ -8373,8 +8522,7 @@ impl Workbench {
     /// in the composer meanwhile stays there.
     pub(crate) fn send_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(key) = self.selected.clone() else { return };
-        let Some(out) = self.outgoing.get(&key).filter(|o| !o.error.is_empty()).cloned() else { return };
-        self.outgoing.remove(&key);
+        let Some(out) = self.outgoing.get(&key).and_then(|o| o.iter().rfind(|o| !o.error.is_empty())).cloned() else { return };
         let draft = self.composer.read(cx).value().to_string();
         let attached = std::mem::replace(&mut self.attachments, out.attached.clone());
         self.composer.update(cx, |s, cx| s.set_value(out.text.clone(), window, cx));
@@ -8388,7 +8536,7 @@ impl Workbench {
     }
 
     fn set_detail(&mut self, key: String, path: PathBuf, mut session: Session) {
-        session.rounds.retain(|r| r.uuid != OUTGOING);
+        session.rounds.retain(|r| !is_outgoing(&r.uuid));
         self.dress_queued(&key, &mut session);
         // A prompt handed back to the composer is no round, as the
         // terminal takes it off its screen: until the transcript says so
@@ -10023,6 +10171,16 @@ impl Workbench {
                     self.step_mode(sid, peer, cx);
                 }
             }
+            TerminalAction::Lists(pill, key, pick) => {
+                if let Some(sid) = self.selected_ref().map(|r| r.session_id.clone()) {
+                    match (pill, pick) {
+                        (Pill::Mode, pick) => self.hub.codex_mode(&sid, &key, pick),
+                        (_, Some(pick)) => self.hub.pick_in_lists(&sid, pick),
+                        _ => {}
+                    }
+                    cx.notify();
+                }
+            }
             TerminalAction::Rewind(uuid, words, nth) => {
                 if let Some(sid) = self.selected_ref().map(|r| r.session_id.clone()) {
                     self.rewind_driving = Some((sid.clone(), uuid));
@@ -10544,7 +10702,7 @@ impl Workbench {
     /// dialog names the plan's file, and that is read. A screen that did
     /// not say leaves the last plan the transcript shows being written.
     fn plan_for_dialog(&self, sid: &str, d: &emaki_core::driver::Dialog) -> Option<(String, String)> {
-        if !d.body.iter().any(|l| l.contains(PLAN_ASKS)) {
+        if !d.asks_plan() {
             return None;
         }
         let read = |p: &std::path::Path| std::fs::read_to_string(p).ok().filter(|t| !t.trim().is_empty());
@@ -10637,7 +10795,7 @@ impl Workbench {
     fn dialog_answer_typed(&mut self, words: &str, cx: &mut Context<Self>) -> bool {
         let shown = self.selected_ref().map(|r| r.session_id.clone());
         let Some((_, d)) = self.dialog_seen.as_ref().filter(|(sid, _)| Some(sid) == shown.as_ref()) else { return false };
-        let Some(n) = d.options.iter().find(|o| !d.multi && o.label.starts_with("Type something")).map(|o| o.n) else { return false };
+        let Some(n) = d.options.iter().find(|o| !d.multi && o.takes_words()).map(|o| o.n) else { return false };
         let words: String = words.split_whitespace().collect::<Vec<_>>().join(" ");
         self.dialog_send(
             vec![
@@ -11063,10 +11221,21 @@ impl Workbench {
         if written && !pi_begun {
             return false;
         }
-        let Some(command) = self.outgoing.get(key).filter(|o| o.error.is_empty()).and_then(|o| Some((o.at, shell_command(&o.text)?.to_string()))) else { return false };
-        self.outgoing.remove(key);
-        self.shell_said.entry(sid.to_string()).or_default().push(emaki_core::shell_said::Said { at: command.0, command: command.1, ..Default::default() });
-        true
+        let Some(outs) = self.outgoing.get_mut(key) else { return false };
+        let mut kept = Vec::new();
+        outs.retain(|o| match shell_command(&o.text).filter(|_| o.error.is_empty() && o.delivered) {
+            Some(command) => {
+                kept.push(emaki_core::shell_said::Said { at: o.at, command: command.to_string(), ..Default::default() });
+                false
+            }
+            None => true,
+        });
+        if outs.is_empty() {
+            self.outgoing.remove(key);
+        }
+        let any = !kept.is_empty();
+        self.shell_said.entry(sid.to_string()).or_default().extend(kept);
+        any
     }
 
     /// Those of the session's that have not ended, as its screen has them
@@ -11074,7 +11243,7 @@ impl Workbench {
     fn read_shell_said(&mut self, sid: &str, cx: &mut Context<Self>) {
         let Some(key) = self.selected.clone().filter(|k| k.ends_with(&format!(":{sid}"))) else { return };
         let agent = self.agent_now();
-        let mut changed = self.outgoing.get(&key).is_some_and(|o| o.delivered) && self.keep_shell(&key);
+        let mut changed = self.keep_shell(&key);
         if let (Some(said), Some(pty)) = (self.shell_said.get_mut(sid).filter(|s| s.iter().any(|s| !s.done)), self.hub.terminal_for(sid)) {
             let screen = pty.styled();
             for s in said.iter_mut().filter(|s| !s.done) {
@@ -11171,6 +11340,16 @@ impl Workbench {
                     }
                     let r = this.refs.iter().find(|r| r.session_id == sid);
                     let mtime = r.map(|r| r.mtime).unwrap_or(0.0);
+                    // Codex's screen says only that it is not in plan mode:
+                    // it is in what was last picked, or last recorded.
+                    let mode = mode.map(|m| {
+                        if !m.is_empty() {
+                            return m;
+                        }
+                        let picked = this.mode_seen.as_ref().filter(|(s, _, _)| *s == sid).and_then(|(_, m, _)| m.clone());
+                        let known = [picked.unwrap_or_default(), r.map(|r| r.state.mode.clone()).unwrap_or_default(), this.codex_before_plan.get(&sid).cloned().unwrap_or_default(), this.next_of(AgentId::Codex)[0].clone()];
+                        known.into_iter().find(|m| !m.is_empty() && m != emaki_core::codex::PLAN).unwrap_or_else(|| "workspace".into())
+                    });
                     // Another mode than the pill had: a change.
                     let before = match &this.mode_seen {
                         Some((s, m, _)) if *s == sid => m.clone(),
@@ -11191,8 +11370,14 @@ impl Workbench {
                     if mode.is_some() && before.is_some() && mode != before && !passing {
                         this.touch_mode(&sid, mode.clone().unwrap_or_default());
                     }
+                    if agent == AgentId::Antigravity && !this.hub.getting_ready(&sid) {
+                        if mode.as_deref().is_some_and(|m| this.hub.leave_in_mode(&sid, m)) {
+                            this.save_ui(true);
+                        }
+                    }
                     let seen = Some((sid, mode, mtime));
                     if this.mode_seen != seen {
+                        this.mode_seen_at = now_secs();
                         this.mode_seen = seen;
                         cx.notify();
                     }
@@ -11726,7 +11911,11 @@ impl Workbench {
             if emaki_core::cli::binary(r.agent).is_none() {
                 return ("", tf("{agent} is not installed", &[("agent", &name)]));
             }
-            if !self.is_draft(&r.session_id) && self.is_working(r) {
+            // A Codex that runs its sessions in one process for all its
+            // windows is joined in the middle of a turn: one left waiting
+            // for leave as the window closed could be answered no more.
+            let joins = r.agent == AgentId::Codex && emaki_core::codex::joins_turns();
+            if !joins && !self.is_draft(&r.session_id) && self.is_working(r) {
                 return ("", tf("{agent} is mid-turn somewhere else; this works here once the turn is over", &[("agent", &name)]));
             }
             if !emaki_core::remote::is_there(r.folder()) {
@@ -11827,6 +12016,7 @@ impl Workbench {
             // It is typed into the terminal below, as any message is.
         } else if slash_command(typed.trim()).is_some() {
             if via == "inbox" || via == "pty" {
+                self.asked_there = Some((typed.trim().to_string(), self.said_so_far()));
                 self.run_in_terminal(typed.trim().to_string(), cx);
                 self.composer.update(cx, |s, cx| s.set_value("", window, cx));
                 cx.notify();
@@ -11956,11 +12146,19 @@ impl Workbench {
             self.notice = Some(Notice::said(tf("starting {agent}…", &[("agent", &self.agent_now().speaker().to_lowercase())])));
         }
         self.last_sent = self.selected.clone().map(|key| (key, typed.trim().to_string(), self.attachments.clone()));
+        self.sent_at = now_secs();
         self.stop_seen = None;
         self.show_outgoing(typed.trim().to_string(), self.attachments.clone());
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         self.attachments.clear();
         cx.notify();
+    }
+
+    /// How much the conversation showing says, and its note, to tell whether
+    /// a command had an answer there.
+    fn said_so_far(&self) -> (usize, usize, Option<String>) {
+        let rounds = self.shown_session().map(|s| (s.rounds.len(), s.rounds.iter().map(|r| r.items.len()).sum())).unwrap_or_default();
+        (rounds.0, rounds.1, self.selected_ref().and_then(|r| self.note_said(&r.session_id)))
     }
 
     /// Hand a stopped turn's prompt back: its words in the composer with
@@ -12034,7 +12232,7 @@ impl Workbench {
     /// file.
     fn withdrawal(&self) -> Option<emaki_core::model::Round> {
         let untouched = |r: &&emaki_core::model::Round| !r.items.iter().any(|it| !matches!(it, Item::Notice { .. }));
-        let rnd = self.shown_session().and_then(|s| s.withdrawn.as_ref().or_else(|| s.rounds.iter().rev().find(|r| !r.queued && r.uuid != OUTGOING).filter(untouched)))?;
+        let rnd = self.shown_session().and_then(|s| s.withdrawn.as_ref().or_else(|| s.rounds.iter().rev().find(|r| !r.queued && !is_outgoing(&r.uuid)).filter(untouched)))?;
         let alone = rnd.prompt.trim().strip_prefix('/').is_some_and(|rest| acts_alone(rest.split_whitespace().next().unwrap_or("")));
         (matches!(rnd.source, emaki_core::model::Source::User | emaki_core::model::Source::Web) && !alone).then(|| rnd.clone())
     }
@@ -12090,6 +12288,14 @@ impl Workbench {
         }
         let Some(rnd) = self.withdrawal() else { return };
         if self.handed_back.as_ref().is_some_and(|(_, uuid, _)| *uuid == rnd.uuid && !uuid.is_empty()) {
+            return;
+        }
+        // It is of the message last sent from here or of one after it. The
+        // round before may have the very same words (one that failed, or
+        // was stopped, sent again), and they stand in the input while they
+        // are typed there: taken for that one come back, the message went
+        // out and into the composer too, with the agent at work on it.
+        if self.hub.typing_in(&r.session_id) || sent.is_some() && !r.is_remote() && was_before(&rnd.ts, self.sent_at) {
             return;
         }
         let just_sent = sent == Some(rnd.prompt.trim());
@@ -12591,6 +12797,20 @@ impl Workbench {
         self.agent_now().wired() && (self.page != Page::Session || self.selected_ref().is_some_and(|r| self.is_draft(&r.session_id)))
     }
 
+    /// Whether the session showing was begun here and sent to a moment ago,
+    /// with nothing yet to say what it is in but what was picked for it: its
+    /// transcript is not there, and its CLI is still coming up. With what
+    /// other sessions go by, its pills named Claude Code's next model
+    /// ("Opus" on a Codex session), then each thing the CLI passed through.
+    fn coming_up(&self) -> bool {
+        self.agent_now().wired() && self.unrecorded() && self.selected_ref().is_some_and(|r| self.hub.getting_ready(&r.session_id))
+    }
+
+    /// Whether the session showing was begun here and has no transcript yet.
+    fn unrecorded(&self) -> bool {
+        self.page == Page::Session && self.selected_ref().is_some_and(|r| self.begun.iter().any(|d| d.session_id == r.session_id)) && self.shown_session().is_none_or(|s| s.models.is_empty() && s.mode.is_empty())
+    }
+
     /// The modes the picker offers: every one the agent lists, the one
     /// that asks nothing only when config allows it.
     fn modes(&self, options: &Options) -> Vec<Choice> {
@@ -12672,13 +12892,19 @@ impl Workbench {
     /// else what the next session will start in.
     fn current_mode(&self) -> String {
         if self.agent_now().wired() {
-            if self.codex_unstarted() {
+            if self.codex_unstarted() || self.coming_up() {
                 return self.next_of(self.agent_now())[0].clone();
             }
             if let Some(seen) = self.terminal_mode_seen() {
                 return seen.unwrap_or_default();
             }
-            return self.shown_session().map(|s| s.mode.clone()).filter(|m| !m.is_empty()).unwrap_or_else(|| "default".into());
+            // With no screen to say it, the mode its CLI will be started
+            // in: the one the session was left in, else the CLI's own.
+            if self.agent_now() == AgentId::Antigravity && !self.unrecorded() {
+                let left = self.selected_ref().and_then(|r| self.hub.modes_left().remove(&r.session_id));
+                return left.unwrap_or_else(|| "auto".into());
+            }
+            return self.shown_session().map(|s| s.mode.clone()).filter(|m| !m.is_empty()).or_else(|| Some(self.next_of(self.agent_now())[0].clone()).filter(|m| self.unrecorded() && !m.is_empty())).unwrap_or_else(|| "default".into());
         }
         let r = self.selected_ref();
         let sid = r.map(|r| r.session_id.clone()).unwrap_or_default();
@@ -12693,6 +12919,11 @@ impl Workbench {
             .or_else(|| r.filter(|_| self.page == Page::Session).map(|r| r.state.mode.clone()).filter(|m| !m.is_empty()))
             .unwrap_or_else(|| self.next_mode.clone());
         if m.is_empty() { "default".into() } else { m }
+    }
+
+    /// Whether the turn a session's state was read from began after a time.
+    fn turn_after(&self, st: &emaki_core::build::TurnState, at: f64) -> bool {
+        !was_before(&st.turn_started, at)
     }
 
     /// The mode the session showing was left in by a change in its
@@ -12710,11 +12941,14 @@ impl Workbench {
     /// The model, as the driver reports it (a full id after its first
     /// turn), else the transcript's last, else what was asked for.
     fn current_model(&self) -> String {
-        if self.codex_unstarted() {
-            // Codex's own choice when none is made: the one it marks so,
-            // which its list puts first.
+        // Codex's own choice when none is made: the one it marks so,
+        // which its list puts first.
+        let next = || {
             let chosen = self.next_of(self.agent_now())[1].clone();
-            return if chosen.is_empty() { self.options().models.first().map(|m| m.key.clone()).unwrap_or_default() } else { chosen };
+            if chosen.is_empty() { self.options().models.first().map(|m| m.key.clone()).unwrap_or_default() } else { chosen }
+        };
+        if self.codex_unstarted() || self.coming_up() {
+            return next();
         }
         if let Some(m) = self.terminal_ctx().map(|c| c.model.clone()).filter(|m| !m.is_empty()) {
             return m;
@@ -12730,13 +12964,13 @@ impl Workbench {
             .filter(|m| !m.is_empty())
             .or_else(|| self.agy_slug_parts().map(|(family, _)| family))
             .or_else(|| self.shown_session().and_then(|s| s.models.last().cloned()))
-            .unwrap_or_else(|| self.next_model.clone());
+            .unwrap_or_else(|| if self.agent_now().wired() { next() } else { self.next_model.clone() });
         if m.is_empty() { "default".into() } else { m }
     }
 
     /// The effort level the transcript last recorded; empty when none.
     fn current_effort(&self) -> String {
-        if self.codex_unstarted() {
+        if self.codex_unstarted() || self.coming_up() {
             return self.next_of(self.agent_now())[2].clone();
         }
         // A Claude Code session not started: what one starts at.
@@ -12771,7 +13005,7 @@ impl Workbench {
         // Pi names a model by its id, the provider before it only where
         // there are several; the transcript's last says which it is.
         let last = self.shown_session().and_then(|s| s.models.last().cloned()).filter(|m| m.ends_with(&format!("/{name}")));
-        let model = options.models.iter().find(|m| m.label.eq_ignore_ascii_case(&name)).map(|m| m.key.clone()).or(last).or_else(|| options.models.iter().find(|m| m.key.split_once('/').is_some_and(|(_, id)| id == name)).map(|m| m.key.clone())).unwrap_or(name);
+        let model = options.models.iter().find(|m| same_name(&m.label, &name)).map(|m| m.key.clone()).or(last).or_else(|| options.models.iter().find(|m| m.key.split_once('/').is_some_and(|(_, id)| id == name)).map(|m| m.key.clone())).unwrap_or(name);
         Some((model, effort.to_lowercase()))
     }
 
@@ -12968,12 +13202,12 @@ impl Workbench {
         // Codex's own ⇧Tab goes into its plan mode and out again, to the
         // mode the session had.
         if self.agent_now() == AgentId::Codex {
+            let sid = self.selected_ref().map(|r| r.session_id.clone()).unwrap_or_default();
             let now = self.current_mode();
             let to = if now == emaki_core::codex::PLAN {
-                let before = self.codex_before_plan.clone();
-                if before.is_empty() { "workspace".to_string() } else { before }
+                self.codex_before_plan.get(&sid).cloned().unwrap_or_else(|| "workspace".into())
             } else {
-                self.codex_before_plan = now;
+                self.codex_before_plan.insert(sid, now);
                 emaki_core::codex::PLAN.to_string()
             };
             return self.codex_set(Pill::Mode, &to, cx);
@@ -13182,7 +13416,7 @@ impl Workbench {
                 if let Some(d) = self.detail.as_ref().filter(|d| self.selected.as_deref() == Some(d.key.as_str())) {
                     let (key, path) = (d.key.clone(), d.path.clone());
                     let mut s = (*d.session).clone();
-                    s.rounds.retain(|r| r.uuid != OUTGOING);
+                    s.rounds.retain(|r| !is_outgoing(&r.uuid));
                     self.set_detail(key, path, s);
                 }
             }
@@ -13394,6 +13628,11 @@ impl Workbench {
                 activity = t("working on your message").into();
                 tool = String::new();
             }
+        }
+        // One begun here whose agent is at it before the index has any of it.
+        if phase == Phase::Idle && self.begun.iter().any(|d| d.session_id == r.session_id) && self.hub.peer_for(&r.session_id).is_some_and(|p| p.status == "busy") {
+            phase = Phase::Working;
+            activity = t("working on your message").into();
         }
         // A turn that ended a while ago is nobody's turn any more, though
         // the agent behind it sits idle as long as its terminal is kept:
@@ -19781,6 +20020,17 @@ impl Workbench {
             .into_any_element()
     }
 
+    /// Whether the card at the conversation's end asks what the session
+    /// waits on, a plan with the plan itself or a question. From 2.1.357
+    /// Claude Code writes the call as it asks, not once it is answered, and
+    /// drawn in the conversation too the question stood there twice, the
+    /// upper one with nothing to press.
+    pub(crate) fn asked_below(&self, plan: bool) -> bool {
+        let Some(r) = self.selected_ref() else { return false };
+        let asked = self.dialog_seen.as_ref().is_some_and(|(sid, d)| *sid == r.session_id && !d.asks_leave());
+        asked && (!plan || self.dialog_plan.as_ref().is_some_and(|(sid, _)| *sid == r.session_id))
+    }
+
     fn render_dialog(&self, r: &SessionRef, cx: &mut Context<Self>) -> Option<AnyElement> {
         // The card comes and goes over a moment, as the terminal card
         // does: once there is no dialog it is drawn that long again from
@@ -19823,7 +20073,7 @@ impl Workbench {
         // in the conversation's face, as it will be once it is in the
         // conversation; the card's own words stay in the window's.
         let chat_font = crate::fonts::chat_family(&self.cfg.app.chat_font, cx);
-        let approval = d.body.last().is_some_and(|l| l.starts_with("Do you want"));
+        let approval = d.asks_leave();
         let review = d.body.first().is_some_and(|l| l.starts_with("Review your answers"));
         // What is asked is the last line over the choices; what stands
         // before it is the command, or the answers under review.
@@ -19847,7 +20097,7 @@ impl Workbench {
         // A plan's dialog: the question runs over two lines of the
         // screen and is one sentence here, and the plan is drawn from
         // its file, whole, in place of the lines of it the screen has.
-        let plan_at = d.body.iter().position(|l| l.contains(PLAN_ASKS));
+        let plan_at = d.asks_plan().then(|| d.body.iter().position(|l| l.contains(PLAN_ASKS)).unwrap_or(d.body.len() - 1));
         let plan = self.dialog_plan.as_ref().filter(|(sid, _)| plan_at.is_some() && *sid == r.session_id).map(|(_, text)| text.clone());
         if let Some(at) = plan_at {
             title = d.body[at..].join(" ");
@@ -19886,10 +20136,10 @@ impl Workbench {
         // as chosen though nothing was; and a press that only moved the
         // pointer left the question unanswered when Next went on.
         let previews = d.preview.is_some();
-        let rows = d.options.iter().filter(|o| !(d.multi && o.label.starts_with("Type something"))).map(|o| {
+        let rows = d.options.iter().filter(|o| !(d.multi && o.takes_words())).map(|o| {
             let on = o.checked == Some(true);
             let pointed = previews && o.cursor;
-            let (n, multi, own) = (o.n, d.multi, o.label.starts_with("Type something"));
+            let (n, multi, own) = (o.n, d.multi, o.takes_words());
             // The two the dialog adds to every question are quieter.
             let aside = own || o.label == "Chat about this";
             h_flex()
@@ -19966,7 +20216,11 @@ impl Workbench {
                             .children(before.into_iter().filter(|l| !(review && l.starts_with("Review your answers"))).map(|l| match l.strip_prefix("→ ") {
                                 // An answer under review, under its question.
                                 Some(answer) => div().pb(px(4.)).whitespace_normal().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.primary).child(answer.to_string()),
-                                None => div().whitespace_normal().when(review, |d| d.text_color(theme.muted_foreground)).child(l),
+                                // A change's own lines, in a diff's inks.
+                                None => {
+                                    let ink = if approval { diff_mark(&l).map(|plus| if plus { theme.success } else { theme.danger }) } else { None };
+                                    div().whitespace_normal().when(review, |d| d.text_color(theme.muted_foreground)).when_some(ink, |d, ink| d.text_color(ink)).child(l)
+                                }
                             })),
                     )
                 })
@@ -23173,6 +23427,9 @@ pub enum TerminalAction {
     Run(String),
     /// ⇧Tab, for the next mode.
     StepMode,
+    /// A pick in Codex's own lists: which pill, its key, and the lists
+    /// (none for a mode its key alone goes to).
+    Lists(Pill, String, Option<emaki_core::cli::ListPick>),
     /// The rewind's question about a message: its round's `uuid`, its
     /// words, and which of the rounds with those words it is, counted
     /// from the end.
@@ -23211,7 +23468,7 @@ impl DialogUntil {
             // Long words wrap onto the lines under the choice.
             DialogUntil::Says(n, words) => {
                 let bare = |t: &str| t.split_whitespace().collect::<String>();
-                d.options.iter().any(|o| o.n == *n && bare(&format!("{}{}", o.label, o.detail)) == bare(words))
+                d.options.iter().any(|o| o.n == *n && bare(&format!("{}{}", o.label, o.detail)).starts_with(&bare(words)))
             }
         }
     }
@@ -24287,6 +24544,34 @@ impl Render for Workbench {
     }
 }
 
+/// Whether a line an agent asks leave with is one a change puts in (`true`)
+/// or takes out: its number, then the mark.
+fn diff_mark(line: &str) -> Option<bool> {
+    let l = line.trim_start();
+    let rest = l.trim_start_matches(|c: char| c.is_ascii_digit());
+    if rest.len() == l.len() {
+        return None;
+    }
+    match rest.trim_start().chars().next()? {
+        '+' => Some(true),
+        '-' => Some(false),
+        _ => None,
+    }
+}
+
+/// Whether a round's time is before a message was sent, a second allowed
+/// for a transcript that keeps whole ones.
+fn was_before(ts: &str, sent_at: f64) -> bool {
+    chrono::DateTime::parse_from_rfc3339(ts).is_ok_and(|t| t.timestamp_millis() as f64 / 1000. + 1.5 < sent_at)
+}
+
+/// Whether two names are one model's: an agent's list and its screen write
+/// one with other marks between its words ("GPT-6-Luna", "GPT-6 Luna").
+fn same_name(a: &str, b: &str) -> bool {
+    let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
+    bare(a) == bare(b)
+}
+
 /// Whether Claude Code's input on this screen holds these words, the
 /// spaces aside (`Workbench::input_holds`).
 fn input_holds_words(agent: AgentId, screen: &str, words: &str) -> bool {
@@ -24297,7 +24582,18 @@ fn input_holds_words(agent: AgentId, screen: &str, words: &str) -> bool {
 
 #[cfg(test)]
 mod stop_tests {
-    use super::input_holds_words;
+    use super::{input_holds_words, was_before};
+
+    /// The round before, with the very words sent again, is not the
+    /// message on its way now; the one just written, in a transcript
+    /// that keeps whole seconds, is.
+    #[test]
+    fn the_same_words_sent_again_are_another_message() {
+        let sent_at = chrono::DateTime::parse_from_rfc3339("2026-12-23T08:52:22.900Z").unwrap().timestamp_millis() as f64 / 1000.;
+        assert!(was_before("2026-12-23T08:51:12.400Z", sent_at));
+        assert!(!was_before("2026-12-23T08:52:22Z", sent_at));
+        assert!(!was_before("2026-12-23T08:52:23.100Z", sent_at));
+    }
 
     fn screen(input: &[&str]) -> String {
         let rule = "─".repeat(40);

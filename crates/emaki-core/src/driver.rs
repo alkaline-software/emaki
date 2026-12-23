@@ -487,6 +487,30 @@ pub struct Dialog {
     /// question out in two columns, and there a digit moves the pointer
     /// to a choice and Return takes it.
     pub preview: Option<Vec<String>>,
+    /// A digit only moves the pointer to a choice, and Return takes it.
+    pub confirm: bool,
+    /// Leave is asked for something: the last line of `body` is what is
+    /// asked, and the lines before it are what for (the command, the
+    /// change). Set where the CLI's words do not say so by themselves
+    /// (`asks_leave`).
+    pub approval: bool,
+}
+
+impl Dialog {
+    /// Whether it asks for the go-ahead on a plan of Claude Code's:
+    /// "Claude has written up a plan and is ready to execute. Would you
+    /// like to proceed?" (2.1.296), or the last of that alone under the
+    /// plan (2.1.357), told by its choice.
+    pub fn asks_plan(&self) -> bool {
+        self.body.iter().any(|l| l.contains("written up a plan")) || self.body.last().is_some_and(|l| l.ends_with("Would you like to proceed?")) && self.options.iter().any(DialogOption::takes_words)
+    }
+
+    /// Whether it asks the person's leave, whose choices are a yes and a
+    /// no: Claude Code's "Do you want to…", and what another CLI's reader
+    /// says is one.
+    pub fn asks_leave(&self) -> bool {
+        self.approval || self.body.last().is_some_and(|l| l.starts_with("Do you want"))
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -501,6 +525,15 @@ pub struct DialogOption {
     pub checked: Option<bool>,
     /// The terminal's pointer is on it.
     pub cursor: bool,
+}
+
+impl DialogOption {
+    /// A choice that is a field for words of the person's own: "Type
+    /// something" under a question, "Tell Claude what to change" under a
+    /// plan.
+    pub fn takes_words(&self) -> bool {
+        self.label.starts_with("Type something") || self.label.starts_with("Tell Claude what to change")
+    }
 }
 
 /// The dialog on a terminal session's screen, read off 2.1.289: under a
@@ -601,7 +634,7 @@ pub fn dialog_on_screen(text: &str) -> Option<Dialog> {
             _ => l,
         };
         let t = l.trim();
-        if t.is_empty() || is_rule(l) || t.chars().all(|c| c == '╌') || t.contains("Esc to ") || t.contains("esc to ") {
+        if t.is_empty() || is_rule(l) || t.chars().all(|c| c == '╌') || t.contains("Esc to ") || t.contains("esc to ") || t.starts_with("shift+tab to approve") {
             continue;
         }
         // The tabs, two ways: "← ☐ Fruit ☒ Colors ✔ Submit →" (2.1.289),
@@ -667,6 +700,13 @@ pub fn dialog_on_screen(text: &str) -> Option<Dialog> {
             }
             None if !t.is_empty() => d.body.push(t.to_string()),
             None => {}
+        }
+    }
+    // Leave has no words under a choice but the rest of its own, broken
+    // over the screen's rows.
+    if d.asks_leave() {
+        for o in d.options.iter_mut().filter(|o| !o.detail.is_empty()) {
+            o.label = format!("{} {}", o.label, std::mem::take(&mut o.detail));
         }
     }
     (!d.options.is_empty() && !d.body.is_empty()).then_some(d)
@@ -1051,7 +1091,9 @@ pub fn notes_on_screen(text: &str) -> Vec<ScreenNote> {
             continue;
         }
         if indent >= 6 && line.chars().count() + 3 >= right {
-            if !says_a_setting(words) {
+            // How to have back what was taken out of the input, which here
+            // is only ever what Emaki took out of it to type a message.
+            if !says_a_setting(words) && !words.starts_with("ctrl+y to paste") {
                 notes.push(ScreenNote { text: words.to_string(), color, view: None });
             }
         } else if !words.starts_with(SPINNER_MARKS) {
@@ -1668,7 +1710,7 @@ fn expand_vars(s: &str) -> String {
 }
 
 /// The variables that steer one launch of the window and no later one.
-const ONE_LAUNCH: &[&str] = &["EMAKI_PAGE", "EMAKI_OPEN", "EMAKI_GO", "EMAKI_SHOT", "EMAKI_SHOT_AFTER", "EMAKI_FIND", "EMAKI_SETTINGS", "EMAKI_TYPE", "EMAKI_QUESTION", "EMAKI_KEYS", "EMAKI_TERM_KEYS"];
+const ONE_LAUNCH: &[&str] = &["EMAKI_PAGE", "EMAKI_OPEN", "EMAKI_GO", "EMAKI_SHOT", "EMAKI_SHOT_AFTER", "EMAKI_FIND", "EMAKI_SETTINGS", "EMAKI_TYPE", "EMAKI_QUESTION", "EMAKI_KEYS", "EMAKI_TERM_KEYS", "EMAKI_LIVE"];
 
 /// The environment for a Claude Code child that must be its own session. The
 /// app may itself be a grandchild of a session (started from a hook) and

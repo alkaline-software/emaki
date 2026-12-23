@@ -55,6 +55,12 @@ const HELD_STILL: Duration = Duration::from_millis(300);
 /// has taken in all of a paste. It is not waited on for ever.
 const PROMPT_STILL: Duration = Duration::from_millis(220);
 const PROMPT_STILL_MOST: Duration = Duration::from_secs(4);
+/// The longest an input on the screen of a CLI that does not say it is
+/// up is waited on (`cli::up_on_screen`).
+const UP_MOST: Duration = Duration::from_secs(4);
+/// An agent whose screen has shown its input this long has ended its turn,
+/// though a row of it was written since the working line went.
+const SCREEN_AT_REST: Duration = Duration::from_millis(900);
 /// Return is looked at for this long, and pressed this many times in all.
 const RETURN_LOOK: Duration = Duration::from_millis(1500);
 const RETURN_TRIES: usize = 3;
@@ -78,6 +84,12 @@ pub enum HubEvent {
     /// (`emaki_core::workshop`).
     Built,
     DriverStarted { session_id: String },
+    /// A command typed into an agent's CLI was answered there
+    /// (`Hub::command_in_terminal`).
+    Answered { session_id: String, command: String },
+    /// A mode picked in the window that the agent's CLI is in now, where
+    /// its screen does not name it (`Hub::codex_mode`).
+    ModeSet { session_id: String, mode: String },
     /// A new session's agent gave it an id of its own: what the window
     /// began under `from` is the session `to`.
     Adopted { agent: AgentId, from: String, to: String },
@@ -166,7 +178,13 @@ pub struct Hub {
     /// thing on its screen: said once to whoever is looking.
     lost: Mutex<HashMap<String, String>>,
     /// The sessions whose hidden terminal is being typed into now.
-    typing: Mutex<HashSet<String>>,
+    typing: Mutex<Vec<(u64, String)>>,
+    /// The sessions whose terminal went on to another, and that one: what
+    /// was sent to one before it had its name goes where its terminal is.
+    moved: Mutex<HashMap<String, String>>,
+    /// The mode an Antigravity CLI session was left in, where it is not
+    /// the CLI's own (`leave_in_mode`).
+    left_in: Mutex<HashMap<String, String>>,
     /// Sessions whose driver exited; a fresh mtime alone must not count as a
     /// process for them.
     ended: Mutex<HashMap<String, Instant>>,
@@ -247,7 +265,9 @@ impl Hub {
             peeking: Mutex::new(HashSet::new()),
             showing: Mutex::new(None),
             lost: Mutex::new(HashMap::new()),
-            typing: Mutex::new(HashSet::new()),
+            typing: Mutex::new(Vec::new()),
+            moved: Mutex::new(HashMap::new()),
+            left_in: Mutex::new(HashMap::new()),
             ended: Mutex::new(HashMap::new()),
             adrift: Mutex::new(HashMap::new()),
             terminals_starting: Mutex::new(HashSet::new()),
@@ -268,6 +288,7 @@ impl Hub {
         if let Err(e) = emaki_core::statusline::ensure() {
             eprintln!("emaki: could not install the status line: {e}");
         }
+        thread::spawn(emaki_core::codex::learn_release);
         hub.spawn_scanner(wake_rx);
         hub.spawn_search(search_rx);
         hub.spawn_watcher();
@@ -669,6 +690,10 @@ impl Hub {
                 // A turn of this process's, its rows perhaps not written
                 // yet: working, though they read as the turn before
                 // (`/compact` writes nothing until it is over).
+                Some(p) if matches!(p.status.as_str(), "busy" | "waiting") && r.agent != AgentId::ClaudeCode => {
+                    r.state.settle_at_work();
+                    None
+                }
                 Some(p) if p.status == "busy" => {
                     if p.status_at > 0.0 {
                         r.state.settle_busy(p.status_at);
@@ -678,7 +703,13 @@ impl Hub {
                 // Idle by a screen is a reading and no word of the
                 // agent's: where the transcript says when a turn is over,
                 // it is asked (`cli::writes_turn_ends`).
-                Some(p) => Some(if p.status == "idle" && !emaki_core::cli::writes_turn_ends(r.agent) { p.status_at.max(p.started_at) } else { p.started_at }),
+                Some(p) if p.status == "idle" && !emaki_core::cli::writes_turn_ends(r.agent) => {
+                    // A screen is read as it stands now: at rest for a
+                    // moment, it is so after every row there is.
+                    let at = if r.agent != AgentId::ClaudeCode && now - p.status_at > SCREEN_AT_REST.as_secs_f64() { now } else { p.status_at };
+                    Some(at.max(p.started_at))
+                }
+                Some(p) => Some(p.started_at),
                 None => born.get(&r.session_id).copied(),
             };
             if let Some(at) = since.filter(|at| *at > 0.0) {
@@ -735,12 +766,23 @@ impl Hub {
                 // warnings): the CLI stands on it until the person
                 // answers, and the terminal card shows it.
                 "waiting"
-            } else if emaki_core::cli::prompt_on_screen(agent, &screen).is_some() {
+            } else if emaki_core::cli::prompt_on_screen(agent, &screen).is_some() && (term.ready || emaki_core::cli::up_on_screen(agent, &screen) || now - term.born_at > UP_MOST.as_secs_f64()) {
                 "idle"
             } else {
                 term.status.as_str()
             };
             if status != term.status {
+                // A turn over is in the lists at the next pass, which this
+                // asks for: on the scanner's own clock the working line
+                // stayed for seconds after the reply was there.
+                if term.status == "busy" {
+                    let wake = self.wake.lock().unwrap().clone();
+                    thread::spawn(move || {
+                        let _ = wake.send(());
+                        thread::sleep(SCREEN_AT_REST + Duration::from_millis(100));
+                        let _ = wake.send(());
+                    });
+                }
                 term.status = status.to_string();
                 term.status_at = now;
             }
@@ -748,7 +790,7 @@ impl Hub {
                 continue;
             }
             if term.named.is_none() {
-                term.named = emaki_core::cli::found_session(agent, pty.pid, term.born, &term.known);
+                term.named = emaki_core::cli::found_session(agent, pty.pid, &term.cwd, term.born, &term.known);
             }
             out.push(Peer {
                 session_id: term.named.clone().unwrap_or(sid),
@@ -765,8 +807,29 @@ impl Hub {
     }
 
 
-    /// The agent whose CLI is process `pid`, Claude Code's when it is no
-    /// terminal of ours.
+    /// Keep the mode a session is in, for when its CLI is started on it
+    /// again. Whether that is another than was kept.
+    pub fn leave_in_mode(&self, session_id: &str, mode: &str) -> bool {
+        let mut left = self.left_in.lock().unwrap();
+        if matches!(mode, "" | "auto") {
+            return left.remove(session_id).is_some();
+        }
+        left.insert(session_id.to_string(), mode.to_string()).as_deref() != Some(mode)
+    }
+
+    /// Every one kept, for `ui.json`.
+    pub fn modes_left(&self) -> std::collections::BTreeMap<String, String> {
+        self.left_in.lock().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
+    /// Whether the CLI of a session begun here is still coming up or being
+    /// set to what was picked for it (`cli::first_steps`): until then its
+    /// screen says what it was before.
+    pub fn getting_ready(&self, session_id: &str) -> bool {
+        let Some(pid) = self.terminal_for(session_id).map(|p| p.pid) else { return self.terminal_starting(session_id) };
+        self.clis.lock().unwrap().get(&pid).is_some_and(|t| !t.ready)
+    }
+
     /// What a note says in full where the CLI shows only that there is
     /// one (Codex's "⚠ 1 warning · f2 to view"): the panel its key opens,
     /// read, and closed again by `k`, which keeps it. Only while its input
@@ -805,6 +868,8 @@ impl Hub {
         Ok(seen)
     }
 
+    /// The agent whose CLI is process `pid`, Claude Code's when it is no
+    /// terminal of ours.
     pub fn agent_of(&self, pid: i32) -> AgentId {
         self.clis.lock().unwrap().get(&pid).map(|t| t.agent).unwrap_or(AgentId::ClaudeCode)
     }
@@ -902,6 +967,7 @@ impl Hub {
             }
         }
         drop(terminals);
+        self.moved.lock().unwrap().extend(moved.iter().cloned());
         let mut showing = self.showing.lock().unwrap();
         for (from, to) in &moved {
             if showing.as_ref() == Some(from) {
@@ -1119,6 +1185,11 @@ impl Hub {
     fn spawn_terminal(self: &Arc<Self>, agent: AgentId, session_id: &str, cwd: &str, resume: bool, mode: &str, model: &str, effort: &str) -> Result<(), String> {
         let (tx, rx) = mpsc::channel::<()>();
         let tx = Mutex::new(tx);
+        // Resumed, the Antigravity CLI is in its own mode, auto, whatever
+        // the session was in: one left asking before every edit, its
+        // terminal let go for being idle, asked no more.
+        let left = self.left_in.lock().unwrap().get(session_id).cloned().filter(|_| resume && agent == AgentId::Antigravity).unwrap_or_default();
+        let mode = if left.is_empty() { mode } else { left.as_str() };
         let argv = emaki_core::cli::argv(agent, session_id, resume, mode, model, effort);
         // On another computer, Claude Code there over `ssh -tt`, started
         // from home here.
@@ -1143,7 +1214,7 @@ impl Hub {
         }
         let born_at = born.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         let named = (resume || !emaki_core::cli::names_its_sessions(agent)).then(|| session_id.to_string());
-        self.clis.lock().unwrap().insert(pid, CliTerm { agent, cwd: cwd.to_string(), born, born_at, known, named, status: String::new(), status_at: 0.0 });
+        self.clis.lock().unwrap().insert(pid, CliTerm { agent, cwd: cwd.to_string(), born, born_at, known, named, first: if resume && agent != AgentId::Antigravity { Vec::new() } else { emaki_core::cli::first_steps(agent, mode, model, effort) }, ready: resume && agent != AgentId::Antigravity, status: String::new(), status_at: 0.0 });
         self.terminals.lock().unwrap().insert(session_id.to_string(), pty);
         self.ended.lock().unwrap().remove(session_id);
         let hub = Arc::clone(self);
@@ -1170,6 +1241,11 @@ impl Hub {
             hub.send(HubEvent::Screen(sid));
             hub.refresh();
         });
+        // What a new session's CLI is set to waits for its first message;
+        // one resumed may be looked at, or typed in, with none sent.
+        if resume && self.clis.lock().unwrap().get(&pid).is_some_and(|t| !t.ready) {
+            self.set_input(session_id, String::new(), Vec::new());
+        }
         self.refresh();
         Ok(())
     }
@@ -1187,8 +1263,9 @@ impl Hub {
     pub fn send_to_terminal(self: &Arc<Self>, session_id: &str, text: String, images: Vec<PathBuf>) {
         let hub = Arc::clone(self);
         let sid = session_id.to_string();
+        let turn = self.queue_typing(session_id);
         thread::spawn(move || {
-            let sent = hub.type_message(&sid, &text, &images, true, true);
+            let sent = hub.type_in_turn(turn, &sid, &text, &images, true, true);
             hub.send(HubEvent::Sent { session_id: sid, queued: false, error: sent.err().unwrap_or_default() });
             hub.refresh();
         });
@@ -1226,7 +1303,9 @@ impl Hub {
     /// Whether something is being typed into the session's hidden
     /// terminal now: a message, or the composer's words (`set_input`).
     pub fn typing_in(&self, session_id: &str) -> bool {
-        self.typing.lock().unwrap().contains(session_id)
+        let here = self.now_called(session_id);
+        let typing = self.typing.lock().unwrap();
+        typing.iter().any(|(_, sid)| self.now_called(sid) == here)
     }
 
     /// Take the hidden terminal to the question Claude Code's rewind asks
@@ -1314,12 +1393,164 @@ impl Hub {
         let hub = Arc::clone(self);
         let sid = session_id.to_string();
         let text = command.to_string();
+        let turn = self.queue_typing(session_id);
         thread::spawn(move || {
-            if let Err(e) = hub.type_message(&sid, &text, &[], true, true) {
-                hub.say(e);
+            match hub.type_in_turn(turn, &sid, &text, &[], true, true) {
+                Ok(()) => hub.command_answered(&sid, &text),
+                Err(e) => hub.say(e),
             }
             hub.refresh();
         });
+    }
+
+    /// Say when a command typed into an agent's CLI has been answered there:
+    /// back at its input, its screen standing still. What it said may be on
+    /// that screen alone.
+    fn command_answered(&self, sid: &str, command: &str) {
+        let Some(pty) = self.terminal_for(&self.now_called(sid)) else { return };
+        let agent = self.agent_of(pty.pid);
+        if agent == AgentId::ClaudeCode {
+            return;
+        }
+        while pty.alive() && pty.quiet_for() < PROMPT_STILL * 4 {
+            thread::sleep(Duration::from_millis(60));
+        }
+        let screen = pty.styled();
+        if emaki_core::cli::prompt_on_screen(agent, &screen) == Some(true) && emaki_core::cli::working_on_screen(agent, &screen).is_none() {
+            self.send(HubEvent::Answered { session_id: sid.to_string(), command: command.to_string() });
+        }
+    }
+
+    /// Choose in the CLI's own lists what was picked in the window
+    /// (`cli::ListPick`): its command typed, then in each list the pointer
+    /// moved to the choice, a row at a time and each once the screen shows
+    /// the one before, and taken. The session is not counted as waiting
+    /// meanwhile, so no card comes up for a list nobody has to answer. A
+    /// list without the choice is left open, and its card is the person's.
+    pub fn pick_in_lists(self: &Arc<Self>, session_id: &str, pick: emaki_core::cli::ListPick) {
+        let hub = Arc::clone(self);
+        let sid = session_id.to_string();
+        thread::spawn(move || {
+            hub.pick_lists_now(&sid, &pick);
+            hub.look_at(&sid);
+            hub.send(HubEvent::Screen(sid));
+        });
+    }
+
+    /// `pick_in_lists`, on a thread already. Whether every list was answered.
+    fn pick_lists_now(&self, sid: &str, pick: &emaki_core::cli::ListPick) -> bool {
+        let Some(pid) = self.terminal_for(sid).map(|p| p.pid) else { return false };
+        self.peeking.lock().unwrap().insert(pid);
+        let done = self.type_message(sid, pick.command, &[], false, true).map(|_| self.walk_lists(sid, pick));
+        self.peeking.lock().unwrap().remove(&pid);
+        self.refresh();
+        done.unwrap_or_else(|e| {
+            self.say(e);
+            false
+        })
+    }
+
+    /// Codex put in a mode: into its plan mode and out of it by its ⇧Tab,
+    /// each press once the screen shows the one before, and any other by
+    /// its list of permissions, where that is asked for (`pick`).
+    pub fn codex_mode(self: &Arc<Self>, session_id: &str, mode: &str, pick: Option<emaki_core::cli::ListPick>) {
+        let hub = Arc::clone(self);
+        let (sid, mode) = (session_id.to_string(), mode.to_string());
+        thread::spawn(move || {
+            let Some(pty) = hub.terminal_for(&sid) else { return };
+            let agent = hub.agent_of(pty.pid);
+            let plan = mode == emaki_core::codex::PLAN;
+            let in_plan = || emaki_core::cli::mode_on_screen(agent, &pty.text(), &[]).map(|m| m == emaki_core::codex::PLAN);
+            for _ in 0..4 {
+                let Some(now) = in_plan() else { break };
+                if now == plan {
+                    break;
+                }
+                pty.write(b"\x1b[Z");
+                for _ in 0..25 {
+                    thread::sleep(Duration::from_millis(60));
+                    if in_plan() == Some(!now) {
+                        break;
+                    }
+                }
+            }
+            let there = in_plan() == Some(plan);
+            let done = match pick {
+                Some(pick) if there => hub.pick_lists_now(&sid, &pick),
+                _ => there,
+            };
+            if done {
+                hub.send(HubEvent::ModeSet { session_id: sid.clone(), mode });
+            } else {
+                hub.look_at(&sid);
+            }
+            hub.send(HubEvent::Screen(sid));
+        });
+    }
+
+    fn walk_lists(&self, sid: &str, pick: &emaki_core::cli::ListPick) -> bool {
+        use emaki_core::cli;
+        let Some(pty) = self.terminal_for(sid) else { return false };
+        let agent = self.agent_of(pty.pid);
+        // The list on the screen once it is another than `before`.
+        let next = |before: Option<&driver::Dialog>| {
+            let mut last = None;
+            for _ in 0..50 {
+                let now = cli::dialog_on_screen(agent, &pty.styled());
+                // Read alike twice: a list may be drawn in parts.
+                if now.is_some() && now.as_ref() != before && now == last {
+                    return now;
+                }
+                last = now;
+                thread::sleep(Duration::from_millis(60));
+            }
+            None
+        };
+        let mut before = None;
+        let mut steps = pick.steps.iter();
+        let mut step = steps.next();
+        while let Some(want) = step {
+            let mut taken = false;
+            let Some(mut list) = next(before.as_ref()) else { return false };
+            // Past the foot of what shows there may be more.
+            for _ in 0..60 {
+                let at = list.options.iter().position(|o| o.cursor);
+                match (cli::listed(&list, want), at) {
+                    (Some(to), Some(at)) if to == at => {
+                        // `s` where the list has it: for this session, the
+                        // person's default left as it is.
+                        let here = pty.text().lines().any(|l| l.contains(" · s session"));
+                        pty.write(if here { b"s" } else { b"\r" });
+                        // A row that opens more of the same is no answer yet.
+                        if !list.options[to].label.starts_with(cli::MORE) {
+                            step = steps.next();
+                        }
+                        before = Some(list.clone());
+                        taken = true;
+                        break;
+                    }
+                    (to, at) => {
+                        let up = to.zip(at).is_some_and(|(to, at)| to < at);
+                        pty.write(if up { b"\x1b[A" } else { b"\x1b[B" });
+                        match next(Some(&list)) {
+                            Some(moved) => list = moved,
+                            None => return false,
+                        }
+                    }
+                }
+            }
+            if !taken {
+                return false;
+            }
+        }
+        // The last list is gone before the session is read as anything.
+        for _ in 0..50 {
+            if cli::prompt_on_screen(agent, &pty.styled()).is_some() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(60));
+        }
+        true
     }
 
     /// `ask` puts a terminal that is not at its prompt in front of the
@@ -1328,21 +1559,51 @@ impl Hub {
     /// `submit` presses Return once it is all there; without it the
     /// words and pictures are left in the prompt (`set_input`).
     fn type_message(&self, sid: &str, text: &str, images: &[PathBuf], ask: bool, submit: bool) -> Result<(), String> {
-        while !self.typing.lock().unwrap().insert(sid.to_string()) {
+        let turn = self.queue_typing(sid);
+        self.type_in_turn(turn, sid, text, images, ask, submit)
+    }
+
+    /// A place in the line of what is typed into a session's terminal,
+    /// taken where the message is sent and not on the thread that types
+    /// it: two sent one after the other arrive so.
+    fn queue_typing(&self, sid: &str) -> u64 {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let turn = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.typing.lock().unwrap().push((turn, sid.to_string()));
+        turn
+    }
+
+    fn type_in_turn(&self, turn: u64, sid: &str, text: &str, images: &[PathBuf], ask: bool, submit: bool) -> Result<(), String> {
+        loop {
+            let here = self.now_called(sid);
+            let before = self.typing.lock().unwrap().iter().take_while(|(t, _)| *t != turn).any(|(_, s)| self.now_called(s) == here);
+            if !before {
+                break;
+            }
             thread::sleep(Duration::from_millis(60));
         }
         let sent = self.type_message_now(sid, text, images, ask, submit);
-        self.typing.lock().unwrap().remove(sid);
+        self.typing.lock().unwrap().retain(|(t, _)| *t != turn);
         sent
     }
 
-    fn type_message_now(&self, sid: &str, text: &str, images: &[PathBuf], ask: bool, submit: bool) -> Result<(), String> {
-        // A terminal on its way is waited for (`start_terminal`).
-        while self.terminal_for(sid).is_none() && self.terminal_starting(sid) {
-            thread::sleep(Duration::from_millis(60));
+    /// The session a terminal begun or found under this id is on now.
+    fn now_called(&self, sid: &str) -> String {
+        let moved = self.moved.lock().unwrap();
+        let mut now = sid;
+        for _ in 0..16 {
+            match moved.get(now) {
+                Some(next) if !self.terminals.lock().unwrap().contains_key(now) => now = next,
+                _ => break,
+            }
         }
-        let Some(pty) = self.terminal_for(sid) else { return Err(t("its CLI is not running; try again").into()) };
-        let agent = self.agent_of(pty.pid);
+        now.to_string()
+    }
+
+    /// Wait for the CLI to be up with its input on the screen. What
+    /// stands in the way meanwhile is said, and after a while shown
+    /// (`ask`).
+    fn at_prompt(&self, sid: &str, pty: &Arc<Pty>, agent: AgentId, ask: bool) -> Result<(), String> {
         let look = Duration::from_millis(60);
         let started = Instant::now();
         let mut asked = false;
@@ -1362,18 +1623,21 @@ impl Hub {
             // of one becomes) writes none and waited here for ever.
             let registered = (agent == AgentId::ClaudeCode && !peer::available()) || self.registry().iter().any(|p| p.pid == pty.pid || (!p.job.is_empty() && p.session_id == sid));
             let screen = pty.styled();
-            if registered && emaki_core::cli::prompt_on_screen(agent, &screen).is_some() {
+            // An input drawn before the CLI is up is waited past, a foot
+            // the person has changed not for ever.
+            let up = !self.getting_ready(sid) || emaki_core::cli::up_on_screen(agent, &screen) || started.elapsed() > UP_MOST;
+            if registered && up && emaki_core::cli::prompt_on_screen(agent, &screen).is_some() {
                 if held.is_some() {
                     self.send(HubEvent::Held { session_id: sid.to_string(), held: None });
                 }
-                break;
+                return Ok(());
             }
             // Up and registered, standing still, and no prompt: something
             // is over it, a list opened in the terminal or a question.
             // The person is told at once, while the message waits. The
             // question whether to trust the folder comes before Claude
             // Code registers, and it waits on that too.
-            if ask && (registered || emaki_core::cli::trust_on_screen(agent, &screen)) && started.elapsed() > HELD_AFTER && pty.quiet_for() > HELD_STILL {
+            if ask && (registered || emaki_core::cli::trust_on_screen(agent, &screen)) && started.elapsed() > HELD_AFTER && pty.quiet_for() > HELD_STILL && emaki_core::cli::prompt_on_screen(agent, &screen).is_none() {
                 let now = emaki_core::cli::held_on_screen(agent, &screen);
                 if held.as_ref() != Some(&now) {
                     held = Some(now.clone());
@@ -1389,116 +1653,180 @@ impl Hub {
             }
             thread::sleep(look);
         }
-        // The screen follows a paste within a frame or two; looked at
-        // until it has, and gone on from when it never does.
-        let until = |shown: &dyn Fn(&str) -> bool| {
-            for _ in 0..80 {
-                if shown(&pty.styled()) || !pty.alive() {
-                    break;
+    }
+
+    fn type_message_now(&self, sid: &str, text: &str, images: &[PathBuf], ask: bool, submit: bool) -> Result<(), String> {
+        // A terminal on its way is waited for (`start_terminal`).
+        while self.terminal_for(sid).is_none() && self.terminal_starting(sid) {
+            thread::sleep(Duration::from_millis(60));
+        }
+        let Some(pty) = self.terminal_for(&self.now_called(sid)) else { return Err(t("its CLI is not running; try again").into()) };
+        let agent = self.agent_of(pty.pid);
+        let first = self.clis.lock().unwrap().get_mut(&pty.pid).map(|t| std::mem::take(&mut t.first)).unwrap_or_default();
+        for step in first {
+            match step {
+                emaki_core::cli::First::Command(command) => self.type_message_now(sid, command, &[], ask, true)?,
+                emaki_core::cli::First::Mode(mode) => {
+                    self.at_prompt(sid, &pty, agent, ask)?;
+                    step_to_mode(agent, &pty, &mode);
                 }
-                thread::sleep(look);
+                emaki_core::cli::First::Lists(pick) => {
+                    // The folder's trust may be asked first, and is shown.
+                    self.at_prompt(sid, &pty, agent, ask)?;
+                    self.peeking.lock().unwrap().insert(pty.pid);
+                    let done = self.type_message_now(sid, pick.command, &[], false, true).map(|_| self.walk_lists(sid, &pick));
+                    self.peeking.lock().unwrap().remove(&pty.pid);
+                    done?;
+                }
             }
-        };
-        // Each picture is on the screen before the next is pasted: one
-        // more "[Image #" than there was. Counted from what the screen
-        // already shows, since the conversation above the prompt names
-        // the pictures of earlier messages; counted from nothing, the
-        // wait was over before it began whenever one was in view, the
-        // second path went in on top of the first, and one picture of
-        // the two never arrived.
-        // The prompt may hold words already: Claude Code puts a prompt
-        // stopped at once back into its input, as the window puts it
-        // back into the composer, and the message typed after it went
-        // out with the old words in front, twice over after two stops.
-        // What is there is taken out a line at a time (to the line's end,
-        // back to its start, and the break before it) until the prompt
-        // is empty, each step once the screen shows the one before.
-        empty_input(agent, &pty);
-        let marks = |screen: &str| screen.matches("[Image #").count();
-        // A Claude Code on another computer reads a path there: each
-        // picture is put there first.
-        let place = self.remote_terminals.lock().unwrap().get(&pty.pid).cloned();
-        for local in images.iter() {
-            let path = local;
-            let path = match &place {
-                Some(id) => emaki_core::remote::put_file(id, path).map_err(|e| tf("could not send the picture: {e}", &[("e", &e)]))?,
-                None => path.to_string_lossy().to_string(),
+        }
+        let look = Duration::from_millis(60);
+        // The words are in the input already, from before a question came
+        // up over it.
+        let mut typed = false;
+        loop {
+            self.at_prompt(sid, &pty, agent, ask)?;
+            if !self.peeking.lock().unwrap().contains(&pty.pid) {
+                if let Some(t) = self.clis.lock().unwrap().get_mut(&pty.pid) {
+                    t.ready = true;
+                }
+            }
+            // Back from a question that came up over the input with the words
+            // still in it: they are not typed twice.
+            if typed && emaki_core::cli::prompt_on_screen(agent, &pty.styled()) == Some(false) {
+                match self.press_return(agent, &pty, text)? {
+                    Pressed::Sent => return Ok(()),
+                    Pressed::Over => continue,
+                }
+            }
+            // The screen follows a paste within a frame or two; looked at
+            // until it has, and gone on from when it never does. A question
+            // over the input is no answer to a paste.
+            let until = |shown: &dyn Fn(&str) -> bool| {
+                for _ in 0..80 {
+                    if shown(&pty.styled()) || !pty.alive() {
+                        break;
+                    }
+                    thread::sleep(look);
+                }
             };
-            let before = marks(&pty.styled());
-            let noted = emaki_core::pty::paste_marks(&pty.text());
-            // An agent that marks no picture it is handed takes its path
-            // as words, with a space after it.
-            if agent == AgentId::ClaudeCode {
-                pty.paste(&path);
-                pty.note_paste(noted, vec![emaki_core::pty::Pasted::Picture(local.to_string_lossy().to_string())]);
-                until(&|screen| marks(screen) > before);
-            } else {
-                let words_before = emaki_core::cli::prompt_words(agent, &pty.styled());
-                pty.paste(&format!("{path} "));
-                until(&|screen| emaki_core::cli::prompt_words(agent, screen) != words_before);
-            }
-        }
-        // The prompt's shell mode runs what is typed as a command. A
-        // command (`!ls`) pasted whole puts the prompt in it; one typed
-        // while it is in it already goes without its mark, which the
-        // shell would read as its own. Words for the agent leave it
-        // first, with the one key that does.
-        let mut words = text.trim();
-        // One whose shell mode is a key's alone gets the key first.
-        if emaki_core::cli::shell_by_key(agent) && images.is_empty() && crate::workbench::shell_command(words).is_some() && !emaki_core::cli::shell_on_screen(agent, &pty.styled()) {
-            pty.write(b"!");
-            until(&|screen| emaki_core::cli::shell_on_screen(agent, screen));
-            if !emaki_core::cli::shell_on_screen(agent, &pty.styled()) {
-                return Err(tf("the message did not reach {agent}'s input", &[("agent", &agent.display_name())]));
-            }
-        }
-        if emaki_core::cli::shell_on_screen(agent, &pty.styled()) {
-            match words.strip_prefix('!') {
-                Some(command) => words = command.trim_start(),
-                None => {
-                    pty.write(b"\x7f");
-                    until(&|screen| !emaki_core::cli::shell_on_screen(agent, screen));
+            // Each picture is on the screen before the next is pasted: one
+            // more "[Image #" than there was. Counted from what the screen
+            // already shows, since the conversation above the prompt names
+            // the pictures of earlier messages; counted from nothing, the
+            // wait was over before it began whenever one was in view, the
+            // second path went in on top of the first, and one picture of
+            // the two never arrived.
+            // The prompt may hold words already: Claude Code puts a prompt
+            // stopped at once back into its input, as the window puts it
+            // back into the composer, and the message typed after it went
+            // out with the old words in front, twice over after two stops.
+            // What is there is taken out a line at a time (to the line's end,
+            // back to its start, and the break before it) until the prompt
+            // is empty, each step once the screen shows the one before.
+            empty_input(agent, &pty);
+            let marks = |screen: &str| emaki_core::cli::pictures_on_screen(agent, screen);
+            // A Claude Code on another computer reads a path there: each
+            // picture is put there first.
+            let place = self.remote_terminals.lock().unwrap().get(&pty.pid).cloned();
+            for local in images.iter() {
+                let path = local;
+                let path = match &place {
+                    Some(id) => emaki_core::remote::put_file(id, path).map_err(|e| tf("could not send the picture: {e}", &[("e", &e)]))?,
+                    None => path.to_string_lossy().to_string(),
+                };
+                let before = marks(&pty.styled());
+                let noted = emaki_core::pty::paste_marks(&pty.text());
+                // An agent that marks no picture it is handed takes its path
+                // as words, with a space after it.
+                if agent == AgentId::ClaudeCode {
+                    pty.paste(&path);
+                    pty.note_paste(noted, vec![emaki_core::pty::Pasted::Picture(local.to_string_lossy().to_string())]);
+                    until(&|screen| marks(screen) > before);
+                } else {
+                    // Codex and the Antigravity CLI take a path for a
+                    // picture as a terminal types a dropped file's, each
+                    // space after a backslash, and show that they have it.
+                    let takes = !matches!(agent, AgentId::Pi(_));
+                    let words_before = emaki_core::cli::prompt_words(agent, &pty.styled());
+                    pty.paste(&if takes { crate::term_panel::path_words(std::slice::from_ref(local)) } else { format!("{path} ") });
+                    let there = |screen: &str| marks(screen) > before || emaki_core::cli::prompt_words(agent, screen) != words_before;
+                    until(&there);
+                    if takes && marks(&pty.styled()) == before {
+                        // Its path stands there a moment before the mark does.
+                        until(&|screen| marks(screen) > before);
+                    }
+                    if agent == AgentId::Codex && marks(&pty.styled()) > before {
+                        pty.note_paste(noted, vec![emaki_core::pty::Pasted::Picture(local.to_string_lossy().to_string())]);
+                    }
                 }
             }
-        }
-        // Words after pictures stand a space after their marks, as
-        // Claude Code puts a picture pasted in its own prompt.
-        let spaced;
-        let words = if !images.is_empty() && !words.is_empty() && agent == AgentId::ClaudeCode {
-            spaced = format!(" {words}");
-            spaced.as_str()
-        } else {
-            words
-        };
-        if !words.is_empty() {
-            let before = emaki_core::cli::prompt_words(agent, &pty.styled());
-            let noted = emaki_core::pty::paste_marks(&pty.text());
-            pty.paste(words);
-            pty.note_paste(noted, vec![emaki_core::pty::Pasted::Words(words.trim_start().to_string())]);
-            until(&|screen| emaki_core::cli::prompt_words(agent, screen) != before);
-        }
-        if !submit {
-            return Ok(());
-        }
-        until(&|screen| emaki_core::cli::prompt_on_screen(agent, screen) == Some(false));
-        // Claude Code takes a long paste in over a moment and folds it
-        // ("[Pasted text #5 +15 lines]"), and a Return that comes in that
-        // moment is a line of the paste, not a send: the words stayed in
-        // the prompt with the window saying they had gone. With a picture
-        // pasted first the prompt was not empty before the words came,
-        // so nothing above had waited for them.
-        let began = Instant::now();
-        let mut last = emaki_core::cli::prompt_words(agent, &pty.styled());
-        let mut still = Instant::now();
-        while still.elapsed() < PROMPT_STILL && began.elapsed() < PROMPT_STILL_MOST && pty.alive() {
-            thread::sleep(look);
-            let now = emaki_core::cli::prompt_words(agent, &pty.styled());
-            if now != last {
-                last = now;
-                still = Instant::now();
+            // The prompt's shell mode runs what is typed as a command. A
+            // command (`!ls`) pasted whole puts the prompt in it; one typed
+            // while it is in it already goes without its mark, which the
+            // shell would read as its own. Words for the agent leave it
+            // first, with the one key that does.
+            let mut words = text.trim();
+            // One whose shell mode is a key's alone gets the key first.
+            if emaki_core::cli::shell_by_key(agent) && images.is_empty() && crate::workbench::shell_command(words).is_some() && !emaki_core::cli::shell_on_screen(agent, &pty.styled()) {
+                pty.write(b"!");
+                until(&|screen| emaki_core::cli::shell_on_screen(agent, screen));
+                if !emaki_core::cli::shell_on_screen(agent, &pty.styled()) {
+                    return Err(tf("the message did not reach {agent}'s input", &[("agent", &agent.display_name())]));
+                }
+            }
+            if emaki_core::cli::shell_on_screen(agent, &pty.styled()) {
+                match words.strip_prefix('!') {
+                    Some(command) => words = command.trim_start(),
+                    None => {
+                        pty.write(b"\x7f");
+                        until(&|screen| !emaki_core::cli::shell_on_screen(agent, screen));
+                    }
+                }
+            }
+            // Words after pictures stand a space after their marks, as
+            // Claude Code puts a picture pasted in its own prompt.
+            let spaced;
+            let words = if !images.is_empty() && !words.is_empty() && matches!(agent, AgentId::ClaudeCode | AgentId::Codex) {
+                spaced = format!(" {words}");
+                spaced.as_str()
+            } else {
+                words
+            };
+            if !words.is_empty() {
+                let before = emaki_core::cli::prompt_words(agent, &pty.styled());
+                let noted = emaki_core::pty::paste_marks(&pty.text());
+                pty.paste(words);
+                pty.note_paste(noted, vec![emaki_core::pty::Pasted::Words(words.trim_start().to_string())]);
+                until(&|screen| emaki_core::cli::prompt_words(agent, screen) != before);
+            }
+            if !submit {
+                return Ok(());
+            }
+            typed = true;
+            until(&|screen| emaki_core::cli::prompt_on_screen(agent, screen) == Some(false) || over_input(agent, screen));
+            // Claude Code takes a long paste in over a moment and folds it
+            // ("[Pasted text #5 +15 lines]"), and a Return that comes in that
+            // moment is a line of the paste, not a send: the words stayed in
+            // the prompt with the window saying they had gone. With a picture
+            // pasted first the prompt was not empty before the words came,
+            // so nothing above had waited for them.
+            let began = Instant::now();
+            let mut last = emaki_core::cli::prompt_words(agent, &pty.styled());
+            let mut still = Instant::now();
+            while still.elapsed() < PROMPT_STILL && began.elapsed() < PROMPT_STILL_MOST && pty.alive() {
+                thread::sleep(look);
+                let now = emaki_core::cli::prompt_words(agent, &pty.styled());
+                if now != last {
+                    last = now;
+                    still = Instant::now();
+                }
+            }
+            match self.press_return(agent, &pty, text)? {
+                Pressed::Sent => return Ok(()),
+                Pressed::Over => {}
             }
         }
-        self.press_return(agent, &pty)
     }
 
     /// Return, and looking to see it was taken: the prompt empty, or
@@ -1506,16 +1834,24 @@ impl Hub {
     /// a moment, it is pressed again, and only then: on an empty prompt
     /// Return takes a suggested prompt. A message that will not leave
     /// says so; the window must never show as sent what is still there.
-    fn press_return(&self, agent: AgentId, pty: &Pty) -> Result<(), String> {
+    /// Nothing is pressed on a question or a panel: Codex 0.180 shows its
+    /// input for a moment as it starts and then asks over it whether to
+    /// trust the folder, and the Return meant for the message answered
+    /// that, with the message left in the input.
+    fn press_return(&self, agent: AgentId, pty: &Pty, text: &str) -> Result<Pressed, String> {
         let look = Duration::from_millis(60);
         for tried in 0..RETURN_TRIES {
+            if over_input(agent, &pty.styled()) {
+                return Ok(Pressed::Over);
+            }
+            let words = emaki_core::cli::prompt_words(agent, &pty.styled());
             match emaki_core::cli::prompt_on_screen(agent, &pty.styled()) {
                 // The paste never showed: there is nothing to send.
                 Some(true) if tried == 0 => return Err(tf("the message did not reach {agent}'s input", &[("agent", &agent.display_name())])),
                 Some(false) => {}
                 // A prompt too tall for the screen reads as none, so the
                 // first press does not go by that.
-                _ if tried > 0 => return Ok(()),
+                _ if tried > 0 => return Ok(Pressed::Sent),
                 _ => {}
             }
             pty.write(b"\r");
@@ -1524,13 +1860,38 @@ impl Hub {
                 if !pty.alive() {
                     return Err(tf("{agent} exited before it took the message", &[("agent", &agent.display_name())]));
                 }
-                if emaki_core::cli::prompt_on_screen(agent, &pty.styled()) != Some(false) {
-                    return Ok(());
+                let screen = pty.styled();
+                if emaki_core::cli::prompt_on_screen(agent, &screen) != Some(false) {
+                    // A question in the moment of the press is the turn's
+                    // own, or one that came up over the words before they
+                    // went: which of the two is seen once it is answered.
+                    // A command opens a panel by itself.
+                    let asked = agent != AgentId::ClaudeCode && !text.trim_start().starts_with('/') && words.as_deref().is_some_and(|w| !w.is_empty()) && over_input(agent, &screen);
+                    if asked && self.left_behind(agent, pty, words.as_deref().unwrap_or_default()) {
+                        return Ok(Pressed::Over);
+                    }
+                    return Ok(Pressed::Sent);
                 }
                 thread::sleep(look);
             }
         }
         Err(tf("the message is still in {agent}'s input", &[("agent", &agent.display_name())]))
+    }
+
+    /// Whether the input, once what stands over it is gone, holds these
+    /// words still.
+    fn left_behind(&self, agent: AgentId, pty: &Pty, words: &str) -> bool {
+        while pty.alive() {
+            let screen = pty.styled();
+            if emaki_core::cli::working_on_screen(agent, &screen).is_some() {
+                return false;
+            }
+            if let Some(now) = emaki_core::cli::prompt_words(agent, &screen) {
+                return now == words;
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        false
     }
 
     /// Back to Claude Code's prompt from whatever list or panel is over
@@ -1891,6 +2252,39 @@ impl Hub {
     }
 }
 
+/// ⇧Tab until the CLI's screen names this mode, each press once it shows
+/// what the one before did; not past where it began.
+fn step_to_mode(agent: AgentId, pty: &Pty, to: &str) {
+    let named = || emaki_core::cli::mode_on_screen(agent, &pty.text(), &[]);
+    let Some(from) = named() else { return };
+    let mut now = from.clone();
+    while now != to {
+        pty.write(b"\x1b[Z");
+        let moved = (0..25).find_map(|_| {
+            thread::sleep(Duration::from_millis(60));
+            named().filter(|m| *m != now)
+        });
+        match moved {
+            Some(m) if m != from => now = m,
+            _ => return,
+        }
+    }
+}
+
+/// What became of a Return: the message went, or a question or a panel
+/// stands over the input it is in.
+enum Pressed {
+    Sent,
+    Over,
+}
+
+/// Whether a question or a panel stands where the input was. An input too
+/// tall for the screen reads as none too, and is neither.
+fn over_input(agent: AgentId, screen: &str) -> bool {
+    use emaki_core::cli;
+    cli::working_on_screen(agent, screen).is_none() && (cli::trust_on_screen(agent, screen) || cli::held_on_screen(agent, screen) != driver::Held::Other)
+}
+
 /// What the prompt holds, taken out a line at a time (to the line's end,
 /// back to its start, and the break before it) until it is empty, each
 /// step once the screen shows the one before. Nothing when the prompt is
@@ -1931,6 +2325,10 @@ struct CliTerm {
     /// The session it is on, by the CLI's own id: the one it was resumed
     /// on, or the one it named once found.
     named: Option<String>,
+    /// What is done in it before its first message (`cli::first_steps`).
+    first: Vec<emaki_core::cli::First>,
+    /// Those are done, and its screen says what it is set to.
+    ready: bool,
     /// For an agent with no registry, what its screen last said
     /// (`Hub::cli_records`) and since when.
     status: String,

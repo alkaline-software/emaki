@@ -26,7 +26,7 @@ use crate::json::*;
 use crate::options::{humanize, Catalog, Choice, ModelChoice, Options};
 
 /// The Pi release its screen was last read off.
-pub const TESTED_PI_VERSION: &str = "1.10.0";
+pub const TESTED_PI_VERSION: &str = "1.11.0";
 
 /// The thinking levels, as `/thinking` takes them, the least first.
 pub const LEVELS: [&str; 7] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];

@@ -686,6 +686,12 @@ pub fn image_block_bytes(path: &Path, uuid: &str, index: usize) -> Option<(Strin
             continue;
         }
         let Ok(row) = serde_json::from_str::<Value>(&line) else { continue };
+        // Codex's is under the row's payload, the picture a `data:` address.
+        if let Some(payload) = row.get("payload").filter(|p| p.get("id").and_then(|v| v.as_str()) == Some(uuid)) {
+            let url = payload.get("content")?.as_array()?.get(index)?.get("image_url")?.as_str()?;
+            let (kind, data) = url.strip_prefix("data:")?.split_once(";base64,")?;
+            return Some((kind.to_string(), crate::driver::base64_decode(data)?));
+        }
         // Pi calls a line's `id`.
         if row.get("uuid").or_else(|| row.get("id")).and_then(|v| v.as_str()) != Some(uuid) {
             continue;

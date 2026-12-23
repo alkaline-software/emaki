@@ -35,7 +35,7 @@ use regex::Regex;
 use serde_json::{Map, Value};
 
 use super::{turn_state_from_session, Adapter, Stamp};
-use crate::build::{elapsed_ms, media_type_for, one_line, push_interrupted, strip_ansi, tool_subject};
+use crate::build::{attached_by_path, elapsed_ms, media_type_for, one_line, push_interrupted, strip_ansi, tool_subject};
 use crate::json::*;
 use crate::model::*;
 use crate::paths;
@@ -337,8 +337,26 @@ fn aborted_said(text: &str) -> Option<String> {
     (!first.is_empty()).then(|| first.to_string())
 }
 
-fn clean_user_text(text: &str) -> String {
-    RE_WRAPPERS.replace_all(text, "").trim().to_string()
+/// What the person typed, less what Codex put around it. A picture's mark ("[Image #1]") goes where the message has pictures (`images`), which are shown beside the words.
+fn clean_user_text(text: &str, images: u32) -> String {
+    static MARK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"</?image\b[^>\n]*>\s*|\[Image #\d+\] ?").unwrap());
+    let text = RE_WRAPPERS.replace_all(text, "");
+    if images == 0 {
+        return text.trim().to_string();
+    }
+    MARK.replace_all(&text, "").trim().to_string()
+}
+
+/// The pictures a row carries, each found again by the row's id and its place there (`transcript::image_block_bytes`).
+fn row_pictures(payload: &Value) -> Vec<Attachment> {
+    let id = str_of(payload, "id");
+    arr_of(payload, "content")
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| block_type(b) == "input_image" && !id.is_empty())
+        .enumerate()
+        .map(|(n, (index, _))| Attachment { kind: "image".into(), uuid: id.into(), index, name: format!("Image #{}", n + 1), media_type: "image/png".into(), ..Default::default() })
+        .collect()
 }
 
 fn content_text(content: Option<&Value>) -> (String, u32) {
@@ -847,8 +865,18 @@ fn other_call(kind: &str, item: &Value, ts: &str, cwd: &str) -> Option<ToolCall>
 /// The mode a row says the session is in, as one key: `plan` in plan
 /// mode, else the permission profile by its id without the colon
 /// (`read-only`, `workspace`, `danger-full-access`), else the same three
-/// from the sandbox policy an older Codex names.
+/// from the sandbox policy an older Codex names. The workspace's with the
+/// person asked, and not Codex's own look at what the sandbox stops, is
+/// `codex::ASK`.
 fn mode_key(p: &Value) -> String {
+    let key = sandbox_key(p);
+    if key == "workspace" && str_of(p, "approvals_reviewer") == "user" && str_of(p, "approval_policy") == "on-request" {
+        return crate::codex::ASK.into();
+    }
+    key
+}
+
+fn sandbox_key(p: &Value) -> String {
     if p.get("collaboration_mode").map(|c| str_of(c, "mode")) == Some("plan") {
         return "plan".into();
     }
@@ -1270,12 +1298,13 @@ impl Builder {
         match kind.as_str() {
             "usermessage" => {
                 let (text, images) = content_text(item.get("content"));
-                let text = clean_user_text(&text);
+                let text = clean_user_text(&text, images);
                 if text.is_empty() && images == 0 {
                     return;
                 }
+                let (text, by_path) = attached_by_path(&text);
                 // A picture given by path can be shown from its file.
-                let attachments: Vec<Attachment> = arr_of(item, "content")
+                let mut attachments: Vec<Attachment> = arr_of(item, "content")
                     .iter()
                     .filter(|c| matches!(block_type(c), "localImage" | "local_image"))
                     .map(|c| str_of(c, "path"))
@@ -1291,12 +1320,20 @@ impl Builder {
                     let rnd = self.rounds.last_mut().unwrap();
                     rnd.prompt = text;
                     rnd.images = rnd.images.max(images);
-                    if rnd.attachments.is_empty() {
+                    // The file is Codex's own copy, in a temporary folder
+                    // that is emptied: the row has the picture for good.
+                    let row: Vec<Attachment> = rnd.attachments.iter().filter(|a| !a.uuid.is_empty()).cloned().collect();
+                    for (a, kept) in attachments.iter_mut().zip(row) {
+                        *a = Attachment { path: std::mem::take(&mut a.path), size: a.size, ..kept };
+                    }
+                    attachments.extend(by_path);
+                    if !attachments.is_empty() {
                         rnd.attachments = attachments;
                     }
                     self.opened = Opened::Both;
                     return;
                 }
+                attachments.extend(by_path);
                 self.open_round(ts, text, images, attachments, Opened::Item);
             }
             // Commentary on the way and the final answer are both the
@@ -1410,16 +1447,21 @@ impl Builder {
                                 self.s.turn_open = Some(false);
                             }
                         }
-                        let text = clean_user_text(&text);
+                        let text = clean_user_text(&text, images);
                         if text.is_empty() && images == 0 {
                             self.fresh = fresh;
                             return;
                         }
+                        let (text, by_path) = attached_by_path(&text);
+                        let pictures = row_pictures(payload);
                         if self.opened == Opened::Item && self.same_prompt(&text) {
+                            for (a, kept) in self.rounds.last_mut().unwrap().attachments.iter_mut().zip(pictures) {
+                                *a = Attachment { path: std::mem::take(&mut a.path), size: a.size, ..kept };
+                            }
                             self.opened = Opened::Both;
                             return;
                         }
-                        self.open_round(ts, text, images, Vec::new(), Opened::Row);
+                        self.open_round(ts, text, images, pictures.into_iter().chain(by_path).collect(), Opened::Row);
                     }
                     "assistant" => {
                         let (plan, text) = split_plan(text.trim());
@@ -1461,6 +1503,12 @@ impl Builder {
                     let args = payload.get("arguments").or(payload.get("input"));
                     (name.to_string(), parse_arguments(args))
                 };
+                // A question put in the conversation, for the next message
+                // to answer (0.180): the item under the same id has it in
+                // words, and the call is nothing more.
+                if name == "request_user_input_async" {
+                    return;
+                }
                 // A patch, as its own tool or as the argument of a shell
                 // call (`["apply_patch", "*** Begin Patch…"]`).
                 let patch = match name.as_str() {

@@ -776,7 +776,8 @@ fn dialog_on_screen_is_the_question_and_its_choices() {
     let screen = format!("⏺ earlier\n{rule}\n❯ old\n{rule}\n Bash command\n{}\n │ touch x\n{}\n Do you want to proceed?\n ❯ 1. Yes\n   2. Yes, and always allow access to /tmp/a\n      from this project\n   3. No\n Esc to cancel · Tab to amend\n", "╌".repeat(40), "╌".repeat(40));
     let d = dialog_on_screen(&screen).unwrap();
     assert_eq!(d.body, vec!["Bash command", "touch x", "Do you want to proceed?"]);
-    assert_eq!(d.options[1].detail, "from this project");
+    // A choice of leave has no words under it but the rest of its own.
+    assert_eq!((d.options[1].label.as_str(), d.options[1].detail.as_str()), ("Yes, and always allow access to /tmp/a from this project", ""));
     // The question a cold resume asks (2.1.312): its foot names Esc as
     // resume, not cancel, and is no choice's detail.
     let screen = format!("✻ Cogitated for 6m 44s · done 7:07 PM\n\n{rule}\n  Resume this conversation?\n\n  This conversation has been inactive for 1h 45m and is 777.1k tokens long.\n\n  ❯ 1. Resume\n    2. Start a new conversation  Claude can look this one up if you refer to it later\n\n  Enter to confirm · Esc to resume\n");
@@ -4352,6 +4353,23 @@ fn discarding_goes_back_to_the_last_commit() {
     assert_eq!(status, "?? new.txt\n?? staged.txt\n");
 }
 
+/// A subagent's report, as 2.1.357 hands it back: no message of anyone's, and what its call came back with.
+#[test]
+fn a_subagents_report_is_no_message_of_the_persons() {
+    let rows = [
+        json!({"type": "user", "uuid": "u1", "timestamp": "2026-01-01T10:00:00Z", "sessionId": "s1", "message": {"role": "user", "content": "start one"}}),
+        json!({"type": "assistant", "uuid": "a1", "parentUuid": "u1", "timestamp": "2026-01-01T10:00:01Z", "sessionId": "s1", "message": {"role": "assistant", "id": "m1", "content": [{"type": "tool_use", "id": "toolu_1", "name": "Agent", "input": {"description": "Run it", "prompt": "run it"}}]}}),
+        json!({"type": "user", "uuid": "r1", "parentUuid": "a1", "timestamp": "2026-01-01T10:00:02Z", "sessionId": "s1", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "Async agent launched successfully."}]}, "toolUseResult": {"isAsync": true, "agentId": "ag1", "status": "async_launched"}}),
+        json!({"type": "assistant", "uuid": "a2", "parentUuid": "r1", "timestamp": "2026-01-01T10:00:03Z", "sessionId": "s1", "message": {"role": "assistant", "id": "m2", "content": [{"type": "text", "text": "Started."}]}}),
+        json!({"type": "user", "uuid": "h1", "parentUuid": "a2", "timestamp": "2026-01-01T10:00:09Z", "sessionId": "s1", "isMeta": true, "message": {"role": "user", "content": "Another Claude session sent a message:\n<agent-message from=\"ag1\">\n[Subagent hand-back] The text below is the final report\n  It printed hi.\n</agent-message>"}, "origin": {"kind": "peer", "from": "ag1", "body": "[Subagent hand-back] The text below is the final report\n  It printed hi.", "handback": true, "handbackReportText": "It printed hi.", "handbackToolUseId": "toolu_1"}}),
+        json!({"type": "assistant", "uuid": "a3", "parentUuid": "h1", "timestamp": "2026-01-01T10:00:10Z", "sessionId": "s1", "message": {"role": "assistant", "id": "m3", "content": [{"type": "text", "text": "The subagent printed hi."}]}}),
+    ];
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    assert_eq!(s.rounds.len(), 1);
+    assert_eq!(s.rounds[0].tool_calls().next().unwrap().result_text, "It printed hi.");
+    assert!(s.rounds[0].reply_markdown().ends_with("The subagent printed hi."));
+}
+
 /// A plan's dialog, as 2.1.296 draws it under a plan too long for the
 /// screen: the question, the three choices, and the plan's file on the
 /// last line, which is where the plan is read from.
@@ -4367,6 +4385,12 @@ fn a_plans_dialog_names_its_file() {
     assert_eq!(d.body, vec!["Claude has written up a plan and is ready to execute. Would you like to proceed?"]);
     assert_eq!(d.options.len(), 3);
     assert_eq!(plan_file_on_dialog(&d).as_deref(), Some("~/.claude/plans/peaceful-sprouting-moth.md"));
+    assert!(d.asks_plan());
+    // 2.1.357: the plan stands over the question, under a heading.
+    let screen = format!("▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔▔\n   Ready to code?\n   Here is Claude's plan:\n  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n   1. In calc.py, add subtract.\n  ╌╌╌╌╌╌╌╌╌╌╌╌╌╌\n\n  {rule}\n   Would you like to proceed?\n\n   ❯ 1. Yes, and use auto mode\n     2. Yes, manually approve edits\n     3. Tell Claude what to change\n        shift+tab to approve with this feedback\n\n   ctrl+g to edit in Vim · …dusk-of-25bf42d0.md · esc to cancel\n");
+    let d = dialog_on_screen(&screen).unwrap();
+    assert!(d.asks_plan() && !d.asks_leave());
+    assert_eq!((d.options.len(), d.options[2].takes_words(), d.options[2].detail.as_str()), (3, true, ""));
     // A question is no plan, and names no file.
     let asked = dialog_on_screen(&format!("{rule}\nWhich fruit?\n❯ 1. Apple\n     Crisp and sweet\n  2. Banana\n{rule}\n  3. Chat about this\nEnter to select · Esc to cancel\n")).unwrap();
     assert_eq!(plan_file_on_dialog(&asked), None);

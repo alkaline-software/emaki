@@ -576,7 +576,7 @@ fn row_cells(row: &[pty::Span]) -> Vec<char> {
 /// Paths as a shell reads them, a space between: each character a shell
 /// would read as its own after a backslash, as a Mac's terminals type a
 /// dropped file; in double quotes for PowerShell where one needs them.
-fn path_words(paths: &[std::path::PathBuf]) -> String {
+pub(crate) fn path_words(paths: &[std::path::PathBuf]) -> String {
     let word = |p: &std::path::PathBuf| {
         let p = p.to_string_lossy();
         if cfg!(windows) {

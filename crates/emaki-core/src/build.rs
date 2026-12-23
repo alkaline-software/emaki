@@ -151,6 +151,52 @@ pub fn attachments_of(prompt: &str, blocks: &[Value], row_uuid: &str) -> (String
     (prompt, found)
 }
 
+/// The pictures a message begins with, given by path, and the words after
+/// them. An agent other than Claude Code is handed a picture as the path of
+/// its file, before the words, and its model opens the file: a path that
+/// stands first and ends as a picture's does is one the person attached.
+fn lead_pictures(text: &str) -> (Vec<String>, String) {
+    let mut paths = Vec::new();
+    let mut rest = text.trim();
+    while rest.starts_with(['/', '\\']) || rest.get(1..3).is_some_and(|d| matches!(d, ":\\" | ":/")) {
+        let line = rest.split('\n').next().unwrap_or("");
+        let low = line.to_ascii_lowercase();
+        // The first end that a space or the line's end follows, so a name
+        // with a space in it is whole.
+        let end = [".png", ".jpg", ".jpeg", ".gif", ".webp"]
+            .iter()
+            .flat_map(|ext| low.match_indices(ext).map(move |(i, _)| i + ext.len()))
+            .filter(|&e| line[e..].is_empty() || line[e..].starts_with(char::is_whitespace))
+            .min();
+        let Some(end) = end else { break };
+        paths.push(line[..end].to_string());
+        rest = rest[end..].trim_start();
+    }
+    (paths, rest.to_string())
+}
+
+/// The same for the transcript of an agent that keeps a message as its words alone: the pictures it begins with and the files its last lines name, as the window sent them, and the words.
+pub fn attached_by_path(text: &str) -> (String, Vec<Attachment>) {
+    let (paths, said) = lead_pictures(text);
+    let mut found: Vec<Attachment> = paths
+        .into_iter()
+        .map(|path| {
+            let base = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let name = RE_UPLOAD_ID.replace(&base, "").to_string();
+            Attachment { kind: "image".into(), media_type: media_type_for(&name).into(), size: std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0), name, path, ..Default::default() }
+        })
+        .collect();
+    let (said, files) = if RE_ATTACHED.is_match(&said) { attachments_of(&said, &[], "") } else { (said, Vec::new()) };
+    found.extend(files);
+    (said, found)
+}
+
+/// Whether a message is a command of the agent's own: a slash and a name, where a path has more slashes.
+pub fn is_command(prompt: &str) -> bool {
+    let name = prompt.strip_prefix('/').and_then(|r| r.split_whitespace().next()).unwrap_or("");
+    !prompt.contains('\n') && !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || matches!(c, '-' | '_' | ':'))
+}
+
 // ---------------------------------------------------------------- text helpers
 
 /// Remove terminal control sequences, once, at build time.
@@ -181,13 +227,23 @@ pub fn user_prompt_text(row: &Value) -> String {
 /// `isVisibleInTranscriptOnly`). Neither opens a round, and neither is a
 /// prompt waiting for a reply.
 pub fn machine_authored(row: &Value) -> bool {
-    bool_of(row, "isCompactSummary") || (bool_of(row, "isMeta") && peer_message(row).is_none())
+    bool_of(row, "isCompactSummary") || hand_back(row).is_some() || (bool_of(row, "isMeta") && peer_message(row).is_none())
+}
+
+/// What a subagent of the session's own reports as it ends, and the call
+/// that started it: a row that comes as a peer's message does (2.1.357,
+/// "[Subagent hand-back] The text below is the final report…"). It opens no
+/// round, as the notice of a command's end opens none: drawn as one, the
+/// machine's words to the model stood where the person's own do.
+pub fn hand_back(row: &Value) -> Option<(&str, &str)> {
+    let origin = row.get("origin").filter(|o| bool_of(o, "handback"))?;
+    Some((str_of(origin, "handbackToolUseId"), str_of(origin, "handbackReportText")))
 }
 
 /// `(text, source)` for a user row delivered through the session inbox.
 pub fn peer_message(row: &Value) -> Option<(String, Source)> {
     let origin = row.get("origin")?.as_object()?;
-    if origin.get("kind").and_then(Value::as_str) != Some("peer") {
+    if origin.get("kind").and_then(Value::as_str) != Some("peer") || hand_back(row).is_some() {
         return None;
     }
     let source = if matches!(origin.get("name").and_then(Value::as_str), Some(PAGE_SENDER) | Some(PAGE_SENDER_LEGACY)) { Source::Web } else { Source::Peer };
@@ -469,6 +525,17 @@ impl TurnState {
         self.activity_kind = "stop".into();
         self.tool.clear();
         true
+    }
+
+    /// An agent's screen shows it at work now, whatever its rows read as:
+    /// the Antigravity CLI's read as over between one step and the next.
+    pub fn settle_at_work(&mut self) {
+        if matches!(self.phase, Phase::YourTurn | Phase::Idle) {
+            self.phase = Phase::Working;
+            self.activity = "thinking".into();
+            self.activity_kind = "wait".into();
+            self.tool.clear();
+        }
     }
 
     /// Claude Code's own word that a turn is running (`status: busy`
@@ -1636,6 +1703,14 @@ fn handle_user(b: &mut RoundBuilder, row: &Value, ts: &str) {
                 call.result_uuid = uuid.into();
                 call.result_index = index;
             }
+        }
+        return;
+    }
+
+    // The report is what the call that started the agent came back with.
+    if let Some((call, report)) = hand_back(row) {
+        if let Some(call) = b.call_mut(call).filter(|_| !report.trim().is_empty()) {
+            call.result_text = report.trim().to_string();
         }
         return;
     }

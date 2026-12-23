@@ -60,6 +60,7 @@ crates/emaki-app/         the window
   src/workbench/settings.rs  the settings window: its rail, groups, rows, switches
   src/workbench/picker.rs    the opening panel, Emaki's own wherever a folder or files are asked for (Open a Project, Attach, the picture), the same on every computer and system, with the files panel's moves, menu and keys
   src/workbench/folder_home.rs  a panel's home beside another app: the folder's sessions over the composer (`docs/beside.md`)
+  src/workbench/probe.rs     a probe copy steered while it runs, and its trace (docs/probing.md, A copy steered live)
   src/workbench/tray.rs      around the composer: the tray over it, a held message and the decisions, and the toggles under it, the pages, what runs in the background, the note
   src/transcript.rs          drawing rounds, tool cards, thoughts, subagents
   src/panels.rs              the files panel at a conversation's left, the folder's files as a tree, and the outline in its drawer at the conversation's left, an entry a round; the conversation's margins and their seams

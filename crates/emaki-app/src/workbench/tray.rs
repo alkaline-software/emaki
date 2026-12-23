@@ -228,7 +228,7 @@ impl Workbench {
                     cx.notify();
                 }
                 let before = notes.said.as_ref().map(|n| n.0.text.clone());
-                if let Some(note) = seen.into_iter().rfind(|n| !gone.contains(&n.text)) {
+                if let Some(note) = seen.into_iter().rfind(|n| !gone.contains(&n.text) && !gone.contains(&format!("{sid} {}", n.text))) {
                     // A note that only says there is something to read
                     // (Codex's "1 warning") leaves the words already read
                     // in its place, kept as long as they would be.
@@ -260,6 +260,16 @@ impl Workbench {
                         let seen = cx.background_spawn(async move { hub.peek_note(pid) }).await;
                         let _ = this.update(cx, |this, cx| {
                             let note = match seen {
+                                // Of what the window itself told it: no
+                                // news, and the foot's word of it neither.
+                                Ok(Some(note)) if emaki_core::codex::own_warning(&note.text) => {
+                                    this.notes_gone.insert(format!("{sid} 1 warning"));
+                                    if let Some(n) = this.notes.get_mut(&sid) {
+                                        n.said = n.said.take().filter(|(n, _)| n.text != "1 warning");
+                                    }
+                                    cx.notify();
+                                    return;
+                                }
                                 Ok(Some(note)) => note,
                                 Ok(None) => return,
                                 // Not the moment (something typed, a turn
@@ -281,6 +291,12 @@ impl Workbench {
             });
         })
         .detach();
+    }
+
+    /// What the bell holds for a session and the warning over the composer, for a probe's trace.
+    pub(super) fn note_said(&self, sid: &str) -> Option<String> {
+        let n = self.notes.get(sid)?;
+        n.warning.as_ref().map(|w| format!("warning: {} {}", w.title, w.detail)).or_else(|| n.said.as_ref().map(|(n, _)| n.text.clone()))
     }
 
     /// A note as if it had been read, for a probe (`note:`, a word for
@@ -622,9 +638,9 @@ impl Workbench {
     fn dialog_bar(&self, r: &SessionRef, d: &emaki_core::driver::Dialog, leaving: bool, left_behind: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let off = self.dialog_sending || leaving;
-        let approval = d.body.last().is_some_and(|l| l.starts_with("Do you want"));
+        let approval = d.asks_leave();
         let review = d.body.first().is_some_and(|l| l.starts_with("Review your answers"));
-        let plan = d.body.iter().any(|l| l.contains(PLAN_ASKS));
+        let plan = d.asks_plan();
         let mut pills: Vec<AnyElement> = self.show_pill(left_behind, cx).into_iter().collect();
         let said = if approval {
             d.body.last().cloned()
@@ -643,7 +659,7 @@ impl Workbench {
             // has them: the first is what is asked for, the last of an
             // approval a no.
             for (i, o) in d.options.iter().enumerate() {
-                let own = o.label.starts_with("Type something");
+                let own = o.takes_words();
                 let n = o.n;
                 let no = o.label.starts_with("No") || (review && i > 0);
                 let (icon, kind) = if i == 0 { ("icons/check.svg", Press::Primary) } else if no { ("icons/close.svg", Press::Quiet) } else { ("icons/circle-check.svg", Press::Quiet) };
@@ -706,7 +722,7 @@ impl Workbench {
         }
         let tabs = (!d.tabs.is_empty() && said.is_none()).then(|| self.dialog_tabs(d, off, cx));
         let said = said.or_else(|| tabs.is_none().then(|| tf("{agent} asks", &[("agent", &r.agent.speaker())])));
-        let typed = !d.multi && d.options.iter().any(|o| o.label.starts_with("Type something"));
+        let typed = !d.multi && d.options.iter().any(|o| o.takes_words());
         self.bar_frame(r, said, tabs, if typed && !approval { t("or type an answer below") } else { "" }, pills, cx)
     }
 

@@ -66,6 +66,7 @@ Gemini CLI had an adapter for one commit and lost it: in June 2026 Google closed
 - **Tokens**: `token_count` rows are running totals with cached tokens inside `input_tokens`. The last request's `input_tokens` is the context in use, and `model_context_window` the size it is in. The same row carries the account's usage windows (`rate_limits`: `primary` and `secondary`, each with its length in minutes, either of which can be null), kept as `Session::usage_windows` for the row under the composer (`docs/composer.md`). A row can have the windows with `info` null.
 - **A subagent** (`spawn_agent`) is an `Agent` call, from its `SubAgentActivity` item (`kind: started`, the subagent's thread id), which has the call's id; its rounds are read from its own rollout beside its parent's (`find_rollout`) and its last words are the call's answer. `wait_agent`'s item says nothing the card does not and is left out. A web search a code-mode script runs (`tools.web__run`) is `WebSearch` under its query.
 - **The title** is the thread's name when the person gave one. Names are not in the rollout: `session_index.jsonl` has a row a naming, the newest last. Nothing else in Codex's home is opened.
+- **A picture** is in the row as its bytes (`input_image`, found again by the row's id and its place, `transcript::image_block_bytes`) and in the item as a path into a temporary folder that is emptied: both are kept, the path for as long as the file is there. Its mark ("[Image #1]") and the wrapper around it are left out of the prompt.
 
 ### Antigravity CLI
 
@@ -86,6 +87,7 @@ Gemini CLI had an adapter for one commit and lost it: in June 2026 Google closed
 - **A conversation made and never spoken in** has a folder and a database and no transcript, and is not listed.
 - **The archive** keeps each transcript as `archive/antigravity/<project>/<id>.jsonl`, since every one has the same name in a folder named for it. The CLI deletes nothing by age; `agy conversations clean` deletes what the person asks it to. Emaki's Archive and Unarchive are refused for it: what the CLI continues is its database, which Emaki does not write, so a transcript put back would not be a conversation it can take up.
 - **Not yet**: a remote's Antigravity sessions are not copied or listed.
+- **Its mode is not in the rows** from 1.6: plan mode puts `/plan ` before a prompt, one without it was sent out of plan mode, and which of the other three it was is said nowhere (`docs/channels.md`, The Antigravity CLI). **What was dropped in the CLI** is the row's `media`, each a file kept beside the session. A prompt that begins with a path is no command (`build::is_command`).
 
 ### Pi, and the harnesses built on it
 

@@ -71,11 +71,16 @@ use crate::model::AgentId;
 use crate::options::{humanize, Catalog, Choice, ModelChoice, Options};
 
 /// The Codex release this wire was last checked against.
-pub const TESTED_CODEX_VERSION: &str = "0.162.1";
+pub const TESTED_CODEX_VERSION: &str = "0.180.0";
 
 /// The mode that is Codex's plan collaboration mode, not a permission
 /// profile.
 pub const PLAN: &str = "plan";
+
+/// The mode in which what the sandbox stops is asked of the person, where
+/// Codex would otherwise look at it itself and ask only of what seems
+/// unsafe (0.180, "Ask for approval" beside "Approve for me").
+pub const ASK: &str = "ask";
 
 /// What the window sends when the person says go on a plan, the words
 /// Codex's own terminal sends.
@@ -88,12 +93,67 @@ pub fn codex_binary() -> Option<PathBuf> {
     agents::find_in(agent, &agents::search_dirs())
 }
 
+/// Whether the Codex installed takes this flag, by its own `--help`. An older one given a flag it does not know ends at once. Asked once of a program, again when it is another.
+pub fn takes(flag: &str) -> bool {
+    help_says(|said| said.split(|c: char| c.is_whitespace() || c == ',').any(|w| w == flag))
+}
+
+/// Codex's warning at its start of a setting the window gave it on its command line (0.180, "-c/--config is deprecated for …"): of nothing the person did.
+pub fn own_warning(text: &str) -> bool {
+    text.starts_with("-c/--config is deprecated for")
+}
+
+/// Whether the Codex installed runs its sessions in one process for all its windows (0.180), so that one resumed joins a turn running there, and one held by another process says so and takes nothing. As last found (`learn_release`): this is asked at every draw.
+pub fn joins_turns() -> bool {
+    JOINS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+static JOINS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ask the program what it takes, off the window's thread.
+pub fn learn_release() {
+    JOINS.store(takes("--no-daemon"), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Whether Codex still takes its settings on the command line (`-c key=value`). From 0.180 it does, and warns the person of it at every start.
+pub fn takes_config() -> bool {
+    help_says(|said| !said.contains("Deprecated. Override"))
+}
+
+fn help_says(what: impl Fn(&str) -> bool) -> bool {
+    static HELP: Mutex<Option<(PathBuf, Option<std::time::SystemTime>, String)>> = Mutex::new(None);
+    let Some(bin) = codex_binary() else { return false };
+    let made = std::fs::metadata(&bin).and_then(|m| m.modified()).ok();
+    let mut help = crate::held(&HELP);
+    if help.as_ref().is_none_or(|(b, m, _)| *b != bin || *m != made) {
+        let said = crate::process::command(&bin).arg("--help").stdin(Stdio::null()).output().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()).unwrap_or_default();
+        *help = Some((bin, made, said));
+    }
+    help.as_ref().is_some_and(|(_, _, said)| what(said))
+}
+
+/// The flags that begin a session in a mode. `workspace` is Codex as it is set up, which its own settings say, so none; plan is a command of its own (`cli::first_steps`).
+pub fn mode_flags(mode: &str) -> Vec<String> {
+    let flags: &[&str] = match mode {
+        "" | "workspace" | PLAN => &[],
+        // Its own list keeps who is asked as the person's default for
+        // every session, so a new one is told on its command line, which
+        // warns of that (`own_warning`).
+        ASK => &["-c", "approvals_reviewer=\"user\"", "--sandbox", "workspace-write", "--ask-for-approval", "on-request"],
+        "read-only" => &["--sandbox", "read-only", "--ask-for-approval", "on-request"],
+        "danger-full-access" => &["--sandbox", "danger-full-access", "--ask-for-approval", "never"],
+        named => return vec!["-c".into(), format!("default_permissions=\"{named}\"")],
+    };
+    flags.iter().map(|f| f.to_string()).collect()
+}
+
 /// Codex's words for a permission profile it ships, and a line on each.
 /// One the person's config adds is named by its key.
 pub fn mode_words(key: &str) -> (String, &'static str) {
     match key {
         "read-only" => ("Read Only".into(), "Reads files and answers; changes nothing"),
         "workspace" => ("Default".into(), "Reads and edits in this folder and runs commands in its sandbox; asks for anything beyond"),
+        ASK => ("Ask for Approval".into(), "As the default, and asks you before the network or an edit outside the folder"),
         "danger-full-access" => ("Full Access".into(), "Edits anywhere and runs any command with the network, without asking"),
         PLAN => ("Plan".into(), "Looks into the work and writes a plan; changes nothing until you say go"),
         _ => (humanize(key), ""),
@@ -121,7 +181,7 @@ fn profile_of_sandbox(kind: &str) -> &'static str {
 }
 
 /// What a session can be set to, from the three lists Codex hands out.
-pub fn options_from(models: &Value, profiles: &Value, collab: &Value) -> Options {
+pub fn options_from(models: &Value, profiles: &Value, collab: &Value, asks: bool) -> Options {
     let mut out = Options::default();
     for p in arr_of(profiles, "data") {
         if p.get("allowed").and_then(Value::as_bool) == Some(false) {
@@ -137,6 +197,13 @@ pub fn options_from(models: &Value, profiles: &Value, collab: &Value) -> Options
             said => said.to_string(),
         };
         out.modes.push(Choice { key, label, detail, ..Default::default() });
+    }
+    // Codex's list has the sandboxes alone, not who looks at what one stops.
+    if asks {
+        if let Some(at) = out.modes.iter().position(|m| m.key == "workspace") {
+            let (label, line) = mode_words(ASK);
+            out.modes.insert(at + 1, Choice { key: ASK.into(), label, detail: line.into(), ..Default::default() });
+        }
     }
     for m in arr_of(collab, "data") {
         if str_of(m, "mode") == PLAN {
@@ -805,8 +872,17 @@ impl CodexDriver {
         let profiles = ask("permissionProfile/list", json!({}));
         let collab = ask("collaborationMode/list", json!({}));
         let skills = if cwd.is_empty() { Value::Null } else { ask("skills/list", json!({"cwds": [cwd]})) };
+        let asks = takes("--approve-for-me");
+        // The model a session starts on where none is picked is the one
+        // the person's own settings name, and is put first.
+        let config = ask("config/read", json!({"includeLayers": false}));
         let mut g = crate::held(&self.inner);
-        g.caps.options = options_from(&models, &profiles, &collab);
+        g.caps.options = options_from(&models, &profiles, &collab, asks);
+        let theirs = config.get("config").map(|c| str_of(c, "model")).unwrap_or("");
+        let list = &mut g.caps.options.models;
+        if let Some(at) = list.iter().position(|m| m.key == theirs || m.resolved == theirs) {
+            list[..=at].rotate_right(1);
+        }
         g.caps.commands = commands_from(&skills);
         g.caps.slash_commands = g.caps.commands.iter().map(|c| c.name.clone()).collect();
         g.skills = arr_of(&skills, "data").iter().flat_map(|group| arr_of(group, "skills").iter().map(|s| (str_of(s, "name").to_string(), str_of(s, "path").to_string())).collect::<Vec<_>>()).collect();
@@ -1765,7 +1841,9 @@ mod tests {
         ]});
         let profiles = json!({"data": [{"id": ":read-only", "description": null, "allowed": true}, {"id": ":workspace", "description": null, "allowed": true}, {"id": ":danger-full-access", "description": null, "allowed": false}, {"id": "mine", "description": "My own", "allowed": true}]});
         let collab = json!({"data": [{"name": "Plan", "mode": "plan"}, {"name": "Default", "mode": "default"}]});
-        let o = options_from(&models, &profiles, &collab);
+        let o = options_from(&models, &profiles, &collab, false);
+        let asks: Vec<String> = options_from(&models, &profiles, &collab, true).modes.into_iter().map(|m| m.key).collect();
+        assert_eq!(asks, ["read-only", "workspace", "ask", "mine", "plan"]);
         let keys: Vec<&str> = o.modes.iter().map(|m| m.key.as_str()).collect();
         assert_eq!(keys, ["read-only", "workspace", "mine", "plan"]);
         assert_eq!(o.mode("workspace").unwrap().label, "Default");

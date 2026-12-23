@@ -2993,9 +2993,18 @@ mod tests {
         assert!(args.contains(&"HostName=127.0.0.1".to_string()), "{args:?}");
         assert!(args.contains(&format!("HostKeyAlias={alias}")), "{args:?}");
         // Refused once it is closed: awake, and ssh by the name says why.
+        // Another test may be given the port it leaves, and answer there:
+        // tried on a few.
         drop(open);
-        assert!(knock(&w));
-        assert!(answered_at(&w).is_none());
+        let refused = |w: &Way| knock(w) && answered_at(w).is_none();
+        let another = || {
+            let open = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let w = Way { port: open.local_addr().unwrap().port(), ..w.clone() };
+            knock(&w);
+            drop(open);
+            refused(&w)
+        };
+        assert!(refused(&w) || (0..5).any(|_| another()));
     }
 
     #[test]

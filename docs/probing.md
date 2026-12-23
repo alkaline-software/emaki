@@ -39,6 +39,17 @@ How to look at a state of the window from a script, without the person's hands. 
 - A copy run with `EMAKI_GO` keeps its window over every other app's (`sys::keep_on_top`): under the window in use it draws nothing, opens no session and runs no step, and the system no longer lets a copy step in front of the app in use.
 - An outline over a real session asks a model for its labels, on the person's account. A tab starts with it closed; open it on a real session only when the outline is what is being looked at.
 
+## A copy steered live
+
+`EMAKI_LIVE=<folder>` with a pipe in it (`mkfifo <folder>/in`) starts a copy that is steered while it runs, on a Mac or Linux: each line written to the pipe is an `EMAKI_GO` step, done as it comes, so what to do next can go by what an agent did. The window's state is written to `<folder>/trace.jsonl` as a line each time it changes, looked at five times a second: the session, its column and chip, the working word, the registry's word, what the composer holds, the message on its way and how it stands, what holds it, the last round's items, the dialog, the cards, the pills, what runs in the background and the note. What shows for a moment (a message back in the composer, a turn read as over, a pill naming another agent's model) is on record there and in no picture.
+
+- `tell:<words>` sends the words as they are, spaces and all, `\n` for a line's end. `dump:<path>` writes the conversation showing, whole, as JSON: compare a prompt in it with what was sent.
+- `dialogkey:<n>` takes a choice as a click does. `winshot:` between two steps is a picture of what the trace says.
+- A home of its own need not copy the archive over: clone the person's `archive`, `index.db*`, `search.db*` and `cache` into it (`cp -cR` on a Mac), and leave `state/remotes.json` out, or the copy connects to their computers.
+- Picking a model in Codex's own list with Return changes the default in the person's `~/.codex/config.toml`, and `/model` in Claude Code the one in its settings: keep a copy of the file before a script presses either, and put it back.
+
+What a pass over an agent covers, each from the composer and read back from the trace: a folder it does not trust yet; a turn with a command that takes a while; leave for a command and for an edit, given and refused; a message sent during a turn; three sent at once into a session coming up; Stop in the middle and at once, and the same words sent again after it; every mode, a model below its list's fold and every kind of effort; a question of several, a plan talked over and approved; pictures and files, one with a space in its name; words that begin with `/`, `!`, `?`, `@`, `#`, `-` and a digit, Chinese, a joined emoji, a table, seventy lines; a command for the shell; a command that opens a panel and one that only prints; background work; its compaction; a quit in the middle of a turn and with leave waiting, then a launch; two sessions of one folder begun at once while another tab is typed in.
+
 ## Launches
 
 ```

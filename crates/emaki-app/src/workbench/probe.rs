@@ -1,0 +1,132 @@
+//! A probe copy steered while it runs (`docs/probing.md`, A copy steered live). `EMAKI_LIVE` names a folder with a pipe `in`: each line written to it is a step, done as it comes, and what the window shows is written to `trace.jsonl` there whenever it changes, so a thing that shows for a moment (a message back in the composer, a turn read as over) is on record too.
+
+use std::io::{BufRead, Write};
+
+use futures::StreamExt;
+
+use super::*;
+
+/// How often the window is looked at for the trace. A probe's clock: nothing of it runs in a copy without `EMAKI_LIVE`.
+const LOOK: Duration = Duration::from_millis(200);
+
+/// The folder this copy is steered from. A pipe with a name is Unix's.
+pub(super) fn folder() -> Option<PathBuf> {
+    std::env::var_os("EMAKI_LIVE").filter(|_| cfg!(unix)).map(PathBuf::from)
+}
+
+fn cut(s: &str, most: usize) -> String {
+    match s.char_indices().nth(most) {
+        Some((at, _)) => format!("{}…", &s[..at]),
+        None => s.to_string(),
+    }
+}
+
+impl Workbench {
+    pub(super) fn probe_live(&mut self, cx: &mut Context<Self>) {
+        let Some(dir) = folder() else { return };
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
+        let pipe = dir.join("in");
+        std::thread::spawn(move || loop {
+            // Opening waits for a writer, and the read ends when it goes.
+            let Ok(f) = std::fs::File::open(&pipe) else { return };
+            for line in std::io::BufReader::new(f).lines().map_while(Result::ok) {
+                if tx.unbounded_send(line).is_err() {
+                    return;
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            while let Some(step) = rx.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    match step.strip_prefix("tell:") {
+                        // Words as they are, `\n` for a line's end.
+                        Some(words) => this.send_probe = Some(words.replace("\\n", "\n")),
+                        None => match step.strip_prefix("dump:") {
+                            // The conversation showing, whole.
+                            Some(path) => drop(std::fs::write(path, this.shown_session().and_then(|s| serde_json::to_string(s).ok()).unwrap_or_default())),
+                            None => this.probe_go(&step, cx),
+                        },
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+        cx.spawn(async move |this, cx| {
+            let Ok(mut out) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("trace.jsonl")) else { return };
+            let mut last = serde_json::Value::Null;
+            loop {
+                cx.background_executor().timer(LOOK).await;
+                let Ok(now) = this.update(cx, |this, cx| this.probe_state(cx)) else { return };
+                if now != last {
+                    let _ = writeln!(out, "{}", serde_json::json!({ "at": now_secs(), "state": now }));
+                    last = now;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// What the window shows of the session showing, in words.
+    fn probe_state(&self, cx: &App) -> serde_json::Value {
+        let composer = self.composer.read(cx).value().to_string();
+        let attached: Vec<&str> = self.attachments.iter().map(|a| a.name.as_str()).collect();
+        let notice = self.notice.as_ref().filter(|n| now_secs() - n.at < NOTICE_SECS).map(|n| n.text.clone());
+        let Some(r) = self.selected_ref().filter(|_| self.page == Page::Session) else {
+            return serde_json::json!({ "page": "other", "composer": composer, "notice": notice });
+        };
+        let sid = &r.session_id;
+        let card = self.card_for(r);
+        let screen = self.hub.agent_screen(sid);
+        let session = self.shown_session();
+        let last = session.and_then(|s| s.rounds.last());
+        let items: Vec<String> = last
+            .map(|l| {
+                l.items
+                    .iter()
+                    .map(|it| match it {
+                        Item::Text { md, .. } => format!("text {}", cut(md, 60)),
+                        Item::Thinking { .. } => "thinking".into(),
+                        Item::Notice { variant, text, .. } => format!("notice {variant:?} {}", cut(text, 60)),
+                        Item::Tool(c) => format!("{} {} {}", c.name, c.status.as_str(), cut(&c.subject, 40)),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let running = session.map(|s| self.shells_running(r, s)).unwrap_or_default();
+        let dialog = self.dialog_seen.as_ref().filter(|(s, _)| s == sid).map(|(_, d)| {
+            let options: Vec<String> = d.options.iter().map(|o| format!("{}{} {}", if o.cursor { ">" } else { "" }, o.n, o.label)).collect();
+            serde_json::json!({ "tabs": d.tabs, "at": d.current, "body": d.body, "options": options, "multi": d.multi })
+        });
+        let sent = self.selected.as_ref().and_then(|k| self.outgoing.get(k)?.last()).map(|o| serde_json::json!({ "text": cut(&o.text, 60), "delivered": o.delivered, "queued": o.queued, "error": o.error }));
+        serde_json::json!({
+            "session": sid,
+            "agent": r.agent.as_str(),
+            "title": r.title,
+            "column": format!("{:?}", card.column),
+            "chip": card.chip,
+            "working": self.working_seen.as_ref().filter(|(s, _, _)| s == sid).map(|(_, w, _)| w.verb.clone()),
+            "registry": self.hub.peer_for(sid).map(|p| p.status),
+            "composer": composer,
+            "attached": attached,
+            "notice": notice,
+            "sent": sent,
+            "held": self.held.get(sid).map(|h| format!("{h:?}")),
+            "rounds": session.map_or(0, |s| s.rounds.len()),
+            "prompt": last.map(|l| cut(&l.prompt, 80)),
+            "queued": last.is_some_and(|l| l.queued),
+            "items": items,
+            "dialog": dialog,
+            "asks": self.permissions.iter().filter(|(s, _)| s == sid).map(|(_, p)| p.tool_name.clone()).collect::<Vec<_>>(),
+            "term_card": self.term_open.as_deref() == Some(sid.as_str()),
+            "term_auto": self.term_auto,
+            "input": screen.as_ref().and_then(|p| emaki_core::cli::prompt_words(r.agent, &p.styled())),
+            "mode": self.current_mode(),
+            "model": self.current_model(),
+            "effort": self.current_effort(),
+            "running": running.iter().map(|s| cut(if s.description.is_empty() { &s.command } else { &s.description }, 40)).collect::<Vec<_>>(),
+            "pages": session.map(|s| s.artifacts.iter().map(|a| a.title.clone()).collect::<Vec<_>>()),
+            "note": self.note_said(sid),
+        })
+    }
+}

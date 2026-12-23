@@ -1348,6 +1348,22 @@ mod tests {
         assert_eq!(p.screen().cursor_position(), (0, 6));
     }
 
+    /// A picture of several characters is two columns, as the programs
+    /// that draw a screen count it; letters joined are not.
+    #[test]
+    fn a_picture_joined_of_several_is_two_columns() {
+        for (picture, wide) in [("👩\u{200d}💻", 2), ("👨\u{200d}👩\u{200d}👧\u{200d}👦", 2), ("👍🏽", 2), ("🏃\u{200d}♂\u{fe0f}", 2), ("👩💻", 4), ("a\u{200d}b", 2), ("中\u{200d}", 2)] {
+            let mut p = vt100::Parser::new(2, 20, 0);
+            p.process(format!("{picture}|").as_bytes());
+            assert_eq!(p.screen().cursor_position(), (0, wide + 1), "{picture:?}");
+            assert_eq!(p.screen().cell(0, wide).unwrap().contents(), "|");
+        }
+        // One whose joiner was the last thing before the cursor went is not.
+        let mut p = vt100::Parser::new(2, 20, 0);
+        p.process("👩\u{200d}\x1b[2;1H💻".as_bytes());
+        assert_eq!(p.screen().cursor_position(), (1, 2));
+    }
+
     #[test]
     fn a_wide_character_cut_by_a_narrower_screen_is_no_crash() {
         // A CJK character in the last two columns, the screen made a

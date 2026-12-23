@@ -42,11 +42,13 @@ Tried and dropped: the mode's color read off the terminal and used in both appea
 
 One key for two things Codex keeps apart (`codex.rs`): a permission profile (`read-only`, `workspace`, `danger-full-access`, or one the person's config adds; each sent with the approval policy Codex's own presets pair it with) and its plan collaboration mode (`plan`), which sits over a profile and goes back to it. Every change sends the collaboration mode whole, since it carries a model and an effort that win over the plain ones.
 
-All three pills are lists for Codex, on a session begun and not sent to too: a session not started keeps the choices for when it is (`codex_next`, in `ui.json`), and a started one is told through its driver (`codex_set`). The mode is picked, not stepped to: a click that could land on Full Access by its place in a list is not offered. ⇧Tab is Codex's own: into plan and back. A new session starts in `workspace`; left to itself Codex starts one in a folder it does not know read-only.
+`ask` is the workspace with the person asked where Codex would look itself (`docs/channels.md`, Codex, Its modes).
+
+All three pills are lists for Codex, on a session begun and not sent to too: a session not started keeps the choices for when it is (`codex_next`, in `ui.json`), and a started one is told in Codex's own lists (`codex_set`, `codex_pick`). The mode is picked, not stepped to: a click that could land on Full Access by its place in a list is not offered. ⇧Tab is Codex's own: into plan and back. A new session starts in `workspace`, Codex as it is set up. The model's list begins with the one the person's config names, which is what a session with none picked starts on.
 
 ## The Antigravity CLI's modes
 
-Four, as the CLI lists them: `default` (asks before edits and commands), `accept-edits`, `auto` (edits and safe commands go ahead, the rest asks; personal accounts only) and `plan`. The pills are lists for it as for Codex, a session not started keeping its three for when it is (`agy_next`, in `ui.json`). ⇧Tab steps down the list and round again, as the CLI's own does; none of the four lets everything through, which only `--dangerously-skip-permissions` does and which is never passed. A change is told to the model with the next prompt (`<USER_SETTINGS_CHANGE>`), so the transcript is behind the pill until then, as Claude Code's is.
+A new session starts in auto, the CLI's own from 1.6. Four, as the CLI lists them: `default` (asks before edits and commands), `accept-edits`, `auto` (edits and safe commands go ahead, the rest asks; personal accounts only) and `plan`. The pills are lists for it as for Codex, a session not started keeping its three for when it is (`agy_next`, in `ui.json`). ⇧Tab steps down the list and round again, as the CLI's own does; none of the four lets everything through, which only `--dangerously-skip-permissions` does and which is never passed. A change is told to the model with the next prompt (`<USER_SETTINGS_CHANGE>`), so the transcript is behind the pill until then, as Claude Code's is.
 
 ## Pi's levels
 

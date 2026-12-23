@@ -34,7 +34,7 @@ use regex::Regex;
 use serde_json::{Map, Value};
 
 use super::{turn_state_from_session, Adapter, Stamp};
-use crate::build::{elapsed_ms, one_line, push_interrupted, tool_subject};
+use crate::build::{attached_by_path, elapsed_ms, is_command, one_line, push_interrupted, tool_subject};
 use crate::json::*;
 use crate::model::*;
 use crate::paths;
@@ -655,6 +655,11 @@ pub fn build_antigravity(rows: &[Value], cwd: &str) -> Session {
                 if let Some(rest) = prompt.strip_prefix("/plan ") {
                     prompt = rest.trim_start().to_string();
                     s.mode = "plan".into();
+                } else if s.mode == "plan" {
+                    // A change of mode is written no more (1.6.3): a prompt
+                    // without the command was sent out of plan mode, in one
+                    // the rows do not name.
+                    s.mode.clear();
                 }
                 // A plan the person answers is settled by the answer.
                 if let Some(prev) = s.rounds.last_mut() {
@@ -682,8 +687,23 @@ pub fn build_antigravity(rows: &[Value], cwd: &str) -> Session {
                 let index = s.rounds.len();
                 // A slash command typed is the command's round, as Claude
                 // Code's is.
-                let source = if prompt.starts_with('/') && !prompt.contains('\n') { Source::Command } else { Source::User };
-                s.rounds.push(Round { index, uuid: format!("step-{step}"), ts: ts.clone(), end_ts: ts.clone(), prompt, source, ..Default::default() });
+                let source = if is_command(&prompt) { Source::Command } else { Source::User };
+                let (prompt, by_path) = attached_by_path(&prompt);
+                // What was dropped in the CLI is kept beside the session.
+                let mut attachments: Vec<Attachment> = arr_of(row, "media")
+                    .iter()
+                    .filter(|m| !str_of(m, "uri").is_empty())
+                    .enumerate()
+                    .map(|(n, m)| {
+                        let (path, media) = (str_of(m, "uri"), str_of(m, "mime_type"));
+                        let image = media.starts_with("image/");
+                        let name = if image { format!("Image #{}", n + 1) } else { Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default() };
+                        Attachment { kind: if image { "image" } else { "file" }.into(), path: path.into(), name, media_type: media.into(), size: fs::metadata(path).map(|m| m.len()).unwrap_or(0), ..Default::default() }
+                    })
+                    .collect();
+                attachments.extend(by_path);
+                let images = attachments.iter().filter(|a| a.kind == "image").count() as u32;
+                s.rounds.push(Round { index, uuid: format!("step-{step}"), ts: ts.clone(), end_ts: ts.clone(), prompt, source, images, attachments, ..Default::default() });
             }
             "PLANNER_RESPONSE" => {
                 refused = false;

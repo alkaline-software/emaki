@@ -32,7 +32,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 
 use super::{turn_state_from_session, Adapter, Stamp};
-use crate::build::{elapsed_ms, fallback_title, media_type_for, one_line, push_interrupted, tool_subject};
+use crate::build::{attached_by_path, elapsed_ms, fallback_title, one_line, push_interrupted, tool_subject};
 use crate::harness::Harness;
 use crate::json::*;
 use crate::model::*;
@@ -206,30 +206,6 @@ fn words(content: Option<&Value>) -> String {
         Some(Value::Array(blocks)) => blocks.iter().filter(|b| block_type(b) == "text").map(|b| str_of(b, "text")).collect::<Vec<_>>().join("\n"),
         _ => String::new(),
     }
-}
-
-/// The pictures a message begins with, given by path, and the words after
-/// them. Pi takes a picture pasted or dropped in its input as the path of
-/// its file, and its model opens the file: a path that stands first and
-/// ends as a picture's does is one the person attached.
-fn lead_pictures(text: &str) -> (Vec<String>, String) {
-    let mut paths = Vec::new();
-    let mut rest = text.trim();
-    while rest.starts_with(['/', '\\']) || rest.get(1..3).is_some_and(|d| matches!(d, ":\\" | ":/")) {
-        let line = rest.split('\n').next().unwrap_or("");
-        let low = line.to_ascii_lowercase();
-        // The first end that a space or the line's end follows, so a name
-        // with a space in it is whole.
-        let end = [".png", ".jpg", ".jpeg", ".gif", ".webp"]
-            .iter()
-            .flat_map(|ext| low.match_indices(ext).map(move |(i, _)| i + ext.len()))
-            .filter(|&e| line[e..].is_empty() || line[e..].starts_with(char::is_whitespace))
-            .min();
-        let Some(end) = end else { break };
-        paths.push(line[..end].to_string());
-        rest = rest[end..].trim_start();
-    }
-    (paths, rest.to_string())
 }
 
 fn pictures(content: Option<&Value>) -> Vec<usize> {
@@ -461,19 +437,16 @@ pub fn build_pi(rows: &[Value], harness: Harness, cwd_hint: &str) -> Session {
         s.updated = ts.clone();
         match str_of(m, "role") {
             "user" => {
-                let (paths, said) = lead_pictures(&words(m.get("content")));
+                let (said, by_path) = attached_by_path(&words(m.get("content")));
                 open(&mut s, row, &ts, said, Source::User);
                 let round = s.rounds.last_mut().expect("a round");
                 if round.prompt.starts_with('/') && !round.prompt.contains(char::is_whitespace) {
                     round.source = Source::Command;
                 }
                 let shown = pictures(m.get("content"));
-                round.images = (shown.len() + paths.len()) as u32;
-                let by_path = paths.into_iter().map(|path| {
-                    let name = Path::new(&path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    Attachment { kind: "image".into(), media_type: media_type_for(&name).into(), size: fs::metadata(&path).map(|m| m.len()).unwrap_or(0), name, path, ..Default::default() }
-                });
+                round.images = (shown.len() + by_path.iter().filter(|a| a.kind == "image").count()) as u32;
                 round.attachments = by_path
+                    .into_iter()
                     .chain(shown.into_iter()
                     .map(|index| {
                         let media = m.get("content").and_then(|c| c.get(index)).map(|b| str_of(b, "mimeType")).unwrap_or("").to_string();
