@@ -17,6 +17,7 @@ About `crates/emaki-core/src/`: `paths.rs`, `adapters/`, `archive.rs`, `search.r
 - A link whose knock was answered and whose ssh then failed is never sent back to knocking (`retry_for`, `Retry::Afresh`): the knock and ssh reach the computer by different ways, so the knock was answered at once, ssh failed again, and the link stood at Connecting… for good after this computer woke, until the person disconnected and connected it. The shared connection is let go and ssh tried again by a new one, and a second failure is said.
 - ssh connects where the last knock was answered, its key checked under the name `known_hosts` keeps it by (`HostKeyAlias`, `key_alias_from`), never under the address: with `accept-new`, an address with no entry of its own would take whatever key it was offered.
 - A session's `cwd` is the folder its transcript records and never changes: the archive, deleting and putting back go by it (`archived_main` files a copy under `project_slug(cwd)`). What opens, lists or continues a session goes by `SessionRef::folder()`, where that folder is now (Moved folders). Rewriting `cwd` would make the next sweep file a second copy under another project.
+- The Mac's file events tell of a write only once the file is closed, and Codex holds its rollout open for as long as it runs: its rows were seen at the scan's own clock, up to four seconds late. Those files are watched one by one (`watcher::Held`, kqueue).
 
 ## What is on disk
 

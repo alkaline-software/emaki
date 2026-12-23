@@ -504,6 +504,18 @@ impl Workbench {
         (!toggles.is_empty()).then(|| h_flex().flex_shrink_0().mr(px(TOGGLES_END)).items_center().children(toggles).into_any_element())
     }
 
+    /// The toggles up, for a probe: how many are behind each, and whether it is still in color.
+    pub(super) fn toggles_said(&self, r: &SessionRef, session: &Session) -> Vec<String> {
+        let say = |name: &str, n: usize, new: bool| (n > 0).then(|| format!("{name} {n}{}", if new { " new" } else { "" }));
+        let running = self.shells_running(r, session);
+        let tasks = [TaskKind::Agents, TaskKind::Monitors, TaskKind::Commands].into_iter().filter_map(|kind| {
+            let list: Vec<_> = running.iter().filter(|sh| task_of(sh) == kind).collect();
+            say(kind.word(), list.len(), list.iter().any(|sh| !self.tasks_seen.contains(&sh.id)))
+        });
+        let note = self.notes.get(&r.session_id).filter(|n| n.said.is_some());
+        say("artifacts", session.artifacts.len(), self.pages_unseen(&r.session_id, &session.artifacts)).into_iter().chain(tasks).chain(say("notes", usize::from(note.is_some()), note.is_some_and(|n| !n.read))).collect()
+    }
+
     /// What the bell opens: the agent's note in its own color, at the
     /// conversation's end, and its ×.
     pub(super) fn render_notes_card(&self, r: &SessionRef, cx: &mut Context<Self>) -> Option<AnyElement> {

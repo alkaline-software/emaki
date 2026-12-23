@@ -339,6 +339,14 @@ pub fn usage() -> Result<Vec<UsageBucket>, String> {
     Ok(buckets_from(&reply, now_secs()))
 }
 
+/// Which of the models the CLI's own setting names: by the name `agy models` gives it ("Gemini Carbon (High)"), or by one an earlier release wrote ("Gemini 4 Neon (High)"), which is its slug in words.
+fn own_model(options: &Options, models: &[(String, String)], setting: &str) -> Option<usize> {
+    let bare = |s: &str| s.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect::<Vec<_>>().join("-").to_lowercase();
+    let (slug, _) = models.iter().find(|(slug, name)| name == setting || *slug == bare(setting))?;
+    let family = family_of(options, slug).map_or_else(|| slug.clone(), |(f, _)| f);
+    options.models.iter().position(|m| m.key == family)
+}
+
 /// What a session in `cwd` can be set to, with no session made and no
 /// model called: the models from `agy models`, and the modes and levels
 /// from `agy --help`, which is where the CLI lists them without a session.
@@ -359,7 +367,14 @@ pub fn catalog(cwd: &str) -> Result<Catalog, DriverError> {
         let said = err.lines().map(str::trim).rfind(|l| !l.is_empty() && !l.starts_with("Fetching")).unwrap_or("agy models listed none");
         return Err(DriverError(said.to_string()));
     }
-    Ok(Catalog { commands: Vec::new(), options: options_from(&models, &[], agy_help()) })
+    let mut options = options_from(&models, &[], agy_help());
+    // What a session starts on where none is picked is put first.
+    let settings = std::fs::read_to_string(crate::paths::antigravity_home().join("settings.json")).unwrap_or_default();
+    let theirs = serde_json::from_str::<Value>(&settings).ok().map(|v| str_of(&v, "model").to_string()).unwrap_or_default();
+    if let Some(at) = own_model(&options, &models, &theirs) {
+        options.models[..=at].rotate_right(1);
+    }
+    Ok(Catalog { commands: Vec::new(), options })
 }
 
 fn now_secs() -> f64 {
@@ -446,6 +461,15 @@ mod tests {
         assert_eq!(b[0].windows[0].resets_at, 1796908444.0);
         assert_eq!((b[1].windows[0].used, b[1].windows[0].resets_at), (0.0, 0.0));
         assert!(buckets_from(&json!({"status": "SUCCESS"}), 0.0).is_empty());
+    }
+
+    #[test]
+    fn the_clis_own_model_is_found_by_either_name() {
+        let models: Vec<(String, String)> = [("gemini-4-neon-high", "Gemini Neon (High)"), ("gemini-4-neon-low", "Gemini Neon (Low)"), ("gemini-4-carbon-high", "Gemini Carbon (High)")].map(|(a, b)| (a.into(), b.into())).into();
+        let o = options_from(&models, &[], HELP);
+        assert_eq!(own_model(&o, &models, "Gemini Carbon (High)"), Some(1));
+        assert_eq!(own_model(&o, &models, "Gemini 4 Neon (High)"), Some(0));
+        assert_eq!(own_model(&o, &models, ""), None);
     }
 
     #[test]

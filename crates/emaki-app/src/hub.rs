@@ -61,6 +61,12 @@ const UP_MOST: Duration = Duration::from_secs(4);
 /// An agent whose screen has shown its input this long has ended its turn,
 /// though a row of it was written since the working line went.
 const SCREEN_AT_REST: Duration = Duration::from_millis(900);
+/// How long after its last write a Codex session none of our terminals is
+/// on is watched by itself, in seconds (`watcher::Held`).
+const HELD_OPEN_FOR: f64 = 3600.0;
+/// How many times a list's command is typed into a CLI that refuses it as
+/// it starts.
+const REFUSED_TRIES: usize = 30;
 /// Return is looked at for this long, and pressed this many times in all.
 const RETURN_LOOK: Duration = Duration::from_millis(1500);
 const RETURN_TRIES: usize = 3;
@@ -212,6 +218,8 @@ pub struct Hub {
     commands: Mutex<HashMap<(AgentId, String), Vec<driver::CommandInfo>>>,
     /// The agents' folders of sessions being watched.
     watched: Mutex<Vec<PathBuf>>,
+    /// The sessions a CLI may be writing with their file held open.
+    held_open: Option<emaki_core::watcher::Held>,
     /// What each agent said a session can be set to (its modes, models
     /// and effort levels), by folder as each is asked; under the empty
     /// folder, the last answer from anywhere, which at launch is the one
@@ -277,6 +285,7 @@ impl Hub {
             cfg: RwLock::new(cfg),
             commands: Mutex::new(HashMap::new()),
             watched: Mutex::new(Vec::new()),
+            held_open: emaki_core::watcher::Held::new(),
             options: Mutex::new(AgentId::all().into_iter().map(|a| ((a, String::new()), Options::cached(a))).filter(|(_, o)| !o.is_empty()).collect()),
             explainer,
             links: Mutex::new(HashMap::new()),
@@ -502,6 +511,10 @@ impl Hub {
                             hub.send(HubEvent::Folders(survey));
                         }
                     }
+                    if let Some(held) = &hub.held_open {
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                        held.keep(&refs.iter().filter(|r| r.agent == AgentId::Codex && !r.is_remote() && (now - r.mtime < HELD_OPEN_FOR || hub.terminal_for(&r.session_id).is_some())).map(|r| PathBuf::from(&r.path)).collect());
+                    }
                     let sig: Vec<(String, u64, f64)> =
                         refs.iter().map(|r| (format!("{}:{}", r.agent.as_str(), r.session_id), r.size, r.mtime)).collect();
                     let changed = sig != last_sig;
@@ -553,7 +566,7 @@ impl Hub {
                         last_sig = sig;
                     }
                     hub.reap_drivers();
-                    hub.reap_terminals();
+                    hub.reap_terminals(&refs);
                     match wake_rx.recv_timeout(Duration::from_millis(interval.max(500))) {
                         Ok(()) | Err(RecvTimeoutError::Timeout) => {}
                         Err(RecvTimeoutError::Disconnected) => return,
@@ -603,6 +616,19 @@ impl Hub {
     }
 
     fn spawn_watcher(self: &Arc<Self>) {
+        let hub = Arc::clone(self);
+        if self.held_open.is_some() {
+            let _ = thread::Builder::new().name("emaki-held".into()).spawn(move || {
+                while let Some(held) = &hub.held_open {
+                    for path in held.wait() {
+                        hub.send(HubEvent::Changed(path));
+                    }
+                    hub.refresh();
+                    // What is written meanwhile is told at the next wait.
+                    thread::sleep(Duration::from_millis(250));
+                }
+            });
+        }
         let hub = Arc::clone(self);
         thread::Builder::new()
             .name("emaki-watch".into())
@@ -757,8 +783,17 @@ impl Hub {
             let screen = pty.styled();
             let agent = term.agent;
             let peeking = self.peeking.lock().unwrap().contains(&pty.pid);
+            // Back in the list the window opened, from a question its choice
+            // put and the person said no to: that list is not theirs to
+            // answer, and is closed.
+            let under = !peeking && term.list_under.as_ref().is_some_and(|(list, _)| emaki_core::cli::dialog_on_screen(agent, &screen).is_some_and(|d| same_list(&d, list)));
+            if under && !term.list_under.as_mut().is_some_and(|(_, left)| std::mem::replace(left, true)) {
+                pty.write(b"\x1b");
+            }
             let status = if peeking {
                 term.status.as_str()
+            } else if under {
+                "idle"
             } else if emaki_core::cli::working_on_screen(agent, &screen).is_some() {
                 "busy"
             } else if emaki_core::cli::dialog_on_screen(agent, &screen).is_some() || emaki_core::cli::trust_on_screen(agent, &screen) || matches!(emaki_core::cli::held_on_screen(agent, &screen), driver::Held::Covered(_)) {
@@ -767,6 +802,7 @@ impl Hub {
                 // answers, and the terminal card shows it.
                 "waiting"
             } else if emaki_core::cli::prompt_on_screen(agent, &screen).is_some() && (term.ready || emaki_core::cli::up_on_screen(agent, &screen) || now - term.born_at > UP_MOST.as_secs_f64()) {
+                term.list_under = None;
                 "idle"
             } else {
                 term.status.as_str()
@@ -828,6 +864,40 @@ impl Hub {
     pub fn getting_ready(&self, session_id: &str) -> bool {
         let Some(pid) = self.terminal_for(session_id).map(|p| p.pid) else { return self.terminal_starting(session_id) };
         self.clis.lock().unwrap().get(&pid).is_some_and(|t| !t.ready)
+    }
+
+    /// The size of a session's context window from the panel its CLI's `/context` opens, read and closed again: the Antigravity CLI says it nowhere else. Only at an empty input with nothing running or asked, in its place among what is typed there, so a message sent meanwhile waits for the panel to be gone. Blocking: off the window's thread. `Err` when it was not the moment, to be asked again.
+    pub fn peek_window(&self, sid: &str) -> Result<Option<u64>, ()> {
+        use emaki_core::cli;
+        let pty = self.terminal_for(sid).ok_or(())?;
+        let agent = self.agent_of(pty.pid);
+        let ready = |s: &str| cli::prompt_words(agent, s).as_deref() == Some("") && cli::working_on_screen(agent, s).is_none() && cli::dialog_on_screen(agent, s).is_none();
+        let turn = self.queue_typing(sid);
+        self.wait_turn(turn, sid);
+        let mut size = Err(());
+        if ready(&pty.styled()) {
+            size = Ok(None);
+            self.peeking.lock().unwrap().insert(pty.pid);
+            if self.type_message_now(sid, "/context", &[], false, true).is_ok() {
+                let look = |done: &mut dyn FnMut(&str) -> bool| {
+                    for _ in 0..40 {
+                        if done(&pty.styled()) {
+                            break;
+                        }
+                        thread::sleep(Duration::from_millis(50));
+                    }
+                };
+                look(&mut |s| {
+                    size = Ok(cli::window_on_screen(agent, s));
+                    size != Ok(None)
+                });
+                pty.write(b"\x1b");
+                look(&mut |s| cli::window_on_screen(agent, s).is_none());
+            }
+            self.peeking.lock().unwrap().remove(&pty.pid);
+        }
+        self.typing.lock().unwrap().retain(|(t, _)| *t != turn);
+        size
     }
 
     /// What a note says in full where the CLI shows only that there is
@@ -1214,7 +1284,7 @@ impl Hub {
         }
         let born_at = born.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
         let named = (resume || !emaki_core::cli::names_its_sessions(agent)).then(|| session_id.to_string());
-        self.clis.lock().unwrap().insert(pid, CliTerm { agent, cwd: cwd.to_string(), born, born_at, known, named, first: if resume && agent != AgentId::Antigravity { Vec::new() } else { emaki_core::cli::first_steps(agent, mode, model, effort) }, ready: resume && agent != AgentId::Antigravity, status: String::new(), status_at: 0.0 });
+        self.clis.lock().unwrap().insert(pid, CliTerm { agent, cwd: cwd.to_string(), born, born_at, known, named, first: if resume && agent != AgentId::Antigravity { Vec::new() } else { emaki_core::cli::first_steps(agent, mode, model, effort) }, ready: resume && agent != AgentId::Antigravity, list_under: None, status: String::new(), status_at: 0.0 });
         self.terminals.lock().unwrap().insert(session_id.to_string(), pty);
         self.ended.lock().unwrap().remove(session_id);
         let hub = Arc::clone(self);
@@ -1437,17 +1507,16 @@ impl Hub {
         });
     }
 
-    /// `pick_in_lists`, on a thread already. Whether every list was answered.
-    fn pick_lists_now(&self, sid: &str, pick: &emaki_core::cli::ListPick) -> bool {
-        let Some(pid) = self.terminal_for(sid).map(|p| p.pid) else { return false };
+    /// `pick_in_lists`, on a thread already.
+    fn pick_lists_now(&self, sid: &str, pick: &emaki_core::cli::ListPick) {
+        let Some(pid) = self.terminal_for(sid).map(|p| p.pid) else { return };
         self.peeking.lock().unwrap().insert(pid);
-        let done = self.type_message(sid, pick.command, &[], false, true).map(|_| self.walk_lists(sid, pick));
+        let done = self.open_lists(sid, pick, || self.type_message(sid, pick.command, &[], false, true));
         self.peeking.lock().unwrap().remove(&pid);
         self.refresh();
-        done.unwrap_or_else(|e| {
+        if let Err(e) = done {
             self.say(e);
-            false
-        })
+        }
     }
 
     /// Codex put in a mode: into its plan mode and out of it by its ⇧Tab,
@@ -1474,20 +1543,43 @@ impl Hub {
                     }
                 }
             }
-            let there = in_plan() == Some(plan);
-            let done = match pick {
-                Some(pick) if there => hub.pick_lists_now(&sid, &pick),
-                _ => there,
-            };
-            if done {
-                hub.send(HubEvent::ModeSet { session_id: sid.clone(), mode });
-            } else {
-                hub.look_at(&sid);
+            // A mode picked in the list is Codex's to say: it writes one
+            // down once it is in it, and may ask first ("Enable full
+            // access?").
+            match pick {
+                Some(pick) if in_plan() == Some(plan) => hub.pick_lists_now(&sid, &pick),
+                None if in_plan() == Some(plan) => hub.send(HubEvent::ModeSet { session_id: sid.clone(), mode }),
+                _ => {}
             }
+            hub.look_at(&sid);
             hub.send(HubEvent::Screen(sid));
         });
     }
 
+    /// The command that opens a list typed (`open`), and the list walked. A CLI still starting refuses the command (Codex's "Model selection is disabled until startup completes."), with its input up already: it is typed again until it is taken, or what was picked was lost and the session ran on Codex's own.
+    fn open_lists(&self, sid: &str, pick: &emaki_core::cli::ListPick, open: impl Fn() -> Result<(), String>) -> Result<bool, String> {
+        let Some(pty) = self.terminal_for(sid) else { return Ok(false) };
+        let agent = self.agent_of(pty.pid);
+        for _ in 0..REFUSED_TRIES {
+            let before = emaki_core::cli::refused_as_it_starts(agent, &pty.text());
+            open()?;
+            let mut refused = false;
+            for _ in 0..50 {
+                refused = emaki_core::cli::refused_as_it_starts(agent, &pty.text()) > before;
+                if refused || emaki_core::cli::dialog_on_screen(agent, &pty.styled()).is_some() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(60));
+            }
+            if !refused {
+                break;
+            }
+            thread::sleep(Duration::from_millis(300));
+        }
+        Ok(self.walk_lists(sid, pick))
+    }
+
+    /// Whether every list was answered.
     fn walk_lists(&self, sid: &str, pick: &emaki_core::cli::ListPick) -> bool {
         use emaki_core::cli;
         let Some(pty) = self.terminal_for(sid) else { return false };
@@ -1543,11 +1635,22 @@ impl Hub {
                 return false;
             }
         }
-        // The last list is gone before the session is read as anything.
+        // The last list is gone before the session is read as anything. In
+        // its place may come a question of its own, the person's to answer.
+        let mut asked = None;
         for _ in 0..50 {
-            if cli::prompt_on_screen(agent, &pty.styled()).is_some() {
+            let screen = pty.styled();
+            if cli::prompt_on_screen(agent, &screen).is_some() {
                 break;
             }
+            let now = cli::dialog_on_screen(agent, &screen).filter(|d| before.as_ref().is_some_and(|b| !same_list(d, b)));
+            if now.is_some() && now == asked {
+                if let Some(t) = self.clis.lock().unwrap().get_mut(&pty.pid) {
+                    t.list_under = before.map(|b| (b, false));
+                }
+                break;
+            }
+            asked = now;
             thread::sleep(Duration::from_millis(60));
         }
         true
@@ -1573,7 +1676,7 @@ impl Hub {
         turn
     }
 
-    fn type_in_turn(&self, turn: u64, sid: &str, text: &str, images: &[PathBuf], ask: bool, submit: bool) -> Result<(), String> {
+    fn wait_turn(&self, turn: u64, sid: &str) {
         loop {
             let here = self.now_called(sid);
             let before = self.typing.lock().unwrap().iter().take_while(|(t, _)| *t != turn).any(|(_, s)| self.now_called(s) == here);
@@ -1582,6 +1685,10 @@ impl Hub {
             }
             thread::sleep(Duration::from_millis(60));
         }
+    }
+
+    fn type_in_turn(&self, turn: u64, sid: &str, text: &str, images: &[PathBuf], ask: bool, submit: bool) -> Result<(), String> {
+        self.wait_turn(turn, sid);
         let sent = self.type_message_now(sid, text, images, ask, submit);
         self.typing.lock().unwrap().retain(|(t, _)| *t != turn);
         sent
@@ -1674,7 +1781,7 @@ impl Hub {
                     // The folder's trust may be asked first, and is shown.
                     self.at_prompt(sid, &pty, agent, ask)?;
                     self.peeking.lock().unwrap().insert(pty.pid);
-                    let done = self.type_message_now(sid, pick.command, &[], false, true).map(|_| self.walk_lists(sid, &pick));
+                    let done = self.open_lists(sid, &pick, || self.type_message_now(sid, pick.command, &[], false, true));
                     self.peeking.lock().unwrap().remove(&pty.pid);
                     done?;
                 }
@@ -1841,8 +1948,13 @@ impl Hub {
     fn press_return(&self, agent: AgentId, pty: &Pty, text: &str) -> Result<Pressed, String> {
         let look = Duration::from_millis(60);
         for tried in 0..RETURN_TRIES {
+            let own = agent == AgentId::ClaudeCode || text.trim_start().starts_with('/');
             if over_input(agent, &pty.styled()) {
-                return Ok(Pressed::Over);
+                // After a press it is what the message started: a command
+                // slow to answer had its question ("Switch model?") taken
+                // for one in its way, and was typed again behind it.
+                let over = tried == 0 || !own && self.left_behind(agent, pty, text.trim());
+                return Ok(if over { Pressed::Over } else { Pressed::Sent });
             }
             let words = emaki_core::cli::prompt_words(agent, &pty.styled());
             match emaki_core::cli::prompt_on_screen(agent, &pty.styled()) {
@@ -1866,7 +1978,7 @@ impl Hub {
                     // own, or one that came up over the words before they
                     // went: which of the two is seen once it is answered.
                     // A command opens a panel by itself.
-                    let asked = agent != AgentId::ClaudeCode && !text.trim_start().starts_with('/') && words.as_deref().is_some_and(|w| !w.is_empty()) && over_input(agent, &screen);
+                    let asked = !own && words.as_deref().is_some_and(|w| !w.is_empty()) && over_input(agent, &screen);
                     if asked && self.left_behind(agent, pty, words.as_deref().unwrap_or_default()) {
                         return Ok(Pressed::Over);
                     }
@@ -1947,7 +2059,9 @@ impl Hub {
 
     /// Hidden terminals nobody needs: one whose child is gone, and one
     /// that is not showing and has been idle past the driver's limit.
-    fn reap_terminals(&self) {
+    /// One with work of its agent's in the background is kept: a server or a
+    /// subagent it started ends with it.
+    fn reap_terminals(&self, refs: &[SessionRef]) {
         let limit = Duration::from_secs(self.cfg.read().unwrap().driver.idle_min.max(1) * 60);
         let showing = self.showing.lock().unwrap().clone();
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.0);
@@ -1959,7 +2073,8 @@ impl Hub {
                 .iter()
                 .filter(|(sid, pty)| {
                     let idle = peers.get(*sid).is_some_and(|p| p.pid == pty.pid && p.status == "idle" && now - p.status_at > limit.as_secs_f64());
-                    !pty.alive() || (idle && showing.as_ref() != Some(*sid) && pty.quiet_for() > limit)
+                    let at_work = || peers.get(*sid).is_some_and(|p| refs.iter().any(|r| r.session_id == **sid && r.state.background.iter().any(|b| b.runs_at(p.started_at, now))));
+                    !pty.alive() || (idle && showing.as_ref() != Some(*sid) && pty.quiet_for() > limit && !at_work())
                 })
                 .map(|(sid, _)| sid.clone())
                 .collect()
@@ -2313,6 +2428,11 @@ fn empty_input(agent: AgentId, pty: &Pty) {
     }
 }
 
+/// The same question with the same choices, wherever its pointer is.
+fn same_list(a: &driver::Dialog, b: &driver::Dialog) -> bool {
+    a.body == b.body && a.options.iter().map(|o| &o.label).eq(b.options.iter().map(|o| &o.label))
+}
+
 /// A terminal's CLI, as the hub keeps it by its process.
 struct CliTerm {
     agent: AgentId,
@@ -2329,6 +2449,10 @@ struct CliTerm {
     first: Vec<emaki_core::cli::First>,
     /// Those are done, and its screen says what it is set to.
     ready: bool,
+    /// The list a pick of the window's was made in, while a question the
+    /// choice put stands over it (`Hub::walk_lists`), and whether it has
+    /// been closed since.
+    list_under: Option<(driver::Dialog, bool)>,
     /// For an agent with no registry, what its screen last said
     /// (`Hub::cli_records`) and since when.
     status: String,

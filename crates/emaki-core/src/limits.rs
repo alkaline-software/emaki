@@ -302,6 +302,19 @@ impl Limits {
     }
 }
 
+/// What Codex holds of every window for itself and counts as no use of it.
+const CODEX_BASE: u64 = 12_000;
+
+/// How much of its window a session's context fills, in whole percent, as its agent's own screen counts it: Codex takes its instructions out of both, and rounds what is left.
+pub fn context_share(agent: crate::model::AgentId, tokens: u64, window: u64) -> u64 {
+    if agent != crate::model::AgentId::Codex {
+        return (tokens * 100 / window.max(1)).min(999);
+    }
+    let room = window.saturating_sub(CODEX_BASE);
+    let left = room.saturating_sub(tokens.saturating_sub(CODEX_BASE));
+    100 - (left as f64 * 100.0 / room.max(1) as f64).round() as u64
+}
+
 /// `4h46m`, `6d7h`, `12m`: how long until `resets_at`, or empty once past.
 pub fn until(resets_at: f64, now: f64) -> String {
     let secs = resets_at - now;
@@ -317,5 +330,20 @@ pub fn until(resets_at: f64, now: f64) -> String {
         format!("{hours}h{}m", mins % 60)
     } else {
         format!("{mins}m")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::AgentId;
+
+    #[test]
+    fn a_contexts_share_is_the_agents_own_figure() {
+        // Codex 0.180's /status: "99% left (15.1K used / 258K)".
+        assert_eq!(context_share(AgentId::Codex, 15_093, 258_400), 1);
+        assert_eq!(context_share(AgentId::Codex, 9_000, 258_400), 0);
+        assert_eq!(context_share(AgentId::Codex, 300_000, 258_400), 100);
+        assert_eq!(context_share(AgentId::ClaudeCode, 109_000, 1_000_000), 10);
     }
 }

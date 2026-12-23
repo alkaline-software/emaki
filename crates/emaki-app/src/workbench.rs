@@ -1689,6 +1689,8 @@ pub struct Workbench {
     pi_next: std::collections::BTreeMap<String, [String; 3]>,
     /// When the Antigravity CLI's limits were last asked of it.
     agy_usage_at: Option<Instant>,
+    /// The models whose window was asked of the CLI since the launch.
+    agy_windows_asked: HashSet<String>,
     /// The mode ⇧Tab left for Codex's plan mode, to go back to.
     codex_before_plan: HashMap<String, String>,
     pub detail: Option<Detail>,
@@ -3233,6 +3235,13 @@ const BESIDE_WAIT: Duration = Duration::from_secs(3);
 /// How far past the width a side panel was put away at the window is
 /// dragged back before it comes back (`side_away`).
 pub(crate) const FOLD_SLACK: Pixels = px(40.);
+
+/// The row under the composer as it reads now (`Workbench::limits_shown`): the context's share of its window where that is known, the account's windows, and the words that stand before one of them.
+struct LimitsShown {
+    context: Option<u64>,
+    windows: Vec<(String, Option<emaki_core::limits::Window>)>,
+    heads: Vec<(usize, String, bool)>,
+}
 
 impl Workbench {
     /// Show the sidebar: beside the content when there is room, over it
@@ -4935,7 +4944,13 @@ impl Workbench {
             begun_sent: HashSet::new(),
             new_agent: ui.new_agent.as_deref().and_then(AgentId::parse).filter(|a| AgentId::all().contains(a)).unwrap_or(AgentId::ClaudeCode),
             codex_before_plan: HashMap::new(),
-            codex_next: ui.codex_next.clone().unwrap_or_else(|| ["workspace".into(), String::new(), String::new()]),
+            codex_next: {
+                let mut next = ui.codex_next.clone().unwrap_or_default();
+                if !ui.codex_mode_told && next[0] == "workspace" {
+                    next[0].clear();
+                }
+                next
+            },
             agy_next: match ui.agy_next.clone() {
                 Some(mut next) => {
                     if !ui.agy_mode_told && next[0] == "default" {
@@ -4947,6 +4962,7 @@ impl Workbench {
             },
             pi_next: ui.pi_next.clone(),
             agy_usage_at: None,
+            agy_windows_asked: HashSet::new(),
             detail: None,
             loading: None,
             loaded_as: None,
@@ -5790,6 +5806,7 @@ impl Workbench {
                         self.come_back = None;
                     }
                 }
+                self.agy_window(cx);
                 // A turn that began after the mode was changed in the
                 // terminal wrote the mode with its prompt.
                 if let Some((sid, _, then)) = &self.mode_seen {
@@ -6817,7 +6834,11 @@ impl Workbench {
         let label = |model: &str| options.model(model).map_or_else(|| model.to_string(), |m| m.label.clone());
         let lists = match pill {
             Pill::Mode => emaki_core::cli::mode_lists(r.agent, key),
-            Pill::Model => emaki_core::cli::model_lists(r.agent, &label(key), &options.effort_label(key, &self.current_effort())),
+            Pill::Model => {
+                let now = self.current_effort();
+                let takes = options.efforts_for(key).iter().any(|e| e.key == now);
+                emaki_core::cli::model_lists(r.agent, &label(key), &if takes { options.effort_label(key, &now) } else { String::new() })
+            }
             Pill::Effort => emaki_core::cli::model_lists(r.agent, &label(&self.current_model()), &options.effort_label(&self.current_model(), key)),
         };
         if let Some(pick) = lists {
@@ -8149,6 +8170,7 @@ impl Workbench {
             codex_next: Some(self.codex_next.clone()),
             agy_next: Some(self.agy_next.clone()),
             agy_mode_told: true,
+            codex_mode_told: true,
             agy_modes: self.hub.modes_left(),
             pi_next: self.pi_next.clone(),
             page: page.into(),
@@ -8373,6 +8395,7 @@ impl Workbench {
                 }
                 this.after_detail_loaded(cx);
                 this.agy_usage(cx);
+                this.agy_window(cx);
                 // The conversation may be the last to know of a stop the
                 // index has read already.
                 this.settle_stop(cx);
@@ -8974,6 +8997,39 @@ impl Workbench {
         .detach();
     }
 
+    /// The model a slug of the Antigravity CLI's names, whatever its level: its window is one.
+    fn agy_family(&self, slug: &str) -> String {
+        emaki_core::antigravity::family_of(&self.options(), slug).map_or_else(|| slug.to_string(), |(family, _)| family)
+    }
+
+    /// Ask the Antigravity CLI how large the window of the session showing is, once a model a launch and once its first turn is over (`Hub::peek_window`). Not while the person is at the CLI itself.
+    fn agy_window(&mut self, cx: &mut Context<Self>) {
+        let Some(s) = self.shown_session().filter(|s| s.agent == AgentId::Antigravity && s.context_tokens > 0) else { return };
+        let Some(model) = s.models.last().map(|m| self.agy_family(m)).filter(|m| !self.agy_windows_asked.contains(m)) else { return };
+        let sid = s.id.clone();
+        let idle = self.hub.terminal_for(&sid).is_some() && self.hub.peer_for(&sid).is_some_and(|p| p.status == "idle");
+        if !idle || self.cli_layout || self.term_open.is_some() || self.dialog_seen.is_some() || self.selected.as_ref().is_some_and(|k| self.outgoing.contains_key(k)) {
+            return;
+        }
+        self.agy_windows_asked.insert(model.clone());
+        let hub = self.hub.clone();
+        let task = cx.background_spawn(async move { hub.peek_window(&sid) });
+        cx.spawn(async move |this, cx| {
+            let size = task.await;
+            let _ = this.update(cx, |this, cx| match size {
+                Ok(Some(size)) => {
+                    if this.limits.context_windows.insert(model, size) != Some(size) {
+                        let _ = this.limits.save();
+                        cx.notify();
+                    }
+                }
+                Ok(None) => {}
+                Err(()) => drop(this.agy_windows_asked.remove(&model)),
+            });
+        })
+        .detach();
+    }
+
     /// What a new session of an agent driven over its wire starts in:
     /// its mode, model and effort, each empty for the agent's own.
     pub(crate) fn next_of(&self, agent: AgentId) -> &[String; 3] {
@@ -8983,6 +9039,16 @@ impl Workbench {
             AgentId::Antigravity => &self.agy_next,
             AgentId::Codex | AgentId::ClaudeCode => &self.codex_next,
         }
+    }
+
+    /// The mode a new session of `agent`'s starts in, by name: the one picked, else the one its own config says.
+    pub(crate) fn next_mode_of(&self, agent: AgentId) -> String {
+        let picked = &self.next_of(agent)[0];
+        if !picked.is_empty() || agent != AgentId::Codex {
+            return picked.clone();
+        }
+        let own = self.new_options(agent).default_mode;
+        if own.is_empty() { "workspace".into() } else { own }
     }
 
     /// Keep one of the three a new session of `agent`'s starts in.
@@ -9782,7 +9848,7 @@ impl Workbench {
                 let now = next_model(self, next_agent);
                 (options.models.iter().map(|m| PickRow::plain(m.key.clone(), plain_default(&m.label), m.detail.clone())).collect(), now)
             }
-            PickFor::CodexMode | PickFor::AgyMode => (options.modes.iter().map(|m| PickRow::tinted(m.key.clone(), m.label.clone(), m.detail.clone(), mode_color(&options, &m.key, theme))).collect(), self.next_of(next_agent)[0].clone()),
+            PickFor::CodexMode | PickFor::AgyMode => (options.modes.iter().map(|m| PickRow::tinted(m.key.clone(), m.label.clone(), m.detail.clone(), mode_color(&options, &m.key, theme))).collect(), self.next_mode_of(next_agent)),
             PickFor::Model => {
                 let now = options.model(&self.current_model()).map(|m| m.key.clone()).unwrap_or_default();
                 (options.models.iter().map(|m| PickRow::plain(m.key.clone(), plain_default(&m.label), m.detail.clone())).collect(), now)
@@ -10348,6 +10414,13 @@ impl Workbench {
         self.hub.refresh_registry();
         let peer = self.hub.peer_for(&sid).filter(|p| !p.status.is_empty());
         if peer.as_ref().is_some_and(|p| p.status == "waiting" && p.status_at >= typed) {
+            // A yes or no the command asks ("Switch model?") is a question
+            // like any other, and its card is the question's
+            // (`read_dialog`). A picker is the terminal's to draw.
+            let asked = self.hub.terminal_for(&sid).and_then(|p| driver::dialog_on_screen(&p.styled()));
+            if asked.is_some_and(|d| d.options.len() < 4 && d.options.first().is_some_and(|o| o.label.starts_with("Yes")) && d.options.iter().any(|o| o.label.starts_with("No"))) {
+                return;
+            }
             if let Some(cb) = self.come_back.as_mut() {
                 cb.picking = true;
             }
@@ -11347,7 +11420,7 @@ impl Workbench {
                             return m;
                         }
                         let picked = this.mode_seen.as_ref().filter(|(s, _, _)| *s == sid).and_then(|(_, m, _)| m.clone());
-                        let known = [picked.unwrap_or_default(), r.map(|r| r.state.mode.clone()).unwrap_or_default(), this.codex_before_plan.get(&sid).cloned().unwrap_or_default(), this.next_of(AgentId::Codex)[0].clone()];
+                        let known = [picked.unwrap_or_default(), r.map(|r| r.state.mode.clone()).unwrap_or_default(), this.codex_before_plan.get(&sid).cloned().unwrap_or_default(), this.next_mode_of(AgentId::Codex)];
                         known.into_iter().find(|m| !m.is_empty() && m != emaki_core::codex::PLAN).unwrap_or_else(|| "workspace".into())
                     });
                     // Another mode than the pill had: a change.
@@ -12893,7 +12966,7 @@ impl Workbench {
     fn current_mode(&self) -> String {
         if self.agent_now().wired() {
             if self.codex_unstarted() || self.coming_up() {
-                return self.next_of(self.agent_now())[0].clone();
+                return self.next_mode_of(self.agent_now());
             }
             if let Some(seen) = self.terminal_mode_seen() {
                 return seen.unwrap_or_default();
@@ -12904,7 +12977,7 @@ impl Workbench {
                 let left = self.selected_ref().and_then(|r| self.hub.modes_left().remove(&r.session_id));
                 return left.unwrap_or_else(|| "auto".into());
             }
-            return self.shown_session().map(|s| s.mode.clone()).filter(|m| !m.is_empty()).or_else(|| Some(self.next_of(self.agent_now())[0].clone()).filter(|m| self.unrecorded() && !m.is_empty())).unwrap_or_else(|| "default".into());
+            return self.shown_session().map(|s| s.mode.clone()).filter(|m| !m.is_empty()).or_else(|| Some(self.next_mode_of(self.agent_now())).filter(|m| self.unrecorded() && !m.is_empty())).unwrap_or_else(|| "default".into());
         }
         let r = self.selected_ref();
         let sid = r.map(|r| r.session_id.clone()).unwrap_or_default();
@@ -12935,7 +13008,14 @@ impl Workbench {
         if self.driven(&r.session_id) {
             return None;
         }
-        self.mode_seen.as_ref().filter(|(sid, _, _)| *sid == r.session_id).map(|(_, mode, _)| mode.clone())
+        let seen = self.mode_seen.as_ref().filter(|(sid, _, _)| *sid == r.session_id).map(|(_, mode, _)| mode.clone())?;
+        // Codex's screen says whether it is in plan mode and nothing of
+        // the rest, which it writes down as it goes into one.
+        let plan = |m: &str| m == emaki_core::codex::PLAN;
+        if r.agent == AgentId::Codex && seen.as_deref().is_some_and(|m| !plan(m)) && !r.state.mode.is_empty() && !plan(&r.state.mode) {
+            return Some(Some(r.state.mode.clone()));
+        }
+        Some(seen)
     }
 
     /// The model, as the driver reports it (a full id after its first
@@ -13035,63 +13115,24 @@ impl Workbench {
         cx.notify();
     }
 
-    /// `Context 37% (386k of 1M) · 5h 3% (4h26m) · 7d 6% (6d7h)`, as the
-    /// terminal's status line has it, above the composer. The context is
-    /// the transcript's; the windows are what the last driver turn saw,
-    /// which a terminal turn does not refresh, so the row says how old
-    /// they are.
-    /// The left of the row under the composer. Codex's rollout says all
-    /// of it: the window's size, and the account's windows, of whatever
-    /// lengths its plan has.
-    fn render_limits(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
-        let theme = cx.theme().clone();
+    /// What the row under the composer says of the session showing.
+    fn limits_shown(&self) -> Option<LimitsShown> {
         let s = self.shown_session()?;
-        let now = self.now;
-        let muted = theme.muted_foreground;
-        // The terminal's line, word for word: `Context 32% | 5h: 5% (4h45m)
-        // | 7d: 11% (6d2h)`, the same colors at the same thresholds as
-        // scripts/statusline.sh. No tooltip: the line is the whole story.
-        // It is in the mono face the person chose, as the terminal's, and
-        // the context's share under ten keeps a digit's room after it, so
-        // going from one session to another moves nothing after it (the
-        // limits are the account's, the same in every session).
-        let part = |label: String, pct: u64, color: Hsla, tail: String| {
-            let figure = if pct < 10 && tail.is_empty() { format!("{pct}%\u{a0}") } else { format!("{pct}%") };
-            h_flex()
-                .gap(px(4.))
-                .items_center()
-                .child(div().text_color(muted).child(label))
-                .child(div().font_weight(FontWeight::MEDIUM).text_color(color).whitespace_nowrap().child(figure))
-                .when(!tail.is_empty(), |d| d.child(div().text_color(muted).child(tail)))
-        };
-        let bar = || div().text_color(muted.opacity(0.6)).child("|");
-        // A figure and the bar before it are one piece. The toggles beside
-        // the row keep their room, so in a narrow column the last pieces
-        // wrap to a second line the row's height hides: they go whole,
-        // and nothing is cut through.
-        let piece = |first: bool, what: AnyElement| h_flex().h(NOTICE_H).gap(px(8.)).items_center().when(!first, |d| d.child(bar())).child(what);
-        let mut row = h_flex().min_w_0().h(NOTICE_H).flex_wrap().overflow_hidden().gap_x(px(8.)).items_center().font_family(theme.mono_font_family.clone());
         let model = s.models.last().map(String::as_str).unwrap_or("");
         let own = self.session_ctx.as_ref().filter(|(id, _)| *id == s.id).map(|(_, c)| c);
         let window = match s.agent {
             AgentId::ClaudeCode => self.limits.window_for(model, s.context_tokens, own),
             AgentId::Codex => s.context_window,
-            // What `usage_update` said of the window, kept by the model's
-            // slug and its family (`Limits::absorb_model_usage`).
-            AgentId::Antigravity => self.limits.context_windows.get(model).copied().unwrap_or(0),
+            // As the CLI's own account of it has it (`agy_window`).
+            AgentId::Antigravity => self.limits.context_windows.get(&self.agy_family(model)).copied().unwrap_or(0),
             // Pi lists what each model holds. No account's windows: what a
             // turn costs goes by whichever provider it runs on.
             AgentId::Pi(_) => self.hub.options_for(s.agent, &s.cwd).model(model).map(|m| m.window).unwrap_or(0),
         };
-        let ctx_pct = if s.context_tokens > 0 { (s.context_tokens * 100 / window.max(1)).min(999) } else { 0 };
-        let ctx_color = if ctx_pct >= 85 { theme.danger } else if ctx_pct >= 70 { theme.warning } else { theme.success };
+        let ctx_pct = emaki_core::limits::context_share(s.agent, s.context_tokens, window);
         // A Codex session that has not yet named its window says nothing
         // of its context rather than a share of a guess.
         let ctx_known = s.agent == AgentId::ClaudeCode || window > 0;
-        if ctx_known {
-            row = row.child(piece(true, part(t("Context").into(), ctx_pct, ctx_color, String::new()).into_any_element()));
-        }
-        let usage_color = |pct: u64| if pct >= 90 { theme.danger } else if pct >= 70 { theme.magenta } else { theme.blue };
         // A Codex session's model is the driver's word when it has one.
         let model = self.drivers.get(&s.id).map(|v| v.model.as_str()).filter(|m| !m.is_empty() && s.agent.wired()).unwrap_or(model);
         let windows_of = |b: &emaki_core::model::UsageBucket| b.windows.iter().map(|w| (format!("{}:", w.label()), Some(emaki_core::limits::Window { utilization: w.used, resets_at: w.resets_at }))).collect::<Vec<_>>();
@@ -13104,7 +13145,7 @@ impl Workbench {
         // "at capacity" before any number, since the numbers read fine
         // while the model would not answer; and a plan whose ordinary
         // usage Codex says is blocked says so after its numbers.
-        let (windows, mut heads): (Vec<(String, Option<emaki_core::limits::Window>)>, Vec<(usize, String, bool)>) = match s.agent {
+        let (windows, heads): (Vec<(String, Option<emaki_core::limits::Window>)>, Vec<(usize, String, bool)>) = match s.agent {
             AgentId::ClaudeCode => (vec![("5h:".into(), self.limits.five_hour), ("7d:".into(), self.limits.seven_day)], Vec::new()),
             AgentId::Codex => {
                 let buckets = &self.limits.codex_limits;
@@ -13146,6 +13187,51 @@ impl Workbench {
         if !ctx_known && windows.is_empty() && heads.is_empty() {
             return None;
         }
+        Some(LimitsShown { context: ctx_known.then_some(ctx_pct), windows, heads })
+    }
+
+    /// `Context 37% (386k of 1M) · 5h 3% (4h26m) · 7d 6% (6d7h)`, as the
+    /// terminal's status line has it, above the composer. The context is
+    /// the transcript's; the windows are what the last driver turn saw,
+    /// which a terminal turn does not refresh, so the row says how old
+    /// they are.
+    /// The left of the row under the composer. Codex's rollout says all
+    /// of it: the window's size, and the account's windows, of whatever
+    /// lengths its plan has.
+    fn render_limits(&self, cx: &mut Context<Self>) -> Option<impl IntoElement> {
+        let theme = cx.theme().clone();
+        let now = self.now;
+        let muted = theme.muted_foreground;
+        // The terminal's line, word for word: `Context 32% | 5h: 5% (4h45m)
+        // | 7d: 11% (6d2h)`, the same colors at the same thresholds as
+        // scripts/statusline.sh. No tooltip: the line is the whole story.
+        // It is in the mono face the person chose, as the terminal's, and
+        // the context's share under ten keeps a digit's room after it, so
+        // going from one session to another moves nothing after it (the
+        // limits are the account's, the same in every session).
+        let part = |label: String, pct: u64, color: Hsla, tail: String| {
+            let figure = if pct < 10 && tail.is_empty() { format!("{pct}%\u{a0}") } else { format!("{pct}%") };
+            h_flex()
+                .gap(px(4.))
+                .items_center()
+                .child(div().text_color(muted).child(label))
+                .child(div().font_weight(FontWeight::MEDIUM).text_color(color).whitespace_nowrap().child(figure))
+                .when(!tail.is_empty(), |d| d.child(div().text_color(muted).child(tail)))
+        };
+        let bar = || div().text_color(muted.opacity(0.6)).child("|");
+        // A figure and the bar before it are one piece. The toggles beside
+        // the row keep their room, so in a narrow column the last pieces
+        // wrap to a second line the row's height hides: they go whole,
+        // and nothing is cut through.
+        let piece = |first: bool, what: AnyElement| h_flex().h(NOTICE_H).gap(px(8.)).items_center().when(!first, |d| d.child(bar())).child(what);
+        let mut row = h_flex().min_w_0().h(NOTICE_H).flex_wrap().overflow_hidden().gap_x(px(8.)).items_center().font_family(theme.mono_font_family.clone());
+        let LimitsShown { context, windows, mut heads } = self.limits_shown()?;
+        let ctx_known = context.is_some();
+        if let Some(ctx_pct) = context {
+            let ctx_color = if ctx_pct >= 85 { theme.danger } else if ctx_pct >= 70 { theme.warning } else { theme.success };
+            row = row.child(piece(true, part(t("Context").into(), ctx_pct, ctx_color, String::new()).into_any_element()));
+        }
+        let usage_color = |pct: u64| if pct >= 90 { theme.danger } else if pct >= 70 { theme.magenta } else { theme.blue };
         let total = windows.len();
         heads.reverse();
         let head_at = |row: Div, at: usize, first: bool, heads: &mut Vec<(usize, String, bool)>| {
@@ -19394,7 +19480,9 @@ impl Workbench {
                     );
                     continue;
                 }
-                let tail = if kind == TaskKind::Monitors { sh.events.join("\n") } else { self.shell_tails.get(&sh.id).cloned().unwrap_or_default() };
+                // What an agent that keeps no file of it had of a
+                // command's output as it was left running.
+                let tail = if kind == TaskKind::Monitors || sh.output_path.is_empty() { sh.events.join("\n") } else { self.shell_tails.get(&sh.id).cloned().unwrap_or_default() };
                 list = list.child(
                     v_flex()
                         .w_full()
@@ -19409,7 +19497,10 @@ impl Workbench {
                                 .child(div().flex_shrink_0().text_size(px(11.5)).text_color(theme.muted_foreground).child(elapsed_since(&sh.started, self.now))),
                         )
                         .child(self.shell_box(format!("shell-cmd-{}", sh.id).into(), t("Command"), &sh.command, "", false, cx))
-                        .child(self.shell_box(format!("shell-out-{}", sh.id).into(), if kind == TaskKind::Monitors { t("Events") } else { t("Output") }, tail.trim_end(), if kind == TaskKind::Monitors { t("nothing reported yet") } else { t("nothing printed yet") }, true, cx)),
+                        // With no file of its output, that nothing was printed is not known.
+                        .when(kind == TaskKind::Monitors || !sh.output_path.is_empty() || !tail.trim().is_empty(), |d| {
+                            d.child(self.shell_box(format!("shell-out-{}", sh.id).into(), if kind == TaskKind::Monitors { t("Events") } else { t("Output") }, tail.trim_end(), if kind == TaskKind::Monitors { t("nothing reported yet") } else { t("nothing printed yet") }, true, cx))
+                        }),
                 );
             }
             let list = self.card_scroll(format!("card-{}", kind.word()), None, false, list);
@@ -20085,7 +20176,7 @@ impl Workbench {
         // screen it runs over: a long one stood half in the box that
         // is the command's and half under it.
         if !approval && !review {
-            title = d.body.join(" ");
+            title = driver::unwrapped(&d.body);
             before = Vec::new();
         }
         // A review that ends on an answer (2.1.345) asks nothing after

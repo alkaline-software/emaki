@@ -268,7 +268,7 @@ impl CodexAdapter {
                 c.subagent = sub.rounds;
             }
         }
-        s.shells = agents;
+        s.shells.extend(agents);
         s
     }
 }
@@ -324,6 +324,10 @@ static RE_WRAPPERS: LazyLock<Regex> = LazyLock::new(|| {
 /// A script's call of the shell tool, up to the end of its command, which
 /// the model writes as a JSON string.
 static RE_SCRIPT_WEB: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"tools\.web__run\(\s*\{.*?\b(q|ref_id)"?\s*:\s*("(?:[^"\\]|\\.)*")"#).unwrap());
+/// A command still running as the call that began it returned: the number Codex keeps it by.
+static RE_WENT_ON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""session_id"\s*:\s*(\d+)|Process running with session ID (\d+)"#).unwrap());
+static RE_WAITS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"tools\.write_stdin\(\s*\{[^}]*"?session_id"?\s*:\s*(\d+)"#).unwrap());
+static RE_SESSIONS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"<command_sessions>\s*running ([^<]*)</command_sessions>").unwrap());
 static RE_SCRIPT_CMD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"tools\.exec_command\(\s*\{\s*"?cmd"?\s*:\s*("(?:[^"\\]|\\.)*")"#).unwrap());
 
 static RE_HUNK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^@@ -(\d+)(?:,\d+)? \+(\d+)").unwrap());
@@ -935,6 +939,11 @@ struct Builder {
     /// A command the person ran in Codex's shell, said once: by its item
     /// (`true`) or by the row that tells the model of it.
     shell_once: Option<(bool, String)>,
+    /// The commands a call ran, by the call's id.
+    commands: HashMap<String, Vec<String>>,
+    /// Commands that went on past the call that began them, while the agent
+    /// does nothing but wait for them: background work once it does.
+    yielded: Vec<Shell>,
 }
 
 impl Builder {
@@ -1093,10 +1102,11 @@ impl Builder {
         self.round_base = self.total.clone();
     }
 
-    fn tool_item(&mut self, call: ToolCall) {
+    /// `left`: a command left running, whose own call may be rounds back.
+    fn tool_item(&mut self, call: ToolCall, left: bool) {
         // An item under the call that started it, never the call itself:
         // a subagent's item has its `spawn_agent` call's id.
-        if let Some((open, kind)) = self.open_call.as_ref().filter(|(open, _)| *open != call.id) {
+        if let Some((open, kind)) = self.open_call.as_ref().filter(|(open, _)| !left && *open != call.id) {
             if self.scripts.contains(open) || *kind == call.tool_kind || (*kind == ToolKind::Edit && call.tool_kind == ToolKind::Write) {
                 let inner = self.inner.entry(open.clone()).or_default();
                 if !inner.contains(&call.id) {
@@ -1111,7 +1121,8 @@ impl Builder {
         if call.name == "Bash" {
             let (scripts, inner) = (&self.scripts, &self.inner);
             let command = call.input.get("command").and_then(Value::as_str).unwrap_or("").trim().to_string();
-            let waited = self.rounds.last_mut().and_then(|r| {
+            let back = if left { self.rounds.len() } else { 1 };
+            let waited = self.rounds.iter_mut().rev().take(back).find_map(|r| {
                 r.items.iter_mut().filter_map(Item::as_tool_mut).find(|c| {
                     c.name == "Bash" && scripts.contains(&c.id) && !inner.contains_key(&c.id) && !command.is_empty() && c.input.get("command").and_then(Value::as_str).map(str::trim) == Some(command.as_str())
                 })
@@ -1194,6 +1205,26 @@ impl Builder {
         }
     }
 
+    /// Commands of call `id` that outlived it, by the numbers Codex gives them in what the call returned (`"session_id":52613`) or in its word to the model (`<command_sessions>running 52613</command_sessions>`).
+    fn went_on(&mut self, id: &str, numbers: Vec<String>, output: &str, ts: &str) {
+        let commands = self.commands.get(id).cloned().unwrap_or_default();
+        for (i, n) in numbers.into_iter().enumerate() {
+            if self.yielded.iter().chain(&self.s.shells).any(|sh| sh.id == n) {
+                continue;
+            }
+            let Some(command) = commands.get(i).or(commands.last()).cloned() else { continue };
+            let events = Some(output.trim().to_string()).filter(|o| !o.is_empty()).into_iter().collect();
+            self.yielded.push(Shell { id: n, command, events, started: ts.into(), ..Default::default() });
+        }
+    }
+
+    /// The agent did something else than wait for command `waits`.
+    fn moved_on(&mut self, waits: &str) {
+        let (wait, on) = std::mem::take(&mut self.yielded).into_iter().partition(|sh| sh.id == waits);
+        self.yielded = wait;
+        self.s.shells.extend::<Vec<Shell>>(on);
+    }
+
     fn event(&mut self, payload: &Value, ts: &str) {
         match str_of(payload, "type") {
             "task_started" => {
@@ -1203,6 +1234,7 @@ impl Builder {
             }
             "task_complete" => {
                 self.s.turn_open = Some(false);
+                self.moved_on("");
                 // A turn that failed ends like any other, with the error
                 // in place of an answer.
                 if let Some(message) = payload.get("error").map(|e| str_of(e, "message")).filter(|m| !m.is_empty()) {
@@ -1212,6 +1244,7 @@ impl Builder {
             // The stop as an event of its own, with why: "interrupted".
             "turn_aborted" => {
                 self.s.turn_open = Some(false);
+                self.moved_on("");
                 // The person's own command, stopped: its call says so.
                 let shell = self.rounds.last_mut().filter(|r| r.source == Source::Shell).and_then(|r| r.items.iter_mut().find_map(Item::as_tool_mut));
                 if let Some(call) = shell {
@@ -1278,9 +1311,9 @@ impl Builder {
                         };
                     }
                 }
-                // The last request's input, cached part included, is what
-                // the context holds.
-                let context = info.get("last_token_usage").map(|u| u64_of(u, "input_tokens")).unwrap_or(0);
+                // The last request's input, cached part included, and what
+                // was answered are what the context holds.
+                let context = info.get("last_token_usage").map(|u| u64_of(u, "total_tokens").max(u64_of(u, "input_tokens"))).unwrap_or(0);
                 if context > 0 {
                     self.s.context_tokens = context;
                 }
@@ -1377,7 +1410,19 @@ impl Builder {
             }
             "plan" => self.plan(id, str_of(item, "text"), ts),
             "commandexecution" if fstr(item, "source") == "user_shell" => self.person_shell(command_call(item, ts, &cwd), ts, true, fresh),
-            "commandexecution" => self.tool_item(command_call(item, ts, &cwd)),
+            "commandexecution" => {
+                // Written as the command ends, long after its turn for one
+                // left running.
+                let n = str_of(item, "process_id");
+                self.yielded.retain(|sh| n.is_empty() || sh.id != n);
+                let known = self.s.shells.iter_mut().find(|sh| !n.is_empty() && sh.id == n);
+                let left = known.is_some();
+                if let Some(sh) = known {
+                    sh.ended = ts.into();
+                    sh.status = str_of(item, "status").into();
+                }
+                self.tool_item(command_call(item, ts, &cwd), left)
+            }
             "filechange" => {
                 let status = item_status(fstr(item, "status"));
                 for mut call in change_calls(id, ts, &cwd, changes_of(item)) {
@@ -1385,7 +1430,7 @@ impl Builder {
                     call.stdout = str_of(item, "stdout").into();
                     call.stderr = str_of(item, "stderr").into();
                     call.result_text = if status == CallStatus::Error && !call.stderr.trim().is_empty() { call.stderr.clone() } else { call.stdout.clone() };
-                    self.tool_item(call);
+                    self.tool_item(call, false);
                 }
             }
             "contextcompaction" => self.compacted(ts),
@@ -1410,7 +1455,7 @@ impl Builder {
                     input.insert("description".into(), name.clone().into());
                     input.insert("thread_id".into(), str_of(item, "agent_thread_id").into());
                     let call = ToolCall { ts: ts.into(), id: id.into(), name: "Agent".into(), tool_kind: ToolKind::Task, subject: one_line(&name, 110), agent_name: name, input, status: CallStatus::Ok, ..Default::default() };
-                    self.tool_item(call);
+                    self.tool_item(call, false);
                 }
             }
             // Waiting on a subagent says nothing its card does not.
@@ -1421,7 +1466,7 @@ impl Builder {
             }
             other => {
                 if let Some(call) = other_call(other, item, ts, &cwd) {
-                    self.tool_item(call);
+                    self.tool_item(call, false);
                 }
             }
         }
@@ -1471,10 +1516,17 @@ impl Builder {
                         if text.is_empty() || self.already_said(&text) {
                             return;
                         }
+                        self.moved_on("");
                         self.push(Item::Text { uuid: str_of(payload, "id").into(), ts: ts.into(), md: text });
                     }
                     // What Codex itself tells the model is nothing done.
-                    _ => self.fresh = fresh,
+                    _ => {
+                        self.fresh = fresh;
+                        if let Some(c) = RE_SESSIONS.captures(&content_text(payload.get("content")).0) {
+                            let (last, _) = self.open_call.clone().unwrap_or((String::new(), ToolKind::Bash));
+                            self.went_on(&last, c[1].split(|c: char| !c.is_ascii_digit()).filter(|n| !n.is_empty()).map(String::from).collect(), "", ts);
+                        }
+                    }
                 }
             }
             "reasoning" => {
@@ -1503,6 +1555,14 @@ impl Builder {
                     let args = payload.get("arguments").or(payload.get("input"));
                     (name.to_string(), parse_arguments(args))
                 };
+                let script = payload.get("input").and_then(Value::as_str).unwrap_or("");
+                let commands: Vec<String> = match input.get("cmd").and_then(Value::as_str) {
+                    Some(cmd) => vec![cmd.into()],
+                    None => RE_SCRIPT_CMD.captures_iter(script).filter_map(|c| serde_json::from_str(&c[1]).ok()).collect(),
+                };
+                self.commands.insert(id.into(), commands);
+                let waits = if name == "write_stdin" { input.get("session_id").map(|n| n.to_string()) } else { RE_WAITS.captures(script).map(|c| c[1].to_string()) };
+                self.moved_on(waits.as_deref().unwrap_or(""));
                 // A question put in the conversation, for the next message
                 // to answer (0.180): the item under the same id has it in
                 // words, and the call is nothing more.
@@ -1550,6 +1610,10 @@ impl Builder {
                     return;
                 }
                 let output = strip_ansi(&output_text(payload.get("output")));
+                let on: Vec<String> = RE_WENT_ON.captures_iter(&output).filter_map(|c| c.get(1).or(c.get(2))).map(|n| n.as_str().to_string()).collect();
+                if !on.is_empty() {
+                    self.went_on(id, on, &unwrap_output(&script_output(&output)).0, ts);
+                }
                 // A patch is a call a file, all under the one id.
                 let part = format!("{id}:");
                 for call in self.rounds.iter_mut().rev().flat_map(|r| r.items.iter_mut()).filter_map(Item::as_tool_mut).filter(|c| c.id == id || c.id.starts_with(&part)) {
@@ -1664,6 +1728,8 @@ pub fn build_codex(rows: &[Value], cwd_hint: &str) -> Session {
         open_call: None,
         fresh: false,
         shell_once: None,
+        commands: HashMap::new(),
+        yielded: Vec::new(),
         scripts: HashSet::new(),
         inner: HashMap::new(),
     };

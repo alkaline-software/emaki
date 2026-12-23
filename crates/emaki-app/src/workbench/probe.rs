@@ -44,7 +44,19 @@ impl Workbench {
                         None => match step.strip_prefix("dump:") {
                             // The conversation showing, whole.
                             Some(path) => drop(std::fs::write(path, this.shown_session().and_then(|s| serde_json::to_string(s).ok()).unwrap_or_default())),
-                            None => this.probe_go(&step, cx),
+                            None => match step.strip_prefix("screen:") {
+                                // Its CLI's screen, with its colors, for `emaki-core screen`.
+                                Some(path) => drop(std::fs::write(path, this.selected_ref().and_then(|r| this.hub.terminal_for(&r.session_id)).map(|p| p.styled()).unwrap_or_default())),
+                                None => match step.strip_prefix("keys:") {
+                                    // Keys into its CLI, `\\r` and `\\e` for Return and Escape.
+                                    Some(keys) => {
+                                        if let Some(p) = this.selected_ref().and_then(|r| this.hub.terminal_for(&r.session_id)) {
+                                            p.write(keys.replace("\\r", "\r").replace("\\e", "\x1b").as_bytes());
+                                        }
+                                    }
+                                    None => this.probe_go(&step, cx),
+                                },
+                            },
                         },
                     }
                     cx.notify();
@@ -127,6 +139,15 @@ impl Workbench {
             "running": running.iter().map(|s| cut(if s.description.is_empty() { &s.command } else { &s.description }, 40)).collect::<Vec<_>>(),
             "pages": session.map(|s| s.artifacts.iter().map(|a| a.title.clone()).collect::<Vec<_>>()),
             "note": self.note_said(sid),
+            "limits": self.limits_shown().map(|l| {
+                let now = now_secs();
+                let window = |(name, w): &(String, Option<emaki_core::limits::Window>)| match w.map(|w| w.at(now)) {
+                    Some(w) => format!("{name} {}% ({})", (w.utilization * 100.0).round(), emaki_core::limits::until(w.resets_at, now)),
+                    None => format!("{name} --"),
+                };
+                l.context.map(|c| format!("Context {c}%")).into_iter().chain(l.windows.iter().map(window)).chain(l.heads.iter().map(|h| h.1.clone())).collect::<Vec<_>>().join(" | ")
+            }),
+            "toggles": session.map(|s| self.toggles_said(r, s)),
         })
     }
 }

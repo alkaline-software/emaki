@@ -148,7 +148,7 @@ pub fn mode_words(key: &str) -> (String, &'static str) {
         "dontAsk" => ("Don't ask", "Anything not already allowed is denied without asking."),
         // Codex's modes have other names, so a line in a conversation of
         // its can be worded without asking whose it is.
-        "read-only" | "workspace" | "danger-full-access" => return crate::codex::mode_words(key),
+        "read-only" | "workspace" | crate::codex::ASK | "danger-full-access" => return crate::codex::mode_words(key),
         _ => return (humanize(key), ""),
     };
     (label.into(), detail)
@@ -1295,6 +1295,21 @@ fn lit_text(line: &str) -> String {
     }
     if lit {
         out.push_str(rest);
+    }
+    out
+}
+
+/// Lines of a screen as the text they were before it wrapped them: a line is ended where the next one's first word had room on it, and else goes on.
+pub fn unwrapped(lines: &[String]) -> String {
+    let wide = |s: &str| s.chars().count();
+    let room = lines.iter().map(|l| wide(l)).max().unwrap_or(0);
+    let mut out = String::new();
+    for (i, l) in lines.iter().enumerate() {
+        if i > 0 {
+            let word = l.split_whitespace().next().unwrap_or("");
+            out.push(if wide(&lines[i - 1]) + 1 + wide(word) <= room { '\n' } else { ' ' });
+        }
+        out.push_str(l);
     }
     out
 }
@@ -2695,5 +2710,15 @@ mod tests {
         assert_eq!(version_cmp("2.2", "2.1.283"), Greater);
         assert_eq!(version_cmp("1.9.9", "2.1.283"), Less);
         assert_eq!(version_cmp("", "2.1.283"), Less);
+    }
+}
+
+#[cfg(test)]
+mod unwrapped_tests {
+    #[test]
+    fn a_questions_paragraphs_stand_apart() {
+        let lines = ["Switch model?", "Your next response will be slower and use more tokens", "This conversation is cached for the current model. Switching to Haiku 5.5 means the full", "history gets re-read."].map(String::from);
+        assert_eq!(super::unwrapped(&lines), "Switch model?\nYour next response will be slower and use more tokens\nThis conversation is cached for the current model. Switching to Haiku 5.5 means the full history gets re-read.");
+        assert_eq!(super::unwrapped(&["Which one?".to_string()]), "Which one?");
     }
 }

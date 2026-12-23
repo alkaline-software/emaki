@@ -51,6 +51,10 @@ pub struct UiState {
     /// session starts in: its mode, model and effort.
     pub new_agent: Option<String>,
     pub codex_next: Option<[String; 3]>,
+    /// The mode in `codex_next` was picked. Before 0.8.3 `workspace` was kept
+    /// for Codex as it is set up too: kept from then, it is read as none.
+    #[serde(default)]
+    pub codex_mode_told: bool,
     /// And what a new Antigravity CLI session starts in.
     #[serde(default)]
     pub agy_next: Option<[String; 3]>,

@@ -4162,6 +4162,7 @@ dependencies = [
  "typst-svg",
  "typst-syntax",
  "unicode-normalization",
+ "unicode-width 0.2.2",
  "ureq 2.12.1",
  "velopack",
  "vt100",

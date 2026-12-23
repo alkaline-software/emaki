@@ -132,10 +132,13 @@ fn help_says(what: impl Fn(&str) -> bool) -> bool {
     help.as_ref().is_some_and(|(_, _, said)| what(said))
 }
 
-/// The flags that begin a session in a mode. `workspace` is Codex as it is set up, which its own settings say, so none; plan is a command of its own (`cli::first_steps`).
+/// The flags that begin a session in a mode. None picked is Codex as it is set up (`own_mode`), so none; plan is a command of its own (`cli::first_steps`).
 pub fn mode_flags(mode: &str) -> Vec<String> {
     let flags: &[&str] = match mode {
-        "" | "workspace" | PLAN => &[],
+        "" | PLAN => &[],
+        // Said outright, whatever the person's config has.
+        "workspace" if takes("--approve-for-me") => &["--approve-for-me"],
+        "workspace" => &["--sandbox", "workspace-write", "--ask-for-approval", "on-request"],
         // Its own list keeps who is asked as the person's default for
         // every session, so a new one is told on its command line, which
         // warns of that (`own_warning`).
@@ -152,8 +155,8 @@ pub fn mode_flags(mode: &str) -> Vec<String> {
 pub fn mode_words(key: &str) -> (String, &'static str) {
     match key {
         "read-only" => ("Read Only".into(), "Reads files and answers; changes nothing"),
-        "workspace" => ("Default".into(), "Reads and edits in this folder and runs commands in its sandbox; asks for anything beyond"),
-        ASK => ("Ask for Approval".into(), "As the default, and asks you before the network or an edit outside the folder"),
+        "workspace" => ("Approve for Me".into(), "Reads and edits in this folder and runs commands in its sandbox; asks you only for what looks unsafe"),
+        ASK => ("Ask for Approval".into(), "Reads and edits in this folder; asks you before the network or an edit outside it"),
         "danger-full-access" => ("Full Access".into(), "Edits anywhere and runs any command with the network, without asking"),
         PLAN => ("Plan".into(), "Looks into the work and writes a plan; changes nothing until you say go"),
         _ => (humanize(key), ""),
@@ -180,6 +183,14 @@ fn profile_of_sandbox(kind: &str) -> &'static str {
     }
 }
 
+/// The mode a session starts in where none is picked, by the person's own config as `config/read` gives it: one it sets nothing of is Codex's own, the workspace with Codex looking at what the sandbox stops.
+fn own_mode(config: &Value, asks: bool) -> String {
+    let named = str_of(config, "default_permissions").trim_start_matches(':');
+    let mode = if named.is_empty() { profile_of_sandbox(str_of(config, "sandbox_mode")) } else { named };
+    let asked = str_of(config, "approvals_reviewer") == "user" && matches!(str_of(config, "approval_policy"), "" | "on-request");
+    if asks && asked && mode == "workspace" { ASK.into() } else { mode.into() }
+}
+
 /// What a session can be set to, from the three lists Codex hands out.
 pub fn options_from(models: &Value, profiles: &Value, collab: &Value, asks: bool) -> Options {
     let mut out = Options::default();
@@ -204,6 +215,9 @@ pub fn options_from(models: &Value, profiles: &Value, collab: &Value, asks: bool
             let (label, line) = mode_words(ASK);
             out.modes.insert(at + 1, Choice { key: ASK.into(), label, detail: line.into(), ..Default::default() });
         }
+    } else if let Some(w) = out.modes.iter_mut().find(|m| m.key == "workspace") {
+        // One before that looks at nothing for the person.
+        w.label = "Default".into();
     }
     for m in arr_of(collab, "data") {
         if str_of(m, "mode") == PLAN {
@@ -223,7 +237,7 @@ pub fn options_from(models: &Value, profiles: &Value, collab: &Value, asks: bool
             .iter()
             .map(|e| {
                 let key = str_of(e, "reasoningEffort").to_string();
-                Choice { label: humanize(&key), detail: str_of(e, "description").into(), color: effort_color(&key), key, ..Default::default() }
+                Choice { label: crate::driver::effort_words(&key).0, detail: str_of(e, "description").into(), color: effort_color(&key), key, ..Default::default() }
             })
             .collect();
         let key = str_of(m, "id").to_string();
@@ -878,6 +892,7 @@ impl CodexDriver {
         let config = ask("config/read", json!({"includeLayers": false}));
         let mut g = crate::held(&self.inner);
         g.caps.options = options_from(&models, &profiles, &collab, asks);
+        g.caps.options.default_mode = own_mode(config.get("config").unwrap_or(&Value::Null), asks);
         let theirs = config.get("config").map(|c| str_of(c, "model")).unwrap_or("");
         let list = &mut g.caps.options.models;
         if let Some(at) = list.iter().position(|m| m.key == theirs || m.resolved == theirs) {
@@ -1842,7 +1857,15 @@ mod tests {
         let profiles = json!({"data": [{"id": ":read-only", "description": null, "allowed": true}, {"id": ":workspace", "description": null, "allowed": true}, {"id": ":danger-full-access", "description": null, "allowed": false}, {"id": "mine", "description": "My own", "allowed": true}]});
         let collab = json!({"data": [{"name": "Plan", "mode": "plan"}, {"name": "Default", "mode": "default"}]});
         let o = options_from(&models, &profiles, &collab, false);
-        let asks: Vec<String> = options_from(&models, &profiles, &collab, true).modes.into_iter().map(|m| m.key).collect();
+        let new = options_from(&models, &profiles, &collab, true);
+        assert_eq!(new.mode("workspace").unwrap().label, "Approve for Me");
+        assert_eq!(crate::driver::mode_words(ASK).0, new.mode(ASK).unwrap().label);
+        let asks: Vec<String> = new.modes.into_iter().map(|m| m.key).collect();
+        let own = |config: Value| own_mode(&config, true);
+        assert_eq!(own(json!({"approvals_reviewer": null, "sandbox_mode": null})), "workspace");
+        assert_eq!(own(json!({"approvals_reviewer": "user"})), ASK);
+        assert_eq!(own(json!({"sandbox_mode": "read-only", "approvals_reviewer": "user"})), "read-only");
+        assert_eq!(own(json!({"default_permissions": ":danger-full-access"})), "danger-full-access");
         assert_eq!(asks, ["read-only", "workspace", "ask", "mine", "plan"]);
         let keys: Vec<&str> = o.modes.iter().map(|m| m.key.as_str()).collect();
         assert_eq!(keys, ["read-only", "workspace", "mine", "plan"]);

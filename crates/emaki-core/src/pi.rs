@@ -23,7 +23,7 @@ use serde_json::Value;
 use crate::driver::{child_env, effort_color, CommandInfo, DriverError};
 use crate::harness::Harness;
 use crate::json::*;
-use crate::options::{humanize, Catalog, Choice, ModelChoice, Options};
+use crate::options::{Catalog, Choice, ModelChoice, Options};
 
 /// The Pi release its screen was last read off.
 pub const TESTED_PI_VERSION: &str = "1.11.0";
@@ -130,7 +130,7 @@ fn levels_of(model: &Value) -> Vec<Choice> {
             None => !matches!(*l, "xhigh" | "max"),
         })
         .collect();
-    kept.iter().map(|l| Choice { key: l.to_string(), label: humanize(l), color: effort_color(l), ..Default::default() }).collect()
+    kept.iter().map(|l| Choice { key: l.to_string(), label: crate::driver::effort_words(l).0, color: effort_color(l), ..Default::default() }).collect()
 }
 
 /// The pickers' lists, the model a new session starts on first. Pi asks

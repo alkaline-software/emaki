@@ -994,6 +994,16 @@ fn builder_records_context_and_effort() {
     assert_eq!(s.effort, "max");
 }
 
+/// "No response requested." is Claude Code's own row after a background task's notice, which its screen leaves out.
+#[test]
+fn a_turn_that_wanted_no_answer_says_nothing() {
+    let mut own = assistant(vec![json!({"type": "text", "text": "No response requested."})], "end_turn", "2026-01-01T10:00:03Z");
+    own["message"]["model"] = json!("<synthetic>");
+    let rows = vec![user("go", "2026-01-01T10:00:00Z"), assistant(vec![json!({"type": "text", "text": "Done."})], "end_turn", "2026-01-01T10:00:02Z"), own];
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    assert!(matches!(s.rounds[0].items.as_slice(), [Item::Text { md, .. }] if md == "Done."));
+}
+
 /// A message sent mid-turn shows the moment it is queued, and moves to
 /// where it was taken up once the row that records it is written.
 #[test]
@@ -1614,6 +1624,39 @@ fn codex_settings_are_read_and_their_changes_said() {
     ] {
         assert_eq!(build_codex(&[ctx("00", extra)], "").mode, key);
     }
+}
+
+/// A command Codex leaves running outlives its call and its turn: background work from the moment the agent goes on without it, until its item says it ended, under the call that began it.
+#[test]
+fn a_command_codex_leaves_running_is_background_work() {
+    let out = |ts: &str, id: &str, said: Value| cx::resp(ts, json!({"type": "custom_tool_call_output", "call_id": id, "output": [{"type": "input_text", "text": "Script completed\nWall time 1.0 seconds\nOutput:\n"}, {"type": "input_text", "text": said.to_string()}]}));
+    let mut rows = vec![cx::started("00")];
+    rows.extend(cx::prompt("01", "serve it"));
+    rows.push(cx::script("02", "call_1", "const r = await tools.exec_command({cmd:\"npm run dev\",yield_time_ms:1000});\ntext(JSON.stringify(r));\n"));
+    rows.push(out("03", "call_1", json!({"chunk_id": "a", "wall_time_seconds": 1.0, "session_id": 52613, "output": "listening on 5173"})));
+    rows.push(cx::resp("03", json!({"type": "message", "role": "developer", "content": [{"type": "input_text", "text": "<command_sessions>running 52613</command_sessions>"}]})));
+    let open = |rows: &[Value]| build_codex(rows, "").shells.into_iter().filter(|s| s.ended.is_empty()).collect::<Vec<_>>();
+    assert!(open(&rows).is_empty(), "the agent may be waiting for it");
+    let mut waits = rows.clone();
+    waits.push(cx::script("04", "call_2", "const r = await tools.write_stdin({session_id:52613,yield_time_ms:20000});\ntext(JSON.stringify(r));\n"));
+    assert!(open(&waits).is_empty(), "it is");
+
+    rows.extend(cx::says("04", "It is up.", "final_answer"));
+    rows.push(cx::complete("05"));
+    let left = open(&rows);
+    assert_eq!(left.iter().map(|s| (s.id.as_str(), s.command.as_str(), s.events.clone())).collect::<Vec<_>>(), [("52613", "npm run dev", vec!["listening on 5173".to_string()])]);
+    assert_eq!(emaki_core::adapters::turn_state_from_session(&build_codex(&rows, "")).background.len(), 1);
+
+    let ends = cx::ev("13", json!({"type": "item_completed", "item": {"type": "CommandExecution", "id": "exec-1", "process_id": "52613", "command": ["/bin/zsh", "-lc", "npm run dev"], "source": "unified_exec_startup", "status": "completed", "aggregated_output": "bye", "exit_code": 0}}));
+    let at_once = build_codex(&[rows.clone(), vec![ends]].concat(), "");
+    assert!(matches!(at_once.rounds[0].items.as_slice(), [Item::Tool(c), Item::Text { .. }] if c.stdout == "bye"), "where it began, and not after the answer");
+    rows.push(cx::started("10"));
+    rows.extend(cx::prompt("11", "thanks"));
+    rows.extend(cx::says("12", "Any time.", "final_answer"));
+    rows.push(cx::ev("13", json!({"type": "item_completed", "item": {"type": "CommandExecution", "id": "exec-1", "process_id": "52613", "command": ["/bin/zsh", "-lc", "npm run dev"], "source": "unified_exec_startup", "status": "failed", "aggregated_output": "bye", "exit_code": 143}})));
+    let s = build_codex(&rows, "");
+    assert!(s.shells.iter().all(|s| s.status == "failed" && !s.ended.is_empty()));
+    assert_eq!(s.rounds.iter().map(|r| r.tool_count()).collect::<Vec<_>>(), [1, 0], "its end is under its own call");
 }
 
 /// A turn that failed ends on the error, in the notice Claude Code's

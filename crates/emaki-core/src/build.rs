@@ -1852,7 +1852,10 @@ fn handle_assistant(b: &mut RoundBuilder, row: &Value, ts: &str, session: &mut S
         match block_type(&block) {
             "text" => {
                 let text = str_of(&block, "text").trim();
-                if !text.is_empty() {
+                // Claude Code's own word that a turn wanted no answer (a
+                // background task's notice), which its screen leaves out.
+                let unsaid = model == "<synthetic>" && text == "No response requested.";
+                if !text.is_empty() && !unsaid {
                     b.add(Item::Text { uuid: uuid.into(), ts: ts.into(), md: text.into() });
                 }
             }

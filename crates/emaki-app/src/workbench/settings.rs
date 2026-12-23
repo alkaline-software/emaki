@@ -1821,7 +1821,7 @@ impl Workbench {
             let next = self.next_of(agent).clone();
             let model = if next[1].is_empty() { options.models.first().map(|m| m.key.clone()).unwrap_or_default() } else { next[1].clone() };
             (
-                self.pick_field(picks[0], ids[0], "icons/shield.svg", PillText { tail: "", ..mode_pill(&options, &next[0], &theme) }, cx),
+                self.pick_field(picks[0], ids[0], "icons/shield.svg", PillText { tail: "", ..mode_pill(&options, &self.next_mode_of(agent), &theme) }, cx),
                 self.pick_field(picks[1], ids[1], "icons/box.svg", PillText::plain(model_name(&options, &model)), cx),
                 self.pick_field(picks[2], ids[2], "icons/gauge.svg", PillText { tail: "", ..effort_pill(&options, &model, &next[2], &theme) }, cx),
             )

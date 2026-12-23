@@ -20,6 +20,8 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::time::SystemTime;
 
+use unicode_width::UnicodeWidthStr;
+
 use crate::driver::{self, is_rule, sgr_spans, strip_sgr, Dialog, DialogOption, Held, Working};
 use crate::model::AgentId;
 use crate::options::Choice;
@@ -323,10 +325,34 @@ pub fn mode_lists(agent: AgentId, mode: &str) -> Option<ListPick> {
 }
 
 /// The same for a model and an effort, both in Codex's `/model`: the
-/// model (the one it is on, for none), then its level.
+/// model (the one it is on, for none), then its level (the model's own,
+/// for none: one the model does not take is in none of its lists).
 pub fn model_lists(agent: AgentId, model: &str, effort: &str) -> Option<ListPick> {
     let model = if model.is_empty() { "(current)" } else { model };
-    (agent == AgentId::Codex).then(|| ListPick { command: "/model", steps: vec![vec![model.to_string()], vec![effort.to_string(), MORE.into(), "(default)".into()]] })
+    let level = if effort.is_empty() { vec!["(default)".into()] } else { vec![effort.to_string(), MORE.into(), "(default)".into()] };
+    (agent == AgentId::Codex).then(|| ListPick { command: "/model", steps: vec![vec![model.to_string()], level] })
+}
+
+/// The size of the context's window, where the CLI's own account of it is on the screen (the Antigravity CLI's `/context`: "18.8k/512.0k tokens (3.7%)").
+pub fn window_on_screen(agent: AgentId, text: &str) -> Option<u64> {
+    if agent != AgentId::Antigravity || !text.contains("Context Usage") {
+        return None;
+    }
+    text.lines().map(strip_sgr).find_map(|l| {
+        let (_, of) = l.split_once(" tokens (")?.0.rsplit_once('/')?;
+        let unit = match of.chars().last()?.to_ascii_lowercase() {
+            'k' => 1e3,
+            'm' => 1e6,
+            _ => 1.0,
+        };
+        let n: f64 = of.trim_end_matches(|c: char| c.is_ascii_alphabetic()).parse().ok()?;
+        Some((n * unit).round() as u64).filter(|n| *n > 0)
+    })
+}
+
+/// How many times the screen says a command was refused because the CLI was still starting (Codex 0.180: "Model selection is disabled until startup completes.").
+pub fn refused_as_it_starts(agent: AgentId, text: &str) -> usize {
+    if agent == AgentId::Codex { text.matches("until startup completes").count() + text.matches("Session is still starting").count() } else { 0 }
 }
 
 /// The row of a list that opens another with more of the same.
@@ -338,7 +364,7 @@ pub const MORE: &str = "More reasoning";
 pub fn listed(d: &Dialog, want: &[String]) -> Option<usize> {
     let bare = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
     let label = |s: &str| bare(s.split(" (").next().unwrap_or(s));
-    let said = |w: &str| if w == "xhigh" { "extrahigh".to_string() } else { bare(w) };
+    let said = |w: &str| Some(bare(w)).filter(|w| w != "xhigh").unwrap_or_else(|| "extrahigh".into());
     want.iter().find_map(|w| {
         if w.starts_with('(') {
             return d.options.iter().position(|o| o.label.contains(w.as_str()));
@@ -446,8 +472,8 @@ pub fn stopped_on_screen(agent: AgentId, text: &str) -> bool {
 pub fn dialog_on_screen(agent: AgentId, text: &str) -> Option<Dialog> {
     match agent {
         AgentId::ClaudeCode => driver::dialog_on_screen(text),
-        AgentId::Antigravity => numbered_dialog(text, '>'),
-        AgentId::Codex => numbered_dialog(text, '›'),
+        AgentId::Antigravity => agy_trust(text).or_else(|| numbered_dialog(text, '>')),
+        AgentId::Codex => codex_box(text).map_or_else(|| numbered_dialog(text, '›'), |asked| numbered_dialog(&asked, '›')),
         AgentId::Pi(_) => pi_dialog(text),
     }
 }
@@ -485,11 +511,8 @@ pub fn held_on_screen(agent: AgentId, text: &str) -> Held {
         AgentId::Pi(_) if dialog_on_screen(agent, text).is_some() => Held::Asked,
         AgentId::Pi(_) => if pi_panel(text) { Held::Covered(String::new()) } else { Held::Other },
         _ => {
-            if dialog_on_screen(agent, text).is_some() && !trust_on_screen(agent, text) {
+            if dialog_on_screen(agent, text).is_some() {
                 return Held::Asked;
-            }
-            if trust_on_screen(agent, text) {
-                return Held::Other;
             }
             // Codex 0.180 on a session open somewhere else: Esc there
             // leaves the session for its list of them all.
@@ -791,6 +814,56 @@ fn spinner_line(text: &str) -> Option<Working> {
     })
 }
 
+/// The Antigravity CLI's question about a folder new to it (1.6.3), its two answers in a list with no numbers: taken by the arrows and Return.
+fn agy_trust(text: &str) -> Option<Dialog> {
+    let plain: Vec<String> = text.lines().map(strip_sgr).collect();
+    let bare = |l: &str| l.trim().trim_start_matches('>').trim().to_string();
+    let first = plain.iter().position(|l| bare(l) == "Yes, I trust this folder")?;
+    let asked = plain[..first].iter().rposition(|l| l.trim().ends_with('?'))?;
+    let options: Vec<DialogOption> = plain[first..].iter().take_while(|l| !l.trim().is_empty()).zip(1..).map(|(l, n)| DialogOption { n, label: bare(l), detail: String::new(), checked: None, cursor: l.trim_start().starts_with('>') }).collect();
+    let body = plain[asked..first].iter().map(|l| l.trim().to_string()).filter(|l| !l.is_empty()).collect();
+    (options.len() >= 2).then(|| Dialog { body, options, confirm: true, ..Default::default() })
+}
+
+/// A question of Codex's drawn in a box over the conversation, its input left standing under it ("Enable full access?", 0.180): the box alone, as a screen of its own. What it does not cover of the conversation stands on its left and right on the same rows. The row the pointer is on is lit from edge to edge of the box, and its title is bold.
+fn codex_box(text: &str) -> Option<String> {
+    if !text.contains("\x1b[7m›") {
+        return None;
+    }
+    let styled: Vec<&str> = text.lines().collect();
+    let plain: Vec<String> = styled.iter().map(|l| strip_sgr(l)).collect();
+    let mut rules = (0..plain.len()).rev().filter(|i| is_rule(&plain[*i]));
+    let (close, open) = (rules.next()?, rules.next()?);
+    plain[open + 1..close].iter().find(|l| !l.trim().is_empty()).filter(|l| l.starts_with(['›', '!']))?;
+    // The row lit, by its text up to the light and the text in it.
+    let (at, before, lit) = (0..open).rev().find_map(|i| {
+        let from = styled[i].find("\x1b[7m›")?;
+        let mut end = from;
+        while let Some(e) = styled[i][end..].find("\x1b[0m") {
+            end += e + 4;
+            if !styled[i][end..].starts_with("\x1b[1m\x1b[7m") && !styled[i][end..].starts_with("\x1b[7m") {
+                break;
+            }
+        }
+        let end = if end == from { styled[i].len() } else { end };
+        Some((i, strip_sgr(&styled[i][..from]), strip_sgr(&styled[i][from..end])))
+    })?;
+    let (left, wide) = (before.width(), lit.width());
+    let cut = |l: &str| -> String {
+        let inside = |i: usize| (left..left + wide).contains(&l[..i].width());
+        l.char_indices().filter(|(i, _)| inside(*i)).map(|(_, c)| c).collect::<String>().trim_end().to_string()
+    };
+    let foot = (at..open).find(|i| {
+        let l = cut(&plain[*i]);
+        l.trim_start().starts_with("enter ") && l.contains(" · esc ")
+    })?;
+    let title = (0..at).rev().find(|i| {
+        let l = cut(&plain[*i]);
+        !l.trim().is_empty() && styled[*i].contains(&format!("\x1b[1m{}", l.trim()))
+    })?;
+    Some((title..=foot).map(|i| cut(&plain[i])).collect::<Vec<_>>().join("\n"))
+}
+
 /// A question with numbered choices under the last rule on the screen:
 /// the lines over the first choice are what is asked, a choice's own
 /// lines under it are its detail, and the foot of keys is left out.
@@ -811,7 +884,11 @@ fn numbered_dialog(text: &str, pointer: char) -> Option<Dialog> {
     // What is asked is the run of lines just over the first choice, to a
     // blank line or the rule: on a screen with no rule over its question
     // (Codex's) the conversation above is no part of it.
-    let first = (start..end).find(|i| option(&plain[*i]).is_some())?;
+    // The choices are the ones the pointer is among: a numbered list in a
+    // reply still on the screen is none of them.
+    let pointed = (start..end).rev().find(|i| option(&plain[*i]).is_some_and(|o| o.1));
+    let from = pointed.map_or(start, |p| (start..p).rev().find(|i| plain[*i].trim().is_empty()).map_or(start, |i| i + 1));
+    let first = (from..end).find(|i| option(&plain[*i]).is_some())?;
     // Blank lines just over the choices are passed over first.
     let over = (start..first).rev().find(|i| !matches!(plain[*i].trim(), "" | "↑")).map(|i| i + 1).unwrap_or(start);
     let start = (start..over).rev().find(|i| plain[*i].trim().is_empty()).map(|i| i + 1).unwrap_or(start).max(over.saturating_sub(10));
@@ -1403,7 +1480,43 @@ mod tests {
     fn the_antigravity_cli_asks_to_trust_a_folder() {
         let s = "Do you trust the contents of this project?\n> Yes, I trust this folder\n  No, exit\n  ↑/↓ Navigate · enter Confirm";
         assert!(trust_on_screen(AgentId::Antigravity, s));
-        assert_eq!(held_on_screen(AgentId::Antigravity, s), Held::Other);
+        assert_eq!(held_on_screen(AgentId::Antigravity, s), Held::Asked);
+    }
+
+    #[test]
+    fn codexs_box_over_the_conversation_is_a_question() {
+        let s = "\x1b[0m\x1b[2m\x1b[48;2;68;68;68m› \x1b[0m\x1b[48;2;68;68;68m\x1b[38;2;238;238;238mReply with exactly this list and nothing else:\x1b[0m\x1b[48;2;68;68;68m                                                \x1b[0m\n\x1b[0m\x1b[48;2;68;68;68m                                                                                                \x1b[0m\n\x1b[0m\x1b[48;2;68;68;68m  \x1b[0m\x1b[48;2;68;68;68m\x1b[38;2;59;142;234m1. \x1b[0m\x1b[48;2;68;68;68m\x1b[38;2;238;238;238malpha\x1b[0m\x1b[48;2;68;68;68m                                                                                      \x1b[0m\n\x1b[0m\x1b[48;2;68;68;68m  \x1b[0m\x1b[48;2;68;68;68m\x1b[38;2;59;142;234m2. \x1b[0m\x1b[48;2;68;68;68m\x1b[38;2;238;238;238mbeta\x1b[0m\x1b[48;2;68;68;68m                                                                                       \x1b[0m\n\x1b[0m\x1b[48;2;68;68;68m\x1b[38;2;238;238;238m                                                                                                \x1b[0m\n\n\x1b[0m\x1b[2m• \x1b[0m\x1b[38;2;59;142;234m1.\x1b[0m alpha\n  \x1b[0m\x1b[38;2;59;142;234m2.\x1b[0m beta\n              \x1b[0m\x1b[1mEnable full access?\x1b[0m\n\x1b[0m\x1b[2m  Worked for\x1b[0m  When Codex runs with full access, it can edit any file on your\n              computer and run commands with network, without your approval.\n              \x1b[0m\x1b[38;2;205;49;49mExercise caution when enabling full access. This significantly\x1b[0m\n              \x1b[0m\x1b[38;2;205;49;49mincreases the risk of data loss, leaks, or unexpected behavior.\x1b[0m\n\n\n            \x1b[0m\x1b[1m\x1b[7m› 1. Yes, continue anyway  \x1b[0m\x1b[7mApply full access for this session\x1b[0m\x1b[1m\x1b[7m           \x1b[0m\n              2. Cancel                \x1b[0m\x1b[2mGo back without enabling full access\x1b[0m\n\n              \x1b[0m\x1b[1menter\x1b[0m\x1b[2m select · \x1b[0m\x1b[1mesc\x1b[0m\x1b[2m back\x1b[0m\n\n\n\n\n\n\n\n\n\n\x1b[0m\x1b[38;2;128;128;128m────────────────────────────────────────────────────────────────────────────────────────────────\x1b[0m\n\x1b[0m\x1b[1m›\x1b[0m \x1b[0m\x1b[2mAsk Codex to do anything\x1b[0m\n\x1b[0m\x1b[38;2;128;128;128m────────────────────────────────────────────────────────────────────────────────────────────────\x1b[0m\n  \x1b[0m\x1b[38;2;246;226;183mGPT-6 Luna low\x1b[0m · \x1b[0m\x1b[38;2;171;223;167m/tmp/cdx1\x1b[0m · \x1b[0m\x1b[38;2;180;190;254mReturn alpha\x1b[0m\n  \x1b[0m\x1b[38;2;180;190;254mbeta list\x1b[0m";
+        let d = dialog_on_screen(AgentId::Codex, s).expect("the question");
+        assert_eq!(d.body[0], "Enable full access?");
+        assert_eq!(d.body[1], "When Codex runs with full access, it can edit any file on your");
+        assert_eq!(d.body.len(), 5);
+        assert_eq!(d.options.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(), ["Yes, continue anyway", "Cancel"]);
+        assert_eq!(d.options[0].detail, "Apply full access for this session");
+        // The input under it is not there to be typed in.
+        assert_eq!(prompt_on_screen(AgentId::Codex, s), None);
+        // Wide words beside it, and words on its right.
+        let beside = s.replace("  Worked for\x1b[0m  When", "确认框左边字\x1b[0m  When").replace("without your approval.", "without your approval.              more words");
+        assert_eq!(dialog_on_screen(AgentId::Codex, &beside), Some(d));
+    }
+
+    #[test]
+    fn the_antigravity_clis_trust_question_has_choices() {
+        let s = "Accessing workspace:\n\n/tmp/agy\n\nDo you trust the contents of this project?\n\nAntigravity CLI requires permission to read, edit, and execute files here.\n\n> Yes, I trust this folder\n  No, exit\n\n  ↑/↓ Navigate · enter Confirm\n          auto · Gemini Neon · high";
+        let d = dialog_on_screen(AgentId::Antigravity, s).expect("the question");
+        assert_eq!(d.body, ["Do you trust the contents of this project?", "Antigravity CLI requires permission to read, edit, and execute files here."]);
+        assert_eq!(d.options.iter().map(|o| (o.label.as_str(), o.cursor)).collect::<Vec<_>>(), [("Yes, I trust this folder", true), ("No, exit", false)]);
+        assert_eq!(held_on_screen(AgentId::Antigravity, s), Held::Asked);
+        let context = "└ Context Usage\n◉ ◉ □ □     Gemini Carbon (High)\n□ □ □ □     18.8k/512.0k tokens (3.7%)\n□ □     Auto-compact at 512.0k tokens (server default)";
+        assert_eq!(window_on_screen(AgentId::Antigravity, context), Some(512_000));
+        assert_eq!((choice_keys(AgentId::Antigravity, &d, 1), choice_keys(AgentId::Antigravity, &d, 2)), ("\r".into(), "\x1b[B\r".into()));
+    }
+
+    #[test]
+    fn a_numbered_reply_is_no_part_of_codexs_list() {
+        let s = "• 1. alpha\n  2. beta\n\n  Update Model Permissions\n\n  1. Ask for approval          Read and edit workspace files\n› 2. Approve for me (current)  Only ask for actions detected as unsafe\n\n  enter select · esc back";
+        let d = dialog_on_screen(AgentId::Codex, s).expect("the list");
+        assert_eq!(d.body, ["Update Model Permissions"]);
+        assert_eq!(d.options.len(), 2);
     }
 
     #[test]
@@ -1481,7 +1594,8 @@ mod tests {
         let levels = "  Select Reasoning Level for GPT-6 Luna\n\n  1. Low               Fast\n› 2. Medium (default)  Balances\n  4. Extra high        Extra\n  5. More reasoning…   Max consumes usage limits faster\n\n  enter default · s session · esc back";
         let d = dialog_on_screen(AgentId::Codex, levels).expect("the levels");
         let at = |effort: &str| listed(&d, &model_lists(AgentId::Codex, "", effort).unwrap().steps[1]);
-        assert_eq!((at("low"), at("xhigh"), at("max")), (Some(0), Some(2), Some(3)));
+        assert_eq!(at(""), Some(1));
+        assert_eq!((at("low"), at("xhigh"), at("Xhigh"), at("Extra high"), at("max")), (Some(0), Some(2), Some(2), Some(2), Some(3)));
         let one = "  Advanced Reasoning\n  ⚠ Consumes usage limits faster\n\n› 1. Max  For difficult problems\n\n  enter default · s session · esc back";
         assert_eq!(dialog_on_screen(AgentId::Codex, one).expect("the one level").options.len(), 1);
         let trust = "  Trust this folder? Codex can read, edit, and run files here.\n\n› 1. Trust and continue\n  2. Back to Agent Command Center\n\n  enter continue · esc back · ⌃c quit";

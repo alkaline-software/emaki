@@ -66,6 +66,10 @@ pub struct Options {
     /// and a session running that id is called by the named one.
     #[serde(default)]
     pub default_model: String,
+    /// The mode a session starts in where none is picked, for an agent whose
+    /// own config says.
+    #[serde(default)]
+    pub default_mode: String,
 }
 
 /// What a folder's sessions know: the slash commands, and the choices.
