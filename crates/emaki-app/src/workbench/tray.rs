@@ -59,6 +59,20 @@ pub(super) struct Notes {
     warning: Option<emaki_core::driver::ScreenWarning>,
 }
 
+/// What is behind a toggle that the person has not opened yet.
+struct New {
+    unseen: bool,
+    color: Hsla,
+    /// It is at work, so its dot breathes.
+    runs: bool,
+}
+
+/// Whether a transcript's time is after another; none is before any.
+fn later(a: &str, b: &str) -> bool {
+    let at = |s: &str| chrono::DateTime::parse_from_rfc3339(s).ok();
+    at(a) > at(b)
+}
+
 /// What the decision line answers.
 #[derive(Clone)]
 pub(super) enum Asked {
@@ -319,12 +333,37 @@ impl Workbench {
         }
     }
 
+    /// Whether a page was published in the session since its card was
+    /// last open, or published again.
+    fn pages_unseen(&self, sid: &str, pages: &[emaki_core::model::Artifact]) -> bool {
+        let seen = self.artifacts_seen.get(sid).unwrap_or(&self.artifacts_from);
+        pages.iter().any(|p| later(&p.last, seen))
+    }
+
+    /// What stands on a card that is open is seen: what was there as its
+    /// toggle was pressed, and what comes while it is up.
+    pub(super) fn see_open_cards(&mut self, sid: &str, session: &Session, running: &[emaki_core::model::Shell]) {
+        if self.artifacts_open.as_deref() == Some(sid) && self.pages_unseen(sid, &session.artifacts) {
+            let newest = session.artifacts.iter().map(|p| p.last.as_str()).fold("", |a, b| if later(b, a) { b } else { a });
+            self.artifacts_seen.insert(sid.to_string(), newest.to_string());
+            self.save_ui(false);
+        }
+        for kind in [TaskKind::Agents, TaskKind::Monitors, TaskKind::Commands] {
+            if self.task_open(kind).as_deref() == Some(sid) {
+                self.tasks_seen.extend(running.iter().filter(|sh| task_of(sh) == kind).map(|sh| sh.id.clone()));
+            }
+        }
+    }
+
     /// One toggle under the composer: an icon, how many when there is
     /// more than one, and what it is when pointed at. It comes and goes
     /// sideways, what stands beside it moving over, and being on or off
-    /// is in the accent, over a moment. `press` is what it does.
+    /// is in the accent, over a moment. While there is something behind it
+    /// the person has not looked at (`New`) it is in that thing's color
+    /// with a dot at its corner, and both go once it has been opened.
+    /// `press` is what it does.
     #[allow(clippy::too_many_arguments)]
-    fn foot_toggle(&self, name: &str, r: &SessionRef, there: bool, open: bool, icon: &'static str, n: usize, ink: Option<Hsla>, dot: Option<(Hsla, Option<f32>)>, words: String, press: impl Fn(&mut Self) + 'static, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn foot_toggle(&self, name: &str, r: &SessionRef, there: bool, open: bool, icon: &'static str, n: usize, new: New, words: String, press: impl Fn(&mut Self) + 'static, cx: &mut Context<Self>) -> Option<AnyElement> {
         let key = format!("toggle-{name}-{}", r.session_id);
         let moving = self.presence(&key, there, cx);
         if !there && moving.is_none() {
@@ -332,7 +371,9 @@ impl Workbench {
         }
         let flip = self.presence(&format!("{key}-open"), open, cx);
         let theme = cx.theme().clone();
-        let (rest, lit, plate) = (ink.unwrap_or(theme.muted_foreground), theme.primary, theme.primary.opacity(0.14));
+        let newly = self.amount(&format!("{key}-new"), new.unseen, cx);
+        let fresh = newly.unwrap_or(if new.unseen { 1. } else { 0. });
+        let (rest, lit, plate) = (crate::transcript::mix(theme.muted_foreground, new.color, fresh), theme.primary, theme.primary.opacity(0.14));
         let number = (n > 1).then(|| n.to_string());
         let wide = TOGGLE_W + number.as_ref().map_or(0., |s| TOGGLE_GAP + TOGGLE_DIGIT * s.len() as f32);
         let mark = div()
@@ -340,13 +381,14 @@ impl Workbench {
             .size(px(14.))
             .flex_shrink_0()
             .child(Icon::default().path(icon).with_size(px(14.)))
-            .when_some(dot, |d, (color, strength)| {
-                // A strength of none breathes, on the window's clock, and
-                // asks for it only while the toggle is drawn.
-                let strength = strength.unwrap_or_else(|| crate::ambient::pulse(0.35, 1., crate::ambient::phase(Duration::from_millis(1400))));
-                let spot = div().size(px(5.)).rounded_full().bg(color).opacity(strength);
-                d.child(div().absolute().top(px(-2.)).right(px(-2.)).size(px(7.)).rounded_full().bg(theme.background).flex().items_center().justify_center().child(spot))
-            });
+            .when(fresh > 0., |d| {
+                // What runs breathes, on the window's clock, and asks for
+                // it only while the dot is drawn.
+                let strength = if new.runs { crate::ambient::pulse(0.35, 1., crate::ambient::phase(Duration::from_millis(1400))) } else { 1. };
+                let spot = div().size(px(5.)).rounded_full().bg(new.color).opacity(strength);
+                d.child(div().absolute().top(px(-2.)).right(px(-2.)).size(px(7.)).rounded_full().bg(theme.background).opacity(fresh).flex().items_center().justify_center().child(spot))
+            })
+            .when(newly.is_some(), |d| d.child(crate::workbench::next_frame()));
         let face = h_flex()
             .id(SharedString::from(key.clone()))
             .w(px(wide))
@@ -393,9 +435,10 @@ impl Workbench {
 
     /// The toggles: what a session has going on that does not wait on
     /// the person, each shut until pressed, and its card at the
-    /// conversation's end when it is on. A dot breathes on what is
-    /// running, and a dot in the note's own color stands on a note not
-    /// yet read.
+    /// conversation's end when it is on. Each is in color with a dot
+    /// while what is behind it is new (`New`): green for a page to look
+    /// at, blue and breathing for what runs, the note's own color for a
+    /// note, or green where that is gray.
     pub(super) fn render_toggles(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let r = self.selected_ref().filter(|_| self.page == Page::Session)?.clone();
         let session = &self.detail.as_ref().filter(|d| d.session.id == r.session_id)?.session;
@@ -405,7 +448,7 @@ impl Workbench {
 
         let pages = &session.artifacts;
         let id = sid.clone();
-        toggles.extend(self.foot_toggle("artifacts", &r, !pages.is_empty(), self.artifacts_open.as_deref() == Some(sid.as_str()), "icons/app-window.svg", pages.len(), None, None, count(pages.len(), "{n} artifact", "{n} artifacts"), move |this| {
+        toggles.extend(self.foot_toggle("artifacts", &r, !pages.is_empty(), self.artifacts_open.as_deref() == Some(sid.as_str()), "icons/app-window.svg", pages.len(), New { unseen: self.pages_unseen(&sid, pages), color: theme.green, runs: false }, count(pages.len(), "{n} artifact", "{n} artifacts"), move |this| {
             this.artifacts_open = if this.artifacts_open.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) };
             if this.artifacts_open.is_some() {
                 this.cards_show();
@@ -425,7 +468,7 @@ impl Workbench {
                 TaskKind::Monitors => count(n, "{n} background monitor", "{n} background monitors"),
             };
             let id = sid.clone();
-            toggles.extend(self.foot_toggle(kind.word(), &r, n > 0, self.task_open(kind).as_deref() == Some(sid.as_str()), icon, n, None, Some((theme.blue, None)), words, move |this| {
+            toggles.extend(self.foot_toggle(kind.word(), &r, n > 0, self.task_open(kind).as_deref() == Some(sid.as_str()), icon, n, New { unseen: list.iter().any(|sh| !self.tasks_seen.contains(&sh.id)), color: theme.blue, runs: true }, words, move |this| {
                 this.task_toggle(kind, &id);
                 if this.task_open(kind).is_some() {
                     this.cards_show();
@@ -438,9 +481,9 @@ impl Workbench {
         if let Some(n) = &note {
             *self.notes_kept.borrow_mut() = Some(n.clone());
         }
-        let ink = note.as_ref().filter(|_| !notes.read).map(|n| screen_ink(n.color, &theme));
+        let color = note.as_ref().or(self.notes_kept.borrow().as_ref()).map(|n| screen_ink(n.color, &theme)).filter(|c| *c != theme.muted_foreground).unwrap_or(theme.green);
         let id = sid.clone();
-        toggles.extend(self.foot_toggle("notes", &r, note.is_some(), self.notes_open.as_deref() == Some(sid.as_str()), "icons/bell.svg", 1, ink, ink.map(|c| (c, Some(1.))), count(1, "{n} notice", "{n} notices"), move |this| this.notes_toggle(&id), cx));
+        toggles.extend(self.foot_toggle("notes", &r, note.is_some(), self.notes_open.as_deref() == Some(sid.as_str()), "icons/bell.svg", 1, New { unseen: note.is_some() && !notes.read, color, runs: false }, count(1, "{n} notice", "{n} notices"), move |this| this.notes_toggle(&id), cx));
 
         (!toggles.is_empty()).then(|| h_flex().flex_shrink_0().mr(px(TOGGLES_END)).items_center().children(toggles).into_any_element())
     }

@@ -101,6 +101,12 @@ pub struct UiState {
     /// of it is newer.
     #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub home_gone: std::collections::BTreeMap<String, f64>,
+    /// The newest page published in a session that the person has seen on
+    /// its card, by the session's id, and when this began to be kept:
+    /// what was published before that is not new.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub artifacts_seen: std::collections::BTreeMap<String, String>,
+    pub artifacts_from: Option<String>,
 }
 
 /// A panel beside another app remembers its own, a host and a folder

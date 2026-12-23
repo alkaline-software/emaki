@@ -675,7 +675,10 @@ impl Hub {
                     }
                     None
                 }
-                Some(p) => Some(if p.status == "idle" { p.status_at.max(p.started_at) } else { p.started_at }),
+                // Idle by a screen is a reading and no word of the
+                // agent's: where the transcript says when a turn is over,
+                // it is asked (`cli::writes_turn_ends`).
+                Some(p) => Some(if p.status == "idle" && !emaki_core::cli::writes_turn_ends(r.agent) { p.status_at.max(p.started_at) } else { p.started_at }),
                 None => born.get(&r.session_id).copied(),
             };
             if let Some(at) = since.filter(|at| *at > 0.0) {

@@ -2017,6 +2017,13 @@ pub struct Workbench {
     monitors_open: Option<String>,
     /// The session whose list of published artifacts is open.
     artifacts_open: Option<String>,
+    /// The newest publish the person has had open on that card, a session
+    /// each, and the time before which every page counts as seen: when
+    /// this was first kept (`UiState::artifacts_from`).
+    artifacts_seen: std::collections::BTreeMap<String, String>,
+    artifacts_from: String,
+    /// The background tasks whose card has been open, by their ids.
+    tasks_seen: HashSet<String>,
     /// What keeps a message from each session's prompt, while one waits
     /// (`HubEvent::Held`), and what the tray's line last said of it.
     held: HashMap<String, emaki_core::driver::Held>,
@@ -4312,6 +4319,8 @@ impl Workbench {
             }
             if window.is_window_active() {
                 this.repos_on_active(cx);
+            } else {
+                unhover(window, cx);
             }
         })
         .detach();
@@ -5057,6 +5066,9 @@ impl Workbench {
             notes_gone: HashSet::new(),
             bar_kept: Default::default(),
             artifacts_open: None,
+            artifacts_seen: ui.artifacts_seen.clone(),
+            artifacts_from: ui.artifacts_from.clone().unwrap_or_else(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            tasks_seen: HashSet::new(),
             agent_steps: HashMap::new(),
             term_auto: false,
             term_shown: std::cell::RefCell::new(TermShown::default()),
@@ -8048,6 +8060,8 @@ impl Workbench {
             panel_view: self.picker.view_kept(),
             side_place: self.side_place.clone().filter(|id| id != ADD_PLACE),
             home_gone: self.home_gone.clone(),
+            artifacts_seen: self.artifacts_seen.clone(),
+            artifacts_from: Some(self.artifacts_from.clone()),
         }
         .save();
         self.last_ui_save = std::time::Instant::now();
@@ -8385,7 +8399,13 @@ impl Workbench {
         if let Some((_, uuid, words)) = self.handed_back.clone().filter(|(k, uuid, _)| *k == key && !uuid.is_empty()) {
             let untouched = |r: &emaki_core::model::Round| !r.items.iter().any(|it| !matches!(it, Item::Notice { .. }));
             match session.rounds.last() {
-                Some(last) if last.uuid == uuid && untouched(last) => session.withdrawn = session.rounds.pop(),
+                // Only Claude Code takes the prompt back. The others keep
+                // it in the conversation, stopped, and so does the window.
+                Some(last) if last.uuid == uuid && untouched(last) => {
+                    if session.agent == AgentId::ClaudeCode {
+                        session.withdrawn = session.rounds.pop();
+                    }
+                }
                 Some(last) if last.uuid == uuid => {
                     self.handed_back = None;
                     self.unhand_due = Some(words);
@@ -12073,11 +12093,25 @@ impl Workbench {
             return;
         }
         let just_sent = sent == Some(rnd.prompt.trim());
-        let back = (seen && !self.is_working(r)) || ((seen || just_sent) && self.input_holds(&r.session_id, &rnd.prompt));
+        let back = (seen && !self.is_working(r) && self.stop_said(r, &rnd)) || ((seen || just_sent) && self.input_holds(&r.session_id, &rnd.prompt));
         if back {
             self.restore_due = true;
             cx.notify();
         }
+    }
+
+    /// Whether the agent itself says the turn of this prompt was stopped.
+    /// Claude Code's registry is its own word for it. The others keep
+    /// none, and what stands in for it is read off their screens
+    /// (`Hub::cli_records`): a line of a new version not known for one of
+    /// a turn at work read as a stop, and a message the agent had, and
+    /// was working on, came back into the composer. So of them a stop is
+    /// what their transcript says at the round's foot, or their screen in
+    /// so many words, and one only inferred hands nothing back.
+    fn stop_said(&self, r: &SessionRef, rnd: &emaki_core::model::Round) -> bool {
+        r.agent == AgentId::ClaudeCode
+            || rnd.items.iter().any(|it| matches!(it, Item::Notice { variant: emaki_core::model::NoticeVariant::Interrupted, .. }))
+            || self.hub.agent_screen(&r.session_id).is_some_and(|p| emaki_core::cli::stopped_on_screen(r.agent, &p.styled()))
     }
 
     /// A prompt handed back that the agent had begun on after all: the
@@ -18698,6 +18732,7 @@ impl Workbench {
         // A list that has emptied is shut, so the next thing to start
         // stays behind its toggle.
         let running = self.shells_running(&r, &session);
+        self.see_open_cards(&r.session_id, &session, &running);
         for kind in [TaskKind::Agents, TaskKind::Monitors, TaskKind::Commands] {
             if !running.iter().any(|sh| task_of(sh) == kind) && self.task_open(kind).as_deref() == Some(r.session_id.as_str()) {
                 self.task_toggle(kind, &r.session_id);
@@ -23438,6 +23473,21 @@ fn pills_k((from, folds, at): (f32, bool, Option<Instant>)) -> f32 {
         Some(at) if at.elapsed() < PANEL_ANIM => from + (to - from) * ease_out_quint()(at.elapsed().as_secs_f32() / PANEL_ANIM.as_secs_f32()),
         _ => to,
     }
+}
+
+/// Nothing in the window is under the pointer any more, on a Mac, where a
+/// window that is not the active one hears of no move: what was lit as
+/// another app's window came over it stayed lit under that one. A drag
+/// goes on.
+pub(crate) fn unhover(window: &mut Window, cx: &mut App) {
+    if !cfg!(target_os = "macos") {
+        return;
+    }
+    window.defer(cx, |window, cx| {
+        if !cx.has_active_drag() {
+            window.dispatch_event(gpui::PlatformInput::MouseMove(MouseMoveEvent { position: point(px(-10000.), px(-10000.)), pressed_button: None, modifiers: Default::default() }), cx);
+        }
+    });
 }
 
 /// A button under which the pointer is the arrow and nothing else. The

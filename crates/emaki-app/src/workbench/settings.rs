@@ -341,6 +341,7 @@ impl Workbench {
         cx.observe_window_activation(window, |this, window, cx| {
             if !window.is_window_active() {
                 this.close_settings_lists(cx);
+                super::unhover(window, cx);
             } else if this.settings_section == "text" && !this.font_families_reading {
                 // A face installed while the window was away is in the
                 // list the next time it opens.

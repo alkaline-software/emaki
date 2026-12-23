@@ -90,6 +90,8 @@ gpui = { path = "vendor/gpui/crates/gpui" }
 # Its renderer for a Mac, which draws into a surface another app shows
 # (`docs/beside.md`).
 gpui_apple = { path = "vendor/gpui/crates/gpui_apple" }
+# Its Mac side, where a font is known by more than its name.
+gpui_macos = { path = "vendor/gpui/crates/gpui_macos" }
 
 # Stylo's derive, with one line changed so it builds beside gpui
 # (`vendor/stylo_derive/UPSTREAM.md`). Blitz, which draws an HTML file,

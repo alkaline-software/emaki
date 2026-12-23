@@ -275,6 +275,28 @@ pub fn working_on_screen(agent: AgentId, text: &str) -> Option<Working> {
     }
 }
 
+/// Whether the agent's own transcript says of every turn that it is over,
+/// finished or stopped. Codex's does (`task_complete`, `turn_aborted`),
+/// written as it happens, so a turn its transcript has open is running,
+/// whatever its screen reads as.
+pub fn writes_turn_ends(agent: AgentId) -> bool {
+    matches!(agent, AgentId::Codex)
+}
+
+/// Whether the agent's screen says its last turn was stopped, where its
+/// transcript does not: the Antigravity CLI writes no row for one stopped
+/// before its first step, and says "⎿  Interrupted · What should
+/// Antigravity CLI do instead?" as the last line over its input.
+pub fn stopped_on_screen(agent: AgentId, text: &str) -> bool {
+    if agent != AgentId::Antigravity || agy_input_lines(text).is_none() {
+        return false;
+    }
+    let plain: Vec<String> = text.lines().map(strip_sgr).collect();
+    let mut rules = (0..plain.len()).rev().filter(|i| is_rule(&plain[*i]));
+    let Some(above) = rules.nth(1) else { return false };
+    plain[..above].iter().rev().find(|l| !l.trim().is_empty()).is_some_and(|l| l.trim_start().strip_prefix('⎿').is_some_and(|r| r.trim_start().starts_with("Interrupted ·")))
+}
+
 /// A question the agent waits on, its choices numbered: by the agent, for
 /// a digit to pick, or by their order where it has no numbers (Pi's). What
 /// picks one is `choice_keys`.
@@ -836,12 +858,30 @@ fn pi_queued(text: &str) -> Vec<String> {
 // (leave for a command, the folder's trust, an update at its start) is a
 // question with numbered choices, the pointer "›" on one, a digit picks.
 
+/// Codex's turn, running: its line over the input, or, where that is not
+/// drawn, its foot's keys.
+///
+/// The bracket is read for itself, whatever follows it: while a command
+/// runs, 0.180 goes on after it ("· 1 background terminal running · /ps to
+/// view · /stop to close"), cut with "…" where the screen is narrow. And
+/// while a reply is written there is no such line at all: the foot alone
+/// says "esc to interrupt", where its "? for shortcuts" was. Read as at
+/// rest at either moment, a message just sent was taken for one stopped
+/// at once and put back in the composer, with Codex at work on it.
 fn codex_working(text: &str) -> Option<Working> {
-    text.lines().map(strip_sgr).rev().filter(|l| !l.trim().is_empty()).take(10).find_map(|l| {
-        let t = l.trim_start().trim_start_matches('•').trim_start();
+    let plain: Vec<String> = text.lines().map(strip_sgr).collect();
+    let line = plain.iter().rev().filter(|l| !l.trim().is_empty()).take(12).find_map(|l| {
+        let t = l.trim_start().strip_prefix('•')?.trim_start();
         let open = t.find(" (")?;
-        let inside = t[open + 2..].strip_suffix(')')?;
-        inside.contains("esc to interrupt").then(|| Working { verb: format!("{}…", t[..open].trim()), color: None, detail: vec![(inside.split(" • ").next().unwrap_or("").trim().to_string(), None)] })
+        let (time, rest) = t[open + 2..].split_once(" • ")?;
+        (rest.starts_with("esc") && time.starts_with(|c: char| c.is_ascii_digit())).then(|| Working { verb: format!("{}…", t[..open].trim()), color: None, detail: vec![(time.trim().to_string(), None)] })
+    });
+    // The foot's row of keys, under the line that names the folder: the
+    // conversation's own words may say the same.
+    line.or_else(|| {
+        let last = plain.iter().rposition(|l| !l.trim().is_empty())?;
+        let foot = codex_keys(&plain)?;
+        (foot == last && plain[last].split('·').any(|part| part.trim().starts_with("esc to interrupt"))).then(|| Working { verb: "Working…".into(), color: None, detail: Vec::new() })
     })
 }
 
@@ -1095,6 +1135,16 @@ mod tests {
     }
 
     #[test]
+    fn the_antigravity_cli_says_a_turn_was_stopped() {
+        let stopped = agy_screen("> ", "? for shortcuts").replacen(RULE96, &format!("  ⎿  Interrupted · What should Antigravity CLI do instead?\n\n{RULE96}"), 1);
+        assert!(stopped_on_screen(AgentId::Antigravity, &stopped), "{stopped}");
+        assert!(!stopped_on_screen(AgentId::Antigravity, &agy_screen("> ", "? for shortcuts")));
+        // One stopped before, with a turn after it.
+        let since = stopped.replacen("instead?\n", "instead?\n> go on\n⡿  Generating...\n", 1);
+        assert!(!stopped_on_screen(AgentId::Antigravity, &since));
+    }
+
+    #[test]
     fn the_antigravity_clis_foot_says_its_mode_model_and_effort() {
         let modes: Vec<Choice> = ["default", "auto", "plan", "accept-edits"].iter().map(|k| Choice { key: k.to_string(), ..Default::default() }).collect();
         let auto = agy_screen("> ", "? for shortcuts                                                       auto · Gemini 4 Neon · low");
@@ -1150,6 +1200,26 @@ mod tests {
         }
         let w = working_on_screen(AgentId::Codex, running).expect("working");
         assert_eq!(w.verb, "Working…");
+    }
+
+    /// Codex 0.180, captured from it: a command running, the same line cut
+    /// by a narrow screen, a reply being written, and the turn over.
+    #[test]
+    fn codex_is_at_work_while_a_command_runs_and_while_it_writes() {
+        let screen = |over: &str, keys: &str| format!("› Run the shell command sleep 5.\n\n{over}\n{RULE96}\n› \x1b[2mAsk Codex to do anything\x1b[0m\n{RULE96}\n  GPT-6 Luna default · /tmp/cdx1 · Run sleep command\n  ← for agents · {keys}          ⚠ 1 warning · f2 to view");
+        let running = screen("    ▸ Running sleep 5\n• Working (2s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close", "? for shortcuts");
+        let w = working_on_screen(AgentId::Codex, &running).expect("a command running");
+        assert_eq!((w.verb.as_str(), w.detail[0].0.as_str()), ("Working…", "2s"));
+        let cut = screen("• Working (1m 03s • esc to interrupt) · 1 background terminal r…", "? for shortcuts");
+        assert!(working_on_screen(AgentId::Codex, &cut).is_some());
+        let writing = screen("• I’ll start the requested", "esc to interrupt");
+        assert!(working_on_screen(AgentId::Codex, &writing).is_some());
+        for at_work in [&running, &cut, &writing] {
+            assert_eq!(prompt_on_screen(AgentId::Codex, at_work), Some(true));
+        }
+        // The words in a reply are no foot, and a turn over has neither.
+        let over = screen("• Press esc to interrupt it (3 times • see the docs).\n\n  Worked for 7s • 5:34 PM", "? for shortcuts");
+        assert!(working_on_screen(AgentId::Codex, &over).is_none());
     }
 
     #[test]

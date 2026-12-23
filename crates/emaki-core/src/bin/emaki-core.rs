@@ -424,6 +424,77 @@ fn main() {
             }
             pty.kill();
         }
+        "watch" => {
+            // emaki-core watch <agent> <cwd> [--resume <id>] [--size <cols>x<rows>]
+            // [--secs <n>] [--shots <folder>] [--say <words>]... : run an
+            // agent's own CLI on a pty with no window, paste each `--say`
+            // with its Return once the input is on the screen and empty
+            // (a `+<secs>:` before the words waits that long after the one
+            // before instead; `=` before them presses them as keys, with no
+            // Return), and print each change in what the window reads off
+            // the screen. `--shots` keeps the screen at each
+            // change. A real model call for each `--say`.
+            use emaki_core::cli;
+            let agent = args.get(1).and_then(|a| emaki_core::model::AgentId::parse(a)).expect("watch <agent> <cwd>");
+            let cwd = args.get(2).expect("watch <agent> <cwd>").clone();
+            let (mut resume, mut secs, mut shots, mut say, mut size) = (None, 60.0, None, Vec::new(), (100u16, 40u16));
+            let mut it = args[3..].iter();
+            while let Some(a) = it.next() {
+                match a.as_str() {
+                    "--resume" => resume = it.next().cloned(),
+                    "--secs" => secs = it.next().and_then(|s| s.parse().ok()).unwrap_or(secs),
+                    "--shots" => shots = it.next().map(std::path::PathBuf::from),
+                    "--size" => size = it.next().and_then(|s| s.split_once('x')).and_then(|(c, r)| Some((c.parse().ok()?, r.parse().ok()?))).unwrap_or(size),
+                    "--say" => say.extend(it.next().map(|k| k.replace("\\n", "\n").replace("\\r", "\r").replace("\\e", "\x1b"))),
+                    _ => {}
+                }
+            }
+            let id = resume.clone().unwrap_or_else(uuid_v4);
+            let argv = cli::argv(agent, &id, resume.is_some(), "", "", "");
+            let started = std::time::Instant::now();
+            let pty = emaki_core::pty::Pty::spawn(&argv, &cwd, std::sync::Arc::new(|| {})).expect("spawn");
+            pty.resize(size.1, size.0);
+            if let Some(dir) = &shots {
+                std::fs::create_dir_all(dir).expect("shots");
+            }
+            let (mut said, mut n) = (String::new(), 0);
+            let mut say = say.into_iter().peekable();
+            let mut sent_at = std::time::Instant::now();
+            while started.elapsed().as_secs_f64() < secs && pty.alive() {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                let screen = pty.styled();
+                let working = cli::working_on_screen(agent, &screen).is_some();
+                let words = cli::prompt_words(agent, &screen);
+                let line = format!("working {working} input {words:?} dialog {} held {:?}", cli::dialog_on_screen(agent, &screen).is_some(), cli::held_on_screen(agent, &screen));
+                if line != said {
+                    println!("{:>6.2}s #{n} {line}", started.elapsed().as_secs_f64());
+                    if let Some(dir) = &shots {
+                        let _ = std::fs::write(dir.join(format!("{n:03}.txt")), &screen);
+                    }
+                    n += 1;
+                    said = line;
+                }
+                let (after, _) = say.peek().and_then(|w| w.strip_prefix('+')).and_then(|w| w.split_once(':')).and_then(|(s, w)| Some((s.parse::<f64>().ok(), w))).unwrap_or((None, ""));
+                let due = match after {
+                    Some(s) => sent_at.elapsed().as_secs_f64() > s,
+                    None => words.as_deref() == Some("") && !working && sent_at.elapsed().as_secs_f64() > 2.0 && pty.quiet_for().as_millis() > 300,
+                };
+                if let Some(w) = due.then(|| say.next()).flatten() {
+                    let w = if after.is_some() { w.split_once(':').map(|(_, w)| w.to_string()).unwrap_or(w) } else { w };
+                    println!("{:>6.2}s say {w:?}", started.elapsed().as_secs_f64());
+                    if let Some(keys) = w.strip_prefix('=') {
+                        pty.write(keys.as_bytes());
+                    } else {
+                        pty.paste(&w);
+                        std::thread::sleep(std::time::Duration::from_millis(400));
+                        pty.write(b"\r");
+                    }
+                    sent_at = std::time::Instant::now();
+                }
+            }
+            println!("---\n{}\n---", pty.text());
+            pty.kill();
+        }
         "pty" => {
             // emaki-core pty <cwd> [--resume <id>] [--secs <n>] [--keys <text>]... :
             // run an interactive Claude Code on a pty with no window,
@@ -728,7 +799,7 @@ fn main() {
             }
         }
         _ => {
-            eprintln!("usage: emaki-core list | render <id> | json <id> | build <id> | archive | sync [--force] | search <words> | bench [<id>...] | peers | inbox <id> <text> | explain <command> | update | statusline [install|restore] | drive <cwd> <text> | pty <cwd> [--resume <id>] [--secs <n>] [--keys <text>]");
+            eprintln!("usage: emaki-core list | render <id> | json <id> | build <id> | archive | sync [--force] | search <words> | bench [<id>...] | peers | inbox <id> <text> | explain <command> | update | statusline [install|restore] | drive <cwd> <text> | pty <cwd> [--resume <id>] [--secs <n>] [--keys <text>] | watch <agent> <cwd> [--say <text>] [--shots <folder>]");
         }
     }
 }

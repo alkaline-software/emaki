@@ -920,7 +920,9 @@ impl Builder {
                 c.status = verdict;
             }
         }
-        self.rounds.push(Round { index: self.rounds.len() + 1, ts: ts.into(), prompt, source: Source::User, images, attachments, ..Default::default() });
+        // The rollout names no prompt in every version; its time is its
+        // own in the file, and tells the window which one it handed back.
+        self.rounds.push(Round { index: self.rounds.len() + 1, uuid: format!("at-{ts}"), ts: ts.into(), prompt, source: Source::User, images, attachments, ..Default::default() });
         self.opened = opened;
         self.said.clear();
         self.open_call = None;

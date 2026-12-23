@@ -4084,6 +4084,7 @@ dependencies = [
  "gpui-component",
  "gpui-component-assets",
  "gpui_apple",
+ "gpui_macos",
  "gpui_platform",
  "hayro 0.8.0",
  "http_client",
@@ -5886,7 +5887,6 @@ dependencies = [
 [[package]]
 name = "gpui_macos"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed#ce48461eaadd16c65c31f835511ab96bd3b6e746"
 dependencies = [
  "accesskit",
  "accesskit_macos",

@@ -22,6 +22,13 @@ gpui's Metal renderer for a Mac, from the same revision, carried beside gpui bec
 1. `src/metal_renderer.rs`, `new_offscreen`, `surface_texture` and `render_to_texture`: a renderer with no layer, and a scene drawn into a texture of an IOSurface with word given once the graphics processor is done. A panel beside another app is drawn so (`docs/beside.md`). Upstream's own offscreen renderer is for tests and reads the pixels back.
 2. `src/gpui_apple.rs`: two lints allowed that zed's workspace sets.
 
+### `crates/gpui_macos`
+
+gpui's Mac side, from the same revision. Cargo.lock names it with no source, as it does `gpui_apple`: with the git source left there, cargo resolves the crate anew against zed's newest revision and fails.
+
+1. `src/text_system.rs`, `Face`: a font Core Text hands back with a line is known by its PostScript name, its glyph count and its version. Upstream knows it by the name alone, and with two versions of a font on the Mac draws a character found in one from the other.
+2. `src/gpui_macos.rs`: `MacTextSystem` is open, for Emaki's test of the first change (`fonts.rs`), and two lints allowed that zed's workspace sets.
+
 ## When this copy can go
 
-Upstream's wrapper on `main` was rewritten on UAX #14 boundaries (`unicode_segmentation`, October 2026). The second change has no upstream counterpart and has to be carried over to a new copy, and so do the third and fourth unless upstream has made them. When the pin moves to a revision with that wrapper and the grid is no longer wanted, delete `vendor/gpui` (less `crates/gpui_apple`, which the panel needs), the `[patch."https://github.com/zed-industries/zed"]` section of the root Cargo.toml, and the note in docs/platform.md.
+Upstream's wrapper on `main` was rewritten on UAX #14 boundaries (`unicode_segmentation`, October 2026). The second change has no upstream counterpart and has to be carried over to a new copy, and so do the third and fourth unless upstream has made them. When the pin moves to a revision with that wrapper and the grid is no longer wanted, delete `vendor/gpui` (less `crates/gpui_apple`, which the panel needs, and `crates/gpui_macos` unless upstream tells two versions of a font apart), the `[patch."https://github.com/zed-industries/zed"]` section of the root Cargo.toml, and the note in docs/platform.md.

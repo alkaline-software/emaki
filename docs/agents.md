@@ -78,6 +78,8 @@ Tried and dropped: a notice under the composer, the shell panel opened with the 
 
 ## Looking
 
+An old Codex can bring up macOS's own alert as it is looked for: "codex-aarch64-apple-darwin" (Homebrew's name for the program) "contains malware", moved to the Trash. By the reports on Codex's own repository the certificate those releases (0.120 to 0.130 among them) were signed with was revoked, and macOS says that of any program so signed, whoever starts it. The way out is a new Codex.
+
 `detect_all` looks for every agent on a thread each, since each waits on a program: the program by name in `search_dirs` (`PATH`, which `main.rs` has already made the login shell's, then the folders installers and version managers use), its version (`version_from` takes the dotted number out of whatever is printed), and the sign-in.
 
 The window looks once at launch, when the agents page is gone to and what it has is older than `AGENTS_FRESH`, at the refresh button, and whenever the window becomes the active one with the agents page showing: that is what a person does after installing something in a terminal.

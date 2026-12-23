@@ -347,11 +347,63 @@ fn ns_view(window: &gpui::Window) -> Option<&objc2_app_kit::NSView> {
     unsafe { (handle.ns_view.as_ptr() as *const objc2_app_kit::NSView).as_ref() }
 }
 
+/// The window hears of the pointer only where the window is what the
+/// pointer is over. AppKit sends every move to the active window, wherever
+/// the pointer is, and what opens from another app's menu bar icon (a
+/// calendar, a list) does not take that from it: with the pointer on such
+/// a panel, what lay under it in the window lit up and showed its label.
+/// The window server is asked which window is in front at that point, of
+/// any app. When it is not this one the window is told once that the
+/// pointer is far outside it, and nothing more until it is back. A move
+/// with a button down is another event, and a drag goes on.
+#[cfg(target_os = "macos")]
+pub fn hover_only_in_sight() {
+    use objc2::rc::Retained;
+    use objc2_app_kit::{NSEvent, NSEventMask, NSEventType, NSWindow};
+    use objc2_foundation::NSPoint;
+    use std::ptr::NonNull;
+    thread_local! {
+        /// The window last told so, by its number.
+        static TOLD: std::cell::Cell<isize> = const { std::cell::Cell::new(0) };
+    }
+    let seen = block2::RcBlock::new(|event: NonNull<NSEvent>| -> *mut NSEvent {
+        let as_it_is = event.as_ptr();
+        let Some(mtm) = objc2::MainThreadMarker::new() else { return as_it_is };
+        let event = unsafe { event.as_ref() };
+        let Some(window) = event.window(mtm) else { return as_it_is };
+        let (ours, at) = (window.windowNumber(), window.convertPointToScreen(event.locationInWindow()));
+        if NSWindow::windowNumberAtPoint_belowWindowWithWindowNumber(at, 0, mtm) == ours {
+            TOLD.set(0);
+            return as_it_is;
+        }
+        if TOLD.replace(ours) == ours {
+            return std::ptr::null_mut();
+        }
+        let out = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+            NSEventType::MouseMoved,
+            NSPoint::new(-10000., -10000.),
+            event.modifierFlags(),
+            event.timestamp(),
+            ours,
+            None,
+            0,
+            0,
+            0.,
+        );
+        out.map_or(as_it_is, Retained::autorelease_return)
+    });
+    // Kept for as long as the app runs.
+    std::mem::forget(unsafe { NSEvent::addLocalMonitorForEventsMatchingMask_handler(NSEventMask::MouseMoved, &seen) });
+}
+#[cfg(not(target_os = "macos"))]
+pub fn hover_only_in_sight() {}
+
 /// What the keyboard or an input method does to the window, for a probe
 /// (`EMAKI_GO`), by the calls AppKit makes: `key:<words>` presses each
 /// letter's key (`key:return`, `key:left`, `key:backspace` those keys),
-/// `mark:<words>` are letters being composed, and `insert:<words>` what
-/// was settled on. After the step, since each comes back into the app.
+/// `mark:<words>` are letters being composed, `insert:<words>` what was
+/// settled on, and `move:<x>:<y>` the pointer moved there, in points from
+/// the window's top left. After the step, since each comes back into the app.
 #[cfg(target_os = "macos")]
 pub fn type_natively(window: &gpui::Window, what: &str) {
     use objc2::{msg_send, runtime::AnyObject};
@@ -373,6 +425,16 @@ pub fn type_natively(window: &gpui::Window, what: &str) {
                 let _: () = msg_send![&view, setMarkedText: &*NSString::from_str(words), selectedRange: at, replacementRange: none];
             } else if let Some(words) = what.strip_prefix("insert:") {
                 let _: () = msg_send![&view, insertText: &*NSString::from_str(words), replacementRange: none];
+            } else if let Some((x, y)) = what.strip_prefix("move:").and_then(|at| at.split_once(':')).and_then(|(x, y)| Some((x.parse::<f64>().ok()?, y.parse::<f64>().ok()?))) {
+                // Through the app's own queue, as the system's moves come.
+                let (Some(native), Some(mtm)) = (view.window(), objc2::MainThreadMarker::new()) else { return };
+                let at = objc2_foundation::NSPoint::new(x, view.bounds().size.height - y);
+                let event = objc2_app_kit::NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                    objc2_app_kit::NSEventType::MouseMoved, at, objc2_app_kit::NSEventModifierFlags::empty(), 0., native.windowNumber(), None, 0, 0, 0.,
+                );
+                if let Some(event) = event {
+                    objc2_app_kit::NSApplication::sharedApplication(mtm).postEvent_atStart(&event, false);
+                }
             } else if let Some(keys) = what.strip_prefix("key:") {
                 let pressed: Vec<(u16, String)> = match keys {
                     "return" => vec![(36, "\r".into())],

@@ -404,6 +404,7 @@ fn main() {
             sys::beside::no_dock();
         } else {
             sys::install_dock_icon();
+            sys::hover_only_in_sight();
         }
         // The palette (cream and charcoal, one config per appearance) with
         // the accent from config painted in, then the appearance it asks for.

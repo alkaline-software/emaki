@@ -4774,6 +4774,42 @@ fn the_helper_asks_codex_with_nothing_kept_and_its_light_model() {
     assert!(!codex_argv(&claude, None, std::path::Path::new("/tmp/out.txt")).iter().any(|a| a == "--model"));
 }
 
+/// A prompt sent as the context is full: Claude Code compacts before it
+/// answers, and the boundary goes on from the prompt's own last row (the
+/// one that says where its picture came from, 2.1.357). The prompt is
+/// answered and stays. A `/compact` typed after a prompt taken back has
+/// the same shape and is the person's own (`trigger: "manual"`).
+#[test]
+fn a_prompt_the_context_was_compacted_for_stays() {
+    let chained = |mut row: Value, uuid: &str, parent: &str| {
+        row["uuid"] = json!(uuid);
+        row["parentUuid"] = json!(parent);
+        row
+    };
+    let rows = |trigger: &str| {
+        let mut asked = chained(user("[Image #1] is there an easier way", "2026-12-23T06:33:38.423Z"), "u2", "a1");
+        asked["promptSource"] = json!("typed");
+        let mut meta = chained(user("[Image: source: /x/shot.png]", "2026-12-23T06:33:38.423Z"), "m2", "u2");
+        meta["isMeta"] = json!(true);
+        let mut summary = chained(user("This session is being continued…", "2026-12-23T06:33:38.600Z"), "s2", "b2");
+        summary["isCompactSummary"] = json!(true);
+        vec![
+            chained(user("commit and push", "2026-12-23T06:32:00Z"), "u1", ""),
+            chained(assistant(vec![json!({"type": "text", "text": "pushed"})], "end_turn", "2026-12-23T06:32:42Z"), "a1", "u1"),
+            asked,
+            meta,
+            chained(json!({"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted", "logicalParentUuid": "m2", "compactMetadata": {"trigger": trigger, "preTokens": 368000}, "timestamp": "2026-12-23T06:33:38.576Z"}), "b2", ""),
+            summary,
+            chained(assistant(vec![json!({"type": "text", "text": "looking"})], "end_turn", "2026-12-23T06:33:43Z"), "a2", "s2"),
+        ]
+    };
+    let rounds = |rows: &[Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false }).rounds;
+    let kept = rounds(&rows("auto"));
+    assert_eq!(kept.iter().map(|r| r.prompt.as_str()).collect::<Vec<_>>(), vec!["commit and push", "is there an easier way"]);
+    assert!(kept[1].items.iter().any(|i| matches!(i, Item::Text { md, .. } if md == "looking")), "its answer is under it");
+    assert!(!rounds(&rows("manual")).iter().any(|r| r.prompt.contains("easier way")));
+}
+
 /// What the files tree does is taken back and done again as moves: a
 /// file removed is held and comes back where it was, one made goes and
 /// comes back, a move is undone the other way, and a thing that cannot

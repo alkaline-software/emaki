@@ -99,7 +99,7 @@ block2 = "0.6"
 # have CJK characters, which are monospaced, where a face's file is
 # (`fonts::system_families`). gpui's own, already in the build.
 core-text = "21"
-objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSRunningApplication", "NSWorkspace", "NSSpellChecker", "NSPasteboard", "NSColor", "NSSound"] }
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSRunningApplication", "NSWorkspace", "NSSpellChecker", "NSPasteboard", "NSColor", "NSSound", "NSEvent", "NSGraphicsContext", "block2"] }
 objc2-foundation = { version = "0.3", features = ["NSData", "NSString", "NSURL", "NSArray", "NSRange", "NSDictionary", "NSUserDefaults", "NSBundle"] }
 raw-window-handle = "0.6"
 # The renderer of a panel another app shows (`beside/pane.rs`): gpui's own,
@@ -157,3 +157,8 @@ infoPlistPath = "macos/Info.plist"
 
 [package.metadata.packager.deb]
 depends = ["libxkbcommon0", "libxkbcommon-x11-0", "libwayland-client0", "libvulkan1", "libfontconfig1", "libfreetype6", "libx11-xcb1", "libxcb1"]
+
+# gpui's text system by itself, which a test asks what a character is
+# drawn from (`fonts.rs`).
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+gpui_macos = { git = "https://github.com/zed-industries/zed", features = ["font-kit"] }

@@ -83,6 +83,7 @@ The boundary row's `compactMetadata.postTokens` becomes `context_tokens` at that
 Claude Code's rewind (`/rewind`, or Escape twice at an empty prompt) keeps every row in the file and writes nothing when it is done (2.1.341). What it changes is where the next row hangs:
 
 - "Restore conversation": the next prompt is written beside the one rewound to, under the same parent. The messages after that point, answers included, stay in the file as a branch nothing comes down from.
+- A compaction Claude Code begins itself has `compactMetadata.trigger` `"auto"`, one typed `"manual"`. An automatic one as a prompt is sent names that prompt's last row as its `logicalParentUuid` (`docs/live-turn.md`, Rules).
 - "Summarize from here": a compaction's boundary is written at once, its `logicalParentUuid` the same parent, its `compactMetadata.preservedSegment` the messages kept before it (its `anchorUuid` is the boundary itself). The messages from the point on are the summary.
 - "Summarize up to here": a boundary whose `logicalParentUuid` is in no row; it goes on from the messages it kept after the summary (`preservedSegment`, its `tailUuid` the last of them, written before the boundary). Nothing is left. The terminal draws the summary before the messages kept; the window keeps its notice where the boundary is written, as for any compaction, whose boundaries carry a `preservedSegment` too.
 - The list only reaches back to the last compaction, and each entry is the message's first line, cut short with "…", over a line about what it changed in the code.

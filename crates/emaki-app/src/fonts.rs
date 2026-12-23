@@ -1264,5 +1264,37 @@ mod tests {
         assert_eq!(native_of(wenkai).as_deref(), Some("霞鹜文楷"));
         assert_eq!(native_of(table(CJK_FACES[0], b"name")), None);
     }
-}
 
+    /// Two faces of one PostScript name, their glyphs numbered otherwise,
+    /// as two versions of a font on one Mac are. A character the text
+    /// system takes from the second is drawn from the second: known by its
+    /// name alone it was drawn from the first by the second's number, and
+    /// `！`, `：` and `？` came out as other marks.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn two_faces_of_one_name_are_not_one_font() {
+        use gpui::{font, px, FontFallbacks, FontRun, PlatformTextSystem as _};
+        const ONE: &[u8] = include_bytes!("../tests/fonts/probe-one.ttf");
+        const TWO: &[u8] = include_bytes!("../tests/fonts/probe-two.ttf");
+        let text = gpui_macos::MacTextSystem::new();
+        text.add_fonts(vec![std::borrow::Cow::Borrowed(ONE), std::borrow::Cow::Borrowed(TWO)]).unwrap();
+        register_with_system(TWO);
+        let one = text.font_id(&gpui::Font { fallbacks: Some(FontFallbacks::from_fonts(vec!["Emaki Probe Two".into()])), ..font("Emaki Probe One") }).unwrap();
+        let two = text.font_id(&font("Emaki Probe Two")).unwrap();
+        // The first is the one its name was last seen on, as a face shown
+        // by itself in Settings is.
+        let one_again = text.font_id(&font("Emaki Probe One")).unwrap();
+        assert_ne!(one_again, two);
+        let words = "a！：？";
+        let line = text.layout_line(words, px(16.), &[FontRun { len: words.len(), font_id: one }]);
+        let mut seen = 0;
+        for run in &line.runs {
+            for g in &run.glyphs {
+                let c = words[g.index..].chars().next().unwrap();
+                assert_eq!(text.glyph_for_char(run.font_id, c), Some(g.id), "{c} is drawn from the face it was found in");
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 4);
+    }
+}

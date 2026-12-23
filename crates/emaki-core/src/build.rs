@@ -964,6 +964,13 @@ pub struct BuildInput<'a> {
 /// drained from the queue (`promptSource: "queued"`) hangs under the one
 /// before it in the same turn and is the agent going on, as are the rows
 /// a command or a compaction writes, which carry no `promptSource`.
+/// So is a compaction Claude Code begins itself (`trigger: "auto"`) whose
+/// boundary goes on from the prompt or a row of its own
+/// (`logicalParentUuid`): the context was full as the prompt was sent, and
+/// it is summarized before the answer. One the person asks for runs only
+/// between turns, so the prompt it follows was taken back. Taken for a row
+/// that is not the prompt's, that boundary took the prompt out of the
+/// conversation, with the answer left under the one before.
 /// Only the last prompt of the file, with nothing after it, cannot be
 /// told from one just sent; the window looks after that one.
 fn taken_back(rows: &[Value]) -> HashSet<&str> {
@@ -974,8 +981,14 @@ fn taken_back(rows: &[Value]) -> HashSet<&str> {
     // boundary by `logicalParentUuid`, every other row by its parent.
     let talk = |r: &Value| matches!(str_of(r, "type"), "user" | "assistant" | "system") && !bool_of(r, "isSidechain") && !(str_of(r, "parentUuid").is_empty() && str_of(r, "logicalParentUuid").is_empty());
     let mut under: HashMap<&str, Vec<&Value>> = HashMap::new();
-    for r in rows.iter().filter(|r| !str_of(r, "parentUuid").is_empty()) {
-        under.entry(str_of(r, "parentUuid")).or_default().push(r);
+    for r in rows {
+        let above = match str_of(r, "parentUuid") {
+            "" if str_of(r, "subtype") == "compact_boundary" && r.get("compactMetadata").is_some_and(|m| str_of(m, "trigger") == "auto") => str_of(r, "logicalParentUuid"),
+            p => p,
+        };
+        if !above.is_empty() {
+            under.entry(above).or_default().push(r);
+        }
     }
     let mut taken = HashSet::new();
     for (ix, r) in rows.iter().enumerate().filter(|(_, r)| prompt(r) && !str_of(r, "uuid").is_empty()) {
