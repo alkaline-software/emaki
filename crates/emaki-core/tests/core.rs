@@ -4129,6 +4129,19 @@ fn many_files_are_committed_and_discarded_in_one_go() {
         c.wait_with_output()
     });
     git(&["cat-file", "-e", String::from_utf8(held.unwrap().stdout).unwrap().trim()]);
+    // And from a folder part way down, whose paths git could take for ones from the top.
+    let blob = |words: &str| {
+        fs::write(tmp.path().join("words"), words).unwrap();
+        git(&["hash-object", "--no-filters", "words"]).trim().to_string()
+    };
+    fs::write(dir.join(name(3)), "one alone\n").unwrap();
+    assert_eq!(emaki_core::git::discard(&dir.join("a folder"), &dir.join(name(3)), None), Ok(Discarded::Restored));
+    fs::write(dir.join(name(3)), "one of two\n").unwrap();
+    fs::write(dir.join(name(4)), "the other\n").unwrap();
+    discard_all(&dir.join("a folder"), &[(dir.join(name(3)), None), (dir.join(name(4)), None)]);
+    for words in ["one alone\n", "one of two\n", "the other\n"] {
+        git(&["cat-file", "-e", &blob(words)]);
+    }
 
     // One that cannot be put back is said by itself, and the rest are done.
     fs::write(dir.join(name(1)), "once more\n").unwrap();

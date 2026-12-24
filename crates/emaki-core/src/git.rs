@@ -324,6 +324,12 @@ fn git(dir: &Path, args: &[&str]) -> Option<Vec<u8>> {
     out.status.success().then_some(out.stdout)
 }
 
+/// A whole path as git is given it. Windows' long form of one (`\\?\C:\…`, as `canonicalize` has it) is one `hash-object` cannot open, and what a file held was then not kept, without a word. Not a path from the folder: given on its input, `hash-object` reads one from the repository's top.
+fn said(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    path.strip_prefix(r"\\?\").filter(|p| p.as_bytes().get(1) == Some(&b':')).unwrap_or(&path).to_string()
+}
+
 /// What `discard` did with a file's changes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Discarded {
@@ -346,13 +352,13 @@ pub enum Discarded {
 /// have. A copy's source was not changed: it is not named.
 pub fn discard(dir: &Path, path: &Path, from: Option<&Path>) -> Result<Discarded, String> {
     let rel = path.strip_prefix(dir).unwrap_or(path).to_string_lossy().replace('\\', "/");
-    let file = path.to_string_lossy().to_string();
+    let file = said(path);
     let run = |args: &[&str]| -> Result<(), String> {
         let out = at(dir).args(args).env("GIT_LITERAL_PATHSPECS", "1").output().map_err(|e| e.to_string())?;
         if out.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
     };
     if let Some(old) = from {
-        run(&["restore", "--source=HEAD", "--staged", "--worktree", "--", &old.to_string_lossy()])?;
+        run(&["restore", "--source=HEAD", "--staged", "--worktree", "--", &said(old)])?;
     }
     if git(dir, &["cat-file", "-e", &format!("HEAD:./{rel}")]).is_none() {
         run(&["rm", "--cached", "-q", "--ignore-unmatch", "--", &file])?;
@@ -375,7 +381,6 @@ pub fn discard_all(dir: &Path, files: &[(PathBuf, Option<PathBuf>)]) -> Vec<Resu
     if files.len() < 2 {
         return each();
     }
-    let said = |p: &Path| p.to_string_lossy().to_string();
     // What the last commit has under the folder, by its path from there.
     let had: std::collections::HashSet<Vec<u8>> = match git(dir, &["ls-tree", "-r", "-z", "--name-only", "HEAD"]) {
         Some(out) => out.split(|b| *b == 0).map(<[u8]>::to_vec).collect(),
