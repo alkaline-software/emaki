@@ -201,6 +201,10 @@ pub fn is_command(prompt: &str) -> bool {
 
 /// Remove terminal control sequences, once, at build time.
 pub fn strip_ansi(text: &str) -> String {
+    // Each of them begins with a control character, which most text has none of.
+    if !text.bytes().any(|b| b < 0x20 && !matches!(b, b'\t' | b'\n' | b'\r')) {
+        return text.to_string();
+    }
     RE_ANSI.replace_all(text, "").into_owned()
 }
 
@@ -373,16 +377,29 @@ fn rel(path: &str, cwd: &str) -> String {
     crate::paths::tilde(path)
 }
 
+/// `text` on one line, cut at `limit` letters. Read no further than that: what a tool said is often thousands of lines, for a row that has room for one.
 pub fn one_line(text: &str, limit: usize) -> String {
-    let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let count = line.chars().count();
-    if count > limit {
-        let mut s: String = line.chars().take(limit).collect();
-        s.push('…');
-        s
-    } else {
-        line
+    let mut line = String::new();
+    let mut room = limit;
+    for word in text.split_whitespace() {
+        let gap = usize::from(!line.is_empty());
+        let fits = word.char_indices().nth(room.saturating_sub(gap)).map(|(i, _)| i);
+        if gap == 1 {
+            if room == 0 {
+                line.push('…');
+                return line;
+            }
+            line.push(' ');
+        }
+        if let Some(i) = fits {
+            line.push_str(&word[..i]);
+            line.push('…');
+            return line;
+        }
+        line.push_str(word);
+        room -= gap + word.chars().count();
     }
+    line
 }
 
 fn input_str<'a>(data: &'a Map<String, Value>, key: &str) -> &'a str {
@@ -1199,7 +1216,7 @@ pub fn build(input: BuildInput) -> Session {
     let mut queue = Queue::default();
     if !input.nested {
         session.shells = shells_of(&main_rows);
-        let theirs = input.subagents.into_iter().flat_map(|subs| subs.values().flatten()).flat_map(|r| &r.rows);
+        let theirs = input.subagents.into_iter().flat_map(|subs| subs.values().flatten()).flat_map(|r| r.rows.iter());
         session.artifacts = artifacts_of(rows.iter().chain(theirs));
     }
 
@@ -1312,7 +1329,8 @@ fn shells_of(rows: &[&Value]) -> Vec<Shell> {
             }
             "user" | "queue-operation" | "attachment" => {
                 if let Some(id) = row.get("toolUseResult").and_then(|r| r.get("backgroundTaskId")).and_then(Value::as_str) {
-                    let result = blocks(row).into_iter().find(|x| block_type(x) == "tool_result");
+                    let blocks = blocks(row);
+                    let result = blocks.iter().find(|x| block_type(x) == "tool_result");
                     let call = result.as_ref().map(|x| str_of(x, "tool_use_id")).unwrap_or("");
                     let said = result.as_ref().and_then(|x| x.get("content")).map(Value::to_string).unwrap_or_default();
                     let (command, description) = calls.get(call).cloned().unwrap_or_default();
@@ -1848,7 +1866,7 @@ fn handle_assistant(b: &mut RoundBuilder, row: &Value, ts: &str, session: &mut S
     }
 
     let uuid = str_of(row, "uuid");
-    for block in blocks(row) {
+    for block in blocks(row).iter() {
         match block_type(&block) {
             "text" => {
                 let text = str_of(&block, "text").trim();
@@ -2099,11 +2117,12 @@ pub fn fallback_title(rounds: &[Round], limit: usize) -> String {
 pub struct LiveRows {
     tail: crate::transcript::TranscriptTail,
     rows: Vec<Value>,
+    subagents: crate::transcript::Subagents,
 }
 
 impl LiveRows {
     pub fn new(path: &Path) -> Self {
-        Self { tail: crate::transcript::TranscriptTail::new(path.to_path_buf()), rows: Vec::new() }
+        Self { tail: crate::transcript::TranscriptTail::new(path.to_path_buf()), rows: Vec::new(), subagents: Default::default() }
     }
 
     pub fn path(&self) -> &Path {
@@ -2126,7 +2145,7 @@ impl LiveRows {
         new.iter_mut().for_each(crate::transcript::without_pictures);
         self.rows.extend(new);
         let path = self.tail.path.clone();
-        let subs = load_subagents(&path);
+        let subs = self.subagents.load(&path);
         build(BuildInput {
             rows: &self.rows,
             transcript_path: &path.to_string_lossy(),

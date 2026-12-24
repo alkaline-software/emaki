@@ -409,6 +409,22 @@ pub fn inside(dir: &Path) -> bool {
     git(dir, &["rev-parse", "--git-dir"]).is_some() && git(dir, &["check-ignore", "-q", "."]).is_none()
 }
 
+/// Git's own folder for `dir` where it is not in it: the one of the repository `dir` is part way down, or of the repository a worktree is of. What is written there says something of `dir` too.
+pub fn folder_beside(dir: &Path) -> Vec<PathBuf> {
+    let Some(git) = dir.ancestors().map(|a| a.join(".git")).find(|g| g.exists()) else { return Vec::new() };
+    let named = |from: &Path, file: &Path, before: &str| {
+        let said = std::fs::read_to_string(file).ok()?;
+        from.join(said.strip_prefix(before)?.trim()).canonicalize().ok()
+    };
+    let own = if git.is_dir() { Some(git.clone()) } else { named(git.parent().unwrap_or(dir), &git, "gitdir:") };
+    let common = own.as_ref().and_then(|own| named(own, &own.join("commondir"), ""));
+    let mut out: Vec<PathBuf> = own.into_iter().chain(common).filter(|g| !g.starts_with(dir)).collect();
+    // The one within the other is told of with it.
+    let all = out.clone();
+    out.retain(|g| !all.iter().any(|o| g != o && g.starts_with(o)));
+    out
+}
+
 /// The repositories a folder that is in none holds, one level down, as
 /// VS Code finds them (its `git.repositoryScanMaxDepth`, 1): a folder of
 /// checkouts side by side. Each is a folder with a `.git` of its own (a
@@ -675,6 +691,11 @@ impl Drop for SpareIndex {
 }
 
 impl Status {
+    /// Whether `dir` is a folder git ignores whole, or is in one.
+    pub fn passes_over(&self, dir: &Path) -> bool {
+        dir.ancestors().any(|a| self.whole.get(a) == Some(&State::Ignored))
+    }
+
     /// What the row for `path` wears, if anything.
     pub fn mark(&self, path: &Path, dir: bool) -> Option<Mark> {
         if !dir {

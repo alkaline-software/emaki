@@ -197,7 +197,7 @@ fn grid_body(read: crate::sheet::Read) -> (FileBody, Option<Arc<str>>, Coding) {
 /// HTML (`<img src="docs/a.png">`); a block of code is code, and keeps
 /// its words. An address (`https://…`) is fetched as it is (`fetch.rs`).
 pub(crate) fn pictures_from(text: &str, dir: &Path, root: Option<&Path>) -> String {
-    use markdown::mdast::Node;
+    use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
     static SRC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"(?i)<img\b[^>]*?\ssrc\s*=\s*["']([^"']+)["']"#).unwrap());
     // A path from `/` is from the project's root where there is one
     // (Quarto's rule); elsewhere it is left alone.
@@ -212,42 +212,48 @@ pub(crate) fn pictures_from(text: &str, dir: &Path, root: Option<&Path>) -> Stri
     if !text.contains("![") && !text.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"<img")) {
         return text.to_string();
     }
-    // The parser panics on some inputs (the vendored `parse_content`).
-    let opts = markdown::ParseOptions::gfm();
-    let Ok(Ok(tree)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| markdown::to_mdast(text, &opts))) else { return text.to_string() };
+    // The live editor's own parser: this runs at every key too, and the one
+    // that builds a tree took most of a key's time in a long file.
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
     let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-    let mut stack = vec![&tree];
-    while let Some(node) = stack.pop() {
-        let span = node.position().map(|p| p.start.offset..p.end.offset).filter(|r| r.end <= text.len());
-        match (node, span) {
-            (Node::Image(image), Some(span)) if relative(&image.url) => {
-                // The address as written, the last of the node's words:
-                // the words before it are the picture's alt text.
-                if let Some(at) = text[span.clone()].rfind(image.url.as_str()) {
-                    let at = span.start + at;
-                    let bracketed = text[..at].ends_with('<');
-                    let url = whole(&image.url);
-                    let url = if url.contains(' ') && !bracketed { format!("<{url}>") } else { url };
-                    edits.push((at..at + image.url.len(), url));
-                }
-            }
-            // Raw HTML too: a block (```` ```{=html} ````) and a span
-            // (`` `<img …>`{=html} ``), which the view draws as HTML.
-            (Node::Html(_), Some(span)) | (Node::Code(_), Some(span)) | (Node::InlineCode(_), Some(span)) => {
-                if matches!(node, Node::Code(c) if !c.lang.as_deref().is_some_and(|l| l.starts_with("{=html"))) || matches!(node, Node::InlineCode(_) if !text[span.end..].starts_with("{=html}")) {
-                    continue;
-                }
-                for cap in SRC.captures_iter(&text[span.clone()]) {
-                    let m = cap.get(1).unwrap();
-                    if relative(m.as_str()) {
-                        edits.push((span.start + m.start()..span.start + m.end(), whole(m.as_str())));
+    // Inside a picture's alt text, where another is only words.
+    let mut within = 0;
+    for (event, span) in Parser::new_ext(text, opts).into_offset_iter() {
+        // Raw HTML too: a block (```` ```{=html} ````) and a span
+        // (`` `<img …>`{=html} ``), which the view draws as HTML.
+        let html = match &event {
+            Event::Start(Tag::Image { link_type, dest_url, .. }) => {
+                within += 1;
+                if within == 1 && *link_type == LinkType::Inline && relative(dest_url) {
+                    // The address as written, the last of the picture's
+                    // words: the words before it are its alt text.
+                    if let Some(at) = text[span.clone()].rfind(&**dest_url) {
+                        let at = span.start + at;
+                        let bracketed = text[..at].ends_with('<');
+                        let url = whole(dest_url);
+                        let url = if url.contains(' ') && !bracketed { format!("<{url}>") } else { url };
+                        edits.push((at..at + dest_url.len(), url));
                     }
                 }
+                false
             }
-            _ => {}
-        }
-        if let Some(children) = node.children() {
-            stack.extend(children.iter());
+            Event::End(TagEnd::Image) => {
+                within -= 1;
+                false
+            }
+            _ if within > 0 => false,
+            Event::Start(Tag::HtmlBlock) | Event::InlineHtml(_) => true,
+            Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => info.starts_with("{=html"),
+            Event::Code(_) => text[span.end..].starts_with("{=html}"),
+            _ => false,
+        };
+        if html {
+            for cap in SRC.captures_iter(&text[span.clone()]) {
+                let m = cap.get(1).unwrap();
+                if relative(m.as_str()) {
+                    edits.push((span.start + m.start()..span.start + m.end(), whole(m.as_str())));
+                }
+            }
         }
     }
     if edits.is_empty() {
@@ -381,4 +387,25 @@ pub(crate) fn html_hash(text: &str) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
     h.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    // Named, or `#[test]` is gpui's.
+    use super::pictures_from;
+    use std::path::Path;
+
+    #[test]
+    fn a_picture_is_found_from_the_files_folder() {
+        let at = |text: &str| pictures_from(text, Path::new("/d"), None);
+        assert_eq!(at("![a](p/a.png \"t\") and ![b](<b c.png>)"), "![a](file:///d/p/a.png \"t\") and ![b](<file:///d/b c.png>)");
+        assert_eq!(at("x <img alt=\"a.png\" src='a.png'>"), "x <img alt=\"a.png\" src='file:///d/a.png'>");
+        assert_eq!(at("<p>\n<img src=\"a.png\">\n</p>"), "<p>\n<img src=\"file:///d/a.png\">\n</p>");
+        assert_eq!(at("`<img src=\"a.png\">`{=html}"), "`<img src=\"file:///d/a.png\">`{=html}");
+        assert_eq!(at("```{=html}\n<img src=\"a.png\">\n```"), "```{=html}\n<img src=\"file:///d/a.png\">\n```");
+        for same in ["```\n![a](a.png)\n<img src=\"a.png\">\n```", "`![a](a.png)`", "![a](https://x.org/a.png)", "![a](/a.png)", "![a][b]\n\n[b]: a.png", "<img src=\"data:x\">"] {
+            assert_eq!(at(same), same);
+        }
+        assert_eq!(pictures_from("![a](/a.png)", Path::new("/d"), Some(Path::new("/r"))), "![a](file:///r/a.png)");
+    }
 }

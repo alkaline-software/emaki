@@ -83,6 +83,9 @@ pub struct BookData {
     cf: RefCell<(u64, usize, gridcraft_engine::cf::CfCache)>,
     /// The numbers each small chart in a cell is drawn from.
     sparks: RefCell<(u64, usize, std::collections::HashMap<CellRef, Arc<Vec<Option<f64>>>>)>,
+    /// How far there is something in the sheet, for the count of changes
+    /// and the sheet it was looked for in.
+    used: std::cell::Cell<Option<((u64, u64, usize), (u32, u32))>>,
     /// How far past the cells with something in them the grid goes.
     pub grown: (u32, u32),
     pub turn: u64,
@@ -342,7 +345,7 @@ impl BookData {
         let mut session = Session::new();
         session.prefs.user_name = String::new();
         session.add_document(doc);
-        BookData { session, cf: RefCell::new((u64::MAX, 0, Default::default())), sparks: RefCell::new((u64::MAX, 0, Default::default())), grown: (0, 0), turn: 0 }
+        BookData { session, cf: RefCell::new((u64::MAX, 0, Default::default())), sparks: RefCell::new((u64::MAX, 0, Default::default())), used: Default::default(), grown: (0, 0), turn: 0 }
     }
 
     pub fn doc(&self) -> &DocState {
@@ -363,9 +366,16 @@ impl BookData {
     }
 
     /// How many rows and columns there are up to the last with something in
-    /// it.
+    /// it. Kept till something changes: it is a walk of every cell, and
+    /// the grid asks at each draw.
     pub fn used(&self) -> (u32, u32) {
-        self.sheet().used_range().map_or((0, 0), |u| (u.end.row + 1, u.end.col + 1))
+        let now = (self.doc().revision, self.turn, self.ix());
+        if let Some((_, used)) = self.used.get().filter(|(of, _)| *of == now) {
+            return used;
+        }
+        let used = self.sheet().used_range().map_or((0, 0), |u| (u.end.row + 1, u.end.col + 1));
+        self.used.set(Some((now, used)));
+        used
     }
 
     /// The same, up to where the last chart, picture or shape ends
@@ -883,6 +893,23 @@ mod tests {
         let (wb, _) = gridcraft_engine::io::open_bytes("x.xlsx", &bytes).unwrap();
         let s = wb.sheet(0).unwrap();
         assert_eq!((s.view_active.a1(), s.view_top_left.a1()), ("D41".into(), "B31".into()));
+    }
+
+    #[test]
+    fn how_far_a_sheet_goes_follows_what_is_written() {
+        let mut d = Data::new(blank("/tmp/x.xlsx".as_ref())).0;
+        assert_eq!(d.filled(), (0, 0));
+        d.put(vec![(40, 3, "x".into())]).unwrap();
+        assert_eq!(d.filled(), (41, 4));
+        d.book_mut().unwrap().run("sheet.move", json!({"sheet": 0, "to": 1, "copy": true})).unwrap();
+        d.book_mut().unwrap().run("sheet.activate", json!({"sheet": 1})).unwrap();
+        d.put(vec![(60, 5, "y".into())]).unwrap();
+        assert_eq!(d.filled(), (61, 6));
+        d.book_mut().unwrap().run("sheet.activate", json!({"sheet": 0})).unwrap();
+        assert_eq!(d.filled(), (41, 4), "another sheet is showing");
+        d.book_mut().unwrap().run("sheet.activate", json!({"sheet": 1})).unwrap();
+        d.undo(false).unwrap();
+        assert_eq!(d.filled(), (41, 4));
     }
 
     #[test]

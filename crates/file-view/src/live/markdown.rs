@@ -917,12 +917,15 @@ fn bare_links(text: &str, run: Range<usize>) -> Vec<Span> {
     let s = &text[run.clone()];
     let mut out = Vec::new();
     let mut at = 0;
-    while at < s.len() {
+    // Letter by letter only where one could begin: this reads every run of
+    // a file at every key.
+    while let Some(next) = s.as_bytes()[at..].iter().position(|b| matches!(b, b'h' | b'H' | b'w' | b'W')) {
+        at += next;
         let rest = &s[at..];
         let lead = s[..at].chars().next_back().is_none_or(|c| c.is_whitespace() || matches!(c, '*' | '_' | '~' | '('));
         let scheme = ["https://", "http://", "www."].into_iter().find(|p| rest.get(..p.len()).is_some_and(|h| h.eq_ignore_ascii_case(p)));
         let Some(scheme) = scheme.filter(|_| lead) else {
-            at += rest.chars().next().map_or(1, char::len_utf8);
+            at += 1;
             continue;
         };
         let mut end = rest.find(|c: char| c.is_whitespace() || c == '<').unwrap_or(rest.len());

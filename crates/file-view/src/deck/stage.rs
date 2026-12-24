@@ -554,7 +554,7 @@ impl DeckPane {
     }
 
     /// What is drawn over the slide now.
-    fn marks(&self, blink: Option<&crate::ambient::Blink>) -> Vec<Mark> {
+    fn marks(&self, blink: Option<&crate::ambient::Blink>, words: Option<&(deckcraft_text::TextLayout, deckcraft_engine::geom::Affine)>) -> Vec<Mark> {
         let mut out = Vec::new();
         let Some(st) = self.state() else { return out };
         let scale = self.slide_at.get().1.max(0.01) as f64;
@@ -602,7 +602,8 @@ impl DeckPane {
                 out.push(Mark::Dot { at: by * h.pos, r: 4.5, ink: 0x8A6A00, ground: 0xFFD23F });
             }
         }
-        if let Some((t, (layout, by))) = writing.and_then(|t| Some((t, place::words(st, t)?))) {
+        if let Some((t, (layout, by))) = writing.zip(words) {
+            let by = *by;
             if let (Some(at), Some(shape)) = (t.cell, st.shape(t.shape)) {
                 if let ShapeKind::Table(table) = &shape.kind {
                     let b = place::cell_box(st, table, at);
@@ -621,7 +622,7 @@ impl DeckPane {
                 for r in layout.selection_rects(place::pos(a), place::pos(b)) {
                     out.push(Mark::Fill { points: [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| by * At2::new(x, y)).to_vec(), ink: 0x2F7CF650 });
                 }
-            } else if let Some(((x, top, bottom), blink)) = place::caret(&layout, t.caret).zip(blink) {
+            } else if let Some(((x, top, bottom), blink)) = place::caret(layout, t.caret).zip(blink) {
                 out.push(Mark::Caret { top: by * At2::new(x, top), bottom: by * At2::new(x, bottom), blink: blink.clone() });
             }
         }
@@ -738,13 +739,15 @@ impl DeckPane {
 
         let blink = self.blink.caret(focused && self.writing().is_some(), window);
         let mut marks: Vec<Mark> = self.waves().into_iter().map(|(kind, w)| Mark::Wave { from: w.from, to: w.to, ink: crate::proof::ink(kind, cx) }).collect();
-        marks.extend(self.marks(blink.as_ref()));
+        // The words written in, laid out once a draw for all that asks.
+        let words = self.state().zip(self.writing()).and_then(|(st, t)| place::words(st, t));
+        marks.extend(self.marks(blink.as_ref(), words.as_ref()));
         // Where an input method's list goes: the caret, or the shape that
         // typing would write in.
         let spot = self.state().and_then(|st| {
             if let Some(t) = self.writing() {
-                let (layout, by) = place::words(st, t)?;
-                let (x, top, bottom) = place::caret(&layout, t.caret)?;
+                let (layout, by) = words.as_ref()?;
+                let (by, (x, top, bottom)) = (*by, place::caret(layout, t.caret)?);
                 return Some((by * At2::new(x, top), by * At2::new(x, bottom)));
             }
             let [id] = st.selection.shapes[..] else { return None };

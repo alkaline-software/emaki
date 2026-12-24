@@ -9,7 +9,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use regex::Regex;
 use serde::{Deserialize, Serialize};
@@ -27,11 +27,9 @@ fn parse_row(raw: &[u8]) -> Option<Value> {
     if raw.iter().all(u8::is_ascii_whitespace) || unshown(raw) {
         return None;
     }
-    let text = String::from_utf8_lossy(raw);
-    match serde_json::from_str::<Value>(&text) {
-        Ok(v) if v.is_object() => Some(v),
-        _ => None,
-    }
+    // The bytes as they are; a row with some that are no letters is read
+    // with those replaced.
+    serde_json::from_slice::<Value>(raw).or_else(|_| serde_json::from_str(&String::from_utf8_lossy(raw))).ok().filter(Value::is_object)
 }
 
 /// A row nothing here reads, known by how it starts, so it is not parsed:
@@ -48,17 +46,18 @@ fn unshown(raw: &[u8]) -> bool {
 /// They are most of a long session's bytes (one of 249 MB held 58 MB of
 /// anything else); the model names a picture and does not hold it
 /// (`build::attachments_of`), and a picture is read from the file when it
-/// is drawn (`image_block_bytes`).
+/// is drawn (`image_block_bytes`). A string put in its place, since one
+/// cleared keeps its room.
 pub fn without_pictures(v: &mut Value) {
     match v {
         Value::Object(map) => {
             if map.get("type").and_then(Value::as_str) == Some("image") {
                 if let Some(Value::String(data)) = map.get_mut("source").and_then(|s| s.get_mut("data")) {
-                    data.clear();
+                    *data = String::new();
                 }
             }
             if let Some(Value::String(bytes)) = map.get_mut("base64") {
-                bytes.clear();
+                *bytes = String::new();
             }
             for (_, child) in map.iter_mut() {
                 without_pictures(child);
@@ -212,7 +211,7 @@ pub fn subagent_dir(transcript_path: &Path) -> PathBuf {
 
 #[derive(Debug, Clone, Default)]
 pub struct SubagentRecord {
-    pub rows: Vec<Value>,
+    pub rows: Arc<Vec<Value>>,
     pub agent_id: String,
     pub agent_type: String,
     pub description: String,
@@ -222,10 +221,46 @@ pub struct SubagentRecord {
 /// Subagent conversations, keyed by the `toolUseId` that spawned each. Records
 /// with no id are collected under the empty key.
 pub fn load_subagents(transcript_path: &Path) -> HashMap<String, Vec<SubagentRecord>> {
-    let mut out: HashMap<String, Vec<SubagentRecord>> = HashMap::new();
+    Subagents::default().load(transcript_path)
+}
+
+/// Subagents' files as they were last read, each by its size and time and
+/// its `meta.json`'s: a session followed as it grows reads again only one
+/// that was written to.
+#[derive(Default)]
+pub struct Subagents {
+    read: HashMap<PathBuf, (Stamp, Stamp, String, SubagentRecord)>,
+}
+
+type Stamp = Option<(u64, u128)>;
+
+impl Subagents {
+    /// `load_subagents`, of what is there now.
+    pub fn load(&mut self, transcript_path: &Path) -> HashMap<String, Vec<SubagentRecord>> {
+        let mut out: HashMap<String, Vec<SubagentRecord>> = HashMap::new();
+        let mut was = std::mem::take(&mut self.read);
+        let stamp = |p: &Path| fs::metadata(p).ok().map(|st| (st.len(), mtime_ns(&st)));
+        for jsonl in subagent_files(transcript_path) {
+            let meta = jsonl.with_extension("meta.json");
+            let (rows_at, meta_at) = (stamp(&jsonl), stamp(&meta));
+            let kept = was.remove(&jsonl).filter(|(r, m, ..)| rows_at.is_some() && (*r, *m) == (rows_at, meta_at));
+            let entry = kept.unwrap_or_else(|| {
+                let (key, record) = subagent(&jsonl, &meta);
+                (rows_at, meta_at, key, record)
+            });
+            if !entry.3.rows.is_empty() {
+                out.entry(entry.2.clone()).or_default().push(entry.3.clone());
+            }
+            self.read.insert(jsonl, entry);
+        }
+        out
+    }
+}
+
+fn subagent_files(transcript_path: &Path) -> Vec<PathBuf> {
     let folder = subagent_dir(transcript_path);
     let Ok(entries) = fs::read_dir(&folder) else {
-        return out;
+        return Vec::new();
     };
     let mut files: Vec<PathBuf> = entries
         .filter_map(Result::ok)
@@ -236,24 +271,21 @@ pub fn load_subagents(transcript_path: &Path) -> HashMap<String, Vec<SubagentRec
         })
         .collect();
     files.sort();
-    for jsonl in files {
-        let meta = paths::read_json(&jsonl.with_extension("meta.json")).unwrap_or(Value::Null);
-        let rows = read_all(&jsonl);
-        if rows.is_empty() {
-            continue;
-        }
-        let stem = jsonl.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-        let record = SubagentRecord {
-            rows,
-            agent_id: stem.trim_start_matches("agent-").to_string(),
-            agent_type: str_of(&meta, "agentType").to_string(),
-            description: str_of(&meta, "description").to_string(),
-            path: jsonl.clone(),
-        };
-        let key = str_of(&meta, "toolUseId").to_string();
-        out.entry(key).or_default().push(record);
-    }
-    out
+    files
+}
+
+/// One subagent's conversation, and the `toolUseId` that spawned it.
+fn subagent(jsonl: &Path, meta: &Path) -> (String, SubagentRecord) {
+    let meta = paths::read_json(meta).unwrap_or(Value::Null);
+    let stem = jsonl.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let record = SubagentRecord {
+        rows: Arc::new(read_all(jsonl)),
+        agent_id: stem.trim_start_matches("agent-").to_string(),
+        agent_type: str_of(&meta, "agentType").to_string(),
+        description: str_of(&meta, "description").to_string(),
+        path: jsonl.to_path_buf(),
+    };
+    (str_of(&meta, "toolUseId").to_string(), record)
 }
 
 // ---------------------------------------------------------------- discovery
@@ -377,7 +409,7 @@ const TAIL_BYTES: u64 = 262_144;
 /// read from the tail alone, a long turn after it left the session's dot
 /// green while the tray still counted it. The file is read whole once,
 /// then from where it was read to as it grows.
-static BACKGROUND_ROWS: LazyLock<Mutex<HashMap<PathBuf, (u64, Vec<Value>)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+static BACKGROUND_ROWS: LazyLock<Mutex<HashMap<PathBuf, (u64, Vec<Arc<Value>>)>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 /// What a row that starts or ends a background task holds, one of them
 /// at least (`build::shells_of` reads them).
 static BACKGROUND_MARK: LazyLock<regex::bytes::Regex> = LazyLock::new(|| regex::bytes::Regex::new(r"backgroundTaskId|timeoutMs|resumedAgentId|isAsync|task-notification|KillShell|KillBash|TaskStop").unwrap());
@@ -438,7 +470,7 @@ fn tail_rows(fh: &mut fs::File, size: u64, tail_bytes: u64) -> Vec<Value> {
 
 /// `BACKGROUND_ROWS` of a transcript, read on from where it was last
 /// read to its last whole line. A file that got shorter is read again.
-fn background_rows(path: &Path, fh: &mut fs::File, size: u64) -> Option<Vec<Value>> {
+fn background_rows(path: &Path, fh: &mut fs::File, size: u64) -> Option<Vec<Arc<Value>>> {
     let (mut from, mut rows) = BACKGROUND_ROWS.lock().ok()?.get(path).cloned().unwrap_or_default();
     if from > size {
         (from, rows) = (0, Vec::new());
@@ -448,7 +480,7 @@ fn background_rows(path: &Path, fh: &mut fs::File, size: u64) -> Option<Vec<Valu
         let mut blob = Vec::new();
         fh.take(size - from).read_to_end(&mut blob).ok()?;
         let whole = blob.iter().rposition(|b| *b == b'\n').map(|i| i + 1).unwrap_or(0);
-        rows.extend(blob[..whole].split(|b| *b == b'\n').filter(|line| BACKGROUND_MARK.is_match(line)).filter_map(parse_row));
+        rows.extend(blob[..whole].split(|b| *b == b'\n').filter(|line| BACKGROUND_MARK.is_match(line)).filter_map(parse_row).map(Arc::new));
         from += whole as u64;
         BACKGROUND_ROWS.lock().ok()?.insert(path.to_path_buf(), (from, rows.clone()));
     }
@@ -483,8 +515,11 @@ fn peek_into(r: &mut SessionRef, st: &fs::Metadata) {
             }
         }
     }
-    let tail = tail_rows(&mut fh, st.len(), TAIL_BYTES);
-    let mut state_rows: &[Value] = if tail.is_empty() { &head } else { &tail };
+    let ends = head.len();
+    let mut all = head;
+    all.extend(tail_rows(&mut fh, st.len(), TAIL_BYTES));
+    let (head, tail) = all.split_at(ends);
+    let mut state_rows: &[Value] = if tail.is_empty() { head } else { tail };
     let wide;
     if turn_state(state_rows, "").phase == Phase::Idle && st.len() > TAIL_BYTES {
         wide = tail_rows(&mut fh, st.len(), st.len().min(WIDE_TAIL_BYTES));
@@ -534,11 +569,10 @@ fn peek_into(r: &mut SessionRef, st: &fs::Metadata) {
         r.updated = max.to_string();
     }
     r.active = active_secs(&r.updated, r.mtime);
-    let all: Vec<Value> = head.iter().chain(tail.iter()).cloned().collect();
     r.title = pick_title(&all);
     r.named = custom_title(&all);
     if r.title.is_empty() {
-        r.title = first_prompt_title(&head, 72);
+        r.title = first_prompt_title(head, 72);
     }
     if r.title.is_empty() {
         r.title = if r.slug.is_empty() { "Untitled session".into() } else { r.slug.clone() };
@@ -547,7 +581,7 @@ fn peek_into(r: &mut SessionRef, st: &fs::Metadata) {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64()).unwrap_or(0.);
     if st.len() > TAIL_BYTES && now - r.mtime < BACKGROUND_FOR {
         if let Some(rows) = background_rows(&r.path, &mut fh, st.len()) {
-            r.state.background = crate::build::background_started(&rows.iter().collect::<Vec<_>>());
+            r.state.background = crate::build::background_started(&rows.iter().map(|row| &**row).collect::<Vec<_>>());
         }
     }
     r.blank = whole && !head.iter().any(says_something);
@@ -720,4 +754,39 @@ pub fn image_block_bytes(path: &Path, uuid: &str, index: usize) -> Option<(Strin
         return Some((media, crate::driver::base64_decode(data)?));
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_subagents_file_is_read_again_only_once_written_to() {
+        let dir = tempfile::tempdir().unwrap();
+        let main = dir.path().join("s.jsonl");
+        let folder = subagent_dir(&main);
+        fs::create_dir_all(&folder).unwrap();
+        let (one, two) = (folder.join("agent-1.jsonl"), folder.join("agent-2.jsonl"));
+        fs::write(&one, "{\"n\":1}\n").unwrap();
+        fs::write(&two, "{\"n\":1}\n").unwrap();
+        fs::write(one.with_extension("meta.json"), r#"{"toolUseId":"t1","agentType":"Explore"}"#).unwrap();
+        let mut subs = Subagents::default();
+        let first = subs.load(&main);
+        assert_eq!((first["t1"].len(), first[""].len()), (1, 1));
+        fs::write(&two, "{\"n\":1}\n{\"n\":2}\n").unwrap();
+        fs::write(two.with_extension("meta.json"), r#"{"toolUseId":"t2"}"#).unwrap();
+        let then = subs.load(&main);
+        assert!(Arc::ptr_eq(&first["t1"][0].rows, &then["t1"][0].rows), "not written to, and read again");
+        assert_eq!(then["t2"][0].rows.len(), 2);
+        assert!(!then.contains_key(""));
+        fs::remove_file(&one).unwrap();
+        assert_eq!(subs.load(&main).len(), 1);
+    }
+
+    #[test]
+    fn a_row_with_broken_letters_is_read_all_the_same() {
+        assert_eq!(parse_row(b"{\"a\":\"x\xffy\"}\n").unwrap()["a"], "x\u{fffd}y");
+        assert_eq!(parse_row("{\"a\":\"字\"}\n".as_bytes()).unwrap()["a"], "字");
+        assert!(parse_row(b"[1]\n").is_none() && parse_row(b"{\"a\":").is_none());
+    }
 }

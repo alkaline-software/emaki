@@ -248,7 +248,11 @@ impl Pane {
         }
         if let Some(editor) = rendered {
             let same = editor.read(cx).text() == *file_core::coding::plain_ends(&ed.issues_for);
-            let shown: Vec<Issue> = shown.into_iter().map(|i| Issue { range: crate::sublime::plain_range(&ed.issues_for, &i.range), ..i }).collect();
+            // Asked once of the whole text, not once a mark.
+            let shown: Vec<Issue> = match ed.issues_for.contains('\r') {
+                true => shown.into_iter().map(|i| Issue { range: crate::sublime::plain_range(&ed.issues_for, &i.range), ..i }).collect(),
+                false => shown,
+            };
             editor.update(cx, |e, cx| e.set_issues(if same { shown } else { Vec::new() }, cx));
             self.mark_pieces(cx);
         }

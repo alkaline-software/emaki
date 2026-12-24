@@ -70,36 +70,54 @@ pub(crate) fn go_once_open(file: &Path, part: String) {
 
 /// The headings of a markdown text, in order, as the view draws them: a
 /// YAML header is a table there and no heading, and a heading inside a
-/// block of code is code.
+/// block of code is code. Read by the live editor's parser, since this is
+/// asked at every key.
 pub(crate) fn heads_of(text: &str) -> Vec<FileHead> {
-    use markdown::mdast::Node;
-    let (rest, before) = match file_core::files::front_matter(text) {
-        Some((_, rest)) => (rest, text[..text.len() - rest.len()].matches('\n').count()),
-        None => (text, 0),
-    };
-    // The parser panics on some inputs (the vendored `parse_content`).
-    let opts = markdown::ParseOptions::gfm();
-    let Ok(Ok(tree)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| markdown::to_mdast(rest, &opts))) else { return Vec::new() };
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+    let rest = file_core::files::front_matter(text).map_or(text, |(_, rest)| rest);
+    // The mark some files begin with, which the parser takes for a letter.
+    let rest = rest.strip_prefix('\u{feff}').unwrap_or(rest);
+    let before = text.len() - rest.len();
+    let opts = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES;
     let mut heads = Vec::new();
-    let mut stack = vec![&tree];
-    while let Some(node) = stack.pop() {
-        if let Node::Heading(h) = node {
-            let line = h.position.as_ref().map_or(0, |p| p.start.line.saturating_sub(1)) + before;
-            // Quarto's attributes after the words (`## Title {.class}`)
-            // are not the title.
-            let mut title = node.to_string();
-            let mut id = None;
-            if let Some(open) = title.trim_end().strip_suffix('}').and_then(|t| t.rfind('{')) {
-                if title[..open].ends_with(char::is_whitespace) {
-                    id = title[open + 1..].trim_end().trim_end_matches('}').split_whitespace().find_map(|a| a.strip_prefix('#')).map(str::to_string);
-                    title.truncate(open);
+    let mut open: Option<(u8, usize, String)> = None;
+    // The lines before a place, counted on from the last one asked of.
+    let (mut counted, mut line) = (0, 0);
+    let mut pictures = 0;
+    for (event, span) in Parser::new_ext(rest, opts).into_offset_iter() {
+        match event {
+            Event::Start(Tag::Heading { level, .. }) => {
+                let at = before + span.start;
+                line += text.as_bytes()[counted..at].iter().filter(|b| **b == b'\n').count();
+                counted = at;
+                open = Some((level as u8, line, String::new()));
+            }
+            Event::End(TagEnd::Heading(_)) => {
+                let Some((level, line, mut title)) = open.take() else { continue };
+                // Quarto's attributes after the words (`## Title {.class}`)
+                // are not the title.
+                let mut id = None;
+                if let Some(open) = title.trim_end().strip_suffix('}').and_then(|t| t.rfind('{')) {
+                    if title[..open].ends_with(char::is_whitespace) {
+                        id = title[open + 1..].trim_end().trim_end_matches('}').split_whitespace().find_map(|a| a.strip_prefix('#')).map(str::to_string);
+                        title.truncate(open);
+                    }
+                }
+                heads.push(FileHead { level, title: title.trim_end().to_string(), line, id });
+            }
+            Event::Start(Tag::Image { .. }) => pictures += 1,
+            Event::End(TagEnd::Image) => pictures -= 1,
+            Event::Text(words) | Event::Code(words) | Event::InlineHtml(words) if pictures == 0 => {
+                if let Some((_, _, title)) = &mut open {
+                    title.push_str(&words);
                 }
             }
-            heads.push(FileHead { level: h.depth, title: title.trim_end().to_string(), line, id });
-            continue;
-        }
-        if let Some(children) = node.children() {
-            stack.extend(children.iter().rev());
+            Event::SoftBreak if pictures == 0 => {
+                if let Some((_, _, title)) = &mut open {
+                    title.push('\n');
+                }
+            }
+            _ => {}
         }
     }
     heads

@@ -120,6 +120,9 @@ impl SearchIndex {
         conn.busy_timeout(std::time::Duration::from_secs(30))?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         conn.pragma_update(None, "synchronous", "NORMAL")?;
+        // The log beside the database goes back to this once it is written
+        // in, or it stays as large as the first index made it.
+        conn.pragma_update(None, "journal_size_limit", 16 << 20)?;
         let me = Self { conn };
         me.ensure_schema()?;
         Ok(me)
@@ -128,7 +131,7 @@ impl SearchIndex {
     fn ensure_schema(&self) -> rusqlite::Result<()> {
         let version: i32 = self.conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if version != 0 && version != SCHEMA_VERSION {
-            self.conn.execute_batch("DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS sources;")?;
+            self.conn.execute_batch("DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS sources; DROP TABLE IF EXISTS places; DROP TABLE IF EXISTS placed;")?;
         }
         self.conn.execute_batch(
             r#"
@@ -155,6 +158,8 @@ impl SearchIndex {
                 body,
                 tokenize = "unicode61 remove_diacritics 2"
             );
+            CREATE TABLE IF NOT EXISTS places (key TEXT, doc INTEGER, PRIMARY KEY (key, doc)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS placed (key TEXT PRIMARY KEY, at REAL);
             "#,
         )?;
         self.conn.pragma_update(None, "user_version", SCHEMA_VERSION)?;
@@ -195,7 +200,30 @@ impl SearchIndex {
         self.conn.query_row("SELECT indexed_at FROM sources WHERE key=?1", params![Self::key(r)], |row| row.get(0)).optional().unwrap_or(None)
     }
 
-    /// (Re)index one session. Returns the number of documents written.
+    /// Which rows of `docs` are the session's, in their order. `docs` is
+    /// found by its words alone, so a session's rows would be looked for in
+    /// the whole of it: `places` has them. An Emaki from before `places`
+    /// may write the same database, which `placed` tells: it has the time
+    /// of the last write that kept them.
+    fn rows_of(conn: &Connection, key: &str) -> rusqlite::Result<Vec<i64>> {
+        let ids = |sql: &str| -> rusqlite::Result<Vec<i64>> { conn.prepare_cached(sql)?.query_map(params![key], |r| r.get(0))?.collect() };
+        let time = |sql: &str| conn.query_row(sql, params![key], |r| r.get::<_, Option<f64>>(0)).optional().map(Option::flatten);
+        let Some(written) = time("SELECT indexed_at FROM sources WHERE key=?1")? else { return Ok(Vec::new()) };
+        if time("SELECT at FROM placed WHERE key=?1")? == Some(written) {
+            return ids("SELECT doc FROM places WHERE key=?1 ORDER BY doc");
+        }
+        let found = ids("SELECT rowid FROM docs WHERE key=?1 ORDER BY rowid")?;
+        conn.execute("DELETE FROM places WHERE key=?1", params![key])?;
+        for id in &found {
+            conn.prepare_cached("INSERT INTO places(key, doc) VALUES (?1,?2)")?.execute(params![key, id])?;
+        }
+        Ok(found)
+    }
+
+    /// (Re)index one session. Returns the number of documents it has. One
+    /// that grew has only what is new or changed written: a long session
+    /// is indexed once a minute while its agent works, and written whole
+    /// each time it was thousands of rows taken out and put back.
     pub fn index_ref(&mut self, r: &SessionRef, session: Option<&Session>) -> rusqlite::Result<usize> {
         let built;
         let session = match session {
@@ -208,13 +236,32 @@ impl SearchIndex {
         let docs = documents(session);
         let key = Self::key(r);
         let tx = self.conn.transaction()?;
-        tx.execute("DELETE FROM docs WHERE key=?1", params![key])?;
+        let had = Self::rows_of(&tx, &key)?;
         {
-            let mut stmt = tx.prepare("INSERT INTO docs(key, round_index, ts, kind, body) VALUES (?1,?2,?3,?4,?5)")?;
-            for d in &docs {
-                stmt.execute(params![key, d.0 as i64, d.1, d.2, d.3])?;
+            let mut read = tx.prepare_cached("SELECT round_index, ts, kind, body FROM docs WHERE rowid=?1")?;
+            let mut write = tx.prepare_cached("UPDATE docs SET round_index=?2, ts=?3, kind=?4, body=?5 WHERE rowid=?1")?;
+            for (id, d) in had.iter().zip(&docs) {
+                let same = read.query_row(params![id], |r| {
+                    let is = |i: usize, s: &str| r.get_ref(i).map(|v| v.as_bytes().is_ok_and(|b| b == s.as_bytes()));
+                    Ok(r.get::<_, i64>(0)? == d.0 as i64 && is(1, &d.1)? && is(2, &d.2)? && is(3, &d.3)?)
+                })?;
+                if !same {
+                    write.execute(params![id, d.0 as i64, d.1, d.2, d.3])?;
+                }
+            }
+            let mut add = tx.prepare_cached("INSERT INTO docs(key, round_index, ts, kind, body) VALUES (?1,?2,?3,?4,?5)")?;
+            let mut place = tx.prepare_cached("INSERT INTO places(key, doc) VALUES (?1,?2)")?;
+            for d in docs.iter().skip(had.len()) {
+                add.execute(params![key, d.0 as i64, d.1, d.2, d.3])?;
+                place.execute(params![key, tx.last_insert_rowid()])?;
+            }
+            for id in had.iter().skip(docs.len()) {
+                tx.prepare_cached("DELETE FROM docs WHERE rowid=?1")?.execute(params![id])?;
+                tx.prepare_cached("DELETE FROM places WHERE key=?1 AND doc=?2")?.execute(params![key, id])?;
             }
         }
+        let at = now();
+        tx.execute("INSERT INTO placed(key, at) VALUES (?1,?2) ON CONFLICT(key) DO UPDATE SET at=excluded.at", params![key, at])?;
         tx.execute(
             r#"INSERT INTO sources(key, agent, session_id, path, size, mtime, project, title, cwd, updated, archived, rounds, indexed_at)
                VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13)
@@ -236,7 +283,7 @@ impl SearchIndex {
                 if r.updated.is_empty() { session.updated.clone() } else { r.updated.clone() },
                 r.archived as i64,
                 session.rounds.len() as i64,
-                now(),
+                at,
             ],
         )?;
         tx.commit()?;
@@ -301,8 +348,12 @@ impl SearchIndex {
         }
         if let Ok(tx) = self.conn.transaction() {
             for k in stale {
-                let _ = tx.execute("DELETE FROM docs WHERE key=?1", params![k]);
-                let _ = tx.execute("DELETE FROM sources WHERE key=?1", params![k]);
+                for id in Self::rows_of(&tx, k).unwrap_or_default() {
+                    let _ = tx.prepare_cached("DELETE FROM docs WHERE rowid=?1").and_then(|mut s| s.execute(params![id]));
+                }
+                for table in ["places", "placed", "sources"] {
+                    let _ = tx.execute(&format!("DELETE FROM {table} WHERE key=?1"), params![k]);
+                }
             }
             let _ = tx.commit();
         }
@@ -447,4 +498,60 @@ fn tool_text(call: &crate::model::ToolCall) -> String {
         }
     }
     parts.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::Round;
+
+    /// A session's rows as `docs` has them, in its order.
+    fn held(ix: &SearchIndex, key: &str) -> Vec<(i64, String, String)> {
+        let mut read = ix.conn.prepare("SELECT round_index, kind, body FROM docs WHERE key=?1 ORDER BY rowid").unwrap();
+        let rows = read.query_map(params![key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).unwrap();
+        rows.map(Result::unwrap).collect()
+    }
+
+    #[test]
+    fn a_session_indexed_as_it_grows_is_as_one_indexed_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut ix = SearchIndex::open_at(&dir.path().join("s.db")).unwrap();
+        let said = |words: &[&str]| Session { rounds: words.iter().enumerate().map(|(i, w)| Round { index: i + 1, prompt: w.to_string(), ..Default::default() }).collect(), ..Default::default() };
+        let of = |id: &str| SessionRef { session_id: id.into(), ..Default::default() };
+        let (a, b) = (of("a"), of("b"));
+        let (ka, kb) = (SearchIndex::key(&a), SearchIndex::key(&b));
+        let check = |ix: &SearchIndex, key: &str, words: &[&str]| {
+            let want: Vec<_> = words.iter().enumerate().map(|(i, w)| (i as i64 + 1, "prompt".to_string(), w.to_string())).collect();
+            assert_eq!(held(ix, key), want);
+            let placed: i64 = ix.conn.query_row("SELECT COUNT(*) FROM places WHERE key=?1", params![key], |r| r.get(0)).unwrap();
+            assert_eq!(placed as usize, words.len());
+            for w in words {
+                assert!(ix.search(w, 50, 4).sessions.iter().any(|s| format!("{}:{}", s.agent, s.id) == key), "{w} is not found in {key}");
+            }
+        };
+        ix.index_ref(&a, Some(&said(&["one", "two"]))).unwrap();
+        ix.index_ref(&b, Some(&said(&["uno", "dos"]))).unwrap();
+        for words in [vec!["one", "two", "three"], vec!["one", "second", "three", "four"], vec!["one"], vec!["one", "again"]] {
+            ix.index_ref(&a, Some(&said(&words))).unwrap();
+            check(&ix, &ka, &words);
+            check(&ix, &kb, &["uno", "dos"]);
+        }
+        assert!(ix.search("second", 50, 4).sessions.is_empty() && ix.search("four", 50, 4).sessions.is_empty());
+
+        // An Emaki that knows of no `places` writes the session whole.
+        ix.conn.execute("DELETE FROM docs WHERE key=?1", params![ka]).unwrap();
+        for (i, w) in ["one", "older", "words"].iter().enumerate() {
+            ix.conn.execute("INSERT INTO docs(key, round_index, ts, kind, body) VALUES (?1,?2,'','prompt',?3)", params![ka, i as i64 + 1, w]).unwrap();
+        }
+        ix.conn.execute("UPDATE sources SET indexed_at=indexed_at+1 WHERE key=?1", params![ka]).unwrap();
+        ix.index_ref(&a, Some(&said(&["one", "older", "new"]))).unwrap();
+        check(&ix, &ka, &["one", "older", "new"]);
+        assert!(ix.search("words", 50, 4).sessions.is_empty());
+
+        ix.prune(&[b.clone()]);
+        assert!(held(&ix, &ka).is_empty());
+        check(&ix, &kb, &["uno", "dos"]);
+        ix.index_ref(&a, Some(&said(&["back"]))).unwrap();
+        check(&ix, &ka, &["back"]);
+    }
 }

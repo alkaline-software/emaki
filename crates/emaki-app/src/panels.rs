@@ -272,6 +272,10 @@ const CHANGES_OUT: Duration = Duration::from_millis(140);
 const DIR_MAX: usize = 400;
 /// How often an open tree is read from disk again, in seconds.
 const TREE_SECS: f64 = 2.0;
+/// The same where the system says what is written there
+/// (`watcher::Follow`) and has said nothing: a look all the same, for
+/// what it may have missed.
+const TREE_REST: f64 = 60.0;
 /// How often a move of the conversation toward an outline entry is
 /// stepped, the most it may take, and its shape: how fast it runs while
 /// it cannot yet tell how far the round is and for how many ticks, the
@@ -521,6 +525,8 @@ pub struct Tree {
     /// The rows chosen together, by ⌘A or a rectangle dragged over them.
     marked: Vec<PathBuf>,
     read_at: f64,
+    /// The folder as the system follows it, or that it cannot.
+    follow: Option<(PathBuf, Option<emaki_core::watcher::Follow>)>,
     /// What git says of the folder it was last asked about, and whether
     /// it is being asked now.
     git: Option<(PathBuf, Rc<git::Status>)>,
@@ -2345,10 +2351,36 @@ impl Workbench {
         if (!self.panels_shown().0 && self.changes.is_none()) || self.now - self.tree.read_at < TREE_SECS {
             return;
         }
+        let Some(root) = self.files_root() else {
+            self.tree.read_at = self.now;
+            return self.load_diff(cx);
+        };
+        // One look at a time: what is written during it is for the next.
+        if self.tree.git_reading || self.tree.listing {
+            return;
+        }
+        if self.tree.follow.as_ref().is_none_or(|(of, _)| *of != root) {
+            self.tree.follow = Some((root.clone(), emaki_core::watcher::Follow::start(&root, &git::folder_beside(&root))));
+            self.tree.read_at = 0.;
+        }
+        let written = self.tree.follow.as_ref().and_then(|(_, f)| f.as_ref()).map(|f| f.take());
+        let elsewhere = self.changes.as_ref().is_some_and(|c| !c.root.starts_with(&root));
+        let mut git = true;
+        if let Some(written) = written.filter(|_| !elsewhere && self.now - self.tree.read_at < TREE_REST) {
+            if written.is_empty() {
+                return;
+            }
+            // A build writes for minutes on end where git does not look.
+            git = self.tree.git.as_ref().is_none_or(|(_, st)| !written.iter().all(|dir| st.passes_over(dir)));
+        }
         self.tree.read_at = self.now;
-        self.load_diff(cx);
-        if let Some(root) = self.files_root() {
-            self.list_later(&root, cx);
+        self.list_later(&root, cx);
+        if git {
+            // Its lines are being read as they were: once more after.
+            if self.changes.as_ref().is_some_and(|c| c.reading) {
+                self.tree.read_at = self.now - TREE_REST;
+            }
+            self.load_diff(cx);
             self.read_git(root, cx);
         }
     }

@@ -6254,3 +6254,17 @@ fn a_process_started_by_another_emaki_is_told_apart() {
     let _ = app.wait();
     let _ = plain.wait();
 }
+
+#[test]
+fn a_line_is_cut_where_its_letters_run_out() {
+    use emaki_core::build::one_line;
+    let whole = |text: &str, limit: usize| {
+        let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if line.chars().count() > limit { line.chars().take(limit).chain(['…']).collect() } else { line }
+    };
+    for text in ["", "  ", "one", " one \n two\tthree ", "一二 三四五", "a b c d e", "longword"] {
+        for limit in 0..16 {
+            assert_eq!(one_line(text, limit), whole(text, limit), "{text:?} at {limit}");
+        }
+    }
+}

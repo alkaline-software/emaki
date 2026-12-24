@@ -22,6 +22,10 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 - **What runs at every draw compares in place or by a count, never by a copy.** The composer's sync asks its count of readings (`version`) first; the file's spelling sync compares the field's text where it stands.
 - **A caret blinks only in the window in front**, as the toolkit's fields do: behind another app's it is not drawn, and it does not draw the window twice a second.
 - **A program is started to ask something only where its answer is used.** Whether a CLI runs matters only to a session whose file leaves a turn open, so only such a one asks (`adapters::pi`): asked for every list, it started `pgrep` at every scan of a person whose Pi sessions were all over. What the kernel can say is asked of it and not of a program: a process's parent and name (`peer::parents_of`) come from `proc_pidinfo` on a Mac and `/proc` on Linux.
+- **What is read again is what changed.** A session's subagents were read whole at every write to the session, and the search index took a long session's thousands of rows out and put them back once a minute. What goes with something that grows is kept by its size and time, or by where its rows are, and a write touches what differs.
+- **A folder is followed, not looked at.** Where the system says what is written in a folder (`watcher::Follow`), nothing is asked of git or the disk while nothing is. What a question itself writes is passed over, or each asks for the next.
+- **A string let go is put in place of, not cleared**: `clear` keeps the room, and the pictures' bytes dropped from a kept session's rows stayed held, hundreds of megabytes of them.
+- **One parser reads a markdown file at every key**, the live editor's (pulldown-cmark). The `markdown` crate, which builds a tree, took fifty times as long over the same text.
 - **Work leaves the main thread** (reading files, git, ssh, a model's answer), and a clock runs only while it has something to move (`docs/window.md`, Frames).
 
 ## A pass
@@ -38,6 +42,37 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 ## Log
 
 Newest first. Each entry: the version and date, the commit range covered, what was looked at, what was found and done with numbers, and what was left for later.
+
+### v0.8.3, 2026-12-24, second pass
+
+Covers `11feb04..` the commit that adds this entry, but for what the pass before it (below) measured: the agents' readers and screens, the scanner, the search index, the session showing as it grows, the files panel's reading of the disk and git, and the file crates taken from the standards, typed in with long files. The work was found by sampling the dev build beside this Mac's own sessions, one of 685 MB being written: a quarter of a core with nobody touching it. Core counts from a throwaway test (release) over a copy of that session, 35,884 rows, and over the person's own index of 970 MB; the window's from a probe copy (debug) with the same session open, a row written to it once a second, and from `sample` while keys went into a markdown file of 241 KB. All taken out when done.
+
+| | Before | This pass |
+|---|---|---|
+| The window, that session showing, a row written a second | 48.9% of a core, 1814 MB | 18.9%, 1027 MB |
+| The session built again at a write | 316 ms | 135 ms |
+| The scan's look at it after a write | 28 ms | 3 to 5 ms |
+| The session indexed again, its rows written | 0.8 to 2.6 s | 70 ms |
+| Read whole | 494 ms | 364 ms |
+| The files panel at rest, a repository | some fifteen git processes, 145 ms, every two seconds | none, and one look a minute |
+| Which files a new session's CLI has open | 47 ms, `lsof`, on the window's thread too | the kernel asked, no process |
+| A key in a long markdown file | 96 ms | 45 ms, of which the pictures' paths 20.6 to 0.4 ms and the headings 20.7 to 0.4 ms |
+
+Found and fixed:
+- `LiveRows` read every subagent's file at each write (40% of a build). A row's text was copied before it was parsed, and its keys were hashed to be looked up, which in an object of twenty takes longer than comparing them (a quarter of a build). `one_line` joined the whole of a tool's output to keep its first hundred letters.
+- The scan copied every row that says something of background work, twice, and the rows at both ends of the file.
+- `docs` has no index by session, so each delete read all of it.
+- The files panel asked git by the clock (Rules).
+- In the file crates: the pictures' paths and the headings each parsed the file with the slow parser at every key; each spelling mark looked for a carriage return in the whole file; the search for bare links stepped letter by letter; a sheet walked every cell at every draw for how far it goes; a slide's words were laid out twice a draw.
+
+Checked: 231 of this Mac's sessions built to the same bytes by the code before and after; the pictures' paths the same in 1,959 markdown files here, two ways each, and the headings in 5,476, but for four files of another crate's tests with `# #`, which the live editor reads as the new one does; an index grown, changed, cut and written by an older Emaki in between against one made whole.
+
+Tried and not kept: a thread of its own for the English check, for what Harper makes anew a thread. It is 2 ms.
+
+Left for later:
+- The session showing is still built from all its rows at each write (135 ms for 35,884 rows, off the window's thread), and its rows held, most of what the window takes with that one open.
+- A Quarto file's includes read from disk at every key (`quarto::expand`); the live editor reading the whole text at a key; a change of width laying every line out again; `sync_folders` at every draw; a table in a conversation painting all its cells; the sidebar copying its sessions; the opening panel's rows copied at each draw.
+- Not measured: Windows and Linux, where the files panel asks by the clock as before.
 
 ### v0.8.3, 2026-12-24
 

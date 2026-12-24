@@ -262,14 +262,54 @@ fn its_own(pid: i32, fresh: Vec<(PathBuf, String)>) -> Option<String> {
     }
 }
 
-/// What process `pid` has open, where that can be asked.
+/// What process `pid` has open, where that can be asked. Asked of the
+/// system itself: this is on the window's own way too, which waits on no
+/// program.
 fn open_files(pid: i32) -> Option<HashSet<String>> {
-    if !cfg!(unix) {
-        return None;
-    }
-    let out = crate::process::command("lsof").args(["-p", &pid.to_string(), "-Fn"]).output().ok()?;
-    let open: HashSet<String> = String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| l.strip_prefix('n').map(str::to_string)).collect();
+    let open = files_open(pid);
     (!open.is_empty()).then_some(open)
+}
+
+#[cfg(target_os = "macos")]
+fn files_open(pid: i32) -> HashSet<String> {
+    /// `vnode_fdinfowithpath` of the system's `sys/proc_info.h`.
+    #[repr(C)]
+    struct Opened {
+        file: [u64; 3],
+        at: libc::vnode_info_path,
+    }
+    const VNODE: u32 = 1;
+    const WITH_PATH: i32 = 2;
+    let each = std::mem::size_of::<libc::proc_fdinfo>();
+    // SAFETY: asked with no room, it says how much it would fill; then no
+    // more than the room there is.
+    let room = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, std::ptr::null_mut(), 0) }.max(0) as usize / each;
+    let mut fds: Vec<libc::proc_fdinfo> = Vec::with_capacity(room + 16);
+    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), (fds.capacity() * each) as i32) }.max(0) as usize / each;
+    unsafe { fds.set_len(got.min(fds.capacity())) };
+    let size = std::mem::size_of::<Opened>() as i32;
+    fds.iter()
+        .filter(|fd| fd.proc_fdtype == VNODE)
+        .filter_map(|fd| {
+            // SAFETY: plain numbers and letters, for which zeros will do.
+            let mut one: Opened = unsafe { std::mem::zeroed() };
+            let got = unsafe { libc::proc_pidfdinfo(pid, fd.proc_fd, WITH_PATH, (&raw mut one).cast(), size) };
+            let path = one.at.vip_path.as_flattened();
+            let bytes: Vec<u8> = path.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+            (got == size && !bytes.is_empty()).then(|| String::from_utf8_lossy(&bytes).into_owned())
+        })
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn files_open(pid: i32) -> HashSet<String> {
+    let fds = std::fs::read_dir(format!("/proc/{pid}/fd")).into_iter().flatten().flatten();
+    fds.filter_map(|e| std::fs::read_link(e.path()).ok()).map(|p| p.to_string_lossy().into_owned()).collect()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn files_open(_pid: i32) -> HashSet<String> {
+    HashSet::new()
 }
 
 /// The folder a rollout says it was begun in, from its first row.
@@ -1326,6 +1366,19 @@ fn undim(line: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_file_held_open_is_told_from_one_that_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let here = std::fs::canonicalize(dir.path()).unwrap();
+        let (held, not) = (here.join("一.lock"), here.join("b.lock"));
+        let _open = std::fs::File::create(&held).unwrap();
+        std::fs::write(&not, "").unwrap();
+        let both = || vec![(not.clone(), "b".to_string()), (held.clone(), "a".to_string())];
+        assert_eq!(super::its_own(std::process::id() as i32, both()).as_deref(), Some("a"));
+        assert_eq!(super::its_own(std::process::id() as i32, vec![(not.clone(), "b".into())]), None);
+    }
+
     use super::*;
 
     const RULE96: &str = "────────────────────────────────────────────────────────────────────────────────────────────────";
