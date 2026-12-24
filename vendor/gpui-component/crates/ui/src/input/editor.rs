@@ -6,7 +6,6 @@ use gpui::{
 };
 
 use super::{EditorState, Input};
-use crate::native_menu::NativeMenu;
 use crate::{RoleOverride, StyledExt as _};
 
 /// A styled source-code editor.
@@ -26,8 +25,7 @@ pub struct Editor {
     /// An optional context menu builder to allow a custom context menu.
     ///
     /// If set, this overrides the built-in context menu.
-    context_menu_builder: Option<Rc<dyn Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu>>,
-    /// (Emaki addition.)
+    /// (Studio addition.)
     secondary_click: Option<Rc<dyn Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut App)>>,
 }
 
@@ -44,7 +42,6 @@ impl Editor {
             tab_index: 0,
             role: RoleOverride::default(),
             aria_label: None,
-            context_menu_builder: None,
             secondary_click: None,
         }
     }
@@ -94,21 +91,10 @@ impl Editor {
         self
     }
 
-    /// Replace the built-in context menu shown on right-click.
-    ///
-    /// The closure receives an empty menu and returns the one to show, so it
-    /// decides entirely what appears — the default items are not added.
-    pub fn context_menu(
-        mut self,
-        f: impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static,
-    ) -> Self {
-        self.context_menu_builder = Some(Rc::new(f));
-        self
-    }
 }
 
 impl Editor {
-    /// As `Input::on_secondary_click`. (Emaki addition.)
+    /// As `Input::on_secondary_click`. (Studio addition.)
     pub fn on_secondary_click(
         mut self,
         f: impl Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut App) + 'static,
@@ -136,9 +122,6 @@ impl RenderOnce for Editor {
             .role(self.role)
             .when_some(self.height, |this, height| this.h(height))
             .when_some(self.aria_label, |this, label| this.aria_label(label))
-            .when_some(self.context_menu_builder, |this, build| {
-                this.context_menu(move |menu, window, cx| build(menu, window, cx))
-            })
             .when_some(self.secondary_click, |this, own| {
                 this.on_secondary_click(move |at, window, cx| own(at, window, cx))
             })

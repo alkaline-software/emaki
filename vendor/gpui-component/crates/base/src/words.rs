@@ -1,6 +1,6 @@
 //! What a word is, for every place one is found: a field's ⌥ keys, a
 //! double click, the composer, the file editors, the words a page shows.
-//! (Emaki addition.)
+//! (Studio addition.)
 //!
 //! A word is a run of letters, digits and `_`, with an apostrophe between
 //! two letters (`don't`) and a point between two digits (`3.14`). Chinese,

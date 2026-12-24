@@ -155,30 +155,6 @@ pub fn edge_fade_by(room: impl Fn(&App) -> (gpui::Pixels, gpui::Pixels) + 'stati
     if top { edge.top_0() } else { edge.bottom_0() }.child(paint)
 }
 
-/// `edge_fade` at a side of what scrolls across (the file panel's
-/// columns): the ground over what is cut there,
-/// as strong as there is more to see that way.
-pub fn side_fade(handle: &gpui::ScrollHandle, ground: gpui::Hsla, left: bool) -> gpui::Div {
-    use gpui::{canvas, div, fill, linear_color_stop, linear_gradient, px, ParentElement as _, Styled as _};
-    let handle = handle.clone();
-    let paint = canvas(
-        move |_, _, _| {
-            let (at, most) = (-handle.offset().x, handle.max_offset().x);
-            fade_strength(f32::from(if left { at } else { most - at }))
-        },
-        move |bounds, strength, window, _| {
-            if strength <= 0. {
-                return;
-            }
-            let (from, to) = if left { (ground.opacity(strength), ground.opacity(0.)) } else { (ground.opacity(0.), ground.opacity(strength)) };
-            window.paint_quad(fill(bounds, linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.))));
-        },
-    )
-    .size_full();
-    let edge = div().absolute().top_0().bottom_0().w(px(FADE_H));
-    if left { edge.left_0() } else { edge.right_0() }.child(paint)
-}
-
 /// The room between a list row's plate and its edge, at its top and foot.
 pub const ROW_BREATH: f32 = 1.5;
 
@@ -187,7 +163,7 @@ pub const ROW_BREATH: f32 = 1.5;
 /// lit rows stand apart. The row keeps its whole height for the pointer.
 /// Where two chosen rows join into one block, `joined` takes the room
 /// and the rounding away at that side. The caller gives it its ground,
-/// lit (`bg`) or under the pointer (`group_hover` on the row's group).
+/// lit or under the pointer (`under`).
 pub fn row_plate(radius: f32, joined: (bool, bool)) -> gpui::Div {
     use gpui::{div, px, prelude::FluentBuilder, Styled};
     div()
@@ -199,6 +175,36 @@ pub fn row_plate(radius: f32, joined: (bool, bool)) -> gpui::Div {
         .rounded(px(radius))
         .when(joined.0, |d| d.rounded_t(px(0.)))
         .when(joined.1, |d| d.rounded_b(px(0.)))
+}
+
+/// The key a thing lights by (`file_view::widgets`): its own id's words, one in
+/// its window.
+pub fn light(id: impl Into<gpui::ElementId>) -> gpui::SharedString {
+    id.into().to_string().into()
+}
+
+/// How far the pointer has come to what lights by `id`, from 0 to 1, for what
+/// shows or goes with it. The thing itself wears the `hover_layer`.
+pub fn over(id: impl Into<gpui::ElementId>) -> f32 {
+    file_view::widgets::lit(&light(id))
+}
+
+/// A color on its way to another as the pointer comes to `id`.
+pub fn toward(from: gpui::Hsla, to: gpui::Hsla, id: impl Into<gpui::ElementId>) -> gpui::Hsla {
+    file_view::widgets::mix(from, to, over(id))
+}
+
+/// The ink of one of a few by `id`: `rest`, and `lit` as the pointer comes to
+/// it and while it is the one chosen (`on`).
+pub fn ink(id: impl Into<gpui::ElementId>, on: bool, rest: gpui::Hsla, lit: gpui::Hsla) -> gpui::Hsla {
+    let key = light(id);
+    file_view::widgets::mix(rest, lit, file_view::widgets::lit(&key).max(file_view::widgets::chosen(&key, on)))
+}
+
+/// The ground of a row's plate: `wash` as the pointer comes to `id`, and
+/// `held` while it is `on`, each fading into the other.
+pub fn under(id: impl Into<gpui::ElementId>, on: bool, wash: gpui::Hsla, held: gpui::Hsla) -> gpui::Hsla {
+    file_view::widgets::ground(&light(id), on, wash, held)
 }
 
 /// The colors of the agents' own marks, their makers': Claude's
@@ -339,14 +345,6 @@ pub fn apply(appearance: &str, window: Option<&mut Window>, cx: &mut App) {
     // The toolkit draws again only the window it is handed; the main
     // window and the settings window both wear the palette.
     cx.refresh_windows();
-}
-
-/// The grammars the toolkit does not carry. R is one: its own crate has
-/// the grammar and the queries, and the toolkit's registry takes them
-/// under the name `lang_for_path` gives an `.R` file.
-pub fn install_languages() {
-    use gpui_component::highlighter::{LanguageConfig, LanguageRegistry};
-    LanguageRegistry::singleton().register("r", &LanguageConfig::new("r", tree_sitter_r::LANGUAGE.into(), vec![], tree_sitter_r::HIGHLIGHTS_QUERY, "", tree_sitter_r::LOCALS_QUERY));
 }
 
 #[cfg(test)]

@@ -1,0 +1,412 @@
+//! The tools of a file that is no document of Office's: a text as it reads
+//! and as it is written, code, a PDF, a page of HTML. They are drawn as
+//! those of Word, Excel and PowerPoint are (`ribbon.rs`), in a row by itself
+//! with the rest under it. What each does is the pane's (`pane/tools.rs`)
+//! or the reader's. A table that is a text has its own (`sheet/strip.rs`).
+
+use super::*;
+use crate::i18n::phrase;
+use crate::live::{Block, Dialect, Here, Listed, Make};
+use crate::menu::Entry;
+use crate::ribbon::{call, menu, row, set, under, Hue, Kept, Ribbon, Set, Tool as Button, BAR};
+use crate::size::Fit;
+use crate::sublime;
+use crate::widgets::Anchors;
+
+/// Which tools a file has.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Bar {
+    /// Being read, or nothing that can be done.
+    None,
+    Prose,
+    Code,
+    Pdf,
+    /// Read and not written in: a page of HTML, a notebook, a text too
+    /// large for the rendered editor.
+    Read,
+    /// No file has it: the page of a thing the caret is in.
+    Own,
+}
+
+/// What the tools are drawn from, read as the row is about to be.
+#[derive(Clone, Default)]
+pub(crate) struct Now {
+    here: Here,
+    dirty: bool,
+    dialect: Option<Dialect>,
+    quarto: bool,
+    /// The language has marks for a comment, folds, a formatter.
+    comments: bool,
+    forms: bool,
+    /// Whether this is a web page, and how large it is.
+    page: Option<f32>,
+    pdf: crate::reader::Now,
+}
+
+/// A tool of the file's own words.
+fn word(id: &'static str, icon: &'static str, words: &'static str, act: crate::ribbon::Act<Pane>) -> Button<Pane> {
+    call(id, icon, words, act)
+}
+
+/// One that has its keys among the shortcuts, by its id there.
+fn keyed(id: &'static str, icon: &'static str, words: &'static str, keys: &str, act: crate::ribbon::Act<Pane>) -> Button<Pane> {
+    call(id, icon, words, act).keys(crate::shortcuts::signs(keys))
+}
+
+/// One of the code editor's own commands.
+macro_rules! edit {
+    ($id:literal, $icon:literal, $words:expr, $keys:literal, $act:expr) => {
+        keyed($id, $icon, $words, $keys, |p: &mut Pane, window, cx| p.edit_do(Box::new($act), window, cx))
+    };
+}
+
+/// One of the reader's.
+macro_rules! read {
+    ($id:literal, $icon:literal, $words:expr, $keys:literal, $does:expr) => {
+        keyed($id, $icon, $words, $keys, |p: &mut Pane, window, cx| {
+            if let Some(reader) = p.reader.clone() {
+                let does: fn(&mut crate::reader::Reader, &mut Window, &mut Context<crate::reader::Reader>) = $does;
+                reader.update(cx, |r, cx| does(r, window, cx));
+            }
+        })
+        .reads()
+    };
+}
+
+impl Pane {
+    /// The tools of what shows now, and what they are drawn from.
+    pub(crate) fn bar_sync(&mut self, cx: &mut Context<Self>) {
+        let to = match self.tool_set() {
+            ToolSet::Prose => Bar::Prose,
+            ToolSet::Code => Bar::Code,
+            ToolSet::Pages => Bar::Pdf,
+            ToolSet::None if self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Markdown(_) | FileBody::Notebook(_) | FileBody::Html(_))) => Bar::Read,
+            _ => Bar::None,
+        };
+        // A file just read has its tools at once; turned over, one's go as
+        // the other's come.
+        if self.bar.on == Bar::None {
+            self.bar = Kept::new(to);
+        } else {
+            self.bar.turn(to);
+        }
+        let written = matches!(to, Bar::Prose | Bar::Code);
+        let html = !self.raw && self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Html(_)));
+        self.bar_now = Now {
+            here: if written { self.here(cx) } else { Here::default() },
+            dirty: self.dirty(cx),
+            dialect: doc::dialect_of(&self.path),
+            quarto: self.path.extension().and_then(|e| e.to_str()).is_some_and(|e| ["qmd", "rmd"].contains(&e.to_ascii_lowercase().as_str())),
+            comments: written && {
+                let (line, block) = crate::editing::comment_marks(&self.path);
+                line.is_some() || block.is_some()
+            },
+            forms: written && self.form_key().is_some(),
+            page: html.then_some(self.page_size),
+            pdf: self.reader.as_ref().map(|r| r.read(cx).now()).unwrap_or_default(),
+        };
+    }
+
+    pub(crate) fn bar_dirty(&self) -> bool {
+        self.bar_now.dirty
+    }
+
+    /// What a file read as text writes in, where it does.
+    pub(crate) fn bar_writes(&self) -> bool {
+        matches!(self.bar.on, Bar::Prose | Bar::Code)
+    }
+
+    /// How large a page of HTML shows, where that is what shows.
+    pub(crate) fn bar_page(&self) -> Option<f32> {
+        self.bar_now.page
+    }
+
+    /// The sizes a page of HTML is offered, dropped under its percent.
+    pub(crate) fn drop_page_sizes(&mut self, cx: &mut Context<Self>) {
+        let now = (self.page_size * 100.).round() as i32;
+        let rows = [50, 75, 90, 100, 125, 150, 200].into_iter().map(|z| Entry::Choice { id: format!("page-size:{z}").into(), icon: "icons/search.svg", label: format!("{z}%").into(), picture: false, chosen: z == now }).collect();
+        let at = self.anchors.borrow().get("page-size").copied();
+        if let Some(at) = at {
+            self.drop_menu("page-size", at, rows, cx);
+        }
+    }
+
+    /// A choice of a menu the row dropped.
+    pub(crate) fn bar_pick(&mut self, what: &'static str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = id.strip_prefix("tool:") {
+            return self.press_folded(what, id, window, cx);
+        }
+        if let Some(z) = id.strip_prefix("page-size:").and_then(|z| z.parse::<f32>().ok()) {
+            self.page_zoom(z / 100.);
+            return cx.notify();
+        }
+        if let Some((cmd, with)) = crate::ribbon::command(id) {
+            self.command(cmd, with, cx);
+        }
+        if let Some(make) = self.bar_makes.take() {
+            self.make(make, window, cx);
+        }
+    }
+
+    /// A command of the code editor's, heard where the keyboard is once the
+    /// editor has it.
+    fn edit_do(&mut self, act: Box<dyn Action>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) else { return };
+        state.update(cx, |s, cx| s.focus(window, cx));
+        let focus = state.read(cx).focus_handle(cx);
+        window.defer(cx, move |window, cx| focus.dispatch_action(&*act, window, cx));
+    }
+
+    fn prose_tools(&self) -> Vec<Set<Self>> {
+        let n = &self.bar_now;
+        let h = &n.here;
+        let md = n.dialect.is_none();
+        let latex = n.dialect == Some(Dialect::Latex);
+        // A line of a table or of code is no heading's and no list's.
+        let line = !h.fixed;
+        let mut lists = Vec::new();
+        if !latex {
+            lists.extend([
+                word("tool-bullets", "icons/list-bullets.svg", phrase("Bulleted List"), |p, w, cx| p.tool(Tool::Bullets, w, cx)).lit(h.list == Some(Listed::Bullets)).live(line),
+                word("tool-numbers", "icons/list-numbers.svg", phrase("Numbered List"), |p, w, cx| p.tool(Tool::Numbers, w, cx)).lit(h.list == Some(Listed::Numbers)).live(line),
+            ]);
+        }
+        if md {
+            lists.extend([
+                word("tool-tasks", "icons/checkbox.svg", phrase("Task List"), |p, w, cx| p.tool(Tool::Tasks, w, cx)).lit(h.list == Some(Listed::Tasks)).live(line),
+                word("tool-quote", "icons/blockquote.svg", phrase("Quote"), |p, w, cx| p.tool(Tool::Quote, w, cx)).lit(h.quote).live(line),
+            ]);
+        }
+        if !latex {
+            lists.extend([
+                word("tool-outdent", "icons/indent-decrease.svg", phrase("Outdent"), |p, w, cx| p.tool(Tool::Outdent, w, cx)).live(line),
+                word("tool-indent", "icons/indent-increase.svg", phrase("Indent"), |p, w, cx| p.tool(Tool::Indent, w, cx)).live(line),
+            ]);
+        }
+        let mut puts = Vec::new();
+        if md {
+            puts.extend([
+                word("tool-table", "icons/insert-table.svg", phrase("Insert Table"), |p, w, cx| p.tool(Tool::Table, w, cx)).short(phrase("Table")).live(line),
+                word("tool-picture", "icons/photo.svg", phrase("Insert Picture…"), |p, w, cx| p.tool(Tool::Picture, w, cx)).short(phrase("Picture")),
+            ]);
+        }
+        let mut marks = vec![
+            word("tool-bold", "icons/bold.svg", phrase("Bold (⌘B)"), |p, w, cx| p.tool(Tool::Bold, w, cx)).lit(h.bold),
+            word("tool-italic", "icons/italic.svg", phrase("Italic (⌘I)"), |p, w, cx| p.tool(Tool::Italic, w, cx)).lit(h.italic),
+            word("tool-underline", "icons/underline.svg", phrase("Underline (⌘U)"), |p, w, cx| p.tool(Tool::Underline, w, cx)).lit(h.underline),
+            word("tool-strike", "icons/strikethrough.svg", phrase("Strikethrough"), |p, w, cx| p.tool(Tool::Strike, w, cx)).lit(h.strike).keys("⌘⇧X"),
+            word("tool-code", "icons/code.svg", phrase("Code"), |p, w, cx| p.tool(Tool::Code, w, cx)).lit(h.code).keys("⌘⇧C"),
+        ];
+        if md {
+            marks.extend([
+                word("tool-highlight", "icons/highlight.svg", phrase("Highlight"), |p, w, cx| p.make(Make::Highlight, w, cx)).lit(h.highlight),
+                word("tool-sub", "icons/subscript.svg", phrase("Subscript"), |p, w, cx| p.make(Make::Subscript, w, cx)).lit(h.sub),
+                word("tool-sup", "icons/superscript.svg", phrase("Superscript"), |p, w, cx| p.make(Make::Superscript, w, cx)).lit(h.sup),
+            ]);
+        }
+        marks.push(word("tool-link", "icons/link.svg", phrase("Link"), |p, w, cx| p.tool(Tool::Link, w, cx)).lit(h.link));
+        let mut more = vec![
+            word("tool-code-block", "icons/braces.svg", phrase("Code Block"), |p, w, cx| p.make(Make::Block(Block::Code), w, cx)),
+            word("tool-equation", "icons/equation.svg", phrase("Equation"), |p, w, cx| p.make(Make::Block(Block::Equation), w, cx)),
+        ];
+        if md {
+            let kind = |id: &str, icon: &'static str, words: &'static str| row("callout", serde_json::json!(id), icon, t(words));
+            more.extend([
+                menu(
+                    "tool-callout",
+                    "icons/message.svg",
+                    phrase("Callout Box"),
+                    vec![
+                        kind("note", "icons/callout/note.svg", phrase("Note")),
+                        kind("tip", "icons/callout/tip.svg", phrase("Tip")),
+                        kind("important", "icons/callout/important.svg", phrase("Important")),
+                        kind("warning", "icons/callout/warning.svg", phrase("Warning")),
+                        kind("caution", "icons/callout/caution.svg", phrase("Caution")),
+                    ],
+                ),
+                word("tool-footnote", "icons/asterisk.svg", phrase("Footnote"), |p, w, cx| p.make(Make::Block(Block::Footnote), w, cx)),
+                word("tool-rule", "icons/minus.svg", phrase("Horizontal Line"), |p, w, cx| p.make(Make::Block(Block::Rule), w, cx)),
+            ]);
+        }
+        let mut sets = vec![
+            set(Hue::Text, vec![
+                word("tool-h1", "icons/h-1.svg", phrase("Heading 1"), |p, w, cx| p.tool(Tool::Heading(1), w, cx)).lit(h.heading == 1).live(line),
+                word("tool-h2", "icons/h-2.svg", phrase("Heading 2"), |p, w, cx| p.tool(Tool::Heading(2), w, cx)).lit(h.heading == 2).live(line),
+                word("tool-h3", "icons/h-3.svg", phrase("Heading 3"), |p, w, cx| p.tool(Tool::Heading(3), w, cx)).lit(h.heading == 3).live(line),
+            ]),
+            set(Hue::Text, marks),
+            set(Hue::Lay, lists),
+            set(Hue::Put, puts),
+            under(Hue::Put, more),
+        ];
+        sets.push(under(Hue::Plain, self.find_tools(true)));
+        if n.forms {
+            sets.push(under(Hue::Look, vec![word("tool-form", "icons/wand.svg", phrase("Tidy Up"), |p, w, cx| p.form(w, cx))]));
+        }
+        sets.retain(|s| !s.tools.is_empty());
+        sets
+    }
+
+    fn find_tools(&self, writes: bool) -> Vec<Button<Self>> {
+        let mut all = vec![word("tool-find", "icons/search.svg", phrase("Find"), |p, w, cx| p.find(false, w, cx)).keys("⌘F").reads()];
+        if writes {
+            all.push(word("tool-replace", "icons/replace.svg", phrase("Replace"), |p, w, cx| p.find(true, w, cx)).keys("⌥⌘F"));
+        }
+        all
+    }
+
+    fn code_tools(&self) -> Vec<Set<Self>> {
+        let n = &self.bar_now;
+        let mut words = Vec::new();
+        if n.comments {
+            words.push(keyed("tool-comment", "icons/hash.svg", phrase("Toggle Comment"), "comment", |p, w, cx| p.tool(Tool::Comment, w, cx)));
+        }
+        if n.forms {
+            words.push(word("tool-form", "icons/wand.svg", phrase("Tidy Up"), |p, w, cx| p.form(w, cx)));
+        }
+        let mut sets = vec![
+            set(Hue::Text, words),
+            set(Hue::Lay, vec![
+                word("tool-outdent", "icons/indent-decrease.svg", phrase("Outdent"), |p, w, cx| p.tool(Tool::Outdent, w, cx)),
+                word("tool-indent", "icons/indent-increase.svg", phrase("Indent"), |p, w, cx| p.tool(Tool::Indent, w, cx)),
+                keyed("tool-up", "icons/arrow-up.svg", phrase("Move Line Up"), "line-up", |p, w, cx| p.tool(Tool::MoveUp, w, cx)),
+                keyed("tool-down", "icons/arrow-down.svg", phrase("Move Line Down"), "line-down", |p, w, cx| p.tool(Tool::MoveDown, w, cx)),
+                keyed("tool-duplicate", "icons/copy-plus.svg", phrase("Duplicate Line"), "duplicate-line", |p, w, cx| p.tool(Tool::Duplicate, w, cx)),
+                edit!("tool-line-gone", "icons/row-remove.svg", phrase("Delete Line"), "delete-line", sublime::DeleteLine),
+            ]),
+            under(Hue::Plain, self.find_tools(true)),
+            under(Hue::Lay, vec![
+                edit!("tool-join", "icons/arrows-join.svg", phrase("Join Lines"), "join-lines", sublime::JoinLines),
+                edit!("tool-sort", "icons/sort-ascending.svg", phrase("Sort Lines"), "sort-lines", sublime::SortLines),
+            ]),
+            under(Hue::Text, vec![
+                edit!("tool-upper", "icons/letter-case-upper.svg", phrase("UPPERCASE"), "upper-case", sublime::UpperCase),
+                edit!("tool-lower", "icons/letter-case-lower.svg", phrase("lowercase"), "lower-case", sublime::LowerCase),
+            ]),
+            under(Hue::Look, vec![
+                edit!("tool-fold", "icons/fold.svg", phrase("Fold"), "fold", sublime::Fold),
+                edit!("tool-unfold", "icons/unfold.svg", phrase("Unfold"), "unfold", sublime::Unfold),
+            ]),
+            under(Hue::Plain, vec![
+                edit!("tool-next-match", "icons/list-search.svg", phrase("Select Next Match"), "next-match", sublime::FindUnderExpand).short(phrase("Next Match")),
+                edit!("tool-bracket", "icons/target.svg", phrase("Jump to Bracket"), "jump-to-bracket", sublime::JumpToBracket).short(phrase("Bracket")),
+            ]),
+        ];
+        sets.retain(|s| !s.tools.is_empty());
+        sets
+    }
+
+    fn pdf_tools(&self) -> Vec<Set<Self>> {
+        let n = &self.bar_now.pdf;
+        let live = n.live;
+        let size = |tool: Button<Self>, fit: Fit| tool.lit(n.fit == fit);
+        let mut sets = vec![
+            set(Hue::Lay, vec![
+                read!("pdf-two", "icons/book-open.svg", phrase("Two Pages"), "pdf-two", |r, _, cx| r.two_turn(cx)).lit(n.two),
+                read!("pdf-left", "icons/rotate.svg", phrase("Rotate Left"), "pdf-left", |r, _, cx| r.turn_by(3, cx)),
+                read!("pdf-turn", "icons/rotate-clockwise.svg", phrase("Rotate Right"), "pdf-right", |r, _, cx| r.turn_by(1, cx)),
+            ]),
+            set(Hue::Look, vec![read!("pdf-night", "icons/moon.svg", phrase("Dark Pages"), "pdf-dark", |r, _, cx| r.toggle_night(cx)).lit(n.night)]),
+            set(Hue::Plain, vec![word("pdf-search", "icons/search.svg", phrase("Find"), |p, w, cx| {
+                if let Some(reader) = p.reader.clone() {
+                    reader.update(cx, |r, cx| if !r.find_close(w, cx) { r.find_open(w, cx) });
+                }
+            })
+            .keys("⌘F")
+            .lit(n.find)
+            .reads()]),
+            under(Hue::Data, vec![
+                size(word("pdf-page-fit", "icons/focus-2.svg", phrase("Fit Page"), |p, _, cx| p.pdf_size(Fit::Page, cx)).reads().keys(crate::shortcuts::signs("zoom-reset")), Fit::Page),
+                size(word("pdf-page-wide", "icons/width-wide.svg", phrase("Fit Width"), |p, _, cx| p.pdf_size(Fit::Width, cx)).reads(), Fit::Width),
+                size(word("pdf-page-whole", "icons/file.svg", phrase("Whole Page"), |p, _, cx| p.pdf_size(Fit::Whole, cx)).reads().keys(crate::shortcuts::signs("pdf-fit")), Fit::Whole),
+                size(word("pdf-page-actual", "icons/zoom-reset.svg", phrase("Actual Size"), |p, _, cx| p.pdf_size(Fit::At(1.), cx)).reads(), Fit::At(1.)),
+            ]),
+            under(Hue::Lay, vec![
+                read!("pdf-first", "icons/arrow-bar-to-left.svg", phrase("First Page"), "", |r, _, cx| r.go_page(0, true, cx)),
+                read!("pdf-last", "icons/arrow-bar-to-right.svg", phrase("Last Page"), "", |r, _, cx| r.go_page(i64::MAX, true, cx)),
+            ]),
+            under(Hue::Plain, vec![
+                read!("pdf-back", "icons/arrow-left.svg", phrase("Back"), "pdf-back", |r, _, cx| r.history(true, cx)).live(n.back),
+                read!("pdf-forward", "icons/arrow-right.svg", phrase("Forward"), "pdf-forward", |r, _, cx| r.history(false, cx)).live(n.forward),
+            ]),
+            under(Hue::Text, vec![
+                read!("pdf-all", "icons/select-all.svg", phrase("Select All"), "", |r, _, cx| r.select_all(cx)).keys("⌘A"),
+                read!("pdf-copy", "icons/copy.svg", phrase("Copy"), "", |r, _, cx| r.copy(cx)).keys("⌘C").live(n.sel),
+            ]),
+        ];
+        for tool in sets.iter_mut().flat_map(|s| &mut s.tools) {
+            tool.live &= live;
+        }
+        sets
+    }
+
+    fn pdf_size(&mut self, to: Fit, cx: &mut Context<Self>) {
+        if let Some(reader) = &self.reader {
+            reader.update(cx, |r, cx| r.do_it(crate::reader::ReadDo::Size(to), cx));
+        }
+    }
+
+    fn read_tools(&self) -> Vec<Set<Self>> {
+        vec![
+            set(Hue::Plain, self.find_tools(false).into_iter().map(|t| t.short(phrase("Find"))).collect()),
+            set(Hue::Lay, vec![word("tool-elsewhere", "icons/external-link.svg", phrase("Open with default app"), |p, _, _| {
+                if let Some(host) = crate::host() {
+                    host.open_elsewhere(&p.path);
+                }
+            })
+            .reads()]),
+        ]
+    }
+}
+
+impl Ribbon for Pane {
+    type Page = Bar;
+    const PAGES: &'static [(Bar, &'static str, &'static str)] = &[(Bar::Prose, "icons/pencil.svg", "Text"), (Bar::Code, "icons/code.svg", "Code"), (Bar::Pdf, "icons/file.svg", "PDF"), (Bar::Read, "icons/eye.svg", "Reading")];
+    const OWN: Bar = Bar::Own;
+    const THINGS: &'static [&'static str] = &[];
+    const MORE: &'static str = "tools-more";
+
+    fn kept(&self) -> &Kept<Bar> {
+        &self.bar
+    }
+    fn kept_mut(&mut self) -> &mut Kept<Bar> {
+        &mut self.bar
+    }
+    fn thing(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
+    fn sets(&self, page: Bar) -> Vec<Set<Self>> {
+        match page {
+            Bar::Prose => self.prose_tools(),
+            Bar::Code => self.code_tools(),
+            Bar::Pdf => self.pdf_tools(),
+            Bar::Read => self.read_tools(),
+            Bar::None | Bar::Own => Vec::new(),
+        }
+    }
+    fn history(&self) -> Set<Self> {
+        set(Hue::Plain, vec![
+            word("tool-undo", "icons/arrow-back-up.svg", phrase("Undo (⌘Z)"), |p, w, cx| p.tool(Tool::Undo, w, cx)).live(self.bar_now.here.undo),
+            word("tool-redo", "icons/arrow-forward-up.svg", phrase("Redo (⌘⇧Z)"), |p, w, cx| p.tool(Tool::Redo, w, cx)).live(self.bar_now.here.redo),
+        ])
+    }
+    fn long_rows(&self) -> (f32, f32) {
+        (BAR, BAR)
+    }
+    fn anchors(&self) -> &Anchors {
+        &self.anchors
+    }
+    fn writes(&self) -> bool {
+        self.bar_writes()
+    }
+    fn ready(&mut self, _: &mut Window, _: &mut Context<Self>) {}
+    fn command(&mut self, cmd: &str, with: serde_json::Value, _: &mut Context<Self>) {
+        const CALLOUTS: [&str; 5] = ["note", "tip", "important", "warning", "caution"];
+        if let ("callout", Some(kind)) = (cmd, CALLOUTS.into_iter().find(|k| with == *k)) {
+            self.bar_makes = Some(Make::Block(Block::Callout(kind, self.bar_now.quarto)));
+        }
+    }
+    fn drop_menu(&mut self, id: &'static str, under: Bounds<Pixels>, rows: Vec<Entry>, cx: &mut Context<Self>) {
+        cx.emit(PaneEvent::Drop(id, under, rows));
+    }
+}

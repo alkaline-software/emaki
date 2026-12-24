@@ -94,12 +94,15 @@ pub struct AppConfig {
     /// too, and updated where that disturbs nothing
     /// (`agents::updates_unasked`).
     pub check_updates: bool,
-    /// What the window calls the person; empty for the machine's own
-    /// account name.
+    /// What the window called the person before the studio's apps shared
+    /// one (`you_taken`).
     pub user_name: String,
-    /// The person's picture, a file the app keeps a copy of; empty for
-    /// the first letter of the name on a disc.
+    /// Their picture then, a file in this app's own folder.
     pub avatar: String,
+    /// Whether `user_name` and `avatar` were handed to the studio's person
+    /// (`you.rs`), who every app of it shows. The two stay as they were for an
+    /// older Emaki beside this one, which still reads them; nothing here does.
+    pub you_taken: bool,
     /// A sentence typed in the composer starts with a capital.
     pub auto_capitalize: bool,
     /// Spelling and grammar are marked in the composer.
@@ -158,7 +161,7 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
-        Self { chat_font: "source-serif".into(), cjk_font: "auto".into(), chat_custom: String::new(), cjk_custom: String::new(), chat_custom_style: String::new(), cjk_custom_style: String::new(), chat_preset: String::new(), cjk_preset: String::new(), chat_size: "medium".into(), sizes: None, send_key: "cmd-enter".into(), appearance: "system".into(), accent: "periwinkle".into(), check_updates: true, user_name: String::new(), avatar: String::new(), auto_capitalize: true, check_writing: true, live_markdown: true, writing_language: "en-US".into(), format_on_save: false, format_langs: crate::format::all_keys(), outline: true, outline_summaries: true, fold_runs: true, keep_display_on: false, file_view: "rendered".into(), file_browser: "builtin".into(), language: "system".into(), files_side: "left".into(), outline_side: "left".into(), shortcuts: Default::default() }
+        Self { chat_font: "source-serif".into(), cjk_font: "auto".into(), chat_custom: String::new(), cjk_custom: String::new(), chat_custom_style: String::new(), cjk_custom_style: String::new(), chat_preset: String::new(), cjk_preset: String::new(), chat_size: "medium".into(), sizes: None, send_key: "cmd-enter".into(), appearance: "system".into(), accent: "periwinkle".into(), check_updates: true, user_name: String::new(), avatar: String::new(), you_taken: false, auto_capitalize: true, check_writing: true, live_markdown: true, writing_language: "en-US".into(), format_on_save: false, format_langs: crate::format::all_keys(), outline: true, outline_summaries: true, fold_runs: true, keep_display_on: false, file_view: "rendered".into(), file_browser: "builtin".into(), language: "system".into(), files_side: "left".into(), outline_side: "left".into(), shortcuts: Default::default() }
     }
 }
 
@@ -408,9 +411,7 @@ impl Default for Config {
 
 impl Config {
     pub fn load() -> Config {
-        let mut cfg: Config = paths::read_json(&paths::config_file())
-            .and_then(|v| serde_json::from_value(v).ok())
-            .unwrap_or_default();
+        let mut cfg: Config = paths::read_as(&paths::config_file());
         // A picture kept in the data folder before it moved is in the
         // moved folder now.
         cfg.app.avatar = paths::relocate_legacy(&cfg.app.avatar);
@@ -435,7 +436,7 @@ impl Config {
     /// Change the file on disk without writing back the environment
     /// overrides `load` applies to what it returns.
     pub fn edit(change: impl FnOnce(&mut Config)) -> std::io::Result<()> {
-        let mut on_disk: Config = paths::read_json(&paths::config_file()).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default();
+        let mut on_disk: Config = paths::read_as(&paths::config_file());
         change(&mut on_disk);
         on_disk.save()
     }

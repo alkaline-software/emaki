@@ -27,7 +27,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         };
 
-        // Emaki: where the caret is drawn, the end of a row at a soft wrap
+        // Studio: where the caret is drawn, the end of a row at a soft wrap
         // when it was put there as one (`cursor_line_end_affinity`).
         let Some(pos) = line.position_for_index(point.column, last_layout, self.cursor_line_end_affinity) else {
             self.preferred_column = None;
@@ -39,7 +39,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// The column vertical moves keep, measured now when it is not known:
     /// after an edit it is left unknown, since the layout at that moment
-    /// is the old text's. (Emaki addition.)
+    /// is the old text's. (Studio addition.)
     pub(super) fn ensure_preferred_column(&mut self) {
         if self.preferred_column.is_none() {
             self.update_preferred_column();
@@ -59,9 +59,9 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         self.undo_manager.break_transaction_coalescing();
         // On a character's first byte, whatever the caller worked out: an
-        // offset inside one panicked at the next slice of the text. (Emaki
+        // offset inside one panicked at the next slice of the text. (Studio
         // addition.)
-        let offset = self.text.clip_offset(offset.min(self.text.len()), Bias::Left);
+        let offset = self.text.clip_caret(offset.min(self.text.len()), Bias::Left);
         self.cursor_line_end_affinity = false;
         self.selected_range = (offset..offset).into();
         self.scroll_to(offset, direction, cx);
@@ -101,7 +101,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// Where the cursor lands `move_lines` display rows away (negative is
     /// up), keeping its column where it can. Split out of `move_vertical`
-    /// so a selection can be extended by the same step. (Emaki addition.)
+    /// so a selection can be extended by the same step. (Studio addition.)
     pub(super) fn vertical_offset(&self, move_lines: isize) -> Option<usize> {
         if self.is_single_line() {
             return None;
@@ -112,7 +112,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let was_preferred_column = self.preferred_column;
 
         let mut display_point = self.display_map.offset_to_wrap_display_point(offset);
-        // Emaki: a caret at a soft wrap drawn as the upper row's end is on
+        // Studio: a caret at a soft wrap drawn as the upper row's end is on
         // that row (`cursor_wrap_row`), so ↓ goes to the row it shows over.
         let row = self.text.offset_to_point(offset).row;
         let on = self.cursor_wrap_row(row);
@@ -165,7 +165,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             } else {
                 // Not in visible range, use column directly.
                 // The column is the line before's, in bytes, so it can
-                // fall inside a character of this one. (Emaki addition.)
+                // fall inside a character of this one. (Studio addition.)
                 let max_line_len = self.text.slice_line(next_point.row).len();
                 new_offset = self.text.clip_offset(line_start_offset + column.min(max_line_len), Bias::Left);
             }
@@ -198,7 +198,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         // One line is the first line and the last: up goes to its start
         // and down to its end, as in a field anywhere else (upstream
-        // did nothing). (Emaki addition.)
+        // did nothing). (Studio addition.)
         if self.is_single_line() {
             self.pause_blink_cursor(cx);
             self.move_to(0, Some(MoveDirection::Up), cx);
@@ -214,7 +214,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
         self.pause_blink_cursor(cx);
         // On the first line, up goes to the start of the text, as inputs
-        // generally do. (Emaki addition.)
+        // generally do. (Studio addition.)
         if self.display_row_of_cursor() == Some(0) {
             self.move_to(0, Some(MoveDirection::Up), cx);
             return;
@@ -242,7 +242,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         self.pause_blink_cursor(cx);
-        // On the last line, down goes to the end of the text. (Emaki addition.)
+        // On the last line, down goes to the end of the text. (Studio addition.)
         let last = self.display_map.display_row_count().saturating_sub(1);
         if self.display_row_of_cursor() == Some(last) {
             self.move_to(self.text.len(), Some(MoveDirection::Down), cx);
@@ -252,7 +252,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     }
 
     /// The display row (folds skipped) the cursor is on, or None before the
-    /// first layout. (Emaki addition.)
+    /// first layout. (Studio addition.)
     pub(super) fn display_row_of_cursor(&self) -> Option<usize> {
         self.last_layout.as_ref()?;
         let point = self.display_map.offset_to_wrap_display_point(self.cursor());
@@ -305,7 +305,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         let offset = self.end_of_line();
         self.move_to(offset, Some(MoveDirection::Down), cx);
         self.cursor_line_end_affinity = true;
-        // Emaki: the column ↑ and ↓ keep is the row's end, where the caret
+        // Studio: the column ↑ and ↓ keep is the row's end, where the caret
         // is drawn, not the next row's start the same byte also is.
         self.update_preferred_column();
     }
@@ -330,7 +330,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         // A selection is let go from its start going back and from its
-        // end going on, as the Mac's fields do. (Emaki addition.)
+        // end going on, as the Mac's fields do. (Studio addition.)
         let offset = self.previous_start_of_word(self.selected_range.start);
         self.move_to(offset, None, cx);
     }

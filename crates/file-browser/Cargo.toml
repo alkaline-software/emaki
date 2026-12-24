@@ -1,0 +1,28 @@
+[package]
+name = "file-browser"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "The studio's file panel: a folder, files, or a place to save, asked for in a window of its own."
+
+# This crate is the same in every product: it is written in the standards'
+# template and copied from there (docs/components.md of the standards).
+[dependencies]
+icons = { path = "../icons", features = ["files"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+futures = "0.3"
+chrono = "0.4"
+usvg = { version = "0.46.0", default-features = false }
+# The same sources the product names, so there is one gpui in the build.
+gpui = { git = "https://github.com/zed-industries/zed" }
+gpui-component = { git = "https://github.com/longbridge/gpui-component", rev = "fd3bc2bbb8a2c4dfe268c1475682476ada54cd0c" }
+gpui-base = { git = "https://github.com/longbridge/gpui-component", rev = "fd3bc2bbb8a2c4dfe268c1475682476ada54cd0c" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSResponder", "NSWindow", "NSPanel", "NSSavePanel", "NSOpenPanel", "NSView", "NSButton", "NSControl", "NSWorkspace", "block2"] }
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSDictionary", "NSString", "NSURL", "NSValue", "block2"] }
+raw-window-handle = "0.6"

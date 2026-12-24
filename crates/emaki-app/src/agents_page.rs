@@ -3,6 +3,8 @@
 //! install it and sign in, and the sessions kept of it
 //! (`docs/agents.md`).
 
+use file_view::widgets::{hover_layer, Lights as _};
+use crate::look::{light, toward};
 use crate::fonts::Faced as _;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -108,14 +110,6 @@ pub(crate) fn choice_icon(control: &str, key: &str) -> Option<&'static str> {
             _ => "icons/os/linux.svg",
         });
     }
-    // The file panel's views, by their icons alone.
-    if control == "panel-view" {
-        return Some(match key {
-            "list" => "icons/view-list.svg",
-            "columns" => "icons/view-columns.svg",
-            _ => "icons/view-icons.svg",
-        });
-    }
     // Settings, Appearance: what each look is.
     if control == "appearance" || control == "term-theme" {
         return Some(match key {
@@ -129,13 +123,13 @@ pub(crate) fn choice_icon(control: &str, key: &str) -> Option<&'static str> {
         return emaki_core::model::AgentId::parse(key).map(crate::workbench::agent_icon_path);
     }
     if control == "harness-way" {
-        return Some(if key == "build" { "icons/sparkles.svg" } else { "icons/terminal.svg" });
+        return Some(if key == "build" { "icons/hammer.svg" } else { "icons/terminal.svg" });
     }
     if !control.starts_with("agent-way") {
         return None;
     }
     Some(match key.split_whitespace().next().unwrap_or("") {
-        DOWNLOAD => "icons/ways/download.svg",
+        DOWNLOAD => "icons/download.svg",
         "Homebrew" => "icons/ways/homebrew.svg",
         "npm" => "icons/ways/npm.svg",
         "winget" => "icons/box.svg",
@@ -300,7 +294,7 @@ impl Workbench {
             let spin = Icon::new(IconName::LoaderCircle).with_size(px(13.)).text_color(ink).rotate(gpui::Radians(crate::ambient::phase(Duration::from_millis(900)) * std::f32::consts::TAU));
             return Some(
                 h_flex()
-                    .id(id)
+                    .id(id.clone())
                     .h(px(h))
                     .px(px(pad))
                     .gap(px(6.))
@@ -326,7 +320,7 @@ impl Workbench {
             let warning = theme.warning;
             let pill = match &failed {
                 Some(_) if card => h_flex()
-                    .id(id)
+                    .id(id.clone())
                     .h(px(h))
                     .px(px(pad))
                     .gap(px(5.))
@@ -337,13 +331,13 @@ impl Workbench {
                     .text_size(px(text))
                     .text_color(theme.warning)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(warning.opacity(0.1)))
+                    .lights(light(id.clone()), warning.opacity(0.1))
                     .child(Icon::default().path("icons/triangle-alert.svg").with_size(px(12.)))
                     .child(t("Try Again")),
                 Some(_) => crate::workbench::choice_pill(id, "icons/triangle-alert.svg", t("Update failed"), Press::Warning, false, &theme),
                 // A quiet pill in the agent's own color, as its ticks are.
                 None => h_flex()
-                    .id(id)
+                    .id(id.clone())
                     .h(px(h))
                     .px(px(pad))
                     .gap(px(6.))
@@ -355,8 +349,8 @@ impl Workbench {
                     .text_size(px(text))
                     .text_color(ink)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(ink.opacity(0.1)))
-                    .child(Icon::default().path("icons/ways/download.svg").with_size(px(14.)))
+                    .lights(light(id.clone()), ink.opacity(0.1))
+                    .child(Icon::default().path("icons/download.svg").with_size(px(14.)))
                     .child(if card { t("Update").to_string() } else { tf("Update to v{version}", &[("version", &latest)]) }),
             };
             let pill = pill.on_click(cx.listener(move |this, _, window, cx| {
@@ -581,7 +575,7 @@ impl Workbench {
             .flex()
             .items_center()
             .justify_center()
-            .when(!busy, |d| d.cursor_pointer().hover(move |s| s.bg(hover_bg)))
+            .when(!busy, |d| d.cursor_pointer().lights("agents-check", hover_bg))
             .managed_tooltip(move |window, cx| crate::workbench::tip(if busy { t("Refreshing…") } else { t("Refresh status") }, window, cx))
             .on_click(cx.listener(|this, _, _, cx| this.check_agents(true, cx)))
             .child(if busy { icon.rotate(gpui::Radians(crate::ambient::phase(Duration::from_millis(900)) * std::f32::consts::TAU)).into_any_element() } else { icon.into_any_element() })
@@ -645,7 +639,7 @@ impl Workbench {
             .border_color(theme.border)
             .bg(if theme.mode.is_dark() { theme.muted.opacity(0.35) } else { theme.popover })
             .cursor_pointer()
-            .hover(move |s| s.border_color(ink.opacity(0.55)).bg(ink.opacity(0.05)))
+            .border_color(toward(theme.border, ink.opacity(0.55), "agent-sessions")).bg(toward(if theme.mode.is_dark() { theme.muted.opacity(0.35) } else { theme.popover }, ink.opacity(0.05), "agent-sessions")).child(hover_layer("agent-sessions"))
             .on_click(cx.listener(move |this, _, _, cx| this.show_sessions_in(Scope::Agent(id), None, cx)))
             .child(Icon::default().path("icons/scroll.svg").with_size(px(16.)).text_color(ink))
             .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(count(n, "{n} session", "{n} sessions")))
@@ -784,7 +778,6 @@ impl Workbench {
         let display = crate::fonts::display_family(cx);
         v_flex()
             .id(SharedString::from(format!("agent-card-{id}")))
-            .group("agent-card")
             .w(px(w))
             .flex_shrink_0()
             // The sides have more air only in a card wide enough to spare
@@ -797,7 +790,7 @@ impl Workbench {
             .border_color(theme.border)
             .bg(card_bg(theme))
             .cursor_pointer()
-            .hover(move |s| s.border_color(ink.opacity(0.55)).bg(ink.opacity(0.05)))
+            .border_color(toward(theme.border, ink.opacity(0.55), SharedString::from(format!("agent-card-{id}")))).bg(toward(card_bg(theme), ink.opacity(0.05), SharedString::from(format!("agent-card-{id}")))).child(hover_layer(light(SharedString::from(format!("agent-card-{id}")))))
             .child(
                 h_flex()
                     .gap(px(12.))
@@ -897,7 +890,7 @@ impl Workbench {
             .border_color(theme.border)
             .bg(card_bg(&theme))
             .cursor_pointer()
-            .hover(move |s| s.border_color(ink.opacity(0.55)).bg(ink.opacity(0.05)))
+            .border_color(toward(theme.border, ink.opacity(0.55), SharedString::from(format!("agent-card-{id}")))).bg(toward(card_bg(&theme), ink.opacity(0.05), SharedString::from(format!("agent-card-{id}")))).child(hover_layer(light(SharedString::from(format!("agent-card-{id}")))))
             .on_click(cx.listener(move |this, _, _, cx| this.show_agents(Some(id), cx)))
             .child(self.agent_tile(a, px(TILE), cx))
             .child(
@@ -937,7 +930,7 @@ impl Workbench {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
+            .lights(light(key.clone()), hover_bg)
             .managed_tooltip(move |window, cx| crate::workbench::tip(if done { t("Copied") } else { t("Copy") }, window, cx))
             .on_click({
                 let command = command.clone();
@@ -992,8 +985,7 @@ impl Workbench {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .text_color(if on { lit } else { theme.muted_foreground })
-            .hover(move |s| s.bg(hover).text_color(lit))
+            .text_color(toward(if on { lit } else { theme.muted_foreground }, lit, SharedString::from(format!("{text_id}-term")))).lights(light(SharedString::from(format!("{text_id}-term"))), hover)
             .managed_tooltip(|window, cx| crate::workbench::tip(crate::shortcuts::keyed(t("Shell Terminal in your home folder (⌘⇧S)"), "terminal"), window, cx))
             .on_click(cx.listener(|this, _, window, cx| this.toggle_term(window, cx)))
             .children(fill)
@@ -1063,7 +1055,7 @@ impl Workbench {
             .items_center()
             .text_size(px(12.5))
             .text_color(theme.muted_foreground)
-            .child(div().id("agents-up").cursor_pointer().hover(move |s| s.text_color(hover)).on_click(cx.listener(|this, _, _, cx| this.show_agents(None, cx))).child(t("Agents")))
+            .child(div().id("agents-up").cursor_pointer().text_color(toward(theme.muted_foreground, hover, "agents-up")).child(hover_layer("agents-up")).on_click(cx.listener(|this, _, _, cx| this.show_agents(None, cx))).child(t("Agents")))
             .child(Icon::new(IconName::ChevronRight).with_size(px(11.)))
             .child(div().min_w_0().truncate().child(a.name));
 
@@ -1159,7 +1151,7 @@ impl Workbench {
                             Os::Windows => t("Open it and install.").to_string(),
                             Os::Linux => t("Install it with your software installer.").to_string(),
                         };
-                        col.child(numbered_at(1, true, h_flex().gap(px(10.)).items_center().child(prose("download", tf("Download {agent} from {maker}:", &[("agent", &a.name), ("maker", &a.maker)]), cx)).child(crate::branches::small_pill("agent-download", "icons/ways/download.svg", t(DOWNLOAD), crate::workbench::Press::Quiet, false, &tinted).on_click(move |_, _, cx| cx.open_url(url))).into_any_element()))
+                        col.child(numbered_at(1, true, h_flex().gap(px(10.)).items_center().child(prose("download", tf("Download {agent} from {maker}:", &[("agent", &a.name), ("maker", &a.maker)]), cx)).child(crate::branches::small_pill("agent-download", "icons/download.svg", t(DOWNLOAD), crate::workbench::Press::Quiet, false, &tinted).on_click(move |_, _, cx| cx.open_url(url))).into_any_element()))
                             .child(numbered(2, prose("download-open", open, cx).into_any_element()))
                     }
                     Some(by) => {
@@ -1210,7 +1202,7 @@ impl Workbench {
             // A choice that shows the same words again changes nothing.
             let shown = match self.agent_swap.filter(|swap| swap.at.elapsed() < SWAP_ANIM && (swap.os, how_on(swap.os, swap.way)) != (os, how)) {
                 Some(swap) => {
-                    let t = gpui::ease_out_quint()(swap.at.elapsed().as_secs_f32() / SWAP_ANIM.as_secs_f32());
+                    let t = crate::workbench::run(swap.at, SWAP_ANIM).0;
                     let to = self.agent_way_h.get();
                     let was = body(swap.os, how_on(swap.os, swap.way), cx);
                     div().relative().w_full().overflow_hidden().h(px(swap.h + (to - swap.h) * t)).child(now.opacity(t)).child(was.absolute().top_0().left_0().opacity(1. - t))
@@ -1242,14 +1234,14 @@ impl Workbench {
                         .child(self.command_box(format!("agent-git-{}-linux", a.id), agents::GIT_LINUX.into(), os == Os::here(), cx)),
                     Os::Windows => col
                         .child(prose("what", t("Download Git for Windows and install it with the default choices.").into(), cx))
-                        .child(h_flex().child(crate::branches::small_pill("agent-git-download", "icons/ways/download.svg", t("Download Git"), crate::workbench::Press::Quiet, false, &tinted).on_click(|_, _, cx| cx.open_url(agents::GIT_WINDOWS)))),
+                        .child(h_flex().child(crate::branches::small_pill("agent-git-download", "icons/download.svg", t("Download Git"), crate::workbench::Press::Quiet, false, &tinted).on_click(|_, _, cx| cx.open_url(agents::GIT_WINDOWS)))),
                 }
             };
             let tall = self.agent_git_h.clone();
             let now = git_body(os, cx).relative().child(canvas(move |bounds, _, _| tall.set(f32::from(bounds.size.height)), |_, _, _, _| {}).absolute().inset_0());
             match self.agent_swap.filter(|swap| swap.at.elapsed() < SWAP_ANIM && swap.os != os) {
                 Some(swap) => {
-                    let t = gpui::ease_out_quint()(swap.at.elapsed().as_secs_f32() / SWAP_ANIM.as_secs_f32());
+                    let t = crate::workbench::run(swap.at, SWAP_ANIM).0;
                     let to = self.agent_git_h.get();
                     let was = git_body(swap.os, cx);
                     div().relative().w_full().overflow_hidden().h(px(swap.git_h + (to - swap.git_h) * t)).child(now.opacity(t)).child(was.absolute().top_0().left_0().opacity(1. - t))
@@ -1336,7 +1328,7 @@ impl Workbench {
                         .gap(px(10.))
                         .items_center()
                         .child(quiet(t("Prefer an app? GitHub Desktop works on the same repositories.").into(), cx))
-                        .child(crate::branches::small_pill("agent-desktop-get", "icons/ways/download.svg", "GitHub Desktop", crate::workbench::Press::Quiet, false, &tinted).on_click(|_, _, cx| cx.open_url(agents::GITHUB_DESKTOP))),
+                        .child(crate::branches::small_pill("agent-desktop-get", "icons/download.svg", "GitHub Desktop", crate::workbench::Press::Quiet, false, &tinted).on_click(|_, _, cx| cx.open_url(agents::GITHUB_DESKTOP))),
                 );
             body
         });

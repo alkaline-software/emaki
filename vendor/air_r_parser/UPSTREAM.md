@@ -4,7 +4,7 @@ Source: https://github.com/posit-dev/air, `crates/air_r_parser`
 Revision: 8d20826ccf65a0ccc1d6a82e78d308213271667c
 Licence: MIT (LICENSE beside this file).
 
-Air is Posit's formatter for R. Emaki formats an R file with it when the
+Air is Posit's formatter for R. The product formats an R file with it when the
 file is saved from the file's pane (`crates/emaki-core/src/format.rs`).
 The rest of Air (`air_r_formatter`, `air_r_syntax`, `air_r_factory`, and
 its fork of Biome) is taken by git revision as it is. This one crate is

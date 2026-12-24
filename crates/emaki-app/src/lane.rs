@@ -3,6 +3,8 @@
 //! while there is more that way. The agents page has two
 //! (`docs/agents.md`, The page).
 
+use file_view::widgets::{Lights as _};
+use crate::look::{light, toward};
 use std::cell::Cell;
 use std::time::Instant;
 
@@ -188,7 +190,7 @@ fn round(id: String, icon: &'static str, live: bool, cx: &App) -> Stateful<Div> 
     let theme = cx.theme();
     let (hover, ink) = (theme.muted, theme.foreground);
     div()
-        .id(SharedString::from(id))
+        .id(SharedString::from(id.clone()))
         .size(px(28.))
         .flex_shrink_0()
         .rounded_full()
@@ -196,7 +198,7 @@ fn round(id: String, icon: &'static str, live: bool, cx: &App) -> Stateful<Div> 
         .items_center()
         .justify_center()
         .text_color(theme.muted_foreground)
-        .when(live, |d| d.cursor_pointer().hover(move |s| s.bg(hover).text_color(ink)))
+        .when(live, |d| d.cursor_pointer().text_color(toward(theme.muted_foreground, ink, SharedString::from(id.clone()))).lights(light(SharedString::from(id.clone())), hover))
         .child(Icon::default().path(icon).size(px(16.)))
 }
 

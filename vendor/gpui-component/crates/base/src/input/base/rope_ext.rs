@@ -2,6 +2,10 @@ use std::ops::Range;
 
 use ropey::{LineType, Rope, RopeSlice};
 use sum_tree::Bias;
+use unicode_segmentation::UnicodeSegmentation as _;
+
+/// The most characters read for one a reader sees. (Studio addition.)
+const CLUSTER_MOST: usize = 128;
 
 /// Parser-independent byte/row/column position used for incremental edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -241,6 +245,21 @@ pub trait RopeExt {
     /// ```
     fn clip_offset(&self, offset: usize, bias: Bias) -> usize;
 
+    /// `clip_offset` for a caret: a line break written `\r\n` is one, and
+    /// a caret never stands between its two characters. (Studio addition.)
+    fn clip_caret(&self, offset: usize, bias: Bias) -> usize;
+
+    /// Where the words of the row (0-based) end, before its line break
+    /// however that is written: `line_end_offset` without the `\r` it
+    /// counts. (Studio addition.)
+    fn line_words_end(&self, row: usize) -> usize;
+
+    /// Where the character a reader sees before `offset` begins, or the one
+    /// at it ends: an emoji of several code points, a letter with its marks
+    /// and a flag are one. (Studio addition.)
+    fn cluster_before(&self, offset: usize) -> usize;
+    fn cluster_after(&self, offset: usize) -> usize;
+
     /// Convert offset in characters to byte offset (0-based).
     ///
     /// Run in O(n) time.
@@ -435,6 +454,42 @@ impl RopeExt for Rope {
         } else {
             self.ceil_char_boundary(offset)
         }
+    }
+
+    fn clip_caret(&self, offset: usize, bias: Bias) -> usize {
+        let offset = self.clip_offset(offset, bias);
+        if offset == 0 || self.char_at(offset) != Some('\n') || self.char_at(offset - 1) != Some('\r') {
+            return offset;
+        }
+        if bias == Bias::Left { offset - 1 } else { offset + 1 }
+    }
+
+    fn line_words_end(&self, row: usize) -> usize {
+        let (start, end) = (self.line_start_offset(row), self.line_end_offset(row));
+        // A `\r` with no `\n` after it, at the text's very end, is a
+        // character of the line.
+        if end > start && end < self.len() && self.char_at(end - 1) == Some('\r') { end - 1 } else { end }
+    }
+
+    fn cluster_before(&self, offset: usize) -> usize {
+        let offset = self.clip_offset(offset, Bias::Left);
+        // Read from an ASCII character on, which nothing joins to what is
+        // before it: a run of flags read from its middle pairs up wrong.
+        let mut from = offset;
+        for c in self.chars_at(offset).reversed().take(CLUSTER_MOST) {
+            from -= c.len_utf8();
+            if c.is_ascii() {
+                break;
+            }
+        }
+        let text = self.slice(from..offset).to_string();
+        text.grapheme_indices(true).next_back().map_or(from, |(i, _)| from + i)
+    }
+
+    fn cluster_after(&self, offset: usize) -> usize {
+        let offset = self.clip_offset(offset, Bias::Right);
+        let text: String = self.chars_at(offset).take(CLUSTER_MOST).collect();
+        offset + text.graphemes(true).next().map_or(0, str::len)
     }
 
     fn char_index_to_offset(&self, char_offset: usize) -> usize {
@@ -674,6 +729,23 @@ mod tests {
         let mut rope = Rope::from("中文");
         rope.replace(1..4, "New");
         assert_eq!(rope.to_string(), "New");
+    }
+
+    #[test]
+    fn a_break_and_a_cluster_are_one() {
+        let rope = Rope::from("one\r\n👨‍👩‍👧b\n🇨🇳🇯🇵\ne\u{301}x\r");
+        assert_eq!((rope.clip_caret(4, Bias::Left), rope.clip_caret(4, Bias::Right)), (3, 5));
+        assert_eq!((rope.clip_caret(3, Bias::Right), rope.clip_caret(5, Bias::Left)), (3, 5));
+        assert_eq!((rope.line_words_end(0), rope.line_end_offset(0)), (3, 4));
+        let family = "👨‍👩‍👧".len();
+        assert_eq!((rope.cluster_after(5), rope.cluster_before(5 + family)), (5 + family, 5));
+        let flags = 5 + family + 2;
+        assert_eq!((rope.cluster_after(flags), rope.cluster_before(flags + 16)), (flags + 8, flags + 8));
+        let e = flags + 17;
+        assert_eq!((rope.cluster_after(e), rope.cluster_before(e + 3)), (e + 3, e));
+        // A return with nothing after it is a character of its line.
+        assert_eq!(rope.line_words_end(3), rope.len());
+        assert_eq!((rope.cluster_before(0), rope.cluster_after(rope.len())), (0, rope.len()));
     }
 
     #[test]

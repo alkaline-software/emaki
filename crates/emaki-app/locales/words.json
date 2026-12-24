@@ -116,15 +116,6 @@
     "de": "Hinzugefügt",
     "es": "Añadido"
   },
-  "Added, against git's copy": {
-    "zh-Hans": "已添加（与 git 的副本相比）",
-    "zh-Hant": "已新增（與 git 的副本相比）",
-    "ja": "追加（git のコピーとの比較）",
-    "ko": "추가됨(git 사본과 비교)",
-    "fr": "Ajouté, par rapport à la copie de git",
-    "de": "Hinzugefügt, verglichen mit der Kopie von git",
-    "es": "Añadido, frente a la copia de git"
-  },
   "After": {
     "zh-Hans": "之后",
     "zh-Hant": "之後",
@@ -160,24 +151,6 @@
     "fr": "Agents (⌘E)",
     "de": "Agents (⌘E)",
     "es": "Agents (⌘E)"
-  },
-  "Align left (⌘L)": {
-    "zh-Hans": "左对齐 (⌘L)",
-    "zh-Hant": "靠左對齊 (⌘L)",
-    "ja": "左揃え (⌘L)",
-    "ko": "왼쪽 정렬 (⌘L)",
-    "fr": "Aligner à gauche (⌘L)",
-    "de": "Linksbündig (⌘L)",
-    "es": "Alinear a la izquierda (⌘L)"
-  },
-  "Align right (⌘R)": {
-    "zh-Hans": "右对齐 (⌘R)",
-    "zh-Hant": "靠右對齊 (⌘R)",
-    "ja": "右揃え (⌘R)",
-    "ko": "오른쪽 정렬 (⌘R)",
-    "fr": "Aligner à droite (⌘R)",
-    "de": "Rechtsbündig (⌘R)",
-    "es": "Alinear a la derecha (⌘R)"
   },
   "All Sessions": {
     "zh-Hans": "所有会话",
@@ -467,15 +440,6 @@
     "de": "Alle Projekte einklappen",
     "es": "Contraer todos los proyectos"
   },
-  "Columns": {
-    "zh-Hans": "分栏",
-    "zh-Hant": "直欄",
-    "ja": "カラム",
-    "ko": "계층",
-    "fr": "Colonnes",
-    "de": "Spalten",
-    "es": "Columnas"
-  },
   "Copied, with no lines changed.": {
     "zh-Hans": "已复制，没有改动任何行。",
     "zh-Hant": "已複製，沒有改動任何行。",
@@ -512,15 +476,6 @@
     "de": "Dateimodus von {from} zu {to} geändert.",
     "es": "El modo del archivo cambió de {from} a {to}."
   },
-  "Icons": {
-    "zh-Hans": "图标",
-    "zh-Hant": "圖像",
-    "ja": "アイコン",
-    "ko": "아이콘",
-    "fr": "Icônes",
-    "de": "Symbole",
-    "es": "Iconos"
-  },
   "Its own files have changes it has not committed.": {
     "zh-Hans": "它自己的文件有尚未提交的改动。",
     "zh-Hant": "它自己的檔案有尚未提交的改動。",
@@ -539,15 +494,6 @@
     "de": "Zeilenenden von {from} zu {to} geändert.",
     "es": "Los finales de línea cambiaron de {from} a {to}."
   },
-  "List": {
-    "zh-Hans": "列表",
-    "zh-Hant": "列表",
-    "ja": "リスト",
-    "ko": "목록",
-    "fr": "Liste",
-    "de": "Liste",
-    "es": "Lista"
-  },
   "Live markdown": {
     "zh-Hans": "实时 Markdown",
     "zh-Hant": "即時 Markdown",
@@ -565,15 +511,6 @@
     "fr": "Avatar",
     "de": "Avatar",
     "es": "Avatar"
-  },
-  "Bar": {
-    "zh-Hans": "竖线",
-    "zh-Hant": "直線",
-    "ja": "バー",
-    "ko": "막대",
-    "fr": "Barre",
-    "de": "Balken",
-    "es": "Barra"
   },
   "Before": {
     "zh-Hans": "之前",
@@ -611,15 +548,6 @@
     "de": "Block",
     "es": "Bloque"
   },
-  "Bold (⌘B)": {
-    "zh-Hans": "粗体 (⌘B)",
-    "zh-Hant": "粗體 (⌘B)",
-    "ja": "太字 (⌘B)",
-    "ko": "볼드체 (⌘B)",
-    "fr": "Gras (⌘B)",
-    "de": "Fett (⌘B)",
-    "es": "Negrita (⌘B)"
-  },
   "Bring my changes to {branch}": {
     "zh-Hans": "将我的更改带到 {branch}",
     "zh-Hant": "將我的變更帶到 {branch}",
@@ -629,24 +557,6 @@
     "de": "Meine Änderungen nach {branch} mitnehmen",
     "es": "Llevar mis cambios a {branch}"
   },
-  "Bullets": {
-    "zh-Hans": "项目符号",
-    "zh-Hant": "項目符號",
-    "ja": "箇条書き",
-    "ko": "글머리 기호",
-    "fr": "Puces",
-    "de": "Aufzählung",
-    "es": "Viñetas"
-  },
-  "C and C++": {
-    "zh-Hans": "C 和 C++",
-    "zh-Hant": "C 和 C++",
-    "ja": "C と C++",
-    "ko": "C 및 C++",
-    "fr": "C et C++",
-    "de": "C und C++",
-    "es": "C y C++"
-  },
   "Cancel": {
     "zh-Hans": "取消",
     "zh-Hant": "取消",
@@ -655,33 +565,6 @@
     "fr": "Annuler",
     "de": "Abbrechen",
     "es": "Cancelar"
-  },
-  "Cell": {
-    "zh-Hans": "单元格",
-    "zh-Hant": "儲存格",
-    "ja": "セル",
-    "ko": "셀",
-    "fr": "Cellule",
-    "de": "Zelle",
-    "es": "Celda"
-  },
-  "Center (⌘E)": {
-    "zh-Hans": "居中 (⌘E)",
-    "zh-Hant": "置中 (⌘E)",
-    "ja": "中央揃え (⌘E)",
-    "ko": "가운데 정렬 (⌘E)",
-    "fr": "Centrer (⌘E)",
-    "de": "Zentriert (⌘E)",
-    "es": "Centrar (⌘E)"
-  },
-  "Changed, against git's copy": {
-    "zh-Hans": "已更改（与 git 的副本相比）",
-    "zh-Hant": "已變更（與 git 的副本相比）",
-    "ja": "変更（git のコピーとの比較）",
-    "ko": "변경됨(git 사본과 비교)",
-    "fr": "Modifié, par rapport à la copie de git",
-    "de": "Geändert, verglichen mit der Kopie von git",
-    "es": "Cambiado, frente a la copia de git"
   },
   "Changes": {
     "zh-Hans": "更改",
@@ -845,33 +728,6 @@
     "de": "Claude ist in einem anderen Terminal mitten in einem Durchgang; das geht hier, sobald er vorbei ist",
     "es": "Claude está en mitad de un turno en otro terminal; esto funcionará aquí cuando termine el turno"
   },
-  "Clear": {
-    "zh-Hans": "清除",
-    "zh-Hant": "清除",
-    "ja": "消去",
-    "ko": "지우기",
-    "fr": "Effacer",
-    "de": "Löschen",
-    "es": "Borrar"
-  },
-  "Close": {
-    "zh-Hans": "关闭",
-    "zh-Hant": "關閉",
-    "ja": "閉じる",
-    "ko": "닫기",
-    "fr": "Fermer",
-    "de": "Schließen",
-    "es": "Cerrar"
-  },
-  "Close (esc)": {
-    "zh-Hans": "关闭 (esc)",
-    "zh-Hant": "關閉 (esc)",
-    "ja": "閉じる (esc)",
-    "ko": "닫기 (esc)",
-    "fr": "Fermer (esc)",
-    "de": "Schließen (esc)",
-    "es": "Cerrar (esc)"
-  },
   "Close (⌘W)": {
     "zh-Hans": "关闭 (⌘W)",
     "zh-Hant": "關閉 (⌘W)",
@@ -925,15 +781,6 @@
     "fr": "Fermer la fenêtre",
     "de": "Fenster schließen",
     "es": "Cerrar ventana"
-  },
-  "Code": {
-    "zh-Hans": "代码",
-    "zh-Hant": "程式碼",
-    "ja": "コード",
-    "ko": "코드",
-    "fr": "Code",
-    "de": "Code",
-    "es": "Código"
   },
   "Collapse All Folders": {
     "zh-Hans": "折叠所有文件夹",
@@ -1016,15 +863,6 @@
     "de": "Eingabefeld",
     "es": "Cuadro de mensaje"
   },
-  "Contents": {
-    "zh-Hans": "目录",
-    "zh-Hant": "目錄",
-    "ja": "目次",
-    "ko": "목차",
-    "fr": "Sommaire",
-    "de": "Inhalt",
-    "es": "Índice"
-  },
   "Context": {
     "zh-Hans": "Context",
     "zh-Hant": "Context",
@@ -1061,15 +899,6 @@
     "de": "Kopiert",
     "es": "Copiado"
   },
-  "Copy": {
-    "zh-Hans": "拷贝",
-    "zh-Hant": "拷貝",
-    "ja": "コピー",
-    "ko": "복사",
-    "fr": "Copier",
-    "de": "Kopieren",
-    "es": "Copiar"
-  },
   "Copy Branch Name": {
     "zh-Hans": "复制分支名称",
     "zh-Hant": "拷貝分支名稱",
@@ -1079,24 +908,6 @@
     "de": "Branch-Namen kopieren",
     "es": "Copiar nombre de la rama"
   },
-  "Copy Cell": {
-    "zh-Hans": "拷贝单元格",
-    "zh-Hant": "拷貝儲存格",
-    "ja": "セルをコピー",
-    "ko": "셀 복사",
-    "fr": "Copier la cellule",
-    "de": "Zelle kopieren",
-    "es": "Copiar celda"
-  },
-  "Copy Cells": {
-    "zh-Hans": "拷贝单元格",
-    "zh-Hant": "拷貝儲存格",
-    "ja": "セルをコピー",
-    "ko": "셀 복사",
-    "fr": "Copier les cellules",
-    "de": "Zellen kopieren",
-    "es": "Copiar celdas"
-  },
   "Copy Commit Hash": {
     "zh-Hans": "复制提交哈希",
     "zh-Hant": "拷貝提交雜湊值",
@@ -1105,15 +916,6 @@
     "fr": "Copier le hash du commit",
     "de": "Commit-Hash kopieren",
     "es": "Copiar hash del commit"
-  },
-  "Copy Image": {
-    "zh-Hans": "拷贝图像",
-    "zh-Hant": "拷貝影像",
-    "ja": "イメージをコピー",
-    "ko": "이미지 복사",
-    "fr": "Copier l’image",
-    "de": "Bild kopieren",
-    "es": "Copiar imagen"
   },
   "Copy Path": {
     "zh-Hans": "拷贝路径",
@@ -1159,15 +961,6 @@
     "fr": "Copier la commande de reprise",
     "de": "Befehl zum Fortsetzen kopieren",
     "es": "Copiar comando para reanudar"
-  },
-  "Copy Row": {
-    "zh-Hans": "拷贝行",
-    "zh-Hant": "拷貝列",
-    "ja": "行をコピー",
-    "ko": "행 복사",
-    "fr": "Copier la ligne",
-    "de": "Zeile kopieren",
-    "es": "Copiar fila"
   },
   "Copy Session ID": {
     "zh-Hans": "拷贝会话 ID",
@@ -1240,15 +1033,6 @@
     "fr": "Impossible de joindre {origin}. La liste est celle de la dernière récupération.",
     "de": "{origin} ist nicht erreichbar. Die Liste ist auf dem Stand des letzten Abrufs.",
     "es": "No se pudo conectar con {origin}. La lista es la de la última recuperación."
-  },
-  "Could not read it: {e}": {
-    "zh-Hans": "无法读取：{e}",
-    "zh-Hant": "無法讀取：{e}",
-    "ja": "読み込めませんでした: {e}",
-    "ko": "읽을 수 없음: {e}",
-    "fr": "Lecture impossible : {e}",
-    "de": "Konnte nicht gelesen werden: {e}",
-    "es": "No se pudo leer: {e}"
   },
   "Could not start a shell: {error}": {
     "zh-Hans": "无法启动 Shell：{error}",
@@ -1331,33 +1115,6 @@
     "de": "Cursor",
     "es": "Cursor"
   },
-  "Custom": {
-    "zh-Hans": "自定义",
-    "zh-Hant": "自訂",
-    "ja": "カスタム",
-    "ko": "사용자 지정",
-    "fr": "Sur mesure",
-    "de": "Eigene",
-    "es": "A medida"
-  },
-  "Cut": {
-    "zh-Hans": "剪切",
-    "zh-Hant": "剪下",
-    "ja": "カット",
-    "ko": "잘라내기",
-    "fr": "Couper",
-    "de": "Ausschneiden",
-    "es": "Cortar"
-  },
-  "Dark": {
-    "zh-Hans": "深色",
-    "zh-Hant": "深色",
-    "ja": "ダーク",
-    "ko": "다크",
-    "fr": "Sombre",
-    "de": "Dunkel",
-    "es": "Oscuro"
-  },
   "Dec": {
     "zh-Hans": "12月",
     "zh-Hant": "12月",
@@ -1366,15 +1123,6 @@
     "fr": "déc.",
     "de": "Dez.",
     "es": "dic"
-  },
-  "Decrease indent": {
-    "zh-Hans": "减少缩进",
-    "zh-Hant": "減少縮排",
-    "ja": "インデントを減らす",
-    "ko": "들여쓰기 줄이기",
-    "fr": "Diminuer le retrait",
-    "de": "Einzug verkleinern",
-    "es": "Reducir sangría"
   },
   "Default": {
     "zh-Hans": "默认",
@@ -1393,15 +1141,6 @@
     "fr": "Model par défaut",
     "de": "Standard-Model",
     "es": "Model predeterminado"
-  },
-  "Delete": {
-    "zh-Hans": "删除",
-    "zh-Hant": "刪除",
-    "ja": "削除",
-    "ko": "삭제",
-    "fr": "Supprimer",
-    "de": "Löschen",
-    "es": "Eliminar"
   },
   "Delete Branch": {
     "zh-Hans": "删除分支",
@@ -1510,15 +1249,6 @@
     "fr": "Refuser",
     "de": "Ablehnen",
     "es": "Denegar"
-  },
-  "Description": {
-    "zh-Hans": "描述",
-    "zh-Hant": "描述",
-    "ja": "説明",
-    "ko": "설명",
-    "fr": "Description",
-    "de": "Beschreibung",
-    "es": "Descripción"
   },
   "Discard": {
     "zh-Hans": "放弃",
@@ -1682,15 +1412,6 @@
     "de": "Lädt … {percent} %",
     "es": "Descargando… {percent} %"
   },
-  "Drawing the pages…": {
-    "zh-Hans": "正在绘制页面…",
-    "zh-Hant": "正在繪製頁面…",
-    "ja": "ページを描画中…",
-    "ko": "페이지를 그리는 중…",
-    "fr": "Rendu des pages…",
-    "de": "Seiten werden gezeichnet …",
-    "es": "Dibujando las páginas…"
-  },
   "Drawing the picture…": {
     "zh-Hans": "正在绘制图片…",
     "zh-Hant": "正在繪製圖片…",
@@ -1699,24 +1420,6 @@
     "fr": "Rendu de l’image…",
     "de": "Bild wird gezeichnet …",
     "es": "Dibujando la imagen…"
-  },
-  "Duplicate": {
-    "zh-Hans": "复制",
-    "zh-Hant": "複製",
-    "ja": "複製",
-    "ko": "복제",
-    "fr": "Dupliquer",
-    "de": "Duplizieren",
-    "es": "Duplicar"
-  },
-  "Edit": {
-    "zh-Hans": "编辑",
-    "zh-Hant": "編輯",
-    "ja": "編集",
-    "ko": "편집",
-    "fr": "Édition",
-    "de": "Bearbeiten",
-    "es": "Edición"
   },
   "Effort": {
     "zh-Hans": "Effort",
@@ -1736,24 +1439,6 @@
     "de": "E-Mail",
     "es": "Correo"
   },
-  "Emaki cannot show this file: {why}.": {
-    "zh-Hans": "Emaki 无法显示此文件：{why}。",
-    "zh-Hant": "Emaki 無法顯示此檔案：{why}。",
-    "ja": "Emaki はこのファイルを表示できません: {why}。",
-    "ko": "Emaki에서 이 파일을 표시할 수 없음: {why}.",
-    "fr": "Emaki ne peut pas afficher ce fichier : {why}.",
-    "de": "Emaki kann diese Datei nicht anzeigen: {why}.",
-    "es": "Emaki no puede mostrar este archivo: {why}."
-  },
-  "Emaki cannot show this kind of file.": {
-    "zh-Hans": "Emaki 无法显示此类文件。",
-    "zh-Hant": "Emaki 無法顯示此類檔案。",
-    "ja": "Emaki はこの種類のファイルを表示できません。",
-    "ko": "Emaki에서 이 종류의 파일을 표시할 수 없습니다.",
-    "fr": "Emaki ne peut pas afficher ce type de fichier.",
-    "de": "Emaki kann diese Art von Datei nicht anzeigen.",
-    "es": "Emaki no puede mostrar este tipo de archivo."
-  },
   "Emaki {latest} is available. Update from Settings (⌘,).": {
     "zh-Hans": "Emaki {latest} 现已推出。可在“设置”中更新 (⌘,)。",
     "zh-Hant": "Emaki {latest} 現已推出。可在「設定」中更新 (⌘,)。",
@@ -1771,24 +1456,6 @@
     "fr": "Vider la corbeille",
     "de": "Papierkorb entleeren",
     "es": "Vaciar la Papelera"
-  },
-  "English (UK)": {
-    "zh-Hans": "英语（英国）",
-    "zh-Hant": "英文（英國）",
-    "ja": "英語（英国）",
-    "ko": "영어(영국)",
-    "fr": "Anglais (Royaume-Uni)",
-    "de": "Englisch (UK)",
-    "es": "Inglés (Reino Unido)"
-  },
-  "English (US)": {
-    "zh-Hans": "英语（美国）",
-    "zh-Hant": "英文（美國）",
-    "ja": "英語（米国）",
-    "ko": "영어(미국)",
-    "fr": "Anglais (États-Unis)",
-    "de": "Englisch (USA)",
-    "es": "Inglés (EE. UU.)"
   },
   "Enlarge": {
     "zh-Hans": "放大",
@@ -1979,15 +1646,6 @@
     "de": "In dieser Unterhaltung suchen",
     "es": "Buscar en esta conversación"
   },
-  "Find in this file": {
-    "zh-Hans": "在此文件中查找",
-    "zh-Hant": "在此檔案中尋找",
-    "ja": "このファイル内を検索",
-    "ko": "이 파일에서 찾기",
-    "fr": "Rechercher dans ce fichier",
-    "de": "In dieser Datei suchen",
-    "es": "Buscar en este archivo"
-  },
   "Find or create a branch": {
     "zh-Hans": "查找或创建分支",
     "zh-Hant": "尋找或建立分支",
@@ -2015,24 +1673,6 @@
     "de": "Aufeinanderfolgende Tool Calls einklappen",
     "es": "Plegar los tool calls seguidos"
   },
-  "Font": {
-    "zh-Hans": "字体",
-    "zh-Hant": "字體",
-    "ja": "フォント",
-    "ko": "서체",
-    "fr": "Police",
-    "de": "Schrift",
-    "es": "Tipo de letra"
-  },
-  "Fonts": {
-    "zh-Hans": "字体",
-    "zh-Hant": "字體",
-    "ja": "フォント",
-    "ko": "서체",
-    "fr": "Polices",
-    "de": "Schriften",
-    "es": "Tipos de letra"
-  },
   "Format on save": {
     "zh-Hans": "保存时格式化",
     "zh-Hant": "儲存時格式化",
@@ -2050,24 +1690,6 @@
     "fr": "Libérer du context en résumant la conversation jusqu’ici",
     "de": "Context freigeben, indem die bisherige Unterhaltung zusammengefasst wird",
     "es": "Liberar context resumiendo la conversación hasta ahora"
-  },
-  "French": {
-    "zh-Hans": "法语",
-    "zh-Hant": "法文",
-    "ja": "フランス語",
-    "ko": "프랑스어",
-    "fr": "Français",
-    "de": "Französisch",
-    "es": "Francés"
-  },
-  "German": {
-    "zh-Hans": "德语",
-    "zh-Hant": "德文",
-    "ja": "ドイツ語",
-    "ko": "독일어",
-    "fr": "Allemand",
-    "de": "Deutsch",
-    "es": "Alemán"
   },
   "Git and GitHub let Emaki show changes and branches, commit, fetch and publish.": {
     "zh-Hans": "有了 Git 和 GitHub，Emaki 就能显示更改和分支，并能提交、获取和发布。",
@@ -2267,15 +1889,6 @@
     "de": "So installierst du es unter Linux",
     "es": "Cómo instalarlo en Linux"
   },
-  "Ignore": {
-    "zh-Hans": "忽略",
-    "zh-Hant": "忽略",
-    "ja": "無視",
-    "ko": "무시",
-    "fr": "Ignorer",
-    "de": "Ignorieren",
-    "es": "Ignorar"
-  },
   "Implement this plan?": {
     "zh-Hans": "实施此计划？",
     "zh-Hant": "要實作此計畫嗎？",
@@ -2284,15 +1897,6 @@
     "fr": "Mettre en œuvre ce plan ?",
     "de": "Diesen Plan umsetzen?",
     "es": "¿Llevar a cabo este plan?"
-  },
-  "Increase indent": {
-    "zh-Hans": "增加缩进",
-    "zh-Hant": "增加縮排",
-    "ja": "インデントを増やす",
-    "ko": "들여쓰기 늘리기",
-    "fr": "Augmenter le retrait",
-    "de": "Einzug vergrößern",
-    "es": "Aumentar sangría"
   },
   "Install GitHub's command line tool": {
     "zh-Hans": "安装 GitHub 的命令行工具",
@@ -2384,15 +1988,6 @@
     "de": "Sie wird in den Papierkorb gelegt und bleibt dort {days} Tage, bis sie endgültig gelöscht wird.",
     "es": "Se moverá a la Papelera y permanecerá allí {days} días hasta eliminarse de forma permanente."
   },
-  "Italic (⌘I)": {
-    "zh-Hans": "斜体 (⌘I)",
-    "zh-Hant": "斜體 (⌘I)",
-    "ja": "斜体 (⌘I)",
-    "ko": "이탤릭체 (⌘I)",
-    "fr": "Italique (⌘I)",
-    "de": "Kursiv (⌘I)",
-    "es": "Cursiva (⌘I)"
-  },
   "JSON": {
     "zh-Hans": "JSON",
     "zh-Hant": "JSON",
@@ -2456,24 +2051,6 @@
     "de": "Juni",
     "es": "jun"
   },
-  "Justify (⌘J)": {
-    "zh-Hans": "两端对齐 (⌘J)",
-    "zh-Hant": "左右對齊 (⌘J)",
-    "ja": "両端揃え (⌘J)",
-    "ko": "양쪽 정렬 (⌘J)",
-    "fr": "Justifier (⌘J)",
-    "de": "Blocksatz (⌘J)",
-    "es": "Justificar (⌘J)"
-  },
-  "Language": {
-    "zh-Hans": "语言",
-    "zh-Hant": "語言",
-    "ja": "言語",
-    "ko": "언어",
-    "fr": "Langue",
-    "de": "Sprache",
-    "es": "Idioma"
-  },
   "Languages": {
     "zh-Hans": "语言",
     "zh-Hant": "語言",
@@ -2492,15 +2069,6 @@
     "de": "Groß",
     "es": "Grande"
   },
-  "Learn Spelling": {
-    "zh-Hans": "学习拼写",
-    "zh-Hant": "學習拼字",
-    "ja": "スペルを学習",
-    "ko": "철자 학습",
-    "fr": "Mémoriser l’orthographe",
-    "de": "Schreibweise lernen",
-    "es": "Aprender ortografía"
-  },
   "Leave my changes on {branch}": {
     "zh-Hans": "将我的更改留在 {branch}",
     "zh-Hant": "將我的變更留在 {branch}",
@@ -2518,15 +2086,6 @@
     "fr": "Ligatures",
     "de": "Ligaturen",
     "es": "Ligaduras"
-  },
-  "Light": {
-    "zh-Hans": "浅色",
-    "zh-Hant": "淺色",
-    "ja": "ライト",
-    "ko": "라이트",
-    "fr": "Clair",
-    "de": "Hell",
-    "es": "Claro"
   },
   "Look": {
     "zh-Hans": "外观",
@@ -2644,15 +2203,6 @@
     "fr": "Police à chasse fixe",
     "de": "Monospace-Schrift",
     "es": "Tipo de letra monoespaciado"
-  },
-  "More": {
-    "zh-Hans": "更多",
-    "zh-Hant": "更多",
-    "ja": "その他",
-    "ko": "더 보기",
-    "fr": "Plus",
-    "de": "Mehr",
-    "es": "Más"
   },
   "Moss": {
     "zh-Hans": "苔绿",
@@ -2843,15 +2393,6 @@
     "de": "{name} in den Papierkorb legen?",
     "es": "¿Trasladar {name} a la papelera?"
   },
-  "Name": {
-    "zh-Hans": "名称",
-    "zh-Hant": "名稱",
-    "ja": "名前",
-    "ko": "이름",
-    "fr": "Nom",
-    "de": "Name",
-    "es": "Nombre"
-  },
   "Name your commits": {
     "zh-Hans": "为提交署名",
     "zh-Hant": "為提交署名",
@@ -3023,15 +2564,6 @@
     "de": "Weiter",
     "es": "Siguiente"
   },
-  "Next (↩)": {
-    "zh-Hans": "下一个 (↩)",
-    "zh-Hant": "下一個 (↩)",
-    "ja": "次へ (↩)",
-    "ko": "다음 (↩)",
-    "fr": "Suivant (↩)",
-    "de": "Weiter (↩)",
-    "es": "Siguiente (↩)"
-  },
   "Next (↩, ⌘G)": {
     "zh-Hans": "下一个 (↩, ⌘G)",
     "zh-Hant": "下一個 (↩, ⌘G)",
@@ -3166,15 +2698,6 @@
     "fr": "Connexion non vue",
     "de": "Anmeldung unklar",
     "es": "Sesión no vista"
-  },
-  "No spelling found": {
-    "zh-Hans": "未找到拼写建议",
-    "zh-Hant": "找不到拼字建議",
-    "ja": "候補が見つかりません",
-    "ko": "철자 제안 없음",
-    "fr": "Aucune suggestion trouvée",
-    "de": "Keine Vorschläge gefunden",
-    "es": "No se han encontrado sugerencias"
   },
   "No structure for this kind of file.": {
     "zh-Hans": "此类文件没有结构。",
@@ -3446,15 +2969,6 @@
     "de": "Nov.",
     "es": "nov"
   },
-  "Numbering": {
-    "zh-Hans": "编号",
-    "zh-Hant": "編號",
-    "ja": "番号付け",
-    "ko": "번호 매기기",
-    "fr": "Numérotation",
-    "de": "Nummerierung",
-    "es": "Numeración"
-  },
   "Oct": {
     "zh-Hans": "10月",
     "zh-Hant": "10月",
@@ -3481,33 +2995,6 @@
     "fr": "Seul le début de cette comparaison est affiché.",
     "de": "Nur der Anfang dieses Vergleichs wird angezeigt.",
     "es": "Solo se muestra el principio de esta comparación."
-  },
-  "Only the first {n} lines are shown. Open the file for the rest.": {
-    "zh-Hans": "只显示了前 {n} 行。打开文件查看其余内容。",
-    "zh-Hant": "只顯示前 {n} 行。打開檔案查看其餘內容。",
-    "ja": "最初の {n} 行だけを表示しています。残りはファイルを開いてください。",
-    "ko": "처음 {n}줄만 표시됩니다. 나머지는 파일을 열어 확인하십시오.",
-    "fr": "Seules les {n} premières lignes sont affichées. Ouvrez le fichier pour voir la suite.",
-    "de": "Nur die ersten {n} Zeilen werden angezeigt. Öffne die Datei für den Rest.",
-    "es": "Solo se muestran las primeras {n} líneas. Abre el archivo para ver el resto."
-  },
-  "Only the first {n} rows are shown. Open the file for the rest.": {
-    "zh-Hans": "只显示了前 {n} 行。打开文件查看其余内容。",
-    "zh-Hant": "只顯示前 {n} 列。打開檔案查看其餘內容。",
-    "ja": "最初の {n} 行だけを表示しています。残りはファイルを開いてください。",
-    "ko": "처음 {n}행만 표시됩니다. 나머지는 파일을 열어 확인하십시오.",
-    "fr": "Seules les {n} premières lignes sont affichées. Ouvrez le fichier pour voir la suite.",
-    "de": "Nur die ersten {n} Zeilen werden angezeigt. Öffne die Datei für den Rest.",
-    "es": "Solo se muestran las primeras {n} filas. Abre el archivo para ver el resto."
-  },
-  "Open": {
-    "zh-Hans": "打开",
-    "zh-Hant": "打開",
-    "ja": "開く",
-    "ko": "열기",
-    "fr": "Ouvrir",
-    "de": "Öffnen",
-    "es": "Abrir"
   },
   "Open Folder": {
     "zh-Hans": "打开文件夹",
@@ -3617,15 +3104,6 @@
     "de": "Terminal öffnen",
     "es": "Abrir el terminal"
   },
-  "Open with default app": {
-    "zh-Hans": "用默认应用打开",
-    "zh-Hant": "以預設 App 打開",
-    "ja": "デフォルトのアプリで開く",
-    "ko": "기본 앱으로 열기",
-    "fr": "Ouvrir avec l’app par défaut",
-    "de": "Mit Standard-App öffnen",
-    "es": "Abrir con la app predeterminada"
-  },
   "Open {n} folder?": {
     "zh-Hans": "打开 {n} 个文件夹？",
     "zh-Hant": "要打開 {n} 個資料夾嗎？",
@@ -3662,15 +3140,6 @@
     "de": "Der Coding-Agent von OpenAI für das Terminal.",
     "es": "El agent de programación de OpenAI para el terminal."
   },
-  "Opening the document…": {
-    "zh-Hans": "正在打开文稿…",
-    "zh-Hant": "正在打開文件…",
-    "ja": "書類を開いています…",
-    "ko": "문서를 여는 중…",
-    "fr": "Ouverture du document…",
-    "de": "Dokument wird geöffnet …",
-    "es": "Abriendo el documento…"
-  },
   "Orchid": {
     "zh-Hans": "兰花紫",
     "zh-Hant": "蘭花紫",
@@ -3697,33 +3166,6 @@
     "fr": "Panneau Plan",
     "de": "Gliederungsbereich",
     "es": "Panel de esquema"
-  },
-  "Output": {
-    "zh-Hans": "输出",
-    "zh-Hant": "輸出",
-    "ja": "出力",
-    "ko": "출력",
-    "fr": "Sortie",
-    "de": "Ausgabe",
-    "es": "Salida"
-  },
-  "Pages": {
-    "zh-Hans": "页面",
-    "zh-Hant": "頁面",
-    "ja": "ページ",
-    "ko": "페이지",
-    "fr": "Pages",
-    "de": "Seiten",
-    "es": "Páginas"
-  },
-  "Paste": {
-    "zh-Hans": "粘贴",
-    "zh-Hant": "貼上",
-    "ja": "ペースト",
-    "ko": "붙여넣기",
-    "fr": "Coller",
-    "de": "Einsetzen",
-    "es": "Pegar"
   },
   "Paste a command into a terminal. GitHub Desktop signs in for itself alone: being signed in there does not sign git in for other apps.": {
     "zh-Hans": "把命令粘贴到终端中。GitHub Desktop 的登录只对它自己有效：在那里登录，不会让其他应用使用的 git 登录。",
@@ -3805,15 +3247,6 @@
     "fr": "Appuyez sur ⌘⇧N pour créer une branche depuis n’importe où dans l’app",
     "de": "Drücke ⌘⇧N, um überall in der App einen Branch zu erstellen",
     "es": "Pulsa ⌘⇧N para crear una rama desde cualquier lugar de la app"
-  },
-  "Previous (⇧↩)": {
-    "zh-Hans": "上一个 (⇧↩)",
-    "zh-Hant": "上一個 (⇧↩)",
-    "ja": "前へ (⇧↩)",
-    "ko": "이전 (⇧↩)",
-    "fr": "Précédent (⇧↩)",
-    "de": "Zurück (⇧↩)",
-    "es": "Anterior (⇧↩)"
   },
   "Previous (⇧↩, ⌘⇧G)": {
     "zh-Hans": "上一个 (⇧↩, ⌘⇧G)",
@@ -3932,15 +3365,6 @@
     "de": "R",
     "es": "R"
   },
-  "Raw": {
-    "zh-Hans": "原始",
-    "zh-Hant": "原始",
-    "ja": "ソース",
-    "ko": "원본",
-    "fr": "Brut",
-    "de": "Roh",
-    "es": "Sin formato"
-  },
   "Reading…": {
     "zh-Hans": "正在读取…",
     "zh-Hant": "正在讀取…",
@@ -3958,33 +3382,6 @@
     "fr": "Prêt",
     "de": "Bereit",
     "es": "Listo"
-  },
-  "Pinned": {
-    "zh-Hans": "已置顶",
-    "zh-Hant": "已釘選",
-    "ja": "ピン留め",
-    "ko": "고정됨",
-    "fr": "Épinglés",
-    "de": "Angeheftet",
-    "es": "Fijados"
-  },
-  "Pin": {
-    "zh-Hans": "置顶",
-    "zh-Hant": "釘選",
-    "ja": "ピン留め",
-    "ko": "고정",
-    "fr": "Épingler",
-    "de": "Anheften",
-    "es": "Fijar"
-  },
-  "Unpin": {
-    "zh-Hans": "取消置顶",
-    "zh-Hant": "取消釘選",
-    "ja": "ピン留めを解除",
-    "ko": "고정 해제",
-    "fr": "Désépingler",
-    "de": "Loslösen",
-    "es": "Dejar de fijar"
   },
   "Recent": {
     "zh-Hans": "最近",
@@ -4012,24 +3409,6 @@
     "fr": "Rétablir",
     "de": "Wiederholen",
     "es": "Rehacer"
-  },
-  "Redo (⌘⇧Z)": {
-    "zh-Hans": "重做 (⌘⇧Z)",
-    "zh-Hant": "重做 (⌘⇧Z)",
-    "ja": "やり直す (⌘⇧Z)",
-    "ko": "실행 복귀 (⌘⇧Z)",
-    "fr": "Rétablir (⌘⇧Z)",
-    "de": "Wiederholen (⌘⇧Z)",
-    "es": "Rehacer (⌘⇧Z)"
-  },
-  "Refresh": {
-    "zh-Hans": "刷新",
-    "zh-Hant": "重新整理",
-    "ja": "更新",
-    "ko": "새로 고침",
-    "fr": "Actualiser",
-    "de": "Aktualisieren",
-    "es": "Actualizar"
   },
   "Refresh status": {
     "zh-Hans": "刷新状态",
@@ -4067,24 +3446,6 @@
     "de": "Versionshinweise",
     "es": "Notas de la versión"
   },
-  "Remove": {
-    "zh-Hans": "移除",
-    "zh-Hant": "移除",
-    "ja": "削除",
-    "ko": "제거",
-    "fr": "Supprimer",
-    "de": "Entfernen",
-    "es": "Quitar"
-  },
-  "Removed, against git's copy": {
-    "zh-Hans": "已移除（与 git 的副本相比）",
-    "zh-Hant": "已移除（與 git 的副本相比）",
-    "ja": "削除（git のコピーとの比較）",
-    "ko": "제거됨(git 사본과 비교)",
-    "fr": "Supprimé, par rapport à la copie de git",
-    "de": "Entfernt, verglichen mit der Kopie von git",
-    "es": "Eliminado, frente a la copia de git"
-  },
   "Rename": {
     "zh-Hans": "重命名",
     "zh-Hant": "重新命名",
@@ -4120,15 +3481,6 @@
     "fr": "Renommage en « {name} » à la fin de ce tour",
     "de": "Wird nach diesem Durchgang in „{name}“ umbenannt",
     "es": "Se renombrará a «{name}» cuando termine este turno"
-  },
-  "Rendered": {
-    "zh-Hans": "渲染",
-    "zh-Hant": "渲染",
-    "ja": "レンダリング",
-    "ko": "렌더링",
-    "fr": "Rendu",
-    "de": "Gerendert",
-    "es": "Renderizado"
   },
   "Reopen Closed Tab": {
     "zh-Hans": "重新打开已关闭的标签页",
@@ -4211,15 +3563,6 @@
     "de": "Im Finder zeigen",
     "es": "Mostrar en el Finder"
   },
-  "Revert": {
-    "zh-Hans": "还原",
-    "zh-Hant": "還原",
-    "ja": "元に戻す",
-    "ko": "되돌리기",
-    "fr": "Rétablir",
-    "de": "Zurücksetzen",
-    "es": "Revertir"
-  },
   "Revert Changes in Commit": {
     "zh-Hans": "还原此提交中的更改",
     "zh-Hant": "還原此提交中的變更",
@@ -4283,15 +3626,6 @@
     "de": "Sans Serif",
     "es": "Sans serif"
   },
-  "Save": {
-    "zh-Hans": "存储",
-    "zh-Hant": "儲存",
-    "ja": "保存",
-    "ko": "저장",
-    "fr": "Enregistrer",
-    "de": "Sichern",
-    "es": "Guardar"
-  },
   "Save (⌘S)": {
     "zh-Hans": "存储 (⌘S)",
     "zh-Hant": "儲存 (⌘S)",
@@ -4354,24 +3688,6 @@
     "fr": "Voir dans Toutes les sessions",
     "de": "In „Alle Sitzungen“ ansehen",
     "es": "Ver en Todas las sesiones"
-  },
-  "Select": {
-    "zh-Hans": "选择",
-    "zh-Hant": "選取",
-    "ja": "選択",
-    "ko": "선택",
-    "fr": "Sélectionner",
-    "de": "Auswählen",
-    "es": "Seleccionar"
-  },
-  "Select All": {
-    "zh-Hans": "全选",
-    "zh-Hant": "全選",
-    "ja": "すべてを選択",
-    "ko": "전체 선택",
-    "fr": "Tout sélectionner",
-    "de": "Alles auswählen",
-    "es": "Seleccionar todo"
   },
   "Select all": {
     "zh-Hans": "全选",
@@ -4643,15 +3959,6 @@
     "de": "Anzeigen, was diese Sitzung gekostet hat",
     "es": "Mostrar lo que ha costado esta sesión"
   },
-  "Shown, not written in": {
-    "zh-Hans": "仅显示，不可编辑",
-    "zh-Hant": "僅顯示，不可編輯",
-    "ja": "表示のみ、書き込み不可",
-    "ko": "표시만 됨, 편집 불가",
-    "fr": "Affiché, non modifiable",
-    "de": "Nur angezeigt, nicht bearbeitbar",
-    "es": "Solo se muestra, no se edita"
-  },
   "Sidebar (⌘⇧B)": {
     "zh-Hans": "边栏 (⌘⇧B)",
     "zh-Hant": "側邊欄 (⌘⇧B)",
@@ -4724,15 +4031,6 @@
     "de": "Angemeldet",
     "es": "Sesión iniciada"
   },
-  "Size": {
-    "zh-Hans": "大小",
-    "zh-Hant": "大小",
-    "ja": "サイズ",
-    "ko": "크기",
-    "fr": "Taille",
-    "de": "Größe",
-    "es": "Tamaño"
-  },
   "Small": {
     "zh-Hans": "小",
     "zh-Hant": "小",
@@ -4750,15 +4048,6 @@
     "fr": "Désolé, cette branche est introuvable",
     "de": "Dieser Branch wurde leider nicht gefunden",
     "es": "No se encuentra esa rama"
-  },
-  "Spanish": {
-    "zh-Hans": "西班牙语",
-    "zh-Hant": "西班牙文",
-    "ja": "スペイン語",
-    "ko": "스페인어",
-    "fr": "Espagnol",
-    "de": "Spanisch",
-    "es": "Español"
   },
   "Spanish, French and German are checked on a Mac only.": {
     "zh-Hans": "西班牙语、法语和德语仅在 Mac 上检查。",
@@ -4849,15 +4138,6 @@
     "fr": "Arrêter ce tour (Esc)",
     "de": "Diesen Durchgang stoppen (Esc)",
     "es": "Detener este turno (Esc)"
-  },
-  "Strikethrough": {
-    "zh-Hans": "删除线",
-    "zh-Hant": "刪除線",
-    "ja": "取り消し線",
-    "ko": "취소선",
-    "fr": "Barré",
-    "de": "Durchgestrichen",
-    "es": "Tachado"
   },
   "Structure": {
     "zh-Hans": "结构",
@@ -4994,15 +4274,6 @@
     "de": "Der Standard-Branch des Repositorys. Wähle ihn, um etwas Neues zu beginnen, das nicht von deinem aktuellen Branch abhängt.",
     "es": "La rama predeterminada del repositorio. Elígela para empezar algo nuevo que no dependa de tu rama actual."
   },
-  "The first {n} of {total} pages. Open the file for the rest.": {
-    "zh-Hans": "共 {total} 页中的前 {n} 页。打开文件查看其余内容。",
-    "zh-Hant": "共 {total} 頁中的前 {n} 頁。打開檔案查看其餘內容。",
-    "ja": "全 {total} ページ中、最初の {n} ページ。残りはファイルを開いてください。",
-    "ko": "전체 {total}페이지 중 처음 {n}페이지입니다. 나머지는 파일을 열어 확인하십시오.",
-    "fr": "Les {n} premières pages sur {total}. Ouvrez le fichier pour voir la suite.",
-    "de": "Die ersten {n} von {total} Seiten. Öffne die Datei für den Rest.",
-    "es": "Las primeras {n} de {total} páginas. Abre el archivo para ver el resto."
-  },
   "The new branch will be based on the commit checked out ({commit}).": {
     "zh-Hans": "新分支将基于当前检出的提交（{commit}）。",
     "zh-Hant": "新分支將基於目前簽出的提交（{commit}）。",
@@ -5047,15 +4318,6 @@
     "fr": "Le plan est désactivé.",
     "de": "Die Gliederung ist ausgeschaltet.",
     "es": "El esquema está desactivado."
-  },
-  "The page goes on past here.": {
-    "zh-Hans": "页面在此之后还有内容。",
-    "zh-Hant": "頁面在此之後還有內容。",
-    "ja": "ページはここから先も続きます。",
-    "ko": "페이지가 여기 아래로 계속됩니다.",
-    "fr": "La page continue au-delà.",
-    "de": "Die Seite geht hier weiter.",
-    "es": "La página continúa más allá."
   },
   "The remote could not be reached, so nothing was changed. Check the network and try again. Git said: {why}.": {
     "zh-Hans": "无法连接远程仓库，因此没有做任何更改。请检查网络后重试。Git 的回复：{why}。",
@@ -5129,15 +4391,6 @@
     "de": "Melde dich dann an, damit git in deinem Namen abrufen und veröffentlichen kann. {how}",
     "es": "Luego inicia sesión, para que git pueda recuperar y publicar en tu nombre. {how}"
   },
-  "There is no text in this file to show.": {
-    "zh-Hans": "此文件中没有可显示的文本。",
-    "zh-Hant": "此檔案中沒有可顯示的文字。",
-    "ja": "このファイルには表示するテキストがありません。",
-    "ko": "이 파일에는 표시할 텍스트가 없습니다.",
-    "fr": "Ce fichier ne contient aucun texte à afficher.",
-    "de": "Diese Datei enthält keinen Text zum Anzeigen.",
-    "es": "Este archivo no tiene texto que mostrar."
-  },
   "They move to the Recycle Bin.": {
     "zh-Hans": "它们会移到回收站。",
     "zh-Hant": "它們會移到資源回收筒。",
@@ -5174,24 +4427,6 @@
     "de": "Thinking",
     "es": "Thinking"
   },
-  "This PDF could not be drawn.": {
-    "zh-Hans": "无法绘制此 PDF。",
-    "zh-Hant": "無法繪製此 PDF。",
-    "ja": "この PDF を描画できませんでした。",
-    "ko": "이 PDF를 그릴 수 없습니다.",
-    "fr": "Impossible d’afficher ce PDF.",
-    "de": "Dieses PDF konnte nicht gezeichnet werden.",
-    "es": "No se pudo dibujar este PDF."
-  },
-  "This PDF is too large to show here.": {
-    "zh-Hans": "此 PDF 太大，无法在此显示。",
-    "zh-Hant": "此 PDF 太大，無法在此顯示。",
-    "ja": "この PDF は大きすぎてここに表示できません。",
-    "ko": "이 PDF는 너무 커서 여기에 표시할 수 없습니다.",
-    "fr": "Ce PDF est trop volumineux pour être affiché ici.",
-    "de": "Dieses PDF ist zu groß, um es hier anzuzeigen.",
-    "es": "Este PDF es demasiado grande para mostrarlo aquí."
-  },
   "This can't be undone.": {
     "zh-Hans": "此操作无法撤销。",
     "zh-Hant": "此動作無法還原。",
@@ -5210,42 +4445,6 @@
     "de": "Die Quelle dieses Befehls wird nicht mehr veröffentlicht. Sieh in der Dokumentation von {agent} nach.",
     "es": "La fuente de este comando ya no se publica. Consulta la documentación de {agent}."
   },
-  "This deck could not be drawn.": {
-    "zh-Hans": "无法绘制此演示文稿。",
-    "zh-Hant": "無法繪製此簡報。",
-    "ja": "このプレゼンテーションを描画できませんでした。",
-    "ko": "이 프레젠테이션을 그릴 수 없습니다.",
-    "fr": "Impossible d’afficher cette présentation.",
-    "de": "Diese Präsentation konnte nicht gezeichnet werden.",
-    "es": "No se pudo dibujar esta presentación."
-  },
-  "This deck is too large to show here.": {
-    "zh-Hans": "此演示文稿太大，无法在此显示。",
-    "zh-Hant": "此簡報太大，無法在此顯示。",
-    "ja": "このプレゼンテーションは大きすぎてここに表示できません。",
-    "ko": "이 프레젠테이션은 너무 커서 여기에 표시할 수 없습니다.",
-    "fr": "Cette présentation est trop volumineuse pour être affichée ici.",
-    "de": "Diese Präsentation ist zu groß, um sie hier anzuzeigen.",
-    "es": "Esta presentación es demasiado grande para mostrarla aquí."
-  },
-  "This document could not be read.": {
-    "zh-Hans": "无法读取此文稿。",
-    "zh-Hant": "無法讀取此文件。",
-    "ja": "この書類を読み込めませんでした。",
-    "ko": "이 문서를 읽을 수 없습니다.",
-    "fr": "Impossible de lire ce document.",
-    "de": "Dieses Dokument konnte nicht gelesen werden.",
-    "es": "No se pudo leer este documento."
-  },
-  "This file has no table of contents.": {
-    "zh-Hans": "此文件没有目录。",
-    "zh-Hant": "此檔案沒有目錄。",
-    "ja": "このファイルには目次がありません。",
-    "ko": "이 파일에는 목차가 없습니다.",
-    "fr": "Ce fichier n’a pas de sommaire.",
-    "de": "Diese Datei hat kein Inhaltsverzeichnis.",
-    "es": "Este archivo no tiene índice."
-  },
   "This file is not text, so there are no lines to compare.": {
     "zh-Hans": "此文件不是文本，因此没有可比较的行。",
     "zh-Hant": "此檔案不是文字，因此沒有可比較的行。",
@@ -5254,24 +4453,6 @@
     "fr": "Ce fichier n’est pas du texte : il n’y a aucune ligne à comparer.",
     "de": "Diese Datei ist kein Text, daher gibt es keine Zeilen zum Vergleichen.",
     "es": "Este archivo no es texto, así que no hay líneas que comparar."
-  },
-  "This file is too large to show here.": {
-    "zh-Hans": "此文件太大，无法在此显示。",
-    "zh-Hant": "此檔案太大，無法在此顯示。",
-    "ja": "このファイルは大きすぎてここに表示できません。",
-    "ko": "이 파일은 너무 커서 여기에 표시할 수 없습니다.",
-    "fr": "Ce fichier est trop volumineux pour être affiché ici.",
-    "de": "Diese Datei ist zu groß, um sie hier anzuzeigen.",
-    "es": "Este archivo es demasiado grande para mostrarlo aquí."
-  },
-  "This kind of file is shown and not written in. Save it as .docx in Word to change it.": {
-    "zh-Hans": "这类文件只显示，不能在其中编辑。要修改，请在 Word 中将其存储为 .docx。",
-    "zh-Hant": "這類檔案只顯示，不能在其中編輯。若要修改，請在 Word 中將其儲存為 .docx。",
-    "ja": "この種類のファイルは表示のみで、書き込めません。変更するには Word で .docx として保存してください。",
-    "ko": "이 종류의 파일은 표시만 되고 편집할 수 없습니다. 변경하려면 Word에서 .docx로 저장하세요.",
-    "fr": "Ce type de fichier est affiché mais pas modifiable. Enregistrez-le au format .docx dans Word pour le modifier.",
-    "de": "Diese Art Datei wird nur angezeigt, nicht bearbeitet. Sichere sie in Word als .docx, um sie zu ändern.",
-    "es": "Este tipo de archivo se muestra pero no se edita. Guárdalo como .docx en Word para cambiarlo."
   },
   "This repository is on {host}. Sign git in to it the way {host} documents, then check again.": {
     "zh-Hans": "此仓库在 {host} 上。请按 {host} 文档说明的方式让 git 登录，然后再检查一次。",
@@ -5290,15 +4471,6 @@
     "fr": "Ce dépôt est joint par ssh, avec une clé et sans mot de passe. GitHub répond avec votre nom quand il connaît la clé.",
     "de": "Dieses Repository wird über ssh erreicht, mit einem Schlüssel und ohne Passwort. GitHub antwortet mit deinem Namen, wenn es den Schlüssel kennt.",
     "es": "A este repositorio se accede por ssh, con una clave y sin contraseña. GitHub responde con tu nombre cuando conoce la clave."
-  },
-  "This sheet is empty.": {
-    "zh-Hans": "此工作表为空。",
-    "zh-Hant": "此工作表是空的。",
-    "ja": "このシートは空です。",
-    "ko": "이 시트는 비어 있습니다.",
-    "fr": "Cette feuille est vide.",
-    "de": "Dieses Blatt ist leer.",
-    "es": "Esta hoja está vacía."
   },
   "This turn began before Emaki was last quit. {agent} is still running it, with no terminal left to show, and its work appears in the conversation. When the turn is over, {agent} can be started here. Stopping it now ends the turn.": {
     "zh-Hans": "这一轮在 Emaki 上次退出前就已开始。{agent} 仍在运行它，已没有终端可显示，它的工作会出现在对话中。这一轮结束后，可以在这里启动 {agent}。现在停止会结束这一轮。",
@@ -5498,15 +4670,6 @@
     "de": "Unterstrich",
     "es": "Subrayado"
   },
-  "Underline (⌘U)": {
-    "zh-Hans": "下划线 (⌘U)",
-    "zh-Hant": "底線 (⌘U)",
-    "ja": "下線 (⌘U)",
-    "ko": "밑줄 (⌘U)",
-    "fr": "Souligné (⌘U)",
-    "de": "Unterstrichen (⌘U)",
-    "es": "Subrayado (⌘U)"
-  },
   "Undo": {
     "zh-Hans": "撤销",
     "zh-Hant": "撤銷",
@@ -5515,15 +4678,6 @@
     "fr": "Annuler",
     "de": "Widerrufen",
     "es": "Deshacer"
-  },
-  "Undo (⌘Z)": {
-    "zh-Hans": "撤销 (⌘Z)",
-    "zh-Hant": "還原 (⌘Z)",
-    "ja": "取り消す (⌘Z)",
-    "ko": "실행 취소 (⌘Z)",
-    "fr": "Annuler (⌘Z)",
-    "de": "Widerrufen (⌘Z)",
-    "es": "Deshacer (⌘Z)"
   },
   "Undo Commit": {
     "zh-Hans": "撤销提交",
@@ -5632,15 +4786,6 @@
     "fr": "Version {version}",
     "de": "Version {version}",
     "es": "Versión {version}"
-  },
-  "View": {
-    "zh-Hans": "显示",
-    "zh-Hant": "顯示方式",
-    "ja": "表示",
-    "ko": "보기",
-    "fr": "Présentation",
-    "de": "Darstellung",
-    "es": "Visualización"
   },
   "View on the Web": {
     "zh-Hans": "在网页上查看",
@@ -5813,15 +4958,6 @@
     "de": "Dein Bild und Name",
     "es": "Tu imagen y tu nombre"
   },
-  "Zoom": {
-    "zh-Hans": "缩放",
-    "zh-Hant": "縮放",
-    "ja": "拡大/縮小",
-    "ko": "확대/축소",
-    "fr": "Réduire/agrandir",
-    "de": "Zoomen",
-    "es": "Zoom"
-  },
   "[instructions]": {
     "zh-Hans": "[说明]",
     "zh-Hant": "[說明]",
@@ -5893,15 +5029,6 @@
     "fr": "par {tool}",
     "de": "mit {tool}",
     "es": "con {tool}"
-  },
-  "by {tool}, not installed": {
-    "zh-Hans": "使用 {tool}，未安装",
-    "zh-Hant": "使用 {tool}，未安裝",
-    "ja": "{tool} で整形、未インストール",
-    "ko": "{tool} 사용, 설치 안 됨",
-    "fr": "par {tool}, non installé",
-    "de": "mit {tool}, nicht installiert",
-    "es": "con {tool}, no instalado"
   },
   "choose": {
     "zh-Hans": "选择",
@@ -6055,15 +5182,6 @@
     "fr": "impossible d’enregistrer les réglages : {e}",
     "de": "Einstellungen konnten nicht gesichert werden: {e}",
     "es": "no se han podido guardar los ajustes: {e}"
-  },
-  "could not save {name}: {e}": {
-    "zh-Hans": "无法存储 {name}：{e}",
-    "zh-Hant": "無法儲存 {name}：{e}",
-    "ja": "{name} を保存できませんでした: {e}",
-    "ko": "{name}을(를) 저장할 수 없음: {e}",
-    "fr": "impossible d’enregistrer {name} : {e}",
-    "de": "{name} konnte nicht gesichert werden: {e}",
-    "es": "no se pudo guardar {name}: {e}"
   },
   "could not start it: {e}": {
     "zh-Hans": "无法启动：{e}",
@@ -6407,15 +5525,6 @@
     "de": "kein Treiber hinter dieser Sitzung",
     "es": "no hay ningún controlador detrás de esta sesión"
   },
-  "no matches": {
-    "zh-Hans": "无匹配",
-    "zh-Hant": "無相符項目",
-    "ja": "一致なし",
-    "ko": "일치 항목 없음",
-    "fr": "aucun résultat",
-    "de": "keine Treffer",
-    "es": "sin coincidencias"
-  },
   "no output": {
     "zh-Hans": "无输出",
     "zh-Hant": "無輸出",
@@ -6640,15 +5749,6 @@
     "fr": "ou saisissez une réponse ci-dessous",
     "de": "oder unten eine Antwort eingeben",
     "es": "o escribe una respuesta abajo"
-  },
-  "page {n} of {total}": {
-    "zh-Hans": "第 {n} 页，共 {total} 页",
-    "zh-Hant": "第 {n} 頁，共 {total} 頁",
-    "ja": "{n} / {total} ページ",
-    "ko": "{total}페이지 중 {n}페이지",
-    "fr": "page {n} sur {total}",
-    "de": "Seite {n} von {total}",
-    "es": "página {n} de {total}"
   },
   "pasted as {name}": {
     "zh-Hans": "已粘贴为 {name}",
@@ -7145,15 +6245,6 @@
     "de": "dieser Ordner ist in keinem git-Repository",
     "es": "esta carpeta no está en un repositorio git"
   },
-  "this kind of file is read and not written; it is not saved": {
-    "zh-Hans": "这类文件只读不写，不会存储",
-    "zh-Hant": "這類檔案只讀不寫，不會儲存",
-    "ja": "この種類のファイルは読み取り専用のため、保存されません",
-    "ko": "이 종류의 파일은 읽기만 하고 쓰지 않으므로 저장되지 않습니다",
-    "fr": "ce type de fichier est lu mais pas écrit ; il n’est pas enregistré",
-    "de": "diese Art Datei wird gelesen, nicht geschrieben; sie wird nicht gesichert",
-    "es": "este tipo de archivo se lee pero no se escribe; no se guarda"
-  },
   "this session has no inbox any more": {
     "zh-Hans": "此会话已没有收件箱",
     "zh-Hant": "此工作階段已沒有收件匣",
@@ -7198,15 +6289,6 @@
     "fr": "cette session s’exécute dans un de vos terminaux : tapez-y {text}",
     "de": "diese Sitzung läuft in einem deiner Terminals: tippe dort {text}",
     "es": "esta sesión se ejecuta en una terminal tuya: escribe allí {text}"
-  },
-  "this table cannot be changed here: it is a workbook, or a file shown in part": {
-    "zh-Hans": "无法在此更改此表格：它是工作簿，或只显示了文件的一部分",
-    "zh-Hant": "無法在此變更此表格：它是活頁簿，或只顯示了檔案的一部分",
-    "ja": "この表はここでは変更できません: ワークブックか、一部だけ表示しているファイルです",
-    "ko": "이 표는 여기에서 변경할 수 없습니다. 통합 문서이거나 일부만 표시된 파일입니다",
-    "fr": "ce tableau ne peut pas être modifié ici : c’est un classeur, ou un fichier affiché en partie",
-    "de": "diese Tabelle kann hier nicht geändert werden: Sie ist eine Arbeitsmappe oder eine nur teilweise angezeigte Datei",
-    "es": "esta tabla no se puede cambiar aquí: es un libro o un archivo mostrado en parte"
   },
   "thought for {time}": {
     "zh-Hans": "thinking 用时 {time}",
@@ -7658,15 +6740,6 @@
     "de": "{name} kann nicht in sich selbst bewegt werden",
     "es": "no se puede mover {name} dentro de sí mismo"
   },
-  "{name} changed on disk since it was opened. Save again to write over it.": {
-    "zh-Hans": "自打开以来，{name} 已在磁盘上被更改。再次存储即可覆盖。",
-    "zh-Hant": "自打開以來，{name} 已在磁碟上變更。再次儲存即可覆寫。",
-    "ja": "{name} は開いた後にディスク上で変更されました。上書きするにはもう一度保存してください。",
-    "ko": "{name}이(가) 열린 후 디스크에서 변경되었습니다. 덮어쓰려면 다시 저장하십시오.",
-    "fr": "{name} a été modifié sur le disque depuis son ouverture. Enregistrez de nouveau pour l’écraser.",
-    "de": "{name} wurde seit dem Öffnen auf dem Volume geändert. Sichere erneut, um es zu überschreiben.",
-    "es": "{name} ha cambiado en el disco desde que se abrió. Guarda de nuevo para sobrescribirlo."
-  },
   "{name} copied": {
     "zh-Hans": "已拷贝 {name}",
     "zh-Hant": "已拷貝 {name}",
@@ -7702,24 +6775,6 @@
     "fr": "{name} est dans la corbeille",
     "de": "{name} ist im Papierkorb",
     "es": "{name} está en la papelera"
-  },
-  "its formatter could not read it": {
-    "zh-Hans": "它的格式化工具无法读取它",
-    "zh-Hant": "它的格式化工具無法讀取它",
-    "ja": "フォーマッタがこのファイルを読み取れませんでした",
-    "ko": "포맷터가 이 파일을 읽지 못했습니다",
-    "fr": "son outil de mise en forme n’a pas pu le lire",
-    "de": "sein Formatierer konnte sie nicht lesen",
-    "es": "su formateador no pudo leerlo"
-  },
-  "{name} is saved but not formatted: {why}.": {
-    "zh-Hans": "{name} 已存储，但未格式化：{why}。",
-    "zh-Hant": "{name} 已儲存，但未格式化：{why}。",
-    "ja": "{name} は保存されましたが、フォーマットされていません: {why}。",
-    "ko": "{name}이(가) 저장되었지만 포맷되지 않았습니다: {why}.",
-    "fr": "{name} est enregistré mais pas mis en forme : {why}.",
-    "de": "{name} ist gesichert, aber nicht formatiert: {why}.",
-    "es": "{name} se guardó, pero no se formateó: {why}."
   },
   "{name} moved": {
     "zh-Hans": "已移动 {name}",
@@ -7801,24 +6856,6 @@
     "fr": "{n} fichiers modifiés",
     "de": "{n} geänderte Dateien",
     "es": "{n} archivos cambiados"
-  },
-  "{n} column": {
-    "zh-Hans": "{n} 列",
-    "zh-Hant": "{n} 欄",
-    "ja": "{n} 列",
-    "ko": "{n}열",
-    "fr": "{n} colonne",
-    "de": "{n} Spalte",
-    "es": "{n} columna"
-  },
-  "{n} columns": {
-    "zh-Hans": "{n} 列",
-    "zh-Hant": "{n} 欄",
-    "ja": "{n} 列",
-    "ko": "{n}열",
-    "fr": "{n} colonnes",
-    "de": "{n} Spalten",
-    "es": "{n} columnas"
   },
   "{n} commit": {
     "zh-Hans": "{n} 个提交",
@@ -8153,33 +7190,6 @@
     "de": "{n} nicht erledigt: {why}.",
     "es": "{n} sin completar: {why}."
   },
-  "{n} of {total}": {
-    "zh-Hans": "{n}/{total}",
-    "zh-Hant": "{n}/{total}",
-    "ja": "{n}/{total}",
-    "ko": "{n}/{total}",
-    "fr": "{n} sur {total}",
-    "de": "{n} von {total}",
-    "es": "{n} de {total}"
-  },
-  "{n} page": {
-    "zh-Hans": "{n} 页",
-    "zh-Hant": "{n} 頁",
-    "ja": "{n} ページ",
-    "ko": "{n}페이지",
-    "fr": "{n} page",
-    "de": "{n} Seite",
-    "es": "{n} página"
-  },
-  "{n} pages": {
-    "zh-Hans": "{n} 页",
-    "zh-Hant": "{n} 頁",
-    "ja": "{n} ページ",
-    "ko": "{n}페이지",
-    "fr": "{n} pages",
-    "de": "{n} Seiten",
-    "es": "{n} páginas"
-  },
   "{n} round": {
     "zh-Hans": "{n} 轮",
     "zh-Hant": "{n} 輪",
@@ -8197,24 +7207,6 @@
     "fr": "{n} tours",
     "de": "{n} Runden",
     "es": "{n} rondas"
-  },
-  "{n} row": {
-    "zh-Hans": "{n} 行",
-    "zh-Hant": "{n} 列",
-    "ja": "{n} 行",
-    "ko": "{n}행",
-    "fr": "{n} ligne",
-    "de": "{n} Zeile",
-    "es": "{n} fila"
-  },
-  "{n} rows": {
-    "zh-Hans": "{n} 行",
-    "zh-Hant": "{n} 列",
-    "ja": "{n} 行",
-    "ko": "{n}행",
-    "fr": "{n} lignes",
-    "de": "{n} Zeilen",
-    "es": "{n} filas"
   },
   "{n} running session is skipped.": {
     "zh-Hans": "已跳过 {n} 个正在运行的会话。",
@@ -8414,24 +7406,6 @@
     "de": "{n} Tool Calls",
     "es": "{n} tool calls"
   },
-  "{n} word": {
-    "zh-Hans": "{n} 个字",
-    "zh-Hant": "{n} 個字",
-    "ja": "{n} 語",
-    "ko": "{n}단어",
-    "fr": "{n} mot",
-    "de": "{n} Wort",
-    "es": "{n} palabra"
-  },
-  "{n} words": {
-    "zh-Hans": "{n} 个字",
-    "zh-Hant": "{n} 個字",
-    "ja": "{n} 語",
-    "ko": "{n}단어",
-    "fr": "{n} mots",
-    "de": "{n} Wörter",
-    "es": "{n} palabras"
-  },
   "{n} year ago": {
     "zh-Hans": "{n} 年前",
     "zh-Hant": "{n} 年前",
@@ -8494,24 +7468,6 @@
     "fr": "{part}, {name}",
     "de": "{part}, {name}",
     "es": "{part}, {name}"
-  },
-  "{rows}, {cols}.": {
-    "zh-Hans": "{rows}，{cols}。",
-    "zh-Hant": "{rows}，{cols}。",
-    "ja": "{rows}、{cols}。",
-    "ko": "{rows}, {cols}.",
-    "fr": "{rows}, {cols}.",
-    "de": "{rows}, {cols}.",
-    "es": "{rows}, {cols}."
-  },
-  "{rows}, {cols}. The first {n} are shown.": {
-    "zh-Hans": "{rows}，{cols}。显示了前 {n} 行。",
-    "zh-Hant": "{rows}，{cols}。顯示前 {n} 列。",
-    "ja": "{rows}、{cols}。最初の {n} 行を表示しています。",
-    "ko": "{rows}, {cols}. 처음 {n}행이 표시됩니다.",
-    "fr": "{rows}, {cols}. Les {n} premières sont affichées.",
-    "de": "{rows}, {cols}. Die ersten {n} werden angezeigt.",
-    "es": "{rows}, {cols}. Se muestran las primeras {n}."
   },
   "{said}. Fetched {when}": {
     "zh-Hans": "{said}。{when}获取",
@@ -8666,51 +7622,6 @@
     "de": "⇧↩ für eine neue Zeile",
     "es": "⇧↩ para una línea nueva"
   },
-  "Fold": {
-    "zh-Hans": "折叠",
-    "zh-Hant": "摺疊",
-    "ja": "折りたたむ",
-    "ko": "접기",
-    "fr": "Replier",
-    "de": "Einklappen",
-    "es": "Contraer"
-  },
-  "Unfold": {
-    "zh-Hans": "展开",
-    "zh-Hant": "展開",
-    "ja": "展開",
-    "ko": "펼치기",
-    "fr": "Déplier",
-    "de": "Ausklappen",
-    "es": "Expandir"
-  },
-  "Copy Link": {
-    "zh-Hans": "拷贝链接",
-    "zh-Hant": "拷貝連結",
-    "ja": "リンクをコピー",
-    "ko": "링크 복사",
-    "fr": "Copier le lien",
-    "de": "Link kopieren",
-    "es": "Copiar enlace"
-  },
-  "Copy Text": {
-    "zh-Hans": "拷贝文字",
-    "zh-Hant": "拷貝文字",
-    "ja": "テキストをコピー",
-    "ko": "텍스트 복사",
-    "fr": "Copier le texte",
-    "de": "Text kopieren",
-    "es": "Copiar texto"
-  },
-  "Copy Markdown": {
-    "zh-Hans": "拷贝 Markdown",
-    "zh-Hant": "拷貝 Markdown",
-    "ja": "Markdown をコピー",
-    "ko": "Markdown 복사",
-    "fr": "Copier le Markdown",
-    "de": "Markdown kopieren",
-    "es": "Copiar Markdown"
-  },
   "Power": {
     "zh-Hans": "电源",
     "zh-Hant": "電源",
@@ -8747,15 +7658,6 @@
     "de": "Endgültig löschen",
     "es": "Eliminar permanentemente"
   },
-  "Table (⌘⇧V)": {
-    "zh-Hans": "表格 (⌘⇧V)",
-    "zh-Hant": "表格 (⌘⇧V)",
-    "ja": "テーブル (⌘⇧V)",
-    "ko": "표 (⌘⇧V)",
-    "fr": "Tableau (⌘⇧V)",
-    "de": "Tabelle (⌘⇧V)",
-    "es": "Tabla (⌘⇧V)"
-  },
   "Rendered (⌘⇧V)": {
     "zh-Hans": "渲染 (⌘⇧V)",
     "zh-Hant": "渲染 (⌘⇧V)",
@@ -8764,24 +7666,6 @@
     "fr": "Rendu (⌘⇧V)",
     "de": "Gerendert (⌘⇧V)",
     "es": "Renderizado (⌘⇧V)"
-  },
-  "Rendered Editor (⌘⇧V)": {
-    "zh-Hans": "渲染编辑器 (⌘⇧V)",
-    "zh-Hant": "渲染編輯器 (⌘⇧V)",
-    "ja": "レンダリングエディタ (⌘⇧V)",
-    "ko": "렌더링 편집기 (⌘⇧V)",
-    "fr": "Éditeur rendu (⌘⇧V)",
-    "de": "Gerenderter Editor (⌘⇧V)",
-    "es": "Editor renderizado (⌘⇧V)"
-  },
-  "Raw Editor (⌘⇧V)": {
-    "zh-Hans": "原始编辑器 (⌘⇧V)",
-    "zh-Hant": "原始編輯器 (⌘⇧V)",
-    "ja": "ソースエディタ (⌘⇧V)",
-    "ko": "원본 편집기 (⌘⇧V)",
-    "fr": "Éditeur brut (⌘⇧V)",
-    "de": "Roh-Editor (⌘⇧V)",
-    "es": "Editor sin formato (⌘⇧V)"
   },
   "Open files as": {
     "zh-Hans": "文件打开方式",
@@ -8972,177 +7856,6 @@
     "de": "Tab wieder öffnen",
     "es": "Reabrir pestaña"
   },
-  "Lines": {
-    "zh-Hans": "行",
-    "zh-Hant": "行",
-    "ja": "行",
-    "ko": "줄",
-    "fr": "Lignes",
-    "de": "Zeilen",
-    "es": "Líneas"
-  },
-  "Text": {
-    "zh-Hans": "文本",
-    "zh-Hant": "文字",
-    "ja": "テキスト",
-    "ko": "텍스트",
-    "fr": "Texte",
-    "de": "Text",
-    "es": "Texto"
-  },
-  "Delete Line": {
-    "zh-Hans": "删除行",
-    "zh-Hant": "刪除行",
-    "ja": "行を削除",
-    "ko": "줄 삭제",
-    "fr": "Supprimer la ligne",
-    "de": "Zeile löschen",
-    "es": "Eliminar línea"
-  },
-  "Duplicate Line": {
-    "zh-Hans": "复制行",
-    "zh-Hant": "複製行",
-    "ja": "行を複製",
-    "ko": "줄 복제",
-    "fr": "Dupliquer la ligne",
-    "de": "Zeile duplizieren",
-    "es": "Duplicar línea"
-  },
-  "Move Line Up": {
-    "zh-Hans": "上移行",
-    "zh-Hant": "上移行",
-    "ja": "行を上へ移動",
-    "ko": "줄 위로 이동",
-    "fr": "Monter la ligne",
-    "de": "Zeile nach oben",
-    "es": "Subir línea"
-  },
-  "Move Line Down": {
-    "zh-Hans": "下移行",
-    "zh-Hant": "下移行",
-    "ja": "行を下へ移動",
-    "ko": "줄 아래로 이동",
-    "fr": "Descendre la ligne",
-    "de": "Zeile nach unten",
-    "es": "Bajar línea"
-  },
-  "Insert Line After": {
-    "zh-Hans": "在下方插入行",
-    "zh-Hant": "在下方插入行",
-    "ja": "下に行を挿入",
-    "ko": "아래에 줄 삽입",
-    "fr": "Insérer une ligne après",
-    "de": "Zeile danach einfügen",
-    "es": "Insertar línea después"
-  },
-  "Insert Line Before": {
-    "zh-Hans": "在上方插入行",
-    "zh-Hant": "在上方插入行",
-    "ja": "上に行を挿入",
-    "ko": "위에 줄 삽입",
-    "fr": "Insérer une ligne avant",
-    "de": "Zeile davor einfügen",
-    "es": "Insertar línea antes"
-  },
-  "Join Lines": {
-    "zh-Hans": "合并行",
-    "zh-Hant": "合併行",
-    "ja": "行を結合",
-    "ko": "줄 합치기",
-    "fr": "Joindre les lignes",
-    "de": "Zeilen verbinden",
-    "es": "Unir líneas"
-  },
-  "Sort Lines": {
-    "zh-Hans": "排序行",
-    "zh-Hant": "排序行",
-    "ja": "行を並べ替え",
-    "ko": "줄 정렬",
-    "fr": "Trier les lignes",
-    "de": "Zeilen sortieren",
-    "es": "Ordenar líneas"
-  },
-  "Expand to Line": {
-    "zh-Hans": "扩展到整行",
-    "zh-Hant": "擴展到整行",
-    "ja": "行全体を選択",
-    "ko": "줄 전체 선택",
-    "fr": "Étendre à la ligne",
-    "de": "Auf Zeile erweitern",
-    "es": "Expandir a la línea"
-  },
-  "Toggle Comment": {
-    "zh-Hans": "切换注释",
-    "zh-Hant": "切換註解",
-    "ja": "コメントを切り替え",
-    "ko": "주석 전환",
-    "fr": "Commenter",
-    "de": "Kommentar umschalten",
-    "es": "Alternar comentario"
-  },
-  "Block Comment": {
-    "zh-Hans": "块注释",
-    "zh-Hant": "區塊註解",
-    "ja": "ブロックコメント",
-    "ko": "블록 주석",
-    "fr": "Commentaire de bloc",
-    "de": "Blockkommentar",
-    "es": "Comentario de bloque"
-  },
-  "Upper Case": {
-    "zh-Hans": "转为大写",
-    "zh-Hant": "轉為大寫",
-    "ja": "大文字に",
-    "ko": "대문자로",
-    "fr": "Majuscules",
-    "de": "Großbuchstaben",
-    "es": "Mayúsculas"
-  },
-  "Lower Case": {
-    "zh-Hans": "转为小写",
-    "zh-Hant": "轉為小寫",
-    "ja": "小文字に",
-    "ko": "소문자로",
-    "fr": "Minuscules",
-    "de": "Kleinbuchstaben",
-    "es": "Minúsculas"
-  },
-  "Select Next Match": {
-    "zh-Hans": "选择下一个匹配",
-    "zh-Hant": "選取下一個相符項",
-    "ja": "次の一致を選択",
-    "ko": "다음 일치 항목 선택",
-    "fr": "Sélectionner l’occurrence suivante",
-    "de": "Nächsten Treffer auswählen",
-    "es": "Seleccionar siguiente coincidencia"
-  },
-  "Use Selection for Find": {
-    "zh-Hans": "用所选内容查找",
-    "zh-Hant": "以所選內容尋找",
-    "ja": "選択範囲で検索",
-    "ko": "선택 항목으로 찾기",
-    "fr": "Rechercher la sélection",
-    "de": "Auswahl suchen",
-    "es": "Buscar la selección"
-  },
-  "Jump to Bracket": {
-    "zh-Hans": "跳到配对括号",
-    "zh-Hant": "跳到配對括號",
-    "ja": "対応する括弧へ",
-    "ko": "대응 괄호로 이동",
-    "fr": "Aller à la parenthèse",
-    "de": "Zur Klammer springen",
-    "es": "Ir al paréntesis"
-  },
-  "Sublime Text": {
-    "zh-Hans": "Sublime Text",
-    "zh-Hant": "Sublime Text",
-    "ja": "Sublime Text",
-    "ko": "Sublime Text",
-    "fr": "Sublime Text",
-    "de": "Sublime Text",
-    "es": "Sublime Text"
-  },
   "Shell Terminal": {
     "zh-Hans": "Shell 终端",
     "zh-Hant": "Shell 終端機",
@@ -9178,42 +7891,6 @@
     "fr": "Changer de vue",
     "de": "Ansicht wechseln",
     "es": "Cambiar vista"
-  },
-  "Add ⌘ or ⌃": {
-    "zh-Hans": "加上 ⌘ 或 ⌃",
-    "zh-Hant": "加上 ⌘ 或 ⌃",
-    "ja": "⌘ か ⌃ を加える",
-    "ko": "⌘ 또는 ⌃ 추가",
-    "fr": "Ajoutez ⌘ ou ⌃",
-    "de": "⌘ oder ⌃ hinzufügen",
-    "es": "Añade ⌘ o ⌃"
-  },
-  "Add ⌘ or ⌥": {
-    "zh-Hans": "加上 ⌘ 或 ⌥",
-    "zh-Hant": "加上 ⌘ 或 ⌥",
-    "ja": "⌘ か ⌥ を加える",
-    "ko": "⌘ 또는 ⌥ 추가",
-    "fr": "Ajoutez ⌘ ou ⌥",
-    "de": "⌘ oder ⌥ hinzufügen",
-    "es": "Añade ⌘ o ⌥"
-  },
-  "Text fields": {
-    "zh-Hans": "文本框",
-    "zh-Hant": "文字欄位",
-    "ja": "テキストフィールド",
-    "ko": "텍스트 필드",
-    "fr": "Champs de texte",
-    "de": "Textfelder",
-    "es": "Campos de texto"
-  },
-  "Emaki": {
-    "zh-Hans": "Emaki",
-    "zh-Hant": "Emaki",
-    "ja": "Emaki",
-    "ko": "Emaki",
-    "fr": "Emaki",
-    "de": "Emaki",
-    "es": "Emaki"
   },
   "Not pushed yet": {
     "zh-Hans": "尚未推送",
@@ -9305,15 +7982,6 @@
     "de": "Zusammenfassung zeigen",
     "es": "Mostrar el resumen"
   },
-  "Hide": {
-    "zh-Hans": "隐藏",
-    "zh-Hant": "隱藏",
-    "ja": "隠す",
-    "ko": "숨기기",
-    "fr": "Masquer",
-    "de": "Ausblenden",
-    "es": "Ocultar"
-  },
   "Expand Whole File": {
     "zh-Hans": "展开整个文件",
     "zh-Hant": "展開整個檔案",
@@ -9340,15 +8008,6 @@
     "fr": "Mettre à jour le résumé",
     "de": "Zusammenfassung aktualisieren",
     "es": "Actualizar el resumen"
-  },
-  "There is no file at {path}": {
-    "zh-Hans": "{path} 处没有文件",
-    "zh-Hant": "{path} 處沒有檔案",
-    "ja": "{path} にファイルはありません",
-    "ko": "{path}에 파일이 없습니다",
-    "fr": "Il n’y a pas de fichier à {path}",
-    "de": "Unter {path} gibt es keine Datei",
-    "es": "No hay ningún archivo en {path}"
   },
   "at capacity": {
     "zh-Hans": "已满载",
@@ -9485,15 +8144,6 @@
     "de": "noch nichts gemeldet",
     "es": "nada reportado todavía"
   },
-  "This picture could not be read.": {
-    "zh-Hans": "无法读取这张图片。",
-    "zh-Hant": "無法讀取這張圖片。",
-    "ja": "この画像を読み込めませんでした。",
-    "ko": "이 그림을 읽을 수 없습니다.",
-    "fr": "Cette image n'a pas pu être lue.",
-    "de": "Dieses Bild konnte nicht gelesen werden.",
-    "es": "No se pudo leer esta imagen."
-  },
   "{n} background agent": {
     "zh-Hans": "{n} 个后台 agent",
     "zh-Hant": "{n} 個背景 agent",
@@ -9628,24 +8278,6 @@
     "fr": "une session sur un autre ordinateur s’archive et se supprime sur celui-ci",
     "de": "eine Sitzung auf einem anderen Computer wird dort archiviert und gelöscht",
     "es": "una sesión en otro ordenador se archiva y se elimina allí"
-  },
-  "The folders could not be read": {
-    "zh-Hans": "无法读取文件夹",
-    "zh-Hant": "無法讀取資料夾",
-    "ja": "フォルダを読み込めませんでした",
-    "ko": "폴더를 읽을 수 없습니다",
-    "fr": "Impossible de lire les dossiers",
-    "de": "Die Ordner konnten nicht gelesen werden",
-    "es": "No se pudieron leer las carpetas"
-  },
-  "Asking {remote}…": {
-    "zh-Hans": "正在询问 {remote}…",
-    "zh-Hant": "正在詢問 {remote}…",
-    "ja": "{remote} に問い合わせ中…",
-    "ko": "{remote}에 묻는 중…",
-    "fr": "Interrogation de {remote}…",
-    "de": "Frage {remote}…",
-    "es": "Consultando {remote}…"
   },
   "Connection lost": {
     "zh-Hans": "连接已断开",
@@ -10142,24 +8774,6 @@
     "de": "Schriften werden gelesen…",
     "es": "Leyendo fuentes…"
   },
-  "{n} line": {
-    "zh-Hans": "{n} 行",
-    "zh-Hant": "{n} 行",
-    "ja": "{n} 行",
-    "ko": "{n}줄",
-    "fr": "{n} ligne",
-    "de": "{n} Zeile",
-    "es": "{n} línea"
-  },
-  "{n} lines": {
-    "zh-Hans": "{n} 行",
-    "zh-Hant": "{n} 行",
-    "ja": "{n} 行",
-    "ko": "{n}줄",
-    "fr": "{n} lignes",
-    "de": "{n} Zeilen",
-    "es": "{n} líneas"
-  },
   "Sign in to GitHub there": {
     "zh-Hans": "在那台电脑上登录 GitHub",
     "zh-Hant": "在那台電腦上登入 GitHub",
@@ -10285,105 +8899,6 @@
     "fr": "Ouvrir un projet (⌘O)",
     "de": "Projekt öffnen (⌘O)",
     "es": "Abrir un proyecto (⌘O)"
-  },
-  "Untitled Folder": {
-    "zh-Hans": "未命名文件夹",
-    "zh-Hant": "未命名檔案夾",
-    "ja": "名称未設定フォルダ",
-    "ko": "제목 없는 폴더",
-    "fr": "Nouveau dossier",
-    "de": "Neuer Ordner",
-    "es": "Carpeta sin título"
-  },
-  "Date Modified": {
-    "zh-Hans": "修改日期",
-    "zh-Hant": "修改日期",
-    "ja": "変更日",
-    "ko": "수정일",
-    "fr": "Date de modification",
-    "de": "Änderungsdatum",
-    "es": "Fecha de modificación"
-  },
-  "Desktop": {
-    "zh-Hans": "桌面",
-    "zh-Hant": "桌面",
-    "ja": "デスクトップ",
-    "ko": "데스크탑",
-    "fr": "Bureau",
-    "de": "Schreibtisch",
-    "es": "Escritorio"
-  },
-  "Documents": {
-    "zh-Hans": "文稿",
-    "zh-Hant": "文件",
-    "ja": "書類",
-    "ko": "문서",
-    "fr": "Documents",
-    "de": "Dokumente",
-    "es": "Documentos"
-  },
-  "Downloads": {
-    "zh-Hans": "下载",
-    "zh-Hant": "下載",
-    "ja": "ダウンロード",
-    "ko": "다운로드",
-    "fr": "Téléchargements",
-    "de": "Downloads",
-    "es": "Descargas"
-  },
-  "Movies": {
-    "zh-Hans": "影片",
-    "zh-Hant": "影片",
-    "ja": "ムービー",
-    "ko": "동영상",
-    "fr": "Vidéos",
-    "de": "Filme",
-    "es": "Películas"
-  },
-  "Music": {
-    "zh-Hans": "音乐",
-    "zh-Hant": "音樂",
-    "ja": "ミュージック",
-    "ko": "음악",
-    "fr": "Musique",
-    "de": "Musik",
-    "es": "Música"
-  },
-  "Pictures": {
-    "zh-Hans": "图片",
-    "zh-Hant": "圖片",
-    "ja": "ピクチャ",
-    "ko": "사진",
-    "fr": "Images",
-    "de": "Bilder",
-    "es": "Imágenes"
-  },
-  "Public": {
-    "zh-Hans": "公共",
-    "zh-Hant": "公共",
-    "ja": "パブリック",
-    "ko": "공개",
-    "fr": "Public",
-    "de": "Öffentlich",
-    "es": "Público"
-  },
-  "Applications": {
-    "zh-Hans": "应用程序",
-    "zh-Hant": "應用程式",
-    "ja": "アプリケーション",
-    "ko": "응용 프로그램",
-    "fr": "Applications",
-    "de": "Programme",
-    "es": "Aplicaciones"
-  },
-  "Library": {
-    "zh-Hans": "资源库",
-    "zh-Hant": "資源庫",
-    "ja": "ライブラリ",
-    "ko": "라이브러리",
-    "fr": "Bibliothèque",
-    "de": "Library",
-    "es": "Librería"
   },
   "Recent projects go here…": {
     "zh-Hans": "最近的项目会出现在这里……",
@@ -10627,15 +9142,6 @@
     "fr": "Nouvelle session (⌘T)",
     "de": "Neue Sitzung (⌘T)",
     "es": "Nueva sesión (⌘T)"
-  },
-  "iCloud Drive": {
-    "zh-Hans": "iCloud 云盘",
-    "zh-Hant": "iCloud 雲碟",
-    "ja": "iCloud Drive",
-    "ko": "iCloud Drive",
-    "fr": "iCloud Drive",
-    "de": "iCloud Drive",
-    "es": "iCloud Drive"
   },
   "Reset": {
     "zh-Hans": "重置",
@@ -11059,5 +9565,95 @@
     "fr": "La réponse à {command} est dans la disposition CLI",
     "de": "Die Antwort auf {command} steht im CLI-Layout",
     "es": "La respuesta a {command} está en el diseño CLI"
+  },
+  "Save As": {
+    "zh-Hans": "存储为",
+    "zh-Hant": "另存新檔",
+    "ja": "別名で保存",
+    "ko": "다른 이름으로 저장",
+    "fr": "Enregistrer sous",
+    "de": "Sichern unter",
+    "es": "Guardar como"
+  },
+  "Shell": {
+    "zh-Hans": "Shell",
+    "zh-Hant": "Shell",
+    "ja": "Shell",
+    "ko": "Shell",
+    "fr": "Shell",
+    "de": "Shell",
+    "es": "Shell"
+  },
+  "Lua": {
+    "zh-Hans": "Lua",
+    "zh-Hant": "Lua",
+    "ja": "Lua",
+    "ko": "Lua",
+    "fr": "Lua",
+    "de": "Lua",
+    "es": "Lua"
+  },
+  "YAML": {
+    "zh-Hans": "YAML",
+    "zh-Hant": "YAML",
+    "ja": "YAML",
+    "ko": "YAML",
+    "fr": "YAML",
+    "de": "YAML",
+    "es": "YAML"
+  },
+  "GraphQL": {
+    "zh-Hans": "GraphQL",
+    "zh-Hant": "GraphQL",
+    "ja": "GraphQL",
+    "ko": "GraphQL",
+    "fr": "GraphQL",
+    "de": "GraphQL",
+    "es": "GraphQL"
+  },
+  "Raw (⌘⇧V)": {
+    "zh-Hans": "原始 (⌘⇧V)",
+    "zh-Hant": "原始 (⌘⇧V)",
+    "ja": "ソース (⌘⇧V)",
+    "ko": "원본 (⌘⇧V)",
+    "fr": "Brut (⌘⇧V)",
+    "de": "Roh (⌘⇧V)",
+    "es": "Sin formato (⌘⇧V)"
+  },
+  "Download failed": {
+    "zh-Hans": "下载失败",
+    "zh-Hant": "下載失敗",
+    "ja": "ダウンロードできませんでした",
+    "ko": "다운로드 실패",
+    "fr": "Échec du téléchargement",
+    "de": "Laden fehlgeschlagen",
+    "es": "No se pudo descargar"
+  },
+  "Download {size}": {
+    "zh-Hans": "下载 {size}",
+    "zh-Hant": "下載 {size}",
+    "ja": "ダウンロード {size}",
+    "ko": "다운로드 {size}",
+    "fr": "Télécharger ({size})",
+    "de": "Laden ({size})",
+    "es": "Descargar ({size})"
+  },
+  "Download All": {
+    "zh-Hans": "全部下载",
+    "zh-Hant": "全部下載",
+    "ja": "すべてダウンロード",
+    "ko": "모두 다운로드",
+    "fr": "Tout télécharger",
+    "de": "Alle laden",
+    "es": "Descargar todo"
+  },
+  "Needs {program}": {
+    "zh-Hans": "需要 {program}",
+    "zh-Hant": "需要 {program}",
+    "ja": "{program} が必要",
+    "ko": "{program} 필요",
+    "fr": "Nécessite {program}",
+    "de": "Benötigt {program}",
+    "es": "Necesita {program}"
   }
 }

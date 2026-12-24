@@ -1,4 +1,4 @@
-; (Emaki addition.) tree-sitter-cpp 0.23.4's queries/highlights.scm, then
+; (Studio addition.) tree-sitter-cpp 0.23.4's queries/highlights.scm, then
 ; tree-sitter-c 0.24.2's, which it extends (both MIT), with C's catch-all
 ; for names moved to the end.
 

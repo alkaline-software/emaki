@@ -1,4 +1,4 @@
-; (Emaki addition.) tree-sitter-c 0.24.2's queries/highlights.scm (MIT),
+; (Studio addition.) tree-sitter-c 0.24.2's queries/highlights.scm (MIT),
 ; with its catch-all for names moved to the end.
 
 "break" @keyword

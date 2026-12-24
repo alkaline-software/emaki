@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none"><g><g transform="translate(12 12) rotate(0) scale(1 1) translate(-12 -12)" stroke-opacity="1"><path d="M2.991 11.784L9.316 18.11L20.991 5.29" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="{0}"></path></g></g></svg>
+3.31 35.29
+6.33 35.29
+9.07 35.29
+11.54 35.29
+13.77 35.29
+15.77 35.29
+17.53 35.29
+19.08 35.29
+20.45 35.29
+21.63 35.29
+22.63 35.29
+23.50 35.29
+24.21 35.29
+24.79 35.29
+25.23 35.29
+25.58 35.29
+25.86 35.29
+26.05 35.29
+26.15 35.29
+26.23 35.29
+26.29 35.29
+26.29 35.29
+26.29 35.29
+26.29 35.29
+26.29 35.29

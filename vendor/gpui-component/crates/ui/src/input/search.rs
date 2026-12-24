@@ -25,7 +25,7 @@ const CONTEXT: &'static str = "SearchPanel";
 
 actions!(input, [Tab, ToggleMatchCase, ToggleWholeWord, ToggleRegex, FindNext, FindPrevious]);
 
-/// Emaki: the panel's own keys for its three toggles, as VS Code has them.
+/// Studio: the panel's own keys for its three toggles, as VS Code has them.
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
         #[cfg(target_os = "macos")]
@@ -93,9 +93,9 @@ const TOOL: f32 = 22.;
 /// row of their own under the field, which keeps the room for the words.
 const ONE_ROW_W: f32 = 380.;
 
-/// Emaki: what a find panel finds in. The toolkit's own editor is one
+/// Studio: what a find panel finds in. The toolkit's own editor is one
 /// (`EditorTarget`); a view of the application's that keeps its text
-/// another way is another (Emaki's rendered editor of a markdown file),
+/// another way is another (the rendered editor of a markdown file),
 /// so the two have one find, drawn and keyed the same.
 pub trait FindTarget: Clone + 'static {
     /// Finds `query` as `options` read it, from where the find began.
@@ -120,7 +120,7 @@ pub trait FindTarget: Clone + 'static {
     fn refresh(&self, cx: &mut App);
 }
 
-/// Emaki: how many matches there are, the one the find is on, and whether
+/// Studio: how many matches there are, the one the find is on, and whether
 /// the query is a regular expression that does not parse.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct FindState {
@@ -198,7 +198,7 @@ impl<M: crate::input::overlay::OverlayMode> FindTarget for EditorTarget<M> {
     }
 }
 
-/// Emaki: drawn as the window's find bar is drawn, a card with the
+/// Studio: drawn as the window's find bar is drawn, a card with the
 /// field, the match's place and the steps, after VS Code's: a chevron
 /// that opens the replace row, and the case, whole word and regular
 /// expression toggles in the field. It comes and goes in motion, and so
@@ -266,7 +266,7 @@ impl<T: FindTarget> SearchPanel<T> {
         })
     }
 
-    /// Emaki: opened for a target that keeps no record of its find, the
+    /// Studio: opened for a target that keeps no record of its find, the
     /// caret in its field (the replace field with `replace_mode`) and
     /// `query`, when there is one, put in it. Asked again while open, it
     /// keeps its replace row and only takes the caret back.
@@ -286,7 +286,7 @@ impl<T: FindTarget> SearchPanel<T> {
         self.show_with_focus(&Rope::from(query.unwrap_or_default()), replace_mode, true, window, cx);
     }
 
-    /// Emaki: open, or still drawn while it closes.
+    /// Studio: open, or still drawn while it closes.
     pub fn shown(&self) -> bool {
         self.session.open || self.session.closing()
     }
@@ -306,7 +306,10 @@ impl<T: FindTarget> SearchPanel<T> {
         self.session.open = true;
         self.session.replace_mode = replace_mode;
         if focus {
-            let field = if replace_mode { &self.replace_input } else { &self.search_input };
+            // Studio: with nothing to find yet the words typed are what to
+            // find, and not what to put in its place.
+            let sought = selected_text.len() > 0 || !self.search_input.read(cx).value().is_empty();
+            let field = if replace_mode && sought { &self.replace_input } else { &self.search_input };
             field.read(cx).focus_handle(cx).focus(window, cx);
         }
 

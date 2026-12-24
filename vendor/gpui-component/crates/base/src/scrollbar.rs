@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 
 /// The width of the scrollbar (THUMB_ACTIVE_INSET * 2 + THUMB_ACTIVE_WIDTH)
 /// Public, so what is drawn over a scrolled pane can leave the bar's strip
-/// to it. (Emaki addition.)
+/// to it. (Studio addition.)
 pub const WIDTH: Pixels = px(4. * 2. + 8.);
 const MIN_THUMB_SIZE: Pixels = px(48.);
 
@@ -28,13 +28,13 @@ const THUMB_ACTIVE_RADIUS: Pixels = Pixels::ZERO;
 const THUMB_ACTIVE_INSET: Pixels = px(4.);
 
 // The bar stays a second after the last scroll, then fades over half a
-// second (upstream: two seconds, then a one-second fade). (Emaki addition.)
+// second (upstream: two seconds, then a one-second fade). (Studio addition.)
 const FADE_OUT_DURATION: f32 = 1.5;
 const FADE_OUT_DELAY: f32 = 1.0;
 // How long after a bar is first drawn a change of its offset is where it
 // starts, not a scroll: a scroller drawn again keeps its offset, and one
 // that moves itself into place as it comes would show its bar unasked.
-// (Emaki addition.)
+// (Studio addition.)
 const SETTLE: f32 = 0.5;
 
 fn clamp_thumb_radius(radius: Pixels, bounds: Bounds<Pixels>) -> Pixels {
@@ -160,7 +160,7 @@ struct ScrollbarStateInner {
     // Last update offset
     last_update: Instant,
     idle_timer_scheduled: bool,
-    // When the bar was first drawn. (Emaki addition.)
+    // When the bar was first drawn. (Studio addition.)
     born: Instant,
 }
 
@@ -473,9 +473,9 @@ pub struct Scrollbar {
     max_fps: usize,
     styles: ScrollbarStyles,
     /// A click in the bar's strip jumps there whether or not the bar is
-    /// showing (`click_when_hidden`). (Emaki addition.)
+    /// showing (`click_when_hidden`). (Studio addition.)
     click_when_hidden: bool,
-    /// Set to whether the bar is drawn, at each paint (`shown`). (Emaki
+    /// Set to whether the bar is drawn, at each paint (`shown`). (Studio
     /// addition.)
     shown: Option<Rc<Cell<bool>>>,
 }
@@ -588,7 +588,7 @@ impl Scrollbar {
     /// Take a click in the bar's strip when the bar has faded too, as an
     /// editor's does: the strip is the bar's own there, with nothing
     /// under it to click. Elsewhere a hidden bar lies over rows, and
-    /// the click is theirs. (Emaki addition.)
+    /// the click is theirs. (Studio addition.)
     pub fn click_when_hidden(mut self, on: bool) -> Self {
         self.click_when_hidden = on;
         self
@@ -597,7 +597,7 @@ impl Scrollbar {
     /// Say in `flag` whether the bar is drawn, at each paint: showing
     /// after a scroll, held on the pointer, or dragged; off once it has
     /// faded. The view is drawn again when it changes, so what keeps
-    /// clear of a bar that shows can follow it. (Emaki addition.)
+    /// clear of a bar that shows can follow it. (Studio addition.)
     pub fn shown(mut self, flag: Rc<Cell<bool>>) -> Self {
         self.shown = Some(flag);
         self
@@ -908,7 +908,7 @@ impl Element for Scrollbar {
             window.insert_hitbox(bounds, HitboxBehavior::Normal)
         });
 
-        // A new bar starts from where its scroller is. (Emaki addition.)
+        // A new bar starts from where its scroller is. (Studio addition.)
         let start = self.scroll_handle.offset();
         let state = window
             .use_state(cx, move |_, _| {
@@ -1045,7 +1045,7 @@ impl Element for Scrollbar {
                             // tenth power, which is a fade only when the
                             // fade lasts one second: over half a second
                             // it left the bar at full strength and then
-                            // cut it. (Emaki addition.)
+                            // cut it. (Studio addition.)
                             let t = (elapsed - FADE_OUT_DELAY) / (FADE_OUT_DURATION - FADE_OUT_DELAY);
                             let opacity = 1.0 - t * t;
                             idle_state.0 = self.normal_thumb_background(cx).opacity(opacity);
@@ -1060,7 +1060,7 @@ impl Element for Scrollbar {
             // Off a Mac the thumb stands at the end of its track while the
             // content runs past its end, and keeps its length: there is no
             // rubber band to show. Measured from the offset as it is, it
-            // shrank and grew at every step there, and shook. (Emaki
+            // shrank and grew at every step there, and shook. (Studio
             // addition.)
             let scroll_position = if cfg!(target_os = "macos") {
                 scroll_position
@@ -1068,7 +1068,7 @@ impl Element for Scrollbar {
                 scroll_position.max(container_size - scroll_area_size).min(px(0.))
             };
             // On Windows the bar is a thin line until the pointer is on it,
-            // as Windows 11's own is. (Emaki addition.)
+            // as Windows 11's own is. (Studio addition.)
             let (thumb_width, radius) = if cfg!(target_os = "windows")
                 && !is_hovered_on_bar
                 && !is_hovered_on_thumb
@@ -1162,15 +1162,19 @@ impl Element for Scrollbar {
         let is_hover_to_show = mode.is_hover();
 
         // Update last_scroll_time when offset is changed; while the bar
-        // settles, only the offset. (Emaki addition.)
+        // settles, only the offset. (Studio addition.)
         if self.scroll_handle.offset() != scrollbar_state.get().last_scroll_offset {
             let settling = scrollbar_state.get().born.elapsed().as_secs_f32() < SETTLE;
             let time = if settling { scrollbar_state.get().last_scroll_time } else { Some(Instant::now()) };
             scrollbar_state.set(scrollbar_state.get().with_last_scroll(self.scroll_handle.offset(), time));
-            cx.notify(view_id);
+            // The next frame starts the bar's wait to fade. Asked for in
+            // paint, a view's notify marks no frame due: the last frame of
+            // a scroll left the bar shown until something else drew.
+            // (Studio change.)
+            window.request_animation_frame();
         }
         // Whether it is drawn, said once the scroll just made is counted.
-        // (Emaki addition.)
+        // (Studio addition.)
         if let Some(flag) = &self.shown {
             let drawn = scrollbar_state.get().is_scrollbar_visible() || mode.is_always() || (is_hover_to_show && scrollbar_state.get().hovered_axis.is_some());
             if flag.get() != drawn {
@@ -1200,6 +1204,7 @@ impl Element for Scrollbar {
                     let is_vertical = axis.is_vertical();
 
                     window.set_cursor_style(CursorStyle::default(), &state.bar_hitbox);
+                    let state_bar_hitbox = state.bar_hitbox.clone();
 
                     window.paint_layer(hitbox_bounds, |cx| {
                         cx.paint_quad(fill(state.bounds, state.bg));
@@ -1255,9 +1260,13 @@ impl Element for Scrollbar {
                         window.on_mouse_event({
                             let state = scrollbar_state.clone();
                             let scroll_handle = self.scroll_handle.clone();
+                            let bar_hitbox = state_bar_hitbox.clone();
 
-                            move |event: &MouseDownEvent, phase, _, cx| {
-                                if phase.bubble() && bounds.contains(&event.position) {
+                            // A press on a card over the bar is the card's:
+                            // the bar takes it only where its own hitbox is
+                            // under the pointer. (Studio addition.)
+                            move |event: &MouseDownEvent, phase, window, cx| {
+                                if phase.bubble() && bounds.contains(&event.position) && bar_hitbox.is_hovered(window) {
                                     cx.stop_propagation();
 
                                     if thumb_bounds.contains(&event.position) {
@@ -1277,7 +1286,7 @@ impl Element for Scrollbar {
                                         // of the one is the share of the other. Upstream
                                         // took the share of everything that scrolls, and
                                         // the thumb landed lower than the click the
-                                        // further down it was. (Emaki addition.)
+                                        // further down it was. (Studio addition.)
                                         let offset = scroll_handle.offset();
                                         let track = if is_vertical { bounds.size.height } else { bounds.size.width } - margin_end - thumb_size;
                                         let at = if is_vertical { event.position.y - bounds.origin.y } else { event.position.x - bounds.origin.x } - thumb_size / 2.;
@@ -1300,14 +1309,20 @@ impl Element for Scrollbar {
                         let scroll_handle = self.scroll_handle.clone();
                         let state = scrollbar_state.clone();
                         let max_fps_duration = Duration::from_millis((1000 / self.max_fps) as u64);
+                        let bar_hitbox = state_bar_hitbox.clone();
 
-                        move |event: &MouseMoveEvent, _, _, cx| {
+                        move |event: &MouseMoveEvent, _, window, cx| {
                             let mut notify = false;
                             // When is hover to show mode or it was visible,
                             // we need to update the hovered state and increase the last_scroll_time.
                             let need_hover_to_update = is_hover_to_show || is_visible;
+                            // The bar is under the pointer only where nothing
+                            // that occludes stands over it: a card over a
+                            // scroller does not light the scroller's bar.
+                            // (Studio addition.)
+                            let over = bar_hitbox.is_hovered(window);
                             // Update hovered state for scrollbar
-                            if bounds.contains(&event.position) && need_hover_to_update {
+                            if over && bounds.contains(&event.position) && need_hover_to_update {
                                 state.set(state.get().with_hovered(Some(axis)));
 
                                 if state.get().hovered_axis != Some(axis) {
@@ -1323,7 +1338,7 @@ impl Element for Scrollbar {
                             }
 
                             // Update hovered state for scrollbar thumb
-                            if thumb_bounds.contains(&event.position) {
+                            if over && thumb_bounds.contains(&event.position) {
                                 if state.get().hovered_on_thumb != Some(axis) {
                                     state.set(state.get().with_hovered_on_thumb(Some(axis)));
                                     notify = true;

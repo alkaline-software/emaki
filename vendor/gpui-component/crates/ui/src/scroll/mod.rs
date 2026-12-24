@@ -1,5 +1,6 @@
 mod scrollable;
 mod scrollable_mask;
+mod side;
 
 pub use gpui_base::AutoScroll;
 pub use gpui_base::{
@@ -9,6 +10,7 @@ pub use gpui_base::{
 pub use scrollable::*;
 pub(crate) use scrollable_mask::horizontal_scroll_area;
 pub use scrollable_mask::*;
+pub use side::{SideWheel, name_side, name_side_handle, side_under};
 
 #[cfg(test)]
 mod tests {

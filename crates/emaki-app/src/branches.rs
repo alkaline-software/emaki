@@ -3,6 +3,8 @@
 //! to sign in when the remote does not take who is asking
 //! (`docs/panels.md`, Branches).
 
+use file_view::widgets::{hover_layer, Lights as _};
+use crate::look::{light, under};
 use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
@@ -210,7 +212,7 @@ impl Workbench {
                     .child(div().flex_1().min_w_0().line_height(px(17.)).text_color(theme.foreground).child(words))
                     .children(web)
                     .when(sign_in, |d| {
-                        d.child(small_pill("branch-sign-in", "icons/circle-user.svg", t("Sign In…"), Press::Quiet, false, &theme).on_click(cx.listener(move |this, _, window, cx| {
+                        d.child(small_pill("branch-sign-in", "icons/log-in.svg", t("Sign In…"), Press::Quiet, false, &theme).on_click(cx.listener(move |this, _, window, cx| {
                             swallow_click(window, cx);
                             this.open_gate(t("{host} did not take this machine's sign-in, so Emaki could not fetch. Nothing was changed.").into(), reason.clone(), cx);
                         })))
@@ -630,8 +632,8 @@ impl Workbench {
                 .items_center()
                 .cursor_pointer()
                 .relative()
-                .group("commit-row")
-                .child(crate::look::row_plate(7., (false, false)).map(|d| if chosen { d.bg(chosen_bg) } else { d.group_hover("commit-row", move |s| s.bg(hover)) }))
+                .child(hover_layer(light(("commit-row", ix))))
+                .child(crate::look::row_plate(7., (false, false)).bg(under(("commit-row", ix), chosen, hover, chosen_bg)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     swallow_click(window, cx);
                     this.history_pick(sha.clone(), cx);
@@ -674,8 +676,8 @@ impl Workbench {
                 .cursor_pointer()
                 .text_size(px(12.5))
                 .relative()
-                .group("commit-file")
-                .child(crate::look::row_plate(6., (false, false)).map(|d| if chosen { d.bg(chosen_bg) } else { d.group_hover("commit-file", move |s| s.bg(hover)) }))
+                .child(hover_layer(light(("commit-file", ix))))
+                .child(crate::look::row_plate(6., (false, false)).bg(under(("commit-file", ix), chosen, hover, chosen_bg)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     swallow_click(window, cx);
                     this.history_file(to.clone(), cx);
@@ -689,7 +691,7 @@ impl Workbench {
                 )
                 // A path that is cut is whole under the pointer.
                 .when(crate::panels::list_words_w(&words, FontWeight::NORMAL, window, cx) > path_room, |d| d.managed_tooltip(move |window, cx| crate::workbench::tip(words.clone(), window, cx)))
-                .child(img(crate::file_icons::path(&name, false, false, dark)).size(px(16.)).flex_shrink_0())
+                .child(crate::assets::file_icon(&name, dark, px(16.)).flex_shrink_0())
                 .child(crate::panels::path_words(folder, name, quiet, theme.foreground))
                 .child(div().w(px(12.)).flex_shrink_0().flex().justify_center().text_size(px(11.)).text_color(crate::panels::git_color(*state, dark)).children(state.letter()))
         });
@@ -821,7 +823,7 @@ impl Workbench {
         let held = self.history_files_drag;
         div()
             .id("history-files-grip")
-            .group("history-files-grip")
+            .child(hover_layer("history-files-grip"))
             .absolute()
             .top_0()
             .bottom_0()
@@ -842,7 +844,7 @@ impl Workbench {
                     cx.notify();
                 }),
             )
-            .child(div().absolute().top_0().h_full().left(crate::panels::PANEL_GRIP / 2. - px(1.5)).w(px(2.)).when(held, |d| d.bg(line)).group_hover("history-files-grip", move |s| s.bg(line)))
+            .child(div().absolute().top_0().h_full().left(crate::panels::PANEL_GRIP / 2. - px(1.5)).w(px(2.)).bg(under("history-files-grip", held, line, line)))
             .into_any_element()
     }
 
@@ -994,19 +996,15 @@ impl Workbench {
         // field's end says so until there is one, drawn
         // as an icon in the accent, five solid petals: the letter sat
         // high on its line, and a star of thin lines read as a scribble.
-        let need = self.presence("commit-need", summary, cx);
+        let need = self.amount("commit-need", summary, cx);
         let star = div().flex_shrink_0().size(px(16.)).mr(px(2.)).flex().items_center().justify_center().child(Icon::default().path("icons/required.svg").with_size(px(12.)).text_color(theme.primary));
         // With a comment the star's place is the key that commits. The
         // two fade across each other in one slot, as wide as the key,
         // so the field's words keep their room.
         let key = crate::workbench::kbd_hint("⌘↩", &theme);
-        let (star, key) = match need {
-            Some((coming, n)) => (
-                star.with_animation(ElementId::Name(format!("commit-need-{n}").into()), Animation::new(crate::workbench::FOLD_ANIM), move |d, t| d.opacity(if coming { t } else { 1. - t })).into_any_element(),
-                div().child(key).with_animation(ElementId::Name(format!("commit-key-{n}").into()), Animation::new(crate::workbench::FOLD_ANIM), move |d, t| d.opacity(if coming { 1. - t } else { t })).into_any_element(),
-            ),
-            None => (star.opacity(if summary { 1. } else { 0. }).into_any_element(), div().child(key).opacity(if summary { 0. } else { 1. }).into_any_element()),
-        };
+        let there = need.unwrap_or(if summary { 1. } else { 0. });
+        let star = star.opacity(there).when(need.is_some(), |d| d.child(crate::workbench::next_frame()));
+        let key = div().child(key).opacity(1. - there);
         let star = h_flex().relative().flex_shrink_0().pr(px(4.)).items_center().child(key).child(div().absolute().top_0().bottom_0().right(px(2.)).flex().items_center().child(star)).into_any_element();
         let (summary_focus, body_focus) = (self.commit_summary.read(cx).focus_handle(cx), self.commit_body.read(cx).focus_handle(cx));
         let sync = self.sync_words().map(|(said, what)| {
@@ -1204,7 +1202,7 @@ impl Workbench {
                 this.branch_delete_go(cx);
             }))
         });
-        self.ask_card("branch-delete", d.serial, title, t("This can't be undone.").into(), [t("Cancel"), t("Delete")], tick, no, yes, cx)
+        self.ask_card("branch-delete", Some("scenes/branch.svg"), d.serial, title, t("This can't be undone.").into(), [t("Cancel"), t("Delete")], tick, no, yes, cx)
     }
 
     /// At the list's foot: the repository's page on its host, named
@@ -1439,7 +1437,7 @@ impl Workbench {
                 .gap(px(10.))
                 .items_start()
                 .when(on, |d| d.bg(theme.primary.opacity(0.07)))
-                .when(!on, |d| d.cursor_pointer().hover(|s| s.bg(theme.muted.opacity(0.6))))
+                .when(!on, |d| d.cursor_pointer().lights(light(id), theme.muted.opacity(0.6)))
                 // Rounded where the box is, the first at its top and the
                 // second at its foot: a clip is a rectangle.
                 .map(|d| if from_default { d.rounded_t(px(9.)) } else { d.rounded_b(px(9.)) })
@@ -1522,7 +1520,7 @@ impl Workbench {
                         .child(Icon::new(IconName::TriangleAlert).with_size(px(12.)).mt(px(3.)).text_color(theme.danger).flex_shrink_0())
                         .child(div().flex_1().min_w_0().text_size(px(12.)).line_height(px(18.)).child(words))
                         .when(sign_in, |d| {
-                            d.child(small_pill("branch-new-sign-in", "icons/circle-user.svg", t("Sign in…"), Press::Quiet, false, &theme).on_click(cx.listener(move |this, _, window, cx| {
+                            d.child(small_pill("branch-new-sign-in", "icons/log-in.svg", t("Sign in…"), Press::Quiet, false, &theme).on_click(cx.listener(move |this, _, window, cx| {
                                 swallow_click(window, cx);
                                 this.open_gate(t("{host} did not take this machine's sign-in, so Emaki could not fetch. Nothing was changed.").into(), reason.clone(), cx)
                             })))
@@ -1618,7 +1616,7 @@ impl Workbench {
                         swallow_click(window, cx);
                         this.branch_new_close(window, cx);
                     })))
-                    .child(choice_pill("branch-new-go", "icons/git-branch.svg", label, Press::Primary, name.is_empty() || taken, &theme).when(!(name.is_empty() || taken), |d| {
+                    .child(choice_pill("branch-new-go", "icons/git-branch-plus.svg", label, Press::Primary, name.is_empty() || taken, &theme).when(!(name.is_empty() || taken), |d| {
                         d.on_click(cx.listener(|this, _, window, cx| {
                             swallow_click(window, cx);
                             this.branch_new_go(window, cx);
@@ -1776,7 +1774,7 @@ impl Workbench {
             .border_1()
             .border_color(theme.border)
             .shadow(float_shadow(&theme))
-            .child(h_flex().gap(px(8.)).items_center().child(Icon::default().path("icons/github.svg").with_size(px(16.)).text_color(theme.foreground)).child(div().flex_1().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(tf("Sign in to {name}", &[("name", &name)]))))
+            .child(h_flex().gap(px(8.)).items_center().child(icons::icon("scenes/signin.svg", px(40.)).flex_shrink_0()).child(div().flex_1().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(tf("Sign in to {name}", &[("name", &name)]))))
             .child(prose(gate.said.replace("{host}", &name)))
             .child(div().w_full().px(px(10.)).py(px(7.)).rounded(px(8.)).bg(theme.muted.opacity(0.6)).font_family(theme.mono_font_family.clone()).text_size(px(11.5)).line_height(px(17.)).text_color(theme.muted_foreground).child(gate.why.clone()))
             .children(steps)

@@ -41,7 +41,7 @@ smol.workspace = true
 async-channel = "2.3.1"
 
 # Where words end in Chinese, Japanese and Thai (`words.rs`): the Mac's
-# own tokenizer, ICU's dictionary elsewhere. (Emaki addition.)
+# own tokenizer, ICU's dictionary elsewhere. (Studio addition.)
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 icu_segmenter = "2"
 

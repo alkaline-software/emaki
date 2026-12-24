@@ -9,6 +9,8 @@ static PAUSE_DELAY: Duration = Duration::from_millis(300);
 pub(super) const CURSOR_WIDTH: Pixels = px(2.);
 #[cfg(target_os = "macos")]
 pub(super) const CURSOR_WIDTH: Pixels = px(1.5);
+/// The caret's height, as a share of the size of the words. (Studio addition.)
+pub(super) const CARET: f32 = 1.2;
 
 /// To manage the Input cursor blinking.
 ///

@@ -1,0 +1,14 @@
+[package]
+name = "wordcraft-metafile"
+version = "0.6.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.90"
+repository = "https://github.com/storytold/wordcraft"
+description = "WordCraft metafiles: parses Windows WMF and EMF records into a neutral vector model (paths and bitmaps)"
+
+[dependencies]
+kurbo = { version = "0.13", features = ["serde"] }
+thiserror = "2"
+# The faces a metafile's words are drawn in. (Studio addition.)
+wordcraft-fonts = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }

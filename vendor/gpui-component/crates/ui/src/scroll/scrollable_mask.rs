@@ -176,9 +176,14 @@ impl Element for ScrollableMask {
         _: &mut Self::RequestLayoutState,
         hitbox: &mut Self::PrepaintState,
         window: &mut Window,
-        _: &mut App,
+        cx: &mut App,
     ) {
         let is_horizontal = self.axis.is_horizontal();
+        // An application's router of the wheel hears of it. (Studio
+        // addition.)
+        if is_horizontal {
+            super::name_side_handle(hitbox, &self.scroll_handle, window, cx);
+        }
         let line_height = window.line_height();
         let bounds = hitbox.bounds;
         let ongoing_scroll = global_id

@@ -18,6 +18,8 @@ doctest = false
 decimal = ["dep:rust_decimal"]
 inspector = ["gpui_macros/inspector", "gpui/inspector", "gpui-base/inspector"]
 tree-sitter = ["dep:tree-sitter", "dep:tree-sitter-json"]
+# (Studio addition.) Grammars compiled to WebAssembly, loaded while the app runs (`highlighter::load_wasm_language`).
+tree-sitter-wasm = ["tree-sitter", "tree-sitter/wasm"]
 
 # For syntax highlighting in Markdown and CodeEditor.
 tree-sitter-languages = [
@@ -133,7 +135,7 @@ markdown = { version = "1.0.0", features = ["serde"] }
 
 # HTML Parser
 html5ever = "0.27"
-# Emaki: the Quarto pass over markdown (`text/format/quarto.rs`).
+# Studio: the Quarto pass over markdown (`text/format/quarto.rs`).
 regex = "1"
 markup5ever_rcdom = "0.3.0"
 

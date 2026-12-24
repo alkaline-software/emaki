@@ -34,7 +34,6 @@ impl Pasteboard {
         unsafe { Self::new(NSPasteboard::pasteboardWithName(nil, NSPasteboardNameFind)) }
     }
 
-    #[cfg(test)]
     pub fn unique() -> Self {
         unsafe { Self::new(NSPasteboard::pasteboardWithUniqueName(nil)) }
     }

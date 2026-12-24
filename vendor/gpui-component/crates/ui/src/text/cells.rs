@@ -1,4 +1,4 @@
-//! A table's cells in the view's selection. (Emaki addition.)
+//! A table's cells in the view's selection. (Studio addition.)
 //!
 //! The view keeps a selection as two points and takes every letter in the
 //! band between them, line by line across the whole width. In a table that
@@ -212,6 +212,19 @@ impl Element for CellMark {
         UiGlobalState::global_mut(cx).table_spots.push(spot);
         self.child.paint(window, cx);
         UiGlobalState::global_mut(cx).table_spots.pop();
+        // The match gone to is in a column past the table's side: the table
+        // goes to it, as the page does up and down.
+        let find = UiGlobalState::global(cx).text_view_state().and_then(|s| s.read(cx).find.clone());
+        if let Some(at) = find.and_then(|find| find.take_aside(bounds)) {
+            const ROOM: Pixels = px(40.);
+            let by = if at.left() < left + ROOM { left + ROOM - at.left() } else if at.right() > right - ROOM { right - ROOM - at.right() } else { px(0.) };
+            let to = (now + by).clamp(-scroll.max_offset().x.max(px(0.)), px(0.));
+            if to != now {
+                scroll.set_offset(point(to, scroll.offset().y));
+                cx.notify(window.current_view());
+                window.request_animation_frame();
+            }
+        }
     }
 }
 

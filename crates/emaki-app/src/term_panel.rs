@@ -10,6 +10,8 @@
 //! the mono face, the keyboard is written to the child, and the pty is
 //! kept the size of its room. Each keeps its own `TermView`.
 
+use file_view::widgets::{hover_layer, Lights as _};
+use crate::look::{light, over, toward, under};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
@@ -711,7 +713,7 @@ impl Workbench {
                 set.begun = false;
             }
         }
-        self.side_term_anim = Some((from, to, Instant::now(), self.side_term_anim.map(|(_, _, _, n)| n + 1).unwrap_or(0)));
+        self.side_term_anim = Some((from, to, crate::workbench::turn_at(self.side_term_anim.map(|a| a.2), TERM_PANEL_ANIM), self.side_term_anim.map(|(_, _, _, n)| n + 1).unwrap_or(0)));
         self.shell_view.back = 0;
         self.shell_view.sel = None;
         if to {
@@ -813,7 +815,7 @@ impl Workbench {
         // The outline goes and comes inside the rendered layout's fade,
         // not by its own; back, it brings the marked entry into sight.
         self.outline_at = None;
-        self.cli_anim = Some((now, Instant::now(), self.cli_anim.map(|(_, _, n)| n + 1).unwrap_or(0)));
+        self.cli_anim = Some((now, crate::workbench::turn_at(self.cli_anim.map(|a| a.1), CLI_ANIM), self.cli_anim.map(|(_, _, n)| n + 1).unwrap_or(0)));
         // What goes is drawn while it goes: once more when it has.
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CLI_ANIM + Duration::from_millis(20)).await;
@@ -1200,7 +1202,7 @@ impl Workbench {
             let (hover_bg, press_bg, close_bg, lit) = (hsla(k.tab_hover), hsla(k.tab_on), hsla(k.split), hsla(k.fg));
             let el = h_flex()
                 .id(("shell-tab", id as usize))
-                .group(group.clone())
+                .child(hover_layer(light(group.clone())))
                 .w(px(tab_w))
                 .h(px(HEAD_H - 2.))
                 .pl(px(10.))
@@ -1215,7 +1217,7 @@ impl Workbench {
                     if active {
                         d.bg(hsla(k.tab_on)).text_color(lit).font_weight(k.bold)
                     } else {
-                        d.text_color(hsla(k.tab_off)).hover(move |s| s.bg(hover_bg).text_color(lit)).active(move |s| s.bg(press_bg))
+                        d.text_color(hsla(k.tab_off)).text_color(toward(hsla(k.tab_off), lit, ("shell-tab", id as usize))).lights(light(("shell-tab", id as usize)), hover_bg).active(move |s| s.bg(press_bg))
                     }
                 })
                 .when(self.shell_drag == Some(id), |d| d.opacity(0.45))
@@ -1237,9 +1239,9 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .hover(move |s| s.bg(close_bg))
+                        .lights(light(("shell-tab-close", id as usize)), close_bg)
                         // On the tab that shows, and on any under the pointer.
-                        .when(!active, |d| d.invisible().group_hover(group, |s| s.visible()))
+                        .when(!active, |d| d.opacity(over(group)))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             swallow_click(window, cx);
                             this.shell_close(id, cx);
@@ -1262,8 +1264,7 @@ impl Workbench {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .text_color(hsla(k.tab_off))
-            .hover(move |s| s.bg(hover_bg).text_color(lit))
+            .text_color(toward(hsla(k.tab_off), lit, "shell-tab-new")).lights("shell-tab-new", hover_bg)
             .active(move |s| s.bg(press_bg))
             .managed_tooltip(|window, cx| crate::workbench::tip(t("New shell (⌘T)"), window, cx))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, _| this.press_taken = true))
@@ -1313,7 +1314,7 @@ impl Workbench {
         Some(
             div()
                 .id("term-grip")
-                .group("term-grip")
+                .child(hover_layer("term-grip"))
                 .absolute()
                 .top(crate::workbench::TITLEBAR_H)
                 .bottom(crate::workbench::frame())
@@ -1336,7 +1337,7 @@ impl Workbench {
                         cx.notify();
                     }),
                 )
-                .child(div().absolute().top_0().h_full().left(TERM_GRIP / 2. - px(1.5)).w(px(2.)).when(held, |d| d.bg(line)).group_hover("term-grip", move |s| s.bg(line))),
+                .child(div().absolute().top_0().h_full().left(TERM_GRIP / 2. - px(1.5)).w(px(2.)).bg(under("term-grip", held, line, line))),
         )
     }
 

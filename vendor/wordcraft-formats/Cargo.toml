@@ -1,0 +1,23 @@
+[package]
+name = "wordcraft-formats"
+version = "0.6.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.90"
+repository = "https://github.com/storytold/wordcraft"
+description = "WordCraft import/export: plain text, Markdown, HTML, RTF, OpenDocument Text and LaTeX"
+
+[dependencies]
+wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
+wordcraft-geom = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
+quick-xml = "0.41"
+zip = { version = "3", default-features = false, features = ["deflate"] }
+log = "0.4"
+
+[dev-dependencies]
+proptest = "1"
+
+# For this crate's own tests; the root's [patch] is the one that counts in the app. (Studio addition.)
+[patch."https://github.com/storytold/wordcraft"]
+wordcraft-doc = { path = "../wordcraft-doc" }

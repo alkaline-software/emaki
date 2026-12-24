@@ -4,7 +4,7 @@ use crate::input::{
     layout::LastLayout, mode::LayoutMode,
 };
 use gpui::{
-    Bounds, Context, EntityInputHandler as _, Hsla, Path, PathBuilder, Pixels, SharedString,
+    Bounds, Context, Hsla, Path, PathBuilder, Pixels, SharedString,
     TextRun, TextStyle, Window, point, px,
 };
 use ropey::RopeSlice;
@@ -230,6 +230,61 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.outdent(true, window, cx);
     }
 
+    /// Each line the selection touches, or the caret's, as `shift` has it
+    /// (none keeps it), in one edit and so one step of undo. An empty line
+    /// is given nothing, nor is a line the selection only reaches the start
+    /// of. The selection keeps its words. (Studio addition.)
+    fn shift_lines(
+        &mut self,
+        shift: impl Fn(&str) -> Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sel = self.selected_range;
+        let start = self.text.line_start_offset(self.text.offset_to_point(sel.start).row);
+        let last = self.text.offset_to_point(sel.end).row;
+        let last_start = self.text.line_start_offset(last);
+        let end = if sel.end > sel.start && sel.end == last_start { sel.end } else { self.text.line_end_offset(last) };
+        let old = self.text.slice(start..end).to_string();
+        // Where a place in the old text is in the new: a place inside what
+        // went is where that was.
+        let moved = |at: usize, old: &str| {
+            let (mut from, mut to) = (0, 0);
+            for line in old.split_inclusive('\n') {
+                let words = line.trim_end_matches(['\n', '\r']);
+                let by = shift(words).map_or(0, |n| n.len() as isize - words.len() as isize);
+                if at < from + line.len() || from + line.len() == old.len() {
+                    let col = at - from;
+                    return to + if by >= 0 && col == 0 { 0 } else { (col as isize + by).max(0) as usize };
+                }
+                (from, to) = (from + line.len(), (to + line.len()).wrapping_add_signed(by));
+            }
+            to
+        };
+        let new: String = old
+            .split_inclusive('\n')
+            .map(|line| {
+                let words = line.trim_end_matches(['\n', '\r']);
+                shift(words).map_or_else(|| line.to_string(), |new| new + &line[words.len()..])
+            })
+            .collect();
+        if new == old {
+            return;
+        }
+        let to = if sel.start == sel.end {
+            // A caret at its line's start goes with the words.
+            let at = moved(sel.start - start, &old).max(if new.len() > old.len() { new.len() - old.len() } else { 0 });
+            at..at
+        } else {
+            moved(sel.start - start, &old)..moved(sel.end - start, &old)
+        };
+        let reversed = self.selection_reversed;
+        self.undo_manager.pending_intent = Some(crate::input::undo_manager::EditIntent::Atomic);
+        self.replace_text_in_range_silent(Some(self.range_to_utf16(&(start..end))), &new, window, cx);
+        self.selected_range = (start + to.start..start + to.end).into();
+        self.selection_reversed = reversed;
+    }
+
     pub(super) fn indent(&mut self, block: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_multi_line() || !self.mode.is_indentable() {
             cx.propagate();
@@ -238,40 +293,14 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         let tab_indent = self.mode.tab_size().to_string();
         let selected_range = self.selected_range;
-        let mut added_len = 0;
         let is_selected = !self.selected_range.is_empty();
 
         if is_selected || block {
-            let start_offset = self.start_of_line_of_selection(window, cx);
-            let mut offset = start_offset;
-
-            let selected_text = self
-                .text_for_range(
-                    self.range_to_utf16(&(offset..selected_range.end)),
-                    &mut None,
-                    window,
-                    cx,
-                )
-                .unwrap_or("".into());
-
-            for line in selected_text.split('\n') {
-                self.replace_text_in_range_silent(
-                    Some(self.range_to_utf16(&(offset..offset))),
-                    &tab_indent,
-                    window,
-                    cx,
-                );
-                added_len += tab_indent.len();
-                // +1 for "\n", the `\r` is included in the `line`.
-                offset += line.len() + tab_indent.len() + 1;
-            }
-
-            if is_selected {
-                self.selected_range = (start_offset..selected_range.end + added_len).into();
-            } else {
-                self.selected_range =
-                    (selected_range.start + added_len..selected_range.end + added_len).into();
-            }
+            self.shift_lines(
+                |line| (!line.is_empty() || !is_selected).then(|| format!("{tab_indent}{line}")),
+                window,
+                cx,
+            );
         } else {
             // Selected none
             let offset = self.selected_range.start;
@@ -281,7 +310,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 window,
                 cx,
             );
-            added_len = tab_indent.len();
+            let added_len = tab_indent.len();
 
             self.selected_range =
                 (selected_range.start + added_len..selected_range.end + added_len).into();
@@ -295,48 +324,14 @@ impl<M: InputModeKind> InputBaseState<M> {
         };
 
         let tab_indent = self.mode.tab_size().to_string();
-        let selected_range = self.selected_range;
-        let mut removed_len = 0;
         let is_selected = !self.selected_range.is_empty();
 
         if is_selected || block {
-            let start_offset = self.start_of_line_of_selection(window, cx);
-            let mut offset = start_offset;
-
-            let selected_text = self
-                .text_for_range(
-                    self.range_to_utf16(&(offset..selected_range.end)),
-                    &mut None,
-                    window,
-                    cx,
-                )
-                .unwrap_or("".into());
-
-            for line in selected_text.split('\n') {
-                if line.starts_with(tab_indent.as_ref()) {
-                    self.replace_text_in_range_silent(
-                        Some(self.range_to_utf16(&(offset..offset + tab_indent.len()))),
-                        "",
-                        window,
-                        cx,
-                    );
-                    removed_len += tab_indent.len();
-
-                    // +1 for "\n"
-                    offset += line.len().saturating_sub(tab_indent.len()) + 1;
-                } else {
-                    offset += line.len() + 1;
-                }
-            }
-
-            if is_selected {
-                self.selected_range =
-                    (start_offset..selected_range.end.saturating_sub(removed_len)).into();
-            } else {
-                self.selected_range = (selected_range.start.saturating_sub(removed_len)
-                    ..selected_range.end.saturating_sub(removed_len))
-                    .into();
-            }
+            self.shift_lines(
+                |line| line.strip_prefix(tab_indent.as_ref()).map(str::to_string),
+                window,
+                cx,
+            );
         } else {
             // Selected none
             let start_offset = self.selected_range.start;
@@ -355,7 +350,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                     window,
                     cx,
                 );
-                removed_len = tab_indent.len();
+                let removed_len = tab_indent.len();
                 let new_offset = start_offset.saturating_sub(removed_len);
                 self.selected_range = (new_offset..new_offset).into();
             }

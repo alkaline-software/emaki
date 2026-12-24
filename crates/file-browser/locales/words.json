@@ -1,0 +1,641 @@
+{
+ "Applications": {
+  "zh-Hans": "应用程序",
+  "zh-Hant": "應用程式",
+  "ja": "アプリケーション",
+  "ko": "응용 프로그램",
+  "fr": "Applications",
+  "de": "Programme",
+  "es": "Aplicaciones"
+ },
+ "Apr": {
+  "zh-Hans": "4月",
+  "zh-Hant": "4月",
+  "ja": "4月",
+  "ko": "4월",
+  "fr": "avr.",
+  "de": "Apr.",
+  "es": "abr"
+ },
+ "Asking {remote}…": {
+  "zh-Hans": "正在询问 {remote}…",
+  "zh-Hant": "正在詢問 {remote}…",
+  "ja": "{remote} に問い合わせ中…",
+  "ko": "{remote}에 묻는 중…",
+  "fr": "Interrogation de {remote}…",
+  "de": "Frage {remote}…",
+  "es": "Consultando {remote}…"
+ },
+ "Aug": {
+  "zh-Hans": "8月",
+  "zh-Hant": "8月",
+  "ja": "8月",
+  "ko": "8월",
+  "fr": "août",
+  "de": "Aug.",
+  "es": "ago"
+ },
+ "Cancel": {
+  "zh-Hans": "取消",
+  "zh-Hant": "取消",
+  "ja": "キャンセル",
+  "ko": "취소",
+  "fr": "Annuler",
+  "de": "Abbrechen",
+  "es": "Cancelar"
+ },
+ "Columns": {
+  "zh-Hans": "分栏",
+  "zh-Hant": "直欄",
+  "ja": "カラム",
+  "ko": "계층",
+  "fr": "Colonnes",
+  "de": "Spalten",
+  "es": "Columnas"
+ },
+ "Copy Path": {
+  "zh-Hans": "拷贝路径",
+  "zh-Hant": "拷貝路徑",
+  "ja": "パスをコピー",
+  "ko": "경로 복사",
+  "fr": "Copier le chemin",
+  "de": "Pfad kopieren",
+  "es": "Copiar ruta"
+ },
+ "Date Modified": {
+  "zh-Hans": "修改日期",
+  "zh-Hant": "修改日期",
+  "ja": "変更日",
+  "ko": "수정일",
+  "fr": "Date de modification",
+  "de": "Änderungsdatum",
+  "es": "Fecha de modificación"
+ },
+ "Dec": {
+  "zh-Hans": "12月",
+  "zh-Hant": "12月",
+  "ja": "12月",
+  "ko": "12월",
+  "fr": "déc.",
+  "de": "Dez.",
+  "es": "dic"
+ },
+ "Desktop": {
+  "zh-Hans": "桌面",
+  "zh-Hant": "桌面",
+  "ja": "デスクトップ",
+  "ko": "데스크탑",
+  "fr": "Bureau",
+  "de": "Schreibtisch",
+  "es": "Escritorio"
+ },
+ "Documents": {
+  "zh-Hans": "文稿",
+  "zh-Hant": "文件",
+  "ja": "書類",
+  "ko": "문서",
+  "fr": "Documents",
+  "de": "Dokumente",
+  "es": "Documentos"
+ },
+ "Downloads": {
+  "zh-Hans": "下载",
+  "zh-Hant": "下載",
+  "ja": "ダウンロード",
+  "ko": "다운로드",
+  "fr": "Téléchargements",
+  "de": "Downloads",
+  "es": "Descargas"
+ },
+ "Duplicate": {
+  "zh-Hans": "复制",
+  "zh-Hant": "複製",
+  "ja": "複製",
+  "ko": "복제",
+  "fr": "Dupliquer",
+  "de": "Duplizieren",
+  "es": "Duplicar"
+ },
+ "Feb": {
+  "zh-Hans": "2月",
+  "zh-Hant": "2月",
+  "ja": "2月",
+  "ko": "2월",
+  "fr": "févr.",
+  "de": "Feb.",
+  "es": "feb"
+ },
+ "Icons": {
+  "zh-Hans": "图标",
+  "zh-Hant": "圖像",
+  "ja": "アイコン",
+  "ko": "아이콘",
+  "fr": "Icônes",
+  "de": "Symbole",
+  "es": "Iconos"
+ },
+ "Jan": {
+  "zh-Hans": "1月",
+  "zh-Hant": "1月",
+  "ja": "1月",
+  "ko": "1월",
+  "fr": "janv.",
+  "de": "Jan.",
+  "es": "ene"
+ },
+ "Jul": {
+  "zh-Hans": "7月",
+  "zh-Hant": "7月",
+  "ja": "7月",
+  "ko": "7월",
+  "fr": "juil.",
+  "de": "Juli",
+  "es": "jul"
+ },
+ "Jun": {
+  "zh-Hans": "6月",
+  "zh-Hant": "6月",
+  "ja": "6月",
+  "ko": "6월",
+  "fr": "juin",
+  "de": "Juni",
+  "es": "jun"
+ },
+ "Library": {
+  "zh-Hans": "资源库",
+  "zh-Hant": "資源庫",
+  "ja": "ライブラリ",
+  "ko": "라이브러리",
+  "fr": "Bibliothèque",
+  "de": "Library",
+  "es": "Librería"
+ },
+ "List": {
+  "zh-Hans": "列表",
+  "zh-Hant": "列表",
+  "ja": "リスト",
+  "ko": "목록",
+  "fr": "Liste",
+  "de": "Liste",
+  "es": "Lista"
+ },
+ "Mar": {
+  "zh-Hans": "3月",
+  "zh-Hant": "3月",
+  "ja": "3月",
+  "ko": "3월",
+  "fr": "mars",
+  "de": "März",
+  "es": "mar"
+ },
+ "May": {
+  "zh-Hans": "5月",
+  "zh-Hant": "5月",
+  "ja": "5月",
+  "ko": "5월",
+  "fr": "mai",
+  "de": "Mai",
+  "es": "may"
+ },
+ "Move to Recycle Bin": {
+  "zh-Hans": "移到回收站",
+  "zh-Hant": "移到資源回收筒",
+  "ja": "ごみ箱に移動",
+  "ko": "휴지통으로 이동",
+  "fr": "Placer dans la Corbeille",
+  "de": "In den Papierkorb verschieben",
+  "es": "Mover a la Papelera de reciclaje"
+ },
+ "Move to Trash": {
+  "zh-Hans": "移到废纸篓",
+  "zh-Hant": "丟到垃圾桶",
+  "ja": "ゴミ箱に入れる",
+  "ko": "휴지통으로 이동",
+  "fr": "Placer dans la corbeille",
+  "de": "In den Papierkorb legen",
+  "es": "Trasladar a la papelera"
+ },
+ "Movies": {
+  "zh-Hans": "影片",
+  "zh-Hant": "影片",
+  "ja": "ムービー",
+  "ko": "동영상",
+  "fr": "Vidéos",
+  "de": "Filme",
+  "es": "Películas"
+ },
+ "Music": {
+  "zh-Hans": "音乐",
+  "zh-Hant": "音樂",
+  "ja": "ミュージック",
+  "ko": "음악",
+  "fr": "Musique",
+  "de": "Musik",
+  "es": "Música"
+ },
+ "Name": {
+  "zh-Hans": "名称",
+  "zh-Hant": "名稱",
+  "ja": "名前",
+  "ko": "이름",
+  "fr": "Nom",
+  "de": "Name",
+  "es": "Nombre"
+ },
+ "New Folder": {
+  "zh-Hans": "新建文件夹",
+  "zh-Hant": "新增資料夾",
+  "ja": "新規フォルダ",
+  "ko": "새로운 폴더",
+  "fr": "Nouveau dossier",
+  "de": "Neuer Ordner",
+  "es": "Nueva carpeta"
+ },
+ "Nov": {
+  "zh-Hans": "11月",
+  "zh-Hant": "11月",
+  "ja": "11月",
+  "ko": "11월",
+  "fr": "nov.",
+  "de": "Nov.",
+  "es": "nov"
+ },
+ "Oct": {
+  "zh-Hans": "10月",
+  "zh-Hant": "10月",
+  "ja": "10月",
+  "ko": "10월",
+  "fr": "oct.",
+  "de": "Okt.",
+  "es": "oct"
+ },
+ "Open": {
+  "zh-Hans": "打开",
+  "zh-Hant": "打開",
+  "ja": "開く",
+  "ko": "열기",
+  "fr": "Ouvrir",
+  "de": "Öffnen",
+  "es": "Abrir"
+ },
+ "Pictures": {
+  "zh-Hans": "图片",
+  "zh-Hant": "圖片",
+  "ja": "ピクチャ",
+  "ko": "사진",
+  "fr": "Images",
+  "de": "Bilder",
+  "es": "Imágenes"
+ },
+ "Pin": {
+  "zh-Hans": "置顶",
+  "zh-Hant": "釘選",
+  "ja": "ピン留め",
+  "ko": "고정",
+  "fr": "Épingler",
+  "de": "Anheften",
+  "es": "Fijar"
+ },
+ "Pinned": {
+  "zh-Hans": "已置顶",
+  "zh-Hant": "已釘選",
+  "ja": "ピン留め",
+  "ko": "고정됨",
+  "fr": "Épinglés",
+  "de": "Angeheftet",
+  "es": "Fijados"
+ },
+ "Public": {
+  "zh-Hans": "公共",
+  "zh-Hant": "公共",
+  "ja": "パブリック",
+  "ko": "공개",
+  "fr": "Public",
+  "de": "Öffentlich",
+  "es": "Público"
+ },
+ "Recent": {
+  "zh-Hans": "最近",
+  "zh-Hant": "最近",
+  "ja": "最近",
+  "ko": "최근",
+  "fr": "Récentes",
+  "de": "Neueste",
+  "es": "Recientes"
+ },
+ "Rename": {
+  "zh-Hans": "重命名",
+  "zh-Hant": "重新命名",
+  "ja": "名称変更",
+  "ko": "이름 변경",
+  "fr": "Renommer",
+  "de": "Umbenennen",
+  "es": "Renombrar"
+ },
+ "Replace": {
+  "zh-Hans": "替换",
+  "zh-Hant": "取代",
+  "ja": "置き換える",
+  "ko": "바꾸기",
+  "fr": "Remplacer",
+  "de": "Ersetzen",
+  "es": "Reemplazar"
+ },
+ "Reveal in Finder": {
+  "zh-Hans": "在访达中显示",
+  "zh-Hant": "在 Finder 中顯示",
+  "ja": "Finder に表示",
+  "ko": "Finder에서 보기",
+  "fr": "Afficher dans le Finder",
+  "de": "Im Finder zeigen",
+  "es": "Mostrar en el Finder"
+ },
+ "Search": {
+  "zh-Hans": "搜索",
+  "zh-Hant": "搜尋",
+  "ja": "検索",
+  "ko": "검색",
+  "fr": "Rechercher",
+  "de": "Suchen",
+  "es": "Buscar"
+ },
+ "Sep": {
+  "zh-Hans": "9月",
+  "zh-Hant": "9月",
+  "ja": "9月",
+  "ko": "9월",
+  "fr": "sept.",
+  "de": "Sept.",
+  "es": "sept"
+ },
+ "Show in Explorer": {
+  "zh-Hans": "在资源管理器中显示",
+  "zh-Hant": "在檔案總管中顯示",
+  "ja": "エクスプローラーで表示",
+  "ko": "탐색기에서 보기",
+  "fr": "Afficher dans l’Explorateur",
+  "de": "Im Explorer anzeigen",
+  "es": "Mostrar en el Explorador"
+ },
+ "Show in folder": {
+  "zh-Hans": "在文件夹中显示",
+  "zh-Hant": "在資料夾中顯示",
+  "ja": "フォルダで表示",
+  "ko": "폴더에서 보기",
+  "fr": "Afficher dans le dossier",
+  "de": "Im Ordner anzeigen",
+  "es": "Mostrar en la carpeta"
+ },
+ "Size": {
+  "zh-Hans": "大小",
+  "zh-Hant": "大小",
+  "ja": "サイズ",
+  "ko": "크기",
+  "fr": "Taille",
+  "de": "Größe",
+  "es": "Tamaño"
+ },
+ "The folders could not be read": {
+  "zh-Hans": "无法读取文件夹",
+  "zh-Hant": "無法讀取資料夾",
+  "ja": "フォルダを読み込めませんでした",
+  "ko": "폴더를 읽을 수 없습니다",
+  "fr": "Impossible de lire les dossiers",
+  "de": "Die Ordner konnten nicht gelesen werden",
+  "es": "No se pudieron leer las carpetas"
+ },
+ "This computer": {
+  "zh-Hans": "本机",
+  "zh-Hant": "本機",
+  "ja": "このコンピュータ",
+  "ko": "이 컴퓨터",
+  "fr": "Cet ordinateur",
+  "de": "Dieser Computer",
+  "es": "Este ordenador"
+ },
+ "Unpin": {
+  "zh-Hans": "取消置顶",
+  "zh-Hant": "取消釘選",
+  "ja": "ピン留めを解除",
+  "ko": "고정 해제",
+  "fr": "Désépingler",
+  "de": "Loslösen",
+  "es": "Dejar de fijar"
+ },
+ "Untitled Folder": {
+  "zh-Hans": "未命名文件夹",
+  "zh-Hant": "未命名檔案夾",
+  "ja": "名称未設定フォルダ",
+  "ko": "제목 없는 폴더",
+  "fr": "Nouveau dossier",
+  "de": "Neuer Ordner",
+  "es": "Carpeta sin título"
+ },
+ "copied as {name}": {
+  "zh-Hans": "已拷贝为 {name}",
+  "zh-Hant": "已拷貝為 {name}",
+  "ja": "{name} としてコピーしました",
+  "ko": "{name}(으)로 복사됨",
+  "fr": "copié sous le nom {name}",
+  "de": "als {name} kopiert",
+  "es": "copiado como {name}"
+ },
+ "copied in as {name}": {
+  "zh-Hans": "已拷贝进来，名为 {name}",
+  "zh-Hant": "已拷貝進來，名稱為 {name}",
+  "ja": "{name} としてコピーしました",
+  "ko": "{name}(으)로 복사해 옴",
+  "fr": "copié ici sous le nom {name}",
+  "de": "als {name} hineinkopiert",
+  "es": "copiado aquí como {name}"
+ },
+ "iCloud Drive": {
+  "zh-Hans": "iCloud 云盘",
+  "zh-Hant": "iCloud 雲碟",
+  "ja": "iCloud Drive",
+  "ko": "iCloud Drive",
+  "fr": "iCloud Drive",
+  "de": "iCloud Drive",
+  "es": "iCloud Drive"
+ },
+ "not done again: {why}": {
+  "zh-Hans": "未能重做：{why}",
+  "zh-Hant": "無法重做：{why}",
+  "ja": "やり直せませんでした: {why}",
+  "ko": "다시 실행하지 못함: {why}",
+  "fr": "non rétabli : {why}",
+  "de": "nicht wiederholt: {why}",
+  "es": "no se rehízo: {why}"
+ },
+ "not removed: {e}": {
+  "zh-Hans": "未能移除：{e}",
+  "zh-Hant": "無法移除：{e}",
+  "ja": "削除できませんでした: {e}",
+  "ko": "제거하지 못함: {e}",
+  "fr": "non supprimé : {e}",
+  "de": "nicht entfernt: {e}",
+  "es": "no se eliminó: {e}"
+ },
+ "not taken back: {why}": {
+  "zh-Hans": "未能撤销：{why}",
+  "zh-Hant": "無法還原：{why}",
+  "ja": "取り消せませんでした: {why}",
+  "ko": "실행 취소하지 못함: {why}",
+  "fr": "non annulé : {why}",
+  "de": "nicht widerrufen: {why}",
+  "es": "no se deshizo: {why}"
+ },
+ "nothing to do again": {
+  "zh-Hans": "没有可重做的操作",
+  "zh-Hant": "沒有可重做的動作",
+  "ja": "やり直す操作はありません",
+  "ko": "다시 실행할 항목 없음",
+  "fr": "rien à rétablir",
+  "de": "nichts zu wiederholen",
+  "es": "nada que rehacer"
+ },
+ "nothing to take back": {
+  "zh-Hans": "没有可撤销的操作",
+  "zh-Hant": "沒有可還原的動作",
+  "ja": "取り消す操作はありません",
+  "ko": "실행 취소할 항목 없음",
+  "fr": "rien à annuler",
+  "de": "nichts zu widerrufen",
+  "es": "nada que deshacer"
+ },
+ "{month} {day}": {
+  "zh-Hans": "{month}{day}日",
+  "zh-Hant": "{month}{day}日",
+  "ja": "{month}{day}日",
+  "ko": "{month} {day}일",
+  "fr": "{day} {month}",
+  "de": "{day}. {month}",
+  "es": "{day} {month}"
+ },
+ "{month} {day}, {year}": {
+  "zh-Hans": "{year}年{month}{day}日",
+  "zh-Hant": "{year}年{month}{day}日",
+  "ja": "{year}年{month}{day}日",
+  "ko": "{year}년 {month} {day}일",
+  "fr": "{day} {month} {year}",
+  "de": "{day}. {month} {year}",
+  "es": "{day} {month} {year}"
+ },
+ "{name} cannot be moved into itself": {
+  "zh-Hans": "无法将 {name} 移到其自身中",
+  "zh-Hant": "無法將 {name} 移到其自身中",
+  "ja": "{name} をそれ自身の中に移動することはできません",
+  "ko": "{name}을(를) 자기 자신 안으로 이동할 수 없습니다",
+  "fr": "impossible de déplacer {name} dans lui-même",
+  "de": "{name} kann nicht in sich selbst bewegt werden",
+  "es": "no se puede mover {name} dentro de sí mismo"
+ },
+ "{name} is a folder": {
+  "zh-Hans": "{name} 是一个文件夹",
+  "zh-Hant": "{name} 是一個檔案夾",
+  "ja": "{name} はフォルダです",
+  "ko": "{name}은(는) 폴더입니다",
+  "fr": "{name} est un dossier",
+  "de": "{name} ist ein Ordner",
+  "es": "{name} es una carpeta"
+ },
+ "{name} is already there. Replace it?": {
+  "zh-Hans": "{name} 已经存在，要替换它吗？",
+  "zh-Hant": "{name} 已經存在，要取代它嗎？",
+  "ja": "{name} はすでにあります。置き換えますか？",
+  "ko": "{name}이(가) 이미 있습니다. 바꿀까요?",
+  "fr": "{name} existe déjà. Le remplacer ?",
+  "de": "{name} ist bereits vorhanden. Ersetzen?",
+  "es": "{name} ya existe. ¿Reemplazarlo?"
+ },
+ "{name} moved": {
+  "zh-Hans": "已移动 {name}",
+  "zh-Hant": "已移動 {name}",
+  "ja": "{name} を移動しました",
+  "ko": "{name} 이동됨",
+  "fr": "{name} déplacé",
+  "de": "{name} bewegt",
+  "es": "{name} movido"
+ },
+ "{name} was not copied in: {why}": {
+  "zh-Hans": "未能拷贝进 {name}：{why}",
+  "zh-Hant": "無法拷貝進 {name}：{why}",
+  "ja": "{name} をコピーできませんでした: {why}",
+  "ko": "{name}을(를) 복사해 오지 못함: {why}",
+  "fr": "{name} n’a pas été copié ici : {why}",
+  "de": "{name} wurde nicht hineinkopiert: {why}",
+  "es": "no se copió {name} aquí: {why}"
+ },
+ "{name} was not copied: {why}": {
+  "zh-Hans": "未能拷贝 {name}：{why}",
+  "zh-Hant": "無法拷貝 {name}：{why}",
+  "ja": "{name} をコピーできませんでした: {why}",
+  "ko": "{name}을(를) 복사하지 못함: {why}",
+  "fr": "{name} n’a pas été copié : {why}",
+  "de": "{name} wurde nicht kopiert: {why}",
+  "es": "no se copió {name}: {why}"
+ },
+ "{n} item": {
+  "zh-Hans": "{n} 个项目",
+  "zh-Hant": "{n} 個項目",
+  "ja": "{n} 項目",
+  "ko": "항목 {n}개",
+  "fr": "{n} élément",
+  "de": "{n} Objekt",
+  "es": "{n} elemento"
+ },
+ "{n} item moved": {
+  "zh-Hans": "已移动 {n} 个项目",
+  "zh-Hant": "已移動 {n} 個項目",
+  "ja": "{n} 項目を移動しました",
+  "ko": "항목 {n}개 이동됨",
+  "fr": "{n} élément déplacé",
+  "de": "{n} Objekt bewegt",
+  "es": "{n} elemento movido"
+ },
+ "{n} items": {
+  "zh-Hans": "{n} 个项目",
+  "zh-Hant": "{n} 個項目",
+  "ja": "{n} 項目",
+  "ko": "항목 {n}개",
+  "fr": "{n} éléments",
+  "de": "{n} Objekte",
+  "es": "{n} elementos"
+ },
+ "{n} items moved": {
+  "zh-Hans": "已移动 {n} 个项目",
+  "zh-Hant": "已移動 {n} 個項目",
+  "ja": "{n} 項目を移動しました",
+  "ko": "항목 {n}개 이동됨",
+  "fr": "{n} éléments déplacés",
+  "de": "{n} Objekte bewegt",
+  "es": "{n} elementos movidos"
+ },
+ "{what} moved to the Recycle Bin": {
+  "zh-Hans": "{what} 已移到回收站",
+  "zh-Hant": "{what} 已移到資源回收筒",
+  "ja": "{what} をごみ箱に移動しました",
+  "ko": "{what}을(를) 휴지통으로 이동함",
+  "fr": "{what} déplacé vers la Corbeille",
+  "de": "{what} in den Papierkorb verschoben",
+  "es": "{what} movido a la Papelera de reciclaje"
+ },
+ "{what} moved to the Trash": {
+  "zh-Hans": "{what} 已移到废纸篓",
+  "zh-Hant": "{what} 已丟到垃圾桶",
+  "ja": "{what} をゴミ箱に入れました",
+  "ko": "{what}을(를) 휴지통으로 이동함",
+  "fr": "{what} placé dans la corbeille",
+  "de": "{what} in den Papierkorb gelegt",
+  "es": "{what} trasladado a la papelera"
+ },
+ "{what} removed. {key} puts it back": {
+  "zh-Hans": "已移除 {what}。按 {key} 可放回",
+  "zh-Hant": "已移除 {what}。按 {key} 可放回",
+  "ja": "{what} を削除しました。{key} で元に戻せます",
+  "ko": "{what} 제거됨. {key}을(를) 눌러 되돌릴 수 있음",
+  "fr": "{what} supprimé. {key} pour le remettre",
+  "de": "{what} entfernt. {key} legt es zurück",
+  "es": "{what} eliminado. {key} lo restaura"
+ }
+}

@@ -8,7 +8,7 @@ use super::{InputBaseState, Replace, RopeExt as _, Search, movement::MoveDirecti
 
 /// Stateful, presentation-independent search engine used by text inputs.
 ///
-/// Emaki: a regular expression, with the query escaped unless `regex`,
+/// Studio: a regular expression, with the query escaped unless `regex`,
 /// and whole words kept by the characters around a match, where upstream
 /// had one literal through AhoCorasick, case folded for ASCII only.
 #[derive(Debug, Clone)]
@@ -42,15 +42,15 @@ pub struct SearchSession {
     pub replacement: String,
     pub anchor_offset: Option<usize>,
     pub matcher: SearchMatcher,
-    /// Emaki: counts the opens, so a panel shows the query anew at an
+    /// Studio: counts the opens, so a panel shows the query anew at an
     /// open and not at each change its own typing makes.
     pub opened: u64,
-    /// Emaki: when it was closed, so the panel is drawn while it goes
+    /// Studio: when it was closed, so the panel is drawn while it goes
     /// (`closing`).
     pub closed_at: Option<std::time::Instant>,
 }
 
-/// Emaki: how long the search panel takes to open or close.
+/// Studio: how long the search panel takes to open or close.
 pub const SEARCH_ANIM: std::time::Duration = std::time::Duration::from_millis(200);
 
 impl Default for SearchSession {
@@ -113,7 +113,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         if !selected.is_empty() {
             self.search_session.query = selected;
         }
-        // Emaki: the find starts from the selection, or the caret, as an
+        // Studio: the find starts from the selection, or the caret, as an
         // editor's does, so a word selected is the match it is on; from
         // the view's top it was the first match in view, wherever the
         // caret was.
@@ -153,7 +153,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         self.search_session.update_query(query, case_insensitive);
         self.search_session.matcher.update(&self.text);
-        // Emaki: the match it is on stays the first from where the find
+        // Studio: the match it is on stays the first from where the find
         // began, as the words change.
         if let Some(anchor) = self.search_session.anchor_offset {
             self.search_session.matcher.update_cursor_by_offset(anchor);
@@ -161,14 +161,14 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
-    /// Emaki: the query with every option, as the panel's toggles set them.
+    /// Studio: the query with every option, as the panel's toggles set them.
     pub fn set_search_options(&mut self, query: impl Into<String>, options: SearchOptions, cx: &mut Context<Self>) {
         self.search_session.whole_word = options.whole_word;
         self.search_session.regex = options.regex;
         self.set_search_query(query, options.case_insensitive, cx);
     }
 
-    /// Emaki: closed with a match current, the match is what is selected,
+    /// Studio: closed with a match current, the match is what is selected,
     /// so the caret is where the find had come to, as it is in an editor's
     /// find; it stayed where it was before the find opened.
     pub fn close_search(&mut self, cx: &mut Context<Self>) {
@@ -183,7 +183,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
-    /// Emaki: the query's match after the selection, or the one before
+    /// Studio: the query's match after the selection, or the one before
     /// it, selected and scrolled to, as Sublime Text's Find Next and Find
     /// Previous are, the panel open or not: the matches are found again
     /// in the text as it is now. None with no query or no match.
@@ -294,7 +294,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     pub(super) fn on_action_search(&mut self, _: &Search, _: &mut Window, cx: &mut Context<Self>) {
         if !self.searchable {
-            // Emaki: a field with no search of its own passes the key
+            // Studio: a field with no search of its own passes the key
             // on, so the window's own find answers it. Upstream ended
             // the key here, and ⌘F did nothing with the keyboard in the
             // composer.
@@ -311,7 +311,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx: &mut Context<Self>,
     ) {
         if !self.searchable {
-            // Emaki: passed on as ⌘F is, so the window's ⌘⇧F (the files
+            // Studio: passed on as ⌘F is, so the window's ⌘⇧F (the files
             // panel) answers it with the keyboard in a field.
             cx.propagate();
             return;
@@ -454,9 +454,16 @@ impl SearchMatcher {
         let mut ranges = Vec::new();
         if let Some(query) = &self.query {
             let text = self.text.to_string();
-            let word = |c: Option<char>| c.is_some_and(|c| c.is_alphanumeric() || c == '_');
+            // Whether a word goes on over a match's edge. Between characters
+            // of a script with no spaces nothing says where one ends, and
+            // `世界` is found in `新世界`.
+            let on = |a: Option<char>, b: Option<char>| {
+                let letter = |c: Option<char>| c.is_some_and(|c| (c.is_alphanumeric() || c == '_') && !crate::words::unspaced(c));
+                letter(a) && letter(b)
+            };
             ranges.extend(query.find_iter(&text).map(|m| m.range()).filter(|r| {
-                !r.is_empty() && (!self.whole_word || (!word(text[..r.start].chars().next_back()) && !word(text[r.end..].chars().next())))
+                let found = &text[r.clone()];
+                !r.is_empty() && (!self.whole_word || (!on(text[..r.start].chars().next_back(), found.chars().next()) && !on(found.chars().next_back(), text[r.end..].chars().next())))
             }));
         }
         self.matched_ranges = Rc::new(ranges);
@@ -520,6 +527,12 @@ mod tests {
         assert_eq!(&*matcher.matched_ranges(), &[0..3, 12..15]);
         matcher.set_query("cat", opts(false, false, false));
         assert_eq!(matcher.len(), 3);
+        matcher.update(&Rope::from("世界很大 world世界 新世界 worlds"));
+        matcher.set_query("世界", opts(true, true, false));
+        assert_eq!(matcher.len(), 3);
+        matcher.set_query("world", opts(true, true, false));
+        assert_eq!(matcher.len(), 1);
+        matcher.update(&Rope::from("cat catalog Cat cat_x é É"));
         matcher.set_query("é", opts(true, false, false));
         assert_eq!(matcher.len(), 2);
         matcher.set_query("c(a)t", opts(false, false, true));

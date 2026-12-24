@@ -18,7 +18,7 @@
 //!   view draws HTML; raw inline, `` `<b>x</b>`{=html} ``, the same in
 //!   the line. Raw blocks of other formats stay blocks of code.
 //!
-//! (Emaki addition.)
+//! (Studio addition.)
 
 use std::ops::Range;
 

@@ -8,29 +8,22 @@
 mod a11y;
 mod agents_page;
 mod ambient;
-mod sublime;
 mod assets;
 mod beside;
 mod branches;
+mod browser;
 mod csd;
-mod fetch;
-mod file_icons;
 mod fonts;
 mod format;
 mod harness_page;
-mod html_shot;
-mod html_web;
-mod word;
 mod hub;
 mod i18n;
 mod lane;
-mod live;
 mod look;
 mod panels;
 mod pull_all;
 mod pictures;
 mod shortcuts;
-mod spelling;
 mod sys;
 mod term_ime;
 mod term_panel;
@@ -45,7 +38,7 @@ use workbench::{Workbench, COMPOSER_CONTEXT, FIND_CONTEXT, KEY_CONTEXT, SEARCH_C
 
 actions!(emaki_app, [Quit, CloseWindow, Hide, HideOthers, ShowAll, Minimize, Zoom, ToggleFullScreen]);
 
-pub use workbench::{ToggleChanges, CloseTab, Escape, FindInPage, FindNext, FindPrev, SaveFile, GoAgents, GoHome, GoSessions, NewBranch, OpenProject, NewSessionHere, OpenSettings, Refresh, ReopenTab, ToggleRaw, Send, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, TermBackTab, TermClear, TermNewTab, TermTab, ToggleAgent, ToggleFiles, ToggleOutline, ToggleShell, ToggleSearch, ToggleSidebar};
+pub use workbench::{ToggleChanges, CloseTab, Escape, FindInPage, FindNext, FindPrev, GoAgents, GoHome, GoSessions, NewBranch, OpenProject, NewSessionHere, OpenSettings, Refresh, ReopenTab, Send, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, TermBackTab, TermClear, TermNewTab, TermTab, ToggleAgent, ToggleFiles, ToggleOutline, ToggleShell, ToggleSearch, ToggleSidebar};
 
 fn key_bindings() -> Vec<KeyBinding> {
     // The commands whose keys Settings, Shortcuts, changes, first: a
@@ -73,12 +66,12 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("secondary-f", FindInPage, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-g", FindNext, Some(KEY_CONTEXT)),
         // The file's pane: what was changed in its editor goes to the file.
-        KeyBinding::new("secondary-s", SaveFile, Some(KEY_CONTEXT)),
+        KeyBinding::new("secondary-s", file_view::Save, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-g", FindPrev, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-enter", Send, Some(COMPOSER_CONTEXT)),
         // Markdown's marks around what is selected in the composer, as a
         // word processor's keys have them.
-        // ⌘B and ⌘I are the editor's own (`live::key_bindings`).
+        // ⌘B and ⌘I are the editor's own (`file_view::live`).
         KeyBinding::new("secondary-u", workbench::ComposerUnderline, Some(COMPOSER_CONTEXT)),
         KeyBinding::new("secondary-shift-x", workbench::ComposerStrike, Some(COMPOSER_CONTEXT)),
         // On the terminal card Tab is Claude Code's, not the toolkit's
@@ -130,8 +123,9 @@ fn key_bindings() -> Vec<KeyBinding> {
             KeyBinding::new("ctrl-secondary-f", ToggleFullScreen, None),
         ]);
     }
-    // Sublime Text's, while the keyboard is in the file's editor.
-    keys.extend(sublime::bindings());
+    // The file's panes', the rendered editor's (which the composer is) and
+    // the code editor's.
+    keys.extend(file_view::key_bindings());
     keys
 }
 
@@ -160,7 +154,7 @@ pub(crate) fn app_menus() -> Vec<Menu> {
                 MenuItem::action(t("New Branch…"), NewBranch),
                 MenuItem::action(t("Refresh"), Refresh),
                 MenuItem::separator(),
-                MenuItem::action(t("Save File"), SaveFile),
+                MenuItem::action(t("Save File"), file_view::Save),
                 MenuItem::separator(),
                 MenuItem::action(t("Reopen Closed Tab"), ReopenTab),
                 MenuItem::action(t("Close Window"), CloseWindow),
@@ -198,7 +192,7 @@ pub(crate) fn app_menus() -> Vec<Menu> {
             MenuItem::action(t("Toggle Sidebar"), ToggleSidebar),
             MenuItem::action(t("Toggle Files"), ToggleFiles),
             MenuItem::action(t("Toggle Outline"), ToggleOutline),
-            MenuItem::action(t("Toggle Rendered and Raw"), ToggleRaw),
+            MenuItem::action(t("Toggle Rendered and Raw"), file_view::ToggleRaw),
             MenuItem::action(t("Toggle Shell Terminal"), ToggleShell),
             MenuItem::action(t("Toggle CLI Layout"), ToggleAgent),
         ],
@@ -319,6 +313,11 @@ fn open_main_window(cx: &mut App) -> anyhow::Result<WindowHandle<Root>> {
             a11y::install_window_focus_forwarder(window);
             let workbench = cx.new(|cx| Workbench::new(window, cx));
             window.focus(&workbench.read(cx).focus_handle(cx), cx);
+            workbench.update(cx, |w, cx| {
+                browser::install(cx);
+                w.drafts_back(window, cx);
+                w.fetch_chosen(cx);
+            });
             // The window's own close button asks as Quit does when a file
             // has changes not saved.
             let asked = workbench.downgrade();
@@ -327,6 +326,7 @@ fn open_main_window(cx: &mut App) -> anyhow::Result<WindowHandle<Root>> {
                     .update(cx, |w, cx| {
                         let go = w.file_guard(crate::panels::FileThen::CloseWindow, cx);
                         if go {
+                            file_view::drafts::settle(cx);
                             w.keep_composers(cx);
                             w.close_settings(cx);
                             w.save_ui_closing(window);
@@ -366,6 +366,9 @@ fn main() {
         velopack::VelopackApp::build().run();
         emaki_core::update::drop_nsis_install();
     }
+    // Who this is, for the studio's panes of files: what they fetch, the
+    // words taught and the drafts are kept in Emaki's folder.
+    file_core::install(file_core::Product { name: "Emaki", version: emaki_core::version(), root: emaki_core::paths::root });
     // Started by another app to be its panel, it is its own app all the
     // same, and one with no Dock icon.
     if std::env::args_os().any(|a| a == "--beside") {
@@ -396,7 +399,6 @@ fn main() {
     app.on_reopen(reopen);
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
-        cx.set_http_client(std::sync::Arc::new(fetch::Fetcher));
         // The toolkit's own hover labels (the editor's find) draw their
         // keys as every label here does.
         gpui_component::tooltip::set_label(|text, window, cx| workbench::tip(text, window, cx));
@@ -428,7 +430,11 @@ fn main() {
         }
         fonts::install(&app_cfg.chat_font, &app_cfg.cjk_font, fonts::Custom::of(&app_cfg, &cfg.terminal), cx);
         look::install(&app_cfg.accent, &cfg.terminal.font, cx);
-        look::install_languages();
+        // The panes of files, with the fonts a file reads in.
+        panels::take_old_drafts();
+        panels::install(cx);
+        panels::settle(&app_cfg, cx);
+        shortcuts::install();
         look::apply(&appearance(), None, cx);
 
         cx.on_action(|_: &Quit, cx| cx.quit());
@@ -446,9 +452,7 @@ fn main() {
         cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
 
         cx.bind_keys(key_bindings());
-        // The composer's editor (`live/`), under its own context.
-        cx.bind_keys(live::key_bindings());
-        word::bind_keys(cx);
+        cx.bind_keys(file_browser::key_bindings());
         cx.set_menus(app_menus());
 
         if let Err(e) = open_main_window(cx) {

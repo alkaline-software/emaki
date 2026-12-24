@@ -126,7 +126,7 @@ impl UpdateState {
     }
 }
 
-fn agent(follow: bool) -> ureq::Agent {
+pub(crate) fn agent(follow: bool) -> ureq::Agent {
     ureq::AgentBuilder::new()
         .redirects(if follow { 8 } else { 0 })
         .timeout_connect(Duration::from_secs(10))
@@ -155,7 +155,7 @@ pub fn latest() -> Result<String, String> {
     Err(format!("GitHub answered {status}"))
 }
 
-fn describe(e: ureq::Error) -> String {
+pub(crate) fn describe(e: ureq::Error) -> String {
     match e {
         ureq::Error::Status(code, _) => format!("GitHub answered {code}"),
         ureq::Error::Transport(t) => match t.kind() {

@@ -153,7 +153,7 @@ impl DisplayMap {
     }
 
     /// The lines a fold at `start_line` would put away, if one can be
-    /// made there. (Emaki addition.)
+    /// made there. (Studio addition.)
     pub fn fold_candidate_at(&self, start_line: usize) -> Option<FoldRange> {
         self.fold_map.fold_candidates().iter().find(|r| r.start_line == start_line).copied()
     }

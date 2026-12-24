@@ -1,0 +1,27 @@
+[package]
+name = "deckcraft-render"
+version = "0.6.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/storytold/deckcraft"
+description = "DeckCraft renderer: slides, layouts and masters to pixels (vello_cpu): fills, outlines, effects, pictures, text, tables, charts"
+
+[dependencies]
+deckcraft-geom = { git = "https://github.com/storytold/deckcraft", rev = "0ec0cc5e815caea982a7deec51bc437f3ba187ad" }
+deckcraft-color = { git = "https://github.com/storytold/deckcraft", rev = "0ec0cc5e815caea982a7deec51bc437f3ba187ad" }
+deckcraft-model = { git = "https://github.com/storytold/deckcraft", rev = "0ec0cc5e815caea982a7deec51bc437f3ba187ad" }
+deckcraft-fonts = { git = "https://github.com/storytold/deckcraft", rev = "0ec0cc5e815caea982a7deec51bc437f3ba187ad" }
+deckcraft-text = { git = "https://github.com/storytold/deckcraft", rev = "0ec0cc5e815caea982a7deec51bc437f3ba187ad" }
+deckcraft-pptx = { git = "https://github.com/storytold/deckcraft", rev = "0ec0cc5e815caea982a7deec51bc437f3ba187ad" }
+gridcraft-chart = { git = "https://github.com/storytold/gridcraft", rev = "b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b" }
+gridcraft-core = { git = "https://github.com/storytold/gridcraft", rev = "b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b" }
+gridcraft-model = { git = "https://github.com/storytold/gridcraft", rev = "b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b" }
+gridcraft-xlsx = { git = "https://github.com/storytold/gridcraft", rev = "b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b" }
+vello_cpu = "0.2"
+vello_common = { version = "0.2", default-features = false }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "tiff", "bmp"] }
+log = "0.4"
+kurbo = { version = "0.13", features = ["serde"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+vello_cpu = { version = "0.2", features = ["multithreading"] }

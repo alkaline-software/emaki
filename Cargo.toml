@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
-members = ["crates/emaki-core", "crates/emaki-app"]
+# The studio's shared crates are the same folder in every product, written in the standards and copied (`docs/components.md` there).
+members = ["crates/emaki-core", "crates/emaki-app", "crates/file-browser", "crates/file-core", "crates/file-view", "crates/icons", "crates/cursors"]
 # The vendored toolkit is a workspace of its own; see vendor/gpui-component/UPSTREAM.md.
 exclude = ["vendor"]
 
@@ -81,25 +82,50 @@ gpui-base = { path = "vendor/gpui-component/crates/base" }
 gpui-component-macros = { path = "vendor/gpui-component/crates/macros" }
 gpui-component-assets = { path = "vendor/gpui-component/crates/assets" }
 
-# gpui itself, from the revision Cargo.lock pins, built from vendor/gpui so
-# its line wrapper can be changed (`vendor/gpui/UPSTREAM.md`). The patch
-# covers every crate that takes gpui from the zed git source, the vendored
-# toolkit included, so there is still one copy.
+# gpui itself, for where a line may break and how it is measured
+# (vendor/gpui/UPSTREAM.md).
+# Seven of the Word engine's crates: a font's file mapped, the ligatures a run asks for, a pattern's shade under words, where Word breaks lines and pages, the words of a Windows picture, the raised letters of an older .doc, and the notes of an .odt and an .rtf (each one's `UPSTREAM.md`).
+[patch."https://github.com/storytold/wordcraft"]
+wordcraft-doc = { path = "vendor/wordcraft-doc" }
+wordcraft-fonts = { path = "vendor/wordcraft-fonts" }
+wordcraft-docbin = { path = "vendor/wordcraft-docbin" }
+wordcraft-docx = { path = "vendor/wordcraft-docx" }
+wordcraft-formats = { path = "vendor/wordcraft-formats" }
+wordcraft-layout = { path = "vendor/wordcraft-layout" }
+wordcraft-metafile = { path = "vendor/wordcraft-metafile" }
+
+# Two of the workbook engine's crates: what Excel asks of a file, and how it shows a number and a date (each one's `UPSTREAM.md`).
+[patch."https://github.com/storytold/gridcraft"]
+gridcraft-chart = { path = "vendor/gridcraft-chart" }
+gridcraft-numfmt = { path = "vendor/gridcraft-numfmt" }
+gridcraft-xlsx = { path = "vendor/gridcraft-xlsx" }
+
+# Five of the slide engine's crates: a font's file mapped, the standard's shapes, PowerPoint's lines and its steps for a text made to fit, charts drawn as the workbook's are, and what PowerPoint asks of a file (each one's `UPSTREAM.md`).
+[patch."https://github.com/storytold/deckcraft"]
+deckcraft-fonts = { path = "vendor/deckcraft-fonts" }
+deckcraft-geom = { path = "vendor/deckcraft-geom" }
+deckcraft-pptx = { path = "vendor/deckcraft-pptx" }
+deckcraft-render = { path = "vendor/deckcraft-render" }
+deckcraft-text = { path = "vendor/deckcraft-text" }
+
 [patch."https://github.com/zed-industries/zed"]
 gpui = { path = "vendor/gpui/crates/gpui" }
-# Its renderer for a Mac, which draws into a surface another app shows
-# (`docs/beside.md`).
-gpui_apple = { path = "vendor/gpui/crates/gpui_apple" }
-# Its Mac side, where a font is known by more than its name.
 gpui_macos = { path = "vendor/gpui/crates/gpui_macos" }
+# Its renderer for a Mac, which draws into a surface another app shows
+# (`docs/beside.md`). Emaki's alone: the other two are the studio's.
+gpui_apple = { path = "vendor/gpui/crates/gpui_apple" }
 
-# Stylo's derive, with one line changed so it builds beside gpui
-# (`vendor/stylo_derive/UPSTREAM.md`). Blitz, which draws an HTML file,
-# is built on Stylo.
+# The Objective-C blocks crate under gpui's Mac backend, changed so a
+# future Rust still compiles it without a word (vendor/block/UPSTREAM.md).
 [patch.crates-io]
-stylo_derive = { path = "vendor/stylo_derive" }
-# Two crates at the end of their line, each changed in a line or two so a future Rust still compiles them without a word (`vendor/block/UPSTREAM.md`, `vendor/proc-macro-error2/UPSTREAM.md`): the Objective-C blocks crate cocoa pulls in under gpui's Mac backend, and the proc-macro helper biome's derives pull in under Air.
+# A crate at the end of its line, changed in a line so a future Rust still compiles it without a word (`vendor/block/UPSTREAM.md`): the Objective-C blocks crate cocoa pulls in under gpui's Mac backend.
 block = { path = "vendor/block" }
+mitex = { path = "vendor/mitex" }
+# Stylo's derive, with one line changed so it builds beside gpui (`vendor/stylo_derive/UPSTREAM.md`). Blitz, which draws an HTML file where there is no web view, is built on Stylo.
+stylo_derive = { path = "vendor/stylo_derive" }
+# The proc-macro helper biome's derives pull in under Air, changed as `block` is (`vendor/proc-macro-error2/UPSTREAM.md`).
 proc-macro-error2 = { path = "vendor/proc-macro-error2" }
+# The PDF rasterizer, with dark pages and a drawing that can be stopped (`vendor/hayro/UPSTREAM.md`).
+hayro = { path = "vendor/hayro" }
 # The terminal screen model, with a wide character cut by a resize cleared (`vendor/vt100/UPSTREAM.md`).
 vt100 = { path = "vendor/vt100" }

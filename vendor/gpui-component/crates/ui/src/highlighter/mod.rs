@@ -6,7 +6,7 @@ pub use gpui_base::input::{
 mod diagnostic_styles;
 pub(crate) use diagnostic_styles::*;
 
-// Emaki: columns of separated text, each in a colour (UPSTREAM.md).
+// Studio: columns of separated text, each in a colour (UPSTREAM.md).
 #[cfg(feature = "tree-sitter")]
 mod delimited;
 #[cfg(feature = "tree-sitter")]
@@ -26,6 +26,10 @@ mod highlighter;
 mod languages;
 #[cfg(feature = "tree-sitter")]
 mod registry;
+#[cfg(feature = "tree-sitter")]
+mod wasm;
+#[cfg(feature = "tree-sitter")]
+pub use wasm::*;
 
 #[cfg(feature = "tree-sitter")]
 pub use highlighter::*;

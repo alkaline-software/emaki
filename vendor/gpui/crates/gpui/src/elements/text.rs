@@ -1,7 +1,7 @@
 use crate::{
     ActiveTooltip, AnyView, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId,
     HighlightStyle, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, TextOverflow,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, SharedString, Size, TextAlign, TextOverflow,
     TextRun, TextStyle, TooltipId, TruncateFrom, WhiteSpace, Window, WrappedLine,
     WrappedLineLayout, register_tooltip_mouse_handlers, set_tooltip_on_window,
 };
@@ -581,10 +581,11 @@ impl Element for StyledText {
         _inspector_id: Option<&InspectorElementId>,
         bounds: Bounds<Pixels>,
         _: &mut Self::RequestLayoutState,
-        _window: &mut Window,
+        window: &mut Window,
         _cx: &mut App,
     ) {
-        self.layout.prepaint(bounds, &self.text)
+        self.layout.prepaint(bounds, &self.text);
+        self.layout.set_align(window.text_style().text_align);
     }
 
     fn paint(
@@ -621,6 +622,8 @@ struct TextLayoutInner {
     truncate_width: Option<Pixels>,
     size: Option<Size<Pixels>>,
     bounds: Option<Bounds<Pixels>>,
+    /// Which side its rows are set to, as it is painted. (Studio addition.)
+    align: TextAlign,
 }
 
 impl TextLayout {
@@ -754,6 +757,7 @@ impl TextLayout {
                         truncate_width,
                         size: Some(Size::default()),
                         bounds: None,
+                        align: TextAlign::Left,
                     });
                     return Size::default();
                 };
@@ -773,6 +777,7 @@ impl TextLayout {
                     truncate_width,
                     size: Some(size),
                     bounds: None,
+                    align: TextAlign::Left,
                 });
 
                 size
@@ -787,6 +792,81 @@ impl TextLayout {
             .with_context(|| format!("measurement has not been performed on {text}"))
             .unwrap();
         element_state.bounds = Some(bounds);
+    }
+
+    fn set_align(&self, align: TextAlign) {
+        if let Some(state) = self.0.borrow_mut().as_mut() {
+            state.align = align;
+        }
+    }
+
+    /// How far from its left side the wrapped row `row` of one of its lines
+    /// is drawn: text set to the middle or the right was selected, pressed
+    /// and marked as though it began at the left. (Studio addition.)
+    pub fn row_shift(&self, line: &WrappedLineLayout, row: usize) -> Pixels {
+        let state = self.0.borrow();
+        state.as_ref().and_then(|s| Some(line.row_shift(row, s.align, s.bounds?.size.width))).unwrap_or_default()
+    }
+
+    /// The boxes a range of the text takes, where a line of it has words
+    /// written from right to left: from the range's first place to its last is
+    /// not where such words stand. None for any other text. (Studio addition.)
+    pub fn boxes_back(&self, range: &Range<usize>) -> Option<Vec<Bounds<Pixels>>> {
+        let state = self.0.borrow();
+        let state = state.as_ref()?;
+        let bounds = state.bounds?;
+        let mut lines = Vec::new();
+        let (mut start, mut top, mut back) = (0, bounds.top(), false);
+        for line in &state.lines {
+            let end = start + line.len();
+            if start < range.end && range.start <= end {
+                back |= line.layout.goes_back();
+                lines.push((line, range.start.max(start) - start..range.end.min(end) - start, top));
+            }
+            top += line.size(state.line_height).height;
+            start = end + 1;
+        }
+        if !back {
+            return None;
+        }
+        let mut out = Vec::new();
+        for (line, range, top) in lines {
+            for row in 0..=line.layout.wrap_boundaries.len() {
+                let left = bounds.left() + line.layout.row_shift(row, state.align, bounds.size.width);
+                let y = top + state.line_height * row as f32;
+                let mut put = |from: Pixels, to: Pixels| out.push(Bounds::new(Point::new(left + from, y), Size::new(to - from, state.line_height)));
+                if line.layout.goes_back() {
+                    line.layout.row_spans(row, &range).into_iter().for_each(|span| put(span.start, span.end));
+                    continue;
+                }
+                let (Some(first), last) = (line.layout.row_start(row), line.layout.row_start(row + 1).unwrap_or(line.len())) else { continue };
+                let (from, to) = (range.start.max(first), range.end.min(last));
+                if from < to {
+                    let x = |index: usize| line.layout.unwrapped_layout.x_for_index(index);
+                    put(x(from) - x(first), x(to) - x(first));
+                }
+            }
+        }
+        Some(out)
+    }
+
+    /// Where the row at a height of the window begins. (Studio addition.)
+    pub fn row_left(&self, y: Pixels) -> Pixels {
+        let state = self.0.borrow();
+        let Some((state, bounds)) = state.as_ref().and_then(|s| Some((s, s.bounds?))) else { return Pixels::ZERO };
+        if state.align == TextAlign::Left {
+            return bounds.left();
+        }
+        let mut top = bounds.top();
+        for line in &state.lines {
+            let foot = top + line.size(state.line_height).height;
+            if y < foot {
+                let row = ((y - top) / state.line_height).round().max(0.) as usize;
+                return bounds.left() + line.layout.row_shift(row, state.align, bounds.size.width);
+            }
+            top = foot;
+        }
+        bounds.left()
     }
 
     fn paint(&self, text: &str, window: &mut Window, cx: &mut App) {
@@ -827,7 +907,25 @@ impl TextLayout {
     }
 
     /// Get the byte index into the input of the pixel position.
-    pub fn index_for_position(&self, mut position: Point<Pixels>) -> Result<usize, usize> {
+    pub fn index_for_position(&self, position: Point<Pixels>) -> Result<usize, usize> {
+        self.index_at(position, false)
+    }
+
+    /// The byte whose caret is nearest a place of the window. (Studio
+    /// addition.)
+    pub fn closest_index_for_position(&self, position: Point<Pixels>) -> usize {
+        match self.index_at(position, true) {
+            Ok(index) | Err(index) => index,
+        }
+    }
+
+    /// Whether a line of it has words written from right to left. (Studio
+    /// addition.)
+    pub fn goes_back(&self) -> bool {
+        self.0.borrow().as_ref().is_some_and(|state| state.lines.iter().any(|line| line.layout.goes_back()))
+    }
+
+    fn index_at(&self, position: Point<Pixels>, closest: bool) -> Result<usize, usize> {
         let element_state = self.0.borrow();
         let element_state = element_state
             .as_ref()
@@ -849,8 +947,17 @@ impl TextLayout {
                 line_origin.y = line_bottom;
                 line_start_ix += line.len() + 1;
             } else {
-                let position_within_line = position - line_origin;
-                match line.index_for_position(position_within_line, line_height) {
+                let mut position_within_line = position - line_origin;
+                if element_state.align != TextAlign::Left {
+                    let row = ((position_within_line.y / line_height).max(0.) as usize).min(line.layout.wrap_boundaries.len());
+                    position_within_line.x -= line.layout.row_shift(row, element_state.align, bounds.size.width);
+                }
+                let found = if closest {
+                    line.closest_index_for_position(position_within_line, line_height)
+                } else {
+                    line.index_for_position(position_within_line, line_height)
+                };
+                match found {
                     Ok(index_within_line) => return Ok(line_start_ix + index_within_line),
                     Err(index_within_line) => return Err(line_start_ix + index_within_line),
                 }
@@ -884,7 +991,12 @@ impl TextLayout {
                 continue;
             } else {
                 let ix_within_line = index - line_start_ix;
-                return Some(line_origin + line.position_for_index(ix_within_line, line_height)?);
+                let mut at = line.position_for_index(ix_within_line, line_height)?;
+                if element_state.align != TextAlign::Left {
+                    let row = (at.y / line_height).round() as usize;
+                    at.x += line.layout.row_shift(row, element_state.align, bounds.size.width);
+                }
+                return Some(line_origin + at);
             }
         }
 
@@ -1000,6 +1112,7 @@ pub struct InteractiveTextState {
     mouse_down_index: Rc<Cell<Option<usize>>>,
     hovered_index: Rc<Cell<Option<usize>>>,
     active_tooltip: Rc<RefCell<Option<ActiveTooltip>>>,
+    long_press_tooltip_active: Rc<Cell<bool>>,
 }
 
 /// InteractiveTest is a wrapper around StyledText that adds mouse interactions.
@@ -1107,6 +1220,7 @@ impl Element for InteractiveText {
                             set_tooltip_on_window(&interactive_state.active_tooltip, window);
                     } else {
                         // If there is no longer a tooltip builder, remove the active tooltip.
+                        interactive_state.long_press_tooltip_active.set(false);
                         interactive_state.active_tooltip.take();
                     }
                 }
@@ -1255,6 +1369,7 @@ impl Element for InteractiveText {
                         build_tooltip,
                         check_is_hovered,
                         check_is_hovered_during_prepaint,
+                        interactive_state.long_press_tooltip_active.clone(),
                         None,
                         window,
                     );

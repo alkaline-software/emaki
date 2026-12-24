@@ -2,7 +2,8 @@
 //! greppable, diffable, readable in ten years when this program no longer
 //! exists. Nothing parses it back, so it carries no machine scaffolding.
 
-use std::path::Path;
+
+pub use file_core::files::lang_for_path;
 
 use chrono::{DateTime, Local};
 use serde_json::{Map, Value};
@@ -112,50 +113,6 @@ fn status_mark(s: CallStatus) -> &'static str {
         CallStatus::Interrupted => " ⚠︎ interrupted",
         CallStatus::NoResult => " ⊘ not run",
         CallStatus::Pending => " … running",
-    }
-}
-
-pub fn lang_for_path(path: &str) -> &'static str {
-    let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
-    match ext.as_str() {
-        "py" => "python",
-        "r" => "r",
-        "js" | "mjs" => "javascript",
-        "ts" => "typescript",
-        "tsx" => "tsx",
-        "jsx" => "jsx",
-        "json" => "json",
-        "sh" | "zsh" | "bash" => "bash",
-        "yml" | "yaml" => "yaml",
-        "toml" => "toml",
-        "md" | "qmd" | "rmd" => "markdown",
-        "html" => "html",
-        "css" => "css",
-        "scss" => "scss",
-        "sql" => "sql",
-        "go" => "go",
-        "rs" => "rust",
-        "c" | "h" => "c",
-        "cpp" | "cc" | "cxx" | "hpp" | "hh" | "hxx" => "cpp",
-        "cs" => "csharp",
-        "kt" | "kts" => "kotlin",
-        "php" => "php",
-        "zig" => "zig",
-        "scala" => "scala",
-        "ex" | "exs" => "elixir",
-        "proto" => "proto",
-        "graphql" | "gql" => "graphql",
-        "cmake" => "cmake",
-        "mk" => "make",
-        "diff" | "patch" => "diff",
-        "svelte" => "svelte",
-        "astro" => "astro",
-        "java" => "java",
-        "rb" => "ruby",
-        "swift" => "swift",
-        "lua" => "lua",
-        "vim" => "vim",
-        _ => "",
     }
 }
 

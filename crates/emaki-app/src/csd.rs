@@ -5,6 +5,8 @@
 //! resized by its edge. A window the system decorates (a Mac, Windows,
 //! X11, KDE) gets nothing from here.
 
+use file_view::widgets::{hover_layer};
+use crate::look::{light, toward};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::{h_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
@@ -74,8 +76,7 @@ pub(crate) fn chrome(window: &Window, top: Pixels, close: impl Fn(&mut Window, &
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(theme.muted.opacity(0.6))
-            .hover(|s| s.bg(theme.muted))
+            .bg(toward(theme.muted.opacity(0.6), theme.muted, b.id())).child(hover_layer(light(b.id())))
             .text_color(theme.foreground)
             // The strip under it moves the window at a press: this press
             // is the button's.

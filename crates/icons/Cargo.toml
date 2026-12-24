@@ -1,0 +1,27 @@
+[package]
+name = "icons"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "The studio's icons: the window's lines and how they move, and what files and folders wear."
+
+# This crate is the same in every product: it is written in the standards'
+# template and copied from there (docs/components.md of the standards).
+
+[features]
+default = ["files"]
+# What files and folders wear, 2.4 MB of the binary: off in a product that
+# shows none.
+files = []
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rust-embed = { version = "8", features = ["debug-embed", "include-exclude"] }
+# The same source the product names, so there is one gpui in the build.
+gpui = { git = "https://github.com/zed-industries/zed" }
+
+[dev-dependencies]
+# What gpui reads an SVG with.
+usvg = { version = "0.46.0", default-features = false }

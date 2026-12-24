@@ -360,7 +360,7 @@ mod tests {
         /// space (the proxy-anchored endpoint path).
         mid_gap: gpui::Pixels,
         first_style: crate::text::TextViewStyle,
-        /// (Emaki addition.) The view takes every click for itself, as a
+        /// (Studio addition.) The view takes every click for itself, as a
         /// pane of an app's does: it ends the selection and stops the
         /// mouse-up there.
         swallows_clicks: bool,
@@ -1209,6 +1209,62 @@ mod tests {
         });
     }
 
+    /// A long document in a scroller, its blocks out of sight left unmade (`blocks.rs`). (Studio addition.)
+    struct LongView {
+        text: Entity<TextViewState>,
+        scroll: gpui::ScrollHandle,
+    }
+
+    impl Render for LongView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use gpui::StatefulInteractiveElement as _;
+            div()
+                .id("long")
+                .w(px(600.))
+                .h(px(300.))
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll)
+                .child(TextView::new(&self.text).selectable(true))
+        }
+    }
+
+    /// Scrolling leaves every block where it stood, and a selection over blocks never drawn copies all of them. (Studio addition.)
+    #[gpui::test]
+    fn a_long_document_is_selected_past_what_is_made(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let words = (0..300).map(|n| format!("Paragraph {n}")).collect::<Vec<_>>();
+        let source = words.join("\n\n");
+        let (root, cx) = cx.add_window_view(|window, cx| {
+            let content = cx.new(|cx| LongView { text: cx.new(|cx| TextViewState::markdown(&source, cx)), scroll: gpui::ScrollHandle::new() });
+            Root::new(content, window, cx)
+        });
+        let content = root.read_with(cx, |root, _| root.view().clone().downcast::<LongView>().unwrap());
+        let cx: &mut VisualTestContext = cx;
+        cx.run_until_parked();
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                let _ = window.draw(cx);
+            })
+        };
+        draw(cx);
+        let tall = content.read_with(cx, |v, _| v.scroll.max_offset().y);
+        draw(cx);
+        assert_eq!(content.read_with(cx, |v, _| v.scroll.max_offset().y), tall, "the blocks left out keep their room");
+        assert!(tall > px(3000.));
+
+        click(cx, point(px(1.), px(5.)), Modifiers::default());
+        content.read_with(cx, |v, _| v.scroll.set_offset(point(px(0.), -tall)));
+        draw(cx);
+        draw(cx);
+        click(cx, point(px(590.), px(295.)), shift_modifiers());
+        let chosen = window_selected_text(cx);
+        for word in ["Paragraph 0", "Paragraph 7\n", "Paragraph 150\n", "Paragraph 299"] {
+            assert!(chosen.contains(word), "{word:?} is not in what is copied");
+        }
+        assert_eq!(chosen.matches("Paragraph").count(), 300);
+    }
+
     fn window_selected_text(cx: &mut VisualTestContext) -> String {
         cx.update(|window, cx| gpui_base::TextSelection::selected_text(window, cx))
     }
@@ -1674,7 +1730,7 @@ mod tests {
         assert!(!text.contains("Second message"), "got: {text:?}");
     }
 
-    /// (Emaki addition.) A click handler that swallows the mouse-up ends
+    /// (Studio addition.) A click handler that swallows the mouse-up ends
     /// the selection by hand (`TextSelection::end`). That must end the
     /// press too: left "prepared", every later press skipped the clearing
     /// and a word selected by a double click stayed selected for good.

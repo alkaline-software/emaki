@@ -1,271 +1,117 @@
-//! Our own icons, over the set gpui-component ships.
+//! The pictures the window draws, from three places in turn.
 //!
-//! `Icon::new(IconName::…)` resolves through the app's `AssetSource`; this
-//! wrapper answers for the files under `assets/icons/` and hands everything
-//! else to the bundled set. The files there are Tabler's outline icons
-//! (MIT, `TABLER-LICENSE` beside them), each under the name the toolkit
-//! or the app asks for (`close.svg` is Tabler's `x`), so every icon in
-//! the window is drawn from one family; `claude.svg` is Claude's own mark.
+//! `Icon::new(IconName::…)` and `Icon::default().path(…)` resolve through
+//! the app's `AssetSource`, and this one asks:
+//!
+//! - what Emaki carries itself, in `assets/`: `icon/`, its own icon, and
+//!   `icons/`, the marks of others (`agents/`, `os/`, `ways/`, `claude.svg`)
+//!   and what it alone draws (`home/`, `bubble-tail.svg`);
+//! - the panes of files (`file_view`), whose tools have some of their own;
+//! - the studio's icons (`icons`), the same in every product;
+//! - the toolkit's own set.
+//!
+//! The folders are built in whole, so a file put there is served: no list
+//! to keep beside them.
 
 use std::borrow::Cow;
 
-use gpui::{AssetSource, Result, SharedString};
+use gpui::{AssetSource, Img, Pixels, Result, SharedString};
+
+#[derive(rust_embed::RustEmbed)]
+#[folder = "assets"]
+#[include = "icons/**"]
+#[include = "icon/*.png"]
+pub struct Own;
 
 pub struct Assets;
 
-pub(crate) const OWN: &[(&str, &[u8])] = &[
-    ("icon/app.png", include_bytes!("../assets/icon/icon-128.png")),
-    ("icon/app-large.png", include_bytes!("../assets/icon/icon-512.png")),
-    ("icons/agents/codex.svg", include_bytes!("../assets/icons/agents/codex.svg")),
-    ("icons/agents/antigravity.svg", include_bytes!("../assets/icons/agents/antigravity.svg")),
-    ("icons/agents/pi.svg", include_bytes!("../assets/icons/agents/pi.svg")),
-    ("icons/agents/github.svg", include_bytes!("../assets/icons/agents/github.svg")),
-    ("icons/sparkles.svg", include_bytes!("../assets/icons/sparkles.svg")),
-    ("icons/view-icons.svg", include_bytes!("../assets/icons/view-icons.svg")),
-    ("icons/view-list.svg", include_bytes!("../assets/icons/view-list.svg")),
-    ("icons/view-columns.svg", include_bytes!("../assets/icons/view-columns.svg")),
-    ("icons/devices.svg", include_bytes!("../assets/icons/devices.svg")),
-    ("icons/house.svg", include_bytes!("../assets/icons/house.svg")),
-    ("icons/cloud.svg", include_bytes!("../assets/icons/cloud.svg")),
-    ("icons/unlink.svg", include_bytes!("../assets/icons/unlink.svg")),
-    ("icons/typography.svg", include_bytes!("../assets/icons/typography.svg")),
-    ("icons/device-desktop.svg", include_bytes!("../assets/icons/device-desktop.svg")),
-    ("icons/device-desktop-share.svg", include_bytes!("../assets/icons/device-desktop-share.svg")),
-    ("icons/home/scroll-sky.svg", include_bytes!("../assets/icons/home/scroll-sky.svg")),
-    ("icons/home/scroll-far.svg", include_bytes!("../assets/icons/home/scroll-far.svg")),
-    ("icons/home/scroll-mid.svg", include_bytes!("../assets/icons/home/scroll-mid.svg")),
-    ("icons/home/scroll-water.svg", include_bytes!("../assets/icons/home/scroll-water.svg")),
-    ("icons/flags/us.svg", include_bytes!("../assets/icons/flags/us.svg")),
-    ("icons/flags/gb.svg", include_bytes!("../assets/icons/flags/gb.svg")),
-    ("icons/flags/es.svg", include_bytes!("../assets/icons/flags/es.svg")),
-    ("icons/flags/fr.svg", include_bytes!("../assets/icons/flags/fr.svg")),
-    ("icons/flags/de.svg", include_bytes!("../assets/icons/flags/de.svg")),
-    ("icons/flags/cn.svg", include_bytes!("../assets/icons/flags/cn.svg")),
-    ("icons/flags/hk.svg", include_bytes!("../assets/icons/flags/hk.svg")),
-    ("icons/flags/jp.svg", include_bytes!("../assets/icons/flags/jp.svg")),
-    ("icons/flags/kr.svg", include_bytes!("../assets/icons/flags/kr.svg")),
-    ("icons/refresh.svg", include_bytes!("../assets/icons/refresh.svg")),
-    // The editor's find: whole word and replace all drawn in Tabler's
-    // manner, which has neither; regex is Tabler's.
-    ("icons/whole-word.svg", include_bytes!("../assets/icons/whole-word.svg")),
-    ("icons/regex.svg", include_bytes!("../assets/icons/regex.svg")),
-    ("icons/replace-all.svg", include_bytes!("../assets/icons/replace-all.svg")),
-    // Text Size's reset of one place to Medium's size.
-    ("icons/rotate.svg", include_bytes!("../assets/icons/rotate.svg")),
-    // A file's kind on its tile (`pictures::kind`).
-    ("icons/kinds/file-type-pdf.svg", include_bytes!("../assets/icons/kinds/file-type-pdf.svg")),
-    ("icons/kinds/file-word.svg", include_bytes!("../assets/icons/kinds/file-word.svg")),
-    ("icons/kinds/file-spreadsheet.svg", include_bytes!("../assets/icons/kinds/file-spreadsheet.svg")),
-    ("icons/kinds/presentation.svg", include_bytes!("../assets/icons/kinds/presentation.svg")),
-    ("icons/kinds/file-text.svg", include_bytes!("../assets/icons/kinds/file-text.svg")),
-    ("icons/kinds/markdown.svg", include_bytes!("../assets/icons/kinds/markdown.svg")),
-    ("icons/kinds/file-code.svg", include_bytes!("../assets/icons/kinds/file-code.svg")),
-    ("icons/kinds/file-database.svg", include_bytes!("../assets/icons/kinds/file-database.svg")),
-    ("icons/kinds/file-zip.svg", include_bytes!("../assets/icons/kinds/file-zip.svg")),
-    ("icons/kinds/file-music.svg", include_bytes!("../assets/icons/kinds/file-music.svg")),
-    ("icons/kinds/movie.svg", include_bytes!("../assets/icons/kinds/movie.svg")),
-    ("icons/kinds/photo.svg", include_bytes!("../assets/icons/kinds/photo.svg")),
-    ("icons/kinds/file.svg", include_bytes!("../assets/icons/kinds/file.svg")),
-    ("icons/scroll.svg", include_bytes!("../assets/icons/scroll.svg")),
-    ("icons/archive.svg", include_bytes!("../assets/icons/archive.svg")),
-    ("icons/bubble-tail.svg", include_bytes!("../assets/icons/bubble-tail.svg")),
-    ("icons/git-diff.svg", include_bytes!("../assets/icons/git-diff.svg")),
-    ("icons/keyboard.svg", include_bytes!("../assets/icons/keyboard.svg")),
-    ("icons/pencil-simple.svg", include_bytes!("../assets/icons/pencil-simple.svg")),
-    ("icons/trash.svg", include_bytes!("../assets/icons/trash.svg")),
-    ("icons/file-plus.svg", include_bytes!("../assets/icons/file-plus.svg")),
-    ("icons/folder-plus.svg", include_bytes!("../assets/icons/folder-plus.svg")),
-    ("icons/align-left.svg", include_bytes!("../assets/icons/align-left.svg")),
-    ("icons/align-center.svg", include_bytes!("../assets/icons/align-center.svg")),
-    ("icons/align-right.svg", include_bytes!("../assets/icons/align-right.svg")),
-    ("icons/align-justified.svg", include_bytes!("../assets/icons/align-justified.svg")),
-    ("icons/list-numbers.svg", include_bytes!("../assets/icons/list-numbers.svg")),
-    ("icons/indent-increase.svg", include_bytes!("../assets/icons/indent-increase.svg")),
-    ("icons/indent-decrease.svg", include_bytes!("../assets/icons/indent-decrease.svg")),
-    ("icons/select-all.svg", include_bytes!("../assets/icons/select-all.svg")),
-    ("icons/copy-minus.svg", include_bytes!("../assets/icons/copy-minus.svg")),
-    ("icons/copy-plus.svg", include_bytes!("../assets/icons/copy-plus.svg")),
-    ("icons/eraser.svg", include_bytes!("../assets/icons/eraser.svg")),
-    ("icons/scissors.svg", include_bytes!("../assets/icons/scissors.svg")),
-    ("icons/clipboard.svg", include_bytes!("../assets/icons/clipboard.svg")),
-    ("icons/at.svg", include_bytes!("../assets/icons/at.svg")),
-    ("icons/hash.svg", include_bytes!("../assets/icons/hash.svg")),
-    ("icons/terminal.svg", include_bytes!("../assets/icons/terminal.svg")),
-    ("icons/image.svg", include_bytes!("../assets/icons/image.svg")),
-    ("icons/git-branch.svg", include_bytes!("../assets/icons/git-branch.svg")),
-    ("icons/tree-view.svg", include_bytes!("../assets/icons/tree-view.svg")),
-    ("icons/list-bullets.svg", include_bytes!("../assets/icons/list-bullets.svg")),
-    ("icons/a-large-small.svg", include_bytes!("../assets/icons/a-large-small.svg")),
-    ("icons/arrow-down.svg", include_bytes!("../assets/icons/arrow-down.svg")),
-    ("icons/arrow-left.svg", include_bytes!("../assets/icons/arrow-left.svg")),
-    ("icons/arrow-right.svg", include_bytes!("../assets/icons/arrow-right.svg")),
-    ("icons/arrow-up.svg", include_bytes!("../assets/icons/arrow-up.svg")),
-    ("icons/key-command.svg", include_bytes!("../assets/icons/key-command.svg")),
-    ("icons/key-tab.svg", include_bytes!("../assets/icons/key-tab.svg")),
-    ("icons/key-return.svg", include_bytes!("../assets/icons/key-return.svg")),
-    ("icons/key-shift.svg", include_bytes!("../assets/icons/key-shift.svg")),
-    ("icons/key-option.svg", include_bytes!("../assets/icons/key-option.svg")),
-    ("icons/asterisk.svg", include_bytes!("../assets/icons/asterisk.svg")),
-    ("icons/required.svg", include_bytes!("../assets/icons/required.svg")),
-    ("icons/battery-charging.svg", include_bytes!("../assets/icons/battery-charging.svg")),
-    ("icons/battery-full.svg", include_bytes!("../assets/icons/battery-full.svg")),
-    ("icons/battery-low.svg", include_bytes!("../assets/icons/battery-low.svg")),
-    ("icons/battery-medium.svg", include_bytes!("../assets/icons/battery-medium.svg")),
-    ("icons/battery-warning.svg", include_bytes!("../assets/icons/battery-warning.svg")),
-    ("icons/battery.svg", include_bytes!("../assets/icons/battery.svg")),
-    ("icons/bell.svg", include_bytes!("../assets/icons/bell.svg")),
-    ("icons/book-open.svg", include_bytes!("../assets/icons/book-open.svg")),
-    ("icons/bot.svg", include_bytes!("../assets/icons/bot.svg")),
-    ("icons/box.svg", include_bytes!("../assets/icons/box.svg")),
-    ("icons/building-2.svg", include_bytes!("../assets/icons/building-2.svg")),
-    ("icons/calendar.svg", include_bytes!("../assets/icons/calendar.svg")),
-    ("icons/case-sensitive.svg", include_bytes!("../assets/icons/case-sensitive.svg")),
-    ("icons/chart-pie.svg", include_bytes!("../assets/icons/chart-pie.svg")),
-    ("icons/check.svg", include_bytes!("../assets/icons/check.svg")),
-    ("icons/chevron-down.svg", include_bytes!("../assets/icons/chevron-down.svg")),
-    ("icons/chevron-left.svg", include_bytes!("../assets/icons/chevron-left.svg")),
-    ("icons/chevron-right.svg", include_bytes!("../assets/icons/chevron-right.svg")),
-    ("icons/chevron-up.svg", include_bytes!("../assets/icons/chevron-up.svg")),
-    ("icons/chevrons-up-down.svg", include_bytes!("../assets/icons/chevrons-up-down.svg")),
-    ("icons/fold.svg", include_bytes!("../assets/icons/fold.svg")),
-    ("icons/unfold.svg", include_bytes!("../assets/icons/unfold.svg")),
-    ("icons/circle-check.svg", include_bytes!("../assets/icons/circle-check.svg")),
-    ("icons/circle-user.svg", include_bytes!("../assets/icons/circle-user.svg")),
-    ("icons/circle-x.svg", include_bytes!("../assets/icons/circle-x.svg")),
-    ("icons/claude.svg", include_bytes!("../assets/icons/claude.svg")),
-    ("icons/close.svg", include_bytes!("../assets/icons/close.svg")),
-    ("icons/copy.svg", include_bytes!("../assets/icons/copy.svg")),
-    ("icons/history.svg", include_bytes!("../assets/icons/history.svg")),
-    ("icons/device-floppy.svg", include_bytes!("../assets/icons/device-floppy.svg")),
-    ("icons/cpu.svg", include_bytes!("../assets/icons/cpu.svg")),
-    ("icons/dash.svg", include_bytes!("../assets/icons/dash.svg")),
-    ("icons/delete.svg", include_bytes!("../assets/icons/delete.svg")),
-    ("icons/ellipsis-vertical.svg", include_bytes!("../assets/icons/ellipsis-vertical.svg")),
-    ("icons/ellipsis.svg", include_bytes!("../assets/icons/ellipsis.svg")),
-    ("icons/external-link.svg", include_bytes!("../assets/icons/external-link.svg")),
-    ("icons/log-in.svg", include_bytes!("../assets/icons/log-in.svg")),
-    ("icons/eye-off.svg", include_bytes!("../assets/icons/eye-off.svg")),
-    ("icons/eye.svg", include_bytes!("../assets/icons/eye.svg")),
-    ("icons/file-archive.svg", include_bytes!("../assets/icons/file-archive.svg")),
-    ("icons/file-audio.svg", include_bytes!("../assets/icons/file-audio.svg")),
-    ("icons/file-code.svg", include_bytes!("../assets/icons/file-code.svg")),
-    ("icons/lang/bash.svg", include_bytes!("../assets/icons/lang/bash.svg")),
-    ("icons/lang/c.svg", include_bytes!("../assets/icons/lang/c.svg")),
-    ("icons/lang/code.svg", include_bytes!("../assets/icons/lang/code.svg")),
-    ("icons/lang/cpp.svg", include_bytes!("../assets/icons/lang/cpp.svg")),
-    ("icons/lang/css.svg", include_bytes!("../assets/icons/lang/css.svg")),
-    ("icons/lang/go.svg", include_bytes!("../assets/icons/lang/go.svg")),
-    ("icons/lang/graphviz.svg", include_bytes!("../assets/icons/lang/graphviz.svg")),
-    ("icons/lang/html.svg", include_bytes!("../assets/icons/lang/html.svg")),
-    ("icons/lang/java.svg", include_bytes!("../assets/icons/lang/java.svg")),
-    ("icons/lang/javascript.svg", include_bytes!("../assets/icons/lang/javascript.svg")),
-    ("icons/lang/julia.svg", include_bytes!("../assets/icons/lang/julia.svg")),
-    ("icons/lang/latex.svg", include_bytes!("../assets/icons/lang/latex.svg")),
-    ("icons/lang/markdown.svg", include_bytes!("../assets/icons/lang/markdown.svg")),
-    ("icons/lang/mermaid.svg", include_bytes!("../assets/icons/lang/mermaid.svg")),
-    ("icons/lang/python.svg", include_bytes!("../assets/icons/lang/python.svg")),
-    ("icons/lang/quarto.svg", include_bytes!("../assets/icons/lang/quarto.svg")),
-    ("icons/callout/caution.svg", include_bytes!("../assets/icons/callout/caution.svg")),
-    ("icons/callout/important.svg", include_bytes!("../assets/icons/callout/important.svg")),
-    ("icons/callout/note.svg", include_bytes!("../assets/icons/callout/note.svg")),
-    ("icons/callout/tip.svg", include_bytes!("../assets/icons/callout/tip.svg")),
-    ("icons/callout/warning.svg", include_bytes!("../assets/icons/callout/warning.svg")),
-    ("icons/lang/r.svg", include_bytes!("../assets/icons/lang/r.svg")),
-    ("icons/lang/rust.svg", include_bytes!("../assets/icons/lang/rust.svg")),
-    ("icons/lang/sql.svg", include_bytes!("../assets/icons/lang/sql.svg")),
-    ("icons/lang/stata.svg", include_bytes!("../assets/icons/lang/stata.svg")),
-    ("icons/lang/swift.svg", include_bytes!("../assets/icons/lang/swift.svg")),
-    ("icons/lang/typst.svg", include_bytes!("../assets/icons/lang/typst.svg")),
-    ("icons/link.svg", include_bytes!("../assets/icons/link.svg")),
-    ("icons/symlink.svg", include_bytes!("../assets/icons/symlink.svg")),
-    ("icons/markdown.svg", include_bytes!("../assets/icons/markdown.svg")),
-    ("icons/file-image.svg", include_bytes!("../assets/icons/file-image.svg")),
-    ("icons/file-table.svg", include_bytes!("../assets/icons/file-table.svg")),
-    ("icons/file-text.svg", include_bytes!("../assets/icons/file-text.svg")),
-    ("icons/file-video.svg", include_bytes!("../assets/icons/file-video.svg")),
-    ("icons/file.svg", include_bytes!("../assets/icons/file.svg")),
-    ("icons/folder-closed.svg", include_bytes!("../assets/icons/folder-closed.svg")),
-    ("icons/folder-open.svg", include_bytes!("../assets/icons/folder-open.svg")),
-    ("icons/folder.svg", include_bytes!("../assets/icons/folder.svg")),
-    ("icons/folder-off.svg", include_bytes!("../assets/icons/folder-off.svg")),
-    ("icons/frame.svg", include_bytes!("../assets/icons/frame.svg")),
-    ("icons/gallery-vertical-end.svg", include_bytes!("../assets/icons/gallery-vertical-end.svg")),
-    ("icons/gauge.svg", include_bytes!("../assets/icons/gauge.svg")),
-    ("icons/github.svg", include_bytes!("../assets/icons/github.svg")),
-    ("icons/globe.svg", include_bytes!("../assets/icons/globe.svg")),
-    ("icons/app-window.svg", include_bytes!("../assets/icons/app-window.svg")),
-    ("icons/hard-drive.svg", include_bytes!("../assets/icons/hard-drive.svg")),
-    ("icons/heart-off.svg", include_bytes!("../assets/icons/heart-off.svg")),
-    ("icons/heart.svg", include_bytes!("../assets/icons/heart.svg")),
-    ("icons/inbox.svg", include_bytes!("../assets/icons/inbox.svg")),
-    ("icons/info.svg", include_bytes!("../assets/icons/info.svg")),
-    ("icons/layout-dashboard.svg", include_bytes!("../assets/icons/layout-dashboard.svg")),
-    ("icons/loader-circle.svg", include_bytes!("../assets/icons/loader-circle.svg")),
-    ("icons/loader.svg", include_bytes!("../assets/icons/loader.svg")),
-    ("icons/map.svg", include_bytes!("../assets/icons/map.svg")),
-    ("icons/mark.svg", include_bytes!("../assets/icons/mark.svg")),
-    ("icons/download.svg", include_bytes!("../assets/icons/download.svg")),
-    ("icons/maximize.svg", include_bytes!("../assets/icons/maximize.svg")),
-    ("icons/memory-stick.svg", include_bytes!("../assets/icons/memory-stick.svg")),
-    ("icons/menu.svg", include_bytes!("../assets/icons/menu.svg")),
-    ("icons/minimize.svg", include_bytes!("../assets/icons/minimize.svg")),
-    ("icons/minus.svg", include_bytes!("../assets/icons/minus.svg")),
-    ("icons/moon.svg", include_bytes!("../assets/icons/moon.svg")),
-    ("icons/network.svg", include_bytes!("../assets/icons/network.svg")),
-    ("icons/palette.svg", include_bytes!("../assets/icons/palette.svg")),
-    ("icons/panel-left-close.svg", include_bytes!("../assets/icons/panel-left-close.svg")),
-    ("icons/panel-left-open.svg", include_bytes!("../assets/icons/panel-left-open.svg")),
-    ("icons/panel-left.svg", include_bytes!("../assets/icons/panel-left.svg")),
-    ("icons/pause.svg", include_bytes!("../assets/icons/pause.svg")),
-    ("icons/play.svg", include_bytes!("../assets/icons/play.svg")),
-    ("icons/plus.svg", include_bytes!("../assets/icons/plus.svg")),
-    ("icons/redo-2.svg", include_bytes!("../assets/icons/redo-2.svg")),
-    ("icons/redo.svg", include_bytes!("../assets/icons/redo.svg")),
-    ("icons/replace.svg", include_bytes!("../assets/icons/replace.svg")),
-    ("icons/search.svg", include_bytes!("../assets/icons/search.svg")),
-    ("icons/settings-2.svg", include_bytes!("../assets/icons/settings-2.svg")),
-    ("icons/settings.svg", include_bytes!("../assets/icons/settings.svg")),
-    ("icons/shield.svg", include_bytes!("../assets/icons/shield.svg")),
-    ("icons/sort-ascending.svg", include_bytes!("../assets/icons/sort-ascending.svg")),
-    ("icons/sort-descending.svg", include_bytes!("../assets/icons/sort-descending.svg")),
-    ("icons/square-terminal.svg", include_bytes!("../assets/icons/square-terminal.svg")),
-    ("icons/messages.svg", include_bytes!("../assets/icons/messages.svg")),
-    ("icons/star-fill.svg", include_bytes!("../assets/icons/star-fill.svg")),
-    ("icons/star.svg", include_bytes!("../assets/icons/star.svg")),
-    ("icons/pin.svg", include_bytes!("../assets/icons/pin.svg")),
-    ("icons/hourglass.svg", include_bytes!("../assets/icons/hourglass.svg")),
-    ("icons/os/mac.svg", include_bytes!("../assets/icons/os/mac.svg")),
-    ("icons/os/linux.svg", include_bytes!("../assets/icons/os/linux.svg")),
-    ("icons/os/windows.svg", include_bytes!("../assets/icons/os/windows.svg")),
-    ("icons/ways/download.svg", include_bytes!("../assets/icons/ways/download.svg")),
-    ("icons/ways/homebrew.svg", include_bytes!("../assets/icons/ways/homebrew.svg")),
-    ("icons/ways/npm.svg", include_bytes!("../assets/icons/ways/npm.svg")),
-    ("icons/pin-filled.svg", include_bytes!("../assets/icons/pin-filled.svg")),
-    ("icons/pinned-off.svg", include_bytes!("../assets/icons/pinned-off.svg")),
-    ("icons/sun.svg", include_bytes!("../assets/icons/sun.svg")),
-    ("icons/thumbs-down.svg", include_bytes!("../assets/icons/thumbs-down.svg")),
-    ("icons/thumbs-up.svg", include_bytes!("../assets/icons/thumbs-up.svg")),
-    ("icons/triangle-alert.svg", include_bytes!("../assets/icons/triangle-alert.svg")),
-    ("icons/key.svg", include_bytes!("../assets/icons/key.svg")),
-    ("icons/undo-2.svg", include_bytes!("../assets/icons/undo-2.svg")),
-    ("icons/undo.svg", include_bytes!("../assets/icons/undo.svg")),
-    ("icons/user.svg", include_bytes!("../assets/icons/user.svg")),
-];
-
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, bytes)) = OWN.iter().find(|(p, _)| *p == path) {
-            return Ok(Some(Cow::Borrowed(bytes)));
-        }
-        if path.starts_with(crate::file_icons::PREFIX) {
-            return Ok(crate::file_icons::load(path));
+        // The app's own icon by the size nearest its use: the 128 stretched
+        // drew a hairline at the picture's right and foot.
+        let path = match path {
+            "icon/app.png" => "icon/icon-128.png",
+            "icon/app-large.png" => "icon/icon-512.png",
+            path => path,
+        };
+        if let Some(own) = Own::get(path).map(|f| f.data).or_else(|| file_view::load(path)).or_else(|| icons::load(path)) {
+            return Ok(Some(own));
         }
         gpui_component_assets::Assets.load(path)
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
         let mut v = gpui_component_assets::Assets.list(path)?;
-        v.extend(OWN.iter().filter(|(p, _)| p.starts_with(path)).map(|(p, _)| SharedString::from(*p)));
+        v.extend(icons::list(path));
+        v.extend(Own::iter().filter(|p| p.starts_with(path)).map(|p| SharedString::from(p.into_owned())));
         Ok(v)
+    }
+}
+
+/// What a file of this name wears, in a list, a row or a tab.
+pub fn file_icon(name: &str, dark: bool, side: Pixels) -> Img {
+    icons::icon(icons::files::path(name, dark), side)
+}
+
+/// What a folder of this name wears, open or shut.
+pub fn folder_icon(name: &str, open: bool, dark: bool, side: Pixels) -> Img {
+    icons::icon(icons::files::folder(name, open, dark), side)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SRC: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/src");
+
+    /// Every icon the window names by path is carried: one that is not
+    /// draws nothing, and nothing says so.
+    #[test]
+    fn every_named_icon_is_carried() {
+        let missing = icons::missing(SRC, |path| Assets.load(path).ok().flatten().is_some());
+        assert!(missing.is_empty(), "carried by nothing: {missing:?}");
+    }
+
+    /// A button's icon moves under the pointer and a segment's as it is
+    /// chosen: all of them, or the one that does not reads as broken. A mark
+    /// that is somebody's stands as it is.
+    #[test]
+    fn no_icon_stands_still_among_the_moving() {
+        let somebodys = |icon: &String| ["icons/agents/", "icons/ways/", "icons/os/", "icons/claude"].iter().any(|own| icon.starts_with(own));
+        let still: Vec<_> = icons::moving::unmoved(SRC, &["choice_pill", "small_pill", "tray_pill", "lively"], &["toggle_button"]).into_iter().filter(|i| !somebodys(i)).collect();
+        assert!(still.is_empty(), "nothing to play: {still:?}; name them in the icons' draw/motion.txt, and a switch's in on.txt too");
+    }
+
+    /// A segment's icon is filled in and moves as it is chosen.
+    #[test]
+    fn a_segments_icon_turns() {
+        let choices = [("appearance", "light"), ("appearance", "dark"), ("appearance", "system"), ("harness-way", "terminal")];
+        let still: Vec<_> = choices.iter().filter_map(|(control, key)| crate::agents_page::choice_icon(control, key)).filter(|icon| !icons::moving::turns(icon)).collect();
+        assert!(still.is_empty(), "nothing to turn: {still:?}");
+    }
+
+    /// One thing has one icon, in every menu and every row. The names listed
+    /// say two things.
+    #[test]
+    fn a_name_has_one_icon() {
+        // Choose, an answer or a picture; Open, a project or a file in its own
+        // app; Show, what is further down or what a note says.
+        const SAID_OF_TWO: &[&str] = &["choose", "open", "show"];
+        let apart: Vec<_> = icons::told_apart(SRC).into_iter().filter(|(name, _)| !SAID_OF_TWO.contains(&name.as_str())).collect();
+        assert!(apart.is_empty(), "{apart:#?}");
+    }
+
+    /// What the toolkit draws by itself is of the studio's set too.
+    #[test]
+    fn the_toolkits_icons_are_the_studios() {
+        let theirs: Vec<_> = gpui_component_assets::Assets.list("icons/").unwrap().into_iter().filter(|p| p.ends_with(".svg") && icons::load(p).is_none()).collect();
+        assert!(theirs.is_empty(), "the toolkit's own: {theirs:?}");
+    }
+
+    #[test]
+    fn the_app_icon_is_carried() {
+        for icon in ["icon/app.png", "icon/app-large.png"] {
+            assert!(Assets.load(icon).unwrap().is_some(), "{icon}");
+        }
     }
 }

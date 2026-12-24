@@ -34,7 +34,7 @@ pub(crate) fn word_range_from_chars(
     following: impl Iterator<Item = char>,
 ) -> Range<usize> {
     // The word it is a letter of, as every other place finds it
-    // (`words.rs`). (Emaki addition.)
+    // (`words.rs`). (Studio addition.)
     if !character.is_whitespace() {
         let mut line: Vec<char> = previous.take(128).take_while(|c| *c != '\n').collect();
         line.reverse();

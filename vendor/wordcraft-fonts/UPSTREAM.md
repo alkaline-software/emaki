@@ -1,0 +1,18 @@
+# wordcraft-fonts
+
+The crate that finds, reads and shapes with fonts, copied from WordCraft (https://github.com/storytold/wordcraft, `crates/fonts`, MIT or Apache-2.0) at `325e5a6157930d076816f41425d89fa37022cdf3`. The root `Cargo.toml` `[patch]`es that repository with this copy.
+
+## Changes
+
+Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
+
+1. **A font's file is mapped** (`open_file` in `fontdb.rs`), and the system pages in what is asked of it: read whole, each Chinese face held ten to seventy megabytes for the life of the app, and a deck held over eight hundred. It is the crate's one use of `unsafe`.
+2. **Bytes are shared** (`FontData`, `FontFace::shared`, `FontDb::add_shared`): the same file serves this engine, the other one and the window, with no copy between them.
+3. **The fonts it ships** are in `fonts/` here, where upstream keeps them in its workspace's `assets/fonts/`.
+4. **A line's height as Windows measures it** (`FontFace::windows_metrics`), which the workbook's rows go by there.
+5. **A glyph that is a picture** (`FontDb::glyph_picture`), an emoji's, and where it stands on the line. The renderer fills outlines alone, so file-view puts these on the page itself (`word/emoji.rs`).
+6. `Cargo.toml` writes out what upstream's takes from its workspace.
+
+## Taking a newer one
+
+Copy the new crate's `src/`, `build.rs` and `Cargo.toml` over this and put the changes back (`grep -rn "Studio" .` finds each), with the new revision here and in the root's `Cargo.toml`. Then `cargo test --lib` in this folder.

@@ -1,0 +1,73 @@
+# The deck
+
+A PowerPoint file in its pane: the slides at the left in the panel every pane has (`panel.rs`), small or by their titles, the one chosen in the middle, its notes under it, the pages of tools over it (`ribbon.rs`), and the show. `.pptx`, `.pptm`, `.ppsx`, `.ppsm`, `.potx` and `.potm` open in it, and it writes each back as what it is. `.ppt`, `.pps` and `.pot`, PowerPoint's until 2007, are read and saved as `.pptx`.
+
+## What does what
+
+DeckCraft (`deckcraft-engine` and the crates under it) holds the deck, the selection and the history, takes the pointer, lays words out and draws slides. Every change is one of its commands by its id (`DeckPane::run`). Ours is the rest:
+
+| File | What it is |
+|---|---|
+| `deck.rs` | the pane: reading, saving, typing, the clipboard, the keys, the find, the notes |
+| `deck/old.rs`, `deck/old/` | a `.ppt` read as the `.pptx` it would be: its records, words and their styles, and shapes |
+| `deck/stage.rs` | the slide in the middle: what is drawn over it, the pointer, the input method |
+| `deck/slides.rs` | the slides at the left |
+| `deck/tools.rs` | the pages of tools (Home, Insert, Design, Motion, Slide Show, Review, View, and one for a shape, a picture, a table or a chart that is chosen), what each tool runs and what it asks |
+| `deck/more.rs` | the tools in the rows under the first, the Review and View pages, and the galleries: bullets, numbers, themes, gradients, a shape's styles |
+| `deck/strip.rs` | what the tools say of the selection (`Look`), the cards they drop, and the slide and zoom at the first row's right end |
+| `deck/cells.rs` | cells of a table chosen together, Tab among cells, and rows and columns put in and taken out round joined ones |
+| `deck/draw.rs` | slides as pictures, off the main thread |
+| `deck/place.rs` | where words stand, in a cell and in a group too; the find's places |
+| `deck/faces.rs` | faces for Chinese, Japanese and Korean letters |
+| `deck/keep.rs`, `deck/xml.rs` | the file: a save changes in it only what was changed |
+| `deck/chart.rs` | a chart changed in the part its file has, and the workbook its numbers are in |
+| `deck/show.rs` | the show and the speaker's window |
+| `office_ui.rs` | the parts every Office strip shares; it knows no deck |
+
+## The keys
+
+In a table: a drag from a cell to another, or ⇧ and a press, chooses the cells between; ⌫ empties them, Tab goes to the next cell and past the last makes a row. On the slide: arrows move what is chosen by 6 points and with ⌥ by 1, Tab goes to the next shape, ↩ or typing writes in it, Escape goes out of the words and then out of the shape. ⌘D copies it beside itself, ⌘] and ⌘[ bring it forward and send it back, with ⌥ all the way, ⌥⌘G groups and ⌥⇧⌘G takes a group apart. Among the slides: arrows, ⇧ and ⌘ to choose several, ⌘↑ and ⌘↓ to move them, ↩ for a new one, ⌘D, ⌫. The show: F5 from the first slide, ⇧F5 or ⌥⌘P from this one, ⌥F5 the speaker's window alone on one screen; in it → ↓ Space N ↩ PgDn and a click go on, ← ↑ P ⌫ PgUp and a right click go back, Home, End, a number and ↩, B or `.` black, W or `,` white, Escape ends it.
+
+## Rules
+
+- **The engine's own file is never saved over one there.** It writes a package from what it knows, and macros, SmartArt, a chart's workbook, threaded comments and every extension would be gone. `keep.rs` has the engine write a changed slide twice, as it was and as it is, and puts the difference into the slide's own XML. Parts nobody changed are copied byte for byte. Only a new deck, and one whose slides could not be told apart in its file, are written by the engine, the second under another name alone.
+- **A design goes into the masters' own parts** (`Work::masters` in `keep.rs`): of the theme, the master and its layouts, only what the change made different is written. A deck whose masters or layouts are not the ones it was opened with is refused.
+- **The work of every tool is in the file.** The engine draws things it does not write (a picture's saturation), so there is no tool for them. A new tool gets a line in `what_the_tools_do_is_saved_and_read_again` (`keep.rs`); `every_command_named_is_one_of_the_engines` finds an id misspelled.
+- **What a save made is read back before it is written** (`same_words`): a slide that did not come through is written whole by the engine, and if that does not either, nothing is written.
+- **The masters in the window have faces the file does not.** `faces::dress` names a family for each script in the theme as it is held, so bold Chinese is bold. Where Office is installed that is Microsoft YaHei, as in PowerPoint, and its Light beside a Light. A theme's own East Asian face is left empty, for the engine to tell that nothing was named. A new deck is written with `DeckPane::masters`, the ones it had before.
+- **A text made to fit is saved at the size it is drawn in** (`fitted` in `keep.rs`). PowerPoint draws it at the size the file says and fits it again only when it is edited there. A shape nobody changed keeps what the file says.
+- **A copy of a slide remembers its slide** (`Born`), so its chart and its extensions are copied in the file too. A slide taken out, saved, and brought back by undo has only what the engine knows of it.
+- **A chart is changed in its own part** (`chart.rs`): the engine's commands drop its XML (`Chart::raw`), and with it the sizes of its letters and its workbook. `tended` in `deck.rs` puts what was done into that XML, and `Writer::charts` into the file's part, its places in the workbook and the workbook's cells. A new chart is given a workbook, or PowerPoint has no data to edit.
+- **What stands alone in an element is changed for another** (`ONE_OF` and `slide_parts` in `keep.rs`): a file says the window's black where the engine says its number, and a transition by itself where the engine wraps it. Both left in, PowerPoint repairs the file. `twice` in its tests looks for it after every tool.
+- **A save is Ok when it is written, or will be by the one running** (`write` in `deck.rs`): a save asked for while one is written follows it, and Save As and a closing window wait for it. A Save As that answered before it wrote closed the tab.
+- **A copy is mended after the engine makes it** (`tended`, `tie_new`, `in_place`): copied in the order the deck has whatever order it was chosen in, a slide's background and its layout's kind with it, and its lines and animations on its own shapes.
+- **A joined cell covers others, and nothing is written in those** (`cells.rs`): Tab goes past them, and a row or a column goes in or out through `Lines`, which joins the cell again. The engine's own commands break it.
+- **What a card of fields is filled with reads back as it was** (`quoted`, `row_of` and `named` in `tools.rs`): a number is written whole and a name with a comma in quotes, and Done with nothing touched does nothing.
+- **A picture is known by its `Arc<Slide>`.** The engine makes a new one of the slide an edit touches and leaves the rest. Anything that clones every slide draws every slide again.
+- **Escape and Tab are bound, in the deck's own contexts.** The window binds both, and a key that is bound reaches no `on_key_down`.
+- **A press is let go in `on_mouse_up`, never only in a listener a drag's frame puts up.** A quick click is over before there is a frame with the press in it.
+- **The engine's pointer knows a slide's own shapes.** Words in a table's cell and in a group go through `own_words` and `into_words`, whose place is worked out in `place.rs`.
+- **Letters typed one after another are one step of undo**: `put_words` takes off the step the engine made. What is changed by several commands goes through `one_step`.
+- **The caret is as tall as its letters** (`place::caret`), and the selection as tall as the line.
+- **Spelling is checked on the slide showing** (`deck/proof.rs`), paragraph by paragraph, less the words in a monospaced face. A picture of a slide elsewhere has no marks.
+- **Formatting chosen with the caret between words waits** (`pending`) for the next words typed; the engine has no such thing.
+- **An input method's letters are in the deck until they are decided on**, and the deck, the selection and the history from before them are put back first (`take_back_composing`).
+- **`<NAME>_SHOW_WINDOW=1` for a script that begins a show**, or it covers the person's screen. `drag=x,y,x,y` drags (a fifth word, `hold`, keeps the button down), `compose=` gives an input method's letters, `saveas=` saves with no panel. ⌘C in a probe writes over the person's clipboard.
+- **Files of other programs are tested where they are**: `FILE_VIEW_DECKS=<path>:<path> cargo test -p file-view decks_of_other -- --nocapture` changes a word in every slide of each and prints the parts that differ. `FILE_VIEW_DECK=<path> cargo test -p file-view a_deck_to_look_at` writes a deck with a shape, a picture, a table and a chart, to look at the tools' own pages.
+- **Comments are written as PowerPoint wrote them before its threads** (`said` in `keep.rs`): `ppt/comments/commentN.xml` and `ppt/commentAuthors.xml`. A deck that has the new kind is not given a second one: `Kept::takes_comments` is false and the tools for them are pale.
+
+## As PowerPoint has it
+
+Slides were compared with PowerPoint 16.118's own PDFs and window: every shape, table style, chart, SmartArt, quick style and layout the tools make. The rules are in `vendor/deckcraft-*/UPSTREAM.md` and marked where they are in the code. The ones met most:
+
+- A line is 1.2 times its largest letters, whatever the face. A text made to fit goes down fixed steps, letters first by 7.5 parts of 100 and lines by a tenth and then a fifth.
+- A table's style is a number, and a number PowerPoint does not know is a plain black grid. A side with no line has to say so.
+- A shape's words with no place said are at its top. A chart that says nothing of its look is black at 10 points. So what we make says all of it.
+- Two colors in a gradient lean to the light, three or more do not. A pattern is 8 points by 8. A blur is a third of what the file says.
+- Chinese in a run that names a Latin face alone is in the theme's face, or in the run's own if the theme names none and the face has Chinese in it. A space beside it is Latin.
+
+Apart still: the pictures on action buttons, the size of an arrow's head on a hairline, and a chart's marks in its legend and the step of a scatter's axis.
+
+## What it does not do
+
+Video and sound are shown as their pictures, and do not play in the show. A transition in perspective (Cube, Flip) is drawn flat. The slide master itself is not opened for editing.

@@ -14,7 +14,7 @@
 //! - Without a face, or where the face cannot set a formula, it is drawn
 //!   as Unicode in italics (`quarto::tex`).
 //!
-//! (Emaki addition.)
+//! (Studio addition.)
 
 use std::sync::Arc;
 

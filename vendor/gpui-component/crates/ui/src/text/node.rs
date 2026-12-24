@@ -7,10 +7,10 @@ use std::{
 
 use gpui::{
     AnyElement, App, DefiniteLength, Div, ElementId, FontStyle, FontWeight, Half, HighlightStyle,
-    Hsla, InteractiveElement as _, IntoElement, Length, ObjectFit, Overflow, ParentElement,
+    Hsla, InteractiveElement as _, IntoElement, Length, ObjectFit, Overflow, ParentElement, Pixels,
     ScrollHandle, SharedString, SharedUri, StatefulInteractiveElement, Styled, StyledImage as _,
     WhiteSpace, Window, div, img, linear_color_stop, linear_gradient,
-    prelude::FluentBuilder as _, px, relative, rems,
+    prelude::FluentBuilder as _, point, px, relative, rems,
 };
 use markdown::mdast;
 use ropey::Rope;
@@ -56,16 +56,18 @@ pub(crate) enum BlockNode {
         span: Option<Span>,
         /// Quarto's attributes after the words (`## Title {.class}`), as
         /// written, braces and all: words of the document's own, so they
-        /// select and copy with the rest. (Emaki addition.)
+        /// select and copy with the rest. (Studio addition.)
         attrs: Option<Paragraph>,
     },
     Blockquote {
+        /// A GitHub alert's kind. (Studio addition.)
+        alert: Option<Alert>,
         children: Vec<BlockNode>,
         span: Option<Span>,
     },
     /// A Quarto fenced div (`::: {.class}` … `:::`): what it holds, its
     /// attributes, and them as written, for the chip that shows them.
-    /// (Emaki addition.)
+    /// (Studio addition.)
     Div {
         attrs: DivAttrs,
         chip: Paragraph,
@@ -76,6 +78,8 @@ pub(crate) enum BlockNode {
         /// Only contains ListItem, others will be ignored
         children: Vec<BlockNode>,
         ordered: bool,
+        /// The number its first item has. (Studio addition.)
+        start: usize,
         span: Option<Span>,
     },
     ListItem {
@@ -83,6 +87,9 @@ pub(crate) enum BlockNode {
         spread: bool,
         /// Whether the list item is checked, if None, it's not a checkbox
         checked: Option<bool>,
+        /// The number it is written with, its dot or bracket too ("3)").
+        /// None where the source has none (HTML). (Studio addition.)
+        number: Option<SharedString>,
         span: Option<Span>,
     },
     CodeBlock(CodeBlock),
@@ -104,6 +111,45 @@ pub(crate) enum BlockNode {
         span: Option<Span>,
     },
     Unknown,
+}
+
+/// What a GitHub alert (`> [!NOTE]`) is. (Studio addition.)
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Alert {
+    Note,
+    Tip,
+    Important,
+    Warning,
+    Caution,
+}
+
+impl Alert {
+    pub(crate) fn of(line: &str) -> Option<Self> {
+        let kind = line.strip_prefix("[!")?.strip_suffix(']')?;
+        [Alert::Note, Alert::Tip, Alert::Important, Alert::Warning, Alert::Caution].into_iter().find(|a| a.name().eq_ignore_ascii_case(kind))
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Alert::Note => "NOTE",
+            Alert::Tip => "TIP",
+            Alert::Important => "IMPORTANT",
+            Alert::Warning => "WARNING",
+            Alert::Caution => "CAUTION",
+        }
+    }
+
+    /// Its color, as GitHub gives each kind.
+    fn color(self) -> Hsla {
+        gpui::rgb(match self {
+            Alert::Note => 0x2f7fe0,
+            Alert::Tip => 0x2da44e,
+            Alert::Important => 0x8957e5,
+            Alert::Warning => 0xbf8700,
+            Alert::Caution => 0xe5534b,
+        })
+        .into()
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -129,6 +175,19 @@ impl BlockNode {
     }
 
     /// Get the span of the node.
+    /// Whether it is made at every frame, in sight or not (`blocks.rs`): a picture comes in on its own and changes its height; a chunk's fold and a set of tabs are kept for as long as it is drawn. (Studio addition.)
+    pub(crate) fn is_lively(&self) -> bool {
+        match self {
+            BlockNode::Paragraph(p) => p.has_image(),
+            BlockNode::Heading { children, .. } => children.has_image(),
+            BlockNode::Root { children, .. } | BlockNode::Blockquote { children, .. } | BlockNode::List { children, .. } | BlockNode::ListItem { children, .. } => children.iter().any(Self::is_lively),
+            BlockNode::CodeBlock(code) => chunk_label(code.lang.as_deref()).is_some(),
+            BlockNode::Table(table) => table.children.iter().any(|row| row.children.iter().any(|cell| cell.children.has_image())),
+            BlockNode::Div { .. } | BlockNode::Custom(_) => true,
+            BlockNode::Break { .. } | BlockNode::HorizontalRule { .. } | BlockNode::Definition { .. } | BlockNode::Unknown => false,
+        }
+    }
+
     pub(crate) fn span(&self) -> Option<Span> {
         match self {
             BlockNode::Root { span, .. } => *span,
@@ -175,7 +234,7 @@ impl BlockNode {
             }
             BlockNode::Paragraph(paragraph) => {
                 let block_text = match kind {
-                    BlockTextKind::All => paragraph.text(),
+                    BlockTextKind::All => paragraph.copied(),
                     BlockTextKind::Selected => paragraph.selected_text(),
                     BlockTextKind::SelectedSource => paragraph.selected_source(),
                 };
@@ -188,7 +247,7 @@ impl BlockNode {
                 level, children, attrs, ..
             } => {
                 let of = |p: &Paragraph| match kind {
-                    BlockTextKind::All => p.text(),
+                    BlockTextKind::All => p.copied(),
                     BlockTextKind::Selected => p.selected_text(),
                     BlockTextKind::SelectedSource => p.selected_source(),
                 };
@@ -209,12 +268,12 @@ impl BlockNode {
                 }
             }
             BlockNode::List {
-                children, ordered, ..
+                children, ordered, start, ..
             } => {
                 if matches!(kind, BlockTextKind::SelectedSource) {
                     // Reconstruct the list source, indenting nested lists and
                     // restoring list markers and task-list checkboxes.
-                    text.push_str(&list_selected_source(children, *ordered, ""));
+                    text.push_str(&list_selected_source(children, *ordered, *start, ""));
                 } else {
                     text.push_str(&Self::children_text(children, kind));
                 }
@@ -225,7 +284,7 @@ impl BlockNode {
             BlockNode::Div { attrs, chip, children, .. } => {
                 let block_text = Self::children_text(children, kind);
                 let chip_text = match kind {
-                    BlockTextKind::All => chip.text(),
+                    BlockTextKind::All => chip.copied(),
                     BlockTextKind::Selected => chip.selected_text(),
                     BlockTextKind::SelectedSource => chip.selected_source(),
                 };
@@ -241,8 +300,11 @@ impl BlockNode {
                     text.push_str(&block_text);
                 }
             }
-            BlockNode::Blockquote { children, .. } => {
-                let block_text = Self::children_text(children, kind);
+            BlockNode::Blockquote { children, alert, .. } => {
+                let mut block_text = Self::children_text(children, kind);
+                if let (Some(alert), false, BlockTextKind::SelectedSource) = (alert, block_text.is_empty(), kind) {
+                    block_text = format!("[!{}]\n{block_text}", alert.name());
+                }
 
                 if !block_text.is_empty() {
                     if matches!(kind, BlockTextKind::SelectedSource) {
@@ -280,12 +342,12 @@ impl BlockNode {
                         let mut row_texts = vec![];
                         for cell in row.children.iter() {
                             row_texts.push(match kind {
-                                BlockTextKind::All => cell.children.text(),
+                                BlockTextKind::All => cell.children.copied(),
                                 // Source is handled above; only Selected reaches here.
                                 _ => cell.children.selected_text(),
                             });
                         }
-                        // Emaki: a selection's cells with a tab between
+                        // Studio: a selection's cells with a tab between
                         // them, as a spreadsheet copies its own, and a row
                         // with none of it left out: a row was its cells
                         // joined by spaces, so one word copied from a cell
@@ -429,7 +491,7 @@ pub struct LinkMark {
     pub identifier: Option<SharedString>,
     pub title: Option<SharedString>,
     /// The link as written in the markdown, for a menu's Copy Markdown.
-    /// (Emaki addition.)
+    /// (Studio addition.)
     pub raw: Option<SharedString>,
 }
 
@@ -446,7 +508,7 @@ pub struct TextMark {
     pub highlight: Option<Hsla>,
     pub link: Option<LinkMark>,
     /// Quarto's own syntax shown as a quiet chip in the mono face: an
-    /// attribute set, a shortcode not resolved. (Emaki addition.)
+    /// attribute set, a shortcode not resolved. (Studio addition.)
     pub attr: bool,
 }
 
@@ -522,7 +584,7 @@ impl From<Span> for ElementId {
     }
 }
 
-/// Where a figure stands: Quarto's `fig-align`. (Emaki addition.)
+/// Where a figure stands: Quarto's `fig-align`. (Studio addition.)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageAlign {
     Left,
@@ -531,7 +593,7 @@ pub enum ImageAlign {
 }
 
 /// The attributes of a Quarto fenced div, heading, picture or span, as
-/// Pandoc writes them: `{#id .class key="value"}`. (Emaki addition.)
+/// Pandoc writes them: `{#id .class key="value"}`. (Studio addition.)
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct DivAttrs {
     pub id: Option<SharedString>,
@@ -587,7 +649,7 @@ struct AttrChip {
     at: Option<std::time::Instant>,
 }
 
-/// Quarto's attributes as a quiet chip in the mono face (Emaki
+/// Quarto's attributes as a quiet chip in the mono face (Studio
 /// addition). What shows first is their short form on one line: the id
 /// and the classes, with "…" for the rest (`{.fig …}`). A click shows
 /// them whole, wrapped to the room, as an address bar shows the whole
@@ -689,10 +751,10 @@ pub struct ImageNode {
     pub width: Option<DefiniteLength>,
     pub height: Option<DefiniteLength>,
     /// Where a figure stands in its line, from Quarto's `fig-align`.
-    /// (Emaki addition.)
+    /// (Studio addition.)
     pub align: Option<ImageAlign>,
     /// The words under a figure: Quarto's, the alt text of a picture
-    /// standing alone. (Emaki addition.)
+    /// standing alone. (Studio addition.)
     pub caption: Option<SharedString>,
 }
 
@@ -703,6 +765,26 @@ impl ImageNode {
             .unwrap_or_else(|| self.alt.clone().unwrap_or_default())
             .to_string()
     }
+
+    /// What stands in its place where it cannot be drawn: its alt text, or
+    /// its file's name. (Studio addition.)
+    pub(crate) fn words(&self) -> SharedString {
+        if let Some(alt) = self.alt.as_ref().filter(|alt| !alt.trim().is_empty()) {
+            return alt.clone();
+        }
+        let url = self.url.as_ref();
+        if url.starts_with("data:") {
+            return SharedString::default();
+        }
+        let path = url.split(['?', '#']).next().unwrap_or(url).trim_end_matches(['/', '\\']);
+        path.rsplit(['/', '\\']).next().unwrap_or(path).to_string().into()
+    }
+}
+
+/// The words in the place of a picture that cannot be drawn. (Studio
+/// addition.)
+pub(super) fn picture_words(words: SharedString, ink: Hsla) -> impl Fn() -> AnyElement + 'static {
+    move || div().text_color(ink).child(words.clone()).into_any_element()
 }
 
 impl PartialEq for ImageNode {
@@ -726,7 +808,7 @@ pub(crate) struct InlineNode {
     /// The text styles, each tuple contains the range of the text and the style.
     pub(crate) marks: Vec<(Range<usize>, TextMark)>,
     /// A formula: its text is the room its picture is painted over, or
-    /// its words where it has none (`text/math.rs`). (Emaki addition.)
+    /// its words where it has none (`text/math.rs`). (Studio addition.)
     pub(crate) math: Option<Arc<super::math::MathSource>>,
 
     state: Arc<Mutex<InlineState>>,
@@ -827,7 +909,7 @@ fn emit_run(
         }
         selected.emitted = true;
 
-        // A formula is copied as it was written. (Emaki addition.)
+        // A formula is copied as it was written. (Studio addition.)
         if let Some(math) = &child.math {
             out.push_str(&math.markdown());
             continue;
@@ -843,7 +925,7 @@ fn emit_run(
 }
 
 /// The selected words of one rendered run, a formula as it was written.
-/// (Emaki addition.)
+/// (Studio addition.)
 fn selected_run_text(state: &Arc<Mutex<InlineState>>, run: &[(usize, &InlineNode)], out: &mut String) {
     let Ok(state) = state.lock() else { return };
     let Some(selection) = &state.selection else { return };
@@ -976,7 +1058,7 @@ fn table_selected_source(table: &Table) -> String {
 /// and sub-list lines align under the item text. Items with no selected content
 /// are skipped but still consume an ordered number, so the remaining items keep
 /// their original numbering.
-fn list_selected_source(children: &[BlockNode], ordered: bool, indent: &str) -> String {
+fn list_selected_source(children: &[BlockNode], ordered: bool, start: usize, indent: &str) -> String {
     let mut out = String::new();
     let mut item_ix = 0usize;
 
@@ -984,6 +1066,7 @@ fn list_selected_source(children: &[BlockNode], ordered: bool, indent: &str) -> 
         let BlockNode::ListItem {
             children: item_children,
             checked,
+            number,
             ..
         } = child
         else {
@@ -991,7 +1074,7 @@ fn list_selected_source(children: &[BlockNode], ordered: bool, indent: &str) -> 
         };
 
         let marker = if ordered {
-            format!("{}. ", item_ix + 1)
+            number.as_ref().map_or_else(|| format!("{}. ", item_ix + start), |n| format!("{n} "))
         } else {
             "- ".to_string()
         };
@@ -1010,12 +1093,14 @@ fn list_selected_source(children: &[BlockNode], ordered: bool, indent: &str) -> 
             if let BlockNode::List {
                 children: sub_children,
                 ordered: sub_ordered,
+                start: sub_start,
                 ..
             } = sub
             {
                 nested.push_str(&list_selected_source(
                     sub_children,
                     *sub_ordered,
+                    *sub_start,
                     &child_indent,
                 ));
             } else {
@@ -1070,7 +1155,7 @@ impl InlineNode {
         }
     }
 
-    /// The node is this formula. (Emaki addition.)
+    /// The node is this formula. (Studio addition.)
     pub(crate) fn with_math(mut self, math: super::math::MathSource) -> Self {
         self.math = Some(Arc::new(math));
         self
@@ -1112,6 +1197,18 @@ impl PartialEq for Paragraph {
     }
 }
 
+/// What is cut at a side fades into its ground there. (Studio addition.)
+fn side_fade(ground: gpui::Hsla, left: bool) -> gpui::Div {
+    let (from, to) = if left { (ground, ground.opacity(0.)) } else { (ground.opacity(0.), ground) };
+    div()
+        .absolute()
+        .top_0()
+        .bottom_0()
+        .w(px(36.))
+        .map(|d| if left { d.left_0() } else { d.right_0() })
+        .bg(linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.)))
+}
+
 impl Paragraph {
     pub(crate) fn new(text: String) -> Self {
         Self {
@@ -1126,7 +1223,7 @@ impl Paragraph {
         let mut text = String::new();
         // Walked in the runs [`Paragraph::render`] draws, as
         // `selected_source` walks them, so a formula's room is read as the
-        // formula. (Emaki: the runs.)
+        // formula. (Studio: the runs.)
         let mut run: Vec<(usize, &InlineNode)> = Vec::new();
         let mut offset = 0;
         for c in self.children.iter() {
@@ -1207,6 +1304,15 @@ impl Paragraph {
             text.push_str(&node.text);
         }
         text
+    }
+
+    /// Its words as a copy of all of it has them: a formula as it was written, and not the room its picture stands in. (Studio addition.)
+    fn copied(&self) -> String {
+        self.children.iter().map(|node| node.math.as_ref().map_or_else(|| node.text.to_string(), |math| math.markdown())).collect()
+    }
+
+    fn has_image(&self) -> bool {
+        self.children.iter().any(|node| node.image.is_some())
     }
 
     /// Synchronously clear the selection stored in every inline state.
@@ -1345,7 +1451,7 @@ struct CachedCodeBlockStyles {
 pub struct CodeBlock {
     lang: Option<SharedString>,
     /// Set by its indent, not by fences: drawn as its lines are written,
-    /// in the mono face with their indent and on no plate. (Emaki
+    /// in the mono face with their indent and on no plate. (Studio
     /// addition.)
     pub(crate) indented: bool,
     styles: Arc<Mutex<Option<CachedCodeBlockStyles>>>,
@@ -1354,7 +1460,7 @@ pub struct CodeBlock {
 }
 
 /// The icon of a chunk's language, by its file's name in the caller's
-/// set (`TextViewStyle::chunk_icons`). (Emaki addition.)
+/// set (`TextViewStyle::chunk_icons`). (Studio addition.)
 fn chunk_icon(lang: Option<&str>) -> Option<&'static str> {
     let inner = lang?.strip_prefix('{')?.trim_end_matches('}');
     let word = inner.trim_start_matches('=').split(|c: char| c == ',' || c.is_whitespace()).next()?.trim().to_ascii_lowercase();
@@ -1385,7 +1491,7 @@ fn chunk_icon(lang: Option<&str>) -> Option<&'static str> {
 
 /// The name a Quarto chunk's language is shown under: `{r}` R,
 /// `{python}` Python, a raw block (`{=latex}`) its format. None for a
-/// block of code that is not a chunk. (Emaki addition.)
+/// block of code that is not a chunk. (Studio addition.)
 fn chunk_label(lang: Option<&str>) -> Option<String> {
     let inner = lang?.strip_prefix('{')?.trim_end_matches('}');
     let word = inner.trim_start_matches('=').split(|c: char| c == ',' || c.is_whitespace()).next()?.trim();
@@ -1584,9 +1690,9 @@ impl CodeBlock {
         // The actions are made for the block under the pointer only: made
         // for every block, a document of a hundred chunks built a button
         // for each of them every frame, a quarter of the frame's time.
-        // (Emaki addition.)
+        // (Studio addition.)
         let pointed = node_cx.code_block_actions.is_some().then(|| window.use_keyed_state(SharedString::from(format!("codeblock-hover-{:p}", Arc::as_ptr(&self.state))), cx, |_, _| false));
-        // A Quarto chunk folds by itself (Emaki addition): a head row,
+        // A Quarto chunk folds by itself (Studio addition): a head row,
         // its chevron and its language, stays, and what is under it
         // closes up to it over a moment, off the chunk's own clock. The
         // fold is kept by what the chunk says, so a file read again keeps
@@ -1648,7 +1754,7 @@ impl CodeBlock {
 
         // A line wider than the room wraps onto the next, as prose does:
         // scrolled sideways instead, a line was read a screen at a time.
-        // (Emaki addition.)
+        // (Studio addition.)
         let code = div().w_full().min_w_0().child(Inline::new(
             "code",
             self.state.clone(),
@@ -1659,7 +1765,7 @@ impl CodeBlock {
         // A block set by its indent: its lines as written, indent and
         // all, in the mono face on a line and a half, as an editor shows
         // them, with no plate; at the size the view sets code in, where it
-        // sets one. (Emaki addition.)
+        // sets one. (Studio addition.)
         if self.indented {
             let mono = style.code_block.text.font_size.map(|size| size.to_pixels(window.rem_size())).unwrap_or(cx.theme().mono_font_size);
             let line = (f32::from(mono) * 1.5).round();
@@ -1743,7 +1849,7 @@ impl CodeBlock {
                                 .rounded(cx.theme().radius)
                                 .opacity(0.)
                                 .group_hover("codeblock", |s| s.opacity(1.))
-                                // Emaki: a press on the block's own
+                                // Studio: a press on the block's own
                                 // buttons is no press on the block
                                 // (`edit.rs`).
                                 .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -1755,12 +1861,12 @@ impl CodeBlock {
     }
 }
 
-/// How long a tabset's plate and content take to change. (Emaki addition.)
+/// How long a tabset's plate and content take to change. (Studio addition.)
 const TABSET_ANIM: std::time::Duration = std::time::Duration::from_millis(220);
 
 /// A tabset's choice: the tab shown, the one before it and when that
 /// changed, the content's height then and as last drawn, and where each
-/// tab stands in its track (left and width). (Emaki addition.)
+/// tab stands in its track (left and width). (Studio addition.)
 #[derive(Default)]
 struct TabSet {
     at: usize,
@@ -1772,11 +1878,11 @@ struct TabSet {
     track_x: std::rc::Rc<std::cell::Cell<f32>>,
 }
 
-/// How long a chunk takes to fold or open. (Emaki addition.)
+/// How long a chunk takes to fold or open. (Studio addition.)
 const CHUNK_FOLD: std::time::Duration = std::time::Duration::from_millis(220);
 
 /// A chunk's fold: whether it is open, when that last changed, and the
-/// height of what folds as last drawn. Open at first. (Emaki addition.)
+/// height of what folds as last drawn. Open at first. (Studio addition.)
 struct ChunkFold {
     open: bool,
     at: Option<std::time::Instant>,
@@ -1813,7 +1919,7 @@ impl ChunkFold {
 /// A drag that began on a wide table's text: where the pointer is while
 /// the button that began it is held, and whether it has moved since, so
 /// a press alone scrolls nothing.
-/// (Emaki addition.)
+/// (Studio addition.)
 #[derive(Default)]
 struct CodeDrag {
     at: Option<gpui::Point<gpui::Pixels>>,
@@ -1827,7 +1933,7 @@ struct CodeDrag {
 /// scrollbar is under the text's box and begins nothing, so dragging the
 /// bar is the bar's alone. The selection follows by itself: it is kept
 /// as points in the window, read against the text where it now stands.
-/// (Emaki addition.)
+/// (Studio addition.)
 fn code_drag(drag: gpui::Entity<CodeDrag>, scroll: ScrollHandle) -> gpui::Canvas<()> {
     use gpui::{DispatchPhase, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, point};
     /// How near an edge the pointer starts the scroll.
@@ -1893,13 +1999,18 @@ pub(crate) struct NodeContext {
     pub(crate) link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     pub(crate) markdown_extensions: Arc<MarkdownExtensions>,
     /// The markdown being parsed, which node positions count in: a link
-    /// keeps what it was written as. (Emaki addition.)
+    /// keeps what it was written as. (Studio addition.)
     pub(crate) source: Option<Arc<str>>,
     /// A block written in where it stands, and what a press on a block
-    /// is handed to (`edit.rs`). (Emaki addition.)
+    /// is handed to (`edit.rs`). (Studio addition.)
     pub(crate) edit: Option<super::EditSlot>,
     pub(crate) unit_click: Option<Arc<super::UnitClickFn>>,
+    /// How far each table is scrolled to its side, by its place in the text: one out of sight is not made (`blocks.rs`), and comes back where it was. (Studio addition.)
+    pub(crate) table_scrolls: TableScrolls,
 }
+
+/// (Studio addition.)
+pub(crate) type TableScrolls = Arc<Mutex<HashMap<(usize, usize), Pixels>>>;
 
 impl NodeContext {
     pub(super) fn add_ref(&mut self, identifier: SharedString, link: LinkMark) {
@@ -1916,7 +2027,7 @@ impl PartialEq for NodeContext {
 }
 
 impl Paragraph {
-    fn render(&self, node_cx: &NodeContext, _window: &mut Window, cx: &mut App) -> AnyElement {
+    fn render(&self, node_cx: &NodeContext, window: &mut Window, cx: &mut App) -> AnyElement {
         let span = self.span;
         let children = &self.children;
 
@@ -1935,21 +2046,21 @@ impl Paragraph {
         let mut text = String::new();
         let mut highlights: Vec<(Range<usize>, HighlightStyle)> = vec![];
         // The inline code spans, in the same offsets as `highlights`, for
-        // the mono face `Inline` gives them. (Emaki addition.)
+        // the mono face `Inline` gives them. (Studio addition.)
         let mut code_ranges: Vec<Range<usize>> = vec![];
         // Quarto's attribute chips, apart: their plate is the quiet one.
-        // (Emaki addition.)
+        // (Studio addition.)
         let mut attr_ranges: Vec<Range<usize>> = vec![];
         let attr_chip = (cx.theme().muted, cx.theme().border);
         // Formulas: their rooms and pictures, and the face the rooms are
-        // set in. (Emaki addition.)
+        // set in. (Studio addition.)
         let math_family = node_cx.markdown_extensions.math_face().map(|f| f.family.clone());
         let mut math_items: Vec<(Range<usize>, crate::text::math::MathPicture, bool)> = vec![];
         let mut links: Vec<(Range<usize>, LinkMark)> = vec![];
         let mut offset = 0;
 
         // A formula alone on a line of its own: the line as tall as its
-        // picture, centered, its number at the right. (Emaki addition.)
+        // picture, centered, its number at the right. (Studio addition.)
         if let [only] = children.as_slice() {
             if let Some(math) = only.math.as_ref().filter(|m| m.display) {
                 if let Some(picture) = math.picture.clone() {
@@ -1962,6 +2073,12 @@ impl Paragraph {
                     let line = Inline::new(0, self.state.clone(), vec![], vec![(room.clone(), clear)], node_cx.link_click_handler.clone())
                         .with_math(math_family, vec![(room, picture.clone(), true)]);
                     let tag = math.tag.clone().map(|t| div().pl_4().flex_shrink_0().whitespace_nowrap().child(format!("({t})")));
+                    // Where it stands and how far it is scrolled, for an
+                    // application's router of the wheel. (Studio addition.)
+                    let key = SharedString::from(format!("{}-math-room-{:?}", window.current_view(), span));
+                    let room = window.use_keyed_state(key, cx, |_, _| ScrollHandle::default()).read(cx).clone();
+                    let named = room.clone();
+                    let ground = node_cx.style.table_ground.unwrap_or(cx.theme().background);
                     return div()
                         .id(span.unwrap_or_default())
                         .w_full()
@@ -1971,16 +2088,37 @@ impl Paragraph {
                         .child(div().flex_1())
                         .child(
                             div()
-                                .id("math-room")
+                                .relative()
                                 .min_w_0()
-                                .overflow_x_scroll()
-                                // Sideways only: an up-and-down wheel over a
-                                // wide formula is the page's (Emaki
-                                // addition).
-                                .restrict_scroll_to_axis()
-                                .line_height(relative(picture.height + 0.5))
-                                .whitespace_nowrap()
-                                .child(line),
+                                .child(
+                                    div()
+                                        .id("math-room")
+                                        .flex()
+                                        .flex_row()
+                                        .min_w_0()
+                                        .overflow_x_scroll()
+                                        .track_scroll(&room)
+                                        // Sideways only: an up-and-down wheel over a
+                                        // wide formula is the page's (Studio
+                                        // addition).
+                                        .restrict_scroll_to_axis()
+                                        .line_height(relative(picture.height + 0.5))
+                                        .whitespace_nowrap()
+                                        // As wide as the formula: stretched to
+                                        // the room it had nothing to scroll.
+                                        .child(div().flex_shrink_0().child(line)),
+                                )
+                                // What is cut says so, as a table's side does.
+                                .when(-room.offset().x > px(1.), |d| d.child(side_fade(ground, true)))
+                                .when(room.max_offset().x + room.offset().x > px(1.), |d| d.child(side_fade(ground, false)))
+                                .child(
+                                    gpui::canvas(
+                                        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+                                        move |_, hitbox, window, cx| crate::scroll::name_side_handle(&hitbox, &named, window, cx),
+                                    )
+                                    .absolute()
+                                    .inset_0(),
+                                ),
                         )
                         .child(div().flex_1().flex().flex_row().justify_end().children(tag))
                         .into_any_element();
@@ -2018,6 +2156,9 @@ impl Paragraph {
                 child_nodes.push(
                     img(image_source(&image.url))
                         .id(ix)
+                        // What cannot be drawn says what it is, in words
+                        // (Studio addition).
+                        .with_fallback(picture_words(image.words(), cx.theme().muted_foreground))
                         .object_fit(ObjectFit::Contain)
                         .max_w(relative(1.))
                         .when_some(image.width, |this, width| this.w(width))
@@ -2158,7 +2299,7 @@ impl Paragraph {
         // centered. The paragraph stays a block: the picture is put where
         // `fig-align` says by its margins (below), since in a column of
         // flex the picture kept the height of its written width while the
-        // pane cut its width, and stood in a box too tall. (Emaki addition.)
+        // pane cut its width, and stood in a box too tall. (Studio addition.)
         let figure = children.iter().find_map(|n| n.image.as_ref()).filter(|_| children.len() == 1);
         let caption = figure.and_then(|i| i.caption.clone());
         div()
@@ -2206,6 +2347,7 @@ impl Paragraph {
                     url: image.url.clone(),
                     link: image.link.clone(),
                     title: image.title(),
+                    words: image.words(),
                     width: image.width,
                     height: image.height,
                 });
@@ -2370,12 +2512,15 @@ impl BlockNode {
                     .join("\n\n");
                 format!("::: {{{}}}\n{content}\n:::", attrs.text)
             }
-            BlockNode::Blockquote { children, .. } => {
-                let content = children
+            BlockNode::Blockquote { children, alert, .. } => {
+                let mut content = children
                     .iter()
                     .map(|child| child.to_markdown())
                     .collect::<Vec<_>>()
                     .join("\n\n");
+                if let Some(alert) = alert {
+                    content = format!("[!{}]\n{content}", alert.name());
+                }
 
                 content
                     .lines()
@@ -2384,13 +2529,17 @@ impl BlockNode {
                     .join("\n")
             }
             BlockNode::List {
-                children, ordered, ..
+                children, ordered, start, ..
             } => children
                 .iter()
                 .enumerate()
                 .map(|(i, child)| {
+                    let written = match child {
+                        BlockNode::ListItem { number, .. } => number.as_ref(),
+                        _ => None,
+                    };
                     let prefix = if *ordered {
-                        format!("{}. ", i + 1)
+                        written.map_or_else(|| format!("{}. ", i + start), |n| format!("{n} "))
                     } else {
                         "- ".to_string()
                     };
@@ -2497,6 +2646,7 @@ impl BlockNode {
         ix: usize,
         options: NodeRenderOptions,
         checked: Option<bool>,
+        number: Option<&SharedString>,
         cx: &mut App,
     ) -> Div {
         h_flex()
@@ -2507,9 +2657,12 @@ impl BlockNode {
             .items_start()
             .content_start()
             .when(!options.todo && checked.is_none() && options.ordered, |this| {
-                this.child(list_item_prefix(ix, options.ordered, options.depth))
+                // As it is written, at every depth, where the source has one:
+                // upstream counted, and in letters below the first list.
+                // (Studio change.)
+                this.child(number.map_or_else(|| list_item_prefix(ix, options.ordered, options.depth), |n| format!("{n} ")))
             })
-            // Emaki: an item of a list that is not numbered is marked by a
+            // Studio: an item of a list that is not numbered is marked by a
             // hairline, a short thin line at the middle of its first line,
             // shorter at each depth, in the quiet ink: lines only, as the
             // window's own drawings are. The empty character makes the
@@ -2570,6 +2723,7 @@ impl BlockNode {
                 children,
                 spread,
                 checked,
+                number,
                 ..
             } => {
                 // An item is its mark and one column of all it holds, so
@@ -2579,11 +2733,11 @@ impl BlockNode {
                 // mark ("1." or "10."). Upstream drew each block after the
                 // first a fixed step in from the list's edge, short of the
                 // words. A gap stands between blocks, but none over a list
-                // nested under the item's words. (Emaki addition.)
+                // nested under the item's words. (Studio addition.)
                 let mut column: Vec<AnyElement> = Vec::with_capacity(children.len());
                 // An item with nothing in it draws no row; the caller's
                 // field stands in one, its mark before it (`edit.rs`).
-                // (Emaki addition.)
+                // (Studio addition.)
                 if children.is_empty() {
                     if let Some(slot) = node_cx.edit.as_ref().filter(|slot| !slot.after && item.span() == Some(slot.span)) {
                         column.push((slot.render)(window, cx));
@@ -2598,7 +2752,10 @@ impl BlockNode {
                     column.push(child.render_block(
                         NodeRenderOptions {
                             depth: options.depth + 1,
-                            todo: checked.is_some(),
+                            // A list under a task is a list like any
+                            // other: its items lost their marks.
+                            // (Studio change.)
+                            todo: checked.is_some() && !matches!(child, BlockNode::List { .. }),
                             is_last: child_ix == last || list_under,
                             ..options
                         },
@@ -2609,7 +2766,7 @@ impl BlockNode {
                 }
                 let row = (!column.is_empty()).then(|| {
                     let content = v_flex().w_full().min_w_0().children(column).into_any_element();
-                    Self::render_list_item_row(content, ix, options, *checked, cx)
+                    Self::render_list_item_row(content, ix, options, *checked, number.as_ref(), cx)
                 });
                 v_flex()
                     .id(("li", options.ix))
@@ -2706,7 +2863,7 @@ impl BlockNode {
         let font_size = text_style.font_size.to_pixels(window.rem_size());
         let mut col_w = vec![CELL_MIN_PX; col_count];
         // Each column's longest word, measured: a column is never narrower
-        // than it, so no word is broken in its middle. (Emaki addition.)
+        // than it, so no word is broken in its middle. (Studio addition.)
         let mut col_word_w = vec![0.0_f32; col_count];
         for row in table.children.iter() {
             for (ix, cell) in row.children.iter().enumerate() {
@@ -2743,7 +2900,7 @@ impl BlockNode {
                     0.
                 };
                 // Two pixels more than measured: a column exactly as wide
-                // as a word broke it on a fraction. (Emaki change.)
+                // as a word broke it on a fraction. (Studio change.)
                 col_w[ix] = col_w[ix].max(w + CELL_PAD_PX + border + CELL_SLACK_PX);
                 col_word_w[ix] = col_word_w[ix].max(word_w + CELL_PAD_PX + border + CELL_SLACK_PX);
             }
@@ -2768,7 +2925,7 @@ impl BlockNode {
                 .collect()
         };
         // The frame is on the viewport, so the track is the columns alone.
-        // (Emaki change.)
+        // (Studio change.)
         let min_total_w: f32 = col_min_w.iter().sum::<f32>();
         let content_w: f32 = col_w.iter().sum::<f32>();
 
@@ -2787,15 +2944,28 @@ impl BlockNode {
             ))
         };
         // A selection dragged to an edge of the table scrolls it that way,
-        // as a code block's does. (Emaki addition.)
+        // as a code block's does. (Studio addition.)
         let drag = window.use_keyed_state(SharedString::from(format!("{table_scroll_key}-drag")), cx, |_, _| CodeDrag::default());
         // The selection's ends as this table last saw them, so they go
-        // with its scroll (`cells.rs`). (Emaki addition.)
+        // with its scroll (`cells.rs`). (Studio addition.)
         let cells = window.use_keyed_state(SharedString::from(format!("{table_scroll_key}-cells")), cx, |_, _| super::cells::TableSel::default());
+        let kept_at = table.span.map(|span| (span.start, span.end));
         let scroll_handle = window
-            .use_keyed_state(table_scroll_key, cx, |_, _| ScrollHandle::default())
+            .use_keyed_state(table_scroll_key, cx, |_, _| {
+                let handle = ScrollHandle::default();
+                if let Some(x) = kept_at.and_then(|at| node_cx.table_scrolls.lock().ok()?.get(&at).copied()) {
+                    handle.set_offset(point(x, px(0.)));
+                }
+                handle
+            })
             .read(cx)
             .clone();
+        if let (Some(at), Ok(mut kept)) = (kept_at, node_cx.table_scrolls.lock()) {
+            match scroll_handle.offset().x {
+                x if x < px(0.) => drop(kept.insert(at, x)),
+                _ => drop(kept.remove(&at)),
+            }
+        }
         let row_count = table.children.len();
         let mut rows = Vec::with_capacity(row_count);
         for (row_ix, row) in table.children.iter().enumerate() {
@@ -2805,7 +2975,7 @@ impl BlockNode {
                 let is_last_col = ix == row.children.len() - 1;
                 let width = col_w.get(ix).copied().unwrap_or(CELL_MIN_PX);
                 let min_width = col_min_w.get(ix).copied().unwrap_or(CELL_MIN_PX);
-                // A cell is a unit of the selection (`cells.rs`). (Emaki
+                // A cell is a unit of the selection (`cells.rs`). (Studio
                 // addition.)
                 cells.push(super::cells::cell_mark(
                     div()
@@ -2849,7 +3019,7 @@ impl BlockNode {
         // inside it. Where more lies past an edge the rows fade into the
         // ground there, and the scrollbar shows under the pointer, as a
         // code block's: cut off clean, a column read as the table's last.
-        // (Emaki change: upstream framed the track, whose edges scrolled
+        // (Studio change: upstream framed the track, whose edges scrolled
         // away with it and left the table open at the side.)
         let (at, most) = (-scroll_handle.offset().x, scroll_handle.max_offset().x);
         let ground = style.table_ground.unwrap_or(cx.theme().background);
@@ -2857,19 +3027,9 @@ impl BlockNode {
         // viewport: there gpui scrolls it by itself, an up-and-down wheel
         // too, and a wheel over the table slid it sideways while the page
         // scrolled. The mask scrolls it, by sideways strokes alone.
-        // (Emaki change.)
+        // (Studio change.)
         let mut viewport = style.table.clone();
         viewport.overflow = Default::default();
-        let fade = |left: bool| {
-            let (from, to) = if left { (ground, ground.opacity(0.)) } else { (ground.opacity(0.), ground) };
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .w(px(36.))
-                .map(|d| if left { d.left_0() } else { d.right_0() })
-                .bg(linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.)))
-        };
         div()
             .pb(rems(1.))
             .w_full()
@@ -2878,7 +3038,7 @@ impl BlockNode {
                     .relative()
                     // As wide as its columns' text and no wider, up to the
                     // room: a table of two short columns stretched across
-                    // the line read as empty cells. (Emaki change.)
+                    // the line read as empty cells. (Studio change.)
                     .w(px(content_w + 2.))
                     .max_w_full()
                     .child(
@@ -2910,8 +3070,8 @@ impl BlockNode {
                             div().min_w_full().w(px(min_total_w)).children(rows),
                         )),
                     )
-                    .when(at > px(1.), |d| d.child(fade(true)))
-                    .when(most - at > px(1.), |d| d.child(fade(false)))
+                    .when(at > px(1.), |d| d.child(side_fade(ground, true)))
+                    .when(most - at > px(1.), |d| d.child(side_fade(ground, false)))
                     .child(code_drag(drag, scroll_handle.clone()).absolute().inset_0())
                     .horizontal_scrollbar(&scroll_handle),
                     )
@@ -2925,7 +3085,7 @@ impl BlockNode {
     /// value beside it, both in the mono face as the header is written,
     /// a hairline between rows. The band around them is the caller's.
     /// Its cells are the table's, so a selection runs through them.
-    /// (Emaki addition.)
+    /// (Studio addition.)
     fn render_fields(
         table: &Table,
         options: &NodeRenderOptions,
@@ -2996,7 +3156,7 @@ impl BlockNode {
         // words beside one of long text was given so little that a word
         // broke in its middle. The most a word may ask for is less with
         // more columns, so the floors together stay inside a narrow pane.
-        // (Emaki addition.)
+        // (Studio addition.)
         let font_size = f32::from(window.text_style().font_size.to_pixels(window.rem_size()));
         let word_cap = (60 / col_lens.len().max(1)).clamp(6, 20);
         let mut col_word: Vec<usize> = vec![0; col_lens.len()];
@@ -3075,7 +3235,7 @@ impl BlockNode {
             .into_any_element()
     }
 
-    /// A Quarto fenced div as its class says (Emaki addition):
+    /// A Quarto fenced div as its class says (Studio addition):
     /// a callout (`.callout-note`, `-tip`, `-warning`, `-caution`,
     /// `-important`) is a card with a title, its kind's color at the
     /// left; `.hidden` is not drawn; `.columns` sets its `.column`
@@ -3120,11 +3280,11 @@ impl BlockNode {
         }
         // A theorem, a proof, an abstract and the like read as the words
         // they hold, the bold lead the file was read with first: no chip,
-        // no rule. (Emaki addition.)
+        // no rule. (Studio addition.)
         // The margin layout's row: the block of the text, and beside it
         // the notes that stand level with it. The two share the width
         // three to one; where the pane is too narrow for both, the notes
-        // wrap under the block, across its width. (Emaki addition.)
+        // wrap under the block, across its width. (Studio addition.)
         if attrs.has_class(crate::text::format::quarto::MARGIN_ROW) {
             let grow = |d: gpui::Div, by: f32, basis: f32| {
                 let mut d = d.min_w_0().flex_basis(px(basis));
@@ -3247,7 +3407,7 @@ impl BlockNode {
     /// `false` open), which makes the head a fold that closes the body up
     /// to it as a chunk's does. The title is `title=`, else the first
     /// heading inside, else the kind's name, Quarto's own word.
-    /// (Emaki addition.)
+    /// (Studio addition.)
     #[allow(clippy::too_many_arguments)]
     fn render_callout(
         kind: &str,
@@ -3348,6 +3508,13 @@ impl BlockNode {
                 })
         });
         let n = body.len();
+        // What is cut at a side inside it fades into the callout's own
+        // ground.
+        let mut inside = node_cx.clone();
+        if tinted {
+            inside.style.table_ground = Some(style.table_ground.unwrap_or(theme.background).blend(color.opacity(0.04)));
+        }
+        let node_cx = &inside;
         let content = div()
             .w_full()
             .px_4()
@@ -3393,7 +3560,7 @@ impl BlockNode {
     /// The tabs are a segmented control whose plate slides to the tab
     /// chosen, and the content fades in while its box's height runs from
     /// the last tab's to this one's. None when it holds no heading, and
-    /// it is drawn as a plain div. (Emaki addition.)
+    /// it is drawn as a plain div. (Studio addition.)
     fn render_tabset(
         children: &[BlockNode],
         options: NodeRenderOptions,
@@ -3535,7 +3702,7 @@ impl BlockNode {
     }
 
     /// The block, or the caller's element in its place or after it,
-    /// and a press on it handed on (`edit.rs`). (Emaki addition.)
+    /// and a press on it handed on (`edit.rs`). (Studio addition.)
     pub(crate) fn render_block(
         &self,
         options: NodeRenderOptions,
@@ -3609,7 +3776,7 @@ impl BlockNode {
 
     /// A block of the document's top level, or, inside a run, the
     /// caller's element at the run's first block and nothing after it
-    /// (`EditSlot::run`). (Emaki addition.)
+    /// (`EditSlot::run`). (Studio addition.)
     pub(crate) fn render_top(
         &self,
         options: NodeRenderOptions,
@@ -3680,7 +3847,7 @@ impl BlockNode {
                     _ => (rems(1.), FontWeight::NORMAL),
                 };
 
-                // Emaki: a base of none is the text's own size where the
+                // Studio: a base of none is the text's own size where the
                 // view stands, so a heading grows with the words under it.
                 let base = if node_cx.style.heading_base_font_size == gpui::Pixels::ZERO {
                     window.text_style().font_size.to_pixels(window.rem_size())
@@ -3692,11 +3859,11 @@ impl BlockNode {
                     text_size = (f)(*level, base);
                 }
 
-                // Emaki: where it is painted, for an outline of the
+                // Studio: where it is painted, for an outline of the
                 // document (`HeadingSpots`).
                 let level = *level;
                 // Quarto's attributes, in a quiet chip after the words,
-                // small whatever the heading's size. (Emaki addition.)
+                // small whatever the heading's size. (Studio addition.)
                 let chip = attrs.as_ref().map(|attrs| attr_chip(attrs, node_cx, window, cx));
                 div()
                     .id(SharedString::from(format!("h{}-{}", level, ix)))
@@ -3737,7 +3904,7 @@ impl BlockNode {
             BlockNode::Div { attrs, chip, children, .. } => {
                 Self::render_div(attrs, chip, children, options, mb, node_cx, window, cx)
             }
-            BlockNode::Blockquote { children, .. } => div()
+            BlockNode::Blockquote { children, alert, .. } => div()
                 .w_full()
                 .pb(mb)
                 .child(
@@ -3748,6 +3915,12 @@ impl BlockNode {
                         .border_l_3()
                         .border_color(cx.theme().secondary_active)
                         .px_4()
+                        // A GitHub alert: its kind over its words, which are
+                        // in the page's own ink. (Studio addition.)
+                        .when_some(*alert, |d, alert| {
+                            let color = alert.color();
+                            d.text_color(cx.theme().foreground).border_color(color).child(div().font_weight(FontWeight::SEMIBOLD).text_color(color).child(alert.name()))
+                        })
                         .children({
                             let children_len = children.len();
                             children.into_iter().enumerate().map(move |(index, c)| {
@@ -3758,7 +3931,7 @@ impl BlockNode {
                 )
                 .into_any_element(),
             BlockNode::List {
-                children, ordered, ..
+                children, ordered, start, ..
             } => v_flex()
                 .id((if *ordered { "ol" } else { "ul" }, ix))
                 .w_full()
@@ -3766,7 +3939,8 @@ impl BlockNode {
                 .pb(mb)
                 .children({
                     let mut items = Vec::with_capacity(children.len());
-                    let mut item_index = 0;
+                    // From the number its first item has (Studio change).
+                    let mut item_index = start.saturating_sub(1);
                     for (ix, item) in children.into_iter().enumerate() {
                         let is_item = item.is_list_item();
 
@@ -3977,6 +4151,7 @@ mod tests {
     #[test]
     fn unordered_list_selected_source_prefixes_dash() {
         let list = BlockNode::List {
+            start: 1,
             ordered: false,
             span: None,
             children: vec![
@@ -3984,12 +4159,14 @@ mod tests {
                     children: vec![BlockNode::Paragraph(selected_paragraph("one"))],
                     spread: false,
                     checked: None,
+                    number: None,
                     span: None,
                 },
                 BlockNode::ListItem {
                     children: vec![BlockNode::Paragraph(selected_paragraph("two"))],
                     spread: false,
                     checked: None,
+                    number: None,
                     span: None,
                 },
             ],
@@ -4000,9 +4177,32 @@ mod tests {
         );
     }
 
+    // Studio addition.
+    #[test]
+    fn an_item_keeps_the_number_it_is_written_with() {
+        let mut cx = NodeContext::default();
+        let doc = crate::text::format::markdown::parse("1. a\n2. b\n1. c\n\n   7) x", &mut cx).unwrap();
+        fn numbers(blocks: &[BlockNode], out: &mut Vec<String>) {
+            for b in blocks {
+                match b {
+                    BlockNode::List { children, .. } => numbers(children, out),
+                    BlockNode::ListItem { children, number, .. } => {
+                        out.push(number.as_ref().map(|n| n.to_string()).unwrap_or_default());
+                        numbers(children, out);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        numbers(&doc.blocks, &mut out);
+        assert_eq!(out, ["1.", "2.", "1.", "7)"]);
+    }
+
     #[test]
     fn ordered_list_selected_source_prefixes_numbers() {
         let list = BlockNode::List {
+            start: 1,
             ordered: true,
             span: None,
             children: vec![
@@ -4010,12 +4210,14 @@ mod tests {
                     children: vec![BlockNode::Paragraph(selected_paragraph("first"))],
                     spread: false,
                     checked: None,
+                    number: None,
                     span: None,
                 },
                 BlockNode::ListItem {
                     children: vec![BlockNode::Paragraph(selected_paragraph("second"))],
                     spread: false,
                     checked: None,
+                    number: None,
                     span: None,
                 },
             ],
@@ -4032,16 +4234,19 @@ mod tests {
         //   - nested
         // - two
         let nested = BlockNode::List {
+            start: 1,
             ordered: false,
             span: None,
             children: vec![BlockNode::ListItem {
                 children: vec![BlockNode::Paragraph(selected_paragraph("nested"))],
                 spread: false,
                 checked: None,
+                number: None,
                 span: None,
             }],
         };
         let list = BlockNode::List {
+            start: 1,
             ordered: false,
             span: None,
             children: vec![
@@ -4049,12 +4254,14 @@ mod tests {
                     children: vec![BlockNode::Paragraph(selected_paragraph("one")), nested],
                     spread: false,
                     checked: None,
+                    number: None,
                     span: None,
                 },
                 BlockNode::ListItem {
                     children: vec![BlockNode::Paragraph(selected_paragraph("two"))],
                     spread: false,
                     checked: None,
+                    number: None,
                     span: None,
                 },
             ],
@@ -4068,6 +4275,7 @@ mod tests {
     #[test]
     fn task_list_selected_source_restores_checkboxes() {
         let list = BlockNode::List {
+            start: 1,
             ordered: false,
             span: None,
             children: vec![
@@ -4075,12 +4283,14 @@ mod tests {
                     children: vec![BlockNode::Paragraph(selected_paragraph("done"))],
                     spread: false,
                     checked: Some(true),
+                    number: None,
                     span: None,
                 },
                 BlockNode::ListItem {
                     children: vec![BlockNode::Paragraph(selected_paragraph("todo"))],
                     spread: false,
                     checked: Some(false),
+                    number: None,
                     span: None,
                 },
             ],
@@ -4094,6 +4304,7 @@ mod tests {
     #[test]
     fn blockquote_selected_source_prefixes_gt() {
         let quote = BlockNode::Blockquote {
+            alert: None,
             span: None,
             children: vec![BlockNode::Paragraph(selected_paragraph("quoted text"))],
         };
@@ -4188,6 +4399,7 @@ mod tests {
             blocks: vec![
                 BlockNode::Paragraph(selected_paragraph("start")),
                 BlockNode::List {
+                    start: 1,
                     ordered: true,
                     children: vec![],
                     span: Some(Span {
@@ -4328,6 +4540,7 @@ mod tests {
                 BlockNode::Paragraph(selected_paragraph("A paragraph.")),
                 selected_code_block("let x = 1;\n", Some("rust")),
                 BlockNode::List {
+                    start: 1,
                     ordered: true,
                     span: None,
                     children: vec![
@@ -4335,12 +4548,14 @@ mod tests {
                             children: vec![BlockNode::Paragraph(selected_paragraph("one"))],
                             spread: false,
                             checked: None,
+                            number: None,
                             span: None,
                         },
                         BlockNode::ListItem {
                             children: vec![BlockNode::Paragraph(selected_paragraph("two"))],
                             spread: false,
                             checked: None,
+                            number: None,
                             span: None,
                         },
                     ],
@@ -4586,14 +4801,14 @@ mod tests {
     }
 }
 
-/// (Emaki addition.) The shade a table's head stands on, as the rendered
+/// (Studio addition.) The shade a table's head stands on, as the rendered
 /// editor's has it (`live::editor::paint_plate`), so a table reads the
 /// same in a conversation and in a file written in.
 fn table_head_tint(cx: &App) -> Hsla {
     cx.theme().muted.opacity(0.7)
 }
 
-/// (Emaki addition.) A table's frame's corners and its line, over what
+/// (Studio addition.) A table's frame's corners and its line, over what
 /// the frame holds. gpui cuts what a frame holds at its box, not at its
 /// curve, so the head's shade, a fade at a cut side and the words
 /// scrolled under it all stood square in the frame's round corners. The

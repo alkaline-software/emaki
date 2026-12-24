@@ -11,6 +11,9 @@ use crate::{Placement, Positioner};
 const WINDOW_MARGIN: Pixels = px(4.);
 const GRACE_PERIOD: Duration = Duration::from_millis(300);
 const SHOW_DELAY: Duration = Duration::from_millis(500);
+/// How long a tooltip takes to fade out where it stood. (Studio addition:
+/// upstream's went from one frame to the next.)
+pub const LEAVE_DURATION: Duration = Duration::from_millis(120);
 
 type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 type TooltipRenderer = Rc<dyn Fn(AnyView, TooltipTransition, &mut Window, &mut App) -> AnyElement>;
@@ -87,11 +90,18 @@ pub enum TooltipTransition {
         previous: Bounds<Pixels>,
         current: Bounds<Pixels>,
     },
+    /// Going: drawn where it stood until `LEAVE_DURATION` is up, taking
+    /// no pointer. (Studio addition.)
+    Leave {
+        epoch: usize,
+    },
 }
 
 /// Per-window tooltip provider and overlay.
 pub struct TooltipOverlay {
     content: Option<TooltipRequest>,
+    /// The tooltip going, and its fade's epoch. (Studio addition.)
+    leaving: Option<(TooltipRequest, usize)>,
     previous_bounds: Option<Bounds<Pixels>>,
     epoch: usize,
     had_recent_tooltip: bool,
@@ -101,16 +111,16 @@ pub struct TooltipOverlay {
     hide_task: Option<Task<()>>,
     renderer: TooltipRenderer,
     /// Whether a trigger under the pointer was drawn this frame
-    /// (`claim`). (Emaki addition: a tooltip whose trigger went away
+    /// (`claim`). (Studio addition: a tooltip whose trigger went away
     /// without the pointer leaving it, a sheet closed by a key or a
     /// show landing after its trigger had gone, stayed for good.)
     claimed: Rc<Cell<bool>>,
-    /// The hitbox of the trigger that claimed last (Emaki addition): a
+    /// The hitbox of the trigger that claimed last (Studio addition): a
     /// view the window replays from its cache lays nothing out and so
     /// claims nothing, but its hitboxes are replayed with their ids, so
     /// the pointer on this one says the trigger is still there.
     held: Rc<Cell<Option<HitboxId>>>,
-    /// Where the trigger whose show is waiting stands (Emaki addition).
+    /// Where the trigger whose show is waiting stands (Studio addition).
     pending: Option<Bounds<Pixels>>,
 }
 
@@ -118,6 +128,7 @@ impl TooltipOverlay {
     pub fn new() -> Self {
         Self {
             content: None,
+            leaving: None,
             previous_bounds: None,
             epoch: 0,
             had_recent_tooltip: false,
@@ -145,6 +156,25 @@ impl TooltipOverlay {
         self.epoch
     }
 
+    /// The tooltip showing put away, fading where it stood. (Studio
+    /// addition.)
+    fn let_go(&mut self, cx: &mut Context<Self>) {
+        let Some(content) = self.content.take() else { return };
+        self.animation_epoch += 1;
+        let epoch = self.animation_epoch;
+        self.leaving = Some((content, epoch));
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(LEAVE_DURATION + Duration::from_millis(20)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.leaving.as_ref().is_some_and(|(_, e)| *e == epoch) {
+                    this.leaving = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     pub fn request_show(
         &mut self,
         content: TooltipRequest,
@@ -170,6 +200,7 @@ impl TooltipOverlay {
             let _ = this.update_in(cx, |this, _, cx| {
                 if this.epoch == epoch {
                     this.content = Some(content);
+                    this.leaving = None;
                     this.previous_bounds = None;
                     this.is_switching = false;
                     this.animation_epoch += 1;
@@ -180,7 +211,7 @@ impl TooltipOverlay {
     }
 
     /// `request_hide`, from the trigger at `from` as the pointer leaves
-    /// it (Emaki addition): nothing, when another trigger's tooltip shows
+    /// it (Studio addition): nothing, when another trigger's tooltip shows
     /// or waits. The pointer carried in one move from a trigger in one
     /// view onto one in another is heard entering the second before it
     /// is heard leaving the first, and the leaving hid the new tooltip.
@@ -203,7 +234,7 @@ impl TooltipOverlay {
             cx.background_executor().timer(GRACE_PERIOD).await;
             let _ = this.update_in(cx, |this, _, cx| {
                 if this.epoch == epoch {
-                    this.content = None;
+                    this.let_go(cx);
                     this.previous_bounds = None;
                     this.had_recent_tooltip = false;
                     cx.notify();
@@ -231,7 +262,7 @@ impl TooltipOverlay {
             || self.had_recent_tooltip
             || self.show_task.is_some()
             || self.hide_task.is_some();
-        self.content = None;
+        self.let_go(cx);
         self.previous_bounds = None;
         self.had_recent_tooltip = false;
         self.is_switching = false;
@@ -252,7 +283,19 @@ impl Default for TooltipOverlay {
 impl Render for TooltipOverlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(content) = self.content.as_ref() else {
-            return div().into_any_element();
+            // One going is drawn where it stood until its fade is done.
+            let Some((leaving, epoch)) = self.leaving.as_ref() else {
+                return div().into_any_element();
+            };
+            let view = (leaving.build)(window, cx);
+            let rendered = (self.renderer)(view, TooltipTransition::Leave { epoch: *epoch }, window, cx);
+            return deferred(
+                TooltipPositioner::new(leaving.trigger_bounds)
+                    .when_some(leaving.preferred_placement, |this, placement| this.placement(placement))
+                    .child(rendered),
+            )
+            .with_priority(2)
+            .into_any_element();
         };
         let view = (content.build)(window, cx);
         let transition = match (self.is_switching, self.previous_bounds) {

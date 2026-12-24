@@ -491,7 +491,7 @@ fn check_correctness() {
 #[doc(hidden)]
 pub mod __export {
     // reexports for use in macros
-    // Declared here rather than re-exported from the root, where it is a private extern crate (rust-lang/rust#127909). (Emaki change.)
+    // Declared here rather than re-exported from the root, where it is a private extern crate (rust-lang/rust#127909). (Studio change.)
     pub extern crate proc_macro;
     pub use proc_macro2;
 

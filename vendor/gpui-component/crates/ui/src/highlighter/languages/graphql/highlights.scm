@@ -1,4 +1,4 @@
-; (Emaki addition.) tree-sitter-graphql 0.1.0 ships no highlights, so
+; (Studio addition.) tree-sitter-graphql 0.1.0 ships no highlights, so
 ; these are written here, after its node types. The first pattern to
 ; match a node colors it.
 

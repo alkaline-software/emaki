@@ -343,6 +343,10 @@ impl PlatformWindow for Pane {
     fn is_active(&self) -> bool {
         self.0.active.get()
     }
+    // Whether the host shows it is said by the clock's own switch (`clock::run`): to gpui it is always in sight.
+    fn visibility(&self) -> WindowVisibility {
+        WindowVisibility::Visible
+    }
     fn is_hovered(&self) -> bool {
         self.0.hovered.get()
     }
@@ -371,6 +375,7 @@ impl PlatformWindow for Pane {
     fn on_active_status_change(&self, f: Box<dyn FnMut(bool)>) {
         self.0.callbacks.borrow_mut().active = Some(f);
     }
+    fn on_visibility_change(&self, _: Box<dyn FnMut(WindowVisibility)>) {}
     fn on_hover_status_change(&self, f: Box<dyn FnMut(bool)>) {
         self.0.callbacks.borrow_mut().hover = Some(f);
     }

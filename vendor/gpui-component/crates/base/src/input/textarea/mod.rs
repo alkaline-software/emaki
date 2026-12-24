@@ -12,7 +12,7 @@ pub type TextareaState = InputBaseState<TextareaMode>;
 impl InputBaseState<TextareaMode> {
     /// Colour these ranges (UTF-8 byte offsets into the value), replacing
     /// whatever was set before. Call it again after the text changes.
-    /// (Emaki addition.)
+    /// (Studio addition.)
     pub fn set_marks(&mut self, marks: Vec<super::TextDecoration>, cx: &mut gpui::Context<Self>) {
         self.extras.marks = marks.into_iter().filter(|m| !m.range.is_empty()).collect();
         cx.notify();

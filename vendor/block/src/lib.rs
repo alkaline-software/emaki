@@ -54,7 +54,7 @@ use std::ops::{Deref, DerefMut};
 use std::os::raw::{c_int, c_ulong, c_void};
 use std::ptr;
 
-// An opaque type for the runtime's block class: upstream's empty enum is a static of an uninhabited type, which Rust is phasing out (rust-lang/rust#74840). (Emaki change.)
+// An opaque type for the runtime's block class: upstream's empty enum is a static of an uninhabited type, which Rust is phasing out (rust-lang/rust#74840). (Studio change.)
 #[repr(C)]
 struct Class { _opaque: [u8; 0] }
 

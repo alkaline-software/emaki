@@ -1,0 +1,25 @@
+[package]
+name = "wordcraft-docbin"
+version = "0.6.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.90"
+repository = "https://github.com/storytold/wordcraft"
+description = "WordCraft reader for the Word 97-2003 binary file format (.doc, [MS-DOC])"
+
+[dependencies]
+wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
+wordcraft-geom = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
+cfb = "0.15"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "tiff"] }
+miniz_oxide = "0.8"
+thiserror = "2"
+log = "0.4"
+
+[dev-dependencies]
+proptest = "1"
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+# For this crate's own tests; the root's [patch] is the one that counts in the app. (Studio addition.)
+[patch."https://github.com/storytold/wordcraft"]
+wordcraft-doc = { path = "../wordcraft-doc" }

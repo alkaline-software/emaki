@@ -67,7 +67,7 @@ pub struct LanguageConfig {
     pub locals: SharedString,
 }
 
-/// (Emaki addition.) A query with Neovim's `#lua-match?` tests made
+/// (Studio addition.) A query with Neovim's `#lua-match?` tests made
 /// tree-sitter's `#match?`, each Lua pattern written as the regex it is.
 pub(crate) fn lua_matches(query: &str) -> String {
     const TEST: &str = "#lua-match?";
@@ -146,7 +146,7 @@ impl LanguageConfig {
             name: name.into(),
             language: Some(language),
             injection_languages,
-            // (Emaki addition.) Queries written for Neovim test names with
+            // (Studio addition.) Queries written for Neovim test names with
             // Lua's patterns, which tree-sitter ignores: CMake's shebang
             // pattern then took every first comment for a shebang.
             highlights: SharedString::from(lua_matches(highlights)),
@@ -597,7 +597,7 @@ impl LanguageRegistry {
         // with its label and options after it (`{r setup, echo=FALSE}`,
         // `{python}`, `{=html}` for raw HTML): the language is the first
         // word there. Looked up as written, the chunk had no colors, in a
-        // file's editor and as it reads. (Emaki addition.)
+        // file's editor and as it reads. (Studio addition.)
         let chunk;
         let name = match name.strip_prefix('{') {
             Some(inner) => {

@@ -237,7 +237,7 @@ impl TextSelectionRegistration {
     }
 
     /// Sets the region, which the region marker around the participant
-    /// otherwise sets. (Emaki addition.)
+    /// otherwise sets. (Studio addition.)
     pub fn with_region(mut self, region: u64) -> Self {
         self.region = region;
         self
@@ -275,7 +275,7 @@ impl TextSelectionRegistration {
         self.scope
     }
 
-    /// Returns the region the participant was drawn in (Emaki
+    /// Returns the region the participant was drawn in (Studio
     /// addition): a drag reaches only the participants of the region it
     /// began in. 0 is everything outside a marked region.
     pub const fn region(&self) -> u64 {
@@ -402,7 +402,7 @@ fn project_ranges(
 /// caret there goes, so a letter whose next index is on a lower line is the
 /// first of a wrapped line and runs from that line's start (`left`); a line
 /// break keeps its place. With no next index on its line, the width is
-/// `fallback`. (Emaki addition.)
+/// `fallback`. (Studio addition.)
 pub fn letter_box(
     c: char,
     at: Point<Pixels>,
@@ -411,6 +411,8 @@ pub fn letter_box(
     fallback: Pixels,
 ) -> (Point<Pixels>, Pixels) {
     match next {
+        // One written from right to left ends at its left.
+        Some(next) if next.y == at.y && next.x < at.x => (next, at.x - next.x),
         Some(next) if next.y == at.y => (at, next.x - at.x),
         Some(next) if next.y > at.y && c != '\n' => (Point::new(left, next.y), next.x - left),
         _ => (at, fallback),
@@ -435,11 +437,16 @@ fn selection_range_for_run(
             continue;
         };
         // The first letter of a wrapped line where it is drawn, not at the
-        // end of the line above. (Emaki addition.)
+        // end of the line above. (Studio addition.)
+        let next = run.layout.position_for_index(next_offset);
+        let left = match next {
+            Some(next) if next.y > at.y => run.layout.row_left(next.y),
+            _ => left,
+        };
         let (position, char_width) = letter_box(
             character,
             at,
-            run.layout.position_for_index(next_offset),
+            next,
             left,
             line_height.half(),
         );
@@ -760,7 +767,7 @@ impl TextSelectionHandle {
     /// when the window drew it from a cache and it did not paint: it is
     /// where it was, and a participant that did not register in a frame
     /// was taken for gone, its selection cleared and its view told so.
-    /// (Emaki addition.)
+    /// (Studio addition.)
     pub fn keep_registered(&self, window: &mut Window, cx: &mut App) {
         let Some(state) = WindowSelectionState::existing(window, cx) else {
             return;
@@ -1081,7 +1088,7 @@ impl WindowSelectionState {
 
     /// Ends the current gesture and keeps its selection visible.
     pub fn end(&mut self, cx: &mut App) {
-        // (Emaki addition.) The press is over however it ends. A click
+        // (Studio addition.) The press is over however it ends. A click
         // handler that swallows the mouse-up calls this in its place
         // (`TextSelection::end`); left prepared, every later press
         // skipped `prepare_for_mouse_down`, and a selection a view keeps
@@ -1323,14 +1330,14 @@ impl WindowSelectionState {
         self.publish_snapshots(cx);
     }
 
-    /// The region of the participant an endpoint is in. (Emaki addition.)
+    /// The region of the participant an endpoint is in. (Studio addition.)
     fn region_of(&self, endpoint: &SelectionEndpoint) -> Option<u64> {
         let id = endpoint.entity_id()?;
         Some(self.participants.get(&id)?.registration.region)
     }
 
     /// Where `position` falls among the participants; with `region`,
-    /// among that region's alone (Emaki addition): a drag begun in one
+    /// among that region's alone (Studio addition): a drag begun in one
     /// part of the window, carried over another, selects in the part it
     /// began in, as far as the pointer goes there, and never in the other.
     fn endpoint(
@@ -1508,7 +1515,7 @@ impl WindowSelectionState {
         let Some(cursor_registration) = self.participants.get(&cursor) else {
             return false;
         };
-        // Of the anchor's region alone. (Emaki addition.)
+        // Of the anchor's region alone. (Studio addition.)
         if registration.registration.region != anchor_registration.registration.region {
             return false;
         }
@@ -1715,7 +1722,7 @@ fn with_text_selection_region<T>(window_id: gpui::WindowId, region: u64, cx: &mu
 }
 
 /// Marks a subtree as a region of the window's selection: a drag begun
-/// in it selects in it alone (Emaki addition).
+/// in it selects in it alone (Studio addition).
 pub(crate) fn text_selection_region(region: u64, element: impl IntoElement) -> impl IntoElement {
     TextSelectionRegionMarker { region, element: element.into_element() }
 }
@@ -1995,7 +2002,7 @@ fn paint_text_selection(state: &Entity<WindowSelectionState>, window: &mut Windo
         if phase.bubble()
             && let Some(state) = mouse_move_state.upgrade()
         {
-            // (Emaki addition.) A move with the left button up ends the
+            // (Studio addition.) A move with the left button up ends the
             // drag: its release went somewhere else (the system's own
             // resize of the window, a compositor's grab, a handler that
             // stopped it), and every later move went on selecting.
@@ -2362,7 +2369,7 @@ mod tests {
     }
 
     /// A drag begun in one region and carried over another selects in
-    /// the first alone. (Emaki addition.)
+    /// the first alone. (Studio addition.)
     #[gpui::test]
     fn a_drag_keeps_to_the_region_it_began_in(cx: &mut TestAppContext) {
         let (selection_state, file, chat) = cx.update(|cx| {

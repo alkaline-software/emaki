@@ -291,6 +291,9 @@ impl TextWrapper {
         let mut line_wrapper = cx
             .text_system()
             .line_wrapper(self.font.clone(), self.font_size);
+        if self.rewrap(changed_text, range, new_text, &mut line_wrapper) {
+            return;
+        }
         self._update(
             changed_text,
             range,
@@ -301,6 +304,112 @@ impl TextWrapper {
                     .collect()
             },
         );
+    }
+
+    /// (Studio addition.) A change inside one line of very many rows wraps
+    /// it from the row before the change until its rows are the old ones
+    /// again: a file of one line is otherwise wrapped whole at every key.
+    /// Whether this was such a change.
+    fn rewrap(
+        &mut self,
+        changed_text: &Rope,
+        range: &Range<usize>,
+        new_text: &Rope,
+        wrapper: &mut gpui::LineWrapper,
+    ) -> bool {
+        const MANY_ROWS: usize = 256;
+        // `LineWrapper::wrap_line_after` does not begin after one.
+        const PAD: char = '\u{202F}';
+
+        let (Some(width), WrappingIndent::Same) = (self.wrap_width, self.wrapping_indent) else {
+            return false;
+        };
+        if self.lines.is_empty() || new_text.chars().any(|c| c == '\n') {
+            return false;
+        }
+        let row = self.text.offset_to_point(range.start).row;
+        let start = self.text.line_start_offset(row);
+        let Some(old) = self.line(row).filter(|l| l.lines_len() >= MANY_ROWS) else {
+            return false;
+        };
+        if range.start < start || range.end > start + old.len() {
+            return false;
+        }
+        let (from, to) = (range.start - start, range.end - start);
+        let new_to = from + new_text.len();
+        let len = old.len() - (to - from) + new_text.len();
+        let line = changed_text.slice(start..start + len);
+
+        // The indent is counted at the line's first word, which the first
+        // row has unless the line begins with more spaces than it is wide.
+        let spaces = line.chars().take_while(|c| *c == ' ').count();
+        let rows = &old.wrapped_lines;
+        let first = |rows: &[Range<usize>]| rows.first().is_some_and(|r| spaces < r.end);
+        if !first(rows) || self.text.slice(start..start + old.len()).chars().take_while(|c| *c == ' ').count() >= rows[0].end {
+            return false;
+        }
+
+        // Where a row ends is read as far as into the row after it, so the
+        // row before the one changed may end elsewhere, and none before that.
+        let mut kept = rows.partition_point(|r| r.start <= from).saturating_sub(2);
+        while kept > 0 && changed_text.char_at(prev_char(changed_text, start + rows[kept].start)) == Some(PAD) {
+            kept -= 1;
+        }
+        let begin = rows[kept].start;
+        let rest = changed_text.slice(start + begin..start + len);
+        let fragments: Vec<_> = rest.chunks().map(LineFragment::text).collect();
+        let mut wrapped: SmallVec<[Range<usize>; 1]> = SmallVec::with_capacity(rows.len() + 8);
+        wrapped.extend(rows[..kept].iter().cloned());
+        let mut last = begin;
+        let mut indent = if kept > 0 { old.indent } else { 0 };
+        let mut met = false;
+        let mut step = |boundary: gpui::Boundary| {
+            let ix = begin + boundary.ix;
+            wrapped.push(last..ix);
+            (last, indent) = (ix, boundary.next_indent);
+            if ix <= new_to || indent != old.indent {
+                return false;
+            }
+            let was = ix + to - new_to;
+            let Ok(at) = rows.binary_search_by_key(&was, |r| r.start) else {
+                return false;
+            };
+            if changed_text.char_at(prev_char(changed_text, start + ix)) == Some(PAD) {
+                return false;
+            }
+            wrapped.extend(rows[at..].iter().map(|r| r.start + new_to - to..r.end + new_to - to));
+            met = true;
+            true
+        };
+        if kept > 0 {
+            let prev = changed_text.char_at(prev_char(changed_text, start + begin)).unwrap_or('\0');
+            wrapper.wrap_line_after(&fragments, width, prev, old.indent).any(&mut step);
+        } else {
+            wrapper.wrap_line(&fragments, width).any(&mut step);
+        }
+        if !met && (last < len || last == 0) {
+            wrapped.push(last..len);
+        }
+        if !first(&wrapped) {
+            return false;
+        }
+        let line = LineItem { len, indent, wrapped_lines: wrapped };
+        self.put_lines(row, row, vec![line]);
+        self.text = changed_text.clone();
+        true
+    }
+
+    /// The lines from `start_row` to `end_row` are these from now on.
+    fn put_lines(&mut self, start_row: usize, end_row: usize, new_lines: Vec<LineItem>) {
+        let mut cursor = self.lines.cursor::<BufferRows>(&());
+        let mut new_tree = cursor.slice(&BufferRows(start_row), Bias::Right);
+        // Skip the replaced rows
+        cursor.seek_forward(&BufferRows(end_row + 1), Bias::Right);
+        new_tree.extend(new_lines, &());
+        // Untouched rows after the edit
+        new_tree.append(cursor.suffix(), &());
+        drop(cursor);
+        self.lines = new_tree;
     }
 
     fn _update<F>(
@@ -384,15 +493,7 @@ impl TextWrapper {
         if self.lines.is_empty() {
             self.lines = SumTree::from_iter(new_lines, &());
         } else {
-            let mut cursor = self.lines.cursor::<BufferRows>(&());
-            let mut new_tree = cursor.slice(&BufferRows(start_row), Bias::Right);
-            // Skip the replaced rows
-            cursor.seek_forward(&BufferRows(end_row + 1), Bias::Right);
-            new_tree.extend(new_lines, &());
-            // Untouched rows after the edit
-            new_tree.append(cursor.suffix(), &());
-            drop(cursor);
-            self.lines = new_tree;
+            self.put_lines(start_row, end_row, new_lines);
         }
 
         self.text = changed_text.clone();
@@ -469,6 +570,11 @@ impl TextWrapper {
         let offset = self.text.point_to_offset(point);
         self.offset_to_display_point(offset)
     }
+}
+
+/// The offset of the character that ends at `offset`.
+fn prev_char(text: &Rope, offset: usize) -> usize {
+    text.clip_offset(offset.saturating_sub(1), sum_tree::Bias::Left)
 }
 
 /// A display point within the soft-wrapped text.
@@ -649,7 +755,7 @@ impl LineLayout {
             let line_indent = self.line_indent(i);
             if x <= line_indent + line.width {
                 let mut ix = line.closest_index_for_x(x - line_indent);
-                if !is_last && ix == line.text.len() {
+                if !is_last && ix == line.len {
                     // For soft wrap line, we can't put the cursor at the end of the line.
                     let c_len = line.text.chars().last().map(|c| c.len_utf8()).unwrap_or(0);
                     ix = ix.saturating_sub(c_len);
@@ -657,7 +763,7 @@ impl LineLayout {
 
                 return acc_len + ix;
             }
-            acc_len += line.text.len();
+            acc_len += line.len;
         }
 
         acc_len
@@ -680,7 +786,7 @@ impl LineLayout {
             let line_bottom = line_top + last_layout.line_height;
             if pos.y >= line_top && pos.y < line_bottom {
                 let mut ix = line.closest_index_for_x(pos.x - x_offset - self.line_indent(i));
-                if !is_last && ix == line.text.len() {
+                if !is_last && ix == line.len {
                     // For soft wrap line, we can't put the cursor at the end of the line.
                     let c_len = line.text.chars().last().map(|c| c.len_utf8()).unwrap_or(0);
                     ix = ix.saturating_sub(c_len);
@@ -688,7 +794,7 @@ impl LineLayout {
                 return Some(offset + ix);
             }
 
-            offset += line.text.len();
+            offset += line.len;
             line_top = line_bottom;
         }
 
@@ -710,7 +816,7 @@ impl LineLayout {
                 return Some(offset + ix);
             }
 
-            offset += line.text.len();
+            offset += line.len;
             line_top = line_bottom;
         }
 
@@ -738,6 +844,10 @@ impl LineLayout {
         cx: &mut App,
     ) {
         for (ix, line) in self.wrapped_lines.iter().enumerate() {
+            // Nothing in it, or out of sight and not shaped. (Studio addition.)
+            if line.text.is_empty() {
+                continue;
+            }
             _ = line.paint(
                 pos + point(self.line_indent(ix), ix * line_height),
                 line_height,
@@ -1360,5 +1470,59 @@ mod tests {
             line_layout.position_for_index(6, &last_layout, false),
             Some(point(px(20.), px(20.))),
         )
+    }
+
+    /// (Studio addition.) A long line written in anywhere has the rows it
+    /// would have wrapped whole.
+    #[gpui::test]
+    fn test_long_line_is_rewrapped_where_it_changed(cx: &mut gpui::TestAppContext) {
+        let words = ["a", "it", "{", "\"name\":", "1.25,", "longer-word", " ", "  ", "标题，", "。", "\u{202F}", "x/y?z", "0123456789012345678901234567890123456789"];
+        let mut seed = 7u64;
+        let mut next = move |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        cx.update(|cx| {
+            for (lead, wide) in [("", 160.), ("    ", 160.), ("", 91.7), ("  ", 23.)] {
+                let mut line = lead.to_string();
+                for _ in 0..4000 {
+                    line.push_str(words[next(words.len())]);
+                }
+                let mut text = Rope::from(format!("before\n{line}\nafter"));
+                let mut wrapper = TextWrapper::new(test_font(), px(13.), Some(px(wide)));
+                wrapper.update_all(&text.clone(), cx);
+                let mut inside = 0;
+                for round in 0..300 {
+                    let span = 7..text.line_end_offset(1);
+                    let at = match round % 5 {
+                        0 => span.start + next(60),
+                        1 => span.end - next(60),
+                        _ => span.start + next(span.len()),
+                    };
+                    let from = text.clip_offset(at, Bias::Left);
+                    let to = text.clip_offset((from + [0, 0, 1, 7, 90][next(5)]).min(span.end), Bias::Right).max(from);
+                    let new = Rope::from(if next(4) == 0 { "" } else { words[next(words.len())] });
+                    let mut changed = text.clone();
+                    changed.replace(from..to, &new.to_string());
+
+                    let mut line_wrapper = cx.text_system().line_wrapper(test_font(), px(13.));
+                    if wrapper.rewrap(&changed, &(from..to), &new, &mut line_wrapper) {
+                        inside += 1;
+                    } else {
+                        wrapper.update(&changed, &(from..to), &new, cx);
+                    }
+                    let mut whole = TextWrapper::new(test_font(), px(13.), Some(px(wide)));
+                    whole.update_all(&changed, cx);
+                    assert_eq!(wrapper.lines_count(), whole.lines_count());
+                    for (a, b) in wrapper.iter_lines().zip(whole.iter_lines()) {
+                        assert_eq!((a.len, a.indent, &a.wrapped_lines), (b.len, b.indent, &b.wrapped_lines), "round {round}, {from}..{to}, {new}");
+                    }
+                    text = changed;
+                }
+                // Two spaces fill the narrowest row, so its indent is not
+                // counted in it and the line is wrapped whole.
+                assert!(inside > 250 || wide < 30., "{inside} at {wide}");
+            }
+        });
     }
 }

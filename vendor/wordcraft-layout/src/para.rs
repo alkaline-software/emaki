@@ -1,0 +1,2809 @@
+//! Paragraph layout: resolve runs, shape them into clusters, break lines (first-fit, as word
+//! processors do), place tabs, list labels and alignment.
+
+use std::collections::VecDeque;
+use std::sync::Arc;
+
+use wordcraft_doc::math::MathJc;
+use wordcraft_doc::numbering::{Level, LevelSuffix};
+use wordcraft_doc::para::{COLUMN_BREAK, InlineObject, LINE_BREAK, NoteKind, OBJ, PAGE_BREAK, RubyAlign, SOFT_HYPHEN, WrapText};
+use wordcraft_doc::props::{Align, CharProps, LineSpacing, ParaProps, TabAlign, TabLeader, TabStop};
+use wordcraft_doc::resolve::{ResolvedChar, ResolvedPara};
+use wordcraft_doc::{Document, Paragraph};
+use wordcraft_fonts::FaceRef;
+
+use crate::NumeralMode;
+use crate::fields::{FIELD_SHADING, FieldCtx, field_code_text, field_text};
+
+/// A face at a size with the formatting needed to draw it.
+#[derive(Clone, Debug)]
+pub struct StyleRun {
+    pub face: FaceRef,
+    pub size: f32,
+    pub synth_bold: bool,
+    pub synth_italic: bool,
+    pub rc: Arc<ResolvedChar>,
+    /// Line ascent/descent at this size, points.
+    pub ascent: f32,
+    pub descent: f32,
+    /// Baseline shift (superscript etc.), points, positive up.
+    pub shift: f32,
+}
+
+/// A positioned glyph inside its cluster.
+#[derive(Clone, Copy, Debug)]
+pub struct Glyph {
+    pub gid: u32,
+    /// Offset from the cluster's x, points.
+    pub dx: f32,
+    pub dy: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClKind {
+    Text,
+    Space,
+    Tab,
+    LineBreak,
+    PageBreak,
+    ColumnBreak,
+    /// Inline object with its index in `Paragraph::objects`.
+    Object(usize),
+    /// Zero-width marker (bookmark, comment anchor) or hidden text.
+    Marker,
+}
+
+/// The smallest unit of layout: a grapheme cluster (or object, tab, break).
+#[derive(Clone, Debug)]
+pub struct Cluster {
+    pub start: usize,
+    pub end: usize,
+    pub adv: f32,
+    pub kind: ClKind,
+    /// Index into `ParaLayout::styles`.
+    pub style: u16,
+    /// Glyph range in `ParaLayout::glyphs`.
+    pub g0: u32,
+    pub g1: u32,
+    /// A line may break after this cluster.
+    pub break_after: bool,
+    /// Height above the baseline for objects (images), points.
+    pub obj_h: f32,
+    /// Depth below the baseline for objects (equations), points.
+    pub obj_d: f32,
+    /// The cluster is a decimal separator (decimal tabs align on it).
+    pub dot: bool,
+    /// The room after it, part of `adv`, that Word leaves between East Asian and Latin text (`w:autoSpaceDE`, `w:autoSpaceDN`). (Studio addition.)
+    pub auto: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LineEnd {
+    /// Wrapped (or last line).
+    Wrap,
+    LineBreak,
+    PageBreak,
+    ColumnBreak,
+    /// End of paragraph.
+    Para,
+}
+
+/// A laid-out line. Coordinates are relative to the paragraph's content box: x from the
+/// column's left edge, y from the top of the first line.
+#[derive(Clone, Debug)]
+pub struct Line {
+    pub top: f32,
+    pub height: f32,
+    pub baseline: f32,
+    /// What line spacing or a grid of lines leaves empty below the text: it may go past the page's end. (Studio addition.)
+    pub under: f32,
+    /// The text's own height over and under the baseline, without what line spacing or a grid adds: what shading and highlight fill. (Studio addition.)
+    pub text: (f32, f32),
+    /// Cluster index range.
+    pub c0: usize,
+    pub c1: usize,
+    /// x of each cluster in the line, plus the end x (len = c1 - c0 + 1).
+    pub xs: Vec<f32>,
+    /// For tab clusters: the leader to draw across them.
+    pub leaders: Vec<(usize, TabLeader)>,
+    pub end: LineEnd,
+    /// Byte range of the paragraph covered by the line.
+    pub start: usize,
+    pub stop: usize,
+    /// Left and right edges available to the line.
+    pub left: f32,
+    pub right: f32,
+    /// The line ends at a hyphenation point: (style, glyph, advance) of the hyphen drawn there.
+    pub hyphen: Option<(u16, u32, f32)>,
+    /// The text continues the previous line's row on the far side of a floating object (same top
+    /// and height): one row, two lines. Row counts (line numbers, keeping rows on one page) skip it.
+    pub beside: bool,
+    /// Bidirectional lines (right-to-left text, or any line of a right-to-left paragraph): each
+    /// cluster's visual box, in cluster order (len = c1 - c0), after the Unicode Bidirectional
+    /// Algorithm reordered the line. Empty for plain left-to-right lines, whose clusters sit at
+    /// `xs`. Read cluster geometry through [`Line::cl_left`] and friends, which handle both.
+    pub vis: Vec<VisCl>,
+    /// The paragraph reads right to left (its start edge is on the right).
+    pub rtl: bool,
+}
+
+/// Where a cluster of a bidirectional line is drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VisCl {
+    /// Left edge and width, points (paragraph coordinates, like `Line::xs`).
+    pub x: f32,
+    pub w: f32,
+    /// Embedding level after rule L1 of UAX #9 (odd = right to left).
+    pub level: u8,
+}
+
+impl VisCl {
+    pub fn is_rtl(&self) -> bool {
+        self.level % 2 == 1
+    }
+    /// The edge a caret before this cluster sits at (right edge of right-to-left text).
+    pub fn leading(&self) -> f32 {
+        if self.is_rtl() { self.x + self.w } else { self.x }
+    }
+    /// The edge a caret after this cluster sits at.
+    pub fn trailing(&self) -> f32 {
+        if self.is_rtl() { self.x } else { self.x + self.w }
+    }
+}
+
+impl Line {
+    /// Left edge of cluster `k` (a paragraph cluster index on this line).
+    pub fn cl_left(&self, k: usize) -> Option<f32> {
+        let i = k.checked_sub(self.c0)?;
+        if self.vis.is_empty() { self.xs.get(i).copied() } else { self.vis.get(i).map(|v| v.x) }
+    }
+    /// Right edge of cluster `k`.
+    pub fn cl_right(&self, k: usize) -> Option<f32> {
+        let i = k.checked_sub(self.c0)?;
+        if self.vis.is_empty() { self.xs.get(i + 1).copied() } else { self.vis.get(i).map(|v| v.x + v.w) }
+    }
+    /// Is cluster `k` right-to-left text?
+    pub fn cl_rtl(&self, k: usize) -> bool {
+        k.checked_sub(self.c0).and_then(|i| self.vis.get(i)).is_some_and(VisCl::is_rtl)
+    }
+    /// Caret x after the line's last cluster (its logical end), hyphen included.
+    pub fn end_x(&self) -> f32 {
+        let h = self.hyphen.map_or(0.0, |h| h.2);
+        match self.vis.last() {
+            Some(v) if v.is_rtl() => v.x - h,
+            Some(v) => v.x + v.w + h,
+            None => self.xs.last().copied().unwrap_or(self.left),
+        }
+    }
+    /// x of the line's visual end for the paragraph's direction, where its paragraph mark goes:
+    /// the right edge of the rightmost cluster in a left-to-right paragraph, the left edge of the
+    /// leftmost in a right-to-left one. Differs from [`Line::end_x`] when the logically last text
+    /// runs the other way (Hebrew ending a left-to-right paragraph, Latin ending a right-to-left one).
+    pub fn visual_end_x(&self) -> f32 {
+        let end = self.end_x();
+        if self.rtl { self.vis.iter().map(|v| v.x).fold(end, f32::min) } else { self.vis.iter().map(|v| v.x + v.w).fold(end, f32::max) }
+    }
+    /// x where the hyphen of a hyphenated line (advance `adv`) is drawn.
+    pub fn hyphen_x(&self, adv: f32) -> f32 {
+        match self.vis.last() {
+            Some(v) if v.is_rtl() => v.x - adv,
+            Some(v) => v.x + v.w,
+            None => self.xs.last().copied().unwrap_or(0.0) - adv,
+        }
+    }
+    /// Visual extents, left to right, of clusters `k0..k1`: one span on a left-to-right line,
+    /// possibly several where bidirectional text splits a logical range.
+    pub fn spans(&self, k0: usize, k1: usize) -> Vec<(f32, f32)> {
+        let (k0, k1) = (k0.max(self.c0), k1.min(self.c1));
+        if k0 >= k1 {
+            return Vec::new();
+        }
+        if self.vis.is_empty() {
+            return match (self.cl_left(k0), self.cl_left(k1).or_else(|| self.xs.last().copied())) {
+                (Some(a), Some(b)) => vec![(a, b)],
+                _ => Vec::new(),
+            };
+        }
+        let mut boxes: Vec<(f32, f32)> =
+            self.vis.get(k0 - self.c0..k1 - self.c0).unwrap_or(&[]).iter().filter(|v| v.w > 0.0).map(|v| (v.x, v.x + v.w)).collect();
+        boxes.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut out: Vec<(f32, f32)> = Vec::new();
+        for (a, b) in boxes {
+            match out.last_mut() {
+                Some(last) if a <= last.1 + 0.01 => last.1 = last.1.max(b),
+                _ => out.push((a, b)),
+            }
+        }
+        out
+    }
+}
+
+/// The list label drawn on the first line.
+#[derive(Clone, Debug)]
+pub struct Label {
+    pub text: String,
+    /// Style of the label's last run (the suffix space and the bidi tests measure with it).
+    pub style: u16,
+    pub glyphs: Vec<Glyph>,
+    /// Font runs over `glyphs`, in drawing order: font fallback can split a label ("1、" takes
+    /// the digit from the Latin face and the comma from a CJK one), and each glyph id only means
+    /// something in the face it was shaped with.
+    pub runs: Vec<LabelRun>,
+    pub x: f32,
+    pub width: f32,
+}
+
+/// Ruby text laid out over its base text's cluster.
+#[derive(Clone, Debug)]
+pub struct RubyLayout {
+    /// The base text's cluster (the one cluster standing for an [`InlineObject::Ruby`]).
+    pub cluster: usize,
+    /// Glyphs with their style (index into `ParaLayout::styles`); `dx` is from the cluster's left
+    /// edge.
+    pub glyphs: Vec<(u16, Glyph)>,
+    /// The ruby text and each glyph's byte range in it.
+    pub text: String,
+    pub ranges: Vec<std::ops::Range<usize>>,
+    /// The ruby's baseline above the base text's, points.
+    pub raise: f32,
+}
+
+/// One font run of a list label.
+#[derive(Clone, Debug)]
+pub struct LabelRun {
+    /// Index into `ParaLayout::styles`.
+    pub style: u16,
+    /// Glyph range in `Label::glyphs`.
+    pub glyphs: std::ops::Range<usize>,
+    /// The run's characters (for the PDF text layer).
+    pub text: String,
+}
+
+/// A laid-out paragraph.
+#[derive(Clone, Debug)]
+pub struct ParaLayout {
+    pub rp: ResolvedPara,
+    pub styles: Vec<StyleRun>,
+    pub glyphs: Vec<Glyph>,
+    pub clusters: Vec<Cluster>,
+    pub lines: Vec<Line>,
+    pub label: Option<Label>,
+    /// Sum of line heights (without space before/after).
+    pub height: f32,
+    pub text_len: usize,
+    /// Paragraph contains fields whose text depends on the page.
+    pub has_page_fields: bool,
+    /// Note references (part id) in this paragraph, by cluster index.
+    pub notes: Vec<(usize, u32)>,
+    /// Proofing issues: (byte start, byte end, grammar?).
+    pub issues: Vec<(usize, usize, bool)>,
+    /// Drop cap: (clusters at the start that form it, lines it drops, width with its gap).
+    pub drop_cap: Option<(usize, u8, f32)>,
+    /// Clusters after which the line may break with a hyphen (soft hyphens, auto hyphenation), sorted.
+    pub hyph_after: Vec<u32>,
+    /// Bidi embedding level of each byte of the paragraph text (UAX #9, before the per-line
+    /// rule L1). Empty when the paragraph is plain left-to-right text.
+    pub bidi_levels: Vec<u8>,
+    /// Width of the drop cap letter itself (without the gap to the text).
+    pub drop_cap_w: f32,
+    /// Laid-out equations by object index.
+    pub maths: Vec<(usize, Arc<crate::math::MathLayout>)>,
+    /// Ruby (Phonetic Guide) text over base-text clusters, in cluster order.
+    pub rubies: Vec<RubyLayout>,
+    /// Display equations (on lines of their own): cluster index and justification.
+    pub displays: Vec<(usize, wordcraft_doc::math::MathJc)>,
+    /// Byte ranges of the text laid out as nothing ([`left_out`]): hidden text that is not shown,
+    /// tracked deletions in the final text. Resolved as laid out, table formatting included.
+    pub left_out: Vec<std::ops::Range<usize>>,
+    /// The text drawn by clusters that stand for an object (field results, note numbers,
+    /// equations) rather than for the paragraph's own text, by cluster index, sorted, with each of
+    /// the cluster's glyphs' byte range in that text (a ligature's glyph spans its letters).
+    pub shown: Vec<(usize, String, Vec<std::ops::Range<usize>>)>,
+    /// Shapes drawn around overstruck field text (enclosed characters, `EQ \o`), by cluster index.
+    pub enclosures: Vec<(usize, Enclosed)>,
+}
+
+/// A shape drawn over a cluster (an enclosed character's circle, square, triangle or diamond),
+/// relative to the cluster's left edge and baseline, in the cluster's text colour.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Enclosed {
+    pub kind: wordcraft_doc::para::ShapeKind,
+    /// Left edge from the cluster's x; top above the baseline (up is positive), points.
+    pub x: f32,
+    pub top: f32,
+    pub w: f32,
+    pub h: f32,
+    pub stroke: f32,
+}
+
+/// What a table style gives the text of a cell: its paragraph and run formatting, with the
+/// cell's conditional formatting (header row, first column…) applied. It sits between document
+/// defaults and the paragraph's style (`StyleSheet::resolve_para_in`, `resolve_char_in`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CellText {
+    pub para: ParaProps,
+    pub chr: CharProps,
+}
+
+/// Inputs that change a paragraph's layout beyond its own content.
+pub struct ParaEnv<'a> {
+    pub doc: &'a Document,
+    /// Column width, points.
+    pub width: f32,
+    pub label: Option<(String, Level)>,
+    pub fields: &'a FieldCtx,
+    pub show_hidden: bool,
+    /// Show field codes instead of results ([`crate::LayoutOptions::field_codes`]).
+    pub field_codes: bool,
+    /// Leave tracked deletions out, like hidden text (the final, "No Markup" text).
+    pub hide_deleted: bool,
+    /// The table style's formatting for text in this paragraph's cell (`None` outside tables).
+    pub table: Option<&'a CellText>,
+    /// Check spelling (and grammar, as the options say) for squiggles; `None` = no squiggles.
+    pub proofing: Option<crate::ProofOptions>,
+    /// How digits look on screen (an unresolved `System` shows Western digits).
+    pub numeral: NumeralMode,
+    /// Areas text must flow around (floating objects), relative to the paragraph: x from the
+    /// column's left edge, y from the top of the first line.
+    pub exclusions: &'a [Exclusion],
+    /// Automatic equation numbers used before this paragraph.
+    pub eq_number: u32,
+    pub read_line_spacing: Option<f32>,
+    /// The section's document grid (`Grid::default()`: none).
+    pub grid: Grid,
+    /// Shrink inline drawings wider than the line to fit it: in text boxes, which don't clip what
+    /// runs past their sides. Elsewhere such a drawing keeps its size and the page edge clips it.
+    pub fit_objects: bool,
+}
+
+/// The section's document grid as layout applies it (`w:docGrid`, ECMA-376 §17.6.5).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Grid {
+    /// Line pitch, points: line heights snap to multiples of it.
+    pub line: Option<f32>,
+    /// Character pitch, points: East Asian characters advance by it.
+    pub chars: Option<f32>,
+    /// The default font size the character pitch is based on, points.
+    pub font_size: f32,
+    /// `snapToChars`: all text snaps to the character grid, not just East Asian characters.
+    pub snap_all: bool,
+}
+
+impl Grid {
+    /// The grid of section `s` of `doc` (its default font size from the Normal style).
+    pub fn of(doc: &Document, s: &wordcraft_doc::SectionProps) -> Grid {
+        let Some(line) = s.grid_line_pitch() else { return Grid::default() };
+        let size = doc.styles.resolve_char(Some("Normal"), &CharProps::default()).size;
+        let font_size = if size.is_finite() { size.clamp(1.0, 1584.0) } else { 10.5 };
+        let chars = s.grid_char_pitch(font_size);
+        let snap_all = s.doc_grid.is_some_and(|g| g.kind == wordcraft_doc::section::DocGridType::SnapToChars);
+        Grid { line: Some(line), chars, font_size, snap_all }
+    }
+    /// A cache key for paragraph layouts.
+    pub fn key(&self) -> (u32, u32, u32, bool) {
+        (self.line.map_or(0, f32::to_bits), self.chars.map_or(0, f32::to_bits), self.font_size.to_bits(), self.snap_all)
+    }
+    /// A line `h` tall at `m` line spacing: whole pitches as its text needs, or `m` pitches where that is more (Word: 12pt YaHei takes two pitches at 1, 1.25 and 1.5; a 16pt heading at 2.41 takes 2.41 of them). (Studio addition: upstream multiplied the whole pitches.)
+    fn line_height(&self, h: f32, m: f32) -> f32 {
+        let whole = self.snap_height(h);
+        if m < 1.0 { whole * m } else { whole.max(self.line.unwrap_or(0.0) * m) }
+    }
+    /// `h` rounded up to whole line pitches (unchanged without a line grid).
+    pub fn snap_height(&self, h: f32) -> f32 {
+        match self.line {
+            Some(p) if h.is_finite() => ((h / p - 0.001).ceil().clamp(1.0, 10_000.0) * p).min(1e6),
+            _ => h,
+        }
+    }
+}
+
+/// East Asian characters the character grid places on its pitch: CJK ideographs, kana, Hangul,
+/// CJK punctuation and full-width forms.
+pub fn is_east_asian(c: char) -> bool {
+    matches!(c as u32,
+        0x1100..=0x11FF | 0x2E80..=0x2FDF | 0x2FF0..=0x303F | 0x3040..=0x30FF | 0x3100..=0x312F | 0x3130..=0x318F
+        | 0x3190..=0x31FF | 0x3200..=0x4DBF | 0x4E00..=0x9FFF | 0xA960..=0xA97F | 0xAC00..=0xD7FF | 0xF900..=0xFAFF
+        | 0xFE30..=0xFE4F | 0xFF01..=0xFF60 | 0xFFE0..=0xFFE6 | 0x20000..=0x3FFFF)
+}
+
+/// Character grid. A grid of lines and characters adds the same room after every character, Latin letters and spaces too, whatever its size (Word at 9 to 22 points, with 0, 1000 and 2000 of `w:charSpace`). With `snapToChars` East Asian characters take whole cells, the glyph centered in them, and a larger one as many as its size needs. (Studio addition: upstream gave whole cells in both.)
+fn snap_chars(b: &mut Builder, text: &str, grid: &Grid) {
+    let Some(pitch) = grid.chars else { return };
+    let base = grid.font_size.max(1.0);
+    for c in b.clusters.iter_mut() {
+        if !matches!(c.kind, ClKind::Text | ClKind::Space) || c.adv <= 0.0 {
+            continue;
+        }
+        if !grid.snap_all {
+            c.adv = (c.adv + pitch - base).max(0.0);
+            continue;
+        }
+        let Some(ch) = text.get(c.start..).and_then(|t| t.chars().next()) else { continue };
+        let east_asian = is_east_asian(ch);
+        if !east_asian && c.kind != ClKind::Text {
+            continue;
+        }
+        let size = b.styles.get(c.style as usize).map_or(base, |st| st.size);
+        let own = c.adv - c.auto;
+        let cells = if east_asian { (size / base).round() } else { (own / pitch - 0.01).ceil() }.clamp(1.0, 64.0);
+        let shift = (cells * pitch - own) / 2.0;
+        for g in b.glyphs.get_mut(c.g0 as usize..c.g1 as usize).into_iter().flatten() {
+            g.dx += shift;
+        }
+        c.adv = cells * pitch + c.auto;
+    }
+}
+
+/// Chinese and Japanese: what stretches and takes automatic space. Hangul has spaces of its own. (Studio addition.)
+fn is_han(c: char) -> bool {
+    is_east_asian(c) && !matches!(c as u32, 0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF)
+}
+
+fn is_han_letter(c: char) -> bool {
+    is_han(c) && c.is_alphabetic()
+}
+
+/// Leaves Word's automatic space between a Chinese or Japanese character and the Latin letter or digit beside it: half the average width of the face in front of it (a quarter em after SimSun, a fifth after Times New Roman; Word at four sizes and faces). (Studio addition.)
+fn auto_space(b: &mut Builder, text: &str, rp: &ResolvedPara) {
+    let ends = |c: &Cluster| text.get(c.start..c.end).and_then(|t| Some((t.chars().next()?, t.chars().next_back()?)));
+    let latin = |c: char| if c.is_numeric() { rp.auto_space_dn } else { rp.auto_space_de && c.is_alphabetic() } && !is_east_asian(c);
+    for k in 1..b.clusters.len() {
+        let (Some(p), Some(c)) = (b.clusters.get(k - 1), b.clusters.get(k)) else { continue };
+        if p.kind != ClKind::Text || c.kind != ClKind::Text {
+            continue;
+        }
+        let (Some((_, before)), Some((after, _))) = (ends(p), ends(c)) else { continue };
+        if !(is_han_letter(before) && latin(after) || latin(before) && is_han_letter(after)) {
+            continue;
+        }
+        let Some(st) = b.styles.get(p.style as usize) else { continue };
+        let room = average_width(&st.face).unwrap_or(0.5) as f32 / 2.0 * st.size;
+        if let Some(p) = b.clusters.get_mut(k - 1) {
+            p.adv += room;
+            p.auto = room;
+        }
+    }
+}
+
+/// In a header or a footer, a space beside a page's number is as wide as an East Asian face's: half an em, or the average width of the face the run names for East Asian text where that is a Latin one (Word with eight faces, in English and Chinese documents alike; the same words in the body have plain spaces). (Studio addition.)
+fn beside_page_numbers(b: &mut Builder, numbers: &[usize]) {
+    for &k in numbers {
+        for at in [k.checked_sub(1), Some(k + 1)].into_iter().flatten() {
+            let Some(c) = b.clusters.get(at).filter(|c| c.kind == ClKind::Space && c.end == c.start + 1) else { continue };
+            let Some(st) = b.styles.get(c.style as usize) else { continue };
+            let named = st.rc.font_ea.as_ref().map(|f| wordcraft_fonts::word::resolve(f, st.rc.bold, st.rc.italic)).filter(|r| !r.substituted && !r.face.is_east_asian());
+            let wide = named.and_then(|r| average_width(&r.face)).unwrap_or(0.5) as f32 * st.size;
+            if let Some(c) = b.clusters.get_mut(at) {
+                c.adv = c.adv.max(wide);
+            }
+        }
+    }
+}
+
+/// The average width of a face's letters, in ems.
+fn average_width(face: &wordcraft_fonts::FontFace) -> Option<f64> {
+    use skrifa::raw::TableProvider;
+    face.skrifa().and_then(|f| f.os2().ok().map(|t| f64::from(t.x_avg_char_width()) / face.upem.max(1.0))).filter(|w| (0.1..=1.5).contains(w))
+}
+
+/// An area text wraps around.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Exclusion {
+    pub top: f32,
+    pub bottom: f32,
+    pub left: f32,
+    pub right: f32,
+    /// Text only above and below (no text beside it).
+    pub top_bottom: bool,
+    /// Tight and Through wrapping: the outline text follows inside the area (relative to its
+    /// top-left); `None` = the whole area.
+    pub contour: Option<Arc<crate::contour::Contour>>,
+    /// The sides of the object text may go on (Square, Tight, Through).
+    pub side: WrapText,
+}
+
+struct Builder<'a> {
+    env: &'a ParaEnv<'a>,
+    styles: Vec<StyleRun>,
+    /// Hash of a style's format → (index in `styles`, small caps), see `style`.
+    style_index: std::collections::HashMap<u64, Vec<(u16, bool)>>,
+    glyphs: Vec<Glyph>,
+    clusters: Vec<Cluster>,
+    /// Bidi level per byte of the paragraph text (empty: all left to right).
+    levels: Vec<u8>,
+    /// Text drawn by clusters that stand for an object, by cluster index (see `ParaLayout::shown`).
+    shown: Vec<(usize, String, Vec<std::ops::Range<usize>>)>,
+}
+
+/// What a piece of text is shaped as: one face, case, script formatting and direction.
+#[derive(Clone, Copy)]
+struct SegKey {
+    face: Option<FaceRef>,
+    small: bool,
+    /// Formatted with the complex-script properties (Persian, Arabic, Hebrew…).
+    complex: bool,
+    /// Odd bidi level: shaped right to left.
+    rtl: bool,
+}
+
+impl SegKey {
+    fn same(&self, o: &SegKey) -> bool {
+        self.face.map(|f| f.id()) == o.face.map(|f| f.id()) && self.small == o.small && self.complex == o.complex && self.rtl == o.rtl
+    }
+}
+
+/// Combining marks and joiners (bidi classes NSM, BN: harakat, ZWNJ, ZWJ) belong to the
+/// character before them: same font, same shaping run, so Arabic joining isn't broken.
+fn is_mark(c: char) -> bool {
+    use unicode_bidi::BidiClass::{BN, NSM};
+    matches!(unicode_bidi::bidi_class(c), NSM | BN) && !c.is_control()
+}
+
+/// A digit Word's Numeral modes substitute: ASCII or Arabic-Indic (U+0660–U+0669).
+fn is_numeral_digit(c: char) -> bool {
+    c.is_ascii_digit() || ('\u{660}'..='\u{669}').contains(&c)
+}
+
+/// Characters skipped when looking for the text around a number: digits, spaces and the
+/// Arabic decimal/thousands separators (٫ ٬).
+fn is_number_inside(c: char) -> bool {
+    is_numeral_digit(c) || ('\u{6f0}'..='\u{6f9}').contains(&c) || c == ' ' || c == '\t' || c == '\u{66b}' || c == '\u{66c}'
+}
+
+/// Which digits of run `text` sit in right-to-left surroundings (Word › Numeral › Context), by
+/// byte offset. European numbers take an even bidi level, so a digit's own level says little;
+/// the nearest neighbour on either side that isn't part of the number (digits, spaces,
+/// separators) decides. One pass each way, so long runs of digits and spaces stay linear.
+/// Offsets past `levels` count as left to right.
+fn context_digit_dirs(text: &str, levels: &[u8], base: usize) -> Vec<bool> {
+    let odd = |o: usize| levels.get(base.saturating_add(o)).is_some_and(|l| l % 2 == 1);
+    let mut out = vec![false; text.len()];
+    let mut left_rtl = false;
+    for (o, c) in text.char_indices() {
+        if !is_number_inside(c) {
+            left_rtl = odd(o);
+        } else if is_numeral_digit(c)
+            && let Some(v) = out.get_mut(o)
+        {
+            *v = odd(o) || left_rtl;
+        }
+    }
+    let mut right_rtl = false;
+    for (o, c) in text.char_indices().rev() {
+        if !is_number_inside(c) {
+            right_rtl = odd(o);
+        } else if right_rtl
+            && is_numeral_digit(c)
+            && let Some(v) = out.get_mut(o)
+        {
+            *v = true;
+        }
+    }
+    out
+}
+
+/// Map a byte range of numeral-substituted display text back to the original text.
+///
+/// `map_starts[i]` is the display byte offset of the `i`th char and `orig_of[i]` its original
+/// byte offset (`orig_of` ends with the original length as a sentinel). Substitution is
+/// 1 char → 1 char, so both ends land on char boundaries; anything else falls back to the
+/// end of the original text instead of panicking or slicing mid-character.
+pub(crate) fn remap_range(map_starts: &[usize], orig_of: &[usize], orig_len: usize, ms: usize, me: usize) -> (usize, usize) {
+    let n = map_starts.len();
+    let i = map_starts.partition_point(|&b| b < ms).min(n);
+    let j = map_starts.partition_point(|&b| b < me).min(n);
+    let s = orig_of.get(i).copied().unwrap_or(orig_len);
+    let e = orig_of.get(j).copied().unwrap_or(orig_len);
+    (s.min(e), s.max(e))
+}
+
+/// Bidi embedding levels per byte of `text` (UAX #9 rules up to I2), or empty when the
+/// paragraph is left to right and has no right-to-left characters.
+pub fn bidi_levels(text: &str, rtl_para: bool) -> Vec<u8> {
+    if !rtl_para && !text.chars().any(wordcraft_fonts::is_rtl) {
+        return Vec::new();
+    }
+    let level = if rtl_para { unicode_bidi::Level::rtl() } else { unicode_bidi::Level::ltr() };
+    let info = unicode_bidi::ParagraphBidiInfo::new(text, Some(level));
+    info.levels.iter().map(|l| l.number()).collect()
+}
+
+/// Rule L2 of UAX #9: the visual order (left to right) of items with these levels: from the
+/// highest level down to the lowest odd one, reverse every run at that level or above.
+pub fn visual_order(levels: &[u8]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..levels.len()).collect();
+    let Some(min_odd) = levels.iter().copied().filter(|l| l % 2 == 1).min() else { return order };
+    let max = levels.iter().copied().max().unwrap_or(0);
+    let level_at = |order: &[usize], i: usize| order.get(i).and_then(|&o| levels.get(o)).copied().unwrap_or(0);
+    let mut lvl = max;
+    while lvl >= min_odd {
+        let mut i = 0;
+        while i < order.len() {
+            if level_at(&order, i) >= lvl {
+                let mut j = i;
+                while j < order.len() && level_at(&order, j) >= lvl {
+                    j += 1;
+                }
+                if let Some(run) = order.get_mut(i..j) {
+                    run.reverse();
+                }
+                i = j;
+            } else {
+                i += 1;
+            }
+        }
+        if lvl == 0 {
+            break;
+        }
+        lvl -= 1;
+    }
+    order
+}
+
+/// Text Word sets in the East Asian font: CJK ideographs, kana, bopomofo, CJK punctuation and
+/// fullwidth forms, and Hangul.
+fn east_asian(c: char) -> bool {
+    crate::kinsoku::is_east_asian(c) || matches!(u32::from(c), 0x1100..=0x11FF | 0x3130..=0x318F | 0xAC00..=0xD7AF)
+}
+
+/// Korean's own letters. (Studio addition.)
+fn is_hangul(c: char) -> bool {
+    matches!(u32::from(c), 0x1100..=0x11FF | 0x3130..=0x318F | 0xA960..=0xA97F | 0xAC00..=0xD7FF)
+}
+
+/// What Word leaves off a run unless its format asks for it: kerning (`w:kern`) and ligatures (`w14:ligatures`); letters set apart are never joined. Scripts that need their font's joining keep all of it. (Studio addition.)
+fn features(rc: &ResolvedChar, complex: bool) -> Vec<wordcraft_fonts::Feature> {
+    if complex {
+        return Vec::new();
+    }
+    let asked = if rc.spacing == 0.0 { rc.ligatures.as_deref().unwrap_or("none") } else { "none" };
+    let all = asked == "all";
+    let lower = asked.to_ascii_lowercase();
+    let set = |tag: &[u8; 4], on: bool| wordcraft_fonts::feature_value(tag, u32::from(on));
+    vec![
+        set(b"kern", rc.kerned),
+        set(b"liga", all || lower.contains("standard")),
+        set(b"clig", all || lower.contains("contextual")),
+        set(b"calt", all || lower.contains("contextual")),
+        set(b"dlig", all || lower.contains("discretional")),
+        set(b"hlig", all || lower.contains("historical")),
+    ]
+}
+
+impl<'a> Builder<'a> {
+    /// Displayed form of `c` at run-relative byte `at` (Word › Numeral): one char in, one
+    /// char out. `rtl` is the shaping direction; in Context mode `context` (from
+    /// [`context_digit_dirs`], empty otherwise) gives each digit's surroundings, since European
+    /// numbers take an even bidi level.
+    fn numeral_char(&self, context: &[bool], at: usize, c: char, rtl: bool) -> char {
+        let dir = if !context.is_empty() && is_numeral_digit(c) { context.get(at).copied().unwrap_or(false) } else { rtl };
+        self.env.numeral.map(c, dir)
+    }
+
+    /// Style index for a resolved char in `face` (caps-scaled `size` override for small caps).
+    fn style(&mut self, rc: &Arc<ResolvedChar>, face_override: Option<FaceRef>, small: bool) -> u16 {
+        let r = wordcraft_fonts::word::resolve(&rc.font, rc.bold, rc.italic);
+        let face = face_override.unwrap_or(r.face);
+        // The display list reads every run's format (link target, strike kind, underline colour,
+        // baseline shift…) from its StyleRun, so runs share one only when their formats are equal.
+        // Keyed by a hash of the commonly varying fields (no allocation: this runs for every shaped
+        // piece), then confirmed by comparing whole formats within the bucket.
+        let key = {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (face.id(), small, &rc.font, rc.size.to_bits(), rc.bold, rc.italic, rc.color, rc.highlight, rc.shading).hash(&mut h);
+            (rc.underline_color, rc.strike, rc.double_strike, &rc.link, rc.ins, rc.del, rc.hidden).hash(&mut h);
+            h.finish()
+        };
+        let bucket = self.style_index.entry(key).or_default();
+        // Formats that never compare equal (a NaN from a hostile file) get their own styles; a capped
+        // scan keeps such a bucket from turning quadratic.
+        for &(i, s) in bucket.iter().rev().take(64) {
+            if s == small
+                && let Some(st) = self.styles.get(i as usize)
+                && st.face.id() == face.id()
+                && (Arc::ptr_eq(&st.rc, rc) || *st.rc == **rc)
+            {
+                return i;
+            }
+        }
+        let size = rc.draw_size() * if small { 0.8 } else { 1.0 };
+        let (a, d) = line_metrics(&face);
+        let k = size as f64 / face.upem.max(1.0);
+        // A fallback face (letters the requested font lacks) is emboldened or slanted when it has
+        // no bold or italic of its own.
+        let (synth_bold, synth_italic) = match face_override {
+            None => (r.synth_bold, r.synth_italic),
+            Some(f) => (rc.bold && f.get().weight < 600.0, rc.italic && !f.get().italic),
+        };
+        let st = StyleRun {
+            face,
+            size,
+            synth_bold,
+            synth_italic,
+            rc: rc.clone(),
+            ascent: (a * k) as f32,
+            descent: (d * k) as f32,
+            shift: rc.baseline_shift(),
+        };
+        let i = self.styles.len().min(u16::MAX as usize) as u16;
+        self.styles.push(st);
+        self.style_index.entry(key).or_default().push((i, small));
+        i
+    }
+
+    /// Shape `text` (a piece of the paragraph starting at byte `base`) in one style and append clusters.
+    fn shape(&mut self, text: &str, base: usize, rc: &Arc<ResolvedChar>, kind_override: Option<ClKind>) {
+        self.shape_with(text, base, rc, kind_override, true);
+    }
+
+    /// `para_text`: `text` is paragraph text at `base`, so the paragraph's bidi levels apply
+    /// (false for field results and list labels, which are shaped on their own).
+    fn shape_with(&mut self, text: &str, base: usize, rc: &Arc<ResolvedChar>, kind_override: Option<ClKind>, para_text: bool) {
+        if text.is_empty() {
+            return;
+        }
+        // Complex-script characters (Persian, Arabic…) use the run's complex-script font, size,
+        // bold and italic.
+        let rc_cs: Option<Arc<ResolvedChar>> = text.chars().any(|c| rc.uses_complex(c)).then(|| Arc::new(rc.complex()));
+        let primary = wordcraft_fonts::word::resolve(&rc.font, rc.bold, rc.italic).face;
+        let primary_cs = rc_cs.as_ref().map(|r| wordcraft_fonts::word::resolve(&r.font, r.bold, r.italic).face);
+        // Chinese, Japanese and Korean characters use the run's East Asian font (`w:eastAsia`) when
+        // it is installed and has them.
+        let primary_ea = rc
+            .font_ea
+            .as_ref()
+            .filter(|f| !f.eq_ignore_ascii_case(&rc.font) && text.chars().any(east_asian))
+            .map(|f| wordcraft_fonts::word::resolve(f, rc.bold, rc.italic))
+            .filter(|r| !r.substituted)
+            .map(|r| r.face);
+        let use_levels = para_text && !self.levels.is_empty();
+        let context = if self.env.numeral == NumeralMode::Context && use_levels { context_digit_dirs(text, &self.levels, base) } else { Vec::new() };
+        // One fallback face for the run's East Asian characters: the first face in fallback order
+        // covering every character the primary font lacks, so the run draws in a single CJK face
+        // instead of mixing faces per character (e.g. a bundled Japanese Mincho for JIS-covered
+        // ideographs beside a Simplified-Chinese sans for the rest). Whitespace and characters the
+        // primary covers don't constrain the choice. `None` keeps the per-character fallback.
+        let ea_face: Option<FaceRef> = {
+            let ea: Vec<char> = text
+                .chars()
+                .filter(|c| crate::kinsoku::is_east_asian(*c) && !primary.covers(*c) && !c.is_whitespace() && !c.is_control() && *c != SOFT_HYPHEN)
+                .collect();
+            if ea.is_empty() {
+                None
+            } else {
+                wordcraft_fonts::FontDb::global().fallback_for_east_asian(&ea, primary.id(), rc.bold, rc.italic).map(|f| FaceRef::of(&f))
+            }
+        };
+        // A Japanese, Korean or Traditional Chinese face has not every character of Simplified Chinese, and a Chinese one has no hangul: Word sets those it lacks in Microsoft YaHei and in Batang, whose lines are of other heights, and so are the lines they are in. (Studio addition: they were in whichever face the fallback came to first.)
+        let named_ea = primary_ea.unwrap_or(primary);
+        let lent = |of: &str, hangul: bool| {
+            Some(of)
+                .filter(|_| named_ea.is_east_asian() && text.chars().any(|c| east_asian(c) && is_hangul(c) == hangul && !named_ea.covers(c)))
+                .map(|of| wordcraft_fonts::word::resolve(of, rc.bold, rc.italic))
+                .filter(|r| !r.substituted)
+                .map(|r| r.face)
+        };
+        let (lent_han, lent_hangul) = (lent("Microsoft YaHei", false), lent("Batang", true));
+        let lent_ea = |c: char| if !east_asian(c) || named_ea.covers(c) { None } else if is_hangul(c) { lent_hangul } else { lent_han }.filter(|f| f.covers(c));
+        // Split by font coverage (fallback faces), small caps case, script formatting and direction.
+        let mut seg_start = 0;
+        let mut cur: Option<SegKey> = None;
+        let mut segs: Vec<(usize, usize, SegKey)> = Vec::new();
+        for (i, c) in text.char_indices() {
+            let rtl = use_levels && self.levels.get(base + i).is_some_and(|l| l % 2 == 1);
+            // Displayed form (Word › Numeral): one char in, one char out. Coverage and the
+            // fallback face are picked for the displayed char, so Hindi digits land in an
+            // Arabic-capable face and Western digits in a Latin one.
+            let dc = self.numeral_char(&context, i, c, rtl);
+            let mark = is_mark(c);
+            let complex = match cur {
+                Some(k) if mark => k.complex,
+                _ => rc_cs.is_some() && rc.uses_complex(dc),
+            };
+            let prim = if complex { primary_cs.unwrap_or(primary) } else { primary };
+            let face = match cur {
+                Some(k) if mark => k.face,
+                _ if !complex && east_asian(c) && primary_ea.is_some_and(|f| f.covers(c)) => primary_ea,
+                _ if !complex && lent_ea(c).is_some() => lent_ea(c),
+                _ if prim.covers(dc) || c.is_whitespace() || c.is_control() || c == SOFT_HYPHEN || (c == NB_HYPHEN && prim.covers('-')) => None,
+                // Stay in the fallback face the word started in while it covers the letters.
+                Some(SegKey { face: Some(f), .. }) if f.covers(dc) => Some(f),
+                // The run's unified East Asian face, when one face covers the whole run.
+                _ if !complex && ea_face.is_some() && crate::kinsoku::is_east_asian(c) => ea_face,
+                _ => {
+                    let (bold, italic) = if complex { (rc.bold_cs, rc.italic_cs) } else { (rc.bold, rc.italic) };
+                    wordcraft_fonts::FontDb::global().fallback_styled(dc, prim.id(), bold, italic).map(|f| FaceRef::of(&f))
+                }
+            };
+            let small = rc.small_caps && !rc.caps && c.is_lowercase();
+            let k = SegKey { face, small, complex, rtl };
+            match cur {
+                Some(p) if p.same(&k) => {}
+                Some(p) => {
+                    segs.push((seg_start, i, p));
+                    seg_start = i;
+                    cur = Some(k);
+                }
+                None => cur = Some(k),
+            }
+        }
+        if let Some(p) = cur {
+            segs.push((seg_start, text.len(), p));
+        }
+        for (a, b, key) in segs {
+            let Some(sub) = text.get(a..b) else { continue };
+            let rc = match (&rc_cs, key.complex) {
+                (Some(cs), true) => cs.clone(),
+                _ => rc.clone(),
+            };
+            let rc = &rc;
+            let small = key.small;
+            let si = self.style(rc, key.face, small);
+            let Some(st) = self.styles.get(si as usize).cloned() else { continue };
+            let upper = rc.caps || small;
+            // Displayed text: numeral substitution is 1 char → 1 char, so codepoints stay
+            // aligned with the document and only byte offsets shift; `orig_of` maps each
+            // displayed char back to its original byte offset (+ a `sub.len()` sentinel).
+            let substituted = sub.char_indices().any(|(i, c)| self.numeral_char(&context, a + i, c, key.rtl) != c);
+            let mut mapped = String::new();
+            let mut map_starts: Vec<usize> = Vec::new();
+            let mut orig_of: Vec<usize> = Vec::new();
+            if substituted {
+                mapped = String::with_capacity(sub.len());
+                for (i, c) in sub.char_indices() {
+                    map_starts.push(mapped.len());
+                    orig_of.push(i);
+                    mapped.push(self.numeral_char(&context, a + i, c, key.rtl));
+                }
+                orig_of.push(sub.len());
+            }
+            let shape_text = if substituted { mapped.as_str() } else { sub };
+            let feats = features(rc, key.complex || sub.chars().any(wordcraft_doc::bidi::is_complex_script));
+            let bare_hyphen = !st.face.covers(NB_HYPHEN);
+            let map = |c: char| if c == NB_HYPHEN && bare_hyphen { '-' } else if upper { c.to_uppercase().next().unwrap_or(c) } else { c };
+            let shaped = if use_levels {
+                wordcraft_fonts::shape_run(&st.face, shape_text, &feats, map, key.rtl)
+            } else {
+                wordcraft_fonts::shape(&st.face, shape_text, &feats, map)
+            };
+            let k = st.size / st.face.upem.max(1.0) as f32;
+            let hscale = rc.scale / 100.0;
+            // Group glyphs by cluster byte offset; graphemes may span several shaper clusters.
+            // Complex-script syllables the graphemes split (Myanmar vowel signs, stacked
+            // consonants) stay one cluster: the caret never stops inside them.
+            let bounds: Vec<usize> = wordcraft_doc::cluster::cluster_starts(shape_text);
+            let mut gi = 0usize;
+            for (bi, &gs) in bounds.iter().enumerate() {
+                let ge = bounds.get(bi + 1).copied().unwrap_or(shape_text.len());
+                let g0 = self.glyphs.len() as u32;
+                let mut adv = 0.0f32;
+                while let Some(g) = shaped.get(gi) {
+                    if g.cluster >= ge {
+                        break;
+                    }
+                    self.glyphs.push(Glyph { gid: g.gid, dx: adv + g.x_offset as f32 * k * hscale, dy: g.y_offset as f32 * k });
+                    adv += g.x_advance as f32 * k * hscale;
+                    gi += 1;
+                }
+                let g1 = self.glyphs.len() as u32;
+                let s = shape_text.get(gs..ge).unwrap_or("");
+                let ch = s.chars().next().unwrap_or(' ');
+                let kind = kind_override.unwrap_or(if ch == ' ' || ch == '\u{3000}' {
+                    ClKind::Space
+                } else if ch == SOFT_HYPHEN {
+                    ClKind::Marker
+                } else {
+                    ClKind::Text
+                });
+                let adv = if kind == ClKind::Marker { 0.0 } else { adv + rc.spacing };
+                // Clusters index the document text, never the displayed text.
+                let (cs, ce) = if substituted { remap_range(&map_starts, &orig_of, sub.len(), gs, ge) } else { (gs, ge) };
+                self.clusters.push(Cluster {
+                    start: base + a + cs,
+                    end: base + a + ce,
+                    adv,
+                    kind,
+                    style: si,
+                    g0,
+                    g1: if kind == ClKind::Marker { g0 } else { g1 },
+                    break_after: false,
+                    obj_h: 0.0,
+                    obj_d: 0.0,
+                    dot: s == "." || s == ",",
+                    auto: 0.0,
+                });
+            }
+        }
+    }
+
+    /// One cluster for a whole object with its display text (fields, note references).
+    fn shape_atomic(&mut self, text: &str, start: usize, end: usize, rc: &Arc<ResolvedChar>) {
+        let before = self.clusters.len();
+        self.shape_with(text, start, rc, None, false);
+        let added: Vec<Cluster> = self.clusters.drain(before..).collect();
+        let Some(first) = added.first() else {
+            let si = self.style(rc, None, false);
+            let g = self.glyphs.len() as u32;
+            self.clusters.push(Cluster {
+                start,
+                end,
+                adv: 0.0,
+                kind: ClKind::Marker,
+                style: si,
+                g0: g,
+                g1: g,
+                break_after: false,
+                obj_h: 0.0,
+                obj_d: 0.0,
+                dot: false,
+                auto: 0.0,
+            });
+            return;
+        };
+        // Merge into one cluster: rebase glyph dx onto the first cluster, and keep each glyph's
+        // text (a ligature's glyph takes the letters of the clusters after it that have none).
+        let mut x = 0.0;
+        let mut ranges: Vec<std::ops::Range<usize>> = Vec::new();
+        for c in &added {
+            for g in self.glyphs.get_mut(c.g0 as usize..c.g1 as usize).into_iter().flatten() {
+                g.dx += x;
+            }
+            x += c.adv;
+            let (a, b) = (c.start.saturating_sub(start), c.end.saturating_sub(start));
+            if c.g1 <= c.g0 {
+                let from = ranges.last().map(|r| r.start);
+                for r in ranges.iter_mut().rev().take_while(|r| Some(r.start) == from) {
+                    r.end = b;
+                }
+            }
+            ranges.extend((c.g0..c.g1).map(|_| a..b));
+        }
+        let g0 = first.g0;
+        let style = first.style;
+        let g1 = added.last().map(|c| c.g1).unwrap_or(g0);
+        self.shown.push((self.clusters.len(), text.to_string(), ranges));
+        self.clusters.push(Cluster { start, end, adv: x, kind: ClKind::Text, style, g0, g1, break_after: false, obj_h: 0.0, obj_d: 0.0, dot: false, auto: 0.0 });
+    }
+
+    /// Shape `texts` on top of one another as one cluster for `start..end`: each aligned within
+    /// the cluster (at least `width` wide) and raised `dy`. Returns the cluster's index.
+    #[allow(clippy::too_many_arguments)]
+    fn shape_overstruck(
+        &mut self,
+        texts: &[&str],
+        start: usize,
+        end: usize,
+        rc: &Arc<ResolvedChar>,
+        align: wordcraft_doc::eq::OAlign,
+        width: f32,
+        dy: f32,
+    ) -> Option<usize> {
+        use wordcraft_doc::eq::OAlign;
+        let (c0, s0) = (self.clusters.len(), self.shown.len());
+        for t in texts {
+            self.shape_atomic(t, start, end, rc);
+        }
+        let added: Vec<Cluster> = self.clusters.drain(c0..).collect();
+        let shown: Vec<(usize, String, Vec<std::ops::Range<usize>>)> = self.shown.drain(s0..).collect();
+        let adv = added.iter().filter(|c| c.kind == ClKind::Text).map(|c| c.adv).fold(width.max(0.0), f32::max);
+        let (mut text, mut ranges) = (String::new(), Vec::new());
+        let (mut g0, mut g1) = (u32::MAX, 0u32);
+        for (ci, t, r) in &shown {
+            let Some(c) = added.get(ci.saturating_sub(c0)) else { continue };
+            let dx = match align {
+                OAlign::Left => 0.0,
+                OAlign::Center => (adv - c.adv) / 2.0,
+                OAlign::Right => adv - c.adv,
+            };
+            for g in self.glyphs.get_mut(c.g0 as usize..c.g1 as usize).into_iter().flatten() {
+                g.dx += dx;
+                g.dy += dy;
+            }
+            let off = text.len();
+            ranges.extend(r.iter().map(|x| x.start + off..x.end + off));
+            text.push_str(t);
+            g0 = g0.min(c.g0);
+            g1 = g1.max(c.g1);
+        }
+        let g = self.glyphs.len() as u32;
+        let (g0, g1) = if g0 <= g1 { (g0, g1) } else { (g, g) };
+        let style = match added.iter().find(|c| c.kind == ClKind::Text) {
+            Some(c) => c.style,
+            None => self.style(rc, None, false),
+        };
+        let k = self.clusters.len();
+        if !text.is_empty() {
+            self.shown.push((k, text, ranges));
+        }
+        self.clusters.push(Cluster { start, end, adv, kind: ClKind::Text, style, g0, g1, break_after: false, obj_h: 0.0, obj_d: 0.0, dot: false, auto: 0.0 });
+        Some(k)
+    }
+}
+
+/// Lay out an `EQ \o` field (ECMA-376 Part 1 §17.16.5.20): its arguments drawn on top of one
+/// another, as one cluster. An enclosure symbol among them (○ □ △ ◇, see
+/// [`wordcraft_doc::eq::EncloseShape`]) is drawn as a shape around the text rather than as a
+/// glyph, so it never depends on the font: "shrink text" scales the text to fit inside a shape
+/// one em high, "enlarge symbol" grows the shape around text at its own size.
+fn overstrike(
+    b: &mut Builder,
+    o: &wordcraft_doc::eq::Overstrike,
+    instr: &str,
+    start: usize,
+    end: usize,
+    rc: &Arc<ResolvedChar>,
+    enclosures: &mut Vec<(usize, Enclosed)>,
+) {
+    use wordcraft_doc::eq::{EncloseShape, EncloseStyle, Enclosure};
+    use wordcraft_doc::para::ShapeKind;
+    let shapes: Vec<EncloseShape> = o.args.iter().filter_map(|a| EncloseShape::from_symbol(a)).collect();
+    let texts: Vec<&str> = o.args.iter().filter(|a| !a.is_empty() && EncloseShape::from_symbol(a).is_none()).map(String::as_str).collect();
+    let Some(shape) = shapes.first().copied() else {
+        b.shape_overstruck(&texts, start, end, rc, o.align, 0.0, 0.0);
+        return;
+    };
+    let style = Enclosure::parse(instr).map(|e| e.style).unwrap_or_default();
+    let s = rc.size.clamp(1.0, 1638.0);
+    // The widest text at the run's own size.
+    let (c0, g0, s0) = (b.clusters.len(), b.glyphs.len(), b.shown.len());
+    for t in &texts {
+        b.shape_atomic(t, start, end, rc);
+    }
+    let w0 = b.clusters.get(c0..).map(|cs| cs.iter().map(|c| c.adv).fold(0.0f32, f32::max)).unwrap_or(0.0).max(0.0);
+    b.clusters.truncate(c0);
+    b.glyphs.truncate(g0);
+    b.shown.truncate(s0);
+    // The shape's box (`bw` × `bh`, centred `cy` above the baseline) and the text's size.
+    let cy = s * 0.34;
+    let (bw, bh, size) = match style {
+        EncloseStyle::Shrink => {
+            // Room for the text inside each shape: (height, width) as fractions of the box.
+            let (fh, fw) = match shape {
+                EncloseShape::Circle => (0.62, 0.7),
+                EncloseShape::Square => (0.68, 0.78),
+                EncloseShape::Triangle => (0.45, 0.5),
+                EncloseShape::Diamond => (0.5, 0.55),
+            };
+            let bh = s * 1.05;
+            let mut t = s * fh;
+            if w0 > 0.0 && w0 * t / s > bh * fw {
+                t = bh * fw * s / w0;
+            }
+            (bh, bh, t.max(s * 0.2))
+        }
+        EncloseStyle::Enlarge => {
+            let (kh, kw) = match shape {
+                EncloseShape::Circle => (1.4, 1.4),
+                EncloseShape::Square => (1.3, 1.3),
+                EncloseShape::Triangle => (1.75, 2.0),
+                EncloseShape::Diamond => (1.7, 1.8),
+            };
+            let bh = s * kh;
+            (bh.max(w0 * kw), bh, s)
+        }
+    };
+    // A triangle's middle is low; the text sits there.
+    let ty = if shape == EncloseShape::Triangle { cy - bh * 0.13 } else { cy };
+    let trc = if (size - rc.size).abs() > 0.01 {
+        let mut r = (**rc).clone();
+        r.size = size;
+        Arc::new(r)
+    } else {
+        rc.clone()
+    };
+    let pad = s * 0.05;
+    let Some(k) = b.shape_overstruck(&texts, start, end, &trc, o.align, bw + 2.0 * pad, ty - size * 0.34) else { return };
+    let adv = b.clusters.get(k).map(|c| c.adv).unwrap_or(bw);
+    let kind = match shape {
+        EncloseShape::Circle => ShapeKind::Ellipse,
+        EncloseShape::Square => ShapeKind::Rectangle,
+        EncloseShape::Triangle => ShapeKind::Triangle,
+        EncloseShape::Diamond => ShapeKind::Diamond,
+    };
+    let stroke = (s * 0.06).clamp(0.4, 4.0);
+    enclosures.push((k, Enclosed { kind, x: (adv - bw) / 2.0, top: cy + bh / 2.0, w: bw, h: bh, stroke }));
+}
+
+impl Builder<'_> {
+    /// One cluster for ruby `base` text (an [`InlineObject::Ruby`] at `start..end`), as wide as the
+    /// wider of the base and the ruby, with the ruby text laid out over it by `align`. The line
+    /// grows to fit the ruby through the cluster's `obj_h`.
+    #[allow(clippy::too_many_arguments)]
+    fn ruby(
+        &mut self,
+        base: &str,
+        ruby: &str,
+        align: RubyAlign,
+        raise: f32,
+        start: usize,
+        end: usize,
+        rc: &Arc<ResolvedChar>,
+        ruby_rc: &Arc<ResolvedChar>,
+    ) -> Option<RubyLayout> {
+        self.shape_atomic(base, start, end, rc);
+        let ci = self.clusters.len().checked_sub(1)?;
+        let (bc, bg) = (self.clusters.len(), self.glyphs.len());
+        self.shape_with(ruby, 0, ruby_rc, None, false);
+        let cl: Vec<Cluster> = self.clusters.drain(bc..).collect();
+        let ruby_w: f32 = cl.iter().map(|c| c.adv).sum();
+        let base_w = self.clusters.get(ci).map_or(0.0, |c| c.adv);
+        let w = base_w.max(ruby_w);
+        let n = cl.len().max(1) as f32;
+        // Where the narrower text starts, and the extra gap between its letters (ruby only).
+        let lead = |room: f32| match align {
+            RubyAlign::Left => 0.0,
+            RubyAlign::Right | RubyAlign::RightVertical => room,
+            _ => room / 2.0,
+        };
+        let (x0, gap) = match align {
+            RubyAlign::DistributeLetter if cl.len() > 1 => (0.0, (w - ruby_w) / (n - 1.0)),
+            RubyAlign::DistributeSpace => ((w - ruby_w) / n / 2.0, (w - ruby_w) / n),
+            _ => (lead(w - ruby_w), 0.0),
+        };
+        let mut glyphs = Vec::new();
+        let mut ranges = Vec::new();
+        let mut x = x0;
+        for c in &cl {
+            for g in self.glyphs.get(c.g0 as usize..c.g1 as usize).into_iter().flatten() {
+                glyphs.push((c.style, Glyph { dx: g.dx + x, ..*g }));
+                ranges.push(c.start..c.end);
+            }
+            x += c.adv + gap;
+        }
+        self.glyphs.truncate(bg);
+        // The base text centres (or aligns) under a wider ruby.
+        let shift = lead(w - base_w);
+        let ascent = cl.iter().filter_map(|c| self.styles.get(c.style as usize)).map(|s| s.ascent).fold(0.0f32, f32::max);
+        let c = self.clusters.get_mut(ci)?;
+        for g in self.glyphs.get_mut(c.g0 as usize..c.g1 as usize).into_iter().flatten() {
+            g.dx += shift;
+        }
+        c.adv = w;
+        c.obj_h = raise + ascent;
+        Some(RubyLayout { cluster: ci, glyphs, text: ruby.to_string(), ranges, raise })
+    }
+}
+
+/// Whether text with this formatting is left out of the layout: hidden text unless it is shown, and
+/// tracked deletions in the final text. It takes no room, draws nothing and is no place to break.
+pub(crate) fn left_out(rc: &ResolvedChar, show_hidden: bool, hide_deleted: bool) -> bool {
+    (rc.hidden && !show_hidden) || (rc.del.is_some() && hide_deleted)
+}
+
+/// Lay out one paragraph.
+pub fn layout_para(p: &Paragraph, env: &ParaEnv) -> ParaLayout {
+    let doc = env.doc;
+    let mut rp = doc.styles.resolve_para_in(&p.props, env.table.map(|t| &t.para));
+    if let Some(spacing) = env.read_line_spacing.filter(|s| s.is_finite() && (1.0..=2.0).contains(s)) {
+        rp.line_spacing = wordcraft_doc::props::LineSpacing::Multiple(spacing);
+    }
+    // A document whose spaces add up leaves none to Word: the space is the number written beside the wish, 5 points from Word itself. (Studio addition.)
+    if doc.settings.spaces_add_up {
+        for (auto, space) in [(rp.auto_space.0, &mut rp.space_before), (rp.auto_space.1, &mut rp.space_after)] {
+            if auto {
+                *space = 5.0;
+            }
+        }
+        rp.auto_space = (false, false);
+    }
+    let para_style = p.props.style.as_deref();
+    let table_chr = env.table.map(|t| &t.chr);
+    // Indents in characters are measured in the paragraph mark's font size.
+    if rp.indent_chars.iter().any(|c| *c != 0.0) {
+        rp.set_char_unit(doc.styles.resolve_char_in(para_style, table_chr, &p.mark).size);
+    }
+    // List level indents apply unless the paragraph sets its own.
+    if let Some((_, lvl)) = &env.label {
+        if p.props.indent_left.is_none() && p.props.indent_left_chars.is_none_or(|c| c == 0.0) {
+            rp.indent_left = lvl.indent;
+        }
+        if p.props.indent_first.is_none() && p.props.indent_first_chars.is_none_or(|c| c == 0.0) {
+            rp.indent_first = -lvl.hanging;
+        }
+    }
+    let resolve = |c: &CharProps| -> Arc<ResolvedChar> { Arc::new(doc.styles.resolve_char_in(para_style, table_chr, c)) };
+    let levels = bidi_levels(&p.text, rp.bidi);
+    let mut b =
+        Builder { env, styles: Vec::new(), style_index: Default::default(), glyphs: Vec::new(), clusters: Vec::new(), levels, shown: Vec::new() };
+    let mark_rc = resolve(&p.mark);
+    let mark_style = b.style(&mark_rc, None, false);
+    let mut has_page_fields = false;
+    // The clusters that are page numbers in a header or a footer. (Studio addition.)
+    let mut page_numbers: Vec<usize> = Vec::new();
+    let mut notes = Vec::new();
+    let mut obj_index = 0usize;
+    // Drop cap: the first character, sized so its capital spans `lines` lines.
+    let drop_first = (rp.drop_cap > 0)
+        .then(|| p.text.chars().next())
+        .flatten()
+        .filter(|c| !matches!(*c, '\t' | LINE_BREAK | PAGE_BREAK | COLUMN_BREAK | OBJ | '\r' | ' '))
+        .filter(|c| p.text.len() > c.len_utf8());
+    let mut drop_cap = None;
+    let mut drop_cap_w = 0.0;
+    let mut maths = Vec::new();
+    let mut enclosures = Vec::new();
+    let mut rubies = Vec::new();
+    let mut displays = Vec::new();
+    let mut eq_counter = env.eq_number;
+    let math_props = doc.settings.math.clone().unwrap_or_default();
+    // The byte ranges of runs left out of the layout, in order, adjacent runs merged.
+    let mut left: Vec<std::ops::Range<usize>> = Vec::new();
+    // Each run's proofing language and whether it is checked (spelling, grammar, hyphenation).
+    let mut runs: Vec<ProofRun> = Vec::new();
+    for (range, props) in p.run_ranges() {
+        let rc = resolve(props);
+        runs.push(ProofRun::of(range.clone(), &rc));
+        let Some(text) = p.text.get(range.clone()) else { continue };
+        if left_out(&rc, b.env.show_hidden, b.env.hide_deleted) {
+            match left.last_mut() {
+                Some(last) if last.end == range.start => last.end = range.end,
+                _ => left.push(range.clone()),
+            }
+            let si = b.style(&rc, None, false);
+            let g = b.glyphs.len() as u32;
+            // Word still prints the note of a hidden reference mark (and numbers it); a deleted
+            // reference is gone from the final text, note and all.
+            let keeps_notes = !(rc.del.is_some() && b.env.hide_deleted);
+            for (i, c) in text.char_indices() {
+                let mut note = None;
+                if c == OBJ {
+                    if let Some(InlineObject::NoteRef { id, .. }) = p.objects.get(obj_index)
+                        && keeps_notes
+                    {
+                        note = Some(*id);
+                    }
+                    obj_index += 1;
+                }
+                if let Some(id) = note {
+                    notes.push((b.clusters.len(), id));
+                }
+                b.clusters.push(Cluster {
+                    start: range.start + i,
+                    end: range.start + i + c.len_utf8(),
+                    adv: 0.0,
+                    kind: ClKind::Marker,
+                    style: si,
+                    g0: g,
+                    g1: g,
+                    break_after: false,
+                    obj_h: 0.0,
+                    obj_d: 0.0,
+                    dot: false,
+                    auto: 0.0,
+                });
+            }
+            continue;
+        }
+        let mut seg = 0;
+        if range.start == 0
+            && let Some(c) = drop_first
+            && let Some(first) = text.get(..c.len_utf8())
+        {
+            let line_h = (rc.size * 1.2).max(1.0);
+            let lines = rp.drop_cap as f32;
+            // Capital height is ~0.7 em: the letter's cap spans from line 1's caps to line N's baseline.
+            let mut big = (*rc).clone();
+            // `clamp` would panic here when the text itself is larger than 1000 pt.
+            big.size = (((lines - 1.0) * line_h + rc.size * 0.7) / 0.7).min(1000.0).max(rc.size);
+            let before = b.clusters.len();
+            b.shape(first, 0, &Arc::new(big), None);
+            let w: f32 = b.clusters.get(before..).map(|c| c.iter().map(|c| c.adv).sum()).unwrap_or(0.0);
+            drop_cap = Some((b.clusters.len() - before, rp.drop_cap, w + rc.size * 0.3));
+            drop_cap_w = w;
+            // The letter hangs beside the text; lines flow at the indent `break_lines` adds.
+            for c in b.clusters.iter_mut().skip(before) {
+                c.adv = 0.0;
+            }
+            seg = c.len_utf8();
+        }
+        for (i, c) in text.char_indices() {
+            if i < seg {
+                continue;
+            }
+            let special = matches!(c, '\t' | LINE_BREAK | PAGE_BREAK | COLUMN_BREAK | OBJ | '\r');
+            if !special {
+                continue;
+            }
+            if let Some(s) = text.get(seg..i) {
+                b.shape(s, range.start + seg, &rc, None);
+            }
+            seg = i + c.len_utf8();
+            let (start, end) = (range.start + i, range.start + i + c.len_utf8());
+            let si = b.style(&rc, None, false);
+            let g = b.glyphs.len() as u32;
+            let push = |b: &mut Builder, kind: ClKind, adv: f32, h: f32| {
+                b.clusters.push(Cluster { start, end, adv, kind, style: si, g0: g, g1: g, break_after: false, obj_h: h, obj_d: 0.0, dot: false, auto: 0.0 })
+            };
+            match c {
+                '\t' => push(&mut b, ClKind::Tab, 0.0, 0.0),
+                LINE_BREAK | '\r' => push(&mut b, ClKind::LineBreak, 0.0, 0.0),
+                PAGE_BREAK => push(&mut b, ClKind::PageBreak, 0.0, 0.0),
+                COLUMN_BREAK => push(&mut b, ClKind::ColumnBreak, 0.0, 0.0),
+                _ => {
+                    let k = obj_index;
+                    obj_index += 1;
+                    match p.objects.get(k) {
+                        Some(o) if o.is_drawing() => {
+                            if let Some((w, h, float)) = o.frame()
+                                && float.wrap == wordcraft_doc::para::Wrap::Inline
+                            {
+                                // A picture wider than the line keeps its size, as in Word: it runs past
+                                // the margin and the page edge clips it (see `ParaEnv::fit_objects`).
+                                let maxw = (env.width - rp.indent_left.max(0.0) - rp.indent_right.max(0.0)).max(18.0);
+                                let (w, h) = (w.clamp(1.0, 4000.0), h.clamp(1.0, 4000.0));
+                                let s = if env.fit_objects && w > maxw { maxw / w } else { 1.0 };
+                                // The line makes room for effects (shadows) around the picture too, and
+                                // for a rotated one's bounds, as Word does.
+                                let [el, et, er, eb] = float.effect_extent();
+                                let (px, py) = float.spin_pad(w * s, h * s);
+                                push(&mut b, ClKind::Object(k), w * s + el + er + 2.0 * px, h * s + et + eb + 2.0 * py);
+                            } else {
+                                push(&mut b, ClKind::Object(k), 0.0, 0.0);
+                            }
+                        }
+                        Some(InlineObject::Field { instr, result, code, .. }) => {
+                            if env.field_codes != *code {
+                                // The code in braces on grey, like Word's field shading.
+                                let mut shaded = (*rc).clone();
+                                if shaded.highlight.is_none() && shaded.shading.is_none() {
+                                    shaded.shading = Some(FIELD_SHADING);
+                                }
+                                b.shape_atomic(&field_code_text(instr), start, end, &Arc::new(shaded));
+                            } else {
+                                match wordcraft_doc::eq::parse_overstrike(instr) {
+                                    Some(o) => overstrike(&mut b, &o, instr, start, end, &rc, &mut enclosures),
+                                    None => {
+                                        let (t, page_dep) = field_text(instr, result, env.fields);
+                                        has_page_fields |= page_dep;
+                                        if env.fields.margins && matches!(crate::fields::field_name(instr).as_str(), "PAGE" | "NUMPAGES") {
+                                            page_numbers.push(b.clusters.len());
+                                        }
+                                        b.shape_atomic(&t, start, end, &rc);
+                                    }
+                                }
+                            }
+                        }
+                        Some(InlineObject::NoteRef { kind, id, custom }) => {
+                            let num = if custom.is_empty() {
+                                let fmt = match kind {
+                                    NoteKind::Footnote => doc.settings.footnote_format,
+                                    NoteKind::Endnote => doc.settings.endnote_format,
+                                };
+                                env.fields.note_mark(*id, fmt)
+                            } else {
+                                custom.clone()
+                            };
+                            let mut sup = (*rc).clone();
+                            sup.vert_align = wordcraft_doc::props::VertAlign::Superscript;
+                            b.shape_atomic(&num, start, end, &Arc::new(sup));
+                            notes.push((b.clusters.len().saturating_sub(1), *id));
+                        }
+                        Some(InlineObject::Equation { linear, display, math }) => {
+                            let avail = (env.width - rp.indent_left.max(0.0) - rp.indent_right.max(0.0)).max(12.0);
+                            let ml = crate::math::layout_equation(math, linear, &rc, *display, avail, &math_props, &mut eq_counter);
+                            let st = b.styles.get(si as usize);
+                            // The line is at least as tall as the text around it.
+                            let (a, d) = st.map(|s| (s.ascent, s.descent)).unwrap_or((0.0, 0.0));
+                            // One on a line of its own stands on Cambria's line. (Studio addition.)
+                            let (a, d) = if *display { (rc.draw_size() * 0.95, rc.draw_size() * 0.222) } else { (a, d) };
+                            b.clusters.push(Cluster {
+                                start,
+                                end,
+                                adv: ml.width,
+                                kind: ClKind::Object(k),
+                                style: si,
+                                g0: g,
+                                g1: g,
+                                break_after: false,
+                                obj_h: ml.ascent.max(a).max(0.01),
+                                obj_d: ml.descent.max(d),
+                                dot: false,
+                                auto: 0.0,
+                            });
+                            if *display {
+                                displays.push((b.clusters.len() - 1, math.jc));
+                            }
+                            maths.push((k, Arc::new(ml)));
+                        }
+                        // A note separator's line: a short one, or one across the column.
+                        Some(o) if o.as_note_separator().is_some() => {
+                            let cont = o.as_note_separator() == Some(true);
+                            let maxw = (env.width - rp.indent_left.max(0.0) - rp.indent_right.max(0.0)).max(1.0);
+                            push(&mut b, ClKind::Object(k), if cont { maxw } else { crate::NOTE_SEP_W.min(maxw) }, 0.0);
+                        }
+                        Some(InlineObject::Ruby { base, ruby, align, size, raise, props: ruby_props, .. }) => {
+                            let mut rr = (*resolve(&props.clone().overlaid(ruby_props))).clone();
+                            let size = if size.is_finite() { size.clamp(1.0, 1584.0) } else { rc.size * 0.5 };
+                            (rr.size, rr.size_cs, rr.position) = (size, size, 0.0);
+                            rr.vert_align = wordcraft_doc::props::VertAlign::Baseline;
+                            let raise = if raise.is_finite() { raise.clamp(0.0, 1584.0) } else { rc.size };
+                            if let Some(r) = b.ruby(base, ruby, *align, raise, start, end, &rc, &Arc::new(rr)) {
+                                rubies.push(r);
+                            }
+                        }
+                        Some(InlineObject::Opaque { text, .. }) => b.shape_atomic(text, start, end, &rc),
+                        _ => push(&mut b, ClKind::Marker, 0.0, 0.0),
+                    }
+                }
+            }
+        }
+        if let Some(s) = text.get(seg..) {
+            b.shape(s, range.start + seg, &rc, None);
+        }
+    }
+    auto_space(&mut b, &p.text, &rp);
+    // Only where the document balances the widths of East Asian and other characters.
+    if env.doc.settings.compat_on.iter().any(|n| n == "w:balanceSingleByteDoubleByteWidth") {
+        beside_page_numbers(&mut b, &page_numbers);
+    }
+    // A paragraph off the grid of lines still has the room a grid of characters adds. (Studio addition.)
+    if rp.snap_to_grid || !env.grid.snap_all {
+        snap_chars(&mut b, &p.text, &env.grid);
+    }
+    // Break opportunities and hyphenation points come from the text as laid out: hidden text that is
+    // not shown and, without markup, tracked deletions are left out, so a space or soft hyphen there
+    // is no place to break, and words are hyphenated as they read.
+    // The text and, for each char of it, its end there and in `p.text`.
+    let (text, ends): (std::borrow::Cow<str>, Vec<(usize, usize)>) = if left.is_empty() {
+        (p.text.as_str().into(), Vec::new())
+    } else {
+        let (mut text, mut ends) = (String::new(), Vec::new());
+        let mut next = left.iter().peekable();
+        for (i, c) in p.text.char_indices() {
+            // `left` is in order: skip the ranges that end here, then is `i` in the next one?
+            while next.next_if(|r| r.end <= i).is_some() {}
+            if next.peek().is_some_and(|r| r.start <= i) {
+                continue;
+            }
+            text.push(c);
+            ends.push((text.len(), i + c.len_utf8()));
+        }
+        (text.into(), ends)
+    };
+    // The end of a char in `text` → the same place in `p.text`.
+    let to_para = |i: usize| -> Option<usize> {
+        if left.is_empty() { Some(i) } else { ends.binary_search_by_key(&i, |e| e.0).ok().and_then(|k| ends.get(k)).map(|e| e.1) }
+    };
+    let mut found = Vec::new();
+    for (i, o) in unicode_linebreak::linebreaks(&text) {
+        // Word keeps "and/or" and web addresses whole: no break right after a slash (a word
+        // too long for the line still breaks anywhere).
+        let after_slash =
+            text.get(..i).is_some_and(|t| t.ends_with('/')) && text.get(i..).and_then(|t| t.chars().next()).is_some_and(char::is_alphanumeric);
+        // Nor inside one after a question mark, or anywhere in a Latin word but after its hyphens and dashes. (Studio addition.)
+        let latin = |c: char| !c.is_whitespace() && (u32::from(c) < 0x0590 || matches!(u32::from(c), 0x2010..=0x2027 | 0x2030..=0x205E));
+        let in_word = text.get(..i).and_then(|t| t.chars().next_back()).is_some_and(|c| latin(c) && !matches!(c, '-' | '\u{2010}' | '\u{2012}'..='\u{2014}' | SOFT_HYPHEN))
+            && text.get(i..).and_then(|t| t.chars().next()).is_some_and(latin);
+        if (o == unicode_linebreak::BreakOpportunity::Allowed || i < text.len()) && !after_slash && !in_word {
+            found.push(i);
+        }
+    }
+    // Curly quotes are Latin to the line breaker, and it breaks on neither side of one; beside Chinese and Japanese a line may start before an opening one and after a closing one. (Studio addition.)
+    let mut chars = text.char_indices().peekable();
+    let mut before = None;
+    while let Some((i, c)) = chars.next() {
+        let after = chars.peek().map(|c| c.1);
+        if matches!(c, '“' | '‘') && before.is_some_and(is_han) {
+            found.push(i);
+        }
+        if matches!(c, '”' | '’') && after.is_some_and(is_han) && !before.is_some_and(|b: char| c == '’' && b.is_ascii_alphanumeric()) {
+            found.push(i + c.len_utf8());
+        }
+        before = Some(c);
+    }
+    found.sort_unstable();
+    found.dedup();
+    // Myanmar has no spaces between words: it wraps between syllables.
+    if text.chars().any(|c| matches!(u32::from(c), 0x1000..=0x109F | 0xA9E0..=0xA9FF | 0xAA60..=0xAA7F)) {
+        found.extend(wordcraft_doc::cluster::myanmar_breaks(&text));
+        found.sort_unstable();
+        found.dedup();
+    }
+    // Asian typography: kinsoku and breaking Latin words anywhere.
+    crate::kinsoku::apply(&text, &mut found, rp.kinsoku, rp.word_wrap);
+    let opps: std::collections::HashSet<usize> = found.into_iter().filter_map(to_para).collect();
+    for c in &mut b.clusters {
+        c.break_after = opps.contains(&c.end) || matches!(c.kind, ClKind::Object(_) | ClKind::Tab);
+    }
+
+    // List label.
+    let label = env.label.as_ref().map(|(text, lvl)| {
+        let lc = p.mark.clone().overlaid(&lvl.chr);
+        let rc = resolve(&lc);
+        // A Symbol/Wingdings bullet (U+F0B7…) without that font installed, or in a face that has
+        // no glyph at the private-use code: draw the standard character instead, since a
+        // substitute has another glyph, or none, there.
+        let r = wordcraft_fonts::word::resolve(&rc.font, rc.bold, rc.italic);
+        let text: String = text
+            .chars()
+            .map(|c| match wordcraft_fonts::word::symbol_font_char(&rc.font, c) {
+                Some(u) if r.substituted || !r.face.covers(c) => u,
+                _ => c,
+            })
+            .collect();
+        let before_c = b.clusters.len();
+        let before_g = b.glyphs.len();
+        b.shape_with(&text, 0, &rc, None, false);
+        let mut cl: Vec<Cluster> = b.clusters.drain(before_c..).collect();
+        // A right-to-left paragraph's label reads right to left too ("1." shows as ".1").
+        if rp.bidi {
+            let lv = bidi_levels(&text, true);
+            let cl_lv: Vec<u8> = cl.iter().map(|c| lv.get(c.start).copied().unwrap_or(1)).collect();
+            let order = visual_order(&cl_lv);
+            cl = order.iter().filter_map(|&i| cl.get(i).cloned()).collect();
+        }
+        let mut glyphs = Vec::new();
+        let mut runs: Vec<LabelRun> = Vec::new();
+        let mut x = 0.0;
+        let mut style = mark_style;
+        for c in &cl {
+            style = c.style;
+            let g0 = glyphs.len();
+            for g in b.glyphs.get(c.g0 as usize..c.g1 as usize).into_iter().flatten() {
+                glyphs.push(Glyph { dx: g.dx + x, ..*g });
+            }
+            let chars = text.get(c.start..c.end).unwrap_or("");
+            match runs.last_mut() {
+                Some(r) if r.style == c.style => {
+                    r.glyphs.end = glyphs.len();
+                    r.text.push_str(chars);
+                }
+                _ => runs.push(LabelRun { style: c.style, glyphs: g0..glyphs.len(), text: chars.to_string() }),
+            }
+            x += c.adv;
+        }
+        b.glyphs.truncate(before_g);
+        Label { text, style, glyphs, runs, x: 0.0, width: x }
+    });
+
+    let mut pl = ParaLayout {
+        rp,
+        styles: b.styles,
+        glyphs: b.glyphs,
+        clusters: b.clusters,
+        shown: b.shown,
+        lines: Vec::new(),
+        label,
+        height: 0.0,
+        text_len: p.text.len(),
+        has_page_fields,
+        notes,
+        issues: env.proofing.map(|o| proof_issues(p, &runs, &o)).unwrap_or_default(),
+        drop_cap,
+        hyph_after: Vec::new(),
+        bidi_levels: b.levels,
+        drop_cap_w,
+        maths,
+        rubies,
+        displays,
+        left_out: Vec::new(),
+        enclosures,
+    };
+    let auto = env.doc.settings.auto_hyphenation && !pl.rp.suppress_hyphens;
+    pl.hyph_after = hyphenation_points(&text, to_para, &pl, auto, env.doc.settings.hyphenate_caps, &runs);
+    pl.left_out = left;
+    for k in pl.hyph_after.clone() {
+        if let Some(c) = pl.clusters.get_mut(k as usize) {
+            c.break_after = true;
+        }
+    }
+    let hangs = hanging(&p.text, &pl);
+    break_lines(&mut pl, &p.text, env, mark_style, env.label.as_ref().map(|(_, l)| l), &hangs);
+    pl
+}
+
+/// The marks that may stand past the line's end. (Studio addition.)
+#[derive(Default)]
+struct Hangs {
+    /// East Asian marks, and Latin ones after an East Asian character: whenever the word before them fits.
+    clause: std::collections::HashSet<usize>,
+    /// Latin marks: only on a justified line that squeezing alone does not make fit.
+    latin: std::collections::HashSet<usize>,
+}
+
+/// The clusters that may stand past the line's end (`w:overflowPunct`, on unless a paragraph
+/// says no), one to a line. Measured on Word: of 649 justified lines ending in every kind of
+/// mark 33 hang one, and of 668 left-aligned ones none, with a grid of lines and without; of 280 justified Chinese lines ending in ten marks every one hangs it, and of 280 left-aligned ones none.
+/// (Studio addition.)
+fn hanging(text: &str, pl: &ParaLayout) -> Hangs {
+    let mut out = Hangs::default();
+    if !pl.rp.overflow_punct || !matches!(pl.rp.align, Align::Justify | Align::Distribute) {
+        return out;
+    }
+    for (k, c) in pl.clusters.iter().enumerate().filter(|(_, c)| c.kind == ClKind::Text) {
+        match text.get(c.start..c.end) {
+            Some("、" | "。" | "，" | "．" | "､" | "｡" | "；" | "：" | "！" | "？" | "）" | "》" | "」" | "』" | "】" | "〉" | "〕") => out.clause.insert(k),
+            Some("’" | "”") if k.checked_sub(1).and_then(|k| pl.clusters.get(k)).and_then(|c| text.get(c.start..c.end)).and_then(|t| t.chars().next()).is_some_and(is_han) => out.clause.insert(k),
+            Some("." | "," | ":" | ";" | "!" | "?" | ")" | "]" | "%" | "’" | "”") => out.latin.insert(k),
+            _ => false,
+        };
+    }
+    out
+}
+
+/// Next tab stop after `x` (column coordinates): explicit stops, the hanging-indent implicit stop,
+/// then default stops.
+fn next_tab(x: f32, tabs: &[TabStop], default_tab: f32, hanging_at: Option<f32>) -> TabStop {
+    let mut best: Option<TabStop> = tabs.iter().copied().filter(|t| t.pos > x + 0.01).min_by(|a, b| a.pos.total_cmp(&b.pos));
+    if let Some(h) = hanging_at
+        && h > x + 0.01
+        && best.is_none_or(|t| h < t.pos)
+    {
+        best = Some(TabStop { pos: h, align: TabAlign::Left, leader: TabLeader::None });
+    }
+    best.unwrap_or_else(|| {
+        let d = if default_tab > 1.0 { default_tab } else { 36.0 };
+        let n = ((x + 0.01) / d).floor() + 1.0;
+        TabStop { pos: (n * d).min(1e6), align: TabAlign::Left, leader: TabLeader::None }
+    })
+}
+
+/// The room a border round letters takes above and below each cluster: its line and its space, and none where the bordered text begins with a space (Word with seventeen lines of both kinds). Empty where nothing is bordered. (Studio addition.)
+fn letter_edges(pl: &ParaLayout) -> Vec<f32> {
+    let border = |c: &Cluster| pl.styles.get(c.style as usize).and_then(|s| s.rc.border).filter(|b| b.is_visible());
+    if !pl.styles.iter().any(|s| s.rc.border.is_some_and(|b| b.is_visible())) {
+        return Vec::new();
+    }
+    let (mut last, mut room) = (None, 0.0);
+    let mut edge = |c: &Cluster| {
+        let b = border(c);
+        if b != last {
+            last = b;
+            room = b.filter(|_| c.kind != ClKind::Space).map_or(0.0, |b| crate::borders::band(Some(b)) + b.space);
+        }
+        room
+    };
+    pl.clusters.iter().map(&mut edge).collect()
+}
+
+fn break_lines(pl: &mut ParaLayout, text: &str, env: &ParaEnv, mark_style: u16, level: Option<&Level>, hangs: &Hangs) {
+    let suffix = level.map(|l| l.suffix);
+    let rp = pl.rp.clone();
+    let width = env.width.max(12.0);
+    let base_right = (width - rp.indent_right).max(1.0);
+    let default_tab = env.doc.settings.default_tab;
+    let first_left = rp.indent_left + rp.indent_first;
+    // Word 2013+ (compatibility mode 15) fits more text on a justified line by shrinking its
+    // spaces, up to MAX_SPACE_SHRINK of their width; never on lines with tabs.
+    let shrink_spaces = rp.align == Align::Justify && env.doc.settings.compat_mode >= wordcraft_doc::COMPAT_MODE_CURRENT;
+    let hanging_at = if rp.indent_first < 0.0 { Some(rp.indent_left) } else { None };
+    // Hyphenation Options: the zone, and how many lines in a row may end with a hyphen.
+    let zone = Some(env.doc.settings.hyphenation_zone).filter(|z| z.is_finite() && *z >= 0.0).unwrap_or(HYPHENATION_ZONE).min(1584.0);
+    let hyph_limit = env.doc.settings.consecutive_hyphen_limit as usize;
+    let n = pl.clusters.len();
+    // A right-to-left paragraph is laid out from its start edge, as if mirrored: indents, tabs,
+    // the list label and alignment are measured from the right. Lines are mirrored back (and
+    // bidirectional text reordered) once broken; floating objects are mirrored in.
+    let rtl_para = rp.bidi;
+    // The document grid's line pitch, for paragraphs that snap to it.
+    let grid = Some(env.grid).filter(|g| g.line.is_some() && rp.snap_to_grid);
+    let grid = grid.as_ref();
+    let bidi = rtl_para || !pl.bidi_levels.is_empty();
+    let mirrored: Vec<Exclusion>;
+    let exclusions: &[Exclusion] = if rtl_para {
+        mirrored = env
+            .exclusions
+            .iter()
+            .map(|e| Exclusion {
+                left: width - e.right,
+                right: width - e.left,
+                contour: e.contour.as_ref().map(|c| Arc::new(c.mirrored(e.right - e.left))),
+                // Mirrored, the object's left side is the line's right.
+                side: match e.side {
+                    WrapText::Left => WrapText::Right,
+                    WrapText::Right => WrapText::Left,
+                    s => s,
+                },
+                ..e.clone()
+            })
+            .collect();
+        &mirrored
+    } else {
+        env.exclusions
+    };
+    let edges = letter_edges(pl);
+    // What a grid of characters adds after the last one of a line set to both margins may stand past its end. (Studio addition.)
+    let grid_room = env.grid.chars.filter(|_| shrink_spaces && !env.grid.snap_all).map_or(0.0, |pitch| (pitch - env.grid.font_size.max(1.0)).max(0.0));
+    let mut first_x0: Option<f32> = None;
+    let mut hcache: Vec<(u16, u32, f32)> = Vec::new();
+    let mut lines: Vec<Line> = Vec::new();
+    let mut i = 0usize;
+    let mut top = 0.0f32;
+    let mut first = true;
+    let est_h = pl
+        .styles
+        .get(mark_style as usize)
+        .map(|st| (st.ascent + st.descent) * if let LineSpacing::Multiple(m) = rp.line_spacing { m } else { 1.0 })
+        .unwrap_or(14.0)
+        .max(1.0);
+    // The rest of the current row: spans on the far side of floating objects, left to right.
+    let mut row_rest: VecDeque<(f32, f32)> = VecDeque::new();
+    let mut row_first = 0usize;
+    loop {
+        let beside = !row_rest.is_empty();
+        let (left, right_edge) = if let Some(span) = row_rest.pop_front() {
+            span
+        } else {
+            // Flow around floating objects: the spans beside them, or below them.
+            let mut guard = 0;
+            loop {
+                let mut lo = if first { first_left } else { rp.indent_left };
+                if let Some((_, dl, dw)) = pl.drop_cap
+                    && lines.len() < dl as usize
+                {
+                    lo = first_left.max(rp.indent_left) + dw;
+                }
+                match row_spans(exclusions, top, est_h, lo, base_right).map(|mut spans| (spans.pop_front(), spans)) {
+                    Ok((Some((a, b)), rest)) => {
+                        row_rest = rest;
+                        row_first = lines.len();
+                        break (a, b.max(a + 12.0));
+                    }
+                    Err(below) if below > top && guard < 50 => {
+                        top = below;
+                        guard += 1;
+                    }
+                    Ok((None, _)) | Err(_) => {
+                        row_first = lines.len();
+                        break (lo, base_right.max(lo + 12.0));
+                    }
+                }
+            }
+        };
+        let mut x = left;
+        // Label on the first line.
+        if first && let Some(lab) = pl.label.as_mut() {
+            // The number is aligned at the first-line indent: its left edge, centre or right edge.
+            lab.x = match level.map(|l| l.align) {
+                Some(Align::Center) => left - lab.width / 2.0,
+                Some(Align::Right) => left - lab.width,
+                _ => left,
+            };
+            let end = lab.x + lab.width;
+            x = match suffix.unwrap_or(LevelSuffix::Tab) {
+                LevelSuffix::Tab => {
+                    let t = next_tab(end, &rp.tabs, default_tab, hanging_at).pos;
+                    // The level's own tab stop after the number, when it comes first.
+                    match level.and_then(|l| l.tab).filter(|p| p.is_finite() && *p > end + 0.01) {
+                        Some(p) if p < t => p,
+                        _ => t,
+                    }
+                }
+                LevelSuffix::Space => end + pl.styles.get(lab.style as usize).map(|s| s.size * 0.25).unwrap_or(3.0),
+                LevelSuffix::Nothing => end,
+            };
+        }
+        let line_start_x = x;
+        let c0 = i;
+        let mut xs: Vec<f32> = Vec::new();
+        let mut leaders = Vec::new();
+        let mut last_break: Option<usize> = None; // cluster index after which we may break
+        let mut last_plain: Option<(usize, f32)> = None; // last non-hyphen break and the x after it
+        // After `hyph_limit` hyphenated lines in a row this one may not end with a hyphen.
+        let hyph_ok = hyph_limit == 0 || lines.iter().rev().take_while(|l| l.hyphen.is_some()).count() < hyph_limit;
+        let mut end = LineEnd::Para;
+        let mut j = i;
+        let mut pending_tab: Option<(usize, TabStop, f32)> = None; // tab cluster, stop, x where tab started
+        let mut space_w = 0.0f32; // width of the spaces so far on this line
+        let mut give = 0.0f32; // what those and the automatic ones may be squeezed by
+        let mut has_tab = false;
+        // The last word's end and the spaces before it; and the last break whose words fit unsqueezed, with its own. (Studio addition.)
+        let mut words_end = (x, 0.0f32);
+        let mut unsqueezed: Option<(usize, (f32, f32))> = None;
+        while j < n {
+            let Some(c) = pl.clusters.get(j).cloned() else { break };
+            match c.kind {
+                ClKind::LineBreak | ClKind::PageBreak | ClKind::ColumnBreak => {
+                    resolve_tab(pl, &mut pending_tab, &mut xs, c0, x, &mut x);
+                    xs.push(x);
+                    end = match c.kind {
+                        ClKind::LineBreak => LineEnd::LineBreak,
+                        ClKind::PageBreak => LineEnd::PageBreak,
+                        _ => LineEnd::ColumnBreak,
+                    };
+                    j += 1;
+                    break;
+                }
+                ClKind::Tab => {
+                    has_tab = true;
+                    resolve_tab(pl, &mut pending_tab, &mut xs, c0, x, &mut x);
+                    let stop = next_tab(x, &rp.tabs, default_tab, hanging_at);
+                    xs.push(x);
+                    if stop.pos > right_edge + 0.01 && j > c0 && stop.align == TabAlign::Left {
+                        // Tab past the right indent wraps (Word moves it to the next line).
+                        if let Some(c) = pl.clusters.get_mut(j) {
+                            c.adv = 0.0;
+                        }
+                        x = right_edge.max(x);
+                        last_break = Some(j);
+                        j += 1;
+                        continue;
+                    }
+                    match stop.align {
+                        TabAlign::Left | TabAlign::Bar | TabAlign::Clear => {
+                            let w = (stop.pos - x).max(0.0);
+                            if let Some(c) = pl.clusters.get_mut(j) {
+                                c.adv = w;
+                            }
+                            if stop.leader != TabLeader::None {
+                                leaders.push((j, stop.leader));
+                            }
+                            x += w;
+                        }
+                        _ => {
+                            pending_tab = Some((j, stop, x));
+                            if stop.leader != TabLeader::None {
+                                leaders.push((j, stop.leader));
+                            }
+                        }
+                    }
+                    last_break = Some(j);
+                    j += 1;
+                    continue;
+                }
+                _ => {}
+            }
+            // A display equation sits on a line of its own.
+            let is_display = pl.displays.iter().any(|(ci, _)| *ci == j);
+            if is_display && (c0..j).any(|k| pl.clusters.get(k).is_some_and(|c| c.kind != ClKind::Marker)) {
+                end = LineEnd::Wrap;
+                break;
+            }
+            // Text after a right/centre tab grows leftwards into the tab's space first.
+            let absorbs = pending_tab.is_some_and(|(tj, stop, _)| {
+                let room = pl.clusters.get(tj).map(|t| t.adv).unwrap_or(0.0);
+                match stop.align {
+                    TabAlign::Right | TabAlign::Decimal => room >= c.adv,
+                    TabAlign::Center => room >= c.adv / 2.0 && x + c.adv / 2.0 <= right_edge + 0.01,
+                    _ => false,
+                }
+            });
+            let shrink = if shrink_spaces && !has_tab { give } else { 0.0 };
+            // A closing mark whose word fits stands past the end. (Studio addition.)
+            let hung = (hangs.clause.contains(&j) || shrink > 0.0 && hangs.latin.contains(&j)) && c.break_after_mark(pl, j) && x <= right_edge + shrink + 0.01 && pending_tab.is_none();
+            let fits = absorbs || hung || x + c.adv - c.auto - grid_room <= right_edge + (shrink - 0.003).max(0.01) || c.kind == ClKind::Space || c.kind == ClKind::Marker;
+            if !fits && j > c0 {
+                // Wrap: back up to the last break opportunity on this line.
+                end = LineEnd::Wrap;
+                // Hyphenate only when the plain break leaves more than the hyphenation zone empty.
+                if let (Some(bk), Some((pj, px))) = (last_break, last_plain)
+                    && pj >= c0
+                    && pj < bk
+                    && pl.hyph_after.binary_search(&(bk as u32)).is_ok()
+                    && right_edge - px <= zone
+                {
+                    last_break = Some(pj);
+                }
+                if let Some(bk) = last_break.filter(|bk| *bk >= c0) {
+                    xs.truncate(bk + 1 - c0);
+                    j = bk + 1;
+                    // Recompute x for the kept clusters.
+                    x = xs.last().copied().unwrap_or(line_start_x) + pl.clusters.get(bk).map(|c| c.adv).unwrap_or(0.0);
+                } else {
+                    // No opportunity: break here (a long word).
+                }
+                break;
+            }
+            xs.push(x);
+            x += c.adv;
+            if c.kind == ClKind::Space {
+                space_w += c.adv;
+                give += c.adv * MAX_SPACE_SHRINK;
+            } else if c.kind != ClKind::Marker {
+                words_end = (x - c.auto, space_w);
+                space_w += c.auto;
+                give += c.auto * MAX_AUTO_SHRINK;
+            }
+            // Decimal/center/right tab: shift pending text as it grows.
+            if let Some((tj, stop, tx)) = pending_tab {
+                let seg_w = x - tx;
+                let shift = match stop.align {
+                    TabAlign::Right => stop.pos - tx - seg_w,
+                    TabAlign::Center => stop.pos - tx - seg_w / 2.0,
+                    TabAlign::Decimal => {
+                        // Width up to the first '.' in the segment.
+                        let mut w = 0.0;
+                        let mut found = false;
+                        for k in tj + 1..=j {
+                            let Some(cc) = pl.clusters.get(k) else { break };
+                            let s = pl_text_at(cc);
+                            if found {
+                                break;
+                            }
+                            if s {
+                                found = true;
+                                break;
+                            }
+                            w += cc.adv;
+                        }
+                        stop.pos - tx - if found { w } else { seg_w }
+                    }
+                    _ => 0.0,
+                };
+                let shift = shift.max(0.0);
+                let old = pl.clusters.get(tj).map(|c| c.adv).unwrap_or(0.0);
+                if (shift - old).abs() > 0.001 {
+                    let delta = shift - old;
+                    if let Some(c) = pl.clusters.get_mut(tj) {
+                        c.adv = shift;
+                    }
+                    let from = tj + 1 - c0;
+                    for v in xs.iter_mut().skip(from) {
+                        *v += delta;
+                    }
+                    x += delta;
+                }
+            }
+            if is_display {
+                // Markers right after it stay on its line; anything else starts a new one.
+                j += 1;
+                while j < n && pl.clusters.get(j).is_some_and(|c| c.kind == ClKind::Marker) {
+                    xs.push(x);
+                    j += 1;
+                }
+                end = if j >= n { LineEnd::Para } else { LineEnd::Wrap };
+                break;
+            }
+            if c.break_after {
+                let hyph = pl.hyph_after.binary_search(&(j as u32)).is_ok();
+                if !hyph {
+                    if words_end.0 <= right_edge + 0.01 {
+                        unsqueezed = Some((j, words_end));
+                    }
+                    last_break = Some(j);
+                    last_plain = Some((j, x));
+                } else if hyph_ok && x + hyphen_glyph(pl, c.style, &mut hcache).2 <= right_edge + shrink + 0.01 {
+                    last_break = Some(j);
+                }
+            }
+            j += 1;
+        }
+        let mut latin_hung = false;
+        // A word squeezed in stays only where that takes less than half of what the spaces would be stretched by without it. (Studio addition.)
+        while shrink_spaces
+            && !has_tab
+            && matches!(end, LineEnd::Para | LineEnd::Wrap)
+            && let Some((bk, (fit_end, fit_spaces))) = unsqueezed
+            && let Some(k) = (c0..j).rev().find(|k| pl.clusters.get(*k).is_some_and(|c| !matches!(c.kind, ClKind::Space | ClKind::Marker)))
+            && k > bk
+            && !hangs.clause.contains(&k)
+        {
+            let (mark, auto) = pl.clusters.get(k).map_or((0.0, 0.0), |c| (c.adv, c.auto));
+            let (spaces, give) = pl.clusters.get(c0..k).into_iter().flatten().fold((0.0, 0.0), |(w, g), c| match c.kind {
+                ClKind::Space => (w + c.adv, g + c.adv * MAX_SPACE_SHRINK),
+                _ => (w + c.auto, g + c.auto * MAX_AUTO_SHRINK),
+            });
+            let over = xs.get(k - c0).copied().unwrap_or(0.0) + mark - auto - grid_room - right_edge;
+            latin_hung = hangs.latin.contains(&k) && over >= give;
+            // A mark that hangs is not squeezed in; half of one that does not is let off.
+            let over = if latin_hung {
+                over - mark
+            } else if hangs.latin.contains(&k) {
+                over - mark / 2.0
+            } else {
+                over
+            };
+            if over <= 0.01 || over * 2.0 * fit_spaces <= (right_edge - fit_end) * spaces {
+                break;
+            }
+            // Back to the word before, which may still be one that is squeezed in.
+            latin_hung = false;
+            end = LineEnd::Wrap;
+            let to = (bk..k).rev().find(|b| *b == bk || pl.clusters.get(*b).is_some_and(|c| c.break_after) && pl.hyph_after.binary_search(&(*b as u32)).is_err()).unwrap_or(bk);
+            xs.truncate(to + 1 - c0);
+            j = to + 1;
+            x = xs.last().copied().unwrap_or(line_start_x) + pl.clusters.get(to).map_or(0.0, |c| c.adv);
+        }
+        if end == LineEnd::Para || end == LineEnd::Wrap {
+            let xc = x;
+            resolve_tab(pl, &mut pending_tab, &mut xs, c0, xc, &mut x);
+        }
+        if j >= n && end != LineEnd::Wrap && !matches!(end, LineEnd::LineBreak | LineEnd::PageBreak | LineEnd::ColumnBreak) {
+            end = LineEnd::Para;
+        }
+        let c1 = j.max(c0);
+        // Ensure progress.
+        let (c1, j) = if c1 == c0 && c0 < n { (c0 + 1, c0 + 1) } else { (c1, j) };
+        while xs.len() < c1 - c0 {
+            let last = xs.last().copied().unwrap_or(line_start_x);
+            let adv = pl.clusters.get(c0 + xs.len().saturating_sub(1)).map(|c| c.adv).unwrap_or(0.0);
+            xs.push(if xs.is_empty() { line_start_x } else { last + adv });
+        }
+        xs.truncate(c1 - c0);
+        // A line wrapped at a hyphenation point shows a hyphen after its last cluster.
+        let hyphen = (end == LineEnd::Wrap && c1 > c0 && pl.hyph_after.binary_search(&((c1 - 1) as u32)).is_ok())
+            .then(|| pl.clusters.get(c1 - 1).map(|c| hyphen_glyph(pl, c.style, &mut hcache)))
+            .flatten();
+        let end_x = match (xs.last(), c1.checked_sub(1).and_then(|k| pl.clusters.get(k))) {
+            // The automatic space goes where the line ends. (Studio addition.)
+            (Some(lx), Some(c)) => lx + c.adv - c.auto + hyphen.map_or(0.0, |h| h.2),
+            _ => line_start_x,
+        };
+        xs.push(end_x);
+        pending_tab = None;
+        let _ = pending_tab;
+
+        // Vertical metrics.
+        let (mut asc, mut desc) = (0.0f32, 0.0f32);
+        // The tallest picture on the line (it sits on the baseline).
+        let mut obj_asc = 0.0f32;
+        let mut any = false;
+        let dropped = pl.drop_cap.map_or(0, |d| d.0);
+        for (k, c) in pl.clusters.get(c0..c1).into_iter().flatten().enumerate() {
+            if c.kind == ClKind::Marker || c0 + k < dropped {
+                continue;
+            }
+            if let Some(st) = pl.styles.get(c.style as usize) {
+                // A picture sits on the baseline of its run: the line keeps that font's ascent
+                // and descent, and grows above the baseline to fit a taller picture.
+                let (a, d) = if matches!(c.kind, ClKind::Object(_)) && c.obj_h > 0.0 {
+                    if pl.maths.iter().any(|(k, _)| c.kind == ClKind::Object(*k)) {
+                        // An equation is text: its ascent and descent count like the text's.
+                        (c.obj_h, c.obj_d)
+                    } else {
+                        obj_asc = obj_asc.max(c.obj_h);
+                        (st.ascent, st.descent)
+                    }
+                } else {
+                    // `obj_h` is set on text clusters only under ruby text, which the line grows to fit.
+                    // A border round the letters takes room above and below them. (Studio addition.)
+                    let edge = edges.get(c0 + k).copied().unwrap_or(0.0);
+                    ((st.ascent + st.shift.max(0.0)).max(c.obj_h + st.shift) + edge, st.descent + (-st.shift).max(0.0) + edge)
+                };
+                asc = asc.max(a);
+                desc = desc.max(d);
+                any = true;
+            }
+        }
+        if (!any || (asc == 0.0 && desc == 0.0))
+            && let Some(st) = pl.styles.get(mark_style as usize)
+        {
+            asc = st.ascent;
+            desc = st.descent;
+        }
+        if first && let Some(lab) = &pl.label {
+            for st in lab.runs.iter().filter_map(|r| pl.styles.get(r.style as usize)) {
+                asc = asc.max(st.ascent);
+                desc = desc.max(st.descent);
+            }
+        }
+        // Line spacing scales the text's height, never a picture's: a line is at least as tall
+        // as its tallest picture plus the descent below the baseline.
+        // A line of only pictures ends at their feet: under pictures 130 and 195pt tall Word left nothing. Upstream left a descent. (Studio addition.)
+        let natural = asc + desc;
+        let worded = pl.clusters.get(c0..c1).into_iter().flatten().any(|c| c.kind == ClKind::Text);
+        let under = if worded { desc } else { 0.0 };
+        let pictures = if obj_asc > asc { obj_asc + under } else { 0.0 };
+        let desc = if obj_asc > asc { under } else { desc };
+        // Document grid: the line takes whole line pitches, its text centred in them.
+        let (height, centred) = match (rp.line_spacing, grid) {
+            (LineSpacing::Multiple(m), Some(g)) => (g.line_height(natural, m).max(g.snap_height(pictures)), true),
+            (LineSpacing::AtLeast(v), Some(g)) => (g.snap_height(natural.max(pictures)).max(v), true),
+            (LineSpacing::Multiple(m), None) => ((natural * m).max(pictures), false),
+            (LineSpacing::AtLeast(v), None) => (natural.max(pictures).max(v), false),
+            (LineSpacing::Exactly(v), _) => (v, false),
+        };
+        let baseline = if centred {
+            let up = asc.max(obj_asc);
+            top + ((height - up - desc) / 2.0).max(0.0) + up
+        } else {
+            top + baseline_offset(rp.line_spacing, asc, height, desc).max(obj_asc.min(height - desc))
+        };
+
+        // Alignment / justification (trailing spaces hang).
+        let mut content_end = xs.last().copied().unwrap_or(line_start_x);
+        for k in (c0..c1).rev() {
+            match pl.clusters.get(k).map(|c| c.kind) {
+                Some(ClKind::Space) | Some(ClKind::Marker) | Some(ClKind::LineBreak) | Some(ClKind::PageBreak) | Some(ClKind::ColumnBreak) => {
+                    content_end = xs.get(k - c0).copied().unwrap_or(content_end);
+                }
+                _ => break,
+            }
+        }
+        // A mark that hangs is outside what is set to the margins. (Studio addition.)
+        let slack = right_edge - content_end;
+        let hung = (c0..c1).rev().find(|k| pl.clusters.get(*k).is_some_and(|c| c.kind == ClKind::Text)).filter(|k| slack < 0.0 && (latin_hung || hangs.clause.contains(k)));
+        let slack = hung.and_then(|k| pl.clusters.get(k)).map_or(slack, |c| (slack + c.adv).min(if slack + c.adv > 0.0 && end != LineEnd::Wrap { 0.0 } else { f32::MAX }));
+        let last_tab = (c0..c1).rev().find(|k| pl.clusters.get(*k).is_some_and(|c| c.kind == ClKind::Tab));
+        let align_from = last_tab.map(|k| k + 1).unwrap_or(c0);
+        let display = pl.displays.iter().find(|(ci, _)| *ci >= c0 && *ci < c1).map(|d| d.1);
+        let shift = match (display, rp.align) {
+            (Some(MathJc::Left), _) => 0.0,
+            (Some(MathJc::Right), _) => slack,
+            (Some(_), _) => slack / 2.0,
+            (None, Align::Center) => slack / 2.0,
+            (None, Align::Right) => slack,
+            _ => 0.0,
+        };
+        if shift > 0.0 && slack > 0.0 {
+            for v in xs.iter_mut().skip(align_from - c0) {
+                *v += shift;
+            }
+        }
+        let justify = display.is_none() && ((rp.align == Align::Justify && end == LineEnd::Wrap) || rp.align == Align::Distribute);
+        // A line that only fits with shrunk spaces is shrunk, the last line of the paragraph too.
+        let shrink = display.is_none() && shrink_spaces && slack < 0.0 && last_tab.is_none();
+        if shrink {
+            shrink_line_spaces(pl, &mut xs, c0, c1, content_end, slack);
+        } else if justify && slack > 0.0 {
+            if rp.align == Align::Distribute {
+                let per = slack / (c1 - align_from).saturating_sub(1).max(1) as f32;
+                let cnt = (c1 - align_from).saturating_sub(1).max(1) as f32;
+                for (q, v) in xs.iter_mut().enumerate().skip(align_from - c0) {
+                    let k = (q + c0 - align_from) as f32;
+                    *v += per * k.min(cnt);
+                }
+            } else {
+                stretch_line(pl, &mut xs, text, c0, align_from..c1, content_end, slack);
+            }
+        }
+        let start = pl.clusters.get(c0).map(|c| c.start).unwrap_or(pl.text_len);
+        let stop = if c1 > c0 { pl.clusters.get(c1 - 1).map(|c| c.end).unwrap_or(pl.text_len) } else { start };
+        if first_x0.is_none() {
+            first_x0 = xs.first().copied();
+        }
+        let mut line = Line {
+            top,
+            height,
+            baseline,
+            // All but the last of it: a line that lacked 0.4pt was moved on, ones that lacked 1.1 and 3.6 with more below them stayed.
+            under: if centred { (top + height - baseline - desc - 1.0).max(0.0) } else if matches!(rp.line_spacing, LineSpacing::Multiple(_)) { (top + height - baseline - desc).max(0.0) } else { 0.0 },
+            // A line of an exact height is filled whole, and so is one closer than single.
+            text: if matches!(rp.line_spacing, LineSpacing::Exactly(_)) { (baseline - top, top + height - baseline) } else { (asc.max(obj_asc).min(baseline - top), desc.min(top + height - baseline)) },
+            c0,
+            c1,
+            xs,
+            leaders,
+            end,
+            start,
+            stop,
+            left,
+            right: right_edge,
+            hyphen,
+            beside,
+            vis: Vec::new(),
+            rtl: rtl_para,
+        };
+        if bidi {
+            reorder_line(pl, &mut line, width);
+        }
+        lines.push(line);
+        first = false;
+        i = j;
+        // Text that wrapped continues on the row's far side; anything else ends the row.
+        if end != LineEnd::Wrap || i >= n {
+            row_rest.clear();
+        }
+        if row_rest.is_empty() {
+            // The row is as tall as its tallest line.
+            let row = lines.get_mut(row_first..).unwrap_or_default();
+            let h = row.iter().map(|l| l.height).fold(0.0f32, f32::max);
+            for l in row {
+                l.baseline += h - l.height;
+                l.height = h;
+            }
+            top += h;
+        }
+        if i >= n {
+            // A paragraph ending with a line break gets an empty last line. One ending with
+            // a page break does not: Word keeps the paragraph's mark on the page of the break
+            // (`splitPgBreakAndParaMark` is off), and an empty line at the head of the next
+            // page pushed all that follows down by one. (Studio addition.)
+            if matches!(end, LineEnd::LineBreak | LineEnd::ColumnBreak) {
+                let (asc, desc) = pl.styles.get(mark_style as usize).map(|s| (s.ascent, s.descent)).unwrap_or((10.0, 3.0));
+                let natural = asc + desc;
+                let h = match (rp.line_spacing, grid) {
+                    (LineSpacing::Multiple(m), Some(g)) => g.line_height(natural, m),
+                    (LineSpacing::AtLeast(v), Some(g)) => g.snap_height(natural).max(v),
+                    (LineSpacing::Multiple(m), None) => natural * m,
+                    (LineSpacing::AtLeast(v), None) => natural.max(v),
+                    (LineSpacing::Exactly(v), _) => v,
+                };
+                let x0 = rp.indent_left;
+                let (x0, left, right) = if rtl_para { (width - x0, width - base_right, width - x0) } else { (x0, x0, base_right) };
+                lines.push(Line {
+                    top,
+                    height: h,
+                    baseline: top + if grid.is_some() { h - desc } else { baseline_offset(rp.line_spacing, asc, h, desc) },
+                    under: 0.0,
+                    text: (asc, desc),
+                    c0: n,
+                    c1: n,
+                    xs: vec![x0],
+                    leaders: Vec::new(),
+                    end: LineEnd::Para,
+                    start: pl.text_len,
+                    stop: pl.text_len,
+                    left,
+                    right,
+                    hyphen: None,
+                    beside: false,
+                    vis: Vec::new(),
+                    rtl: rtl_para,
+                });
+                top += h;
+            }
+            break;
+        }
+        if lines.len() > 200_000 {
+            break;
+        }
+    }
+    // Hang the drop cap from the first line's caps down to line N's baseline, left of the text.
+    if let Some((nc, dl, dw)) = pl.drop_cap
+        && let (Some(l0), Some(ln)) = (lines.first(), lines.get((dl as usize).min(lines.len()).saturating_sub(1)))
+    {
+        let short = lines.len() < dl as usize;
+        let dy = if short { (dl as f32 - 1.0) * l0.height } else { ln.baseline - l0.baseline };
+        let dx = dw.min(first_x0.unwrap_or(0.0) - first_left.max(rp.indent_left));
+        // Toward the start edge: left, or right (and from the letter's right edge) when mirrored.
+        let dx = if rtl_para { pl.drop_cap_w - dx } else { dx };
+        if short {
+            top = top.max(l0.top + l0.height * dl as f32);
+        }
+        for c in pl.clusters.get(..nc).unwrap_or(&[]).to_vec() {
+            for g in pl.glyphs.get_mut(c.g0 as usize..c.g1 as usize).into_iter().flatten() {
+                g.dy -= dy;
+                g.dx -= dx;
+            }
+        }
+    }
+    if rtl_para && let Some(lab) = pl.label.as_mut() {
+        lab.x = width - lab.x - lab.width;
+    }
+    pl.height = top;
+    pl.lines = lines;
+}
+
+/// Finish a broken line of a bidirectional paragraph: resolve each cluster's level for the line
+/// (UAX #9 rule L1), order the clusters visually (rule L2) and give each its box. `line.xs`
+/// arrive in logical order measured from the paragraph's start edge (mirrored for a
+/// right-to-left paragraph); afterwards `line.vis` holds the boxes and `xs` their left edges.
+fn reorder_line(pl: &ParaLayout, line: &mut Line, width: f32) {
+    let rtl_para = line.rtl;
+    if rtl_para {
+        let (l, r) = (line.left, line.right);
+        line.left = width - r;
+        line.right = width - l;
+    }
+    let (c0, c1) = (line.c0, line.c1);
+    let n = c1.saturating_sub(c0);
+    if n == 0 {
+        if rtl_para {
+            line.xs = line.xs.iter().map(|x| width - x).collect();
+        }
+        return;
+    }
+    let para_level = u8::from(rtl_para);
+    let mut levels: Vec<u8> = (c0..c1).map(|k| pl.clusters.get(k).and_then(|c| pl.bidi_levels.get(c.start)).copied().unwrap_or(para_level)).collect();
+    // L1: tabs and breaks, and the whitespace before them or at the end of the line, take the
+    // paragraph level (so trailing spaces stay at the line's end edge).
+    let mut trailing = true;
+    for (i, k) in (c0..c1).enumerate().rev() {
+        let kind = pl.clusters.get(k).map(|c| c.kind);
+        let reset = match kind {
+            Some(ClKind::Tab | ClKind::LineBreak) => {
+                trailing = true;
+                true
+            }
+            Some(ClKind::Space | ClKind::PageBreak | ClKind::ColumnBreak | ClKind::Marker) => trailing,
+            _ => {
+                trailing = false;
+                false
+            }
+        };
+        if reset && let Some(v) = levels.get_mut(i) {
+            *v = para_level;
+        }
+    }
+    if !rtl_para && levels.iter().all(|l| *l == 0) {
+        return; // A left-to-right line of a paragraph with right-to-left text elsewhere.
+    }
+    let order = visual_order(&levels);
+    let hyph = line.hyphen.map_or(0.0, |h| h.2);
+    let mut w: Vec<f32> = (0..n).map(|i| line.xs.get(i + 1).zip(line.xs.get(i)).map_or(0.0, |(b, a)| b - a)).collect();
+    if let Some(last) = w.last_mut() {
+        *last -= hyph;
+    }
+    let total: f32 = w.iter().sum();
+    let x0 = line.xs.first().copied().unwrap_or(0.0);
+    let mut x = if rtl_para { width - x0 - total } else { x0 };
+    let mut vis = vec![VisCl { x: 0.0, w: 0.0, level: para_level }; n];
+    for &i in &order {
+        if let (Some(v), Some(wi), Some(l)) = (vis.get_mut(i), w.get(i), levels.get(i)) {
+            *v = VisCl { x, w: *wi, level: *l };
+            x += *wi;
+        }
+    }
+    line.vis = vis;
+    let end = line.end_x();
+    line.xs = line.vis.iter().map(|v| v.x).chain(std::iter::once(end)).collect();
+}
+
+/// Narrowest span text flows into beside a floating object, points. Word puts an empty
+/// paragraph beside a floating table in a 21.3pt gap but not in an 18.6pt one.
+const MIN_SPAN: f32 = 20.0;
+
+/// A face's ascent and descent as a line of Word's takes them. An East Asian face gets three tenths of its height more, half above and half below, whatever the text drawn with it, and no line gap (Word with 21 faces: SimSun, Microsoft YaHei, DengXian, Yu Gothic, Meiryo, Malgun Gothic and others, to a tenth of a point); any other face is as `wordcraft_fonts` has it. (Studio addition.)
+pub(crate) fn line_metrics(face: &wordcraft_fonts::FontFace) -> (f64, f64) {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<u32, (f64, f64)>>> = std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(v) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(&face.id()) {
+        return *v;
+    }
+    let (mut a, mut d) = wordcraft_fonts::word::line_metrics(face);
+    if face.is_east_asian() {
+        let gap = face.skrifa().map_or(0.0, |f| {
+            use skrifa::raw::TableProvider;
+            f.hhea().map_or(0.0, |h| f64::from(h.line_gap().to_i16().max(0)))
+        });
+        // In whole units of the face, which counts in SimSun's 256 to the em.
+        let more = ((a - gap + d) * 0.15).round();
+        (a, d) = (a - gap + more, d + more);
+    }
+    cache.lock().unwrap_or_else(|e| e.into_inner()).insert(face.id(), (a, d));
+    (a, d)
+}
+
+/// How far below a line's top its baseline sits. Multiple spacing at or above single keeps the
+/// text at the top of the line and puts the extra leading below the baseline; below single it
+/// shrinks the whole box, ascent included (Word's output for docxide-pdf's fixtures: 1.15-spaced
+/// Times New Roman 12pt sits one ascent below the line top, not 1.8pt lower). At-least
+/// spacing keeps the descent below the baseline and the rest above it. An exact height has its
+/// baseline four fifths down, whatever the face (Word at 6 to 20 points with three faces;
+/// upstream kept the descent there too). (Studio addition.)
+fn baseline_offset(spacing: LineSpacing, asc: f32, height: f32, desc: f32) -> f32 {
+    match spacing {
+        LineSpacing::Multiple(m) => asc * m.min(1.0),
+        LineSpacing::AtLeast(_) => height - desc,
+        LineSpacing::Exactly(_) => height * 0.8,
+    }
+}
+
+/// The spans of a row at `top` (about `h` tall) between `lo` and `hi` that text can use around
+/// the exclusions, left to right (Square wrapping uses both sides of an object). `Err(y)`: none
+/// here, try again at `y` (below what's in the way).
+fn row_spans(exclusions: &[Exclusion], top: f32, h: f32, lo: f32, hi: f32) -> Result<VecDeque<(f32, f32)>, f32> {
+    let here: Vec<&Exclusion> = exclusions.iter().filter(|e| e.bottom > top && e.top < top + h && e.right > lo && e.left < hi).collect();
+    if let Some(below) = here.iter().filter(|e| e.top_bottom).map(|e| e.bottom).reduce(f32::max) {
+        return Err(below);
+    }
+    // What each object takes of the row: its whole area, or (Tight, Through) the stretches its
+    // outline takes, as (left, right, bottom of the object's area).
+    let mut taken: Vec<(f32, f32, f32)> = Vec::new();
+    for e in &here {
+        let first = taken.len();
+        match &e.contour {
+            None => taken.push((e.left, e.right, e.bottom)),
+            Some(c) => taken.extend(c.occupied(top - e.top, top + h - e.top).into_iter().map(|(a, b)| (a + e.left, b + e.left, e.bottom))),
+        }
+        // Text on one side only: the object's other side of the row is taken too.
+        let Some(mine) = taken.get(first..).filter(|t| !t.is_empty() && !e.side.is_both()) else { continue };
+        let left = mine.iter().map(|t| t.0).fold(f32::INFINITY, f32::min);
+        let right = mine.iter().map(|t| t.1).fold(f32::NEG_INFINITY, f32::max);
+        let text_left = match e.side {
+            WrapText::Left => true,
+            WrapText::Right => false,
+            // The side with more room on this line (left on a tie).
+            _ => left - lo >= hi - right,
+        };
+        taken.truncate(first);
+        taken.push(if text_left { (left, hi.max(right), e.bottom) } else { (lo.min(left), right, e.bottom) });
+    }
+    taken.retain(|(l, r, _)| *r > lo && *l < hi);
+    if taken.is_empty() {
+        return Ok(VecDeque::from([(lo, hi)]));
+    }
+    let mut spans = vec![(lo, hi)];
+    for &(left, right, _) in &taken {
+        spans = spans
+            .into_iter()
+            .flat_map(|(a, b)| if right <= a || left >= b { vec![(a, b)] } else { vec![(a, left.min(b)), (right.max(a), b)] })
+            .collect();
+    }
+    spans.retain(|(a, b)| b - a >= MIN_SPAN);
+    if spans.is_empty() {
+        // Nothing wide enough: the line goes below the first object that ends.
+        return Err(taken.iter().map(|t| t.2).reduce(f32::min).unwrap_or(top));
+    }
+    Ok(spans.into())
+}
+
+/// Word's default hyphenation zone (0.25"), points.
+const HYPHENATION_ZONE: f32 = wordcraft_doc::DEFAULT_HYPHENATION_ZONE;
+
+/// A hyphen no line breaks after. A font without one draws its own hyphen. (Studio addition.)
+const NB_HYPHEN: char = '\u{2011}';
+
+/// How much of their width the spaces of a justified line may give up to fit more text (Word
+/// 2013+, compatibility mode 15). Upstream had 0.2. Measured on 456 line ends Word chose: it
+/// squeezes a word in by less than a quarter, and by less than half of the stretch the line would
+/// have without the word. (Studio addition.)
+const MAX_SPACE_SHRINK: f32 = 0.25;
+
+/// The most of the automatic space between East Asian and Latin text a justified line may take to fit more. Word took 26 hundredths and would not take 31. (Studio addition.)
+const MAX_AUTO_SHRINK: f32 = 0.3;
+
+/// Take `-slack` (an overflow) out of the line's inner spaces, in proportion to their widths and
+/// never more than [`MAX_SPACE_SHRINK`] of them. Trailing spaces hang and are left alone.
+fn shrink_line_spaces(pl: &ParaLayout, xs: &mut [f32], c0: usize, c1: usize, content_end: f32, slack: f32) {
+    let gaps: Vec<(usize, bool, f32)> = (c0..c1)
+        .filter_map(|k| {
+            let c = pl.clusters.get(k)?;
+            let inside = xs.get(k - c0).copied().unwrap_or(f32::MAX) < content_end - 0.01;
+            match c.kind {
+                ClKind::Space => inside.then_some((k, true, c.adv)),
+                _ => (c.auto > 0.0 && xs.get(k + 1 - c0).copied().unwrap_or(f32::MAX) < content_end - 0.01).then_some((k, false, c.auto)),
+            }
+        })
+        .collect();
+    let total = |space: bool| gaps.iter().filter(|g| g.1 == space).map(|g| g.2).sum::<f32>();
+    let (spaces, auto) = (total(true), total(false));
+    if spaces + auto <= 0.0 || !slack.is_finite() {
+        return;
+    }
+    // The spaces first, then the automatic ones. (Studio addition.)
+    let of_spaces = if spaces > 0.0 { (-slack / spaces).clamp(0.0, MAX_SPACE_SHRINK) } else { 0.0 };
+    let of_auto = if auto > 0.0 { ((-slack - of_spaces * spaces) / auto).clamp(0.0, MAX_AUTO_SHRINK) } else { 0.0 };
+    move_by(xs, c0, gaps.iter().map(|g| (g.0, -g.2 * if g.1 { of_spaces } else { of_auto })));
+}
+
+/// Moves what follows each cluster named by what is added after it. (Studio addition.)
+fn move_by(xs: &mut [f32], c0: usize, after: impl Iterator<Item = (usize, f32)>) {
+    let mut add = 0.0;
+    let mut next = after.peekable();
+    for (q, v) in xs.iter_mut().enumerate() {
+        while let Some((_, w)) = next.next_if(|(k, _)| k + 1 - c0 <= q) {
+            add += w;
+        }
+        *v += add;
+    }
+}
+
+/// Fills a justified line as Word does: the spaces grow to half again their width, then the automatic ones to twice theirs, then each Chinese or Japanese character is moved from the next by a 64th of its size, and what is left is shared out evenly among all of these. Measured on Word's lines at four sizes and three faces. (Studio addition: upstream stretched the spaces alone, so a line of Chinese was not set to the margin.)
+fn stretch_line(pl: &ParaLayout, xs: &mut [f32], text: &str, c0: usize, of: std::ops::Range<usize>, content_end: f32, slack: f32) {
+    // Each gap: the cluster it follows, how far it grows and in which round.
+    let mut gaps: Vec<(usize, usize, f32)> = Vec::new();
+    let last_char = |c: &Cluster| text.get(c.start..c.end).and_then(|t| t.chars().next_back());
+    let inside = |k: usize| xs.get(k - c0).copied().unwrap_or(f32::MAX) < content_end - 0.01;
+    for k in of {
+        let Some(c) = pl.clusters.get(k) else { break };
+        let next = pl.clusters.get(k + 1).filter(|_| inside(k + 1));
+        match (c.kind, next) {
+            (ClKind::Space, _) if inside(k) => gaps.push((k, 0, c.adv * 0.5)),
+            (ClKind::Text, Some(_)) if c.auto > 0.0 => gaps.push((k, 1, c.auto)),
+            (ClKind::Text, Some(n)) if matches!(n.kind, ClKind::Text | ClKind::Space) => {
+                let (Some(a), Some(b)) = (last_char(c), text.get(n.start..n.end).and_then(|t| t.chars().next())) else { continue };
+                let pair = a == b && matches!(a, '—' | '…');
+                if (is_han(a) || n.kind == ClKind::Text && is_han(b)) && !pair {
+                    gaps.push((k, 2, pl.styles.get(c.style as usize).map_or(0.0, |s| s.size) / 64.0));
+                }
+            }
+            _ => {}
+        }
+    }
+    if gaps.is_empty() {
+        return;
+    }
+    let mut left = slack;
+    let mut grown = [0.0f32; 3];
+    for (round, share) in grown.iter_mut().enumerate() {
+        let room: f32 = gaps.iter().filter(|g| g.1 == round).map(|g| g.2).sum();
+        if room > 0.0 {
+            *share = (left / room).clamp(0.0, 1.0);
+            left -= room * *share;
+        }
+    }
+    let each = left.max(0.0) / gaps.len() as f32;
+    move_by(xs, c0, gaps.iter().map(|g| (g.0, g.2 * grown.get(g.1).copied().unwrap_or(0.0) + each)));
+}
+
+/// The hyphen glyph and advance in a style (cached per paragraph).
+fn hyphen_glyph(pl: &ParaLayout, style: u16, cache: &mut Vec<(u16, u32, f32)>) -> (u16, u32, f32) {
+    if let Some(h) = cache.iter().find(|h| h.0 == style) {
+        return *h;
+    }
+    let h = pl
+        .styles
+        .get(style as usize)
+        .and_then(|st| {
+            let g = wordcraft_fonts::shape(&st.face, "-", &[], |c| c).into_iter().next()?;
+            let k = st.size / st.face.upem.max(1.0) as f32 * st.rc.scale / 100.0;
+            Some((style, g.gid, g.x_advance as f32 * k))
+        })
+        .unwrap_or((style, 0, 0.0));
+    cache.push(h);
+    h
+}
+
+/// Clusters after which a line may end with a hyphen: soft hyphens always, and dictionary or
+/// pattern hyphenation points of each word, in the language of its run ([`ProofRun`]), when
+/// automatic hyphenation is on (words in capitals only with `caps`). Both are found in `text`, the paragraph as laid out (without what
+/// the layout leaves out, [`left_out`]), and `to_para` maps the end of a char there to the
+/// paragraph's text.
+fn hyphenation_points(text: &str, to_para: impl Fn(usize) -> Option<usize>, pl: &ParaLayout, auto: bool, caps: bool, runs: &[ProofRun]) -> Vec<u32> {
+    let mut bytes: Vec<usize> = text.char_indices().filter(|(_, c)| *c == SOFT_HYPHEN).map(|(i, c)| i + c.len_utf8()).collect();
+    if auto {
+        let lim = wordcraft_proof::hyphen::Limits::default();
+        let mut start: Option<usize> = None;
+        for (i, c) in text.char_indices().chain(std::iter::once((text.len(), ' '))) {
+            let word_char = c.is_alphabetic() || c == '\'' || c == '\u{2019}';
+            match (start, word_char) {
+                (None, true) => start = Some(i),
+                (Some(a), false) => {
+                    // The patterns are for Latin-script languages: never hyphenate Persian/Arabic words.
+                    // Words in capitals (`NASA`, `README`) only when the document allows it.
+                    let all_caps = |w: &str| w.chars().filter(|c| c.is_alphabetic()).all(char::is_uppercase);
+                    if let Some(w) = text.get(a..i)
+                        && w.chars().count() >= lim.min_word
+                        && !w.chars().any(wordcraft_fonts::is_rtl)
+                        && (caps || !all_caps(w))
+                    {
+                        // The word's language: its first letter's run, found by its place in `p.text`.
+                        let first = w.chars().next().map_or(1, char::len_utf8);
+                        let lang = to_para(a + first).map(|e| lang_at(runs, e.saturating_sub(first))).unwrap_or_default();
+                        let offs: Vec<usize> = w.char_indices().map(|(o, _)| o).collect();
+                        for pt in wordcraft_proof::hyphen::hyphen_points_in(w, &lim, lang) {
+                            if let Some(o) = offs.get(pt) {
+                                bytes.push(a + o);
+                            }
+                        }
+                    }
+                    start = None;
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut bytes: Vec<usize> = bytes.into_iter().filter_map(to_para).collect();
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    bytes.sort_unstable();
+    let mut out: Vec<u32> = pl
+        .clusters
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| matches!(c.kind, ClKind::Text | ClKind::Marker) && bytes.binary_search(&c.end).is_ok())
+        .map(|(i, _)| i as u32)
+        .collect();
+    out.dedup();
+    out
+}
+
+impl Cluster {
+    /// Whether the word ends with this cluster, the `k`th: a space, a place
+    /// to break or the paragraph's end comes after it. (Studio addition.)
+    fn break_after_mark(&self, pl: &ParaLayout, k: usize) -> bool {
+        self.break_after || pl.clusters.get(k + 1).is_none_or(|n| n.kind != ClKind::Text)
+    }
+}
+
+fn pl_text_at(c: &Cluster) -> bool {
+    c.dot
+}
+
+fn resolve_tab(pl: &mut ParaLayout, pending: &mut Option<(usize, TabStop, f32)>, xs: &mut [f32], c0: usize, x: f32, xo: &mut f32) {
+    // Finish a centre/right/decimal tab: its text (possibly empty) ends at `x`.
+    let Some((tj, stop, tx)) = pending.take() else { return };
+    let seg = x - tx - pl.clusters.get(tj).map(|c| c.adv).unwrap_or(0.0);
+    let want = match stop.align {
+        TabAlign::Right => stop.pos - tx - seg,
+        // Up to the point. A number without one ends there. (Studio addition: upstream took the whole of it.)
+        TabAlign::Decimal => {
+            let point = pl.clusters.get(tj + 1..tj + xs.len().saturating_sub(tj - c0)).into_iter().flatten().position(pl_text_at);
+            let to = point.and_then(|k| Some(xs.get(tj + 1 + k - c0)? - xs.get(tj + 1 - c0)?)).unwrap_or(seg);
+            stop.pos - tx - to
+        }
+        TabAlign::Center => stop.pos - tx - seg / 2.0,
+        _ => return,
+    }
+    .max(0.0);
+    let old = pl.clusters.get(tj).map(|c| c.adv).unwrap_or(0.0);
+    let delta = want - old;
+    if delta.abs() > 0.001 {
+        if let Some(c) = pl.clusters.get_mut(tj) {
+            c.adv = want;
+        }
+        for v in xs.iter_mut().skip(tj + 1 - c0) {
+            *v += delta;
+        }
+        *xo += delta;
+    }
+}
+
+impl ParaLayout {
+    /// x of byte offset `off` within line `li` (clamped to the line).
+    pub fn x_of(&self, li: usize, off: usize) -> Option<f32> {
+        let l = self.lines.get(li)?;
+        if !l.vis.is_empty() {
+            return self.x_of_bidi(l, off);
+        }
+        for k in l.c0..l.c1 {
+            let c = self.clusters.get(k)?;
+            if off <= c.start {
+                return l.xs.get(k - l.c0).copied();
+            }
+            if off < c.end {
+                return l.xs.get(k - l.c0).copied();
+            }
+        }
+        l.xs.last().copied()
+    }
+    /// The line holding offset `off` (a position at a wrap point belongs to the next line).
+    pub fn line_of(&self, off: usize) -> usize {
+        for (i, l) in self.lines.iter().enumerate() {
+            let next_start = self.lines.get(i + 1).map(|n| n.start);
+            match next_start {
+                Some(ns) if off < ns => return i,
+                Some(_) => {}
+                None => return i,
+            }
+            if matches!(l.end, LineEnd::LineBreak | LineEnd::PageBreak | LineEnd::ColumnBreak) && off < l.stop {
+                return i;
+            }
+        }
+        self.lines.len().saturating_sub(1)
+    }
+    /// Caret x on a bidirectional line: the leading edge of the cluster after `off` (the right
+    /// edge of right-to-left text), except where `off` leaves an embedded run (the cluster before
+    /// it has the higher level), which keeps the caret at that run's trailing edge, so each
+    /// visual boundary of the common mixed cases has its own offset.
+    fn x_of_bidi(&self, l: &Line, off: usize) -> Option<f32> {
+        let k = (l.c0..l.c1).find(|&k| self.clusters.get(k).is_some_and(|c| off < c.end || off <= c.start));
+        let Some(k) = k else { return Some(l.end_x()) };
+        let c = self.clusters.get(k)?;
+        let here = l.vis.get(k - l.c0)?;
+        if off > c.start || k == l.c0 {
+            return Some(here.leading());
+        }
+        let prev = l.vis.get(k - 1 - l.c0)?;
+        Some(if prev.level > here.level { prev.trailing() } else { here.leading() })
+    }
+
+    /// Visual extents, left to right, of the text between byte offsets `from..to` on line `li`
+    /// (one span unless bidirectional text splits the range).
+    pub fn x_spans(&self, li: usize, from: usize, to: usize) -> Vec<(f32, f32)> {
+        let Some(l) = self.lines.get(li) else { return Vec::new() };
+        if l.vis.is_empty() {
+            return match (self.x_of(li, from), self.x_of(li, to)) {
+                (Some(a), Some(b)) => vec![(a, b)],
+                _ => Vec::new(),
+            };
+        }
+        let ks: Vec<usize> = (l.c0..l.c1).filter(|&k| self.clusters.get(k).is_some_and(|c| c.start < to && c.end > from)).collect();
+        match (ks.first(), ks.last()) {
+            (Some(&a), Some(&b)) => l.spans(a, b + 1),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Caret offsets a click or arrow key can reach on line `li`: each cluster start and the line
+    /// end, except after a line-ending break or past a wrapped line's trailing space.
+    pub fn line_offsets(&self, li: usize) -> Vec<usize> {
+        let Some(l) = self.lines.get(li) else { return Vec::new() };
+        let mut v: Vec<usize> = (l.c0..l.c1).filter_map(|k| self.clusters.get(k).map(|c| c.start)).collect();
+        let last_break =
+            l.c1 > l.c0 && self.clusters.get(l.c1 - 1).is_some_and(|c| matches!(c.kind, ClKind::LineBreak | ClKind::PageBreak | ClKind::ColumnBreak));
+        let wrapped = l.c1 > l.c0 && l.end == LineEnd::Wrap && self.lines.get(li + 1).is_some();
+        // After a page break that ends the paragraph is its mark. (Studio addition.)
+        let marked = l.end == LineEnd::PageBreak && self.lines.get(li + 1).is_none();
+        if !last_break && !wrapped || l.c1 == l.c0 || marked {
+            v.push(l.stop);
+        }
+        v
+    }
+
+    /// Byte offset closest to x on line `li`.
+    pub fn off_at_x(&self, li: usize, x: f32) -> usize {
+        let Some(l) = self.lines.get(li) else { return self.text_len };
+        if !l.vis.is_empty() {
+            let mut best = (l.start, f32::MAX);
+            for off in self.line_offsets(li) {
+                let d = self.x_of(li, off).map_or(f32::MAX, |cx| (cx - x).abs());
+                if d < best.1 {
+                    best = (off, d);
+                }
+            }
+            return best.0;
+        }
+        let mut best = l.start;
+        let mut bestd = f32::MAX;
+        for k in l.c0..=l.c1 {
+            let Some(cx) = l.xs.get(k - l.c0) else { break };
+            let off = if k < l.c1 { self.clusters.get(k).map(|c| c.start).unwrap_or(l.stop) } else { l.stop };
+            // Don't place the caret after a line-ending break or wrap-trailing space on a wrapped line.
+            if k == l.c1 && k > l.c0 {
+                let lastc = self.clusters.get(k - 1);
+                let marked = l.end == LineEnd::PageBreak && self.lines.get(li + 1).is_none();
+                if !marked && lastc.is_some_and(|c| matches!(c.kind, ClKind::LineBreak | ClKind::PageBreak | ClKind::ColumnBreak)) {
+                    continue;
+                }
+                if l.end == LineEnd::Wrap && self.lines.get(li + 1).is_some() {
+                    continue;
+                }
+            }
+            let d = (cx - x).abs();
+            if d < bestd {
+                bestd = d;
+                best = off;
+            }
+        }
+        best
+    }
+    /// How far over and under the line's baseline the caret at byte `off` of line `li` reaches: the height of the letter before it, or of the first one's at the head of the line, whatever the line's spacing and what else is on it. (Studio change: upstream gave the line's height.)
+    pub fn caret_metrics(&self, li: usize, off: usize) -> (f32, f32) {
+        let Some(l) = self.lines.get(li) else { return (10.0, 3.0) };
+        let on = || (l.c0..l.c1).filter_map(|k| self.clusters.get(k)).filter(|c| c.kind != ClKind::Marker && !matches!(c.kind, ClKind::Object(_)));
+        let st = on().filter(|c| c.start < off).last().or_else(|| on().next()).and_then(|c| self.styles.get(c.style as usize));
+        st.map_or(l.text, |s| (s.ascent + s.shift, s.descent - s.shift))
+    }
+}
+
+/// One run's proofing: its bytes in the paragraph, its language (`w:lang`, resolved through the
+/// styles: the document default, paragraph and character styles, direct formatting) and whether
+/// it is left unchecked ("Do not check spelling or grammar", hidden text, hyperlinks).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProofRun {
+    pub range: std::ops::Range<usize>,
+    pub lang: wordcraft_proof::ProofLang,
+    pub skip: bool,
+}
+
+impl ProofRun {
+    fn of(range: std::ops::Range<usize>, rc: &ResolvedChar) -> ProofRun {
+        ProofRun { range, lang: wordcraft_proof::ProofLang::from_tag(rc.lang.as_deref()), skip: rc.no_proof || rc.hidden || rc.link.is_some() }
+    }
+}
+
+/// The proofing runs of a paragraph, in order. `table` is the cell's table-style character
+/// formatting ([`CellText::chr`]) for a paragraph in a table, as layout resolves it.
+pub fn proof_runs(doc: &Document, p: &Paragraph, table: Option<&CharProps>) -> Vec<ProofRun> {
+    let style = p.props.style.as_deref();
+    p.run_ranges().map(|(r, c)| ProofRun::of(r, &doc.styles.resolve_char_in(style, table, c))).collect()
+}
+
+/// The language of the run holding byte `off` (English past the last run).
+fn lang_at(runs: &[ProofRun], off: usize) -> wordcraft_proof::ProofLang {
+    let k = runs.partition_point(|r| r.range.end <= off);
+    runs.get(k).filter(|r| r.range.start <= off).map(|r| r.lang).unwrap_or_default()
+}
+
+/// Spelling and grammar issues in a paragraph, in order: each word in its run's language
+/// ([`wordcraft_proof::check_text_with`]: what spelling skips, and grammar only with `grammar`),
+/// and none touching a run left unchecked.
+pub fn paragraph_issues(p: &Paragraph, runs: &[ProofRun], spelling: &wordcraft_proof::Options, grammar: bool) -> Vec<wordcraft_proof::Issue> {
+    if p.text.trim().is_empty() || p.text.len() > 100_000 {
+        return Vec::new();
+    }
+    let text = proof_text(p);
+    let spans: Vec<(std::ops::Range<usize>, wordcraft_proof::ProofLang)> = runs.iter().map(|r| (r.range.clone(), r.lang)).collect();
+    let skip = |a: usize, b: usize| runs.iter().any(|r| r.skip && r.range.start < b && a < r.range.end);
+    wordcraft_proof::check_text_with(&text, &spans, spelling, grammar).into_iter().filter(|i| !skip(i.start, i.end)).collect()
+}
+
+/// Spelling and grammar issues in a paragraph as squiggles: (start, end, is grammar).
+fn proof_issues(p: &Paragraph, runs: &[ProofRun], opts: &crate::ProofOptions) -> Vec<(usize, usize, bool)> {
+    paragraph_issues(p, runs, &opts.spelling, opts.grammar)
+        .into_iter()
+        .map(|i| (i.start, i.end, i.kind == wordcraft_proof::IssueKind::Grammar))
+        .collect()
+}
+
+/// Text for proofing with the same byte offsets: inline objects and tracked deletions become
+/// U+0001 bytes (neither words nor spaces).
+pub fn proof_text(p: &wordcraft_doc::Paragraph) -> String {
+    let mut out = String::with_capacity(p.text.len());
+    for (i, c) in p.text.char_indices() {
+        let deleted = c == wordcraft_doc::para::OBJ || p.props_of_char(i).del.is_some();
+        if deleted {
+            for _ in 0..c.len_utf8() {
+                out.push('\u{1}');
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}

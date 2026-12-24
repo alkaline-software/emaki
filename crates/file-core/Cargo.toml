@@ -1,0 +1,96 @@
+[package]
+name = "file-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "The studio's reading and writing of files, without a window: what kinds there are, markdown, Quarto, LaTeX, Typst, tables, Parquet, code."
+
+# This crate is the same in every product: it is written in the standards'
+# template and copied from there (docs/components.md of the standards).
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+dirs = "5"
+chrono = { version = "0.4", features = ["serde"] }
+regex = "1"
+unicode-normalization = "0.1"
+# What is fetched, a grammar, a formatter, a picture of a page: plain HTTPS.
+ureq = { version = "2", default-features = false, features = ["tls"] }
+# A fetched pack: its sum, and the zip it is (`grammars.rs`).
+sha2 = "0.10"
+zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
+# A text file in another encoding, read and written back as it was (`coding.rs`).
+encoding_rs = "0.8"
+# The table's index of a file (`table.rs`) looks for a separator, a quote or
+# a line break many bytes at a time.
+memchr = "2"
+# English grammar and spelling for the editor, offline and in process.
+harper-core = { version = "2.11", default-features = false, features = ["concurrent"] }
+
+# Which lines of a file differ from what git has, for the marks beside
+# the file's editor. Already in the tree by way of other crates.
+similar = "2"
+
+# A language's indent query read over the editor's tree (`editing.rs`); the toolkit's highlighter uses the same crate.
+tree-sitter = "0.26"
+# A formatter's program out of the file its release gives it in, a `.tar.gz` or a `.gz` (`formatters.rs`).
+flate2 = "1"
+tar = { version = "0.4", default-features = false }
+
+# Air, Posit's formatter for R, in the process: an R file saved from the
+# file's pane is formatted as Air's own extension formats one on save.
+# Not on crates.io; the revision is the pin. The parser is the copy in
+# vendor/air_r_parser, built on the tree-sitter the window already has.
+air_r_parser = { path = "../../vendor/air_r_parser" }
+air_r_formatter = { git = "https://github.com/posit-dev/air", rev = "8d20826ccf65a0ccc1d6a82e78d308213271667c" }
+
+# dprint's formatters, in the process as Air is: TypeScript and
+# JavaScript, JSON, Markdown and TOML. Each is a library as well as a
+# plugin of dprint's, so nothing is downloaded or run.
+dprint-core = "0.70"
+dprint-plugin-typescript = "0.96"
+dprint-plugin-json = "0.25"
+dprint-plugin-markdown = "0.26"
+dprint-plugin-toml = "0.9"
+# Where a markdown text's list numbers stand, which its formatter counts anew (`format.rs`).
+pulldown-cmark = { version = "0.13", default-features = false }
+
+# A Parquet file read into a table's cells and written back with the types
+# it had (`parquet_file.rs`): Apache's own reader and writer, with the parts
+# of Arrow that turn a value into words and back. The codecs are the ones
+# files are written with; all but zstd are Rust.
+parquet = { version = "60", default-features = false, features = ["arrow", "arrow_canonical_extension_types", "snap", "flate2", "flate2-rust_backened", "lz4", "zstd", "brotli"] }
+arrow-array = { version = "60", default-features = false, features = ["chrono-tz"] }
+arrow-cast = { version = "60", default-features = false }
+arrow-json = { version = "60", default-features = false }
+arrow-schema = { version = "60", default-features = false }
+
+# Math in a document set as Typst sets it (`math.rs`): Typst's own
+# compiler and its SVG export, and MiTeX, which writes LaTeX math as
+# Typst's. Typst's parser reads a `.typ` file for showing (`typst_doc.rs`).
+typst = "0.15.1"
+typst-layout = "0.15.1"
+typst-svg = "0.15.1"
+typst-syntax = "0.15.1"
+mitex = "0.2.4"
+# Its table of commands, given the names Typst 0.15 has for the symbols
+# it renamed (`spec` in `math.rs`).
+mitex-spec = "0.2.4"
+mitex-spec-gen = "0.2.4"
+fxhash = "0.2.1"
+# The math face's spaces' widths, read as Typst reads its fonts.
+ttf-parser = "0.25"
+
+[target.'cfg(unix)'.dependencies]
+# Where an open file went (`follow.rs`).
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+bytes = "1"
+# Grammars to try the indent queries on (`editing.rs`).
+tree-sitter-rust = "0.24"
+tree-sitter-python = "0.23"
+tree-sitter-javascript = "0.23"
+tree-sitter-yaml = "0.7"

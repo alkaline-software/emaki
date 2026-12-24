@@ -1,0 +1,28 @@
+[package]
+name = "wordcraft-docx"
+version = "0.6.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.90"
+repository = "https://github.com/storytold/wordcraft"
+description = "WordCraft DOCX (OOXML WordprocessingML) reader and writer"
+
+[dependencies]
+wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
+wordcraft-geom = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
+quick-xml = "0.41"
+zip = { version = "3", default-features = false, features = ["deflate"] }
+thiserror = "2"
+log = "0.4"
+cfb = "0.15"
+aes = "0.9"
+sha1 = "0.11"
+sha2 = "0.11"
+hmac = "0.13"
+base64 = "0.22"
+getrandom = "0.3"
+zeroize = "1"
+
+# For this crate's own tests; the root's [patch] is the one that counts in the app. (Studio addition.)
+[patch."https://github.com/storytold/wordcraft"]
+wordcraft-doc = { path = "../wordcraft-doc" }

@@ -108,7 +108,7 @@ EMAKI_SHOT=/tmp/shot.png EMAKI_OPEN=<id> ./target/debug/Emaki  # write a picture
 
 `EMAKI_GO` step `file:caret:<byte>` puts the caret in the file's editor there and `file:dump` prints its text and selection, so a key pressed in it (`press:`) can be read back. `press:cmd-k+cmd-u` presses keys one after another in one step, as a chord's are: steps are five seconds apart and gpui waits about a second for a chord's next key.
 
-A markdown file written in as it reads: `clickat:` puts the caret, `holdat:` drags, `doc:type:<words>` types as the keyboard does (`_` for a space, `\n` for a line end), `press:` presses keys, and `doc:dump` prints what the editor holds, its selection, whether it has the keyboard, and the file's editor's text. `EMAKI_PIECE_DEBUG=1` prints each piece's height as it is measured.
+The file's pane: `file:<path under the folder>` shows one, `file:off` puts it away, `file:big` enlarges it, `file:save` saves, `file:ask:save|discard|cancel` answers the question, `file` prints what shows and where, and `filehead:<n>` goes to a heading. `fv:<what>=<with>` is a step of the viewer's own (`crates/file-view/src/viewer/probe.rs`): `fv:type=<words>`, `fv:key=<keys>`, `fv:find`, `fv:raw`, `fv:right=<x>,<y>`.
 
 `EMAKI_GO` steps `treeall` (⌘A in the files tree) and `treeband:<y>:<y2>` (a rectangle dragged down it, in points from the tree's top); `file:menu` with the editor showing is a right click on its first line's word.
 

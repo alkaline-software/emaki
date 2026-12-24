@@ -1,0 +1,450 @@
+//! What a file's panes ask of the system, one function a job with a body for
+//! each system.
+
+/// Open a file or a link with the app the system gives it.
+pub fn open(target: &str) {
+    let _ = opener::open(target);
+}
+
+/// Show `path` selected in the file manager. macOS and Windows can select
+/// a file; on Linux the folder opens, as close as xdg gets without D-Bus.
+pub fn reveal(path: &std::path::Path) {
+    #[cfg(target_os = "macos")]
+    {
+        let _ = file_core::process::command("open").arg("-R").arg(path).spawn();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let _ = file_core::process::command("explorer").arg(format!("/select,{}", path.display())).spawn();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        if let Some(parent) = path.parent() {
+            let _ = opener::open(parent);
+        }
+    }
+}
+
+/// A file as it is now, held open with no name: what is written over the
+/// file after this is not in it. On a Mac's own disk it takes no time and no
+/// room (a clone, whose blocks are the file's until one of the two changes);
+/// where that cannot be done there is none, and the caller reads the file.
+#[cfg(target_os = "macos")]
+pub fn snapshot(path: &std::path::Path) -> Option<std::fs::File> {
+    use std::os::unix::ffi::OsStrExt as _;
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let name = format!("file-view-{}-{}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    let to = std::env::temp_dir().join(name);
+    let (from_c, to_c) = (std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?, std::ffi::CString::new(to.as_os_str().as_bytes()).ok()?);
+    // SAFETY: two paths that end in a zero, read by the call and no longer.
+    if unsafe { libc::clonefile(from_c.as_ptr(), to_c.as_ptr(), 0) } != 0 {
+        return None;
+    }
+    let file = std::fs::File::open(&to).ok();
+    let _ = std::fs::remove_file(&to);
+    file
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn snapshot(_: &std::path::Path) -> Option<std::fs::File> {
+    None
+}
+
+/// Where Office for the Mac keeps its own faces: inside each of its apps, where no other app finds them. The first of them that is installed. On Windows Office installs them for everyone, and there is no Office elsewhere.
+#[cfg(target_os = "macos")]
+pub fn office_fonts() -> Option<std::path::PathBuf> {
+    ["Word", "Excel", "PowerPoint"].iter().map(|app| std::path::PathBuf::from(format!("/Applications/Microsoft {app}.app/Contents/Resources/DFonts"))).find(|p| p.is_dir())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn office_fonts() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// Whether the system has a font family of this name, asked for that
+/// family alone. On the main thread. Elsewhere it is not asked so, and
+/// the caller lists the families.
+#[cfg(target_os = "macos")]
+pub fn has_font_family(name: &str) -> Option<bool> {
+    let mtm = objc2::MainThreadMarker::new()?;
+    let fonts = objc2_app_kit::NSFontManager::sharedFontManager(mtm);
+    Some(fonts.availableMembersOfFontFamily(&objc2_foundation::NSString::from_str(name)).is_some())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn has_font_family(_name: &str) -> Option<bool> {
+    None
+}
+
+/// How the system's region writes a date and a time of day: a short date, a long one, the time, and the locale's name. Excel shows its own dates so.
+#[cfg(target_os = "macos")]
+fn region() -> Option<(String, String, String, String)> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2_foundation::NSString;
+    let pattern = |date: usize, time: usize| -> Option<String> {
+        let f: Option<Retained<AnyObject>> = unsafe { objc2::msg_send![objc2::class!(NSDateFormatter), new] };
+        let f = f?;
+        let said: Option<Retained<NSString>> = unsafe {
+            let _: () = objc2::msg_send![&*f, setDateStyle: date];
+            let _: () = objc2::msg_send![&*f, setTimeStyle: time];
+            objc2::msg_send![&*f, dateFormat]
+        };
+        Some(said?.to_string())
+    };
+    let locale: Option<Retained<AnyObject>> = unsafe { objc2::msg_send![objc2::class!(NSLocale), currentLocale] };
+    let name: Option<Retained<NSString>> = unsafe { objc2::msg_send![&*locale?, localeIdentifier] };
+    const SHORT: usize = 1;
+    const FULL: usize = 4;
+    Some((pattern(SHORT, 0)?, pattern(FULL, 0)?, pattern(0, SHORT)?, name?.to_string()))
+}
+
+#[cfg(windows)]
+fn region() -> Option<(String, String, String, String)> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLocaleInfoEx(name: *const u16, what: u32, into: *mut u16, room: i32) -> i32;
+    }
+    let ask = |what: u32| {
+        let mut into = [0u16; 128];
+        let n = unsafe { GetLocaleInfoEx(std::ptr::null(), what, into.as_mut_ptr(), into.len() as i32) };
+        (n > 1).then(|| String::from_utf16_lossy(&into[..n as usize - 1]))
+    };
+    // LOCALE_SSHORTDATE, LOCALE_SLONGDATE, LOCALE_SSHORTTIME, LOCALE_SNAME.
+    Some((ask(0x1f)?, ask(0x20)?, ask(0x79)?, ask(0x5c)?))
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn region() -> Option<(String, String, String, String)> {
+    let name = std::env::var("LC_ALL").or_else(|_| std::env::var("LC_TIME")).ok().or_else(sys_locale::get_locale)?;
+    let short = match name.get(..2)? {
+        "zh" | "ja" | "ko" => "yyyy/M/d",
+        "en" if name.contains("US") => "M/d/yyyy",
+        _ => "dd/MM/yyyy",
+    };
+    Some((short.into(), short.into(), if name.contains("US") { "h:mm a" } else { "HH:mm" }.into(), name))
+}
+
+/// Whether the system's Excel counts a column's width in points of a letter (`sheet/fit.rs`).
+pub const COLUMNS_IN_POINTS: bool = cfg!(target_os = "macos");
+
+/// Whether a line of a cell is as tall as Windows measures its face (`sheet/fit.rs`).
+pub const ROWS_AS_WINDOWS: bool = cfg!(target_os = "windows");
+
+/// The region as the workbook engine asks for it.
+pub fn sheet_region() -> Option<gridcraft_numfmt::Region> {
+    let (short, long, time, name) = region()?;
+    let lang = match name.get(..2)? {
+        "zh" if ["Hant", "TW", "HK", "MO"].iter().any(|w| name.contains(w)) => 0x404,
+        "zh" => 0x804,
+        "ja" => 0x411,
+        "ko" => 0x412,
+        "fr" => 0x40c,
+        "de" => 0x407,
+        "es" => 0xc0a,
+        _ => 0x409,
+    };
+    Some(gridcraft_numfmt::Region { short: date_code(&short), long: date_code(&long), lang, two_digit_hour: time.contains("HH") })
+}
+
+/// A date's pattern, as macOS or Windows writes one, as a format code: `y年M月d日 EEEE` is `yyyy"年"m"月"d"日" dddd`.
+fn date_code(pattern: &str) -> String {
+    let (mut out, mut words) = (String::new(), String::new());
+    let mut quoted = false;
+    let cs: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    while i < cs.len() {
+        let c = cs[i];
+        let n = cs[i..].iter().take_while(|d| **d == c).count();
+        let part = match c {
+            _ if quoted => None,
+            'y' => Some("yyyy".to_string()),
+            'M' | 'L' => Some("m".repeat(n)),
+            'd' => Some("d".repeat(n)),
+            'E' | 'c' => Some(if n < 4 { "ddd" } else { "dddd" }.into()),
+            // The era, which Excel leaves out.
+            'G' | 'g' => Some(String::new()),
+            _ => None,
+        };
+        match part {
+            Some(part) => {
+                if !words.is_empty() {
+                    out.push_str(&format!("\"{}\"", std::mem::take(&mut words)));
+                }
+                out.push_str(&part);
+                i += n;
+                continue;
+            }
+            None if c == '\'' => quoted = !quoted,
+            None if c.is_alphabetic() => words.push(c),
+            None => {
+                if !words.is_empty() {
+                    out.push_str(&format!("\"{}\"", std::mem::take(&mut words)));
+                }
+                out.push(c);
+            }
+        }
+        i += 1;
+    }
+    if !words.is_empty() {
+        out.push_str(&format!("\"{words}\""));
+    }
+    out.trim().to_string()
+}
+
+#[cfg(test)]
+mod region_tests {
+    #[test]
+    fn a_pattern_of_the_systems_is_a_format_code() {
+        for (pattern, code) in [("y/M/d", "yyyy/m/d"), ("M/d/yy", "m/d/yyyy"), ("y年M月d日 EEEE", "yyyy\"年\"m\"月\"d\"日\" dddd"), ("EEEE, d 'de' MMMM 'de' y", "dddd, d \"de\" mmmm \"de\" yyyy"), ("dd.MM.yy", "dd.mm.yyyy"), ("dddd, MMMM d, yyyy", "dddd, mmmm d, yyyy")] {
+            assert_eq!(super::date_code(pattern), code);
+        }
+        #[cfg(any(target_os = "macos", windows))]
+        assert!(super::sheet_region().is_some_and(|r| r.short.contains("yyyy") && r.long.contains('d')));
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn ns_view(window: &gpui::Window) -> Option<&objc2_app_kit::NSView> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = HasWindowHandle::window_handle(window).ok()?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return None };
+    unsafe { (handle.ns_view.as_ptr() as *const objc2_app_kit::NSView).as_ref() }
+}
+
+/// A picture of the app's own window, written to `path` as a PNG, for
+/// looking at a state from a script (`<NAME>_SHOT`). A process may capture
+/// its own windows without Screen Recording access, which the terminal
+/// that runs a probe usually lacks. `CGWindowListCreateImage` is looked
+/// up by name: newer SDKs mark it unavailable in favor of
+/// ScreenCaptureKit, which wants that access, while the function itself
+/// is still there and still captures a window of the caller's own.
+#[cfg(target_os = "macos")]
+pub fn shoot_window(window: &gpui::Window, path: &std::path::Path) -> Result<(), String> {
+    use std::ffi::{c_char, c_void, CString};
+    use std::os::unix::ffi::OsStrExt;
+
+    use objc2_app_kit::NSView;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    #[repr(C)]
+    struct Rect {
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    }
+    type Capture = unsafe extern "C" fn(Rect, u32, u32, u32) -> *mut c_void;
+    #[link(name = "ImageIO", kind = "framework")]
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const c_char) -> *mut c_void;
+        fn CFURLCreateFromFileSystemRepresentation(alloc: *const c_void, path: *const u8, len: isize, is_dir: u8) -> *mut c_void;
+        fn CFStringCreateWithCString(alloc: *const c_void, text: *const c_char, encoding: u32) -> *mut c_void;
+        fn CGImageDestinationCreateWithURL(url: *mut c_void, kind: *mut c_void, count: usize, options: *const c_void) -> *mut c_void;
+        fn CGImageDestinationAddImage(dest: *mut c_void, image: *mut c_void, properties: *const c_void);
+        fn CGImageDestinationFinalize(dest: *mut c_void) -> u8;
+        fn CFRelease(obj: *mut c_void);
+    }
+
+    let handle = HasWindowHandle::window_handle(window).map_err(|e| e.to_string())?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else { return Err("not an AppKit window".into()) };
+    let view = unsafe { (handle.ns_view.as_ptr() as *const NSView).as_ref() }.ok_or("no view")?;
+    let number = view.window().ok_or("the view has no window")?.windowNumber();
+    let bytes = path.as_os_str().as_bytes();
+    unsafe {
+        // RTLD_DEFAULT, then: no rectangle (the window's own bounds),
+        // only this window, without its shadow.
+        let capture = dlsym(-2isize as *mut c_void, c"CGWindowListCreateImage".as_ptr());
+        if capture.is_null() {
+            return Err("this system has no CGWindowListCreateImage".into());
+        }
+        let capture: Capture = std::mem::transmute(capture);
+        let null = Rect { x: f64::INFINITY, y: f64::INFINITY, w: 0.0, h: 0.0 };
+        // `<NAME>_SHOT_FRAME=1` keeps what the system draws around the
+        // window, its shadow and its rim.
+        let framing = if crate::env("SHOT_FRAME").is_some() { 0 } else { 1 };
+        let image = capture(null, 1 << 3, number as u32, framing);
+        if image.is_null() {
+            return Err("the window could not be captured".into());
+        }
+        let url = CFURLCreateFromFileSystemRepresentation(std::ptr::null(), bytes.as_ptr(), bytes.len() as isize, 0);
+        let png = CString::new("public.png").unwrap();
+        let kind = CFStringCreateWithCString(std::ptr::null(), png.as_ptr(), 0x0800_0100);
+        let dest = CGImageDestinationCreateWithURL(url, kind, 1, std::ptr::null());
+        let written = if dest.is_null() {
+            false
+        } else {
+            CGImageDestinationAddImage(dest, image, std::ptr::null());
+            let ok = CGImageDestinationFinalize(dest) != 0;
+            CFRelease(dest);
+            ok
+        };
+        CFRelease(kind);
+        CFRelease(url);
+        CFRelease(image);
+        if written { Ok(()) } else { Err(format!("could not write {}", path.display())) }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn shoot_window(_window: &gpui::Window, _path: &std::path::Path) -> Result<(), String> {
+    Err("a picture of the window is only taken on macOS".into())
+}
+
+/// The pointer is not drawn until it is moved again, over a show.
+#[cfg(target_os = "macos")]
+pub fn rest_pointer() {
+    // SAFETY: a class method with a plain argument, called on the main
+    // thread, where a window is drawn.
+    let _: () = unsafe { objc2::msg_send![objc2::class!(NSCursor), setHiddenUntilMouseMoves: true] };
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn rest_pointer() {}
+
+/// A tap a hand on the trackpad feels, as a thing drawn onto a guide gives
+/// one: a zoom has come onto a notch (`magnet.rs`). A mouse feels nothing.
+#[cfg(target_os = "macos")]
+pub fn tap() {
+    // The pattern for an alignment, and at once.
+    const ALIGNMENT: isize = 1;
+    const NOW: usize = 1;
+    // SAFETY: AppKit's own performer, there on every Mac, called on the
+    // main thread, where events are heard.
+    unsafe {
+        let performer: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> = objc2::msg_send![objc2::class!(NSHapticFeedbackManager), defaultPerformer];
+        if let Some(performer) = performer {
+            let _: () = objc2::msg_send![&*performer, performFeedbackPattern: ALIGNMENT, performanceTime: NOW];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn tap() {}
+
+/// The window kept over every other app's, for a probe.
+#[cfg(target_os = "macos")]
+pub fn keep_on_top(window: &gpui::Window) {
+    if let Some(native) = ns_view(window).and_then(|v| v.window()) {
+        native.setLevel(objc2_app_kit::NSFloatingWindowLevel);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn keep_on_top(_window: &gpui::Window) {}
+
+/// Whether the keyboard is the window's own view's.
+#[cfg(target_os = "macos")]
+pub fn keys_at_window(window: &gpui::Window) -> bool {
+    use objc2_app_kit::{NSResponder, NSView};
+    let Some(view) = ns_view(window) else { return true };
+    let Some(native) = view.window() else { return true };
+    let ours = view as *const NSView as *const ();
+    native.firstResponder().is_some_and(|first| std::ptr::eq(&*first as *const NSResponder as *const (), ours))
+}
+
+/// The keyboard given back to the window's own view, when something
+/// else in the window has it or nothing does. A web view set in the
+/// window (`html_web.rs`) takes it at a click, and AppKit leaves it on
+/// the window itself when that view is hidden or let go: letters then
+/// reach nothing, while Return and Delete, which AppKit offers to every
+/// view first, still worked. True when it had to be moved.
+#[cfg(target_os = "macos")]
+pub fn keys_to_window(window: &gpui::Window) -> bool {
+    if keys_at_window(window) {
+        return false;
+    }
+    let Some(view) = ns_view(window) else { return false };
+    let Some(native) = view.window() else { return false };
+    native.makeFirstResponder(Some(view));
+    true
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn keys_to_window(_: &gpui::Window) -> bool {
+    false
+}
+
+/// The words of `text` the system's checker does not know in `language`.
+/// The system's checker is the Mac's (`NSSpellChecker`); Windows and
+/// Linux mark nothing. Asked on the main thread and found off it, by the
+/// checker's own request in the background: checked here, word by word
+/// with what each would be, a long text held the window at every pause
+/// in typing. What a word would be is asked when its menu opens
+/// (`spelling_fixes`).
+#[cfg(target_os = "macos")]
+pub fn spelling(text: &str, language: &str) -> impl std::future::Future<Output = Vec<file_core::check::Issue>> + use<> {
+    use file_core::check::{Issue, Kind};
+    use objc2::runtime::AnyObject;
+    use objc2_app_kit::{NSSpellChecker, NSTextCheckingOrthographyKey};
+    use objc2_foundation::{NSDictionary, NSOrthography, NSRange, NSString, NSTextCheckingResult, NSTextCheckingType};
+    // Many blocks are asked about at once (`proof::read`).
+    const MOST: usize = 20_000;
+    let (tx, rx) = futures::channel::oneshot::channel::<Vec<(usize, usize)>>();
+    let tx = std::sync::Mutex::new(Some(tx));
+    let handler = block2::RcBlock::new(move |_: isize, found: std::ptr::NonNull<objc2_foundation::NSArray<NSTextCheckingResult>>, _: std::ptr::NonNull<NSOrthography>, _: isize| {
+        // SAFETY: the checker hands the results it found, alive for the call.
+        let found = unsafe { found.as_ref() };
+        let ranges = found.iter().filter(|r| r.resultType() == NSTextCheckingType::Spelling).map(|r| r.range()).map(|r| (r.location, r.length)).take(MOST).collect();
+        if let Some(tx) = tx.lock().ok().and_then(|mut t| t.take()) {
+            let _ = tx.send(ranges);
+        }
+    });
+    // The Latin words of it, each by itself (`check::latin_of`): the
+    // checker's count is of UTF-16 units, and stays the text's.
+    let string = NSString::from_str(&file_core::check::latin_of(text, char::len_utf16));
+    let orthography = NSOrthography::defaultOrthographyForLanguage(&NSString::from_str(language));
+    // SAFETY: the key is AppKit's, and an orthography is what it takes.
+    let options: objc2::rc::Retained<NSDictionary<NSString, AnyObject>> = NSDictionary::from_slices(&[unsafe { NSTextCheckingOrthographyKey }], &[orthography.as_ref() as &AnyObject]);
+    let length = text.encode_utf16().count();
+    let checker = NSSpellChecker::sharedSpellChecker();
+    // The language asked for and no other: left to tell the language
+    // itself, the checker let a word pass that is one in another of the
+    // person's languages ("tres", Spanish, in French). This is the
+    // only one in this process that asks it anything.
+    checker.setAutomaticallyIdentifiesLanguages(false);
+    checker.setLanguage(&NSString::from_str(language));
+    // SAFETY: the options are the documented key with its type, and the
+    // handler is called once, from any thread, which it is fit for.
+    unsafe {
+        checker.requestCheckingOfString_range_types_options_inSpellDocumentWithTag_completionHandler(&string, NSRange::new(0, length), NSTextCheckingType::Spelling.0, Some(&options), 0, Some(&handler));
+    }
+    // The checker counts UTF-16 units; the window counts bytes.
+    let mut bytes = Vec::with_capacity(text.len() + 1);
+    for (i, c) in text.char_indices() {
+        bytes.extend(std::iter::repeat_n(i, c.len_utf16()));
+    }
+    bytes.push(text.len());
+    async move {
+        let ranges = rx.await.unwrap_or_default();
+        ranges
+            .into_iter()
+            .filter_map(|(at, len)| Some((*bytes.get(at)?, *bytes.get(at + len)?)))
+            .filter(|(start, end)| start < end)
+            .map(|(start, end)| Issue { range: start..end, kind: Kind::Spelling, message: String::new(), fixes: Vec::new(), rule: String::new() })
+            .collect()
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn spelling(_text: &str, _language: &str) -> impl std::future::Future<Output = Vec<file_core::check::Issue>> + use<> {
+    std::future::ready(Vec::new())
+}
+
+/// What the system's checker would put in place of `word`, in
+/// `language`: the five it likes best. One word, as its menu opens.
+#[cfg(target_os = "macos")]
+pub fn spelling_fixes(word: &str, language: &str) -> Vec<String> {
+    use objc2_app_kit::NSSpellChecker;
+    use objc2_foundation::{NSRange, NSString};
+    let checker = NSSpellChecker::sharedSpellChecker();
+    let string = NSString::from_str(word);
+    let range = NSRange::new(0, word.encode_utf16().count());
+    checker.guessesForWordRange_inString_language_inSpellDocumentWithTag(range, &string, Some(&NSString::from_str(language)), 0).map(|guesses| guesses.iter().take(5).map(|g| g.to_string()).collect()).unwrap_or_default()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn spelling_fixes(_word: &str, _language: &str) -> Vec<String> {
+    Vec::new()
+}

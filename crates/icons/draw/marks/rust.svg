@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+<rect x="7.1" y=".8" width="1.8" height="3" rx=".8" transform="rotate(0 8 8)" fill="{l}"/>
+<rect x="7.1" y=".8" width="1.8" height="3" rx=".8" transform="rotate(30 8 8)" fill="{l}"/>
+<rect x="7.1" y=".8" width="1.8" height="3" rx=".8" transform="rotate(60 8 8)" fill="{l}"/>
+<rect x="7.1" y=".8" width="1.8" height="3" rx=".8" transform="rotate(90 8 8)" fill="{l}"/>
+<rect x="7.1" y=".8" width="1.8" height="3" rx=".8" transform="rotate(120 8 8)" fill="{l}"/>
+<rect x="7.1" y=".8" width="1.8" height="3" rx=".8" transform="rotate(150 8 8)" fill="{l}"/>
+<rect x="7.1" y=".8" width="1.8" height="3" rx=".8" transform="rotate(180 8 8)" fill="{l}"/>
+<rect x="7.1" y=".8" width="1.8" height="3" rx=".8" transform="rotate(210 8 8)" fill="{l}"/>
+<rect x="7.1" y=".8" width="1.8" height="3" rx=".8" transform="rotate(240 8 8)" fill="{l}"/>
+<rect x="7.1" y=".8" width="1.8" height="3" rx=".8" transform="rotate(270 8 8)" fill="{l}"/>
+<rect x="7.1" y=".8" width="1.8" height="3" rx=".8" transform="rotate(300 8 8)" fill="{l}"/>
+<rect x="7.1" y=".8" width="1.8" height="3" rx=".8" transform="rotate(330 8 8)" fill="{l}"/>
+<circle cx="8" cy="8" r="5.9" fill="{l}"/>
+<path transform="translate(6.40 5.30) scale(0.900)" d="M0 6V0H2.2A1.75 1.75 0 0 1 2.2 3.5H0M2 3.5L4 6" fill="none" stroke="{d}" stroke-width="1.67" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

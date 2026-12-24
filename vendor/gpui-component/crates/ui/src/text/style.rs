@@ -37,7 +37,7 @@ pub struct TextViewStyle {
     pub table_cell: StyleRefinement,
     /// The ground under the text, which a table that scrolls sideways
     /// fades into at an edge with more past it; `None` is the theme's
-    /// background. (Emaki addition.)
+    /// background. (Studio addition.)
     pub table_ground: Option<Hsla>,
     /// The highlight style for inline code.
     ///
@@ -45,31 +45,31 @@ pub struct TextViewStyle {
     /// fallback to `cx.theme().accent`, if it is `None`.
     pub inline_code: HighlightStyle,
     /// The font family for inline code spans; `None` keeps the paragraph's.
-    /// (Emaki: added so inline code can be set in the mono face.)
+    /// (Studio: added so inline code can be set in the mono face.)
     pub inline_code_font_family: Option<SharedString>,
     /// A rounded plate behind inline code, as (fill, border); with it the
     /// flat background [`Self::inline_code`] falls back to is not drawn.
-    /// (Emaki addition: a highlight's background is a square-cornered box
+    /// (Studio addition: a highlight's background is a square-cornered box
     /// the full height of the line.)
     pub inline_code_chip: Option<(Hsla, Hsla)>,
     /// The weight strong (bold) text is drawn at; `None` is [`FontWeight::BOLD`].
-    /// (Emaki: added so strong text can be a semibold, as the Claude app sets it.)
+    /// (Studio: added so strong text can be a semibold, as the Claude app sets it.)
     pub strong_font_weight: Option<FontWeight>,
     /// The table the text opens with is a file's header of fields (a YAML
     /// header written out as a table by the caller), drawn as fields: the
     /// keys and values in the mono face, the keys quiet, on a card of its
-    /// own. (Emaki addition.)
+    /// own. (Studio addition.)
     pub front_matter: bool,
     /// The hover labels of a Quarto chunk's fold (a block of code whose
     /// fence names its language in braces, ```` ```{r} ````), open and
-    /// folded: the caller's, in its own language. (Emaki addition.)
+    /// folded: the caller's, in its own language. (Studio addition.)
     pub chunk_words: [SharedString; 2],
     /// Where the language icons a chunk's head wears are, as asset paths
-    /// (`icons/lang`): `<dir>/r.svg`. Empty, no icon. (Emaki addition.)
+    /// (`icons/lang`): `<dir>/r.svg`. Empty, no icon. (Studio addition.)
     pub chunk_icons: SharedString,
     /// Where a Quarto callout's icons are, as asset paths: `<dir>/note.svg`,
     /// `tip`, `warning`, `caution`, `important`, one color each. Empty, no
-    /// icon. (Emaki addition.)
+    /// icon. (Studio addition.)
     pub callout_icons: SharedString,
     pub is_dark: bool,
 }
@@ -79,26 +79,26 @@ pub struct TextViewStyle {
 /// plate's margin (`CODE_PADS`). A text run has no padding of its own. It
 /// is the narrow no-break space because gpui's line wrapper treats that
 /// as part of a word, so the spaces stay with the span at a line's end; a
-/// breaking space left the next line starting with a gap. (Emaki addition.)
+/// breaking space left the next line starting with a gap. (Studio addition.)
 pub(crate) const CODE_PAD: char = '\u{202F}';
 
 /// What stands at each end of an inline code span: its padding and a
 /// margin of two, so the words beside it stand clear of its plate.
-/// (Emaki addition.)
+/// (Studio addition.)
 pub(crate) const CODE_PADS: &str = "\u{202F}\u{202F}\u{202F}";
 
 /// What stands in the margin of code that begins or ends a line of a
 /// paragraph: the word joiner, which has no width, in place of each
 /// margin space, so the plate stands at the line's edge as a letter
 /// would. It is as long in bytes as the space it replaces, so every range
-/// over the text stays as it was. (Emaki addition.)
+/// over the text stays as it was. (Studio addition.)
 pub(crate) const EDGE_PAD: char = '\u{2060}';
 
 /// The margin taken out (`EDGE_PAD`) of each code span of `code` (its
 /// letters, as the view's ranges have them) that begins or ends a line of
 /// the paragraph: at its start or end, or beside a line break. A line
 /// that a wrap begins is the line wrapper's: it leaves the margin at the
-/// end of the line before. (Emaki addition.)
+/// end of the line before. (Studio addition.)
 pub(crate) fn settle_code_edges(text: &mut String, code: &[std::ops::Range<usize>]) {
     let pads = CODE_PADS.len();
     let margin = 2 * CODE_PAD.len_utf8();
@@ -195,13 +195,13 @@ impl TextViewStyle {
         self
     }
 
-    /// Set the font family for inline code spans. (Emaki addition.)
+    /// Set the font family for inline code spans. (Studio addition.)
     pub fn inline_code_font_family(mut self, family: impl Into<SharedString>) -> Self {
         self.inline_code_font_family = Some(family.into());
         self
     }
 
-    /// Set the weight strong text is drawn at. (Emaki addition.)
+    /// Set the weight strong text is drawn at. (Studio addition.)
     pub fn strong_font_weight(mut self, weight: FontWeight) -> Self {
         self.strong_font_weight = Some(weight);
         self
@@ -231,7 +231,7 @@ impl TextViewStyle {
     /// fallback `background_color` to `cx.theme().accent`, if it is `None`.
     pub(crate) fn inline_code_highlight(&self, cx: &App) -> HighlightStyle {
         let mut style = self.inline_code;
-        // The plate replaces the flat background. (Emaki addition.)
+        // The plate replaces the flat background. (Studio addition.)
         if style.background_color.is_none() && self.inline_code_chip.is_none() {
             style.background_color = Some(cx.theme().accent);
         }

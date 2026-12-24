@@ -44,7 +44,7 @@ A Word document is also written in, through `wordcraft-engine` (`docs/panels.md`
 
 ## HTML's engine
 
-On a Mac and on Windows an HTML file is shown by the system's web view, through `wry` (`html_web.rs`); WebView2 has to be on the Windows machine, as it is on any current one. On Linux no web view can be set in a gpui window, and Blitz draws the file (`html_shot.rs`), built for that target alone. It is a beta, pinned exactly in the app's manifest, with `anyrender` and `anyrender_vello_cpu` at the versions that Blitz builds on. Its style engine is Stylo, Servo's, under the MPL-2.0: a file of it that is changed has to be published as changed. One is: `vendor/stylo_derive/`, Stylo's derive crate with one line changed (`UPSTREAM.md` there), `[patch]`ed over crates.io in the root manifest. Without it Stylo does not compile beside gpui, which turns on a `log` feature that adds a second conversion into `std::fmt::Error`. On Linux Blitz's fonts need fontconfig, which the build already had.
+On a Mac and on Windows an HTML file is shown by the system's web view, through `wry` (`file-view`'s `html_web.rs`); WebView2 has to be on the Windows machine, as it is on any current one. On Linux no web view can be set in a gpui window, and Blitz draws the file (`html_shot.rs`), built for that target alone. It is a beta, pinned exactly in the app's manifest, with `anyrender` and `anyrender_vello_cpu` at the versions that Blitz builds on. Its style engine is Stylo, Servo's, under the MPL-2.0: a file of it that is changed has to be published as changed. One is: `vendor/stylo_derive/`, Stylo's derive crate with one line changed (`UPSTREAM.md` there), `[patch]`ed over crates.io in the root manifest. Without it Stylo does not compile beside gpui, which turns on a `log` feature that adds a second conversion into `std::fmt::Error`. On Linux Blitz's fonts need fontconfig, which the build already had.
 
 ## The vendored toolkit
 
@@ -124,3 +124,9 @@ Tried and dropped: an icon cut out of a generated picture, which read as a rende
 - `emaki-core update` is the check from a terminal.
 - `EMAKI_GO=update:<version>` begins an update; on Windows `EMAKI_UPDATE_FEED` points Velopack at a folder of packages of one's own (`docs/probing.md`).
 - `EMAKI_KEYS=rename,caret,up,caret,down,caret` prints the caret's place in the rename field after each key. `EMAKI_KEYS=shift-up` and a forty-line `EMAKI_TYPE` show the vendored composer changes.
+
+## What is the studio's
+
+`crates/icons`, `cursors`, `file-browser`, `file-core`, `file-view` and all of `vendor/` but one crate are the standards' (`../standards/template/`), the same files byte for byte. `Rscript scripts/shared.R ../emaki` in the standards' folder says where a copy differs, `--give` brings theirs here and `--take` brings a change made here back. `vendor/gpui/UPSTREAM.md` and the crates' own docs say what is in them and why.
+
+`vendor/gpui/crates/gpui_apple` is Emaki's alone, for the panel beside another app (`docs/beside.md`): gpui's Metal renderer at the revision the lock file pins, each change marked `(Emaki addition.)` in the source. `src/metal_renderer.rs` has `new_offscreen`, `surface_texture` and `render_to_texture`, a renderer with no layer and a scene drawn into a texture of an IOSurface with word given once the graphics processor is done, and `src/gpui_apple.rs` allows two lints zed's workspace sets. `Cargo.lock` names it with no source: with the git source left there, cargo resolves the crate anew against zed's newest revision and fails. When the pin moves, this crate is made again from the new revision with those changes.

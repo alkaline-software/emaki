@@ -46,7 +46,7 @@ impl TextSelector {
         let offset = text.clip_offset(offset, Bias::Left);
         let row = text.offset_to_point(offset).row;
         let start = text.line_start_offset(row);
-        let end = text.line_end_offset(row);
+        let end = text.line_words_end(row);
 
         start..end
     }

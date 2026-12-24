@@ -1,0 +1,36 @@
+[package]
+name = "gridcraft-xlsx"
+version = "0.6.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.90"
+repository = "https://github.com/storytold/gridcraft"
+description = "GridCraft file formats: XLSX (SpreadsheetML) and CSV import/export"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+
+[features]
+# Builds password-encrypted workbooks in code for other crates' tests (a dev-dependency feature; never enabled in a shipped build).
+test-support = []
+
+[dependencies]
+gridcraft-core = { git = "https://github.com/storytold/gridcraft", rev = "b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b" }
+gridcraft-formula = { git = "https://github.com/storytold/gridcraft", rev = "b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b" }
+# For `tidy`. (Studio addition.)
+gridcraft-numfmt = { git = "https://github.com/storytold/gridcraft", rev = "b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b" }
+gridcraft-model = { git = "https://github.com/storytold/gridcraft", rev = "b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b" }
+thiserror = "2"
+quick-xml = "0.41"
+zip = { version = "3", default-features = false, features = ["deflate"] }
+aes = { version = "0.9", default-features = false }
+sha1 = { version = "0.11", default-features = false }
+sha2 = { version = "0.11", default-features = false }
+
+# For this crate's own tests; the root's [patch] is the one that counts in the app. (Studio addition.)
+[patch."https://github.com/storytold/gridcraft"]
+gridcraft-numfmt = { path = "../gridcraft-numfmt" }

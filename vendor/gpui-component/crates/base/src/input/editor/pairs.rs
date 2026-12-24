@@ -1,4 +1,4 @@
-//! Emaki: a pair's close put in as its open is typed, stepped over when
+//! Studio: a pair's close put in as its open is typed, stepped over when
 //! typed itself, and taken out with its open by Backspace; and a pair
 //! put around a selection. Each as VS Code does it (`autoClosingBrackets`
 //! and `autoClosingQuotes` as a language defines them, `autoClosingOvertype`

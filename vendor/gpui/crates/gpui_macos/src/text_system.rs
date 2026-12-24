@@ -63,7 +63,7 @@ struct FontKey {
     font_fallbacks: Option<FontFallbacks>,
 }
 
-/// (Emaki addition.) What a font is known by when Core Text hands one back
+/// (Studio addition.) What a font is known by when Core Text hands one back
 /// with a line it has set: its PostScript name, and how many glyphs it has
 /// and its version. Upstream knows it by the name alone. Two versions of
 /// one font on a Mac (one the app carries and one installed, a system font

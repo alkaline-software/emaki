@@ -1,6 +1,6 @@
 # gpui-component, vendored. See UPSTREAM.md for where this came from, the
 # revision, and every change made here. This is a workspace of its own so the
-# crates' `workspace = true` references resolve; Emaki's root Cargo.toml
+# crates' `workspace = true` references resolve; the product's root Cargo.toml
 # excludes `vendor` and patches the git source with these paths.
 [workspace]
 resolver = "2"

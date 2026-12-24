@@ -317,14 +317,14 @@ impl InputModeKind for TextareaMode {
     const MULTI_LINE: bool = true;
 
     /// Ordinary multi-line text needs nothing beyond the shared engine,
-    /// except the ranges an application colours. (Emaki addition.)
+    /// except the ranges an application colours. (Studio addition.)
     type Extras = TextareaExtras;
 }
 
 /// Ranges of a textarea the application colours, as a code editor's
 /// decorations are, without the rest of an editor. They are not tracked
 /// across edits: the application sets them again when the text changes.
-/// (Emaki addition.)
+/// (Studio addition.)
 #[derive(Default)]
 pub struct TextareaExtras {
     pub(crate) marks: Vec<TextDecoration>,

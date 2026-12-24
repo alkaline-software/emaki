@@ -1,7 +1,12 @@
+use std::time::{Duration, Instant};
+
 use crate::input::change::Change;
 
 const MAX_UNDO_TRANSACTIONS: usize = 1000;
 const MAX_CHANGES_PER_TRANSACTION: usize = 1000;
+/// A pause this long ends a step of undo, as does a word begun after a space:
+/// a paragraph typed at one go went at one press. (Studio addition.)
+const PAUSE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum EditIntent {
@@ -33,6 +38,8 @@ pub(crate) struct UndoManager {
     pending_change: Option<Change>,
     pub(crate) pending_intent: Option<EditIntent>,
     coalescing_boundary: bool,
+    /// When the last change was made. (Studio addition.)
+    changed_at: Option<Instant>,
 }
 
 impl UndoManager {
@@ -45,6 +52,7 @@ impl UndoManager {
             pending_change: None,
             pending_intent: None,
             coalescing_boundary: false,
+            changed_at: None,
         }
     }
 
@@ -92,7 +100,9 @@ impl UndoManager {
 
     fn push_transaction(&mut self, change: Change, intent: EditIntent) {
         self.redo_transactions.clear();
+        let paused = self.changed_at.replace(Instant::now()).is_some_and(|at| at.elapsed() >= PAUSE);
         let can_coalesce = !self.coalescing_boundary
+            && !paused
             && intent != EditIntent::Atomic
             && self.undo_transactions.last().is_some_and(|previous| {
                 previous.intent == intent
@@ -165,7 +175,11 @@ impl UndoManager {
         Some(changes)
     }
 
-    #[cfg(test)]
+    /// Whether there is a step to do again. (Studio addition.)
+    pub(super) fn has_redos(&self) -> bool {
+        !self.redo_transactions.is_empty()
+    }
+
     pub(super) fn has_undos(&self) -> bool {
         !self.undo_transactions.is_empty()
     }
@@ -179,6 +193,8 @@ fn is_adjacent(intent: EditIntent, previous: &Change, current: &Change) -> bool 
                 && !previous.new_text.contains(['\n', '\r'])
                 && !current.new_text.contains(['\n', '\r'])
                 && previous.new_range.end == current.old_range.start
+                // Studio: a new word is a new step.
+                && !(previous.new_text.ends_with(char::is_whitespace) && !current.new_text.starts_with(char::is_whitespace))
         }
         EditIntent::Backspace => {
             previous.new_text.is_empty()
@@ -219,6 +235,21 @@ mod tests {
 
         assert_eq!(manager.undo().unwrap().len(), 2);
         assert!(manager.undo().is_none());
+    }
+
+    #[test]
+    fn a_new_word_a_pause_and_a_boundary_begin_a_new_step() {
+        let mut manager = UndoManager::new();
+        for (ix, letter) in ["a", "b", " ", " ", "c"].into_iter().enumerate() {
+            manager.record_transaction(typing_change(ix, letter), EditIntent::Typing);
+        }
+        manager.changed_at = Some(Instant::now() - PAUSE);
+        manager.record_transaction(typing_change(5, "d"), EditIntent::Typing);
+        manager.break_transaction_coalescing();
+        manager.record_transaction(typing_change(6, "e"), EditIntent::Typing);
+
+        let steps: Vec<usize> = std::iter::from_fn(|| manager.undo()).map(|s| s.len()).collect();
+        assert_eq!(steps, [1, 1, 1, 4]);
     }
 
     #[test]

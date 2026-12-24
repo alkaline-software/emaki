@@ -1,0 +1,61 @@
+//! A file shown and written in: markdown, Quarto, LaTeX and Typst as they
+//! read and as they are written, code, notebooks, tables, workbooks, Word
+//! documents, decks, PDFs and pages of HTML. The studio's own, one source
+//! for every product that shows files.
+//!
+//! A product says once who it is (`install`, a `Host`), hands over its
+//! settings (`pane::set`), the faces words are set in (`fonts::set`) and the
+//! language (`i18n::set`), and keeps a `Pane` for each file it has open. A
+//! `Viewer` draws the one showing: its tools, the panel beside it, the file,
+//! and its menus and cards over the window. What a pane asks of the window
+//! it is in (a menu, another file, a place to save) is an event of it.
+//!
+//! The crate names no product and draws with the theme and the accent of the
+//! one it is in. How each kind of file works is in `docs/` here.
+
+pub mod ambient;
+pub mod asking;
+pub mod ask;
+pub mod deck;
+pub mod drafts;
+mod editing;
+pub mod empty;
+mod fetch;
+pub mod fonts;
+pub mod fresh;
+pub mod grammars;
+mod host;
+pub mod html_shot;
+pub mod html_web;
+pub mod i18n;
+pub mod links;
+pub mod live;
+pub mod look;
+pub mod magnet;
+pub mod menu;
+pub mod office_faces;
+pub mod office_ui;
+mod ole;
+pub mod pane;
+pub mod panel;
+pub mod pictures;
+pub mod proof;
+pub mod prose;
+pub mod reader;
+pub mod ribbon;
+pub mod scroll;
+pub mod sheet;
+pub mod shortcuts;
+pub mod size;
+mod spelling;
+pub mod sublime;
+pub mod sys;
+mod viewer;
+pub mod widgets;
+pub mod word;
+mod words;
+
+pub use fetch::Fetcher;
+pub use viewer::{press, FindHere, ReplaceHere, Save, ToggleContents, ToggleRaw, Viewer, ViewerEvent, ZoomIn, ZoomOut, ZoomReset};
+pub use host::{install, key_bindings, load, Host, Kept, Settings, Tools, BASIC, BEGAN};
+pub(crate) use host::{app, env, host, kept, on};

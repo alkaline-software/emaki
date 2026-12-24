@@ -6,6 +6,8 @@
 //! workbench's own state (`SettingsView`), so every change is drawn at
 //! once in both windows and written to `config.json`.
 
+use file_view::widgets::{chosen, hover_layer, lit, lively, mix, turned};
+use crate::look::{light, over, toward, under};
 use emaki_core::remote::Account;
 use super::*;
 
@@ -20,11 +22,11 @@ const LANG_FADE: Duration = Duration::from_millis(240);
 /// fifth of the page, and the longest name of a built-in face (JetBrains
 /// Mono) stands whole in it with a few points to spare. Shorter, the
 /// page scrolls.
-pub const SETTINGS_W: Pixels = px(860.);
+pub const SETTINGS_W: Pixels = px(874.);
 pub const SETTINGS_H: Pixels = px(600.);
 const SETTINGS_MIN: Size<Pixels> = Size { width: SETTINGS_W, height: px(460.) };
 /// The rail's width, and the page's margin at either side.
-pub const SETTINGS_RAIL_W: Pixels = px(190.);
+pub const SETTINGS_RAIL_W: Pixels = px(204.);
 const PAGE_X: Pixels = px(36.);
 /// The window's top, clear for the traffic lights and dragged by, where
 /// the section's name stands level with them.
@@ -104,7 +106,28 @@ const SHORTCUT_ROW: f32 = 44.;
 /// track's edge at the controls' width.
 const SIDES_W: Pixels = px(372.);
 /// How long the pieces of Panels' picture take to move to their sides.
-const SIDES_ANIM: Duration = Duration::from_millis(320);
+/// What a download of `whole` bytes says of how much is here, and where it is
+/// heard, a hundredth of it at a time: the window is drawn again for what can
+/// be seen. It ends as the download does.
+fn steps(whole: u64) -> (impl Fn(u64) + std::marker::Send + 'static, futures::channel::mpsc::UnboundedReceiver<u64>) {
+    let (told, heard) = futures::channel::mpsc::unbounded();
+    let last = std::cell::Cell::new(0);
+    let step = move |n: u64| {
+        if n.abs_diff(last.get()) >= whole / 100 {
+            last.set(n);
+            let _ = told.unbounded_send(n);
+        }
+    };
+    (step, heard)
+}
+
+/// How large a pack is, as its tile says it.
+fn pack_size(bytes: u64) -> String {
+    let mb = bytes as f64 / 1_000_000.;
+    if mb < 10. { format!("{mb:.1} MB") } else { format!("{mb:.0} MB") }
+}
+
+pub(super) const SIDES_ANIM: Duration = Duration::from_millis(320);
 /// The key context of the settings window, where Escape puts a list away.
 pub const SETTINGS_CONTEXT: &str = "Settings";
 
@@ -255,7 +278,9 @@ impl Workbench {
     fn settings_attach(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings_window = Some(window.window_handle());
         let machine = crate::sys::user_first_name();
-        let saved = self.cfg.app.user_name.clone();
+        self.see_you(cx);
+        self.formatters_look(cx);
+        let saved = self.you.name.clone();
         let name_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx).placeholder(if machine.is_empty() { t("Your name").to_string() } else { machine });
             s.set_value(saved, window, cx);
@@ -264,10 +289,11 @@ impl Workbench {
         cx.subscribe_in(&name_input, window, |this, input, ev: &InputEvent, _, cx| {
             if let InputEvent::Change = ev {
                 let name = input.read(cx).value().trim().to_string();
-                if name != this.cfg.app.user_name {
-                    this.user_name = if name.is_empty() { crate::sys::user_first_name() } else { name.clone() };
-                    this.cfg.app.user_name = name;
-                    this.save_app_config();
+                if name != this.you.name {
+                    if let Err(e) = emaki_core::you::set_name(&name) {
+                        this.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+                    }
+                    this.you.name = name;
                     cx.notify();
                 }
             }
@@ -346,6 +372,8 @@ impl Workbench {
                 // A face installed while the window was away is in the
                 // list the next time it opens.
                 this.font_families = None;
+            } else if this.settings_section == "files" {
+                this.formatters_look(cx);
             } else if this.settings_section == "remote" {
                 // Back from the system's settings: Remote Login may have
                 // been turned on or off there.
@@ -502,6 +530,11 @@ impl Workbench {
                 cx,
             )),
         );
+        let aside = match section {
+            "appearance" => Some(language),
+            "sessions" => Some(agents),
+            _ => pages,
+        };
         let (title_anim, page_anim): (&'static str, &'static str) = match (section, page) {
             ("text", "size") => ("title-text", "page-text-size"),
             ("text", _) => ("title-text", "page-text-fonts"),
@@ -574,15 +607,15 @@ impl Workbench {
                             // The window's top is dragged by, and holds the
                             // section's name level with the traffic lights,
                             // as the Mac's own settings do. It fades in with
-                            // the page.
+                            // the page. What the section offers is at its
+                            // right, and goes under it whole where a
+                            // language's words leave no room for both.
                             .child(
                                 // The window's own buttons stand at its right
                                 // where the system draws none (`csd.rs`).
-                                Self::drag_region(h_flex().h(TOP_H).flex_shrink_0().w_full().pl(PAGE_X).pr(PAGE_X + crate::csd::room(window, cx).1).items_center(), cx)
-                                    .child(page_in(title_anim, div().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title)))
-                                    .when(section == "appearance", |d| d.child(div().flex_1()).child(language))
-                                    .when_some(pages, |d, pages| d.child(div().flex_1()).child(pages))
-                                    .when(section == "sessions", |d| d.child(div().flex_1()).child(agents)),
+                                Self::drag_region(h_flex().min_h(TOP_H).flex_wrap().flex_shrink_0().w_full().pl(PAGE_X).pr(PAGE_X + crate::csd::room(window, cx).1).items_center(), cx)
+                                    .child(page_in(title_anim, h_flex().h(TOP_H).flex_shrink_0().text_size(px(15.)).font_weight(FontWeight::SEMIBOLD).child(title)))
+                                    .when_some(aside, |d, aside| d.child(div().flex_1().min_w(px(20.))).child(h_flex().h(px(40.)).flex_shrink_0().child(aside))),
                             )
                             // The rows scroll under the top with the
                             // toolkit's scrollbar at their edge (it fades a
@@ -657,20 +690,23 @@ impl Workbench {
                 .items_center()
                 .cursor_pointer()
                 .relative()
-                .group("settings-nav")
-                .child(crate::look::row_plate(8., (false, false)).map(|d| if active { d.bg(theme.sidebar_accent) } else { d.group_hover("settings-nav", |s| s.bg(theme.sidebar_accent.opacity(0.6))) }))
+                .child(hover_layer(light(SharedString::from(format!("settings-nav-{key}")))))
+                .child(crate::look::row_plate(8., (false, false)).bg(under(SharedString::from(format!("settings-nav-{key}")), active, theme.sidebar_accent.opacity(0.6), theme.sidebar_accent)))
                 // A press on a section is not a drag of the window.
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if this.settings_section != key {
                         this.settings_section = key;
+                        if key == "files" {
+                            this.formatters_look(cx);
+                        }
                         this.settings_scroll.set_offset(point(px(0.), px(0.)));
                         this.close_settings_lists(cx);
                     }
                     cx.notify();
                 }))
-                .child(Icon::default().path(*icon).with_size(px(15.)).text_color(if active { theme.foreground } else { theme.muted_foreground }))
-                .child(div().flex_1().text_size(px(13.)).when(active, |d| d.font_weight(FontWeight::MEDIUM)).text_color(if active { theme.foreground } else { theme.sidebar_foreground }).child(t(label)))
+                .child(Icon::default().path(turned(&format!("settings-nav-{key}"), icon, active)).with_size(px(15.)).text_color(if active { theme.foreground } else { theme.muted_foreground }))
+                .child(div().flex_1().whitespace_nowrap().text_size(px(13.)).when(active, |d| d.font_weight(FontWeight::MEDIUM)).text_color(if active { theme.foreground } else { theme.sidebar_foreground }).child(t(label)))
                 .when(dot, |d| d.child(div().size(px(7.)).rounded_full().bg(theme.primary)))
         }))
         .into_any_element()
@@ -687,17 +723,12 @@ impl Workbench {
         const INSET: f32 = 2.;
         let travel = W - KNOB - INSET * 2.;
         let theme = cx.theme().clone();
-        let moving = self.presence(&format!("switch-{id}"), on, cx);
+        let moving = self.amount(&format!("switch-{id}"), on, cx);
         let at = move |t: f32| px(INSET + travel * t);
         let fill = div().absolute().inset_0().rounded_full().bg(theme.primary);
         let knob = div().absolute().top(px(INSET)).size(px(KNOB)).rounded_full().bg(gpui::white()).shadow_sm();
-        let (fill, knob) = match moving {
-            Some((coming, n)) => (
-                fill.with_animation(ElementId::Name(format!("switch-{id}-fill-{n}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| d.opacity(if coming { t } else { 1. - t })).into_any_element(),
-                knob.with_animation(ElementId::Name(format!("switch-{id}-knob-{n}").into()), Animation::new(FOLD_ANIM).with_easing(ease_out_quint()), move |d, t| d.left(at(if coming { t } else { 1. - t }))).into_any_element(),
-            ),
-            None => (fill.opacity(if on { 1. } else { 0. }).into_any_element(), knob.left(at(if on { 1. } else { 0. })).into_any_element()),
-        };
+        let t = moving.unwrap_or(if on { 1. } else { 0. });
+        let (fill, knob) = (fill.opacity(t), knob.left(at(t)).when(moving.is_some(), |d| d.child(crate::workbench::next_frame())));
         div()
             .id(SharedString::from(format!("switch-{id}")))
             .relative()
@@ -732,7 +763,7 @@ impl Workbench {
     /// every own input has.
     fn text_field(&self, id: &'static str, input: &Entity<InputState>, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
-        typed_look(div().id(id).track_focus(&input.read(cx).focus_handle(cx)), &theme)
+        typed_look(id, div().track_focus(&input.read(cx).focus_handle(cx)), &theme)
             .role(Role::TextInput)
             .aria_label(t(label))
             .w(CONTROL_W)
@@ -766,9 +797,9 @@ impl Workbench {
         let avatar = h_flex()
             .gap(px(8.))
             .items_center()
-            .child(self.avatar(28., cx).id("settings-avatar").cursor_pointer().hover(|s| s.opacity(0.85)).on_click(cx.listener(|this, _, _, cx| this.pick_avatar(cx))))
+            .child(self.avatar(28., cx).id("settings-avatar").cursor_pointer().opacity(1. - 0.15 * over("settings-avatar")).child(hover_layer("settings-avatar")).on_click(cx.listener(|this, _, _, cx| this.pick_avatar(cx))))
             .child(crate::branches::small_pill("avatar-choose", "icons/image.svg", t("Choose…"), Press::Quiet, false, &theme).h(CONTROL_H).on_click(cx.listener(|this, _, _, cx| this.pick_avatar(cx))))
-            .when(!app.avatar.is_empty(), |d| d.child(crate::branches::small_pill("avatar-remove", "icons/trash.svg", t("Remove"), Press::Danger, false, &theme).h(CONTROL_H).on_click(cx.listener(|this, _, _, cx| this.set_avatar(String::new(), cx)))))
+            .when(self.you.picture.is_some(), |d| d.child(crate::branches::small_pill("avatar-remove", "icons/trash.svg", t("Remove"), Press::Danger, false, &theme).h(CONTROL_H).on_click(cx.listener(|this, _, _, cx| this.set_picture(None, cx)))))
             .into_any_element();
 
         // Accents are swatches: a disc of the color, the chosen one with
@@ -786,7 +817,7 @@ impl Workbench {
                 let name = t(a.name);
                 div()
                     .id(SharedString::from(format!("accent-{key}")))
-                    .group("accent")
+                    .child(hover_layer(light(SharedString::from(format!("accent-{key}")))))
                     .size(px(24.))
                     .flex_shrink_0()
                     .rounded_full()
@@ -797,7 +828,7 @@ impl Workbench {
                     .bg(color)
                     .managed_tooltip(move |window, cx| crate::workbench::tip(name, window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| this.set_accent(key, window, cx)))
-                    .child(div().size(px(16.)).rounded_full().border_2().border_color(if active { ring } else { ring.opacity(0.) }).when(!active, |d| d.group_hover("accent", |s| s.border_color(ring.opacity(0.55)))))
+                    .child(div().size(px(16.)).rounded_full().border_2().border_color(under(SharedString::from(format!("accent-{key}")), active, ring.opacity(0.55), ring)))
             }))
             .into_any_element();
         let accent_name = t(crate::look::accent(&app.accent).name);
@@ -848,11 +879,8 @@ impl Workbench {
             } else {
                 (face.family.into(), face.name.into(), sample.into())
             };
-            self.font_tile(SharedString::from(format!("face-{key}")), active, family, sample, sample_px(kind), name, None, &theme).on_click(cx.listener(move |this, _, window, cx| match kind {
-                1 => this.set_mono_font(key, window, cx),
-                2 => this.set_cjk_font(key, cx),
-                _ => this.set_chat_font(key, cx),
-            }))
+            let slot = [Slot::Chat, Slot::Mono, Slot::Cjk][usize::from(kind)];
+            self.font_tile(SharedString::from(format!("face-{key}")), Some(key), active, family, sample, sample_px(kind), name, None, &theme).on_click(cx.listener(move |this, _, window, cx| this.press_face(slot, key, window, cx)))
         };
         let tiles = |faces: &'static [crate::fonts::Face], now: &str, sample: &'static str, kind: u8, slot: Option<Slot>, cx: &mut Context<Self>| {
             let mut row = h_flex().gap(px(6.));
@@ -890,17 +918,35 @@ impl Workbench {
         let mono = div().p(px(10.)).child(tiles(crate::fonts::monos(), mono_now, "fn(0) -> 1", 1, Some(Slot::Mono), cx)).into_any_element();
         // Five columns, as the chat font's and the monospace font's.
         let cjk = div().p(px(10.)).child(tiles(crate::fonts::CJK, cjk_now, "汉字", 2, Some(Slot::Cjk), cx)).into_any_element();
-        vec![group(Some(t("Chat font")), None, vec![chat], &theme), group(Some(t("CJK font")), None, vec![cjk], &theme), group(Some(t("Monospace font")), None, vec![mono], &theme)]
+        vec![group(Some(t("Chat font")), self.fetch_all_pill(cx), vec![chat], &theme), group(Some(t("CJK font")), None, vec![cjk], &theme), group(Some(t("Monospace font")), None, vec![mono], &theme)]
     }
 
     /// A face's tile: its sample drawn in it over its name, ringed in the
-    /// accent while it is the one chosen.
+    /// accent while it is the one chosen. A face not fetched yet (`key`) draws
+    /// its sample in the window's face, quiet, with a mark at its corner: the
+    /// arrow to fetch it, or the alert when the last try failed; while it
+    /// comes, a line along the tile's foot fills.
     #[allow(clippy::too_many_arguments)]
-    fn font_tile(&self, id: SharedString, active: bool, family: SharedString, sample: SharedString, sample_px: f32, name: SharedString, mark: Option<AnyElement>, theme: &gpui_component::Theme) -> Stateful<Div> {
+    fn font_tile(&self, id: SharedString, key: Option<&'static str>, active: bool, family: SharedString, sample: SharedString, sample_px: f32, name: SharedString, mark: Option<AnyElement>, theme: &gpui_component::Theme) -> Stateful<Div> {
         let ground = if theme.mode.is_dark() { theme.muted } else { theme.popover };
         let (primary, edge, quiet) = (theme.primary, theme.border, theme.muted_foreground);
+        let there = chosen(&light(id.clone()), active);
+        let pack = key.filter(|key| !crate::fonts::ready(key)).and_then(emaki_core::faces::pack);
+        let ready = pack.is_none();
+        let came = pack.and_then(|p| Some((*self.font_fetching.get(p.key)? as f32 / p.bytes.max(1) as f32).clamp(0., 1.)));
+        let failed = came.is_none() && pack.is_some_and(|p| self.font_failed.contains(p.key));
+        let words: Option<SharedString> = pack.map(|p| match came {
+            Some(part) => tf("Downloading… {percent}%", &[("percent", &((part * 100.).round() as u32))]).into(),
+            None if failed => t("Download failed").into(),
+            None => tf("Download {size}", &[("size", &pack_size(p.bytes))]).into(),
+        });
+        let sign = pack.map(|_| {
+            let (icon, ink) = if failed { ("icons/triangle-alert.svg", theme.danger) } else { ("icons/download.svg", quiet) };
+            div().absolute().top(px(7.)).right(px(8.)).child(Icon::default().path(icon).with_size(px(12.)).text_color(ink))
+        });
+        let bar = came.map(|part| div().absolute().left(px(TILE_PAD)).right(px(TILE_PAD)).bottom(px(3.)).h(px(2.)).rounded_full().bg(edge).child(div().h_full().w(relative(part)).rounded_full().bg(primary)));
         v_flex()
-            .id(id)
+            .id(id.clone())
             .flex_1()
             .min_w_0()
             .h(px(54.))
@@ -911,14 +957,128 @@ impl Workbench {
             .border_1()
             .cursor_pointer()
             .bg(ground)
-            .border_color(if active { primary } else { edge })
-            .when(active, |d| d.bg(primary.opacity(0.08)))
-            .when(!active, |d| d.hover(move |s| s.border_color(quiet)))
+            .relative()
+            .border_color(mix(mix(edge, quiet, lit(&light(id.clone()))), primary, there))
+            .bg(mix(ground, primary.opacity(0.08), there))
+            .child(hover_layer(light(id.clone())))
             // One line, at a size that fits the narrowest tile: wrapped in
             // a narrow tile, or in a wider face drawn while its own loads,
             // the sample pushed the face's name out of the tile.
-            .child(div().truncate().text_size(px(sample_px)).line_height(px(24.)).font_family(family).child(sample))
-            .child(h_flex().gap(px(2.)).items_center().child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(if active { theme.foreground } else { quiet }).child(name)).children(mark))
+            .child(div().truncate().text_size(px(sample_px)).line_height(px(24.)).font_family(if ready { family } else { theme.font_family.clone() }).when(!ready, |d| d.text_color(quiet)).child(sample))
+            .child(h_flex().gap(px(2.)).items_center().child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(mix(quiet, theme.foreground, there)).child(name)).children(mark))
+            .children(sign)
+            .children(bar)
+            .when_some(words, |d, words| d.managed_tooltip(move |window, cx| crate::workbench::tip(words.clone(), window, cx)))
+    }
+
+    /// A face's tile pressed: chosen when it is here, else fetched, and chosen
+    /// once it has come.
+    fn press_face(&mut self, slot: crate::fonts::Slot, key: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::fonts::ready(key) {
+            self.set_face(slot, key, Some(window), cx);
+        } else {
+            self.fetch_face(slot, key, true, cx);
+        }
+    }
+
+    fn set_face(&mut self, slot: crate::fonts::Slot, key: &'static str, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        match slot {
+            crate::fonts::Slot::Chat => self.set_chat_font(key, cx),
+            crate::fonts::Slot::Cjk => self.set_cjk_font(key, cx),
+            crate::fonts::Slot::Mono => self.set_mono_font(key, window, cx),
+        }
+    }
+
+    fn face_of(&self, slot: crate::fonts::Slot) -> &str {
+        match slot {
+            crate::fonts::Slot::Chat => &self.cfg.app.chat_font,
+            crate::fonts::Slot::Cjk => &self.cfg.app.cjk_font,
+            crate::fonts::Slot::Mono => &self.cfg.terminal.font,
+        }
+    }
+
+    /// Every face on the page that is not here, with the row each is in.
+    fn faces_missing() -> Vec<(crate::fonts::Slot, &'static str)> {
+        use crate::fonts::{Slot, CJK, MONOS, SANS, SERIFS};
+        let rows = [(Slot::Chat, SERIFS), (Slot::Chat, SANS), (Slot::Cjk, CJK), (Slot::Mono, MONOS)];
+        rows.iter().flat_map(|(slot, faces)| faces.iter().map(move |f| (*slot, f.key))).filter(|(_, key)| !crate::fonts::ready(key)).collect()
+    }
+
+    /// Download All, at the first group's title's right while a face is not
+    /// here: a press fetches them all, each tile showing its own coming, and
+    /// chooses none.
+    fn fetch_all_pill(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let missing = Self::faces_missing();
+        if missing.is_empty() {
+            return None;
+        }
+        let busy = missing.iter().all(|(_, key)| self.font_fetching.contains_key(key));
+        let bytes: u64 = missing.iter().filter_map(|(_, key)| emaki_core::faces::pack(key)).map(|p| p.bytes).sum();
+        let words: SharedString = tf("Download {size}", &[("size", &pack_size(bytes))]).into();
+        let pill = crate::branches::small_pill("fetch-all", "icons/download.svg", t("Download All"), Press::Quiet, busy, cx.theme());
+        Some(
+            pill.when(!busy, |d| {
+                d.managed_tooltip(move |window, cx| crate::workbench::tip(words.clone(), window, cx)).on_click(cx.listener(|this, _, window, cx| {
+                    swallow_click(window, cx);
+                    for (slot, key) in Self::faces_missing() {
+                        this.fetch_face(slot, key, false, cx);
+                    }
+                }))
+            })
+            .into_any_element(),
+        )
+    }
+
+    /// The faces the settings name that are not on the disk, fetched at the
+    /// launch: one chosen in a version that carried it, or whose files were
+    /// cleared, comes back without a press.
+    pub(crate) fn fetch_chosen(&mut self, cx: &mut Context<Self>) {
+        for (slot, key) in crate::fonts::wanted(&self.cfg.app, &self.cfg.terminal) {
+            self.fetch_face(slot, key, false, cx);
+        }
+    }
+
+    /// A face's pack fetched off the window's thread, its tile drawn again as
+    /// the bytes come. Once it is here it is read in, and, when `choose`,
+    /// chosen, unless another face was chosen in its row meanwhile; the window
+    /// is set again either way, since another was standing in for it.
+    fn fetch_face(&mut self, slot: crate::fonts::Slot, key: &'static str, choose: bool, cx: &mut Context<Self>) {
+        let Some(pack) = emaki_core::faces::pack(key) else { return };
+        if self.font_fetching.contains_key(key) {
+            return;
+        }
+        self.font_failed.remove(key);
+        let (step, mut heard) = steps(pack.bytes);
+        self.font_fetching.insert(key, 0);
+        let before = self.face_of(slot).to_string();
+        cx.notify();
+        let fetch = cx.background_spawn(async move { emaki_core::faces::fetch(pack, &|n, _| step(n)) });
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some(n) = heard.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.font_fetching.insert(key, n);
+                    cx.notify();
+                });
+            }
+            let got = fetch.await;
+            if got.is_ok() {
+                cx.update(|cx| crate::fonts::add_fetched(key, cx));
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.font_fetching.remove(key);
+                match got {
+                    Ok(()) if choose && (this.face_of(slot) == before || this.face_of(slot) == key) => this.set_face(slot, key, None, cx),
+                    Ok(()) => this.faces_came(cx),
+                    Err(e) => {
+                        eprintln!("emaki: {key} was not fetched: {e}");
+                        this.font_failed.insert(key);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// A face of the system's: drawn in it and named, or "Custom" while
@@ -1007,8 +1167,7 @@ impl Workbench {
                 .justify_center()
                 .rounded_full()
                 .cursor_pointer()
-                .text_color(quiet)
-                .hover(move |s| s.bg(over).text_color(ink))
+                .text_color(toward(quiet, ink, SharedString::from(format!("{clear_key}-x")))).lights(light(SharedString::from(format!("{clear_key}-x"))), over)
                 .managed_tooltip(|window, cx| crate::workbench::tip(t("Clear"), window, cx))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _, window, cx| {
@@ -1039,11 +1198,11 @@ impl Workbench {
                 .bg(ground)
                 .border_color(if active || open { primary } else { edge })
                 .when(active || open, |d| d.bg(primary.opacity(0.08)))
-                .when(!(active || open), |d| d.hover(move |s| s.border_color(quiet)))
+                .when(!(active || open), |d| d.border_color(toward(if active || open { primary } else { edge }, quiet, SharedString::from(format!("face-custom-{slot:?}")))).child(hover_layer(light(SharedString::from(format!("face-custom-{slot:?}"))))))
                 .child(div().whitespace_nowrap().overflow_hidden().text_size(px(30.)).line_height(px(38.)).font_family(face).child(sample))
                 .child(h_flex().gap(px(2.)).items_center().child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(if active { theme.foreground } else { quiet }).child(name)).child(mark))
         } else {
-            self.font_tile(SharedString::from(format!("face-custom-{slot:?}")), active || open, face, sample, sample_px, name, Some(mark), theme)
+            self.font_tile(SharedString::from(format!("face-custom-{slot:?}")), None, active || open, face, sample, sample_px, name, Some(mark), theme)
         };
         tile.relative()
             // While none was chosen, the sample is the list's sign.
@@ -1057,7 +1216,7 @@ impl Workbench {
                     match slot {
                         crate::fonts::Slot::Chat => this.set_chat_font(crate::fonts::CUSTOM, cx),
                         crate::fonts::Slot::Cjk => this.set_cjk_font(crate::fonts::CUSTOM, cx),
-                        crate::fonts::Slot::Mono => this.set_mono_font(crate::fonts::CUSTOM, window, cx),
+                        crate::fonts::Slot::Mono => this.set_mono_font(crate::fonts::CUSTOM, Some(window), cx),
                     }
                 } else {
                     this.font_list_open(slot, window, cx);
@@ -1334,7 +1493,7 @@ impl Workbench {
                 // tall its styles stand and how far its chevron has turned.
                 // The list measures that family again at every frame
                 // until it stands still.
-                let turn = list.turn.clone().map(|(f, opening, _, at)| (f, opening, ease_out_quint()((at.elapsed().as_secs_f32() / FOLD_ANIM.as_secs_f32()).min(1.))));
+                let turn = list.turn.clone().map(|(f, opening, _, at)| (f, opening, crate::workbench::run(at, FOLD_ANIM).0));
                 let open_share = {
                     let (open, closing, turn) = (list.open.clone(), list.closing.clone(), turn.clone());
                     move |family: &str| -> f32 {
@@ -1369,11 +1528,7 @@ impl Workbench {
                             .rounded(px(7.))
                             .cursor_pointer()
                             .text_size(px(13.))
-                            .when(ix == at, |d| d.bg(if dark { theme.foreground.opacity(0.11) } else { theme.list_hover }))
-                            .when(ix != at, |d| {
-                                let over = if dark { theme.foreground.opacity(0.06) } else { theme.muted };
-                                d.hover(move |s| s.bg(over))
-                            })
+                            .lights_or(light(("font-row", ix)), ix == at, if dark { theme.foreground.opacity(0.06) } else { theme.muted }, if dark { theme.foreground.opacity(0.11) } else { theme.list_hover })
                             .when(!style_row, |d| d.child(div().size(px(18.)).flex_shrink_0().children(chevron)))
                             .child(div().flex_1().min_w_0().truncate().child(name))
                             .when(chosen, |d| d.child(Icon::new(IconName::Check).with_size(px(12.)).text_color(theme.primary)))
@@ -1405,7 +1560,7 @@ impl Workbench {
                             .items_center()
                             .justify_center()
                             .rounded(px(5.))
-                            .hover(move |s| s.bg(over))
+                            .lights(light(("font-open", ix)), over)
                             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(move |_, window, cx| {
                                 cx.stop_propagation();
@@ -1510,7 +1665,7 @@ impl Workbench {
             .items_center()
             .justify_center()
             .when(shown, |d| {
-                d.cursor_pointer().hover(move |s| s.bg(hover)).on_click(cx.listener(move |this, _, window, cx| {
+                d.cursor_pointer().lights(light(SharedString::from(id.clone())), hover).on_click(cx.listener(move |this, _, window, cx| {
                     swallow_click(window, cx);
                     this.set_text_size(|s| *size_field(s, key) = medium, cx);
                 }))
@@ -1545,7 +1700,7 @@ impl Workbench {
                 .items_center()
                 .justify_center()
                 .when(able, |d| {
-                    d.cursor_pointer().hover(move |s| s.bg(plate).shadow_sm()).on_click(cx.listener(move |this, _, window, cx| {
+                    d.cursor_pointer().lights(light(SharedString::from(format!("size-{key}-{}", if up { "up" } else { "down" }))), plate).on_click(cx.listener(move |this, _, window, cx| {
                         swallow_click(window, cx);
                         this.set_text_size(|s| *size_field(s, key) = to, cx);
                     }))
@@ -1615,7 +1770,7 @@ impl Workbench {
         let theme = cx.theme().clone();
         let explain = self.switch("explain-on", self.cfg.explain.enabled, Rc::new(|this, on, _, cx| this.set_explain(on, cx)), cx);
         let summaries = self.switch("summaries-on", self.cfg.app.outline_summaries, Rc::new(|this, on, _, cx| this.set_summaries(on, cx)), cx);
-        let model = |agent: AgentId, what: PickFor, id: &'static str| line(agent.display_name(), None, self.pick_field(what, id, "icons/box.svg", PillText::plain(self.helper_model_name(agent)), cx), &theme);
+        let model = |agent: AgentId, what: PickFor, id: &'static str| line(agent.display_name(), None, self.pick_field(what, id, "icons/cube.svg", PillText::plain(self.helper_model_name(agent)), cx), &theme);
         vec![
             group(None, None, vec![line(t("Explain tool calls"), None, explain, &theme), line(t("Outline summaries"), None, summaries, &theme)], &theme),
             group(
@@ -1638,10 +1793,10 @@ impl Workbench {
         let mut moving = false;
         let mut toward = |at: Option<Instant>, right: bool| {
             let to = if right { 1. } else { 0. };
-            match at.map(|at| at.elapsed().as_secs_f32() / SIDES_ANIM.as_secs_f32()) {
-                Some(p) if p < 1. => {
+            match at.map(|at| crate::workbench::run(at, SIDES_ANIM)) {
+                Some((p, true)) => {
                     moving = true;
-                    (1. - to) + (2. * to - 1.) * ease_out_quint()(p)
+                    (1. - to) + (2. * to - 1.) * p
                 }
                 _ => to,
             }
@@ -1730,9 +1885,9 @@ impl Workbench {
             .bg(theme.background)
             .child(div().absolute().top_0().left_0().right_0().h(px(STRIP)).border_b_1().border_color(theme.border).bg(theme.muted.opacity(0.3)))
             .child(div().absolute().top(px(5.)).left(px(w / 2. - 40.)).w(px(80.)).h(px(10.)).rounded(px(4.)).bg(theme.muted))
-            .child(strip_icon(lerp(8., w - 20., kf), "icons/tree-view.svg"))
+            .child(strip_icon(lerp(8., w - 20., kf), "icons/files.svg"))
             .child(strip_icon(lerp(w - 20., 8., kf), "icons/terminal.svg"))
-            .child(named(lerp(0., w - SIDE, kf), crate::look::files_ground(&theme), "icons/tree-view.svg", t("Files")))
+            .child(named(lerp(0., w - SIDE, kf), crate::look::files_ground(&theme), "icons/files.svg", t("Files")))
             .child(named(lerp(w - SIDE, 0., kf), self.term_ground(cx), "icons/terminal.svg", t("Terminal")))
             // The conversation: a prompt, a reply, a prompt, the composer.
             .child(div().absolute().left(px(col_r - 14. - 64.)).top(px(STRIP + 14.)).w(px(64.)).h(px(12.)).rounded(px(6.)).bg(theme.muted))
@@ -1741,7 +1896,7 @@ impl Workbench {
             .child(bar(col_l + 14., STRIP + 56., 80.))
             .child(div().absolute().left(px(col_r - 14. - 48.)).top(px(STRIP + 72.)).w(px(48.)).h(px(12.)).rounded(px(6.)).bg(theme.muted))
             .child(div().absolute().left(px(col_l)).top(px(H - 32.)).w(px(COL)).h(px(22.)).rounded(px(8.)).border_1().border_color(theme.border))
-            .child(seam(lerp(seam_l, seam_r, ko), "icons/list-bullets.svg", t("Outline")))
+            .child(seam(lerp(seam_l, seam_r, ko), "icons/list-details.svg", t("Outline")))
             .child(seam(lerp(seam_r, seam_l, ko), "icons/square-terminal.svg", t("Layout")));
         let held = self.panels_room.clone();
         let measure = canvas(
@@ -1822,7 +1977,7 @@ impl Workbench {
             let model = if next[1].is_empty() { options.models.first().map(|m| m.key.clone()).unwrap_or_default() } else { next[1].clone() };
             (
                 self.pick_field(picks[0], ids[0], "icons/shield.svg", PillText { tail: "", ..mode_pill(&options, &self.next_mode_of(agent), &theme) }, cx),
-                self.pick_field(picks[1], ids[1], "icons/box.svg", PillText::plain(model_name(&options, &model)), cx),
+                self.pick_field(picks[1], ids[1], "icons/cube.svg", PillText::plain(model_name(&options, &model)), cx),
                 self.pick_field(picks[2], ids[2], "icons/gauge.svg", PillText { tail: "", ..effort_pill(&options, &model, &next[2], &theme) }, cx),
             )
         } else {
@@ -1831,7 +1986,7 @@ impl Workbench {
             let model = if self.cfg.driver.default_model.is_empty() { options.default_model.clone() } else { self.cfg.driver.default_model.clone() };
             (
                 self.pick_field(PickFor::DefaultMode, "default-mode", "icons/shield.svg", PillText { tail: "", ..mode_pill(&options, &mode, &theme) }, cx),
-                self.pick_field(PickFor::DefaultModel, "default-model", "icons/box.svg", PillText::plain(model_name(&options, &model)), cx),
+                self.pick_field(PickFor::DefaultModel, "default-model", "icons/cube.svg", PillText::plain(model_name(&options, &model)), cx),
                 self.pick_field(PickFor::DefaultEffort, "default-effort", "icons/gauge.svg", PillText { tail: "", ..effort_pill(&options, &model, &self.next_effort, &theme) }, cx),
             )
         };
@@ -1875,8 +2030,9 @@ impl Workbench {
                 .id(id)
                 .cursor_pointer()
                 .text_decoration_1()
-                .text_decoration_color(link_color.opacity(0.6))
-                .hover(move |s| s.text_color(link_hover).text_decoration_color(link_hover))
+                .text_color(toward(link_color, link_hover, id))
+                .text_decoration_color(toward(link_color.opacity(0.6), link_hover, id))
+                .child(hover_layer(id))
                 .on_click(move |_, _, cx| cx.open_url(url))
                 .child(name)
         };
@@ -2182,9 +2338,10 @@ impl Workbench {
                         // The edge comes and goes as the mark becomes a
                         // button or stops being one.
                         let edge = self.amount(&format!("remote-sign-{}-{}", d.id, a.as_str()), pressable, cx).unwrap_or(if pressable { 1. } else { 0. });
+                        let light_id = SharedString::from(format!("remote-agent-{}-{}", d.id, a.as_str()));
                         let id = d.id.clone();
                         div()
-                            .id(SharedString::from(format!("remote-agent-{}-{}", d.id, a.as_str())))
+                            .id(light_id.clone())
                             .relative()
                             .size(px(MARK_D))
                             .flex_shrink_0()
@@ -2197,7 +2354,7 @@ impl Workbench {
                             .child(div().flex().opacity(if there { 1. } else { 0.3 }).child(account_icon(a, px(14.), account_color(a, theme))))
                             .children(signed.map(badge_of))
                             .when(pressable, |d| {
-                                d.cursor_pointer().hover(move |s| s.bg(ink.opacity(0.07)).border_color(ink.opacity(0.32))).on_click(cx.listener(move |this, _, window, cx| {
+                                d.cursor_pointer().border_color(toward(ink.opacity(0.22 * edge), ink.opacity(0.32), light_id.clone())).lights(light(light_id.clone()), ink.opacity(0.07)).on_click(cx.listener(move |this, _, window, cx| {
                                     swallow_click(window, cx);
                                     this.agent_mark_pressed(&id, a, cx);
                                 }))
@@ -2241,7 +2398,7 @@ impl Workbench {
                     .text_size(px(12.))
                     .text_color(ink)
                     .cursor_pointer()
-                    .hover(move |s| s.bg(ink.opacity(0.07)))
+                    .bg(toward(ink.opacity(0.05 * k), ink.opacity(0.07), SharedString::from(format!("remote-creds-{}", d.id)))).child(hover_layer(light(SharedString::from(format!("remote-creds-{}", d.id)))))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         swallow_click(window, cx);
                         this.remote_creds_toggle(&creds_id, cx);
@@ -2319,8 +2476,7 @@ impl Workbench {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .text_color(theme.muted_foreground)
-                    .hover(|s| s.bg(theme.foreground.opacity(0.06)).text_color(theme.foreground))
+                    .text_color(toward(theme.muted_foreground, theme.foreground, SharedString::from(format!("remote-rename-{id}")))).lights(light(SharedString::from(format!("remote-rename-{id}"))), theme.foreground.opacity(0.06))
                     .managed_tooltip(|window, cx| crate::workbench::tip(t("Rename"), window, cx))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         swallow_click(window, cx);
@@ -2373,25 +2529,30 @@ impl Workbench {
     #[allow(clippy::too_many_arguments)]
     fn round_button(&self, id: SharedString, icon: &'static str, tip: SharedString, danger: bool, off: bool, theme: &gpui_component::Theme, cx: &mut Context<Self>, press: impl Fn(&mut Self, &mut Context<Self>) + 'static) -> Stateful<Div> {
         let (red, edge, quiet) = (theme.danger, theme.foreground.opacity(0.16), theme.foreground.opacity(0.06));
+        let key = light(id.clone());
+        let by = if off { 0. } else { lit(&key) };
+        let size = if icon.ends_with("close.svg") { 12. } else { 14. };
+        let icon = if off { icon.into() } else { lively(&key, icon) };
         div()
             .id(id)
             .size(CONTROL_H)
             .flex_shrink_0()
             .rounded_full()
             .border_1()
-            .border_color(edge)
+            .border_color(if danger { mix(edge, red.opacity(0.45), by) } else { edge })
+            .bg(if danger { red.opacity(0.1 * by) } else { quiet.opacity(by) })
+            .when(!off, |d| d.child(hover_layer(key)))
             .flex()
             .items_center()
             .justify_center()
-            .text_color(theme.muted_foreground)
+            .text_color(if danger { mix(theme.muted_foreground, red, by) } else { theme.muted_foreground })
             .managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx))
-            .child(Icon::default().path(icon).with_size(px(if icon.ends_with("close.svg") { 12. } else { 14. })))
+            .child(Icon::default().path(icon).with_size(px(size)))
             .map(|d| {
                 if off {
                     d.opacity(0.4)
                 } else {
                     d.cursor_pointer()
-                        .hover(move |s| if danger { s.bg(red.opacity(0.1)).border_color(red.opacity(0.45)).text_color(red) } else { s.bg(quiet) })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             swallow_click(window, cx);
                             press(this, cx);
@@ -2542,7 +2703,7 @@ impl Workbench {
     /// at the indent of the row's name.
     fn sign_strip(&self, d: &emaki_core::remote::Remote, last: bool, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> AnyElement {
         let key = format!("remote-sign-{}", d.id);
-        let (on, serial) = self.presences.borrow().get(&key).map(|p| (p.0, p.2)).unwrap_or((true, 0));
+        let (on, serial) = self.presences.borrow().get(&key).map(|(at, turns)| (at.to() > 0.5, *turns)).unwrap_or((true, 0));
         let stage = self.remote_login.as_ref().filter(|l| l.id == d.id).map(|l| l.stage.clone());
         let agent = self.remote_login.as_ref().filter(|l| l.id == d.id).map(|l| l.account).unwrap_or(Account::Agent(AgentId::ClaudeCode));
         let id = d.id.clone();
@@ -2568,8 +2729,7 @@ impl Workbench {
                     .items_center()
                     .justify_center()
                     .cursor_pointer()
-                    .text_color(theme.muted_foreground)
-                    .hover(|s| s.bg(theme.muted).text_color(theme.foreground))
+                    .text_color(toward(theme.muted_foreground, theme.foreground, SharedString::from(format!("remote-sign-page-{id}")))).lights(light(SharedString::from(format!("remote-sign-page-{id}"))), theme.muted)
                     .managed_tooltip(|window, cx| crate::workbench::tip(t("Open the page again"), window, cx))
                     .on_click(move |_, window, cx| {
                         swallow_click(window, cx);
@@ -2584,7 +2744,7 @@ impl Workbench {
                 let edge = theme.foreground.opacity(0.16);
                 let round = |key: String, icon: &'static str, words: SharedString| {
                     div()
-                        .id(SharedString::from(key))
+                        .id(SharedString::from(key.clone()))
                         .size(CONTROL_H)
                         .flex_shrink_0()
                         .rounded_full()
@@ -2594,8 +2754,7 @@ impl Workbench {
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .text_color(theme.muted_foreground)
-                        .hover(|s| s.bg(theme.muted).text_color(theme.foreground))
+                        .text_color(toward(theme.muted_foreground, theme.foreground, SharedString::from(key.clone()))).lights(light(SharedString::from(key.clone())), theme.muted)
                         .managed_tooltip(move |window, cx| crate::workbench::tip(words.clone(), window, cx))
                         .child(Icon::default().path(icon).with_size(px(14.)))
                 };
@@ -2643,7 +2802,7 @@ impl Workbench {
                     .justify_center()
                     .cursor_pointer()
                     .text_color(danger)
-                    .hover(move |s| s.bg(danger.opacity(0.1)).border_color(danger))
+                    .border_color(toward(danger.opacity(0.45), danger, SharedString::from(format!("remote-sign-cancel-{id}")))).lights(light(SharedString::from(format!("remote-sign-cancel-{id}"))), danger.opacity(0.1))
                     .managed_tooltip(|window, cx| crate::workbench::tip(t("Cancel"), window, cx))
                     .on_click(cx.listener(|this, _, window, cx| {
                         swallow_click(window, cx);
@@ -2832,8 +2991,7 @@ impl Workbench {
                         .justify_center()
                         .rounded(px(6.))
                         .cursor_pointer()
-                        .text_color(theme.muted_foreground)
-                        .hover(|s| s.bg(theme.muted).text_color(theme.foreground))
+                        .text_color(toward(theme.muted_foreground, theme.foreground, SharedString::from(format!("copy-{id}")))).lights(light(SharedString::from(format!("copy-{id}"))), theme.muted)
                         .managed_tooltip(move |window, cx| crate::workbench::tip(if copied { t("Copied") } else { t("Copy") }, window, cx))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             swallow_click(window, cx);
@@ -3250,8 +3408,7 @@ impl Workbench {
             .rounded(px(7.))
             .border_1()
             .border_color(if waiting { theme.primary } else { transparent_black() })
-            .when(waiting, |d| d.bg(theme.primary.opacity(0.08)))
-            .when(!waiting, |d| d.group_hover("shortcut-cell", move |s| s.bg(hover)))
+            .bg(under(SharedString::from(format!("shortcut-{id}")), waiting, hover, theme.primary.opacity(0.08)))
             .child(keys_shown);
         let name = match refused {
             Some(said) => div().flex_1().min_w_0().overflow_hidden().text_size(px(13.)).text_color(theme.danger).child(crate::workbench::key_text(&said)),
@@ -3259,7 +3416,7 @@ impl Workbench {
         };
         h_flex()
             .id(SharedString::from(format!("shortcut-{id}")))
-            .group("shortcut-cell")
+            .child(hover_layer(light(SharedString::from(format!("shortcut-{id}")))))
             .flex_1()
             .min_w_0()
             .h(px(SHORTCUT_ROW))
@@ -3308,7 +3465,7 @@ impl Workbench {
             .justify_center()
             .when(shown, |d| {
                 d.cursor_pointer()
-                    .hover(move |s| s.bg(hover))
+                    .lights(light(SharedString::from(key.clone())), hover)
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .on_click(cx.listener(move |this, _, window, cx| {
                         swallow_click(window, cx);
@@ -3380,6 +3537,105 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Which formatters' programs this machine lacks, looked for off the
+    /// window's thread as Files is shown: a look is a few hundred files'
+    /// stats, and one installed from a terminal is found there.
+    pub(super) fn formatters_look(&mut self, cx: &mut Context<Self>) {
+        use emaki_core::format::{missing_program, LANGS};
+        let look = cx.background_spawn(async move { LANGS.iter().filter_map(|l| missing_program(l.key).map(|p| (l.key, p))).collect::<HashMap<_, _>>() });
+        cx.spawn(async move |this, cx| {
+            let lack = look.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.format_missing != lack {
+                    this.format_missing = lack;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// A language's formatter where this machine lacks its program: a pill
+    /// that fetches it from its own release, a line along its foot as it comes;
+    /// or, for one that comes with other tools, one that opens the page saying
+    /// how it is had.
+    fn formatter_pill(&self, key: &'static str, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let program = *self.format_missing.get(key)?;
+        let entry = emaki_core::formatters::named(program)?;
+        let theme = cx.theme().clone();
+        let id: SharedString = format!("formatter-{key}").into();
+        let pill = |icon, words: SharedString| crate::branches::small_pill(id, icon, words, Press::Quiet, false, &theme).h(px(23.));
+        let Some(source) = entry.source() else {
+            let needs = entry.needs.as_ref()?;
+            let (home, how) = (entry.home, needs.how);
+            let said: SharedString = [tf("Needs {program}", &[("program", &needs.program)]), how.to_string()].iter().filter(|l| !l.is_empty()).cloned().collect::<Vec<_>>().join("\n").into();
+            return Some(
+                pill("icons/external-link.svg", entry.name.into())
+                    .managed_tooltip(move |window, cx| crate::workbench::tip(said.clone(), window, cx))
+                    .on_click(move |_, _, cx| cx.open_url(home))
+                    .into_any_element(),
+            );
+        };
+        let came = self.formatter_fetching.get(program).map(|n| (*n as f32 / source.bytes.max(1) as f32).clamp(0., 1.));
+        let (icon, words): (&'static str, SharedString) = match came {
+            Some(part) => ("icons/download.svg", format!("{}%", (part * 100.).round() as u32).into()),
+            None if self.formatter_failed.contains(program) => ("icons/triangle-alert.svg", t("Download failed").into()),
+            None => ("icons/download.svg", entry.name.into()),
+        };
+        let size: SharedString = tf("Download {size}", &[("size", &pack_size(source.bytes))]).into();
+        Some(
+            pill(icon, words)
+                .managed_tooltip(move |window, cx| crate::workbench::tip(size.clone(), window, cx))
+                .relative()
+                .overflow_hidden()
+                .when_some(came, |d, came| d.cursor_default().child(div().absolute().left_0().bottom_0().h(px(2.)).w(relative(came.max(0.02))).bg(theme.primary)))
+                .when(came.is_none(), |d| {
+                    d.on_click(cx.listener(move |this, _, window, cx| {
+                        swallow_click(window, cx);
+                        this.formatter_fetch(program, cx);
+                    }))
+                })
+                .into_any_element(),
+        )
+    }
+
+    /// A formatter's program fetched off the window's thread, its row looked
+    /// at again once it is here.
+    fn formatter_fetch(&mut self, program: &'static str, cx: &mut Context<Self>) {
+        let Some(entry) = emaki_core::formatters::named(program) else { return };
+        if self.formatter_fetching.contains_key(program) {
+            return;
+        }
+        self.formatter_failed.remove(program);
+        self.formatter_fetching.insert(program, 0);
+        cx.notify();
+        let whole = entry.source().map_or(1, |s| s.bytes);
+        let (step, mut heard) = steps(whole);
+        let fetch = cx.background_spawn(async move { emaki_core::formatters::fetch(entry, &|n, _| step(n)) });
+        cx.spawn(async move |this, cx| {
+            use futures::StreamExt as _;
+            while let Some(n) = heard.next().await {
+                let _ = this.update(cx, |this, cx| {
+                    this.formatter_fetching.insert(program, n);
+                    cx.notify();
+                });
+            }
+            let got = fetch.await;
+            let _ = this.update(cx, |this, cx| {
+                this.formatter_fetching.remove(program);
+                match got {
+                    Ok(_) => this.formatters_look(cx),
+                    Err(e) => {
+                        eprintln!("emaki: {program} was not fetched: {e}");
+                        this.formatter_failed.insert(program);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// Files: how a file that shows two ways opens; one switch, and the
     /// languages it formats, in two columns
     /// on one card, there whether it is on or not and dimmed while off.
@@ -3400,9 +3656,7 @@ impl Workbench {
         let column = |title: &'static str, code: bool, cx: &mut Context<Self>| {
             let rows = emaki_core::format::LANGS.iter().filter(|l| l.code == code).map(|l| {
                 let (key, on) = (l.key, self.cfg.app.format_langs.iter().any(|k| k == l.key));
-                // A language whose formatter is a program this machine
-                // lacks says which, since ticking it does nothing here.
-                let needs = self.format_missing.get_or_init(|| emaki_core::format::LANGS.iter().filter_map(|l| emaki_core::format::missing_program(l.key).map(|tool| (l.key, tool))).collect()).iter().find(|(k, _)| *k == key).map(|(_, tool)| *tool);
+                let get = self.formatter_pill(key, cx);
                 h_flex()
                     .h(px(30.))
                     .gap(px(9.))
@@ -3416,14 +3670,13 @@ impl Workbench {
                         this.save_app_config();
                         cx.notify();
                     })))
-                    .child(img(crate::file_icons::path(l.file, false, false, dark)).size(px(16.)).flex_shrink_0())
+                    .child(crate::assets::file_icon(l.file, dark, px(16.)).flex_shrink_0())
                     // The names in a column of one width, so what follows
                     // them starts at one place down the list.
-                    .child(div().w(px(84.)).flex_shrink_0().text_size(px(13.)).child(t(l.name)))
-                    .child(div().min_w_0().truncate().text_size(px(11.5)).text_color(theme.muted_foreground).child(match needs {
-                        Some(_) => tf("by {tool}, not installed", &[("tool", &l.by)]),
-                        None => tf("by {tool}", &[("tool", &l.by)]),
-                    }))
+                    .child(div().w(px(92.)).flex_shrink_0().whitespace_nowrap().text_size(px(13.)).child(t(l.name)))
+                    // A formatter this machine lacks: the pill that brings
+                    // it, in its name's place.
+                    .child(get.unwrap_or_else(|| div().min_w_0().truncate().text_size(px(11.5)).text_color(theme.muted_foreground).child(tf("by {tool}", &[("tool", &l.by)])).into_any_element()))
             });
             v_flex().flex_1().min_w_0().child(div().pb(px(4.)).text_size(px(11.5)).text_color(theme.muted_foreground).child(title)).children(rows.collect::<Vec<_>>())
         };
@@ -3439,13 +3692,13 @@ impl Workbench {
         let view = div().w(CONTROL_W).child(self.segmented("file-view", vec![("rendered", t("Rendered").into(), None), ("raw", t("Raw").into(), None)], if raw { "raw" } else { "rendered" }, Rc::new(|this, key, _, cx| this.set_file_view(key == "raw", cx)), cx)).into_any_element();
         // Where this computer's folders and files are chosen: Emaki's own
         // panel or the system's dialog. A remote's are always in Emaki's.
-        let system = self.cfg.app.file_browser == picker::SYSTEM_BROWSER;
+        let system = self.cfg.app.file_browser == crate::browser::SYSTEM;
         let browser = div()
             .w(CONTROL_W)
             .child(self.segmented(
                 "file-browser",
-                vec![("builtin", t("Built-in").into(), None), (picker::SYSTEM_BROWSER, t("System").into(), None)],
-                if system { picker::SYSTEM_BROWSER } else { "builtin" },
+                vec![("builtin", t("Built-in").into(), None), (crate::browser::SYSTEM, t("System").into(), None)],
+                if system { crate::browser::SYSTEM } else { "builtin" },
                 Rc::new(|this, key, _, cx| {
                     this.cfg.app.file_browser = key.to_string();
                     this.save_app_config();
@@ -3454,10 +3707,10 @@ impl Workbench {
                 cx,
             ))
             .into_any_element();
-        let made = self.picker_places_made();
+        let made = file_browser::places_made(cx);
         let pinned = crate::branches::small_pill("pinned-reset", "icons/rotate.svg", t("Reset"), Press::Quiet, !made, &theme)
             .h(CONTROL_H)
-            .when(made, |d| d.on_click(cx.listener(|this, _, _, cx| this.picker_places_reset(cx))))
+            .when(made, |d| d.on_click(|_, _, cx| file_browser::places_reset(cx)))
             .into_any_element();
         vec![
             group(None, None, vec![line(t("Open files as"), Some(div().child(t("For supported files.")).into_any_element()), view, &theme), line(t("File browser"), None, browser, &theme), line(t("Folders pinned in Open a Project"), None, pinned, &theme)], &theme),
@@ -3521,10 +3774,10 @@ impl Workbench {
                     .id("update-notes")
                     .flex_shrink_0()
                     .cursor_pointer()
-                    .text_color(link_color)
+                    .text_color(toward(link_color, link_hover, "update-notes"))
                     .text_decoration_1()
-                    .text_decoration_color(link_color.opacity(0.6))
-                    .hover(move |s| s.text_color(link_hover).text_decoration_color(link_hover))
+                    .text_decoration_color(toward(link_color.opacity(0.6), link_hover, "update-notes"))
+                    .child(hover_layer("update-notes"))
                     .on_click(move |_, _, cx| cx.open_url(&url))
                     .child(t("Release notes"))
                     .into_any_element(),
@@ -3556,10 +3809,10 @@ impl Workbench {
             div()
                 .id(id)
                 .cursor_pointer()
-                .text_color(theme.foreground)
+                .text_color(toward(theme.foreground, link_hover, id))
                 .text_decoration_1()
-                .text_decoration_color(theme.foreground.opacity(0.35))
-                .hover(move |s| s.text_color(link_hover).text_decoration_color(link_hover))
+                .text_decoration_color(toward(theme.foreground.opacity(0.35), link_hover, id))
+                .child(hover_layer(id))
                 .on_click(move |_, _, cx| cx.open_url(url))
                 .child(name)
         };
@@ -3581,7 +3834,7 @@ impl Workbench {
                 .border_color(theme.border)
                 .bg(card_ground(&theme))
                 .child(crate::i18n::weave(t("{studio} presents"), vec![("studio", link("about-studio", "Alkaline Software", "https://github.com/alkaline-software").into_any_element())], prose().text_size(px(14.))))
-                .child(div().id("about-icon").mt(px(18.)).cursor_pointer().hover(|s| s.opacity(0.82)).on_click(|_, _, cx| cx.open_url("https://emaki.lol")).child(img("icon/app-large.png").size(px(88.)).flex_shrink_0()))
+                .child(div().id("about-icon").mt(px(18.)).cursor_pointer().opacity(1. - 0.18 * over("about-icon")).child(hover_layer("about-icon")).on_click(|_, _, cx| cx.open_url("https://emaki.lol")).child(img("icon/app-large.png").size(px(88.)).flex_shrink_0()))
                 .child(
                     div()
                         .id("about-name")
@@ -3589,7 +3842,7 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .cursor_pointer()
-                        .hover(|s| s.opacity(0.82))
+                        .opacity(1. - 0.18 * over("about-name")).child(hover_layer("about-name"))
                         .on_click(|_, _, cx| cx.open_url("https://emaki.lol"))
                         .line_height(px(48.))
                         .text_color(theme.primary)
@@ -3857,14 +4110,16 @@ fn account_color(account: Account, theme: &gpui_component::Theme) -> Hsla {
 /// rounded, the edge darker under the pointer, and the accent's with a soft
 /// ring of it while the field has the keyboard. The element is the one that
 /// tracks the field's focus.
-pub(crate) fn typed_look(d: Stateful<Div>, theme: &gpui_component::Theme) -> Stateful<Div> {
+pub(crate) fn typed_look(id: impl Into<ElementId>, d: Div, theme: &gpui_component::Theme) -> Stateful<Div> {
+    let id: ElementId = id.into();
     let edge = theme.foreground.opacity(if theme.mode.is_dark() { 0.16 } else { 0.14 });
     let (ring, hover) = (theme.primary, theme.foreground.opacity(0.28));
     d.rounded(px(8.))
         .border_1()
-        .border_color(edge)
+        .border_color(toward(edge, hover, id.clone()))
+        .child(hover_layer(light(id.clone())))
+        .id(id)
         .bg(theme.background)
         .cursor_text()
-        .hover(move |s| s.border_color(hover))
         .focus(move |s| s.border_color(ring).shadow(vec![gpui::BoxShadow { color: ring.opacity(0.22), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }]))
 }

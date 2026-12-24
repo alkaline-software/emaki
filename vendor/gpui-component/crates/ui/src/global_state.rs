@@ -14,7 +14,7 @@ pub(crate) fn init(cx: &mut App) {
 /// UI-only global state whose types cannot cross into `gpui-base`.
 pub(crate) struct UiGlobalState {
     pub(crate) text_view_state_stack: Vec<Entity<TextViewState>>,
-    /// Emaki: the tables being painted, the innermost last, each with the
+    /// Studio: the tables being painted, the innermost last, each with the
     /// cell of it being painted (`text/cells.rs`).
     pub(crate) table_spots: Vec<crate::text::TableSpot>,
     selection_document_order: u64,
@@ -43,7 +43,7 @@ impl UiGlobalState {
         self.text_view_state_stack.last()
     }
 
-    /// Emaki: the table a run of text is being painted in, if it is in one.
+    /// Studio: the table a run of text is being painted in, if it is in one.
     pub(crate) fn table_spot(&self) -> Option<crate::text::TableSpot> {
         self.table_spots.last().copied()
     }

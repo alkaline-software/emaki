@@ -2,11 +2,11 @@
 # this came from and every change made here. This is a workspace of its own
 # so the crate's `workspace = true` references resolve: the dependency table
 # and the lints are zed's, with its sibling crates taken from the zed git
-# source in place of their paths. Emaki's root Cargo.toml excludes `vendor`
+# source in place of their paths. The product's root Cargo.toml excludes `vendor`
 # and patches the git source with this path.
 [workspace]
 resolver = "2"
-members = ["crates/gpui", "crates/gpui_apple", "crates/gpui_macos"]
+members = ["crates/gpui", "crates/gpui_macos"]
 
 [workspace.package]
 publish = false
@@ -142,10 +142,10 @@ livekit_client = { git = "https://github.com/zed-industries/zed" }
 llama_cpp = { git = "https://github.com/zed-industries/zed" }
 lmstudio = { git = "https://github.com/zed-industries/zed" }
 lsp = { git = "https://github.com/zed-industries/zed" }
+lsp_command_selector = { git = "https://github.com/zed-industries/zed" }
 lsp_locations = { git = "https://github.com/zed-industries/zed" }
 markdown = { git = "https://github.com/zed-industries/zed" }
 markdown_preview = { git = "https://github.com/zed-industries/zed" }
-media = { git = "https://github.com/zed-industries/zed" }
 menu = { git = "https://github.com/zed-industries/zed" }
 mermaid_render = { git = "https://github.com/zed-industries/zed" }
 migrator = { git = "https://github.com/zed-industries/zed" }
@@ -165,7 +165,6 @@ openai_subscribed = { git = "https://github.com/zed-industries/zed" }
 opencode = { git = "https://github.com/zed-industries/zed" }
 outline = { git = "https://github.com/zed-industries/zed" }
 outline_panel = { git = "https://github.com/zed-industries/zed" }
-panel = { git = "https://github.com/zed-industries/zed" }
 path = { git = "https://github.com/zed-industries/zed" }
 paths = { git = "https://github.com/zed-industries/zed" }
 perf = { git = "https://github.com/zed-industries/zed" }
@@ -187,7 +186,7 @@ remote_connection = { git = "https://github.com/zed-industries/zed" }
 remote_server = { git = "https://github.com/zed-industries/zed" }
 repl = { git = "https://github.com/zed-industries/zed" }
 reqwest_client = { git = "https://github.com/zed-industries/zed" }
-rodio = { git = "https://github.com/RustAudio/rodio", rev = "e50e726ddd0292f6ef9de0dda6b90af4ed1fb66a", features = ["wav", "playback", "wav_output", "recording"] }
+rodio = { git = "https://github.com/RustAudio/rodio", rev = "e50e726ddd0292f6ef9de0dda6b90af4ed1fb66a", default-features = false, features = ["wav", "playback", "wav_output", "recording", "dither"] }
 rope = { git = "https://github.com/zed-industries/zed" }
 rpc = { git = "https://github.com/zed-industries/zed" }
 sandbox = { git = "https://github.com/zed-industries/zed" }
@@ -243,6 +242,7 @@ which_key = { git = "https://github.com/zed-industries/zed" }
 workspace = { git = "https://github.com/zed-industries/zed" }
 worktree = { git = "https://github.com/zed-industries/zed" }
 x_ai = { git = "https://github.com/zed-industries/zed" }
+x_ai_subscribed = { git = "https://github.com/zed-industries/zed" }
 zed_actions = { git = "https://github.com/zed-industries/zed" }
 zed_credentials_provider = { git = "https://github.com/zed-industries/zed" }
 zed_env_vars = { git = "https://github.com/zed-industries/zed" }
@@ -258,15 +258,17 @@ ztracing_macro = { git = "https://github.com/zed-industries/zed" }
 
 accesskit = { version = "0.24.0", features = ["enumn"] }
 accesskit_macos = "0.26.0"
-accesskit_unix = "0.21.0"
-accesskit_windows = "0.33.1"
-agent-client-protocol = { version = "=2.0.0", features = ["unstable"] }
+accesskit_unix = "0.22"
+accesskit_windows = "0.34"
+agent-client-protocol = { version = "=2.1.0", features = ["unstable"] }
 aho-corasick = "1.1"
 alacritty_terminal = { git = "https://github.com/zed-industries/alacritty", rev = "4c129667ce56611becdc82de6e28218c80e2e88f" }
 any_vec = "0.14"
 anyhow = "1.0.86"
+arc-swap = "1.9.0"
 ashpd = { version = "0.13", default-features = false, features = [
     "async-io",
+    "inhibit",
     "notification",
     "open_uri",
     "file_chooser",
@@ -364,9 +366,9 @@ fancy-regex = "0.19"
 flume = "0.12"
 foreign-types = "0.5"
 fork = "0.4.0"
-futures = "0.3.32"
+futures = "0.3.34"
 futures-concurrency = "7.7.1"
-futures-lite = "1.13"
+futures-lite = "2"
 gh-workflow = { git = "https://github.com/zed-industries/gh-workflow", rev = "37f3c0575d379c218a9c455ee67585184e40d43f" }
 globset = "0.4"
 handlebars = "4.3"
@@ -428,7 +430,7 @@ minidumper = "0.11"
 moka = { version = "0.12.10", features = ["sync"] }
 nanoid = "0.4"
 nbformat = "1.2.0"
-nix = "0.29"
+nix = "0.30"
 notify-rust = "4"
 nucleo = "0.5"
 num-format = "0.4.4"
@@ -439,13 +441,26 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "NSApplication",
     "NSButton",
     "NSControl",
+    "NSDraggingItem",
     "NSGraphics",
+    "NSImage",
+    "NSOpenPanel",
+    "NSPanel",
+    "NSPasteboard",
     "NSResponder",
+    "NSSavePanel",
+    "NSScreen",
+    "NSTrackingArea",
     "NSView",
     "NSWindow",
+    "NSWorkspace",
     "block2",
     "objc2-core-foundation",
 ] }
+objc2-core-foundation = { version = "=0.3.2", default-features = false }
+objc2-core-graphics = { version = "=0.3.2", default-features = false, features = ["CGDirectDisplay"] }
+objc2-core-media = { version = "=0.3.2", default-features = false, features = ["CMSampleBuffer", "objc2-core-video"] }
+objc2-core-video = { version = "=0.3.2", default-features = false, features = ["CVBuffer", "CVImageBuffer"] }
 objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "NSArray",
     "NSAttributedString",
@@ -472,9 +487,18 @@ objc2-foundation = { version = "=0.3.2", default-features = false, features = [
     "objc2-core-foundation",
     "std",
 ] }
+objc2-screen-capture-kit = { version = "=0.3.2", default-features = false, features = [
+    "block2",
+    "dispatch2",
+    "objc2-core-graphics",
+    "objc2-core-media",
+    "SCShareableContent",
+    "SCStream",
+    "std"
+] }
 objc2-user-notifications = "0.3"
 open = "5.0.0"
-ordered-float = "2.1.1"
+ordered-float = "5"
 palette = { version = "0.7.5", default-features = false, features = ["std"] }
 parking_lot = "0.12.1"
 parse_int = "0.9"
@@ -482,13 +506,13 @@ partial-json-fixer = "0.5.3"
 pathfinder_geometry = "0.5"
 pciid-parser = "0.8.0"
 percent-encoding = "2.3.2"
-pet = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "bb8e04607b96a3865d6aa4bb2a5a5a82ce05b5f0" }
-pet-conda = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "bb8e04607b96a3865d6aa4bb2a5a5a82ce05b5f0" }
-pet-core = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "bb8e04607b96a3865d6aa4bb2a5a5a82ce05b5f0" }
-pet-fs = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "bb8e04607b96a3865d6aa4bb2a5a5a82ce05b5f0" }
-pet-poetry = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "bb8e04607b96a3865d6aa4bb2a5a5a82ce05b5f0" }
-pet-reporter = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "bb8e04607b96a3865d6aa4bb2a5a5a82ce05b5f0" }
-pet-virtualenv = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "bb8e04607b96a3865d6aa4bb2a5a5a82ce05b5f0" }
+pet = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
+pet-conda = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
+pet-core = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
+pet-fs = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
+pet-poetry = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
+pet-reporter = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
+pet-virtualenv = { git = "https://github.com/zed-industries/python-environment-tools.git", rev = "5aad7164bfc2a58977b103c8ef8fdd7302ed2e9f" }
 piper = "0.2"
 portable-pty = "0.9.0"
 postage = { version = "0.5", features = ["futures-traits"] }
@@ -505,7 +529,7 @@ prost-types = "0.14"
 protox = "0.9"
 proxyvars = "0.2"
 pulldown-cmark = { version = "0.13.0", default-features = false }
-quick-xml = "0.38"
+quick-xml = "0.41"
 quote = "1.0.9"
 rand = "0.9"
 raw-window-handle = "0.6"
@@ -531,7 +555,7 @@ rsa = "0.9.6"
 runtimelib = { version = "1.4.0", default-features = false, features = [
     "async-dispatcher-runtime", "aws-lc-rs"
 ] }
-rust-embed = { version = "8.11", features = ["include-exclude"] }
+rust-embed = { version = "8.11", features = ["include-exclude", "compression"] }
 rustc-hash = "2.1.0"
 rustix = { version = "1.1", features = ["fs"] }
 rustls = { version = "0.23.26" }
@@ -566,7 +590,7 @@ strum = { version = "0.28", features = ["derive"] }
 swash = "0.2.6"
 syn = { version = "2.0.101", features = ["full", "extra-traits", "visit-mut"] }
 sys-locale = "0.3.1"
-sysinfo = "0.37.0"
+sysinfo = "0.39"
 take-until = "0.2.0"
 tempfile = "3.20.0"
 thiserror = "2.0.12"
@@ -625,8 +649,8 @@ usvg = { version = "0.46.0", default-features = false }
 uuid = { version = "1.1.2", features = ["v4", "v5", "v7", "serde"] }
 vte = { version = "0.15.0", features = ["ansi"] }
 walkdir = "2.5"
-wasm-encoder = "0.252"
-wasmparser = "0.252"
+wasm-encoder = "0.254"
+wasmparser = "0.254"
 wasmtime = { version = "48", default-features = false, features = [
     "anyhow",
     "async",
@@ -646,7 +670,7 @@ webpki-roots = "1.0.8"
 webrtc-sys = "0.3.23"
 wgpu = "29.0.4"
 which = "8"
-windows-core = "0.61"
+windows-core = "0.62"
 windows-registry = "0.6.0"
 yaml-rust2 = "0.8"
 yawc = { git = "https://github.com/zed-industries/yawc", rev = "71a452f551cac178367eaac5d7418a09afa1f3a2", version = "0.3.3" }
@@ -654,7 +678,7 @@ zeroize = "1.8"
 zstd = "0.11"
 
 [workspace.dependencies.windows]
-version = "0.61"
+version = "0.62"
 features = [
     "Data_Xml_Dom",
     "Foundation_Numerics",
@@ -697,6 +721,7 @@ features = [
     "Win32_System_Ole",
     "Win32_System_Performance",
     "Win32_System_Pipes",
+    "Win32_System_Power",
     "Win32_System_RestartManager",
     "Win32_System_SystemInformation",
     "Win32_System_SystemServices",
@@ -757,9 +782,3 @@ large_enum_variant = "allow"
 
 # Boolean expressions can be hard to read, requiring only the minimal form gets in the way
 nonminimal_bool = "allow"
-
-
-# Dylint discovers our custom lints through this entry, so `cargo dylint --all`
-# runs them without a `--path` argument. The `lints` package pins its own
-# nightly toolchain (see `tooling/lints/rust-toolchain.toml`) and is kept out of
-# this workspace on purpose.

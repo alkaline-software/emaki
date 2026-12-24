@@ -2,13 +2,15 @@
 //! produced. Tool calls and thoughts fold; a Task call unfolds into the
 //! subagent's own rounds.
 
+use file_view::widgets::{hover_layer, Lights as _};
+use crate::look::{light, over, toward};
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::tooltip::ManagedTooltipExt as _;
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::text::{TextView, TextViewStyle};
 use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
-use emaki_core::math::Dialect;
+use file_core::math::Dialect;
 use emaki_core::model::*;
 use emaki_core::render_md::{clip, code_block, command_text, human_duration, patch_stat, pretty_args, render_patch};
 
@@ -32,7 +34,7 @@ const MAX_BODY_H: Pixels = px(400.);
 /// panes beside the conversation leave it.
 pub(crate) const REPLY_INSET: f32 = 0.1;
 /// How long an Explain button takes to change between off and on.
-const EXPLAIN_FLIP: Duration = Duration::from_millis(160);
+pub(crate) const EXPLAIN_FLIP: Duration = Duration::from_millis(160);
 /// The line under a prompt or a reply that shows on hover: the time and
 /// the copy button. It is always laid out at this height.
 const HOVER_ROW_H: Pixels = px(24.);
@@ -145,15 +147,15 @@ static TYPST_MARKDOWN: std::sync::LazyLock<gpui_component::text::MarkdownExtensi
 /// Computer Modern's small letters are shorter than the window's faces'.
 const MATH_SCALE: f32 = 1.1;
 
-/// Formulas set by Typst (`emaki_core::math`), each once, in the face the
+/// Formulas set by Typst (`file_core::math`), each once, in the face the
 /// window carries for them; its two no-break spaces' widths are what the
 /// room a formula takes in a line is made of.
 fn math_face(dialect: Dialect) -> gpui_component::text::MathFace {
     gpui_component::text::MathFace {
         family: crate::fonts::math_family(),
-        glue: emaki_core::math::glue(),
+        glue: file_core::math::glue(),
         set: std::sync::Arc::new(move |src, display| {
-            emaki_core::math::formula(src, dialect, display).map(|f| gpui_component::text::MathPicture {
+            file_core::math::formula(src, dialect, display).map(|f| gpui_component::text::MathPicture {
                 svg: f.svg.clone(),
                 width: f.width * MATH_SCALE,
                 height: f.height * MATH_SCALE,
@@ -184,44 +186,10 @@ pub(crate) fn md_view(id: String, text: String, cx: &App) -> impl IntoElement {
     md_view_in(id, text, crate::fonts::inline_mono_family(cx), false, None, false, None, None, None, None, None, None, cx)
 }
 
-/// `md_view`, with words found in it painted (`TextFind`): a file as it
-/// reads, with its find open; and with where its headings are painted
-/// kept, for the outline at the files panel's foot (`HeadingSpots`).
-pub(crate) fn md_view_find(id: String, text: String, find: Option<gpui_component::text::TextFind>, headings: Option<gpui_component::text::HeadingSpots>, code_px: f32, cx: &App) -> impl IntoElement {
-    md_view_in(id, text, crate::fonts::inline_mono_family(cx), false, None, false, find, headings, None, None, None, Some(code_px), cx)
-}
-
-/// A file's markdown as it reads: with `quarto`, Quarto's syntax read
-/// too, its math written as that dialect writes it. Each Quarto or R
-/// Markdown chunk folds by itself. It is drawn from `state`, which the
-/// file's view keeps, and `kept` holds it for frames it is drawn from a
-/// cache in (`panels::FileDoc`).
-pub(crate) fn md_view_file(state: Entity<gpui_component::text::TextViewState>, text: String, quarto: Option<Dialect>, find: Option<gpui_component::text::TextFind>, headings: Option<gpui_component::text::HeadingSpots>, kept: gpui_component::text::KeptViews, slot: Option<gpui_component::text::EditSlot>, click: Option<std::sync::Arc<gpui_component::text::UnitClickFn>>, code_px: f32, cx: &App) -> impl IntoElement {
-    // A file written in as it reads selects in the field, which a press
-    // and a drag open (`doc_edit.rs`), not in the drawing.
-    let selectable = click.is_none();
-    md_view_in(String::new(), text, crate::fonts::inline_mono_family(cx), false, quarto, false, find, headings, Some(kept), Some(state), None, Some(code_px), cx).selectable(selectable).edit_slot(slot).on_unit_click(click)
-}
-
-/// A block of a markdown file written in as it reads that the editor
-/// does not draw (`panels/doc_edit.rs`): drawn as the file reads, from
-/// `state`, which the file's editor keeps. It selects nothing of its
-/// own: the editor's selection takes it whole.
-pub(crate) fn md_view_piece(state: Entity<gpui_component::text::TextViewState>, text: String, quarto: Option<Dialect>, kept: gpui_component::text::KeptViews, code_px: f32, hits: Option<gpui_component::text::TextHits>, cx: &App) -> impl IntoElement {
-    md_view_in(String::new(), text, crate::fonts::inline_mono_family(cx), false, quarto, false, None, None, Some(kept), Some(state), None, Some(code_px), cx).selectable(false).hits(hits)
-}
-
 /// `md_view` drawn from `state`, which the caller keeps: words it can
 /// select all of (the outline's summary).
 pub(crate) fn md_view_state(state: Entity<gpui_component::text::TextViewState>, text: String, cx: &App) -> impl IntoElement {
     md_view_in(String::new(), text, crate::fonts::inline_mono_family(cx), false, None, false, None, None, None, Some(state), None, None, cx)
-}
-
-/// A file's YAML header as its fields: `text` is the header written as a
-/// table (`files::front_matter_table`), drawn a field a row in the mono
-/// face, for the band over the file.
-pub(crate) fn md_view_fields(state: Entity<gpui_component::text::TextViewState>, text: String, kept: gpui_component::text::KeptViews, cx: &App) -> impl IntoElement {
-    md_view_in(String::new(), text, cx.theme().mono_font_family.clone(), false, None, true, None, None, Some(kept), Some(state), None, None, cx)
 }
 
 /// `state`, when the caller keeps the view's state, is drawn from in
@@ -284,7 +252,7 @@ fn md_view_in(id: String, text: String, inline_mono: SharedString, chat: bool, q
                 // A chunk's head: its language's mark (the set from
                 // pingfan.org's styles), and its fold button's labels.
                 chunk_words: [t("Fold").into(), t("Unfold").into()],
-                chunk_icons: "icons/lang".into(),
+                chunk_icons: file_view::live::langs::ICONS.into(),
                 callout_icons: "icons/callout".into(),
                 table_ground: Some(ground.unwrap_or(theme.background)),
                 ..Default::default()
@@ -578,7 +546,7 @@ impl Workbench {
                 // The bubble is in a row of its own, which it shrinks to
                 // fit. As an item of this column it took the width of
                 // its words up to its most, whatever the column had.
-                v_flex().group(group.clone()).w_full().pl(relative(REPLY_INSET)).items_end().gap(px(2.)).child(h_flex().w_full().justify_end().items_start().child(bubble.child(words_at(&self.words_at)))).children(printed).child(
+                v_flex().child(hover_layer(light(group.clone()))).w_full().pl(relative(REPLY_INSET)).items_end().gap(px(2.)).child(h_flex().w_full().justify_end().items_start().child(bubble.child(words_at(&self.words_at)))).children(printed).child(
                     h_flex()
                         .relative()
                         .child(words_at(&self.words_at))
@@ -591,7 +559,7 @@ impl Workbench {
                         // A message still in the queue says so, all the
                         // time: it is the one thing under a prompt worth
                         // reading without being asked.
-                        .when(!queued && undelivered.is_none() && going.is_none(), |d| d.opacity(0.).group_hover(group, |s| s.opacity(1.)))
+                        .when(!queued && undelivered.is_none() && going.is_none(), |d| d.opacity(over(group.clone())))
                         // So does one that did not go, with the reason
                         // under the pointer. Its words are still here to
                         // be copied.
@@ -748,14 +716,13 @@ impl Workbench {
                     .items_center()
                     .text_size(px(11.5))
                     .text_color(theme.muted_foreground)
-                    .opacity(0.)
-                    .group_hover(group.clone(), |s| s.opacity(1.))
+                    .opacity(over(group.clone()))
                     .child(self.copy_button(ix, true, cx))
                     .child(div().child(said))
             });
             column = column.child(
                 v_flex()
-                    .group(group)
+                    .child(hover_layer(light(group)))
                     .w_full()
                     .gap(px(8.))
                     // Each part where it is drawn: the name, the words in
@@ -859,13 +826,13 @@ impl Workbench {
                 .items_center()
                 .justify_center()
                 .cursor_pointer()
-                .hover(move |s| s.bg(hover_bg))
+                .lights(light(SharedString::from(format!("rewind-{ix}"))), hover_bg)
                 .managed_tooltip(|window, cx| crate::workbench::tip(t("Rewind to before this message"), window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     swallow_click(window, cx);
                     this.via_terminal(action.clone(), cx);
                 }))
-                .child(Icon::default().path("icons/undo-2.svg").with_size(px(14.)).text_color(theme.muted_foreground)),
+                .child(Icon::default().path("icons/rewind.svg").with_size(px(14.)).text_color(theme.muted_foreground)),
         )
     }
 
@@ -882,7 +849,7 @@ impl Workbench {
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(move |s| s.bg(hover_bg))
+            .lights(light(key.clone()), hover_bg)
             .managed_tooltip(move |window, cx| crate::workbench::tip(if done { t("Copied") } else { t("Copy") }, window, cx))
             .on_click(cx.listener(move |this, _, _, cx| {
                 let text = this.detail.as_ref().and_then(|d| d.session.rounds.get(ix)).map(|r| if reply { r.reply_markdown() } else { r.prompt.clone() }).unwrap_or_default();
@@ -966,7 +933,7 @@ impl Workbench {
             .when(run_mark == 1 && !open, |d| d.border_1().border_color(theme.primary.opacity(0.45)))
             .when(run_mark == 2 && !open, |d| d.border_2().border_color(theme.primary))
             .cursor_pointer()
-            .hover(|s| s.bg(theme.list_active))
+            .bg(toward(theme.muted, theme.list_active, SharedString::from(format!("run-{ix}-{start}")))).child(hover_layer(light(SharedString::from(format!("run-{ix}-{start}")))))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.pin_scroll();
                 if let Some(d) = this.detail.as_mut() {
@@ -1071,7 +1038,7 @@ impl Workbench {
                 .bg(theme.popover)
                 .overflow_hidden()
                 .cursor_pointer()
-                .hover(|s| s.border_color(theme.primary))
+                .border_color(toward(theme.border, theme.primary, SharedString::from(format!("att-{ix}-{}-{}", a.index, a.name)))).child(hover_layer(light(SharedString::from(format!("att-{ix}-{}-{}", a.index, a.name)))))
                 .on_mouse_down(
                     MouseButton::Right,
                     cx.listener({
@@ -1180,7 +1147,7 @@ impl Workbench {
             };
             let icon = match variant {
                 NoticeVariant::Mode => "icons/shield.svg",
-                NoticeVariant::Model => "icons/box.svg",
+                NoticeVariant::Model => "icons/cube.svg",
                 _ => "icons/gauge.svg",
             };
             return h_flex()
@@ -1318,7 +1285,7 @@ impl Workbench {
                 .border_1()
                 .cursor_pointer()
                 .text_size(px(11.))
-                .when(!ex_open, |d| d.hover(|s| s.border_color(theme.primary.opacity(0.6)).bg(theme.primary.opacity(0.10)).text_color(theme.foreground)))
+                .when(!ex_open, |d| d.border_color(toward(theme.border, theme.primary.opacity(0.6), SharedString::from(format!("explain-{ix}-{jx}")))).text_color(toward(theme.foreground, theme.foreground, SharedString::from(format!("explain-{ix}-{jx}")))).lights(light(SharedString::from(format!("explain-{ix}-{jx}"))), theme.primary.opacity(0.10)))
                 .active(|s| s.bg(theme.primary.opacity(0.22)))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     swallow_click(window, cx);
@@ -1350,7 +1317,7 @@ impl Workbench {
                 .items_center()
                 .rounded_t(px(9.))
                 .when(alone, |d| d.rounded_b(px(9.)))
-                .when(has_body, |d| d.cursor_pointer().hover(|s| s.bg(theme.list_hover)))
+                .when(has_body, |d| d.cursor_pointer().lights(light(SharedString::from(format!("tool-{ix}-{jx}"))), theme.list_hover))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !has_body {
                         return;
@@ -1564,7 +1531,7 @@ impl Workbench {
                                     .border_color(theme.border)
                                     .overflow_hidden()
                                     .cursor_pointer()
-                                    .hover(|s| s.border_color(theme.primary))
+                                    .border_color(toward(theme.border, theme.primary, SharedString::from(format!("read-img-{ix}-{jx}")))).child(hover_layer(light(SharedString::from(format!("read-img-{ix}-{jx}")))))
                                     .on_mouse_down(
                                         MouseButton::Right,
                                         cx.listener({

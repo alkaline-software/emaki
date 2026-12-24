@@ -6,6 +6,8 @@
 //! rest of what a session has going on, a small button each, shut until
 //! pressed. `docs/live-turn.md`, The tray and The toggles.
 
+use file_view::widgets::{hover_layer, mix, turned};
+use crate::look::{light, over, under};
 use super::*;
 
 /// A line of the tray that is one row tall, and the row in it. A button
@@ -396,7 +398,8 @@ impl Workbench {
             .relative()
             .size(px(14.))
             .flex_shrink_0()
-            .child(Icon::default().path(icon).with_size(px(14.)))
+            // Filled in and moving as its card comes up.
+            .child(Icon::default().path(turned(&light(SharedString::from(key.clone())), icon, open)).with_size(px(14.)))
             .when(fresh > 0., |d| {
                 // What runs breathes, on the window's clock, and asks for
                 // it only while the dot is drawn.
@@ -416,9 +419,9 @@ impl Workbench {
             .rounded_full()
             .text_size(px(11.5))
             .text_color(if open { lit } else { rest })
-            .when(open, |d| d.bg(plate))
+            .bg(mix(under(SharedString::from(key.clone()), open, theme.muted, plate), theme.primary.opacity(0.2), if open { over(SharedString::from(key.clone())) } else { 0. }))
+            .child(hover_layer(light(SharedString::from(key.clone()))))
             .cursor_pointer()
-            .hover(|s| if open { s.bg(theme.primary.opacity(0.2)) } else { s.bg(theme.muted) })
             .child(mark)
             .children(number)
             .managed_tooltip(move |window, cx| crate::workbench::tip(words.clone(), window, cx))
@@ -472,7 +475,7 @@ impl Workbench {
         }, cx));
 
         let running = self.shells_running(&r, session);
-        for (kind, icon) in [(TaskKind::Agents, "icons/bot.svg"), (TaskKind::Monitors, "icons/eye.svg"), (TaskKind::Commands, "icons/terminal.svg")] {
+        for (kind, icon) in [(TaskKind::Agents, "icons/bot.svg"), (TaskKind::Monitors, "icons/radar.svg"), (TaskKind::Commands, "icons/square-activity.svg")] {
             let list: Vec<_> = running.iter().filter(|sh| task_of(sh) == kind).cloned().collect();
             if !list.is_empty() {
                 self.shells_kept.borrow_mut()[kind as usize] = list.clone();
@@ -537,7 +540,7 @@ impl Workbench {
             .items_center()
             .justify_center()
             .rounded_full()
-            .when(on, |d| d.cursor_pointer().hover(|s| s.bg(theme.muted)))
+            .when(on, |d| d.cursor_pointer().lights("note-close", theme.muted))
             .child(Icon::new(IconName::Close).with_size(px(12.)).text_color(theme.muted_foreground))
             .when(on, |d| {
                 d.on_click(cx.listener(move |this, _, window, cx| {

@@ -1,10 +1,11 @@
 #![cfg(target_os = "macos")]
-// (Emaki addition.) Upstream's build has these through its own lints.
-#![allow(deprecated, unexpected_cfgs)]
 //! macOS platform implementation for GPUI.
 //!
 //! macOS screens have a y axis that goes up from the bottom of the screen and
 //! an origin at the bottom left of the main display.
+// Cargo hides the warnings of a git source and not those of a folder: cocoa
+// is what upstream still draws with here. (Studio addition.)
+#![allow(deprecated)]
 
 mod dispatcher;
 mod display;
@@ -54,7 +55,7 @@ pub(crate) use keyboard::*;
 pub(crate) use platform::*;
 pub(crate) use window::*;
 
-// (Emaki addition.) Open to the app, for a test off the main thread.
+// (Studio addition.) Open to a test off the main thread.
 #[cfg(feature = "font-kit")]
 pub use text_system::MacTextSystem;
 

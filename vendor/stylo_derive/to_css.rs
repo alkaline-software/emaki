@@ -176,7 +176,7 @@ fn derive_variant_arm(variant: &VariantInfo, generics: &mut Option<WhereClause>)
         identifier.push('(');
         expr = quote! {
             std::fmt::Write::write_str(dest, #identifier)?;
-            // (Emaki change.) The block's error is said to be the
+            // (Studio change.) The block's error is said to be the
             // formatter's: left to be worked out from `?`, it could not
             // be, in a build where another crate also converts into
             // `std::fmt::Error` (`log`'s `kv_serde`, which gpui turns on).

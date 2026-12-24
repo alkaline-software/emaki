@@ -1,0 +1,14 @@
+[package]
+name = "gridcraft-numfmt"
+version = "0.6.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.90"
+repository = "https://github.com/storytold/gridcraft"
+description = "GridCraft number formats: Excel format codes, General display, TEXT()"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+gridcraft-core = { git = "https://github.com/storytold/gridcraft", rev = "b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b" }

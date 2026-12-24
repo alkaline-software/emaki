@@ -55,6 +55,7 @@ impl Platform for Beside {
         fn open_with_system(&self, path: &Path);
         fn on_quit(&self, callback: Box<dyn FnMut() -> bool>);
         fn on_reopen(&self, callback: Box<dyn FnMut()>);
+        fn on_system_sleep(&self, callback: Box<dyn FnMut()>);
         fn on_system_wake(&self, callback: Box<dyn FnMut()>);
         fn set_menus(&self, menus: Vec<Menu>, keymap: &Keymap);
         fn get_menus(&self) -> Option<Vec<OwnedMenu>>;
@@ -64,6 +65,7 @@ impl Platform for Beside {
         fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> bool>);
         fn thermal_state(&self) -> ThermalState;
         fn on_thermal_state_change(&self, callback: Box<dyn FnMut()>);
+        fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<ActivityGuard>>;
         fn show_system_notification(&self, notification: SystemNotification);
         fn dismiss_system_notification(&self, tag: &str);
         fn on_system_notification_response(&self, callback: Box<dyn FnMut(SystemNotificationResponse)>);

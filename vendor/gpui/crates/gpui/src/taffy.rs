@@ -35,6 +35,8 @@ pub struct TaffyLayoutEngine {
     absolute_outer_origins: FxHashMap<LayoutId, Point<f32>>,
     computed_layouts: FxHashSet<LayoutId>,
     layout_bounds_scratch_space: Vec<LayoutId>,
+    /// The most nodes a frame has had since the tree was made. (Studio addition.)
+    most: usize,
 }
 
 const EXPECT_MESSAGE: &str = "we should avoid taffy layout errors by construction if possible";
@@ -49,10 +51,19 @@ impl TaffyLayoutEngine {
             absolute_outer_origins: FxHashMap::default(),
             computed_layouts: FxHashSet::default(),
             layout_bounds_scratch_space: Vec::new(),
+            most: 0,
         }
     }
 
     pub fn clear(&mut self) {
+        // A frame of very many nodes (a long document laid out whole, once) leaves room for them all, which the frames after it never fill: some 150 MB for twenty thousand lines. Let go of at the first small one. (Studio addition.)
+        const MANY: usize = 20_000;
+        let nodes = self.taffy.total_node_count();
+        self.most = self.most.max(nodes);
+        if self.most > MANY && nodes < self.most / 8 {
+            *self = Self::new();
+            return;
+        }
         self.taffy.clear();
         self.absolute_layout_bounds.clear();
         self.absolute_outer_origins.clear();

@@ -1,4 +1,4 @@
-use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, point, px};
+use crate::{FontId, GlyphId, Pixels, PlatformTextSystem, Point, SharedString, Size, TextAlign, point, px};
 use collections::FxHashMap;
 use parking_lot::{Mutex, RwLock, RwLockUpgradableReadGuard};
 use smallvec::SmallVec;
@@ -6,10 +6,13 @@ use std::{
     borrow::Borrow,
     hash::{Hash, Hasher},
     ops::Range,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
-use super::LineWrapper;
+use super::{LineWrapper, bidi::{self, Bidi}};
 
 /// A laid out and styled line of text
 #[derive(Default, Debug)]
@@ -203,7 +206,7 @@ impl LineLayout {
         };
         let mut last_boundary_x = px(0.);
         let mut prev_ch = '\0';
-        // (Emaki addition.) Inside a run of narrow no-break spaces that
+        // (Studio addition.) Inside a run of narrow no-break spaces that
         // began where a line may break (`LineWrapper::code_room`).
         let mut in_room = false;
         let mut glyphs = self
@@ -230,10 +233,10 @@ impl LineLayout {
 
             // Here is very similar to `LineWrapper::wrap_line` to determine text wrapping,
             // but there are some differences, so we have to duplicate the code here.
-            // (Emaki addition.) Where a line may break is that wrapper's
+            // (Studio addition.) Where a line may break is that wrapper's
             // own rule, so no line begins with the mark that ends one.
             let breaks = LineWrapper::breaks_before(prev_ch, ch);
-            // (Emaki addition.) A line that begins with code among words
+            // (Studio addition.) A line that begins with code among words
             // begins with its last narrow space, as `wrap_line`'s do.
             // The character before it in the text, not the glyph before:
             // a word joiner, which opens a formula's room, may have none.
@@ -286,6 +289,10 @@ pub struct WrappedLineLayout {
 
     /// The width of the line, if it was wrapped
     pub wrap_width: Option<Pixels>,
+
+    /// Where its letters stand, in a line that has words written from right
+    /// to left (`bidi.rs`). (Studio addition.)
+    pub(crate) bidi: Option<Box<Bidi>>,
 }
 
 /// A boundary at which a line was wrapped
@@ -376,6 +383,9 @@ impl WrappedLineLayout {
         closest: bool,
     ) -> Result<usize, usize> {
         let wrapped_line_ix = (position.y / line_height) as usize;
+        if let Some(bidi) = &self.bidi {
+            return bidi.index(wrapped_line_ix, position.x, closest);
+        }
 
         let wrapped_line_start_index;
         let wrapped_line_start_x;
@@ -426,8 +436,59 @@ impl WrappedLineLayout {
         }
     }
 
+    /// Whether it has words written from right to left, whose letters do not
+    /// stand in the text's order. (Studio addition.)
+    pub fn goes_back(&self) -> bool {
+        self.bidi.is_some()
+    }
+
+    /// The byte a wrapped row begins at. (Studio addition.)
+    pub fn row_start(&self, row: usize) -> Option<usize> {
+        if let Some(bidi) = &self.bidi {
+            return bidi.row_start(row);
+        }
+        let Some(ix) = row.checked_sub(1) else { return Some(0) };
+        self.wrap_boundaries.get(ix).map(|b| self.unwrapped_layout.runs[b.run_ix].glyphs[b.glyph_ix].index)
+    }
+
+    /// The stretches of a wrapped row that a range of the text takes, from
+    /// the row's left, in a line that goes back (`goes_back`): more than one
+    /// where words of both ways stand in it. (Studio addition.)
+    pub fn row_spans(&self, row: usize, range: &Range<usize>) -> SmallVec<[Range<Pixels>; 2]> {
+        self.bidi.as_ref().map(|bidi| bidi.spans(row, range)).unwrap_or_default()
+    }
+
+    /// Where a caret at a byte of a wrapped row stands, from the row's left,
+    /// in a line that goes back: at the byte a row begins with,
+    /// `position_for_index` answers for the end of the row above. (Studio
+    /// addition.)
+    pub fn row_caret(&self, row: usize, index: usize) -> Option<Pixels> {
+        self.bidi.as_ref().map(|bidi| bidi.x(row, index))
+    }
+
+    /// How far from the left of a box `width` wide the wrapped row `row` is
+    /// drawn when its text is set to the middle or the right. (Studio
+    /// addition.)
+    pub fn row_shift(&self, row: usize, align: TextAlign, width: Pixels) -> Pixels {
+        let x_of = |boundary: &WrapBoundary| self.unwrapped_layout.runs[boundary.run_ix].glyphs[boundary.glyph_ix].position.x;
+        let spare = |row: usize| {
+            let from = row.checked_sub(1).and_then(|ix| self.wrap_boundaries.get(ix)).map_or(Pixels::ZERO, x_of);
+            let to = self.wrap_boundaries.get(row).map_or(self.unwrapped_layout.width, x_of);
+            width - (to - from)
+        };
+        match align {
+            TextAlign::Left => Pixels::ZERO,
+            TextAlign::Center => spare(row) / 2.,
+            TextAlign::Right => spare(row),
+        }
+    }
+
     /// Returns the pixel position for the given byte index.
     pub fn position_for_index(&self, index: usize, line_height: Pixels) -> Option<Point<Pixels>> {
+        if let Some(bidi) = &self.bidi {
+            let row = bidi.row_of(index)?;
+            return Some(point(bidi.x(row, index), line_height * row as f32));
+        }
         let mut line_start_ix = 0;
         let mut line_end_indices = self
             .wrap_boundaries
@@ -461,6 +522,10 @@ pub(crate) struct LineLayoutCache {
     previous_frame: Mutex<FrameCache>,
     current_frame: RwLock<FrameCache>,
     platform_text_system: Arc<dyn PlatformTextSystem>,
+    /// Advances when [`TextSystem::add_fonts`] successfully changes the font database.
+    font_generation: Arc<AtomicUsize>,
+    /// Records the generation represented by both frame caches.
+    cached_font_generation: AtomicUsize,
 }
 
 #[derive(Default)]
@@ -484,6 +549,7 @@ struct FrameCache {
 
 #[derive(Clone, Default)]
 pub(crate) struct LineLayoutIndex {
+    font_generation: usize,
     lines_index: usize,
     wrapped_lines_index: usize,
     lines_by_hash_index: usize,
@@ -491,17 +557,25 @@ pub(crate) struct LineLayoutIndex {
 }
 
 impl LineLayoutCache {
-    pub fn new(platform_text_system: Arc<dyn PlatformTextSystem>) -> Self {
+    pub fn new(
+        platform_text_system: Arc<dyn PlatformTextSystem>,
+        font_generation: Arc<AtomicUsize>,
+    ) -> Self {
+        let cached_font_generation = font_generation.load(Ordering::Acquire);
         Self {
             previous_frame: Mutex::default(),
             current_frame: RwLock::default(),
             platform_text_system,
+            font_generation,
+            cached_font_generation: AtomicUsize::new(cached_font_generation),
         }
     }
 
     pub fn layout_index(&self) -> LineLayoutIndex {
+        let font_generation = self.clear_if_font_generation_changed();
         let frame = self.current_frame.read();
         LineLayoutIndex {
+            font_generation,
             lines_index: frame.used_lines.len(),
             wrapped_lines_index: frame.used_wrapped_lines.len(),
             lines_by_hash_index: frame.used_lines_by_hash.len(),
@@ -510,8 +584,14 @@ impl LineLayoutCache {
     }
 
     pub fn reuse_layouts(&self, range: Range<LineLayoutIndex>) {
-        let mut previous_frame = &mut *self.previous_frame.lock();
+        let font_generation = self.clear_if_font_generation_changed();
+        if range.start.font_generation != font_generation
+            || range.end.font_generation != font_generation
+        {
+            return;
+        }
         let mut current_frame = &mut *self.current_frame.write();
+        let mut previous_frame = &mut *self.previous_frame.lock();
 
         for key in &previous_frame.used_lines[range.start.lines_index..range.end.lines_index] {
             if let Some((key, line)) = previous_frame.lines.remove_entry(key) {
@@ -549,6 +629,10 @@ impl LineLayoutCache {
     }
 
     pub fn truncate_layouts(&self, index: LineLayoutIndex) {
+        let font_generation = self.clear_if_font_generation_changed();
+        if index.font_generation != font_generation {
+            return;
+        }
         let mut current_frame = &mut *self.current_frame.write();
         current_frame.used_lines.truncate(index.lines_index);
         current_frame
@@ -563,8 +647,9 @@ impl LineLayoutCache {
     }
 
     pub fn finish_frame(&self) {
-        let mut prev_frame = self.previous_frame.lock();
+        let _font_generation = self.clear_if_font_generation_changed();
         let mut curr_frame = self.current_frame.write();
+        let mut prev_frame = self.previous_frame.lock();
         std::mem::swap(&mut *prev_frame, &mut *curr_frame);
         curr_frame.lines.clear();
         curr_frame.wrapped_lines.clear();
@@ -589,6 +674,7 @@ impl LineLayoutCache {
         Text: AsRef<str>,
         SharedString: From<Text>,
     {
+        let _font_generation = self.clear_if_font_generation_changed();
         let key = &CacheKeyRef {
             text: text.as_ref(),
             font_size,
@@ -619,10 +705,24 @@ impl LineLayoutCache {
             } else {
                 SmallVec::new()
             };
+            // (Studio addition.) Words written from right to left are
+            // wrapped in the text's order (`bidi.rs`).
+            let (unwrapped_layout, wrap_boundaries, bidi) = if !bidi::has_back(&text) {
+                (unwrapped_layout, wrap_boundaries, None)
+            } else if let Some(width) = wrap_width.filter(|_| !wrap_boundaries.is_empty()) {
+                match bidi::wrap(&text, &unwrapped_layout, width, max_lines, |range, back| self.shape_row(&text, range, back, font_size, runs)) {
+                    Some((layout, boundaries, bidi)) => (Arc::new(layout), boundaries, Some(Box::new(bidi))),
+                    None => (unwrapped_layout, wrap_boundaries, None),
+                }
+            } else {
+                let bidi = Bidi::whole(&text, &unwrapped_layout);
+                (unwrapped_layout, wrap_boundaries, Some(Box::new(bidi)))
+            };
             let layout = Arc::new(WrappedLineLayout {
                 unwrapped_layout,
                 wrap_boundaries,
                 wrap_width,
+                bidi,
             });
             let key = Arc::new(CacheKey {
                 text,
@@ -642,6 +742,35 @@ impl LineLayoutCache {
         }
     }
 
+    /// A stretch of a line shaped by itself, set the way the whole line goes:
+    /// a mark with no width before it says which, and is taken out again.
+    /// (Studio addition.)
+    fn shape_row(&self, text: &str, range: Range<usize>, back: bool, font_size: Pixels, runs: &[FontRun]) -> LineLayout {
+        let mark = if back { '\u{200F}' } else { '\u{200E}' };
+        let lead = mark.len_utf8();
+        let row = format!("{mark}{}", &text[range.clone()]);
+        let mut at = 0;
+        let mut own: SmallVec<[FontRun; 4]> = runs
+            .iter()
+            .filter_map(|run| {
+                let (from, to) = (at.max(range.start), (at + run.len).min(range.end));
+                at += run.len;
+                (from < to).then(|| FontRun { len: to - from, font_id: run.font_id })
+            })
+            .collect();
+        if let Some(first) = own.first_mut() {
+            first.len += lead;
+        }
+        let mut layout = self.platform_text_system.layout_line(&row, font_size, &own);
+        snap_to_cells(&mut layout, &row, &own, font_size, &*self.platform_text_system);
+        for run in &mut layout.runs {
+            run.glyphs.retain(|glyph| glyph.index >= lead);
+            run.glyphs.iter_mut().for_each(|glyph| glyph.index -= lead);
+        }
+        layout.len = range.len();
+        layout
+    }
+
     pub fn layout_line<Text>(
         &self,
         text: Text,
@@ -653,6 +782,7 @@ impl LineLayoutCache {
         Text: AsRef<str>,
         SharedString: From<Text>,
     {
+        let _font_generation = self.clear_if_font_generation_changed();
         let key = &CacheKeyRef {
             text: text.as_ref(),
             font_size,
@@ -713,6 +843,7 @@ impl LineLayoutCache {
         runs: &[FontRun],
         force_width: Option<Pixels>,
     ) -> Option<Arc<LineLayout>> {
+        let _font_generation = self.clear_if_font_generation_changed();
         let key_ref = HashedCacheKeyRef {
             text_hash,
             text_len,
@@ -770,6 +901,7 @@ impl LineLayoutCache {
         force_width: Option<Pixels>,
         materialize_text: impl FnOnce() -> SharedString,
     ) -> Arc<LineLayout> {
+        let _font_generation = self.clear_if_font_generation_changed();
         let key_ref = HashedCacheKeyRef {
             text_hash,
             text_len,
@@ -847,6 +979,24 @@ impl LineLayoutCache {
         current_frame.used_lines_by_hash.push(key);
         layout
     }
+
+    fn clear_if_font_generation_changed(&self) -> usize {
+        let font_generation = self.font_generation.load(Ordering::Acquire);
+        if self.cached_font_generation.load(Ordering::Acquire) == font_generation {
+            return font_generation;
+        }
+
+        let mut current_frame = self.current_frame.write();
+        if self.cached_font_generation.load(Ordering::Acquire) == font_generation {
+            return font_generation;
+        }
+
+        *current_frame = FrameCache::default();
+        *self.previous_frame.lock() = FrameCache::default();
+        self.cached_font_generation
+            .store(font_generation, Ordering::Release);
+        font_generation
+    }
 }
 
 // Combining marks (e.g. Thai vowel signs, Arabic diacritics) are shaped by
@@ -861,8 +1011,8 @@ impl LineLayoutCache {
 /// that face's own advance, a little wider than two cells, so a box
 /// drawn in a block of code with one in it came out with its right edge
 /// out of line. Text in a face that is not monospace is left as shaped.
-/// (Emaki addition.)
-fn snap_to_cells(layout: &mut LineLayout, text: &str, runs: &[FontRun], font_size: Pixels, platform: &dyn PlatformTextSystem) {
+/// (Studio addition.)
+pub(crate) fn snap_to_cells(layout: &mut LineLayout, text: &str, runs: &[FontRun], font_size: Pixels, platform: &dyn PlatformTextSystem) {
     use unicode_width::UnicodeWidthChar as _;
     if runs.is_empty() || layout.runs.is_empty() {
         return;

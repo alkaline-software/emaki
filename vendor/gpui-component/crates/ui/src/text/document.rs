@@ -1,6 +1,6 @@
 use gpui::{
-    App, InteractiveElement as _, IntoElement, ListState, ParentElement as _, SharedString,
-    Styled as _, Window, div,
+    InteractiveElement as _, IntoElement, ListState, ParentElement as _, SharedString,
+    Styled as _, div,
 };
 
 use std::ops::RangeInclusive;
@@ -177,32 +177,9 @@ impl ParsedDocument {
 
     pub(super) fn render_root(
         &self,
-        list_state: Option<ListState>,
+        list_state: ListState,
         node_cx: &NodeContext,
-        window: &mut Window,
-        cx: &mut App,
     ) -> impl IntoElement {
-        let Some(list_state) = list_state else {
-            let blocks_len = self.blocks.len();
-            // A run that reaches the last block has no gap under it.
-            let run_last = node_cx.edit.as_ref().is_some_and(|slot| self.blocks.last().is_some_and(|b| slot.run_part(b.span()).is_some()));
-            return div()
-                .id("document")
-                .children(self.blocks.iter().enumerate().map(move |(ix, node)| {
-                    let is_last = ix + 1 == blocks_len || (run_last && node_cx.edit.as_ref().is_some_and(|slot| slot.run_part(node.span()) == Some(true)));
-                    node.render_top(
-                        NodeRenderOptions {
-                            ix,
-                            is_last,
-                            ..Default::default()
-                        },
-                        node_cx,
-                        window,
-                        cx,
-                    )
-                }));
-        };
-
         let options = NodeRenderOptions {
             is_last: true,
             ..Default::default()

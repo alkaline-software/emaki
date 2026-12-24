@@ -489,7 +489,7 @@ impl Element for Img {
                     }
                     // The picture is asked for again to paint, and may not
                     // be the one laid out: a frame it does not have aborted
-                    // the app in `paint_image`. (Emaki addition.)
+                    // the app in `paint_image`. (Studio addition.)
                     let frame_index = layout_state.frame_index.min(data.frame_count() - 1);
                     let new_bounds = self
                         .style

@@ -44,8 +44,8 @@ Each is here because breaking it lost data or brought back a fixed bug. Why, and
 - Every word the window shows goes through `i18n::t` and is in `locales/words.json` in every language. (`docs/window.md`, Languages)
 - No panic may leave a task, a callback or a draw. (`docs/conversation.md`, `docs/platform.md`)
 - A field's keys are the toolkit's, never a field's own. (`docs/window.md`)
-- The composer is Onyx's live-preview editor, with keys of its own. (`docs/composer.md`)
-- One copy of gpui; changes to the toolkit go in `vendor/gpui-component/`. (`docs/platform.md`)
+- The composer is `file_view::live`'s editor, with keys of its own. (`docs/composer.md`)
+- One copy of gpui; changes to the toolkit go in `vendor/gpui-component/`, and back to the standards. (`docs/platform.md`)
 - A picture is drawn through the cache of the place that shows it. (`docs/optimize.md`)
 - A child process starts with `emaki_core::process::command`. (`docs/platform.md`)
 - Everything Unix-only is gated with a stated fallback. (`docs/platform.md`)
@@ -53,6 +53,8 @@ Each is here because breaking it lost data or brought back a fixed bug. Why, and
 - What waits on the person is a line of the tray; all else is a toggle under the composer. (`docs/live-turn.md`)
 - A message shown as sent has left the agent's prompt. (`docs/channels.md`)
 - A button is `choice_pill`. (`docs/look.md`)
+- What the pointer lights fades, and a motion turned round goes on from where it is: never gpui's `hover` style, never a clock of its own. (`docs/window.md`, Motion)
+- A shared crate is the standards' byte for byte: a change to one goes back there. (`docs/platform.md`)
 - A shortcut is named as the Mac has it, drawn through `key_text`, and one a person may change is a `Command` in `shortcuts.rs`. (`docs/window.md`, Shortcuts)
 - The explainer's and the outline's model calls are the person's: cached, asked only as needed, never from a test. (`docs/core.md`, `docs/panels.md`)
 
@@ -63,15 +65,16 @@ Open the doc for a file before changing that file. This is not optional for a sm
 | You are about to touch | Read first |
 |---|---|
 | `emaki-app/src/transcript.rs`; the conversation's list, find, or reload in `workbench.rs`; `emaki-core/src/find.rs` | `docs/conversation.md` |
-| The composer, its attachments, the slash and "@" list, drafts, spelling and capitals, the notice and limits row in `workbench.rs`; `live/`; `a11y.rs`; `pictures.rs`; `emaki-core/src/files.rs`, `check.rs`, `limits.rs`, `statusline.rs`; `scripts/statusline.sh` | `docs/composer.md`; the slash list's keys are in `docs/channels.md` |
+| The composer, its attachments, the slash and "@" list, drafts, spelling and capitals, the notice and limits row in `workbench.rs`; `a11y.rs`; `pictures.rs`; `emaki-core/src/files.rs`, `limits.rs`, `statusline.rs`; `scripts/statusline.sh` | `docs/composer.md`; the slash list's keys are in `docs/channels.md` |
 | The pills, pickers, mode/model/effort notices; `emaki-core/src/options.rs`; `mode_*`, `effort_*`, `model_*`, `options_from` in `driver.rs` | `docs/modes.md` |
 | The tray and the toggles (`workbench/tray.rs`), the working row, Stop, `restore_prompt`, question, dialog, permission and background-command cards; the screen readers in `driver.rs` (`*_on_screen`) | `docs/live-turn.md` |
 | `emaki-core/src/cli.rs`, `driver.rs`, `codex.rs`, `antigravity.rs`, `pi.rs`, `pty.rs`, `shell_marks.rs`, `shell_said.rs`, `peer.rs`, `terminal.rs`; `emaki-app/src/hub.rs`, `sys.rs`; `reply_via_for`, `via_terminal`, the terminal card and button in `workbench.rs` | `docs/channels.md` |
 | `emaki-app/src/term_panel.rs`, `term_ime.rs` | `docs/channels.md` (The terminal panel) |
-| `emaki-app/src/panels.rs`, `panels/doc_edit.rs`, `branches.rs`, `pull_all.rs`, `spelling.rs`, `sublime.rs`, `file_icons.rs`, `html_web.rs`, `html_shot.rs`, `word.rs`, `fetch.rs`; `emaki-core/src/outline.rs`, `doc_edit.rs`, `git.rs`, `fsops.rs`, `indent.rs`, `format.rs`, `office.rs`, `quarto.rs`, `math.rs`, `latex.rs`, `typst_doc.rs`, `parquet_file.rs`, `web.rs`; a table's cells in `files.rs`; the vendored `text/format/quarto.rs` and `text/math.rs` | `docs/panels.md` |
-| The sidebar, sessions page, tabs, menus, rename, `route_scroll`, the top strip in `workbench.rs`; `workbench/picker.rs`; `main.rs`; `ui_state.rs`; `format.rs`; `i18n.rs`, `locales/words.json`, any word the window shows | `docs/window.md` |
+| `emaki-app/src/panels.rs`, `panels/file.rs`, `branches.rs`, `pull_all.rs`; `emaki-core/src/outline.rs`, `git.rs`, `fsops.rs` | `docs/panels.md` |
+| `crates/file-view`, `file-core`, `file-browser`, `icons`, `cursors`, or `vendor/`: the studio's, the same in every product | that crate's `docs/`, then `docs/platform.md` (What is the studio's): a change goes back to `../standards` |
+| The sidebar, sessions page, tabs, menus, rename, `route_scroll`, the top strip in `workbench.rs`; `browser.rs`; `main.rs`; `ui_state.rs`; `format.rs`; `i18n.rs`, `locales/words.json`, any word the window shows | `docs/window.md` |
 | Anything a person sees, new or changed: a control, a color, a layout; `workbench/settings.rs`; `look::ACCENTS`; `scripts/icon/`; the README's picture, `scripts/readme/` | `docs/design.md`, then the doc of the part it is in (the settings window: `docs/window.md`) |
-| `look.rs`, `fonts.rs`, `assets.rs`, `assets/`, `themes/`, the avatar; `scripts/home-scroll.py` | `docs/look.md` |
+| `look.rs`, `fonts.rs`, `emaki-core/src/faces.rs`, `you.rs`, `assets.rs`, `assets/`, `themes/`, the avatar; `scripts/home-scroll.py` | `docs/look.md` |
 | `emaki-app/src/beside.rs`, `beside/`, `sys::beside`, `vendor/gpui/crates/gpui_apple`, `beside::on()` anywhere, a new way between projects: the panel in another app's window, its protocol | `docs/beside.md` |
 | `emaki-core/src/agents.rs`, `harness.rs`, `workshop.rs`, `guides/`; `emaki-app/src/agents_page.rs`, `harness_page.rs`, `lane.rs`; the Agents entry in the sidebar | `docs/agents.md` |
 | Building or changing a Pi agent of the person's ("build a Pi agent in Emaki that …") | `crates/emaki-core/guides/pi-agent.md`, and follow it |

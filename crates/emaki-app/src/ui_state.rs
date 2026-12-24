@@ -45,8 +45,9 @@ pub struct UiState {
     /// head, and how tall it was dragged to.
     pub file_structure_open: Option<bool>,
     pub file_structure_h: Option<f32>,
-    /// What stands beside a PDF's pages: `pages`, `contents` or nothing.
-    pub pdf_side: Option<String>,
+    /// How the file's panes were left: the panel beside a text, the rows of
+    /// tools, a Word document's rulers, a deck's notes.
+    pub file_tools: file_view::Kept,
     /// The agent a new session is begun with, and what a new Codex
     /// session starts in: its mode, model and effort.
     pub new_agent: Option<String>,
@@ -138,7 +139,7 @@ fn file() -> std::path::PathBuf {
 
 impl UiState {
     pub fn load() -> Self {
-        paths::read_json(&file()).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+        paths::read_as(&file())
     }
 
     pub fn save(&self) {

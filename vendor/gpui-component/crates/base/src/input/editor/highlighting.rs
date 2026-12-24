@@ -48,6 +48,15 @@ pub trait InputHighlighter {
 
     fn fold_ranges(&self, text: &Rope) -> Vec<FoldRange>;
 
+    /// The syntax tree of the text as it is now, where the highlighter
+    /// has one: none while a parse of the latest edit is still to come.
+    /// Handed on as it is (a `tree_sitter::Tree` for the tree-sitter
+    /// highlighter), for an application that reads the tree. (Studio
+    /// addition.)
+    fn tree_now(&self) -> Option<Box<dyn std::any::Any>> {
+        None
+    }
+
     fn fold_ranges_for_edit(&self, range: Range<usize>, text: &Rope) -> Vec<FoldRange> {
         let _ = range;
         self.fold_ranges(text)

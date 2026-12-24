@@ -13,7 +13,7 @@ pub trait ElementExt: ParentElement + Sized {
     }
 
     /// Marks this element subtree as a region of the window's selection:
-    /// a drag begun in it selects in it alone. (Emaki addition.)
+    /// a drag begun in it selects in it alone. (Studio addition.)
     fn text_selection_region(self, region: u64) -> impl IntoElement
     where
         Self: IntoElement,

@@ -5,34 +5,35 @@ use std::{
 
 use gpui::{
     AbsoluteLength, AnyElement, App, AvailableSpace, Bounds, DefiniteLength, Element, ElementId,
-    GlobalElementId, HighlightStyle, InspectorElementId, InteractiveElement as _, IntoElement,
-    LayoutId, LineFragment as WrapLineFragment, ObjectFit, Pixels, ShapedLine, SharedString,
+    GlobalElementId, HighlightStyle, Hsla, InspectorElementId, InteractiveElement as _, IntoElement,
+    LayoutId, LineFragment as WrapLineFragment, ObjectFit, ParentElement as _, Pixels, ShapedLine, SharedString,
     SharedUri, Size, StatefulInteractiveElement as _, Styled, StyledImage as _, TextRun, TextStyle,
-    WhiteSpace, Window, img, point, prelude::FluentBuilder as _, px, relative, size,
+    WhiteSpace, Window, div, img, point, prelude::FluentBuilder as _, relative, size,
 };
 
 use crate::{
+    ActiveTheme as _,
     text::text_view::{LinkClickHandlerFn, handle_link_click},
     tooltip::Tooltip,
 };
 
 use super::{
     inline::{Inline, InlineState},
-    node::LinkMark,
+    node::{LinkMark, picture_words},
     utils::image_source,
 };
 
 const IMAGE_LEN: usize = 1;
 
 /// Formulas in a run of text: each one's room, picture and whether it
-/// stands alone (`text/math.rs`). (Emaki addition.)
+/// stands alone (`text/math.rs`). (Studio addition.)
 pub(super) type MathRooms = Vec<(Range<usize>, super::math::MathPicture, bool)>;
 
 pub(super) struct InlineFlow {
     id: ElementId,
     items: Vec<InlineFlowItem>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
-    /// The face formulas' rooms are set in. (Emaki addition.)
+    /// The face formulas' rooms are set in. (Studio addition.)
     math_family: Option<SharedString>,
 }
 
@@ -48,6 +49,9 @@ pub(super) enum InlineFlowItem {
         url: SharedUri,
         link: Option<LinkMark>,
         title: String,
+        /// What stands in its place where it cannot be drawn. (Studio
+        /// addition.)
+        words: SharedString,
         width: Option<DefiniteLength>,
         height: Option<DefiniteLength>,
     },
@@ -92,6 +96,7 @@ enum MeasureItem {
     },
     Image {
         url: SharedUri,
+        words: SharedString,
         width: Option<DefiniteLength>,
         height: Option<DefiniteLength>,
     },
@@ -128,7 +133,7 @@ impl InlineFlow {
         }
     }
 
-    /// The face formulas' rooms are set in. (Emaki addition.)
+    /// The face formulas' rooms are set in. (Studio addition.)
     pub(super) fn with_math_family(mut self, family: Option<SharedString>) -> Self {
         self.math_family = family;
         self
@@ -139,6 +144,8 @@ impl InlineFlow {
         url: &SharedUri,
         link: &Option<LinkMark>,
         title: &str,
+        words: SharedString,
+        ink: Hsla,
         size: Size<Pixels>,
         link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     ) -> AnyElement {
@@ -146,6 +153,7 @@ impl InlineFlow {
             .id(ix)
             .object_fit(ObjectFit::Contain)
             .max_w(relative(1.))
+            .with_fallback(picture_words(words, ink))
             .w(size.width)
             .h(size.height)
             .when_some(link.clone(), |this, link| {
@@ -213,24 +221,15 @@ impl Element for InlineFlow {
         // when the window lays the whole tree out, where the style on the
         // stack is the root's. Measured in that font and painted in the
         // paragraph's, a wider face wrapped every line's last words onto
-        // a line of their own, over the next. (Emaki addition.)
+        // a line of their own, over the next. (Studio addition.)
         let text_style = window.text_style();
         let line_height = window.line_height();
         let rem_size = window.rem_size();
-        let image_sizes = measure_items
+        let natural_sizes = measure_items
             .iter()
             .enumerate()
             .map(|(ix, item)| match item {
-                MeasureItem::Image { url, width, height } => Some(measure_image_size(
-                    ix,
-                    url,
-                    *width,
-                    *height,
-                    line_height,
-                    rem_size,
-                    window,
-                    cx,
-                )),
+                MeasureItem::Image { url, words, .. } => intrinsic_image_size(ix, url, words, window, cx),
                 MeasureItem::Text { .. } => None,
             })
             .collect::<Vec<_>>();
@@ -248,6 +247,16 @@ impl Element for InlineFlow {
                 } else {
                     None
                 };
+                // A picture's own size, or what its width and height ask,
+                // and never past the words' room. (Studio change.)
+                let image_sizes = measure_items
+                    .iter()
+                    .zip(&natural_sizes)
+                    .map(|(item, natural)| match item {
+                        MeasureItem::Image { width, height, .. } => Some(image_size(*width, *height, *natural, line_height, rem_size, wrap_width)),
+                        MeasureItem::Text { .. } => None,
+                    })
+                    .collect::<Vec<_>>();
                 let layout = layout_flow(
                     &measure_items,
                     &image_sizes,
@@ -335,7 +344,7 @@ impl Element for InlineFlow {
                     size: fragment_size,
                 } => {
                     let InlineFlowItem::Image {
-                        url, link, title, ..
+                        url, link, title, words, ..
                     } = &self.items[item_ix]
                     else {
                         continue;
@@ -345,6 +354,8 @@ impl Element for InlineFlow {
                         url,
                         link,
                         title.as_str(),
+                        words.clone(),
+                        cx.theme().muted_foreground,
                         fragment_size,
                         self.link_click_handler.clone(),
                     );
@@ -397,9 +408,10 @@ impl From<&InlineFlowItem> for MeasureItem {
                 math: math.clone(),
             },
             InlineFlowItem::Image {
-                url, width, height, ..
+                url, words, width, height, ..
             } => MeasureItem::Image {
                 url: url.clone(),
+                words: words.clone(),
                 width: *width,
                 height: *height,
             },
@@ -639,99 +651,46 @@ fn line_ranges(
     ranges
 }
 
-#[allow(clippy::too_many_arguments)]
-fn measure_image_size(
-    ix: usize,
-    url: &SharedUri,
-    width: Option<DefiniteLength>,
-    height: Option<DefiniteLength>,
-    line_height: Pixels,
-    rem_size: Pixels,
-    window: &mut Window,
-    cx: &mut App,
-) -> Size<Pixels> {
-    let intrinsic_size = if width.is_some() && height.is_some() {
-        None
-    } else {
-        intrinsic_image_size(ix, url, width, height, window, cx)
-    };
-    image_size(width, height, intrinsic_size, line_height, rem_size)
-}
-
-fn intrinsic_image_size(
-    ix: usize,
-    url: &SharedUri,
-    width: Option<DefiniteLength>,
-    height: Option<DefiniteLength>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Option<Size<Pixels>> {
-    let mut element = img(image_source(url))
-        .id(ix)
-        .object_fit(ObjectFit::Contain)
-        .max_w(relative(1.))
-        .when_some(width, |this, width| this.w(width))
-        .when_some(height, |this, height| this.h(height))
+/// A picture as large as it is, or the words in the place of one that cannot
+/// be drawn. None until it is read.
+fn intrinsic_image_size(ix: usize, url: &SharedUri, words: &SharedString, window: &mut Window, cx: &mut App) -> Option<Size<Pixels>> {
+    let mut element = div()
+        .whitespace_nowrap()
+        .child(img(image_source(url)).id(ix).object_fit(ObjectFit::Contain).with_fallback(picture_words(words.clone(), cx.theme().muted_foreground)))
         .into_any_element();
-    let measured_size = element.layout_as_root(AvailableSpace::min_size(), window, cx);
-
-    if measured_size.width <= Pixels::ZERO || measured_size.height <= Pixels::ZERO {
-        None
-    } else {
-        Some(measured_size)
-    }
+    let measured = element.layout_as_root(AvailableSpace::min_size(), window, cx);
+    (measured.width > Pixels::ZERO && measured.height > Pixels::ZERO).then_some(measured)
 }
 
+/// How large a picture among words is drawn: by the width and the height it
+/// is given, a share of either being of the words' room, else as large as it
+/// is; never wider than that room, its shape kept. Upstream drew one with no
+/// size given three quarters of a line high, whatever it was: right for a
+/// badge, and two photographs side by side were two icons. (Studio change.)
 fn image_size(
     width: Option<DefiniteLength>,
     height: Option<DefiniteLength>,
-    intrinsic_size: Option<Size<Pixels>>,
+    natural: Option<Size<Pixels>>,
     line_height: Pixels,
     rem_size: Pixels,
+    room: Option<Pixels>,
 ) -> Size<Pixels> {
-    let base_size = AbsoluteLength::Pixels(line_height);
-    match (width, height) {
-        (Some(width), Some(height)) => size(
-            width.to_pixels(base_size, rem_size),
-            height.to_pixels(base_size, rem_size),
-        ),
-        (Some(width), None) => {
-            let width = width.to_pixels(base_size, rem_size);
-            let height = intrinsic_size
-                .and_then(|intrinsic_size| {
-                    (intrinsic_size.width > Pixels::ZERO && intrinsic_size.height > Pixels::ZERO)
-                        .then(|| width * (intrinsic_size.height / intrinsic_size.width))
-                })
-                .unwrap_or(line_height);
-            size(width, height)
-        }
-        (None, Some(height)) => {
-            let height = height.to_pixels(base_size, rem_size);
-            let width = intrinsic_size
-                .and_then(|intrinsic_size| {
-                    (intrinsic_size.width > Pixels::ZERO && intrinsic_size.height > Pixels::ZERO)
-                        .then(|| height * (intrinsic_size.width / intrinsic_size.height))
-                })
-                .unwrap_or(height);
-            size(width, height)
-        }
-        (None, None) => inline_image_size_for_line(intrinsic_size, line_height),
+    let base = AbsoluteLength::Pixels(room.unwrap_or(line_height));
+    let (width, height) = (width.map(|w| w.to_pixels(base, rem_size)), height.map(|h| h.to_pixels(base, rem_size)));
+    let least = line_height * 0.75;
+    // Height over width, a square until it is read.
+    let tall = natural.map_or(1., |n| n.height / n.width);
+    let asked = match (width, height, natural) {
+        (Some(width), Some(height), _) => size(width, height),
+        (Some(width), None, _) => size(width, width * tall),
+        (None, Some(height), _) => size(height / tall, height),
+        (None, None, Some(natural)) => natural,
+        (None, None, None) => size(least, least),
+    };
+    match room.filter(|room| *room > Pixels::ZERO && asked.width > *room) {
+        Some(room) => size(room, asked.height * (room / asked.width)),
+        None => asked,
     }
-}
-
-fn inline_image_size_for_line(
-    intrinsic_size: Option<Size<Pixels>>,
-    line_height: Pixels,
-) -> Size<Pixels> {
-    let height = line_height * 0.75;
-    let aspect_ratio = intrinsic_size
-        .and_then(|intrinsic_size| {
-            (intrinsic_size.width > Pixels::ZERO && intrinsic_size.height > Pixels::ZERO)
-                .then(|| intrinsic_size.width / intrinsic_size.height)
-        })
-        .unwrap_or(1.);
-
-    size((height * aspect_ratio).max(px(1.)), height.max(px(1.)))
 }
 
 fn runs_for_highlights(
@@ -749,7 +708,7 @@ fn runs_for_highlights(
         }
         let mut style = default_style.clone();
         // A formula's room is measured in the face it is set in, as the
-        // text element sets it. (Emaki addition.)
+        // text element sets it. (Studio addition.)
         if let Some((family, rooms)) = math {
             if rooms.iter().any(|(r, _, _)| r.start <= range.start && range.end <= r.end) {
                 style.font_family = family.clone();
@@ -795,21 +754,19 @@ fn slice_ranges<T, U>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::px;
 
+    /// A picture among words is as large as it is and no wider than their
+    /// room; a badge is a badge, a photograph a photograph.
     #[test]
-    fn inline_image_without_explicit_size_scales_intrinsic_ratio_to_line_height() {
-        let line_height = px(20.);
-        let intrinsic_size = size(px(160.), px(40.));
-
-        let measured = inline_image_size_for_line(Some(intrinsic_size), line_height);
-
-        assert_eq!(measured, size(px(60.), px(15.)));
-    }
-
-    #[test]
-    fn inline_image_without_intrinsic_size_uses_compact_square_fallback() {
-        let measured = inline_image_size_for_line(None, px(20.));
-
-        assert_eq!(measured, size(px(15.), px(15.)));
+    fn a_picture_among_words_has_its_own_size() {
+        let at = |w: Option<DefiniteLength>, h: Option<DefiniteLength>, natural: Option<(f32, f32)>| image_size(w, h, natural.map(|(w, h)| size(px(w), px(h))), px(20.), px(16.), Some(px(400.)));
+        assert_eq!(at(None, None, Some((90., 20.))), size(px(90.), px(20.)));
+        assert_eq!(at(None, None, Some((300., 200.))), size(px(300.), px(200.)));
+        assert_eq!(at(None, None, Some((800., 600.))), size(px(400.), px(300.)));
+        assert_eq!(at(None, None, None), size(px(15.), px(15.)));
+        assert_eq!(at(Some(px(100.).into()), None, Some((800., 600.))), size(px(100.), px(75.)));
+        // Half is half of the words' room.
+        assert_eq!(at(Some(relative(0.5)), None, Some((800., 600.))), size(px(200.), px(150.)));
     }
 }

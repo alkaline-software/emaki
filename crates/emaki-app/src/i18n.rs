@@ -84,6 +84,12 @@ fn system_lang() -> &'static str {
     }
 }
 
+/// Whether the person reads Chinese, by the window's language or any of the
+/// system's preferred ones.
+pub fn reads_chinese() -> bool {
+    lang().starts_with("zh") || crate::sys::system_languages().iter().any(|tag| tag.starts_with("zh"))
+}
+
 /// What the language is set to: `system`, or a code of `CHOICES`. On a
 /// Mac the app's own `AppleLanguages` says, which System Settings may
 /// have changed since; elsewhere the settings do.
@@ -124,7 +130,7 @@ fn words_for(lang: &str) -> HashMap<&'static str, &'static str> {
 /// A phrase in the language in use: a literal in the code, or a phrase
 /// the core hands the window (each such list is named in the test).
 pub fn t(en: &str) -> &str {
-    WORDS.read().ok().and_then(|w| w.as_ref().and_then(|(_, words)| words.get(en).copied())).unwrap_or(en)
+    WORDS.read().ok().and_then(|w| w.as_ref().and_then(|(_, words)| words.get(en).copied())).unwrap_or_else(|| file_view::i18n::t(en))
 }
 
 /// A phrase with its blanks filled: `{name}` in it, in either language,
@@ -181,12 +187,12 @@ pub fn weave(sentence: &str, mut things: Vec<(&str, gpui::AnyElement)>, row: Div
 mod tests {
     use super::*;
 
-    /// Every language's flag is a picture the app carries: a flag not in
-    /// `assets::OWN` draws as nothing.
+    /// Every language's flag is a picture the app carries: one that is
+    /// not draws as nothing.
     #[test]
     fn every_flag_is_carried() {
         for (code, flag, _) in CHOICES {
-            assert!(crate::assets::OWN.iter().any(|(path, _)| path == flag), "{code}'s flag {flag} is not in assets::OWN");
+            assert!(icons::load(flag).is_some(), "{code}'s flag {flag} is not among the icons");
         }
     }
 
@@ -296,10 +302,9 @@ mod tests {
             include_str!("workbench.rs"),
             include_str!("workbench/settings.rs"),
             include_str!("workbench/tray.rs"),
-            include_str!("workbench/picker.rs"),
-            include_str!("workbench/picker/views.rs"),
+            include_str!("browser.rs"),
             include_str!("panels.rs"),
-            include_str!("panels/doc_edit.rs"),
+            include_str!("panels/file.rs"),
             include_str!("transcript.rs"),
             include_str!("agents_page.rs"),
             include_str!("harness_page.rs"),
@@ -307,16 +312,11 @@ mod tests {
             include_str!("branches.rs"),
             include_str!("pull_all.rs"),
             include_str!("term_panel.rs"),
-            include_str!("word.rs"),
             include_str!("pictures.rs"),
-            include_str!("spelling.rs"),
-            include_str!("html_web.rs"),
-            include_str!("html_shot.rs"),
             include_str!("format.rs"),
             include_str!("fonts.rs"),
             include_str!("look.rs"),
             include_str!("sys.rs"),
-            include_str!("file_icons.rs"),
             include_str!("hub.rs"),
             include_str!("shortcuts.rs"),
         ];
@@ -325,8 +325,12 @@ mod tests {
             asked_in(src, &mut asked);
         }
         asked.extend(core_phrases());
-        let missing: Vec<&String> = asked.iter().filter(|p| !p.is_empty() && !table.contains_key(p.as_str())).collect();
+        let missing: Vec<&String> = asked.iter().filter(|p| !p.is_empty() && !table.contains_key(p.as_str()) && !file_view::i18n::has(p)).collect();
         assert!(missing.is_empty(), "not in locales/words.json: {missing:#?}");
+        // One in both is this one's only where it says something else here.
+        let theirs: HashMap<&str, HashMap<&str, &str>> = serde_json::from_str(include_str!("../../file-view/locales/words.json")).unwrap();
+        let twice: Vec<&&str> = table.iter().filter(|(k, all)| theirs.get(*k) == Some(*all)).map(|(k, _)| k).collect();
+        assert!(twice.is_empty(), "the panes' table has them: {twice:#?}");
         let unused: Vec<&&str> = table.keys().filter(|k| !asked.iter().any(|a| a == *k)).collect();
         assert!(unused.is_empty(), "in locales/words.json but never asked for: {unused:#?}");
     }

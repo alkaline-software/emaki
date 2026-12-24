@@ -1,4 +1,4 @@
-//! Emaki: a highlighter for comma- and tab-separated text, which has no
+//! Studio: a highlighter for comma- and tab-separated text, which has no
 //! grammar worth parsing: each column in a colour of its own, as the
 //! Rainbow CSV extension does it, so a value can be followed down a file
 //! whose lines are wrapped. Listed in UPSTREAM.md.

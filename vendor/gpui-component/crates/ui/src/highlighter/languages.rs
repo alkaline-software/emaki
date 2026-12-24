@@ -422,7 +422,7 @@ impl Language {
             #[cfg(feature = "tree-sitter-c")]
             Self::C => (
                 tree_sitter_c::LANGUAGE,
-                // (Emaki addition.) C's own, its catch-all for names last.
+                // (Studio addition.) C's own, its catch-all for names last.
                 include_str!("languages/c/highlights.scm"),
                 "",
                 "",
@@ -430,7 +430,7 @@ impl Language {
             #[cfg(feature = "tree-sitter-cpp")]
             Self::Cpp => (
                 tree_sitter_cpp::LANGUAGE,
-                // (Emaki addition.) C++'s own extends C's, which it was
+                // (Studio addition.) C++'s own extends C's, which it was
                 // missing: no types, comments or strings were colored.
                 include_str!("languages/cpp/highlights.scm"),
                 "",
@@ -500,7 +500,7 @@ impl Language {
                 "",
             ),
             #[cfg(feature = "tree-sitter-swift")]
-            // (Emaki addition.) Swift, C#, GraphQL, Protobuf and CMake had
+            // (Studio addition.) Swift, C#, GraphQL, Protobuf and CMake had
             // no highlights at all.
             Self::Swift => (
                 tree_sitter_swift::LANGUAGE,

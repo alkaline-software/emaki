@@ -77,7 +77,7 @@ fn push_merged(
 /// Whether an emphasis `node` opens or closes with `marks` stars standing
 /// between two digits: `16*0.9 … 15*0.9` is two products, not words in
 /// italics. A letter on both sides still makes emphasis, as Chinese words
-/// around bold ones have no spaces between them. (Emaki addition.)
+/// around bold ones have no spaces between them. (Studio addition.)
 fn times_signs(node: &mdast::Node, marks: usize, cx: &NodeContext) -> bool {
     let (Some(source), Some(pos)) = (cx.source.as_deref(), node.position()) else {
         return false;
@@ -94,7 +94,7 @@ fn times_signs(node: &mdast::Node, marks: usize, cx: &NodeContext) -> bool {
 }
 
 /// An emphasis read as its words with its marks around them, as written.
-/// (Emaki addition.)
+/// (Studio addition.)
 fn as_written(paragraph: &mut Paragraph, children: &[mdast::Node], marks: &str, cx: &mut NodeContext) -> String {
     paragraph.push_str(marks);
     let inner = merge_children_with_mark(paragraph, children, TextMark::default(), cx);
@@ -182,17 +182,35 @@ pub(super) fn append_inline_html_blocks(paragraph: &mut Paragraph, blocks: Vec<B
     Some(text)
 }
 
+/// Math in the line, as the face sets it, or as Unicode and in italics;
+/// what Pandoc would not read as math is the words it was, dollars and all.
+/// `next` is what stands after it. (Studio addition.)
+fn push_math(paragraph: &mut Paragraph, val: &mdast::InlineMath, next: Option<&mdast::Node>, cx: &NodeContext) -> String {
+    if super::quarto::is_math(&val.value) && !super::quarto::is_money(&val.value, next) {
+        let node = super::quarto::inline_math(&val.value, cx);
+        let text = node.text.to_string();
+        paragraph.push(node);
+        return text;
+    }
+    let words = format!("${}$", val.value);
+    paragraph.push(InlineNode::new(&words).marks(vec![(0..words.len(), TextMark::default())]));
+    words
+}
+
 /// The inline nodes of one run (a paragraph's, a heading's, a mark's)
 /// into `paragraph`, with Quarto's syntax read when it is on: a text
 /// run after a picture, a link or inline code that opens with `{` is an
 /// attribute set, applied and taken out (`quarto::apply_inline_attrs`),
 /// and the words of a run are read for spans and shortcodes
-/// (`quarto::push_text`). (Emaki addition.)
+/// (`quarto::push_text`). (Studio addition.)
 fn parse_inlines(paragraph: &mut Paragraph, children: &[mdast::Node], cx: &mut NodeContext) -> String {
     if !cx.markdown_extensions.is_quarto() {
         let mut text = String::new();
-        for child in children {
-            text.push_str(&parse_paragraph(paragraph, child, cx));
+        for (ix, child) in children.iter().enumerate() {
+            match child {
+                Node::InlineMath(val) if cx.markdown_extensions.reads_math() => text.push_str(&push_math(paragraph, val, children.get(ix + 1), cx)),
+                _ => text.push_str(&parse_paragraph(paragraph, child, cx)),
+            }
         }
         return text;
     }
@@ -202,18 +220,7 @@ fn parse_inlines(paragraph: &mut Paragraph, children: &[mdast::Node], cx: &mut N
     while ix < children.len() {
         let child = &children[ix];
         match child {
-            // Math, as Unicode and in italics; what Pandoc would not
-            // read as math is the words it was, dollars and all.
-            Node::InlineMath(val) if super::quarto::is_math(&val.value) && !super::quarto::is_money(&val.value, children.get(ix + 1)) => {
-                let node = super::quarto::inline_math(&val.value, cx);
-                text.push_str(&node.text);
-                paragraph.push(node);
-            }
-            Node::InlineMath(val) => {
-                let words = format!("${}$", val.value);
-                paragraph.push(InlineNode::new(&words).marks(vec![(0..words.len(), TextMark::default())]));
-                text.push_str(&words);
-            }
+            Node::InlineMath(val) => text.push_str(&push_math(paragraph, val, children.get(ix + 1), cx)),
             Node::Text(val) => {
                 let mut value = val.value.as_str();
                 if let Some(prev) = before.filter(|p| matches!(p, Node::Image(_) | Node::Link(_) | Node::InlineCode(_))) {
@@ -269,8 +276,15 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
             text = val.value.clone();
             paragraph.push_str(&val.value)
         }
+        // A line ended with two spaces or a backslash. With no arm here it
+        // was dropped, and the words on either side of it ran together.
+        // (Studio addition.)
+        Node::Break(_) => {
+            text = "\n".into();
+            paragraph.push_str(&text);
+        }
         // Stars between digits are times signs: `16*0.9` stays as
-        // written. (Emaki addition.)
+        // written. (Studio addition.)
         Node::Emphasis(val) if times_signs(node, 1, cx) => {
             text = as_written(paragraph, &val.children, "*", cx);
         }
@@ -303,14 +317,14 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
             // `CODE_PADS`). They are taken out again when a selection is
             // copied. The parser runs before the view's style is known, so
             // this does not depend on the plate being asked for.
-            // (Emaki addition.)
+            // (Studio addition.)
             use crate::text::style::CODE_PADS;
             let lead = CODE_PADS.len();
             text = format!("{CODE_PADS}{}{CODE_PADS}", val.value);
             paragraph.push(InlineNode::new(&text).marks(vec![(lead..text.len() - lead, TextMark::default().code())]));
         }
         Node::Link(val) => {
-            // The link as written, for Copy Markdown. (Emaki addition.)
+            // The link as written, for Copy Markdown. (Studio addition.)
             let raw = val.position.as_ref().zip(cx.source.as_ref()).and_then(|(p, s)| s.get(p.start.offset..p.end.offset)).map(|r| SharedString::from(r.to_string()));
             let link_mark = Some(LinkMark {
                 url: val.url.clone().into(),
@@ -420,10 +434,33 @@ fn ast_to_document(source: &str, root: mdast::Node, cx: &mut NodeContext) -> Par
     }
 }
 
+/// Whether a quote is a GitHub alert: its first line is `[!NOTE]` or one of
+/// the other four and nothing more. The line is taken off the quote, and the
+/// kind given. (Studio addition.)
+fn take_alert(children: &mut Vec<mdast::Node>) -> Option<super::super::node::Alert> {
+    let Some(Node::Paragraph(first)) = children.first_mut() else { return None };
+    let Some(Node::Text(words)) = first.children.first_mut() else { return None };
+    let (line, rest) = words.value.split_once('\n').map_or((words.value.as_str(), None), |(line, rest)| (line, Some(rest.to_string())));
+    let kind = super::super::node::Alert::of(line.trim())?;
+    match rest {
+        Some(rest) => words.value = rest,
+        // The line is the whole text: what follows in the paragraph is on
+        // the same line, but for a break.
+        None if first.children.len() == 1 => {
+            children.remove(0);
+        }
+        None if matches!(first.children[1], Node::Break(_)) => {
+            first.children.drain(..2);
+        }
+        None => return None,
+    }
+    Some(kind)
+}
+
 /// The blocks of a list of sibling nodes. With Quarto's syntax on, a
 /// paragraph holding fence lines (`::: {.class}`, `:::`) is cut at them,
 /// the pieces between read again on their own, and what stands between
-/// an open and its close nested into a `Div` (`quarto.rs`). (Emaki
+/// an open and its close nested into a `Div` (`quarto.rs`). (Studio
 /// addition.)
 fn blocks_of(source: &str, children: Vec<mdast::Node>, cx: &mut NodeContext) -> Vec<BlockNode> {
     if !cx.markdown_extensions.is_quarto() {
@@ -432,13 +469,14 @@ fn blocks_of(source: &str, children: Vec<mdast::Node>, cx: &mut NodeContext) -> 
     let mut pieces = Vec::new();
     for child in children {
         match child {
-            Node::Paragraph(val) if val.position.is_some() => {
-                let pos = val.position.clone().unwrap();
+            // A fence right under a table's last row is read as a row of it.
+            Node::Paragraph(_) | Node::Table(_) if child.position().is_some() => {
+                let pos = child.position().cloned().unwrap();
                 let (start, end) = (pos.start.offset, pos.end.offset.min(source.len()));
                 let slice = &source[start..end];
                 let fences = super::quarto::fences(slice);
                 if fences.is_empty() {
-                    pieces.push(super::quarto::Piece::Block(ast_to_node(source, Node::Paragraph(val), cx)));
+                    pieces.push(super::quarto::Piece::Block(ast_to_node(source, child, cx)));
                     continue;
                 }
                 let mut at = 0;
@@ -457,6 +495,14 @@ fn blocks_of(source: &str, children: Vec<mdast::Node>, cx: &mut NodeContext) -> 
         }
     }
     super::quarto::nest(pieces)
+}
+
+/// The number an item at `start` of the source is written with, and its dot
+/// or bracket. (Studio addition.)
+fn written_number(source: &str, start: usize) -> Option<SharedString> {
+    let text = source.get(start..)?.trim_start_matches([' ', '\t']);
+    let digits = text.bytes().take_while(u8::is_ascii_digit).count();
+    (digits > 0 && text[digits..].starts_with(['.', ')'])).then(|| text[..digits + 1].to_string().into())
 }
 
 /// The piece of `source` between two fences read as markdown of its own,
@@ -498,11 +544,11 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
         Node::Root(_) => unreachable!("node::Root should be handled separately"),
         // A paragraph that is one piece of math is math on its own line
         // (`$$x$$` written in a line), as Pandoc draws it.
-        Node::Paragraph(val) if cx.markdown_extensions.is_quarto() && matches!(val.children.as_slice(), [Node::InlineMath(m)] if super::quarto::is_math(&m.value)) => {
+        Node::Paragraph(val) if cx.markdown_extensions.reads_math() && matches!(val.children.as_slice(), [Node::InlineMath(m)] if super::quarto::is_math(&m.value)) => {
             let Some(Node::InlineMath(m)) = val.children.first() else { unreachable!() };
             super::quarto::display_math(&m.value, new_span(val.position.clone(), cx), cx)
         }
-        Node::Math(val) if cx.markdown_extensions.is_quarto() => super::quarto::display_math(&val.value, new_span(val.position.clone(), cx), cx),
+        Node::Math(val) if cx.markdown_extensions.reads_math() => super::quarto::display_math(&val.value, new_span(val.position.clone(), cx), cx),
         Node::Paragraph(val) => {
             let mut paragraph = Paragraph::default();
             parse_inlines(&mut paragraph, &val.children, cx);
@@ -512,9 +558,11 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
             paragraph.span = new_span(val.position, cx);
             BlockNode::Paragraph(paragraph)
         }
-        Node::Blockquote(val) => {
+        Node::Blockquote(mut val) => {
+            let alert = if cx.markdown_extensions.is_quarto() { None } else { take_alert(&mut val.children) };
             let children = blocks_of(source, val.children, cx);
             BlockNode::Blockquote {
+                alert,
                 children,
                 span: new_span(val.position, cx),
             }
@@ -527,6 +575,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
                 .collect();
             BlockNode::List {
                 ordered: list.ordered,
+                start: list.start.map_or(1, |n| n as usize),
                 children,
                 span: new_span(list.position, cx),
             }
@@ -537,6 +586,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
                 children,
                 spread: val.spread,
                 checked: val.checked,
+                number: val.position.as_ref().and_then(|p| written_number(source, p.start.offset)),
                 span: new_span(val.position, cx),
             }
         }
@@ -554,7 +604,7 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
         }
         Node::Code(raw) => {
             // Set by its indent, with no fences: its lines keep their
-            // indent where it is drawn. (Emaki addition.)
+            // indent where it is drawn. (Studio addition.)
             let indented = raw.position.as_ref().and_then(|p| source.get(p.start.offset..)).is_some_and(|t| {
                 let t = t.trim_start();
                 !t.starts_with("```") && !t.starts_with("~~~")
@@ -641,6 +691,13 @@ fn ast_to_node(source: &str, value: mdast::Node, cx: &mut NodeContext) -> BlockN
                     parse_table_row(&mut table, row, cx);
                 }
             });
+            // Every row has the head's cells and no others, as GitHub draws
+            // it: a short one is filled and a long one cut. A row is laid
+            // out by itself, so one with other cells stood out of line with
+            // its columns. (Studio addition.)
+            for row in &mut table.children {
+                row.children.resize_with(table.column_aligns.len(), Default::default);
+            }
             table.span = new_span(val.position, cx);
 
             BlockNode::Table(table)
@@ -775,9 +832,51 @@ mod tests {
         assert_eq!(image.height, None);
     }
 
+    /// A line ended with two spaces or a backslash ends there. (Studio
+    /// addition.)
+    #[test]
+    fn a_hard_break_is_a_line_break() {
+        for source in ["one  \ntwo", "one\\\ntwo"] {
+            let document = parse(source, &mut NodeContext::default()).unwrap();
+            assert_eq!(document.text().trim_end(), "one\ntwo", "{source:?}");
+        }
+    }
+
+    /// Every row has its head's cells. (Studio addition.)
+    #[test]
+    fn a_table_row_has_the_heads_cells() {
+        let document = parse("| a | b |\n|---|---|\n| 1 |\n| 1 | 2 | 3 |\n", &mut NodeContext::default()).unwrap();
+        let BlockNode::Table(table) = &document.blocks[0] else { panic!("expected a table") };
+        assert_eq!(table.children.iter().map(|row| row.children.len()).collect::<Vec<_>>(), vec![2, 2, 2]);
+        assert_eq!(table.children[1].children[1].children.text(), "");
+    }
+
+    /// A Quarto fence right under a table closes its div. (Studio addition.)
+    #[test]
+    fn a_fence_under_a_table_is_no_row_of_it() {
+        let mut cx = NodeContext::default();
+        cx.markdown_extensions = std::sync::Arc::new(MarkdownExtensions::default().quarto());
+        let document = parse("::: {.column}\n\n| a | b |\n|---|---|\n| 1 | 2 |\n:::\n\nafter\n", &mut cx).unwrap();
+        let BlockNode::Div { children, .. } = &document.blocks[0] else { panic!("expected a div") };
+        assert!(matches!(&children[0], BlockNode::Table(table) if table.children.len() == 2));
+        assert!(matches!(&document.blocks[1], BlockNode::Paragraph(_)));
+    }
+
+    /// A list begins at its own number, and a GitHub alert is one, copied
+    /// back as it was written. (Studio addition.)
+    #[test]
+    fn a_lists_start_and_an_alert_are_read() {
+        let document = parse("7. seven\n8. eight\n\n> [!WARNING]\n> Mind the *step*.\n\n> [!nope]\n> A quote.\n", &mut NodeContext::default()).unwrap();
+        assert!(matches!(&document.blocks[0], BlockNode::List { start: 7, .. }));
+        assert!(matches!(&document.blocks[1], BlockNode::Blockquote { alert: Some(crate::text::node::Alert::Warning), .. }));
+        assert!(matches!(&document.blocks[2], BlockNode::Blockquote { alert: None, .. }));
+        assert_eq!(document.blocks[0].to_markdown(), "7. seven\n8. eight");
+        assert_eq!(document.blocks[1].to_markdown(), "> [!WARNING]\n> Mind the *step*.");
+    }
+
     /// A fenced block in a list item keeps none of the item's indent nor
     /// the fence's, at four spaces after a blank line or at three right
-    /// under the item's words, and is a block of the item. (Emaki
+    /// under the item's words, and is a block of the item. (Studio
     /// addition.)
     #[test]
     fn test_fenced_code_in_a_list_item_loses_its_indent() {

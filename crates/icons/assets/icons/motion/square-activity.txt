@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none"><g><g><path d="M3 10.2C3 7.228 3 5.343 4.172 4.172C5.343 3 7.228 3 10.2 3L13.8 3C16.772 3 18.657 3 19.828 4.172C21 5.343 21 7.228 21 10.2L21 13.8C21 16.772 21 18.657 19.828 19.828C18.657 21 16.772 21 13.8 21L10.2 21C7.228 21 5.343 21 4.172 19.828C3 18.657 3 16.772 3 13.8Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"></path></g><g transform="translate(12 12) rotate(0) scale(1 1) translate(-12 -12)" stroke-opacity="1"><path d="M3 12L6.5 12L9.25 4L14.75 20L17.5 12L21 12" fill="none" stroke="currentColor" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" transform="translate(12 12) scale(0.5) translate(-12 -12)" stroke-dasharray="{0}"></path></g></g></svg>
+5.15 49.84
+9.84 49.84
+14.09 49.84
+17.93 49.84
+21.40 49.84
+24.50 49.84
+27.24 49.84
+29.65 49.84
+31.77 49.84
+33.61 49.84
+35.16 49.84
+36.51 49.84
+37.61 49.84
+38.51 49.84
+39.20 49.84
+39.74 49.84
+40.18 49.84
+40.47 49.84
+40.63 49.84
+40.76 49.84
+40.84 49.84
+40.84 49.84
+40.84 49.84
+40.84 49.84
+40.84 49.84

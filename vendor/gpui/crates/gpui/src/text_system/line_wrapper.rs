@@ -42,22 +42,55 @@ impl LineWrapper {
         fragments: &'a [LineFragment],
         wrap_width: Pixels,
     ) -> impl Iterator<Item = Boundary> + 'a {
+        self.wrap_on(fragments, wrap_width, None)
+    }
+
+    /// (Studio addition.) The rest of a line's boundaries, from one already
+    /// known: `fragments` are what follows it, `prev` the character before
+    /// it, which is not a narrow no-break space (`code_room`), and the
+    /// boundaries are counted from it. They are the ones `wrap_line` gives
+    /// after it, so a long line written in is wrapped where it changed.
+    pub fn wrap_line_after<'a>(
+        &'a mut self,
+        fragments: &'a [LineFragment],
+        wrap_width: Pixels,
+        prev: char,
+        indent: u32,
+    ) -> impl Iterator<Item = Boundary> + 'a {
+        self.wrap_on(fragments, wrap_width, Some((prev, indent)))
+    }
+
+    fn wrap_on<'a>(
+        &'a mut self,
+        fragments: &'a [LineFragment],
+        wrap_width: Pixels,
+        after: Option<(char, u32)>,
+    ) -> impl Iterator<Item = Boundary> + 'a {
+        let mut indent = after.map(|(_, indent)| indent);
+        let mut indent_width = self.width_for_char(' ') * indent.unwrap_or(0) as f32;
         let mut width = px(0.);
-        let mut first_non_whitespace_ix = None;
-        let mut indent = None;
+        let mut first_non_whitespace_ix = after.map(|_| 0);
         let mut last_candidate_ix = 0;
-        let mut last_candidate_width = px(0.);
+        // (Studio addition.) The width from the last candidate on, summed
+        // from there. Upstream takes the candidate's width from the line's,
+        // and what that rounds off gathers along a long line, so that where
+        // it breaks depends on all that comes before.
+        let mut since_candidate = px(0.);
         let mut last_wrap_ix = 0;
-        let mut prev_c = '\0';
-        // (Emaki addition.) Inside a run of narrow no-break spaces that
+        let mut prev_c = after.map_or('\0', |(prev, _)| prev);
+        // (Studio addition.) Inside a run of narrow no-break spaces that
         // began where a line may break (`code_room`).
         let mut in_room = false;
         let mut index = 0;
+        let mut second = None;
         let mut candidates = fragments
             .iter()
             .flat_map(move |fragment| fragment.wrap_boundary_candidates())
             .peekable();
         iter::from_fn(move || {
+            if let Some(second) = second.take() {
+                return Some(second);
+            }
             for candidate in candidates.by_ref() {
                 let ix = index;
                 index += candidate.len_utf8();
@@ -68,14 +101,14 @@ impl LineWrapper {
                             continue;
                         }
 
-                        // (Emaki addition.) Where a line may break is one
+                        // (Studio addition.) Where a line may break is one
                         // rule for both wrappers, with the marks no line
                         // starts on and none ends on kept with their word.
                         let breaks = Self::breaks_before(prev_c, c);
                         in_room = Self::code_room(prev_c, c, breaks, in_room);
                         if (breaks || in_room) && first_non_whitespace_ix.is_some() {
                             last_candidate_ix = ix;
-                            last_candidate_width = width;
+                            since_candidate = px(0.);
                         }
 
                         if c != ' ' && first_non_whitespace_ix.is_none() {
@@ -93,7 +126,7 @@ impl LineWrapper {
                         in_room = false;
                         if prev_c == ' ' && first_non_whitespace_ix.is_some() {
                             last_candidate_ix = ix;
-                            last_candidate_width = width;
+                            since_candidate = px(0.);
                         }
 
                         if first_non_whitespace_ix.is_none() {
@@ -105,27 +138,41 @@ impl LineWrapper {
                 };
 
                 width += item_width;
-                if width > wrap_width && ix > last_wrap_ix && !in_room {
+                since_candidate += item_width;
+                if width + indent_width > wrap_width && ix > last_wrap_ix && !in_room {
                     if let (None, Some(first_non_whitespace_ix)) = (indent, first_non_whitespace_ix)
                     {
                         indent = Some(
                             Self::MAX_INDENT.min((first_non_whitespace_ix - last_wrap_ix) as u32),
                         );
+                        indent_width = self.width_for_char(' ') * indent.unwrap_or(0) as f32;
                     }
 
                     if last_candidate_ix > 0 {
                         last_wrap_ix = last_candidate_ix;
-                        width -= last_candidate_width;
+                        width = since_candidate;
                         last_candidate_ix = 0;
+                        // (Studio addition.) What goes to the next row with
+                        // this character is too long for it with it: the
+                        // character begins one more, where upstream let it
+                        // run past the edge.
+                        if width + indent_width > wrap_width && ix > last_wrap_ix {
+                            let first = Boundary::new(last_wrap_ix, indent.unwrap_or(0));
+                            last_wrap_ix = ix;
+                            width = item_width;
+                            second = Some(Boundary::new(ix, first.next_indent));
+                            prev_c = new_prev_c;
+                            return Some(first);
+                        }
                     } else {
                         last_wrap_ix = ix;
                         width = item_width;
                     }
 
-                    if let Some(indent) = indent {
-                        width += self.width_for_char(' ') * indent as f32;
-                    }
-
+                    // (Studio addition.) Upstream leaves the character before
+                    // this one here, so a word that began at the row's end was
+                    // broken after its first letter.
+                    prev_c = new_prev_c;
                     return Some(Boundary::new(last_wrap_ix, indent.unwrap_or(0)));
                 }
 
@@ -380,7 +427,7 @@ impl LineWrapper {
 
             let char_width = self.width_for_char(c);
 
-            // (Emaki addition.) The same rule as `wrap_line`'s.
+            // (Studio addition.) The same rule as `wrap_line`'s.
             let breaks = Self::breaks_before(prev_c, c);
             in_room = Self::code_room(prev_c, c, breaks, in_room);
             if (breaks || in_room) && first_non_whitespace_ix.is_some() {
@@ -446,7 +493,7 @@ impl LineWrapper {
         (text, Cow::Borrowed(runs))
     }
 
-    /// (Emaki addition.) Whether a line may break before `c`, after `prev`:
+    /// (Studio addition.) Whether a line may break before `c`, after `prev`:
     /// UAX #14's main prohibitions over the word rule below. A word may
     /// begin a line after a space, as before, and also after a mark a line
     /// may end on (`foo?b=2`, `a/b`, `你好world`). A mark that closes or ends
@@ -468,7 +515,7 @@ impl LineWrapper {
         }
     }
 
-    /// (Emaki addition.) Whether `c` is in a run of narrow no-break spaces
+    /// (Studio addition.) Whether `c` is in a run of narrow no-break spaces
     /// (U+202F) that began where a line may break, given whether the line
     /// may break before `c` and whether `prev` was in such a run. The
     /// markdown view sets code among words between such spaces, the
@@ -485,7 +532,7 @@ impl LineWrapper {
         c == PAD && (breaks || (prev == PAD && in_room))
     }
 
-    /// (Emaki addition.) A mark no line begins on: the closing and ending
+    /// (Studio addition.) A mark no line begins on: the closing and ending
     /// punctuation of UAX #14 (classes CL, CP, EX, IS, NS and the hyphens
     /// of BA), ASCII and CJK. The quotes ASCII shares between opening and
     /// closing are word characters already, so after a space they open.
@@ -500,7 +547,7 @@ impl LineWrapper {
             | 'ァ' | 'ィ' | 'ゥ' | 'ェ' | 'ォ' | 'ッ' | 'ャ' | 'ュ' | 'ョ' | 'ヮ' | 'ヵ' | 'ヶ')
     }
 
-    /// (Emaki addition.) A mark no line ends on: opening brackets and
+    /// (Studio addition.) A mark no line ends on: opening brackets and
     /// quotes (UAX #14 OP and QU's opening half), ASCII and CJK.
     fn no_line_end(c: char) -> bool {
         matches!(c, '(' | '[' | '{' | '‘' | '“' | '‹' | '«' | '「' | '『' | '（' | '［' | '｛' | '【' | '〔' | '〈' | '《' | '〝' | '｟')
@@ -529,8 +576,23 @@ impl LineWrapper {
         matches!(c, '\u{1E00}'..='\u{1EFF}') || // Latin Extended Additional
         matches!(c, '\u{0300}'..='\u{036F}') || // Combining Diacritical Marks
 
-        // Bengali (https://en.wikipedia.org/wiki/Bengali_(Unicode_block))
-        matches!(c, '\u{0980}'..='\u{09FF}') ||
+        // The other scripts that part their words with spaces (Studio
+        // addition: upstream has Bengali alone of them, and a word of Greek,
+        // Hebrew, Arabic or Hindi was cut in its middle at a line's end).
+        // Chinese, Japanese and Thai are written without spaces, and Korean
+        // may break inside a word: those stay out.
+        matches!(c, '\u{0250}'..='\u{02FF}') || // The phonetic alphabet
+        matches!(c, '\u{0370}'..='\u{03FF}' | '\u{1F00}'..='\u{1FFF}') || // Greek
+        matches!(c, '\u{0500}'..='\u{058F}') || // More Cyrillic, Armenian
+        // Hebrew, Arabic, Syriac, Thaana and N'Ko, and the first two's
+        // letters as presentation forms.
+        matches!(c, '\u{0590}'..='\u{08FF}' | '\u{FB1D}'..='\u{FDFF}' | '\u{FE70}'..='\u{FEFF}') ||
+        matches!(c, '\u{0900}'..='\u{0DFF}') || // Devanagari, Bengali and the scripts of India and Sri Lanka
+        matches!(c, '\u{10A0}'..='\u{10FF}' | '\u{1C90}'..='\u{1CBF}') || // Georgian
+        matches!(c, '\u{1200}'..='\u{139F}') || // Ethiopic
+        matches!(c, '\u{2C60}'..='\u{2C7F}' | '\u{A720}'..='\u{A7FF}') || // More Latin
+        // The joiners a word of those has inside it.
+        matches!(c, '\u{200C}' | '\u{200D}') ||
 
         // Some other known special characters that should be treated as word characters,
         // e.g. `a-b`, `var_name`, `I'm`/`won’t`, '@mention`, `#hashtag`, `100%`, `3.1415`,
@@ -549,7 +611,7 @@ impl LineWrapper {
         // Non-breaking glue characters
         matches!(c, '\u{202F}' | '\u{00A0}' | '\u{2011}') ||
         // The word joiner, which has no width and joins what is on either
-        // side (Emaki addition: it stands in the margin of code at a
+        // side (Studio addition: it stands in the margin of code at a
         // line's edge in the markdown view).
         matches!(c, '\u{2060}')
     }
@@ -778,6 +840,28 @@ mod tests {
                 ..Default::default()
             })
             .collect()
+    }
+
+    /// (Studio addition.)
+    #[test]
+    fn test_wrap_line_after() {
+        let mut wrapper = build_wrapper();
+        for text in ["aa bbb cccc ddddd eeee, ffff 1234567890123 (g) h", "  aa bbb cccc ddddd eeee ffff"] {
+            let whole: Vec<_> = wrapper.wrap_line(&[LineFragment::text(text)], px(72.)).collect();
+            for (n, at) in whole.iter().enumerate() {
+                let prev = text[..at.ix].chars().next_back().unwrap();
+                let rest: Vec<_> = wrapper
+                    .wrap_line_after(&[LineFragment::text(&text[at.ix..])], px(72.), prev, at.next_indent)
+                    .map(|b| Boundary::new(b.ix + at.ix, b.next_indent))
+                    .collect();
+                assert_eq!(rest, whole[n + 1..], "{text} from {}", at.ix);
+            }
+        }
+        // A word that begins as the row runs out stays whole.
+        assert_eq!(
+            wrapper.wrap_line(&[LineFragment::text("aaaaaa bbbb")], px(72.)).collect::<Vec<_>>(),
+            &[Boundary::new(7, 0)],
+        );
     }
 
     #[test]
@@ -1186,7 +1270,7 @@ mod tests {
         perform_test("abcdefgh…", &[4, 4, 4], &[4, 4, 3]);
     }
 
-    /// (Emaki addition.) The rule both wrappers go by.
+    /// (Studio addition.) The rule both wrappers go by.
     #[test]
     fn test_no_line_begins_with_a_closing_mark() {
         for (prev, c) in [('好', '。'), ('好', '，'), ('好', '、'), ('好', '」'), ('e', '?'), ('`', '。'), ('（', '好'), ('d', ' ')] {
@@ -1257,6 +1341,12 @@ mod tests {
         assert_word("ƀƁƂƃƄƅƆƇƈƉƊƋƌƍƎƏ");
         // Cyrillic
         assert_word("АБВГДЕЖЗИЙКЛМНОП");
+        // The other scripts that part words with spaces (Studio addition)
+        for word in ["όταν", "Ἀθῆναι", "Հայերեն", "עברית", "שָׁלוֹם", "العربية", "می\u{200C}خواهم", "हिन्दी", "தமிழ்", "ქართული", "አማርኛ"] {
+            assert_word(word);
+        }
+        assert_not_word("ไทย");
+        assert_not_word("한국어");
         // Vietnamese (https://github.com/zed-industries/zed/issues/23245)
         assert_word("ThậmchíđếnkhithuachạychúngcònnhẫntâmgiếtnốtsốđôngtùchínhtrịởYênBáivàCaoBằng");
         // Bengali

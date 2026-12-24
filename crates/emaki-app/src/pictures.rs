@@ -7,10 +7,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
 
-use futures::FutureExt as _;
+use futures::future::{FutureExt as _, Shared};
 use futures::channel::{mpsc, oneshot};
-use gpui::{App, AppContext as _, Asset as _, Context, Entity, EntityId, Hsla, ImageCache, ImageCacheError, ImageCacheItem, ImageSource, IntoElement, ParentElement, RenderImage, Resource, Styled, Task, Window, div, px, rgb};
-use gpui_component::{Icon, Sizable as _};
+use gpui::{App, AppContext as _, Asset as _, Context, Entity, EntityId, ImageCache, ImageCacheError, ImageSource, IntoElement, ParentElement, RenderImage, Resource, Styled, Task, Window, div, px};
 
 use crate::workbench::Workbench;
 
@@ -36,13 +35,6 @@ pub fn is_picture(name: &str) -> bool {
 /// it is, with nothing made from it first.
 pub fn drawn_as_is(name: &str) -> bool {
     DRAWN.contains(&ext_of(name).as_str())
-}
-
-/// Whether a picture of this name can be drawn here: one gpui reads, or
-/// on a Mac one the system makes a PNG of.
-pub fn can_draw(name: &str) -> bool {
-    let ext = ext_of(name);
-    DRAWN.contains(&ext.as_str()) || (cfg!(target_os = "macos") && MADE.contains(&ext.as_str()))
 }
 
 /// Where the PNG made from `path` is kept: named for the file, its length
@@ -138,58 +130,11 @@ impl Workbench {
     }
 }
 
-/// The kind a file is, for the tile it wears: a glyph, and a color for
-/// each appearance, the dark one lighter as the accents' are.
-#[derive(Clone, Copy)]
-pub struct Kind {
-    pub icon: &'static str,
-    light: u32,
-    dark: u32,
-}
-
-impl Kind {
-    pub fn color(&self, dark: bool) -> Hsla {
-        rgb(if dark { self.dark } else { self.light }).into()
-    }
-}
-
-/// The kind of a file of this name: its family by extension, as an
-/// editor's file icons have them.
-pub fn kind(name: &str) -> Kind {
-    let k = |icon: &'static str, light: u32, dark: u32| Kind { icon, light, dark };
-    match ext_of(name).as_str() {
-        "pdf" => k("icons/kinds/file-type-pdf.svg", 0xC2413B, 0xEC8A84),
-        "doc" | "docx" | "docm" | "dotx" | "odt" | "rtf" | "pages" => k("icons/kinds/file-word.svg", 0x2F6BC4, 0x8DB1EE),
-        "xls" | "xlsx" | "xlsm" | "ods" | "numbers" | "csv" | "tsv" | "parquet" => k("icons/kinds/file-spreadsheet.svg", 0x2B8050, 0x74C798),
-        "ppt" | "pptx" | "pps" | "ppsx" | "odp" | "key" => k("icons/kinds/presentation.svg", 0xBF5E17, 0xEDA36D),
-        "md" | "markdown" | "mdx" | "qmd" | "rmd" => k("icons/kinds/markdown.svg", 0x566273, 0xADB8C6),
-        "txt" | "log" | "tex" | "rst" | "org" => k("icons/kinds/file-text.svg", 0x566273, 0xADB8C6),
-        "rs" | "py" | "js" | "mjs" | "cjs" | "ts" | "tsx" | "jsx" | "go" | "c" | "h" | "cc" | "cpp" | "hpp" | "java" | "kt" | "rb" | "swift" | "sh" | "zsh" | "bash" | "fish" | "lua" | "r" | "jl" | "php" | "cs" | "html" | "htm" | "css" | "scss" | "vue" | "svelte" | "sql" | "ipynb" => {
-            k("icons/kinds/file-code.svg", 0x7353BF, 0xB6A2F2)
-        }
-        "json" | "jsonl" | "yaml" | "yml" | "toml" | "xml" | "ini" | "cfg" | "conf" | "env" | "sqlite" | "db" | "duckdb" => k("icons/kinds/file-database.svg", 0x9A7206, 0xE0BA5C),
-        "zip" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" | "7z" | "rar" | "dmg" => k("icons/kinds/file-zip.svg", 0x86643F, 0xD0AC86),
-        "mp3" | "wav" | "m4a" | "aac" | "flac" | "ogg" | "opus" | "aiff" => k("icons/kinds/file-music.svg", 0xB8406F, 0xEC90B5),
-        "mp4" | "mov" | "mkv" | "webm" | "avi" | "m4v" => k("icons/kinds/movie.svg", 0x8541AA, 0xCB93E6),
-        _ if is_picture(name) => k("icons/kinds/photo.svg", 0x1F7D7A, 0x6FC8C3),
-        _ => k("icons/kinds/file.svg", 0x736F68, 0xAEAAA2),
-    }
-}
-
-/// The tile a file that is no picture wears: its kind's glyph on a tint
-/// of its kind's color.
+/// The tile a file that is no picture wears where a picture's thumbnail
+/// would stand: what its kind wears, on a quiet plate.
 pub fn kind_tile(name: &str, size: f32, dark: bool) -> impl IntoElement {
-    let kind = kind(name);
-    let color = kind.color(dark);
-    div()
-        .size(px(size))
-        .flex_shrink_0()
-        .rounded(px(size * 0.24))
-        .bg(color.opacity(if dark { 0.2 } else { 0.13 }))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(Icon::default().path(kind.icon).with_size(px(size * 0.55)).text_color(color))
+    let plate = gpui::hsla(0., 0., if dark { 1. } else { 0. }, if dark { 0.07 } else { 0.045 });
+    div().size(px(size)).flex_shrink_0().rounded(px(size * 0.24)).bg(plate).flex().items_center().justify_center().child(crate::assets::file_icon(name, dark, px((size * 0.6).round())))
 }
 
 /// The longest side, in pixels, a thumbnail is decoded at: twice the
@@ -214,9 +159,28 @@ pub struct Kept {
     held: HashMap<(u64, u32), Held>,
 }
 
+/// A picture on its way, or here: gpui's own cache entry starts the load
+/// itself, and cannot be given a frame.
+enum Item {
+    Loading(Shared<Task<Result<Arc<RenderImage>, ImageCacheError>>>),
+    Loaded(Result<Arc<RenderImage>, ImageCacheError>),
+}
+
+impl Item {
+    fn get(&mut self) -> Option<Result<Arc<RenderImage>, ImageCacheError>> {
+        if let Item::Loading(task) = self {
+            *self = Item::Loaded(task.now_or_never()?);
+        }
+        match self {
+            Item::Loaded(got) => Some(got.clone()),
+            Item::Loading(_) => None,
+        }
+    }
+}
+
 struct Held {
     /// The picture, or the frame of a moving one showing now.
-    item: ImageCacheItem,
+    item: Item,
     /// The bytes a picture was decoded from, for one that came as bytes.
     bytes: Option<Weak<gpui::Image>>,
     /// A picture that may move: its next frames, as they are decoded.
@@ -275,7 +239,7 @@ impl Kept {
         let (task, ahead) = start(cx);
         let task = task.shared();
         let moving = ahead.map(|ahead| Moving { ahead, due: None, wake: None });
-        self.held.insert(key, Held { item: ImageCacheItem::Loading(task.clone()), bytes, moving });
+        self.held.insert(key, Held { item: Item::Loading(task.clone()), bytes, moving });
         let view = window.current_view();
         window
             .spawn(cx, async move |cx| {
@@ -426,7 +390,7 @@ fn advance(held: &mut Held, shown: Arc<RenderImage>, window: &mut Window, cx: &m
                 let delay = shows_for(&next);
                 at = if now - due < delay { due + delay } else { now + delay };
                 moving.due = Some(at);
-                if let ImageCacheItem::Loaded(Ok(old)) = std::mem::replace(&mut held.item, ImageCacheItem::Loaded(Ok(next.clone()))) {
+                if let Item::Loaded(Ok(old)) = std::mem::replace(&mut held.item, Item::Loaded(Ok(next.clone()))) {
                     cx.defer(move |cx| cx.drop_image(old, None));
                 }
                 shown = next;
@@ -1088,10 +1052,5 @@ mod tests {
         for name in ["a.pdf", "b.txt", "c", "d.tiffany"] {
             assert!(!is_picture(name), "{name}");
         }
-        assert_eq!(kind("Report.PDF").icon, "icons/kinds/file-type-pdf.svg");
-        assert_eq!(kind("data.csv").icon, "icons/kinds/file-spreadsheet.svg");
-        assert_eq!(kind("notes.qmd").icon, "icons/kinds/markdown.svg");
-        assert_eq!(kind("shot.heic").icon, "icons/kinds/photo.svg");
-        assert_eq!(kind("Makefile").icon, "icons/kinds/file.svg");
     }
 }

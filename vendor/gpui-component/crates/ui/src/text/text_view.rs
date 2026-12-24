@@ -72,16 +72,18 @@ pub struct TextView {
     code_block_actions: Option<Arc<CodeBlockActionsFn>>,
     link_click_handler: Option<Arc<LinkClickHandlerFn>>,
     markdown_extensions: Arc<MarkdownExtensions>,
-    /// Emaki: the words found in it (`TextFind`).
+    /// Studio: the words found in it (`TextFind`).
     find: Option<super::TextFind>,
-    /// Emaki: where its headings are painted (`HeadingSpots`).
+    /// Studio: where its headings are painted (`HeadingSpots`).
     headings: Option<super::HeadingSpots>,
-    /// Emaki: where its runs of text are painted (`TextHits`).
+    /// Studio: where its runs of text are painted (`TextHits`).
     hits: Option<super::TextHits>,
-    /// Emaki: the views kept registered while drawn from a cache
+    /// Words with a wavy line under them (`TextWaves`). (Studio addition.)
+    waves: Option<super::TextWaves>,
+    /// Studio: the views kept registered while drawn from a cache
     /// (`KeptViews`).
     kept: Option<super::KeptViews>,
-    /// Emaki: a block written in where it stands (`edit.rs`).
+    /// Studio: a block written in where it stands (`edit.rs`).
     edit: Option<super::EditSlot>,
     unit_click: Option<Arc<super::UnitClickFn>>,
 }
@@ -128,6 +130,7 @@ impl TextView {
             find: None,
             headings: None,
             hits: None,
+            waves: None,
             kept: None,
             edit: None,
             unit_click: None,
@@ -152,6 +155,7 @@ impl TextView {
             find: None,
             headings: None,
             hits: None,
+            waves: None,
             kept: None,
             edit: None,
             unit_click: None,
@@ -176,13 +180,14 @@ impl TextView {
             find: None,
             headings: None,
             hits: None,
+            waves: None,
             kept: None,
             edit: None,
             unit_click: None,
         }
     }
 
-    /// The text of a view made with [`TextView::new`] (Emaki addition):
+    /// The text of a view made with [`TextView::new`] (Studio addition):
     /// set as the view is laid out, after its markdown extensions, so a
     /// state the caller keeps is parsed once with them rather than once
     /// without and again with.
@@ -198,24 +203,30 @@ impl TextView {
     }
 
     /// Set the text view to be selectable, default is false.
-    /// Emaki: find these words in it, each match painted behind its
+    /// Studio: find these words in it, each match painted behind its
     /// letters and the current one stronger (`TextFind`).
     pub fn find(mut self, find: Option<super::TextFind>) -> Self {
         self.find = find;
         self
     }
 
-    /// Emaki: keep where its headings are painted, for an outline that
+    /// Studio: keep where its headings are painted, for an outline that
     /// goes to one (`HeadingSpots`).
     pub fn headings(mut self, headings: Option<super::HeadingSpots>) -> Self {
         self.headings = headings;
         self
     }
 
-    /// Emaki: keep where its runs of text are painted, for the letter
+    /// Studio: keep where its runs of text are painted, for the letter
     /// under a point (`TextHits`).
     pub fn hits(mut self, hits: Option<super::TextHits>) -> Self {
         self.hits = hits;
+        self
+    }
+
+    /// Words with a wavy line under them, for a check of the writing (`TextWaves`). (Studio addition.)
+    pub fn waves(mut self, waves: Option<super::TextWaves>) -> Self {
+        self.waves = waves;
         self
     }
 
@@ -224,14 +235,14 @@ impl TextView {
         self
     }
 
-    /// Emaki: the caller's element where a block stands, or after it
+    /// Studio: the caller's element where a block stands, or after it
     /// (`EditSlot`).
     pub fn edit_slot(mut self, slot: Option<super::EditSlot>) -> Self {
         self.edit = slot;
         self
     }
 
-    /// Emaki: a press on a block, with no drag, is handed to `f`
+    /// Studio: a press on a block, with no drag, is handed to `f`
     /// (`UnitClick`).
     pub fn on_unit_click(mut self, f: Option<Arc<super::UnitClickFn>>) -> Self {
         self.unit_click = f;
@@ -417,6 +428,7 @@ impl Element for TextView {
             state.find = self.find.clone();
             state.headings = self.headings.clone();
             state.hits = self.hits.clone();
+            state.waves = self.waves.clone();
             state.edit = self.edit.clone();
             state.unit_click = self.unit_click.clone();
             if state.text_view_style != self.text_view_style {
@@ -446,7 +458,7 @@ impl Element for TextView {
                 // The spaces set around inline code for its plate (three,
                 // or one beside the word joiners at a line's edge) and an
                 // attribute's (two) are not part of the text; a single one
-                // is the writer's own and stays. (Emaki addition.)
+                // is the writer's own and stays. (Studio addition.)
                 let pad = crate::text::style::CODE_PAD;
                 let edge = crate::text::style::EDGE_PAD;
                 let text = gpui_base::TextSelection::selected_text(window, cx)
@@ -499,7 +511,7 @@ impl Element for TextView {
             state.update(cx, |state, _| state.selection_adapter.begin_frame());
         }
 
-        // Emaki: the matches are numbered as the runs paint, so the
+        // Studio: the matches are numbered as the runs paint, so the
         // count is the frame's whole.
         let find = state.read(cx).find.clone();
         if let Some(find) = &find {
@@ -653,9 +665,11 @@ mod tests {
             inline_bounds[1].left() - inline_bounds[0].right() > px(8.),
             "inline image should reserve horizontal space in the text layout"
         );
+        // (Studio change.) It cannot be had here, so its alt text stands in
+        // its place and takes that much room and no more.
         assert!(
-            inline_bounds[1].left() - inline_bounds[0].right() < px(40.),
-            "unloaded inline image fallback should stay generic and compact"
+            inline_bounds[1].left() - inline_bounds[0].right() < px(140.),
+            "an inline image that cannot be drawn should take its words' room"
         );
     }
 

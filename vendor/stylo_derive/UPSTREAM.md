@@ -14,7 +14,7 @@ the file's pane, is built on Stylo.
    a build where `log` has `kv_serde` on (`serde_fmt` converts into
    `std::fmt::Error` too). gpui turns that feature on, so Stylo did not
    compile in this workspace: 32 "type annotations needed" errors, all
-   from this line. Marked `(Emaki change.)`.
+   from this line. Marked `(Studio change.)`.
 
 ## Taking a newer one
 

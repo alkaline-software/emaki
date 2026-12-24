@@ -7,6 +7,8 @@
 //! What is chosen, asked and done is the sidebar's (`side_sessions`,
 //! `side_session_more`, `side_session_menu`), which a panel does not draw.
 
+use file_view::widgets::hover_layer;
+use crate::look::{light, over, toward};
 use super::*;
 
 /// A row, a session's or the line over those put away.
@@ -136,14 +138,13 @@ impl Workbench {
         h_flex()
             .id(SharedString::from(id.clone()))
             .relative()
-            .group("home-row")
+            .child(hover_layer(light(SharedString::from(id.clone()))))
             .w_full()
             .h(px(ROW_H))
             .flex_shrink_0()
             .px(px(ROW_IN))
             .gap(px(ROW_GAP))
             .items_center()
-            .on_hover(Self::soft_hover(id.clone(), cx))
             .child(if chosen { crate::look::row_plate(9., (false, false)).bg(theme.primary.opacity(if theme.mode.is_dark() { 0.22 } else { 0.12 })).into_any_element() } else { self.soft_plate(&id, cx) })
     }
 
@@ -151,15 +152,14 @@ impl Workbench {
     fn folder_home_do(&self, id: String, icon: &'static str, tip: &'static str, cx: &mut Context<Self>, on: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static) -> Stateful<Div> {
         let theme = cx.theme().clone();
         div()
-            .id(SharedString::from(id))
+            .id(SharedString::from(id.clone()))
             .size(px(26.))
             .rounded(px(7.))
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .text_color(theme.muted_foreground)
-            .hover(|s| s.bg(theme.border).text_color(theme.foreground))
+            .text_color(toward(theme.muted_foreground, theme.foreground, SharedString::from(id.clone()))).lights(light(SharedString::from(id.clone())), theme.border)
             .managed_tooltip(move |window, cx| crate::workbench::tip(tip, window, cx))
             .on_click(cx.listener(move |this, _, window, cx| {
                 swallow_click(window, cx);
@@ -170,7 +170,7 @@ impl Workbench {
 
     /// A row's end: what it says, and under the pointer its buttons there
     /// instead, in the same room.
-    fn folder_home_end(said: String, buttons: Vec<AnyElement>, theme: &gpui_component::Theme) -> Div {
+    fn folder_home_end(row: SharedString, said: String, buttons: Vec<AnyElement>, theme: &gpui_component::Theme) -> Div {
         let quiet = buttons.is_empty();
         h_flex()
             .relative()
@@ -178,8 +178,8 @@ impl Workbench {
             .min_w(px(END_W))
             .flex_shrink_0()
             .justify_end()
-            .child(div().text_size(px(12.)).text_color(theme.muted_foreground).when(!quiet, |d| d.group_hover("home-row", |s| s.opacity(0.))).child(said))
-            .when(!quiet, |d| d.child(h_flex().absolute().right(px(-4.)).top_0().opacity(0.).group_hover("home-row", |s| s.opacity(1.)).children(buttons)))
+            .child(div().text_size(px(12.)).text_color(theme.muted_foreground).when(!quiet, |d| d.opacity(1. - over(row.clone()))).child(said))
+            .when(!quiet, |d| d.child(h_flex().absolute().right(px(-4.)).top_0().opacity(over(row)).children(buttons)))
     }
 
     fn folder_home_row(&self, r: &SessionRef, cx: &mut Context<Self>) -> AnyElement {
@@ -196,7 +196,7 @@ impl Workbench {
         let pick_key = key.clone();
         let mark = div()
             .id(SharedString::from(format!("home-pick-{key}")))
-            .group("home-pick")
+            .child(hover_layer(light(SharedString::from(format!("home-pick-{key}")))))
             .relative()
             .w(px(MARK_W))
             .h(px(26.))
@@ -209,8 +209,8 @@ impl Workbench {
                 swallow_click(window, cx);
                 this.side_session_more(&pick_key, ev.modifiers().shift && !this.side_sessions.is_empty(), cx);
             }))
-            .when(!many, |d| d.child(div().flex().group_hover("home-pick", |s| s.opacity(0.)).child(agent_glyph(r.agent, px(15.), ink, self.mark_turns(r)))))
-            .child(div().absolute().inset_0().flex().items_center().justify_center().when(!many, |d| d.opacity(0.).group_hover("home-pick", |s| s.opacity(1.))).child(tick_box(chosen, &theme)));
+            .when(!many, |d| d.child(div().flex().opacity(1. - over(SharedString::from(format!("home-pick-{key}")))).child(agent_glyph(r.agent, px(15.), ink, self.mark_turns(r)))))
+            .child(div().absolute().inset_0().flex().items_center().justify_center().when(!many, |d| d.opacity(over(SharedString::from(format!("home-pick-{key}"))))).child(tick_box(chosen, &theme)));
         let (one, two) = (key.clone(), key.clone());
         let buttons = if many || naming || r.path.as_os_str().is_empty() {
             Vec::new()
@@ -256,7 +256,7 @@ impl Workbench {
                         .child(div().size(px(8.)).rounded_full().bg(color)),
                 )
             })
-            .child(Self::folder_home_end(day(if r.active > 0. { r.active } else { r.mtime }), buttons, &theme))
+            .child(Self::folder_home_end(SharedString::from(format!("home-{key}")), day(if r.active > 0. { r.active } else { r.mtime }), buttons, &theme))
             .into_any_element()
     }
 
@@ -272,7 +272,7 @@ impl Workbench {
             .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| this.trash_menu(Some(&menu_key), ev.position, cx)))
             .child(div().w(px(MARK_W)).flex_shrink_0().flex().justify_center().child(agent_glyph(r.agent, px(15.), theme.muted_foreground.opacity(0.75), false)))
             .child(div().flex_1().min_w_0().truncate().text_size(px(14.)).text_color(theme.muted_foreground).when(self.unnamed(r), |d| d.italic()).child(r.title.clone()))
-            .child(Self::folder_home_end(crate::i18n::count(days as usize, "{n} day", "{n} days"), vec![back.into_any_element()], &theme))
+            .child(Self::folder_home_end(SharedString::from(format!("home-trash-{key}")), crate::i18n::count(days as usize, "{n} day", "{n} days"), vec![back.into_any_element()], &theme))
             .into_any_element()
     }
 

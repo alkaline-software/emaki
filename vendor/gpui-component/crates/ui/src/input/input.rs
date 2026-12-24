@@ -9,14 +9,12 @@ use gpui::{
 
 use crate::button::{Button, ButtonVariants as _};
 use crate::input::clear_button;
-use crate::native_menu::NativeMenu;
 use crate::spinner::Spinner;
 use crate::{ActiveTheme, Colorize, v_flex};
 use crate::{IconName, Size};
 use crate::{RoleOverride, Selectable, StyledExt, h_flex};
 use crate::{Sizable, StyleSized};
 use gpui_base::InputBase as BaseInput;
-use rust_i18n::t;
 
 use super::state::{TextInputState, sync_focused_input_registry};
 use super::{InputContentType, InputState, sync_native_content_type};
@@ -130,8 +128,7 @@ pub struct Input {
     /// An optional context menu builder to allow a custom context menu on the input.
     ///
     /// If set, this overrides the built-in context menu.
-    context_menu_builder: Option<Rc<dyn Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu>>,
-    /// What a right click does in place of any native menu. (Emaki
+    /// What a right click does in place of any native menu. (Studio
     /// addition.)
     secondary_click: Option<Rc<dyn Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut App)>>,
 }
@@ -200,7 +197,6 @@ impl Input {
             role: RoleOverride::default(),
             accessibility_id: None,
             aria_label: None,
-            context_menu_builder: None,
             secondary_click: None,
         }
     }
@@ -308,25 +304,14 @@ impl Input {
     }
 
     /// A right click, at this point of the window, is the application's:
-    /// no native menu is shown, so the application can draw its own. The
+    /// the menu every field has (`FieldMenu`) is not shown. The
     /// cursor has already gone to the click unless it fell in the
-    /// selection. (Emaki addition.)
+    /// selection. (Studio addition.)
     pub fn on_secondary_click(
         mut self,
         f: impl Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut App) + 'static,
     ) -> Self {
         self.secondary_click = Some(Rc::new(f));
-        self
-    }
-
-    /// Sets a custom context menu builder for the input, shown as a native OS menu.
-    ///
-    /// If set, this overrides the built-in right-click context menu.
-    pub fn context_menu(
-        mut self,
-        f: impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static,
-    ) -> Self {
-        self.context_menu_builder = Some(Rc::new(f));
         self
     }
 
@@ -409,7 +394,7 @@ impl RenderOnce for Input {
                 editor_gutter_background: cx.theme().highlight_theme.style.editor_gutter_background,
                 // A plain mark, as VS Code's is: no plate under the
                 // pointer and none on a folded one. Upstream's was a
-                // ghost button. (Emaki addition.)
+                // ghost button. (Studio addition.)
                 fold_icon_renderer: Some(Rc::new({
                     let ink = cx.theme().muted_foreground;
                     move |_, is_folded| {
@@ -442,59 +427,18 @@ impl RenderOnce for Input {
         state.set_disabled(self.disabled, cx);
         state.set_readonly(self.readonly, cx);
         state.set_text_align(text_align, cx);
-        let custom = self.context_menu_builder.clone();
         let secondary_click = self.secondary_click.clone();
+        let menu_focus = state.presentation(cx).focus_handle().clone();
         state.on_context_menu(
             Rc::new(move |_, capabilities, position, window, cx| {
-                // (Emaki addition.)
+                // (Studio addition.) A field's menu is the application's to
+                // draw: the field's own answer, or the one every field has
+                // (`FieldMenu`). No menu of the system's is shown.
                 if let Some(own) = secondary_click.as_ref() {
                     own(position, window, cx);
-                    return;
+                } else if let Some(menu) = cx.try_global::<super::FieldMenu>().map(|m| m.0.clone()) {
+                    menu(capabilities, menu_focus.clone(), position, window, cx);
                 }
-                let menu = if let Some(custom) = custom.as_ref() {
-                    custom(NativeMenu::new(), window, cx)
-                } else {
-                    let enabled = !capabilities.is_disabled();
-                    // A read-only input can still navigate the code, it only
-                    // rejects the items that would change the text.
-                    let editable = enabled && !capabilities.is_readonly();
-                    let mut menu = NativeMenu::new();
-                    if capabilities.is_code_editor() {
-                        menu = menu
-                            .menu_with_disabled(
-                                t!("Input.Go to Definition"),
-                                !(enabled && capabilities.can_go_to_definition()),
-                                Box::new(gpui_base::input::GoToDefinition),
-                            )
-                            .menu_with_disabled(
-                                t!("Input.Show Code Actions"),
-                                !(editable && capabilities.has_code_actions()),
-                                Box::new(gpui_base::input::ToggleCodeActions),
-                            )
-                            .separator();
-                    }
-                    menu.menu_with_disabled(
-                        t!("Input.Cut"),
-                        !(editable && capabilities.has_selection()),
-                        Box::new(gpui_base::input::Cut),
-                    )
-                    .menu_with_disabled(
-                        t!("Input.Copy"),
-                        !capabilities.has_selection(),
-                        Box::new(gpui_base::input::Copy),
-                    )
-                    .menu_with_disabled(
-                        t!("Input.Paste"),
-                        !(editable && cx.read_from_clipboard().is_some()),
-                        Box::new(gpui_base::input::Paste),
-                    )
-                    .separator()
-                    .menu(
-                        t!("Input.Select All"),
-                        Box::new(gpui_base::input::SelectAll),
-                    )
-                };
-                menu.show(position, window, cx);
             }),
             cx,
         );

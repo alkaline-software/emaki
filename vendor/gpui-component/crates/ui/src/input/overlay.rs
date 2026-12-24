@@ -302,7 +302,7 @@ impl<M: OverlayMode> InputOverlayHost<M> {
         self.search
             .update(cx, |panel, _| panel.sync_session(&search_session));
 
-        // Emaki: shown anew at an open, not at each change of the query:
+        // Studio: shown anew at an open, not at each change of the query:
         // the panel's own typing changes it, and showing it again
         // selected what was typed, so the next letter replaced it.
         let search_signature = (search_open, search_session.opened);
@@ -543,6 +543,9 @@ mod tests {
                 state.clear_hover_state(cx);
                 state.clear_diagnostic_popover(cx);
             });
+            // The find's panel is drawn until its close has played.
+            assert_eq!(host.sync(&state, window, cx).len(), 1);
+            std::thread::sleep(gpui_base::input::SEARCH_ANIM);
             assert!(host.sync(&state, window, cx).is_empty());
             assert!(render_overlays(&state, window, cx).is_empty());
             assert!(
@@ -561,6 +564,7 @@ mod tests {
             ephemeral.update(cx, |state, cx| state.open_search(false, cx));
             assert_eq!(render_overlays(&ephemeral, window, cx).len(), 1);
             ephemeral.update(cx, |state, cx| state.close_search(cx));
+            std::thread::sleep(gpui_base::input::SEARCH_ANIM);
             assert!(render_overlays(&ephemeral, window, cx).is_empty());
             assert!(
                 !cx.global::<InputOverlayRegistry<crate::input::EditorMode>>()

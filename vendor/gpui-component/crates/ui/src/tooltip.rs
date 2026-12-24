@@ -1,9 +1,10 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{
-    Action, AnyElement, AnyView, App, AppContext, Bounds, Context, ElementId, IntoElement,
-    MouseButton, ParentElement, Pixels, Render, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, Window, div, prelude::FluentBuilder, px,
+    Action, Animation, AnimationExt as _, AnyElement, AnyView, App, AppContext, BoxShadow,
+    Bounds, Context, ElementId, IntoElement, MouseButton, ParentElement, Pixels, Render,
+    SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window, div, hsla,
+    prelude::FluentBuilder, px,
 };
 use gpui_base::{
     Tooltip as BaseTooltip, TooltipOverlay as BaseTooltipOverlay,
@@ -22,17 +23,17 @@ pub(crate) fn init(_cx: &mut App) {
     // No app-level init needed — TooltipOverlay is per-window via Root.
 }
 
-/// Emaki: how the application draws a hover's label, for the toolkit's
+/// Studio: how the application draws a hover's label, for the toolkit's
 /// own (the search panel's), so a key named in it is drawn as the
 /// application draws keys. Unset, the label is plain text.
 static LABEL: std::sync::OnceLock<fn(SharedString, &mut Window, &mut App) -> AnyView> = std::sync::OnceLock::new();
 
-/// Emaki: set how a hover's label is drawn (`label`).
+/// Studio: set how a hover's label is drawn (`label`).
 pub fn set_label(build: fn(SharedString, &mut Window, &mut App) -> AnyView) {
     let _ = LABEL.set(build);
 }
 
-/// Emaki: a hover's label as the application draws it.
+/// Studio: a hover's label as the application draws it.
 pub fn label(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> AnyView {
     let text = text.into();
     match LABEL.get() {
@@ -129,14 +130,14 @@ impl Render for Tooltip {
             BaseTooltip::new("tooltip-popup")
                 .h_flex()
                 .font_family(cx.theme().font_family.clone())
-                .m_3()
+                // Room for the shadow, which `render_tooltip` lays under it.
+                .m(MARGIN)
                 .bg(cx.theme().tokens.popover)
                 .text_color(cx.theme().popover_foreground)
                 .bg(cx.theme().tokens.popover)
                 .border_1()
                 .border_color(cx.theme().border)
-                .shadow_md()
-                .rounded(px(6.))
+                .rounded(RADIUS)
                 .justify_between()
                 .py_0p5()
                 .px_2()
@@ -165,7 +166,42 @@ impl Render for Tooltip {
 // ── Managed tooltip system ──────────────────────────────────────────────────
 
 /// Duration of the slide-down enter animation.
-const ENTER_DURATION: Duration = Duration::from_millis(150);
+const ENTER_DURATION: Duration = Duration::from_millis(160);
+/// The room round a tooltip's card, and its corner. (Studio addition.)
+const MARGIN: Pixels = px(12.);
+const RADIUS: Pixels = px(6.);
+
+/// The card's shadow at so much of its strength: `shadow_md`'s.
+/// (Studio addition.)
+fn shadow_at(amount: f32) -> Vec<BoxShadow> {
+    vec![
+        BoxShadow { color: hsla(0., 0., 0., 0.1 * amount), offset: gpui::point(px(0.), px(4.)), blur_radius: px(6.), spread_radius: px(-1.), inset: false },
+        BoxShadow { color: hsla(0., 0., 0., 0.1 * amount), offset: gpui::point(px(0.), px(2.)), blur_radius: px(4.), spread_radius: px(-2.), inset: false },
+    ]
+}
+
+/// How solid the card stands and how much of its shadow, at `t` from 0,
+/// away, to 1, there. gpui adds up the alpha of what it lays on
+/// something half clear, so over a window that lets what is under it
+/// through, a card half there over its own shadow came out darker than
+/// both and turned light only at its end. The body is whole before the
+/// shadow comes, and the shadow goes before the body. (Studio addition.)
+fn lift(t: f32) -> (f32, f32) {
+    const BODY: f32 = 0.6;
+    (ease_out_cubic((t / BODY).min(1.)), ease_out_cubic(((t - BODY) / (1. - BODY)).clamp(0., 1.)))
+}
+
+/// The card with its shadow under it, the two at `t` (`lift`), risen
+/// `rise` short of its place. (Studio addition.)
+fn lifted(content_view: AnyView, t: f32, rise: f32) -> gpui::Div {
+    let (body, shadow) = lift(t);
+    div()
+        .relative()
+        .top(px(rise))
+        .opacity(body)
+        .child(div().absolute().inset(MARGIN).rounded(RADIUS).shadow(shadow_at(shadow)))
+        .child(content_view)
+}
 /// Duration of the position-slide animation when switching tooltips.
 const SLIDE_DURATION: Duration = Duration::from_millis(200);
 pub(crate) fn render_tooltip(
@@ -174,7 +210,30 @@ pub(crate) fn render_tooltip(
     _: &mut Window,
     _: &mut App,
 ) -> AnyElement {
-    div().child(content_view).map(|element| match transition {
+    match transition {
+        // Studio: in, the body solid before its shadow comes; out, the
+        // shadow gone before the body fades where it stood.
+        BaseTooltipTransition::Enter { epoch } => {
+            return div()
+                .with_animation(
+                    ElementId::NamedInteger("tooltip-enter".into(), epoch as u64),
+                    Animation::new(ENTER_DURATION),
+                    move |d, t| d.child(lifted(content_view.clone(), t, 4. * (1. - ease_out_cubic(t)))),
+                )
+                .into_any_element();
+        }
+        BaseTooltipTransition::Leave { epoch } => {
+            return div()
+                .with_animation(
+                    ElementId::NamedInteger("tooltip-leave".into(), epoch as u64),
+                    Animation::new(gpui_base::TOOLTIP_LEAVE),
+                    move |d, t| d.child(lifted(content_view.clone(), 1. - t, 0.)),
+                )
+                .into_any_element();
+        }
+        _ => {}
+    }
+    div().child(div().relative().child(div().absolute().inset(MARGIN).rounded(RADIUS).shadow(shadow_at(1.))).child(content_view)).map(|element| match transition {
         BaseTooltipTransition::Switch {
             epoch,
             previous,
@@ -194,15 +253,7 @@ pub(crate) fn render_tooltip(
                 )
                 .into_any_element()
         }
-        BaseTooltipTransition::Enter { epoch } => EffectTransition::new(ENTER_DURATION)
-            .ease(ease_out_cubic)
-            .slide_y(px(4.), px(0.))
-            .fade(0.0, 1.0)
-            .apply(
-                element,
-                ElementId::NamedInteger("tooltip-enter".into(), epoch as u64),
-            )
-            .into_any_element(),
+        _ => element.into_any_element(),
     })
 }
 
@@ -247,7 +298,7 @@ impl ComponentTooltip {
 
 /// Public so an application's own element gets the tooltip a `Button`
 /// has: one that comes in, and slides to the next element hovered on
-/// the same row. (Emaki addition: upstream keeps it to the crate.)
+/// the same row. (Studio addition: upstream keeps it to the crate.)
 pub trait ManagedTooltipExt:
     StatefulInteractiveElement + crate::ElementExt + Sized
 {
@@ -278,7 +329,7 @@ pub trait ManagedTooltipExt:
         self.on_prepaint(move |bounds, window, cx| {
             bounds_writer.set(bounds);
             // A hitbox of the trigger's own, which a view replayed from the
-            // window's cache keeps with its id (Emaki addition).
+            // window's cache keeps with its id (Studio addition).
             let hitbox = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal).id;
             // Drawn with the pointer on it: the tooltip showing is not
             // left without a trigger (`TooltipOverlay::claim_by`).

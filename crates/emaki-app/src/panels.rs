@@ -10,6 +10,8 @@
 //! a line on what came of it, the round in view marked, a click going
 //! there.
 
+use file_view::widgets::{hover_layer, Lights as _};
+use crate::look::{light, over, toward, under};
 use std::collections::{HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
 use std::rc::Rc;
@@ -27,8 +29,8 @@ use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable a
 use emaki_core::git;
 use emaki_core::outline::{self, Kind};
 
-mod doc_edit;
-pub(crate) use doc_edit::DocCanvas;
+mod file;
+pub(crate) use file::{goes_by, install, settle, GoesBy, take_old_drafts, tools_kept, FileAnswer, FileAsk, FileLeft, FileThen, FileView, Open, Shown};
 
 use crate::format::clock;
 use crate::i18n::{count, t, tf};
@@ -116,10 +118,6 @@ const PIN_H: Pixels = px(30.);
 pub(crate) const CONVERSATION_MIN: Pixels = px(480.);
 /// How wide the strip at the panel's edge that takes the drag is.
 pub(crate) const PANEL_GRIP: Pixels = px(8.);
-/// The strip at the code editor's right edge that its scrollbar and its
-/// marks run in (the vendored `RULER_WIDTH`): the editor's fades stop at
-/// it.
-const EDITOR_RULER: f32 = 12.;
 /// In a folder of checkouts, the panel width from which the branch is
 /// named in the head beside the checkout.
 const NAMED_BRANCH_AT: Pixels = px(300.);
@@ -250,7 +248,7 @@ pub(crate) fn rel_words(path: &Path, root: &Path) -> String {
     path.strip_prefix(root).unwrap_or(path).to_string_lossy().replace('\\', "/")
 }
 
-/// What stands in the lines' place when there are none: a mark and a
+/// What stands in the lines' place when there are none: a picture or a mark, and a
 /// sentence in the middle of the canvas.
 fn no_lines(icon: &'static str, said: String, more: String, theme: &gpui_component::Theme) -> AnyElement {
     v_flex()
@@ -259,7 +257,7 @@ fn no_lines(icon: &'static str, said: String, more: String, theme: &gpui_compone
         .justify_center()
         .gap(px(12.))
         .p(px(32.))
-        .child(div().size(px(56.)).rounded_full().bg(theme.muted).flex().items_center().justify_center().child(Icon::default().path(icon).with_size(px(24.)).text_color(theme.muted_foreground)))
+        .child(if icon.starts_with("scenes/") { icons::icon(icon, px(72.)).into_any_element() } else { div().size(px(56.)).rounded_full().bg(theme.muted).flex().items_center().justify_center().child(Icon::default().path(icon).with_size(px(24.)).text_color(theme.muted_foreground)).into_any_element() })
         .child(div().max_w(px(420.)).text_center().text_size(px(13.)).text_color(theme.muted_foreground).child(said))
         .when(!more.is_empty(), |d| d.child(div().max_w(px(420.)).text_center().text_size(px(12.)).text_color(theme.muted_foreground).child(more)))
         .into_any_element()
@@ -274,10 +272,6 @@ const CHANGES_OUT: Duration = Duration::from_millis(140);
 const DIR_MAX: usize = 400;
 /// How often an open tree is read from disk again, in seconds.
 const TREE_SECS: f64 = 2.0;
-/// The most of a file a preview reads, and the most lines of code it sets.
-const PREVIEW_BYTES: usize = 1_500_000;
-const PREVIEW_LINES: usize = 20_000;
-
 /// How often a move of the conversation toward an outline entry is
 /// stepped, the most it may take, and its shape: how fast it runs while
 /// it cannot yet tell how far the round is and for how many ticks, the
@@ -391,7 +385,7 @@ pub struct Node {
 /// `AGENTS.md` is still Claude's.
 fn tree_icon(node: &Node, open: bool, theme: &gpui_component::Theme) -> Div {
     let dark = theme.mode.is_dark();
-    div().relative().size(px(16.)).flex_shrink_0().child(img(crate::file_icons::path(&node.name, node.dir, open, dark)).size(px(16.))).when(node.link, |d| {
+    div().relative().size(px(16.)).flex_shrink_0().child(if node.dir { crate::assets::folder_icon(&node.name, open, dark, px(16.)) } else { crate::assets::file_icon(&node.name, dark, px(16.)) }).when(node.link, |d| {
         d.child(
             div()
                 .absolute()
@@ -721,9 +715,6 @@ fn git_read(dir: &Path) -> GitRead {
     (all, each, repos, changed, trouble)
 }
 
-/// The file pane's find: the card's own height and the room around it.
-const FIND_CARD_H: f32 = 6. + 4. + 40.;
-
 /// Git's words as a sentence begins: the first letter a capital. Git
 /// speaks the person's language, so the first letter may be more than a
 /// byte, and a refusal may say nothing.
@@ -900,138 +891,9 @@ impl Tree {
     }
 }
 
-/// How many of a PDF's pages are drawn, how wide in pixels, and how
-/// large a PDF is read at all.
-const PDF_PAGES: usize = 40;
-/// A page is drawn as wide in pixels as the pane shows it, between these.
-/// How long the pages drawn before stay under the new ones.
-const PDF_UNDER: Duration = Duration::from_millis(1500);
-const PDF_W_LEAST: f32 = 600.;
-const PDF_W_MOST: f32 = 2400.;
-const PDF_BYTES: u64 = 120_000_000;
-/// How much of a table is shown.
-const TABLE_ROWS: usize = 500;
-const TABLE_COLS: usize = 40;
-/// The largest Office file the pane reads: it is read whole, at once.
-const OFFICE_BYTES: usize = 40_000_000;
-const TABLE_CELL: usize = 48;
 /// How long the file's pane takes to come and to go.
 pub(crate) const FILE_ANIM: Duration = Duration::from_millis(200);
 
-/// A markdown file as it reads, in a view of its own that the window
-/// keeps from one frame to the next. The window draws a frame whenever
-/// anything in it moves (a session's spinner, a card coming up), and a
-/// long document took longer to lay out than a frame lasts: a frame that
-/// changes nothing in the file neither lays it out nor paints it again.
-/// A kept view is laid out at the height it is given rather than
-/// measured, so it is given the height it last had, and a change of that
-/// is taken up the frame after. It is drawn afresh whenever what it is
-/// drawn from changes, and while it fades in, which it does itself: what
-/// is kept keeps the opacity it was painted at, and a fade above it,
-/// which a tab change starts again (the pane is then at another place in
-/// the window's tree), left a kept file blank.
-///
-/// It keeps its text views' states too, one for each appearance, which a
-/// view keeps by its place otherwise: a change of tab parsed the whole
-/// file again on the window's thread.
-pub(crate) struct FileDoc {
-    pub(crate) path: PathBuf,
-    text: String,
-    shown: Option<DocShown>,
-    find: gpui_component::text::TextFind,
-    spots: gpui_component::text::HeadingSpots,
-    pub(crate) kept: gpui_component::text::KeptViews,
-    /// The text's view and the YAML header's, light then dark.
-    states: [Option<(Entity<gpui_component::text::TextViewState>, Entity<gpui_component::text::TextViewState>)>; 2],
-    height: Rc<std::cell::Cell<Pixels>>,
-    /// The serial of the fade the file came in with, and when it began.
-    fade: (u64, std::time::Instant),
-}
-
-impl FileDoc {
-    /// Still fading in, and so drawn afresh each frame.
-    fn fading(&self) -> bool {
-        self.fade.1.elapsed() < FILE_ANIM
-    }
-}
-
-/// What a file's text is drawn with, besides the text.
-#[derive(Clone, PartialEq)]
-struct DocShown {
-    quarto: Option<emaki_core::math::Dialect>,
-    /// The words found, their case, and the current match, while the
-    /// find bar is open.
-    find: Option<(String, bool, usize)>,
-    size: f32,
-    /// The conversation's face, which a file as it reads is set in too.
-    face: Option<SharedString>,
-    pad: (f32, f32),
-    look: (bool, Hsla, Hsla, Hsla),
-}
-
-impl Render for FileDoc {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let Some(shown) = self.shown.clone() else { return div().into_any_element() };
-        let (pad_x, pad_y) = shown.pad;
-        let appearance = usize::from(theme.mode.is_dark());
-        let (text_state, fields_state) = self.states[appearance].get_or_insert_with(|| (cx.new(|cx| gpui_component::text::TextViewState::markdown("", cx)), cx.new(|cx| gpui_component::text::TextViewState::markdown("", cx)))).clone();
-        // A YAML header is the file's fields, not its first words
-        // (markdown reads it as a rule and a heading): a band across the
-        // pane's top, the page divided into the header and the text under
-        // it. It stands inside the scroller, out to its edges by the
-        // scroller's padding, and is drawn as a table in the same text, so
-        // a selection runs through it as through the rest.
-        let (band, rest) = match emaki_core::files::front_matter(&self.text) {
-            Some((fields, rest)) => {
-                let band = div()
-                    .id("doc-header")
-                    .mx(px(-pad_x))
-                    .mt(px(-pad_y))
-                    .mb(px(pad_y))
-                    .px(px(pad_x))
-                    .py(px(12.))
-                    .bg(theme.muted.opacity(if theme.mode.is_dark() { 0.5 } else { 0.7 }))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .text_size(px(shown.size))
-                    .child(crate::transcript::md_view_fields(fields_state, emaki_core::files::front_matter_table(&fields), self.kept.clone(), cx));
-                (Some(band), rest.to_string())
-            }
-            None => (None, self.text.clone()),
-        };
-        let find = shown.find.is_some().then(|| self.find.clone());
-        let view = crate::transcript::md_view_file(text_state, rest, shown.quarto, find, Some(self.spots.clone()), self.kept.clone(), None, None, crate::fonts::code_px(shown.size), cx);
-        let height = self.height.clone();
-        // It comes in as the pane's other contents do, over `FILE_ANIM`.
-        let t = (self.fade.1.elapsed().as_secs_f32() / FILE_ANIM.as_secs_f32()).min(1.);
-        if t < 1. {
-            window.request_animation_frame();
-        }
-        v_flex()
-            .w_full()
-            .relative()
-            .opacity(t)
-            .children(band)
-            .child(div().text_size(px(shown.size)).line_height(relative(1.6)).when_some(shown.face.clone(), |d, face| crate::fonts::Faced::faced(d, face, cx)).child(view))
-            .child(
-                canvas(
-                    move |bounds, window, _| {
-                        if (bounds.size.height - height.get()).abs() > px(0.5) {
-                            height.set(bounds.size.height);
-                            window.request_animation_frame();
-                        }
-                    },
-                    |_, _, _, _| {},
-                )
-                .absolute()
-                .top_0()
-                .left_0()
-                .size_full(),
-            )
-            .into_any_element()
-    }
-}
 /// How long files dragged in are held over a closed folder before it
 /// opens.
 const TREE_SPRING: Duration = Duration::from_millis(650);
@@ -1043,94 +905,7 @@ pub(crate) const FILE_W: Pixels = px(460.);
 pub(crate) const STRUCTURE_H: Pixels = px(220.);
 const STRUCTURE_MIN: Pixels = px(72.);
 const STRUCTURE_FLIP: Duration = Duration::from_millis(200);
-/// How long the file as it reads takes to glide to a heading chosen in
-/// the structure.
-const HEAD_GLIDE: Duration = Duration::from_millis(280);
-
-/// A heading of the file shown, for the structure at the files panel's
-/// foot: its level, its words, and its line in the file (from 0).
-pub(crate) struct FileHead {
-    pub(crate) level: u8,
-    pub(crate) title: String,
-    pub(crate) line: usize,
-}
-
-/// The headings of a markdown text, in order, as the view draws them: a
-/// YAML header is a table there and no heading, and a heading inside a
-/// block of code is code.
-fn heads_of(text: &str) -> Vec<FileHead> {
-    use markdown::mdast::Node;
-    let (rest, before) = match emaki_core::files::front_matter(text) {
-        Some((_, rest)) => (rest, text[..text.len() - rest.len()].matches('\n').count()),
-        None => (text, 0),
-    };
-    // The parser panics on some inputs (the vendored `parse_content`).
-    let opts = markdown::ParseOptions::gfm();
-    let Ok(Ok(tree)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| markdown::to_mdast(rest, &opts))) else { return Vec::new() };
-    let mut heads = Vec::new();
-    let mut stack = vec![&tree];
-    while let Some(node) = stack.pop() {
-        if let Node::Heading(h) = node {
-            let line = h.position.as_ref().map_or(0, |p| p.start.line.saturating_sub(1)) + before;
-            // Quarto's attributes after the words (`## Title {.class}`)
-            // are not the title.
-            let mut title = node.to_string();
-            if let Some(open) = title.trim_end().strip_suffix('}').and_then(|t| t.rfind('{')) {
-                if title[..open].ends_with(char::is_whitespace) {
-                    title.truncate(open);
-                }
-            }
-            heads.push(FileHead { level: h.depth, title: title.trim_end().to_string(), line });
-            continue;
-        }
-        if let Some(children) = node.children() {
-            stack.extend(children.iter().rev());
-        }
-    }
-    heads
-}
-/// The headings of a LaTeX or Typst text as it is written, by the line
-/// each is on: LaTeX's sectioning commands (a chapter is the first level
-/// where the text has one, else a section) and Typst's `=` lines outside
-/// raw blocks.
-fn heads_written(text: &str, written: Written) -> Vec<FileHead> {
-    static TEX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*\\(part|chapter|section|subsection|subsubsection|paragraph)\*?(?:\[[^\]]*\])?\{(.*)\}").unwrap());
-    static TYP: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r"^\s*(=+)\s+(.*?)\s*(<[^>]*>)?\s*$").unwrap());
-    let mut heads = Vec::new();
-    match written {
-        Written::Latex => {
-            let rank = ["part", "chapter", "section", "subsection", "subsubsection", "paragraph"];
-            let found: Vec<(usize, usize, String)> = text.lines().enumerate().filter_map(|(line, l)| {
-                let l = l.split_once('%').map_or(l, |(a, _)| a);
-                let c = TEX.captures(l)?;
-                Some((line, rank.iter().position(|r| *r == &c[1])?, c[2].trim_end_matches('}').to_string()))
-            }).collect();
-            let top = found.iter().map(|f| f.1).min().unwrap_or(0);
-            for (line, at, title) in found {
-                heads.push(FileHead { level: (at - top + 1) as u8, title, line });
-            }
-        }
-        Written::Typst => {
-            let mut raw = false;
-            for (line, l) in text.lines().enumerate() {
-                if l.trim_start().starts_with("```") {
-                    raw = !raw;
-                    continue;
-                }
-                if let Some(c) = TYP.captures(l).filter(|_| !raw) {
-                    heads.push(FileHead { level: c[1].len().min(6) as u8, title: c[2].to_string(), line });
-                }
-            }
-        }
-    }
-    heads
-}
-
 pub(crate) const FILE_MIN: Pixels = px(280.);
-/// What the file pane's head keeps for the file's name before it folds
-/// Open and Reveal into one More button, and Save into its icon.
-const HEAD_NAME_ROOM: f32 = 110.;
-
 /// A panel beside the conversation that gives its room up when the
 /// window has too little: the file shown, the files panel at the left,
 /// the outline at the left of the conversation's pane, and the shell
@@ -1161,590 +936,6 @@ impl Side {
             Side::Term => crate::term_panel::TERM_MIN,
         }
     }
-}
-
-/// One page of a PDF: its picture and that picture's size in pixels,
-/// the page's own size in its units, and which of the document's glyphs
-/// are on it.
-#[derive(Clone)]
-pub(crate) struct PdfPage {
-    image: std::sync::Arc<gpui::Image>,
-    /// The same page drawn small, for the list of pages: a large
-    /// picture drawn small is jagged.
-    thumb: std::sync::Arc<gpui::Image>,
-    px: (u32, u32),
-    unit: (f32, f32),
-    glyphs: std::ops::Range<usize>,
-}
-
-/// A glyph of a PDF's text, where the page draws it, in the page's
-/// units: the line it stands on and how far along it reaches. This is
-/// what a selection is made of, since the page shown is a picture.
-#[derive(Clone)]
-pub(crate) struct PdfGlyph {
-    x0: f32,
-    x1: f32,
-    base: f32,
-    em: f32,
-    text: String,
-    /// What stands between it and the glyph before: nothing, a space,
-    /// or a line break.
-    gap: u8,
-}
-
-/// A PDF as the pane shows it: the pages drawn, how many the file has,
-/// and the text in the order the file draws it.
-pub(crate) struct PdfDoc {
-    /// How wide in pixels its pages were asked for (`pdf_fit`).
-    drawn_w: f32,
-    pages: Vec<PdfPage>,
-    total: usize,
-    glyphs: Vec<PdfGlyph>,
-    /// The file's own table of contents: each heading, the page it
-    /// leads to when that could be told, and how deep it is.
-    contents: Vec<(String, Option<usize>, usize)>,
-}
-
-impl PdfDoc {
-    /// The words from one glyph to another, both taken in.
-    fn text(&self, from: usize, to: usize) -> String {
-        let mut out = String::new();
-        for (ix, g) in self.glyphs.iter().enumerate().take(to + 1).skip(from) {
-            if ix > from {
-                match g.gap {
-                    1 => out.push(' '),
-                    2 => out.push('\n'),
-                    _ => {}
-                }
-            }
-            out.push_str(&g.text);
-        }
-        out
-    }
-
-    /// The glyph at a point of a page, or the nearest on that page: the
-    /// nearest line first, then the nearest along it.
-    fn glyph_at(&self, page: usize, x: f32, y: f32) -> Option<usize> {
-        self.glyph_near(page, x, y).map(|(ix, _)| ix)
-    }
-
-    /// The glyph a point of a page is on: a letter of a word, not the
-    /// room between words or lines.
-    fn glyph_on(&self, page: usize, x: f32, y: f32) -> Option<usize> {
-        self.pages.get(page)?.glyphs.clone().find(|&ix| {
-            let g = &self.glyphs[ix];
-            !g.text.trim().is_empty() && x >= g.x0 && x <= g.x1 && y >= g.base - g.em * 0.85 && y <= g.base + g.em * 0.3
-        })
-    }
-
-    /// The nearest glyph to a point of a page, and how far it is (0 when
-    /// the point is on it).
-    fn glyph_near(&self, page: usize, x: f32, y: f32) -> Option<(usize, f32)> {
-        let range = self.pages.get(page)?.glyphs.clone();
-        let mut best: Option<(f32, usize)> = None;
-        for ix in range {
-            let g = &self.glyphs[ix];
-            let (top, bottom) = (g.base - g.em * 0.85, g.base + g.em * 0.3);
-            let dy = if y < top { top - y } else if y > bottom { y - bottom } else { 0. };
-            let dx = if x < g.x0 { g.x0 - x } else if x > g.x1 { x - g.x1 } else { 0. };
-            let far = dy * 8. + dx;
-            if best.is_none_or(|(d, _)| far < d) {
-                best = Some((far, ix));
-            }
-        }
-        best.map(|(far, ix)| (ix, far))
-    }
-
-    /// The word a glyph is in, and the line it is on.
-    fn word(&self, at: usize) -> (usize, usize) {
-        let solid = |g: &PdfGlyph| !g.text.trim().is_empty();
-        let (mut a, mut b) = (at, at);
-        while a > 0 && self.glyphs[a].gap == 0 && solid(&self.glyphs[a - 1]) && solid(&self.glyphs[a]) {
-            a -= 1;
-        }
-        while b + 1 < self.glyphs.len() && self.glyphs[b + 1].gap == 0 && solid(&self.glyphs[b + 1]) && solid(&self.glyphs[b]) {
-            b += 1;
-        }
-        (a, b)
-    }
-
-    fn line(&self, at: usize) -> (usize, usize) {
-        let (mut a, mut b) = (at, at);
-        while a > 0 && self.glyphs[a].gap != 2 {
-            a -= 1;
-        }
-        while b + 1 < self.glyphs.len() && self.glyphs[b + 1].gap != 2 {
-            b += 1;
-        }
-        (a, b)
-    }
-
-    /// Every place the words are found, as glyphs from and to, whatever
-    /// the case.
-    fn find(&self, words: &str) -> Vec<(usize, usize)> {
-        let needle = words.to_lowercase();
-        if needle.trim().is_empty() {
-            return Vec::new();
-        }
-        let mut text = String::new();
-        // Where each glyph begins in the text searched.
-        let mut starts = Vec::with_capacity(self.glyphs.len());
-        for g in &self.glyphs {
-            if g.gap != 0 {
-                text.push(' ');
-            }
-            starts.push(text.len());
-            text.push_str(&g.text.to_lowercase());
-        }
-        let glyph_of = |byte: usize| starts.partition_point(|s| *s <= byte).saturating_sub(1);
-        text.match_indices(&needle).map(|(at, hit)| (glyph_of(at), glyph_of(at + hit.len() - 1))).collect()
-    }
-}
-
-/// How wide the list beside a PDF's pages is, and a page in it.
-const PDF_SIDE_W: f32 = 132.;
-const PDF_THUMB_W: f32 = 240.;
-
-/// A PDF's table of contents, read out of the file: the tree under
-/// `/Outlines`, each heading with the page its destination names. A
-/// destination is an array beginning with the page, or a name for one
-/// kept in the catalog's `/Dests` or in the name tree under `/Names`,
-/// which is how LaTeX writes them.
-mod pdf_contents {
-    use hayro::hayro_syntax::object::{Array, Dict, MaybeRef, Object};
-    use hayro::hayro_syntax::Pdf;
-    use std::collections::HashMap;
-
-    type Pages = HashMap<(i32, i32), usize>;
-
-    fn title(bytes: &[u8]) -> String {
-        let text = if bytes.starts_with(&[0xfe, 0xff]) {
-            String::from_utf16_lossy(&bytes[2..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<u16>>())
-        } else if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
-            String::from_utf8_lossy(&bytes[3..]).to_string()
-        } else {
-            bytes.iter().map(|b| *b as char).collect()
-        };
-        text.split_whitespace().collect::<Vec<_>>().join(" ")
-    }
-
-    fn named<'a>(node: &Dict<'a>, key: &[u8], depth: usize) -> Option<Object<'a>> {
-        if depth > 12 {
-            return None;
-        }
-        if let Some(names) = node.get::<Array<'_>>("Names") {
-            let mut pairs = names.iter::<Object<'_>>();
-            while let (Some(name), Some(value)) = (pairs.next(), pairs.next()) {
-                if matches!(&name, Object::String(s) if s.as_bytes() == key) {
-                    return Some(value);
-                }
-            }
-        }
-        node.get::<Array<'_>>("Kids")?.iter::<Dict<'_>>().find_map(|kid| named(&kid, key, depth + 1))
-    }
-
-    fn page_of<'a>(dest: Object<'a>, root: &Dict<'a>, pages: &Pages, depth: usize) -> Option<usize> {
-        if depth > 4 {
-            return None;
-        }
-        match dest {
-            Object::Array(a) => match a.raw_iter().next()? {
-                MaybeRef::Ref(r) => pages.get(&(r.obj_number, r.gen_number)).copied(),
-                MaybeRef::NotRef(Object::Number(n)) => Some(n.as_f64() as usize),
-                _ => None,
-            },
-            Object::Dict(d) => page_of(d.get::<Object<'_>>("D")?, root, pages, depth + 1),
-            Object::String(s) => page_of(named(&root.get::<Dict<'_>>("Names")?.get::<Dict<'_>>("Dests")?, s.as_bytes(), 0)?, root, pages, depth + 1),
-            Object::Name(n) => page_of(root.get::<Dict<'_>>("Dests")?.get::<Object<'_>>(&*n)?, root, pages, depth + 1),
-            _ => None,
-        }
-    }
-
-    fn walk<'a>(mut item: Option<Dict<'a>>, depth: usize, root: &Dict<'a>, pages: &Pages, out: &mut Vec<(String, Option<usize>, usize)>) {
-        while let Some(it) = item {
-            if out.len() >= 2000 || depth > 8 {
-                return;
-            }
-            let name = it.get::<hayro::hayro_syntax::object::String<'_>>("Title").map(|s| title(s.as_bytes())).unwrap_or_default();
-            let dest = it.get::<Object<'_>>("Dest").or_else(|| it.get::<Dict<'_>>("A").and_then(|a| a.get::<Object<'_>>("D")));
-            if !name.is_empty() {
-                out.push((name, dest.and_then(|d| page_of(d, root, pages, 0)), depth));
-            }
-            walk(it.get::<Dict<'_>>("First"), depth + 1, root, pages, out);
-            item = it.get::<Dict<'_>>("Next");
-        }
-    }
-
-    pub fn read(pdf: &Pdf) -> Vec<(String, Option<usize>, usize)> {
-        let xref = pdf.xref();
-        let Some(root) = xref.get::<Dict<'_>>(xref.root_id()) else { return Vec::new() };
-        let pages: Pages = pdf.pages().iter().enumerate().filter_map(|(ix, page)| page.raw().obj_id().map(|id| ((id.obj_number, id.gen_number), ix))).collect();
-        let mut out = Vec::new();
-        walk(root.get::<Dict<'_>>("Outlines").and_then(|o| o.get::<Dict<'_>>("First")), 0, &root, &pages, &mut out);
-        out
-    }
-}
-
-/// What a right click on a PDF's page asks for.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum PdfDo {
-    Copy,
-    SelectAll,
-}
-
-/// How long a folder's file stays drawn while another folder's session
-/// shows: back sooner, it is there as it was left; later, it is read and
-/// drawn again, at the place it was left.
-const FILE_KEEP: Duration = Duration::from_secs(15 * 60);
-
-/// How long a file drawn again waits to be tall enough to be scrolled
-/// back to where it was left, before it is scrolled as far as it goes.
-const SCROLL_BACK_WAIT: Duration = Duration::from_secs(4);
-
-/// A folder's file as it was left for another folder's session: which,
-/// where it was scrolled to, and for `FILE_KEEP` what was drawn of it.
-pub(crate) struct FileLeft {
-    path: PathBuf,
-    view: Option<FileView>,
-    doc: Option<DocCanvas>,
-    offset: Point<Pixels>,
-    left: std::time::SystemTime,
-}
-
-/// A file shown at the conversation's right.
-#[derive(Clone)]
-pub struct FileView {
-    pub path: PathBuf,
-    /// Its path under the session's folder, which is how it is named.
-    pub rel: String,
-    pub size: u64,
-    mtime: Option<std::time::SystemTime>,
-    body: FileBody,
-    /// The file's text exactly as it is on disk, when the pane holds all
-    /// of it and it is UTF-8: what the editor may change and write back.
-    /// A file cut for the preview, or one with bytes that are no text,
-    /// has none and is read only.
-    source: Option<Arc<str>>,
-    /// What each column of a table holds, where the file says: a
-    /// Parquet file's. Shown over the columns in place of their letters.
-    kinds: Vec<String>,
-    /// How many rows the file has, where it says without being read
-    /// through.
-    rows_all: Option<usize>,
-}
-
-/// What was typed into a file's editor and not saved, and the time on
-/// the file it was typed over, so a save still knows a file that has
-/// changed since.
-#[derive(Clone, PartialEq)]
-pub(crate) struct Draft {
-    text: String,
-    base: Option<std::time::SystemTime>,
-}
-
-fn drafts_path() -> PathBuf {
-    emaki_core::paths::state_dir().join("file_drafts.json")
-}
-
-/// Whether a row of `state/file_drafts.json` is another Emaki's that is
-/// running now: its drafts are its own, still being typed in, and
-/// neither taken up here nor written over. A row with no writer is from
-/// an Emaki from before rows had one: another Emaki's while one runs
-/// (`others_running`), which may be that one, else no one's.
-fn row_is_live_other(row: &serde_json::Value, own: u32, alive: &dyn Fn(u32) -> bool, others_running: bool) -> bool {
-    match row.get("pid").and_then(|p| p.as_u64()) {
-        Some(pid) => u32::try_from(pid).is_ok_and(|pid| pid != own && alive(pid)),
-        None => others_running,
-    }
-}
-
-/// Whether another Emaki is running on this machine now. `pgrep` leaves
-/// out its own ancestors, this Emaki among them. Off Unix none is known.
-fn other_emaki_running() -> bool {
-    if cfg!(unix) {
-        emaki_core::process::command("pgrep").args(["-x", "Emaki"]).output().is_ok_and(|o| o.status.success())
-    } else {
-        false
-    }
-}
-
-/// The drafts this launch takes up: those of an Emaki that is no longer
-/// running, which ended with no moment to ask (`keep_drafts`). Another
-/// Emaki running now beside this one (the installed app beside a build)
-/// writes to the same file, and its drafts are not left over: taken up,
-/// a file saved there later showed here as not saved, with the older
-/// words.
-fn drafts_left(rows: &[serde_json::Value], own: u32, alive: &dyn Fn(u32) -> bool, others_running: bool) -> HashMap<PathBuf, Draft> {
-    rows.iter()
-        .filter(|row| !row_is_live_other(row, own, alive, others_running))
-        .filter_map(|row| {
-            let path = PathBuf::from(row.get("path")?.as_str()?);
-            let text = row.get("text")?.as_str()?.to_string();
-            let base = row.get("secs").and_then(|s| s.as_u64()).map(|secs| std::time::UNIX_EPOCH + Duration::new(secs, row.get("nanos").and_then(|n| n.as_u64()).unwrap_or(0) as u32));
-            // One the file already holds is nothing to save: the app was
-            // quit between the save and the next writing of this list.
-            if std::fs::read_to_string(&path).is_ok_and(|on_disk| on_disk == text) {
-                return None;
-            }
-            Some((path, Draft { text, base }))
-        })
-        .collect()
-}
-
-/// A row of the drafts file as who wrote it and the file it is for.
-fn row_key(row: &serde_json::Value) -> (Option<u64>, Option<String>) {
-    (row.get("pid").and_then(|p| p.as_u64()), row.get("path").and_then(|p| p.as_str()).map(str::to_string))
-}
-
-/// The rows this launch took up (`load_drafts`): written again as this
-/// Emaki's, so they leave the file under their old writer.
-static DRAFTS_TAKEN: std::sync::OnceLock<Vec<(Option<u64>, Option<String>)>> = std::sync::OnceLock::new();
-
-/// The drafts kept from the last run (`keep_drafts`).
-pub(crate) fn load_drafts() -> HashMap<PathBuf, Draft> {
-    let Some(serde_json::Value::Array(rows)) = emaki_core::paths::read_json(&drafts_path()) else { return HashMap::new() };
-    let (own, alive, others) = (std::process::id(), &emaki_core::peer::process_alive, other_emaki_running());
-    let _ = DRAFTS_TAKEN.set(rows.iter().filter(|row| !row_is_live_other(row, own, alive, others)).map(row_key).collect());
-    drafts_left(&rows, own, alive, others)
-}
-
-/// What `state/file_drafts.json` is written as: this Emaki's drafts, each
-/// with its writer, and every other row but those this launch took up.
-/// Another Emaki's are its own to change, and one that ended left its
-/// own for its next launch: written over here, a build relaunched
-/// beside the installed app lost what it had kept.
-fn drafts_rows(all: &HashMap<PathBuf, Draft>, on_disk: &[serde_json::Value], own: u32, taken: &[(Option<u64>, Option<String>)]) -> Vec<serde_json::Value> {
-    let mut rows: Vec<serde_json::Value> = on_disk.iter().filter(|row| row_key(row).0 != Some(own as u64) && !taken.contains(&row_key(row))).cloned().collect();
-    rows.extend(all.iter().map(|(path, d)| {
-        let since = d.base.and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
-        serde_json::json!({ "path": path.to_string_lossy(), "text": d.text, "secs": since.map(|s| s.as_secs()), "nanos": since.map(|s| s.subsec_nanos()), "pid": own })
-    }));
-    rows
-}
-
-/// What was being done when a file with changes not saved stood in the
-/// way, done once the question is answered.
-#[derive(Clone, PartialEq)]
-pub(crate) enum FileThen {
-    /// The file's pane was being closed.
-    Close,
-    /// Another file was being shown in its place.
-    Open(PathBuf),
-    CloseWindow,
-    Quit,
-}
-
-/// The question asked of a file with changes not saved: save them,
-/// drop them, or do not do what was asked after all.
-#[derive(Clone)]
-pub(crate) struct FileAsk {
-    path: PathBuf,
-    then: FileThen,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-pub(crate) enum FileAnswer {
-    Save,
-    Discard,
-    Cancel,
-}
-
-/// The dot on a file with changes not saved: orange, in both
-/// appearances.
-fn unsaved_dot() -> Hsla {
-    gpui::rgb(0xF2802B).into()
-}
-
-/// How many editors of files not showing are kept with nothing to save
-/// in them, for their undo histories.
-const PARKED_CLEAN: usize = 8;
-
-/// What `sync_file_editor` makes an editor from.
-struct EditorWant {
-    key: String,
-    path: PathBuf,
-    text: Arc<str>,
-    lang: &'static str,
-    saved: Option<Arc<str>>,
-    mtime: Option<std::time::SystemTime>,
-}
-
-/// A table's cell: whose table, which row and column of what the pane
-/// shows, and whether it is being written in. With `to`, the cells
-/// chosen are the block from this one to that: this is where a drag or
-/// a ⇧ click began, and stays the one that is written in.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct TableAt {
-    path: PathBuf,
-    row: usize,
-    col: usize,
-    to: Option<(usize, usize)>,
-    editing: bool,
-}
-
-/// A table's grid: a row's height, the head's, and the width of the
-/// column of row numbers.
-const GRID_ROW: f32 = 26.;
-/// A grid pulled past an edge (`Workbench::grid_band`): the most its
-/// cells and heads stand off; how long a pull holds after its last
-/// step, and at the most after its first; how long it takes to come
-/// back; and the pause that ends a stroke, after which a step pulls
-/// again.
-const GRID_BAND: f32 = 24.;
-const GRID_HOLD: Duration = Duration::from_millis(40);
-const GRID_HOLD_MOST: Duration = Duration::from_millis(120);
-const GRID_BACK: Duration = Duration::from_millis(160);
-const GRID_QUIET: Duration = Duration::from_millis(90);
-/// How long fingers on the pad may hold a pull with no step before it
-/// is let go all the same, should their lifting never be heard.
-const GRID_HOLD_TOUCH: Duration = Duration::from_millis(1500);
-
-/// A grid's pull past its edges (`Workbench::grid_push`): how far each
-/// way, the first and last steps of the stroke, once let go when and
-/// from where it comes back, and whether fingers are on the pad.
-#[derive(Clone, Copy, Default)]
-pub(crate) struct GridPull {
-    x: f32,
-    y: f32,
-    first: Option<std::time::Instant>,
-    last: Option<std::time::Instant>,
-    back: Option<(std::time::Instant, (f32, f32))>,
-    /// Fingers on the pad.
-    touch: bool,
-    /// When the timer set for a hold's end fires (`grid_wake`).
-    wake: Option<std::time::Instant>,
-}
-
-/// What a pull past a grid's edge moves its cells by: all of a little,
-/// less and less of more, never `GRID_BAND`.
-fn band(pull: f32) -> f32 {
-    pull * GRID_BAND / (pull.abs() + GRID_BAND)
-}
-
-/// The pull that moves a grid's cells by `b` (`band`'s inverse).
-fn unband(b: f32) -> f32 {
-    let b = b.clamp(-GRID_BAND * 0.99, GRID_BAND * 0.99);
-    b * GRID_BAND / (GRID_BAND - b.abs())
-}
-
-const GRID_HEAD: f32 = 24.;
-const GRID_NUM: f32 = 46.;
-
-/// A column's width in the grid: as wide as its longest cell, up to a
-/// point (`TABLE_CELL`).
-fn table_col_w(chars: usize) -> f32 {
-    chars as f32 * 7.8 + 22.
-}
-
-/// A column's name as a spreadsheet has it: A to Z, then AA.
-fn column_name(mut n: usize) -> String {
-    let mut out = Vec::new();
-    loop {
-        out.push(b'A' + (n % 26) as u8);
-        if n < 26 {
-            break;
-        }
-        n = n / 26 - 1;
-    }
-    out.reverse();
-    String::from_utf8(out).unwrap_or_default()
-}
-
-/// The editor in the file's pane, and what it needs to save.
-pub(crate) struct FileEditor {
-    /// A name for the file and what it held when the editor was made.
-    key: String,
-    pub(crate) path: PathBuf,
-    /// The language, as `render_md::lang_for_path` names it.
-    lang: &'static str,
-    pub(crate) state: Entity<gpui_component::input::EditorState>,
-    /// What the file held when it was read or last saved here, and when
-    /// it was written; None when the file is read only.
-    pub(crate) saved: Option<Arc<str>>,
-    mtime: Option<std::time::SystemTime>,
-    /// What git has of the file (`git::base_text`), which the marks in
-    /// the margin compare the editor's text with; none for a file git
-    /// does not track. Whether the marks are to be worked out again,
-    /// and whether they are being.
-    base: Option<std::sync::Arc<str>>,
-    marks_due: bool,
-    marks_busy: bool,
-    /// The places the text differs from git's copy, as last worked out:
-    /// a mark's `id` is its place here.
-    hunks: Vec<git::Hunk>,
-    /// What is marked as misspelled or ungrammatical in a file of prose
-    /// (`spelling.rs`), the text it was found in, the count of checks
-    /// asked for, and whether the word at the caret is marked yet.
-    pub(crate) issues: Vec<emaki_core::check::Issue>,
-    pub(crate) issues_for: String,
-    pub(crate) check_serial: u64,
-    pub(crate) check_at_caret: bool,
-    /// The marks drawn under those, a collection of the editor's
-    /// decorations, made at the first marks.
-    pub(crate) spell_marks: Option<gpui_component::input::TextDecorationCollection>,
-}
-
-/// One change in the file's editor, opened from its mark in the margin:
-/// the lines git has there and the lines there now, where the click
-/// was, and where the lines now are in the text, to put git's back.
-#[derive(Clone)]
-pub(crate) struct FilePeek {
-    old: String,
-    new: String,
-    bytes: std::ops::Range<usize>,
-    at: Point<Pixels>,
-    can_revert: bool,
-}
-
-impl FileEditor {
-    /// Whether what is in the editor is not what the file holds.
-    fn dirty(&self, cx: &App) -> bool {
-        self.saved.as_ref().is_some_and(|saved| self.state.read(cx).value().as_ref() != saved.as_ref())
-    }
-}
-
-#[derive(Clone)]
-enum FileBody {
-    /// Markdown, drawn as the conversation draws it.
-    Markdown(String),
-    /// Anything else that is text: its lines, the language they are
-    /// in, and how many lines were left out.
-    Code(String, &'static str, usize),
-    /// A picture, with its size in pixels when its header says. An SVG
-    /// the pane holds whole is drawn from its text and not its path: a
-    /// picture read by path is kept by path, and one saved here would
-    /// go on showing as it was.
-    Picture(Option<(u32, u32)>, Option<std::sync::Arc<gpui::Image>>),
-    /// A Jupyter notebook, as markdown made of its cells
-    /// (`files::notebook_markdown`); the file itself is JSON.
-    Notebook(String),
-    /// A page of HTML, drawn as far as the toolkit's text view reads
-    /// it: its words, headings, lists, tables, links and pictures. No
-    /// style sheet and no script is run.
-    Html(String),
-    /// A PDF: its first pages and their text. None while they are being
-    /// drawn.
-    Pages(Option<std::sync::Arc<PdfDoc>>),
-    /// A comma- or tab-separated file: rows of cells, the first the
-    /// head, each column's width in characters, and whether the file
-    /// has more rows than are shown.
-    Table(Vec<Vec<String>>, Vec<usize>, bool),
-    /// A Word document or a PowerPoint deck, read as markdown
-    /// (`emaki_core::office`). It is shown and nothing more: the file
-    /// is not text, so there is no way it is written to show.
-    Doc(String),
-    /// A Word document, written in by its own pane (`word.rs`).
-    Word,
-    /// A video (true) or a sound, played by the system's web view in a
-    /// page of ours (`html_web::Page::Media`). Linux has none, and there
-    /// such a file is one Emaki cannot show.
-    Media(bool),
-    /// An Excel workbook: each sheet's name and what a table has.
-    Sheets(Vec<(String, Vec<Vec<String>>, Vec<usize>, bool)>),
-    /// Not something the window shows, or not readable: why.
-    None(String),
-    /// Still being read off the main thread (`show_file`): nothing yet.
-    Reading,
 }
 
 /// What a right click in the files panel can ask for.
@@ -1781,10 +972,6 @@ pub enum FilePrompt {
     Rename(PathBuf),
     NewFile(PathBuf),
     NewFolder(PathBuf),
-}
-
-fn is_picture(path: &Path) -> bool {
-    crate::pictures::can_draw(&path.to_string_lossy())
 }
 
 /// A compared picture's sides as gpui draws them: before, then after.
@@ -1891,350 +1078,6 @@ fn human_size(n: u64) -> String {
     }
 }
 
-/// `text` as its formatter writes it (`emaki_core::format`). The
-/// formatters are other people's (Air, dprint) and run here, on the main
-/// thread, where a panic aborts the app: one that panics is a file left
-/// as typed, and said.
-fn formatted(lang: &str, path: &Path, text: &str, on: &[String]) -> Result<Option<String>, String> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| emaki_core::format::format(lang, path, text, on))).unwrap_or_else(|_| Err(t("its formatter could not read it").to_string()))
-}
-
-/// How long `show_file` waits on a file's reading before letting the
-/// window go on: about a frame and a half at most, so a file read in that
-/// time shows as soon as it is clicked.
-const READ_WAIT: std::time::Duration = std::time::Duration::from_millis(24);
-/// How long the structure waits on a text's headings before drawing
-/// without them (`file_heads_now`): it is worked out in a draw.
-const HEADS_WAIT: std::time::Duration = std::time::Duration::from_millis(8);
-
-/// `read_file` off the main thread. The readers are other people's
-/// (calamine, Parquet, the LaTeX and Typst converters, the markdown
-/// parser), and a panic in a task of gpui's aborts the app, so a file
-/// one of them cannot take is one Emaki cannot show.
-fn read_file_safe(path: &Path, root: &Path) -> FileView {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read_file(path, root))).unwrap_or_else(|_| FileView {
-        path: path.to_path_buf(),
-        rel: path.strip_prefix(root).unwrap_or(path).to_string_lossy().to_string(),
-        size: 0,
-        mtime: None,
-        body: FileBody::None(t("This document could not be read.").into()),
-        source: None,
-        kinds: Vec::new(),
-        rows_all: None,
-    })
-}
-
-fn read_file(path: &Path, root: &Path) -> FileView {
-    use std::io::Read as _;
-    let meta = std::fs::metadata(path).ok();
-    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
-    let mtime = meta.as_ref().and_then(|m| m.modified().ok());
-    let rel = path.strip_prefix(root).unwrap_or(path).to_string_lossy().to_string();
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    if is_picture(path) {
-        // An SVG is text as well as a picture: it has a source to show
-        // and to edit.
-        let text = (ext == "svg" && size as usize <= PREVIEW_BYTES).then(|| std::fs::read_to_string(path).ok()).flatten();
-        let picture = text.as_ref().map(|t| std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, t.as_bytes().to_vec())));
-        return FileView { path: path.to_path_buf(), rel, size, mtime, body: FileBody::Picture(crate::pictures::dims(path), picture), source: text.map(Into::into), kinds: Vec::new(), rows_all: None };
-    }
-    if crate::word::opens(&ext).is_some() {
-        return FileView { path: path.to_path_buf(), rel, size, mtime, body: FileBody::Word, source: None, kinds: Vec::new(), rows_all: None };
-    }
-    if let Some(video) = crate::html_web::media_kind(path).filter(|_| cfg!(any(target_os = "macos", target_os = "windows"))) {
-        return FileView { path: path.to_path_buf(), rel, size, mtime, body: FileBody::Media(video), source: None, kinds: Vec::new(), rows_all: None };
-    }
-    if ext == "pdf" || ext == "pptx" {
-        return FileView { path: path.to_path_buf(), rel, size, mtime, body: FileBody::Pages(None), source: None, kinds: Vec::new(), rows_all: None };
-    }
-    // Word, PowerPoint and Excel files are read by `emaki_core::office`,
-    // to look at: a document or a deck as markdown, a workbook as its
-    // sheets.
-    if emaki_core::office::reads(&ext) {
-        let body = if size as usize > OFFICE_BYTES {
-            FileBody::None(t("This file is too large to show here.").into())
-        } else {
-            match emaki_core::office::read(path, TABLE_ROWS) {
-                Ok(emaki_core::office::Office::Markdown(text)) if text.trim().is_empty() => FileBody::None(t("There is no text in this file to show.").into()),
-                Ok(emaki_core::office::Office::Markdown(text)) => FileBody::Doc(text),
-                Ok(emaki_core::office::Office::Sheets(sheets)) => FileBody::Sheets(
-                    sheets
-                        .into_iter()
-                        .map(|sheet| {
-                            let (rows, widths) = table_shape(sheet.rows);
-                            (sheet.name, rows, widths, sheet.more)
-                        })
-                        .collect(),
-                ),
-                Err(why) => FileBody::None(tf("Emaki cannot show this file: {why}.", &[("why", &why)])),
-            }
-        };
-        return FileView { path: path.to_path_buf(), rel, size, mtime, body, source: None, kinds: Vec::new(), rows_all: None };
-    }
-    // A Parquet file is a table with its columns' names as the first
-    // row, as a comma-separated file has them.
-    if ext == "parquet" {
-        return match emaki_core::parquet_file::read(path, TABLE_ROWS) {
-            Ok(table) => {
-                let (names, kinds): (Vec<String>, Vec<String>) = table.columns.into_iter().unzip();
-                let more = table.total > table.rows.len();
-                let (rows, mut widths) = table_shape(std::iter::once(names).chain(table.rows).collect());
-                for (w, kind) in widths.iter_mut().zip(&kinds) {
-                    *w = (*w).max(kind.chars().count());
-                }
-                FileView { path: path.to_path_buf(), rel, size, mtime, body: FileBody::Sheets(vec![(String::new(), rows, widths, more)]), source: None, kinds, rows_all: Some(table.total) }
-            }
-            Err(why) => FileView { path: path.to_path_buf(), rel, size, mtime, body: FileBody::None(tf("Emaki cannot show this file: {why}.", &[("why", &why)])), source: None, kinds: Vec::new(), rows_all: None },
-        };
-    }
-    let mut bytes = Vec::new();
-    let read = std::fs::File::open(path).and_then(|f| f.take(PREVIEW_BYTES as u64 + 1).read_to_end(&mut bytes));
-    let (body, source) = match read {
-        Err(e) => (FileBody::None(tf("Could not read it: {e}", &[("e", &e)])), None),
-        Ok(_) => body_of(path, bytes),
-    };
-    FileView { path: path.to_path_buf(), rel, size, mtime, body, source, kinds: Vec::new(), rows_all: None }
-}
-
-/// Rows as the grid shows them: every row as long as the longest, up to
-/// `TABLE_COLS`, a cell one line, and each column's width in characters.
-fn table_shape(mut rows: Vec<Vec<String>>) -> (Vec<Vec<String>>, Vec<usize>) {
-    let cols = rows.iter().map(Vec::len).max().unwrap_or(0).min(TABLE_COLS);
-    let mut widths = vec![3usize; cols];
-    for row in rows.iter_mut() {
-        row.resize(cols, String::new());
-        for (cell, w) in row.iter_mut().zip(widths.iter_mut()) {
-            // A cell is one line here; what it holds past that is the file's.
-            if let Some(at) = cell.find('\n') {
-                cell.truncate(at);
-                cell.push('…');
-            }
-            *w = (*w).max(cell.chars().count()).min(TABLE_CELL);
-        }
-    }
-    (rows, widths)
-}
-
-/// `text` with each picture it shows by a path relative to the file
-/// given the whole path from `dir`, the file's folder, as GitHub reads a
-/// README: the view reads a relative path from the app's own folder, and
-/// found nothing. Pictures written as markdown (`![](docs/a.png)`) and as
-/// HTML (`<img src="docs/a.png">`); a block of code is code, and keeps
-/// its words. An address (`https://…`) is fetched as it is (`fetch.rs`).
-fn pictures_from(text: &str, dir: &Path, root: Option<&Path>) -> String {
-    use markdown::mdast::Node;
-    static SRC: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new(r#"(?i)<img\b[^>]*?\ssrc\s*=\s*["']([^"']+)["']"#).unwrap());
-    // A path from `/` is from the project's root where there is one
-    // (Quarto's rule); elsewhere it is left alone.
-    let relative = |url: &str| !url.is_empty() && !url.starts_with(['#', '\\']) && !url.contains("://") && !url.starts_with("data:") && !url.starts_with("mailto:") && (root.is_some() || !url.starts_with('/'));
-    let whole = |url: &str| match (url.strip_prefix('/'), root) {
-        (Some(rest), Some(root)) => format!("file://{}", root.join(rest).display()),
-        _ => format!("file://{}", dir.join(url).display()),
-    };
-    // Only a picture's address or an `<img>`'s `src` is changed: a text
-    // with neither is not read through the parser, a whole file's at every
-    // key in the rendered editor.
-    if !text.contains("![") && !text.as_bytes().windows(4).any(|w| w.eq_ignore_ascii_case(b"<img")) {
-        return text.to_string();
-    }
-    // The parser panics on some inputs (the vendored `parse_content`).
-    let opts = markdown::ParseOptions::gfm();
-    let Ok(Ok(tree)) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| markdown::to_mdast(text, &opts))) else { return text.to_string() };
-    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
-    let mut stack = vec![&tree];
-    while let Some(node) = stack.pop() {
-        let span = node.position().map(|p| p.start.offset..p.end.offset).filter(|r| r.end <= text.len());
-        match (node, span) {
-            (Node::Image(image), Some(span)) if relative(&image.url) => {
-                // The address as written, the last of the node's words:
-                // the words before it are the picture's alt text.
-                if let Some(at) = text[span.clone()].rfind(image.url.as_str()) {
-                    let at = span.start + at;
-                    let bracketed = text[..at].ends_with('<');
-                    let url = whole(&image.url);
-                    let url = if url.contains(' ') && !bracketed { format!("<{url}>") } else { url };
-                    edits.push((at..at + image.url.len(), url));
-                }
-            }
-            // Raw HTML too: a block (```` ```{=html} ````) and a span
-            // (`` `<img …>`{=html} ``), which the view draws as HTML.
-            (Node::Html(_), Some(span)) | (Node::Code(_), Some(span)) | (Node::InlineCode(_), Some(span)) => {
-                if matches!(node, Node::Code(c) if !c.lang.as_deref().is_some_and(|l| l.starts_with("{=html"))) || matches!(node, Node::InlineCode(_) if !text[span.end..].starts_with("{=html}")) {
-                    continue;
-                }
-                for cap in SRC.captures_iter(&text[span.clone()]) {
-                    let m = cap.get(1).unwrap();
-                    if relative(m.as_str()) {
-                        edits.push((span.start + m.start()..span.start + m.end(), whole(m.as_str())));
-                    }
-                }
-            }
-            _ => {}
-        }
-        if let Some(children) = node.children() {
-            stack.extend(children.iter());
-        }
-    }
-    if edits.is_empty() {
-        return text.to_string();
-    }
-    edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
-    let mut out = text.to_string();
-    for (range, with) in edits {
-        out.replace_range(range, &with);
-    }
-    out
-}
-
-/// What the pane shows for a file that holds `bytes`, and its source
-/// when it can be edited. The bytes are the file's, or what its editor
-/// holds when that is to be read before it is saved (`edited_body`).
-fn body_of(path: &Path, mut bytes: Vec<u8>) -> (FileBody, Option<Arc<str>>) {
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    // All of the file, and all of it text: it can be edited.
-    let whole = bytes.len() <= PREVIEW_BYTES && std::str::from_utf8(&bytes).is_ok();
-    let mut source: Option<Arc<str>> = None;
-    let body = match () {
-        () if bytes.iter().take(8192).any(|b| *b == 0) => FileBody::None(t("Emaki cannot show this kind of file.").into()),
-        () if ext == "csv" || ext == "tsv" => {
-            let cut = bytes.len() > PREVIEW_BYTES;
-            bytes.truncate(PREVIEW_BYTES);
-            let (rows, more) = emaki_core::files::table(&String::from_utf8_lossy(&bytes), if ext == "tsv" { '\t' } else { ',' }, TABLE_ROWS);
-            let (rows, widths) = table_shape(rows);
-            if whole && !more {
-                source = Some(String::from_utf8_lossy(&bytes).into());
-            }
-            FileBody::Table(rows, widths, more || cut)
-        }
-        () => {
-            let cut = bytes.len() > PREVIEW_BYTES;
-            bytes.truncate(PREVIEW_BYTES);
-            let text = String::from_utf8_lossy(&bytes).to_string();
-            let lang = emaki_core::render_md::lang_for_path(&path.to_string_lossy());
-            let notebook = (ext == "ipynb" && whole).then(|| emaki_core::files::notebook_markdown(&text)).flatten();
-            if let Some(cells) = notebook {
-                source = Some(text.as_str().into());
-                FileBody::Notebook(cells)
-            } else if (lang == "markdown" || written_as(path).is_some()) && !cut {
-                if whole {
-                    source = Some(text.as_str().into());
-                }
-                // A Quarto document is read with its includes pasted in
-                // and its variables filled (`emaki_core::quarto`), and a
-                // path from `/` is from its project's root. A LaTeX or a
-                // Typst document is first written as one.
-                let text = match written_as(path) {
-                    Some(Written::Latex) => emaki_core::latex::to_markdown(&text, path),
-                    Some(Written::Typst) => emaki_core::typst_doc::to_markdown(&text, path),
-                    None => text,
-                };
-                let quarto = reads_as_quarto(path).is_some();
-                let (text, root) = if quarto { (emaki_core::quarto::expand(&text, path), emaki_core::quarto::project_root(path)) } else { (text, None) };
-                // The ids the conversion gave its headings are not the
-                // file's words.
-                let text = if written_as(path).is_some() { emaki_core::quarto::bare_headings(&text) } else { text };
-                FileBody::Markdown(match path.parent() {
-                    Some(dir) => pictures_from(&text, dir, root.as_deref()),
-                    None => text,
-                })
-            } else if lang == "html" && !cut {
-                if whole {
-                    source = Some(text.as_str().into());
-                }
-                FileBody::Html(text)
-            } else {
-                let total = text.lines().count();
-                if whole && total <= PREVIEW_LINES {
-                    source = Some(text.as_str().into());
-                }
-                let kept: String = text.lines().take(PREVIEW_LINES).collect::<Vec<_>>().join("\n");
-                // A file cut by size has more lines than were counted.
-                let dropped = total.saturating_sub(PREVIEW_LINES) + usize::from(cut);
-                FileBody::Code(kept, lang, dropped)
-            }
-        }
-    };
-    (body, source)
-}
-
-/// A document written in another language that the pane reads as Quarto
-/// does, once it is written as Quarto's markdown.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Written {
-    Latex,
-    Typst,
-}
-
-pub(crate) fn written_as(path: &Path) -> Option<Written> {
-    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
-        "tex" | "latex" | "ltx" => Some(Written::Latex),
-        "typ" => Some(Written::Typst),
-        _ => None,
-    }
-}
-
-/// Whether the file reads as Quarto's markdown, and whose math it writes:
-/// a Quarto or R Markdown document, and a LaTeX or Typst one written as
-/// one.
-pub(crate) fn reads_as_quarto(path: &Path) -> Option<emaki_core::math::Dialect> {
-    use emaki_core::math::Dialect;
-    match written_as(path) {
-        Some(Written::Latex) => Some(Dialect::Tex),
-        Some(Written::Typst) => Some(Dialect::Typst),
-        None => path.extension().and_then(|e| e.to_str()).filter(|e| ["qmd", "rmd"].contains(&e.to_ascii_lowercase().as_str())).map(|_| Dialect::Tex),
-    }
-}
-
-/// The file as it would read with `text` in it: what the pane shows as
-/// it reads while its editor holds changes not saved.
-fn edited_body(path: &Path, text: &str) -> FileBody {
-    if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("svg")) {
-        return FileBody::Picture(crate::workbench::file_image_dims(path), Some(std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, text.as_bytes().to_vec()))));
-    }
-    body_of(path, text.as_bytes().to_vec()).0
-}
-
-
-/// Collects a page's text as the interpreter draws it: each glyph
-/// with its place on the page.
-struct PdfText {
-    out: Vec<PdfGlyph>,
-}
-
-impl<'a> hayro::hayro_interpret::Device<'a> for PdfText {
-    fn draw_path(&mut self, _: &hayro::kurbo::BezPath, _: hayro::hayro_interpret::DrawProps<'a>, _: &hayro::hayro_interpret::DrawMode) {}
-    fn push_clip_path(&mut self, _: &hayro::hayro_interpret::ClipPath) {}
-    fn push_transparency_group(&mut self, _: f32, _: Option<hayro::hayro_interpret::SoftMask<'a>>, _: hayro::hayro_interpret::BlendMode) {}
-    fn draw_glyph_run(&mut self, run: &hayro::hayro_interpret::font::GlyphRun<'_, 'a>, props: hayro::hayro_interpret::DrawProps<'a>, _: &hayro::hayro_interpret::DrawMode) {
-        use hayro::hayro_interpret::font::Glyph;
-        use hayro::hayro_interpret::hayro_cmap::BfString;
-        use hayro::kurbo::Point;
-        for glyph in run.glyphs() {
-            let Some(unicode) = glyph.as_unicode() else { continue };
-            let text = match unicode {
-                BfString::Char(c) => c.to_string(),
-                BfString::String(s) => s,
-            };
-            // A glyph's own room is a thousand to the em.
-            let place = props.transform * glyph.transform();
-            let advance = match &**glyph {
-                Glyph::Outline(outline) => outline.advance_width().unwrap_or(500.) as f64,
-                _ => 500.,
-            };
-            let (from, to, up) = (place * Point::new(0., 0.), place * Point::new(advance, 0.), place * Point::new(0., 1000.));
-            let em = (up.y - from.y).abs().max((up.x - from.x).abs()) as f32;
-            if em < 0.5 || !from.x.is_finite() || !from.y.is_finite() {
-                continue;
-            }
-            let (x0, x1) = (from.x.min(to.x) as f32, from.x.max(to.x) as f32);
-            self.out.push(PdfGlyph { x0, x1: x1.max(x0 + em * 0.2), base: from.y as f32, em, text, gap: 0 });
-        }
-    }
-    fn draw_image(&mut self, _: hayro::hayro_interpret::Image<'a, '_>, _: hayro::hayro_interpret::ImageDrawProps<'a>) {}
-    fn pop_clip(&mut self) {}
-    fn pop_transparency_group(&mut self) {}
-}
-
 /// Rows of the tree, dragged: their paths, none under another.
 #[derive(Clone)]
 pub(crate) struct TreeDrag(Vec<PathBuf>);
@@ -2312,107 +1155,6 @@ fn kind_words(kind: emaki_core::fsops::Kind, name: &str, n: usize) -> String {
         (Kind::Moved, n) => count(n, "moving {n} item", "moving {n} items"),
         (Kind::Copied, n) => count(n, "copying {n} item", "copying {n} items"),
         (Kind::Removed, n) => count(n, "removing {n} item", "removing {n} items"),
-    }
-}
-
-/// What an HTML file's pictures were drawn for: the file, its words (as
-/// a hash), the width in points, and the screen's pixels to a point,
-/// in hundredths.
-pub(crate) type HtmlKey = (PathBuf, u64, u32, u32);
-
-fn html_hash(text: &str) -> u64 {
-    use std::hash::{Hash as _, Hasher as _};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    text.hash(&mut h);
-    h.finish()
-}
-
-/// A file shown as pages: a PDF's, or a Word document's.
-fn drawn_pages(path: &Path, want_w: f32) -> Result<PdfDoc, String> {
-    match path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).as_deref() {
-        Some("pptx") => pptx_pages(path, want_w),
-        _ => pdf_pages(path, want_w),
-    }
-}
-
-/// A PowerPoint deck's first slides as pictures, drawn by DeckCraft,
-/// which is all Rust: a slide a page. Their words are not kept beside
-/// them yet, so nothing on a slide is selected or found.
-fn pptx_pages(path: &Path, want_w: f32) -> Result<PdfDoc, String> {
-    use deckcraft_render::{render_slide, RenderOpts};
-    let want_w = want_w.clamp(PDF_W_LEAST, PDF_W_MOST).round();
-    if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > PDF_BYTES {
-        return Err(t("This deck is too large to show here.").into());
-    }
-    let bytes = std::fs::read(path).map_err(|e| tf("Could not read it: {e}", &[("e", &e)]))?;
-    let drawn = std::panic::catch_unwind(move || {
-        let deck = deckcraft_pptx::import(&bytes).ok()?;
-        let (w, h) = (deck.slide_size.width as f32, deck.slide_size.height as f32);
-        let png = |shot: &deckcraft_render::Image| std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, shot.to_png()));
-        let mut pages = Vec::new();
-        for ix in 0..deck.slides.len().min(PDF_PAGES) {
-            let shot = render_slide(&deck, ix, &RenderOpts { scale: (want_w / w.max(1.)) as f64, ..Default::default() });
-            let thumb = render_slide(&deck, ix, &RenderOpts { scale: (PDF_THUMB_W / w.max(1.)) as f64, ..Default::default() });
-            pages.push(PdfPage { image: png(&shot), thumb: png(&thumb), px: (shot.width, shot.height), unit: (w, h), glyphs: 0..0 });
-        }
-        Some(PdfDoc { drawn_w: want_w, pages, total: deck.slides.len(), glyphs: Vec::new(), contents: Vec::new() })
-    });
-    match drawn {
-        Ok(Some(doc)) if !doc.pages.is_empty() => Ok(doc),
-        _ => Err(t("This deck could not be drawn.").into()),
-    }
-}
-
-/// A PDF's first pages as pictures with their text, and how many pages
-/// it has. Slow enough to be kept off the main thread. The renderer is
-/// hayro, which is all Rust; a file it cannot read, or stops on, is
-/// said so.
-fn pdf_pages(path: &Path, want_w: f32) -> Result<PdfDoc, String> {
-    let want_w = want_w.clamp(PDF_W_LEAST, PDF_W_MOST).round();
-    use hayro::hayro_interpret::{interpret_page, Context, InterpreterCache, InterpreterSettings, TransformExt as _};
-    use hayro::hayro_syntax::Pdf;
-    use hayro::vello_cpu::color::palette::css::WHITE;
-    if std::fs::metadata(path).map(|m| m.len()).unwrap_or(0) > PDF_BYTES {
-        return Err(t("This PDF is too large to show here.").into());
-    }
-    let bytes = std::fs::read(path).map_err(|e| tf("Could not read it: {e}", &[("e", &e)]))?;
-    let drawn = std::panic::catch_unwind(move || {
-        let pdf = Pdf::new(bytes).ok()?;
-        let cache = hayro::RenderCache::new();
-        let words = InterpreterCache::new();
-        let all = pdf.pages();
-        let (mut pages, mut glyphs) = (Vec::new(), Vec::<PdfGlyph>::new());
-        for page in all.iter().take(PDF_PAGES) {
-            let (w, h) = page.render_dimensions();
-            let scale = (want_w / w.max(1.)).min(8.);
-            let pixmap = hayro::render(page, &cache, &InterpreterSettings::default(), &hayro::RenderSettings::default(), &hayro::PixmapSettings { x_scale: scale, y_scale: scale, bg_color: WHITE });
-            let px = (pixmap.width() as u32, pixmap.height() as u32);
-            let png = pixmap.into_png().ok()?;
-            let small = PDF_THUMB_W / w.max(1.);
-            let thumb = hayro::render(page, &cache, &InterpreterSettings::default(), &hayro::RenderSettings::default(), &hayro::PixmapSettings { x_scale: small, y_scale: small, bg_color: WHITE }).into_png().ok()?;
-            // The text, by the same reading of the page that drew it.
-            let mut text = PdfText { out: Vec::new() };
-            let mut context = Context::new(page.initial_transform(true).to_kurbo(), hayro::kurbo::Rect::new(0., 0., w as f64, h as f64), &words, page.xref(), InterpreterSettings::default());
-            interpret_page(page, &mut context, &mut text);
-            let from = glyphs.len();
-            for (ix, mut g) in text.out.into_iter().enumerate() {
-                // A new line where the baseline moves or the text goes
-                // back; a space where there is room for one.
-                g.gap = match glyphs.last().filter(|_| ix > 0) {
-                    None => 2,
-                    Some(was) if (g.base - was.base).abs() > was.em.max(g.em) * 0.5 || g.x0 < was.x0 - was.em => 2,
-                    Some(was) if g.x0 - was.x1 > g.em * 0.18 => 1,
-                    Some(_) => 0,
-                };
-                glyphs.push(g);
-            }
-            pages.push(PdfPage { image: std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, png)), thumb: std::sync::Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, thumb)), px, unit: (w, h), glyphs: from..glyphs.len() });
-        }
-        Some(PdfDoc { drawn_w: want_w, pages, total: all.len(), glyphs, contents: pdf_contents::read(&pdf) })
-    });
-    match drawn {
-        Ok(Some(doc)) if !doc.pages.is_empty() => Ok(doc),
-        _ => Err(t("This PDF could not be drawn.").into()),
     }
 }
 
@@ -2691,7 +1433,7 @@ impl Workbench {
         if to {
             self.side_asked(Side::Left, cx);
         }
-        self.panel_anim = Some((from, to, std::time::Instant::now(), self.panel_anim.map(|(_, _, _, n)| n + 1).unwrap_or(0)));
+        self.panel_anim = Some((from, to, crate::workbench::turn_at(self.panel_anim.map(|a| a.2), crate::workbench::PANEL_ANIM), self.panel_anim.map(|(_, _, _, n)| n + 1).unwrap_or(0)));
         self.save_ui(true);
         cx.notify();
         if from {
@@ -2729,7 +1471,7 @@ impl Workbench {
             return;
         }
         self.outline_at = None;
-        self.outline_anim = Some((was, now, std::time::Instant::now(), self.outline_anim.map(|(_, _, _, n)| n + 1).unwrap_or(0)));
+        self.outline_anim = Some((was, now, crate::workbench::turn_at(self.outline_anim.map(|a| a.2), crate::workbench::PANEL_ANIM), self.outline_anim.map(|(_, _, _, n)| n + 1).unwrap_or(0)));
     }
 
     /// The files panel's button at the top strip's left end: its icon
@@ -2743,14 +1485,14 @@ impl Workbench {
         }
         let on = self.files_on;
         let (was, serial) = self.panel_anim.map(|(from, _, at, n)| (crate::workbench::pressed_from(from, on, at), n + 1)).unwrap_or((on, 0));
-        vec![self.toggle_button("panel-files", "icons/tree-view.svg", &crate::shortcuts::keyed(t("Files (⌘⇧F)"), "files"), self.session_showing(), (was, on, serial), Rc::new(|this, _, cx| this.toggle_panel(true, cx)), cx)]
+        vec![self.toggle_button("panel-files", "icons/files.svg", &crate::shortcuts::keyed(t("Files (⌘⇧F)"), "files"), self.session_showing(), (was, on, serial), Rc::new(|this, _, cx| this.toggle_panel(true, cx)), cx)]
     }
 
     /// How far the outline's drawer is out, from 0 to 1, as it slides.
     pub(crate) fn outline_out(&self) -> f32 {
         match self.outline_anim {
             Some((from, to, at, _)) if from != to && at.elapsed() < crate::workbench::PANEL_ANIM => {
-                let p = ease_out_quint()(at.elapsed().as_secs_f32() / crate::workbench::PANEL_ANIM.as_secs_f32());
+                let p = crate::workbench::run(at, crate::workbench::PANEL_ANIM).0;
                 if to { p } else { 1. - p }
             }
             _ if self.outline_on && !crate::beside::on() => 1.,
@@ -2774,7 +1516,7 @@ impl Workbench {
     /// pointer: the left margin's is `0`, the right's `1`.
     fn margin_seen(&self, side: usize) -> f32 {
         let (to, at, from) = self.margin_fade[side];
-        let p = ease_out_quint()((at.elapsed().as_secs_f32() / SEAM_FADE.as_secs_f32()).min(1.));
+        let p = crate::workbench::run(at, SEAM_FADE).0;
         from + (if to { 1. } else { 0. } - from) * p
     }
 
@@ -2970,7 +1712,7 @@ impl Workbench {
             // opacity reaches each element by itself, so a line running
             // behind the knob showed through it while the two faded.
             let knob_top = mid - SEAM_TOP - KNOB / 2.;
-            let piece = |top: f32, len: f32| v_flex().absolute().top(px(top)).h(px(len.max(0.))).left(px(reach_l - 1.)).w(px(2.)).overflow_hidden().opacity(0.4).group_hover(group, |s| s.opacity(0.85));
+            let piece = |top: f32, len: f32| v_flex().absolute().top(px(top)).h(px(len.max(0.))).left(px(reach_l - 1.)).w(px(2.)).overflow_hidden().opacity(0.40 + 0.45 * over(group));
             let above = piece(inset, knob_top - inset).child(fade(true, 24.)).child(div().w_full().flex_1().bg(accent));
             let below = piece(knob_top + KNOB, end - SEAM_TOP - inset - knob_top - KNOB).child(div().w_full().flex_1().bg(accent)).child(fade(false, 40.));
             // The tooltip is the knob's, so it stands beside the knob and
@@ -2984,16 +1726,15 @@ impl Workbench {
                 .rounded_full()
                 .overflow_hidden()
                 .border_1()
-                .border_color(theme.border)
+                .border_color(toward(theme.border, accent, group))
                 .bg(theme.background)
                 .shadow(vec![BoxShadow { color: gpui::black().opacity(if dark { 0.35 } else { 0.08 }), offset: point(px(0.), px(1.)), blur_radius: px(4.), spread_radius: px(0.), inset: false }])
-                .text_color(theme.muted_foreground)
-                .group_hover(group, |s| s.border_color(accent).text_color(accent))
+                .text_color(toward(theme.muted_foreground, accent, group))
                 .when(live, |d| d.managed_tooltip(move |window, cx| crate::workbench::tip(words.clone(), window, cx)))
                 .children(icons);
             div()
                 .id(id)
-                .group(group)
+                .child(hover_layer(light(group)))
                 .absolute()
                 .top(px(SEAM_TOP))
                 .h(px(end - SEAM_TOP))
@@ -3012,7 +1753,7 @@ impl Workbench {
         // The outline's, at the drawer's outer edge as it slides.
         if shown > 0. && !crate::beside::on() {
             let icons = vec![
-                icon(Icon::default().path("icons/list-bullets.svg"), if mirrored { 6. } else { -6. } * out, 0., 1. - out),
+                icon(Icon::default().path("icons/list-details.svg"), if mirrored { 6. } else { -6. } * out, 0., 1. - out),
                 icon(Icon::new(if mirrored { IconName::ChevronLeft } else { IconName::ChevronRight }), if mirrored { -6. } else { 6. } * (1. - out), 0., out),
             ];
             els.push(
@@ -3148,10 +1889,7 @@ impl Workbench {
     /// How far the pane is toward the conversation's room: none as it
     /// usually stands, all of it enlarged.
     fn file_big_t(&self) -> f32 {
-        let t = match self.file_big_at.map(|at| at.elapsed().as_secs_f32() / FILE_ANIM.as_secs_f32()) {
-            Some(t) if t < 1. => ease_out_quint()(t),
-            _ => 1.,
-        };
+        let t = self.file_big_at.map_or(1., |at| crate::workbench::run(at, FILE_ANIM).0);
         if self.file_big { t } else { 1. - t }
     }
 
@@ -3165,7 +1903,7 @@ impl Workbench {
     /// and gives it back at the next press or when it is closed.
     pub(crate) fn file_enlarge(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.file_big = !self.file_big;
-        self.file_big_at = Some(std::time::Instant::now());
+        self.file_big_at = Some(crate::workbench::turn_at(self.file_big_at, FILE_ANIM));
         // The caret goes back to the composer with its room.
         if !self.file_big && self.file_focus.is_focused(window) {
             let composer = self.composer.read(cx).focus_handle(cx);
@@ -3244,7 +1982,7 @@ impl Workbench {
         let held = self.changes_drag;
         let grip = div()
             .id("changes-grip")
-            .group("changes-grip")
+            .child(hover_layer("changes-grip"))
             .absolute()
             .top_0()
             .bottom_0()
@@ -3265,7 +2003,7 @@ impl Workbench {
                     cx.notify();
                 }),
             )
-            .child(div().absolute().top_0().h_full().left(PANEL_GRIP / 2. - px(1.5)).w(px(2.)).when(held, |d| d.bg(line)).group_hover("changes-grip", move |s| s.bg(line)))
+            .child(div().absolute().top_0().h_full().left(PANEL_GRIP / 2. - px(1.5)).w(px(2.)).bg(under("changes-grip", held, line, line)))
             .into_any_element();
         [place, grip]
     }
@@ -3296,9 +2034,9 @@ impl Workbench {
     /// and takes a press there for itself: the half of the strip over it
     /// lit under the pointer and showed the arrows, and a drag from it
     /// selected the page's words and moved no edge.
-    fn grip_left(&self, x: Pixels) -> Pixels {
+    fn grip_left(&self, x: Pixels, cx: &App) -> Pixels {
         let left = x - PANEL_GRIP / 2.;
-        let Some(page) = self.html_web.as_ref().and_then(|web| web.placed_at()).filter(|p| p.size.width > px(2.)) else { return left };
+        let Some(page) = self.file_web_at(cx).filter(|p| p.size.width > px(2.)) else { return left };
         if left < page.right() && x >= page.right() - px(1.) {
             page.right().max(left)
         } else if left + PANEL_GRIP > page.left() && x <= page.left() + px(1.) {
@@ -3320,11 +2058,11 @@ impl Workbench {
         Some(
             div()
                 .id("file-grip")
-                .group("file-grip")
+                .child(hover_layer("file-grip"))
                 .absolute()
                 .top(crate::workbench::TITLEBAR_H)
                 .bottom(crate::workbench::frame())
-                .left(self.grip_left(x))
+                .left(self.grip_left(x, cx))
                 .w(PANEL_GRIP)
                 .occlude()
                 .cursor(CursorStyle::ResizeLeftRight)
@@ -3342,7 +2080,7 @@ impl Workbench {
                         cx.notify();
                     }),
                 )
-                .child(div().absolute().top_0().h_full().left(x - self.grip_left(x) - px(1.5)).w(px(2.)).when(held, |d| d.bg(line)).group_hover("file-grip", move |s| s.bg(line))),
+                .child(div().absolute().top_0().h_full().left(x - self.grip_left(x, cx) - px(1.5)).w(px(2.)).bg(under("file-grip", held, line, line))),
         )
     }
 
@@ -3460,7 +2198,7 @@ impl Workbench {
     /// holds goes when the file is another than the one it read, and, a
     /// few times over, when reading it failed.
     fn picture_tick(&mut self, cx: &mut Context<Self>) {
-        let shown = self.file_view.as_ref().filter(|v| matches!(v.body, FileBody::Picture(None, None) | FileBody::Picture(Some(_), None))).map(|v| (v.path.clone(), v.mtime));
+        let shown = self.file_view.as_ref().filter(|v| matches!(v.shown, Shown::Picture(_))).map(|v| (v.path.clone(), v.mtime));
         let failed = self.picture_failed.borrow_mut().take();
         let Some((path, mtime)) = shown else { return };
         let kept = self.file_pictures.clone();
@@ -3490,11 +2228,11 @@ impl Workbench {
         let line = cx.theme().primary.opacity(0.55);
         div()
             .id(id)
-            .group(id)
+            .child(hover_layer(light(id)))
             .absolute()
             .top(top)
             .bottom(crate::workbench::frame())
-            .left(self.grip_left(x))
+            .left(self.grip_left(x, cx))
             .w(PANEL_GRIP)
             .occlude()
             .cursor(CursorStyle::ResizeLeftRight)
@@ -3506,7 +2244,7 @@ impl Workbench {
                     cx.notify();
                 }),
             )
-            .child(div().absolute().top_0().h_full().left(x - self.grip_left(x) - px(1.5)).w(px(2.)).when(held, |d| d.bg(line)).group_hover(id, move |s| s.bg(line)))
+            .child(div().absolute().top_0().h_full().left(x - self.grip_left(x, cx) - px(1.5)).w(px(2.)).bg(under(id, held, line, line)))
             .into_any_element()
     }
 
@@ -3553,30 +2291,7 @@ impl Workbench {
     /// Once a second: the tree read again when it is due, and the file
     /// showing read again when it has changed on disk.
     pub(crate) fn tick_files(&mut self, cx: &mut Context<Self>) {
-        self.keep_drafts(cx);
-        if let Some(v) = self.file_view.as_ref().filter(|_| !self.file_reading) {
-            let path = v.path.clone();
-            match std::fs::metadata(&path) {
-                Ok(meta) => {
-                    // The file showing is held open, so it can be found
-                    // again if another program moves it.
-                    if emaki_core::fsops::CAN_FOLLOW && self.file_held.as_ref().is_none_or(|(held, _)| *held != path) {
-                        self.file_held = std::fs::File::open(&path).ok().map(|f| (path.clone(), f));
-                    }
-                    let now = meta.modified().ok();
-                    if now.is_some() && now != v.mtime {
-                        self.show_file(&path, cx);
-                        cx.notify();
-                    }
-                }
-                Err(_) => {
-                    self.file_moved_away(&path, cx);
-                    self.file_vanished(path, cx);
-                }
-            }
-        } else {
-            self.file_held = None;
-        }
+        self.file_tick(cx);
         self.picture_tick(cx);
         if (!self.panels_shown().0 && self.changes.is_none()) || self.now - self.tree.read_at < TREE_SECS {
             return;
@@ -3586,9 +2301,6 @@ impl Workbench {
         if let Some(root) = self.files_root() {
             self.list_later(&root, cx);
             self.read_git(root, cx);
-        }
-        if let Some(path) = self.file_editor.as_ref().map(|ed| ed.path.clone()) {
-            self.read_file_base(path, cx);
         }
     }
 
@@ -3724,2320 +2436,7 @@ impl Workbench {
         cx.notify();
     }
 
-    /// A click on a file in the tree shows it, or puts it away when it
-    /// is the one showing.
-    fn file_clicked(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_view.as_ref().is_some_and(|v| v.path == path) {
-            self.tree.picked = Some(path.to_path_buf());
-            if self.file_pane_shown() {
-                self.close_file_view(cx);
-            } else {
-                // Folded for want of room: the click asks for it, and
-                // what gives way is by the rank.
-                self.side_asked(Side::File, cx);
-                cx.notify();
-            }
-        } else {
-            self.file_preview(path, window, cx);
-        }
-    }
-
-    /// Shows a file between the tree and the conversation. The pane
-    /// comes in motion when there was none; another file takes the place
-    /// of the one showing.
-    pub(crate) fn file_preview(&mut self, path: &Path, window: &mut Window, cx: &mut Context<Self>) {
-        // Beside another app, a file of its folder is its to show; any
-        // other is the system's where the panel has no room for a pane.
-        if crate::beside::open(path) {
-            return;
-        }
-        if crate::beside::on() && self.view_w < CONVERSATION_MIN + FILE_MIN {
-            crate::sys::open_path(path);
-            return;
-        }
-        // Of a folder of checkouts, the one the file is in is the one in use.
-        self.use_repo_of(path);
-        // A file opened has the keyboard (`file_focus_due`), so ⌘F finds
-        // in it with no click first.
-        self.file_focus_due = true;
-        if self.files_root().is_none() {
-            return;
-        }
-        // One file shows at a time, so another takes this one's place:
-        // not while this one has changes not saved.
-        if self.file_view.as_ref().is_some_and(|v| v.path != path) && !self.file_guard(FileThen::Open(path.to_path_buf()), cx) {
-            return;
-        }
-        self.tree.picked = Some(path.to_path_buf());
-        let was = self.file_view.is_some();
-        self.show_file(path, cx);
-        self.file_view_scroll.set_offset(point(px(0.), px(0.)));
-        self.file_serial += 1;
-        self.pdf_reset();
-        if !was {
-            self.file_gone = None;
-            self.file_anim = Some((true, std::time::Instant::now(), self.file_serial));
-        }
-        // The file is the last to give its room up, and the files it is
-        // found in, when they are what shows at the left, are next: the
-        // panels that no longer fit beside them go.
-        if self.files_on {
-            self.side_used(Side::Left);
-        }
-        self.side_asked(Side::File, cx);
-        // A file opened from the tree leaves the keyboard in the tree: the
-        // row is still what ⌘C and ⌘V are about, until a click in the
-        // file's pane takes it there. Opened any other way, the keyboard
-        // is the window's.
-        if !self.tree_focus.is_focused(window) {
-            window.focus(&self.focus_handle, cx);
-        }
-        cx.notify();
-    }
-
-    /// A Word document is read off the main thread and given a pane of
-    /// its own to be written in. One showing already stays, with what
-    /// was written in it; when the file has changed on the disk and
-    /// nothing here is unsaved, it is read again.
-    fn show_word(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let on_disk = std::fs::metadata(path).ok().and_then(|m| m.modified().ok());
-        let have = self.word.as_ref().map(|w| w.read(cx)).filter(|w| w.path == path).map(|w| (w.dirty(), w.mtime));
-        match have {
-            Some((dirty, mtime)) if dirty || mtime == on_disk => return,
-            Some(_) => {}
-            None => {
-                self.word = None;
-                self.word_scroll = None;
-            }
-        }
-        let path = path.to_path_buf();
-        cx.spawn(async move |this, cx| {
-            let from = path.clone();
-            let got = cx.background_executor().spawn(async move { crate::word::read(&from) }).await;
-            let _ = this.update(cx, |this, cx| {
-                if !this.file_view.as_ref().is_some_and(|v| v.path == path) {
-                    return;
-                }
-                match (got, this.word.clone().filter(|w| w.read(cx).path == path)) {
-                    (Ok(doc), Some(pane)) => pane.update(cx, |pane, cx| pane.reload(doc, cx)),
-                    (Ok(doc), None) => {
-                        let pane = cx.new(|cx| crate::word::WordPane::new(&path, doc, cx));
-                        cx.subscribe(&pane, |this, _, said: &crate::word::WordEvent, cx| {
-                            if let crate::word::WordEvent::Said(words) = said {
-                                this.notice = Some(crate::workbench::Notice::error(words.clone()));
-                            }
-                            cx.notify();
-                        })
-                        .detach();
-                        this.word_scroll = Some(pane.read(cx).pages_scroll());
-                        this.word = Some(pane);
-                    }
-                    (Err(why), _) => {
-                        this.word = None;
-                        this.word_scroll = None;
-                        if let Some(v) = this.file_view.as_mut() {
-                            v.body = FileBody::None(tf("Emaki cannot show this file: {why}.", &[("why", &why)]));
-                        }
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Reads the file for the pane, off the main thread. One read in
-    /// `READ_WAIT` shows at once, as if read here; a longer one (a large
-    /// workbook, a long table in markdown, which its parser takes
-    /// seconds over) shows when it is done, if it is still the last
-    /// asked for, and the window goes on meanwhile: the file as it was
-    /// stays, and a file not shown yet is a blank pane. Read here, it
-    /// held the window, and again each second while an agent wrote the
-    /// file.
-    fn show_file(&mut self, path: &Path, cx: &mut Context<Self>) {
-        let Some(root) = self.files_root() else { return };
-        // A remote's large file stands empty until it is opened.
-        emaki_core::remote_files::open_file(path);
-        self.file_reads += 1;
-        let serial = self.file_reads;
-        let from = path.to_path_buf();
-        let task = cx.background_executor().spawn(async move { read_file_safe(&from, &root) });
-        match cx.foreground_executor().block_with_timeout(READ_WAIT, task) {
-            Ok(view) => {
-                self.file_reading = false;
-                self.put_file(view, cx);
-            }
-            Err(rest) => {
-                self.file_reading = true;
-                if self.file_view.as_ref().is_none_or(|v| v.path != path) {
-                    let rel = self.files_root().and_then(|r| path.strip_prefix(r).ok().map(|p| p.to_string_lossy().to_string())).unwrap_or_default();
-                    self.file_view = Some(FileView { path: path.to_path_buf(), rel, size: 0, mtime: None, body: FileBody::Reading, source: None, kinds: Vec::new(), rows_all: None });
-                }
-                cx.spawn(async move |this, cx| {
-                    let view = rest.await;
-                    let _ = this.update(cx, |this, cx| {
-                        if this.file_reads != serial {
-                            return;
-                        }
-                        this.file_reading = false;
-                        // What shows fades in, as another file does.
-                        if this.file_view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Reading)) {
-                            this.file_serial += 1;
-                        }
-                        this.put_file(view, cx);
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
-        }
-    }
-
-    /// The file read for the pane put there, as `show_file` reads it.
-    fn put_file(&mut self, view: FileView, cx: &mut Context<Self>) {
-        let path = view.path.clone();
-        let path = path.as_path();
-        let pdf = matches!(view.body, FileBody::Pages(None));
-        // The pages drawn so far stay while a changed file is drawn again.
-        let kept = self.file_view.take().filter(|was| pdf && was.path == path).map(|was| was.body);
-        let word = matches!(view.body, FileBody::Word);
-        self.file_view = Some(FileView { body: kept.unwrap_or(view.body.clone()), ..view });
-        if word {
-            self.show_word(path, cx);
-        } else {
-            self.word = None;
-            self.word_scroll = None;
-        }
-        if !pdf {
-            return;
-        }
-        let path = path.to_path_buf();
-        let want = self.pdf_want_now();
-        cx.spawn(async move |this, cx| {
-            let from = path.clone();
-            let got = cx.background_executor().spawn(async move { drawn_pages(&from, want) }).await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(v) = this.file_view.as_mut().filter(|v| v.path == path) {
-                    v.body = match got {
-                        Ok(doc) => FileBody::Pages(Some(std::sync::Arc::new(doc))),
-                        Err(why) => FileBody::None(why),
-                    };
-                    this.pdf_sel = None;
-                    this.pdf_find(cx);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// An HTML file as it reads is the system's web view, set over the
-    /// pane's room: made when one shows, told of another file or of this
-    /// one changed on the disk, moved with the pane, put out of sight
-    /// while the window draws over its pages, and let go with the file.
-    /// It shows the file as saved, not as its editor has it. Called at
-    /// every draw. Where the system has no web view to give, the page
-    /// is `html_fit`'s to draw.
-    pub(crate) fn html_web_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // A page as it reads, or a video or a sound, which has no other
-        // way to show.
-        let ground = {
-            let c = gpui::Rgba::from(cx.theme().background);
-            format!("{:02x}{:02x}{:02x}", (c.r * 255.).round() as u8, (c.g * 255.).round() as u8, (c.b * 255.).round() as u8)
-        };
-        let shown_as = |v: &FileView, raw: bool| match v.body {
-            FileBody::Html(_) if !raw => Some(crate::html_web::Page::File),
-            FileBody::Media(video) => Some(crate::html_web::Page::Media { video, ground: ground.clone() }),
-            _ => None,
-        };
-        let shows = self.file_pane_shown();
-        let Some((path, page, mtime)) = self.file_view.as_ref().filter(|_| shows).and_then(|v| shown_as(v, self.file_raw).map(|page| (v.path.clone(), page, v.mtime))) else {
-            // Let go, and the keyboard with it back to the window: a
-            // click in the page had given it to the page.
-            if let Some(mut web) = self.html_web.take() {
-                if let Some(still) = web.let_go() {
-                    window.defer(cx, move |window, _| drop(window.drop_image(still)));
-                }
-                crate::sys::keys_to_window(window);
-            }
-            return;
-        };
-        if self.html_web.is_none() && !self.html_web_none {
-            let Some(root) = self.files_root() else { return };
-            self.html_web = crate::html_web::Web::open(window, &path, page.clone(), mtime, &root);
-            self.html_web_none = self.html_web.is_none();
-        }
-        let over = self.over_page();
-        // Its lower corners are the card's where nothing stands between.
-        let (files, outline) = self.panels_shown();
-        let (left, right) = (!files && !outline, self.file_over() && !self.term_panel_shown());
-        let Some(web) = self.html_web.as_mut() else { return };
-        if web.file != path || web.page != page || web.mtime != mtime {
-            web.load(&path, page, mtime);
-        }
-        web.round(left, right, f32::from(crate::workbench::CARD_R));
-        // Where it stands is the pane's to say as it is laid out
-        // (`Web::placer`, in `file_pane`). Out of sight, the keyboard is
-        // not left with it. While the window draws over it, a picture of
-        // the page as it was on the screen stands in its place
-        // (`Web::shoot`, drawn under it in `file_pane`): put out of sight
-        // with nothing there, it left the pane blank under a menu. The
-        // picture is drawn a frame before the page goes and kept a frame
-        // after it comes back, so no frame has neither.
-        let placed = web.is_placed();
-        let mut let_go = None;
-        let shown = if !over || !placed {
-            if web.is_shown() || !placed {
-                let_go = web.let_go();
-            } else if web.still().is_some() {
-                window.request_animation_frame();
-            }
-            placed && !over
-        } else if !web.shot() {
-            web.shoot(window);
-            if web.still().is_some() {
-                window.request_animation_frame();
-            }
-            web.still().is_some() && web.is_shown()
-        } else {
-            false
-        };
-        web.show(shown);
-        if let Some(still) = let_go {
-            window.defer(cx, move |window, _| drop(window.drop_image(still)));
-        }
-        if !shown {
-            crate::sys::keys_to_window(window);
-        }
-    }
-
-    /// An HTML file is drawn as a page off the main thread
-    /// (`html_shot::shoot`) and shown as pictures, so it is drawn again
-    /// when what it was drawn for is no longer so: the words (the file
-    /// changed, or its editor's text came back), the pane's width, the
-    /// screen's pixels. New words are drawn at once; a width waits until
-    /// it has stood still a moment. The last pictures show until the new
-    /// are in, and before the first the page reads as plain words.
-    /// Called at every draw.
-    pub(crate) fn html_fit(&mut self, cx: &mut Context<Self>) {
-        let Some((path, text)) = self.file_view.as_ref().filter(|_| !self.file_raw).and_then(|v| match &v.body {
-            FileBody::Html(text) => Some((v.path.clone(), text.clone())),
-            _ => None,
-        }) else {
-            self.html_fit_at = None;
-            return;
-        };
-        // The web view shows it, where there is one.
-        if self.html_web.is_some() || !self.html_web_none {
-            return;
-        }
-        let want = self.html_want.get().round();
-        if want <= 0. || self.html_busy {
-            return;
-        }
-        let key: HtmlKey = (path.clone(), html_hash(&text), want as u32, (self.ui_scale * 100.) as u32);
-        let have = self.html_shot.as_ref().map(|(k, _)| k);
-        if have == Some(&key) {
-            self.html_fit_at = None;
-            return;
-        }
-        const STILL: Duration = Duration::from_millis(280);
-        // Other words are drawn at once; a width, once it stands still.
-        let fresh = have.is_none_or(|k| (&k.0, k.1) != (&key.0, key.1));
-        let waited = matches!(&self.html_fit_at, Some((k, at)) if *k == key && at.elapsed() >= STILL);
-        if fresh || waited {
-            self.html_fit_at = None;
-            self.html_busy = true;
-            let scale = self.ui_scale;
-            cx.spawn(async move |this, cx| {
-                let from = path.clone();
-                let got = cx.background_executor().spawn(async move { crate::html_shot::shoot(&text, &from, want, scale) }).await;
-                let _ = this.update(cx, |this, cx| {
-                    this.html_busy = false;
-                    if let Ok(shot) = got {
-                        this.html_shot = Some((key, std::sync::Arc::new(shot)));
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        } else if !matches!(&self.html_fit_at, Some((k, _)) if *k == key) {
-            self.html_fit_at = Some((key, std::time::Instant::now()));
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(STILL + Duration::from_millis(20)).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        }
-    }
-
-    /// The pages drawn before the ones showing are let go, and the
-    /// pane's copies of their pictures with them.
-    fn pdf_under_drop(&mut self, cx: &mut Context<Self>) {
-        if self.pdf_under.take().is_some() {
-            self.file_pictures.update(cx, |k, cx| k.sweep(cx));
-        }
-    }
-
-    /// How wide in pixels a PDF's page is on the screen: what the pane
-    /// last drew it at, or before it has, what its width leaves.
-    fn pdf_want_now(&self) -> f32 {
-        let want = self.pdf_want.get();
-        if want > 0. { want } else { (f32::from(self.file_pane_w()) - 37.) * self.ui_scale }
-    }
-
-    /// A PDF's pages are pictures, sharp at one size: the pixels the
-    /// pane shows them in. Drawn at a size of its own, a page was scaled
-    /// on the way to the screen and its letters were soft. So when the
-    /// page's width on the screen is no longer what the pictures were
-    /// drawn for, and has stood still a moment, they are drawn again,
-    /// the old ones showing until the new are in. Called at every draw.
-    pub(crate) fn pdf_fit(&mut self, cx: &mut Context<Self>) {
-        if self.pdf_under.as_ref().is_some_and(|(_, at)| at.elapsed() >= PDF_UNDER) {
-            self.pdf_under_drop(cx);
-        }
-        let Some((path, drawn)) = self.file_view.as_ref().and_then(|v| match &v.body {
-            FileBody::Pages(Some(doc)) => Some((v.path.clone(), doc.drawn_w)),
-            _ => None,
-        }) else {
-            self.pdf_fit_at = None;
-            return;
-        };
-        let want = self.pdf_want.get().clamp(PDF_W_LEAST, PDF_W_MOST).round();
-        if self.pdf_want.get() <= 0. || (want - drawn).abs() <= 2. || self.pdf_fitting {
-            self.pdf_fit_at = None;
-            return;
-        }
-        const STILL: Duration = Duration::from_millis(280);
-        match self.pdf_fit_at {
-            Some((w, at)) if w == want && at.elapsed() >= STILL => {
-                self.pdf_fit_at = None;
-                self.pdf_fitting = true;
-                cx.spawn(async move |this, cx| {
-                    let from = path.clone();
-                    let got = cx.background_executor().spawn(async move { drawn_pages(&from, want) }).await;
-                    let _ = this.update(cx, |this, cx| {
-                        this.pdf_fitting = false;
-                        if let (Ok(doc), Some(v)) = (got, this.file_view.as_mut().filter(|v| v.path == path && matches!(v.body, FileBody::Pages(Some(_))))) {
-                            // The pictures just made are read by the
-                            // toolkit over the next frames, and a page
-                            // is blank until its own is. The ones they
-                            // take over from stay under them for that
-                            // while, so the page does not blink.
-                            if let FileBody::Pages(Some(old)) = std::mem::replace(&mut v.body, FileBody::Pages(Some(std::sync::Arc::new(doc)))) {
-                                this.pdf_under_drop(cx);
-                                this.pdf_under = Some((old, std::time::Instant::now()));
-                                cx.spawn(async move |this, cx| {
-                                    cx.background_executor().timer(PDF_UNDER + Duration::from_millis(20)).await;
-                                    let _ = this.update(cx, |_, cx| cx.notify());
-                                })
-                                .detach();
-                            }
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
-            Some((w, _)) if w == want => {}
-            _ => {
-                self.pdf_fit_at = Some((want, std::time::Instant::now()));
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(STILL + Duration::from_millis(20)).await;
-                    let _ = this.update(cx, |_, cx| cx.notify());
-                })
-                .detach();
-            }
-        }
-    }
-
-    /// The pane goes, in motion; drawn as it was for that moment.
-    pub(crate) fn close_file_view(&mut self, cx: &mut Context<Self>) {
-        if !self.file_guard(FileThen::Close, cx) {
-            return;
-        }
-        self.shut_file_view(cx);
-    }
-
-    /// The pane goes in motion, nothing asked: closed, or its file gone.
-    fn shut_file_view(&mut self, cx: &mut Context<Self>) {
-        self.doc_canvas = None;
-        if let Some(v) = self.file_view.take() {
-            // The conversation has its room back at once, and the pane
-            // goes from the width it has beside it.
-            self.file_big = false;
-            self.file_big_at = None;
-            self.tree_focus_back = true;
-            self.file_gone = Some(v);
-            self.file_serial += 1;
-            self.file_anim = Some((false, std::time::Instant::now(), self.file_serial));
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(FILE_ANIM + Duration::from_millis(20)).await;
-                let _ = this.update(cx, |this, cx| {
-                    if this.file_view.is_none() && this.file_anim.is_some_and(|(_, at, _)| at.elapsed() >= FILE_ANIM) {
-                        this.file_gone = None;
-                    }
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
-        cx.notify();
-    }
-
-    /// The folder showing changed: the file shown is that folder's own,
-    /// kept while another folder's session shows and back when one of
-    /// this folder's does, where it was scrolled to. Back within
-    /// `FILE_KEEP` it is as it was drawn; later, what was drawn has been
-    /// let go, and it is read and drawn again, then scrolled back to its
-    /// place (`file_scroll_settle`). Nothing moves; the pane is another
-    /// folder's. A file closed, or every tab of its folder closed, is
-    /// forgotten, and opens at its top again.
-    pub(crate) fn sync_file_root(&mut self, cx: &mut Context<Self>) {
-        let root = self.files_root();
-        if root == self.file_root {
-            return;
-        }
-        match (self.file_root.take(), self.file_view.take()) {
-            (Some(old), Some(v)) => {
-                let doc = self.doc_canvas.take().filter(|d| d.path == v.path);
-                let path = v.path.clone();
-                let view = Some(v).filter(|v| !matches!(v.body, FileBody::Reading));
-                self.file_for.insert(old.clone(), FileLeft { path, view, doc, offset: self.file_view_scroll.offset(), left: std::time::SystemTime::now() });
-                // What was drawn is let go once it has been away long
-                // enough, its place kept.
-                cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(FILE_KEEP + Duration::from_secs(1)).await;
-                    let _ = this.update(cx, |this, _| this.file_left_sweep());
-                })
-                .detach();
-            }
-            (Some(old), None) => {
-                self.file_for.remove(&old);
-            }
-            _ => {}
-        }
-        (self.file_gone, self.file_anim) = (None, None);
-        self.pdf_reset();
-        self.file_root = root.clone();
-        self.file_scroll_back = None;
-        self.file_left_sweep();
-        let Some(left) = root.and_then(|r| self.file_for.get_mut(&r)).filter(|l| l.path.is_file()) else { return };
-        let (path, offset, view, doc) = (left.path.clone(), left.offset, left.view.take(), left.doc.take());
-        self.tree.picked = Some(path.clone());
-        match view {
-            // As it was drawn and where it was; a change on disk since is
-            // read again within a second (`tick_files`).
-            Some(view) => {
-                self.file_view = Some(view);
-                self.doc_canvas = doc;
-                self.file_view_scroll.set_offset(offset);
-            }
-            None => {
-                self.file_view_scroll.set_offset(point(px(0.), px(0.)));
-                self.show_file(&path, cx);
-                self.file_scroll_back = Some((path, offset, std::time::Instant::now()));
-            }
-        }
-    }
-
-    /// What was drawn of a folder's file away for `FILE_KEEP` or more is
-    /// let go; where it was scrolled to is kept. Asked by the wall's
-    /// clock, so a night asleep counts.
-    fn file_left_sweep(&mut self) {
-        let now = std::time::SystemTime::now();
-        for left in self.file_for.values_mut() {
-            if now.duration_since(left.left).is_ok_and(|away| away >= FILE_KEEP) {
-                left.view = None;
-                left.doc = None;
-            }
-        }
-    }
-
-    /// A folder none of whose tabs is open any more: its file is
-    /// forgotten, and opens at its top when the folder is opened again.
-    pub(crate) fn file_left_forget(&mut self) {
-        let roots: HashSet<PathBuf> = self
-            .tabs
-            .iter()
-            .filter_map(|k| self.refs.iter().find(|r| crate::workbench::key_of(r) == *k))
-            .filter_map(|r| {
-                let cwd = r.folder();
-                if emaki_core::remote::is_remote(cwd) {
-                    emaki_core::remote_files::copy_of(cwd)
-                } else {
-                    (!cwd.is_empty()).then(|| PathBuf::from(cwd))
-                }
-            })
-            .collect();
-        self.file_for.retain(|root, _| roots.contains(root));
-    }
-
-    /// A file drawn again after its drawing was let go is scrolled back
-    /// to where it was left, once it is tall enough to be, or as far as
-    /// it goes after `SCROLL_BACK_WAIT`. Another file shown first, or a
-    /// scroll of the person's, ends the wait. Called at every draw.
-    pub(crate) fn file_scroll_settle(&mut self, cx: &mut Context<Self>) {
-        let Some((path, to, since)) = self.file_scroll_back.clone() else { return };
-        let Some(v) = self.file_view.as_ref() else { return };
-        if v.path != path || self.file_view_scroll.offset().y != px(0.) {
-            self.file_scroll_back = None;
-            return;
-        }
-        let drawn = !matches!(v.body, FileBody::Reading | FileBody::Pages(None));
-        let most = self.file_view_scroll.max_offset().y;
-        if drawn && (most >= -to.y || since.elapsed() >= SCROLL_BACK_WAIT) {
-            self.file_view_scroll.set_offset(point(to.x, to.y.max(-most)));
-            self.file_scroll_back = None;
-            cx.notify();
-            return;
-        }
-        // Looked at again shortly, while the file is drawn and laid out.
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(50)).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
-    }
-
     // -- a PDF's text ---------------------------------------------------------
-
-    fn pdf_doc(&self) -> Option<std::sync::Arc<PdfDoc>> {
-        match &self.file_view.as_ref()?.body {
-            FileBody::Pages(Some(doc)) => Some(doc.clone()),
-            _ => None,
-        }
-    }
-
-    /// Another file, or none: what was selected and found was the last one's.
-    fn pdf_reset(&mut self) {
-        (self.pdf_sel, self.pdf_drag, self.pdf_find_open, self.pdf_hit) = (None, None, false, 0);
-        self.text_find_open = false;
-        self.text_find.set_query("", false);
-        self.pdf_hits.clear();
-        self.pdf_bounds.borrow_mut().clear();
-    }
-
-    /// The glyph under a point of the window, on whichever page it is.
-    fn pdf_glyph_at(&self, at: Point<Pixels>) -> Option<usize> {
-        self.pdf_glyph(at, false)
-    }
-
-    /// The glyph under a point of the window, the nearest one, or with
-    /// `on` only one the point is on.
-    fn pdf_glyph(&self, at: Point<Pixels>, on: bool) -> Option<usize> {
-        let doc = self.pdf_doc()?;
-        let bounds = self.pdf_bounds.borrow();
-        // The page under the point, or the nearest above or below it.
-        let (page, b) = bounds.iter().enumerate().min_by_key(|(_, b)| if at.y < b.top() { f32::from(b.top() - at.y) as i64 } else if at.y > b.bottom() { f32::from(at.y - b.bottom()) as i64 } else { 0 })?;
-        let unit = doc.pages.get(page)?.unit;
-        let scale = unit.0 / f32::from(b.size.width).max(1.);
-        let (x, y) = (f32::from(at.x - b.left()) * scale, f32::from(at.y - b.top()) * scale);
-        if on { doc.glyph_on(page, x, y) } else { doc.glyph_at(page, x, y) }
-    }
-
-    /// The left button went down on a page: a selection begins there,
-    /// by the letter, or is the word or the line on a second or third
-    /// click. With ⇧ the one there reaches to the press.
-    fn pdf_mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.file_focus, cx);
-        let (Some(doc), Some(at)) = (self.pdf_doc(), self.pdf_glyph_at(e.position)) else { return };
-        match (e.click_count, self.pdf_sel) {
-            (2, _) => (self.pdf_sel, self.pdf_drag) = (Some(doc.word(at)), None),
-            (n, _) if n >= 3 => (self.pdf_sel, self.pdf_drag) = (Some(doc.line(at)), None),
-            (_, Some((from, _))) if e.modifiers.shift => (self.pdf_sel, self.pdf_drag) = (Some((from.min(at), from.max(at))), Some(from)),
-            // A press alone selects nothing until the pointer moves.
-            _ => (self.pdf_sel, self.pdf_drag) = (None, Some(at)),
-        }
-        cx.notify();
-    }
-
-    /// The pointer moved with the button held: the selection reaches it.
-    fn pdf_mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(anchor) = self.pdf_drag else { return };
-        if e.pressed_button != Some(MouseButton::Left) {
-            self.pdf_drag = None;
-            return;
-        }
-        if let Some(at) = self.pdf_glyph_at(e.position) {
-            let sel = Some((anchor.min(at), anchor.max(at)));
-            if sel != self.pdf_sel {
-                self.pdf_sel = sel;
-                cx.notify();
-            }
-        }
-    }
-
-    /// A right click on a page: Copy for what is selected, and Select
-    /// All. A right click on a word selects it first, as a double click
-    /// does and as words as they read are, so the menu has something to
-    /// copy; inside a selection, or off the words, it changes nothing.
-    fn pdf_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.file_focus, cx);
-        let Some(doc) = self.pdf_doc() else { return };
-        if let Some(on) = self.pdf_glyph(at, true) {
-            if !self.pdf_sel.is_some_and(|(from, to)| from <= on && on <= to) {
-                (self.pdf_sel, self.pdf_drag) = (Some(doc.word(on)), None);
-                cx.notify();
-            }
-        }
-        let mut items: Vec<(&'static str, MenuDo)> = Vec::new();
-        if self.pdf_sel.is_some() {
-            items.push((t("Copy"), MenuDo::Pdf(PdfDo::Copy)));
-        }
-        // A slide's words are not kept: there is nothing to select.
-        if !doc.glyphs.is_empty() {
-            items.push((t("Select All"), MenuDo::Pdf(PdfDo::SelectAll)));
-        }
-        self.file_pane_menu(items, at, cx);
-    }
-
-    /// Escape with the keyboard in the file's pane lets go of what is
-    /// selected there, as an editor does: the editor's selection, words
-    /// selected in a file as it reads, a block of a table's cells.
-    /// Whether there was anything to let go.
-    pub(crate) fn file_unselect(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.file_view.is_none() || !self.file_focus.contains_focused(window, cx) {
-            return false;
-        }
-        // The file being written in as it reads is left.
-        if self.doc_leave(window, cx) {
-            return true;
-        }
-        if let Some(state) = self.file_editor.as_ref().map(|ed| ed.state.clone()).filter(|state| !state.read(cx).selected_range().is_empty()) {
-            state.update(cx, |s, cx| {
-                let caret = s.cursor();
-                s.set_selected_range(caret..caret, cx);
-            });
-            return true;
-        }
-        if gpui_base::TextSelection::has_selection(window, cx) {
-            gpui_base::TextSelection::clear(window, cx);
-            cx.notify();
-            return true;
-        }
-        if let Some(at) = self.table_at.as_mut().filter(|at| at.to.is_some()) {
-            at.to = None;
-            cx.notify();
-            return true;
-        }
-        false
-    }
-
-    /// The pane's menu: what the place pressed offers, and nothing of
-    /// the file's own. What is asked of the file (Add to Message, Open,
-    /// Reveal, its paths) is on its row in the tree and in the pane's
-    /// head; here it stood under a Copy that was about the words.
-    fn file_pane_menu(&mut self, items: Vec<(&'static str, MenuDo)>, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.file_view.is_none() || items.is_empty() {
-            return;
-        }
-        self.open_menu(at, items, cx);
-    }
-
-    /// A right click on a file that is not a PDF: Copy for the words
-    /// selected, or the picture. The text
-    /// under the pointer selects its word at the same press, so what is
-    /// selected is asked once the press has been handed round.
-    fn file_body_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let picture = self.file_view.as_ref().filter(|v| matches!(v.body, FileBody::Picture(..))).map(|v| v.path.clone());
-        let this = cx.entity();
-        window.defer(cx, move |window, cx| {
-            let text = gpui_base::TextSelection::selected_text(window, cx);
-            let link = crate::workbench::link_menu_items();
-            this.update(cx, |this, cx| {
-                let mut items: Vec<(&'static str, MenuDo)> = Vec::new();
-                match link {
-                    Some(link) => items.extend(link),
-                    None if !text.trim().is_empty() => items.push((t("Copy"), MenuDo::Copy(text))),
-                    None => {}
-                }
-                if let Some(path) = picture {
-                    items.push((t("Copy Image"), MenuDo::CopyImage(crate::workbench::Pic::File(path))));
-                }
-                this.file_pane_menu(items, at, cx);
-            });
-        });
-    }
-
-    /// One of the two buttons over a PDF: its list of pages, or its
-    /// table of contents. The one showing goes at a second press.
-    fn pdf_side_toggle(&mut self, pages: bool, cx: &mut Context<Self>) {
-        let was = self.pdf_side;
-        self.pdf_side = (was != Some(pages)).then_some(pages);
-        self.pdf_side_anim = Some((was, std::time::Instant::now(), self.pdf_side_anim.map(|(_, _, n)| n + 1).unwrap_or(1)));
-        self.save_ui(true);
-        if was.is_some() {
-            cx.spawn(async move |this, cx| {
-                cx.background_executor().timer(FILE_ANIM + Duration::from_millis(20)).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            })
-            .detach();
-        }
-        cx.notify();
-    }
-
-    /// The page at the top of the pane's view.
-    fn pdf_page_now(&self) -> usize {
-        let line = self.file_view_scroll.bounds().top() + px(90.);
-        let bounds = self.pdf_bounds.borrow();
-        bounds.iter().rposition(|b| b.size.height > px(0.) && b.top() <= line).unwrap_or(0)
-    }
-
-    /// Brings a page to the top of the pane.
-    fn pdf_go_page(&mut self, page: usize, cx: &mut Context<Self>) {
-        let Some(b) = self.pdf_bounds.borrow().get(page).copied() else { return };
-        let (view, at) = (self.file_view_scroll.bounds(), self.file_view_scroll.offset());
-        let to = at.y - (b.top() - view.top() - px(10.));
-        self.file_view_scroll.set_offset(point(at.x, to.clamp(-self.file_view_scroll.max_offset().y, px(0.))));
-        cx.notify();
-    }
-
-    pub(crate) fn pdf_do(&mut self, what: PdfDo, cx: &mut Context<Self>) {
-        let Some(doc) = self.pdf_doc() else { return };
-        match what {
-            PdfDo::Copy => {
-                if let Some((from, to)) = self.pdf_sel {
-                    cx.write_to_clipboard(ClipboardItem::new_string(doc.text(from, to)));
-                }
-            }
-            PdfDo::SelectAll => self.pdf_sel = (!doc.glyphs.is_empty()).then(|| (0, doc.glyphs.len() - 1)),
-        }
-        cx.notify();
-    }
-
-    /// A key in the pane with a PDF showing: ⌘C copies what is selected
-    /// and ⌘A selects it all. Anything else is the window's.
-    fn pdf_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
-        if self.pdf_doc().is_none() || !e.keystroke.modifiers.secondary() {
-            return;
-        }
-        match e.keystroke.key.as_str() {
-            "c" if self.pdf_sel.is_some() => self.pdf_do(PdfDo::Copy, cx),
-            "a" => self.pdf_do(PdfDo::SelectAll, cx),
-            _ => return,
-        }
-        cx.stop_propagation();
-    }
-
-    /// ⌘F with the pane's PDF in hand: its own find row, with the caret
-    /// in it. False when there is no PDF to find in or the keyboard is
-    /// elsewhere, and the find is the conversation's.
-    pub(crate) fn pdf_find_open(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let here = self.file_focus.is_focused(window) || self.pdf_find_input.read(cx).focus_handle(cx).is_focused(window);
-        if self.pdf_doc().is_none() || !self.file_pane_shown() || !here {
-            return false;
-        }
-        self.pdf_find_open = true;
-        self.pdf_find_input.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
-        self.pdf_find(cx);
-        true
-    }
-
-    /// A file just opened or turned to has the keyboard
-    /// (`file_focus_due`): its editor when it is drawn as written, else
-    /// the pane as it reads.
-    pub(crate) fn file_focus_land(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.file_focus_due) || !self.file_pane_shown() {
-            return;
-        }
-        let written = self.file_view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Code(..)) || (self.file_raw && matches!(v.body, FileBody::Markdown(_))));
-        match self.file_editor.as_ref().filter(|_| written) {
-            Some(ed) => {
-                let handle = ed.state.read(cx).focus_handle(cx);
-                window.focus(&handle, cx);
-            }
-            None => window.focus(&self.file_focus, cx),
-        }
-    }
-
-    /// Whether the pane shows a file as it reads, drawn by the markdown
-    /// view, which its find looks in. A file written in as it reads is
-    /// the rendered editor's, with a find of its own (`doc_find_open`).
-    pub(crate) fn text_find_here(&self) -> bool {
-        self.file_pane_shown()
-            && self.file_view.as_ref().is_some_and(|v| match &v.body {
-                FileBody::Markdown(_) => !self.file_raw && !self.doc_editable(),
-                FileBody::Notebook(_) | FileBody::Doc(_) => true,
-                _ => false,
-            })
-    }
-
-    /// ⌘F with the keyboard in a file as it reads: its own find, with the
-    /// caret in it. False when the keyboard is elsewhere or the file is
-    /// drawn another way, and the find is someone else's.
-    pub(crate) fn text_find_open_here(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let here = self.file_focus.contains_focused(window, cx) || self.pdf_find_input.read(cx).focus_handle(cx).is_focused(window);
-        if here && self.file_pane_shown() && self.doc_find_open(false, window, cx) {
-            return true;
-        }
-        if !self.text_find_here() || !here {
-            return false;
-        }
-        self.text_find_open = true;
-        self.pdf_find_input.update(cx, |s, cx| {
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
-        self.text_find_run(cx);
-        true
-    }
-
-    pub(crate) fn text_find_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.text_find_open = false;
-        self.text_find.set_query("", false);
-        window.focus(&self.file_focus, cx);
-        cx.notify();
-    }
-
-    /// The field's words are what the view finds, from the first place.
-    pub(crate) fn text_find_run(&mut self, cx: &mut Context<Self>) {
-        let words = self.pdf_find_input.read(cx).value().to_string();
-        self.text_find.set_query(&words, false);
-        self.text_find_due.set(true);
-        cx.notify();
-    }
-
-    pub(crate) fn text_find_step(&mut self, by: i64, cx: &mut Context<Self>) {
-        self.text_find.step(by);
-        self.text_find_due.set(true);
-        cx.notify();
-    }
-
-    /// The place the find is on, brought into view a little under the
-    /// pane's top once the view has painted it there: the view says where
-    /// it painted the current match, a frame after it is asked for.
-    pub(crate) fn text_find_show(&self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.text_find_due.get() || !self.text_find_open {
-            return;
-        }
-        let Some(b) = self.text_find.current_bounds() else {
-            if self.text_find.count() > 0 || !self.text_find.query().is_empty() {
-                let entity = cx.entity();
-                window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
-            }
-            return;
-        };
-        self.text_find_due.set(false);
-        let view = self.file_view_scroll.bounds();
-        if b.top() < view.top() + px(40.) || b.bottom() > view.bottom() - px(40.) {
-            let at = self.file_view_scroll.offset();
-            let to = at.y - (b.top() - view.top() - px(110.));
-            self.file_view_scroll.set_offset(point(at.x, to.clamp(-self.file_view_scroll.max_offset().y, px(0.))));
-            cx.notify();
-        }
-    }
-
-    pub(crate) fn pdf_find_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pdf_find_open = false;
-        self.pdf_hits.clear();
-        window.focus(&self.file_focus, cx);
-        cx.notify();
-    }
-
-    /// Finds the row's words in the PDF and goes to the first place.
-    pub(crate) fn pdf_find(&mut self, cx: &mut Context<Self>) {
-        if !self.pdf_find_open {
-            return;
-        }
-        let words = self.pdf_find_input.read(cx).value().to_string();
-        self.pdf_hits = self.pdf_doc().map(|doc| doc.find(&words)).unwrap_or_default();
-        self.pdf_hit = 0;
-        self.pdf_find_show(cx);
-    }
-
-    /// To the next place the words are, or the one before, round the ends.
-    pub(crate) fn pdf_find_step(&mut self, by: i64, cx: &mut Context<Self>) {
-        let n = self.pdf_hits.len() as i64;
-        if n > 0 {
-            self.pdf_hit = ((self.pdf_hit as i64 + by).rem_euclid(n)) as usize;
-            self.pdf_find_show(cx);
-        }
-    }
-
-    /// Brings the place the find is on into view, a little under the
-    /// pane's top.
-    fn pdf_find_show(&mut self, cx: &mut Context<Self>) {
-        cx.notify();
-        let (Some(doc), Some((from, _))) = (self.pdf_doc(), self.pdf_hits.get(self.pdf_hit).copied()) else { return };
-        let Some(page) = doc.pages.iter().position(|p| p.glyphs.contains(&from)) else { return };
-        let Some(b) = self.pdf_bounds.borrow().get(page).copied() else { return };
-        let y = b.top() + b.size.height * (doc.glyphs[from].base / doc.pages[page].unit.1.max(1.));
-        let view = self.file_view_scroll.bounds();
-        if y < view.top() + px(40.) || y > view.bottom() - px(40.) {
-            let at = self.file_view_scroll.offset();
-            let to = at.y - (y - view.top() - px(110.));
-            self.file_view_scroll.set_offset(point(at.x, to.clamp(-self.file_view_scroll.max_offset().y, px(0.))));
-        }
-    }
-
-    /// The toolkit's name for a language, or plain text where it has no
-    /// grammar for it.
-    fn editor_language(&self, lang: &str) -> &'static str {
-        match lang {
-            "jsx" => "javascript",
-            "scss" => "css",
-            "python" => "python",
-            "r" => "r",
-            "javascript" => "javascript",
-            "typescript" => "typescript",
-            "tsx" => "tsx",
-            "json" => "json",
-            "bash" => "bash",
-            "yaml" => "yaml",
-            "toml" => "toml",
-            "markdown" => "markdown",
-            "html" => "html",
-            "css" => "css",
-            "sql" => "sql",
-            "go" => "go",
-            "rust" => "rust",
-            "c" => "c",
-            "cpp" => "cpp",
-            "java" => "java",
-            "ruby" => "ruby",
-            "swift" => "swift",
-            "lua" => "lua",
-            "csv" => "csv",
-            "tsv" => "tsv",
-            "csharp" => "csharp",
-            "kotlin" => "kotlin",
-            "php" => "php",
-            "zig" => "zig",
-            "scala" => "scala",
-            "elixir" => "elixir",
-            "proto" => "proto",
-            "graphql" => "graphql",
-            "cmake" => "cmake",
-            "make" => "make",
-            "diff" => "diff",
-            "svelte" => "svelte",
-            "astro" => "astro",
-            _ => "text",
-        }
-    }
-
-    /// The editor for the file showing, made when the file, or what it
-    /// holds, is another: code, or markdown as it is written.
-    pub(crate) fn sync_file_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.sync_file_editor_only(window, cx);
-        self.sync_file_marks(cx);
-        // The file written in as it reads, kept as its editor has it.
-        if self.doc_canvas_now(window, cx).is_none() && !self.doc_editable() {
-            self.doc_canvas = None;
-        }
-    }
-
-    fn sync_file_editor_only(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let want = self.file_editor_want();
-        // The same file, changed in the editor and not saved: the editor
-        // stays as it is whatever the disk now holds. Saving asks.
-        if let (Some(want), Some(ed)) = (&want, &self.file_editor) {
-            if ed.key == want.key || (ed.path == want.path && ed.dirty(cx)) {
-                return;
-            }
-        }
-        // The editor goes, or is another file's. It is kept, whole, for
-        // when the file shows again: what was typed and not saved, and
-        // the history ⌘Z walks back through. One with nothing to save is
-        // kept for its history alone, a few of them.
-        if let Some(ed) = self.file_editor.take() {
-            self.file_parked.retain(|p| p.path != ed.path);
-            self.file_parked.push(ed);
-            let clean: Vec<PathBuf> = self.file_parked.iter().filter(|p| !p.dirty(cx)).map(|p| p.path.clone()).collect();
-            if clean.len() > PARKED_CLEAN {
-                let gone = &clean[..clean.len() - PARKED_CLEAN];
-                self.file_parked.retain(|p| !gone.contains(&p.path));
-            }
-        }
-        self.file_conflict = None;
-        let Some(want) = want else { return };
-        // The one kept for this file, if what it was made from is what
-        // the file still holds, or it has changes of its own.
-        if let Some(at) = self.file_parked.iter().position(|p| p.path == want.path) {
-            let ed = self.file_parked.remove(at);
-            if ed.key == want.key || ed.dirty(cx) {
-                self.file_editor = Some(ed);
-                return;
-            }
-        }
-        let language = self.editor_language(want.lang);
-        // What was typed and not saved is back, over the file it was
-        // typed over.
-        let draft = self.file_drafts.remove(&want.path).filter(|_| want.saved.is_some());
-        let mtime = draft.as_ref().map(|d| d.base).unwrap_or(want.mtime);
-        let text = draft.map(|d| d.text).unwrap_or_else(|| want.text.to_string());
-        // One step of indent is the file's own, and a new line starts
-        // where the language says (`emaki_core::indent`).
-        let lang = want.lang;
-        let (columns, tabs) = emaki_core::indent::unit(lang, &text);
-        let step = if tabs { "\t".to_string() } else { " ".repeat(columns) };
-        let state = cx.new(|cx| {
-            let mut state = gpui_component::input::EditorState::new(window, cx).language(language).line_number(true).soft_wrap(true).tab_size(gpui_component::input::TabSize { tab_size: columns, hard_tabs: tabs });
-            state.set_next_line_indent(move |before, above| Some(emaki_core::indent::after(lang, before, above, &step)));
-            // A pair's close as its open is typed, and a pair around a
-            // selection, as VS Code has them for the language.
-            let (closing, surround) = emaki_core::pairs::for_lang(lang);
-            state.set_auto_pairs(gpui_component::input::AutoPairs { closing, surround });
-            state.set_value(text, window, cx);
-            state
-        });
-        // A click on a mark in the margin opens that change.
-        let opener = cx.entity().downgrade();
-        state.update(cx, |s, _| {
-            s.set_gutter_click(move |id, at, _, cx| {
-                let _ = opener.update(cx, |this, cx| this.open_file_peek(id, at, cx));
-            })
-        });
-        // The head says "not saved" from the first letter, and the
-        // margin's marks follow what is typed.
-        cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&state, |this, state, ev: &gpui_component::input::InputEvent, cx| {
-            if let gpui_component::input::InputEvent::Change = ev {
-                for ed in this.file_editor.iter_mut().chain(this.file_parked.iter_mut()).filter(|ed| ed.state == state) {
-                    ed.marks_due = true;
-                }
-                this.file_writing_changed(&state, cx);
-            }
-        })
-        .detach();
-        let path = want.path.clone();
-        self.file_editor = Some(FileEditor { key: want.key, path: want.path, lang, state, saved: want.saved, mtime, base: None, marks_due: false, marks_busy: false, hunks: Vec::new(), issues: Vec::new(), issues_for: String::new(), check_serial: 0, check_at_caret: true, spell_marks: None });
-        self.read_file_base(path, cx);
-        self.file_check_soon(cx);
-    }
-
-    /// Ask git for its copy of a file an editor holds, off the main
-    /// thread: at the editor's making, after a save, and on the tree's
-    /// clock, since a commit or a staging elsewhere changes it.
-    fn read_file_base(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let asked = path.clone();
-            let base = cx.background_executor().spawn(async move { git::base_text(&asked) }).await.map(std::sync::Arc::<str>::from);
-            let _ = this.update(cx, |this, cx| {
-                for ed in this.file_editor.iter_mut().chain(this.file_parked.iter_mut()).filter(|ed| ed.path == path) {
-                    if ed.base != base {
-                        ed.base = base.clone();
-                        ed.marks_due = true;
-                        cx.notify();
-                    }
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// A click on a mark in the margin: the change it stands for, the
-    /// lines git has beside the lines there now, on a card at the click
-    /// (`render_file_peek`). Not while the marks are behind the text:
-    /// the place would be another's.
-    fn open_file_peek(&mut self, id: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
-        let Some(ed) = self.file_editor.as_ref().filter(|ed| !ed.marks_due && !ed.marks_busy) else { return };
-        let (Some(hunk), Some(base)) = (ed.hunks.get(id), ed.base.as_ref()) else { return };
-        let text = ed.state.read(cx).value().to_string();
-        let (bytes, new) = git::lines_of(&text, &hunk.new);
-        let old = git::lines_of(base, &hunk.old).1;
-        self.file_peek = Some(FilePeek { old, new, bytes, at, can_revert: ed.saved.is_some() });
-        self.file_peek_serial += 1;
-        cx.notify();
-    }
-
-    /// Put git's lines back where the change showing is, as one step of
-    /// undo, and put the card away.
-    pub(crate) fn revert_file_peek(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(peek) = self.file_peek.take() else { return };
-        if let Some(ed) = self.file_editor.as_ref().filter(|ed| ed.saved.is_some()) {
-            // Still the text the card was opened on.
-            if ed.state.read(cx).value().get(peek.bytes.clone()) == Some(peek.new.as_str()) {
-                ed.state.update(cx, |s, cx| {
-                    s.replace_bytes(peek.bytes.clone(), &peek.old, peek.bytes.start, window, cx);
-                    s.focus(window, cx);
-                });
-            }
-        }
-        cx.notify();
-    }
-
-    /// The card a mark in the margin opens, as VS Code's does in its
-    /// own way: what git has there in red, what is there now in green,
-    /// and Revert, which puts git's back. Over the file's pane, under
-    /// the click or over it; a click off it or Escape puts it away.
-    pub(crate) fn render_file_peek(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let Some(peek) = self.file_peek.clone() else { return div().into_any_element() };
-        let view = window.viewport_size();
-        let pane = self.file_pane_bounds().unwrap_or(Bounds::new(point(px(0.), px(0.)), view));
-        let card_w = (pane.size.width - px(24.)).min(px(620.)).max(px(220.));
-        let left = (pane.left() + px(12.)).min(view.width - card_w - px(8.)).max(px(8.));
-        let up = peek.at.y > view.height * 0.6;
-        let (scroll, _) = self.kept_scroll(format!("file-peek-{}", self.file_peek_serial).into(), crate::workbench::Inner::Over);
-        let (red, green) = (gpui::rgb(0xF85149), gpui::rgb(0x2EA043));
-        let side = |text: &str, sign: &'static str, ink: gpui::Rgba| {
-            let wash: Hsla = ink.into();
-            v_flex().w_full().children(text.split_inclusive('\n').map(|line| {
-                let line = line.trim_end_matches(['\n', '\r']);
-                h_flex().w_full().items_start().bg(wash.opacity(0.13)).child(div().w(px(18.)).flex_shrink_0().text_center().text_color(wash).child(sign)).child(div().flex_1().min_w_0().child(if line.is_empty() { " ".to_string() } else { line.to_string() }))
-            }))
-        };
-        let title = match (peek.old.is_empty(), peek.new.is_empty()) {
-            (true, _) => t("Added, against git's copy"),
-            (_, true) => t("Removed, against git's copy"),
-            _ => t("Changed, against git's copy"),
-        };
-        let card = v_flex()
-            .id(("file-peek", self.file_peek_serial as usize))
-            .absolute()
-            .left(left)
-            .w(card_w)
-            .map(|d| if up { d.bottom(view.height - peek.at.y + px(10.)) } else { d.top(peek.at.y + px(12.)) })
-            .rounded(px(10.))
-            .bg(theme.popover)
-            .border_1()
-            .border_color(theme.border)
-            .shadow(float_shadow(&theme))
-            .overflow_hidden()
-            .on_click(|_, window, cx| swallow_click(window, cx))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                h_flex()
-                    .w_full()
-                    .px(px(10.))
-                    .py(px(6.))
-                    .gap(px(8.))
-                    .items_center()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .bg(theme.muted.opacity(0.4))
-                    // A clip is a rectangle: the head's ground is rounded
-                    // as the card is, the card's less its border.
-                    .rounded_t(px(9.))
-                    .child(div().flex_1().min_w_0().text_size(px(12.)).font_weight(FontWeight::MEDIUM).child(title))
-                    .when(peek.can_revert, |d| {
-                        d.child(crate::branches::small_pill("file-peek-revert", "icons/undo-2.svg", t("Revert"), Press::Quiet, false, &theme).on_click(cx.listener(|this, _, window, cx| {
-                            swallow_click(window, cx);
-                            this.revert_file_peek(window, cx)
-                        })))
-                    })
-                    .child(Button::new("file-peek-close").ghost().xsmall().icon(Icon::new(IconName::Close)).on_click(cx.listener(|this, _, window, cx| {
-                        swallow_click(window, cx);
-                        this.file_peek = None;
-                        cx.notify();
-                    }))),
-            )
-            // Room under the lines, as deep as the card's corner, so a
-            // line's ground never stands square past its curve.
-            .child(
-                v_flex().relative().w_full().pb(px(9.)).child(
-                    v_flex()
-                        .id(("file-peek-lines", self.file_peek_serial as usize))
-                        .w_full()
-                        .max_h(px(280.))
-                        .overflow_y_scroll()
-                        .track_scroll(&scroll)
-                        .font_family(theme.mono_font_family.clone())
-                        .text_size(px(11.5))
-                        .line_height(px(17.))
-                        .when(!peek.old.is_empty(), |d| d.child(side(&peek.old, "−", red)))
-                        .when(!peek.new.is_empty(), |d| d.child(side(&peek.new, "+", green))),
-                )
-                .vertical_scrollbar(&scroll),
-            )
-            .with_animation(ElementId::Name(format!("file-peek-in-{}", self.file_peek_serial).into()), Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()), move |d, t| d.opacity(t).map(|d| if up { d.mb(px(-5. * (1. - t))) } else { d.mt(px(-5. * (1. - t))) }));
-        div()
-            .id("file-peek-sheet")
-            .absolute()
-            .inset_0()
-            .occlude()
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    this.file_peek = None;
-                    cx.notify();
-                }),
-            )
-            .child(card)
-            .into_any_element()
-    }
-
-    /// The marks in the editor's margin, as VS Code has them: a green
-    /// bar beside lines git does not have, a blue one beside lines that
-    /// differ, a red wedge where lines were taken out. They compare
-    /// what the editor holds, saved or not, with git's copy of the file
-    /// (`git::line_marks`), worked out off the main thread, one working
-    /// at a time, again when the text or git's copy changes.
-    fn sync_file_marks(&mut self, cx: &mut Context<Self>) {
-        let Some(ed) = self.file_editor.as_mut().filter(|ed| ed.marks_due && !ed.marks_busy) else { return };
-        ed.marks_due = false;
-        let (state, base) = (ed.state.clone(), ed.base.clone());
-        let Some(base) = base else {
-            state.update(cx, |s, cx| s.set_gutter_marks(Vec::new(), cx));
-            return;
-        };
-        ed.marks_busy = true;
-        let text = state.read(cx).value().to_string();
-        cx.spawn(async move |this, cx| {
-            let hunks = cx.background_executor().spawn(async move { git::line_hunks(&base, &text) }).await;
-            let _ = this.update(cx, |this, cx| {
-                let marks = git::hunk_marks(&hunks)
-                    .iter()
-                    .map(|(id, m)| {
-                        let color: Hsla = match m.kind {
-                            git::LineChange::Added => gpui::rgb(0x2EA043),
-                            git::LineChange::Modified => gpui::rgb(0x0078D4),
-                            git::LineChange::Deleted => gpui::rgb(0xF85149),
-                        }
-                        .into();
-                        gpui_component::input::GutterMark { id: *id, lines: m.line..m.line + m.lines, color, gone: m.kind == git::LineChange::Deleted }
-                    })
-                    .collect();
-                state.update(cx, |s, cx| s.set_gutter_marks(marks, cx));
-                for ed in this.file_editor.iter_mut().chain(this.file_parked.iter_mut()).filter(|ed| ed.state == state) {
-                    ed.marks_busy = false;
-                    ed.hunks = hunks.clone();
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    /// Everything typed into a file and not saved, written to
-    /// `state/file_drafts.json` on the clock when it differs from what
-    /// was last written: the app is quit, or replaced by a new build,
-    /// with no moment to ask, and what was typed is back at the next
-    /// launch.
-    pub(crate) fn keep_drafts(&mut self, cx: &mut Context<Self>) {
-        let mut all = self.file_drafts.clone();
-        for ed in self.file_editor.iter().chain(self.file_parked.iter()).filter(|ed| ed.dirty(cx)) {
-            all.insert(ed.path.clone(), Draft { text: ed.state.read(cx).value().to_string(), base: ed.mtime });
-        }
-        if all == self.drafts_kept && all.is_empty() {
-            return;
-        }
-        let on_disk = match emaki_core::paths::read_json(&drafts_path()) {
-            Some(serde_json::Value::Array(rows)) => rows,
-            _ => Vec::new(),
-        };
-        // Nothing new, and the file still holds them: another Emaki
-        // writing the file (one from before rows had a writer writes
-        // its own and nothing else) can leave them out.
-        let own = Some(std::process::id() as u64);
-        if all == self.drafts_kept && all.keys().all(|p| on_disk.iter().any(|row| row_key(row) == (own, Some(p.to_string_lossy().to_string())))) {
-            return;
-        }
-        let rows = drafts_rows(&all, &on_disk, std::process::id(), DRAFTS_TAKEN.get().map(Vec::as_slice).unwrap_or_default());
-        if emaki_core::paths::write_json(&drafts_path(), &serde_json::Value::Array(rows)).is_ok() {
-            self.drafts_kept = all;
-        }
-    }
-
-    /// What the file's pane wants an editor for, if anything: code, or
-    /// markdown or a table as it is written.
-    fn file_editor_want(&self) -> Option<EditorWant> {
-        let v = self.file_view.as_ref()?;
-        let (text, lang): (Arc<str>, &'static str) = match &v.body {
-            FileBody::Code(text, lang, _) => (v.source.clone().unwrap_or_else(|| text.as_str().into()), *lang),
-            // A LaTeX or Typst file is its own words, not the markdown it
-            // reads as.
-            FileBody::Markdown(text) if self.file_raw => (v.source.clone().unwrap_or_else(|| text.as_str().into()), if written_as(&v.path).is_some() { emaki_core::render_md::lang_for_path(&v.path.to_string_lossy()) } else { "markdown" }),
-            // Markdown the pane holds whole has its editor as it reads
-            // too: what is written in a block there is written in the
-            // editor's text (`doc_edit.rs`), as a table's cell is.
-            FileBody::Markdown(text) if v.source.is_some() && text.len() <= doc_edit::DOC_MOST => (v.source.clone()?, if written_as(&v.path).is_some() { emaki_core::render_md::lang_for_path(&v.path.to_string_lossy()) } else { "markdown" }),
-            FileBody::Html(text) if self.file_raw => (v.source.clone().unwrap_or_else(|| text.as_str().into()), "html"),
-            FileBody::Notebook(_) if self.file_raw => (v.source.clone()?, "json"),
-            // A table has its editor whichever way it shows: a cell
-            // written in the grid is written in the editor's text, so
-            // undo, the dot and saving are the editor's either way.
-            FileBody::Table(..) => (v.source.clone()?, if v.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tsv")) { "tsv" } else { "csv" }),
-            FileBody::Picture(..) if self.file_raw => (v.source.clone()?, "html"),
-            _ => return None,
-        };
-        Some(EditorWant { key: format!("{}|{:?}|{}", v.path.display(), v.mtime, text.len()), path: v.path.clone(), text, lang, saved: v.source.clone(), mtime: v.mtime })
-    }
-
-    /// Whether the file showing has changes that are not saved: in its
-    /// editor, or kept from when it last showed.
-    pub(crate) fn file_dirty(&self, cx: &App) -> bool {
-        let Some(v) = &self.file_view else { return false };
-        self.unsaved(cx).contains(&v.path)
-    }
-
-    /// Every file with changes not saved: the one in the editor, those
-    /// whose editors are kept, and those typed in a run before this one.
-    fn unsaved(&self, cx: &App) -> Vec<PathBuf> {
-        let mut all: Vec<PathBuf> = self.file_editor.iter().chain(self.file_parked.iter()).filter(|ed| ed.dirty(cx)).map(|ed| ed.path.clone()).collect();
-        all.extend(self.file_drafts.keys().filter(|p| !all.contains(p)).cloned().collect::<Vec<_>>());
-        all.extend(self.word.as_ref().map(|w| w.read(cx)).filter(|w| w.dirty()).map(|w| w.path.clone()));
-        all
-    }
-
-    /// Whether `then` may go ahead. With changes not saved in the way it
-    /// may not, and the question is asked instead (`render_file_ask`):
-    /// for closing a file or showing another, of the file showing; for
-    /// closing the window or quitting, of every file there is, one at a
-    /// time. This is what an editor does, and the reason is the same:
-    /// nothing typed goes without the person saying so.
-    pub(crate) fn file_guard(&mut self, then: FileThen, cx: &mut Context<Self>) -> bool {
-        let unsaved = self.unsaved(cx);
-        let path = match &then {
-            FileThen::Close | FileThen::Open(_) => self.file_view.as_ref().map(|v| v.path.clone()).filter(|p| unsaved.contains(p)),
-            FileThen::CloseWindow | FileThen::Quit => unsaved.into_iter().next(),
-        };
-        let Some(path) = path else { return true };
-        self.file_ask = Some(FileAsk { path, then });
-        self.file_ask_serial += 1;
-        cx.notify();
-        false
-    }
-
-    /// The question's answer, and then what was being done.
-    pub(crate) fn file_answer(&mut self, answer: FileAnswer, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ask) = self.file_ask.take() else { return };
-        window.focus(&self.focus_handle, cx);
-        cx.notify();
-        let showing = self.file_editor.as_ref().is_some_and(|ed| ed.path == ask.path);
-        match answer {
-            FileAnswer::Cancel => return,
-            FileAnswer::Save if self.word.as_ref().is_some_and(|w| w.read(cx).path == ask.path) => {
-                if !self.save_word(cx) {
-                    return;
-                }
-            }
-            FileAnswer::Save if showing => {
-                self.save_file(window, cx);
-                // Not saved after all (the file changed on disk, or could
-                // not be written): the row says why, and nothing goes on.
-                if self.file_editor.as_ref().is_some_and(|ed| ed.dirty(cx)) {
-                    return;
-                }
-            }
-            FileAnswer::Save => {
-                // A file not showing: its kept editor's text, or what was
-                // typed in an earlier run.
-                let kept = self.file_parked.iter().find(|p| p.path == ask.path).map(|p| (p.state.read(cx).value().to_string(), p.lang));
-                let lang = emaki_core::render_md::lang_for_path(&ask.path.to_string_lossy());
-                let Some((text, lang)) = kept.or_else(|| self.file_drafts.get(&ask.path).map(|d| (d.text.clone(), lang))) else { return };
-                let text = if self.cfg.app.format_on_save { formatted(lang, &ask.path, &text, &self.cfg.app.format_langs).ok().flatten().unwrap_or(text) } else { text };
-                if let Err(e) = std::fs::write(&ask.path, &text) {
-                    let name = ask.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    self.notice = Some(Notice::error(tf("could not save {name}: {e}", &[("name", &name), ("e", &e)])));
-                    return;
-                }
-                self.file_parked.retain(|p| p.path != ask.path);
-                self.file_drafts.remove(&ask.path);
-            }
-            FileAnswer::Discard if self.word.as_ref().is_some_and(|w| w.read(cx).path == ask.path) => {
-                self.word = None;
-                self.word_scroll = None;
-            }
-            FileAnswer::Discard => {
-                // The editor goes back to what the file holds, as one
-                // step, so even this can be undone while it shows.
-                if let Some(ed) = self.file_editor.as_ref().filter(|_| showing) {
-                    if let Some(saved) = ed.saved.clone() {
-                        ed.state.update(cx, |s, cx| {
-                            let len = s.value().len();
-                            s.replace_bytes(0..len, &saved, 0, window, cx);
-                        });
-                    }
-                }
-                self.file_parked.retain(|p| p.path != ask.path);
-                self.file_drafts.remove(&ask.path);
-            }
-        }
-        match ask.then {
-            FileThen::Close => self.close_file_view(cx),
-            FileThen::Open(path) => self.file_preview(&path, window, cx),
-            FileThen::CloseWindow => self.close_window(window, cx),
-            FileThen::Quit => self.quit(cx),
-        }
-    }
-
-    /// Quit, once no file has changes not saved.
-    pub(crate) fn quit(&mut self, cx: &mut Context<Self>) {
-        if self.file_guard(FileThen::Quit, cx) {
-            self.keep_drafts(cx);
-            // What the tree removed and still held is the trash's now.
-            fs_flush(self.fs_journal.close());
-            cx.quit();
-        }
-    }
-
-    /// Close the window, once no file has changes not saved.
-    pub(crate) fn close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // Beside another app the window stays, and the host puts it away.
-        if crate::beside::on() {
-            crate::beside::say(crate::beside::Say::Away(true));
-            return;
-        }
-        if self.file_guard(FileThen::CloseWindow, cx) {
-            self.keep_composers(cx);
-            self.close_settings(cx);
-            self.save_ui_closing(window);
-            window.remove_window();
-        }
-    }
-
-    /// The question over the window, as an editor asks it, in the
-    /// window's own card: ↩ saves, Escape cancels.
-    pub(crate) fn render_file_ask(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let Some(ask) = self.file_ask.clone() else { return div().into_any_element() };
-        // The keyboard is the card's while it is up, not the editor's
-        // under it.
-        if !self.file_ask_focus.is_focused(window) {
-            window.focus(&self.file_ask_focus, cx);
-        }
-        let name = ask.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        // Over the file's pane when the file is the one showing: the
-        // question is that pane's. Else in the middle of the window.
-        let over = self.file_pane_bounds().filter(|b| self.file_view.as_ref().is_some_and(|v| v.path == ask.path) && b.size.width > px(120.));
-        let card_w = over.map(|b| (b.size.width - px(24.)).min(px(420.))).unwrap_or(px(420.));
-        // Three buttons in a row, or one under another where the card
-        // is too narrow for the row: a row that wrapped put one alone
-        // on a line of its own.
-        let stack = Self::pills_stack(&[t("Don't Save"), t("Cancel"), t("Save")], card_w.min(self.card_room(420.)) - px(32.));
-        let answer = |answer: FileAnswer| {
-            cx.listener(move |this, _: &ClickEvent, window, cx| {
-                swallow_click(window, cx);
-                this.file_answer(answer, window, cx);
-            })
-        };
-        div()
-            .id("file-ask-overlay")
-            .track_focus(&self.file_ask_focus)
-            .absolute()
-            .inset_0()
-            .occlude()
-            .bg(theme.overlay)
-            .when(over.is_none(), |d| d.flex().flex_col().items_center().pt(px(120.)))
-            .on_click(|_, window, cx| swallow_click(window, cx))
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "enter" {
-                    cx.stop_propagation();
-                    this.file_answer(FileAnswer::Save, window, cx);
-                }
-            }))
-            .child(
-                v_flex()
-                    .id("file-ask")
-                    .on_click(|_, window, cx| swallow_click(window, cx))
-                    .w(card_w)
-                    .max_w(gpui::relative(0.94))
-                    .map(|d| match over {
-                        Some(b) => d.absolute().left(b.left() + (b.size.width - card_w) / 2.).top(b.top() + px(48.)),
-                        None => d,
-                    })
-                    .p(px(16.))
-                    .gap(px(10.))
-                    .rounded(px(16.))
-                    .bg(theme.popover)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow(float_shadow(&theme))
-                    .child(div().w_full().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(tf("Do you want to save the changes you made to {name}?", &[("name", &name)])))
-                    .child(div().w_full().text_size(px(12.5)).line_height(px(19.)).text_color(theme.muted_foreground).child(t("Your changes will be lost if you don't save them.")))
-                    .child({
-                        let discard = choice_pill("file-ask-discard", "icons/trash.svg", t("Don't Save"), Press::Danger, false, &theme).on_click(answer(FileAnswer::Discard));
-                        let cancel = choice_pill("file-ask-cancel", "icons/close.svg", t("Cancel"), Press::Quiet, false, &theme).on_click(answer(FileAnswer::Cancel));
-                        let save = choice_pill("file-ask-save", "icons/check.svg", t("Save"), Press::Primary, false, &theme).on_click(answer(FileAnswer::Save));
-                        if stack {
-                            v_flex().w_full().pt(px(2.)).gap(px(8.)).child(save.w_full().justify_center()).child(discard.w_full().justify_center()).child(cancel.w_full().justify_center()).into_any_element()
-                        } else {
-                            h_flex().w_full().pt(px(2.)).gap(px(8.)).child(discard).child(div().flex_1()).child(cancel).child(save).into_any_element()
-                        }
-                    })
-                    .with_animation(ElementId::Name(format!("file-ask-in-{}", self.file_ask_serial).into()), Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(t).mt(px(-6. * (1. - t)))),
-            )
-            .into_any_element()
-    }
-
-    /// ⌘S: what is in the file's editor goes to the file. A file that
-    /// was written by someone else since it was read here (the agent,
-    /// most often) is not written over at the first asking: the row
-    /// under the composer says so, and a second ⌘S does it.
-    ///
-    /// A language with a formatter is put in its form first
-    /// (`emaki_core::format`: R, by Air), in the editor as one step of
-    /// undo and then on disk. A file its formatter cannot read is saved
-    /// as it is, and the row says why it was not formatted.
-    /// The Word document showing is written to its file. Whether it was.
-    fn save_word(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(pane) = self.word.clone() else { return false };
-        let (path, mtime) = (pane.read(cx).path.clone(), pane.read(cx).mtime);
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let on_disk = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
-        if on_disk != mtime && self.file_conflict != Some(on_disk) {
-            self.file_conflict = Some(on_disk);
-            self.notice = Some(Notice::error(tf("{name} changed on disk since it was opened. Save again to write over it.", &[("name", &name)])));
-            cx.notify();
-            return false;
-        }
-        self.file_conflict = None;
-        let saved = pane.update(cx, |pane, cx| pane.save(cx));
-        if let Err(why) = &saved {
-            self.notice = Some(Notice::error(tf("could not save {name}: {e}", &[("name", &name), ("e", why)])));
-        }
-        self.tree.read_at = 0.;
-        cx.notify();
-        saved.is_ok()
-    }
-
-    pub(crate) fn save_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.word.as_ref().is_some_and(|w| w.read(cx).dirty()) && self.file_view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Word)) {
-            self.save_word(cx);
-            return;
-        }
-        let Some(ed) = self.file_editor.as_ref().filter(|ed| ed.dirty(cx)) else { return };
-        let (path, mut text) = (ed.path.clone(), ed.state.read(cx).value().to_string());
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let mut unformatted = None;
-        // Off in Settings, a file is saved as typed.
-        match if self.cfg.app.format_on_save { formatted(ed.lang, &path, &text, &self.cfg.app.format_langs) } else { Ok(None) } {
-            Ok(Some(formed)) => {
-                ed.state.update(cx, |s, cx| {
-                    let caret = s.cursor().min(formed.len());
-                    s.replace_bytes(0..text.len(), &formed, caret, window, cx);
-                });
-                text = formed;
-            }
-            Ok(None) => {}
-            Err(why) => unformatted = Some(why),
-        }
-        let on_disk = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
-        if on_disk != ed.mtime && self.file_conflict != Some(on_disk) {
-            self.file_conflict = Some(on_disk);
-            self.notice = Some(Notice::error(tf("{name} changed on disk since it was opened. Save again to write over it.", &[("name", &name)])));
-            cx.notify();
-            return;
-        }
-        // Written in place, so the file keeps its permissions.
-        if let Err(e) = std::fs::write(&path, &text) {
-            self.notice = Some(Notice::error(tf("could not save {name}: {e}", &[("name", &name), ("e", &e)])));
-            cx.notify();
-            return;
-        }
-        self.file_conflict = None;
-        // Read here and now, not as `show_file` reads: what follows takes
-        // the editor's key from the file as saved, and a key from before
-        // it would make the editor again.
-        if let Some(root) = self.files_root() {
-            self.file_reads += 1;
-            self.file_reading = false;
-            self.put_file(read_file_safe(&path, &root), cx);
-        }
-        // The editor is the one for what the file now holds: it is not
-        // made again, and the caret and the undo history stay.
-        let want = self.file_editor_want();
-        if let Some(ed) = self.file_editor.as_mut() {
-            ed.saved = Some(text.as_str().into());
-            ed.mtime = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
-            if let Some(want) = want.filter(|w| w.path == ed.path) {
-                ed.key = want.key;
-            }
-        }
-        self.tree.read_at = 0.;
-        self.read_file_base(path.clone(), cx);
-        if let Some(why) = unformatted {
-            self.notice = Some(Notice::error(tf("{name} is saved but not formatted: {why}.", &[("name", &name), ("why", &why)])));
-        }
-        cx.notify();
-    }
-
-    /// The editor of the table showing, when it can be written in.
-    fn table_editor(&self) -> Option<&FileEditor> {
-        let v = self.file_view.as_ref().filter(|v| matches!(v.body, FileBody::Table(..)))?;
-        self.file_editor.as_ref().filter(|ed| ed.path == v.path && ed.saved.is_some())
-    }
-
-    fn table_sep(path: &Path) -> char {
-        if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tsv")) { '\t' } else { ',' }
-    }
-
-    /// The table reads as its editor has it.
-    fn table_refresh(&mut self, cx: &mut Context<Self>) {
-        let Some((path, text)) = self.table_editor().map(|ed| (ed.path.clone(), ed.state.read(cx).value().to_string())) else { return };
-        if let Some(v) = self.file_view.as_mut() {
-            v.body = edited_body(&path, &text);
-        }
-        for ed in self.file_editor.iter_mut() {
-            ed.marks_due = true;
-        }
-        cx.notify();
-    }
-
-    /// The grid showing: a table's rows and widths, or those of the
-    /// workbook's sheet that is chosen.
-    fn grid_rows(&self) -> Option<(&Vec<Vec<String>>, &Vec<usize>)> {
-        let v = self.file_view.as_ref()?;
-        match &v.body {
-            FileBody::Table(rows, widths, _) => Some((rows, widths)),
-            FileBody::Sheets(sheets) => sheets.get(self.sheet_of(&v.path, sheets.len())).map(|(_, rows, widths, _)| (rows, widths)),
-            _ => None,
-        }
-    }
-
-    /// Which sheet of a workbook shows: the one chosen for that file,
-    /// else the first.
-    fn sheet_of(&self, path: &Path, sheets: usize) -> usize {
-        self.sheet_at.as_ref().filter(|(p, _)| p == path).map(|(_, ix)| *ix).unwrap_or(0).min(sheets.saturating_sub(1))
-    }
-
-    /// The cell chosen in the table showing, kept inside what it has.
-    fn table_cell(&self) -> Option<(usize, usize)> {
-        let v = self.file_view.as_ref()?;
-        let (rows, widths) = self.grid_rows()?;
-        let at = self.table_at.as_ref().filter(|at| at.path == v.path)?;
-        (at.row < rows.len() && at.col < widths.len()).then_some((at.row, at.col))
-    }
-
-    /// The block of cells chosen, from its top left to its bottom right,
-    /// both inside what the table has: one cell, or the cells between
-    /// the chosen one and where the choice was taken to.
-    fn table_range(&self) -> Option<((usize, usize), (usize, usize))> {
-        let (row, col) = self.table_cell()?;
-        let (rows, widths) = self.grid_rows()?;
-        let (to_row, to_col) = self.table_at.as_ref().and_then(|at| at.to).map(|(r, c)| (r.min(rows.len() - 1), c.min(widths.len() - 1))).unwrap_or((row, col));
-        Some(((row.min(to_row), col.min(to_col)), (row.max(to_row), col.max(to_col))))
-    }
-
-    /// The chosen cells as text: a tab between cells and a line a row,
-    /// as a spreadsheet copies them.
-    fn table_range_text(&self) -> Option<String> {
-        let ((r0, c0), (r1, c1)) = self.table_range()?;
-        let (rows, _) = self.grid_rows()?;
-        Some(rows[r0..=r1].iter().map(|row| row[c0..=c1.min(row.len().saturating_sub(1))].join("\t")).collect::<Vec<_>>().join("\n"))
-    }
-
-    /// A cell is chosen: what was being written in another is kept first.
-    pub(crate) fn table_select(&mut self, row: usize, col: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.table_commit(None, window, cx);
-        let Some(path) = self.file_view.as_ref().map(|v| v.path.clone()) else { return };
-        self.table_at = Some(TableAt { path, row, col, to: None, editing: false });
-        window.focus(&self.file_focus, cx);
-        self.table_reveal();
-        cx.notify();
-    }
-
-    /// The choice is taken from the chosen cell to this one: a drag over
-    /// the cells, or a ⇧ click.
-    fn table_extend(&mut self, row: usize, col: usize, cx: &mut Context<Self>) {
-        let Some(at) = self.table_at.as_mut().filter(|at| !at.editing) else { return };
-        let to = ((row, col) != (at.row, at.col)).then_some((row, col));
-        if at.to != to {
-            at.to = to;
-            cx.notify();
-        }
-    }
-
-    /// Where in a cell's words a point across the pane falls, as a count
-    /// of bytes: the words are measured as the cell's field sets them.
-    fn table_caret(&self, col: usize, words: &str, x: Pixels, window: &Window, cx: &App) -> usize {
-        let Some((_, widths)) = self.grid_rows() else { return words.len() };
-        let before: f32 = widths[..col.min(widths.len())].iter().map(|w| table_col_w(*w)).sum();
-        let left = self.file_view_scroll.bounds().left() + self.file_view_scroll.offset().x + px(before + 8.);
-        let run = TextRun { len: words.len(), font: font(cx.theme().font_family.clone()), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-        window.text_system().shape_line(words.to_string().into(), px(12.), &[run], None).closest_index_for_x(x - left)
-    }
-
-    /// The cell the choice was last taken to, else the chosen one, is
-    /// brought into view.
-    fn table_reveal(&self) {
-        let Some((row, col)) = self.table_cell() else { return };
-        let Some((rows, widths)) = self.grid_rows() else { return };
-        let (row, col) = self.table_at.as_ref().and_then(|at| at.to).map(|(r, c)| (r.min(rows.len() - 1), c.min(widths.len() - 1))).unwrap_or((row, col));
-        let view = self.file_view_scroll.bounds().size;
-        let mut off = self.file_view_scroll.offset();
-        let x: f32 = widths[..col].iter().map(|w| table_col_w(*w)).sum();
-        let (w, y) = (table_col_w(widths[col]), row as f32 * GRID_ROW);
-        let (left, top) = (-f32::from(off.x), -f32::from(off.y));
-        // The two heads stand outside the scroller, so its room is the
-        // cells' own.
-        let (room_w, room_h) = (f32::from(view.width), f32::from(view.height));
-        if x < left {
-            off.x = px(-x);
-        } else if x + w > left + room_w {
-            off.x = px(-(x + w - room_w).max(0.).min(x));
-        }
-        if y < top {
-            off.y = px(-y);
-        } else if y + GRID_ROW > top + room_h {
-            off.y = px(-(y + GRID_ROW - room_h).max(0.));
-        }
-        self.file_view_scroll.set_offset(off);
-    }
-
-    /// The chosen cell is opened for writing, with what it holds, or
-    /// with `typed` in its place when a letter opened it.
-    pub(crate) fn table_edit(&mut self, typed: Option<&str>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((row, col)) = self.table_cell() else { return };
-        let Some(ed) = self.table_editor() else {
-            self.notice = Some(Notice::error(t("this table cannot be changed here: it is a workbook, or a file shown in part")));
-            cx.notify();
-            return;
-        };
-        let text = ed.state.read(cx).value().to_string();
-        let held = match emaki_core::files::cell_at(&text, Self::table_sep(&ed.path), row, col) {
-            Some(emaki_core::files::CellAt::At(span)) => emaki_core::files::cell_value(&text[span]),
-            Some(emaki_core::files::CellAt::Short { .. }) => String::new(),
-            None => return,
-        };
-        let value = typed.map(str::to_string).unwrap_or(held);
-        self.table_input.update(cx, |s, cx| {
-            s.set_value(value, window, cx);
-            s.focus(window, cx);
-        });
-        if let Some(at) = self.table_at.as_mut() {
-            at.editing = true;
-            at.to = None;
-        }
-        cx.notify();
-    }
-
-    /// What was written in the cell goes into the file's text, in that
-    /// cell's place and nowhere else: the rest of the file keeps its
-    /// quotes and its line ends. Then, with `step`, the cell that many
-    /// rows and columns on is chosen.
-    pub(crate) fn table_commit(&mut self, step: Option<(isize, isize)>, window: &mut Window, cx: &mut Context<Self>) {
-        let editing = self.table_at.as_ref().is_some_and(|at| at.editing);
-        if editing {
-            if let Some(at) = self.table_at.as_mut() {
-                at.editing = false;
-            }
-            let value = self.table_input.read(cx).value().to_string();
-            self.table_write(&value, window, cx);
-            window.focus(&self.file_focus, cx);
-        }
-        if let Some((rows, cols)) = step {
-            self.table_step(rows, cols, false, cx);
-        }
-        cx.notify();
-    }
-
-    /// Leave the cell as it was.
-    pub(crate) fn table_cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(at) = self.table_at.as_mut() {
-            at.editing = false;
-        }
-        window.focus(&self.file_focus, cx);
-        cx.notify();
-    }
-
-    /// Put `value` in the chosen cell, as one step of the editor's undo.
-    fn table_write(&mut self, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((row, col)) = self.table_cell() else { return };
-        self.table_put(row, col, value, window, cx);
-        self.table_refresh(cx);
-    }
-
-    /// Every chosen cell is emptied, the last first, so a cell's place
-    /// in the text is still where it was read. A step of undo a cell.
-    fn table_clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(((r0, c0), (r1, c1))) = self.table_range() else { return };
-        for row in (r0..=r1).rev() {
-            for col in (c0..=c1).rev() {
-                self.table_put(row, col, "", window, cx);
-            }
-        }
-        self.table_refresh(cx);
-    }
-
-    /// `value` into the cell at `row` and `col` of the file's text. The
-    /// grid is not read again here (`table_refresh`).
-    fn table_put(&mut self, row: usize, col: usize, value: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ed) = self.table_editor() else { return };
-        let (state, sep) = (ed.state.clone(), Self::table_sep(&ed.path));
-        let text = state.read(cx).value().to_string();
-        let (span, written) = match emaki_core::files::cell_at(&text, sep, row, col) {
-            Some(emaki_core::files::CellAt::At(span)) => {
-                let was = &text[span.clone()];
-                if emaki_core::files::cell_value(was) == value {
-                    return;
-                }
-                let written = emaki_core::files::cell_written(value, sep, was.starts_with('"'));
-                (span, written)
-            }
-            // A row that ends before this column is made long enough.
-            Some(emaki_core::files::CellAt::Short { end, cells }) => {
-                if value.is_empty() {
-                    return;
-                }
-                (end..end, format!("{}{}", sep.to_string().repeat(col + 1 - cells), emaki_core::files::cell_written(value, sep, false)))
-            }
-            None => return,
-        };
-        let caret = span.start + written.len();
-        state.update(cx, |s, cx| s.replace_bytes(span, &written, caret, window, cx));
-    }
-
-    /// The choice moves by rows and columns, and stops at the edges.
-    /// With `extend` (⇧ and an arrow) the chosen cell stays and the far
-    /// corner of the block moves.
-    fn table_step(&mut self, rows: isize, cols: isize, extend: bool, cx: &mut Context<Self>) {
-        let Some((all, widths)) = self.grid_rows() else { return };
-        let (n_rows, n_cols) = (all.len() as isize, widths.len() as isize);
-        let step = |(row, col): (usize, usize)| ((row as isize + rows).clamp(0, (n_rows - 1).max(0)) as usize, (col as isize + cols).clamp(0, (n_cols - 1).max(0)) as usize);
-        if let Some(at) = self.table_at.as_mut() {
-            if extend {
-                let to = step(at.to.unwrap_or((at.row, at.col)));
-                at.to = (to != (at.row, at.col)).then_some(to);
-            } else {
-                (at.row, at.col) = step((at.row, at.col));
-                at.to = None;
-            }
-        }
-        self.table_reveal();
-        cx.notify();
-    }
-
-    /// `EMAKI_GO=cell:<row>,<col>` chooses a cell (from 0),
-    /// `cell:to:<row>,<col>` takes the choice to another,
-    /// `cell:type:<words>` writes in it and goes down a row,
-    /// `cell:open` opens it and leaves the field up, `cell:undo` is ⌘Z.
-    pub(crate) fn table_probe(&mut self, step: &str, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(words) = step.strip_prefix("type:") {
-            self.table_edit(Some(words), window, cx);
-            self.table_commit(Some((1, 0)), window, cx);
-        } else if let Some((row, col)) = step.strip_prefix("to:").and_then(|to| to.split_once(',')).and_then(|(r, c)| Some((r.parse().ok()?, c.parse().ok()?))) {
-            self.table_extend(row, col, cx);
-            self.table_reveal();
-        } else if step == "open" {
-            self.table_edit(None, window, cx);
-        } else if step == "undo" {
-            if let Some(state) = self.table_editor().map(|ed| ed.state.clone()) {
-                state.update(cx, |s, cx| s.undo_step(window, cx));
-                self.table_refresh(cx);
-            }
-        } else if let Some((row, col)) = step.split_once(',').and_then(|(r, c)| Some((r.parse().ok()?, c.parse().ok()?))) {
-            self.table_select(row, col, window, cx);
-        }
-    }
-
-    /// The table's keys, with a cell chosen and none being written in:
-    /// the arrows and Tab move, ⇧ and an arrow takes the choice further,
-    /// ↩ opens the cell, Delete empties what is chosen, ⌘C copies it, a
-    /// letter opens the cell with that letter in place of what it held,
-    /// and undo and redo are the editor's.
-    fn table_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.file_raw || !self.file_focus.is_focused(window) || self.table_cell().is_none() || self.table_at.as_ref().is_some_and(|at| at.editing) {
-            return;
-        }
-        let m = e.keystroke.modifiers;
-        match e.keystroke.key.as_str() {
-            "up" => self.table_step(-1, 0, m.shift, cx),
-            "down" => self.table_step(1, 0, m.shift, cx),
-            "left" => self.table_step(0, -1, m.shift, cx),
-            "right" => self.table_step(0, 1, m.shift, cx),
-            "tab" => self.table_step(0, if m.shift { -1 } else { 1 }, false, cx),
-            "enter" => self.table_edit(None, window, cx),
-            "backspace" | "delete" if self.table_editor().is_some() => self.table_clear(window, cx),
-            "z" if m.secondary() => {
-                let Some(state) = self.table_editor().map(|ed| ed.state.clone()) else { return };
-                state.update(cx, |s, cx| if m.shift { s.redo_step(window, cx) } else { s.undo_step(window, cx) });
-                self.table_refresh(cx);
-            }
-            "c" if m.secondary() => {
-                let Some(text) = self.table_range_text() else { return };
-                cx.write_to_clipboard(ClipboardItem::new_string(text));
-            }
-            _ => match e.keystroke.key_char.as_deref().filter(|c| !m.secondary() && !m.control && !c.chars().any(char::is_control)) {
-                Some(typed) => {
-                    let typed = typed.to_string();
-                    self.table_edit(Some(&typed), window, cx)
-                }
-                None => return,
-            },
-        }
-        cx.stop_propagation();
-    }
-
-    /// A table's cells: lines between them and every other row a shade
-    /// darker; the chosen cell outlined, and the block chosen with it
-    /// washed. A press chooses a cell, a drag or a ⇧ press takes the
-    /// choice to another, and a second press opens the cell, in a field
-    /// that stands in the cell's place, with the caret where the press
-    /// was. The heads are `render_table_heads`.
-    fn render_table(&self, v: &FileView, rows: &[Vec<String>], widths: &[usize], more: bool, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let at = self.table_at.as_ref().filter(|at| at.path == v.path);
-        let chosen = at.map(|at| (at.row, at.col));
-        let editing = at.is_some_and(|at| at.editing);
-        let block = at.and_then(|_| self.table_range());
-        let total: f32 = widths.iter().map(|w| table_col_w(*w)).sum();
-        let (line, stripe) = (theme.border, theme.foreground.opacity(if theme.mode.is_dark() { 0.035 } else { 0.03 }));
-        let field_focus = self.table_input.read(cx).focus_handle(cx);
-        let body = v_flex().text_size(px(12.)).children(rows.iter().enumerate().map(|(ix, row)| {
-            h_flex()
-                .h(px(GRID_ROW))
-                .flex_shrink_0()
-                .border_b_1()
-                .border_color(line)
-                .when(ix % 2 == 1, |d| d.bg(stripe))
-                .when(ix == 0, |d| d.font_weight(FontWeight::SEMIBOLD))
-                .children(row.iter().zip(widths).enumerate().map(|(col, (cell, chars))| {
-                    let here = chosen == Some((ix, col));
-                    let within = block.is_some_and(|((r0, c0), (r1, c1))| (r0..=r1).contains(&ix) && (c0..=c1).contains(&col));
-                    let base = div().relative().w(px(table_col_w(*chars))).h_full().flex_shrink_0().border_r_1().border_color(line).flex().items_center();
-                    if here && editing {
-                        return base
-                            .child(
-                                div()
-                                    .id("table-field")
-                                    .key_context(crate::workbench::FIND_CONTEXT)
-                                    .on_action(cx.listener(|this, _: &crate::workbench::Escape, window, cx| this.table_cancel(window, cx)))
-                                    .track_focus(&field_focus)
-                                    .role(Role::TextInput)
-                                    .aria_label(t("Cell"))
-                                    .absolute()
-                                    .inset_0()
-                                    .flex()
-                                    .items_center()
-                                    .bg(theme.background)
-                                    .font_weight(FontWeight::NORMAL)
-                                    .text_size(px(12.))
-                                    .child(
-                                        // A size of its own: the
-                                        // toolkit's field then pads its
-                                        // words as far as a cell pads
-                                        // its, and sets them as large.
-                                        gpui_component::input::Input::new(&self.table_input).with_size(gpui_component::Size::Size(px(12. / 0.875))).appearance(false).bordered(false).on_secondary_click(self.input_menu(&self.table_input, false, cx)),
-                                    ),
-                            )
-                            // The outline is laid over the field, not
-                            // set around it: as a border of the field
-                            // it moved the words in from where the
-                            // cell had them.
-                            .child(div().absolute().inset_0().border_2().border_color(theme.primary))
-                            .into_any_element();
-                    }
-                    base.px(px(8.))
-                        .cursor_default()
-                        .child(div().min_w_0().truncate().child(cell.clone()))
-                        .when(within, |d| d.child(div().absolute().inset_0().bg(theme.primary.opacity(0.08))))
-                        .when(here, |d| d.child(div().absolute().inset_0().border_2().border_color(theme.primary)))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                                if e.modifiers.shift && this.table_cell().is_some() {
-                                    this.table_commit(None, window, cx);
-                                    this.table_extend(ix, col, cx);
-                                    return;
-                                }
-                                this.table_select(ix, col, window, cx);
-                                this.table_drag = e.click_count < 2;
-                                if e.click_count >= 2 {
-                                    this.table_edit(None, window, cx);
-                                    if this.table_at.as_ref().is_some_and(|at| at.editing) {
-                                        // The caret goes where the press was.
-                                        let words = this.table_input.read(cx).value().to_string();
-                                        let caret = this.table_caret(col, &words, e.position.x, window, cx);
-                                        this.table_input.update(cx, |s, cx| s.set_selected_range(caret..caret, cx));
-                                        // The keyboard is the field's: the
-                                        // pane takes it at every press in
-                                        // it that is not said to be
-                                        // someone's, and took it from the
-                                        // field as it opened.
-                                        window.prevent_default();
-                                    }
-                                }
-                            }),
-                        )
-                        .on_mouse_move(cx.listener(move |this, e: &MouseMoveEvent, _, cx| {
-                            if this.table_drag && e.pressed_button == Some(MouseButton::Left) {
-                                this.table_extend(ix, col, cx);
-                            }
-                        }))
-                        .on_mouse_down(
-                            MouseButton::Right,
-                            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                                cx.stop_propagation();
-                                // A press on one of several chosen is
-                                // about them all; elsewhere it chooses.
-                                let several = this.table_at.as_ref().is_some_and(|at| at.to.is_some());
-                                let inside = this.table_range().is_some_and(|((r0, c0), (r1, c1))| (r0..=r1).contains(&ix) && (c0..=c1).contains(&col));
-                                if !(several && inside) {
-                                    this.table_select(ix, col, window, cx);
-                                }
-                                let Some((rows, _)) = this.grid_rows() else { return };
-                                let items = match this.table_range_text().filter(|_| several && inside) {
-                                    Some(cells) => vec![(t("Copy Cells"), MenuDo::Copy(cells))],
-                                    None => vec![(t("Copy Cell"), MenuDo::Copy(rows[ix][col].clone())), (t("Copy Row"), MenuDo::Copy(rows[ix].join("\t")))],
-                                };
-                                this.file_pane_menu(items, e.position, cx);
-                            }),
-                        )
-                        .into_any_element()
-                }))
-        }));
-        // The width is said outright: stretched across the scroller, the
-        // grid was as wide as the pane and nothing scrolled sideways.
-        v_flex()
-            .w(px(total))
-            .flex_shrink_0()
-            .child(body)
-            .when(more && v.rows_all.is_none(), |d| d.child(div().p(px(12.)).text_size(px(12.)).text_color(theme.muted_foreground).child(tf("Only the first {n} rows are shown. Open the file for the rest.", &[("n", &TABLE_ROWS)]))))
-            // A file that says how many rows it has: that, whether or
-            // not all of them are here. The first row is the names.
-            .children(v.rows_all.map(|all| {
-                let ncols = widths.len();
-                let (rows, cols) = (count(all, "{n} row", "{n} rows"), count(ncols, "{n} column", "{n} columns"));
-                div().p(px(12.)).text_size(px(12.)).text_color(theme.muted_foreground).child(if more { tf("{rows}, {cols}. The first {n} are shown.", &[("rows", &rows), ("cols", &cols), ("n", &crate::format::thousands(TABLE_ROWS))]) } else { tf("{rows}, {cols}.", &[("rows", &rows), ("cols", &cols)]) })
-            }))
-            .into_any_element()
-    }
-
-    /// A grid's two heads: the columns' letters in a row over the cells
-    /// and the rows' numbers in a column at their left, the corner
-    /// between them in the first. Neither is in the scroller. Each is a
-    /// strip of its own that cuts what it holds, and what it holds is
-    /// moved along the strip by the scroll the cells have that way, so
-    /// the letters cannot go up or down and the numbers cannot go
-    /// sideways. Laid over the cells in the scroller and moved against
-    /// both scrolls, they shook, and stood off their place by whatever
-    /// the scroller put around its content.
-    fn render_table_heads(&self, v: &FileView, rows: usize, widths: &[usize], cx: &App) -> (AnyElement, AnyElement) {
-        let theme = cx.theme().clone();
-        // The offset held to the cells' room, as their layout holds it:
-        // a wheel that reaches an edge pushes the handle's offset past it
-        // (gpui's scroller adds each step and clamps only when it lays
-        // its content out, which is after this is drawn), and read as it
-        // was the heads ran past the cells by a step and sprang back at
-        // every step of a scroll into the edge.
-        let (off, max) = (self.file_view_scroll.offset(), self.file_view_scroll.max_offset());
-        let band = self.grid_band();
-        let off = point(off.x.clamp(-max.x.max(px(0.)), px(0.)) + px(band.0), off.y.clamp(-max.y.max(px(0.)), px(0.)) + px(band.1));
-        let block = self.table_at.as_ref().filter(|at| at.path == v.path).and_then(|_| self.table_range());
-        let (line, head_bg, lit) = (theme.border, theme.sidebar, theme.primary.opacity(0.16));
-        let head = |here: bool, d: Div| d.flex_shrink_0().flex().items_center().justify_center().border_color(line).text_color(if here { theme.foreground } else { theme.muted_foreground }).when(here, |d| d.bg(lit));
-        let letters = h_flex().relative().left(off.x).h_full().children(widths.iter().enumerate().map(|(col, chars)| {
-            let here = block.is_some_and(|((_, c0), (_, c1))| (c0..=c1).contains(&col));
-            head(here, div().w(px(table_col_w(*chars))).h_full().border_r_1()).child(v.kinds.get(col).cloned().unwrap_or_else(|| column_name(col)))
-        }));
-        let numbers = v_flex().relative().top(off.y).children((0..rows).map(|ix| {
-            let here = block.is_some_and(|((r0, _), (r1, _))| (r0..=r1).contains(&ix));
-            head(here, div().w_full().h(px(GRID_ROW)).border_b_1()).child((ix + 1).to_string())
-        }));
-        let top = h_flex()
-            .h(px(GRID_HEAD))
-            .flex_shrink_0()
-            .bg(head_bg)
-            .border_b_1()
-            .border_color(line)
-            .text_size(px(11.))
-            .child(div().w(px(GRID_NUM)).h_full().flex_shrink_0().border_r_1().border_color(line))
-            .child(div().flex_1().min_w_0().h_full().overflow_hidden().child(letters))
-            .into_any_element();
-        let side = div().w(px(GRID_NUM)).h_full().flex_shrink_0().overflow_hidden().bg(head_bg).border_r_1().border_color(line).text_size(px(11.)).child(numbers).into_any_element();
-        (top, side)
-    }
-
-    /// A scroll step over a grid: what of it goes past an edge the cells
-    /// stand at pulls them that way (`grid_pull`), as a Mac's lists
-    /// stretch at their ends, in two parts. While fingers are on the pad
-    /// (from `TouchPhase::Started` to `Ended`) the cells follow them out,
-    /// for as long as they push; lifted, the cells come back over
-    /// `GRID_BACK`. What has no fingers behind it (a mouse's wheel, the
-    /// momentum after they lift) bounces by itself: let go `GRID_HOLD`
-    /// after its last step or `GRID_HOLD_MOST` after its first, and the
-    /// steps that go on pushing with no pause pull nothing more. A step
-    /// the other way lets go at once.
-    pub(crate) fn grid_push(&self, delta: Point<Pixels>, phase: TouchPhase) {
-        if !self.file_view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Table(..) | FileBody::Sheets(..))) {
-            return;
-        }
-        let (off, max) = (self.file_view_scroll.offset(), self.file_view_scroll.max_offset());
-        // From the offset held to the room: the scroller's own step may
-        // have run it past the edge already.
-        let past = |at: Pixels, d: Pixels, max: Pixels| {
-            let max = f32::from(max).max(0.);
-            let (at, d) = (f32::from(at).clamp(-max, 0.), f32::from(d));
-            let to = at + d;
-            if to > 0. && d > 0. {
-                to.min(d)
-            } else if to < -max && d < 0. {
-                (to + max).max(d)
-            } else {
-                0.
-            }
-        };
-        let (dx, dy) = (past(off.x, delta.x, max.x), past(off.y, delta.y, max.y));
-        let now = std::time::Instant::now();
-        let mut g = self.grid_pull.get();
-        let pushing = dx != 0. || dy != 0.;
-        // Fingers put down begin a stroke of their own; lifted, what they
-        // pulled comes back.
-        match phase {
-            TouchPhase::Started => {
-                g.touch = true;
-                g.last = None;
-            }
-            TouchPhase::Ended | TouchPhase::Cancelled => {
-                g.touch = false;
-                if g.back.is_none() && (g.x != 0. || g.y != 0.) {
-                    g.back = Some((now, (band(g.x), band(g.y))));
-                }
-                g.last = Some(now);
-                self.grid_pull.set(g);
-                return;
-            }
-            TouchPhase::Moved => {}
-        }
-        let still = g.last.is_some_and(|l| now.duration_since(l) < GRID_QUIET);
-        if g.back.is_some() {
-            // Let go: what goes on pushing into the edge with no pause
-            // and no fingers (a flick's momentum) pulls nothing. A step
-            // that pushes nowhere ends that, and so does a pause or a
-            // touch: the next push pulls anew, from where the cells
-            // stand on their way back.
-            if pushing && still && !g.touch {
-                g.last = Some(now);
-                self.grid_pull.set(g);
-                return;
-            }
-            if !pushing {
-                g.last = None;
-                self.grid_pull.set(g);
-                return;
-            }
-            let (bx, by) = self.grid_band();
-            g = GridPull { x: unband(bx), y: unband(by), touch: g.touch, ..Default::default() };
-        }
-        let turned = |pull: f32, d: f32| pull != 0. && d != 0. && d.signum() == -pull.signum();
-        if turned(g.x, f32::from(delta.x)) || turned(g.y, f32::from(delta.y)) {
-            g.back = Some((now, (band(g.x), band(g.y))));
-            g.last = Some(now);
-            self.grid_pull.set(g);
-            return;
-        }
-        if !pushing {
-            self.grid_pull.set(g);
-            return;
-        }
-        g.x += dx;
-        g.y += dy;
-        g.first.get_or_insert(now);
-        g.last = Some(now);
-        self.grid_pull.set(g);
-    }
-
-    /// Whether a grid's cells, standing off their place, are moving and
-    /// want the next frame: only on their way back. Held, nothing moves
-    /// until the hold ends, so a timer draws the window once then
-    /// (`grid_band` lets go at that draw), and none is set again while
-    /// one waits; one that fires before a hold moved on sets the next.
-    pub(crate) fn grid_wake(&self, cx: &mut Context<Self>) -> bool {
-        let mut g = self.grid_pull.get();
-        if g.back.is_some() {
-            return true;
-        }
-        let Some(last) = g.last else { return false };
-        let now = std::time::Instant::now();
-        let due = if g.touch { last + GRID_HOLD_TOUCH } else { (last + GRID_HOLD).min(g.first.map_or(last + GRID_HOLD, |f| f + GRID_HOLD_MOST)) };
-        if g.wake.is_some_and(|w| w > now) {
-            return false;
-        }
-        g.wake = Some(due);
-        self.grid_pull.set(g);
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(due.saturating_duration_since(std::time::Instant::now())).await;
-            let _ = this.update(cx, |_, cx| cx.notify());
-        })
-        .detach();
-        false
-    }
-
-    /// How far a grid's cells and heads stand off their place now: a
-    /// little of the pull past its edges, never more than `GRID_BAND`,
-    /// and once let go, that coming back to nothing over `GRID_BACK`,
-    /// easing out. Held by fingers it waits for them, or for
-    /// `GRID_HOLD_TOUCH` with no step, should their lifting go unseen.
-    pub(crate) fn grid_band(&self) -> (f32, f32) {
-        let mut g = self.grid_pull.get();
-        let now = std::time::Instant::now();
-        if g.back.is_none() && (g.x != 0. || g.y != 0.) {
-            let since_last = g.last.map(|l| now.duration_since(l)).unwrap_or_default();
-            let let_go = if g.touch { since_last >= GRID_HOLD_TOUCH } else { since_last >= GRID_HOLD || g.first.is_some_and(|f| now.duration_since(f) >= GRID_HOLD_MOST) };
-            if let_go {
-                g.back = Some((now, (band(g.x), band(g.y))));
-                self.grid_pull.set(g);
-            }
-        }
-        match g.back {
-            Some((at, (bx, by))) => {
-                let t = (now.duration_since(at).as_secs_f32() / GRID_BACK.as_secs_f32()).min(1.);
-                if t >= 1. {
-                    return (0., 0.);
-                }
-                // What is left of it: a cubic ease out, quick at first.
-                let k = (1. - t).powi(3);
-                (bx * k, by * k)
-            }
-            None => (band(g.x), band(g.y)),
-        }
-    }
-
-    /// The file showing as it reads or as it is written, whichever it is
-    /// not now: ⇧⌘V (`ToggleRaw`), wherever the keyboard is. False when
-    /// no file that shows both ways is showing.
-    pub(crate) fn toggle_file_raw(&mut self, cx: &mut Context<Self>) -> bool {
-        let two = self.file_pane_shown() && self.file_view.as_ref().is_some_and(shows_two_ways);
-        if two {
-            self.set_file_raw(!self.file_raw, cx);
-        }
-        two
-    }
-
-    /// How files that show two ways open, from Settings: saved, and the
-    /// file showing turned to it.
-    pub(crate) fn set_file_view(&mut self, raw: bool, cx: &mut Context<Self>) {
-        self.cfg.app.file_view = if raw { "raw" } else { "rendered" }.into();
-        self.save_app_config();
-        self.set_file_raw(raw, cx);
-        cx.notify();
-    }
-
-    /// Markdown as it reads, or as it is written.
-    fn set_file_raw(&mut self, raw: bool, cx: &mut Context<Self>) {
-        if self.file_raw != raw {
-            // As it reads, with changes not saved in its editor: it reads
-            // as the editor has it, not as the disk does.
-            if !raw {
-                let edited = self.file_editor.as_ref().filter(|ed| ed.saved.is_some()).map(|ed| (ed.path.clone(), ed.state.read(cx).value().to_string()));
-                if let (Some((path, text)), Some(v)) = (edited, self.file_view.as_mut()) {
-                    if v.path == path {
-                        v.body = edited_body(&path, &text);
-                    }
-                }
-            }
-            self.file_raw = raw;
-            // The keyboard to the view turned to.
-            self.file_focus_due = true;
-            self.file_mode_serial += 1;
-            self.file_serial += 1;
-            self.file_view_scroll.set_offset(point(px(0.), px(0.)));
-            cx.notify();
-        }
-    }
-
-    /// Where the wheel is over the file's pane.
-    pub(crate) fn file_pane_bounds(&self) -> Option<Bounds<Pixels>> {
-        self.file_pane_shown().then(|| self.file_scroller().bounds())
-    }
-
-    /// What scrolls in the file's pane: a Word document's pages while one
-    /// shows, which are drawn by a view of their own, else the pane's own
-    /// scroller. Read from the pane's alone, the router took a Word
-    /// document for whatever its stale bounds had been.
-    pub(crate) fn file_scroller(&self) -> ScrollHandle {
-        match (&self.word_scroll, &self.file_view) {
-            (Some(pages), Some(v)) if matches!(v.body, FileBody::Word) => pages.clone(),
-            _ => self.file_view_scroll.clone(),
-        }
-    }
 
     fn file_menu(&mut self, node: Option<&Node>, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(root) = self.files_root() else { return };
@@ -6680,75 +3079,14 @@ impl Workbench {
         fs_flush(out);
     }
 
-    /// The tree read again, after something else (the opening panel)
-    /// changed the disk under it.
-    pub(crate) fn tree_reread(&mut self) {
-        if let Some(root) = self.files_root() {
-            self.tree.refresh(&root);
-            self.tree.read_at = 0.;
-        }
-    }
-
     /// What was open under a path that is gone goes with it.
     pub(crate) fn tree_forget(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if self.file_view.as_ref().is_some_and(|v| v.path.starts_with(path)) {
-            self.shut_file_view(cx);
-        }
-        // What was typed in it and not saved goes with it.
-        self.file_editor.take_if(|ed| ed.path.starts_with(path));
-        self.file_parked.retain(|ed| !ed.path.starts_with(path));
-        self.file_drafts.retain(|p, _| !p.starts_with(path));
+        self.file_forget(path, cx);
         if self.tree.picked.as_ref().is_some_and(|p| p.starts_with(path)) {
             self.tree.picked = None;
         }
         self.tree.marked.retain(|p| !p.starts_with(path));
         self.file_cut.retain(|p| !p.starts_with(path));
-    }
-
-    /// The file showing is gone and not to a place in the folder the
-    /// pane can follow it to: deleted, or put in the trash, by the agent
-    /// or another program. The pane closes, as it does when the file is
-    /// removed in the tree, unless something typed in it is not saved:
-    /// that stays, and saving it writes the file again. Looked at again a
-    /// moment later first, so a program that writes a file by deleting
-    /// it and making it anew does not close it.
-    fn file_vanished(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if self.file_view.as_ref().is_none_or(|v| v.path != path) || self.unsaved(cx).contains(&path) {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(Duration::from_millis(400)).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.file_view.as_ref().is_some_and(|v| v.path == path) && !path.exists() && !this.unsaved(cx).contains(&path) {
-                    this.file_held = None;
-                    this.file_editor.take_if(|ed| ed.path == path);
-                    this.shut_file_view(cx);
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// The file showing is no longer where it was: the agent or the Finder
-    /// renamed it, or a folder over it, or moved it. Where the handle held
-    /// on it says it is now, inside the session's folder, everything under
-    /// what moved follows it as after a rename in the tree (`tree_follow`):
-    /// the pane's head, the folders open, what was typed and not saved. A
-    /// file gone from the folder, or put in the trash, is not followed
-    /// (`file_vanished`).
-    fn file_moved_away(&mut self, old: &Path, cx: &mut Context<Self>) {
-        let Some(real) = self.file_held.as_ref().filter(|(held, _)| held == old).and_then(|(_, f)| emaki_core::fsops::where_now(f)) else { return };
-        let Some(root) = self.files_root() else { return };
-        // The system names it by its real path; the tree, by the folder's
-        // as the session has it.
-        let Some(new) = std::fs::canonicalize(&root).ok().and_then(|r| real.strip_prefix(r).ok().map(|rest| root.join(rest))) else { return };
-        if new == old || !new.exists() {
-            return;
-        }
-        let (from, to) = emaki_core::fsops::what_moved(old, &new);
-        self.file_held = None;
-        self.tree_follow(&from, &to, cx);
-        cx.notify();
     }
 
     /// What was at `from` is at `to`: the folders open under it, the
@@ -6763,31 +3101,12 @@ impl Workbench {
                 self.tree.open.insert(new);
             }
         }
-        let shown = self.file_view.as_ref().and_then(|v| now(&v.path));
-        for ed in self.file_editor.iter_mut().chain(self.file_parked.iter_mut()) {
-            if let Some(new) = now(&ed.path) {
-                ed.path = new;
-            }
-        }
-        let drafts: Vec<PathBuf> = self.file_drafts.keys().filter(|p| p.starts_with(from)).cloned().collect();
-        for old in drafts {
-            if let (Some(draft), Some(new)) = (self.file_drafts.remove(&old), now(&old)) {
-                self.file_drafts.insert(new, draft);
-            }
-        }
         for p in self.tree.picked.iter_mut().chain(self.tree.marked.iter_mut()).chain(self.file_cut.iter_mut()) {
             if let Some(new) = now(p) {
                 *p = new;
             }
         }
-        if let Some(new) = shown {
-            // Shown again under its name; its editor is kept and found
-            // by the path it now has.
-            if let Some(ed) = self.file_editor.take() {
-                self.file_parked.push(ed);
-            }
-            self.show_file(&new, cx);
-        }
+        self.file_follow(&now, cx);
     }
 
     /// Remove: the rows go out of the tree and are held, so ⌘Z puts
@@ -6986,11 +3305,12 @@ impl Workbench {
         px(w).min(self.win_w * 0.94)
     }
 
-    /// A question on the window's own card over everything: a line, a
+    /// A question on the window's own card over everything, with the picture
+    /// (`scene`) of what it is about at its head: a line, a
     /// line under it, `extra` when the question has a choice to make
     /// (a tick), and its two buttons, which `labels` name.
     #[allow(clippy::too_many_arguments)]
-    pub(crate) fn ask_card(&self, id: &'static str, serial: u32, title: String, detail: String, labels: [&str; 2], extra: Option<AnyElement>, no: Stateful<Div>, yes: Stateful<Div>, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn ask_card(&self, id: &'static str, scene: Option<&'static str>, serial: u32, title: String, detail: String, labels: [&str; 2], extra: Option<AnyElement>, no: Stateful<Div>, yes: Stateful<Div>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let stack = Self::pills_stack(&labels, self.card_room(420.) - px(32.));
         div()
@@ -7017,9 +3337,17 @@ impl Workbench {
                     .border_1()
                     .border_color(theme.border)
                     .shadow(float_shadow(&theme))
-                    .child(div().w_full().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(title))
-                    .when(!detail.is_empty(), |d| d.child(div().w_full().text_size(px(12.5)).line_height(px(19.)).text_color(theme.muted_foreground).child(detail)))
-                    .children(extra)
+                    .child(
+                        h_flex().w_full().gap(px(12.)).items_start().children(scene.map(|s| icons::icon(s, px(40.)).flex_shrink_0())).child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap(px(4.))
+                                .child(div().w_full().text_size(px(14.)).line_height(px(20.)).font_weight(FontWeight::SEMIBOLD).child(title))
+                                .when(!detail.is_empty(), |d| d.child(div().w_full().text_size(px(12.5)).line_height(px(19.)).text_color(theme.muted_foreground).child(detail)))
+                                .children(extra),
+                        ),
+                    )
                     .child(if stack {
                         v_flex().w_full().pt(px(2.)).gap(px(8.)).child(yes.w_full().justify_center()).child(no.w_full().justify_center()).into_any_element()
                     } else {
@@ -7093,12 +3421,7 @@ impl Workbench {
                 Ok(words) => {
                     done_n += 1;
                     said.push(words);
-                    self.file_editor.take_if(|ed| ed.path == *path);
-                    self.file_parked.retain(|ed| ed.path != *path);
-                    self.file_drafts.remove(path);
-                    if self.file_view.as_ref().is_some_and(|v| v.path == *path) {
-                        if path.exists() { self.show_file(path, cx) } else { self.file_view = None }
-                    }
+                    self.file_put_back(path, cx);
                 }
                 Err(why) => failed.push(tf("{name} was not discarded: {why}", &[("name", &name), ("why", &why)])),
             }
@@ -7160,7 +3483,7 @@ impl Workbench {
         });
         let no = choice_pill("discard-ask-cancel", "icons/close.svg", t("Cancel"), Press::Quiet, false, cx.theme()).on_click(cancel);
         let yes_el = choice_pill("discard-ask-yes", if new > 0 && new == paths.len() { "icons/trash.svg" } else { "icons/undo-2.svg" }, yes, Press::Danger, false, cx.theme()).on_click(go);
-        self.ask_card("discard-ask", serial, title, detail, [t("Cancel"), yes], None, no, yes_el, cx)
+        self.ask_card("discard-ask", Some("scenes/discard.svg"), serial, title, detail, [t("Cancel"), yes], None, no, yes_el, cx)
     }
 
     /// "@path" at the end of what is typed, as the composer's own "@"
@@ -7325,7 +3648,7 @@ impl Workbench {
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .child(div().w(px(10.)).flex_shrink_0().flex().justify_center().when(dir, |d| d.child(chevron(open))))
-                .child(img(crate::file_icons::path(typed.trim(), dir, open, dark)).size(px(16.)).flex_shrink_0())
+                .child(if dir { crate::assets::folder_icon(typed.trim(), open, dark, px(16.)) } else { crate::assets::file_icon(typed.trim(), dark, px(16.)) }.flex_shrink_0())
                 .child(field)
         };
         // Git's word on the folder; asked for at once when there is none
@@ -7453,9 +3776,9 @@ impl Workbench {
                                 .rounded(px(6.))
                                 .cursor_pointer()
                                 .relative()
-                                .group("tree-held")
+                                .child(hover_layer(light(("tree-held", ix))))
                                 .on_hover(Self::tree_row_hover(hover_key, cx))
-                                .child(crate::look::row_plate(6., (false, false)).group_hover("tree-held", |s| s.bg(row_hover(&theme, dark))))
+                                .child(crate::look::row_plate(6., (false, false)).bg(row_hover(&theme, dark).opacity(over(("tree-held", ix)))))
                                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     swallow_click(window, cx);
@@ -7468,7 +3791,7 @@ impl Workbench {
                                         this.tree_toggle(&folder, cx);
                                         return;
                                     }
-                                    this.file_glide_to(from, to, |this, y, _| this.files_scroll.set_offset(point(px(0.), y)), cx);
+                                    this.tree_glide(from, to, cx);
                                 }))
                                 .on_mouse_down(
                                     MouseButton::Right,
@@ -7544,8 +3867,8 @@ impl Workbench {
                             .rounded(px(6.))
                             .cursor_pointer()
                             .relative()
-                            .group("tree-row")
-                            .child(crate::look::row_plate(6., (chosen && above, chosen && below)).map(|d| if chosen { d.bg(theme.primary.opacity(0.12)) } else { d.group_hover("tree-row", |s| s.bg(row_hover(&theme, dark))) }))
+                            .child(hover_layer(light(("tree-row", ix))))
+                            .child(crate::look::row_plate(6., (chosen && above, chosen && below)).bg(under(("tree-row", ix), chosen, row_hover(&theme, dark), theme.primary.opacity(0.12))))
                             .when(drop_here, |d| d.bg(theme.primary.opacity(0.22)).rounded_b(px(0.)))
                             .when(drop_in, |d| d.bg(theme.primary.opacity(0.08)).rounded(px(0.)))
                             .when(cut, |d| d.opacity(0.45))
@@ -7814,7 +4137,7 @@ impl Workbench {
                     }),
                 )
                 .child(div().w(px(10.)).flex_shrink_0().flex().justify_center().child(chevron(open)))
-                .child(img(crate::file_icons::path(&name, true, open, dark)).size(px(16.)).flex_shrink_0())
+                .child(crate::assets::folder_icon(&name, open, dark, px(16.)).flex_shrink_0())
                 .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(name))
                 .child(gpui_component::Disableable::disabled(tool("tree-collapse", "icons/fold.svg", t("Collapse All Folders")), !any_open).when(any_open, |b| {
                     b.on_click(cx.listener(|this, _, window, cx| {
@@ -7855,213 +4178,6 @@ impl Workbench {
         Self::panel_in(self.panel_anim, self.panel_w_now(), el)
     }
 
-    fn file_structure_let_go(&mut self) {
-        if self.file_structure_drag.take().is_some() {
-            self.save_ui(true);
-        }
-    }
-
-    /// The headings of the file shown, when it is markdown: of what its
-    /// editor holds when there is one for it (as written, or with changes
-    /// not saved), else of the file as read. Made once a text.
-    fn file_heads_now(&mut self, cx: &mut Context<Self>) -> Option<Rc<Vec<FileHead>>> {
-        use std::hash::{Hash, Hasher};
-        let v = self.file_view.as_ref()?;
-        let FileBody::Markdown(read) = &v.body else { return None };
-        // As it reads, the structure is the read text's: a Quarto file
-        // reads with its includes pasted in, more headings than it has
-        // as written, and the view's headings are counted in that order.
-        // Written in as it reads, its lines are the editor's lines too.
-        let canvas = self.doc_canvas.as_ref().is_some_and(|c| c.path == v.path) && self.doc_editable();
-        let editing = self.file_editor.as_ref().filter(|ed| ed.path == v.path && (self.file_raw || canvas));
-        let text = match editing {
-            Some(ed) => ed.state.read(cx).value().to_string(),
-            None => read.clone(),
-        };
-        // A LaTeX or Typst file as it is written has headings of its own.
-        let written = written_as(&v.path).filter(|_| editing.is_some());
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        text.hash(&mut h);
-        let key = h.finish();
-        if let Some((k, heads)) = &self.file_heads {
-            if *k == key {
-                return Some(heads.clone());
-            }
-        }
-        // Worked out off the main thread: markdown's parser takes seconds
-        // over a long table, and this ran at every key typed. A text read
-        // in `HEADS_WAIT` is shown at once; a longer one keeps the
-        // headings it had until its own are in.
-        let path = v.path.clone();
-        let asked = Some((key, path.clone()));
-        if self.file_heads_asked == asked {
-            return self.file_heads.as_ref().filter(|_| self.file_heads_of.as_ref() == Some(&path)).map(|(_, h)| h.clone());
-        }
-        self.file_heads_asked = asked.clone();
-        let task = cx.background_executor().spawn(async move {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match written {
-                Some(w) => heads_written(&text, w),
-                None => heads_of(&text),
-            }))
-            .unwrap_or_default()
-        });
-        match cx.foreground_executor().block_with_timeout(HEADS_WAIT, task) {
-            Ok(heads) => {
-                let heads = Rc::new(heads);
-                self.file_heads = Some((key, heads.clone()));
-                self.file_heads_of = Some(path);
-                Some(heads)
-            }
-            Err(rest) => {
-                cx.spawn(async move |this, cx| {
-                    let heads = rest.await;
-                    let _ = this.update(cx, |this, cx| {
-                        if this.file_heads_asked == asked {
-                            this.file_heads = Some((key, Rc::new(heads)));
-                            this.file_heads_of = asked.map(|(_, p)| p);
-                            cx.notify();
-                        }
-                    });
-                })
-                .detach();
-                self.file_heads.as_ref().filter(|_| self.file_heads_of.as_ref() == Some(&path)).map(|(_, h)| h.clone())
-            }
-        }
-    }
-
-    /// Where the reader is in the file, as the structure marks it: the last
-    /// heading at or above the caret in the file as written, or above the
-    /// top of the pane as it reads. None before the first.
-    fn file_head_at(&self, heads: &[FileHead], cx: &App) -> Option<usize> {
-        if self.file_raw {
-            let state = self.file_editor.as_ref()?.state.read(cx);
-            let value = state.value();
-            let line = value.get(..state.cursor().min(value.len()))?.matches('\n').count();
-            heads.iter().rposition(|h| h.line <= line)
-        } else {
-            // A heading just clicked, while the file is where the click
-            // put it.
-            if let (Some((path, ix, glide)), Some(v)) = (&self.file_structure_pick, &self.file_view) {
-                if *path == v.path && *glide == self.file_glide && *ix < heads.len() {
-                    return Some(*ix);
-                }
-            }
-            let top = self.file_view_scroll.bounds().top() + px(24.);
-            // Written in as it reads: where the editor draws each line.
-            if let Some(editor) = self.doc_canvas.as_ref().filter(|_| self.doc_editable()).map(|c| c.editor.read(cx)) {
-                return heads.iter().rposition(|h| editor.line_top(h.line).is_some_and(|y| y <= top));
-            }
-            let spots = self.file_heads_spots.spots();
-            if spots.len() != heads.len() {
-                return None;
-            }
-            spots.iter().rposition(|(_, b)| b.top() <= top)
-        }
-    }
-
-    /// Goes to a heading chosen in the structure: the caret to its line in
-    /// the file as written, or the heading marked as it reads. A heading
-    /// out of view glides to a third of the way down the pane, as VS Code
-    /// shows a symbol picked in its outline: on the page with the start of
-    /// its section under it, not on the pane's last line. One in view
-    /// stays where it is.
-    pub(crate) fn file_head_go(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((_, heads)) = self.file_heads.clone() else { return };
-        let Some(head) = heads.get(ix) else { return };
-        if self.file_raw {
-            let Some(state) = self.file_editor.as_ref().map(|ed| ed.state.clone()) else { return };
-            let (at, to) = {
-                let s = state.read(cx);
-                let at = s.scroll_offset();
-                let to = s.line_top(head.line).zip(s.line_height()).and_then(|((top, view), line)| {
-                    let shown = top + at.y >= px(0.) && top + at.y + line <= view;
-                    (!shown).then(|| (view / 3. - top).min(px(0.)))
-                });
-                (at, to)
-            };
-            let line = head.line as u32;
-            state.update(cx, |s, cx| {
-                s.set_cursor_position(gpui_component::input::Position::new(line, 0), window, cx);
-                // The caret's own scroll would show the line at the
-                // pane's foot at once; the glide below takes it instead.
-                if to.is_some() {
-                    s.set_scroll_offset(at, cx);
-                }
-            });
-            if let Some(to) = to {
-                self.file_glide_to(at.y, to, |this, y, cx| {
-                    if let Some(state) = this.file_editor.as_ref().map(|ed| ed.state.clone()) {
-                        state.update(cx, |s, cx| {
-                            let x = s.scroll_offset().x;
-                            s.set_scroll_offset(point(x, y), cx);
-                        });
-                    }
-                }, cx);
-            }
-        } else {
-            self.file_head_glide(ix, cx);
-        }
-        cx.notify();
-    }
-
-    /// The file as it reads glides till that heading stands a third of the
-    /// way down, when it is out of view; the heading is lit either way.
-    fn file_head_glide(&mut self, ix: usize, cx: &mut Context<Self>) {
-        let Some(path) = self.file_view.as_ref().map(|v| v.path.clone()) else { return };
-        let canvas = self.doc_canvas.as_ref().filter(|_| self.doc_editable()).and_then(|c| {
-            let head = self.file_heads.as_ref()?.1.get(ix)?;
-            let y = c.editor.read(cx).line_top(head.line)?;
-            Some(Bounds::new(point(px(0.), y), size(px(1.), px(1.))))
-        });
-        if let Some(b) = canvas.or_else(|| self.file_heads_spots.spots().get(ix).map(|(_, b)| *b)) {
-            let b = &b;
-            let (view, at) = (self.file_view_scroll.bounds(), self.file_view_scroll.offset());
-            if b.top() < view.top() || b.bottom() > view.bottom() {
-                let to = (at.y - (b.top() - view.top() - view.size.height / 3.)).clamp(-self.file_view_scroll.max_offset().y, px(0.));
-                self.file_view_glide(to, cx);
-            }
-            self.file_structure_pick = Some((path, ix, self.file_glide));
-        }
-    }
-
-    /// The file's pane scrolled to `to` over `HEAD_GLIDE`, easing out, a
-    /// frame at a time: a scroll a click starts is drawn. A newer glide
-    /// takes over, and a wheel in the pane ends it.
-    pub(crate) fn file_view_glide(&mut self, to: Pixels, cx: &mut Context<Self>) {
-        let from = self.file_view_scroll.offset().y;
-        self.file_glide_to(from, to, |this, y, _| {
-            let x = this.file_view_scroll.offset().x;
-            this.file_view_scroll.set_offset(point(x, y));
-        }, cx);
-    }
-
-    /// A glide of the file's pane from `from` to `to`, `set` putting each
-    /// frame's offset where it goes: the file as it reads or as written.
-    fn file_glide_to(&mut self, from: Pixels, to: Pixels, set: fn(&mut Self, Pixels, &mut Context<Self>), cx: &mut Context<Self>) {
-        self.file_glide += 1;
-        let serial = self.file_glide;
-        cx.spawn(async move |this, cx| {
-            let start = std::time::Instant::now();
-            loop {
-                cx.background_executor().timer(Duration::from_millis(8)).await;
-                let t = (start.elapsed().as_secs_f32() / HEAD_GLIDE.as_secs_f32()).min(1.);
-                let eased = 1. - (1. - t).powi(3);
-                let going = this.update(cx, |this, cx| {
-                    if this.file_glide != serial {
-                        return false;
-                    }
-                    set(this, from + (to - from) * eased, cx);
-                    cx.notify();
-                    t < 1.
-                });
-                if !going.unwrap_or(false) {
-                    break;
-                }
-            }
-        })
-        .detach();
-    }
-
     /// The structure at the files panel's foot, as VS Code's explorer has
     /// one: a head that folds it to itself, and under it the headings of
     /// the file shown, each a click to go to, the one where the reader is
@@ -8072,13 +4188,13 @@ impl Workbench {
         let dark = theme.mode.is_dark();
         let (open, h) = (self.file_structure_open, self.file_structure_h);
         let quiet = |words: &'static str| div().px(px(16.)).py(px(8.)).text_size(px(12.)).text_color(theme.muted_foreground).child(words).into_any_element();
-        let heads = self.file_heads_now(cx);
+        let heads = self.file_viewer.update(cx, |v, cx| v.headings(cx));
         let body: AnyElement = match (&self.file_view, heads) {
             (None, _) => quiet(t("No file is open.")),
             (Some(_), None) => quiet(t("No structure for this kind of file.")),
             (Some(_), Some(heads)) if heads.is_empty() => quiet(t("No headings in this file.")),
             (Some(_), Some(heads)) => {
-                let at = self.file_head_at(&heads, cx);
+                let at = self.file_viewer.read(cx).heading_here(&heads, cx);
                 // The heading marked stays in the list's view as the
                 // reader goes on.
                 if at != self.file_structure_at {
@@ -8101,11 +4217,11 @@ impl Workbench {
                         .items_center()
                         .cursor_pointer()
                         .relative()
-                        .group("file-head")
-                        .child(crate::look::row_plate(6., (false, false)).map(|d| if lit { d.bg(theme.primary.opacity(0.12)) } else { d.group_hover("file-head", |s| s.bg(row_hover(&theme, dark))) }))
+                        .child(hover_layer(light(("file-head", ix))))
+                        .child(crate::look::row_plate(6., (false, false)).bg(under(("file-head", ix), lit, row_hover(&theme, dark), theme.primary.opacity(0.12))))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             swallow_click(window, cx);
-                            this.file_head_go(ix, window, cx);
+                            this.file_viewer.update(cx, |v, cx| v.heading_go(ix, window, cx));
                         }))
                         // As many signs as the heading has in markdown.
                         .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.muted_foreground).child("#".repeat(head.level as usize)))
@@ -8356,8 +4472,7 @@ impl Workbench {
                 .rounded(px(6.))
                 .border_1()
                 .border_color(theme.border)
-                .bg(if open { theme.muted } else { theme.background.opacity(0.6) })
-                .hover(|s| s.bg(theme.muted))
+                .bg(toward(if open { theme.muted } else { theme.background.opacity(0.6) }, theme.muted, "branch-pill")).child(hover_layer("branch-pill"))
                 .cursor_pointer()
                 .text_size(px(11.5))
                 .text_color(theme.foreground)
@@ -8400,8 +4515,7 @@ impl Workbench {
                 .rounded(px(6.))
                 .border_1()
                 .border_color(theme.border)
-                .bg(if open { theme.muted } else { theme.background.opacity(0.6) })
-                .hover(|s| s.bg(theme.muted))
+                .bg(toward(if open { theme.muted } else { theme.background.opacity(0.6) }, theme.muted, id)).child(hover_layer(light(id)))
                 .cursor_pointer()
                 .text_size(px(11.5))
                 .text_color(theme.foreground)
@@ -8483,8 +4597,8 @@ impl Workbench {
                     .cursor_pointer()
                     .text_size(px(13.))
                     .relative()
-                    .group("list-row")
-                    .child(crate::look::row_plate(6., (false, false)).group_hover("list-row", |s| s.bg(theme.sidebar_accent)))
+                    .child(hover_layer(light(("repo-row", ix))))
+                    .child(crate::look::row_plate(6., (false, false)).bg(theme.sidebar_accent.opacity(over(("repo-row", ix)))))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         swallow_click(window, cx);
                         this.repo_pick(to.clone(), window, cx)
@@ -8830,7 +4944,7 @@ impl Workbench {
                         .items_center()
                         .justify_center()
                         .cursor_pointer()
-                        .hover(move |s| s.bg(hover_bg))
+                        .bg(toward(theme.background, hover_bg, key.clone())).child(hover_layer(light(key.clone())))
                         .managed_tooltip(move |window, cx| crate::workbench::tip(if done { t("Copied") } else { t("Copy") }, window, cx))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             swallow_click(window, cx);
@@ -8963,7 +5077,7 @@ impl Workbench {
                             if ask.files.is_empty() {
                                 h_flex().w_full().justify_end().child(close).into_any_element()
                             } else {
-                                let stash = choice_pill("ask-stash", "icons/archive.svg", t("Stash Changes and Continue"), Press::Primary, false, &theme).on_click(cx.listener(|this, _, window, cx| {
+                                let stash = choice_pill("ask-stash", "icons/stash.svg", t("Stash Changes and Continue"), Press::Primary, false, &theme).on_click(cx.listener(|this, _, window, cx| {
                                     swallow_click(window, cx);
                                     this.branch_ask = None;
                                     this.sync_go(true, true, cx);
@@ -8999,7 +5113,7 @@ impl Workbench {
                 .gap(px(10.))
                 .map(|d| if line.is_some() { d.items_start() } else { d.items_center() })
                 .when(on, |d| d.bg(theme.primary.opacity(0.07)))
-                .when(enabled && !on, |d| d.cursor_pointer().hover(|s| s.bg(theme.muted.opacity(0.6))))
+                .when(enabled && !on, |d| d.cursor_pointer().lights(light(id), theme.muted.opacity(0.6)))
                 // Rounded where the box is, the first at its top and the
                 // second at its foot: a clip is a rectangle.
                 .map(|d| if id == "ask-leave" { d.rounded_t(px(9.)) } else { d.rounded_b(px(9.)) })
@@ -9127,8 +5241,8 @@ impl Workbench {
                     .cursor_pointer()
                     .text_size(px(13.))
                     .relative()
-                    .group("list-row")
-                    .child(crate::look::row_plate(6., (false, false)).group_hover("list-row", |s| s.bg(theme.sidebar_accent)))
+                    .child(hover_layer(light(("branch-row", ix))))
+                    .child(crate::look::row_plate(6., (false, false)).bg(theme.sidebar_accent.opacity(over(("branch-row", ix)))))
                     .on_click(cx.listener(move |this, _, window, cx| this.branch_go(to.clone(), false, window, cx)))
                     .on_mouse_down(
                         MouseButton::Right,
@@ -9170,7 +5284,7 @@ impl Workbench {
                                     .items_center()
                                     .justify_center()
                                     .bg(theme.primary.opacity(0.12))
-                                    .when(!busy, |d| d.cursor_pointer().hover(|s| s.bg(theme.primary.opacity(0.28))))
+                                    .when(!busy, |d| d.cursor_pointer().bg(toward(theme.primary.opacity(0.12), theme.primary.opacity(0.28), ("branch-publish", ix))).child(hover_layer(light(("branch-publish", ix)))))
                                     .managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx))
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                                     .on_click(cx.listener(move |this, _, window, cx| {
@@ -9206,7 +5320,7 @@ impl Workbench {
                     .child(div().size(px(36.)).rounded_full().bg(theme.primary.opacity(0.10)).flex().items_center().justify_center().child(Icon::default().path("icons/git-branch.svg").with_size(px(17.)).text_color(theme.primary)))
                     .child(div().pt(px(4.)).text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(t("Sorry, I can't find that branch")))
                     .child(div().text_size(px(12.5)).text_color(theme.muted_foreground).child(t("Do you want to create a new branch instead?")))
-                    .child(div().pt(px(8.)).w_full().child(choice_pill("branch-make-new", "icons/git-branch.svg", t("Create New Branch"), Press::Primary, false, &theme).w_full().justify_center().on_click(cx.listener(move |this, _, window, cx| {
+                    .child(div().pt(px(8.)).w_full().child(choice_pill("branch-make-new", "icons/git-branch-plus.svg", t("Create New Branch"), Press::Primary, false, &theme).w_full().justify_center().on_click(cx.listener(move |this, _, window, cx| {
                         swallow_click(window, cx);
                         this.branch_new_open(Some(typed.clone()).filter(|t| !t.is_empty()), window, cx);
                     }))))
@@ -9234,7 +5348,7 @@ impl Workbench {
                 .cursor_pointer()
                 .text_size(px(12.5))
                 .when(make_last, |d| d.rounded_b(px(11.)))
-                .hover(|s| s.bg(theme.sidebar_accent))
+                .lights("branch-make", theme.sidebar_accent)
                 .on_click(cx.listener(move |this, _, window, cx| this.branch_new_open(Some(to.clone()), window, cx)))
                 .child(Icon::default().path("icons/git-branch.svg").with_size(px(13.)).text_color(theme.muted_foreground).flex_shrink_0())
                 .child(div().min_w_0().child(StyledText::new(tf("Create branch {name}…", &[("name", &name)])).with_highlights([(make_at..make_at + name.len(), HighlightStyle { font_weight: Some(FontWeight::SEMIBOLD), ..Default::default() })])))
@@ -9301,7 +5415,7 @@ impl Workbench {
                     .text_size(px(13.))
                     .child(Icon::new(IconName::Search).with_size(px(13.)).text_color(theme.muted_foreground).flex_shrink_0())
                     .child(div().flex_1().min_w_0().child(gpui_component::input::Input::new(&self.branch_input).appearance(false).bordered(false).on_secondary_click(self.input_menu(&self.branch_input, false, cx)))),
-            ).child(choice_pill("branch-new-button", "icons/plus.svg", t("New Branch"), Press::Quiet, false, &theme)
+            ).child(choice_pill("branch-new-button", "icons/git-branch-plus.svg", t("New Branch"), Press::Quiet, false, &theme)
                 .role(Role::Button)
                 .aria_label(t("New Branch"))
                 .managed_tooltip(|window, cx| crate::workbench::tip(crate::shortcuts::keyed(t("New Branch (⌘⇧N)"), "new-branch"), window, cx))
@@ -9358,8 +5472,7 @@ impl Workbench {
                 .rounded(px(6.))
                 .border_1()
                 .border_color(theme.border)
-                .bg(if open { theme.muted } else { theme.background.opacity(0.6) })
-                .hover(|s| s.bg(theme.muted))
+                .bg(toward(if open { theme.muted } else { theme.background.opacity(0.6) }, theme.muted, "changes-pill")).child(hover_layer("changes-pill"))
                 .cursor_pointer()
                 .text_size(px(11.5))
                 .text_color(theme.foreground)
@@ -9838,8 +5951,8 @@ impl Workbench {
                             .cursor_pointer()
                             .text_size(px(12.5))
                             .relative()
-                            .group("change-row")
-                            .child(crate::look::row_plate(6., (chosen && above, chosen && below)).map(|d| if chosen { d.bg(chosen_bg) } else { d.group_hover("change-row", move |s| s.bg(hover)) }))
+                            .child(hover_layer(light(("change-row", ix))))
+                            .child(crate::look::row_plate(6., (chosen && above, chosen && below)).bg(under(("change-row", ix), chosen, hover, chosen_bg)))
                             .on_click(move |e: &ClickEvent, window, cx| {
                                 // Not the list's too, which lets go.
                                 swallow_click(window, cx);
@@ -9855,7 +5968,7 @@ impl Workbench {
                                 d.managed_tooltip(move |window, cx| crate::workbench::tip(whole.clone(), window, cx))
                             })
                             .child(tick)
-                            .child(img(crate::file_icons::path(&name, false, false, dark)).size(px(16.)).flex_shrink_0())
+                            .child(crate::assets::file_icon(&name, dark, px(16.)).flex_shrink_0())
                             .child(path_words(folder, name, quiet, ink))
                             .child(div().w(px(12.)).flex_shrink_0().flex().justify_center().text_size(px(11.)).text_color(tint).children(state.letter()));
                         // The list gives a row its whole width; the plate is inset from it.
@@ -9884,7 +5997,7 @@ impl Workbench {
         // How the file shown changed: a rename with no line changed says so.
         let shown_state = if c.history { c.commit_files.as_ref().and_then(|(_, f)| f.iter().find(|f| Some(&f.path) == c.commit_file.as_ref())).map(|f| f.state) } else { picked.as_ref().and_then(|p| changed.iter().find(|(q, _)| q == p)).map(|(_, s)| *s) };
         let body = match &shown {
-            None if showing.is_none() && !c.history => no_lines("icons/circle-check.svg", match &repo_name { Some(r) => tf("Nothing has changed in {repo} since the last commit.", &[("repo", r)]), None => t("Nothing has changed since the last commit.").to_string() }, String::new(), &theme),
+            None if showing.is_none() && !c.history => no_lines("scenes/clean.svg", match &repo_name { Some(r) => tf("Nothing has changed in {repo} since the last commit.", &[("repo", r)]), None => t("Nothing has changed since the last commit.").to_string() }, String::new(), &theme),
             None => div().p(px(20.)).text_size(px(12.5)).text_color(quiet).child(if showing.is_some() { t("Reading…").to_string() } else { String::new() }).into_any_element(),
             Some(d) if d.pictures.is_some() => picture_compare(d.pictures.as_ref().unwrap(), &c.pictures, self.changes_pictures.as_ref(), &theme),
             Some(_) if binary => {
@@ -9893,14 +6006,14 @@ impl Workbench {
             }
             Some(d) if d.submodule.is_some() => {
                 let (said, more) = submodule_words(d.submodule.as_ref().unwrap());
-                no_lines("icons/git-branch.svg", said, more, &theme)
+                no_lines("scenes/branch.svg", said, more, &theme)
             }
             Some(d) if d.rows.is_empty() => {
                 let (icon, said) = match (mode_words(d), shown_state) {
                     (Some((link, words)), _) => (if link { "icons/symlink.svg" } else { "icons/settings-2.svg" }, words),
                     (None, Some(git::State::Renamed)) => ("icons/check.svg", t("Renamed, with no lines changed.").to_string()),
                     (None, Some(git::State::Copied)) => ("icons/check.svg", t("Copied, with no lines changed.").to_string()),
-                    _ => ("icons/check.svg", t("No lines differ (the file is empty, or only its mode changed).").to_string()),
+                    _ => ("scenes/nothing.svg", t("No lines differ (the file is empty, or only its mode changed).").to_string()),
                 };
                 no_lines(icon, said, String::new(), &theme)
             }
@@ -10216,7 +6329,7 @@ impl Workbench {
             // A motion keeps no id).
             .map(|d| match c.closing {
                 Some(at) => {
-                    let left = 1. - (at.elapsed().as_secs_f32() / CHANGES_OUT.as_secs_f32()).min(1.);
+                    let left = 1. - crate::workbench::run(at, CHANGES_OUT).0;
                     d.opacity(left).when(left > 0., |d| d.child(crate::workbench::next_frame())).into_any_element()
                 }
                 None => d.into_any_element(),
@@ -10234,843 +6347,6 @@ impl Workbench {
             (None, Some(v), Some((false, _, _))) => Some((v, true)),
             _ => None,
         }
-    }
-
-    /// A picture the pane shows, read through its pictures
-    /// (`file_pictures`), which go when another file is shown.
-    fn pane_picture(&self, source: ImageSource) -> ImageSource {
-        crate::pictures::through(&self.file_pictures, source, 0)
-    }
-
-    /// The file's pane in the row beside the conversation, or none:
-    /// between the tree and the conversation, widening in and narrowing
-    /// out as the panels at its sides do.
-    pub(crate) fn render_file_pane(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.page != Page::Session || self.detail.is_none() || self.fold_file {
-            return None;
-        }
-        let live = self.file_anim.filter(|(_, at, _)| at.elapsed() < FILE_ANIM);
-        let (v, leaving) = self.file_drawn()?;
-        let w = self.file_pane_w();
-        let play = live.map(|(opening, at, _)| (opening, at));
-        Some(
-            div()
-                .h_full()
-                .flex_shrink_0()
-                .overflow_hidden()
-                // A picture a markdown file shows is read through the
-                // pane's pictures, and goes with them.
-                .child(gpui::image_cache(self.file_pictures.clone()).h_full().child(gpui_base::ElementExt::text_selection_region(div().h_full().child(self.file_pane(v, w, leaving, cx)), crate::workbench::SELECT_FILE)))
-                // Off the change's own clock with no id, as `panel_in`.
-                .map(|d| match play {
-                    Some((opening, at)) => {
-                        let t = Workbench::amount_of(opening, crate::workbench::run(at, FILE_ANIM).0);
-                        d.w((w * t).round()).opacity(t).child(crate::workbench::next_frame())
-                    }
-                    None => d,
-                })
-                .into_any_element(),
-        )
-    }
-
-    /// The pane: a head naming the file, with what can be done with it,
-    /// over the file as the window can show it.
-    fn file_pane(&self, v: &FileView, w: Pixels, leaving: bool, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let name = v.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let folder = v.rel.strip_suffix(&name).unwrap_or("").trim_end_matches(['/', '\\']).to_string();
-        let (open, open_too, reveal, more) = (v.path.clone(), v.path.clone(), v.path.clone(), v.path.clone());
-        let big = self.file_big;
-        // A table's grid runs to the pane's edges.
-        let grid = (matches!(v.body, FileBody::Table(..)) && !self.file_raw) || matches!(v.body, FileBody::Sheets(_));
-        let (pad_x, pad_y) = if grid { (0., 0.) } else { FILE_PAD };
-        // A PDF's pages give the list beside them its room.
-        let beside = if matches!(v.body, FileBody::Pages(Some(_))) && self.pdf_side.is_some() { PDF_SIDE_W } else { 0. };
-        let room = (f32::from(w) - beside - 2. * pad_x - 1.).max(120.);
-        if matches!(v.body, FileBody::Pages(_)) && !leaving {
-            self.pdf_want.set(room * self.ui_scale);
-        }
-        let quiet = |words: String| div().text_size(px(12.)).text_color(theme.muted_foreground).child(words);
-        let mut wide = false;
-        let mut heads: Option<(AnyElement, AnyElement)> = None;
-        let markdown = matches!(v.body, FileBody::Markdown(_));
-        let pdf = matches!(v.body, FileBody::Pages(Some(_)));
-        let body: AnyElement = match &v.body {
-            // Code, and markdown as it is written, are the editor's.
-            FileBody::Markdown(_) if self.file_raw => div().into_any_element(),
-            // Written in as it reads: the whole file one editor
-            // (`doc_edit.rs`).
-            FileBody::Markdown(_) if !leaving && self.doc_editable() => match self.doc_canvas.as_ref().filter(|c| c.path == v.path) {
-                Some(c) => div().w_full().child(c.editor.clone()).into_any_element(),
-                None => div().into_any_element(),
-            },
-            FileBody::Code(..) => div().into_any_element(),
-            FileBody::Markdown(text) => {
-                let shown = DocShown {
-                    quarto: reads_as_quarto(&v.path),
-                    find: self.text_find_open.then(|| (self.text_find.query(), self.text_find.case_sensitive(), self.text_find.current())),
-                    size: self.cfg.app.text_sizes().preview,
-                    face: crate::fonts::chat_family(&self.cfg.app.chat_font, cx),
-                    pad: (pad_x, pad_y),
-                    look: (theme.mode.is_dark(), theme.primary, theme.background, theme.foreground),
-                };
-                let kept = self.file_doc.borrow().clone().filter(|d| d.read(cx).path == v.path);
-                let doc = kept.unwrap_or_else(|| {
-                    let doc = cx.new(|_| FileDoc { path: v.path.clone(), text: String::new(), shown: None, find: self.text_find.clone(), spots: self.file_heads_spots.clone(), kept: Default::default(), states: [None, None], height: Rc::new(std::cell::Cell::new(px(0.))), fade: (u64::MAX, std::time::Instant::now()) });
-                    *self.file_doc.borrow_mut() = Some(doc.clone());
-                    doc
-                });
-                let serial = self.file_serial;
-                let (changed, height, fading) = doc.update(cx, |d, _| {
-                    let mut changed = d.shown.as_ref() != Some(&shown);
-                    if changed {
-                        d.shown = Some(shown);
-                    }
-                    if d.text != *text {
-                        d.text = text.clone();
-                        changed = true;
-                    }
-                    if d.fade.0 != serial {
-                        d.fade = (serial, std::time::Instant::now());
-                    }
-                    (changed, d.height.get(), d.fading())
-                });
-                let opening = self.file_anim.is_some_and(|(_, at, _)| at.elapsed() < FILE_ANIM);
-                if !changed && !fading && !leaving && !opening {
-                    // Nothing in a view drawn from the cache paints, so
-                    // its text is kept in the window's selection here.
-                    let kept = doc.read(cx).kept.clone();
-                    div().w_full().relative().child(AnyView::from(doc).cached(StyleRefinement::default().w_full().h(height))).child(canvas(move |_, window, cx| kept.keep(window, cx), |_, _, _, _| {}).absolute().size_0()).into_any_element()
-                } else {
-                    doc.into_any_element()
-                }
-            }
-            FileBody::Notebook(text) => div().text_size(px(self.cfg.app.text_sizes().preview)).line_height(relative(1.6)).child(crate::transcript::md_view_find(format!("file-{}", v.rel), text.clone(), self.text_find_open.then(|| self.text_find.clone()), None, crate::fonts::code_px(self.cfg.app.text_sizes().preview), cx)).into_any_element(),
-            // The web view stands over the pane's room; nothing of the
-            // page is drawn under it.
-            FileBody::Html(_) if self.html_web.is_some() => div().into_any_element(),
-            // So does a video or a sound, on the pane's whole room.
-            FileBody::Media(_) => div().into_any_element(),
-            FileBody::Html(text) => {
-                if !leaving {
-                    self.html_want.set(room);
-                }
-                match self.html_shot.as_ref().filter(|(key, _)| key.0 == v.path) {
-                    // The page as drawn: its strips one under another
-                    // with nothing between, and over them a place a
-                    // link, which goes where a link out of the app goes.
-                    Some((_, shot)) => {
-                        let by = room / shot.css_w.max(1.);
-                        let strips = shot.strips.iter().map(|(image, rows)| img(self.pane_picture(ImageSource::Image(image.clone()))).w(px(room)).h(px(room * *rows as f32 / shot.px_w.max(1) as f32)).flex_shrink_0());
-                        let links = shot.links.iter().enumerate().filter(|(_, (href, _))| ["http://", "https://", "mailto:"].iter().any(|s| href.starts_with(s))).map(|(ix, (href, at))| {
-                            let href = href.clone();
-                            div().id(("html-link", ix)).absolute().left(px(at[0] * by)).top(px(at[1] * by)).w(px(at[2] * by)).h(px(at[3] * by)).cursor_pointer().on_click(move |_, window, cx| {
-                                swallow_click(window, cx);
-                                cx.open_url(&href)
-                            })
-                        });
-                        v_flex()
-                            .gap(px(10.))
-                            .child(v_flex().relative().w(px(room)).bg(gpui::white()).border_1().border_color(theme.border).overflow_hidden().children(strips).children(links))
-                            .when(shot.more, |d| d.child(quiet(t("The page goes on past here.").into())))
-                            .into_any_element()
-                    }
-                    // Until it is drawn, its words as the toolkit reads
-                    // them.
-                    None => div().text_size(px(self.cfg.app.text_sizes().preview)).line_height(relative(1.6)).child(gpui_component::text::TextView::html(SharedString::from(format!("file-html-{}-{}", v.rel, self.file_serial)), text.clone()).selectable(true)).into_any_element(),
-                }
-            }
-            FileBody::Picture(size, drawn) => {
-                // A picture gpui does not read is drawn from the PNG made
-                // of it, once there is one (`pictures::picture_source`).
-                let from = if drawn.is_some() { None } else { self.picture_source(&v.path, cx) };
-                let size = &size.or_else(|| from.as_deref().and_then(crate::pictures::dims));
-                if drawn.is_none() && from.is_none() {
-                    return v_flex().py(px(60.)).items_center().child(quiet(t("Drawing the picture…").into())).into_any_element();
-                }
-                // At its own size when that fits, never larger.
-                let (pw, ph) = match size {
-                    Some((iw, ih)) if *iw > 0 && *ih > 0 => {
-                        let pw = room.min(*iw as f32);
-                        (pw, pw * *ih as f32 / *iw as f32)
-                    }
-                    _ => (room, room * 0.75),
-                };
-                // One read while the file was still being written failed,
-                // and gpui keeps that for the path: it is read again here
-                // (`picture_tick`), and says so meanwhile.
-                let failed = self.picture_failed.clone();
-                let (shown, ink) = (v.path.clone(), theme.muted_foreground);
-                let gave_up = self.picture_read.get(&v.path).is_some_and(|(_, tries)| *tries >= PICTURE_TRIES);
-                let fallback = move || {
-                    failed.borrow_mut().replace(shown.clone());
-                    div().size_full().flex().items_center().justify_center().text_size(px(12.5)).text_color(ink).child(if gave_up { t("This picture could not be read.") } else { t("Reading the picture…") }).into_any_element()
-                };
-                v_flex().items_center().gap(px(8.)).child(img(self.pane_picture(match (drawn, from) { (Some(picture), _) => picture.clone().into(), (None, Some(from)) => from.into(), (None, None) => v.path.clone().into() })).w(px(pw)).h(px(ph)).object_fit(ObjectFit::Contain).rounded(px(6.)).with_fallback(fallback)).children(size.map(|(iw, ih)| quiet(format!("{iw} × {ih}")))).into_any_element()
-            }
-            // The document's own pane stands in the body's place.
-            FileBody::Word if self.word.is_some() => div().into_any_element(),
-            FileBody::Word => v_flex().py(px(60.)).items_center().child(quiet(t("Opening the document…").into())).into_any_element(),
-            FileBody::Pages(None) => v_flex().py(px(60.)).items_center().child(quiet(t("Drawing the pages…").into())).into_any_element(),
-            FileBody::Reading => div().into_any_element(),
-            FileBody::Pages(Some(doc)) => {
-                let (sel, hits, on) = (self.pdf_sel, std::rc::Rc::new(self.pdf_hits.clone()), self.pdf_hits.get(self.pdf_hit).copied());
-                let showing = self.pdf_find_open;
-                let under = self.pdf_under.as_ref().map(|(old, _)| old.clone());
-                let (ink_sel, ink_hit, ink_on) = (gpui::rgba(0x2f7cf655), gpui::rgba(0xffd43b66), gpui::rgba(0xff922bb0));
-                v_flex()
-                    .gap(px(12.))
-                    .items_center()
-                    .children(doc.pages.iter().enumerate().map(|(ix, page)| {
-                        let (doc, places, hits) = (doc.clone(), self.pdf_bounds.clone(), hits.clone());
-                        let tall = room * page.px.1 as f32 / page.px.0.max(1) as f32;
-                        div()
-                            .id(("pdf-page", ix))
-                            .relative()
-                            .w(px(room))
-                            .h(px(tall))
-                            .flex_shrink_0()
-                            .border_1()
-                            .border_color(theme.border)
-                            .bg(gpui::white())
-                            .cursor(CursorStyle::IBeam)
-                            .children(under.as_ref().and_then(|old| old.pages.get(ix)).map(|old| img(self.pane_picture(ImageSource::Image(old.image.clone()))).absolute().top_0().left_0().size_full()))
-                            .child(img(self.pane_picture(ImageSource::Image(page.image.clone()))).absolute().top_0().left_0().size_full())
-                            // Over the picture: where the page is, kept for
-                            // the mouse, and the marks of what is selected
-                            // and found, a line at a time.
-                            .child(
-                                canvas(
-                                    move |bounds, _, _| {
-                                        let mut places = places.borrow_mut();
-                                        if places.len() <= ix {
-                                            places.resize(ix + 1, Bounds::default());
-                                        }
-                                        places[ix] = bounds;
-                                    },
-                                    move |bounds, _, window, _| {
-                                        let page = &doc.pages[ix];
-                                        let scale = f32::from(bounds.size.width) / page.unit.0.max(1.);
-                                        let mut mark = |from: usize, to: usize, ink: gpui::Rgba| {
-                                            let (from, to) = (from.max(page.glyphs.start), to.min(page.glyphs.end.saturating_sub(1)));
-                                            if page.glyphs.is_empty() || from > to {
-                                                return;
-                                            }
-                                            let mut run: Option<(f32, f32, f32, f32)> = None;
-                                            let mut flush = |run: &mut Option<(f32, f32, f32, f32)>| {
-                                                if let Some((x0, x1, base, em)) = run.take() {
-                                                    let at = bounds.origin + point(px(x0 * scale), px((base - em * 0.85) * scale));
-                                                    window.paint_quad(fill(Bounds::new(at, size(px((x1 - x0) * scale), px(em * 1.15 * scale))), ink));
-                                                }
-                                            };
-                                            for g in &doc.glyphs[from..=to] {
-                                                match &mut run {
-                                                    Some((_, x1, base, em)) if g.gap != 2 && (g.base - *base).abs() < *em * 0.5 => {
-                                                        *x1 = x1.max(g.x1);
-                                                        *em = em.max(g.em);
-                                                    }
-                                                    _ => {
-                                                        flush(&mut run);
-                                                        run = Some((g.x0, g.x1, g.base, g.em));
-                                                    }
-                                                }
-                                            }
-                                            flush(&mut run);
-                                        };
-                                        if showing {
-                                            for (from, to) in hits.iter() {
-                                                mark(*from, *to, if on == Some((*from, *to)) { ink_on } else { ink_hit });
-                                            }
-                                        }
-                                        if let Some((from, to)) = sel {
-                                            mark(from, to, ink_sel);
-                                        }
-                                    },
-                                )
-                                .absolute()
-                                .inset_0(),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                                    this.pdf_mouse_down(e, window, cx);
-                                    swallow_click(window, cx);
-                                }),
-                            )
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(|this, e: &MouseDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    this.pdf_menu(e.position, window, cx);
-                                }),
-                            )
-                    }))
-                    .child(quiet(if doc.total > doc.pages.len() { tf("The first {n} of {total} pages. Open the file for the rest.", &[("n", &doc.pages.len()), ("total", &doc.total)]) } else { count(doc.total, "{n} page", "{n} pages") }))
-                    .into_any_element()
-            }
-            FileBody::Table(rows, widths, more) => {
-                wide = true;
-                heads = Some(self.render_table_heads(v, rows.len(), widths, cx));
-                self.render_table(v, rows, widths, *more, cx)
-            }
-            FileBody::Doc(text) => div().text_size(px(self.cfg.app.text_sizes().preview)).line_height(relative(1.6)).child(crate::transcript::md_view_find(format!("file-{}", v.rel), text.clone(), self.text_find_open.then(|| self.text_find.clone()), None, crate::fonts::code_px(self.cfg.app.text_sizes().preview), cx)).into_any_element(),
-            FileBody::Sheets(sheets) => match sheets.get(self.sheet_of(&v.path, sheets.len())) {
-                Some((_, rows, widths, more)) if !rows.is_empty() => {
-                    wide = true;
-                    heads = Some(self.render_table_heads(v, rows.len(), widths, cx));
-                    self.render_table(v, rows, widths, *more, cx)
-                }
-                _ => div().p(px(18.)).child(quiet(t("This sheet is empty.").into())).into_any_element(),
-            },
-            FileBody::None(why) => v_flex()
-                .py(px(60.))
-                .gap(px(12.))
-                .items_center()
-                .text_color(theme.muted_foreground)
-                .child(crate::pictures::kind_tile(&name, 56., theme.mode.is_dark()))
-                .child(div().text_size(px(13.)).text_center().child(why.clone()))
-                .child(choice_pill("file-open-default", "icons/external-link.svg", t("Open with default app"), Press::Quiet, false, &theme).on_click(move |_, _, _| crate::sys::open_path(&open_too)))
-                .into_any_element(),
-        };
-        // Code, and markdown or a table as it is written: the toolkit's
-        // editor, with line numbers and the language's colors. It
-        // finds (⌘F), selects and copies by itself, and a file the pane
-        // holds whole can be changed in it and saved (⌘S, `save_file`).
-        // What shows two ways, as it reads and as it is written: markdown
-        // and HTML, and a table or an SVG the pane holds whole.
-        let table = matches!(v.body, FileBody::Table(..)) && v.source.is_some();
-        let two_ways = shows_two_ways(v);
-        let code = matches!(v.body, FileBody::Code(..)) || (two_ways && self.file_raw);
-        let dirty = !leaving && self.file_dirty(cx);
-        let editor = self.file_editor.as_ref().filter(|_| code && !leaving).map(|ed| {
-            let (state, readonly) = (&ed.state, ed.saved.is_none());
-            let menu = {
-                let (this, state) = (cx.entity().downgrade(), state.clone());
-                move |at: Point<Pixels>, window: &mut Window, cx: &mut App| {
-                    let (this, state) = (this.clone(), state.clone());
-                    // Asked from inside the editor's own update.
-                    window.defer(cx, move |window, cx| {
-                        // With nothing selected, the word under the
-                        // pointer is, as a conversation's is, so the
-                        // menu has Copy for it.
-                        let selection = state.update(cx, |s, cx| s.select_word_at(at, window, cx));
-                        let focus = gpui::Focusable::focus_handle(state.read(cx), cx);
-                        let _ = this.update(cx, |this, cx| {
-                            // A marked word's corrections and nothing
-                            // else, as in the composer.
-                            let mut items: Vec<(&'static str, MenuDo)> = this.file_corrections(at, cx);
-                            if items.is_empty() {
-                                use crate::workbench::EditDo;
-                                if selection {
-                                    items.push((t("Cut"), MenuDo::Edit(EditDo::Cut, focus.clone())));
-                                    items.push((t("Copy"), MenuDo::Edit(EditDo::Copy, focus.clone())));
-                                }
-                                if cx.read_from_clipboard().is_some() {
-                                    items.push((t("Paste"), MenuDo::Edit(EditDo::Paste, focus.clone())));
-                                }
-                                if !items.is_empty() {
-                                    items.push(("", MenuDo::Rule));
-                                }
-                                items.push((t("Select All"), MenuDo::Edit(EditDo::SelectAll, focus)));
-                            }
-                            // The text's own, as the composer's are, and no
-                            // more: what is asked of the file is on its
-                            // row's menu.
-                            this.open_menu(at, items, cx);
-                        });
-                    });
-                }
-            };
-            let editor = gpui_component::input::Editor::new(state).readonly(readonly).appearance(false).bordered(false).h_full().font_family(theme.mono_font_family.clone()).text_size(px(self.cfg.app.text_sizes().editor)).on_secondary_click(menu).into_any_element();
-            self.sublime_wrap(editor, cx)
-        });
-        // The editor's own fades: it keeps its offset itself, and its
-        // right edge is the strip its scrollbar and marks stand in.
-        let editor_fades = self.file_editor.as_ref().filter(|_| editor.is_some()).map(|ed| {
-            let ground = crate::look::file_ground(&theme);
-            [true, false].map(|top| {
-                let state = ed.state.downgrade();
-                crate::look::edge_fade_by(move |cx| state.upgrade().map_or((px(0.), px(0.)), |s| s.read(cx).scroll_room()), ground, top).right(px(EDITOR_RULER))
-            })
-        });
-        let editor_fades = editor_fades.into_iter().flatten();
-        let word = self.word.as_ref().filter(|w| matches!(v.body, FileBody::Word) && !leaving && w.read(cx).path == v.path).map(|w| {
-            // Its list over the pages keeps the gesture begun on it.
-            if let Some(list) = w.read(cx).pick_scroll() {
-                self.inner_scroller(&list, crate::workbench::Inner::Over);
-            }
-            w.clone().into_any_element()
-        });
-        let cut = match &v.body {
-            FileBody::Code(_, _, dropped) if *dropped > 0 => Some(div().flex_shrink_0().px(px(pad_x)).py(px(8.)).border_t_1().border_color(theme.border).child(quiet(tf("Only the first {n} lines are shown. Open the file for the rest.", &[("n", &PREVIEW_LINES)])))),
-            _ => None,
-        };
-        // What the file is drawn again as, so a new one fades in. Markdown
-        // as it reads fades by itself (`FileDoc`).
-        let body = if markdown && !self.file_raw { div().child(body).into_any_element() } else { div().child(body).with_animation(ElementId::Name(format!("file-body-{}", self.file_serial).into()), Animation::new(FILE_ANIM), |d, t| d.opacity(t)).into_any_element() };
-        let tool = |id: &'static str, icon: Icon, tip: &'static str| Button::new(id).ghost().small().icon(icon).tooltip(tip);
-        // Two segments in the head, as the files and the outline have
-        // in the strip, smaller: for markdown how it shows, for a PDF
-        // what stands beside its pages. `on` is the first segment, the
-        // second, or neither; `was` what it was before the last press.
-        let pair = |key: &'static str, on: Option<bool>, was: Option<bool>, serial: u64, first: (&'static str, String), second: (&'static str, String), press: fn(&mut Self, bool, &mut Context<Self>), cx: &mut Context<Self>| {
-            let dark = theme.mode.is_dark();
-            let (seg_w, seg_h, pad, gap) = (26., 20., 2., 2.);
-            let x_of = |first: bool| pad + if first { 0. } else { seg_w + gap };
-            let (from, to) = if serial == 0 { (on, on) } else { (was, on) };
-            let plate = (from.is_some() || to.is_some()).then(|| {
-                let (a, b) = (x_of(from.or(to).unwrap_or(true)), x_of(to.or(from).unwrap_or(true)));
-                let (o_a, o_b) = (if from.is_some() { 1. } else { 0. }, if to.is_some() { 1. } else { 0. });
-                div().absolute().top(px(pad)).w(px(seg_w)).h(px(seg_h)).rounded(px(6.)).bg(if dark { theme.secondary_active } else { theme.popover }).shadow_sm().with_animation(
-                    ElementId::Name(format!("{key}-plate-{serial}").into()),
-                    Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
-                    move |d, t| d.left(px(a + (b - a) * t)).opacity(o_a + (o_b - o_a) * t),
-                )
-            });
-            let mut row = h_flex().relative().flex_shrink_0().p(px(pad)).gap(px(gap)).rounded(px(8.)).bg(if dark { theme.tab_bar_segmented } else { theme.muted }).children(plate);
-            for (which, (icon, tip)) in [(true, first), (false, second)] {
-                let tip: SharedString = tip.into();
-                row = row.child(
-                    h_flex()
-                        .id(SharedString::from(format!("{key}-{which}")))
-                        .w(px(seg_w))
-                        .h(px(seg_h))
-                        .flex_shrink_0()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .cursor_pointer()
-                        .text_color(if on == Some(which) { theme.foreground } else { theme.muted_foreground })
-                        .hover(|s| s.text_color(theme.foreground))
-                        .managed_tooltip(move |window, cx| crate::workbench::tip(tip.clone(), window, cx))
-                        .on_click(cx.listener(move |this, _, _, cx| press(this, which, cx)))
-                        .child(Icon::default().path(icon).with_size(px(13.))),
-                );
-            }
-            row
-        };
-        let modes = if leaving {
-            None
-        } else if two_ways {
-            Some(pair("file-mode", Some(!self.file_raw), Some(self.file_raw), self.file_mode_serial, (if table { "icons/file-table.svg" } else { "icons/eye.svg" }, crate::shortcuts::keyed(if table { t("Table (⌘⇧V)") } else if self.doc_writable() { t("Rendered Editor (⌘⇧V)") } else { t("Rendered (⌘⇧V)") }, "raw")), ("icons/file-code.svg", crate::shortcuts::keyed(t("Raw Editor (⌘⇧V)"), "raw")), |this, first, cx| this.set_file_raw(!first, cx), cx))
-        } else if pdf {
-            let (was, serial) = self.pdf_side_anim.map(|(was, _, n)| (was, n)).unwrap_or((self.pdf_side, 0));
-            Some(pair("pdf-side", self.pdf_side, was, serial, ("icons/gallery-vertical-end.svg", t("Pages").into()), ("icons/list-bullets.svg", t("Contents").into()), |this, first, cx| this.pdf_side_toggle(first, cx), cx))
-        } else {
-            None
-        };
-        // Whether the head's row is the narrow one: what its parts take
-        // without the name (its padding, the file's icon, Save, the two
-        // segments, four buttons of 24, the gaps of 7 between) leaves the
-        // name less than `HEAD_NAME_ROOM`.
-        let gap = 7.;
-        let parts = |save: f32, buttons: f32| 12. + 6. + 15. + gap + if dirty { save + gap } else { 0. } + if modes.is_some() { 58. + gap } else { 0. } + buttons * (24. + gap);
-        let compact = !leaving && f32::from(w) < parts(68., 4.) + HEAD_NAME_ROOM;
-        // The size (a PDF's page) is said where it and the whole name fit
-        // in the room the words share, and left out, never cut, where
-        // they do not: the name comes first. Their widths are their
-        // letters' at the head's sizes, a little over.
-        let words_room = f32::from(w) - if compact { parts(24., 3.) } else { parts(68., 4.) };
-        let size_text = match &v.body {
-            FileBody::Pages(Some(doc)) => tf("page {n} of {total}", &[("n", &(self.pdf_page_now() + 1)), ("total", &doc.total)]),
-            _ => human_size(v.size),
-        };
-        let size_said = words_room >= name.chars().count() as f32 * 7.4 + gap + size_text.chars().count() as f32 * 6.4;
-        // Beside a PDF's pages: the pages small, or the file's table of
-        // contents. A click goes to the page; the one in view is marked.
-        let side_live = self.pdf_side_anim.filter(|(_, at, _)| at.elapsed() < FILE_ANIM);
-        let side_what = self.pdf_side.or(side_live.and_then(|(was, _, _)| was));
-        let side = match (&v.body, side_what) {
-            (FileBody::Pages(Some(doc)), Some(pages)) if !leaving => {
-                let now = self.pdf_page_now();
-                let list: AnyElement = if pages {
-                    v_flex()
-                        .gap(px(10.))
-                        .items_center()
-                        .children(doc.pages.iter().enumerate().map(|(ix, page)| {
-                            let w = PDF_SIDE_W - 36.;
-                            v_flex()
-                                .id(("pdf-thumb", ix))
-                                .p(px(5.))
-                                .gap(px(3.))
-                                .items_center()
-                                .rounded(px(8.))
-                                .cursor_pointer()
-                                .when(ix == now, |d| d.bg(theme.primary.opacity(0.16)))
-                                .when(ix != now, |d| d.hover(|s| s.bg(theme.muted)))
-                                .on_click(cx.listener(move |this, _, _, cx| this.pdf_go_page(ix, cx)))
-                                .child(img(self.pane_picture(ImageSource::Image(page.thumb.clone()))).w(px(w)).h(px(w * page.px.1 as f32 / page.px.0.max(1) as f32)).rounded(px(3.)).border_1().border_color(theme.border).bg(gpui::white()))
-                                .child(div().text_size(px(10.5)).text_color(if ix == now { theme.foreground } else { theme.muted_foreground }).child((ix + 1).to_string()))
-                        }))
-                        .into_any_element()
-                } else if doc.contents.is_empty() {
-                    div().px(px(10.)).py(px(14.)).text_size(px(11.5)).text_color(theme.muted_foreground).child(t("This file has no table of contents.")).into_any_element()
-                } else {
-                    // The heading the page in view is under: the last one at or before it.
-                    let here = doc.contents.iter().rposition(|(_, page, _)| page.is_some_and(|p| p <= now));
-                    v_flex()
-                        .gap(px(1.))
-                        .children(doc.contents.iter().enumerate().map(|(ix, (title, page, depth))| {
-                            let page = *page;
-                            div()
-                                .id(("pdf-heading", ix))
-                                .w_full()
-                                .pl(px(8. + 9. * *depth as f32))
-                                .pr(px(6.))
-                                .py(px(4.))
-                                .text_size(px(11.5))
-                                .line_height(px(15.))
-                                .text_color(if Some(ix) == here { theme.foreground } else { theme.muted_foreground })
-                                .relative()
-                                .group("pdf-heading")
-                                .child(crate::look::row_plate(6., (false, false)).when(Some(ix) == here, |d| d.bg(theme.primary.opacity(0.16))).when(page.is_some() && Some(ix) != here, |d| d.group_hover("pdf-heading", |s| s.bg(theme.muted))))
-                                .when(Some(ix) == here, |d| d.font_weight(FontWeight::MEDIUM))
-                                .when(page.is_some(), |d| d.cursor_pointer().hover(|s| s.text_color(theme.foreground)))
-                                .when_some(page, |d, page| d.on_click(cx.listener(move |this, _, _, cx| this.pdf_go_page(page, cx))))
-                                .child(title.clone())
-                        }))
-                        .into_any_element()
-                };
-                // (widens or narrows, comes or goes)
-                let play = side_live.map(|(was, at, _)| (was.is_none(), self.pdf_side.is_some(), at));
-                self.inner_scroller(&self.pdf_side_scroll, crate::workbench::Inner::Held);
-                Some(
-                    div()
-                        .h_full()
-                        .flex_shrink_0()
-                        .overflow_hidden()
-                        .child(div().relative().h_full().child(div().id("pdf-side").w(px(PDF_SIDE_W)).h_full().border_r_1().border_color(theme.border).bg(theme.muted.opacity(0.25)).overflow_y_scroll().track_scroll(&self.pdf_side_scroll).px(px(6.)).py(px(8.)).child(list)).vertical_scrollbar(&self.pdf_side_scroll))
-                        // Off the change's own clock with no id, as `panel_in`.
-                        .map(|d| match play {
-                            Some((wide, comes, at)) if wide || !comes => {
-                                let t = Workbench::amount_of(comes, crate::workbench::run(at, FILE_ANIM).0);
-                                d.w(px((PDF_SIDE_W * t).round())).opacity(t).child(crate::workbench::next_frame())
-                            }
-                            _ => d,
-                        }),
-                )
-            }
-            _ => None,
-        };
-        // The file's own find, under the head while it is asked for: a
-        // PDF's, or a file's as it reads. A card as the code editor's
-        // find is, without its replace, opening and closing in motion with
-        // its room around it inside what is cut (`FIND_CARD_H`).
-        let text_find = self.text_find_open && self.text_find_here();
-        let find_open = !leaving && ((pdf && self.pdf_find_open) || text_find);
-        let moving = self.presence("file-find", find_open, cx);
-        let find = (find_open || moving.is_some()).then(|| {
-            let focus = self.pdf_find_input.read(cx).focus_handle(cx);
-            let value = self.pdf_find_input.read(cx).value().to_string();
-            let (n, at) = if text_find { (self.text_find.count(), self.text_find.current()) } else { (self.pdf_hits.len(), self.pdf_hit) };
-            let count = if value.trim().is_empty() { String::new() } else if n == 0 { t("no matches").into() } else { tf("{n} of {total}", &[("n", &(at + 1)), ("total", &n)]) };
-            let hover = theme.foreground.opacity(0.07);
-            let tool = |id: &'static str, icon: Icon, tip: &'static str, able: bool| {
-                div()
-                    .id(id)
-                    .size(px(22.))
-                    .flex_shrink_0()
-                    .rounded(px(5.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(able, |d| d.cursor_pointer().hover(move |s| s.bg(hover)))
-                    .managed_tooltip(move |window, cx| crate::workbench::tip(tip, window, cx))
-                    .child(icon.with_size(px(14.)).text_color(if able { theme.muted_foreground } else { theme.muted_foreground.opacity(0.45) }))
-            };
-            let dark = theme.mode.is_dark();
-            let card = h_flex()
-                .id("file-find")
-                .key_context(crate::workbench::FIND_CONTEXT)
-                .flex_shrink_0()
-                .h(px(40.))
-                .px(px(6.))
-                .gap(px(4.))
-                .items_center()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .shadow_sm()
-                .child(
-                    div()
-                        .id("file-find-field")
-                        .track_focus(&focus)
-                        .flex_1()
-                        .min_w(px(64.))
-                        .h(px(28.))
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.))
-                        .border_1()
-                        .map(|d| if dark { d.bg(theme.muted).border_color(theme.transparent) } else { d.bg(theme.background).border_color(theme.input) })
-                        .text_size(px(12.5))
-                        .child(gpui_component::input::Input::new(&self.pdf_find_input).appearance(false).bordered(false).on_secondary_click(self.input_menu(&self.pdf_find_input, false, cx))),
-                )
-                .when(!count.is_empty(), |d| d.child(div().flex_shrink_0().px(px(2.)).text_size(px(11.5)).text_color(if n == 0 { theme.danger } else { theme.muted_foreground }).child(count)))
-                .child(tool("file-find-prev", Icon::new(IconName::ChevronUp), t("Previous (⇧↩)"), n > 0).on_click(cx.listener(move |this, _, _, cx| if text_find { this.text_find_step(-1, cx) } else { this.pdf_find_step(-1, cx) })))
-                .child(tool("file-find-next", Icon::new(IconName::ChevronDown), t("Next (↩)"), n > 0).on_click(cx.listener(move |this, _, _, cx| if text_find { this.text_find_step(1, cx) } else { this.pdf_find_step(1, cx) })))
-                .child(tool("file-find-close", Icon::new(IconName::Close), t("Close (esc)"), true).on_click(cx.listener(move |this, _, window, cx| if text_find { this.text_find_close(window, cx) } else { this.pdf_find_close(window, cx) })));
-            let shell = div().w_full().flex_shrink_0().overflow_hidden().child(div().w_full().flex_shrink_0().px(px(8.)).pt(px(6.)).pb(px(4.)).child(card));
-            // Off the presence's clock on a box with no id, so its field and
-            // buttons keep their ids as it comes to rest (`docs/design.md`,
-            // A motion keeps no id).
-            match moving {
-                Some((coming, _)) => {
-                    let k = Workbench::amount_of(coming, self.progress("file-find"));
-                    shell.max_h(px(FIND_CARD_H * k)).opacity(k).child(crate::workbench::next_frame()).into_any_element()
-                }
-                None => shell.into_any_element(),
-            }
-        });
-        // A workbook's sheets, by name, in a row over the grid: the one
-        // showing on a plate, as a segment is.
-        let sheets = match &v.body {
-            FileBody::Sheets(all) if all.len() > 1 && !leaving => {
-                let now = self.sheet_of(&v.path, all.len());
-                Some(
-                    h_flex()
-                        .id("file-sheets")
-                        .h(px(32.))
-                        .flex_shrink_0()
-                        .px(px(8.))
-                        .gap(px(2.))
-                        .items_center()
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .overflow_x_scroll()
-                        .restrict_scroll_to_axis()
-                        .children(all.iter().enumerate().map(|(ix, (name, ..))| {
-                            let path = v.path.clone();
-                            div()
-                                .id(("file-sheet", ix))
-                                .h(px(22.))
-                                .px(px(9.))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .rounded(px(6.))
-                                .cursor_pointer()
-                                .text_size(px(12.))
-                                .when(ix == now, |d| d.bg(theme.muted).font_weight(FontWeight::MEDIUM).text_color(theme.foreground))
-                                .when(ix != now, |d| d.text_color(theme.muted_foreground).hover(|s| s.text_color(theme.foreground)))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    swallow_click(window, cx);
-                                    this.sheet_at = Some((path.clone(), ix));
-                                    this.table_at = None;
-                                    this.file_serial += 1;
-                                    this.file_view_scroll.set_offset(point(px(0.), px(0.)));
-                                    cx.notify();
-                                }))
-                                .child(name.clone())
-                        }))
-                        .with_animation(ElementId::Name(format!("file-sheets-{}", v.path.display()).into()), Animation::new(FILE_ANIM), |d, t| d.opacity(t)),
-                )
-            }
-            _ => None,
-        };
-        let scroller = v_flex().id("file-body").flex_1().min_h_0().px(px(pad_x)).py(px(pad_y)).track_scroll(&self.file_view_scroll).when(!pdf && !leaving, |d| {
-            // A PDF's pages and a table's cells have menus of their own.
-            d.on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, window, cx| this.file_body_menu(e.position, window, cx)))
-                // A press under the file's last line puts the caret at its
-                // end (`doc_edit.rs`).
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| this.doc_pane_pressed(e.position, window, cx)))
-        });
-        v_flex()
-            .id("file-pane")
-            .w(w)
-            .h_full()
-            .flex_shrink_0()
-            .bg(crate::look::file_ground(&theme))
-            // Its edge by the conversation's.
-            .map(|d| if self.files_right() { d.border_l_1() } else { d.border_r_1() })
-            .border_color(theme.border)
-            .when(!leaving, |d| d.track_focus(&self.file_focus))
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                this.pdf_key(e, cx);
-                this.table_key(e, window, cx);
-                // ⌘A with the keyboard in the pane: the whole file as it
-                // reads, selected to write over (`doc_edit.rs`).
-                if e.keystroke.key == "a" && e.keystroke.modifiers.secondary() && !e.keystroke.modifiers.shift && this.file_focus.is_focused(window) && this.doc_select_all(window, cx) {
-                    cx.stop_propagation();
-                }
-            }))
-
-            // A table's heads stay put: they are drawn where the scroll is.
-            .when(grid, |d| d.on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify())))
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.pdf_mouse_move(e, cx)))
-            // A drag over a table's cells ends where the button is let go.
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.table_drag = false))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.table_drag = false))
-            // The page in view is said in the head and marked in the list.
-            .when(pdf, |d| d.on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify())))
-            .on_click(|_, window, cx| swallow_click(window, cx))
-            // ⌥⌘F in a file written in as it reads: its find with the
-            // replace row, as in the raw editor (`doc_edit.rs`).
-            .on_action(cx.listener(|this, _: &gpui_component::input::Replace, window, cx| {
-                if !this.doc_find_open(true, window, cx) {
-                    cx.propagate();
-                }
-            }))
-            .child(
-                h_flex()
-                    .h(HEAD_H)
-                    .flex_shrink_0()
-                    .pl(px(12.))
-                    .pr(px(6.))
-                    .gap(px(7.))
-                    .items_center()
-                    .bg(theme.muted.opacity(0.3))
-                    .border_t_1()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(img(crate::file_icons::path(&name, false, false, theme.mode.is_dark())).size(px(15.)).flex_shrink_0())
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(7.))
-                            .items_baseline()
-                            // The name before the folder, which takes what
-                            // is left; with no folder to say, all of it.
-                            .child(div().flex_shrink_0().when(!folder.is_empty(), |d| d.max_w(relative(0.6))).max_w_full().truncate().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(name.clone()))
-
-                            .child(div().min_w_0().truncate().font_family(theme.mono_font_family.clone()).text_size(px(10.5)).text_color(theme.muted_foreground).child(folder))
-                            // The size is the file's on disk: not said of one
-                            // with changes not saved, where Save stands instead.
-                            .when(!dirty && size_said, |d| d.child(div().flex_shrink_0().text_size(px(10.5)).text_color(theme.muted_foreground).child(size_text))),
-                    )
-                    .when(dirty, |d| {
-                        let save = |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
-                            swallow_click(window, cx);
-                            this.save_file(window, cx)
-                        };
-                        let button = if compact {
-                            Button::new("file-save").ghost().small().icon(Icon::default().path("icons/device-floppy.svg")).on_click(cx.listener(save)).into_any_element()
-                        } else {
-                            crate::branches::small_pill("file-save", "icons/device-floppy.svg", t("Save"), Press::Quiet, false, &theme).on_click(cx.listener(save)).into_any_element()
-                        };
-                        d.child(
-                            div().id("file-save-tip").flex_shrink_0().managed_tooltip(|window, cx| crate::workbench::tip(t("Save (⌘S)"), window, cx)).child(button)
-                            .with_animation(if compact { "file-save-in-compact" } else { "file-save-in" }, Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(t)),
-                        )
-                    })
-                    .children(modes)
-                    .when(!leaving, |d| {
-                        // In a narrow pane Open and Reveal are one More
-                        // button's list, the two the file's row in the
-                        // tree has; they fade in as they change places.
-                        let ways = if compact {
-                            let path = more.clone();
-                            h_flex().child(tool("file-more", Icon::new(IconName::Ellipsis), t("More")).on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                                swallow_click(window, cx);
-                                this.open_menu(e.position(), vec![(t("Open"), MenuDo::File(FileDo::Open, path.clone())), (t(crate::sys::REVEAL_LABEL), MenuDo::File(FileDo::Reveal, path.clone()))], cx);
-                            })))
-                        } else {
-                            h_flex()
-                                .gap(px(7.))
-                                .child(tool("file-open", Icon::default().path("icons/external-link.svg"), t("Open with default app")).on_click(move |_, _, _| crate::sys::open_path(&open)))
-                                .child(tool("file-reveal", Icon::default().path("icons/folder-open.svg"), t(crate::sys::REVEAL_LABEL)).on_click(move |_, _, _| crate::sys::reveal_path(&reveal)))
-                        };
-                        d.child(ways.flex_shrink_0().with_animation(if compact { "file-ways-compact" } else { "file-ways" }, Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(t)))
-                        .child(tool("file-enlarge", Icon::default().path(if big { "icons/minimize.svg" } else { "icons/maximize.svg" }), if big { t("Restore") } else { t("Enlarge") }).on_click(cx.listener(|this, _, window, cx| {
-                            swallow_click(window, cx);
-                            this.file_enlarge(window, cx)
-                        })))
-                        // The close button, as an editor's tab has it: with
-                        // changes not saved it is an orange dot, and the
-                        // cross again under the pointer.
-                        .child({
-                            let hover_bg = theme.secondary_hover;
-                            div()
-                                .id("file-close")
-                                .group("file-close")
-                                .relative()
-                                .size(px(24.))
-                                .flex_shrink_0()
-                                .rounded(px(6.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(hover_bg))
-                                .managed_tooltip(move |window, cx| crate::workbench::tip(if dirty { t("Close (⌘W), not saved") } else { t("Close (⌘W)") }, window, cx))
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    swallow_click(window, cx);
-                                    this.close_file_view(cx)
-                                }))
-                                .child(div().flex().items_center().justify_center().when(dirty, |d| d.opacity(0.).group_hover("file-close", |s| s.opacity(1.))).child(Icon::new(IconName::Close).with_size(px(14.))))
-                                .when(dirty, |d| {
-                                    d.child(div().absolute().inset_0().flex().items_center().justify_center().group_hover("file-close", |s| s.opacity(0.)).child(
-                                        div().size(px(8.)).rounded_full().bg(unsaved_dot()).with_animation("file-dirty-in", Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(t)),
-                                    ))
-                                })
-                        })
-                    }),
-            )
-            .children(find)
-            .children(self.doc_find_card(&v.path, leaving, cx))
-            .children(sheets)
-            .child(
-                h_flex().flex_1().min_h_0().items_stretch().children(side).child(
-                    v_flex()
-                        .relative()
-                        .flex_1()
-                        .min_w_0()
-                        .min_h_0()
-                        // The web view is put over this room as the room
-                        // is laid out, so it moves in the frame the pane
-                        // does.
-                        .when_some(self.html_web.as_ref().filter(|_| !leaving && ((matches!(v.body, FileBody::Html(_)) && !self.file_raw) || matches!(v.body, FileBody::Media(_)))).map(|web| (web.placer(), web.still())), |d, (place, still)| {
-                            d.child(canvas(move |bounds, _, _| place(bounds), |_, _, _, _| {}).absolute().inset_0())
-                                // The page's picture, under it until it goes.
-                                .when_some(still, |d, (still, at)| d.child(img(still).absolute().left(at.origin.x).top(at.origin.y).w(at.size.width).h(at.size.height).object_fit(gpui::ObjectFit::Fill)))
-                        })
-                        .map(|d| match (word, editor) {
-                            // The document's pane scrolls itself too.
-                            (Some(word), _) => d.child(div().flex_1().min_h_0().child(word)),
-                            // The editor scrolls itself; the wrapper only
-                            // says where the pane's body is.
-                            // Its lines fade at an edge with more past
-                            // it, by its own offset, up to the strip its
-                            // scrollbar and marks stand in.
-                            (None, Some(editor)) => d.child(div().id("file-body").flex_1().min_h_0().track_scroll(&self.file_view_scroll).pt(px(6.)).font_family(theme.mono_font_family.clone()).text_size(px(12.5)).child(div().relative().size_full().child(editor).children(editor_fades))).children(cut),
-                            // What is wider than the pane keeps its own
-                            // width: stretched across the scroller, as a
-                            // column's child is, it was as wide as the
-                            // pane to the scroller and never scrolled
-                            // sideways.
-                            (None, None) => match heads {
-                                // A grid: the letters over the cells'
-                                // scroller and the numbers at its left,
-                                // outside it (`render_table_heads`).
-                                // The cells stand off by what a pull
-                                // past an edge has left (`grid_band`),
-                                // as the heads do, and a step of the
-                                // wheel past an edge pulls (`grid_push`).
-                                Some((top, side)) => {
-                                    let band = self.grid_band();
-                                    let moving = band != (0., 0.) && self.grid_wake(cx);
-                                    let cells = div().relative().left(px(band.0)).top(px(band.1)).child(body).when(moving, |d| d.child(crate::workbench::next_frame()));
-                                    let scroller = scroller.items_start().overflow_scroll().on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
-                                        this.grid_push(e.delta.pixel_delta(px(20.)), e.touch_phase);
-                                        cx.notify();
-                                    }));
-                                    d.child(top).child(h_flex().flex_1().min_h_0().items_stretch().child(side).child(v_flex().relative().flex_1().min_w_0().min_h_0().child(scroller.child(cells)).vertical_scrollbar(&self.file_view_scroll)))
-                                }
-                                // What is cut says so: the file fades into
-                                // the pane at an edge with more past it.
-                                None => d
-                                    .child(if wide { scroller.items_start().overflow_scroll().child(body) } else { scroller.overflow_y_scroll().child(body) })
-                                    .child(crate::look::edge_fade(&self.file_view_scroll, crate::look::file_ground(&theme), true))
-                                    .child(crate::look::edge_fade(&self.file_view_scroll, crate::look::file_ground(&theme), false))
-                                    .vertical_scrollbar(&self.file_view_scroll),
-                            },
-                        }),
-                ),
-            )
-            .into_any_element()
     }
 
     // -- the outline ----------------------------------------------------------
@@ -11349,7 +6625,7 @@ impl Workbench {
             }));
             ("hidden", show)
         } else {
-            let ask = pill("outline-summarize", "icons/sparkles.svg", crate::i18n::phrase("Summarize session"), asking || done == 0).when(!asking && done > 0, |d| {
+            let ask = pill("outline-summarize", "icons/wand.svg", crate::i18n::phrase("Summarize session"), asking || done == 0).when(!asking && done > 0, |d| {
                 d.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                     swallow_click(window, cx);
                     this.overview_go(cx);
@@ -11375,7 +6651,7 @@ impl Workbench {
                 .justify_center()
                 .child(Icon::default().path("icons/refresh.svg").with_size(px(13.)).text_color(ink))
                 .managed_tooltip(|window, cx| crate::workbench::tip(t("Update summary"), window, cx))
-                .map(|d| if asking { d.opacity(0.4) } else { d.cursor_pointer().hover(move |s| s.bg(ink.opacity(0.06))) })
+                .map(|d| if asking { d.opacity(0.4) } else { d.cursor_pointer().lights("outline-overview-update", ink.opacity(0.06)) })
                 .when(!asking, |d| {
                     d.on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                         swallow_click(window, cx);
@@ -11490,7 +6766,7 @@ impl Workbench {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
                     .cursor_pointer()
-                    .hover(|s| s.text_color(theme.link))
+                    .text_color(toward(theme.foreground, theme.link, ("outline-section", round))).child(hover_layer(light(("outline-section", round))))
                     .on_click(cx.listener(move |this, _, _, cx| this.outline_go(round, cx)))
                     .child(sections[&round].clone());
                 // The scroller squeezes what may shrink, and a fold's box may.
@@ -11569,8 +6845,8 @@ impl Workbench {
                     .px(px(10.))
                     .cursor_pointer()
                     .relative()
-                    .group("outline-row")
-                    .child(crate::look::row_plate(8., (false, false)).map(|d| if is_current { d.bg(theme.primary.opacity(if dark { 0.16 } else { 0.10 })) } else { d.group_hover("outline-row", |s| s.bg(row_hover(&theme, dark))) }))
+                    .child(hover_layer(light(("outline-row", round))))
+                    .child(crate::look::row_plate(8., (false, false)).bg(under(("outline-row", round), is_current, row_hover(&theme, dark), theme.primary.opacity(if dark { 0.16 } else { 0.10 }))))
                     .on_click(cx.listener(move |this, _, _, cx| this.outline_go(round, cx)))
                     .child(h_flex().flex_1().min_w_0().py(px(7.)).gap(px(8.)).items_start().child(stamp).child(div().flex_1().min_w_0().child(said)))
                     .into_any_element(),
@@ -11706,15 +6982,8 @@ impl Workbench {
         let under = |rel: &str| root.as_ref().map(|r| r.join(rel));
         match step {
             "files" => self.toggle_panel(true, cx),
-            // Where the file's pane is scrolled to, printed; and every
-            // folder's file away as if for longer than `FILE_KEEP`.
-            "fileoffset" => eprintln!("emaki: fileoffset {:?} of {:?}", self.file_view_scroll.offset(), self.file_view_scroll.max_offset()),
-            "fileaged" => {
-                for left in self.file_for.values_mut() {
-                    left.left -= FILE_KEEP;
-                }
-                self.file_left_sweep();
-            }
+            // The file showing, where it is and how many panes are kept.
+            "file" => eprintln!("emaki: file {:?} at {:?} dirty {} panes {}", self.file_view.as_ref().map(|v| v.path.clone()), self.file_at.get(), self.file_dirty(cx), self.file_panes.len()),
             // The branch button's click, and words typed in its field.
             "branches" => self.branch_probe = Some(String::new()),
             // The comparison, on the first changed file or on that one.
@@ -11873,30 +7142,10 @@ impl Workbench {
                 self.tree_drop_hold = false;
                 self.tree_drop_done(&[PathBuf::from(&t["treedrop:".len()..])], true, cx);
             }
-            // A click in the page: the keyboard is the page's.
-            "web:keys" => {
-                if let Some(web) = &self.html_web {
-                    web.take_keys();
-                }
-            }
-            // How far the player in the page has read its file, printed.
-            "web:media" => {
-                if let Some(web) = &self.html_web {
-                    web.print_media();
-                }
-            }
             // The pane's enlarge button.
-            // In a Word document: word:type:<words> types, word:run:<id>
-            // runs one of the engine's commands, word:end and word:all
-            // move and select.
-            step if step.starts_with("word:") => {
-                if let Some(pane) = self.word.clone() {
-                    pane.update(cx, |pane, cx| pane.probe(&step[5..], cx));
-                }
-            }
             "file:big" => {
                 self.file_big = !self.file_big;
-                self.file_big_at = Some(std::time::Instant::now());
+                self.file_big_at = Some(crate::workbench::turn_at(self.file_big_at, FILE_ANIM));
                 cx.notify();
             }
             // In the tree: copy a file or folder, paste at one (or at
@@ -12069,27 +7318,6 @@ impl Workbench {
                     self.ask_discard(vec![p], cx);
                 }
             }
-            "pdf:pages" => self.pdf_side_toggle(true, cx),
-            "pdf:contents" => self.pdf_side_toggle(false, cx),
-            t if t.starts_with("pdf:page:") => {
-                if let Ok(page) = t["pdf:page:".len()..].parse::<usize>() {
-                    self.pdf_go_page(page, cx);
-                }
-            }
-            // A right click in the pane: on the first line's word when the
-            // editor shows, which takes it as the mouse's (the window is
-            // needed, so it is made at the next draw).
-            "file:menu" if self.file_editor.is_some() => self.file_menu_probe = true,
-            // What the file's editor has marked as misspelled or
-            // ungrammatical, printed; and the first mark's menu.
-            "file:spell" => {
-                if let Some(ed) = &self.file_editor {
-                    let said: Vec<String> = ed.issues.iter().map(|i| format!("{:?} {:?} -> {:?}", ed.issues_for.get(i.range.clone()).unwrap_or(""), i.kind, i.fixes)).collect();
-                    eprintln!("emaki: spelling {said:?} (at caret {})", ed.check_at_caret);
-                }
-            }
-            "file:spellmenu" => self.file_spell_menu_probe = true,
-            "file:spellfix" => self.file_spell_fix_probe = true,
             // The structure at the files panel's foot: its head's click, and
             // a click on its nth heading in a file as it reads.
             "filehead:fold" => {
@@ -12112,84 +7340,21 @@ impl Workbench {
                     self.tree_band_to(point(room.left() + px(170.), room.top() + px(b)), cx);
                 }
             }
-            "file:menu" => {
-                let at = self.file_view_scroll.bounds().origin + point(px(40.), px(40.));
-                self.file_pane_menu(vec![(t("Copy"), MenuDo::Copy(String::new()))], at, cx);
-            }
-            // Fold the section that line (from 1) of the file's editor heads.
-            t if t.starts_with("file:fold:") => {
-                if let (Some(ed), Ok(line)) = (&self.file_editor, t["file:fold:".len()..].parse::<usize>()) {
-                    ed.state.update(cx, |s, cx| s.toggle_fold_at(line.saturating_sub(1), cx));
-                }
-            }
-            // Put words at the start of the file's editor, as typing
-            // does, and save what it holds.
-            t if t.starts_with("file:type:") => {
-                if let Some(ed) = self.file_editor.as_ref().filter(|ed| ed.saved.is_some()) {
-                    let words = t["file:type:".len()..].to_string();
-                    let at = words.len();
-                    self.pending_edit = Some((ed.state.clone(), words, at));
-                }
-            }
-            // The editor's text and what is selected in it, printed; and
-            // the caret put at a byte of it.
-            "file:dump" => {
-                if let Some(ed) = self.file_editor.as_ref() {
-                    let s = ed.state.read(cx);
-                    eprintln!("emaki: editor {:?} sel {:?}", s.value().to_string(), s.selected_range());
-                }
-            }
-            t if t.starts_with("file:caret:") => {
-                if let (Some(ed), Ok(at)) = (self.file_editor.as_ref(), t["file:caret:".len()..].parse::<usize>()) {
-                    ed.state.update(cx, |s, cx| s.set_selected_range(at..at, cx));
-                }
-            }
             "file:save" => self.pending_save = true,
-            // In a table: choose a cell, write in the chosen one, take
-            // the last step back.
-            t if t.starts_with("cell:") => self.pending_cell = Some(t["cell:".len()..].to_string()),
             // Answer the question a file with changes not saved asks,
             // and press Quit.
-            // Open the change at a mark (from 0) on a card, and revert it.
-            t if t.starts_with("file:peek:") => {
-                if let Ok(id) = t["file:peek:".len()..].parse::<usize>() {
-                    let at = self.file_view_scroll.bounds().origin + point(px(40.), px(90.));
-                    self.open_file_peek(id, at, cx);
-                }
-            }
-            "file:revert" => self.pending_revert = true,
             "file:ask:save" => self.pending_answer = Some(FileAnswer::Save),
             "file:ask:discard" => self.pending_answer = Some(FileAnswer::Discard),
             "file:ask:cancel" => self.pending_answer = Some(FileAnswer::Cancel),
             "quit" => self.quit(cx),
-            "doc:dump" => self.pending_doc = Some("\0dump".into()),
-            // Words typed in the block being written in as the file
-            // reads (`_` for a space, `\n` for a line end).
-            t if t.starts_with("doc:type:") => self.pending_doc = Some(t["doc:type:".len()..].replace('_', " ").replace("\\n", "\n")),
-            "file:raw" => self.set_file_raw(true, cx),
-            "file:read" => self.set_file_raw(false, cx),
-            // In the PDF showing: select everything, or glyphs from and
-            // to; print what is selected; find words, and step on.
-            "pdf:all" => self.pdf_do(PdfDo::SelectAll, cx),
-            "pdf:text" => {
-                if let (Some(doc), Some((from, to))) = (self.pdf_doc(), self.pdf_sel) {
-                    eprintln!("emaki: pdf {:?}", doc.text(from, to));
-                }
-            }
-            "pdf:next" => self.pdf_find_step(1, cx),
-            t if t.starts_with("pdf:sel:") => {
-                let n: Vec<usize> = t["pdf:sel:".len()..].split(',').filter_map(|v| v.parse().ok()).collect();
-                if let [from, to] = n[..] {
-                    self.pdf_sel = Some((from, to));
-                    cx.notify();
-                }
-            }
-            t if t.starts_with("pdf:find:") => {
-                self.pdf_find_open = true;
-                self.pdf_hits = self.pdf_doc().map(|doc| doc.find(&t["pdf:find:".len()..])).unwrap_or_default();
-                self.pdf_hit = 0;
-                eprintln!("emaki: pdf found {}", self.pdf_hits.len());
-                self.pdf_find_show(cx);
+            // `fv:<what>=<with>` is a step of the file's own viewer, or a press
+            // or a key in the window as `file_view` makes them
+            // (`crates/file-view/src/viewer/probe.rs`).
+            t if t.starts_with("fv:") => {
+                let step = &t["fv:".len()..];
+                let (what, with) = step.split_once('=').unwrap_or((step, ""));
+                self.pending_file.push((what.to_string(), with.to_string()));
+                cx.notify();
             }
             t if t.starts_with("file:") => self.file_probe = under(&t["file:".len()..]),
             t if t.starts_with("filemenu:") => {
@@ -12207,99 +7372,6 @@ impl Workbench {
         }
         true
     }
-}
-
-#[cfg(test)]
-mod draft_tests {
-    use super::{drafts_left, drafts_rows, row_key, Draft};
-    use std::collections::HashMap;
-    use std::path::PathBuf;
-
-    fn row(path: &str, text: &str, pid: Option<u64>) -> serde_json::Value {
-        match pid {
-            Some(pid) => serde_json::json!({ "path": path, "text": text, "pid": pid }),
-            None => serde_json::json!({ "path": path, "text": text }),
-        }
-    }
-
-    const OWN: u32 = 100;
-    const LIVE: u32 = 200;
-    const GONE: u32 = 300;
-    fn alive(pid: u32) -> bool {
-        pid == LIVE
-    }
-
-    #[test]
-    fn a_running_emakis_drafts_are_not_taken_up() {
-        let rows = [row("/no/such/live.qmd", "typed there", Some(LIVE as u64))];
-        assert!(drafts_left(&rows, OWN, &alive, false).is_empty());
-    }
-
-    #[test]
-    fn an_ended_emakis_drafts_are_taken_up() {
-        let rows = [row("/no/such/gone.qmd", "typed", Some(GONE as u64)), row("/no/such/old.qmd", "typed", None)];
-        let left = drafts_left(&rows, OWN, &alive, false);
-        assert!(left.contains_key(&PathBuf::from("/no/such/gone.qmd")));
-        assert!(left.contains_key(&PathBuf::from("/no/such/old.qmd")), "a row from before rows had a writer is no one's with no other Emaki running");
-    }
-
-    #[test]
-    fn a_row_with_no_writer_waits_while_another_emaki_runs() {
-        // The installed app from before rows had a writer, typing now.
-        let rows = [row("/no/such/old.qmd", "typed", None)];
-        assert!(drafts_left(&rows, OWN, &alive, true).is_empty());
-    }
-
-    #[test]
-    fn a_draft_the_file_already_holds_is_dropped() {
-        let dir = std::env::temp_dir().join(format!("emaki-draft-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("same.md");
-        std::fs::write(&path, "saved words").unwrap();
-        let rows = [row(&path.to_string_lossy(), "saved words", Some(GONE as u64))];
-        assert!(drafts_left(&rows, OWN, &alive, false).is_empty());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_write_keeps_what_is_not_its_own() {
-        let on_disk = [
-            row("/a", "live other", Some(LIVE as u64)),
-            row("/b", "ended other, not taken", Some(GONE as u64)),
-            row("/c", "taken up here", Some(GONE as u64)),
-            row("/d", "written here before", Some(OWN as u64)),
-        ];
-        let taken = vec![row_key(&on_disk[2])];
-        let mine: HashMap<PathBuf, Draft> = [(PathBuf::from("/c"), Draft { text: "taken up here".into(), base: None })].into();
-        let rows = drafts_rows(&mine, &on_disk, OWN, &taken);
-        let keys: Vec<_> = rows.iter().map(row_key).collect();
-        assert!(keys.contains(&(Some(LIVE as u64), Some("/a".into()))));
-        assert!(keys.contains(&(Some(GONE as u64), Some("/b".into()))), "an ended Emaki's rows wait for its next launch");
-        assert!(!keys.contains(&(Some(GONE as u64), Some("/c".into()))), "a row taken up leaves under its old writer");
-        assert!(keys.contains(&(Some(OWN as u64), Some("/c".into()))), "and is written as this Emaki's");
-        assert!(!keys.contains(&(Some(OWN as u64), Some("/d".into()))), "this Emaki's old rows are replaced by what it has now");
-    }
-
-    /// A picture by a relative path is read from the markdown file's
-    /// folder, written as markdown or as HTML; code and addresses keep
-    /// their words.
-    #[test]
-    fn pictures_are_read_from_the_files_folder() {
-        let dir = std::path::Path::new("/home/a b/repo");
-        let text = "![shot](docs/shot.png)\n\n<p><img src=\"assets/x.gif\" width=\"100%\"></p>\n\n```md\n![code](docs/shot.png)\n```\n\n![web](https://emaki.lol/a.gif) ![top](/abs/a.png)\n";
-        let out = super::pictures_from(text, dir, None);
-        assert!(out.contains("![shot](<file:///home/a b/repo/docs/shot.png>)"), "{out}");
-        assert!(out.contains("<img src=\"file:///home/a b/repo/assets/x.gif\""), "{out}");
-        assert!(out.contains("![code](docs/shot.png)"), "a block of code keeps its words: {out}");
-        assert!(out.contains("![web](https://emaki.lol/a.gif)") && out.contains("![top](/abs/a.png)"), "{out}");
-    }
-}
-
-/// Whether a file shows two ways, as it reads and as it is written:
-/// markdown and HTML, a notebook, and a table or an SVG the pane holds
-/// whole.
-fn shows_two_ways(v: &FileView) -> bool {
-    matches!(v.body, FileBody::Markdown(_) | FileBody::Html(_) | FileBody::Notebook(_)) || (matches!(v.body, FileBody::Table(..) | FileBody::Picture(..)) && v.source.is_some())
 }
 
 #[cfg(test)]
@@ -12386,72 +7458,5 @@ mod sticky_tests {
         assert!(s[0].1 < 0.);
         // Then zz is held.
         assert_eq!(tree_sticky(&rows, b + 13. * h, 600.), vec![(12, 0.)]);
-    }
-}
-
-#[cfg(test)]
-mod highlight_tests {
-    use gpui::Hsla;
-    use gpui_component::highlighter::{HighlightTheme, SyntaxHighlighter};
-    use ropey::Rope;
-
-    /// The color `needle`'s first byte is drawn in.
-    fn color_at(lang: &str, source: &str, needle: &str) -> Option<Hsla> {
-        let rope = Rope::from_str(source);
-        let mut highlighter = SyntaxHighlighter::new(lang);
-        highlighter.update(None, &rope, None);
-        let theme = HighlightTheme::default_dark();
-        let at = source.find(needle).expect("needle in source");
-        highlighter
-            .styles(&(0..source.len()), theme.as_ref())
-            .into_iter()
-            .find(|(range, _)| range.start <= at && at < range.end)
-            .and_then(|(_, style)| style.color)
-    }
-
-    /// Every language with a grammar colors its code:
-    /// C++ had C's patterns missing, and Swift, C#, GraphQL, Protobuf and
-    /// CMake had no patterns at all.
-    #[test]
-    fn every_language_colors_its_code() {
-        let theme = HighlightTheme::default_dark();
-        let color = |name: &str| theme.style(name).and_then(|style| style.color);
-        let cpp = "#include <vector>\n// a note\nusing namespace arma;\nmat bar(int p) {\n  for (int i = 0; i < 3; i++) { x.col(i) = ones<vec>(p); }\n  return \"s\";\n}\n";
-        let c = "/* a note */\nint add(int a) { return printf(\"%d\", a + 1); }\n";
-        let cases: &[(&str, &str, &str, &str)] = &[
-            ("cpp", cpp, "// a note", "comment"),
-            ("cpp", cpp, "mat bar", "type"),
-            ("cpp", cpp, "int p", "type"),
-            ("cpp", cpp, "for (", "keyword"),
-            ("cpp", cpp, "namespace", "keyword"),
-            ("cpp", cpp, "bar(", "function"),
-            ("cpp", cpp, "col(", "function"),
-            ("cpp", cpp, "ones<", "function"),
-            ("cpp", cpp, "\"s\"", "string"),
-            ("cpp", cpp, "3;", "number"),
-            ("c", c, "/* a note", "comment"),
-            ("c", c, "int add", "type"),
-            ("c", c, "add(", "function"),
-            ("c", c, "printf", "function"),
-            ("c", c, "return", "keyword"),
-            ("swift", "// a note\nfunc greet(name: String) -> String { return \"hi\" }\n", "func", "keyword"),
-            ("swift", "// a note\nfunc greet(name: String) -> String { return \"hi\" }\n", "// a note", "comment"),
-            ("csharp", "// a note\npublic class Box { int size = 2; }\n", "class", "keyword"),
-            ("csharp", "// a note\npublic class Box { int size = 2; }\n", "// a note", "comment"),
-            ("graphql", "# a note\nquery Hero($id: ID!) { hero(id: $id) { name } }\n", "query", "keyword"),
-            ("graphql", "# a note\nquery Hero($id: ID!) { hero(id: $id) { name } }\n", "# a note", "comment"),
-            ("graphql", "# a note\nquery Hero($id: ID!) { hero(id: $id) { name } }\n", "ID!", "type"),
-            ("proto", "// a note\nsyntax = \"proto3\";\nmessage Box { int32 size = 1; }\n", "message", "keyword"),
-            ("proto", "// a note\nsyntax = \"proto3\";\nmessage Box { int32 size = 1; }\n", "// a note", "comment"),
-            ("cmake", "# a note\nset(NAME \"value\")\n", "# a note", "comment"),
-            ("cmake", "# a note\nset(NAME \"value\")\n", "set", "function"),
-            // A Lua pattern of Neovim's, read as a regex.
-            ("cmake", "message(STATUS \"value\")\n", "STATUS", "constant"),
-        ];
-        for (lang, source, needle, name) in cases {
-            let want = color(name);
-            assert!(want.is_some(), "the theme colors {name}");
-            assert_eq!(color_at(lang, source, needle), want, "{lang}: {needle:?} as {name}");
-        }
     }
 }

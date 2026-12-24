@@ -7,6 +7,8 @@
 //! in a session of its own, with the guide. Pi's page leads there, and
 //! shows the guide (`docs/agents.md`, Building one).
 
+use file_view::widgets::{hover_layer, Lights as _};
+use crate::look::{light, toward, under};
 use std::path::Path;
 use std::rc::Rc;
 
@@ -352,7 +354,7 @@ impl Workbench {
         let mut cards: Vec<AnyElement> = harness::added().iter().filter_map(|e| Some(self.harness_card(Harness::of(&e.id)?, e, w, air, cx))).collect();
         if harness::room() {
             let (hover, ink) = (cx.theme().muted.opacity(0.5), cx.theme().foreground);
-            let add = self.ghost_card("harness-new", "icons/plus.svg", t("Add Agent"), true, w, cx).cursor_pointer().hover(move |s| s.bg(hover).text_color(ink)).on_click(cx.listener(|this, _, window, cx| {
+            let add = self.ghost_card("harness-new", "icons/plus.svg", t("Add Agent"), true, w, cx).cursor_pointer().text_color(toward(cx.theme().muted_foreground, ink, "harness-new")).lights("harness-new", hover).on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
                 this.show_harness(NEW, cx);
             }));
@@ -409,7 +411,7 @@ impl Workbench {
             .items_center()
             .text_size(px(12.5))
             .text_color(theme.muted_foreground)
-            .child(div().id("agents-up").cursor_pointer().hover(move |s| s.text_color(hover)).on_click(cx.listener(|this, _, _, cx| this.show_agents(None, cx))).child(t("Agents")))
+            .child(div().id("agents-up").cursor_pointer().text_color(toward(theme.muted_foreground, hover, "agents-up")).child(hover_layer("agents-up")).on_click(cx.listener(|this, _, _, cx| this.show_agents(None, cx))).child(t("Agents")))
             .child(Icon::new(IconName::ChevronRight).with_size(px(11.)))
             .child(div().min_w_0().truncate().child(title.clone()));
         let missing = !new && self.agent_found(id).is_some_and(|f| !f.installed());
@@ -429,7 +431,7 @@ impl Workbench {
                     // A field words are typed in, as one is everywhere:
                     // a plate of a shade with no edge read as a bar, and
                     // in the dark one as nothing on the card.
-                    crate::workbench::typed_look(div().id(id).track_focus(&input.read(cx).focus_handle(cx)), &theme)
+                    crate::workbench::typed_look(id, div().track_focus(&input.read(cx).focus_handle(cx)), &theme)
                         .relative()
                         .h(px(34.))
                         .px(px(10.))
@@ -448,7 +450,7 @@ impl Workbench {
             let (key, name, active) = (a.key, t(a.name), crate::look::accent(&kept.accent).key == a.key);
             div()
                 .id(SharedString::from(format!("harness-color-{key}")))
-                .group("accent")
+                .child(hover_layer(light(SharedString::from(format!("harness-color-{key}")))))
                 .size(px(24.))
                 .rounded_full()
                 .flex()
@@ -458,7 +460,7 @@ impl Workbench {
                 .bg(shade(key))
                 .managed_tooltip(move |window, cx| crate::workbench::tip(name, window, cx))
                 .on_click(cx.listener(move |this, _, _, cx| this.harness_color(key, cx)))
-                .child(div().size(px(16.)).rounded_full().border_2().border_color(if active { ring } else { ring.opacity(0.) }).when(!active, |d| d.group_hover("accent", |s| s.border_color(ring.opacity(0.55)))))
+                .child(div().size(px(16.)).rounded_full().border_2().border_color(under(SharedString::from(format!("harness-color-{key}")), active, ring.opacity(0.55), ring)))
         })));
         // Where its sessions are when the field says nothing, by the
         // command as it stands.
@@ -467,7 +469,7 @@ impl Workbench {
         // A field of several lines, as tall as what is in it up to a limit.
         let long = |id: &'static str, label: &'static str, input: &Entity<TextareaState>, cx: &mut Context<Self>| {
             v_flex().w_full().gap(px(5.)).child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(label)).child(
-                crate::workbench::typed_look(div().id(id).track_focus(&input.read(cx).focus_handle(cx)), &theme)
+                crate::workbench::typed_look(id, div().track_focus(&input.read(cx).focus_handle(cx)), &theme)
                     // The field has its own room inside, as wide as the
                     // others' is here.
                     .py(px(2.))
@@ -503,7 +505,7 @@ impl Workbench {
             .child(colors)
         };
         let foot = if building {
-            h_flex().justify_end().child(crate::workbench::choice_pill("harness-build", "icons/sparkles.svg", t("Start Building"), Press::Primary, !ready, &theme).when(ready, |d| {
+            h_flex().justify_end().child(crate::workbench::choice_pill("harness-build", "icons/hammer.svg", t("Start Building"), Press::Primary, !ready, &theme).when(ready, |d| {
                 d.on_click(cx.listener(|this, _, window, cx| {
                     swallow_click(window, cx);
                     this.harness_build(true, window, cx);
@@ -551,7 +553,7 @@ impl Workbench {
                     }))
                 }))
                 .children(builder.map(|builder| {
-                    pill("harness-work", "icons/sparkles.svg", t("Keep Building")).on_click(cx.listener(move |this, _, window, cx| {
+                    pill("harness-work", "icons/hammer.svg", t("Keep Building")).on_click(cx.listener(move |this, _, window, cx| {
                         swallow_click(window, cx);
                         this.harness_session(&work, builder, window, cx);
                     }))
@@ -605,7 +607,7 @@ impl Workbench {
         let mut tinted = theme.clone();
         tinted.primary = ink;
         let room = harness::room();
-        let begin = crate::branches::small_pill("pi-build", "icons/sparkles.svg", t("Build an Agent"), Press::Primary, !room, &tinted).when(room, |d| {
+        let begin = crate::branches::small_pill("pi-build", "icons/hammer.svg", t("Build an Agent"), Press::Primary, !room, &tinted).when(room, |d| {
             d.on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
                 this.harness_fields.way = "build";
@@ -664,7 +666,7 @@ impl Workbench {
     pub(crate) fn guide_inside(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let hover = theme.foreground;
-        let up = |id: &'static str, name: &'static str, to: Option<&'static str>, cx: &mut Context<Self>| div().id(id).cursor_pointer().hover(move |s| s.text_color(hover)).on_click(cx.listener(move |this, _, _, cx| this.show_agents(to, cx))).child(name);
+        let up = |id: &'static str, name: &'static str, to: Option<&'static str>, cx: &mut Context<Self>| div().id(id).cursor_pointer().text_color(toward(theme.foreground, hover, id)).child(hover_layer(light(id))).on_click(cx.listener(move |this, _, _, cx| this.show_agents(to, cx))).child(name);
         let next = || Icon::new(IconName::ChevronRight).with_size(px(11.));
         let crumb = h_flex().gap(px(6.)).items_center().text_size(px(12.5)).text_color(theme.muted_foreground).child(up("agents-up", t("Agents"), None, cx)).child(next()).child(up("agents-up-pi", "Pi", Some("pi"), cx)).child(next()).child(t("Guide"));
         v_flex().w_full().max_w(CONTENT_W).pt(px(20.)).pb(px(40.)).gap(px(16.)).child(crumb).child(div().w_full().child(crate::transcript::md_view("pi-agent-guide".into(), workshop::guide(), cx)))

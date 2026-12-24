@@ -1,4 +1,4 @@
-; (Emaki addition.) tree-sitter-proto 0.2.0's queries/highlights.scm (MIT),
+; (Studio addition.) tree-sitter-proto 0.2.0's queries/highlights.scm (MIT),
 ; which its crate does not export.
 
 [

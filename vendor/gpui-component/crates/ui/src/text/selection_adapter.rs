@@ -187,7 +187,7 @@ impl TextViewSelectionAdapter {
     }
 
     /// Keeps last frame's registration, for a frame the view is drawn
-    /// from a cache in (`KeptViews`). (Emaki addition.)
+    /// from a cache in (`KeptViews`). (Studio addition.)
     pub(super) fn keep(&self, window: &mut Window, cx: &mut App) {
         self.selection.keep_registered(window, cx);
     }
@@ -220,7 +220,7 @@ impl TextViewSelectionAdapter {
         Some((points.anchor(), points.cursor()))
     }
 
-    /// Emaki: both ends of the selection, the anchor first: the point the
+    /// Studio: both ends of the selection, the anchor first: the point the
     /// selection keeps for each, the same until the end is put elsewhere,
     /// with where it is in the window now; and whether the drag is still
     /// on (`cells.rs`).
