@@ -6,7 +6,7 @@ members = ["crates/emaki-core", "crates/emaki-app", "crates/file-browser", "crat
 exclude = ["vendor"]
 
 [workspace.package]
-version = "0.8.2"
+version = "0.8.3"
 edition = "2021"
 license = "MIT"
 

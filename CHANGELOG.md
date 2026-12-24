@@ -2,6 +2,19 @@
 
 Each release has a section here, and `release.yml` puts that section on the GitHub Release as its notes. Write it for the person installing the app, as a numbered list: a topic in bold, then one sentence on what changed for them, with small fixes gathered under **Fixes**. Ten items at most. The reasoning belongs in AGENTS.md and `docs/`.
 
+## v0.8.3
+
+1. **Your messages stay sent**: A message Codex, Antigravity or Pi is already working on no longer comes back to the composer, and one sent as the context compacts stays in the conversation.
+2. **Office files**: Word, Excel and PowerPoint files open in the file panel laid out as Office does, and can be edited there, with the tools most used.
+3. **Files**: Rendered and raw, save, undo and find stand in one row beside the file's name, over slimmer tool rows; code is colored and formatted in many more languages, fetched as you need them; and a file with changes asks before it closes.
+4. **Navigation**: The files panel's foot lists the headings, pages or slides of the file you have open (⌥⌘N).
+5. **Codex**: Modes, models and efforts are switched in the middle of a session, its questions show as cards, commands left running are listed under the composer, and Default is now called Approve for Me.
+6. **Rewind**: Long messages and ones with pictures or files can be rewound, and return to the composer whole.
+7. **Icons and fonts**: Files and folders have new icons, and fonts beyond the basic ones download when you pick them, Chinese ones by themselves on a computer that reads Chinese.
+8. **What's new, at a glance**: Tasks, pages and notices you haven't opened have a color and a dot, for every agent.
+9. **Lighter**: Long sessions, large repositories and long lists stay quick, and a window at rest uses almost nothing.
+10. **Fixes**: Nothing lights up under another app's window, Chinese punctuation shows as typed, tooltips no longer flash and go, one setting that cannot be read no longer resets the others, approval cards show what is being asked, and limits and context match each agent's own figures.
+
 ## v0.8.2
 
 1. **Pull All Repos**: A GitHub button on the sidebar's computer band pulls every project that is a git repository and is behind, pressable only while one is; a project's menu has Pull, and the branch button in the files panel shows a dot while there is something to pull.
