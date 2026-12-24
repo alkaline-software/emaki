@@ -233,11 +233,7 @@ pub fn clean(text: &str) -> String {
 /// writes a transcript for it; invisible in the window, but they would pile
 /// up in `~/.claude/projects` forever. Answers how many went.
 pub fn prune_transcripts(max_age: Duration) -> usize {
-    let mangled = workdir().to_string_lossy().replace(['/', '\\'], "-");
-    let folder = paths::projects_dir().join(mangled);
-    if !folder.is_dir() {
-        return 0;
-    }
+    let Some(folder) = crate::archive::claude_project_dir(&workdir().to_string_lossy()).filter(|f| f.is_dir()) else { return 0 };
     let cutoff = SystemTime::now().checked_sub(max_age).unwrap_or(SystemTime::UNIX_EPOCH);
     let mut removed = 0;
     if let Ok(entries) = std::fs::read_dir(&folder) {

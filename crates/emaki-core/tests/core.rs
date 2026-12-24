@@ -2311,8 +2311,10 @@ mod explain_tests {
         let (_home, _guard) = isolated();
         // Each explanation runs a real `claude -p`, and Claude Code writes a
         // transcript for it; they would pile up in ~/.claude/projects forever.
-        let mangled = explain::workdir().to_string_lossy().replace(['/', '\\'], "-");
-        let folder = emaki_core::paths::projects_dir().join(mangled);
+        // In the folder Claude Code names: a dash for all but letters and
+        // digits, the dot of the data folder's name and a drive's colon too.
+        let folder = emaki_core::archive::claude_project_dir(&explain::workdir().to_string_lossy()).unwrap();
+        assert!(!folder.file_name().unwrap().to_string_lossy().contains(['.', ':', '/']));
         fs::create_dir_all(&folder).unwrap();
         let old = folder.join("old.jsonl");
         let new = folder.join("new.jsonl");
