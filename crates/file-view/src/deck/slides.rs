@@ -69,6 +69,16 @@ impl DeckPane {
         if self.beside.takes() <= 0. {
             return None;
         }
+        self.draw_lists(h, window, cx)
+    }
+
+    /// The same in a place of the product's own (`Viewer::navigation`).
+    pub(crate) fn navigation(&mut self, room: Option<(f32, f32)>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.beside.stand(room);
+        self.draw_lists(room?.1, window, cx)
+    }
+
+    fn draw_lists(&mut self, h: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let what = self.beside.shows(true, true);
         let gone = self.beside.going(what).map(|gone| {
             self.beside.hold(true);

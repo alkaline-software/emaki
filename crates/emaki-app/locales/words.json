@@ -2636,15 +2636,6 @@
     "de": "Kein git",
     "es": "Sin git"
   },
-  "No headings in this file.": {
-    "zh-Hans": "此文件没有标题。",
-    "zh-Hant": "此檔案沒有標題。",
-    "ja": "このファイルには見出しがありません。",
-    "ko": "이 파일에는 제목이 없습니다.",
-    "fr": "Aucun titre dans ce fichier.",
-    "de": "Keine Überschriften in dieser Datei.",
-    "es": "No hay encabezados en este archivo."
-  },
   "No installer for {os} is listed here. See {agent}'s documentation.": {
     "zh-Hans": "这里没有列出适用于 {os} 的安装程序。请参阅 {agent} 的文档。",
     "zh-Hant": "這裡沒有列出適用於 {os} 的安裝程式。請參閱 {agent} 的說明文件。",
@@ -2699,14 +2690,14 @@
     "de": "Anmeldung unklar",
     "es": "Sesión no vista"
   },
-  "No structure for this kind of file.": {
-    "zh-Hans": "此类文件没有结构。",
-    "zh-Hant": "此類檔案沒有結構。",
-    "ja": "この種類のファイルには構造がありません。",
-    "ko": "이 종류의 파일에는 구조가 없습니다.",
-    "fr": "Pas de structure pour ce type de fichier.",
-    "de": "Keine Struktur für diese Art von Datei.",
-    "es": "No hay estructura para este tipo de archivo."
+  "No navigation for this kind of file.": {
+    "zh-Hans": "此类文件没有导航。",
+    "zh-Hant": "此類檔案沒有導覽。",
+    "ja": "この種類のファイルにはナビゲーションがありません。",
+    "ko": "이 종류의 파일에는 탐색 항목이 없습니다.",
+    "fr": "Pas de navigation pour ce type de fichier.",
+    "de": "Keine Navigation für diese Art von Datei.",
+    "es": "No hay navegación para este tipo de archivo."
   },
   "No, keep planning": {
     "zh-Hans": "不，继续规划",
@@ -3626,15 +3617,6 @@
     "de": "Sans Serif",
     "es": "Sans serif"
   },
-  "Save (⌘S)": {
-    "zh-Hans": "存储 (⌘S)",
-    "zh-Hant": "儲存 (⌘S)",
-    "ja": "保存 (⌘S)",
-    "ko": "저장 (⌘S)",
-    "fr": "Enregistrer (⌘S)",
-    "de": "Sichern (⌘S)",
-    "es": "Guardar (⌘S)"
-  },
   "Save File": {
     "zh-Hans": "存储文件",
     "zh-Hant": "儲存檔案",
@@ -4138,15 +4120,6 @@
     "fr": "Arrêter ce tour (Esc)",
     "de": "Diesen Durchgang stoppen (Esc)",
     "es": "Detener este turno (Esc)"
-  },
-  "Structure": {
-    "zh-Hans": "结构",
-    "zh-Hant": "結構",
-    "ja": "構造",
-    "ko": "구조",
-    "fr": "Structure",
-    "de": "Struktur",
-    "es": "Estructura"
   },
   "Switch branch": {
     "zh-Hans": "切换分支",
@@ -7658,15 +7631,6 @@
     "de": "Endgültig löschen",
     "es": "Eliminar permanentemente"
   },
-  "Rendered (⌘⇧V)": {
-    "zh-Hans": "渲染 (⌘⇧V)",
-    "zh-Hant": "渲染 (⌘⇧V)",
-    "ja": "レンダリング (⌘⇧V)",
-    "ko": "렌더링 (⌘⇧V)",
-    "fr": "Rendu (⌘⇧V)",
-    "de": "Gerendert (⌘⇧V)",
-    "es": "Renderizado (⌘⇧V)"
-  },
   "Open files as": {
     "zh-Hans": "文件打开方式",
     "zh-Hant": "檔案打開方式",
@@ -9610,15 +9574,6 @@
     "fr": "GraphQL",
     "de": "GraphQL",
     "es": "GraphQL"
-  },
-  "Raw (⌘⇧V)": {
-    "zh-Hans": "原始 (⌘⇧V)",
-    "zh-Hant": "原始 (⌘⇧V)",
-    "ja": "ソース (⌘⇧V)",
-    "ko": "원본 (⌘⇧V)",
-    "fr": "Brut (⌘⇧V)",
-    "de": "Roh (⌘⇧V)",
-    "es": "Sin formato (⌘⇧V)"
   },
   "Download failed": {
     "zh-Hans": "下载失败",

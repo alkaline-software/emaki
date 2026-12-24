@@ -56,6 +56,6 @@ pub mod word;
 mod words;
 
 pub use fetch::Fetcher;
-pub use viewer::{press, FindHere, ReplaceHere, Save, ToggleContents, ToggleRaw, Viewer, ViewerEvent, ZoomIn, ZoomOut, ZoomReset};
-pub use host::{install, key_bindings, load, Host, Kept, Settings, Tools, BASIC, BEGAN};
+pub use viewer::{press, ways, ways_w, ActsHere, FindHere, ReplaceHere, Save, ToggleContents, ToggleRaw, Viewer, ViewerEvent, ZoomIn, ZoomOut, ZoomReset};
+pub use host::{install, key_bindings, load, Acts, Host, Kept, Navigation, Rows, Settings, Tools, BASIC, BEGAN};
 pub(crate) use host::{app, env, host, kept, on};

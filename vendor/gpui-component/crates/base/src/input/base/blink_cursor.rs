@@ -1,4 +1,4 @@
-use gpui::{Context, Pixels, Task, px};
+use gpui::{AnyWindowHandle, Context, Pixels, Task, px};
 use instant::Duration;
 
 static INTERVAL: Duration = Duration::from_millis(500);
@@ -18,10 +18,15 @@ pub(super) const CARET: f32 = 1.2;
 /// Every loop will notify the view to update the `visible`, and Input will observe this update to touch repaint.
 ///
 /// The input painter will check if this in visible state, then it will draw the cursor.
+///
+/// A turn of the blink paints the caret again by itself, where the painter has
+/// said which window it is in (`painted_in`): told to the view, it had the
+/// window laid out and painted whole twice a second. (Studio addition.)
 pub(crate) struct BlinkCursor {
     visible: bool,
     paused: bool,
     epoch: usize,
+    window: Option<AnyWindowHandle>,
 
     _task: Task<()>,
 }
@@ -32,6 +37,7 @@ impl BlinkCursor {
             visible: false,
             paused: false,
             epoch: 0,
+            window: None,
             _task: Task::ready(()),
         }
     }
@@ -44,6 +50,12 @@ impl BlinkCursor {
     pub(crate) fn stop(&mut self, cx: &mut Context<Self>) {
         self.epoch = 0;
         cx.notify();
+    }
+
+    /// The caret is painted as what is live in this window
+    /// (`Window::paint_live`).
+    pub(crate) fn painted_in(&mut self, window: AnyWindowHandle) {
+        self.window = Some(window);
     }
 
     fn next_epoch(&mut self) -> usize {
@@ -60,14 +72,47 @@ impl BlinkCursor {
         self.visible = !self.visible;
         cx.notify();
 
-        // Schedule the next blink
+        self.wait(cx);
+    }
+
+    /// Schedule the next blink
+    fn wait(&mut self, cx: &mut Context<Self>) {
         let epoch = self.next_epoch();
         self._task = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(INTERVAL).await;
             if let Some(this) = this.upgrade() {
-                this.update(cx, |this, cx| this.blink(epoch, cx));
+                this.update(cx, |this, cx| this.turn(epoch, cx));
             }
         });
+    }
+
+    /// The blink's next turn, off its clock. Behind another app's window the
+    /// caret is not drawn, and the clock stops until the window is in front
+    /// again. (Studio addition.)
+    fn turn(&mut self, epoch: usize, cx: &mut Context<Self>) {
+        let Some(window) = self.window.filter(|_| !self.paused && epoch == self.epoch) else {
+            return self.blink(epoch, cx);
+        };
+        let this = cx.weak_entity();
+        let front = window.update(cx, |_, window, _| {
+            let front = window.is_window_active();
+            if front {
+                window.request_live_step(move |fits, _, cx| {
+                    if !fits {
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    }
+                });
+            }
+            front
+        });
+        match front {
+            Ok(true) => {
+                self.visible = !self.visible;
+                self.wait(cx);
+            }
+            Ok(false) => self.visible = false,
+            Err(_) => self.blink(epoch, cx),
+        }
     }
 
     pub(crate) fn visible(&self) -> bool {

@@ -60,6 +60,8 @@ pub mod test;
 mod text_system;
 mod util;
 mod view;
+#[cfg(debug_assertions)]
+mod waste;
 mod window;
 
 #[cfg(any(test, feature = "test-support"))]

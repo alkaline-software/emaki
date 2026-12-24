@@ -8,7 +8,7 @@ use wordcraft_doc::{Block, StoryRef};
 use wordcraft_engine::cmd::format;
 
 use super::*;
-use crate::office_ui::{Place, divider, page_box, strip_button, view_row, zoom_parts, zoom_w, Card, Colors, Entry, List, Lit, Row, Swatch, HAIRLINE, PAGE_W, STEP};
+use crate::office_ui::{Place, divider, page_box, strip_button, view_row, zoom_parts, zoom_w, Card, Colors, Entry, List, Lit, Row, Swatch, PAGE_W, hairline_w, step, words_size};
 use crate::widgets::swallow_click;
 
 const SIZES: [f64; 18] = [8., 9., 10., 10.5, 11., 12., 14., 16., 18., 20., 22., 24., 26., 28., 36., 48., 60., 72.];
@@ -205,7 +205,7 @@ impl WordPane {
         let all = layout.pages.len();
         let here = self.page_here.get().clamp(1, all.max(1));
         let inside = match &self.page_field {
-            Some(field) => gpui_component::input::Input::new(field).appearance(false).bordered(false).px(px(0.)).with_size(gpui_component::Size::Size(px(12. / 0.875))).into_any_element(),
+            Some(field) => gpui_component::input::Input::new(field).appearance(false).bordered(false).px(px(0.)).with_size(gpui_component::Size::Size(px(words_size() / 0.875))).into_any_element(),
             None => div().child(here.to_string()).into_any_element(),
         };
         let page = page_box("word-page", inside, all, true, crate::shortcuts::keyed(t("Go to Page"), "pdf-go").into(), &theme)
@@ -222,16 +222,16 @@ impl WordPane {
         let mut parts = Vec::new();
         self.counted.set(place == Place::Counted);
         if place == Place::Counted {
-            parts.push(div().flex_shrink_0().pr(px(10.)).text_size(px(12.)).text_color(theme.muted_foreground).child(self.words_said()).into_any_element());
+            parts.push(div().flex_shrink_0().pr(px(10.)).text_size(px(words_size())).text_color(theme.muted_foreground).child(self.words_said()).into_any_element());
         }
-        parts.extend([
+        parts.extend((!crate::host::acts_apart()).then(|| {
             strip_button("word-find-tool", "icons/search.svg", t("Find (⌘F)"), if self.find.open { Lit::On } else { Lit::Off }, true, &theme)
                 .on_click(cx.listener(|this, _, window, cx| {
                     swallow_click(window, cx);
                     if this.find.open { this.find_close(window, cx) } else { this.find_open(false, window, cx) }
                 }))
-                .into_any_element(),
-        ]);
+                .into_any_element()
+        }));
         if place != Place::Left {
             parts.extend([page.ml(px(4.)).into_any_element(), divider(&theme).into_any_element()]);
         }
@@ -282,7 +282,7 @@ impl WordPane {
     /// How wide the strip's right end stands, with so much said of the place.
     pub fn view_wide(&self, place: Place, share: f32, cx: &App) -> f32 {
         let said = if place == Place::Counted { self.words_said().chars().count() as f32 * 6.6 + 10. } else { 0. };
-        said + STEP + if place == Place::Left { 0. } else { 4. + PAGE_W + HAIRLINE } + zoom_w(share, cx)
+        said + if crate::host::acts_apart() { 0. } else { step() } + if place == Place::Left { 0. } else { 4. + PAGE_W + hairline_w() } + zoom_w(share, cx)
     }
 
     fn ask_page(&mut self, here: usize, window: &mut Window, cx: &mut Context<Self>) {

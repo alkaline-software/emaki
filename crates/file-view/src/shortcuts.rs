@@ -368,9 +368,15 @@ pub fn signs(id: &str) -> String {
 }
 
 /// A control's words with the keys that do the same after them, for its
-/// tooltip: "Navigation (⌘⇧O)".
+/// tooltip: "Navigation (⌘⇧O)". Words that name the keys the command began
+/// with ("New session here (⌘T in its project)") name those it has now, where
+/// they are in the words.
 pub fn keyed(words: &str, id: &str) -> String {
-    format!("{words} ({})", signs(id))
+    let began = command(id).map(|c| caps(c.keys).concat()).filter(|began| !began.is_empty() && words.contains(began.as_str()));
+    match began {
+        Some(began) => words.replacen(&began, &signs(id), 1),
+        None => format!("{words} ({})", signs(id)),
+    }
 }
 
 /// What a shortcut needs that a key pressed without it lacks: ⌘ or ⌃ on
@@ -402,6 +408,16 @@ pub fn recorded(k: &Keystroke) -> Option<Result<String, &'static str>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A tooltip names a command's keys once, whether its words have them
+    /// or not.
+    #[test]
+    fn a_tooltip_names_its_keys_once() {
+        let keys = signs("raw");
+        assert_eq!(keyed("Raw", "raw"), format!("Raw ({keys})"));
+        assert_eq!(keyed(&format!("Raw ({keys})"), "raw"), format!("Raw ({keys})"));
+        assert_eq!(keyed(&format!("Raw ({keys} in a file)"), "raw"), format!("Raw ({keys} in a file)"));
+    }
 
     #[test]
     fn keys_read_as_their_signs() {

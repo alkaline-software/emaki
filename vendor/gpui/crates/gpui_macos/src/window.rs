@@ -77,7 +77,7 @@ use std::{
         Arc, Once, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 const WINDOW_STATE_IVAR: &str = "windowState";
@@ -654,6 +654,45 @@ unsafe fn apply_simple_fullscreen_plan(
     }
 }
 
+/// Whether the window hears the display's refreshes. Upstream it does for as
+/// long as it is in sight, and the main thread woke at every one, 60 or 120
+/// times a second, with nothing changed. Here it hears them while frames are
+/// asked for one after another, a scroll or a motion, and rests otherwise: a
+/// frame asked for by itself (a key, a caret's blink, a slow clock's step) is
+/// drawn at the main queue's next turn. (Studio addition.)
+struct FrameDemand {
+    /// When a frame was last asked for, and last soon after another.
+    last: Cell<Instant>,
+    quick: Cell<Instant>,
+    resting: Cell<bool>,
+}
+
+/// Frames asked for closer together than this are paced by the display.
+const FRAMES_QUICK: Duration = Duration::from_millis(30);
+
+/// How long none are before the display is no longer heard.
+const FRAMES_REST: Duration = Duration::from_millis(300);
+
+impl FrameDemand {
+    fn new() -> Self {
+        Self {
+            last: Cell::new(Instant::now()),
+            quick: Cell::new(Instant::now()),
+            resting: Cell::new(false),
+        }
+    }
+
+    /// A frame is asked for; whether another was a moment ago.
+    fn ask(&self) -> bool {
+        let now = Instant::now();
+        let quick = now.duration_since(self.last.replace(now)) < FRAMES_QUICK;
+        if quick {
+            self.quick.set(now);
+        }
+        quick
+    }
+}
+
 struct MacWindowState {
     handle: AnyWindowHandle,
     foreground_executor: ForegroundExecutor,
@@ -665,6 +704,7 @@ struct MacWindowState {
     cursor_style: CursorStyle,
     cursor_visible: Arc<AtomicBool>,
     frame_source: Option<WindowFrameSource>,
+    frame_demand: Rc<FrameDemand>,
     renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
@@ -851,6 +891,19 @@ impl MacWindowState {
             .get_or_insert_with(|| WindowFrameSource::new(data, step))
             .start(display_id)
             .log_err();
+        self.frame_demand.quick.set(Instant::now());
+        self.frame_demand.resting.set(false);
+    }
+
+    /// A frame for a window at rest: this one at once, and where they come
+    /// one after another, the display's refreshes from here. (Studio addition.)
+    fn frame_at_rest(&mut self, quick: bool) {
+        if quick {
+            self.start_display_link();
+        }
+        if let Some(frame_source) = self.frame_source.as_ref() {
+            frame_source.request();
+        }
     }
 
     fn stop_display_link(&mut self) {
@@ -1098,6 +1151,7 @@ impl MacWindow {
                 cursor_style: CursorStyle::Arrow,
                 cursor_visible,
                 frame_source: None,
+                frame_demand: Rc::new(FrameDemand::new()),
                 renderer: renderer::new_renderer(
                     renderer_context,
                     native_window as *mut _,
@@ -2009,6 +2063,39 @@ impl PlatformWindow for MacWindow {
                 .styleMask()
                 .contains(NSWindowStyleMask::NSFullScreenWindowMask)
         }
+    }
+
+    /// A frame is wanted: the display is heard again, if it was not.
+    /// (Studio addition.)
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        let window = Arc::downgrade(&self.0);
+        let (demand, executor) = {
+            let lock = self.0.lock();
+            (lock.frame_demand.clone(), lock.foreground_executor.clone())
+        };
+        Some(Rc::new(move || {
+            let quick = demand.ask();
+            if !demand.resting.get() {
+                return;
+            }
+            let Some(state) = window.upgrade() else { return };
+            if let Some(mut lock) = state.try_lock() {
+                lock.frame_at_rest(quick);
+                return;
+            }
+            // Asked for from inside one of the window's own calls.
+            let window = window.clone();
+            executor
+                .spawn(async move {
+                    if let Some(state) = window.upgrade() {
+                        let mut lock = state.lock();
+                        if lock.frame_demand.resting.get() {
+                            lock.frame_at_rest(quick);
+                        }
+                    }
+                })
+                .detach();
+        }))
     }
 
     fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
@@ -3054,6 +3141,8 @@ extern "C" fn window_did_change_occlusion_state(this: &Object, _: Sel, _: id) {
             lock.start_display_link();
         } else {
             lock.stop_display_link();
+            // Out of sight it is asked for no frame at all.
+            lock.frame_demand.resting.set(false);
         }
     }
     drop(lock);
@@ -3369,7 +3458,15 @@ extern "C" fn step(view: *mut c_void) {
     if let Some(mut callback) = lock.request_frame_callback.take() {
         drop(lock);
         callback(Default::default());
-        window_state.lock().request_frame_callback = Some(callback);
+        let mut lock = window_state.lock();
+        lock.request_frame_callback = Some(callback);
+        // (Studio addition.)
+        if !lock.frame_demand.resting.get()
+            && lock.frame_demand.quick.get().elapsed() > FRAMES_REST
+        {
+            lock.stop_display_link();
+            lock.frame_demand.resting.set(true);
+        }
     }
 }
 

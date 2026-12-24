@@ -58,7 +58,8 @@ crates/emaki-app/         the window
   src/workbench/tray.rs      around the composer: the tray over it, a held message and the decisions, and the toggles under it, the pages, what runs in the background, the note
   src/transcript.rs          drawing rounds, tool cards, thoughts, subagents
   src/panels.rs              the files panel at a conversation's left, the folder's files as a tree, and the outline in its drawer at the conversation's left, an entry a round; the conversation's margins and their seams
-  src/panels/file.rs         the file's pane, the host of file-view's viewer: what shows, its head, the question before changes are lost, pictures, video and sound
+  src/panels/file.rs         the file's pane, the host of file-view's viewer: what shows, the question before changes are lost, pictures, video and sound
+  src/panels/file/head.rs    the head over it: the name, what is done to the file whole, and what gives way in a narrow pane
   src/browser.rs             the opening panel's host: the computers, the projects, what is remembered
   src/agents_page.rs         the agents page: a card an agent, and inside one its set-up steps and sessions
   src/lane.rs                a row of cards that goes sideways, three in sight, its ends fading: the agents page's two

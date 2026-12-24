@@ -975,6 +975,21 @@ pub(crate) struct DeferredDraw {
     paint_range: Range<PaintIndex>,
 }
 
+/// What a live step paints again (`Window::request_live_step`): where in the
+/// frame it is painted, and what it was painted under. (Studio addition.)
+#[derive(Clone)]
+pub(crate) struct LivePaint {
+    operations: Range<usize>,
+    paint: Rc<dyn Fn(&mut Window, &mut App)>,
+    view: EntityId,
+    content_mask: ContentMask<Pixels>,
+    opacity: f32,
+    text_style_stack: Vec<TextStyleRefinement>,
+    rem_size: Pixels,
+}
+
+type LiveStepped = Box<dyn FnOnce(bool, &mut Window, &mut App)>;
+
 pub(crate) struct Frame {
     pub(crate) focus: Option<FocusId>,
     pub(crate) window_active: bool,
@@ -989,6 +1004,7 @@ pub(crate) struct Frame {
     pub(crate) input_handlers: Vec<Option<PlatformInputHandler>>,
     pub(crate) tooltip_requests: Vec<Option<TooltipRequest>>,
     pub(crate) cursor_styles: Vec<CursorStyleRequest>,
+    pub(crate) live: Vec<LivePaint>,
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) debug_bounds: FxHashMap<String, Bounds<Pixels>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -1018,6 +1034,7 @@ pub(crate) struct PaintIndex {
     mouse_listeners_index: usize,
     input_handlers_index: usize,
     cursor_styles_index: usize,
+    live_index: usize,
     accessed_element_states_index: usize,
     tab_handle_index: usize,
     line_layout_index: LineLayoutIndex,
@@ -1044,6 +1061,7 @@ impl Frame {
             deferred_draws: Vec::new(),
             input_handlers: Vec::new(),
             tooltip_requests: Vec::new(),
+            live: Vec::new(),
             cursor_styles: Vec::new(),
 
             #[cfg(any(test, feature = "test-support"))]
@@ -1069,6 +1087,7 @@ impl Frame {
         self.input_handlers.clear();
         self.tooltip_requests.clear();
         self.cursor_styles.clear();
+        self.live.clear();
         self.hitboxes.clear();
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
@@ -1193,6 +1212,14 @@ pub struct Window {
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
+    live_steps: Rc<RefCell<Vec<LiveStepped>>>,
+    /// How many pictures were let go of (`drop_image`): what was painted
+    /// before is not painted again with a picture that may be gone. (Studio
+    /// addition.)
+    pub(crate) pictures_dropped: usize,
+    in_live: bool,
+    #[cfg(debug_assertions)]
+    pub(crate) waste: crate::waste::Waste,
     pub(crate) dirty_views: FxHashSet<EntityId>,
     focus_listeners: SubscriberSet<(), AnyWindowFocusListener>,
     pub(crate) focus_lost_listeners: SubscriberSet<(), AnyObserver>,
@@ -1590,6 +1617,7 @@ impl Window {
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
         let needs_present = Rc::new(Cell::new(false));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
+        let live_steps: Rc<RefCell<Vec<LiveStepped>>> = Default::default();
         let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
         let last_frame_time = Rc::new(Cell::new(None));
 
@@ -1703,6 +1731,7 @@ impl Window {
             let active = active.clone();
             let needs_present = needs_present.clone();
             let next_frame_callbacks = next_frame_callbacks.clone();
+            let live_steps = live_steps.clone();
             let input_rate_tracker = input_rate_tracker.clone();
             let mut deferred_force_render = false;
             move |request_frame_options| {
@@ -1807,10 +1836,31 @@ impl Window {
                                 let arena_clear_needed = window.draw(cx);
                                 window.present();
                                 arena_clear_needed.clear(cx);
+                                // Everything live is as it is now.
+                                for stepped in window.live_steps.take() {
+                                    stepped(true, window, cx);
+                                }
                             })
                             .log_err();
                     })
+                } else if !live_steps.borrow().is_empty() {
+                    handle
+                        .update(&mut cx, |_, window, cx| {
+                            let steps = window.live_steps.take();
+                            let fits = window.step_live(cx);
+                            if fits {
+                                window.present();
+                            }
+                            for stepped in steps {
+                                stepped(fits, window, cx);
+                            }
+                        })
+                        .log_err();
                 } else if needs_present {
+                    // Presented again for quick input, which has to go on for
+                    // a second after it: a platform that rests is told.
+                    // (Studio addition.)
+                    invalidator.wake_platform();
                     handle
                         .update(&mut cx, |_, window, _| window.present())
                         .log_err();
@@ -1820,6 +1870,7 @@ impl Window {
                     .update(&mut cx, |_, window, _| {
                         if window.invalidator.is_dirty()
                             || !window.next_frame_callbacks.borrow().is_empty()
+                            || !window.live_steps.borrow().is_empty()
                         {
                             window.platform_window.schedule_frame();
                         }
@@ -1831,7 +1882,10 @@ impl Window {
                 // after this frame (the window was re-invalidated mid-draw, or
                 // animations scheduled next-frame callbacks), re-arm the frame
                 // source explicitly.
-                if invalidator.is_dirty() || !next_frame_callbacks.borrow().is_empty() {
+                if invalidator.is_dirty()
+                    || !next_frame_callbacks.borrow().is_empty()
+                    || !live_steps.borrow().is_empty()
+                {
                     invalidator.wake_platform();
                 }
             }
@@ -2046,6 +2100,11 @@ impl Window {
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame_callbacks,
+            live_steps,
+            pictures_dropped: 0,
+            in_live: false,
+            #[cfg(debug_assertions)]
+            waste: Default::default(),
             next_hitbox_id: HitboxId(0),
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
@@ -3263,6 +3322,8 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        #[cfg(debug_assertions)]
+        self.waste.drawn();
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
         #[cfg(feature = "profiler")]
@@ -3878,6 +3939,7 @@ impl Window {
             mouse_listeners_index: self.next_frame.mouse_listeners.len(),
             input_handlers_index: self.next_frame.input_handlers.len(),
             cursor_styles_index: self.next_frame.cursor_styles.len(),
+            live_index: self.next_frame.live.len(),
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
             tab_handle_index: self.next_frame.tab_stops.paint_index(),
             line_layout_index: self.text_system.layout_index(),
@@ -3924,10 +3986,131 @@ impl Window {
 
         self.text_system
             .reuse_layouts(range.start.line_layout_index..range.end.line_layout_index);
+        // What is live in it is painted where it now stands in the frame.
+        // (Studio addition.)
+        let (was, now) = (range.start.scene_index, self.next_frame.scene.len());
+        self.next_frame.live.extend(
+            self.rendered_frame.live[range.start.live_index..range.end.live_index]
+                .iter()
+                .map(|live| LivePaint {
+                    operations: live.operations.start - was + now
+                        ..live.operations.end - was + now,
+                    ..live.clone()
+                }),
+        );
         self.next_frame.scene.replay(
             range.start.scene_index..range.end.scene_index,
             &self.rendered_frame.scene,
         );
+    }
+
+    /// Paint something, and have it painted again by itself at each live
+    /// step (`request_live_step`), where it stands and under what it is under
+    /// now: a mark's paint that needs no layout. What `paint` paints is alike
+    /// each time (`live`). (Studio addition.)
+    pub fn paint_live(&mut self, cx: &mut App, paint: impl Fn(&mut Window, &mut App) + 'static) {
+        let paint = Rc::new(paint);
+        let first = paint.clone();
+        self.paint_live_with(
+            cx,
+            |window, cx| first(window, cx),
+            move |window, cx| paint(window, cx),
+        );
+    }
+
+    pub(crate) fn paint_live_with(
+        &mut self,
+        cx: &mut App,
+        now: impl FnOnce(&mut Window, &mut App),
+        again: impl Fn(&mut Window, &mut App) + 'static,
+    ) {
+        self.invalidator.debug_assert_paint();
+        // One in another is painted again with it.
+        if mem::replace(&mut self.in_live, true) {
+            return now(self, cx);
+        }
+        let start = self.next_frame.scene.len();
+        now(self, cx);
+        self.in_live = false;
+        let live = LivePaint {
+            operations: start..self.next_frame.scene.len(),
+            paint: Rc::new(again),
+            view: self.current_view(),
+            content_mask: self.content_mask(),
+            opacity: self.element_opacity,
+            text_style_stack: self.text_style_stack.clone(),
+            rem_size: self.rem_size(),
+        };
+        self.next_frame.live.push(live);
+    }
+
+    pub(crate) fn with_prepaint_phase<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        self.invalidator.set_phase(DrawPhase::Prepaint);
+        let result = f(self);
+        self.invalidator.set_phase(DrawPhase::Paint);
+        result
+    }
+
+    /// Ask that at the display's next refresh what is live in the window
+    /// (`live`, `paint_live`) is painted a step on, the rest of the frame
+    /// staying as it is: nothing is laid out, and no view is told. `done`
+    /// hears whether it was: true too when the window was drawn whole in the
+    /// meantime, and false when what is live is no longer alike and the
+    /// window has to be drawn for it. A window out of sight is asked nothing
+    /// until it is seen. (Studio addition.)
+    pub fn request_live_step(&self, done: impl FnOnce(bool, &mut Window, &mut App) + 'static) {
+        self.live_steps.borrow_mut().push(Box::new(done));
+        self.platform_window.schedule_frame();
+        self.invalidator.wake_platform();
+    }
+
+    fn step_live(&mut self, cx: &mut App) -> bool {
+        let lives = mem::take(&mut self.rendered_frame.live);
+        let arena_scope = ElementArenaScope::enter(&cx.element_arena);
+        let layouts = self.text_system.layout_index();
+        let opacity = self.element_opacity;
+        let mut fits = true;
+        for live in &lives {
+            // Nothing of it was in sight, and nothing is until the window
+            // is drawn again.
+            if live.operations.is_empty() {
+                continue;
+            }
+            self.invalidator.set_phase(DrawPhase::Paint);
+            self.element_opacity = live.opacity;
+            self.text_style_stack.clone_from(&live.text_style_stack);
+            self.in_live = true;
+            self.with_rendered_view(live.view, |window| {
+                window.with_content_mask(Some(live.content_mask), |window| {
+                    window.with_rem_size(Some(live.rem_size), |window| (live.paint)(window, cx))
+                })
+            });
+            self.in_live = false;
+            let painted = mem::take(&mut self.next_frame.scene.paint_operations);
+            // Whatever state was looked at is the frame's still.
+            self.rendered_frame
+                .element_states
+                .extend(self.next_frame.element_states.drain());
+            self.next_frame.clear();
+            if !self
+                .rendered_frame
+                .scene
+                .patch(live.operations.clone(), painted)
+            {
+                fits = false;
+                break;
+            }
+        }
+        self.element_opacity = opacity;
+        self.text_style_stack.clear();
+        self.text_system.truncate_layouts(layouts);
+        if let Some(engine) = self.layout_engine.as_mut() {
+            engine.clear();
+        }
+        self.invalidator.set_phase(DrawPhase::None);
+        self.rendered_frame.live = lives;
+        arena_scope.exit(&cx.element_arena).clear(cx);
+        fits
     }
 
     /// Push a text style onto the stack, and call a function with that style active.
@@ -5001,6 +5184,7 @@ impl Window {
 
     /// Removes an image from the sprite atlas.
     pub fn drop_image(&mut self, data: Arc<RenderImage>) -> Result<()> {
+        self.pictures_dropped += 1;
         for frame_index in 0..data.frame_count() {
             let params = RenderImageParams {
                 image_id: data.id,
@@ -5425,6 +5609,8 @@ impl Window {
     /// Dispatch a mouse, keyboard, or touch event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
+        #[cfg(debug_assertions)]
+        self.waste.touched();
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let update_count_before = self.invalidator.update_count();

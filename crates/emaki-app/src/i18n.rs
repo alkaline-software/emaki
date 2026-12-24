@@ -305,6 +305,7 @@ mod tests {
             include_str!("browser.rs"),
             include_str!("panels.rs"),
             include_str!("panels/file.rs"),
+            include_str!("panels/file/head.rs"),
             include_str!("transcript.rs"),
             include_str!("agents_page.rs"),
             include_str!("harness_page.rs"),

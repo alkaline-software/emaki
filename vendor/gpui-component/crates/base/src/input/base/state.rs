@@ -2903,11 +2903,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.clamp_offset_to_visible_forward(offset)
     }
 
-    /// Returns the true to let InputElement to render cursor, when Input is focused and current BlinkCursor is visible.
+    /// Returns the true to let InputElement to render cursor, when Input is focused.
+    /// Whether it is lit at this moment is asked as it is painted. (Studio addition.)
     pub(crate) fn show_cursor(&self, window: &Window, cx: &App) -> bool {
         (self.focus_handle.is_focused(window) || M::is_context_menu_open(self, cx))
             && !self.disabled
-            && self.blink_cursor.read(cx).visible()
             && window.is_window_active()
     }
 

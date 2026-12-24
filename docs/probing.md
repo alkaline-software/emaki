@@ -108,7 +108,7 @@ EMAKI_SHOT=/tmp/shot.png EMAKI_OPEN=<id> ./target/debug/Emaki  # write a picture
 
 `EMAKI_GO` step `file:caret:<byte>` puts the caret in the file's editor there and `file:dump` prints its text and selection, so a key pressed in it (`press:`) can be read back. `press:cmd-k+cmd-u` presses keys one after another in one step, as a chord's are: steps are five seconds apart and gpui waits about a second for a chord's next key.
 
-The file's pane: `file:<path under the folder>` shows one, `file:off` puts it away, `file:big` enlarges it, `file:save` saves, `file:ask:save|discard|cancel` answers the question, `file` prints what shows and where, and `filehead:<n>` goes to a heading. `fv:<what>=<with>` is a step of the viewer's own (`crates/file-view/src/viewer/probe.rs`): `fv:type=<words>`, `fv:key=<keys>`, `fv:find`, `fv:raw`, `fv:right=<x>,<y>`.
+The file's pane: `file:<path under the folder>` shows one, `file:off` puts it away, `file:big` enlarges it, `file:save` saves, `file:ask:save|discard|cancel` answers the question, `file` prints what shows and where, and `filenav` opens and folds the navigation at the files panel's foot. `fv:<what>=<with>` is a step of the viewer's own (`crates/file-view/src/viewer/probe.rs`): `fv:type=<words>`, `fv:key=<keys>`, `fv:find`, `fv:raw`, `fv:right=<x>,<y>`.
 
 `EMAKI_GO` steps `treeall` (⌘A in the files tree) and `treeband:<y>:<y2>` (a rectangle dragged down it, in points from the tree's top); `file:menu` with the editor showing is a right click on its first line's word.
 
@@ -121,6 +121,12 @@ The file's pane: `file:<path under the folder>` shows one, `file:off` puts it aw
 Debug prints: `ZED_MEASUREMENTS=1` (gpui's own: each frame's duration, which counts the wait for the display, so a process's CPU time over a stretch, `ps -o cputime`, is the measure of what a state costs), `EMAKI_TIMING=1` (load and hand-over per open), `EMAKI_A11Y=1` (gpui's view of the accessibility tree at every draw), `EMAKI_SCROLL_DEBUG=1` (every wheel event with its phase and owner), `EMAKI_GLIDE_DEBUG=1` (the outline's move and the move to the new messages, tick by tick), `EMAKI_OUTLINE_DEBUG=1`, `EMAKI_PTY_LOG=<file>` (the hidden terminal's raw output).
 
 A variable that steers one launch (`EMAKI_PAGE`, `EMAKI_GO`, `EMAKI_SHOT` and the rest above) is not handed to the agent's child (`driver::child_env`). Set on a relaunch, one used to reach the session's shell and every relaunch from there, so the window opened on the same page from then on.
+
+## What a press leaves undrawn
+
+A step told to the window has it drawn, which hides a change that asked for no draw. In a copy steered live (`EMAKI_LIVE`), a step that begins with `real:` is done as the person's hand does it and tells the window nothing (`Workbench::probe_real`): `real:move:<x>:<y>`, `real:click:`, `real:double:`, `real:right:`, `real:drag:<x>:<y>:<x2>:<y2>`, `real:key:<keystroke>`, `real:shot:<path>` (a picture as the window stands), `real:fresh` (the window drawn anew), and `real:in:settings` or `real:in:main` for whose window the rest are.
+
+The check: do one thing, wait until what moves is over (half a second, a second where a tooltip comes), `real:shot`, `real:fresh`, `real:shot`. The two pictures are the same, or something changed and did not say so. A caret, a tooltip and a scrollbar on their way out differ too: do the step again with a longer wait before believing it. It is run over every control of what was changed, hovered and pressed, and its menu opened and shut with Escape and with a click beside it.
 
 ## The core from a terminal
 

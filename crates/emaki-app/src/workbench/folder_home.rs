@@ -72,19 +72,24 @@ impl Workbench {
         self.side_sess_drawn.borrow_mut().clear();
         let (gone, kept): (Vec<SessionRef>, Vec<SessionRef>) = self.refs.iter().filter(|r| !self.is_draft(&r.session_id)).cloned().partition(|r| r.archived);
         let mut list = v_flex().w_full().max_w(CONTENT_W);
-        for r in &kept {
-            list = list.child(self.folder_home_row(r, cx));
+        self.side_sess_drawn.borrow_mut().extend(kept.iter().map(key_of));
+        let naming = |of: &[SessionRef]| of.iter().position(|r| self.rename_at == RenameAt::Side && self.renaming.as_deref() == Some(key_of(r).as_str()));
+        if !kept.is_empty() {
+            list = list.child(self.rows_placed("home", ROW_H, 0., kept.len(), naming(&kept), cx, |this, ix, cx| this.folder_home_row(&kept[ix], cx)));
         }
         if !kept.is_empty() && !(gone.is_empty() && self.trashed.is_empty()) {
             list = list.child(div().h(px(1.)).flex_shrink_0().mx(px(ROW_IN)).my(px(6.)).bg(theme.border));
         }
         if !gone.is_empty() {
             list = list.child(self.folder_home_fold(ARCHIVED, "icons/archive.svg", t("Archived"), gone.len(), cx));
-            list = list.children(self.folder_home_held(ARCHIVED, gone.len(), cx, |this, cx| gone.iter().map(|r| this.folder_home_row(r, cx)).collect()));
+            list = list.children(self.folder_home_held(ARCHIVED, gone.len(), cx, |this, cx| {
+                this.side_sess_drawn.borrow_mut().extend(gone.iter().map(key_of));
+                this.rows_placed("home-archived", ROW_H, 0., gone.len(), naming(&gone), cx, |this, ix, cx| this.folder_home_row(&gone[ix], cx))
+            }));
         }
         if !self.trashed.is_empty() {
             list = list.child(self.folder_home_fold(TRASH, "icons/trash.svg", t("Trash"), self.trashed.len(), cx));
-            list = list.children(self.folder_home_held(TRASH, self.trashed.len(), cx, |this, cx| this.trashed.iter().map(|r| this.folder_home_trashed(r, cx)).collect()));
+            list = list.children(self.folder_home_held(TRASH, self.trashed.len(), cx, |this, cx| this.rows_placed("home-trash", ROW_H, 0., this.trashed.len(), None, cx, |this, ix, cx| this.folder_home_trashed(&this.trashed[ix], cx))));
         }
         let scroll = &self.sessions_scroll;
         v_flex()
@@ -185,7 +190,6 @@ impl Workbench {
     fn folder_home_row(&self, r: &SessionRef, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let key = key_of(r);
-        self.side_sess_drawn.borrow_mut().push(key.clone());
         let many = !self.side_sessions.is_empty();
         let chosen = self.side_sessions.contains(&key);
         let dot = self.dot_of(r).map(|c| (c, self.column_color(c, cx)));
@@ -302,12 +306,12 @@ impl Workbench {
 
     /// What a line holds, opening and shutting under it, its foot kept in
     /// view as it opens.
-    fn folder_home_held(&self, section: usize, n: usize, cx: &mut Context<Self>, rows: impl FnOnce(&Self, &mut Context<Self>) -> Vec<AnyElement>) -> Option<AnyElement> {
+    fn folder_home_held(&self, section: usize, n: usize, cx: &mut Context<Self>, rows: impl FnOnce(&Self, &mut Context<Self>) -> AnyElement) -> Option<AnyElement> {
         let (open, moving) = self.page_section(section, cx);
         if !open && moving.is_none() {
             return None;
         }
-        let body = v_flex().w_full().flex_shrink_0().overflow_hidden().children(rows(self, cx));
+        let body = v_flex().w_full().flex_shrink_0().overflow_hidden().child(rows(self, cx));
         Some(match moving {
             Some((coming, _)) => {
                 let t = Self::amount_of(coming, self.progress(&format!("page-section-{section}")));

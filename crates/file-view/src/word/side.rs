@@ -257,7 +257,7 @@ impl WordPane {
     fn draw_thumbs(&mut self, layout: &Arc<DocLayout>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let sizes: Vec<(f32, f32)> = layout.pages.iter().map(|p| (p.w, p.h)).collect();
         let tops = self.side.panel.tops(sizes.iter().copied());
-        let seen = self.side.panel.seen(&tops, self.sheet.1);
+        let seen = self.side.panel.seen(&tops, self.side.panel.tall(self.sheet.1));
         let rev = self.session.rev();
         let scale = window.scale_factor();
         let wide = |this: &Self, page: usize| (this.side.panel.thumb(sizes[page]).0 * scale).round().max(1.) as u32;
@@ -314,13 +314,27 @@ impl WordPane {
         if self.side.panel.takes() <= 0. {
             return None;
         }
+        self.draw_lists(layout, zoom, window, cx)
+    }
+
+    /// The same in a place of the product's own (`Viewer::navigation`).
+    pub(crate) fn navigation(&mut self, room: Option<(f32, f32)>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.side.panel.stand(room);
+        room?;
+        let layout = self.session.layout();
+        let zoom = self.zoom(&layout);
+        self.draw_lists(&layout, zoom, window, cx)
+    }
+
+    fn draw_lists(&mut self, layout: &Arc<DocLayout>, zoom: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Until the headings are read the panel kept on them stays on them.
         let has = self.side.panel.has_heads() || self.side.of.is_none() && self.side.panel.what() == Beside::Contents;
         let what = self.side.panel.shows(has, true);
         let mut list = |this: &mut Self, what| {
             if what == Beside::Contents {
                 let here = this.head_here(layout, zoom);
-                this.side.panel.draw_heads(here, this.sheet.1, cx)
+                let tall = this.side.panel.tall(this.sheet.1);
+                this.side.panel.draw_heads(here, tall, cx)
             } else {
                 this.draw_thumbs(layout, window, cx)
             }

@@ -264,6 +264,60 @@ impl Pane {
         });
     }
 
+    /// Whether there are words here to look through.
+    pub(crate) fn finds(&self) -> bool {
+        !matches!(self.tool_set(), ToolSet::None) || self.find_here()
+    }
+
+    /// Whether the find is out.
+    pub(crate) fn finding(&self, cx: &App) -> bool {
+        if let Some(grid) = self.grid() {
+            return grid.read(cx).finding();
+        }
+        if let Some(word) = self.word_here() {
+            return word.read(cx).finding();
+        }
+        if let Some(deck) = self.deck() {
+            return deck.read(cx).finding();
+        }
+        if self.canvas().is_some() {
+            return self.doc_canvas.as_ref().is_some_and(|c| c.find.read(cx).is_open());
+        }
+        if let Some(reader) = &self.reader {
+            return reader.read(cx).now().find;
+        }
+        if let Some(ed) = self.editor.as_ref().filter(|_| self.writes_here()) {
+            return ed.state.read(cx).search_session().open;
+        }
+        self.text_find_open
+    }
+
+    /// The find put away: whether it was out.
+    pub(crate) fn find_shut(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.finding(cx) {
+            return false;
+        }
+        if let Some(grid) = self.grid().cloned() {
+            grid.update(cx, |s, cx| s.find_close(window, cx));
+        } else if let Some(word) = self.word_here() {
+            word.update(cx, |w, cx| w.find_close(window, cx));
+        } else if let Some(deck) = self.deck().cloned() {
+            deck.update(cx, |d, cx| d.find_close(window, cx));
+        } else if let Some(find) = self.canvas().and(self.doc_canvas.as_ref()).map(|c| c.find.clone()) {
+            find.update(cx, |f, cx| f.hide(window, cx));
+        } else if let Some(reader) = self.reader.clone() {
+            reader.update(cx, |r, cx| r.find_close(window, cx));
+        } else if let Some(state) = self.editor.as_ref().filter(|_| self.writes_here()).map(|ed| ed.state.clone()) {
+            state.update(cx, |s, cx| {
+                s.close_search(cx);
+                s.focus(window, cx);
+            });
+        } else {
+            self.text_find_close(window, cx);
+        }
+        true
+    }
+
     /// Whether what shows is the code editor.
     pub(crate) fn writes_here(&self) -> bool {
         self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Code(..)) || (self.raw && shows_two_ways(v)))

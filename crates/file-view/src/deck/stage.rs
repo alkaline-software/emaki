@@ -30,7 +30,7 @@ enum Mark {
     Fill { points: Vec<At2>, ink: u32 },
     /// A handle: round, white, with an edge; the last is its ground.
     Dot { at: At2, r: f32, ink: u32, ground: u32 },
-    Caret { top: At2, bottom: At2 },
+    Caret { top: At2, bottom: At2, blink: crate::ambient::Blink },
     /// Under what the check marks.
     Wave { from: At2, to: At2, ink: Hsla },
 }
@@ -46,7 +46,7 @@ fn path(points: &[Point<Pixels>], mut b: PathBuilder, closed: bool) -> Option<gp
 }
 
 impl Mark {
-    fn paint(&self, to: &dyn Fn(At2) -> Point<Pixels>, window: &mut Window) {
+    fn paint(&self, to: &dyn Fn(At2) -> Point<Pixels>, window: &mut Window, cx: &mut App) {
         match self {
             Mark::Line { points, closed, dashed, wide, ink } => {
                 let points: Vec<_> = points.iter().map(|p| to(*p)).collect();
@@ -70,12 +70,13 @@ impl Mark {
                 window.paint_quad(quad(b, px(*r), rgb(*ground), px(1.25), rgb(*ink), BorderStyle::Solid));
             }
             Mark::Wave { from, to: end, ink } => crate::proof::wave(to(*from), to(*end), *ink, window),
-            Mark::Caret { top, bottom } => {
+            Mark::Caret { top, bottom, blink } => {
                 let (a, b) = (to(*top), to(*bottom));
                 if (a.x - b.x).abs() < px(0.5) {
-                    window.paint_quad(fill(Bounds::new(point(a.x - px(0.5), a.y), size(px(1.), b.y - a.y)), black()));
+                    let spot = Bounds::new(point(a.x - px(0.5), a.y), size(px(1.), b.y - a.y));
+                    blink.paint(black(), window, cx, move |ink, window| window.paint_quad(fill(spot, ink)));
                 } else if let Some(p) = path(&[a, b], PathBuilder::stroke(px(1.)), false) {
-                    window.paint_path(p, black());
+                    blink.paint(black(), window, cx, move |ink, window| window.paint_path(p.clone(), ink));
                 }
             }
         }
@@ -553,7 +554,7 @@ impl DeckPane {
     }
 
     /// What is drawn over the slide now.
-    fn marks(&self, lit: bool) -> Vec<Mark> {
+    fn marks(&self, blink: Option<&crate::ambient::Blink>) -> Vec<Mark> {
         let mut out = Vec::new();
         let Some(st) = self.state() else { return out };
         let scale = self.slide_at.get().1.max(0.01) as f64;
@@ -620,8 +621,8 @@ impl DeckPane {
                 for r in layout.selection_rects(place::pos(a), place::pos(b)) {
                     out.push(Mark::Fill { points: [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| by * At2::new(x, y)).to_vec(), ink: 0x2F7CF650 });
                 }
-            } else if let Some((x, top, bottom)) = place::caret(&layout, t.caret).filter(|_| lit) {
-                out.push(Mark::Caret { top: by * At2::new(x, top), bottom: by * At2::new(x, bottom) });
+            } else if let Some(((x, top, bottom), blink)) = place::caret(&layout, t.caret).zip(blink) {
+                out.push(Mark::Caret { top: by * At2::new(x, top), bottom: by * At2::new(x, bottom), blink: blink.clone() });
             }
         }
         let tool = &self.session.tool;
@@ -735,9 +736,9 @@ impl DeckPane {
             Some(img(ImageSource::Render(s.image.clone())).absolute().left(px(x as f32 * k)).top(px(y as f32 * k)).w(px(w as f32 * k)).h(px(h as f32 * k)))
         });
 
-        let lit = self.blink.lit(focused && self.writing().is_some(), |this| &mut this.blink, window, cx);
+        let blink = self.blink.caret(focused && self.writing().is_some(), window);
         let mut marks: Vec<Mark> = self.waves().into_iter().map(|(kind, w)| Mark::Wave { from: w.from, to: w.to, ink: crate::proof::ink(kind, cx) }).collect();
-        marks.extend(self.marks(lit));
+        marks.extend(self.marks(blink.as_ref()));
         // Where an input method's list goes: the caret, or the shape that
         // typing would write in.
         let spot = self.state().and_then(|st| {
@@ -758,7 +759,7 @@ impl DeckPane {
             move |b, _, window, cx| {
                 let to = |p: At2| b.origin + point(px(p.x as f32 * scale), px(p.y as f32 * scale));
                 for m in &marks {
-                    m.paint(&to, window);
+                    m.paint(&to, window, cx);
                 }
                 if let Some((a, z)) = spot {
                     let (a, z) = (to(a), to(z));
@@ -869,7 +870,7 @@ impl DeckPane {
                         .border_1()
                         .map(|d| if dark { d.bg(theme.muted).border_color(theme.transparent) } else { d.bg(theme.background).border_color(theme.input) })
                         .text_size(px(12.5))
-                        .child(gpui_component::input::Input::new(&self.find_input).appearance(false).bordered(false)),
+                        .child(gpui_component::input::Input::new(&self.find_input).appearance(false).bordered(false).px(px(0.))),
                 )
                 .when(!count.is_empty(), |d| d.child(div().flex_shrink_0().px(px(2.)).text_size(px(11.5)).text_color(if n == 0 { theme.danger } else { theme.muted_foreground }).child(count)))
                 .child(tool("deck-find-prev", IconName::ChevronUp, t("Previous (⇧↩)"), n > 0).on_click(cx.listener(|this, _, window, cx| {

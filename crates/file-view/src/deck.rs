@@ -404,7 +404,9 @@ impl DeckPane {
         (session.prefs.autocorrect, session.prefs.smart_quotes, session.prefs.snap_to_grid) = (false, false, false);
         session.prefs.author = t("Author").into();
         let mut beside = Panel::new(None);
-        beside.set(places::kept().deck.unwrap_or(Beside::Pages));
+        // Listed apart it is never away: the slides, unless their titles were
+        // chosen.
+        beside.set(places::kept().deck.filter(|what| !crate::panel::is_apart() || *what != Beside::None).unwrap_or(Beside::Pages));
         let mut me = DeckPane {
             path: path.to_path_buf(),
             mtime: mtime(path),
@@ -1303,7 +1305,11 @@ impl DeckPane {
         self.find_run(false, window, cx);
     }
 
-    fn find_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn finding(&self) -> bool {
+        self.find_open
+    }
+
+    pub(crate) fn find_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find_open = false;
         self.find = None;
         self.take_side(Side::Stage, window, cx);

@@ -2421,7 +2421,14 @@ impl<M: InputModeKind> Element for TextElement<M> {
         // Paint blinking cursor
         if focused && show_cursor && !moving {
             if let Some(cursor_bounds) = prepaint.cursor_bounds_with_scroll() {
-                window.paint_quad(fill(cursor_bounds, editor_style.caret));
+                // Painted with nearly nothing while it is out, so a turn of the
+                // blink puts one quad in the place of another. (Studio addition.)
+                let (blink, ink) = (self.state.read(cx).blink_cursor.clone(), editor_style.caret);
+                blink.update(cx, |blink, _| blink.painted_in(window.window_handle()));
+                window.paint_live(cx, move |window, cx| {
+                    let lit = blink.read(cx).visible();
+                    window.paint_quad(fill(cursor_bounds, if lit { ink } else { ink.opacity(1. / 1024.) }));
+                });
             }
         }
 

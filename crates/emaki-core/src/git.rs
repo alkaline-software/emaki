@@ -365,6 +365,42 @@ pub fn discard(dir: &Path, path: &Path, from: Option<&Path>) -> Result<Discarded
     Ok(Discarded::Restored)
 }
 
+/// `discard` for many files at once, each with where it was renamed from:
+/// what was done with each, in their order. Git is asked once for all of them,
+/// where one at a time was four programs a file, minutes for a few thousand.
+/// Where any of it is refused, each is done by itself after all, so the one
+/// refused is the one said to be: taking a change back twice is taking it back.
+pub fn discard_all(dir: &Path, files: &[(PathBuf, Option<PathBuf>)]) -> Vec<Result<Discarded, String>> {
+    let each = || files.iter().map(|(path, from)| discard(dir, path, from.as_deref())).collect();
+    if files.len() < 2 {
+        return each();
+    }
+    let said = |p: &Path| p.to_string_lossy().to_string();
+    // What the last commit has under the folder, by its path from there.
+    let had: std::collections::HashSet<Vec<u8>> = match git(dir, &["ls-tree", "-r", "-z", "--name-only", "HEAD"]) {
+        Some(out) => out.split(|b| *b == 0).map(<[u8]>::to_vec).collect(),
+        None => return each(),
+    };
+    let is_new = |path: &Path| !had.contains(path.strip_prefix(dir).unwrap_or(path).to_string_lossy().replace('\\', "/").as_bytes());
+    let old: Vec<String> = files.iter().filter_map(|(_, from)| from.as_deref().map(said)).collect();
+    let new: Vec<String> = files.iter().filter(|(p, _)| is_new(p)).map(|(p, _)| said(p)).collect();
+    let back: Vec<&PathBuf> = files.iter().map(|(p, _)| p).filter(|p| !is_new(p)).collect();
+    // What each held goes into git's store first, as `discard` puts it there.
+    let held: Vec<String> = back.iter().filter(|p| p.is_file()).map(|p| said(p)).filter(|p| !p.contains('\n')).collect();
+    let back: Vec<String> = back.into_iter().map(|p| said(p)).collect();
+    let restore = ["restore", "--source=HEAD", "--staged", "--worktree"];
+    let mut done = old.is_empty() || act_on(dir, &restore, &old).is_ok();
+    done = done && (new.is_empty() || act_on(dir, &["rm", "--cached", "-q", "--ignore-unmatch"], &new).is_ok());
+    if done && !back.is_empty() {
+        let kept = held.is_empty() || fed(at(dir).args(["hash-object", "-w", "--stdin-paths"]), dir, &held, b'\n').is_ok_and(|o| o.status.success());
+        done = kept && act_on(dir, &restore, &back).is_ok();
+    }
+    if !done {
+        return each();
+    }
+    files.iter().map(|(p, _)| Ok(if is_new(p) { Discarded::New } else { Discarded::Restored })).collect()
+}
+
 /// Whether `dir` is in a repository as far as the window goes: inside
 /// one, and not a folder that repository ignores. A build folder under
 /// a checkout is on that checkout's disk and none of its business, so
@@ -674,6 +710,12 @@ impl Status {
         let mut out: Vec<(PathBuf, State)> = self.files.iter().filter(|(_, s)| **s != State::Ignored).chain(whole).map(|(p, s)| (p.clone(), *s)).collect();
         out.sort();
         out
+    }
+
+    /// How the path `changed` lists changed; None of any other.
+    pub fn state(&self, path: &Path) -> Option<State> {
+        let named = self.files.get(path).filter(|s| **s != State::Ignored);
+        named.or_else(|| self.whole.get(path).filter(|s| **s == State::Untracked)).copied()
     }
 
     pub fn changed_count(&self) -> usize {
@@ -1291,22 +1333,72 @@ pub fn commit(dir: &Path, summary: &str, description: &str, paths: Option<&[Path
     if !open.is_empty() {
         return Err(format!("{} still has conflict markers", name_some(&open)));
     }
-    let mut add = vec!["add", "-A", "--"];
     if named.is_empty() {
-        add.push(".");
+        act_literal(dir, &["add", "-A", "--", "."])?;
+    } else {
+        act_on(dir, &["add", "-A"], &named)?;
     }
-    add.extend(named.iter().map(String::as_str));
-    act_literal(dir, &add)?;
     let mut args = vec!["commit", "--quiet", "-m", summary];
     let description = description.trim();
     if !description.is_empty() {
         args.extend(["-m", description]);
     }
-    if !named.is_empty() {
-        args.extend(["--only", "--"]);
-        args.extend(named.iter().map(String::as_str));
+    if named.is_empty() {
+        return act_literal(dir, &args);
     }
-    act_literal(dir, &args)
+    args.push("--only");
+    act_on(dir, &args, &named)
+}
+
+/// `act_literal` on `paths`, which are given to git after its arguments, or
+/// where they are many written to it (`--pathspec-from-file`): the system
+/// holds a command's arguments to a length, 32,000 letters on Windows and a
+/// million on a Mac, and a commit of some of a few thousand files was past it
+/// and never ran.
+fn act_on(dir: &Path, args: &[&str], paths: &[String]) -> Result<(), String> {
+    if paths.iter().map(|p| p.len() + 9).sum::<usize>() < PATHS_AS_ARGS {
+        let mut args = args.to_vec();
+        args.push("--");
+        args.extend(paths.iter().map(String::as_str));
+        return act_literal(dir, &args);
+    }
+    let mut args = args.to_vec();
+    args.extend(["--pathspec-from-file=-", "--pathspec-file-nul"]);
+    let out = fed(at(dir).args(&args).env("GIT_LITERAL_PATHSPECS", "1"), dir, paths, b'\0')?;
+    if out.status.success() {
+        return Ok(());
+    }
+    Err(why_of(&String::from_utf8_lossy(&out.stderr)))
+}
+
+/// The most letters of paths given to git as arguments.
+const PATHS_AS_ARGS: usize = 16_000;
+
+/// Run a git that reads `paths` from its input, each ended by `end`. A path
+/// of a remote computer's folder is said as that computer has it.
+fn fed(git: Git, dir: &Path, paths: &[String], end: u8) -> Result<std::process::Output, String> {
+    use std::io::Write as _;
+    let place = crate::remote_files::place_of(dir);
+    let mut said = Vec::new();
+    for path in paths {
+        match (&place, crate::remote_files::place_of(Path::new(path))) {
+            (Some((id, _)), Some((other, there))) if other == *id => said.extend_from_slice(there.as_bytes()),
+            _ => said.extend_from_slice(path.as_bytes()),
+        }
+        said.push(end);
+    }
+    let failed = |e: std::io::Error| format!("git did not run: {e}");
+    let mut child = git.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped()).spawn().map_err(failed)?;
+    let mut input = child.stdin.take();
+    // Written beside the reading, or two full pipes wait on each other.
+    let writer = std::thread::spawn(move || {
+        if let Some(mut input) = input.take() {
+            let _ = input.write_all(&said);
+        }
+    });
+    let out = child.wait_with_output().map_err(failed);
+    let _ = writer.join();
+    out
 }
 
 /// `act`, with every path named taken as it is spelled: a file called

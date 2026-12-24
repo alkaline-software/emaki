@@ -55,7 +55,11 @@ impl WordPane {
         self.find_again(cx);
     }
 
-    pub(super) fn find_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn finding(&self) -> bool {
+        self.find.open
+    }
+
+    pub(crate) fn find_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find.open = false;
         window.focus(&self.focus, cx);
         cx.notify();

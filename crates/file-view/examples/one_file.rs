@@ -99,7 +99,7 @@ impl Window1 {
         cx.subscribe(&viewer, |_, _, ev: &ViewerEvent, _| match ev {
             ViewerEvent::Bad(words) => eprintln!("{words}"),
             // How large words are is a setting; there are none here.
-            ViewerEvent::Size { .. } => {}
+            ViewerEvent::Size { .. } | ViewerEvent::Navigation => {}
         })
         .detach();
         let drafts = file_view::drafts::load().remove(&file);

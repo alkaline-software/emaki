@@ -99,6 +99,9 @@ pub struct Pty {
     alive: AtomicBool,
     started: Instant,
     last_output: Mutex<Instant>,
+    /// Told whenever the screen may have changed, and when the program ends
+    /// (`tell`).
+    told: Mutex<Option<Box<dyn Fn() + Send>>>,
     /// What the program last asked to have put on the clipboard (OSC
     /// 52), until the window takes it.
     copied: Mutex<Option<String>>,
@@ -355,6 +358,7 @@ impl Pty {
             alive: AtomicBool::new(true),
             started: Instant::now(),
             last_output: Mutex::new(Instant::now()),
+            told: Mutex::new(None),
             copied: Mutex::new(None),
             announced: std::sync::atomic::AtomicI32::new(0),
             noted: Mutex::new(std::collections::HashMap::new()),
@@ -413,10 +417,12 @@ impl Pty {
                         tail.clear();
                     }
                     on_output();
+                    me.say();
                 }
                 me.alive.store(false, Ordering::SeqCst);
                 held(&LIVE).retain(|p| !Arc::ptr_eq(p, &me));
                 on_output();
+                me.say();
             })
             .map_err(|e| e.to_string())?;
         // The child is waited for, so it leaves no zombie behind.
@@ -424,6 +430,7 @@ impl Pty {
         std::thread::spawn(move || {
             let _ = child.wait();
             me.alive.store(false, Ordering::SeqCst);
+            me.say();
         });
         Ok(pty)
     }
@@ -447,6 +454,19 @@ impl Pty {
     /// own: the window puts it on the system's.
     pub fn take_copied(&self) -> Option<String> {
         held(&self.copied).take()
+    }
+
+    /// Have `f` called, from a thread of the terminal's, whenever its screen
+    /// may have changed and when its program ends: who shows it draws then,
+    /// and looks at nothing meanwhile. One listener at a time.
+    pub fn tell(&self, f: impl Fn() + Send + 'static) {
+        *held(&self.told) = Some(Box::new(f));
+    }
+
+    fn say(&self) {
+        if let Some(f) = held(&self.told).as_ref() {
+            f();
+        }
     }
 
     pub fn alive(&self) -> bool {

@@ -4,7 +4,7 @@
 //! here too.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -133,6 +133,9 @@ thread_local! {
     /// Everything that lights, by its window and its key, for as long as it
     /// is drawn.
     static LIGHTS: RefCell<HashMap<u64, HashMap<SharedString, Light>>> = RefCell::default();
+    /// What began to move in the frame being drawn, by its window and its
+    /// key, and has asked for no frame of its own (`drawing`).
+    static BEGUN: RefCell<HashSet<(u64, SharedString)>> = RefCell::default();
     /// The window being drawn.
     static HERE: Cell<u64> = const { Cell::new(0) };
     /// Whether the person asked for less motion.
@@ -141,9 +144,26 @@ thread_local! {
 
 /// Said by each window's root as it begins to draw: one thing has one key
 /// in every window, and lights in the one the pointer is in.
-pub fn drawing(window: &Window, cx: &App) {
+///
+/// What begins to move in the frame has the next one too, whatever draws it:
+/// on its first frame a thing on its way out stands exactly where it stood, so
+/// a caller that asks for frames while it is partly there asks for none, and it
+/// went only once something else had the window drawn.
+pub fn drawing(window: &mut Window, cx: &mut App) {
     STILL.set(cx.reduce_motion());
-    HERE.set(window.window_handle().window_id().as_u64());
+    let here = window.window_handle().window_id().as_u64();
+    HERE.set(here);
+    window.defer(cx, move |window, _| {
+        let begun = BEGUN.with(|b| {
+            let mut all = b.borrow_mut();
+            let before = all.len();
+            all.retain(|(at, _)| *at != here);
+            all.len() < before
+        });
+        if begun {
+            window.refresh();
+        }
+    });
 }
 
 /// How lit something under the pointer stands, from 0 to 1. It comes and
@@ -181,7 +201,12 @@ pub fn strength(key: &str, to: f32) -> f32 {
     LIGHTS.with(|l| {
         let mut all = l.borrow_mut();
         let on = all.entry(HERE.get()).or_default().entry(key.to_string().into()).or_default().on.get_or_insert(Glide::rest(to, HOVER).soft());
-        on.head(to);
+        if on.to() != to {
+            on.head(to);
+            if !on.done() {
+                BEGUN.with(|b| b.borrow_mut().insert((HERE.get(), key.to_string().into())));
+            }
+        }
         on.now()
     })
 }
@@ -232,13 +257,20 @@ impl Drop for Drawn {
 pub fn hover_layer(key: impl Into<SharedString>) -> AnyElement {
     let key: SharedString = key.into();
     let here = HERE.get();
-    let moving = LIGHTS.with(|l| l.borrow().get(&here).and_then(|l| l.get(&key)).is_some_and(|l| !l.hover.done() || l.playing() || l.on.is_some_and(|on| !on.done())));
     let held = key.clone();
     let layer = canvas(
         move |bounds, window, _| {
             window.with_global_id(ElementId::Name(format!("hover-{held}").into()), |id, window| {
                 window.with_element_state(id, |drawn: Option<Drawn>, _| ((), drawn.unwrap_or_else(|| Drawn::new(here, held.clone()))))
             });
+            // Asked here, once all that colors itself by the key has: a layer
+            // made before the plate it is under was asked would find nothing
+            // moving yet, and the plate stood as it was until something else
+            // had the window drawn.
+            BEGUN.with(|b| b.borrow_mut().remove(&(here, held.clone())));
+            if LIGHTS.with(|l| l.borrow().get(&here).and_then(|l| l.get(&held)).is_some_and(|l| !l.hover.done() || l.playing() || l.on.is_some_and(|on| !on.done()))) {
+                window.request_animation_frame();
+            }
             window.insert_hitbox(bounds, HitboxBehavior::Normal)
         },
         move |_, hitbox, window, cx| {
@@ -272,7 +304,7 @@ pub fn hover_layer(key: impl Into<SharedString>) -> AnyElement {
             });
         },
     );
-    div().absolute().inset_0().child(layer.size_full()).when(moving, |d| d.child(next_frame())).into_any_element()
+    div().absolute().inset_0().child(layer.size_full()).into_any_element()
 }
 
 /// What lights under the pointer, laid on an element that is drawn by hand.

@@ -112,6 +112,9 @@ pub struct Panel {
     swap: Swap<Beside>,
     gone_at: f32,
     held: bool,
+    /// How wide and tall the place the product lists it in is, while that is
+    /// open (`Navigation::Apart`).
+    apart: Option<(f32, f32)>,
 }
 
 impl Panel {
@@ -134,6 +137,7 @@ impl Panel {
             swap: Swap::default(),
             gone_at: 0.,
             held: false,
+            apart: None,
         }
     }
 
@@ -142,7 +146,18 @@ impl Panel {
     }
 
     pub fn is_out(&self) -> bool {
-        self.what != Beside::None
+        self.apart.is_some() || !is_apart() && self.what != Beside::None
+    }
+
+    /// Listed in a place of the product's, this large, or in none now.
+    pub fn stand(&mut self, room: Option<(f32, f32)>) {
+        self.apart = room;
+        self.wide = room.map_or(self.wide, |r| r.0);
+    }
+
+    /// How tall it stands: its own place, or the file's sheet, `beside` tall.
+    pub fn tall(&self, beside: f32) -> f32 {
+        self.apart.map_or(beside, |r| r.1)
     }
 
     /// There or away with nothing played: a place kept, another file.
@@ -151,7 +166,7 @@ impl Panel {
         if what != Beside::None {
             self.was = what;
         }
-        self.way = Glide::rest(if self.is_out() { 1. } else { 0. }, SLIDE);
+        self.way = Glide::rest(if what != Beside::None { 1. } else { 0. }, SLIDE);
         self.swap = Swap::default();
     }
 
@@ -194,6 +209,11 @@ impl Panel {
     /// Before the sheet is laid out: how far out it is, in a sheet this
     /// wide.
     pub fn step(&mut self, room: f32) {
+        // Apart from the file it takes none of its room.
+        if is_apart() {
+            self.out = 0.;
+            return;
+        }
         self.out = self.way.now();
         let mut kept = places::kept();
         kept.side = kept.side.clamp(LEAST, MOST);
@@ -202,7 +222,7 @@ impl Panel {
     }
 
     pub fn moving(&self) -> bool {
-        !self.way.done()
+        !is_apart() && !self.way.done()
     }
 
     pub fn pulling(&self) -> bool {
@@ -220,6 +240,10 @@ impl Panel {
 
     /// What it shows in this draw, where the file has headings or none.
     pub fn shows(&self, heads: bool, pages: bool) -> Beside {
+        // Not chosen by anyone yet: the headings where there are some.
+        if self.apart.is_some() && self.what == Beside::None && heads {
+            return Beside::Contents;
+        }
         match self.was {
             Beside::Contents if heads || !pages => Beside::Contents,
             _ if pages => Beside::Pages,
@@ -244,7 +268,7 @@ impl Panel {
 
     /// What scrolls in it, for the window's router.
     pub fn scroller(&self) -> Option<ScrollHandle> {
-        (self.out > 0.).then(|| self.scroll.clone())
+        (self.out > 0. || self.apart.is_some()).then(|| self.scroll.clone())
     }
 
     /// A row brought into view where it is not.
@@ -473,6 +497,9 @@ impl Panel {
             .children(gone.map(|gone| layer(below, gone, far(false)).child(div().absolute().inset_0().occlude())))
             .child(layer(over, list, far(true)))
             .when(self.swap.moving(), |d| d.child(crate::widgets::next_frame()));
+        if self.apart.is_some() {
+            return v_flex().size_full().children(head).child(lists).into_any_element();
+        }
         let pull = self.pull;
         let this = cx.entity().downgrade();
         let body = v_flex()
@@ -536,6 +563,12 @@ impl Panel {
             );
         div().h_full().flex_shrink_0().w(px(self.takes())).when(self.moving(), |d| d.overflow_hidden().opacity(self.out).child(crate::widgets::next_frame())).child(body).into_any_element()
     }
+}
+
+/// Whether the product lists a file's pages and headings in a place of its
+/// own.
+pub(crate) fn is_apart() -> bool {
+    crate::host().is_some_and(|h| h.navigation() == crate::Navigation::Apart)
 }
 
 /// The headings that show: not under a folded one, or with something looked

@@ -51,10 +51,11 @@
 //! strip) still has the events over it.
 
 use std::cell::{Cell, RefCell};
+use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{canvas, point, px, App, Bounds, DispatchPhase, EntityId, HitboxBehavior, IntoElement, Pixels, Point, ScrollDelta, ScrollHandle, ScrollWheelEvent, Styled as _, TouchPhase, Window};
+use gpui::{canvas, div, point, px, AnyElement, App, Bounds, DispatchPhase, Div, EntityId, HitboxBehavior, IntoElement, ParentElement as _, Pixels, Point, ScrollDelta, ScrollHandle, ScrollWheelEvent, Styled as _, TouchPhase, Window};
 
 /// A wheel event this long after the previous one begins a new gesture.
 const GAP: Duration = Duration::from_millis(150);
@@ -345,6 +346,53 @@ pub fn router(scrollers: &Rc<Scrollers>, view: EntityId) -> impl IntoElement {
     .size_0()
 }
 
+/// Which of a list's `len` rows, each `each` high from one to the next, are
+/// in sight or a row past it, `lead` down in what `handle` scrolls: only
+/// these are built, with room for the rest above and below (`rows_in_sight`).
+/// A row built is its closures, its strings and its words shaped, at every
+/// draw: a commit of 4,920 files took 190 ms a draw for the thirty rows
+/// anyone saw. The scroller holds a wheel turned past the end only as it is
+/// laid out, so the place is held to the list here, or a frame came up empty.
+#[allow(dead_code)] // the studio's, for a list that grows with use
+pub fn sight(handle: &ScrollHandle, lead: f32, each: f32, len: usize) -> Range<usize> {
+    let room = f32::from(handle.bounds().size.height);
+    // Before the first layout nothing is known of the room.
+    sight_of(-f32::from(handle.offset().y), if room > 0. { room } else { 1600. }, lead, each, len)
+}
+
+fn sight_of(at: f32, room: f32, lead: f32, each: f32, len: usize) -> Range<usize> {
+    let at = (at.min(lead + len as f32 * each - room) - lead).max(0.);
+    let first = ((at / each) as usize).saturating_sub(1).min(len);
+    first..(((at + room) / each).ceil() as usize + 1).clamp(first, len)
+}
+
+/// A list's rows as `sight` has them: those in sight made by `row`, in a
+/// column as tall as all `len` of them, `gap` between two.
+#[allow(dead_code)] // the studio's, for a list that grows with use
+pub fn rows_in_sight(handle: &ScrollHandle, lead: f32, each: f32, gap: f32, len: usize, mut row: impl FnMut(usize) -> AnyElement) -> Div {
+    let seen = sight(handle, lead, each, len);
+    let tall = (len as f32 * each - gap).max(0.);
+    let mut col = div().relative().flex_shrink_0().w_full().h(px(tall)).flex().flex_col().gap(px(gap)).pt(px(seen.start as f32 * each));
+    for ix in seen {
+        col = col.child(row(ix));
+    }
+    col
+}
+
+/// Scroll `handle` as little as brings the row `ix` of such a list into
+/// view: a row out of sight is not built, so the scroller has no child to
+/// be told of.
+#[allow(dead_code)] // the studio's, for a list that grows with use
+pub fn show_row(handle: &ScrollHandle, lead: f32, each: f32, ix: usize) {
+    let (room, off) = (f32::from(handle.bounds().size.height), -f32::from(handle.offset().y));
+    let (top, foot) = (lead + ix as f32 * each, lead + (ix + 1) as f32 * each);
+    if top < off {
+        handle.set_offset(point(handle.offset().x, px(-(top - lead).max(0.))));
+    } else if room > 0. && foot > off + room {
+        handle.set_offset(point(handle.offset().x, px(room - foot)));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -443,5 +491,25 @@ mod tests {
         let mut held = stroke(-9., 0., TouchPhase::Started);
         held.modifiers = Modifiers::secondary_key();
         assert!(matches!(over(true).route(&held, on(), false), Route::Pass));
+    }
+
+    #[test]
+    fn only_the_rows_in_sight_are_built() {
+        // The top, somewhere down, the end, and a wheel turned past it.
+        assert_eq!(sight_of(0., 260., 0., 26., 4920), 0..11);
+        assert_eq!(sight_of(2600., 260., 0., 26., 4920), 99..111);
+        let end = 4920. * 26. - 260.;
+        assert_eq!(sight_of(end, 260., 0., 26., 4920), 4909..4920);
+        assert_eq!(sight_of(end + 900., 260., 0., 26., 4920), 4909..4920);
+        // Whatever the place, what shows is in it, and little else is.
+        for at in (0..3000).map(|i| i as f32 * 1.7) {
+            let seen = sight_of(at, 300., 6., 47., 200);
+            let at = at.min(6. + 200. * 47. - 300.);
+            assert!(seen.start as f32 * 47. + 6. <= at.max(6.) && (seen.end == 200 || seen.end as f32 * 47. + 6. >= at + 300.), "{at}: {seen:?}");
+            assert!(seen.len() <= 10);
+        }
+        // A list shorter than its room, and none at all.
+        assert_eq!(sight_of(0., 600., 0., 26., 3), 0..3);
+        assert_eq!(sight_of(40., 600., 0., 26., 0), 0..0);
     }
 }

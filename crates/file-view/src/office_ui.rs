@@ -64,9 +64,66 @@ impl Lit {
     }
 }
 
+/// How large what stands in a row of tools is, by `Host::rows`: one set of
+/// sizes for every kind of file in a product.
+#[derive(Clone, Copy)]
+struct Sizes {
+    /// A button, and the icon in it.
+    button: f32,
+    icon: f32,
+    /// A control with words in it: a list's, a page's number, the zoom.
+    field: f32,
+    /// Its words, and a tool's name.
+    words: f32,
+    /// A hairline between two groups, with its room.
+    hairline: f32,
+    /// The narrow part after a button that drops the kinds there are of what
+    /// it does.
+    kinds: f32,
+}
+
+const TALL: Sizes = Sizes { button: 28., icon: 16., field: 26., words: 12., hairline: 15., kinds: 15. };
+const SLIM: Sizes = Sizes { button: 24., icon: 14., field: 22., words: 11.5, hairline: 13., kinds: 13. };
+
+thread_local! {
+    static SIZES: std::cell::Cell<(crate::Rows, Sizes)> = const { std::cell::Cell::new((crate::Rows::Tall, TALL)) };
+}
+
+pub(crate) fn set_rows(rows: crate::Rows) {
+    SIZES.set((rows, match rows {
+        crate::Rows::Tall => TALL,
+        crate::Rows::Slim => SLIM,
+    }));
+}
+
+/// `tall` in tall rows and `slim` in slim ones, for what one place alone
+/// measures.
+pub(crate) fn by_rows(tall: f32, slim: f32) -> f32 {
+    if SIZES.get().0 == crate::Rows::Slim { slim } else { tall }
+}
+
 /// How large a button of a strip is, and the icon in it.
-pub const BUTTON: f32 = 28.;
-pub const ICON: f32 = 16.;
+pub fn button() -> f32 {
+    SIZES.get().1.button
+}
+
+pub fn icon_w() -> f32 {
+    SIZES.get().1.icon
+}
+
+/// Between a button's edge and its icon.
+fn inset() -> f32 {
+    (button() - icon_w()) / 2.
+}
+
+/// How tall a control with words in it is, and how large words in a row are.
+pub fn field_h() -> f32 {
+    SIZES.get().1.field
+}
+
+pub fn words_size() -> f32 {
+    SIZES.get().1.words
+}
 
 /// A button of a strip. The keyboard stays where it is at a press. Lit it
 /// stands on a wash of the accent, lit in part on half of one with its
@@ -77,10 +134,15 @@ pub fn strip_button(id: impl Into<SharedString>, icon: &'static str, words: impl
 }
 
 /// How much wider than its words a button with its name beside its icon is.
-pub const SAID: f32 = 6. + ICON + 5. + 8.;
+pub fn said_w() -> f32 {
+    inset() + icon_w() + 5. + inset() + 2.
+}
+
 /// The narrow part after a button that drops the kinds there are of what it
 /// does.
-pub const KINDS: f32 = 15.;
+pub fn kinds_w() -> f32 {
+    SIZES.get().1.kinds
+}
 
 /// The name beside a tool's icon: how wide it stands whole, and how much of
 /// it is there, less than 1 on its way out and back.
@@ -106,7 +168,7 @@ pub fn strip_tool(id: impl Into<SharedString>, icon: &'static str, said: Option<
     let named = share > 0.;
     let edge = theme.foreground.opacity(0.18);
     let bar = color.map(|color| {
-        let bar = div().absolute().bottom(px(3.5)).left(px(6.)).w(px(16.)).h(px(3.5)).rounded(px(1.75)).border_1().border_color(edge).opacity(if live { 1. } else { 0.4 });
+        let bar = div().absolute().bottom(px(by_rows(3.5, 2.5))).left(px(inset())).w(px(icon_w())).h(px(3.5)).rounded(px(1.75)).border_1().border_color(edge).opacity(if live { 1. } else { 0.4 });
         match color {
             Some(c) => bar.bg(c),
             None => bar,
@@ -131,10 +193,10 @@ pub fn strip_tool(id: impl Into<SharedString>, icon: &'static str, said: Option<
         .id(id.clone())
         .relative()
         .flex_shrink_0()
-        .h(px(BUTTON))
+        .h(px(button()))
         .flex()
         .items_center()
-        .map(|d| if named { d.pl(px(6.)).pr(px(6. + 2. * share)).gap(px(5. * share)).text_size(px(12.)).whitespace_nowrap() } else { d.w(px(BUTTON)).justify_center() })
+        .map(|d| if named { d.pl(px(inset())).pr(px(inset() + 2. * share)).gap(px(5. * share)).text_size(px(words_size())).whitespace_nowrap() } else { d.w(px(button())).justify_center() })
         .rounded(px(7.))
         .bg(mix(wash.opacity(over), on, held))
         .text_color(inked(theme.muted_foreground))
@@ -146,7 +208,7 @@ pub fn strip_tool(id: impl Into<SharedString>, icon: &'static str, said: Option<
         })
         .when(live, |d| d.cursor_pointer())
         .when_some(words, |d, words| d.managed_tooltip(move |window, cx| tip(words.clone(), window, cx)))
-        .child(div().flex_shrink_0().when(bar.is_some(), |d| d.pb(px(4.))).child(Icon::default().path(icon).with_size(px(ICON)).text_color(inked(hue))))
+        .child(div().flex_shrink_0().when(bar.is_some(), |d| d.pb(px(4.))).child(Icon::default().path(icon).with_size(px(icon_w())).text_color(inked(hue))))
         .children(said)
         .children(bar)
 }
@@ -158,8 +220,8 @@ pub fn kinds_button(id: &'static str, words: impl Into<SharedString>, live: bool
         .id(id)
         .relative()
         .flex_shrink_0()
-        .w(px(KINDS))
-        .h(px(BUTTON))
+        .w(px(kinds_w()))
+        .h(px(button()))
         .flex()
         .items_center()
         .justify_center()
@@ -183,7 +245,7 @@ pub fn turn_button(id: &'static str, out: bool, words: impl Into<SharedString>, 
     div()
         .id(id)
         .flex_shrink_0()
-        .size(px(BUTTON))
+        .size(px(button()))
         .flex()
         .items_center()
         .justify_center()
@@ -196,7 +258,7 @@ pub fn turn_button(id: &'static str, out: bool, words: impl Into<SharedString>, 
             cx.stop_propagation()
         })
         .managed_tooltip(move |window, cx| tip(words.clone(), window, cx))
-        .child(Icon::default().path("icons/chevron-down.svg").with_size(px(ICON)).rotate(radians(turn * std::f32::consts::PI)))
+        .child(Icon::default().path("icons/chevron-down.svg").with_size(px(icon_w())).rotate(radians(turn * std::f32::consts::PI)))
         .when(turn > 0. && turn < 1., |d| d.child(next_frame()))
 }
 
@@ -204,11 +266,11 @@ pub fn turn_button(id: &'static str, out: bool, words: impl Into<SharedString>, 
 /// sides.
 pub fn hairline(theme: &Theme) -> Div {
     let line = if theme.mode.is_dark() { theme.foreground.opacity(0.14) } else { theme.border };
-    div().flex_shrink_0().w(px(1.)).h(px(ICON)).bg(line)
+    div().flex_shrink_0().w(px(1.)).h(px(icon_w())).bg(line)
 }
 
 pub fn divider(theme: &Theme) -> Div {
-    hairline(theme).mx(px(6.))
+    hairline(theme).mx(px((hairline_w() - 3.) / 2.))
 }
 
 /// A control with words in it that drops a list, one width whatever it
@@ -219,14 +281,14 @@ pub fn drop_button(id: &'static str, words: impl Into<SharedString>, hint: impl 
         .id(id)
         .relative()
         .flex_shrink_0()
-        .h(px(26.))
+        .h(px(field_h()))
         .w(px(width))
         .px(px(9.))
         .gap(px(4.))
         .rounded(px(7.))
         .border_1()
         .border_color(theme.border)
-        .text_size(px(12.))
+        .text_size(px(words_size()))
         .text_color(if live { theme.foreground } else { theme.muted_foreground.opacity(0.5) })
         .when(live, |d| d.cursor_pointer().lights(id, wash))
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -241,8 +303,13 @@ pub fn drop_button(id: &'static str, words: impl Into<SharedString>, hint: impl 
 
 /// How much of a row a button takes, with the gap after it, and a hairline
 /// with its margins.
-pub const STEP: f32 = BUTTON + 2.;
-pub const HAIRLINE: f32 = 15.;
+pub fn step() -> f32 {
+    button() + 2.
+}
+
+pub fn hairline_w() -> f32 {
+    SIZES.get().1.hairline
+}
 
 /// Where a tool that went to the last button's menu drops its card: under
 /// that button, kept under the tool's own id.
@@ -279,13 +346,13 @@ pub fn page_box(id: &'static str, inside: AnyElement, all: usize, live: bool, wo
         .id(id)
         .flex_shrink_0()
         .items_center()
-        .text_size(px(12.))
+        .text_size(px(words_size()))
         .child(
             div()
                 .id(ElementId::Name(format!("{id}-box").into()))
                 .flex_shrink_0()
                 .w(px(44. + page_more(all)))
-                .h(px(26.))
+                .h(px(field_h()))
                 .px(px(7.))
                 .flex()
                 .items_center()
@@ -316,13 +383,13 @@ pub fn zoom_parts(ids: [&'static str; 3], (size, percent, whole): (Fit, f32, &'s
         .relative()
         .flex_shrink_0()
         .w(px(zoom_said_w(cx)))
-        .h(px(26.))
+        .h(px(field_h()))
         .flex()
         .items_center()
         .justify_center()
         .whitespace_nowrap()
         .rounded(px(7.))
-        .text_size(px(12.))
+        .text_size(px(words_size()))
         .text_color(if live { theme.foreground } else { pale })
         .child(anchor(anchors, ids[1]))
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
@@ -338,7 +405,7 @@ pub fn zoom_parts(ids: [&'static str; 3], (size, percent, whole): (Fit, f32, &'s
 /// How wide the middle one is, one width whatever it says.
 fn zoom_said_w(cx: &App) -> f32 {
     let names = ["Fit Page", "Fit Width", "Whole Page", "Whole Slide"];
-    names.into_iter().map(|w| crate::ribbon::measure(t(w), 12., FontWeight::NORMAL, cx) + 14.).fold(54., f32::max)
+    names.into_iter().map(|w| crate::ribbon::measure(t(w), words_size(), FontWeight::NORMAL, cx) + 14.).fold(54., f32::max)
 }
 
 /// What there is of the zoom: nothing, what it is at, or that between its two
@@ -370,11 +437,13 @@ pub fn zoom_share(id: &'static str, zoom: Zoom) -> f32 {
 
 /// How wide the zoom stands with so much of its two buttons.
 pub fn zoom_w(share: f32, cx: &App) -> f32 {
-    if share < 0. { zoom_said_w(cx) * (1. + share) } else { zoom_said_w(cx) + ZOOM_ENDS * share }
+    if share < 0. { zoom_said_w(cx) * (1. + share) } else { zoom_said_w(cx) + zoom_ends() * share }
 }
 
 /// How much of that the two buttons are.
-pub const ZOOM_ENDS: f32 = 2. * STEP;
+fn zoom_ends() -> f32 {
+    2. * step()
+}
 
 /// How much is said of the place in a file at the strip's right end: the words
 /// there are and the page, the page, or in a pane too narrow for the page's
@@ -393,7 +462,7 @@ pub fn view_row(mut parts: Vec<AnyElement>, share: f32) -> Div {
     let end = |button: Option<AnyElement>| match share {
         s if s <= 0.02 => None,
         s if s >= 1. => button,
-        s => button.map(|b| div().flex_shrink_0().w(px((STEP * s - 2.).max(0.))).overflow_hidden().opacity(s).child(b).into_any_element()),
+        s => button.map(|b| div().flex_shrink_0().w(px((step() * s - 2.).max(0.))).overflow_hidden().opacity(s).child(b).into_any_element()),
     };
     let (closer, how, out) = (end(parts.pop()), parts.pop(), end(parts.pop()));
     let how = match share {

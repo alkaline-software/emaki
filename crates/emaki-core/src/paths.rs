@@ -549,10 +549,25 @@ fn taken<T: serde::Serialize + serde::de::DeserializeOwned + Default>(v: Value) 
     serde_json::from_value(all).unwrap_or_default()
 }
 
+/// Write `data`, unless the file says that already: a file written goes to
+/// the disk and waits for it, and the window's state is saved at every scan
+/// that finds something new, which while an agent works is every few seconds.
 pub fn write_json(path: &Path, data: &Value) -> std::io::Result<()> {
     let mut text = serde_json::to_string_pretty(data)?;
     text.push('\n');
+    if fs::read(path).is_ok_and(|now| now == text.as_bytes()) {
+        return Ok(());
+    }
     write_atomic(path, text.as_bytes())
+}
+
+/// Whether a folder's entry is a folder (`dir`) or a file, as the listing
+/// says it: the disk is asked again only of a link, for what it leads to.
+pub fn entry_is(e: &fs::DirEntry, dir: bool) -> bool {
+    match e.file_type() {
+        Ok(t) if !t.is_symlink() => if dir { t.is_dir() } else { t.is_file() },
+        _ => if dir { e.path().is_dir() } else { e.path().is_file() },
+    }
 }
 
 /// Write via a sibling temp file and rename, so a reader sees either the old

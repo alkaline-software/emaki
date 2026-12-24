@@ -24,11 +24,64 @@ pub trait Host: 'static {
         Tools::All
     }
 
+    /// Where a file's pages and headings are listed: beside it, or in a
+    /// place of the product's own.
+    fn navigation(&self) -> Navigation {
+        Navigation::Beside
+    }
+
+    /// Where a file is saved and undone, looked through, and turned from as
+    /// it reads to as it is written: at the ends of its tools' row, or in a
+    /// head of the product's own.
+    fn acts(&self) -> Acts {
+        Acts::Row
+    }
+
+    /// How tall the rows of tools are.
+    fn rows(&self) -> Rows {
+        Rows::Tall
+    }
+
     /// A file opened outside the product: with the app the system has for
     /// its kind.
     fn open_elsewhere(&self, path: &Path) {
         crate::sys::open(&path.to_string_lossy());
     }
+}
+
+/// Where a file's pages and headings are listed (`panel.rs`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Navigation {
+    /// In a panel beside the file, with its button at the left of the file's
+    /// tools: a product whose window is the file's.
+    #[default]
+    Beside,
+    /// Where the product puts them: the file keeps its whole width and has no
+    /// button for them, the product draws them with `Viewer::navigation`, and
+    /// their keys are its own to answer (`ViewerEvent::Navigation`).
+    Apart,
+}
+
+/// Where what is done to a file as a whole stands (`viewer/acts.rs`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Acts {
+    /// At the two ends of the tools' row.
+    #[default]
+    Row,
+    /// In the head the product draws over the file, with `Viewer::acts` and
+    /// what it names: the rows are the tools' alone, and a file with none has
+    /// no row.
+    Apart,
+}
+
+/// How tall a row of tools is, and all that stands in it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Rows {
+    /// A window that is the file's.
+    #[default]
+    Tall,
+    /// A narrow pane beside something else: as tall as a pane's head.
+    Slim,
 }
 
 /// The tools a product shows, by their ids (`Viewer::tools_there_are`).
@@ -119,6 +172,7 @@ impl Default for Settings {
 thread_local! {
     static HOST: RefCell<Option<Rc<dyn Host>>> = const { RefCell::new(None) };
     static TOOLS: std::cell::Cell<Tools> = const { std::cell::Cell::new(Tools::All) };
+    static ACTS: std::cell::Cell<Acts> = const { std::cell::Cell::new(Acts::Row) };
 }
 
 /// The product's side, said once as it starts, after the toolkit's own
@@ -127,6 +181,8 @@ thread_local! {
 /// it.
 pub fn install(host: Rc<dyn Host>, cx: &mut App) {
     TOOLS.set(host.tools());
+    ACTS.set(host.acts());
+    crate::office_ui::set_rows(host.rows());
     HOST.with(|h| *h.borrow_mut() = Some(host));
     crate::look::install_languages();
     crate::grammars::install_here();
@@ -158,8 +214,25 @@ pub(crate) fn host() -> Option<Rc<dyn Host>> {
     HOST.with(|h| h.borrow().clone())
 }
 
-/// Whether the product shows a tool.
+/// Whether the product draws what is done to a file as a whole in a head of
+/// its own.
+pub(crate) fn acts_apart() -> bool {
+    ACTS.get() == Acts::Apart
+}
+
+/// The tools that look through a file, one a kind.
+const FINDS: [&str; 5] = ["tool-find", "table-find", "pdf-search", "sheet-find", "deck-find"];
+
+/// Whether the product shows a tool. The one that puts the pages and headings
+/// beside the file is in no row where they are listed apart, nor is the find
+/// where it is in the product's head.
 pub(crate) fn lists(id: &str) -> bool {
+    if acts_apart() && FINDS.contains(&id) {
+        return false;
+    }
+    if matches!(id, "word-navigate" | "deck-navigate") && crate::panel::is_apart() {
+        return false;
+    }
     match TOOLS.get() {
         Tools::All => true,
         Tools::Only(ids) => ids.contains(&id),

@@ -39,6 +39,42 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 
 Newest first. Each entry: the version and date, the commit range covered, what was looked at, what was found and done with numbers, and what was left for later.
 
+### v0.8.3, 2026-12-24
+
+Covers what a window takes at rest and what it takes with many of anything, over the whole app, begun from a commit of 4,920 files that held the history at a full core. Not a pass over everything new since v0.8.2: the file crates taken from the standards were opened with long files and looked at no closer. Frames are gpui's `Window::draw` timed in a probe copy (debug) with the pointer moved; CPU is the process's own time over seven seconds, a session of this Mac at work in the sidebar. The scratch data: a clone of this repository, a repository of 8,000 new files and 2,000 branches, and 1,500 sessions of one project.
+
+| | Before | This pass |
+|---|---|---|
+| The history on a commit of 4,920 files, a frame | 190 ms | 12 ms |
+| The same, nobody touching it | 81% of a core | 7% |
+| The list of 2,000 branches, a frame | 56 ms | 12.5 ms |
+| The sessions' page with 1,500 of one project open, a frame | 79 ms | 9 ms |
+| The tree with a folder of its most open, a frame | 21 ms | 10.6 ms |
+| The comparison of 8,000 files, a frame | 16 ms | 12 ms |
+| The same window with nothing over it, a frame | 10.5 ms | 10 ms |
+| One agent at work, an empty session showing | 13.4% | 6.0 to 6.3% |
+| Whole draws a second, nobody touching it | about 30 with an agent at work, 2 for the caret | 0 to 0.4 |
+| Discarding 4,000 files | four git processes a file | 2.5 s |
+
+Found and fixed:
+- Lists built whole: the history's commits and files (each path measured too), the branches, the structure's heads, the files a pull would write over, a project's sessions, a folder's home, the trash, the tree (Rules, and `docs/window.md`, Frames).
+- The clock drew the window whole for a mark that turns; what moves is a `live` now, the composer's caret too. The Mac's window heard every refresh of the display for as long as it was in sight; it rests now (`vendor/gpui/UPSTREAM.md`, 16 and 17).
+- A terminal shown was looked at every 33 ms, and one whose program had ended had the window drawn as often; it tells now.
+- The question about discarding many compared each file with every changed one at each draw, and a commit and a discard of many did it once; all ask by path. A discard was four processes a file; a commit of some of very many files was past the length a command's arguments may have.
+- `ui.json` was written, and waited for, on the main thread at every scan with something new, the same words again; `write_json` writes only what differs. The scan asked the disk three times of each transcript, once now.
+- With it, a file all new in the history has the whole width, as in the comparison.
+- Every caret there is had the window drawn whole for its blink, and none does now: a Word page's, a slide's, a sheet's cell's, the raw editor's, a field's and the terminal's cursor. At rest with the keyboard in each: 0 to 0.4 whole draws a second, 0.7 to 2% of a core.
+- The windows had been hiding two faults by drawing without end, and once at rest they showed: a fade that nobody asked frames for stayed where it stood (a file chosen in the tree, after a click on the empty room), and the settings' window lit by the main window's keys. A fade asks for its own frames now (`docs/window.md`, Frames).
+
+Then every page, panel, list, menu and section of the settings was hovered and pressed as a hand does it, two pictures compared after each (`docs/probing.md`, What a press leaves undrawn), some 250 steps in the default window and a narrow one. A frame took 4 to 19 ms in the middle and 46 at the most, with 4,000 files in the tree and 3,000 changed as with ten. Found besides, and fixed: the tooltips at the head of a file went as they came; every sheet over the window went from one frame to the next; and some twenty tooltips named their keys twice.
+
+Kept from coming back: gpui's debug build says of a list built whole and of a window drawn over and over (`waste.rs`); every page was opened with the data above and no line was left.
+
+Measured and left as they are: the scan, 1.4 to 2.3% of a core with 1,500 sessions, every four seconds; the GPU's part of a step of the clock, which is the 6%.
+
+Left for later:
+- The last passes' list, but for the history: the picture paths parsed at every key, a Quarto file's includes read at every key, the rendered editor drawn afresh at every frame, the sidebar copying its sessions, and the rest as v0.8.2 has it.
+
 ### v0.8.2, 2026-12-17
 
 Covers `bb8e081..` the commit that adds this entry: the opening panel's three views (the list, columns and icons, its pictures and large icons), the system's file panel in Settings, an open file kept on its place across tabs, the composer's caret at a wrapped line's start, the selected row's icon, the layout's handle by the scroll bar (`shown_scrollbar`, the toolkit's bar saying whether it is drawn), the dropdowns' alignment, red menu items, and Pull All Repos (`pull_all.rs`, `git::behind_remote`, the branch button's dot, a project's Pull). Counts from stopwatches in a probe copy (`docs/probing.md`, debug) over this Mac's own sessions (98) in 16 repositories, the opening panel in a folder of 3,000 files with a folder of 3,000 in it; taken out when done. The same copy checked the list and the columns scrolled 1,250 rows down by the wheel and by their offset, a folder of 3,000 opened in place in the list, and the icons.

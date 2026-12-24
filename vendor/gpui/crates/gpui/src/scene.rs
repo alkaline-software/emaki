@@ -11,6 +11,7 @@ use crate::{
 use std::{
     fmt::Debug,
     iter::Peekable,
+    mem,
     ops::{Add, Range, Sub},
     slice,
 };
@@ -148,6 +149,125 @@ impl Scene {
         }
     }
 
+    /// What was painted before, painted again on top of what there is, `there`
+    /// of it from 0 to 1. Without `pictures` those are left out: the atlas may
+    /// have let theirs go. (Studio addition.)
+    pub(crate) fn paint_again(&mut self, painted: &[PaintOperation], there: f32, pictures: bool) {
+        for operation in painted {
+            let mut primitive = match operation {
+                PaintOperation::Primitive(primitive) => primitive.clone(),
+                PaintOperation::StartLayer(bounds) => {
+                    self.push_layer(*bounds);
+                    continue;
+                }
+                PaintOperation::EndLayer => {
+                    self.pop_layer();
+                    continue;
+                }
+            };
+            match &mut primitive {
+                Primitive::Shadow(p) => p.color.a *= there,
+                Primitive::Quad(p) => {
+                    p.background = p.background.opacity(there);
+                    p.border_color.a *= there;
+                }
+                Primitive::Path(p) => p.color = p.color.opacity(there),
+                Primitive::Underline(p) => p.color.a *= there,
+                Primitive::MonochromeSprite(p) => p.color.a *= there,
+                Primitive::SubpixelSprite(p) => p.color.a *= there,
+                Primitive::PolychromeSprite(_) if !pictures => continue,
+                Primitive::PolychromeSprite(p) => p.opacity *= there,
+                Primitive::Surface(_) => continue,
+            }
+            self.insert_primitive(primitive);
+        }
+    }
+
+    /// Put what `new` paints in the place of the operations in `range` of a
+    /// finished scene, each in the order of the one it takes the place of.
+    /// Only where the two are alike, one of a kind for each: a mark turned,
+    /// moved or faded a step on. Otherwise false, and the scene is to be
+    /// painted again whole. (Studio addition.)
+    pub(crate) fn patch(&mut self, range: Range<usize>, new: Vec<PaintOperation>) -> bool {
+        let alike = self.paint_operations.get(range.clone()).is_some_and(|old| {
+            old.len() == new.len()
+                && old.iter().zip(&new).all(|(old, new)| match (old, new) {
+                    (PaintOperation::Primitive(old), PaintOperation::Primitive(new)) => {
+                        mem::discriminant(old) == mem::discriminant(new)
+                    }
+                    (old, new) => mem::discriminant(old) == mem::discriminant(new),
+                })
+        });
+        if !alike {
+            return false;
+        }
+        let mut resort = (false, false, false);
+        for (ix, operation) in range.zip(new) {
+            let PaintOperation::Primitive(mut new) = operation else {
+                continue;
+            };
+            let PaintOperation::Primitive(old) = &self.paint_operations[ix] else {
+                return false;
+            };
+            // The painted list is sorted by order, and what has one order in
+            // it does not overlap: the bounds tell which is meant.
+            macro_rules! put {
+                ($list:ident, $old:expr, $new:expr) => {{
+                    $new.order = $old.order;
+                    let from = self.$list.partition_point(|p| p.order < $old.order);
+                    let at = self.$list[from..]
+                        .iter()
+                        .take_while(|p| p.order == $old.order)
+                        .position(|p| {
+                            p.bounds == $old.bounds && p.content_mask == $old.content_mask
+                        });
+                    let Some(at) = at else { return false };
+                    self.$list[from + at] = $new.clone();
+                }};
+            }
+            match (old, &mut new) {
+                (Primitive::Shadow(old), Primitive::Shadow(new)) => put!(shadows, old, new),
+                (Primitive::Quad(old), Primitive::Quad(new)) => put!(quads, old, new),
+                (Primitive::Path(old), Primitive::Path(new)) => {
+                    new.id = old.id;
+                    put!(paths, old, new)
+                }
+                (Primitive::Underline(old), Primitive::Underline(new)) => {
+                    put!(underlines, old, new)
+                }
+                (Primitive::MonochromeSprite(old), Primitive::MonochromeSprite(new)) => {
+                    resort.0 |= old.tile.tile_id != new.tile.tile_id;
+                    put!(monochrome_sprites, old, new)
+                }
+                (Primitive::SubpixelSprite(old), Primitive::SubpixelSprite(new)) => {
+                    resort.1 |= old.tile.tile_id != new.tile.tile_id;
+                    put!(subpixel_sprites, old, new)
+                }
+                (Primitive::PolychromeSprite(old), Primitive::PolychromeSprite(new)) => {
+                    resort.2 |= old.tile.tile_id != new.tile.tile_id;
+                    put!(polychrome_sprites, old, new)
+                }
+                (Primitive::Surface(old), Primitive::Surface(new)) => put!(surfaces, old, new),
+                _ => return false,
+            }
+            self.paint_operations[ix] = PaintOperation::Primitive(new);
+        }
+        // As `finish` sorts them, so what shares a texture is drawn together.
+        if resort.0 {
+            self.monochrome_sprites
+                .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
+        }
+        if resort.1 {
+            self.subpixel_sprites
+                .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
+        }
+        if resort.2 {
+            self.polychrome_sprites
+                .sort_by_key(|sprite| (sprite.order, sprite.tile.tile_id));
+        }
+        true
+    }
+
     pub fn finish(&mut self) {
         self.shadows.sort_by_key(|shadow| shadow.order);
         self.quads.sort_by_key(|quad| quad.order);
@@ -211,6 +331,7 @@ pub(crate) enum PrimitiveKind {
     Surface,
 }
 
+#[derive(Clone)] // (Studio addition: `paint_again`.)
 pub(crate) enum PaintOperation {
     Primitive(Primitive),
     StartLayer(Bounds<ScaledPixels>),

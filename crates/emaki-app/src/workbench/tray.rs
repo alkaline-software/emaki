@@ -403,8 +403,9 @@ impl Workbench {
             .when(fresh > 0., |d| {
                 // What runs breathes, on the window's clock, and asks for
                 // it only while the dot is drawn.
-                let strength = if new.runs { crate::ambient::pulse(0.35, 1., crate::ambient::phase(Duration::from_millis(1400))) } else { 1. };
-                let spot = div().size(px(5.)).rounded_full().bg(new.color).opacity(strength);
+                let (color, runs) = (new.color, new.runs);
+                let spot = move |strength: f32| div().size(px(5.)).flex_shrink_0().rounded_full().bg(color).opacity(strength);
+                let spot = if runs { crate::ambient::live(move |_, _| spot(crate::ambient::pulse(0.35, 1., crate::ambient::phase(Duration::from_millis(1400))))).into_any_element() } else { spot(1.).into_any_element() };
                 d.child(div().absolute().top(px(-2.)).right(px(-2.)).size(px(7.)).rounded_full().bg(theme.background).opacity(fresh).flex().items_center().justify_center().child(spot))
             })
             .when(newly.is_some(), |d| d.child(crate::workbench::next_frame()));

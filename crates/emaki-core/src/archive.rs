@@ -899,15 +899,15 @@ pub fn iter_archived(agent: AgentId) -> Vec<(String, PathBuf)> {
     }
     let root = archive_dir().join(agent.archive_subdir());
     let Ok(projects) = fs::read_dir(&root) else { return out };
-    let mut dirs: Vec<PathBuf> = projects.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    let mut dirs: Vec<PathBuf> = projects.filter_map(Result::ok).filter(|e| paths::entry_is(e, true)).map(|e| e.path()).collect();
     dirs.sort();
     for project in dirs {
         let name = project.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
         let Ok(files) = fs::read_dir(&project) else { continue };
         let mut jsonls: Vec<PathBuf> = files
             .filter_map(Result::ok)
+            .filter(|e| Path::new(&e.file_name()).extension().is_some_and(|x| x == "jsonl") && paths::entry_is(e, false))
             .map(|e| e.path())
-            .filter(|p| p.is_file() && p.extension().is_some_and(|e| e == "jsonl"))
             .collect();
         jsonls.sort();
         for j in jsonls {

@@ -344,14 +344,14 @@ pub fn iter_transcripts(projects_root: &Path) -> Vec<PathBuf> {
     let Ok(projects) = fs::read_dir(projects_root) else {
         return out;
     };
-    let mut dirs: Vec<PathBuf> = projects.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir()).collect();
+    let mut dirs: Vec<PathBuf> = projects.filter_map(Result::ok).filter(|e| paths::entry_is(e, true)).map(|e| e.path()).collect();
     dirs.sort();
     for project in dirs {
         let Ok(files) = fs::read_dir(&project) else { continue };
         let mut jsonls: Vec<PathBuf> = files
             .filter_map(Result::ok)
+            .filter(|e| Path::new(&e.file_name()).extension().is_some_and(|x| x == "jsonl") && paths::entry_is(e, false))
             .map(|e| e.path())
-            .filter(|p| p.is_file() && p.extension().map(|e| e == "jsonl").unwrap_or(false))
             .collect();
         jsonls.sort();
         out.extend(jsonls);
@@ -387,6 +387,11 @@ const BACKGROUND_FOR: f64 = 2. * 24. * 3600.;
 
 /// Cheap metadata read: a few lines from the front, a slice from the back.
 pub fn peek(path: &Path) -> SessionRef {
+    peek_at(path, None)
+}
+
+/// `peek`, for one who has asked the disk about the file already.
+fn peek_at(path: &Path, st: Option<fs::Metadata>) -> SessionRef {
     let mut r = SessionRef {
         agent: AgentId::ClaudeCode,
         session_id: path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
@@ -394,7 +399,7 @@ pub fn peek(path: &Path) -> SessionRef {
         project_dir: path.parent().and_then(|p| p.file_name()).map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
         ..Default::default()
     };
-    let Ok(st) = fs::metadata(path) else {
+    let Some(st) = st.or_else(|| fs::metadata(path).ok()) else {
         return r;
     };
     let key = (st.len(), mtime_ns(&st));
@@ -664,7 +669,7 @@ pub fn index_claude(projects_root: &Path, min_size: u64) -> Vec<SessionRef> {
         if st.len() < min_size {
             continue;
         }
-        let r = peek(&jsonl);
+        let r = peek_at(&jsonl, Some(st));
         if !r.cwd.is_empty() && paths::is_explainer_cwd(&r.cwd, &own) {
             continue;
         }

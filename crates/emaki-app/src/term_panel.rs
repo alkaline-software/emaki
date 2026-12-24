@@ -43,6 +43,12 @@ const LINE_RATIO: f32 = 1.32;
 const WHEEL_ROW: f32 = 15.;
 /// The cursor's half blink.
 const BLINK: Duration = Duration::from_millis(500);
+
+/// Whether the cursor is in the lit half of its blink: on and off by turns,
+/// with no fade, from when it last moved.
+fn blink_on(moved: Instant) -> bool {
+    (moved.elapsed().as_millis() / BLINK.as_millis()).is_multiple_of(2)
+}
 /// How long the panel takes to come and to go.
 const TERM_PANEL_ANIM: Duration = Duration::from_millis(200);
 /// How long the two layouts take to trade places, and how far each card
@@ -362,8 +368,9 @@ pub(crate) struct TermView {
     /// Where the cursor was at the last draw and since when, which is
     /// when its blinking began again; whether it was drawn; and whether
     /// it had the keyboard.
-    blink: ((u16, u16), Instant),
-    blink_on: bool,
+    blink: ((u16, u16), Rc<Cell<Instant>>),
+    /// The window it was last drawn in, asked for the blink's turns.
+    window: Option<AnyWindowHandle>,
     focused: bool,
     /// The link under the pointer.
     link: Option<Link>,
@@ -466,8 +473,8 @@ impl TermView {
             selecting: false,
             copied: None,
             pad: (0., 0.),
-            blink: ((0, 0), Instant::now()),
-            blink_on: true,
+            blink: ((0, 0), Rc::new(Cell::new(Instant::now()))),
+            window: None,
             focused: false,
             link: None,
             hover: (u16::MAX, u16::MAX),
@@ -931,47 +938,84 @@ impl Workbench {
     /// is pale.
     pub(crate) fn term_shell_button(&self, cx: &mut Context<Self>) -> AnyElement {
         let on = self.term_on();
-        let (was, serial) = self.side_term_anim.map(|(from, _, at, n)| (crate::workbench::pressed_from(from, on, at), n + 1)).unwrap_or((on, 0));
         let tip = crate::shortcuts::keyed(if self.term_at_agents() { t("Shell Terminal in your home folder (⌘⇧S)") } else { t("Shell Terminal (⌘⇧S)") }, "terminal");
-        self.toggle_button("term-shell", "icons/terminal.svg", &tip, self.session_showing() || self.term_at_agents(), (was, on, serial), Rc::new(|this, window, cx| this.toggle_term(window, cx)), cx)
+        self.toggle_button("term-shell", "icons/terminal.svg", &tip, self.session_showing() || self.term_at_agents(), on, Rc::new(|this, window, cx| this.toggle_term(window, cx)), cx)
     }
 
     /// While the panel shows, the window is drawn again whenever the
-    /// screen it shows has changed: a pty writes from a thread of its
-    /// own and says nothing to the window.
+    /// screen it shows has changed, which the terminal says (`Pty::tell`,
+    /// `term_heard`), no more often than every `POLL`; and between, only
+    /// when its cursor turns in its blink. Looked at every thirtieth of a
+    /// second instead, a terminal at rest woke the app as often, and one
+    /// whose program had ended had the window drawn at that rate.
     fn term_panel_watch(&mut self, cx: &mut Context<Self>) {
+        use futures::{FutureExt as _, StreamExt as _};
         self.term_watching = true;
-        self.side_term_poll = Some(cx.spawn(async move |this, cx| loop {
-            cx.background_executor().timer(POLL).await;
-            let on = this.update(cx, |this, cx| {
-                let (shell, agent) = (this.term_on(), this.cli_layout);
-                if !shell && !agent {
-                    this.term_watching = false;
-                    return false;
-                }
-                // Beside an agent's page, the page looks again now and then
-                // for what the commands run here have installed.
-                if this.term_at_agents() && this.agent_open.is_some() && !this.agents_checking && this.agents_checked.is_none_or(|at| at.elapsed() > LOOK_AGAIN) {
-                    this.look_for_agents(cx);
-                }
-                // The cursor's blink is a draw too, while a terminal has the
-                // keyboard. A frame, not a change: the terminals are drawn
-                // afresh at every frame, and what the window keeps between
-                // frames is not.
-                let changed = |this: &Self, agent: bool| {
-                    let v = this.view(agent);
-                    let blink = v.focused && this.cfg.terminal.cursor_blink && this.blink_on(agent) != v.blink_on;
-                    blink || this.term_pty_of(agent).is_some_and(|p| p.quiet_for() < POLL * 4 || !p.alive())
+        let (tell, mut told) = futures::channel::mpsc::channel::<()>(1);
+        self.term_tell = Some((tell, [0, 0]));
+        self.side_term_poll = Some(cx.spawn(async move |this, cx| {
+            let mut wait = Duration::ZERO;
+            loop {
+                let said = futures::select_biased! {
+                    _ = told.next() => true,
+                    _ = cx.background_executor().timer(wait).fuse() => false,
                 };
-                if (shell && changed(this, false)) || (agent && this.cli_shown() && changed(this, true)) {
-                    crate::ambient::redraw(&this.ambient, cx);
+                let on = this.update(cx, |this, cx| {
+                    let (shell, agent) = (this.term_on(), this.cli_layout);
+                    if !shell && !agent {
+                        this.term_watching = false;
+                        this.term_tell = None;
+                        return None;
+                    }
+                    // Beside an agent's page, the page looks again now and then
+                    // for what the commands run here have installed.
+                    if this.term_at_agents() && this.agent_open.is_some() && !this.agents_checking && this.agents_checked.is_none_or(|at| at.elapsed() > LOOK_AGAIN) {
+                        this.look_for_agents(cx);
+                    }
+                    // While a terminal has the keyboard its cursor blinks, and a
+                    // turn paints the cursor alone.
+                    let blinks = |this: &Self, agent: bool| this.view(agent).focused && this.cfg.terminal.cursor_blink;
+                    let blinking = [shell && blinks(this, false), agent && blinks(this, true)];
+                    if said {
+                        // A frame, not a change: the terminals are drawn afresh
+                        // at every frame, and what the window keeps between
+                        // frames is not.
+                        crate::ambient::redraw(&this.ambient, cx);
+                    } else if blinking.contains(&true) {
+                        let ambient = this.ambient.clone();
+                        let window = this.view(!shell).window.or(this.view(true).window);
+                        let _ = window.map(|w| w.update(cx, |_, window, _| window.request_live_step(move |fits, _, cx| if !fits { crate::ambient::redraw(&ambient, cx) })));
+                    }
+                    let next = blinking.into_iter().zip([false, true]).filter(|(on, _)| *on).map(|(_, agent)| {
+                        let (whole, now) = (BLINK.as_millis() as u64, this.view(agent).blink.1.get().elapsed().as_millis() as u64);
+                        Duration::from_millis(whole - now % whole + 1)
+                    });
+                    Some(next.min().unwrap_or(LOOK_AGAIN))
+                });
+                let Ok(Some(next)) = on else { break };
+                wait = next;
+                if said {
+                    // What is printed meanwhile is drawn once.
+                    cx.background_executor().timer(POLL).await;
                 }
-                true
-            });
-            if !on.unwrap_or(false) {
-                break;
             }
         }));
+    }
+
+    /// The terminal about to be drawn says when its screen changes, to the
+    /// watch (`term_panel_watch`). `agent` is whose place it is drawn in.
+    fn term_heard(&mut self, agent: bool, pty: &Arc<Pty>) {
+        // One made where another was is not that one.
+        let at = Arc::as_ptr(pty) as usize ^ ((pty.pid as usize) << 1);
+        let Some((tell, told)) = self.term_tell.as_mut().filter(|(_, told)| told[usize::from(agent)] != at) else { return };
+        told[usize::from(agent)] = at;
+        let tell = std::sync::Mutex::new(tell.clone());
+        pty.tell(move || {
+            // Full, there is a word waiting that says as much.
+            if let Ok(mut tell) = tell.lock() {
+                let _ = tell.try_send(());
+            }
+        });
     }
 
     /// The watch, started where it is not running: a terminal drawn with
@@ -980,12 +1024,6 @@ impl Workbench {
         if !self.term_watching {
             self.term_panel_watch(cx);
         }
-    }
-
-    /// Whether the cursor is in the lit half of its blink: on and off by
-    /// turns, with no fade, from when it last moved.
-    fn blink_on(&self, agent: bool) -> bool {
-        (self.view(agent).blink.1.elapsed().as_millis() / BLINK.as_millis()) % 2 == 0
     }
 
     /// A row's height at the letters' size now.
@@ -1762,7 +1800,7 @@ impl Workbench {
                         let to = (line, col).max(typing.start);
                         if typing.holds(to) {
                             self.term_caret_to(agent, pty, (to.0.max(0) as u16, to.1));
-                            self.view_mut(agent).blink.1 = Instant::now();
+                            self.view_mut(agent).blink.1.set(Instant::now());
                         }
                     }
                 }
@@ -2314,7 +2352,7 @@ impl Workbench {
         self.view_mut(agent).sel = None;
         self.term_unhover(agent);
         // A key begins the cursor's blink again, lit.
-        self.view_mut(agent).blink.1 = Instant::now();
+        self.view_mut(agent).blink.1.set(Instant::now());
         cx.stop_propagation();
         cx.notify();
     }
@@ -2342,7 +2380,7 @@ impl Workbench {
                 self.view_mut(agent).sel = None;
                 self.term_unhover(agent);
                 // A key begins the cursor's blink again, lit.
-                self.view_mut(agent).blink.1 = Instant::now();
+                self.view_mut(agent).blink.1.set(Instant::now());
             }
         }
         cx.notify();
@@ -2498,7 +2536,17 @@ impl Workbench {
         let (ground, ink) = (k.bg, k.fg);
         let focused = self.view_mut(agent).focus.is_focused(window);
         if !leaving {
-            self.view_mut(agent).focused = focused;
+            self.view_mut(agent).window = Some(window.window_handle());
+            if let Ok(pty) = &shown {
+                self.term_heard(agent, pty);
+            }
+            // With the keyboard the cursor begins to blink, which the watch
+            // may have gone to sleep without.
+            if std::mem::replace(&mut self.view_mut(agent).focused, focused) != focused {
+                if let Some((tell, _)) = self.term_tell.as_mut() {
+                    let _ = tell.try_send(());
+                }
+            }
         }
         // A program that hears the mouse has the arrow, a link the hand.
         let grabbed = shown.as_ref().is_ok_and(|p| p.alive() && p.mouse().is_some()) && self.view_mut(agent).back == 0;
@@ -2544,10 +2592,9 @@ impl Workbench {
                 // the keyboard, and still otherwise.
                 let at = pty.cursor().filter(|_| back == 0 && pty.alive());
                 if let Some(at) = at.filter(|at| !leaving && *at != self.view_mut(agent).blink.0) {
-                    self.view_mut(agent).blink = (at, Instant::now());
-                }
-                if !leaving {
-                    self.view_mut(agent).blink_on = self.blink_on(agent);
+                    let blink = &mut self.view_mut(agent).blink;
+                    blink.0 = at;
+                    blink.1.set(Instant::now());
                 }
                 // What an input method composes stands at the cursor, over
                 // what is there, and the cursor after it.
@@ -2561,17 +2608,25 @@ impl Workbench {
                 let composed = (!composing.is_empty()).then(|| composed(&composing, point(px(pad + from as f32 * cell_w), px(pad + row as f32 * lh)), cell_w, lh, hsla(ground), hsla(ink)));
                 let at = if composed.is_some() { Some((row, from + long)) } else { at };
                 let (shape, blinks) = (self.cfg.terminal.cursor.clone(), self.cfg.terminal.cursor_blink);
-                let cursor = at.filter(|_| !focused || !blinks || long > 0 || self.view_mut(agent).blink_on).map(|(row, col)| {
+                let blink = (focused && blinks && long == 0).then(|| self.view(agent).blink.1.clone());
+                let cursor = at.map(|(row, col)| {
                     let (thin, ink) = (px((2. / scale).max(1.)), hsla(k.cursor));
-                    let d = div().absolute().top(px(pad + row as f32 * lh)).left(px(pad + col as f32 * cell_w)).h(px(lh));
-                    match shape.as_str() {
-                        // The letter under a block shows through it; without
-                        // the keyboard the block is its outline.
-                        "block" if focused => d.w(px(cell_w)).bg(ink.opacity(0.55)),
-                        "block" => d.w(px(cell_w)).border_1().border_color(ink),
-                        "underline" => d.w(px(cell_w)).border_b(thin * 2.).border_color(ink),
-                        _ => d.w(thin).bg(ink),
-                    }
+                    let wide = if matches!(shape.as_str(), "block" | "underline") { px(cell_w) } else { thin };
+                    // Painted again by itself at each turn of the blink
+                    // (`gpui::live`), in nearly nothing while it is out.
+                    div().absolute().top(px(pad + row as f32 * lh)).left(px(pad + col as f32 * cell_w)).h(px(lh)).w(wide).child(gpui::live(move |_, _| {
+                        let lit = blink.as_ref().is_none_or(|at| blink_on(at.get()));
+                        let ink = if lit { ink } else { ink.opacity(1. / 512.) };
+                        let d = div().size_full();
+                        match shape.as_str() {
+                            // The letter under a block shows through it; without
+                            // the keyboard the block is its outline.
+                            "block" if focused => d.bg(ink.opacity(0.55)),
+                            "block" => d.border_1().border_color(ink),
+                            "underline" => d.border_b(thin * 2.).border_color(ink),
+                            _ => d.bg(ink),
+                        }
+                    }))
                 });
                 // One that has run a while may be started by itself again.
                 if agent && pty.age() > Duration::from_secs(30) {
@@ -2793,7 +2848,7 @@ impl Workbench {
                     window.focus(&this.agent_view.focus, cx);
                     swallow_click(window, cx);
                 }))
-                .when(!leaving, |d| d.child(canvas(move |b, _, _| room.set(b), |_, _, _, _| {}).absolute().size_full()))
+                .when(!leaving, |d| d.child(canvas(move |b, _, _| room.set(b), |_, _, _, _| {}).absolute().top_0().left_0().size_full()))
                 .child(
                     v_flex()
                         .relative()

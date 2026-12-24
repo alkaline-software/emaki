@@ -66,7 +66,11 @@ impl SheetPane {
         self.find_again(cx);
     }
 
-    pub(super) fn find_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn finding(&self) -> bool {
+        self.find.open
+    }
+
+    pub(crate) fn find_close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.find.open = false;
         self.find.hits.clear();
         window.focus(&self.focus_handle(cx), cx);

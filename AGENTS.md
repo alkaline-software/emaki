@@ -47,6 +47,7 @@ Each is here because breaking it lost data or brought back a fixed bug. Why, and
 - The composer is `file_view::live`'s editor, with keys of its own. (`docs/composer.md`)
 - One copy of gpui; changes to the toolkit go in `vendor/gpui-component/`, and back to the standards. (`docs/platform.md`)
 - A picture is drawn through the cache of the place that shows it. (`docs/optimize.md`)
+- A window at rest draws nothing: what moves by itself is a `live`, a long list builds the rows in sight, and no `gpui: waste` line is left. (`docs/window.md`, Frames)
 - A child process starts with `emaki_core::process::command`. (`docs/platform.md`)
 - Everything Unix-only is gated with a stated fallback. (`docs/platform.md`)
 - A card that comes up while a session runs stands at the conversation's end, through `render_cards` and `card_scroll`. (`docs/live-turn.md`)

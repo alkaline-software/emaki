@@ -30,7 +30,7 @@ use emaki_core::git;
 use emaki_core::outline::{self, Kind};
 
 mod file;
-pub(crate) use file::{goes_by, install, settle, GoesBy, take_old_drafts, tools_kept, FileAnswer, FileAsk, FileLeft, FileThen, FileView, Open, Shown};
+pub(crate) use file::{goes_by, install, settle, GoesBy, take_old_drafts, tools_kept, FileAnswer, FileAsk, FileLeft, FileThen, FileView, HeadDo, Open, Shown};
 
 use crate::format::clock;
 use crate::i18n::{count, t, tf};
@@ -453,6 +453,41 @@ fn tree_sticky(rows: &[Row], scrolled: f32, room: f32) -> Vec<(usize, f32)> {
     out
 }
 
+/// The tree's rows laid one under another as they are made, for which of
+/// them are in sight (`file_view::scroll::sight`, where each row has a height of its own):
+/// one that comes or goes has a part of a row's.
+struct TreeSight {
+    top: f32,
+    foot: f32,
+    y: f32,
+    /// The room of the rows passed over since the last one built.
+    air: f32,
+}
+
+impl TreeSight {
+    /// `tall` is the height of all the rows.
+    fn new(scroll: &ScrollHandle, tall: f32) -> Self {
+        let room = f32::from(scroll.bounds().size.height);
+        let room = if room > 0. { room } else { 1600. };
+        let past = f32::from(TREE_ROW_H);
+        let at = (-f32::from(scroll.offset().y)).min(tall + crate::look::ROW_BREATH + 6. - room).max(0.);
+        Self { top: at - past, foot: at + room + past, y: crate::look::ROW_BREATH, air: 0. }
+    }
+
+    /// The next row, `h` high: the room to leave over it where it is to be
+    /// built, None where it is out of sight and nothing says it is drawn all
+    /// the same (`always`).
+    fn row(&mut self, h: f32, always: bool) -> Option<f32> {
+        let from = self.y;
+        self.y += h;
+        if !always && (self.y < self.top || from > self.foot) {
+            self.air += h;
+            return None;
+        }
+        Some(std::mem::take(&mut self.air))
+    }
+}
+
 /// A row of the tree as it was last drawn: its path, what it showed
 /// (none for the row a name is typed in), its depth, and whether it
 /// was an open folder.
@@ -799,6 +834,21 @@ impl Tree {
     /// anything came or went.
     fn seen_now(&mut self, root: &Path, rows: &[Row]) -> bool {
         let edit = PathBuf::from(TREE_EDIT_KEY);
+        // As it was, which is nearly every draw: nothing is copied to say so.
+        if self.born.is_empty() && self.gone.is_empty() {
+            if let Some((of, was)) = &self.seen {
+                let mut then = was.iter();
+                let same = of == root
+                    && rows.iter().all(|row| match row {
+                        Row::Node(node, depth, open) => then.next().is_some_and(|w| w.2 == *depth && w.3 == *open && w.1.as_ref() == Some(node)),
+                        Row::Edit(depth, dir) => then.next().is_some_and(|w| w.1.is_none() && w.2 == *depth && w.3 == *dir),
+                        Row::More(..) => true,
+                    });
+                if same && then.next().is_none() {
+                    return false;
+                }
+            }
+        }
         let now: Vec<Seen> = rows
             .iter()
             .filter_map(|row| match row {
@@ -899,12 +949,12 @@ pub(crate) const FILE_ANIM: Duration = Duration::from_millis(200);
 const TREE_SPRING: Duration = Duration::from_millis(650);
 /// How wide the pane is to begin with, and the least it is dragged to.
 pub(crate) const FILE_W: Pixels = px(460.);
-/// The structure at the files panel's foot: how tall it stands open to
+/// The navigation at the files panel's foot: how tall it stands open to
 /// begin with, the least it is dragged to, and how long it takes to open
 /// or fold to its head.
-pub(crate) const STRUCTURE_H: Pixels = px(220.);
-const STRUCTURE_MIN: Pixels = px(72.);
-const STRUCTURE_FLIP: Duration = Duration::from_millis(200);
+pub(crate) const NAV_H: Pixels = px(220.);
+const NAV_MIN: Pixels = px(72.);
+const NAV_FLIP: Duration = Duration::from_millis(200);
 pub(crate) const FILE_MIN: Pixels = px(280.);
 /// A panel beside the conversation that gives its room up when the
 /// window has too little: the file shown, the files panel at the left,
@@ -1484,8 +1534,7 @@ impl Workbench {
             return Vec::new();
         }
         let on = self.files_on;
-        let (was, serial) = self.panel_anim.map(|(from, _, at, n)| (crate::workbench::pressed_from(from, on, at), n + 1)).unwrap_or((on, 0));
-        vec![self.toggle_button("panel-files", "icons/files.svg", &crate::shortcuts::keyed(t("Files (⌘⇧F)"), "files"), self.session_showing(), (was, on, serial), Rc::new(|this, _, cx| this.toggle_panel(true, cx)), cx)]
+        vec![self.toggle_button("panel-files", "icons/files.svg", &crate::shortcuts::keyed(t("Files (⌘⇧F)"), "files"), self.session_showing(), on, Rc::new(|this, _, cx| this.toggle_panel(true, cx)), cx)]
     }
 
     /// How far the outline's drawer is out, from 0 to 1, as it slides.
@@ -3380,7 +3429,7 @@ impl Workbench {
         // what was done. Here, a repository of many files held the window
         // for each.
         // A rename is taken back whole: its old file comes back.
-        let renamed = |p: &PathBuf| self.tree.changed.iter().any(|(q, s)| q == p && *s == git::State::Renamed);
+        let renamed = |p: &PathBuf| self.change_state(p) == Some(git::State::Renamed);
         let asks: Vec<(PathBuf, PathBuf, Option<PathBuf>)> = paths.iter().map(|p| (p.clone(), self.repo_of(p).unwrap_or(root.clone()), self.changed_from(p).filter(|_| renamed(p)))).collect();
         let folder = self.files_root().unwrap_or(root.clone());
         cx.spawn(async move |this, cx| {
@@ -3388,11 +3437,24 @@ impl Workbench {
                 .background_executor()
                 .spawn(async move {
                     let named = |path: &Path| path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                    let done: Vec<(PathBuf, Result<String, String>)> = asks
+                    // A repository at a time: of a folder of checkouts,
+                    // files of more than one may be chosen.
+                    let mut of: Vec<(PathBuf, Vec<(PathBuf, Option<PathBuf>)>)> = Vec::new();
+                    for (path, repo, from) in asks {
+                        match of.iter_mut().find(|(r, _)| *r == repo) {
+                            Some((_, files)) => files.push((path, from)),
+                            None => of.push((repo, vec![(path, from)])),
+                        }
+                    }
+                    let done: Vec<(PathBuf, Result<String, String>)> = of
                         .into_iter()
-                        .map(|(path, repo, from)| {
+                        .flat_map(|(repo, files)| {
+                            let did = git::discard_all(&repo, &files);
+                            files.into_iter().zip(did)
+                        })
+                        .map(|((path, _), did)| {
                             let name = named(&path);
-                            let did = git::discard(&repo, &path, from.as_deref()).and_then(|did| match did {
+                            let did = did.and_then(|did| match did {
                                 git::Discarded::New if path.exists() => crate::sys::trash_path(&path).map(|_| if cfg!(target_os = "windows") { tf("{name} is in the Recycle Bin", &[("name", &name)]) } else { tf("{name} is in the Trash", &[("name", &name)]) }),
                                 _ => Ok(tf("the changes to {name} are discarded", &[("name", &name)])),
                             });
@@ -3454,7 +3516,7 @@ impl Workbench {
     pub(crate) fn render_discard_ask(&self, cx: &mut Context<Self>) -> AnyElement {
         let Some((paths, serial)) = self.discard_ask.clone() else { return div().into_any_element() };
         let name = paths.first().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let new = paths.iter().filter(|path| self.tree.changed.iter().any(|(p, s)| p == *path && matches!(s, git::State::Untracked | git::State::Added | git::State::Renamed | git::State::Copied))).count();
+        let new = paths.iter().filter(|path| matches!(self.change_state(path), Some(git::State::Untracked | git::State::Added | git::State::Renamed | git::State::Copied))).count();
         let npaths = paths.len();
         let (title, detail, yes) = if paths.len() > 1 {
             let win = cfg!(target_os = "windows");
@@ -3593,7 +3655,7 @@ impl Workbench {
         }
     }
 
-    pub(crate) fn render_files_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_files_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let root = self.files_root();
         let exists = root.as_ref().is_some_and(|r| r.is_dir());
@@ -3680,17 +3742,28 @@ impl Workbench {
             }
         }
         let born: HashMap<PathBuf, std::time::Instant> = self.tree.born.clone();
-        let mut ghosts: HashMap<Option<PathBuf>, Vec<Seen>> = HashMap::new();
+        let mut ghosts: HashMap<Option<PathBuf>, Vec<(Seen, std::time::Instant)>> = HashMap::new();
         for ghost in &self.tree.gone {
-            ghosts.entry(ghost.after.clone()).or_default().push(ghost.row.clone());
+            ghosts.entry(ghost.after.clone()).or_default().push((ghost.row.clone(), ghost.at));
         }
+        // How much of a row that comes or goes stands now, off its own clock.
+        let there = |at: std::time::Instant| crate::workbench::run(at, TREE_ANIM).0;
+        // Only the rows in sight are built, in motion too: folders of
+        // hundreds of files stand open one under another.
+        let tall = f32::from(TREE_ROW_H) * (rows.len() as f32 - born.values().map(|at| 1. - there(*at)).sum::<f32>() + self.tree.gone.iter().map(|g| 1. - there(g.at)).sum::<f32>());
+        let sight = std::cell::RefCell::new(TreeSight::new(&self.files_scroll, tall));
         // The rows gone from under `key`, each as it was, shrinking.
-        let gone_under = |ghosts: &mut HashMap<Option<PathBuf>, Vec<Seen>>, key: Option<&PathBuf>| -> Vec<AnyElement> {
+        let gone_under = |ghosts: &mut HashMap<Option<PathBuf>, Vec<(Seen, std::time::Instant)>>, key: Option<&PathBuf>| -> Vec<AnyElement> {
+            if ghosts.is_empty() {
+                return Vec::new();
+            }
             ghosts
                 .remove(&key.cloned())
                 .unwrap_or_default()
                 .into_iter()
-                .map(|(path, node, depth, open)| {
+                .filter_map(|((_, node, depth, open), at)| {
+                    let t = there(at);
+                    let air = sight.borrow_mut().row(f32::from(TREE_ROW_H) * (1. - t), false)?;
                     let row = h_flex().h(TREE_ROW_H).flex_shrink_0().pl(pad(depth)).pr(px(8.)).gap(px(5.)).items_center().children(node.map(|node| {
                         let tint = status.as_ref().and_then(|st| st.mark(&node.path, node.dir)).map(|m| git_color(m.state, dark));
                         [
@@ -3699,23 +3772,19 @@ impl Workbench {
                             div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(tint.unwrap_or(theme.foreground)).child(node.name.clone()).into_any_element(),
                         ]
                     }).into_iter().flatten());
-                    div()
-                        .overflow_hidden()
-                        .flex_shrink_0()
-                        .child(row)
-                        .with_animation(ElementId::Name(format!("tree-out-{}", path.display()).into()), Animation::new(TREE_ANIM).with_easing(ease_out_quint()), |d, t| d.h(TREE_ROW_H * (1. - t)).opacity(1. - t))
-                        .into_any_element()
+                    Some(div().flex_shrink_0().pt(px(air)).child(div().overflow_hidden().h(TREE_ROW_H * (1. - t)).opacity(1. - t).child(row).child(crate::workbench::next_frame())).into_any_element())
                 })
                 .collect()
         };
         // A row goes in the list: growing when it has just come, and
         // with what has just gone from under it after it.
-        let put = |list: Div, ghosts: &mut HashMap<Option<PathBuf>, Vec<Seen>>, key: Option<PathBuf>, row: AnyElement| -> Div {
+        let put = |list: Div, ghosts: &mut HashMap<Option<PathBuf>, Vec<(Seen, std::time::Instant)>>, key: Option<PathBuf>, air: f32, row: AnyElement| -> Div {
+            let list = list.when(air > 0., |d| d.child(div().flex_shrink_0().h(px(air))));
             let row = match &key {
                 // Off its own clock on a box with no id, so the row keeps its
                 // id as it comes to rest (`docs/design.md`, A motion keeps no id).
                 Some(path) if born.get(path).is_some_and(|at| at.elapsed() < TREE_ANIM) => {
-                    let t = crate::workbench::run(born[path], TREE_ANIM).0;
+                    let t = there(born[path]);
                     div().overflow_hidden().flex_shrink_0().h(TREE_ROW_H * t).opacity(t).child(row).child(crate::workbench::next_frame()).into_any_element()
                 }
                 _ => row,
@@ -3729,7 +3798,8 @@ impl Workbench {
         let mut list = v_flex().w_full().children(gone_under(&mut ghosts, None));
         // Which rows are lit, known before any is drawn: rows lit one
         // under another are one block, round at its two ends alone.
-        let lit: Vec<bool> = rows.iter().map(|row| matches!(row, Row::Node(node, _, _) if picked.as_ref() == Some(&node.path) || marked.contains(&node.path))).collect();
+        let chosen_set: HashSet<&PathBuf> = marked.iter().chain(picked.as_ref()).collect();
+        let lit: Vec<bool> = rows.iter().map(|row| !chosen_set.is_empty() && matches!(row, Row::Node(node, _, _) if chosen_set.contains(&node.path))).collect();
         // The folders the rows at the top stand in, held at the top while
         // what they hold scrolls under them, as VS Code's explorer holds
         // them; the last pushed up by the folder after it.
@@ -3812,19 +3882,34 @@ impl Workbench {
             held.into_any_element()
         });
         for (ix, row) in rows.into_iter().enumerate() {
+            // The row a name is typed in is drawn wherever it is: a field that
+            // is not drawn has lost the keyboard.
+            let typing = matches!(&row, Row::Edit(..)) || matches!((&row, &prompt), (Row::Node(node, _, _), Some(FilePrompt::Rename(p))) if *p == node.path);
+            let part = match &row {
+                Row::Node(node, _, _) => born.get(&node.path).map_or(1., |at| there(*at)),
+                Row::Edit(..) => born.get(Path::new(TREE_EDIT_KEY)).map_or(1., |at| there(*at)),
+                Row::More(..) => 1.,
+            };
+            let place = sight.borrow_mut().row(f32::from(TREE_ROW_H) * part, typing);
+            let Some(air) = place else {
+                if let (Row::Node(node, _, _), false) = (&row, ghosts.is_empty()) {
+                    list = list.children(gone_under(&mut ghosts, Some(&node.path)));
+                }
+                continue;
+            };
             match row {
                 Row::Edit(depth, dir) => {
                     if let Some(field) = field.take() {
-                        list = put(list, &mut ghosts, Some(PathBuf::from(TREE_EDIT_KEY)), edit_row(depth, dir, false, field).into_any_element());
+                        list = put(list, &mut ghosts, Some(PathBuf::from(TREE_EDIT_KEY)), air, edit_row(depth, dir, false, field).into_any_element());
                     }
                 }
                 Row::Node(node, depth, open) if matches!(&prompt, Some(FilePrompt::Rename(p)) if *p == node.path) => {
                     if let Some(field) = field.take() {
-                        list = put(list, &mut ghosts, Some(node.path.clone()), edit_row(depth, node.dir, open, field).into_any_element());
+                        list = put(list, &mut ghosts, Some(node.path.clone()), air, edit_row(depth, node.dir, open, field).into_any_element());
                     }
                 }
                 Row::More(n, depth) => {
-                    list = list.child(h_flex().h(TREE_ROW_H).flex_shrink_0().pl(pad(depth) + px(15.)).text_size(px(11.5)).text_color(theme.muted_foreground).child(count(n, "{n} more", "{n} more")));
+                    list = list.when(air > 0., |d| d.child(div().flex_shrink_0().h(px(air)))).child(h_flex().h(TREE_ROW_H).flex_shrink_0().pl(pad(depth) + px(15.)).text_size(px(11.5)).text_color(theme.muted_foreground).child(count(n, "{n} more", "{n} more")));
                 }
                 Row::Node(node, depth, open) => {
                     let chosen = lit[ix];
@@ -3856,6 +3941,7 @@ impl Workbench {
                         list,
                         &mut ghosts,
                         Some(node.path.clone()),
+                        air,
                         h_flex()
                             .id(("tree-row", ix))
                             .h(TREE_ROW_H)
@@ -3958,6 +4044,9 @@ impl Workbench {
                 }
             }
         }
+        // The room of the rows under the last one built.
+        let under = sight.borrow().air;
+        list = list.when(under > 0., |d| d.child(div().flex_shrink_0().h(px(under))));
         // Files dragged in, over the session's folder itself: a line
         // round the whole panel. And at its foot, where they would go,
         // in words, coming up as they arrive and fading as they leave.
@@ -4155,93 +4244,55 @@ impl Workbench {
                 })))
         });
         let el = v_flex().track_focus(&self.tree_focus).on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+            // Its own field's and list's: Backspace there is no file's.
+            if this.file_viewer.read(cx).navigating(window, cx) {
+                return;
+            }
             if !this.tree_rename_key(e, window, cx) {
                 this.tree_key(e, cx);
             }
-        })).w(self.panel_w_now()).h_full().flex_shrink_0().map(|d| if self.files_right() { d.border_l_1() } else { d.border_r_1() }).border_color(theme.border).bg(crate::look::files_ground(&theme)).child(panel_head(t("Files"), self.git_pills(cx), self.changes_pill(cx), &theme)).children(self.git_trouble_strip(cx)).children(self.stash_strip(cx)).children(self.publish_strip(cx)).children(self.sync_strip(cx)).children(root_row).child(body).children(exists.then(|| self.render_file_structure(cx)).flatten());
-        // The structure's edge, held: the pointer anywhere over the panel
+        })).w(self.panel_w_now()).h_full().flex_shrink_0().map(|d| if self.files_right() { d.border_l_1() } else { d.border_r_1() }).border_color(theme.border).bg(crate::look::files_ground(&theme)).child(panel_head(t("Files"), self.git_pills(cx), self.changes_pill(cx), &theme)).children(self.git_trouble_strip(cx)).children(self.stash_strip(cx)).children(self.publish_strip(cx)).children(self.sync_strip(cx)).children(root_row).child(body).children(exists.then(|| self.render_file_nav(window, cx)).flatten());
+        // The navigation's edge, held: the pointer anywhere over the panel
         // sets its height, and a release anywhere lets it go.
         let el = el
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
-                if let Some((y, h)) = this.file_structure_drag {
+                if let Some((y, h)) = this.file_nav_drag {
                     if ev.pressed_button != Some(MouseButton::Left) {
-                        this.file_structure_let_go();
+                        this.file_nav_let_go();
                         return;
                     }
-                    let most = (this.files_scroll.bounds().size.height + this.file_structure_h - px(120.)).max(STRUCTURE_MIN);
-                    this.file_structure_h = (h + y - ev.position.y).clamp(STRUCTURE_MIN, most);
+                    let most = (this.files_scroll.bounds().size.height + this.file_nav_h - px(120.)).max(NAV_MIN);
+                    this.file_nav_h = (h + y - ev.position.y).clamp(NAV_MIN, most);
                     cx.notify();
                 }
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.file_structure_let_go()))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.file_structure_let_go()));
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.file_nav_let_go()))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, _| this.file_nav_let_go()));
         Self::panel_in(self.panel_anim, self.panel_w_now(), el)
     }
 
-    /// The structure at the files panel's foot, as VS Code's explorer has
-    /// one: a head that folds it to itself, and under it the headings of
-    /// the file shown, each a click to go to, the one where the reader is
-    /// lit. Its top edge is dragged to make it taller. Always there, folded
-    /// to its head to begin with.
-    fn render_file_structure(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// The navigation at the files panel's foot: a head that folds it to
+    /// itself, and under it the pages and headings of the file shown, the list
+    /// every product's file has (`Viewer::navigation`), here and not beside
+    /// the file, whose pane is narrow. Its top edge is dragged to make it
+    /// taller. Always there, folded to its head to begin with.
+    fn render_file_nav(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
-        let dark = theme.mode.is_dark();
-        let (open, h) = (self.file_structure_open, self.file_structure_h);
+        let (open, h) = (self.file_nav_open, self.file_nav_h);
+        let moving = self.file_nav_flip.is_some_and(|at| crate::workbench::run(at, NAV_FLIP).1);
         let quiet = |words: &'static str| div().px(px(16.)).py(px(8.)).text_size(px(12.)).text_color(theme.muted_foreground).child(words).into_any_element();
-        let heads = self.file_viewer.update(cx, |v, cx| v.headings(cx));
-        let body: AnyElement = match (&self.file_view, heads) {
-            (None, _) => quiet(t("No file is open.")),
-            (Some(_), None) => quiet(t("No structure for this kind of file.")),
-            (Some(_), Some(heads)) if heads.is_empty() => quiet(t("No headings in this file.")),
-            (Some(_), Some(heads)) => {
-                let at = self.file_viewer.read(cx).heading_here(&heads, cx);
-                // The heading marked stays in the list's view as the
-                // reader goes on.
-                if at != self.file_structure_at {
-                    self.file_structure_at = at;
-                    if let Some(ix) = at {
-                        self.file_structure_scroll.scroll_to_item(ix);
-                    }
-                }
-                let least = heads.iter().map(|h| h.level).min().unwrap_or(1);
-                let rows = heads.iter().enumerate().map(|(ix, head)| {
-                    let lit = at == Some(ix);
-                    h_flex()
-                        .id(("file-head", ix))
-                        .h(TREE_ROW_H)
-                        .flex_shrink_0()
-                        .mx(px(6.))
-                        .pl(px(8. + 12. * f32::from(head.level - least)))
-                        .pr(px(8.))
-                        .gap(px(6.))
-                        .items_center()
-                        .cursor_pointer()
-                        .relative()
-                        .child(hover_layer(light(("file-head", ix))))
-                        .child(crate::look::row_plate(6., (false, false)).bg(under(("file-head", ix), lit, row_hover(&theme, dark), theme.primary.opacity(0.12))))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            swallow_click(window, cx);
-                            this.file_viewer.update(cx, |v, cx| v.heading_go(ix, window, cx));
-                        }))
-                        // As many signs as the heading has in markdown.
-                        .child(div().flex_shrink_0().text_size(px(12.)).text_color(theme.muted_foreground).child("#".repeat(head.level as usize)))
-                        .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme.foreground).child(head.title.clone()))
-                });
-                self.inner_scroller(&self.file_structure_scroll, crate::workbench::Inner::Held);
-                v_flex()
-                    .id("file-structure-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.file_structure_scroll)
-                    .py(px(4.))
-                    .children(rows)
-                    .vertical_scrollbar(&self.file_structure_scroll)
-                    .into_any_element()
-            }
+        // Folded, nothing is drawn for it.
+        let room = (open || moving).then(|| (f32::from(self.panel_w_now()) - 1., f32::from(h)));
+        let list = self.file_viewer.update(cx, |v, cx| v.navigation(room, window, cx));
+        let body: AnyElement = match list {
+            Some(list) => list,
+            None if self.file_view.is_none() => quiet(t("No file is open.")),
+            None if self.file_viewer.read(cx).navigates(cx) => div().into_any_element(),
+            None => quiet(t("No navigation for this kind of file.")),
         };
         let chevron = Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).with_size(px(10.)).text_color(theme.muted_foreground);
         let head = h_flex()
-            .id("file-structure-head")
+            .id("file-nav-head")
             .relative()
             .h(HEAD_H)
             .flex_shrink_0()
@@ -4256,18 +4307,17 @@ impl Workbench {
             .cursor_pointer()
             .on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
-                this.file_structure_open = !this.file_structure_open;
-                this.file_structure_flip = Some(std::time::Instant::now());
-                this.save_ui(true);
-                cx.notify();
+                this.file_nav_fold(!this.file_nav_open, cx);
             }))
+            // Its name is there to read: the keys alone.
+            .managed_tooltip(|window, cx| crate::workbench::tip(crate::shortcuts::signs("contents"), window, cx))
             .child(chevron)
-            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(t("Structure")))
-            // Its top edge, held to make the structure taller or shorter.
+            .child(div().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child(file_view::i18n::t("Navigation")))
+            // Its top edge, held to make it taller or shorter.
             .when(open, |d| {
                 d.child(
                     div()
-                        .id("file-structure-edge")
+                        .id("file-nav-edge")
                         .absolute()
                         .top(px(-3.))
                         .left_0()
@@ -4278,7 +4328,7 @@ impl Workbench {
                             MouseButton::Left,
                             cx.listener(|this, ev: &MouseDownEvent, _, cx| {
                                 cx.stop_propagation();
-                                this.file_structure_drag = Some((ev.position.y, this.file_structure_h));
+                                this.file_nav_drag = Some((ev.position.y, this.file_nav_h));
                             }),
                         )
                         .on_click(|_, window, cx| swallow_click(window, cx)),
@@ -4289,7 +4339,7 @@ impl Workbench {
         // Off the turn's own clock on the box itself, with no id: keyed on
         // the turn's number, its headings had new ids at every turn
         // (`docs/design.md`, A motion keeps no id).
-        let list = match self.file_structure_flip.map(|at| crate::workbench::run(at, STRUCTURE_FLIP)).filter(|(_, runs)| *runs) {
+        let list = match self.file_nav_flip.map(|at| crate::workbench::run(at, NAV_FLIP)).filter(|(_, runs)| *runs) {
             Some((t, _)) => list.h(h * Workbench::amount_of(open, t)).child(crate::workbench::next_frame()).into_any_element(),
             None => list.h(if open { h } else { px(0.) }).into_any_element(),
         };
@@ -4308,6 +4358,12 @@ impl Workbench {
     /// Every file with a change, as git last had them.
     pub(crate) fn changed_files(&self) -> Rc<Vec<(PathBuf, git::State)>> {
         self.tree.changed.clone()
+    }
+
+    /// How a changed file changed, as git last had it: `changed` asked by
+    /// path. A walk of it for each of many files is their number squared.
+    pub(crate) fn change_state(&self, path: &Path) -> Option<git::State> {
+        self.tree.git.as_ref().and_then(|(_, st)| st.state(path))
     }
 
     /// Where a changed file was renamed or copied from, as git last had it.
@@ -5061,9 +5117,9 @@ impl Workbench {
                                     .font_family(theme.mono_font_family.clone())
                                     .text_size(px(12.))
                                     .line_height(px(19.))
-                                    .children(ask.files.iter().map(|f| {
-                                        let (folder, name) = change_path(f, None);
-                                        h_flex().w_full().child(path_words(folder, name, theme.muted_foreground, theme.foreground))
+                                    .child(file_view::scroll::rows_in_sight(&scroll, 0., 19., 0., ask.files.len(), |ix| {
+                                        let (folder, name) = change_path(&ask.files[ix], None);
+                                        h_flex().w_full().h(px(19.)).flex_shrink_0().child(path_words(folder, name, theme.muted_foreground, theme.foreground)).into_any_element()
                                     })),
                             )
                             .child(div().text_size(px(12.5)).line_height(px(19.)).text_color(theme.foreground).child(t("Stash them now to pull, and put them back afterwards.")))
@@ -5226,11 +5282,10 @@ impl Workbench {
         // row's own ground under the pointer, and the pill went with it.
         let chip = |word: &'static str| div().flex_shrink_0().px(px(6.)).rounded_full().border_1().border_color(theme.muted_foreground.opacity(0.4)).text_size(px(10.5)).text_color(theme.muted_foreground).child(word);
         let there = self.push_where();
-        let mut list = v_flex().w_full();
-        for (ix, (name, remote)) in rows.iter().enumerate() {
+        let mut list = v_flex().w_full().child(file_view::scroll::rows_in_sight(&self.branch_scroll, 5., f32::from(BRANCH_ROW_H), 0., rows.len(), |ix| {
+            let (name, remote) = &rows[ix];
             let here = b.current.as_deref() == Some(name.as_str());
             let to = name.clone();
-            list = list.child(
                 h_flex()
                     .id(("branch-row", ix))
                     .h(BRANCH_ROW_H)
@@ -5294,7 +5349,7 @@ impl Workbench {
                                         this.branch_publish(to.clone(), cx);
                                     }))
                                     .child(if busy {
-                                        Icon::new(IconName::LoaderCircle).with_size(px(11.)).text_color(theme.primary).rotate(gpui::Radians(crate::ambient::phase(Duration::from_millis(900)) * std::f32::consts::TAU)).into_any_element()
+                                        crate::ambient::spinner(px(11.), theme.primary).into_any_element()
                                     } else {
                                         Icon::new(IconName::ArrowUp).with_size(px(11.)).text_color(theme.primary).into_any_element()
                                     }),
@@ -5303,9 +5358,9 @@ impl Workbench {
                             d
                         }
                     }))
-                    .child(div().w(BRANCH_WHEN_W).flex_shrink_0().whitespace_nowrap().text_right().text_size(px(11.5)).text_color(theme.muted_foreground).children(b.when.get(name).filter(|at| **at > 0).map(|at| crate::format::ago(*at as f64, self.now)))),
-            );
-        }
+                    .child(div().w(BRANCH_WHEN_W).flex_shrink_0().whitespace_nowrap().text_right().text_size(px(11.5)).text_color(theme.muted_foreground).children(b.when.get(name).filter(|at| **at > 0).map(|at| crate::format::ago(*at as f64, self.now))))
+                    .into_any_element()
+        }));
         // Words that leave no branch: said, with the way to make one of
         // that name, as GitHub Desktop has it.
         if rows.is_empty() {
@@ -5995,7 +6050,7 @@ impl Workbench {
         let (add_word, del_word) = if dark { (rgba_of(0x2ea043, 0.40), rgba_of(0xf85149, 0.40)) } else { (Hsla::from(rgb(0xabf2bc)), rgba_of(0xff8182, 0.40)) };
         let binary = shown.as_ref().is_some_and(|d| d.binary && d.pictures.is_none());
         // How the file shown changed: a rename with no line changed says so.
-        let shown_state = if c.history { c.commit_files.as_ref().and_then(|(_, f)| f.iter().find(|f| Some(&f.path) == c.commit_file.as_ref())).map(|f| f.state) } else { picked.as_ref().and_then(|p| changed.iter().find(|(q, _)| q == p)).map(|(_, s)| *s) };
+        let shown_state = if c.history { c.commit_files.as_ref().and_then(|(_, f)| f.iter().find(|f| Some(&f.path) == c.commit_file.as_ref())).map(|f| f.state) } else { picked.as_ref().and_then(|p| self.change_state(p)) };
         let body = match &shown {
             None if showing.is_none() && !c.history => no_lines("scenes/clean.svg", match &repo_name { Some(r) => tf("Nothing has changed in {repo} since the last commit.", &[("repo", r)]), None => t("Nothing has changed since the last commit.").to_string() }, String::new(), &theme),
             None => div().p(px(20.)).text_size(px(12.5)).text_color(quiet).child(if showing.is_some() { t("Reading…").to_string() } else { String::new() }).into_any_element(),
@@ -6023,7 +6078,8 @@ impl Workbench {
                 let rows = d.clone();
                 // A file that is all new, or all gone, has one side to
                 // show, and gets the whole width for it.
-                let lone = |pick: fn(&git::Row) -> bool| rows.rows.iter().all(pick);
+                // The heads git writes over the stretches are on neither.
+                let lone = |pick: fn(&git::Row) -> bool| rows.rows.iter().filter(|r| !matches!(r, git::Row::Hunk(_))).all(pick);
                 let (all_new, all_gone) = (lone(|r| matches!(r, git::Row::Changed { left: None, .. })), lone(|r| matches!(r, git::Row::Changed { right: None, .. })));
                 let (border, band, mono) = (theme.border, theme.muted.opacity(0.5), mono.clone());
                 let (sel, sel_color, entity) = (c.sel, theme.selection, cx.weak_entity());
@@ -6567,8 +6623,11 @@ impl Workbench {
         let ground = if theme.mode.is_dark() { theme.sidebar.blend(theme.foreground.opacity(0.05)) } else { theme.sidebar.blend(theme.background.opacity(0.6)) };
         let mut parts: Vec<AnyElement> = Vec::new();
         if let Some(f) = self.fold_state((OVERVIEW_FOLD, h, 0), kept.is_none() && asking, cx) {
-            let bar = |w: f32| div().h(px(8.)).w(relative(w)).rounded_full().bg(theme.muted_foreground.opacity(0.22));
-            let bars = v_flex().py(px(12.)).gap(px(7.)).child(bar(0.94)).child(bar(0.88)).child(bar(0.52)).opacity(breathe());
+            let ink = theme.muted_foreground.opacity(0.22);
+            let bars = crate::ambient::live(move |_, _| {
+                let bar = |w: f32| div().h(px(8.)).w(relative(w)).rounded_full().bg(ink);
+                v_flex().w_full().py(px(12.)).gap(px(7.)).child(bar(0.94)).child(bar(0.88)).child(bar(0.52)).opacity(crate::ambient::pulse(0.35, 1.0, crate::ambient::phase(Duration::from_millis(1100))))
+            });
             parts.push(self.fold_wrap(f, 0., bars.into_any_element(), cx));
         }
         if let Some(f) = self.fold_state((OVERVIEW_FOLD, h, 1), shown, cx) {
@@ -6791,14 +6850,12 @@ impl Workbench {
             let fresh = label.is_some() && self.outline_fresh.get(&e.key).is_some_and(|at| at.elapsed() < LABEL_FADE);
             let words = label.unwrap_or_else(|| e.title.clone());
             let said: AnyElement = if pending {
-                let bar = |w: f32| div().h(px(8.)).w(relative(w)).rounded_full().bg(theme.muted_foreground.opacity(0.22));
-                v_flex()
-                    .py(px(4.))
-                    .gap(px(7.))
-                    .child(bar(0.92))
-                    .child(bar(0.58))
-                    .opacity(crate::ambient::pulse(0.35, 1.0, crate::ambient::phase(Duration::from_millis(1100))))
-                    .into_any_element()
+                let ink = theme.muted_foreground.opacity(0.22);
+                crate::ambient::live(move |_, _| {
+                    let bar = |w: f32| div().h(px(8.)).w(relative(w)).rounded_full().bg(ink);
+                    v_flex().w_full().py(px(4.)).gap(px(7.)).child(bar(0.92)).child(bar(0.58)).opacity(crate::ambient::pulse(0.35, 1.0, crate::ambient::phase(Duration::from_millis(1100))))
+                })
+                .into_any_element()
             } else {
                 let text = div()
                     .text_size(px(12.5))
@@ -7318,17 +7375,8 @@ impl Workbench {
                     self.ask_discard(vec![p], cx);
                 }
             }
-            // The structure at the files panel's foot: its head's click, and
-            // a click on its nth heading in a file as it reads.
-            "filehead:fold" => {
-                self.file_structure_open = !self.file_structure_open;
-                self.file_structure_flip = Some(std::time::Instant::now());
-            }
-            t if t.starts_with("filehead:") => {
-                if let Ok(ix) = t["filehead:".len()..].parse::<usize>() {
-                    self.file_head_probe = Some(ix);
-                }
-            }
+            // The navigation at the files panel's foot, by its keys.
+            "filenav" => self.file_nav_toggle(cx),
             // ⌘A in the files tree, and a rectangle dragged down it from
             // one height to another, in points from the tree's top.
             "treeall" => self.tree_key(&KeyDownEvent { keystroke: Keystroke::parse("secondary-a").unwrap(), is_held: false, prefer_character_input: false }, cx),

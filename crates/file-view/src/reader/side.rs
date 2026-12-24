@@ -65,7 +65,7 @@ impl Reader {
             return;
         }
         let tops = self.thumb_tops(doc);
-        for page in self.side.seen(&tops, self.room.1) {
+        for page in self.side.seen(&tops, self.side.tall(self.room.1)) {
             let key = (self.thumb_look(doc, page), Part::Whole);
             if !self.shelf.has(&key) && !tasks.contains(&Task::Whole(key.0)) {
                 tasks.push(Task::Whole(key.0));
@@ -80,7 +80,7 @@ impl Reader {
         let ground = rgb(u32::from_be_bytes([0, ground[0], ground[1], ground[2]]));
         let pages = self
             .side
-            .seen(&tops, self.room.1)
+            .seen(&tops, self.side.tall(self.room.1))
             .map(|page| {
                 let look = self.thumb_look(doc, page);
                 let size_of = doc.sizes[page];
@@ -105,15 +105,32 @@ impl Reader {
         let down = (down / self.layout.zoom as f64) as f32;
         let past = |h: &file::Heading| h.to.is_some_and(|(page, at)| page < now || page == now && at.unwrap_or(0.) <= down.max(1.));
         let under = heads.iter().rposition(past).or_else(|| heads.iter().position(|h| h.to.is_some_and(|(p, _)| p == now)));
-        self.side.draw_heads(under, self.room.1, cx)
+        {
+            let tall = self.side.tall(self.room.1);
+            self.side.draw_heads(under, tall, cx)
+        }
     }
 
     /// The panel as wide as it stands now.
     pub(super) fn draw_side(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let doc = self.doc().cloned()?;
         if self.side.takes() <= 0. {
             return None;
         }
+        self.draw_lists(cx)
+    }
+
+    /// The same in a place of the product's own (`Viewer::navigation`).
+    pub(crate) fn navigation(&mut self, room: Option<(f32, f32)>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.side.is_out() != room.is_some() {
+            // The small pages are drawn while they are listed.
+            cx.notify();
+        }
+        self.side.stand(room);
+        room.and_then(|_| self.draw_lists(cx))
+    }
+
+    fn draw_lists(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let doc = self.doc().cloned()?;
         // Until the headings are read the panel kept on them stays on them.
         let has = self.side.has_heads() || !self.side_known && self.side.what() == Beside::Contents;
         let what = self.side.shows(has, true);

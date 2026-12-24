@@ -41,10 +41,13 @@ pub struct UiState {
     pub term_w: Option<f32>,
     /// How wide the file shown beside the conversation was dragged to.
     pub file_w: Option<f32>,
-    /// The structure at the files panel's foot: open or folded to its
-    /// head, and how tall it was dragged to.
-    pub file_structure_open: Option<bool>,
-    pub file_structure_h: Option<f32>,
+    /// The navigation at the files panel's foot: open or folded to its
+    /// head, and how tall it was dragged to. Its names are from when it was
+    /// the structure.
+    #[serde(rename = "file_structure_open")]
+    pub file_nav_open: Option<bool>,
+    #[serde(rename = "file_structure_h")]
+    pub file_nav_h: Option<f32>,
     /// How the file's panes were left: the panel beside a text, the rows of
     /// tools, a Word document's rulers, a deck's notes.
     pub file_tools: file_view::Kept,

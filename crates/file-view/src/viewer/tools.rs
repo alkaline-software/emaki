@@ -1,23 +1,19 @@
 //! The tools' row over the sheet: at its left end what puts the panel beside
 //! the file out and away, saves and undoes, over the page the tools, and at
 //! its right the pages' place and zoom and the two ways the file is seen.
-//! Each is there for the kinds of file that have it. The tools are drawn by
+//! Each is there for the kinds of file that have it, and none that a product
+//! has in a head of its own (`Acts::Apart`). The tools are drawn by
 //! `ribbon.rs` in every kind: in pages with names for Word, Excel and
 //! PowerPoint, in one for the rest.
 
 use crate::office_ui::{Place, Zoom};
+use super::acts::ways_w;
 use super::*;
-use crate::widgets::mix;
 use crate::ribbon::{self, Dress, Ribbon};
 use crate::pane::{shows_two_ways, ToolSet};
 
 /// Between the place and zoom at the row's right end and what is after it.
 const VIEW_GAP: f32 = 16.;
-/// The way a file is seen, two segments at the row's right end.
-const EYE_W: f32 = 26.;
-const EYE_H: f32 = 22.;
-const EYE_PAD: f32 = 3.;
-const WAYS_W: f32 = (EYE_W + EYE_PAD) * 2.;
 /// Between two buttons.
 const TOOL_GAP: f32 = 2.;
 
@@ -39,15 +35,20 @@ const GIVING: [(Place, Zoom, Dress, bool); 9] = [
 
 impl Viewer {
     /// Whether the file showing has a row: any tools, a panel beside it or
-    /// two ways to be seen. One still being read keeps the row's room, so
-    /// its sheet stands where it will.
-    fn has_row(&self, cx: &App) -> bool {
+    /// two ways to be seen, those that stand in the row. One still being read
+    /// keeps the row's room, so its sheet stands where it will.
+    pub(super) fn has_row(&self, cx: &App) -> bool {
         let Some(pane) = self.pane.clone() else { return false };
         let p = pane.read(cx);
         let Some(v) = p.view.as_ref() else { return false };
         match &v.body {
-            FileBody::Reading | FileBody::Notebook(_) => true,
-            _ => p.tool_set() != ToolSet::None || shows_two_ways(v) || self.beside(cx).is_some(),
+            FileBody::Reading => true,
+            _ if p.tool_set() != ToolSet::None => true,
+            // Read and not written in: how large a page of HTML is, and what
+            // its page of tools has (`Bar::Read`).
+            FileBody::Html(_) => true,
+            _ if crate::host::acts_apart() => (shows_two_ways(v) && crate::host::lists("tool-elsewhere")) || (self.beside(cx).is_some() && !crate::panel::is_apart()),
+            _ => shows_two_ways(v) || self.beside(cx).is_some(),
         }
     }
 
@@ -68,18 +69,24 @@ impl Viewer {
         }
     }
 
-    /// How tall what stands over the sheet is.
-    pub fn tools_h(&self, cx: &App) -> f32 {
-        match (self.has_row(cx), self.paged(cx)) {
-            (false, _) => 0.,
-            (_, true) => ribbon::NAMES_H + self.stood(cx),
+    /// How tall what stands over the sheet is, and whether it is on its way: a
+    /// file with tools the one way and none the other has them slide in.
+    pub(super) fn tools_h(&self, cx: &App) -> (f32, bool) {
+        let Some(pane) = &self.pane else { return (0., false) };
+        let there = crate::widgets::chosen(&format!("tools-row-{}", pane.entity_id()), self.has_row(cx));
+        ((self.tools_whole(cx) * there).round(), there > 0. && there < 1.)
+    }
+
+    fn tools_whole(&self, cx: &App) -> f32 {
+        match self.paged(cx) {
+            true => ribbon::names_h() + self.stood(cx),
             _ => self.stood(cx),
         }
     }
 
     /// How tall the rows of tools stand, as they were just drawn.
     fn stood(&self, cx: &App) -> f32 {
-        let Some(pane) = self.pane.clone() else { return ribbon::FIRST_H };
+        let Some(pane) = self.pane.clone() else { return ribbon::first_h() };
         let p = pane.read(cx);
         if let Some(word) = p.word_here() {
             return word.read(cx).kept().stood();
@@ -97,20 +104,21 @@ impl Viewer {
     fn render_pages<V: Ribbon>(&self, of: &Entity<V>, dirty: bool, whole: f32, id: &'static str, wide: impl Fn(&V, Place, f32, &App) -> f32, view: impl FnOnce(&mut V, Place, f32, &mut Context<V>) -> AnyElement, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let beside = self.render_beside(cx);
-        let save = self.save_button(dirty, cx);
-        let step = crate::office_ui::STEP;
-        let left = if beside.is_some() { step + crate::office_ui::HAIRLINE } else { 0. } + step + ribbon::history_w(of.read(cx));
+        let apart = crate::host::acts_apart();
+        let save = (!apart).then(|| self.save_button(dirty, cx));
+        let step = crate::office_ui::step();
+        let left = if beside.is_some() { step + crate::office_ui::hairline_w() } else { 0. } + if apart { 0. } else { step + ribbon::history_w(of.read(cx)) };
         let fits = |&(place, zoom, dress, middle): &(Place, Zoom, Dress, bool)| ribbon::fits(of.read(cx), whole, (left, wide(of.read(cx), place, zoom.share(), cx)), dress, middle, cx);
         let (place, zoom, dress, _) = GIVING.into_iter().find(fits).unwrap_or(GIVING[8]);
         let share = crate::office_ui::zoom_share(id, zoom);
         let (right, least, aside) = (wide(of.read(cx), place, share, cx), wide(of.read(cx), place.min(Place::Said), 0., cx), self.aside);
-        let (history, names, tools, view) = of.update(cx, |v, cx| (ribbon::history(v, cx), ribbon::names(v, whole, aside, (left, right), least, dress, cx), ribbon::tools(v, whole, aside, cx), view(v, place, share, cx)));
-        let ends = h_flex().gap(px(TOOL_GAP)).when_some(beside, |d, b| d.child(b).child(crate::office_ui::divider(&theme))).child(save).child(history);
+        let (history, names, tools, view) = of.update(cx, |v, cx| ((!apart).then(|| ribbon::history(v, cx)), ribbon::names(v, whole, aside, (left, right), least, dress, cx), ribbon::tools(v, whole, aside, cx), view(v, place, share, cx)));
+        let ends = h_flex().gap(px(TOOL_GAP)).when_some(beside, |d, b| d.child(b).when(!apart, |d| d.child(crate::office_ui::divider(&theme)))).children(save).children(history);
         v_flex()
             .w_full()
             .flex_shrink_0()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(h_flex().relative().w_full().h(px(ribbon::NAMES_H)).px(px(SHEET_MARGIN)).justify_between().items_center().border_b_1().border_color(theme.border).child(ends).child(view).child(div().absolute().top_0().left(px(SHEET_MARGIN)).h_full().child(names)))
+            .child(h_flex().relative().w_full().h(px(ribbon::names_h())).px(px(SHEET_MARGIN)).justify_between().items_center().border_b_1().border_color(theme.border).child(ends).child(view).child(div().absolute().top_0().left(px(SHEET_MARGIN)).h_full().child(names)))
             .child(div().w_full().px(px(SHEET_MARGIN)).child(tools))
             .into_any_element()
     }
@@ -137,18 +145,16 @@ impl Viewer {
         // stands at its ends.
         let pane = self.pane.clone()?;
         pane.update(cx, |p, cx| p.bar_sync(cx));
-        let step = crate::office_ui::STEP;
+        let step = crate::office_ui::step();
         let (mut left, mut left_w, mut right, mut right_w) = (h_flex().gap(px(TOOL_GAP)), 0., h_flex(), 0.);
         if let Some(beside) = self.render_beside(cx) {
             (left, left_w) = (left.child(beside), step);
         }
-        let (dirty, writes) = match &sheet {
-            Some(sheet) => (sheet.read(cx).dirty(cx), true),
-            None => (pane.read(cx).bar_dirty(), pane.read(cx).bar_writes()),
-        };
-        if writes {
+        let apart = crate::host::acts_apart();
+        if !apart && self.written(cx).is_some() {
+            let dirty = self.is_dirty(cx);
             if left_w > 0. {
-                (left, left_w) = (left.child(crate::office_ui::divider(cx.theme())), left_w + crate::office_ui::HAIRLINE);
+                (left, left_w) = (left.child(crate::office_ui::divider(cx.theme())), left_w + crate::office_ui::hairline_w());
             }
             let (history, wide) = match &sheet {
                 Some(sheet) => sheet.update(cx, |s, cx| (ribbon::history(s, cx), ribbon::history_w(s))),
@@ -158,13 +164,13 @@ impl Viewer {
             left_w += step + wide;
         }
         let reader = pane.read(cx).reader.clone();
-        let ways = self.render_ways(cx);
+        let ways = if apart { None } else { self.ways_switch(cx) };
         let size = pane.read(cx).bar_page();
         // Short of room the names beside the icons go first, then the zoom's
         // two buttons, then tools. The room the buttons leave (`spare`)
         // brings no name back: a window drawn in never does.
         let zooms = if sheet.is_some() { Some("sheet-zoom-out") } else if reader.is_some() { Some("pdf-out") } else { size.map(|_| "page-out") };
-        let after = 8. + if ways.is_some() { VIEW_GAP + WAYS_W } else { 0. };
+        let after = 8. + if ways.is_some() { VIEW_GAP + ways_w() } else { 0. };
         let share = zooms.map_or(1., |id| {
             let wide = |share: f32| match (&sheet, &reader) {
                 (Some(sheet), _) => sheet.read(cx).view_wide(share, cx) + after,
@@ -193,7 +199,7 @@ impl Viewer {
             }
         }
         if let Some(ways) = ways {
-            (right, right_w) = (right.child(ways), right_w + WAYS_W);
+            (right, right_w) = (right.child(ways), right_w + ways_w());
         }
         // Between the last tool and them, for the button to the other rows.
         let ends = ((left.into_any_element(), left_w), (div().pl(px(8.)).child(right).into_any_element(), right_w + 8.));
@@ -230,6 +236,9 @@ impl Viewer {
     /// The panel beside the file out or away: lit while it is out, pale
     /// until the file is read.
     fn render_beside(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if crate::panel::is_apart() {
+            return None;
+        }
         let (live, out) = match self.beside(cx)? {
             BesideOf::Pdf(reader) => (reader.is_some(), reader.is_some_and(|r| r.read(cx).side_out())),
             BesideOf::Word(word) => (word.is_some(), word.is_some_and(|w| w.read(cx).side_out())),
@@ -247,75 +256,6 @@ impl Viewer {
                 })
                 .into_any_element(),
         )
-    }
-
-    /// As it reads, or as it is written: an eye and a page of code, the one
-    /// showing on a plate that slides between them, for a file seen both
-    /// ways.
-    fn render_ways(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let pane = self.pane.clone()?;
-        let raw = {
-            let p = pane.read(cx);
-            p.view.as_ref().filter(|v| shows_two_ways(v))?;
-            p.raw
-        };
-        let theme = cx.theme().clone();
-        // Each file's own: another file's tab shown slides nothing.
-        let sliding = self.motion.amount(&format!("ways-{}", pane.entity_id()), raw, cx);
-        let at = sliding.unwrap_or(if raw { 1. } else { 0. });
-        let (track, plate) = if theme.mode.is_dark() { (theme.tab_bar_segmented, theme.secondary_active) } else { (theme.muted, theme.popover) };
-        let segment = |id: &'static str, icon: &'static str, words: &'static str, to_raw: bool| {
-            let words = crate::shortcuts::keyed(words, "raw");
-            // The one come to moves; the one left does not.
-            let here = raw == to_raw;
-            let turning = crate::widgets::turned(id, icon, here);
-            let icon = if here { turning } else { icon.into() };
-            div()
-                .id(id)
-                .w(px(EYE_W))
-                .h(px(EYE_H))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(mix(theme.muted_foreground, theme.foreground, crate::widgets::lit(id).max(if to_raw { at } else { 1. - at })))
-                .cursor_pointer()
-                .child(crate::widgets::hover_layer(id))
-                .managed_tooltip(move |window, cx| tip(words.clone(), window, cx))
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    swallow_click(window, cx);
-                    if let Some(pane) = this.pane.clone().filter(|p| p.read(cx).raw != to_raw) {
-                        pane.update(cx, |p, cx| p.toggle_raw(cx));
-                    }
-                    cx.notify();
-                }))
-                .child(Icon::default().path(icon).with_size(px(14.5)))
-        };
-        Some(
-            h_flex()
-                .id("ways")
-                .relative()
-                .flex_shrink_0()
-                .p(px(EYE_PAD))
-                .rounded(px(8.))
-                .bg(track)
-                .child(div().absolute().top(px(EYE_PAD)).left(px(EYE_PAD + EYE_W * at)).w(px(EYE_W)).h(px(EYE_H)).rounded(px(6.)).bg(plate).shadow_sm())
-                .child(segment("way-read", "icons/eye.svg", t("Rendered"), false))
-                .child(segment("way-raw", "icons/file-code.svg", t("Raw"), true))
-                .when(sliding.is_some(), |d| d.child(crate::widgets::next_frame()))
-                .into_any_element(),
-        )
-    }
-
-    /// What is in the file written to it, pale while there is nothing new.
-    fn save_button(&self, dirty: bool, cx: &mut Context<Self>) -> AnyElement {
-        self.tool_cell("tool-save", "icons/device-floppy.svg", format!("{} (⌘S)", t("Save")).into(), false, dirty, cx)
-            .when(dirty, |d| {
-                d.on_click(cx.listener(|this, _, window, cx| {
-                    swallow_click(window, cx);
-                    this.save(window, cx);
-                }))
-            })
-            .into_any_element()
     }
 
     fn tool_cell(&self, id: &'static str, icon: &'static str, words: SharedString, lit: bool, takes: bool, cx: &mut Context<Self>) -> Stateful<Div> {

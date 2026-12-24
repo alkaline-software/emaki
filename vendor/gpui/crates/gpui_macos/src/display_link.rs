@@ -262,6 +262,12 @@ impl WindowFrameSource {
         Ok(())
     }
 
+    /// One frame, at the main queue's next turn, whatever the display is at.
+    /// (Studio addition.)
+    pub fn request(&self) {
+        self.frame_requests.merge_data(1);
+    }
+
     pub fn stop(&mut self) {
         if let Some((display_id, subscriber_id)) = self.registration.take() {
             unsubscribe(display_id, subscriber_id);

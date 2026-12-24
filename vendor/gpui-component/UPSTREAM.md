@@ -464,9 +464,13 @@ upstream revision finds them.
 
 127. `crates/base/src/input/base/element.rs` (`layout_cursor`), `blink_cursor.rs` (`CARET`): the caret is as tall as the letters it stands among, 1.2 of their size. Upstream's was 0.85 of the line, taller wherever lines stand further apart. `state.rs` (`composing_range`): where the text an input method is composing stands.
 
+128. `crates/base/src/element_ext.rs` (`on_prepaint`): the box that measures is put at its parent's corner. Upstream left its place to the layout, which in a box that is no flex row is under the last child: a tooltip's trigger was measured a whole height too low, the pointer was not in it, and the tooltip went as soon as it had come.
+
+129. `crates/base/src/input/base/blink_cursor.rs` (`turn`, `painted_in`), `element.rs`, `state.rs` (`show_cursor`): a turn of a field's caret paints the caret again alone (`Window::paint_live`, gpui's 16), and behind another app's window its clock stops. Upstream had the window laid out and painted whole twice a second for as long as a field had the keyboard.
+
 ## Its tests
 
-The whole suite runs in a copy, since this folder is a workspace of its own whose lock is upstream's: copy `vendor/` elsewhere, put the product's `Cargo.lock` and upstream's `themes/` (from the cargo checkout of the revision above) in the copy of this folder, add `[patch."https://github.com/zed-industries/zed"]` with `gpui = { path = "../gpui/crates/gpui" }` and `gpui_macos = { path = "../gpui/crates/gpui_macos" }` to its `Cargo.toml`, and run `cargo test --workspace --lib`. Four tests say what this copy does where upstream does otherwise: the room after the line numbers, the find's panel drawn until its close has played, and two of undo, which takes a word at a time.
+The whole suite runs in a copy, since this folder is a workspace of its own whose lock is upstream's: copy `vendor/` elsewhere, put the product's `Cargo.lock` and upstream's `themes/` (from the cargo checkout of the revision above) in the copy of this folder, add `[patch."https://github.com/zed-industries/zed"]` with `gpui = { path = "../gpui/crates/gpui" }` and `gpui_macos = { path = "../gpui/crates/gpui_macos" }` to its `Cargo.toml` (and `gpui_apple` the same way, where a product has its own), and run `cargo test --workspace --lib`. Four tests say what this copy does where upstream does otherwise: the room after the line numbers, the find's panel drawn until its close has played, and two of undo, which takes a word at a time.
 
 ## Updating
 

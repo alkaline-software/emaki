@@ -23,11 +23,13 @@ use crate::menu::{EditDo, MenuDo, Menus};
 use crate::pane::{FileBody, Pane, PaneEvent};
 use crate::panel::{heads_by_level, Beside, Panel, Paneled};
 use crate::scroll::Scrollers;
-use crate::widgets::{swallow_click, tip, Fig, Motion};
+use crate::widgets::{swallow_click, tip, Fig};
 
+mod acts;
 mod probe;
 mod tools;
 
+pub use acts::{ways, ways_w, ActsHere};
 pub use probe::{lit, press};
 
 actions!(files, [Save, ToggleRaw, ToggleContents, ZoomIn, ZoomOut, ZoomReset, FindHere, ReplaceHere]);
@@ -43,6 +45,10 @@ pub enum ViewerEvent {
     /// were (none), where a file is read or, `written`, where one is written:
     /// a setting, the same for every file (`Settings::preview`, `editor`).
     Size { written: bool, closer: Option<bool> },
+    /// Where the file's pages and headings are listed is to open, or shut:
+    /// asked of a product that has a place of its own for them
+    /// (`Navigation::Apart`).
+    Navigation,
 }
 
 impl EventEmitter<ViewerEvent> for Viewer {}
@@ -51,7 +57,6 @@ pub struct Viewer {
     pane: Option<Entity<Pane>>,
     told: Option<Subscription>,
     scrollers: Rc<Scrollers>,
-    motion: Motion,
     menus: Menus,
     /// What each line of the file's own menu does, by its place, and whose.
     doing: Vec<(&'static str, MenuDo)>,
@@ -60,6 +65,8 @@ pub struct Viewer {
     /// The headings of a text, beside it. A PDF, a Word document and a deck
     /// have a panel of their own, the same one (`panel.rs`).
     heads: Panel,
+    /// The keyboard in the place a product lists them in (`navigation`).
+    apart: FocusHandle,
     /// Whose headings the panel has.
     heads_of: Option<Rc<Vec<crate::pane::FileHead>>>,
     heads_fig: Rc<RefCell<Fig>>,
@@ -70,6 +77,8 @@ pub struct Viewer {
     aside: f32,
     /// Tells of a change to the file showing (`look`).
     watch: Option<Watch>,
+    /// What the last file read could have done to it (`acts`).
+    acts_were: ActsHere,
 }
 
 /// What a file has beside it, and the pane that draws it: none while the
@@ -120,16 +129,17 @@ impl Viewer {
             pane: None,
             told: None,
             scrollers,
-            motion: Motion::default(),
             menus: Menus::default(),
             doing: Vec::new(),
             doing_for: None,
             heads,
+            apart: cx.focus_handle(),
             heads_of: None,
             heads_fig: Default::default(),
             wide: 0.,
             aside: 0.,
             watch,
+            acts_were: ActsHere::default(),
         }
     }
 
@@ -216,6 +226,9 @@ impl Viewer {
 
     /// The panel beside the file out, or away.
     pub fn toggle_contents(&mut self, cx: &mut Context<Self>) {
+        if crate::panel::is_apart() {
+            return cx.emit(ViewerEvent::Navigation);
+        }
         match self.beside(cx) {
             Some(BesideOf::Pdf(Some(reader))) => reader.update(cx, |r, cx| r.toggle_side(cx)),
             Some(BesideOf::Word(Some(word))) => word.update(cx, |w, cx| w.toggle_side(cx)),
@@ -310,7 +323,7 @@ impl Viewer {
     /// one the reader is under lit. A text with none yet keeps the panel's
     /// room, so the first one written moves nothing.
     fn render_heads(&mut self, h: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.heads.takes() <= 0. {
+        if !self.heads.is_out() && self.heads.takes() <= 0. {
             return None;
         }
         let pane = self.pane.clone()?;
@@ -339,22 +352,35 @@ impl Viewer {
         Some(self.heads.draw(false, Beside::Contents, list, None, cx))
     }
 
-    /// The headings of the text showing, for a product that lists them in a
-    /// place of its own too: none where the file is of another kind, or is
-    /// not read yet.
-    pub fn headings(&self, cx: &mut App) -> Option<Rc<Vec<crate::pane::FileHead>>> {
-        let pane = self.pane.clone().filter(|_| matches!(self.beside(cx), Some(BesideOf::Text)))?;
-        pane.update(cx, |p, cx| p.heads_now(cx))
+    /// The pages and the headings of the file showing, in a place of the
+    /// product's own this wide and tall (`Navigation::Apart`): the lists the
+    /// panel beside a file has, their field and their switch, with no edge of
+    /// their own. `room` is none while that place is shut, so nothing is drawn
+    /// for it. None for a kind of file that has neither, and until the file is
+    /// read. What is round it leaves alone the keys typed in it (`navigating`).
+    pub fn navigation(&mut self, room: Option<(f32, f32)>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let list = match self.beside(cx)? {
+            BesideOf::Pdf(reader) => reader?.update(cx, |r, cx| r.navigation(room, cx)),
+            BesideOf::Word(word) => word?.update(cx, |w, cx| w.navigation(room, window, cx)),
+            BesideOf::Deck(deck) => deck?.update(cx, |d, cx| d.navigation(room, window, cx)),
+            BesideOf::Text => {
+                self.heads.stand(room);
+                self.render_heads(room?.1, cx)
+            }
+        }?;
+        Some(div().size_full().track_focus(&self.apart).child(list).into_any_element())
     }
 
-    /// Which of them the reader is under.
-    pub fn heading_here(&self, heads: &[crate::pane::FileHead], cx: &App) -> Option<usize> {
-        self.pane.as_ref()?.read(cx).head_at(heads, cx)
+    /// Whether the keyboard is in that place: in its field, or on its list. A
+    /// key there is heard by what the place is in too, and stopped it would
+    /// not be typed.
+    pub fn navigating(&self, window: &Window, cx: &App) -> bool {
+        self.apart.contains_focused(window, cx)
     }
 
-    /// The file goes to one of them.
-    pub fn heading_go(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        self.panel_head(ix, window, cx);
+    /// Whether the file showing is of a kind with pages or headings to list.
+    pub fn navigates(&self, cx: &App) -> bool {
+        self.beside(cx).is_some()
     }
 
     // -- the page -------------------------------------------------------------------
@@ -369,13 +395,13 @@ impl Viewer {
         let beside = if matches!(self.beside(cx), Some(BesideOf::Text)) { self.heads.takes() } else { 0. };
         self.aside = pane.update(cx, |p, cx| p.aside(w, beside, cx));
         let bar = self.render_tools(w - SHEET_MARGIN * 2., cx);
-        let bar_h = self.tools_h(cx);
+        let (bar_h, sliding) = self.tools_h(cx);
         // The sheet fills the card under the strip and the tools, edge to
         // edge: a ring of the card round it was room that held nothing. Its
         // one line is the top, under the tabs or the tools.
         let sheet_h = (h - bar_h).max(80.).round();
         let text = matches!(self.beside(cx), Some(BesideOf::Text));
-        let heads = text.then(|| self.render_heads(sheet_h - 1., cx)).flatten();
+        let heads = (text && self.heads.takes() > 0.).then(|| self.render_heads(sheet_h - 1., cx)).flatten();
         let sheet_w = (w - if heads.is_some() { self.heads.takes() } else { 0. }).max(80.).round();
         let covered = covered || self.menus.open.is_some() || pane.read(cx).peek.is_some();
         let made = |pane: &Entity<Pane>, cx: &App| {
@@ -402,7 +428,10 @@ impl Viewer {
         let sheet = div().relative().w(px(sheet_w)).h_full().flex_shrink_0().bg(ground).overflow_hidden().child(body);
         v_flex()
             .size_full()
-            .children(bar)
+            .child(match sliding {
+                true => div().w_full().h(px(bar_h)).flex_shrink_0().overflow_hidden().children(bar).child(crate::widgets::next_frame()),
+                false => div().w_full().flex_shrink_0().children(bar),
+            })
             .child(h_flex().w_full().h(px(sheet_h)).flex_shrink_0().items_stretch().border_t_1().border_color(theme.border).bg(ground).children(heads).child(sheet))
             .into_any_element()
     }

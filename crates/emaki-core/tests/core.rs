@@ -4067,6 +4067,77 @@ fn discarding_goes_back_to_the_last_commit() {
     assert_eq!(status, "?? new.txt\n?? staged.txt\n");
 }
 
+/// Many files at once, as one at a time would leave them: more paths than a
+/// command's arguments may hold on Windows, a rename, a name that is a pattern
+/// to git, one in a folder, and a file gone.
+#[test]
+fn many_files_are_committed_and_discarded_in_one_go() {
+    use emaki_core::git::{commit, discard_all, status, Discarded};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git").arg("-C").arg(&dir).args(args).output().unwrap();
+        assert!(out.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        String::from_utf8(out.stdout).unwrap()
+    };
+    git(&["init", "-q"]);
+    for (k, v) in [("user.email", "t@example.com"), ("user.name", "t"), ("commit.gpgsign", "false"), ("core.autocrlf", "false")] {
+        git(&["config", k, v]);
+    }
+    let name = |i: usize| format!("a folder/number-{i:03}-with-a-name-long-enough-to-fill-the-arguments-of-a-command.txt");
+    fs::create_dir(dir.join("a folder")).unwrap();
+    for i in 0..300 {
+        fs::write(dir.join(name(i)), format!("{i}\n")).unwrap();
+    }
+    fs::write(dir.join("old name.txt"), "a line\nand another\nand a third\n").unwrap();
+    fs::write(dir.join("a[1].txt"), "pattern\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "one"]);
+
+    for i in 0..300 {
+        fs::write(dir.join(name(i)), "changed\n").unwrap();
+    }
+    fs::write(dir.join("a[1].txt"), "changed\n").unwrap();
+    fs::write(dir.join("a1.txt"), "left out\n").unwrap();
+    // All but the last ten and the file a pattern would have taken in.
+    let mut some: Vec<std::path::PathBuf> = (0..290).map(|i| dir.join(name(i))).collect();
+    some.push(dir.join("a[1].txt"));
+    commit(&dir, "two", "", Some(&some)).unwrap();
+    assert_eq!(git(&["show", "--name-only", "--format=", "HEAD"]).lines().count(), 291);
+    assert_eq!(status(&dir).unwrap().changed().len(), 11);
+
+    for i in 0..290 {
+        fs::write(dir.join(name(i)), "again\n").unwrap();
+    }
+    fs::remove_file(dir.join(name(5))).unwrap();
+    git(&["mv", "old name.txt", "new name.txt"]);
+    fs::write(dir.join("staged.txt"), "new\n").unwrap();
+    git(&["add", "staged.txt"]);
+    let st = status(&dir).unwrap();
+    let files: Vec<_> = st.changed().into_iter().map(|(p, _)| (p.clone(), st.from(&p).map(std::path::Path::to_path_buf))).collect();
+    let done = discard_all(&dir, &files);
+    for ((path, _), did) in files.iter().zip(&done) {
+        let new = ["a1.txt", "new name.txt", "staged.txt"].iter().any(|n| path.ends_with(n));
+        assert_eq!(*did, Ok(if new { Discarded::New } else { Discarded::Restored }), "{path:?}");
+    }
+    assert_eq!(fs::read_to_string(dir.join(name(5))).unwrap(), "changed\n");
+    assert!(dir.join("old name.txt").exists());
+    assert_eq!(git(&["status", "--porcelain"]), "?? a1.txt\n?? \"new name.txt\"\n?? staged.txt\n", "the new ones are left for the trash");
+    // What a file held can still be had back.
+    let held = std::process::Command::new("git").arg("-C").arg(&dir).args(["hash-object", "--stdin"]).stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).spawn().and_then(|mut c| {
+        std::io::Write::write_all(&mut c.stdin.take().unwrap(), b"again\n")?;
+        c.wait_with_output()
+    });
+    git(&["cat-file", "-e", String::from_utf8(held.unwrap().stdout).unwrap().trim()]);
+
+    // One that cannot be put back is said by itself, and the rest are done.
+    fs::write(dir.join(name(1)), "once more\n").unwrap();
+    fs::write(dir.join(name(2)), "once more\n").unwrap();
+    let outside = tmp.path().parent().unwrap().join("not-in-it.txt");
+    let done = discard_all(&dir, &[(dir.join(name(1)), None), (outside, None), (dir.join(name(2)), None)]);
+    assert!(done[0].is_ok() && done[1].is_err() && done[2].is_ok(), "{done:?}");
+}
+
 /// A subagent's report, as 2.1.357 hands it back: no message of anyone's, and what its call came back with.
 #[test]
 fn a_subagents_report_is_no_message_of_the_persons() {

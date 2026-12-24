@@ -1981,6 +1981,17 @@ impl Element for Div {
         if let Some(handle) = self.interactivity.scroll_anchor.as_ref() {
             *handle.last_origin.borrow_mut() = bounds.origin - window.element_offset();
         }
+        // (Studio addition.)
+        #[cfg(debug_assertions)]
+        if request_layout.child_layout_ids.len() > 200 {
+            let children: Vec<_> = request_layout
+                .child_layout_ids
+                .iter()
+                .map(|id| window.layout_bounds(*id))
+                .collect();
+            let (within, sight) = (window.element_id_stack.clone(), window.content_mask().bounds);
+            window.waste.children(&within, children.into_iter(), sight);
+        }
         let content_size = if request_layout.child_layout_ids.is_empty() {
             bounds.size
         } else if let Some(scroll_handle) = self.interactivity.tracked_scroll_handle.as_ref() {

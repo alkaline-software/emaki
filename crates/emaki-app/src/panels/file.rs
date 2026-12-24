@@ -1,5 +1,5 @@
 //! The file beside the conversation: a pane between the tree and it, with a
-//! head of Emaki's own (the file's name, Save, Open, Reveal, Enlarge, Close)
+//! head of Emaki's own (`file/head.rs`: its name and what is done to it whole)
 //! over the file as the studio's panes show it and let it be written in
 //! (`file_view`, one source for every product, whose `docs/` has how each
 //! kind works). A picture, a video and a sound are no kind of file there and
@@ -17,6 +17,10 @@ use file_view::pane::{Pane as FilePane, PaneEvent};
 use file_view::{Kept as ToolsKept, Tools, Viewer, ViewerEvent};
 
 use super::*;
+
+mod head;
+
+pub(crate) use head::HeadDo;
 
 /// The most panes kept for files that are not showing. One with changes not
 /// saved is kept whatever the count.
@@ -103,6 +107,22 @@ impl file_view::Host for Emaki {
     fn keep(&self, kept: ToolsKept) {
         // Written with the window's own state, at its next writing.
         KEPT.set(Some(kept));
+    }
+
+    /// At the files panel's foot: the pane a file has here is narrow, and a
+    /// list beside the file made it narrower.
+    fn navigation(&self) -> file_view::Navigation {
+        file_view::Navigation::Apart
+    }
+
+    /// In the head over the file (`file/head.rs`): a row of tools with them at
+    /// its ends had little room left for the tools.
+    fn acts(&self) -> file_view::Acts {
+        file_view::Acts::Apart
+    }
+
+    fn rows(&self) -> file_view::Rows {
+        file_view::Rows::Slim
     }
 
     /// The tools most reached for: a file is beside the work here, and
@@ -374,6 +394,7 @@ impl Workbench {
     pub(crate) fn file_asked(&mut self, _: Entity<Viewer>, ev: &ViewerEvent, cx: &mut Context<Self>) {
         match ev {
             ViewerEvent::Bad(words) => self.notice = Some(Notice::error(words.clone())),
+            ViewerEvent::Navigation => self.file_nav_toggle(cx),
             ViewerEvent::Size { written, closer } => {
                 let (written, closer) = (*written, *closer);
                 let whole = emaki_core::config::TextSizes::MEDIUM;
@@ -812,42 +833,6 @@ impl Workbench {
     /// over the file.
     fn file_pane(&self, v: &FileView, w: Pixels, leaving: bool, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let name = v.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let folder = v.rel.strip_suffix(&name).unwrap_or("").trim_end_matches(['/', '\\']).to_string();
-        let (open, reveal, more) = (v.path.clone(), v.path.clone(), v.path.clone());
-        let big = self.file_big;
-        let dirty = !leaving && self.file_dirty(cx);
-        let svg = is_svg(&v.path);
-        // What the head's row takes with the name whole, to tell whether Open
-        // and Reveal stand by themselves.
-        let compact = f32::from(w) < 6.6 * name.chars().count() as f32 + if dirty { 270. } else { 210. } + if svg { 60. } else { 0. };
-        let tool = |id: &'static str, icon: Icon, words: &'static str| {
-            div().id(id).flex_shrink_0().child(Button::new(SharedString::from(format!("{id}-b"))).ghost().xsmall().icon(icon.with_size(px(14.)))).managed_tooltip(move |window, cx| crate::workbench::tip(words, window, cx))
-        };
-        // An SVG has the two ways its text and its drawing are; every other
-        // file's are in its row of tools.
-        let modes = svg.then(|| {
-            let turn = |id: &'static str, icon: &'static str, words: String, on: bool| {
-                div()
-                    .id(id)
-                    .size(px(22.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .text_color(if on { theme.foreground } else { theme.muted_foreground })
-                    .when(on, |d| d.bg(theme.foreground.opacity(0.08)))
-                    .managed_tooltip(move |window, cx| crate::workbench::tip(words.clone(), window, cx))
-                    .child(Icon::default().path(icon).with_size(px(14.)))
-            };
-            let raw = self.file_svg_raw;
-            h_flex()
-                .flex_shrink_0()
-                .gap(px(2.))
-                .child(turn("file-svg-drawn", if raw { "icons/eye.svg" } else { "icons/on/eye.svg" }, crate::shortcuts::keyed(t("Rendered (⌘⇧V)"), "raw"), !raw).when(raw, |d| d.on_click(cx.listener(|this, _, window, cx| this.toggle_file_raw(window, cx)))))
-                .child(turn("file-svg-raw", if raw { "icons/on/file-code.svg" } else { "icons/file-code.svg" }, crate::shortcuts::keyed(t("Raw (⌘⇧V)"), "raw"), raw).when(!raw, |d| d.on_click(cx.listener(|this, _, window, cx| this.toggle_file_raw(window, cx)))))
-        });
         let body = match &v.shown {
             // The room is the pane less its edge and the head.
             Shown::Pane(pane) if self.file_viewer.read(cx).pane() == Some(pane) => {
@@ -866,6 +851,8 @@ impl Workbench {
                 })
                 .into_any_element(),
         };
+        // After the file, which says what can be done to it.
+        let head = self.file_head(v, f32::from(w), leaving, cx);
         let at = self.file_at.clone();
         let entity = cx.entity().downgrade();
         v_flex()
@@ -879,94 +866,7 @@ impl Workbench {
             .border_color(theme.border)
             .when(!leaving, |d| d.track_focus(&self.file_focus))
             .on_click(|_, window, cx| swallow_click(window, cx))
-            .child(
-                h_flex()
-                    .h(HEAD_H)
-                    .flex_shrink_0()
-                    .pl(px(12.))
-                    .pr(px(6.))
-                    .gap(px(7.))
-                    .items_center()
-                    .bg(theme.muted.opacity(0.3))
-                    .border_t_1()
-                    .when(!matches!(v.shown, Shown::Pane(_)), |d| d.border_b_1())
-                    .border_color(theme.border)
-                    .child(crate::assets::file_icon(&name, theme.mode.is_dark(), px(16.)).flex_shrink_0())
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap(px(7.))
-                            .items_baseline()
-                            // The name before the folder, which takes what
-                            // is left; with no folder to say, all of it.
-                            .child(div().flex_shrink_0().when(!folder.is_empty(), |d| d.max_w(relative(0.6))).max_w_full().truncate().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(name.clone()))
-                            .child(div().min_w_0().truncate().font_family(theme.mono_font_family.clone()).text_size(px(10.5)).text_color(theme.muted_foreground).child(folder))
-                            // The size is the file's on disk: not said of one
-                            // with changes not saved, where Save stands instead.
-                            .when(!dirty && !compact, |d| d.child(div().flex_shrink_0().text_size(px(10.5)).text_color(theme.muted_foreground).child(human_size(v.size)))),
-                    )
-                    .when(dirty, |d| {
-                        let save = |this: &mut Self, _: &ClickEvent, window: &mut Window, cx: &mut Context<Self>| {
-                            swallow_click(window, cx);
-                            this.save_file(window, cx)
-                        };
-                        let button = if compact {
-                            Button::new("file-save").ghost().small().icon(Icon::default().path("icons/device-floppy.svg")).on_click(cx.listener(save)).into_any_element()
-                        } else {
-                            crate::branches::small_pill("file-save", "icons/device-floppy.svg", t("Save"), Press::Quiet, false, &theme).on_click(cx.listener(save)).into_any_element()
-                        };
-                        d.child(div().id("file-save-tip").flex_shrink_0().managed_tooltip(|window, cx| crate::workbench::tip(t("Save (⌘S)"), window, cx)).child(button))
-                    })
-                    .children(modes)
-                    .when(!leaving, |d| {
-                        // In a narrow pane Open and Reveal are one More
-                        // button's list, the two the file's row in the
-                        // tree has.
-                        let ways = if compact {
-                            let path = more.clone();
-                            h_flex().child(tool("file-more", Icon::new(IconName::Ellipsis), t("More")).on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                                swallow_click(window, cx);
-                                this.open_menu(e.position(), vec![(t("Open"), MenuDo::File(FileDo::Open, path.clone())), (t(crate::sys::REVEAL_LABEL), MenuDo::File(FileDo::Reveal, path.clone()))], cx);
-                            })))
-                        } else {
-                            h_flex()
-                                .gap(px(7.))
-                                .child(tool("file-open", Icon::default().path("icons/external-link.svg"), t("Open with default app")).on_click(move |_, _, _| crate::sys::open_path(&open)))
-                                .child(tool("file-reveal", Icon::default().path("icons/folder-open.svg"), t(crate::sys::REVEAL_LABEL)).on_click(move |_, _, _| crate::sys::reveal_path(&reveal)))
-                        };
-                        d.child(ways.flex_shrink_0())
-                            .child(tool("file-enlarge", Icon::default().path(if big { "icons/minimize.svg" } else { "icons/maximize.svg" }), if big { t("Restore") } else { t("Enlarge") }).on_click(cx.listener(|this, _, window, cx| {
-                                swallow_click(window, cx);
-                                this.file_enlarge(window, cx)
-                            })))
-                            // The close button, as an editor's tab has it: with
-                            // changes not saved it is an orange dot, and the
-                            // cross again under the pointer.
-                            .child({
-                                let hover_bg = theme.secondary_hover;
-                                div()
-                                    .id("file-close")
-                                    .child(hover_layer("file-close"))
-                                    .relative()
-                                    .size(px(24.))
-                                    .flex_shrink_0()
-                                    .rounded(px(6.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .lights("file-close", hover_bg)
-                                    .managed_tooltip(move |window, cx| crate::workbench::tip(if dirty { t("Close (⌘W), not saved") } else { t("Close (⌘W)") }, window, cx))
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        swallow_click(window, cx);
-                                        this.close_file_view(cx)
-                                    }))
-                                    .child(div().flex().items_center().justify_center().when(dirty, |d| d.opacity(over("file-close"))).child(Icon::new(IconName::Close).with_size(px(14.))))
-                                    .when(dirty, |d| d.child(div().absolute().inset_0().flex().items_center().justify_center().opacity(1. - over("file-close")).child(div().size(px(8.)).rounded_full().bg(unsaved_dot()))))
-                            })
-                    }),
-            )
+            .child(head)
             .child(
                 div()
                     .relative()
@@ -1203,10 +1103,28 @@ impl Workbench {
         }
     }
 
-    // -- the structure at the files panel's foot ------------------------------
+    // -- the navigation at the files panel's foot -----------------------------
 
-    pub(super) fn file_structure_let_go(&mut self) {
-        if self.file_structure_drag.take().is_some() {
+    pub(super) fn file_nav_fold(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.file_nav_open != open {
+            self.file_nav_open = open;
+            self.file_nav_flip = Some(std::time::Instant::now());
+            self.save_ui(true);
+            cx.notify();
+        }
+    }
+
+    /// Its keys: open, with the files panel where that is away, or folded.
+    pub(super) fn file_nav_toggle(&mut self, cx: &mut Context<Self>) {
+        let shows = self.files_on;
+        if !shows {
+            self.panel_go(true, cx);
+        }
+        self.file_nav_fold(!shows || !self.file_nav_open, cx);
+    }
+
+    pub(super) fn file_nav_let_go(&mut self) {
+        if self.file_nav_drag.take().is_some() {
             self.save_ui(true);
         }
     }

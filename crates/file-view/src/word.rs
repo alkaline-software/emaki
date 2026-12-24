@@ -975,7 +975,7 @@ impl Render for WordPane {
         let zoom = self.zoom(&layout);
         self.draw_pages(&layout, zoom, window, cx);
         let focused = self.focus.is_focused(window);
-        let lit = self.blink.lit(focused, |this| &mut this.blink, window, cx);
+        let blink = self.blink.caret(focused, window);
         let marks: Rc<Vec<(usize, wordcraft_geom::Rect)>> = Rc::new(if self.here().is_some_and(tools::Here::drawn) { Vec::new() } else { self.lit_rects(&layout) });
         // Every place the find has found, under what is selected.
         let found: Rc<Vec<(usize, wordcraft_geom::Rect)>> = Rc::new(if self.find.open {
@@ -988,7 +988,7 @@ impl Render for WordPane {
         let mut wrong = self.proof_lines(&layout, self.in_view(&layout, zoom), cx);
         wrong.retain(|(page, from, to, _)| !over.composes(*page, *from, *to));
         let wrong = Rc::new(wrong);
-        let lit = lit && over.frame.is_none();
+        let blink = blink.filter(|_| over.frame.is_none());
         let line = self.ruler_line(&layout);
         let (over, accent) = (Rc::new(over), theme.primary);
         let (entity, focus) = (cx.entity(), self.focus.clone());
@@ -1009,7 +1009,7 @@ impl Render for WordPane {
         let pages = made.into_iter().map(|ix| (ix, &layout.pages[ix])).map(|(ix, page)| {
             let (w, h) = (page.w * zoom, page.h * zoom);
             let (places, marks, found, wrong, over, entity, focus) = (self.places.clone(), marks.clone(), found.clone(), wrong.clone(), over.clone(), entity.clone(), focus.clone());
-            let caret = caret.filter(|c| c.0 == ix).map(|(_, x, top, tall)| (x, top, tall));
+            let caret = caret.filter(|c| c.0 == ix).map(|(_, x, top, tall)| (x, top, tall, blink.clone()));
             div()
                 .id(("word-page", ix))
                 .absolute()
@@ -1050,13 +1050,13 @@ impl Render for WordPane {
                                 let line = if down { Bounds::new(bounds.origin + point(px(at * zoom), px(0.)), size(px(1.), bounds.size.height)) } else { Bounds::new(bounds.origin + point(px(0.), px(at * zoom)), size(bounds.size.width, px(1.))) };
                                 window.paint_quad(fill(line, accent.opacity(0.6)));
                             }
-                            if let Some((x, top, tall)) = caret {
+                            if let Some((x, top, tall, blink)) = &caret {
                                 // A point wide at any zoom, and as tall as the letter before it, as Word's is.
                                 let spot = Bounds::new(bounds.origin + point(px(x * zoom - 0.5), px(top * zoom)), size(px(1.), px(tall * zoom)));
                                 // The input method's list goes where the caret is.
                                 window.handle_input(&focus, ElementInputHandler::new(spot, entity.clone()), cx);
-                                if lit {
-                                    window.paint_quad(fill(spot, gpui::black()));
+                                if let Some(blink) = blink {
+                                    blink.paint(gpui::black(), window, cx, move |ink, window| window.paint_quad(fill(spot, ink)));
                                 }
                             }
                         },

@@ -11,7 +11,7 @@ use deckcraft_model::style::ColorRef;
 use deckcraft_model::text::{Align, Anchor, Bullet, Paragraph, RunProps, Spacing, Strike};
 
 use super::*;
-use crate::office_ui::{Place, divider, page_box, view_row, zoom_parts, zoom_w, Card, Cell as Cell2, Cells, Colors, Entry, Face, List as Rows, Lit, Row, Swatch, HAIRLINE, PAGE_W};
+use crate::office_ui::{Place, divider, page_box, view_row, zoom_parts, zoom_w, Card, Cell as Cell2, Cells, Colors, Entry, Face, List as Rows, Lit, Row, Swatch, hairline_w, words_size, PAGE_W};
 use crate::widgets::swallow_click;
 use gpui_component::Sizable as _;
 
@@ -308,7 +308,7 @@ impl DeckPane {
         let (n, at) = self.state().map_or((0, 0), |d| (d.doc.slides.len(), d.selection.slide));
         let hidden = self.state().and_then(|d| d.current_slide()).is_some_and(|s| s.hidden);
         let inside = match &self.slide_field {
-            Some(field) => gpui_component::input::Input::new(field).appearance(false).bordered(false).px(px(0.)).with_size(gpui_component::Size::Size(px(12. / 0.875))).into_any_element(),
+            Some(field) => gpui_component::input::Input::new(field).appearance(false).bordered(false).px(px(0.)).with_size(gpui_component::Size::Size(px(words_size() / 0.875))).into_any_element(),
             None => div().child(if n == 0 { String::new() } else { (at + 1).to_string() }).into_any_element(),
         };
         let page = page_box("deck-slide-box", inside, n, n > 0, t("Go to Slide").into(), &theme)
@@ -325,7 +325,7 @@ impl DeckPane {
             });
         let percent = self.percent();
         let [out, how, closer] = zoom_parts(["deck-zoom-out", "deck-zoom", "deck-zoom-in"], (self.fit, percent, phrase("Whole Slide")), n > 0, &self.anchors, cx);
-        let note = |words: &'static str| div().flex_shrink_1().min_w_0().truncate().pr(px(10.)).text_size(px(12.)).text_color(theme.muted_foreground).child(t(words)).into_any_element();
+        let note = |words: &'static str| div().flex_shrink_1().min_w_0().truncate().pr(px(10.)).text_size(px(words_size())).text_color(theme.muted_foreground).child(t(words)).into_any_element();
         let mut parts = Vec::new();
         if place == Place::Left {
             // Nothing but how large it is.
@@ -363,7 +363,7 @@ impl DeckPane {
 
     /// How wide `view_strip` stands, its notes left out: they give way.
     pub fn view_wide(&self, place: Place, share: f32, cx: &App) -> f32 {
-        let page = if place == Place::Left { 0. } else { PAGE_W + HAIRLINE };
+        let page = if place == Place::Left { 0. } else { PAGE_W + hairline_w() };
         page + zoom_w(share, cx)
     }
 

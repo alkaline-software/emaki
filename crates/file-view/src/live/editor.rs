@@ -417,6 +417,8 @@ pub struct Editor {
     marked: Option<(Pos, Pos)>,
     blink_at: Instant,
     blinking: bool,
+    /// The window it was last drawn in, asked for the blink's next turn.
+    window: Option<gpui::AnyWindowHandle>,
     focused: bool,
     /// The window is behind another app's: the caret is not drawn and
     /// does not blink, as a field's does not.
@@ -672,6 +674,7 @@ impl Editor {
             marked: None,
             blink_at: Instant::now(),
             blinking: false,
+            window: None,
             focused: false,
             away: false,
             focus_subs: None,
@@ -1723,9 +1726,15 @@ impl Editor {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(BLINK).await;
+                // The caret alone is painted again: drawn for it, a window
+                // at rest was laid out whole twice a second.
+                let editor = this.clone();
                 let go_on = this
                     .update(cx, |e, cx| {
-                        cx.notify();
+                        let step = e.window.and_then(|w| w.update(cx, |_, window, _| window.request_live_step(move |moved, _, cx| if !moved { let _ = editor.update(cx, |_, cx| cx.notify()); })).ok());
+                        if step.is_none() {
+                            cx.notify();
+                        }
                         e.focused && !e.away && e.mode != Mode::Reading
                     })
                     .unwrap_or(false);
@@ -1738,8 +1747,10 @@ impl Editor {
         .detach();
     }
 
-    fn caret_shown(&self) -> bool {
-        crate::viewer::lit() || !self.away && self.revealing() && ((self.blink_at.elapsed().as_millis() / BLINK.as_millis()) % 2 == 0)
+    /// Whether there is a caret to draw, lit or not at this moment of its
+    /// blink.
+    fn caret_here(&self) -> bool {
+        crate::viewer::lit() || !self.away && self.revealing()
     }
 
     // -- edits --------------------------------------------------------------
@@ -3421,6 +3432,7 @@ impl Element for EditorElement {
         // caret begins to blink as the keyboard arrives.
         self.editor.update(cx, |e, cx| {
             let now = e.focus.is_focused(window);
+            e.window = Some(window.window_handle());
             // The window coming back to the front: the caret shows and
             // blinks again. Behind another app's it stops, so the window
             // is not drawn twice a second for it there.
@@ -3617,7 +3629,13 @@ impl Element for EditorElement {
             window.paint_quad(fill(Bounds::new(point(px(ox) + b.origin.x, px(oy) + b.origin.y), b.size), inks.accent));
         }
         if let Some(b) = info.caret {
-            window.paint_quad(fill(b, inks.caret));
+            // Painted with nearly nothing while it is out: a step of the blink
+            // puts one quad in the place of another (`Window::paint_live`).
+            let (at, ink) = (self.editor.read(cx).blink_at, inks.caret);
+            window.paint_live(cx, move |window, _| {
+                let lit = crate::viewer::lit() || (at.elapsed().as_millis() / BLINK.as_millis()).is_multiple_of(2);
+                window.paint_quad(fill(b, if lit { ink } else { ink.opacity(1. / 1024.) }));
+            });
         }
         for piece in &mut prepaint.pieces {
             piece.paint(window, cx);
@@ -3806,7 +3824,7 @@ impl Editor {
         let origin = self.origin;
         let shift = |b: Bounds<Pixels>| Bounds::new(point(origin.x + b.origin.x, origin.y + b.origin.y), b.size);
         // A caret in a table's column that is scrolled out of sight is not drawn.
-        let caret = (self.sel.is_caret() && self.caret_shown()).then(|| self.caret_at(sa)).flatten().filter(|c| self.table_shows(sa.line, c.x)).map(|c| shift(Bounds::new(point(px(c.x), px(c.bar_y)), size(px(CARET_W), px(c.bar_h)))));
+        let caret = (self.sel.is_caret() && self.caret_here()).then(|| self.caret_at(sa)).flatten().filter(|c| self.table_shows(sa.line, c.x)).map(|c| shift(Bounds::new(point(px(c.x), px(c.bar_y)), size(px(CARET_W), px(c.bar_h)))));
         let on = self.hover.and_then(|_| self.control_at(self.pointer_at.0, self.pointer_at.1));
         let cache = self.cache.borrow();
         let cuts = self

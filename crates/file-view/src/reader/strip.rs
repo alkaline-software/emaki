@@ -6,7 +6,7 @@ use super::*;
 use crate::shortcuts::keyed;
 use crate::widgets::swallow_click;
 
-use crate::office_ui::{divider, page_box, page_more, view_row, zoom_parts, zoom_w, HAIRLINE, PAGE_W};
+use crate::office_ui::{divider, page_box, page_more, view_row, zoom_parts, zoom_w, hairline_w, PAGE_W};
 
 impl Reader {
     /// The page read now in its field, unless another is being typed there.
@@ -94,7 +94,7 @@ impl Reader {
 
     /// How wide `view_strip` stands.
     pub(crate) fn view_wide(&self, share: f32, cx: &App) -> f32 {
-        PAGE_W + 2. * page_more(self.doc().map_or(0, |d| d.len())) + HAIRLINE + zoom_w(share, cx)
+        PAGE_W + 2. * page_more(self.doc().map_or(0, |d| d.len())) + hairline_w() + zoom_w(share, cx)
     }
 
     /// The percent's menu, the one the pages are at marked.

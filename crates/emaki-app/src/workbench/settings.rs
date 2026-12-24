@@ -104,7 +104,7 @@ const SHORTCUT_ROW: f32 = 44.;
 /// Panels' two choices, wider than the other controls: each choice is
 /// two names with their icons, which in French and German ran to the
 /// track's edge at the controls' width.
-const SIDES_W: Pixels = px(372.);
+const SIDES_W: Pixels = px(412.);
 /// How long the pieces of Panels' picture take to move to their sides.
 /// What a download of `whole` bytes says of how much is here, and where it is
 /// heard, a hundredth of it at a time: the window is drawn again for what can
@@ -157,6 +157,8 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // What lights here is this window's own, not the main one's.
+        file_view::widgets::drawing(window, cx);
         match self.workbench.upgrade() {
             Some(w) => w.update(cx, |w, cx| w.render_settings(window, cx)),
             None => div().into_any_element(),
@@ -197,7 +199,7 @@ fn open_settings_window(workbench: WeakEntity<Workbench>, cx: &mut App) {
         Ok(handle) => {
             let _ = handle.update(cx, |_, window, _| {
                 // A probe's windows stand over the others, where they draw.
-                if std::env::var_os("EMAKI_GO").is_some() {
+                if std::env::var_os("EMAKI_GO").is_some() || std::env::var_os("EMAKI_LIVE").is_some() {
                     crate::sys::keep_on_top(window);
                 }
                 window.activate_window();

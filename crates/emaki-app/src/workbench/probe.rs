@@ -37,6 +37,12 @@ impl Workbench {
         });
         cx.spawn(async move |this, cx| {
             while let Some(step) = rx.next().await {
+                // As the person does it, and told to nothing: what a press
+                // leaves undrawn stays so, for a picture to show.
+                if let Some(what) = step.strip_prefix("real:") {
+                    let _ = this.update(cx, |this, cx| this.probe_real(what, cx));
+                    continue;
+                }
                 let _ = this.update(cx, |this, cx| {
                     match step.strip_prefix("tell:") {
                         // Words as they are, `\n` for a line's end.
@@ -77,6 +83,67 @@ impl Workbench {
             }
         })
         .detach();
+    }
+
+    /// A step done as the person's own hand does it, with no draw asked for
+    /// (`docs/probing.md`, What a press leaves undrawn): `move`, `click`,
+    /// `double`, `right` and `drag` at places in points, `key`, `shot` (a
+    /// picture as the window stands), `fresh` (the window drawn anew) and
+    /// `in:settings` or `in:main`, whose window the rest are for.
+    fn probe_real(&mut self, what: &str, cx: &mut Context<Self>) {
+        let (how, rest) = what.split_once(':').unwrap_or((what, ""));
+        if how == "in" {
+            self.probe_settings = rest == "settings";
+            return;
+        }
+        let settings = self.settings_window;
+        let main = cx.windows().into_iter().find(|w| Some(*w) != settings);
+        let Some(handle) = (if self.probe_settings { settings } else { main }) else { return };
+        let (how, rest) = (how.to_string(), rest.to_string());
+        cx.defer(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                let n: Vec<f32> = rest.split(':').filter_map(|v| v.parse().ok()).collect();
+                let at = |i: usize| point(px(n.get(i).copied().unwrap_or(0.)), px(n.get(i + 1).copied().unwrap_or(0.)));
+                let to = |position, held, window: &mut Window, cx: &mut App| drop(window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: held, modifiers: Modifiers::default() }), cx));
+                let press = |button, position, count, window: &mut Window, cx: &mut App| {
+                    window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button, position, modifiers: Modifiers::default(), click_count: count, first_mouse: false }), cx);
+                };
+                let lift = |button, position, count, window: &mut Window, cx: &mut App| {
+                    window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button, position, modifiers: Modifiers::default(), click_count: count }), cx);
+                };
+                match how.as_str() {
+                    "move" => to(at(0), None, window, cx),
+                    "click" | "double" | "right" => {
+                        let button = if how == "right" { MouseButton::Right } else { MouseButton::Left };
+                        to(at(0), None, window, cx);
+                        for count in 1..=if how == "double" { 2 } else { 1 } {
+                            press(button, at(0), count, window, cx);
+                            lift(button, at(0), count, window, cx);
+                        }
+                    }
+                    "drag" => {
+                        to(at(0), None, window, cx);
+                        press(MouseButton::Left, at(0), 1, window, cx);
+                        for part in 1..=6 {
+                            to(at(0) + (at(2) - at(0)) * (part as f32 / 6.), Some(MouseButton::Left), window, cx);
+                        }
+                        lift(MouseButton::Left, at(2), 1, window, cx);
+                    }
+                    "key" => {
+                        if let Ok(key) = Keystroke::parse(&rest) {
+                            window.dispatch_keystroke(key, cx);
+                        }
+                    }
+                    "shot" => {
+                        if let Err(e) = crate::sys::shoot_window(window, &PathBuf::from(&rest)) {
+                            eprintln!("emaki: shot: {e}");
+                        }
+                    }
+                    "fresh" => window.refresh(),
+                    _ => {}
+                }
+            });
+        });
     }
 
     /// What the window shows of the session showing, in words.

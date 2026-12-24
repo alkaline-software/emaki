@@ -44,6 +44,12 @@ pub(crate) enum CommitDo {
 const HISTORY_MOST: usize = 300;
 /// The most a commit's files take under the commits before they scroll.
 const HISTORY_FILES_H: f32 = 190.;
+/// The history's rows from one to the next: a commit's, with the gap
+/// under it and the room round the list, and one of its files'.
+const COMMIT_ROW: f32 = 47.;
+const COMMIT_GAP: f32 = 1.;
+const COMMITS_PAD: f32 = 6.;
+const COMMIT_FILE_ROW: f32 = 26.;
 /// The files' own column as it is before it is dragged, the least it is
 /// dragged to, and the window's width from which they have one.
 pub(crate) const HISTORY_FILES_W: Pixels = px(270.);
@@ -190,7 +196,7 @@ impl Workbench {
         let web = self.repo_web_pill(cx);
         if self.branch_fetching {
             return Some(
-                row.child(Icon::new(IconName::LoaderCircle).with_size(px(12.)).text_color(theme.muted_foreground).flex_shrink_0().rotate(gpui::Radians(crate::ambient::phase(Duration::from_millis(900)) * std::f32::consts::TAU)))
+                row.child(crate::ambient::spinner(px(12.), theme.muted_foreground))
                     .child(div().flex_1().min_w_0().truncate().child(tf("Asking {origin}…", &[("origin", &origin)])))
                     .children(web)
                     .children(pull)
@@ -501,7 +507,7 @@ impl Workbench {
             (Some(at), false) => at.saturating_sub(1),
         };
         if let Some(m) = list.get(to).filter(|_| at != Some(to)) {
-            c.commits_scroll.scroll_to_item(to);
+            file_view::scroll::show_row(&c.commits_scroll, COMMITS_PAD, COMMIT_ROW, to);
             self.history_pick(m.sha.clone(), cx);
         }
     }
@@ -619,14 +625,16 @@ impl Workbench {
         let (hover, chosen_bg, quiet) = (crate::panels::row_hover(&theme, dark), theme.primary.opacity(if dark { 0.18 } else { 0.12 }), theme.muted_foreground);
         let now = crate::format::now_secs();
         let commits = c.commits.clone();
-        let rows = commits.iter().flat_map(|l| l.iter()).enumerate().map(|(ix, m)| {
+        let ncommits = commits.as_ref().map_or(0, |l| l.len());
+        let rows = file_view::scroll::rows_in_sight(&c.commits_scroll, COMMITS_PAD, COMMIT_ROW, COMMIT_GAP, ncommits, |ix| {
+            let m = &commits.as_ref().unwrap()[ix];
             let chosen = c.commit.as_ref() == Some(&m.sha);
             let (sha, menu_sha) = (m.sha.clone(), m.sha.clone());
             h_flex()
                 .id(("commit-row", ix))
                 .w_full()
                 .flex_shrink_0()
-                .h(px(46.))
+                .h(px(COMMIT_ROW - COMMIT_GAP))
                 .px(px(10.))
                 .gap(px(8.))
                 .items_center()
@@ -656,10 +664,12 @@ impl Workbench {
                 // A release's tag, and a mark on a commit still to push.
                 .children(m.tags.first().map(|t| div().flex_shrink_0().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(theme.muted).text_size(px(10.5)).text_color(quiet).child(t.clone())))
                 .when(m.local, |d| d.child(Icon::default().path("icons/arrow-up.svg").with_size(px(12.)).text_color(theme.primary).flex_shrink_0()))
+                .into_any_element()
         });
-        let rows: Vec<_> = rows.collect();
         let files = c.commit_files.as_ref().filter(|(of, _)| Some(of) == c.commit.as_ref()).map(|(_, f)| f.clone());
-        let file_rows = files.iter().flat_map(|f| f.iter()).enumerate().map(|(ix, git::CommitFile { path, state, from })| {
+        let n_files = files.as_ref().map_or(0, |f| f.len());
+        let file_rows = file_view::scroll::rows_in_sight(&c.cfiles_scroll, 0., COMMIT_FILE_ROW, 0., n_files, |ix| {
+            let git::CommitFile { path, state, from } = &files.as_ref().unwrap()[ix];
             // A rename is one row, from the old path to the new.
             let (folder, name) = crate::panels::change_path(path, from.as_deref());
             let words = format!("{folder}{name}");
@@ -669,7 +679,7 @@ impl Workbench {
                 .id(("commit-file", ix))
                 .w_full()
                 .flex_shrink_0()
-                .h(px(26.))
+                .h(px(COMMIT_FILE_ROW))
                 .px(px(8.))
                 .gap(px(6.))
                 .items_center()
@@ -694,9 +704,8 @@ impl Workbench {
                 .child(crate::assets::file_icon(&name, dark, px(16.)).flex_shrink_0())
                 .child(crate::panels::path_words(folder, name, quiet, theme.foreground))
                 .child(div().w(px(12.)).flex_shrink_0().flex().justify_center().text_size(px(11.)).text_color(crate::panels::git_color(*state, dark)).children(state.letter()))
+                .into_any_element()
         });
-        let file_rows: Vec<_> = file_rows.collect();
-        let n_files = file_rows.len();
         let picked = commits.as_ref().and_then(|l| l.iter().find(|m| Some(&m.sha) == c.commit.as_ref())).cloned();
         let empty = commits.as_ref().is_some_and(|l| l.is_empty());
         // Three columns, as GitHub Desktop sets them: the commits, the
@@ -710,14 +719,14 @@ impl Workbench {
             .relative()
             .pb(px(4.))
             .when(wide, |d| d.flex_1().min_h_0())
-            .child(v_flex().id("history-files").map(|d| if wide { d.size_full() } else { d.max_h(px(HISTORY_FILES_H)) }).overflow_y_scroll().track_scroll(&c.cfiles_scroll).px(px(6.)).pb(px(6.)).children(file_rows))
+            .child(v_flex().id("history-files").map(|d| if wide { d.size_full() } else { d.max_h(px(HISTORY_FILES_H)) }).overflow_y_scroll().track_scroll(&c.cfiles_scroll).px(px(6.)).pb(px(6.)).child(file_rows))
             .vertical_scrollbar(&c.cfiles_scroll);
         let commits_list = div()
             .relative()
             .pb(px(4.))
             .flex_1()
             .min_h_0()
-            .child(v_flex().id("history-commits").size_full().overflow_y_scroll().track_scroll(&c.commits_scroll).p(px(6.)).gap(px(1.)).children(rows).when(empty, |d| d.child(div().p(px(12.)).text_size(px(12.5)).text_color(quiet).child(t("No commits yet.")))))
+            .child(v_flex().id("history-commits").size_full().overflow_y_scroll().track_scroll(&c.commits_scroll).p(px(COMMITS_PAD)).child(rows).when(empty, |d| d.child(div().p(px(12.)).text_size(px(12.5)).text_color(quiet).child(t("No commits yet.")))))
             .vertical_scrollbar(&c.commits_scroll);
         let head = picked.map(|m| {
             v_flex()
@@ -892,11 +901,19 @@ impl Workbench {
         // The repository's own: of a folder of checkouts, the one the
         // comparison is on.
         let root = self.changes.as_ref().map(|c| c.root.clone());
-        let changed: Vec<std::path::PathBuf> = self.changed_files().iter().map(|(p, _)| p.clone()).filter(|p| root.as_ref().is_none_or(|r| p.starts_with(r))).collect();
+        let changed = self.changed_files();
+        let ours: Vec<&std::path::PathBuf> = changed.iter().map(|(p, _)| p).filter(|p| root.as_ref().is_none_or(|r| p.starts_with(r))).collect();
         let out = self.changes.as_ref().map(|c| &c.left_out);
-        let taken: Vec<std::path::PathBuf> = changed.iter().filter(|p| out.is_none_or(|o| !o.contains(*p))).cloned().collect();
-        let all = taken.len() == changed.len();
+        let taken: Vec<std::path::PathBuf> = ours.iter().filter(|p| out.is_none_or(|o| !o.contains(**p))).map(|p| (*p).clone()).collect();
+        let all = taken.len() == ours.len();
         (taken, all)
+    }
+
+    /// How many files a commit takes: asked at every draw of the box, where
+    /// their paths are not wanted.
+    fn commit_count(&self) -> usize {
+        let Some(c) = &self.changes else { return self.changed_files().len() };
+        self.changed_files().iter().filter(|(p, _)| p.starts_with(&c.root) && !c.left_out.contains(p)).count()
     }
 
     /// A click on a file's box in the comparison: in or out of the
@@ -934,7 +951,7 @@ impl Workbench {
         let n = files.len();
         // A rename is one row and two paths: the old one goes with it.
         let mut files = files;
-        let renamed: Vec<std::path::PathBuf> = files.iter().filter(|p| self.changed_files().iter().any(|(q, s)| q == *p && *s == git::State::Renamed)).filter_map(|p| self.changed_from(p)).collect();
+        let renamed: Vec<std::path::PathBuf> = files.iter().filter(|p| self.change_state(p) == Some(git::State::Renamed)).filter_map(|p| self.changed_from(p)).collect();
         files.extend(renamed);
         cx.spawn_in(window, async move |this, cx| {
             let dir = root.clone();
@@ -965,20 +982,19 @@ impl Workbench {
     /// it how the branch stands against the remote's, with Push or Pull.
     pub(crate) fn render_commit_box(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let (files, _) = self.commit_files();
+        let n = self.commit_count();
         let summary = self.commit_summary.read(cx).value().trim().is_empty();
-        let off = self.committing || files.is_empty() || summary;
+        let off = self.committing || n == 0 || summary;
         // "Commit 7 files to" and the branch's name, as GitHub Desktop
         // words it: the name in a heavier face, and the part that gives
         // way when the two do not fit.
-        let branch = self.branches().map(|b| b.label()).filter(|_| !self.committing && !files.is_empty());
-        let n = files.len();
+        let branch = self.branches().map(|b| b.label()).filter(|_| !self.committing && n > 0);
         // The sentence is whole in every language, the branch a blank in
         // it: the words before the name are the pill's label, the name
         // follows, and what a language puts after it comes last.
         let (label, after) = if self.committing {
             (t("Committing…").to_string(), String::new())
-        } else if files.is_empty() {
+        } else if n == 0 {
             (t("No files to commit").to_string(), String::new())
         } else if branch.is_some() {
             let said = tf("Commit {files} to {branch}", &[("files", &count(n, "{n} file", "{n} files"))]);
@@ -1460,7 +1476,7 @@ impl Workbench {
                 h_flex()
                     .gap(px(7.))
                     .items_center()
-                    .child(Icon::new(IconName::LoaderCircle).with_size(px(12.)).text_color(theme.muted_foreground).rotate(gpui::Radians(crate::ambient::phase(Duration::from_millis(900)) * std::f32::consts::TAU)))
+                    .child(crate::ambient::spinner(px(12.), theme.muted_foreground))
                     .child(quiet(tf("Asking {origin} whether {branch} is up to date…", &[("origin", &origin), ("branch", &default)])))
                     .into_any_element(),
             ),

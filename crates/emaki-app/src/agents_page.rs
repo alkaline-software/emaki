@@ -291,7 +291,7 @@ impl Workbench {
         let card = place == "card";
         let (h, pad, text) = if card { (22., 9., 11.5) } else { (28., 12., 12.5) };
         if matches!(run, Some(AgentRun::Running)) {
-            let spin = Icon::new(IconName::LoaderCircle).with_size(px(13.)).text_color(ink).rotate(gpui::Radians(crate::ambient::phase(Duration::from_millis(900)) * std::f32::consts::TAU));
+            let spin = crate::ambient::spinner(px(13.), ink);
             return Some(
                 h_flex()
                     .id(id.clone())
@@ -578,7 +578,7 @@ impl Workbench {
             .when(!busy, |d| d.cursor_pointer().lights("agents-check", hover_bg))
             .managed_tooltip(move |window, cx| crate::workbench::tip(if busy { t("Refreshing…") } else { t("Refresh status") }, window, cx))
             .on_click(cx.listener(|this, _, _, cx| this.check_agents(true, cx)))
-            .child(if busy { icon.rotate(gpui::Radians(crate::ambient::phase(Duration::from_millis(900)) * std::f32::consts::TAU)).into_any_element() } else { icon.into_any_element() })
+            .child(if busy { crate::ambient::turning(|| Icon::default().path("icons/refresh.svg"), px(15.), theme.muted_foreground).into_any_element() } else { icon.into_any_element() })
             .into_any_element()
     }
 
@@ -961,16 +961,9 @@ impl Workbench {
         // the two read as a pair. While the shell shows it takes the box's
         // ground, fading in and out with the panel.
         let on = self.term_on();
-        let (was, serial) = self.side_term_anim.map(|(from, _, _, n)| (from, n + 1)).unwrap_or((on, 0));
+        let filling = self.amount(&format!("{text_id}-term-fill"), on, cx);
         let ground = if theme.mode.is_dark() { theme.background } else { theme.muted.opacity(0.6) };
-        let fill = (on || was).then(|| {
-            let (a, b) = (if was { 1. } else { 0. }, if on { 1. } else { 0. });
-            div().absolute().inset_0().rounded(px(9.)).bg(ground).with_animation(
-                ElementId::Name(format!("{text_id}-term-fill-{serial}").into()),
-                Animation::new(Duration::from_millis(220)).with_easing(ease_out_quint()),
-                move |d, t| d.opacity(a + (b - a) * t),
-            )
-        });
+        let fill = (on || filling.is_some()).then(|| div().absolute().inset_0().rounded(px(9.)).bg(ground).opacity(filling.unwrap_or(1.)).when(filling.is_some(), |d| d.child(crate::workbench::next_frame())));
         let lit = theme.foreground;
         let hover = theme.foreground.opacity(0.04);
         let shell = div()
