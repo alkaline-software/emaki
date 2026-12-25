@@ -171,8 +171,10 @@ pub fn pos(at: At) -> Pos {
 /// The caret as it is drawn: as tall as the letter before it (or the one
 /// after, at a line's beginning), whatever room its line has. The line's own
 /// height is `layout.caret`.
-pub fn caret(layout: &TextLayout, at: At) -> Option<(f64, f64, f64)> {
-    let (x, top, bottom) = layout.caret(pos(at))?;
+///
+/// `up` has it at the end of the line before, where that line runs on into the next (`splits`).
+pub fn caret(layout: &TextLayout, at: At, up: bool) -> Option<(f64, f64, f64)> {
+    let (x, top, bottom) = layout.caret_at(pos(at), side(up))?;
     let line = layout.lines.iter().find(|l| l.para == at.0 && l.top == top)?;
     let run = |ch: usize| layout.runs.iter().find(|r| r.para == at.0 && !r.cells.is_empty() && (r.chars.0..r.chars.1).contains(&ch));
     let letter = if at.1 > line.start { run(at.1 - 1) } else { run(at.1) };
@@ -182,6 +184,16 @@ pub fn caret(layout: &TextLayout, at: At) -> Option<(f64, f64, f64)> {
     let (up, down) = r.face.vertical_metrics();
     let em = r.size / r.face.units_per_em().max(1.);
     Some((x, line.baseline - up * em, line.baseline + down * em))
+}
+
+pub fn side(up: bool) -> deckcraft_text::Affinity {
+    if up { deckcraft_text::Affinity::Upstream } else { deckcraft_text::Affinity::Downstream }
+}
+
+/// Whether a place is the end of one line and the beginning of the next.
+pub fn splits(layout: &TextLayout, at: At) -> bool {
+    let top = |up| layout.caret_at(pos(at), side(up)).map(|(_, top, _)| top);
+    top(true) != top(false)
 }
 
 /// The place among the words under a point of the slide.
@@ -298,6 +310,45 @@ pub fn unlink(s: &mut Session) -> bool {
         && s.doc().is_ok_and(|st| !Arc::ptr_eq(&st.doc, &deck))
 }
 
+/// Words put in the place of others, with the look of the first letter they stand for.
+fn write_over(body: &mut TextBody, from: At, to: At, words: &str) -> At {
+    let look = edit::props_at(body, (from.0, from.1 + 1));
+    let at = edit::delete(body, from, to);
+    if words.is_empty() { at } else { edit::insert(body, at, words, Some(look)) }
+}
+
+/// Words typed over the ones selected: they look as the first of those did, where the engine has them look as what stands before it.
+pub fn type_over(s: &mut Session, words: &str) -> bool {
+    let Some(t) = s.active().and_then(|st| st.selection.text.clone()).filter(|t| t.is_range() && !t.notes) else { return false };
+    let (from, to) = t.ordered();
+    let done = s.edit(|doc, sel| {
+        if let Some(body) = body_mut(doc, sel, t.shape, t.cell) {
+            let at = write_over(body, from, to, words);
+            sel.text = Some(TextSel { anchor: at, caret: at, ..t.clone() });
+        }
+        Ok(())
+    });
+    if t.cell.is_none() {
+        let _ = deckcraft_engine::cmd::text::fit_text_box(s, t.shape);
+    }
+    done.is_ok()
+}
+
+/// A place in a deck's words, in the order the find reads them: the slide, the shape's turn on it, the cell, and the letter.
+pub type Place = (usize, usize, At, At);
+
+/// A shape's turn among all of a slide's, those in groups too. The notes come after them all.
+pub fn turn(shapes: &[Shape], id: ShapeId) -> usize {
+    let (mut n, mut at) = (0, usize::MAX);
+    deckcraft_model::walk(shapes, &mut |s, _| {
+        if s.id == id {
+            at = n;
+        }
+        n += 1;
+    });
+    at
+}
+
 /// Every stretch of words in a deck that has `what` in it, in its order:
 /// the slide, the shape, the cell, the paragraph, and the characters.
 /// `None` for a shape is the slide's notes.
@@ -308,23 +359,34 @@ pub struct Found {
     pub cell: Option<At>,
     pub from: At,
     pub to: At,
+    turn: usize,
 }
 
-pub fn find(deck: &Presentation, what: &str) -> Vec<Found> {
-    let want: Vec<char> = what.to_lowercase().chars().collect();
+impl Found {
+    pub fn place(&self) -> Place {
+        (self.slide, self.turn, self.cell.unwrap_or_default(), self.from)
+    }
+}
+
+/// `case` tells large letters from small ones, and `whole` leaves out what is a part of a word.
+pub fn find(deck: &Presentation, what: &str, case: bool, whole: bool) -> Vec<Found> {
+    // A letter whose small form is two is one place still.
+    let plain = |c: char| if case { c } else { c.to_lowercase().next().unwrap_or(c) };
+    let want: Vec<char> = what.chars().map(plain).collect();
     let mut out = Vec::new();
     if want.is_empty() {
         return out;
     }
-    let mut look = |slide: usize, shape: Option<ShapeId>, cell: Option<At>, body: &TextBody| {
+    let joins = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric() || *c == '_');
+    let mut look = |slide: usize, turn: usize, shape: Option<ShapeId>, cell: Option<At>, body: &TextBody| {
         for (n, p) in body.paragraphs.iter().enumerate() {
-            // A letter whose small form is two is one place still.
-            let line: Vec<char> = p.text().chars().map(|c| c.to_lowercase().next().unwrap_or(c)).collect();
+            let line: Vec<char> = p.text().chars().map(plain).collect();
             let mut at = 0;
             while at + want.len() <= line.len() {
-                if line[at..at + want.len()] == want[..] {
-                    out.push(Found { slide, shape, cell, from: (n, at), to: (n, at + want.len()) });
-                    at += want.len();
+                let end = at + want.len();
+                if line[at..end] == want[..] && !(whole && (joins(line[..at].last()) || joins(line.get(end)))) {
+                    out.push(Found { slide, turn, shape, cell, from: (n, at), to: (n, end) });
+                    at = end;
                 } else {
                     at += 1;
                 }
@@ -332,28 +394,73 @@ pub fn find(deck: &Presentation, what: &str) -> Vec<Found> {
         }
     };
     for (n, slide) in deck.slides.iter().enumerate() {
+        let mut turn = 0;
         deckcraft_model::walk(&slide.shapes, &mut |s, _| {
+            turn += 1;
             if s.hidden {
                 return;
             }
             match &s.kind {
                 ShapeKind::Table(t) => {
                     for (r, row) in t.rows.iter().enumerate() {
-                        for (c, cell) in row.cells.iter().enumerate() {
-                            look(n, Some(s.id), Some((r, c)), &cell.text);
+                        for (c, cell) in row.cells.iter().enumerate().filter(|(_, c)| !c.is_covered()) {
+                            look(n, turn - 1, Some(s.id), Some((r, c)), &cell.text);
                         }
                     }
                 }
                 _ => {
                     if let Some(text) = &s.text {
-                        look(n, Some(s.id), None, text);
+                        look(n, turn - 1, Some(s.id), None, text);
                     }
                 }
             }
         });
-        look(n, None, None, &slide.notes);
+        look(n, usize::MAX, None, None, &slide.notes);
     }
     out
+}
+
+/// Other words put in the places found. What is selected stays, held to what is there.
+pub fn replace(s: &mut Session, all: &[Found], words: &str) -> bool {
+    let Some(was) = s.active().map(|st| st.selection.clone()) else { return false };
+    let mut tall: Vec<(usize, ShapeId)> = Vec::new();
+    let done = s.edit(|doc, _| {
+        // From the last, so the places before it stand where they were found.
+        for f in all.iter().rev() {
+            let Some(slide) = doc.slides.get_mut(f.slide).map(Arc::make_mut) else { continue };
+            let body = match f.shape {
+                None => Some(&mut slide.notes),
+                Some(id) => find_shape_mut(&mut slide.shapes, id).and_then(|shape| match (f.cell, &mut shape.kind) {
+                    (Some((r, c)), ShapeKind::Table(t)) => t.cell_mut(r, c).map(|c| &mut c.text),
+                    (Some(_), _) => None,
+                    _ => shape.text.as_mut(),
+                }),
+            };
+            if let Some(body) = body {
+                write_over(body, f.from, f.to, words);
+            }
+            if let (Some(id), None) = (f.shape, f.cell) {
+                tall.push((f.slide, id));
+            }
+        }
+        Ok(())
+    });
+    // A box as tall as its words is that on every slide.
+    tall.dedup();
+    for (slide, id) in tall {
+        let _ = s.select(|_, sel| (sel.slide, sel.text) = (slide, None));
+        let _ = deckcraft_engine::cmd::text::fit_text_box(s, id);
+    }
+    if let Some(st) = s.active_mut() {
+        st.selection = was;
+        let end = |at: At, body: &TextBody| {
+            let line = at.0.min(body.paragraphs.len().saturating_sub(1));
+            (line, if line < at.0 { usize::MAX } else { at.1 }.min(body.paragraphs.get(line).map_or(0, |p| p.char_len())))
+        };
+        let held = st.selection.text.clone().and_then(|t| body(st, &t).map(|b| TextSel { anchor: end(t.anchor, b), caret: end(t.caret, b), ..t.clone() }));
+        st.selection.text = held;
+    }
+    done.is_ok()
 }
 
 /// Whether a shape still stands where a find left it.
@@ -375,13 +482,29 @@ mod tests {
         let table = run("insert.table", json!({"rows": 2, "cols": 2}))["id"].as_u64().unwrap();
         run("text.set", json!({"id": table, "cell": [1, 0], "text": "MAP"}));
         let deck = s.doc().unwrap().doc.clone();
-        let all = find(&deck, "map");
+        let all = find(&deck, "map", false, false);
         assert_eq!(all.len(), 5);
         assert!(all.iter().all(|f| f.slide == 1));
         assert_eq!(all.iter().filter(|f| f.cell == Some((1, 0))).count(), 1);
-        assert_eq!(all.last().unwrap(), &Found { slide: 1, shape: None, cell: None, from: (0, 3), to: (0, 6) });
-        assert_eq!(find(&deck, "地图").len(), 1);
-        assert!(find(&deck, "").is_empty());
+        assert_eq!(all.last().unwrap(), &Found { slide: 1, turn: usize::MAX, shape: None, cell: None, from: (0, 3), to: (0, 6) });
+        assert_eq!(find(&deck, "地图", false, false).len(), 1);
+        assert!(find(&deck, "", false, false).is_empty());
+    }
+
+    #[test]
+    fn words_typed_over_others_look_as_those_did() {
+        let mut s = Session::with_new();
+        let id = s.doc().unwrap().shapes()[0].id.0;
+        s.execute("text.set", &json!({"id": id, "text": "plain bold end"})).unwrap();
+        s.execute("text.edit", &json!({"id": id})).unwrap();
+        s.execute("text.select", &json!({"anchor": [0, 6], "caret": [0, 10]})).unwrap();
+        s.execute("format.bold", &json!({"on": true})).unwrap();
+        assert!(type_over(&mut s, "B"));
+        let st = s.doc().unwrap();
+        let body = body(st, st.selection.text.as_ref().unwrap()).unwrap();
+        assert_eq!((body.text(), st.selection.text.as_ref().unwrap().caret), ("plain B end".into(), (0, 7)));
+        assert!(edit::props_at(body, (0, 7)).bold == Some(true) && edit::props_at(body, (0, 6)).bold != Some(true) && edit::props_at(body, (0, 8)).bold != Some(true));
+        assert!(!type_over(&mut s, "x"));
     }
 
     #[test]
@@ -406,7 +529,7 @@ mod tests {
             let st = s.doc().unwrap();
             let t = st.selection.text.as_ref().unwrap();
             let (layout, _) = words(st, t).unwrap();
-            let (_, top, bottom) = caret(&layout, t.caret).unwrap();
+            let (_, top, bottom) = caret(&layout, t.caret, false).unwrap();
             bottom - top
         };
         let one = tall(1.);

@@ -11,9 +11,15 @@ A PDF has a pane of its own (`Reader` in `src/reader.rs`), as a Word document ha
 | `reader/work.rs` | the threads that draw and read, and cutting a drawing into squares |
 | `reader/words.rs` `search.rs` `find.rs` | a page's letters in reading order; the folding a search goes by; the find and its card |
 | `reader/view.rs` `side.rs` `strip.rs` | what is drawn: the pages and links, the panel beside them (`panel.rs`), the page and the zoom |
+| `reader/marks.rs` | what is done to the file: the changes, undo, showing them, saving, drafts |
+| `reader/hand.rs` | the pointer on marks and fields, a tool in the hand, the keys, the clipboard |
+| `reader/over.rs` | what stands over the pages for it: a mark in the hand, its handles, words being typed, a card |
+| `reader/tools.rs` | the marking tools in the row, their cards, the right click's menu |
+| `reader/leaves.rs` `list.rs` | the pages turned, moved, taken out and brought; the list of marks beside them |
+| `file-core/src/pdf_marks/` | the writer: a file's marks and fields read, and everything done to it written after its own bytes |
 | `reader/places.rs` | where each file was left (`state/pages.json`) |
 | `reader/faces.rs` | the system's faces for Chinese, Japanese and Korean that a file names and does not carry |
-| `vendor/hayro/` | the rasterizer, with our changes (its `UPSTREAM.md`) |
+| `vendor/hayro/` `vendor/hayro-interpret/` | the rasterizer and what reads a page for it, with our changes (each one's `UPSTREAM.md`) |
 
 ## How a page comes to the screen
 
@@ -26,11 +32,33 @@ A PDF has a pane of its own (`Reader` in `src/reader.rs`), as a Word document ha
 ## What it does
 
 - **Keys.** Those a person may change are the PDF group of `shortcuts.rs`, heard only here: ⌥↓ and ⌥↑ the next page and the one before, ⌘[ and ⌘] back and forward, ⌥⌘G go to page, ⌥⌘0 the whole page, ⌘L and ⌘R rotate, ⌥⌘2 two pages, ⌥⌘I dark pages. The window's own ⌘+, ⌘-, ⌘0 (Fit Page) and ⌘F come through the pane. The rest are in `Reader::key`: Space and ⇧Space or the page keys for a screen, Home and End or ⌘↑ and ⌘↓, the arrows.
-- **Back** has the places jumped from: a link, a heading, a small page, a page asked for, the first and the last. Scrolling and turning a page add none.
+- **Back** has the places jumped from: a link, a heading, a small page, a page asked for, the beginning and the end. Scrolling and turning a page add none, and a jump that moves nothing adds none.
+- **A jump** goes by `sight.rs`: a place on a page stands in the upper part of the view with what leads up to it on its own page, never the page before. A page asked for is at its top. Home and End, and ⌘↑ and ⌘↓, go to the very beginning and the very end. The heading pressed is the one lit until the view leaves it, though it may be too near the end to stand where the one being read does.
+- **A drag past the edge** takes the pages along, sideways too where they are wider than the room, by the clock: a screen of more frames a second is no faster.
 - **Dark pages** are on in the dark appearance and off in the light one, and each is remembered by itself. A paint is changed as it is painted, its hue kept; a picture is left, a scan of a page is darkened.
 - **A link** shows its address, or its page, in a tooltip. Only `http`, `https` and `mailto` open (`file::opens`).
-- **The find** begins at the page read now and shows what it has as it goes. Accents, ligatures, quotes, dashes and a word cut at a line's end are folded.
+- **The find** begins at the top of the view and shows what it has as it goes. A word typed on is looked for from where it was begun, unless the pages were scrolled since. Its card hangs over the pages and nothing moves as it comes and goes; while it is out the view goes its height past the first page's top (`RollAt::over`), so a match there is not under it. Closed, it leaves its match selected, and ⌘G and ⇧⌘G open it again and go on from the selection. In a file written anew the find is done again with nothing moved (`find_again`). Accents, ligatures, quotes, dashes and a word cut at a line's end are folded.
 - **The place** in each file (page, how far down, size, turn, two pages, the list beside it) is written down a moment after the pages come to rest, for the 400 files last moved in.
+
+## Marks
+
+- **The tools** come out in the reader's own row, in place of its tools, by Mark Up (⇧⌘A), which stands at the row's left end, where no change of tools moves it; a second press puts them away. The row is the same whatever is chosen, and what does nothing to it is pale. A highlight, an underline and a strikethrough go on the words chosen, or with none chosen stay in the hand and mark what a drag goes over, until put away; so does the pen. A note, words and a shape are each put once, and what was put is chosen.
+- **A mark is an object**: chosen by a press on what is seen of it (a box with nothing in it answers at its line, never in its middle), carried, drawn to another size by its handles (⇧ keeps its shape), another color, ⌫, ⌘C, ⌘X and ⌘V, the arrows a point at a time and ten with ⇧. One over words is chosen by a press and never carried. Those a file came with are the same objects. What the file alone can draw (a stamp, a polygon) is carried and taken out, and its drawing kept.
+- **What a mark says** is in a card beside it: out at a press on a note, or on a highlight that says something, away at the second. Words on the page are written where they stand, at a double click or ↩.
+- **A form's fields** are filled in on the page whether or not the tools are out. ⇥ goes to the next. Nothing a form would calculate or check by itself is: that is a script in the file, and none is run. A form written a second time in XML loses that telling once it is filled in, since readers that know it show that one.
+- **The pages** are turned, taken out, and others put in from the menu of a small page, and carried to another place by a drag.
+- **Everything is one list of steps back**, saves among them: ⌘Z goes on past a save, and back to the beginning the file has nothing to save.
+- **How the next mark looks** is how the last one was made to look, kept for every file (`Kit`, `state/pages.json`).
+
+## How a change is shown and saved
+
+- Everything done is `Edits`: which pages there are and what is on each that changed, and the fields filled in. A step back is the `Edits` before; two are told apart by what they share. Nothing else is state.
+- **What is seen is what is saved.** At each change the file and what would be written after it are read as one new `Doc` off the main thread (`Doc::changed`), and drawn by the engine that draws everything. A page keeps its pictures and its words as long as it looks the same: each has a leaf, its name wherever it goes, and the change it was last drawn with (`Doc::leaves`), and those two are what a picture is kept by. A new drawing comes over the old one, never over nothing (`before`).
+- **While a mark is in the hand** it is left out of its page (`How::hide`) and drawn over it: a line or a shape by the window, the rest as a picture of that mark alone (`How::only`).
+- **A mark whose file does not say how it looks** is drawn here all the same, as other readers do (`How::dress`). That is for showing: a mark not touched is not written.
+- **A save writes after what the file had when it was opened** and touches none of it: the objects that changed, and a table that names them (ISO 32000-2, 7.5.6). Saved again, the tail is replaced, so a day of saves leaves one. What others signed stays as valid as an addition leaves it. The whole file is written anew only where a page was taken out, which must not stay in the file unseen, where its tables are broken, where it changed on the disk and is written over, or under another name.
+- **Every mark is written with its drawing**, in the page's own units with its box as bounds, so Preview, Acrobat, Chrome and Firefox show the same. Words are set in the faces every reader has (Helvetica, Times, Courier); a letter those lack is out of a face of the system's, which the file then carries cut down to the letters used.
+- **A locked file** is opened by its password or its owner's, and what is added is locked with the same key. One whose owner forbids changes, or that is certified against them, says so at Mark Up, and its tools stay in.
 
 ## Rules
 
@@ -39,6 +67,9 @@ A PDF has a pane of its own (`Reader` in `src/reader.rs`), as a Word document ha
 - **Heights are `f64`.** A thousand pages at 1600% are past where an `f32` has a whole point left. The view's place is `Roll`, never a `ScrollHandle`, and the pages name themselves to the router with `name_own`.
 - **Two by two, each side has the room of the widest page** (`layout::largest`), since the pages meet in the middle: by the widest pair, a page past its half was cut at the view's edge with nothing to scroll to it.
 - **The shelf has room for all that is asked for** (`room_for`). With less, what was drawn ahead goes for what is drawn ahead and the drawing never ends. Check with the window at rest: it uses no more of the processor than any other file does.
+- **What a stranger's file leads to ends in a refusal, never a panic**: every call of `Base` is guarded and off the main thread, and `pdf_marks/tests.rs` writes to files cut short, scrambled and turned round on themselves. A change that cannot be written is taken back and said, or it would be saved unseen.
+- **Nothing is appended to a file that is not the one that was opened** (`stands`): its time and its length are asked for first.
+- **A page is asked for by its leaf** (`Doc::place_of`) wherever something is kept over a change: a number is another page once one is moved.
 - **What is asked for in a frame is touched in that frame** (`Shelf::get`, `Shelf::has`), which is what keeps it on the shelf and on the graphics card.
 - **A picture let go of is dropped from the window too** (`drop_images`), after the frame, or the graphics card keeps it until the app quits.
 - **The engine's panics stay on its threads.** Every call into it is in `catch_unwind`; a page it stops on is bare paper, and is not asked for again.
@@ -48,9 +79,14 @@ A PDF has a pane of its own (`Reader` in `src/reader.rs`), as a Word document ha
 - macOS's allocator keeps the room of large pictures freed, and `malloc_zone_pressure_relief` gives none of it back. A file of large pictures shows a footprint several times what is live; `heap` tells the two apart.
 - A field says it changed at a Return too, so the find compares the words before it begins anew (`find_typed`).
 - `use super::*` in a test module of a file that has gpui's names brings in gpui's `test` macro, which does not end. Name what the test needs.
-- Highlights and notes the file has are drawn; none can be made.
 - **What stands on a page is read apart from the page** (`words::read`): the page's own words first, then those written on it. In one reading, a mark the engine stopped on took every word of the page with it, and a mark with a letter as large as the page took every press.
 
+- **A letter with no word is still a letter** (`words::UNSAID`). A Chinese or Japanese file often embeds a face and says nothing of its words, and a program that marks a page may write it anew so: every letter of the page was dropped, and there was nothing on it to choose (December 2026). The face's collection says them (`vendor/hayro-interpret`), and one nobody can tell is chosen and marked as a sign of its own.
+- An overlay is painted in the window's place of the view, which is last frame's: nothing painted so may depend on this frame's scroll but through `Reader::onto`.
+
 ## Measuring
+
+`FILE_VIEW_PDFS=<file>:<file> cargo test -p file-view letters_of -- --ignored --nocapture` prints how many letters each page has here, to set beside another reader's; `FILE_CORE_PDF=<file> FILE_CORE_PDF_TO=<file> cargo test -p file-core marked_for_others -- --ignored` puts every kind of mark on a file for others to be asked what they see.
+
 
 `<NAME>_TIMING` prints when the first pages were drawn and when they were sharp. `FILE_VIEW_PDF=<file> cargo test -p file-view how_long -- --ignored --nocapture` prints what opening, drawing a page small and in squares, and reading all its words take.

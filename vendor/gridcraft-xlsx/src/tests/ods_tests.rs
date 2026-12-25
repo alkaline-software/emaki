@@ -235,6 +235,18 @@ fn ods_extension_error_cache_never_imports_its_placeholder_zero() {
     assert!(report.warnings.iter().any(|w| w.contains("unsupported or missing")));
 }
 
+/// (Studio addition.)
+#[test]
+fn ods_columns_have_their_widths() {
+    let bytes = ods(r#"<table:table table:name="Data">
+        <table:table-column xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" table:visibility="collapse" table:number-columns-repeated="2"/><table:table-column table:number-columns-repeated="16382" table:visibility="collapse"/>
+        <table:table-row><table:table-cell office:value-type="float" office:value="1" table:formula="of:=1"/></table:table-row></table:table>"#);
+    let (wb, report) = read_ods(&bytes).unwrap();
+    assert_eq!(wb.sheets[0].cols.iter().map(|(c, i)| (*c, i.hidden)).collect::<Vec<_>>(), [(0, true), (1, true)]);
+    assert!(report.warnings.iter().any(|w| w == crate::FIXED_FORMULAS));
+    assert_eq!((crate::ods::dots("1in"), crate::ods::dots("2.54cm"), crate::ods::dots("36pt"), crate::ods::dots("wide")), (Some(96.), Some(96.), Some(48.), None));
+}
+
 #[test]
 fn ods_blank_repeats_past_the_sheet_edge_are_clipped() {
     // Writers with larger sheets pad to their own edge; blank padding past ours carries no data.

@@ -72,6 +72,19 @@ arrow-schema = { version = "60", default-features = false }
 typst = "0.15.1"
 typst-layout = "0.15.1"
 typst-svg = "0.15.1"
+# A text made into a PDF (`export/`): Typst's PDF writer, the machine's faces
+# by name, Typst's cache let go between two documents, and the pages of any
+# PDF drawn, by the rasterizer the PDF reader has.
+typst-pdf = "0.15.1"
+fontdb = "0.23"
+comemo = "0.5"
+memmap2 = "0.9"
+hayro = "0.8"
+# A picture read, turned and written for a Word document, and a formula's SVG
+# drawn for one: what gpui draws its own with.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
+png = "0.18"
+resvg = { version = "0.49", default-features = false, features = ["raster-images"] }
 typst-syntax = "0.15.1"
 mitex = "0.2.4"
 # Its table of commands, given the names Typst 0.15 has for the symbols
@@ -81,6 +94,12 @@ mitex-spec-gen = "0.2.4"
 fxhash = "0.2.1"
 # The math face's spaces' widths, read as Typst reads its fonts.
 ttf-parser = "0.25"
+
+# Marks on a PDF (`pdf_marks`): what a file has is read by the same parser its pages are drawn with, a face typed in that the file must carry is cut down to its letters, and a locked file's own lock is put on what is added to it.
+hayro-syntax = "0.8"
+subsetter = "0.2.6"
+aes = "0.9"
+md5 = "0.8"
 
 [target.'cfg(unix)'.dependencies]
 # Where an open file went (`follow.rs`).

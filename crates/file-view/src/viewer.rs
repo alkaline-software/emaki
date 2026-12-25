@@ -32,7 +32,7 @@ mod tools;
 pub use acts::{ways, ways_w, ActsHere};
 pub use probe::{lit, press};
 
-actions!(files, [Save, ToggleRaw, ToggleContents, ZoomIn, ZoomOut, ZoomReset, FindHere, ReplaceHere]);
+actions!(files, [Save, ToggleRaw, ToggleContents, ZoomIn, ZoomOut, ZoomReset, FindHere, ReplaceHere, ToggleWrap, Export, Print]);
 
 /// The room the tools' row keeps from its sides.
 const SHEET_MARGIN: f32 = 12.;
@@ -49,6 +49,9 @@ pub enum ViewerEvent {
     /// asked of a product that has a place of its own for them
     /// (`Navigation::Apart`).
     Navigation,
+    /// The file showing was made into another: said the same way, and a press
+    /// on what is said shows the file (`sys::reveal`).
+    Made { words: String, file: std::path::PathBuf },
 }
 
 impl EventEmitter<ViewerEvent> for Viewer {}
@@ -56,11 +59,18 @@ impl EventEmitter<ViewerEvent> for Viewer {}
 pub struct Viewer {
     pane: Option<Entity<Pane>>,
     told: Option<Subscription>,
-    scrollers: Rc<Scrollers>,
-    menus: Menus,
+    pub(crate) scrollers: Rc<Scrollers>,
+    pub(crate) menus: Menus,
+    /// The sheet the file is exported from, and what goes on with no sheet
+    /// out, with since when: a file written, or set for the printer
+    /// (`export.rs`).
+    pub(crate) export: Option<Box<crate::export::ExportSheet>>,
+    pub(crate) making: Option<(&'static str, std::time::Instant)>,
     /// What each line of the file's own menu does, by its place, and whose.
     doing: Vec<(&'static str, MenuDo)>,
     doing_for: Option<WeakEntity<Pane>>,
+    /// Where how the text is written was last drawn (`pane/written.rs`).
+    written_at: crate::widgets::Anchors,
     /// Where each control that drops a menu was last drawn (`widgets::anchor`).
     /// The headings of a text, beside it. A PDF, a Word document and a deck
     /// have a panel of their own, the same one (`panel.rs`).
@@ -130,8 +140,11 @@ impl Viewer {
             told: None,
             scrollers,
             menus: Menus::default(),
+            export: None,
+            making: None,
             doing: Vec::new(),
             doing_for: None,
+            written_at: Default::default(),
             heads,
             apart: cx.focus_handle(),
             heads_of: None,
@@ -153,6 +166,7 @@ impl Viewer {
     /// and what stands in the window for it (a page of HTML's own view) goes.
     pub fn show(&mut self, pane: Option<Entity<Pane>>, window: &mut Window, cx: &mut Context<Self>) {
         if self.pane != pane {
+            self.close_export(window, cx);
             if let Some(was) = self.pane.take() {
                 was.update(cx, |p, cx| p.behind(window, cx));
             }
@@ -248,7 +262,10 @@ impl Viewer {
     pub fn zoom(&mut self, closer: Option<bool>, cx: &mut Context<Self>) {
         let Some(pane) = &self.pane else { return };
         if pane.read(cx).zooms() {
-            pane.update(cx, |p, cx| p.zoom_step(closer, cx));
+            pane.update(cx, |p, cx| {
+                p.zoom_step(closer, cx);
+                cx.notify();
+            });
             return;
         }
         let written = pane.read(cx).writes_here();
@@ -258,7 +275,10 @@ impl Viewer {
     /// Escape, where nothing that has the keyboard answers it: a menu goes,
     /// else what is chosen in the file is let go.
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.close_menu(cx) {
+        if self.close_menu(cx) {
+        } else if self.export.is_some() {
+            self.close_export(window, cx);
+        } else {
             if let Some(pane) = &self.pane {
                 pane.update(cx, |p, cx| {
                     if p.peek.take().is_none() {
@@ -299,7 +319,10 @@ impl Viewer {
             .on_action(on::<ZoomIn>(this, |v, _, cx| v.zoom(Some(true), cx)))
             .on_action(on::<ZoomOut>(this, |v, _, cx| v.zoom(Some(false), cx)))
             .on_action(on::<ZoomReset>(this, |v, _, cx| v.zoom(None, cx)))
+            .on_action(on::<ToggleWrap>(this, |_, window, cx| crate::pane::written::turn_wrap(window, cx)))
             .on_action(on::<FindHere>(this, |v, window, cx| v.find(false, window, cx)))
+            .on_action(on::<Export>(this, |v, window, cx| v.export(window, cx)))
+            .on_action(on::<Print>(this, |v, window, cx| v.print(window, cx)))
             .on_action(on::<ReplaceHere>(this, |v, window, cx| v.find(true, window, cx)))
     }
 
@@ -403,7 +426,7 @@ impl Viewer {
         let text = matches!(self.beside(cx), Some(BesideOf::Text));
         let heads = (text && self.heads.takes() > 0.).then(|| self.render_heads(sheet_h - 1., cx)).flatten();
         let sheet_w = (w - if heads.is_some() { self.heads.takes() } else { 0. }).max(80.).round();
-        let covered = covered || self.menus.open.is_some() || pane.read(cx).peek.is_some();
+        let covered = covered || self.export.is_some() || self.menus.open.is_some() || pane.read(cx).peek.is_some();
         let made = |pane: &Entity<Pane>, cx: &App| {
             let p = pane.read(cx);
             (p.reader.is_some(), p.word.is_some(), p.deck().is_some(), p.grid().is_some())
@@ -448,7 +471,7 @@ impl Viewer {
             }
             pane.read(cx).name_over(&self.scrollers, cx);
             let p = pane.read(cx);
-            let (word, deck, grid) = (p.word.clone(), p.deck().cloned(), p.grid().cloned());
+            let (word, deck, grid, reader) = (p.word.clone(), p.deck().cloned(), p.grid().cloned(), p.reader.clone());
             if let Some(word) = &word {
                 all.extend(word.update(cx, |w, cx| w.over(cx)));
             }
@@ -458,7 +481,9 @@ impl Viewer {
             if let Some(grid) = &grid {
                 all.extend(grid.update(cx, |s, cx| s.over(window, cx)));
             }
+            all.extend(reader.map(|r| r.read(cx).over()));
         }
+        all.extend(self.render_export(window, cx));
         let pick = Rc::new(|this: &mut Self, what: &'static str, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             this.menus.close(cx);
             cx.notify();
@@ -468,6 +493,13 @@ impl Viewer {
                         this.do_it(what, window, cx);
                     }
                 }
+                "written" => {
+                    let under = this.written_at.borrow().get("written").copied();
+                    if let Some(pane) = this.doing_for.as_ref().and_then(|p| p.upgrade()) {
+                        pane.update(cx, |p, cx| p.written_pick(&id, under, window, cx));
+                    }
+                }
+                what if what.starts_with("export-") => this.pick_export(what, &id, window, cx),
                 // Under a tool of the file's row.
                 what => {
                     if let Some(pane) = this.doing_for.as_ref().and_then(|p| p.upgrade()) {

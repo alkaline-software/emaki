@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod canvas;
 mod chart;
 mod images;
 mod morph_path;
@@ -29,8 +30,8 @@ use deckcraft_model::{Geom, PhType, Presentation, Shape, ShapeId, ShapeKind, Sli
 use deckcraft_text::datetime::{self, DateTime};
 use deckcraft_text::{Fields, Opts};
 use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _, Vec2};
-use vello_common::filter_effects::{EdgeMode, Filter, FilterPrimitive};
-use vello_cpu::{RenderContext, Resources, peniko};
+use canvas::{Blur, RenderContext};
+use vello_cpu::{Resources, peniko};
 
 pub use images::{decode as decode_image, gif_frame};
 pub use morph_path::PathMorph;
@@ -270,6 +271,26 @@ pub fn render_slide(pres: &Presentation, index: usize, opts: &RenderOpts) -> Ima
             Image { width: w as u32, height: h as u32, pixels: vec![255; w as usize * h as usize * 4] }
         }
     }
+}
+
+/// (Studio addition.) Slide `index` as what is asked of its canvas, in points: the drawing
+/// [`render_slide`] makes, for who writes it in another form. None where the renderer panicked.
+pub fn record_slide(pres: &Presentation, index: usize) -> Option<Vec<canvas::Op>> {
+    let slide = pres.slides.get(index)?;
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let opts = RenderOpts::default();
+        let mut ctx = RenderContext::tape();
+        let f = Frame { pres, opts: &opts, fields: Renderer::fields(pres, index, &opts) };
+        if let Some(rctx) = Ctx::for_slide(pres, slide) {
+            let mut r = Renderer::default();
+            r.backdrop(&mut ctx, &f, &rctx, slide, Affine::IDENTITY);
+            for s in &slide.shapes {
+                r.shape(&mut ctx, &f, &rctx, s, Affine::IDENTITY, 0);
+            }
+        }
+        ctx.taken()
+    }))
+    .ok()
 }
 
 /// Render a frame between slides `old` and `new` (indices into `pres.slides`), e.g. of Morph: the
@@ -927,8 +948,8 @@ pub(crate) fn scale_of(m: Affine) -> f64 {
     m.determinant().abs().sqrt()
 }
 
-fn blur(sigma: f64) -> Filter {
-    Filter::from_primitive(FilterPrimitive::GaussianBlur { std_deviation: sigma.clamp(0.0, 500.0) as f32, edge_mode: EdgeMode::None })
+fn blur(sigma: f64) -> Blur {
+    Blur(sigma)
 }
 
 fn stroke(ctx: &mut RenderContext, rctx: &Ctx, line: &Line, ph: Option<Rgba>, path: &BezPath, m: Affine, lw: f64, alpha: f64) {
@@ -1170,6 +1191,10 @@ pub fn draw_layout_with(ctx: &mut RenderContext, l: &deckcraft_text::TextLayout,
             continue;
         }
         let m = m * Affine::translate(ps.offset);
+        // (Studio addition.)
+        if ctx.keeps_words(run, m, ps.opacity) {
+            continue;
+        }
         for (gid, x, y) in &run.glyphs {
             draw_glyph(ctx, run, *gid, m * Affine::translate((*x, *y)), ps.opacity);
         }

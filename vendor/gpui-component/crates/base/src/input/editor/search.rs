@@ -21,6 +21,8 @@ pub struct SearchMatcher {
     matched_ranges: Rc<Vec<Range<usize>>>,
     current_match_ix: usize,
     replacing: bool,
+    /// Studio: how the query was last read.
+    read_as: Option<SearchOptions>,
 }
 
 /// How a query matches: case, whole words, a regular expression.
@@ -48,6 +50,24 @@ pub struct SearchSession {
     /// Studio: when it was closed, so the panel is drawn while it goes
     /// (`closing`).
     pub closed_at: Option<std::time::Instant>,
+    /// Studio: the find stands on its match. Opened on the words it had, it
+    /// does not until they change or a step is asked for, and the view stays
+    /// where it is read.
+    pub on: bool,
+    /// Studio: the application draws the find's card itself.
+    pub apart: bool,
+}
+
+/// Studio: where a view `room` tall and scrolled to `at` goes for a match from
+/// `top` to `bottom` of the text: none while it is well in sight, else where it
+/// stands in the upper part. The figures are those of the file crate's
+/// `sight.rs`, which this cannot reach: a change to one is made in both.
+fn jump(top: f32, bottom: f32, at: f32, room: f32) -> Option<f32> {
+    if room <= 0. {
+        return None;
+    }
+    let seen = top >= at + 56f32.min(room / 6.) && bottom <= at + (room * 0.8).max(room - 160.);
+    (!seen).then(|| (top - room * 0.25).max(0.))
 }
 
 /// Studio: how long the search panel takes to open or close.
@@ -67,6 +87,8 @@ impl Default for SearchSession {
             matcher: SearchMatcher::new(),
             opened: 0,
             closed_at: None,
+            on: false,
+            apart: false,
         }
     }
 }
@@ -107,16 +129,28 @@ impl SearchSession {
 }
 
 impl<M: InputModeKind> InputBaseState<M> {
+    /// Studio: the find's card is the application's to draw and to open
+    /// (`open_search`): its keys go on to the window, and no panel is drawn.
+    pub fn set_search_apart(&mut self, cx: &mut Context<Self>) {
+        self.searchable = false;
+        self.search_session.apart = true;
+        cx.notify();
+    }
+
     pub fn open_search(&mut self, replace_mode: bool, cx: &mut Context<Self>) {
-        if !self.searchable {
+        if !self.searchable && !self.search_session.apart {
             return;
         }
         self.search_session
             .open(replace_mode, self.is_replaceable());
+        // Studio: words on one line, as an editor's find takes them. ⌘A and
+        // then ⌘F put the whole file in the field.
         let selected = self.selected_text().to_string();
-        if !selected.is_empty() {
+        if !selected.is_empty() && !selected.contains(['\n', '\r']) {
             self.search_session.query = selected;
         }
+        // The words selected are the match it is on.
+        self.search_session.on = !self.selected_range().is_empty() && self.search_session.query == self.selected_text().to_string();
         // Studio: the find starts from the selection, or the caret, as an
         // editor's does, so a word selected is the match it is on; from
         // the view's top it was the first match in view, wherever the
@@ -155,6 +189,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         case_insensitive: bool,
         cx: &mut Context<Self>,
     ) {
+        let was = (self.search_session.query.clone(), self.search_session.matcher.read_as);
         self.search_session.update_query(query, case_insensitive);
         self.search_session.matcher.update(&self.text);
         // Studio: the match it is on stays the first from where the find
@@ -162,6 +197,28 @@ impl<M: InputModeKind> InputBaseState<M> {
         if let Some(anchor) = self.search_session.anchor_offset {
             self.search_session.matcher.update_cursor_by_offset(anchor);
         }
+        // Studio: it comes into view as its words are typed.
+        if self.search_session.open && (self.search_session.on || was != (self.search_session.query.clone(), self.search_session.matcher.read_as)) {
+            self.show_match(cx);
+        }
+        cx.notify();
+    }
+
+    /// Studio: the match the find is on brought into view (`jump`).
+    fn show_match(&mut self, cx: &mut Context<Self>) {
+        let matcher = &self.search_session.matcher;
+        let Some(range) = matcher.matched_ranges().get(matcher.current_match_index()).cloned() else { return };
+        self.search_session.on = true;
+        self.scroll_to(range.end, None, cx);
+        let (Some(layout), Some(bounds)) = (self.last_layout.as_ref(), self.last_bounds.as_ref()) else { return };
+        let line = f32::from(layout.line_height);
+        let row = |at: usize| self.display_row(at) as f32 * line;
+        let (room, now) = (f32::from(bounds.size.height), self.scroll_handle.offset());
+        let to = jump(row(range.start), row(range.end) + line, -f32::from(now.y), room);
+        let least = (self.input_bounds.size.height - self.scroll_size.height).min(gpui::px(0.));
+        let y = to.map_or(now.y, |to| gpui::px(-to).clamp(least, gpui::px(0.)));
+        let x = self.deferred_scroll_offset.map_or(now.x, |o| o.x);
+        self.deferred_scroll_offset = Some(gpui::point(x, y));
         cx.notify();
     }
 
@@ -176,7 +233,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// so the caret is where the find had come to, as it is in an editor's
     /// find; it stayed where it was before the find opened.
     pub fn close_search(&mut self, cx: &mut Context<Self>) {
-        let found = self.search_session.open.then(|| {
+        let found = (self.search_session.open && self.search_session.on).then(|| {
             let matcher = &self.search_session.matcher;
             matcher.matched_ranges().get(matcher.current_match_index()).cloned()
         });
@@ -212,26 +269,22 @@ impl<M: InputModeKind> InputBaseState<M> {
         let range = ranges[ix].clone();
         self.search_session.matcher.set_current_match_index(ix);
         self.set_selected_range(range.clone(), cx);
-        self.scroll_to(if forward { range.end } else { range.start }, None, cx);
-        cx.notify();
+        self.show_match(cx);
         Some(range)
     }
 
     pub fn next_search_match(&mut self, cx: &mut Context<Self>) -> Option<Range<usize>> {
-        let previous = self.search_session.matcher.current_match_index();
-        let range = self.search_session.matcher.next()?;
-        let direction = (self.search_session.matcher.current_match_index() > previous)
-            .then_some(MoveDirection::Down);
-        self.scroll_to(range.end, direction, cx);
+        // Studio: the first step from the caret is to the match it was on
+        // already.
+        let matcher = &mut self.search_session.matcher;
+        let range = if self.search_session.on { matcher.next()? } else { matcher.matched_ranges().get(matcher.current_match_index()).cloned()? };
+        self.show_match(cx);
         Some(range)
     }
 
     pub fn previous_search_match(&mut self, cx: &mut Context<Self>) -> Option<Range<usize>> {
-        let previous = self.search_session.matcher.current_match_index();
         let range = self.search_session.matcher.next_back()?;
-        let direction = (self.search_session.matcher.current_match_index() < previous)
-            .then_some(MoveDirection::Up);
-        self.scroll_to(range.start, direction, cx);
+        self.show_match(cx);
         Some(range)
     }
 
@@ -253,17 +306,16 @@ impl<M: InputModeKind> InputBaseState<M> {
             return false;
         };
         let replacement = matcher.replacement_for(&range, replacement);
-        let next = matcher.peek().unwrap_or_else(|| range.clone());
-        let direction = matcher
-            .has_next_without_wrap()
-            .then_some(MoveDirection::Down);
-        if direction.is_none() {
-            matcher.set_current_match_index(0);
-        }
         matcher.begin_replacement();
         let range_utf16 = self.range_to_utf16(&range);
-        self.scroll_to(next.end, direction, cx);
         self.replace_text_in_range_silent(Some(range_utf16), &replacement, window, cx);
+        // Studio: the next match after what was put in, which may hold the
+        // words itself, round the end.
+        let after = range.start + replacement.len();
+        let matcher = &mut self.search_session.matcher;
+        let next = matcher.matched_ranges().iter().position(|r| r.start >= after).unwrap_or(0);
+        matcher.set_current_match_index(next);
+        self.show_match(cx);
         true
     }
 
@@ -341,6 +393,7 @@ impl SearchMatcher {
             matched_ranges: Rc::new(Vec::new()),
             current_match_ix: 0,
             replacing: false,
+            read_as: None,
         }
     }
 
@@ -361,6 +414,7 @@ impl SearchMatcher {
     /// The query as `options` read it. A regular expression that does not
     /// parse matches nothing and says so (`is_invalid`).
     pub fn set_query(&mut self, query: &str, options: SearchOptions) {
+        self.read_as = Some(options);
         self.whole_word = options.whole_word;
         self.regex = options.regex;
         let pattern = if options.regex { query.to_string() } else { regex::escape(query) };
@@ -417,11 +471,6 @@ impl SearchMatcher {
         }
     }
 
-    fn peek(&self) -> Option<Range<usize>> {
-        self.next_index()
-            .and_then(|ix| self.matched_ranges.get(ix).cloned())
-    }
-
     fn has_next_without_wrap(&self) -> bool {
         self.current_match_ix < self.matched_ranges.len().saturating_sub(1)
     }
@@ -433,6 +482,8 @@ impl SearchMatcher {
                 return;
             }
         }
+        // Studio: none further on, the first of all, round the end.
+        self.current_match_ix = 0;
     }
 
     /// Preserve the current logical match while a replacement mutates text.
@@ -548,6 +599,25 @@ mod tests {
         assert!(!matcher.is_invalid());
         matcher.set_query("x*", opts(false, false, true));
         assert_eq!(&*matcher.matched_ranges(), &[20..21]);
+    }
+
+    #[test]
+    fn a_find_begins_at_the_caret_and_goes_round() {
+        let mut matcher = SearchMatcher::new();
+        matcher.update(&Rope::from("foo a foo b"));
+        matcher.update_query("foo", true);
+        matcher.update_cursor_by_offset(4);
+        assert_eq!(matcher.current_match_index(), 1);
+        matcher.update_cursor_by_offset(10);
+        assert_eq!(matcher.current_match_index(), 0);
+    }
+
+    #[test]
+    fn a_match_stands_in_the_upper_part() {
+        assert_eq!(jump(3000., 3020., 0., 1000.), Some(2750.));
+        assert_eq!(jump(970., 990., 0., 1000.), Some(720.));
+        assert_eq!(jump(500., 520., 0., 1000.), None);
+        assert_eq!(jump(100., 120., 900., 1000.), Some(0.));
     }
 
     #[test]

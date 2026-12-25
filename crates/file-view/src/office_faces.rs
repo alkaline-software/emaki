@@ -10,6 +10,10 @@
 //! ones. They stay where they are, inside Office, and are read from there
 //! a family at a time, as a document names it. Aptos the person may have
 //! from Microsoft without Office (`aptos.rs`), and it is read the same way.
+//!
+//! For what is still not here there are the faces the document carries
+//! (`embedded.rs`), then the open faces drawn to the widths of Office's
+//! (`file_core::look_alikes`), where the person has fetched them.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -62,6 +66,13 @@ fn offices() -> Option<&'static wordcraft_fonts::FontDb> {
     })
 }
 
+/// The open faces drawn to the widths of Office's, where the person has them (`file_core::look_alikes`).
+static LOOK_ALIKES: Mutex<Option<Option<&'static wordcraft_fonts::FontDb>>> = Mutex::new(None);
+
+fn look_alikes() -> Option<&'static wordcraft_fonts::FontDb> {
+    *LOOK_ALIKES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| file_core::look_alikes::folder().map(|dir| &*Box::leak(Box::new(wordcraft_fonts::FontDb::with_font_dirs(vec![dir])))))
+}
+
 /// How many times faces came while the app ran: a pane laid out at another count lays its file out anew.
 static ARRIVALS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
@@ -69,19 +80,34 @@ pub fn arrivals() -> usize {
     ARRIVALS.load(std::sync::atomic::Ordering::Relaxed)
 }
 
-/// Aptos has come: its families are read in for the documents already open, which are laid out anew.
+/// Aptos has come, or the open faces: the documents already open are given what they went without, and are laid out anew.
 pub fn arrived(cx: &mut App) {
-    let Some(folder) = file_core::aptos::folder() else { return };
     *OFFICES.lock().unwrap_or_else(|e| e.into_inner()) = None;
-    let names = wordcraft_fonts::FontDb::with_font_dirs(vec![folder]).families();
-    BROUGHT.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, n)| !names.iter().any(|f| f.eq_ignore_ascii_case(n)));
-    for to in [For::Word, For::Deck, For::Sheet] {
-        bring(&names, to);
+    *LOOK_ALIKES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let wanting: Vec<(For, String)> = {
+        let mut brought = BROUGHT.lock().unwrap_or_else(|e| e.into_inner());
+        let wanting = brought.iter().filter(|b| !b.met).map(|b| (b.to, b.name.clone())).collect();
+        brought.retain(|b| b.met);
+        wanting
+    };
+    for (to, name) in wanting {
+        bring([name], to);
     }
     read_in(cx);
     KNOWN.lock().unwrap_or_else(|e| e.into_inner()).clear();
     ARRIVALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     cx.refresh_windows();
+}
+
+/// What a face named in a document is set in here, in words: none where it is here itself, or came with the document.
+pub fn set_in(name: &str) -> Option<String> {
+    let name = name.trim();
+    if !name.contains(char::is_alphanumeric) || lent(name) || wordcraft_fonts::FontDb::global().has_family(name) || offices().is_some_and(|db| db.has_family(name)) {
+        return None;
+    }
+    let open = wordcraft_fonts::word::stand_in(name).filter(|open| look_alikes().is_some_and(|db| db.has_family(open)));
+    let face = open.map(String::from).unwrap_or_else(|| wordcraft_fonts::word::resolve(name, false, false).face.legacy_family.clone());
+    Some(crate::i18n::tf("{name} is shown in {face}.", &[("name", &name), ("face", &face)]))
 }
 
 /// The families Office has, for the lists of faces.
@@ -123,66 +149,119 @@ pub fn monospaced(name: &str) -> bool {
 /// Faces to give to the window at the next `read_in`, which is on the main thread: the family's name and its files.
 static WAITING: Mutex<Vec<(String, wordcraft_fonts::FontData)>> = Mutex::new(Vec::new());
 
-/// The families asked for so far, and for whom.
-static BROUGHT: Mutex<Vec<(For, String)>> = Mutex::new(Vec::new());
+/// A family asked for, for whom, and whether it was had as itself: one that was not is looked for again when faces come.
+struct Brought {
+    to: For,
+    name: String,
+    met: bool,
+}
 
-/// Reads in the families of these names that Office has and this machine lacks. Off the main thread at a document's opening.
+static BROUGHT: Mutex<Vec<Brought>> = Mutex::new(Vec::new());
+
+/// Reads in the families of these names that Office has and this machine lacks, and for those neither has the open face drawn to their widths. Off the main thread at a document's opening.
 pub fn bring<S: AsRef<str>>(names: impl IntoIterator<Item = S>, to: For) {
-    let Some(office) = offices() else { return };
     for name in names {
         let name = name.as_ref().trim();
         let mut brought = BROUGHT.lock().unwrap_or_else(|e| e.into_inner());
-        if name.is_empty() || brought.iter().any(|(t, n)| *t == to && n.eq_ignore_ascii_case(name)) {
-            continue;
-        }
-        brought.push((to, name.to_string()));
-        if to == For::Deck {
-            for_a_deck(name, office);
+        if name.is_empty() || brought.iter().any(|b| b.to == to && b.name.eq_ignore_ascii_case(name)) {
             continue;
         }
         let own = wordcraft_fonts::FontDb::global();
-        // What the machine has of it, read in now: a family with one face loaded is never looked for further.
-        let has: Vec<String> = if own.has_family(name) {
-            own.face(name, "Regular");
-            own.styles(name)
-        } else {
-            Vec::new()
-        };
-        if !office.has_family(name) || (to == For::Sheet && !has.is_empty()) {
-            continue;
-        }
-        let mut files: Vec<wordcraft_fonts::FontData> = Vec::new();
-        for style in office.styles(name).into_iter().filter(|s| !has.iter().any(|h| h.eq_ignore_ascii_case(s))) {
-            let face = office.face(name, &style);
-            // One file may hold several of the styles.
-            if !files.iter().any(|f| std::ptr::eq((**f).as_ref(), face.data())) {
-                files.push(face.shared());
+        let office = offices().filter(|db| db.has_family(name));
+        let met = office.is_some() || own.has_family(name);
+        // Held till its faces are in: another file opened at once finds all of them or waits, never some.
+        brought.push(Brought { to, name: name.to_string(), met });
+        if met {
+            if to == For::Deck {
+                for_a_deck(name, name, office);
+            } else if let Some(office) = office {
+                for_text(name, office, to);
             }
-        }
-        match to {
-            For::Sheet => WAITING.lock().unwrap_or_else(|e| e.into_inner()).extend(files.into_iter().map(|file| (name.to_string(), file))),
-            _ => drop(own.add_shared(files)),
+        } else if let Some((open, faces)) = wordcraft_fonts::word::stand_in(name).zip(look_alikes()).filter(|(open, db)| db.has_family(open)) {
+            match to {
+                For::Deck => for_a_deck(open, open, Some(faces)),
+                _ => for_text(open, faces, to),
+            }
         }
     }
 }
 
-/// A family for the slides. DeckCraft knows a family by one name, the newest its file gives in English; a deck may as well say 微软雅黑, or Calibri Light, which is the Light of Calibri to it. Each face is given under the name it was asked for by. A machine may have one weight of a family that Office has them all of, so it is the weights missing that are added.
-fn for_a_deck(name: &str, office: &wordcraft_fonts::FontDb) {
-    let deck = deckcraft_fonts::FontDb::global();
-    if deck.has_family(name) {
-        // What the machine has of it is read in first: with one face of a family loaded, the engine looks no further.
-        deck.face(name, "Regular");
+/// A family for Word's pages or a workbook's cells, the styles of it this machine lacks.
+fn for_text(name: &str, from: &wordcraft_fonts::FontDb, to: For) {
+    let own = wordcraft_fonts::FontDb::global();
+    // What the machine has of it, read in now: a family with one face loaded is never looked for further.
+    let has: Vec<String> = if own.has_family(name) {
+        own.face(name, "Regular");
+        own.styles(name)
+    } else {
+        Vec::new()
+    };
+    if to == For::Sheet && !has.is_empty() {
+        return;
     }
-    for from in [wordcraft_fonts::FontDb::global(), office] {
+    let mut files: Vec<wordcraft_fonts::FontData> = Vec::new();
+    for style in from.styles(name).into_iter().filter(|s| !has.iter().any(|h| h.eq_ignore_ascii_case(s))) {
+        let face = from.face(name, &style);
+        // One file may hold several of the styles.
+        if !files.iter().any(|f| std::ptr::eq((**f).as_ref(), face.data())) {
+            files.push(face.shared());
+        }
+    }
+    match to {
+        For::Sheet => WAITING.lock().unwrap_or_else(|e| e.into_inner()).extend(files.into_iter().map(|file| (name.to_string(), file))),
+        _ => drop(own.add_shared(files)),
+    }
+}
+
+/// The faces a document carries, for those of its names that neither this machine nor Office has. They are never listed or installed, and are gone with the app.
+pub fn lend(faces: Vec<crate::embedded::Face>, to: For) {
+    for face in faces {
+        let name = face.name.trim();
+        if name.is_empty() || offices().is_some_and(|db| db.has_family(name)) {
+            continue;
+        }
+        let mut lent = LENT.lock().unwrap_or_else(|e| e.into_inner());
+        // A family begun by a document takes its other styles too.
+        if !lent.iter().any(|n| n.eq_ignore_ascii_case(name)) {
+            if wordcraft_fonts::FontDb::global().has_family(name) {
+                continue;
+            }
+            lent.push(name.to_string());
+        }
+        drop(lent);
+        let data: wordcraft_fonts::FontData = std::sync::Arc::new(face.data);
+        if to == For::Deck {
+            deckcraft_fonts::FontDb::global().add_face(data, 0, name, face.style);
+        } else {
+            wordcraft_fonts::FontDb::global().add_named(data, name);
+        }
+    }
+}
+
+/// The families that came with a document, which are its own and in no list.
+static LENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn lent(name: &str) -> bool {
+    LENT.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
+}
+
+/// A family for the slides. DeckCraft knows a family by one name, the newest its file gives in English; a deck may as well say 微软雅黑, or Calibri Light, which is the Light of Calibri to it. Each face is given under the name it was asked for by. A machine may have one weight of a family that Office has them all of, so it is the weights missing that are added.
+fn for_a_deck(name: &str, under: &str, office: Option<&wordcraft_fonts::FontDb>) {
+    let deck = deckcraft_fonts::FontDb::global();
+    if deck.has_family(under) {
+        // What the machine has of it is read in first: with one face of a family loaded, the engine looks no further.
+        deck.face(under, "Regular");
+    }
+    for from in std::iter::once(wordcraft_fonts::FontDb::global()).chain(office) {
         if !from.has_family(name) {
             continue;
         }
-        let has = deck.styles(name);
+        let has = deck.styles(under);
         for style in from.styles(name).into_iter().filter(|s| !has.iter().any(|h| h.eq_ignore_ascii_case(s))) {
             let face = from.face(name, &style);
             // One whose styles are along an axis has names of its own for them.
             match face.coords.is_empty() {
-                true => drop(deck.add_face(face.shared(), face.index(), name, &style)),
+                true => drop(deck.add_face(face.shared(), face.index(), under, &style)),
                 false => drop(deck.add_shared(face.shared())),
             }
         }
@@ -250,6 +329,7 @@ pub fn read_in(cx: &App) {
         if let Err(e) = cx.text_system().add_fonts(FACES.iter().map(|f| Cow::Borrowed(*f)).collect()) {
             eprintln!("files: the Office faces did not load: {e}");
         }
+        let _ = deckcraft_fonts::STAND_IN.set(wordcraft_fonts::word::stand_in);
         let db = wordcraft_fonts::FontDb::global();
         for face in FACES {
             db.add_shared(vec![std::sync::Arc::new(face)]);
@@ -270,7 +350,7 @@ pub fn read_in(cx: &App) {
         eprintln!("files: Office's own faces did not load: {e}");
     }
     // What stood in for them is forgotten.
-    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !names.iter().any(|n| n.eq_ignore_ascii_case(k)));
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).retain(|k, _| !names.iter().any(|n| n.eq_ignore_ascii_case(k) || wordcraft_fonts::word::stand_in(k).is_some_and(|s| s.eq_ignore_ascii_case(n))));
 }
 
 /// What a face named in a document is set in, once it has been asked.
@@ -287,6 +367,9 @@ pub fn family(name: &SharedString, window: &Window) -> Option<SharedString> {
             let has = |f: &str| window.text_system().font_id(&font(f.to_string())).is_ok();
             if has(name) {
                 return Some(name.clone());
+            }
+            if let Some(open) = wordcraft_fonts::word::stand_in(name).filter(|f| has(f)) {
+                return Some(open.into());
             }
             let near: &[&str] = match name.to_lowercase().as_str() {
                 "calibri" | "calibri light" | "aptos" | "aptos narrow" | "aptos display" | "candara" | "corbel" | "segoe ui" => &["Carlito"],
@@ -369,6 +452,63 @@ mod tests {
             assert_eq!((plain.family.as_str(), bold.family.as_str()), (name, name));
             if name != "Calibri Light" {
                 assert_eq!((plain.weight, bold.weight), (400.0, 700.0), "{name}");
+            }
+        }
+    }
+
+    /// Every open face drawn to the widths of one of Office's, beside it: the same words are set in both, as Word sets them, and where the lines break and how tall they are is compared. Wants Office here, a folder of the open faces and the pairs (`OFFICE_PAIRS`, a line each, a tab between): `cargo test -p file-view beside_offices_own -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "wants Office and a folder of faces"]
+    fn beside_offices_own() {
+        let (Ok(folder), Ok(pairs)) = (std::env::var("OFFICE_PAIRS_FACES"), std::env::var("OFFICE_PAIRS")) else { return };
+        let ours = wordcraft_fonts::FontDb::with_font_dirs(vec![folder.into()]);
+        let own = wordcraft_fonts::FontDb::global();
+        let words = "Quarterly revenue rose 12.5% to $4,318,207 (up from $3.8m), exceeding the board's forecast; costs fell by 7/10 of a point. “Why now?” asked Jörg Müller & Zoë—the CFO's deputy—before the vote on 18 December 2026. A quick brown fox jumps over the lazy dog, vexing WAVE, AVATAR, Type, fjord, office, affluent and fifth. ".repeat(12);
+        let lines = |family: &str, bold: bool, italic: bool| -> (Vec<(usize, usize)>, f32) {
+            let mut s = wordcraft_engine::Session::new(wordcraft_doc::Document::default());
+            for (id, with) in [("format.font", serde_json::json!({"name": family})), ("format.bold", serde_json::json!({"on": bold})), ("format.italic", serde_json::json!({"on": italic}))] {
+                if id == "format.font" || (id == "format.bold" && bold) || (id == "format.italic" && italic) {
+                    s.run(id, &with).unwrap();
+                }
+            }
+            s.run("text.insert", &serde_json::json!({"text": words})).unwrap();
+            let layout = s.layout();
+            let start = s.doc.start_of(wordcraft_doc::StoryRef::Body);
+            let (mut breaks, mut was, mut tall) = (Vec::new(), None, 0.);
+            for off in words.char_indices().map(|(at, _)| at) {
+                let mut at = start.clone();
+                at.off = off;
+                let Some(c) = layout.caret_on(&at, 0) else { continue };
+                let line = (c.page, (c.top * 100.) as i64);
+                if was != Some(line) {
+                    if breaks.len() == 1 {
+                        tall = c.top;
+                    }
+                    was = Some(line);
+                    breaks.push((c.page, off));
+                }
+            }
+            (breaks, tall)
+        };
+        for pair in std::fs::read_to_string(pairs).unwrap().lines() {
+            let Some((theirs, open)) = pair.split_once('\t') else { continue };
+            let here = own.has_family(theirs) || offices().is_some_and(|db| db.has_family(theirs));
+            if !here || !ours.has_family(open) {
+                println!("{theirs}\t{open}\t{}", if here { "no open face" } else { "not here to compare" });
+                continue;
+            }
+            bring([theirs], For::Word);
+            for style in ours.styles(open) {
+                own.add_shared(vec![ours.face(open, &style).shared()]);
+            }
+            let theirs_has = offices().filter(|db| db.has_family(theirs)).unwrap_or(own).styles(theirs);
+            for (style, bold, italic) in [("Regular", false, false), ("Bold", true, false), ("Italic", false, true), ("Bold Italic", true, true)] {
+                if !theirs_has.iter().any(|s| s.eq_ignore_ascii_case(style)) || !ours.styles(open).iter().any(|s| s.eq_ignore_ascii_case(style)) {
+                    continue;
+                }
+                let (a, b) = (lines(theirs, bold, italic), lines(open, bold, italic));
+                let same = a.0.iter().filter(|x| b.0.contains(x)).count();
+                println!("{theirs}\t{open}\t{style}\t{same} of {} lines\theight {:.2} {:.2}", a.0.len(), a.1, b.1);
             }
         }
     }

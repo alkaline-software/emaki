@@ -72,7 +72,7 @@ Open the doc for a file before changing that file. This is not optional for a sm
 | `emaki-core/src/cli.rs`, `driver.rs`, `codex.rs`, `antigravity.rs`, `pi.rs`, `pty.rs`, `shell_marks.rs`, `shell_said.rs`, `peer.rs`, `terminal.rs`; `emaki-app/src/hub.rs`, `sys.rs`; `reply_via_for`, `via_terminal`, the terminal card and button in `workbench.rs` | `docs/channels.md` |
 | `emaki-app/src/term_panel.rs`, `term_ime.rs` | `docs/channels.md` (The terminal panel) |
 | `emaki-app/src/panels.rs`, `panels/file.rs`, `branches.rs`, `pull_all.rs`; `emaki-core/src/outline.rs`, `git.rs`, `fsops.rs` | `docs/panels.md` |
-| `crates/file-view`, `file-core`, `file-browser`, `icons`, `cursors`, or `vendor/`: the studio's, the same in every product | that crate's `docs/`, then `docs/platform.md` (What is the studio's): a change goes back to `../standards` |
+| `crates/file-view`, `file-core`, `file-browser`, `icons`, `cursors`, `copilot`, or `vendor/`: the studio's, the same in every product | that crate's `docs/`, then `docs/platform.md` (What is the studio's): a change goes back to `../standards` |
 | The sidebar, sessions page, tabs, menus, rename, `route_scroll`, the top strip in `workbench.rs`; `browser.rs`; `main.rs`; `ui_state.rs`; `format.rs`; `i18n.rs`, `locales/words.json`, any word the window shows | `docs/window.md` |
 | Anything a person sees, new or changed: a control, a color, a layout; `workbench/settings.rs`; `look::ACCENTS`; `scripts/icon/`; the README's picture, `scripts/readme/` | `docs/design.md`, then the doc of the part it is in (the settings window: `docs/window.md`) |
 | `look.rs`, `fonts.rs`, `emaki-core/src/faces.rs`, `you.rs`, `assets.rs`, `assets/`, `themes/`, the avatar; `scripts/home-scroll.py` | `docs/look.md` |

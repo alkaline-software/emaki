@@ -295,6 +295,7 @@ impl Workbench {
                     if let Err(e) = emaki_core::you::set_name(&name) {
                         this.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
                     }
+                    file_view::set_author(&name);
                     this.you.name = name;
                     cx.notify();
                 }
@@ -1773,13 +1774,29 @@ impl Workbench {
     /// Model calls: what the window asks a small model for, each a call
     /// on the person's account, so each can be turned off, and which
     /// model each agent's sessions are asked of.
-    fn model_call_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn model_call_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let theme = cx.theme().clone();
+        self.suggest_ask(cx);
+        let whose = crate::copilot::agent_of(&self.cfg);
+        let suggest = self.switch("suggest-on", self.cfg.app.suggest, Rc::new(|this, on, _, cx| this.set_suggest(on, None, cx)), cx);
+        let from = self.segmented(
+            "suggest-from",
+            ::copilot::Agent::ALL.map(|a| (a.key(), a.name().to_string(), None)).to_vec(),
+            whose.key(),
+            Rc::new(|this, key, _, cx| this.set_suggest(this.cfg.app.suggest, ::copilot::Agent::of(key), cx)),
+            cx,
+        );
+        // Beside the group's name, where there is room for it in every state.
+        let trouble = self.suggest_trouble().map(|why| div().id("suggest-trouble").min_w_0().truncate().text_size(px(11.5)).text_color(theme.danger).child(why).into_any_element());
+        // Where the words go is the one thing a person has to know before
+        // they turn it on.
+        let sent = div().child(tf("The words around the caret are sent to {maker}.", &[("maker", &whose.maker())])).into_any_element();
         let explain = self.switch("explain-on", self.cfg.explain.enabled, Rc::new(|this, on, _, cx| this.set_explain(on, cx)), cx);
         let summaries = self.switch("summaries-on", self.cfg.app.outline_summaries, Rc::new(|this, on, _, cx| this.set_summaries(on, cx)), cx);
         let model = |agent: AgentId, what: PickFor, id: &'static str| line(agent.display_name(), None, self.pick_field(what, id, "icons/cube.svg", PillText::plain(self.helper_model_name(agent)), cx), &theme);
         vec![
             group(None, None, vec![line(t("Explain tool calls"), None, explain, &theme), line(t("Outline summaries"), None, summaries, &theme)], &theme),
+            group(Some(t("Suggestions")), trouble, vec![line(t("Suggest what comes next in a file"), Some(sent), suggest, &theme), line(t("Written by"), None, from, &theme)], &theme),
             group(
                 Some(t("Model")),
                 None,

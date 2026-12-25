@@ -36,6 +36,7 @@ Each is marked `(Studio addition.)` in the source, so a diff against the upstrea
 23. `crates/gpui_platform_apple/src/metal_renderer.rs` (`new_offscreen`, `surface_texture`, `render_to_texture`): a window's frames drawn into graphics memory another app shows, which Emaki's panel inside a terminal is.
 24. `crates/gpui_platform_apple/src/metal_renderer.rs` (`draw_surfaces`, `frame_surfaces_pipeline_state`), `src/shaders.metal` (`surface_frame_fragment`): `Window::paint_surface` takes a pixel buffer of one plane, blue first, and draws it as it is. Upstream takes a video frame alone. Emaki's panel in Onyx is drawn by it.
 25. `crates/gpui_platform_apple/src/metal_renderer.rs` (`set_display_link_attached`, `set_frame_drawable`): a frame drawn into the drawable a `CAMetalDisplayLink` brings, which upstream had until 0.3.0 and the iPhone's pace below goes by.
+26. `crates/gpui/src/window.rs`, `dispatch_event`: a file carried over the window is the pointer's doing (`InputModality::Mouse`). Nothing is under the pointer while the last input was a key, so a file let go after typing was taken by nobody.
 
 ### The iPhone and the iPad
 

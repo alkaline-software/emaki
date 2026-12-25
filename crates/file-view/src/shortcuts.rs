@@ -43,6 +43,11 @@ const fn os(mac: &'static str, pc: &'static str) -> &'static str {
 /// A group of commands as Settings shows it: its name and its commands.
 pub type Group = (&'static str, &'static [Command]);
 
+/// The file showing made into another, and printed, for a product's list of
+/// what is done with files.
+pub const EXPORT: Command = Command { id: "export", name: phrase("Export…"), keys: "secondary-shift-e", aliases: &[], editor: false, action: || Box::new(crate::viewer::Export) };
+pub const PRINT: Command = Command { id: "print", name: phrase("Print…"), keys: "secondary-p", aliases: &[], editor: false, action: || Box::new(crate::viewer::Print) };
+
 /// What is done to a file as it shows, whichever it is, for a product's list
 /// of its window's commands.
 pub const VIEW: Group = (
@@ -50,6 +55,7 @@ pub const VIEW: Group = (
     &[
         Command { id: "raw", name: phrase("Rendered or Raw"), keys: "secondary-shift-v", aliases: &[], editor: false, action: || Box::new(crate::viewer::ToggleRaw) },
         Command { id: "contents", name: phrase("Navigation"), keys: "secondary-shift-o", aliases: &[], editor: false, action: || Box::new(crate::viewer::ToggleContents) },
+        Command { id: "wrap", name: phrase("Wrap Lines"), keys: "alt-z", aliases: &[], editor: false, action: || Box::new(crate::viewer::ToggleWrap) },
         Command { id: "zoom-in", name: phrase("Zoom In"), keys: "secondary-=", aliases: &["secondary-+"], editor: false, action: || Box::new(crate::viewer::ZoomIn) },
         Command { id: "zoom-out", name: phrase("Zoom Out"), keys: "secondary--", aliases: &[], editor: false, action: || Box::new(crate::viewer::ZoomOut) },
         Command { id: "zoom-reset", name: phrase("Reset Zoom"), keys: "secondary-0", aliases: &[], editor: false, action: || Box::new(crate::viewer::ZoomReset) },
@@ -69,6 +75,10 @@ pub const PAGES: Group = (
         Command { id: "pdf-left", name: phrase("Rotate Left"), keys: "secondary-l", aliases: &[], editor: false, action: || Box::new(reader::TurnLeft) },
         Command { id: "pdf-right", name: phrase("Rotate Right"), keys: "secondary-r", aliases: &[], editor: false, action: || Box::new(reader::TurnRight) },
         Command { id: "pdf-two", name: phrase("Two Pages"), keys: "secondary-alt-2", aliases: &[], editor: false, action: || Box::new(reader::TwoPages) },
+        Command { id: "pdf-mark", name: phrase("Mark Up"), keys: "secondary-shift-a", aliases: &[], editor: false, action: || Box::new(reader::MarkUp) },
+        Command { id: "pdf-highlight", name: phrase("Highlight"), keys: "secondary-shift-h", aliases: &[], editor: false, action: || Box::new(reader::HighlightWords) },
+        Command { id: "pdf-underline", name: phrase("Underline"), keys: "secondary-shift-u", aliases: &[], editor: false, action: || Box::new(reader::UnderlineWords) },
+        Command { id: "pdf-strike", name: phrase("Strikethrough"), keys: "secondary-shift-x", aliases: &[], editor: false, action: || Box::new(reader::StrikeWords) },
         Command { id: "pdf-dark", name: phrase("Dark Pages"), keys: "secondary-alt-i", aliases: &[], editor: false, action: || Box::new(reader::DarkPages) },
     ],
 );
@@ -100,6 +110,7 @@ pub static EDITOR: [Group; 2] = [
             Command { id: "lower-case", name: phrase("Lower Case"), keys: os("cmd-k cmd-l", "ctrl-k ctrl-l"), aliases: &[], editor: true, action: || Box::new(sublime::LowerCase) },
             Command { id: "next-match", name: phrase("Select Next Match"), keys: os("cmd-d", "ctrl-d"), aliases: &[], editor: true, action: || Box::new(sublime::FindUnderExpand) },
             Command { id: "find-selection", name: phrase("Use Selection for Find"), keys: os("cmd-e", "ctrl-e"), aliases: &[], editor: true, action: || Box::new(sublime::UseSelectionForFind) },
+            Command { id: "go-to-line", name: phrase("Go to Line"), keys: "ctrl-g", aliases: &[], editor: true, action: || Box::new(sublime::GoToLine) },
             Command { id: "jump-to-bracket", name: phrase("Jump to Bracket"), keys: "ctrl-m", aliases: &[], editor: true, action: || Box::new(sublime::JumpToBracket) },
             Command { id: "fold", name: phrase("Fold"), keys: os("cmd-alt-[", "ctrl-shift-["), aliases: &[], editor: true, action: || Box::new(sublime::Fold) },
             Command { id: "unfold", name: phrase("Unfold"), keys: os("cmd-alt-]", "ctrl-shift-]"), aliases: &[], editor: true, action: || Box::new(sublime::Unfold) },
@@ -124,7 +135,7 @@ pub fn install(window: Window) {
 }
 
 fn window() -> &'static Window {
-    static PLAIN: Window = Window { groups: &[VIEW, PAGES], taken: &[], context: "Window" };
+    static PLAIN: Window = Window { groups: &[(phrase("File"), &[EXPORT, PRINT]), VIEW, PAGES], taken: &[], context: "Window" };
     WINDOW.get().unwrap_or(&PLAIN)
 }
 
@@ -235,7 +246,7 @@ pub fn conflict(keys: &str, but: &str, cx: &App) -> Option<&'static str> {
         let keymap = keymap.borrow();
         let b = keymap.bindings().find(|b| !ours(b) && b.match_keystrokes(&k).is_some())?;
         let context = b.predicate().map(|p| p.to_string()).unwrap_or_default();
-        Some(if context.contains(sublime::CONTEXT.split(' ').next().unwrap_or("FileEditor")) {
+        Some(if context.contains("FileEditor") {
             phrase("Sublime Text")
         } else if context.contains("Input") {
             phrase("Text fields")
@@ -251,17 +262,30 @@ fn context_of(c: &Command) -> Option<Rc<KeyBindingContextPredicate>> {
     KeyBindingContextPredicate::parse(if c.editor { sublime::CONTEXT } else if c.id.starts_with("pdf-") { reader::READER_CONTEXT } else { window().context }).ok().map(Rc::new)
 }
 
+/// The editor's commands the rendered editor has too, by their ids.
+const RENDERED: &[&str] = &["delete-line", "duplicate-line", "line-up", "line-down", "join-lines", "upper-case", "lower-case", "next-match", "find-selection"];
+
+/// Everywhere a command's keys are heard.
+fn contexts_of(c: &Command) -> Vec<Option<Rc<KeyBindingContextPredicate>>> {
+    let at = |context: &str| KeyBindingContextPredicate::parse(context).ok().map(Rc::new);
+    let rendered = RENDERED.contains(&c.id).then(|| at(crate::live::LIVE_CONTEXT));
+    // In its own field, where the same key puts it away.
+    let field = (c.id == "go-to-line").then(|| at(crate::pane::FIND_CONTEXT));
+    std::iter::once(context_of(c)).chain(rendered).chain(field).collect()
+}
+
 /// The window's bindings of the commands, with the keys now chosen. They
 /// stand first among the window's, so a binding of the same keys bound
 /// after them (⌘⇧G's Find Previous over Changes and History) is asked
 /// first and may pass the key on.
 pub fn bindings(cx: &gpui::App) -> Vec<KeyBinding> {
-    let bind = |keys: &str, c: &Command| KeyBinding::load(keys, (c.action)(), context_of(c), false, None, cx).ok();
+    let bind = |keys: &str, c: &Command| -> Vec<KeyBinding> { contexts_of(c).into_iter().filter_map(|at| KeyBinding::load(keys, (c.action)(), at, false, None, cx).ok()).collect() };
     let mut out = Vec::new();
     for c in commands() {
-        out.extend(bind(&keys_of(c.id), c).or_else(|| bind(c.keys, c)));
+        let own = bind(&keys_of(c.id), c);
+        out.extend(if own.is_empty() { bind(c.keys, c) } else { own });
         if !changed(c.id) {
-            out.extend(c.aliases.iter().filter_map(|a| bind(a, c)));
+            out.extend(c.aliases.iter().flat_map(|a| bind(a, c)));
         }
     }
     out
@@ -274,7 +298,7 @@ pub fn bindings(cx: &gpui::App) -> Vec<KeyBinding> {
 /// place and its rank. A product makes its menus again after it, for the
 /// keys they show.
 pub fn rebind(cx: &mut App) {
-    let ours = |b: &KeyBinding| commands().any(|c| b.action().partial_eq(&*(c.action)()) && b.predicate().as_deref() == context_of(c).as_deref());
+    let ours = |b: &KeyBinding| commands().any(|c| b.action().partial_eq(&*(c.action)()) && contexts_of(c).iter().any(|at| b.predicate().as_deref() == at.as_deref()));
     let old: Vec<KeyBinding> = cx.key_bindings().borrow().bindings().cloned().collect();
     let mut new = Vec::with_capacity(old.len());
     let mut placed = false;

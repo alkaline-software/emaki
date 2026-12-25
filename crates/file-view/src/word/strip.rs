@@ -213,8 +213,15 @@ impl WordPane {
                 window.prevent_default();
                 cx.stop_propagation()
             })
+            // Asked for no more, the keyboard is the document's again.
+            .on_action(cx.listener(|this, _: &gpui_component::input::Escape, window, cx| {
+                this.page_field = None;
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }))
             .on_click(cx.listener(move |this, _, window, cx| {
                 if this.page_field.is_none() {
+                    swallow_click(window, cx);
                     this.ask_page(here, window, cx);
                 }
             }));
@@ -285,9 +292,8 @@ impl WordPane {
         said + if crate::host::acts_apart() { 0. } else { step() } + if place == Place::Left { 0. } else { 4. + PAGE_W + hairline_w() } + zoom_w(share, cx)
     }
 
-    fn ask_page(&mut self, here: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_page(&mut self, here: usize, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_component::input::{InputEvent, InputState};
-        swallow_click(window, cx);
         let field = cx.new(|cx| InputState::new(window, cx));
         field.update(cx, |s, cx| {
             s.set_value(here.to_string(), window, cx);
@@ -297,7 +303,7 @@ impl WordPane {
         cx.subscribe_in(&field, window, |this, field, e: &InputEvent, window, cx| match e {
             InputEvent::PressEnter { .. } => {
                 if let Ok(page) = field.read(cx).value().trim().parse::<u32>() {
-                    this.run("edit.goto", json!({"page": page.max(1)}), cx);
+                    this.turn_to(page.max(1) as usize - 1, cx);
                 }
                 this.page_field = None;
                 window.focus(&this.focus, cx);

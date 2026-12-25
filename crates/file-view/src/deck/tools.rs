@@ -594,7 +594,7 @@ impl DeckPane {
         looks.extend([Entry::Rule, fix(json!({"grayscale": true}), "icons/circle-half.svg", t("Grayscale").into()), fix(json!({"transparency": 0.5}), "icons/blend-mode.svg", t("Half Transparent").into()), Entry::Rule, row("picture.reset", json!({}), "icons/refresh.svg", t("Reset Picture"))]);
         let mut all = vec![
             set(Hue::Put, vec![
-                call("deck-crop", "icons/crop.svg", phrase("Crop"), |this: &mut Self, w, cx| this.ask(Asked::Crop, "deck-crop", w, cx)),
+                call("deck-crop", "icons/crop.svg", phrase("Crop"), Self::crop_turn).lit(self.cropping.is_some()).kinds("deck-crop-by", phrase("Crop…"), crate::ribbon::Do::Call(|this: &mut Self, w, cx| this.ask(Asked::Crop, "deck-crop-by", w, cx))),
                 menu("deck-adjust", "icons/contrast-2.svg", phrase("Adjust"), looks),
                 call("deck-swap", "icons/replace.svg", phrase("Change Picture…"), |this: &mut Self, _, cx| this.ask_swap(cx)),
             ]),
@@ -725,12 +725,13 @@ impl DeckPane {
     }
 
     fn ask_swap(&mut self, cx: &mut Context<Self>) {
-        let ask = crate::ask::pictures(false, cx);
+        let (ask, svg) = (crate::ask::pictures(false, cx), cx.svg_renderer());
         cx.spawn(async move |this, cx| {
-            let Some(files) = ask.await else { return };
-            let Some(bytes) = files.first().and_then(|f| std::fs::read(f).ok()) else { return };
+            let Some(file) = ask.await.and_then(|files| files.into_iter().next()) else { return };
+            let bytes = cx.background_executor().spawn(async move { crate::bring::ready(std::fs::read(&file).ok()?, Some(&file), &svg) }).await;
             let _ = this.update(cx, |this, cx| {
-                if !this.run("picture.change", json!({"data": deckcraft_engine::cmd::base64_encode(&bytes)}), cx) {
+                let done = bytes.is_some_and(|b| this.run("picture.change", json!({"data": deckcraft_engine::cmd::base64_encode(&b)}), cx));
+                if !done {
                     cx.emit(DeckEvent::Said(t("This picture could not be read.").into()));
                 }
             });
@@ -742,6 +743,17 @@ impl DeckPane {
 
     pub(super) fn ask(&mut self, what: Asked, under: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(spot) = self.anchors.borrow().get(under).copied() else { return };
+        self.ask_at(what, spot, window, cx);
+    }
+
+    /// ⌘K: a link's address, asked for by what it is for.
+    pub(super) fn ask_link(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(spot) = self.chosen_box().filter(|_| self.thing_shape().is_some()).map(|b| self.in_window(b)) {
+            self.ask_at(Asked::Link, spot, window, cx);
+        }
+    }
+
+    fn ask_at(&mut self, what: Asked, spot: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let one = |words: &'static str, value: String| vec![(SharedString::from(words), value)];
         let shape = self.thing_shape();
         let fields: Vec<(SharedString, String)> = match &what {
@@ -803,7 +815,8 @@ impl DeckPane {
     fn box_here(&self) -> Option<(f64, f64, f64, f64)> {
         let st = self.state()?;
         let ctx = deckcraft_model::resolve::Ctx::for_slide(&st.doc, st.current_slide()?)?;
-        let x = deckcraft_model::resolve::xfrm(&ctx, self.thing_shape()?);
+        let shape = self.thing_shape()?;
+        let x = within::on_slide(st, shape.id).unwrap_or_else(|| deckcraft_model::resolve::xfrm(&ctx, shape));
         Some((x.x, x.y, x.w, x.h))
     }
 
@@ -979,7 +992,19 @@ impl Asks for DeckPane {
             Asked::Crop => {
                 if let (Some(l), Some(top), Some(r), Some(b)) = (at(0), at(1), at(2), at(3)) {
                     let part = |v: f64| (v / 100.).clamp(0., 0.95);
-                    self.run("picture.crop", json!({"left": part(l), "top": part(top), "right": part(r), "bottom": part(b)}), cx);
+                    // The frame is cut with the picture, which would be drawn out over it.
+                    let Some((id, x, was)) = self.state().and_then(|st| {
+                        let shape = self.thing_shape()?;
+                        let ShapeKind::Picture { fill } = &shape.kind else { return None };
+                        Some((shape.id, deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, shape), fill.crop))
+                    }) else {
+                        return;
+                    };
+                    let all = crop::whole(&x, was);
+                    let to = deckcraft_engine::geom::Rect::new(all.x0 + part(l) * all.width(), all.y0 + part(top) * all.height(), all.x1 - part(r) * all.width(), all.y1 - part(b) * all.height());
+                    if to.width() > 0. && to.height() > 0. {
+                        self.as_one("Crop", |s| crop::put(s, id, crop::framed(&x, was, to)), cx);
+                    }
                 }
             }
             Asked::Air => {

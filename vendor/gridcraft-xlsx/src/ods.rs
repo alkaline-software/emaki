@@ -21,6 +21,7 @@ const MIME: &[u8] = b"application/vnd.oasis.opendocument.spreadsheet";
 const OFFICE: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:office:1.0";
 const TABLE: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:table:1.0";
 const TEXT: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+const STYLE: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:style:1.0";
 const CALC_EXT: &[u8] = b"urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0";
 const MANIFEST: &[u8] = b"urn:oasis:names:tc:opendocument:xmlns:manifest:1.0";
 const MAX_CELLS: u64 = 1_000_000;
@@ -192,6 +193,8 @@ struct SheetDraft {
     sheet: Sheet,
     depth: usize,
     row: u32,
+    /// The next column a width is given to. (Studio addition.)
+    col: u32,
 }
 struct RowDraft {
     depth: usize,
@@ -233,6 +236,10 @@ struct Import {
     text: u64,
     formats: Vec<(&'static str, StyleId)>,
     spreadsheet_seen: bool,
+    /// The widths columns are given by name, and the name being read. (Studio addition.)
+    widths: std::collections::HashMap<String, f32>,
+    style: Option<String>,
+    formulas: bool,
 }
 
 impl Import {
@@ -241,7 +248,7 @@ impl Import {
         wb.sheets.clear();
         let mut report = ReadReport::default();
         report.warn("ODS data-only import: formulas become their saved results and will not recalculate. Source formatting, charts, images and other features are not imported. Save a new .xlsx file; ODS saving is not supported.");
-        Self { wb, report, stack: vec![], sheet: None, row: None, cell: None, cells: 0, merges: 0, text: 0, formats: vec![], spreadsheet_seen: false }
+        Self { wb, report, stack: vec![], sheet: None, row: None, cell: None, cells: 0, merges: 0, text: 0, formats: vec![], spreadsheet_seen: false, widths: Default::default(), style: None, formulas: false }
     }
 
     fn parse(&mut self, bytes: &[u8]) -> Result<(), IoError> {
@@ -302,7 +309,39 @@ impl Import {
         Ok(())
     }
 
+    /// The widths of columns, which upstream leaves out: a date in one as wide as any other was a row of `#`. (Studio addition.)
+    fn width(&mut self, reader: &mut NsReader<&[u8]>, e: &BytesStart<'_>) -> Result<(), IoError> {
+        match e.local_name().as_ref() {
+            b"style" => self.style = attr(reader, e, STYLE, b"name")?,
+            b"table-column-properties" => {
+                let wide = attr(reader, e, STYLE, b"column-width")?.as_deref().and_then(dots);
+                if let (Some(name), Some(wide)) = (self.style.clone(), wide) {
+                    self.widths.insert(name, wide);
+                }
+            }
+            b"table-column" => {
+                let repeat = positive(attr(reader, e, TABLE, b"number-columns-repeated")?, 1, u32::MAX)?;
+                let wide = attr(reader, e, TABLE, b"style-name")?.and_then(|n| self.widths.get(&n).copied());
+                let hidden = attr(reader, e, TABLE, b"visibility")?.is_some_and(|v| v != "visible");
+                if let Some(s) = self.sheet.as_mut() {
+                    let end = s.col.saturating_add(repeat).min(MAX_COLS);
+                    // A run to the sheet's edge says how wide an empty column is, and stands for none.
+                    if (wide.is_some() || hidden) && end - s.col <= 1000 {
+                        for c in s.col..end {
+                            let line = s.sheet.cols.entry(c).or_default();
+                            (line.size, line.hidden) = (wide, hidden);
+                        }
+                    }
+                    s.col = end;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn start(&mut self, reader: &mut NsReader<&[u8]>, e: &BytesStart<'_>) -> Result<(), IoError> {
+        self.width(reader, e)?;
         let t = tag(reader, e);
         let depth = self.stack.len();
         match t {
@@ -324,7 +363,7 @@ impl Import {
                 if name != original {
                     self.report.warn("Some ODS sheet names were shortened or renamed to valid, unique XLSX sheet names.");
                 }
-                self.sheet = Some(SheetDraft { sheet: Sheet::new(name), depth, row: 0 });
+                self.sheet = Some(SheetDraft { sheet: Sheet::new(name), depth, row: 0, col: 0 });
             }
             Tag::Row if self.sheet.as_ref().is_some_and(|s| self.stack.get(s.depth + 1..).is_some_and(|p| p.iter().all(|t| *t == Tag::Rows))) => {
                 self.row =
@@ -443,6 +482,9 @@ impl Import {
             cell.paragraph = None;
         }
         if self.cell.as_ref().is_some_and(|c| c.depth == depth) {
+            if self.cell.as_ref().is_some_and(|c| c.formula) && !std::mem::replace(&mut self.formulas, true) {
+                self.report.warn(crate::FIXED_FORMULAS);
+            }
             self.finish_cell()?;
         }
         if self.row.as_ref().is_some_and(|r| r.depth == depth) {
@@ -570,6 +612,22 @@ impl Import {
         sheet.row = end;
         Ok(())
     }
+}
+
+/// A length as dots of a screen, 96 to the inch. (Studio addition.)
+pub(crate) fn dots(length: &str) -> Option<f32> {
+    let cut = length.find(|c: char| c.is_ascii_alphabetic())?;
+    let n: f32 = length[..cut].trim().parse().ok()?;
+    let inch = match &length[cut..] {
+        "in" => 1.,
+        "cm" => 2.54,
+        "mm" => 25.4,
+        "pt" => 72.,
+        "pc" => 6.,
+        "px" => 96.,
+        _ => return None,
+    };
+    Some((n / inch * 96.).round()).filter(|w| (0. ..=1800.).contains(w))
 }
 
 fn push_text(out: &mut String, text: &str) -> Result<(), IoError> {

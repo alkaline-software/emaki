@@ -100,7 +100,8 @@ pub fn format(lang: &str, path: &Path, source: &str, on: &[String]) -> Result<Op
             dprint_plugin_typescript::format_text(options).map_err(|e| first_line(&e.to_string()))?
         }
         // A value a line is no one JSON value, and there is nothing to form.
-        "json" if [".jsonl", ".ndjson"].iter().any(|ext| name.to_ascii_lowercase().ends_with(ext)) => None,
+        // A notebook is laid out as Jupyter lays one out.
+        "json" if [".jsonl", ".ndjson", ".ipynb"].iter().any(|ext| name.to_ascii_lowercase().ends_with(ext)) => None,
         "json" => {
             let config = dprint_plugin_json::configuration::ConfigurationBuilder::new().build();
             dprint_plugin_json::format_text(path, source, &config).map_err(|e| first_line(&e.to_string()))?

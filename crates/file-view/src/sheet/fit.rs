@@ -221,6 +221,18 @@ pub fn column(wb: &Workbook, sheet: &Sheet, col: u32) -> Option<f32> {
     (most > 0.).then(|| kept(most).clamp(8., 1785.))
 }
 
+/// The width a figure in a cell asks of its column, as a file is given one, where the figure does not fit: a date or an amount that would be a row of `#`. None for words, which run over or are cut.
+pub fn figure(wb: &Workbook, sheet: &Sheet, at: CellRef) -> Option<f32> {
+    if !matches!(sheet.value_ref(at), Some(Value::Number(_))) {
+        return None;
+    }
+    let st = wb.styles.get(sheet.style_id(at));
+    let face = Face::of(st);
+    let text = display::cell_text(wb, sheet, at);
+    let had = shown(sheet.col_width(at.col));
+    (st.align.rotation == 0 && !st.align.shrink && !face.fits(&text, had)).then(|| kept((face.width(&text) + SIDES + 2.).ceil()))
+}
+
 /// The rows whose height is not the person's own, made as tall as their words, among those the engine has just sized, which has no faces to measure with.
 pub fn settle(wb: &mut Arc<Workbook>, was: &Workbook) {
     for ix in 0..wb.sheets.len() {

@@ -9,7 +9,8 @@ use deckcraft_model::{Presentation, Shape};
 use deckcraft_pptx::tables::Edge;
 use deckcraft_text::Fields;
 use kurbo::{Affine, BezPath, Rect, Shape as _};
-use vello_cpu::{RenderContext, peniko};
+use crate::canvas::RenderContext;
+use vello_cpu::peniko;
 
 use crate::color;
 

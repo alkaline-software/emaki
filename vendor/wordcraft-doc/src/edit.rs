@@ -590,8 +590,13 @@ impl Document {
                 let mut p2 = p;
                 let pprops = p2.props.clone();
                 p2.section = None;
+                // At a paragraph's start nothing of it stands before what
+                // comes in, which is a paragraph of its own and keeps its
+                // looks: a line pasted over a heading was one too. (Studio
+                // addition.)
+                let own = l.text.is_empty() || keep.is_empty();
                 l.append(p2);
-                l.props = if keep.is_empty() { pprops } else { keep };
+                l.props = if own { pprops } else { keep };
             }
             t @ Block::Table(_) => {
                 self.insert_block(pos.story, &left.with_last(idx), t)?;
@@ -609,8 +614,14 @@ impl Document {
                 let tail = std::mem::replace(r, p.clone());
                 let off = r.len();
                 let sect = tail.section.clone();
+                // The words that were there keep their paragraph's looks.
+                // (Studio addition.)
+                let keep = (!tail.text.is_empty()).then(|| tail.props.clone());
                 r.append(tail);
                 r.section = sect;
+                if let Some(keep) = keep {
+                    r.props = keep;
+                }
                 Ok(Pos { story: pos.story, path: right, off })
             }
             Some(t @ Block::Table(_)) => {

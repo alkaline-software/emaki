@@ -132,19 +132,38 @@
     ranges.forEach((r, i) => marks[i === at ? 1 : 0].add(r));
   };
 
+  // Where the app's own panes bring a place jumped to (`sight.rs`): a quarter
+  // of the way down, and nowhere while it is well in sight.
+  const UNDER = 0.25;
+  const LOW = 0.8;
+  const OVER = 56;
+  // What scrolls round a place, the nearest first and the page last.
+  const scrollers = (el) => {
+    const all = [];
+    const page = document.scrollingElement || document.documentElement;
+    for (let e = el; e && e !== page && e !== document.body; e = e.parentElement) {
+      const style = getComputedStyle(e);
+      const goes = (how, more) => /auto|scroll|overlay/.test(how) && more > 1;
+      if (goes(style.overflowY, e.scrollHeight - e.clientHeight) || goes(style.overflowX, e.scrollWidth - e.clientWidth)) all.push(e);
+    }
+    return [...all, page];
+  };
   const show = () => {
     const range = ranges[at];
     if (!range) return;
-    const el = range.startContainer.parentElement;
-    const out = () => {
+    // What is folded away opens, and is marked where it stands then.
+    let opened = false;
+    for (let e = range.startContainer.parentElement; e; e = e.parentElement) if (e.tagName === "DETAILS" && !e.open) opened = e.open = true;
+    if (opened) paint();
+    for (const el of scrollers(range.startContainer.parentElement)) {
+      const whole = el === (document.scrollingElement || document.documentElement);
+      const box = whole ? { top: 0, left: 0 } : el.getBoundingClientRect();
+      const [tall, wide] = whole ? [innerHeight, innerWidth] : [el.clientHeight, el.clientWidth];
       const r = range.getBoundingClientRect();
-      return r.top < 8 || r.bottom > innerHeight - 8 || r.left < 0 || r.right > innerWidth;
-    };
-    if (out() && el) el.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-    // Its paragraph is taller than the view.
-    if (out()) {
-      const r = range.getBoundingClientRect();
-      scrollBy({ top: r.top - innerHeight / 3, left: r.left < 0 || r.right > innerWidth ? r.left - innerWidth / 3 : 0, behavior: "instant" });
+      const [top, bottom, left, right] = [r.top - box.top, r.bottom - box.top, r.left - box.left, r.right - box.left];
+      const seen = top >= Math.min(OVER, tall / 6) && bottom <= Math.max(tall * LOW, tall - 160);
+      const aside = left < 0 || right > wide;
+      if (!seen || aside) el.scrollBy({ top: seen ? 0 : top - tall * UNDER, left: aside ? left - wide / 3 : 0, behavior: "instant" });
     }
   };
 

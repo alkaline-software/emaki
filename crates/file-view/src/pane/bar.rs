@@ -13,6 +13,9 @@ use crate::size::Fit;
 use crate::sublime;
 use crate::widgets::Anchors;
 
+/// The narrowest row in which the button to the marking tools has its name.
+const NAMED: f32 = 980.;
+
 /// Which tools a file has.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Bar {
@@ -21,6 +24,8 @@ pub enum Bar {
     Prose,
     Code,
     Pdf,
+    /// A PDF as it is marked: these tools in place of the reader's.
+    Marks,
     /// Read and not written in: a page of HTML, a notebook, a text too
     /// large for the rendered editor.
     Read,
@@ -79,6 +84,7 @@ impl Pane {
         let to = match self.tool_set() {
             ToolSet::Prose => Bar::Prose,
             ToolSet::Code => Bar::Code,
+            ToolSet::Pages if self.reader.as_ref().is_some_and(|r| r.read(cx).now().marks.out) => Bar::Marks,
             ToolSet::Pages => Bar::Pdf,
             ToolSet::None if self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Markdown(_) | FileBody::Notebook(_) | FileBody::Html(_))) => Bar::Read,
             _ => Bar::None,
@@ -113,7 +119,7 @@ impl Pane {
 
     /// What a file read as text writes in, where it does.
     pub(crate) fn bar_writes(&self) -> bool {
-        matches!(self.bar.on, Bar::Prose | Bar::Code)
+        matches!(self.bar.on, Bar::Prose | Bar::Code | Bar::Pdf | Bar::Marks)
     }
 
     /// How large a page of HTML shows, where that is what shows.
@@ -334,15 +340,25 @@ impl Pane {
                 read!("pdf-copy", "icons/copy.svg", phrase("Copy"), "", |r, _, cx| r.copy(cx)).keys("⌘C").live(n.sel),
             ]),
         ];
+        // Where a product has a head of its own there is no other place for it.
+        if crate::host::acts_apart() {
+            sets.insert(0, set(Hue::Put, vec![crate::reader::tools::mark_up(false, live)]));
+        }
         for tool in sets.iter_mut().flat_map(|s| &mut s.tools) {
             tool.live &= live;
         }
         sets
     }
 
+    /// The button to a PDF's marking tools, which stands at the row's left end: in the row it would move as the tools change under it.
+    pub(crate) fn mark_up(&self, whole: f32, cx: &mut Context<Self>) -> Option<(AnyElement, f32)> {
+        let now = self.reader.as_ref()?.read(cx).now();
+        Some(crate::ribbon::lone(self, &crate::reader::tools::mark_up(now.marks.out, now.live), Hue::Put, whole >= NAMED, cx))
+    }
+
     fn pdf_size(&mut self, to: Fit, cx: &mut Context<Self>) {
         if let Some(reader) = &self.reader {
-            reader.update(cx, |r, cx| r.do_it(crate::reader::ReadDo::Size(to), cx));
+            reader.update(cx, |r, cx| r.set_size(to, cx));
         }
     }
 
@@ -361,7 +377,7 @@ impl Pane {
 
 impl Ribbon for Pane {
     type Page = Bar;
-    const PAGES: &'static [(Bar, &'static str, &'static str)] = &[(Bar::Prose, "icons/pencil.svg", "Text"), (Bar::Code, "icons/code.svg", "Code"), (Bar::Pdf, "icons/file.svg", "PDF"), (Bar::Read, "icons/eye.svg", "Reading")];
+    const PAGES: &'static [(Bar, &'static str, &'static str)] = &[(Bar::Prose, "icons/pencil.svg", "Text"), (Bar::Code, "icons/code.svg", "Code"), (Bar::Pdf, "icons/file.svg", "PDF"), (Bar::Marks, "icons/pencil.svg", "Mark Up"), (Bar::Read, "icons/eye.svg", "Reading")];
     const OWN: Bar = Bar::Own;
     const THINGS: &'static [&'static str] = &[];
     const MORE: &'static str = "tools-more";
@@ -380,18 +396,30 @@ impl Ribbon for Pane {
             Bar::Prose => self.prose_tools(),
             Bar::Code => self.code_tools(),
             Bar::Pdf => self.pdf_tools(),
+            Bar::Marks => crate::reader::tools::sets(&self.bar_now.pdf.marks, self.bar_now.pdf.live),
             Bar::Read => self.read_tools(),
             Bar::None | Bar::Own => Vec::new(),
         }
     }
     fn history(&self) -> Set<Self> {
+        if matches!(self.bar.on, Bar::Pdf | Bar::Marks) {
+            let n = &self.bar_now.pdf.marks;
+            return set(Hue::Plain, vec![
+                read!("tool-undo", "icons/arrow-back-up.svg", phrase("Undo (⌘Z)"), "", |r, w, cx| r.step_back(false, w, cx)).live(n.undo),
+                read!("tool-redo", "icons/arrow-forward-up.svg", phrase("Redo (⌘⇧Z)"), "", |r, w, cx| r.step_back(true, w, cx)).live(n.redo),
+            ]);
+        }
         set(Hue::Plain, vec![
             word("tool-undo", "icons/arrow-back-up.svg", phrase("Undo (⌘Z)"), |p, w, cx| p.tool(Tool::Undo, w, cx)).live(self.bar_now.here.undo),
             word("tool-redo", "icons/arrow-forward-up.svg", phrase("Redo (⌘⇧Z)"), |p, w, cx| p.tool(Tool::Redo, w, cx)).live(self.bar_now.here.redo),
         ])
     }
+    fn lone_tools(&self) -> Vec<Button<Self>> {
+        if matches!(self.bar.on, Bar::Pdf | Bar::Marks) { vec![crate::reader::tools::mark_up(self.bar.on == Bar::Marks, true)] } else { Vec::new() }
+    }
     fn long_rows(&self) -> (f32, f32) {
-        (BAR, BAR)
+        // Marking is all in one row: a color is as near as what it is for.
+        if self.bar.on == Bar::Marks { (crate::ribbon::LONG + 60., crate::ribbon::LONG + 60.) } else { (BAR, BAR) }
     }
     fn anchors(&self) -> &Anchors {
         &self.anchors

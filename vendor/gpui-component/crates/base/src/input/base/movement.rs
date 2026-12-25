@@ -4,7 +4,7 @@ use sum_tree::Bias;
 
 use crate::input::{
     InputBaseState, MoveDown, MoveEnd, MoveHome, MoveLeft, MovePageDown, MovePageUp, MoveRight,
-    MoveToEnd, MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveUp, RopeExt as _,
+    MoveToEnd, MoveToNextWord, MoveToPreviousWord, MoveToStart, MoveUp, RopeExt as _, SelectPageDown, SelectPageUp,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -263,35 +263,57 @@ impl<M: InputModeKind> InputBaseState<M> {
         )
     }
 
-    pub(super) fn page_up(&mut self, _: &MovePageUp, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_single_line() {
-            return;
-        }
-
-        let Some(last_layout) = &self.last_layout else {
-            return;
-        };
-
-        let display_lines = (self.input_bounds.size.height / last_layout.line_height) as isize;
-        self.move_vertical(-display_lines, window, cx);
+    pub(super) fn page_up(&mut self, _: &MovePageUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.page(false, false, cx);
     }
 
-    pub(super) fn page_down(
-        &mut self,
-        _: &MovePageDown,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn page_down(&mut self, _: &MovePageDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.page(true, false, cx);
+    }
+
+    pub(super) fn select_page_up(&mut self, _: &SelectPageUp, _: &mut Window, cx: &mut Context<Self>) {
+        self.page(false, true, cx);
+    }
+
+    pub(super) fn select_page_down(&mut self, _: &SelectPageDown, _: &mut Window, cx: &mut Context<Self>) {
+        self.page(true, true, cx);
+    }
+
+    /// The row a byte of the text is drawn on. (Studio addition.)
+    pub(super) fn display_row(&self, at: usize) -> usize {
+        let p = self.text.offset_to_point(at);
+        self.display_map.buffer_pos_to_display_pos(crate::input::BufferPoint::new(p.row, p.column)).row
+    }
+
+    /// A page down or up, the caret and the view by as much, so the caret
+    /// stands where it stood in the view. Upstream moved the caret alone, and
+    /// a page up from the view's foot moved the text by nothing. (Studio
+    /// addition.)
+    fn page(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
         if self.is_single_line() {
             return;
         }
-
-        let Some(last_layout) = &self.last_layout else {
-            return;
-        };
-
-        let display_lines = (self.input_bounds.size.height / last_layout.line_height) as isize;
-        self.move_vertical(display_lines, window, cx);
+        let Some(line) = self.last_layout.as_ref().map(|l| l.line_height) else { return };
+        let rows = ((self.input_bounds.size.height / line) as isize - 1).max(1) * if down { 1 } else { -1 };
+        self.ensure_preferred_column();
+        let Some(offset) = self.vertical_offset(rows) else { return };
+        let (column, at) = (self.preferred_column, self.scroll_handle.offset());
+        if extend {
+            self.undo_manager.break_transaction_coalescing();
+            self.select_to(offset, cx);
+        } else {
+            self.pause_blink_cursor(cx);
+            self.move_to(offset, None, cx);
+        }
+        self.preferred_column = column;
+        // Where the caret was out of sight it is brought in, as by any key.
+        let row = line * self.display_row(self.cursor()) as f32;
+        let least = (self.input_bounds.size.height - self.scroll_size.height).min(gpui::px(0.));
+        let y = (at.y - line * rows as f32).clamp(least, gpui::px(0.));
+        if row + y >= gpui::px(0.) && row + y + line <= self.input_bounds.size.height {
+            self.deferred_scroll_offset = Some(gpui::point(at.x, y));
+        }
+        cx.notify();
     }
 
     pub(super) fn home(&mut self, _: &MoveHome, _: &mut Window, cx: &mut Context<Self>) {
@@ -333,6 +355,18 @@ impl<M: InputModeKind> InputBaseState<M> {
         // end going on, as the Mac's fields do. (Studio addition.)
         let offset = self.previous_start_of_word(self.selected_range.start);
         self.move_to(offset, None, cx);
+    }
+
+    /// The suggestion's next word, where one stands after the caret; otherwise the key is what it is without one. (Studio addition.)
+    pub(super) fn take_next_word(
+        &mut self,
+        _: &super::TakeNextWord,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !M::has_inline_completion(self) || !M::accept_inline_word(self, window, cx) {
+            cx.propagate();
+        }
     }
 
     pub(super) fn move_to_next_word(

@@ -32,9 +32,65 @@ impl Default for Coding {
     }
 }
 
+/// The encodings a person chooses from, by the names they go by, and whether
+/// the file begins with its mark.
+const CHOICES: [(&str, &encoding_rs::Encoding, bool); 13] = [
+    ("UTF-8", encoding_rs::UTF_8, false),
+    ("UTF-8 BOM", encoding_rs::UTF_8, true),
+    ("UTF-16 LE", encoding_rs::UTF_16LE, true),
+    ("UTF-16 BE", encoding_rs::UTF_16BE, true),
+    ("GB18030", encoding_rs::GB18030, false),
+    ("Big5", encoding_rs::BIG5, false),
+    ("Shift JIS", encoding_rs::SHIFT_JIS, false),
+    ("EUC-JP", encoding_rs::EUC_JP, false),
+    ("EUC-KR", encoding_rs::EUC_KR, false),
+    ("Windows-1252", encoding_rs::WINDOWS_1252, false),
+    ("Windows-1250", encoding_rs::WINDOWS_1250, false),
+    ("Windows-1251", encoding_rs::WINDOWS_1251, false),
+    ("KOI8-R", encoding_rs::KOI8_R, false),
+];
+
+/// Their names, in the order they are offered in.
+pub fn choices() -> impl Iterator<Item = &'static str> {
+    CHOICES.iter().map(|(name, ..)| *name)
+}
+
 impl Coding {
     pub fn name(&self) -> &'static str {
         self.encoding.name()
+    }
+
+    /// The name it is offered by (`choices`), or its own.
+    pub fn choice(&self) -> &'static str {
+        CHOICES.iter().find(|(_, encoding, mark)| *encoding == self.encoding && *mark == self.mark).map_or(self.encoding.name(), |(name, ..)| name)
+    }
+
+    /// The same line breaks in another encoding, by the name it is offered by.
+    pub fn in_encoding(self, choice: &str) -> Option<Self> {
+        CHOICES.iter().find(|(name, ..)| *name == choice).map(|(_, encoding, mark)| Self { encoding, mark: *mark, ..self })
+    }
+
+    /// The same encoding with other line breaks.
+    pub fn in_ends(self, ends: Ends) -> Self {
+        Self { ends, ..self }
+    }
+
+    /// Whether the encoding has every character of a text.
+    pub fn has_all(&self, text: &str) -> bool {
+        [encoding_rs::UTF_8, encoding_rs::UTF_16LE, encoding_rs::UTF_16BE].contains(&self.encoding) || !self.encoding.encode(text).2
+    }
+
+    /// The bytes of a file read in this encoding whatever they look like, a
+    /// mark at their head left out. What is no character of it is a
+    /// replacement mark, and told of: such a text written back would lose it.
+    pub fn read(&self, bytes: &[u8]) -> (Self, String, bool) {
+        let mark = match encoding_rs::Encoding::for_bom(bytes) {
+            Some((encoding, len)) if encoding == self.encoding => len,
+            _ => 0,
+        };
+        let (text, bad) = self.encoding.decode_without_bom_handling(&bytes[mark..]);
+        let (coding, text) = Self { mark: mark > 0, ends: Ends::Kept, ..*self }.with_plain_ends(text.into_owned());
+        (coding, text, bad)
     }
 
     pub fn is_plain(&self) -> bool {
@@ -331,6 +387,25 @@ fn lone_highs(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_way_of_writing_is_chosen_and_read_again() {
+        use super::{choices, Coding, Ends};
+        let words = "世界\n地图\n";
+        for choice in choices() {
+            let to = Coding::default().in_encoding(choice).unwrap().in_ends(Ends::CrLf);
+            assert_eq!(to.choice(), choice);
+            if !to.has_all(words) {
+                continue;
+            }
+            let (bytes, wrote) = to.write(words);
+            assert_eq!(wrote, to);
+            let (coding, text, bad) = to.read(&bytes);
+            assert_eq!((coding, text.as_str(), bad), (to, words, false), "{choice}");
+        }
+        assert!(!Coding::default().in_encoding("Windows-1252").unwrap().has_all(words));
+        assert!(Coding::default().in_encoding("Big5").unwrap().read(&[0xFF, 0xFF, b'a']).2);
+    }
+
     use super::*;
 
     #[test]

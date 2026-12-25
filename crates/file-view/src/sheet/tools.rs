@@ -788,7 +788,8 @@ impl SheetPane {
     }
 
     fn drop_sizes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = neat(self.style_here().font.size as f64);
+        // By the same words as the rows, in every language.
+        let now = self.style_here().font.size.to_string();
         let rows = strip::SIZES.iter().map(|s| Row::new(format!("{s}"), format!("{s}"))).collect();
         self.drop("sheet-size", Card::List(List { rows, chosen: Some(now.into()), width: 84., entry: Typed::Value }), window, cx);
     }
@@ -994,6 +995,7 @@ impl SheetPane {
         let Some(o) = self.object else { return };
         self.choose_file(cx, move |this, bytes, cx| {
             let Some(kind) = image::guess_format(&bytes).ok() else { return this.say(t("This picture could not be read."), cx) };
+            this.mind();
             let Some(b) = this.data.book_mut() else { return };
             let ix = b.ix();
             b.change("Change Picture", |wb| {
@@ -1305,6 +1307,7 @@ impl Asks for SheetPane {
             }
             Asked::Alt => {
                 let Some(o) = self.object else { return };
+                self.mind();
                 let Some(b) = self.data.book_mut() else { return };
                 let ix = b.ix();
                 b.change("Description", |wb| {
@@ -1317,6 +1320,7 @@ impl Asks for SheetPane {
             Asked::ChartTitle => ("chart.set", json!({"chart": chart, "title": one})),
             Asked::AxisTitles => {
                 let Some(id) = chart else { return };
+                self.mind();
                 let Some(b) = self.data.book_mut() else { return };
                 let ix = b.ix();
                 b.change("Axis Titles", |wb| {
@@ -1482,10 +1486,7 @@ impl Ribbon for SheetPane {
                 }
             }
             "home.autofitColumnWidth" => {
-                for c in self.lines(true) {
-                    self.fit(true, c, cx);
-                }
-                return;
+                return self.fit_lines(true, self.lines(true), cx);
             }
             _ => {}
         }

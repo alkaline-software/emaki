@@ -222,6 +222,9 @@ impl DeckPane {
             let here = self.writing().and_then(|t| Some((t.shape, t.cell?))).or_else(|| self.cells_chosen().map(|b| (b.0, b.1)));
             return here.is_some_and(|(id, at)| self.next_cell(id, at, shift, cx));
         }
+        if !cmd && matches!(key, "left" | "right" | "up" | "down") && self.arrow_from_cell(key, shift, cx) {
+            return true;
+        }
         let Some((id, from, to)) = self.cells_chosen().filter(|_| !cmd) else { return false };
         match key {
             "backspace" | "delete" => {
@@ -233,6 +236,132 @@ impl DeckPane {
                 self.into_cell(id, last, false, cx);
             }
             _ => return false,
+        }
+        true
+    }
+
+    /// An arrow at the edge of a cell's words: into the cell beside it, or, with ⇧, both cells chosen. Whether it left the cell.
+    fn arrow_from_cell(&mut self, key: &str, shift: bool, cx: &mut Context<Self>) -> bool {
+        let (down, right) = match key {
+            "up" => (-1, 0),
+            "down" => (1, 0),
+            "left" => (0, -1),
+            _ => (0, 1),
+        };
+        // A block chosen grows and shrinks at the end it was last carried to.
+        if let Some((id, a, b)) = self.state().and_then(|st| st.selection.cells).filter(|_| self.cells_chosen().is_some()) {
+            if let (true, Some(to)) = (shift, self.table(id).and_then(|t| past(t, b, down, right))) {
+                self.choose_cells(id, a, to, cx);
+            }
+            return shift;
+        }
+        let Some((t, at)) = self.writing().cloned().and_then(|t| Some((t.clone(), t.cell?))) else { return false };
+        if t.is_range() && !shift {
+            return false;
+        }
+        let Some(((layout, by), body)) = self.state().and_then(|st| Some((place::words(st, &t)?, place::body(st, &t)?))) else { return false };
+        let caret = place::pos(t.caret);
+        let x = self.column.as_ref().filter(|(was, _)| *was == t).map(|(_, x)| *x).or_else(|| layout.caret(caret).map(|c| c.0)).unwrap_or(0.);
+        let edge = match key {
+            "left" => t.caret == (0, 0),
+            "right" => t.caret == edit::end(body),
+            _ => {
+                let to = layout.vertical(caret, key == "down", x);
+                let y = |p| layout.caret(p).map_or(0., |c: (f64, f64, f64)| c.1);
+                (y(to) - y(caret)).abs() < 0.5
+            }
+        };
+        if !edge {
+            return false;
+        }
+        let Some(table) = self.table(t.shape) else { return false };
+        let to = if down != 0 || shift {
+            past(table, at, down, right)
+        } else {
+            // Along a row and on to the next one, as Tab goes.
+            let all = within(table, (0, 0), (table.n_rows().saturating_sub(1), table.n_cols().saturating_sub(1)));
+            all.iter().position(|c| *c == at).and_then(|n| all.get(n.checked_add_signed(right)?).copied())
+        };
+        let Some(to) = to else { return false };
+        if shift {
+            self.choose_cells(t.shape, at, to, cx);
+            return true;
+        }
+        let spot = by * deckcraft_engine::geom::Point::new(x, 0.);
+        self.into_cell(t.shape, to, false, cx);
+        // Under where it was, on the line it comes to first.
+        let next = TextSel { cell: Some(to), ..t };
+        let place = self.state().and_then(|st| {
+            let (layout, by) = place::words(st, &next)?;
+            let line = if key == "down" { layout.lines.first() } else { layout.lines.last() }?;
+            let x = (by.inverse() * spot).x;
+            Some(match key {
+                "right" => (0, 0),
+                "left" => edit::end(place::body(st, &next)?),
+                _ => {
+                    let at = layout.hit(deckcraft_engine::geom::Point::new(x, (line.top + line.bottom) / 2.));
+                    (at.para, at.ch)
+                }
+            })
+        });
+        if let Some(at) = place {
+            self.run("text.select", json!({"anchor": [at.0, at.1], "caret": [at.0, at.1]}), cx);
+        }
+        true
+    }
+
+    /// ⌘A in a table: a cell's words are chosen first, and with them chosen, or none there, every cell. Whether it was the cells' to do.
+    pub(super) fn choose_all_cells(&mut self, cx: &mut Context<Self>) -> bool {
+        let id = match self.writing() {
+            Some(t) if t.cell.is_some() => {
+                let whole = self.state().and_then(|st| place::body(st, t)).is_some_and(|b| t.ordered() == ((0, 0), edit::end(b)));
+                if !whole {
+                    return false;
+                }
+                t.shape
+            }
+            _ => match self.cells_chosen() {
+                Some((id, ..)) => id,
+                None => return false,
+            },
+        };
+        let Some(last) = self.table(id).map(|t| (t.n_rows().saturating_sub(1), t.n_cols().saturating_sub(1))) else { return false };
+        if last != (0, 0) {
+            self.choose_cells(id, (0, 0), last, cx);
+        }
+        true
+    }
+
+    /// Words with a tab between two and a line a row, as a sheet and a table copy them, put into cells from the one written in on, with more rows and columns where there are too few. Whether there was a cell to begin at.
+    pub(super) fn paste_cells(&mut self, words: &str, cx: &mut Context<Self>) -> bool {
+        let Some((id, at)) = self.cells_chosen().map(|b| (b.0, b.1)).or_else(|| self.writing().and_then(|t| Some((t.shape, t.cell?)))) else { return false };
+        let rows: Vec<Vec<&str>> = words.trim_end_matches('\n').split('\n').map(|r| r.split('\t').collect()).collect();
+        let wide = rows.iter().map(|r| r.len()).max().unwrap_or(1);
+        let Some((n_rows, n_cols)) = self.table(id).map(|t| (t.n_rows(), t.n_cols())) else { return false };
+        let last = (at.0 + rows.len() - 1, at.1 + wide - 1);
+        let done = self.as_one("Paste", |s| {
+            for (rows, at, want) in [(true, n_rows, last.0 + 1), (false, n_cols, last.1 + 1)] {
+                if want > at && !(Lines { rows, at, n: want - at, gone: false }).run(s, id) {
+                    return false;
+                }
+            }
+            for (r, row) in rows.iter().enumerate() {
+                for (c, words) in row.iter().enumerate() {
+                    let to = (at.0 + r, at.1 + c);
+                    if s.active().and_then(|st| table_of(st, id)).is_none_or(|t| covered(t, to)) {
+                        continue;
+                    }
+                    let _ = s.execute("text.edit", &json!({"id": id.0, "cell": [to.0, to.1]}));
+                    let _ = s.execute("text.selectAll", &json!({}));
+                    if !(place::type_over(s, words) || s.execute("text.insert", &json!({"text": words})).is_ok()) {
+                        return false;
+                    }
+                }
+            }
+            true
+        }, cx);
+        if done {
+            self.choose_cells(id, at, last, cx);
         }
         true
     }
@@ -320,6 +449,14 @@ impl DeckPane {
     }
 }
 
+/// The cell one on from another, past all that a joined one covers. None at the table's edge.
+fn past(t: &Table, at: At, down: isize, right: isize) -> Option<At> {
+    let (from, to) = whole(t, at, at);
+    let r = if down > 0 { to.0 } else { from.0 }.checked_add_signed(down).filter(|r| *r < t.n_rows())?;
+    let c = if right > 0 { to.1 } else { from.1 }.checked_add_signed(right).filter(|c| *c < t.n_cols())?;
+    Some(whole(t, (r, c), (r, c)).0)
+}
+
 /// The cells chosen together in a deck, whole.
 pub(super) fn chosen(st: &DocState) -> Option<Block> {
     let sel = &st.selection;
@@ -330,7 +467,7 @@ pub(super) fn chosen(st: &DocState) -> Option<Block> {
 
 #[cfg(test)]
 mod tests {
-    use super::{chosen, each, json, table_of, whole, within, At, Lines, Session, ShapeId, Table};
+    use super::{chosen, each, json, past, table_of, whole, within, At, Lines, Session, ShapeId, Table};
 
     fn table(rows: usize, cols: usize) -> (Session, ShapeId) {
         let mut s = Session::with_new();
@@ -358,6 +495,15 @@ mod tests {
         assert_eq!(whole(at(&s, id), (0, 0), (1, 1)), ((0, 0), (2, 2)));
         assert_eq!(whole(at(&s, id), (3, 3), (2, 3)), ((2, 3), (3, 3)));
         assert_eq!(within(at(&s, id), (1, 1), (2, 3)), [(1, 1), (1, 3), (2, 3)]);
+    }
+
+    #[test]
+    fn an_arrow_goes_past_the_whole_of_a_joined_cell() {
+        let (mut s, id) = table(4, 4);
+        join(&mut s, id, (1, 1), (2, 2));
+        let t = at(&s, id);
+        assert_eq!((past(t, (0, 2), 1, 0), past(t, (1, 1), 1, 0), past(t, (1, 1), 0, 1), past(t, (2, 3), 0, -1)), (Some((1, 1)), Some((3, 1)), Some((1, 3)), Some((1, 1))));
+        assert_eq!((past(t, (0, 0), -1, 0), past(t, (3, 3), 0, 1)), (None, None));
     }
 
     #[test]

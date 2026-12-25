@@ -34,9 +34,11 @@ mod tables;
 
 #[allow(unused_imports)]
 pub use editor::{
-    key_bindings, Backspace, Bold, CellAt, Colors, Delete, DeleteLineBack, DeleteWordBack, DocEnd, DocStart, Down, Editor, EditorEvent, Enter, Escape, Italic, Left, LineEnd, LineStart, Look, Mark, MenuAt, MenuIssue, MenuLink, Mode, NewLine, Outdent, Piece, PageDown, PageUp, Right, Scope, SelectDocEnd, SelectDocStart, SelectDown, SelectLeft, SelectLineEnd,
+    key_bindings, Backspace, Bold, CellAt, Colors, Delete, DeleteLineBack, DeleteWordBack, DocEnd, DocStart, Down, Editor, EditorEvent, Enter, Escape, Italic, Left, LineEnd, LineStart, Look, Mark, MenuAt, MenuIssue, MenuLink, Mode, NewLine, Outdent, Piece, PageDown, Stop, PageUp, Right, Scope, SelectDocEnd, SelectDocStart, SelectDown, SelectLeft, SelectLineEnd,
     Block, Here, Listed, Make, SelectLineStart, SelectRight, SelectUp, SelectWordLeft, SelectWordRight, Tab, TableFacts, ToggleTask, Up, WordLeft, WordRight, LIVE_CONTEXT,
 };
+pub(crate) use editor::address;
+pub(crate) use lines::begins_block;
 #[allow(unused_imports)]
 pub use markdown::{analyze_with, code_around, prose, Align, Prose};
 pub use dialect::{analyze as analyze_dialect, Dialect, Fold, FoldKind};

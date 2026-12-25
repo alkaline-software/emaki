@@ -69,6 +69,9 @@ pub enum IoError {
 /// What a warning begins with when it is of something a save would leave out: who has the file asks for another name instead of writing over it. (Studio addition.)
 pub const LOST: &str = "not kept: ";
 
+/// The warning of a file whose formulas were read as what they came to. (Studio addition.)
+pub const FIXED_FORMULAS: &str = "formulas were read as their results";
+
 /// What a lenient read skipped or repaired.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ReadReport {

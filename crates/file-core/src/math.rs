@@ -33,7 +33,7 @@ use typst_layout::PagedDocument;
 
 /// The size a formula is set at, in points; what is handed back is in
 /// ems of it.
-const SIZE: f64 = 16.;
+pub(crate) const SIZE: f64 = 16.;
 
 /// Whose math a formula is written in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -65,7 +65,7 @@ impl std::fmt::Debug for Formula {
 pub const FACE: &[u8] = include_bytes!("../assets/NewCMMath-Regular.otf");
 
 /// MiTeX's scope, at the paths its files import one another by.
-const SCOPE: &[(&str, &str)] = &[
+pub(crate) const SCOPE: &[(&str, &str)] = &[
     ("/mitex/mod.typ", include_str!("mitex/mod.typ")),
     ("/mitex/prelude.typ", include_str!("mitex/prelude.typ")),
     ("/mitex/latex/standard.typ", include_str!("mitex/latex/standard.typ")),
@@ -202,17 +202,22 @@ fn spec() -> mitex_spec::CommandSpec {
     SPEC.clone()
 }
 
+/// LaTeX math as Typst's, to be evaluated in MiTeX's scope.
+pub(crate) fn from_tex(src: &str) -> Result<String, String> {
+    // MiTeX writes an escaped sign with a space after it, which in
+    // `\text{…}` is a space; in math a space is nothing.
+    static ESCAPED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(\\[_&%#$]) ").unwrap());
+    let typ = mitex::convert_math(src, Some(spec()))?;
+    Ok(ESCAPED.replace_all(&typ, "$1").into_owned())
+}
+
 /// The Typst document that sets `src` alone on a page cut to it, with the
 /// mark at its start.
 fn document(src: &str, dialect: Dialect, display: bool) -> Result<String, String> {
     let page = format!("#set page(width: auto, height: auto, margin: 0pt, fill: none)\n#set text(size: {SIZE}pt, font: \"NewComputerModern Math\", top-edge: \"bounds\", bottom-edge: \"bounds\")\n#let mark = box(width: 0pt, height: {MARK}pt)\n");
     Ok(match dialect {
         Dialect::Tex => {
-            // MiTeX writes an escaped sign with a space after it, which in
-            // `\text{…}` is a space; in math a space is nothing.
-            static ESCAPED: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"(\\[_&%#$]) ").unwrap());
-            let typ = mitex::convert_math(src, Some(spec()))?;
-            let typ = ESCAPED.replace_all(&typ, "$1");
+            let typ = from_tex(src)?;
             format!("#import \"/mitex/mod.typ\": mitex-scope\n{page}#math.equation(block: {display}, mark + eval({}, mode: \"math\", scope: mitex-scope))\n", quoted(&typ))
         }
         Dialect::Typst => {

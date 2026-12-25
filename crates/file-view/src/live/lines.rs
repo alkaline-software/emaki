@@ -280,15 +280,23 @@ impl Doc {
             let part = &mut last.parts[0];
             let typing = removed.is_empty() && !text.contains('\n') && text.chars().count() == 1 && part.removed.is_empty() && !part.inserted.is_empty();
             let last_end = end_of(part.from, &part.inserted);
-            if typing && last_end == from && now.duration_since(last.at) < COALESCE {
+            // A word begun after a space is a step of its own, or a paragraph
+            // typed at one go went at one press.
+            let word = part.inserted.ends_with(char::is_whitespace) && !text.starts_with(char::is_whitespace);
+            if typing && !word && last_end == from && now.duration_since(last.at) < COALESCE {
                 part.inserted.push_str(text);
                 last.sel_after = sel_after;
                 last.at = now;
                 return end;
             }
             let erasing = text.is_empty() && !removed.contains('\n') && removed.chars().count() == 1 && part.inserted.is_empty() && !part.removed.is_empty();
-            if erasing && to == part.from && now.duration_since(last.at) < COALESCE {
-                part.removed.insert_str(0, &removed);
+            if erasing && (to == part.from || from == part.from) && now.duration_since(last.at) < COALESCE {
+                // ⌦ takes what is after the caret, ⌫ what is before it.
+                if from == part.from {
+                    part.removed.push_str(&removed);
+                } else {
+                    part.removed.insert_str(0, &removed);
+                }
                 part.from = from;
                 last.sel_after = sel_after;
                 last.at = now;
@@ -412,6 +420,12 @@ fn end_of(from: Pos, text: &str) -> Pos {
         Some((head, last)) => Pos::new(from.line + head.matches('\n').count() + 1, last.len()),
         None => Pos::new(from.line, from.col + text.len()),
     }
+}
+
+/// Whether a line opens as a list's item or a quote's line does.
+pub(crate) fn begins_block(line: &str) -> bool {
+    let quote = quote_line(line);
+    quote.is_some() || list_line(line).is_some() || line.trim_start().starts_with("+ ")
 }
 
 /// A line's list item, if it is one: its indentation, its marker as

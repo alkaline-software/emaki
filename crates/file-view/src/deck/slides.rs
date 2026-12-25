@@ -145,6 +145,23 @@ impl DeckPane {
         self.list_scroll.set_offset(point(px(0.), px(-to.max(0.))));
     }
 
+    /// The slide showing where a place jumped to stands (`sight.rs`): it was gone to from another by the find, a number, a link or an undo. Where it is the one that showed, nothing moves.
+    pub(super) fn list_jump(&mut self, from: usize) {
+        if self.slide() == from {
+            return;
+        }
+        let row = (self.thumb(self.list_w()).1 + GAP) as f64;
+        let tall = f32::from(self.list_scroll.bounds().size.height) as f64;
+        if self.beside.shows(true, true) == Beside::Contents || tall <= row {
+            return;
+        }
+        let top = PAD as f64 + self.slide() as f64 * row;
+        if let Some(to) = crate::sight::jump(top, top + row - GAP as f64, -f32::from(self.list_scroll.offset().y) as f64, tall) {
+            let all = self.deck().map_or(0, |d| d.slides.len()) as f64 * row + (PAD * 2. - GAP) as f64;
+            self.list_scroll.set_offset(point(px(0.), px(-to.min((all - tall).max(0.)) as f32)));
+        }
+    }
+
     fn press_slide(&mut self, n: usize, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         window.prevent_default();
@@ -154,6 +171,8 @@ impl DeckPane {
         let Some(id) = ids.get(n).copied() else { return };
         let chosen = st.selection.slides.clone();
         let now = st.selection.slide;
+        // A slide pressed on is in sight, and stays under the pointer.
+        let off = self.list_scroll.offset();
         if e.modifiers.shift {
             let from = self.from_slide.and_then(|f| ids.iter().position(|x| *x == f)).unwrap_or(now);
             self.choose(from, n, cx);
@@ -177,6 +196,7 @@ impl DeckPane {
             self.from_slide = Some(id);
             self.pull = Some(Pull { from: e.position, moved: false, to: n });
         }
+        self.list_scroll.set_offset(off);
         self.take_side(Side::List, window, cx);
     }
 
@@ -186,27 +206,38 @@ impl DeckPane {
         self.run("slide.selectSlides", json!({"indices": all}), cx);
     }
 
-    fn pulled(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let (n, row) = (self.deck().map_or(0, |d| d.slides.len()), self.thumb(self.list_w()).1 + GAP);
-        let room = self.list_scroll.bounds();
-        let y = f32::from(e.position.y - room.top() - self.list_scroll.offset().y) - PAD;
+    fn pulled(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(pull) = self.pull.as_mut() else { return };
-        if !pull.moved && (e.position - pull.from).magnitude() < 4. {
+        if !pull.moved && (at - pull.from).magnitude() < 4. {
             return;
         }
         pull.moved = true;
-        pull.to = ((y + GAP / 2.) / row).round().clamp(0., n as f32) as usize;
-        // Near an end the list comes along.
-        let by = if e.position.y < room.top() + px(28.) { 10. } else if e.position.y > room.bottom() - px(28.) { -10. } else { 0. };
-        if by != 0. {
-            let off = self.list_scroll.offset();
-            self.list_scroll.set_offset(point(off.x, (off.y + px(by)).clamp(-self.list_scroll.max_offset().y, px(0.))));
-        }
+        self.pull_to(at);
+        // Held near an end the list comes along for as long as it is.
+        self.edge.last_drag_position = Some(at);
+        let by = gpui_component::scroll::AutoScroll::compute_delta(at.y, self.list_scroll.bounds());
+        self.edge.set(by, cx, |by, this: &mut Self, cx| {
+            let (Some(at), true) = (this.edge.last_drag_position, this.pull.is_some()) else { return this.edge.stop() };
+            let off = this.list_scroll.offset();
+            this.list_scroll.set_offset(point(off.x, (off.y - by / 3.).clamp(-this.list_scroll.max_offset().y.max(px(0.)), px(0.))));
+            this.pull_to(at);
+            cx.notify();
+        });
         cx.notify();
+    }
+
+    /// Before which slide the ones held would be, let go here.
+    fn pull_to(&mut self, at: Point<Pixels>) {
+        let (n, row) = (self.deck().map_or(0, |d| d.slides.len()), self.thumb(self.list_w()).1 + GAP);
+        let y = f32::from(at.y - self.list_scroll.bounds().top() - self.list_scroll.offset().y) - PAD;
+        if let Some(pull) = self.pull.as_mut() {
+            pull.to = ((y + GAP / 2.) / row).round().clamp(0., n as f32) as usize;
+        }
     }
 
     fn let_go(&mut self, cx: &mut Context<Self>) {
         let Some(pull) = self.pull.take() else { return };
+        self.edge.stop();
         if !pull.moved {
             if self.state().is_some_and(|d| d.selection.slides.len() > 1) {
                 let at = self.from_slide.and_then(|id| self.deck()?.slide_index(id)).unwrap_or(0);
@@ -272,10 +303,19 @@ impl DeckPane {
                     ("enter", false) => self.run("slide.new", json!({}), cx),
                     ("d", true) => self.run("slide.duplicate", json!({}), cx),
                     ("a", true) => {
-                        self.choose(0, n - 1, cx);
-                        true
+                        // Chosen all, the one showing still shows, and nothing moves.
+                        let _ = self.session.select(|deck, sel| (sel.slides, sel.shapes, sel.text, sel.cells) = (deck.slides.iter().map(|s| s.id).collect(), Vec::new(), None, None));
+                        self.after(cx);
+                        return cx.stop_propagation();
                     }
-                    ("z", true) => self.run(if m.shift { "edit.redo" } else { "edit.undo" }, json!({}), cx),
+                    ("z", true) => {
+                        self.run(if m.shift { "edit.redo" } else { "edit.undo" }, json!({}), cx);
+                        // What it was done to on the slide is chosen there again, and the keys are that's.
+                        if self.state().is_some_and(|d| d.selection.text.is_some() || !d.selection.shapes.is_empty()) {
+                            self.take_side(Side::Stage, window, cx);
+                        }
+                        return cx.stop_propagation();
+                    }
                     ("c", true) => {
                         self.copy(false, cx);
                         true
@@ -401,6 +441,9 @@ impl DeckPane {
                 this.close_picker(window, cx);
                 this.take_side(Side::List, window, cx);
             }))
+            // A quick press is let go before there is a frame that listens for it: held on to, the next press anywhere went back to its slide.
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.let_go(cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.let_go(cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, window, cx| this.slide_menu(None, e.position, window, cx)))
             .child(div().id("deck-slides").size_full().overflow_y_scroll().track_scroll(&self.list_scroll).child(div().relative().w_full().h(px(PAD * 2. - GAP + row * n as f32)).children(rows).children(pulled)))
             .vertical_scrollbar(&self.list_scroll)
@@ -414,7 +457,7 @@ impl DeckPane {
                         let (mover, upper) = (this.clone(), this);
                         window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
-                                mover.update(cx, |this, cx| if e.pressed_button == Some(MouseButton::Left) { this.pulled(e, cx) } else { this.let_go(cx) });
+                                mover.update(cx, |this, cx| if e.pressed_button == Some(MouseButton::Left) { this.pulled(e.position, cx) } else { this.let_go(cx) });
                             }
                         });
                         window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {

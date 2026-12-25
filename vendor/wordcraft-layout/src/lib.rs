@@ -2655,7 +2655,7 @@ fn place_para(ctx: &mut Ctx, pb: &mut PageBuilder, p: &Paragraph, block: usize, 
     // Keep lines together: if it doesn't fit but would on an empty column, move it.
     if pl.rp.keep_lines || pl.rp.keep_next {
         let under = pl.lines.last().map_or(0.0, |l| l.under);
-        let need = pl.height + if pl.rp.keep_next { next_first_line(ctx, block, width, pl.rp.space_after) } else { -under } + bx.foot;
+        let need = pl.height + if pl.rp.keep_next { next_first_lines(ctx, block, width, pl.rp.space_after, !pb.notes.is_empty(), 0) } else { -under } + bx.foot;
         // (Against the whole column: balanced columns grow to hold it.)
         if pb.y + need > pb.bottom && !pb.at_top() && need <= pb.uncapped_bottom() - pb.top {
             pb.advance(block, body_top);
@@ -2933,14 +2933,24 @@ fn mirror_shift(rp: &wordcraft_doc::resolve::ResolvedPara, number: u32, web: boo
 }
 
 /// Height of the first line of the block after `block` (for keep-with-next).
-fn next_first_line(ctx: &mut Ctx, block: usize, width: f32, after: f32) -> f32 {
+/// What a paragraph kept with the next has to have under it: as many of the next one's lines as may stand alone at a page's foot, all of it where it is kept together, and what comes after it too where it is kept with that. (Studio change: upstream asks for one line, so a heading stayed at the foot over a paragraph of two or three lines, whose first may not stand there alone, and the first of two headings without the second.)
+fn next_first_lines(ctx: &mut Ctx, block: usize, width: f32, after: f32, noted: bool, depth: usize) -> f32 {
     match ctx.doc.body.get(block + 1).map(|b| &**b) {
         Some(Block::Para(p)) => {
             // Don't advance list counters for a lookahead: lay out without the label. Kept as any paragraph is, and most are then placed as they are: laid out anew for each, the lookaheads were nine tenths of what a key took. (Studio change.)
             let (eq_count, uses_totals) = (ctx.eq_count, ctx.uses_totals);
             let pl = ctx.para_labelled(p, width, None, &[], None);
             (ctx.eq_count, ctx.uses_totals) = (eq_count, uses_totals);
-            after + space_between(ctx.doc, pl.rp.space_before, after) + pl.lines.first().map(|l| l.height - l.under).unwrap_or(0.0)
+            let gap = after + space_between(ctx.doc, pl.rp.space_before, after);
+            if pl.rp.keep_next && depth < 8 {
+                return gap + pl.height + next_first_lines(ctx, block + 1, width, pl.rp.space_after, noted, depth + 1);
+            }
+            let n = pl.lines.len();
+            let stand = if pl.rp.keep_lines || pl.rp.widow_control && n <= 3 { n } else if pl.rp.widow_control { 2 } else { 1 };
+            let (Some(first), Some(last)) = (pl.lines.first(), pl.lines.get(stand.clamp(1, n.max(1)) - 1)) else { return gap };
+            // Over notes the whole of the last line fits, with the space after its paragraph.
+            let foot = if !noted { -last.under } else if stand == n { pl.rp.space_after } else { 0.0 };
+            gap + last.top + last.height - first.top + foot
         }
         Some(Block::Table(_)) => 24.0,
         None => 0.0,
@@ -3169,7 +3179,8 @@ fn headers_footers(ctx: &mut Ctx, pages: &mut [Page], sections: &[(usize, &Secti
                 return set.first;
             }
             if even_odd && page.number % 2 == 0 {
-                return set.even.or(set.default);
+                // None is an empty one, as a first page's is: with the odd pages' shown in its place, what was written there went into theirs. (Studio change.)
+                return set.even;
             }
             set.default
         };

@@ -67,6 +67,7 @@ impl Pane {
                     let pane = cx.new(|cx| DeckPane::new(&path, opened, window, cx));
                     cx.subscribe(&pane, |_, _, said: &DeckEvent, cx| {
                         match said {
+                            DeckEvent::Done(words) => cx.emit(PaneEvent::Done(words.clone())),
                             DeckEvent::Said(words) => cx.emit(PaneEvent::Bad(words.clone())),
                             DeckEvent::Menu(at, items) => cx.emit(PaneEvent::Menu(*at, items.clone())),
                             DeckEvent::Dirty => cx.emit(PaneEvent::Changed),

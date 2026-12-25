@@ -152,6 +152,12 @@ pub fn front_matter_table(fields: &[(String, String)]) -> String {
 /// over it, and what it printed fenced under it. A picture among the
 /// outputs is a line saying so. `None` when the text is no notebook.
 pub fn notebook_markdown(text: &str) -> Option<String> {
+    notebook_with(text, &|_| "*A picture. Open the notebook to see it.*".into())
+}
+
+/// The same, each picture among the outputs written as `picture` has it from
+/// what the notebook holds of it, by its kinds (`image/png`).
+pub fn notebook_with(text: &str, picture: &dyn Fn(&serde_json::Map<String, serde_json::Value>) -> String) -> Option<String> {
     let v: serde_json::Value = serde_json::from_str(text).ok()?;
     let cells = v.get("cells")?.as_array()?;
     let lang = v.pointer("/metadata/kernelspec/language").or_else(|| v.pointer("/metadata/language_info/name")).and_then(|l| l.as_str()).unwrap_or("python").to_lowercase();
@@ -191,8 +197,9 @@ pub fn notebook_markdown(text: &str) -> Option<String> {
                         Some("error") => format!("{}: {}", output.get("ename").and_then(|e| e.as_str()).unwrap_or("error"), output.get("evalue").and_then(|e| e.as_str()).unwrap_or("")),
                         _ => joined(data.and_then(|d| d.get("text/plain"))),
                     };
-                    if data.and_then(|d| d.as_object()).is_some_and(|d| d.keys().any(|k| k.starts_with("image/"))) {
-                        out.push_str("*A picture. Open the notebook to see it.*\n\n");
+                    if let Some(held) = data.and_then(|d| d.as_object()).filter(|d| d.keys().any(|k| k.starts_with("image/"))) {
+                        out.push_str(&picture(held));
+                        out.push_str("\n\n");
                     } else if !words.trim().is_empty() {
                         out.push_str(&fenced(&words, "text"));
                     }

@@ -2,7 +2,8 @@
 //! and a press that has it from Microsoft (`file_core::aptos`). Its terms are
 //! shown as the file brings them, and it is installed once they are agreed
 //! to. With Office on the machine it is read from inside Office and the row
-//! says so.
+//! says so. Under it a row has the open faces that stand in for Office's
+//! others (`file_core::look_alikes`).
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -29,6 +30,8 @@ enum State {
 
 pub struct Aptos {
     state: State,
+    /// The open faces in place of Office's others (`file_core::look_alikes`).
+    open: State,
     focus: FocusHandle,
     scroll: ScrollHandle,
 }
@@ -37,7 +40,7 @@ impl Aptos {
     pub fn new(cx: &mut Context<Self>) -> Self {
         // A window gone with the terms unanswered has agreed to nothing.
         cx.on_release(|this, _| if matches!(this.state, State::Terms(..)) { file_core::aptos::refuse() }).detach();
-        Aptos { state: State::Rest, focus: cx.focus_handle(), scroll: ScrollHandle::new() }
+        Aptos { state: State::Rest, open: State::Rest, focus: cx.focus_handle(), scroll: ScrollHandle::new() }
     }
 
     pub fn fetch(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -62,12 +65,42 @@ impl Aptos {
             });
         })
         .detach();
-        // The percent, a few times a second for as long as it comes.
+        self.count(cx);
+    }
+
+    /// The open faces fetched and put in place. They are free to give away, so there is nothing to agree to.
+    pub fn fetch_open(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.open, State::Coming(_)) {
+            return;
+        }
+        let came = Arc::new(AtomicU64::new(0));
+        self.open = State::Coming(came.clone());
+        cx.notify();
+        let work = cx.background_executor().spawn(async move { file_core::look_alikes::fetch(&|n| came.store(n, Ordering::Relaxed)) });
+        cx.spawn(async move |this, cx| {
+            let got = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.open = match got {
+                    Ok(_) => {
+                        cx.defer(crate::office_faces::arrived);
+                        State::Rest
+                    }
+                    Err(e) => State::Failed(e.into()),
+                };
+                cx.notify();
+            });
+        })
+        .detach();
+        self.count(cx);
+    }
+
+    /// The percent, a few times a second for as long as anything comes.
+    fn count(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| loop {
             cx.background_executor().timer(Duration::from_millis(150)).await;
             let coming = this.update(cx, |this, cx| {
                 cx.notify();
-                matches!(this.state, State::Coming(_))
+                matches!(this.state, State::Coming(_)) || matches!(this.open, State::Coming(_))
             });
             if !coming.unwrap_or(false) {
                 return;
@@ -97,6 +130,7 @@ impl Aptos {
         match step {
             "agree" => self.answer(true, cx),
             "refuse" => self.answer(false, cx),
+            "open" => self.fetch_open(cx),
             _ => self.fetch(window, cx),
         }
     }
@@ -180,6 +214,23 @@ impl Render for Aptos {
             }
             State::Rest | State::Terms(..) => load(tf("Download {size}", &[("size", &size)]), false).on_click(cx.listener(|this, _, window, cx| this.fetch(window, cx))).into_any_element(),
         };
+        let open_here = file_core::look_alikes::folder().is_some();
+        let open_size = format!("{:.1} MB", file_core::look_alikes::BYTES as f64 / 1e6);
+        let open_load = |words: String, off: bool| small_pill("look-alikes-fetch", "icons/download.svg", words, Press::Quiet, off, &theme).h(px(28.));
+        let open_side = match &self.open {
+            _ if open_here => said(t("Installed")),
+            State::Coming(came) => open_load(tf("Downloading… {percent}%", &[("percent", &(came.load(Ordering::Relaxed) * 100 / file_core::look_alikes::BYTES).min(100))]), true).into_any_element(),
+            State::Failed(why) => {
+                let why = why.clone();
+                h_flex()
+                    .gap(px(8.))
+                    .child(div().id("look-alikes-failed").text_size(px(12.5)).text_color(theme.danger).managed_tooltip(move |window, cx| tip(why.clone(), window, cx)).child(t("Download failed")))
+                    .child(open_load(tf("Download {size}", &[("size", &open_size)]), false).on_click(cx.listener(|this, _, _, cx| this.fetch_open(cx))))
+                    .into_any_element()
+            }
+            _ => open_load(tf("Download {size}", &[("size", &open_size)]), false).on_click(cx.listener(|this, _, _, cx| this.fetch_open(cx))).into_any_element(),
+        };
+        let row = || h_flex().w_full().min_h(px(44.)).px(px(14.)).gap(px(12.)).justify_between();
         let terms = match &self.state {
             State::Terms(words, since) => {
                 let (words, since) = (words.clone(), *since);
@@ -187,14 +238,10 @@ impl Render for Aptos {
             }
             _ => None,
         };
-        h_flex()
+        v_flex()
             .w_full()
-            .min_h(px(44.))
-            .px(px(14.))
-            .gap(px(12.))
-            .justify_between()
-            .child(div().text_size(px(15.)).when(here || office, |d| d.font_family("Aptos")).child("Aptos"))
-            .child(side)
+            .child(row().child(div().text_size(px(13.)).when(here || office, |d| d.font_family("Aptos")).child("Aptos")).child(side))
+            .child(row().border_t_1().border_color(theme.border).child(div().text_size(px(13.)).child(t("Stand-ins for Other Office Fonts"))).child(open_side))
             .children(terms)
     }
 }

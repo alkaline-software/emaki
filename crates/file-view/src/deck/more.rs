@@ -61,6 +61,11 @@ fn notes_out() -> bool {
     })
 }
 
+/// The notes brought out for something in them, which is not a choice to keep.
+pub(super) fn bring_notes() {
+    NOTES_OUT.with(|n| n.set(Some(true)));
+}
+
 /// How far the notes are out, from none to all.
 pub(super) fn notes_shown() -> f32 {
     crate::widgets::chosen("deck-notes", notes_out())

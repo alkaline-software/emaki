@@ -96,10 +96,10 @@ pub(crate) fn drafted<T>(copy: Option<PathBuf>, path: &Path, read: impl Fn(&Path
 }
 
 /// A file read for its pane, a workbook from what the last run left of it.
-/// A Word document and a deck are read after, by the pane itself.
+/// A Word document, a deck and a PDF are read after, by the pane itself.
 pub(crate) fn read_drafted(path: &Path, copy: Option<PathBuf>) -> (FileView, Option<PathBuf>) {
     let view = read_file_safe(path);
-    let Some(copy) = copy.filter(|_| !matches!(view.body, FileBody::Word | FileBody::Deck)) else { return (view, None) };
+    let Some(copy) = copy.filter(|_| !matches!(view.body, FileBody::Word | FileBody::Deck | FileBody::Pdf)) else { return (view, None) };
     let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::sheet::read(&copy, None)));
     match read {
         Ok(Ok(crate::sheet::Read::Book(mut book, said))) => {

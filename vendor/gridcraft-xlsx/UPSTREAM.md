@@ -14,7 +14,8 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 6. **The line round a bar or a pie's part is not its color** (`read_series`): most pies have white edges, and the first part came out white.
 7. **What the model does not say is written back** (`kept.rs`, called from `drawing.rs`, `chart.rs`, `read.rs`, `sheet_read.rs`, `sheet_write.rs` and `write.rs`): an object nobody changed as its file has it, objects with no place in the model (groups, diagrams, linked pictures), a chart's own files, a sheet that is a chart (read as one with the chart on it and no cells), the 2010 looks of rules and sparklines, shared strings of several looks. An object with no place in the model is a `ShapeKind::Icon` with no words, so the engine moves it with the others. For the engine's caller: `restyle` gives the runs of such strings the font their cell was given, and `copy_to` gives a copied sheet what the first keeps. `passthrough.rs` lets a drawing bring its charts (`KeptReader::within`).
 8. **A warning of something a save would leave out begins with `LOST`** (`ReadReport::lost`), for the reader's caller to tell it from the others.
-9. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
+9. **The columns of an `.ods` have the widths and the hiding its file gives them** (`ods.rs`), and its formulas, which are read as what they came to, are told of by a warning of their own (`FIXED_FORMULAS`).
+10. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
 
 ## Taking a newer one
 

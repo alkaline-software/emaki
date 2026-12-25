@@ -36,17 +36,21 @@ use super::lines::{list_line, next_marker, quote_line, Doc, ListKind, Pos, Sel};
 use super::markdown::{self, Analysis, LineKind, SpanKind};
 use super::rhythm;
 use crate::ambient::BLINK;
+use crate::sublime;
 
 mod blocks;
 mod cells;
+mod ghost;
 mod making;
+mod typing;
 
 pub use cells::{CellAt, Scope, TableFacts};
 pub use making::{Block, Here, Listed, Make};
+pub(crate) use typing::address;
 
 actions!(
     live,
-    [Enter, NewLine, Tab, Outdent, Backspace, Delete, DeleteWordBack, DeleteLineBack, DeleteWordOn, DeleteLineOn, ParagraphStart, ParagraphEnd, SelectParagraphStart, SelectParagraphEnd, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, WordLeft, WordRight, SelectWordLeft, SelectWordRight, LineStart, LineEnd, SelectLineStart, SelectLineEnd, DocStart, DocEnd, SelectDocStart, SelectDocEnd, PageUp, PageDown, SelectPageUp, SelectPageDown, Bold, Italic, Code, ToggleTask, Escape]
+    [TakeWord, Enter, NewLine, Tab, Outdent, Backspace, Delete, DeleteWordBack, DeleteLineBack, DeleteWordOn, DeleteLineOn, ParagraphStart, ParagraphEnd, SelectParagraphStart, SelectParagraphEnd, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, WordLeft, WordRight, SelectWordLeft, SelectWordRight, LineStart, LineEnd, SelectLineStart, SelectLineEnd, DocStart, DocEnd, SelectDocStart, SelectDocEnd, PageUp, PageDown, SelectPageUp, SelectPageDown, Bold, Italic, Code, ToggleTask, Escape]
 );
 
 /// The key context of the editor's element.
@@ -147,6 +151,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
             KeyBinding::new("ctrl-shift-end", SelectDocEnd, c),
         ]);
     }
+    // A suggestion's next word, before what the key does with none.
+    keys.push(KeyBinding::new("secondary-right", TakeWord, c));
     keys
 }
 
@@ -379,6 +385,20 @@ pub struct Piece {
     /// Where what it draws painted its words, for the letter a press
     /// was on (`take_reach`); none where it draws no words to find.
     pub hits: Option<gpui_component::text::TextHits>,
+    /// It is never opened to its source, which is no one's to write: the caret
+    /// goes past it.
+    pub stop: Option<Stop>,
+}
+
+/// A piece the caret goes past.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Stop {
+    /// It belongs to what stands over it (what a notebook's code printed), and
+    /// is erased with it, or where it is selected.
+    Kept,
+    /// It parts what stands on its two sides (two cells of a notebook), and
+    /// erasing from either joins them.
+    Parts,
 }
 
 pub struct Editor {
@@ -394,6 +414,9 @@ pub struct Editor {
     analysis: Analysis,
     mode: Mode,
     plain: bool,
+    /// The text is a notebook's cells (`file_core::notebook`), its code in this
+    /// language.
+    notebook: Option<String>,
     /// Lines of dashes at the top are a YAML header: a markdown file's,
     /// which a message does not have.
     header: bool,
@@ -404,6 +427,7 @@ pub struct Editor {
     focus: FocusHandle,
     /// Counts the text's readings (`reanalyze`), for `version`.
     version: u64,
+    rope: RefCell<Option<(u64, ropey::Rope)>>,
     /// The scroller the view around the editor puts it in.
     pub scroll: ScrollHandle,
     /// How far the caret is kept from the top and foot of what shows: the
@@ -429,6 +453,8 @@ pub struct Editor {
     /// A drag under way: how the press began (a caret, a word, a line),
     /// and the range that press selected.
     drag: Option<(Grain, Pos, Pos)>,
+    /// What is selected, held by the pointer to go to another place.
+    carry: Option<typing::Carry>,
     /// A link pressed, followed at the release unless the press became a
     /// selection, so a selection can begin on a link.
     pressed_link: Option<Target>,
@@ -449,7 +475,17 @@ pub struct Editor {
     /// first line, the point, how far down the drawing it was, and where
     /// a press was in the window.
     reach: Option<(usize, f32, f32, f32, Option<Point<Pixels>>)>,
-    want_scroll: bool,
+    /// What the page is asked to go to, done as it is next put down.
+    seek: Seek,
+    /// A line held by the eye and how far down the text it stood when it was
+    /// last painted: the caret's where that is in sight, else the first one.
+    /// What comes to be taller or shorter over it moves the page by as much,
+    /// so the words read stay where they are (`hold_eye`).
+    eye: Option<(usize, f32)>,
+    /// How far the page has gone since the scroller put it down for this
+    /// frame: what is painted is moved by it, and the scroller has it at the
+    /// next (`prepaint`).
+    nudge: Pixels,
     /// The part of the window the element showed in when last painted,
     /// where a caret out of it is scrolled to, and the scroller's offset
     /// then, which `origin` is of.
@@ -480,6 +516,11 @@ pub struct Editor {
     find: Rc<Vec<(Pos, Pos)>>,
     find_at: usize,
     find_from: usize,
+    /// The find stands on its match. Opened on the words it had, it does not
+    /// until a step is asked for: the page stays where it is read.
+    find_on: bool,
+    /// What was last looked for, for the next of it with the card away.
+    find_last: Option<(String, FindOptions)>,
     /// The spelling and grammar marks the view handed over, in order, and
     /// its own styles over the words, both in bytes of `decor_for`, the
     /// text they stand on: they move with the words as it changes.
@@ -503,6 +544,8 @@ pub struct Editor {
     block_copy: bool,
     code_hover: Option<(usize, Instant)>,
     code_copied: Option<(usize, Instant)>,
+    /// What comes next, in gray after the caret (`ghost.rs`).
+    ghost: ghost::Suggested,
 }
 
 /// A style the view lays over some words (`Editor::set_marks`): a color,
@@ -520,6 +563,19 @@ impl From<HighlightStyle> for Mark {
     fn from(style: HighlightStyle) -> Self {
         Mark { style, ..Default::default() }
     }
+}
+
+/// What the view goes to at the next drawing (`sight.rs`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Seek {
+    Rest,
+    /// The caret, as far as brings it in sight.
+    Caret,
+    /// What is chosen, whose look or words were changed: nowhere while any of
+    /// it is in sight.
+    Chosen,
+    /// A place jumped to, which stands in the upper part.
+    Place,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -634,6 +690,20 @@ fn changed(old: &str, new: &str) -> (usize, usize, usize) {
     (start, old.len() - tail, new.len() - tail)
 }
 
+/// Where a line of a text is after a change: moved by the lines put in or
+/// taken out over it. None for one the change is in, where it has other
+/// lines than it had.
+fn carried_line(old: &str, new: &str, line: usize) -> Option<usize> {
+    let (start, old_end, new_end) = changed(old, new);
+    let count = |s: &str| s.matches('\n').count();
+    let first = count(&old[..start]);
+    if line <= first {
+        return Some(line);
+    }
+    let (gone, come) = (count(&old[start..old_end]), count(&new[start..new_end]));
+    (line > first + gone || gone == come).then(|| line + come - gone)
+}
+
 /// The view's styles carried over a change of the text, until it sets
 /// them again: those before the change stay, those after it move with
 /// the words, and those it touched go.
@@ -667,11 +737,13 @@ impl Editor {
             analysis: markdown::analyze(""),
             mode: Mode::Live,
             plain: false,
+            notebook: None,
             header: false,
             dialect: None,
             look: Look::default(),
             focus: cx.focus_handle(),
             version: 0,
+            rope: Default::default(),
             scroll: ScrollHandle::new(),
             scroll_margin: 0.,
             press_room: Edges::default(),
@@ -684,13 +756,16 @@ impl Editor {
             away: false,
             focus_subs: None,
             drag: None,
+            carry: None,
             pressed_link: None,
             link_from: None,
             link_over: None,
             edge_scroll: Default::default(),
             keys_due: false,
             reach: None,
-            want_scroll: false,
+            seek: Seek::Rest,
+            eye: None,
+            nudge: px(0.),
             view: None,
             preferred_x: None,
             lower: None,
@@ -705,6 +780,8 @@ impl Editor {
             find: Rc::new(Vec::new()),
             find_at: 0,
             find_from: 0,
+            find_on: false,
+            find_last: None,
             issues: Vec::new(),
             marks: Vec::new(),
             decor_for: String::new(),
@@ -714,6 +791,7 @@ impl Editor {
             block_copy: false,
             code_hover: None,
             code_copied: None,
+            ghost: Default::default(),
             table_drag: None,
             hold: None,
         }
@@ -749,6 +827,7 @@ impl Editor {
         self.drag = None;
         self.preferred_x = None;
         self.scroll.set_offset(point(px(0.), px(0.)));
+        self.eye = None;
         self.reanalyze();
         self.decor_afresh();
         if !self.find_query.is_empty() {
@@ -781,6 +860,19 @@ impl Editor {
 
     pub fn text(&self) -> String {
         self.doc.text()
+    }
+
+    /// The text as a rope, made once a reading of it.
+    pub fn rope(&self) -> ropey::Rope {
+        let mut held = self.rope.borrow_mut();
+        if held.as_ref().is_none_or(|(version, _)| *version != self.version) {
+            *held = Some((self.version, self.doc.text().into()));
+        }
+        held.as_ref().map(|(_, rope)| rope.clone()).unwrap_or_default()
+    }
+
+    pub fn is_blank(&self) -> bool {
+        self.doc.lines().iter().all(|l| l.trim().is_empty())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -844,7 +936,7 @@ impl Editor {
             self.refind();
         }
         self.text_changed();
-        self.want_scroll = true;
+        self.seek = Seek::Caret;
         self.preferred_x = None;
         cx.emit(EditorEvent::Changed);
         cx.notify();
@@ -870,7 +962,7 @@ impl Editor {
         let (a, b) = (self.doc.pos_of(range.start.min(range.end)), self.doc.pos_of(range.end.max(range.start)));
         self.sel = Sel { anchor: a, head: b };
         self.preferred_x = None;
-        self.want_scroll = true;
+        self.seek = Seek::Caret;
         self.kick_blink(cx);
         cx.notify();
     }
@@ -984,6 +1076,18 @@ impl Editor {
         Some(self.origin.y + px(*self.cache.borrow().tops.get(line)?))
     }
 
+    /// The first line that begins at a place in the window or under it.
+    pub fn line_from(&self, y: Pixels) -> Option<usize> {
+        let cache = self.cache.borrow();
+        let down = f32::from(y - self.origin.y);
+        self.painted.then(|| cache.tops.partition_point(|top| *top < down).min(self.doc.line_count().saturating_sub(1)))
+    }
+
+    /// The caret's line and its byte in it.
+    pub fn caret_place(&self) -> (usize, usize) {
+        (self.sel.head.line, self.sel.head.col)
+    }
+
     pub fn foot(&self) -> Option<Pixels> {
         self.painted.then(|| self.origin.y + px(self.cache.borrow().total))
     }
@@ -1020,21 +1124,21 @@ impl Editor {
         let delta = self.view.and_then(|(view, _)| gpui_component::scroll::AutoScroll::compute_delta(at.y, view));
         self.edge_scroll.last_drag_position = Some(at);
         self.edge_scroll.set(delta, cx, |delta, e, cx| {
-            let (Some(at), true) = (e.edge_scroll.last_drag_position, e.drag.is_some()) else { return e.edge_scroll.stop() };
+            let (Some(at), true) = (e.edge_scroll.last_drag_position, e.drag.is_some() || e.carry.is_some()) else { return e.edge_scroll.stop() };
             let offset = e.scroll.offset();
             let to = (offset.y - delta).clamp(-e.scroll.max_offset().y.max(px(0.)), px(0.));
             if to != offset.y {
                 e.scroll.set_offset(point(offset.x, to));
                 e.origin.y += to - offset.y;
                 e.drag_in_view(at, cx);
-                e.want_scroll = false;
+                e.seek = Seek::Rest;
                 cx.notify();
             }
         });
         self.drag_in_view(at, cx);
         // The page goes by the edge alone while it moves so.
         if delta.is_some() {
-            self.want_scroll = false;
+            self.seek = Seek::Rest;
         }
     }
 
@@ -1045,6 +1149,13 @@ impl Editor {
     }
 
     fn drag_at(&mut self, x: f32, y: f32, cx: &mut Context<Self>) {
+        if self.carry.is_some() {
+            let place = self.pos_at(x, y.max(0.), &self.cache.borrow());
+            if let Some(p) = place {
+                self.carry_to(p, cx);
+            }
+            return;
+        }
         let Some((grain, a, b)) = self.drag else { return };
         let Some(p) = self.pos_at(x, y.max(0.), &self.cache.borrow()) else { return };
         let p = if grain == Grain::Word { self.letter_under(x, y.max(0.), p) } else { p };
@@ -1053,7 +1164,7 @@ impl Editor {
         let head = self.held_to(anchor, head);
         if self.sel != (Sel { anchor, head }) {
             self.sel = Sel { anchor, head };
-            self.want_scroll = true;
+            self.seek = Seek::Caret;
             if anchor != head {
                 self.pressed_link = None;
             }
@@ -1104,7 +1215,7 @@ impl Editor {
             let was_reading = self.mode == Mode::Reading;
             self.mode = mode;
             self.marked = None;
-            self.want_scroll = true;
+            self.seek = Seek::Caret;
             if was_reading && self.focused {
                 self.kick_blink(cx);
             }
@@ -1296,7 +1407,16 @@ impl Editor {
         self.issues.clear();
         self.marks.clear();
         self.numbering = None;
-        self.decor_for = self.doc.text();
+        let new = self.doc.text();
+        self.eye_on(&new);
+        self.decor_for = new;
+    }
+
+    /// The line the eye is on, by where it is in the text as it is now. One a
+    /// change joined to another or parted holds nothing.
+    fn eye_on(&mut self, new: &str) {
+        let Some((line, y)) = self.eye else { return };
+        self.eye = carried_line(&self.decor_for, new, line).map(|line| (line, y));
     }
 
     /// One change of the text: the marks and styles move with the words.
@@ -1310,6 +1430,7 @@ impl Editor {
         if !self.marks.is_empty() {
             self.marks = carry_marks(&self.decor_for, &new, &self.marks);
         }
+        self.eye_on(&new);
         self.decor_for = new;
     }
 
@@ -1342,6 +1463,7 @@ impl Editor {
     /// selection as it reads, when it is on one line, for the find's field.
     pub fn begin_find(&mut self) -> Option<String> {
         self.find_from = self.selection_bytes().start;
+        self.find_on = false;
         let (a, b) = self.sel.range();
         if a == b || a.line != b.line {
             return None;
@@ -1352,17 +1474,77 @@ impl Editor {
 
     /// Every place the phrase is in what the text reads as, read as
     /// `options` say, and the find on the first from where it began,
-    /// which becomes the selection and is brought into view.
+    /// which becomes the selection and is brought into view. A find opened
+    /// on what it last looked for goes nowhere yet.
     pub fn find_with(&mut self, query: &str, options: FindOptions, cx: &mut Context<Self>) {
+        let again = !self.find_on && self.sel.is_caret() && self.find_last.as_ref().is_some_and(|(q, o)| q == query && *o == options);
         self.find_query = query.to_string();
         self.find_options = options;
+        if !query.is_empty() {
+            self.find_last = Some((query.to_string(), options));
+        }
         self.refind();
         let from = self.find_from;
         self.find_at = self.find.iter().position(|(_, b)| self.doc.offset_of(*b) >= from).unwrap_or(0);
-        if self.find.is_empty() {
+        if self.find.is_empty() || again {
             cx.notify();
         } else {
             self.find_go(cx);
+        }
+    }
+
+    /// The match after the selection of what was last looked for, or the one
+    /// before it, round the ends, with the find's card out or away. False
+    /// where nothing was.
+    fn find_beside(&mut self, forward: bool, cx: &mut Context<Self>) -> bool {
+        let Some((query, options)) = self.find_last.clone() else { return false };
+        let out = !self.find_query.is_empty();
+        (self.find_query, self.find_options) = (query, options);
+        self.refind();
+        let (a, b) = self.sel.range();
+        let at = if forward { self.find.iter().position(|m| m.0 >= b && *m != (a, b)) } else { self.find.iter().rposition(|m| m.1 <= a && *m != (a, b)) };
+        self.find_at = at.unwrap_or(if forward { 0 } else { self.find.len().saturating_sub(1) });
+        self.find_go(cx);
+        if !out {
+            self.end_find(cx);
+        }
+        true
+    }
+
+    /// What is selected on one line, or the word the caret is in, is what a
+    /// find looks for next. Whether there is any.
+    fn seek_selected(&mut self) -> bool {
+        let (mut a, mut b) = self.sel.range();
+        if a == b {
+            let word = self.doc.word_at(a);
+            (a, b) = (Pos::new(a.line, word.start), Pos::new(a.line, word.end));
+        }
+        if a.line != b.line {
+            return false;
+        }
+        let reader = Reader { sel: None, ..self.reader() };
+        let words = markdown::visible_part(self.doc.line(a.line), a.col, b.col, &reader.hidden_on(a.line));
+        if words.trim().is_empty() {
+            return false;
+        }
+        self.find_last = Some((words, FindOptions { regex: false, ..self.find_options }));
+        true
+    }
+
+    /// ⌘D: the word the caret is in, and pressed again the next place it is.
+    fn select_next(&mut self, cx: &mut Context<Self>) {
+        let caret = self.sel.is_caret();
+        if !self.seek_selected() {
+            return;
+        }
+        if caret {
+            let p = self.sel.head;
+            let word = self.doc.word_at(p);
+            self.sel = Sel { anchor: Pos::new(p.line, word.start), head: Pos::new(p.line, word.end) };
+            self.kick_blink(cx);
+            cx.notify();
+        } else {
+            self.find_beside(true, cx);
         }
     }
 
@@ -1405,18 +1587,22 @@ impl Editor {
     /// written while it is: the reading view's drawing of it has no
     /// place to show the match.
     fn find_piece(&self) -> Option<usize> {
+        if !self.find_on {
+            return None;
+        }
         let &(a, b) = self.find.get(self.find_at)?;
-        self.pieces.iter().find(|p| p.first <= a.line && b.line <= p.last).map(|p| p.first)
+        self.pieces.iter().find(|p| p.stop.is_none() && p.first <= a.line && b.line <= p.last).map(|p| p.first)
     }
 
     fn find_go(&mut self, cx: &mut Context<Self>) {
         let Some(&(a, b)) = self.find.get(self.find_at) else { return };
+        self.find_on = true;
         self.sel = Sel { anchor: a, head: b };
         if let Some(first) = self.find_piece() {
             self.open_piece = Some(first);
         }
         self.preferred_x = None;
-        self.want_scroll = true;
+        self.seek = Seek::Place;
         self.kick_blink(cx);
         cx.notify();
     }
@@ -1427,14 +1613,38 @@ impl Editor {
         if n == 0 {
             return;
         }
+        // The first step from the caret is to the match it was on already.
+        let delta = if self.find_on { delta } else { delta.min(0) };
         self.find_at = (self.find_at as i64 + delta).rem_euclid(n) as usize;
         self.find_go(cx);
     }
 
-    /// How many matches, the one the find stands on, and whether the
-    /// phrase is a regular expression that does not parse.
+    /// How many matches, which of them the find stands on from 1 (0 while it
+    /// stands on none), and whether the phrase is a regular expression that
+    /// does not parse.
     pub fn find_state(&self) -> (usize, usize, bool) {
-        (self.find.len(), self.find_at, self.find_invalid)
+        (self.find.len(), if self.find_on && !self.find.is_empty() { self.find_at + 1 } else { 0 }, self.find_invalid)
+    }
+
+    /// What was last looked for.
+    pub fn sought(&self) -> Option<String> {
+        self.find_last.as_ref().map(|(words, _)| words.clone())
+    }
+
+    /// The matches of a phrase shown, with the page and the caret where they
+    /// are: a find gone on with from the other side of the file.
+    pub fn find_quietly(&mut self, query: &str, options: FindOptions, cx: &mut Context<Self>) {
+        self.find_from = self.selection_bytes().start;
+        self.find_on = false;
+        (self.find_query, self.find_options) = (query.to_string(), options);
+        if !query.is_empty() {
+            self.find_last = Some((query.to_string(), options));
+        }
+        self.refind();
+        let (from, sel) = (self.find_from, self.sel.range());
+        self.find_at = self.find.iter().position(|(_, b)| self.doc.offset_of(*b) >= from).unwrap_or(0);
+        self.find_on = self.find.get(self.find_at) == Some(&sel);
+        cx.notify();
     }
 
     /// The match the find stands on written over with `with` (its groups
@@ -1508,7 +1718,7 @@ impl Editor {
             // as it was when the keyboard left.
             if self.sel.is_caret() {
                 let line = self.sel.head.line;
-                if let Some(first) = self.pieces.iter().find(|p| p.first <= line && line <= p.last).map(|p| p.first) {
+                if let Some(first) = self.pieces.iter().find(|p| p.stop.is_none() && p.first <= line && line <= p.last).map(|p| p.first) {
                     self.open_piece = Some(first);
                 }
             }
@@ -1553,6 +1763,11 @@ impl Editor {
         let Some(p) = self.pos_at(x, y, &self.cache.borrow()) else { return };
         let (a, b) = self.sel.range();
         if a != b && a <= p && p <= b {
+            return;
+        }
+        if self.stop_at(p.line).is_some() {
+            self.sel = Sel::caret(self.past_stop(p, true));
+            self.kick_blink(cx);
             return;
         }
         let (from, to) = self.grain_range(self.letter_under(x, y, p), Grain::Word);
@@ -1637,6 +1852,10 @@ impl Editor {
         }
     }
 
+    pub fn set_notebook(&mut self, lang: Option<String>) {
+        self.notebook = lang;
+    }
+
     /// Whether lines of dashes at the top are read as a YAML header.
     pub fn set_header(&mut self, header: bool, cx: &mut Context<Self>) {
         if self.header != header {
@@ -1686,19 +1905,26 @@ impl Editor {
             self.reanalyze();
         }
         self.shifting = false;
+        self.ghost_gone();
         if !self.find_query.is_empty() {
             self.refind();
         }
         self.text_changed();
-        self.want_scroll = true;
+        self.seek = self.seek_after();
         self.preferred_x = None;
         self.kick_blink(cx);
         cx.emit(EditorEvent::Changed);
         cx.notify();
     }
 
+    /// What the view goes to after a change: the caret, or nowhere while any of
+    /// what is chosen is in sight.
+    fn seek_after(&self) -> Seek {
+        if self.sel.is_caret() { Seek::Caret } else { Seek::Chosen }
+    }
+
     fn after_move(&mut self, cx: &mut Context<Self>) {
-        self.want_scroll = true;
+        self.seek = Seek::Caret;
         self.kick_blink(cx);
         cx.notify();
     }
@@ -1788,11 +2014,17 @@ impl Editor {
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
+        self.go_on(cx);
+    }
+
+    /// ↩: the next item of a list, the next line of a quote or of code, or out
+    /// of one that has nothing in it.
+    pub fn go_on(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
         // A piece selected whole opens.
-        if let Some(first) = self.pieces.iter().filter(|p| Some(p.first) != self.open_piece).find(|p| self.sel.range() == self.piece_ends(p)).map(|p| p.first) {
+        if let Some(first) = self.pieces.iter().filter(|p| p.stop.is_none() && Some(p.first) != self.open_piece).find(|p| self.sel.range() == self.piece_ends(p)).map(|p| p.first) {
             self.open_piece_at(first, cx);
             return;
         }
@@ -1804,16 +2036,13 @@ impl Editor {
             self.insert("\n", cx);
             return;
         }
+        if self.tex_enter(cx) {
+            return;
+        }
         let at = self.sel.head;
         let text = self.doc.line(at.line).to_string();
-        // A line of code starts where the one over it does, and a dash or a
-        // number it begins with is the code's.
-        if self.analysis.lines.get(at.line).is_some_and(|i| i.kind == LineKind::Code) {
-            let past = self.analysis.lines[at.line].lead.end.max(quote_line(&text).map_or(0, |(_, body)| body)).min(at.col);
-            let indent = text[past..at.col].len() - text[past..at.col].trim_start_matches([' ', '\t']).len();
-            let prefix = blocks::prefix(&self.doc, &self.analysis, at.line);
-            self.insert(&format!("\n{prefix}{}", &text[past..past + indent]), cx);
-            self.doc.end_step();
+        // A dash or a number a line of code begins with is the code's.
+        if self.code_enter(cx) {
             return;
         }
         let (quote_depth, body_start) = quote_line(&text).unwrap_or((0, 0));
@@ -1874,18 +2103,29 @@ impl Editor {
     }
 
     fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
-        if self.locked() {
+        if self.locked() || self.take_ghost(true, cx) {
             return;
         }
         if self.in_cell() {
             self.cell_next(cx);
             return;
         }
-        if !self.selected_lines().any(|l| self.analysis.lines.get(l).is_some_and(|i| i.list.is_some())) {
-            self.insert("\t", cx);
+        if self.code_tab(true, cx) {
             return;
         }
-        self.shift_items(true, cx);
+        if !self.selected_lines().any(|l| self.analysis.lines.get(l).is_some_and(|i| i.list.is_some())) {
+            // Over lines of words it is no tab: that took their place, and an
+            // indent would make code of them.
+            let (a, b) = self.sel.range();
+            if a.line == b.line {
+                self.insert("\t", cx);
+            }
+            return;
+        }
+        // LaTeX's items are in by the environments round them.
+        if self.dialect != Some(super::dialect::Dialect::Latex) {
+            self.shift_items(true, cx);
+        }
     }
 
     fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
@@ -1894,6 +2134,9 @@ impl Editor {
         }
         if self.in_cell() {
             self.cell_prev(cx);
+            return;
+        }
+        if self.code_tab(false, cx) {
             return;
         }
         self.shift_items(false, cx);
@@ -1939,6 +2182,9 @@ impl Editor {
             return;
         }
         let at = self.sel.head;
+        if self.tex_erase(cx) {
+            return;
+        }
         if let Some(from) = self.back_stop(at) {
             if from != at {
                 self.replace_range(from, at, "", cx);
@@ -1953,7 +2199,40 @@ impl Editor {
             self.replace_range(prev, at, "", cx);
             return;
         }
+        // What a notebook's code printed is not written in; two cells become one
+        // as what parts them goes.
+        if let Some((lines, stop)) = (at.col == 0 && at.line > 0).then(|| self.stop_at(at.line - 1)).flatten() {
+            match stop {
+                Stop::Parts => {
+                    self.replace_range(Pos::new(lines.start, 0), at, "", cx);
+                    self.doc.end_step();
+                    return;
+                }
+                Stop::Kept if !self.doc.line(at.line).is_empty() || at.line + 1 == self.doc.line_count() => {
+                    self.move_to(Pos::new(lines.start, 0), false, cx);
+                    return;
+                }
+                Stop::Kept => {}
+            }
+        }
+        // Words under a table are no row of it: the caret goes into its last
+        // cell, and the empty line that parts them stays.
+        let parted = at.col == 0 && at.line > 1 && !self.doc.line(at.line).trim().is_empty() && self.doc.line(at.line - 1).trim().is_empty() && self.analysis.table_at(at.line - 2).is_some();
+        if parted {
+            let end = Pos::new(at.line - 2, self.doc.line(at.line - 2).len());
+            self.move_to(end, false, cx);
+            return;
+        }
         let text = self.doc.line(at.line);
+        // Where the words of a quote's line or of a heading begin, their marks go
+        // whole: the quote's line joins the one over it in the quote.
+        if self.analysis.lines.get(at.line).is_some_and(|i| i.list.is_none() && matches!(i.kind, LineKind::Text | LineKind::Blank | LineKind::Heading(_))) {
+            if let Some((from, to)) = blocks::marks_gone(&self.doc, &self.analysis, at) {
+                self.replace_range(from, to, "", cx);
+                self.doc.end_step();
+                return;
+            }
+        }
         // Right after a list marker with nothing typed yet, or where an
         // item's words begin with the marker drawn in the margin: the
         // marker goes, and not a character of it no one sees.
@@ -1980,6 +2259,14 @@ impl Editor {
             return;
         }
         let at = self.sel.head;
+        if let Some((lines, stop)) = (at.col == self.doc.line(at.line).len()).then(|| self.stop_at(at.line + 1)).flatten() {
+            if let (Stop::Parts, true) = (stop, lines.end < self.doc.line_count()) {
+                self.replace_range(Pos::new(lines.start, 0), Pos::new(lines.end, 0), "", cx);
+                self.sel = Sel::caret(at);
+                self.doc.end_step();
+            }
+            return;
+        }
         let to = self.forward_stop(at).unwrap_or_else(|| self.over_line(at, self.doc.next_grapheme(at)));
         if to != at {
             self.replace_range(at, to, "", cx);
@@ -2070,7 +2357,13 @@ impl Editor {
             return;
         }
         let at = self.sel.head;
-        let from = if at.col > 0 { self.past_marker(Pos::new(at.line, 0)) } else { self.doc.prev_grapheme(at) };
+        // Of a section, its words and not the command they are in.
+        let words = self.tex_section(at).map(|(_, words)| words.start);
+        if words == Some(at.col) {
+            self.backspace(&Backspace, window, cx);
+            return;
+        }
+        let from = if at.col > 0 { self.past_marker(Pos::new(at.line, words.unwrap_or(0))) } else { self.doc.prev_grapheme(at) };
         let from = self.in_this_cell(at, from);
         if from != at {
             self.replace_range(from, at, "", cx);
@@ -2117,6 +2410,9 @@ impl Editor {
         let Some(item) = cx.read_from_clipboard() else { return };
         if let Some(text) = item.text() {
             let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
+            if self.paste_as(&text, cx) {
+                return;
+            }
             // Lines put in a quote, or in a block of code in an item, are
             // that block's: at the margin they were outside it.
             let line = self.sel.start().line;
@@ -2193,7 +2489,7 @@ impl Editor {
             self.refind();
         }
         self.text_changed();
-        self.want_scroll = true;
+        self.seek = self.seek_after();
         self.preferred_x = None;
         self.kick_blink(cx);
         cx.emit(EditorEvent::Changed);
@@ -2344,6 +2640,7 @@ impl Editor {
     fn move_to(&mut self, p: Pos, select: bool, cx: &mut Context<Self>) {
         self.lower = None;
         let p = self.settled(self.doc.clamp(p), select);
+        let p = if select { p } else { self.past_stop(p, p >= self.sel.head) };
         // A piece the caret is moved into opens, as a press opens it;
         // a caret the text was set with leaves it shut.
         if !select {
@@ -2454,7 +2751,7 @@ impl Editor {
             // The next line that has height: a table's separator has none.
             let step = |l: usize| if down { Some(l + 1).filter(|n| *n < self.doc.line_count()) } else { l.checked_sub(1) };
             let mut next = step(head.line);
-            while let Some(l) = next.filter(|l| cache.entries.get(*l).is_some_and(|e| e.height <= 0.)) {
+            while let Some(l) = next.filter(|l| cache.entries.get(*l).is_some_and(|e| e.height <= 0.) || !select && self.stop_at(*l).is_some()) {
                 next = step(l);
             }
             match next.map(|line| (line, cache.tops.get(line), cache.entries.get(line))) {
@@ -2498,15 +2795,29 @@ impl Editor {
         (at.y + at.h <= y).then_some(p)
     }
 
+    /// A page down or up: the page goes by its room less a line, and the caret
+    /// with it, so it stands as far down the room as it stood.
     fn page(&mut self, down: bool, select: bool, cx: &mut Context<Self>) {
         let head = self.sel.head;
         let Some(at) = self.caret_at(head) else { return };
-        let view = f32::from(self.scroll.bounds().size.height).max(100.);
+        let room = f32::from(self.view.map_or(self.scroll.bounds(), |(view, _)| view).size.height);
+        let by = (room - self.scroll_margin - at.h).max(at.h) * if down { 1. } else { -1. };
         let x = *self.preferred_x.get_or_insert(at.x);
-        let y = if down { at.y + view } else { at.y - view };
-        let target = { self.pos_at(x, y.max(0.), &self.cache.borrow()) };
+        let total = self.cache.borrow().total;
+        let y = at.y + at.h / 2. + by;
+        // Past either end it is the end.
+        let target = if y < 0. {
+            Some(Pos::default())
+        } else if y >= total {
+            Some(self.doc.end())
+        } else {
+            self.pos_at(x, y, &self.cache.borrow())
+        };
         if let Some(p) = target {
             self.move_to(p, select, cx);
+            self.preferred_x = Some(x);
+            let offset = self.scroll.offset();
+            self.scroll.set_offset(point(offset.x, px((f32::from(offset.y) - by).clamp(-self.most(), 0.))));
         }
     }
 
@@ -2518,9 +2829,12 @@ impl Editor {
 
     /// The whole text laid out at `width`.
     fn relayout(&mut self, width: f32, window: &mut Window) {
+        self.ghost_lifted();
         self.settle_pieces(width);
         let mut cache = self.cache.borrow_mut();
         self.reader().lay_out_note(&mut cache, width, window);
+        drop(cache);
+        self.lay_ghost(width, window);
     }
 
     // -- what the view around draws ------------------------------------
@@ -2535,7 +2849,7 @@ impl Editor {
         // typed, a line joined to one, an undo in one) is written in: shut,
         // the caret was in it unseen, and so was what was typed.
         let line = self.sel.head.line;
-        if let Some(p) = pieces.iter().find(|p| self.focused && self.sel.is_caret() && p.first <= line && line <= p.last) {
+        if let Some(p) = pieces.iter().find(|p| p.stop.is_none() && self.focused && self.sel.is_caret() && p.first <= line && line <= p.last) {
             self.open_piece = Some(p.first);
         }
         self.pieces = pieces;
@@ -2649,6 +2963,29 @@ impl Editor {
         (out, held)
     }
 
+    /// The piece the caret goes past that a line is in.
+    fn stop_at(&self, line: usize) -> Option<(Range<usize>, Stop)> {
+        self.pieces.iter().find(|p| p.first <= line && line <= p.last).and_then(|p| Some((p.first..p.last + 1, p.stop?)))
+    }
+
+    /// A place out of a piece the caret goes past: on under it, or back over
+    /// it, in what is written there.
+    fn past_stop(&self, p: Pos, on: bool) -> Pos {
+        let Some((lines, stop)) = self.stop_at(p.line) else { return p };
+        let over = lines.start.checked_sub(1).map(|l| match self.analysis.lines.get(l).map(|i| &i.kind) {
+            // Of a block of code its last line, and not its fence.
+            Some(LineKind::FenceClose) if stop == Stop::Kept && l > 1 => l - 1,
+            _ => l,
+        });
+        let under = Some(lines.end).filter(|l| *l < self.doc.line_count());
+        match (over, under) {
+            (_, Some(l)) if on => Pos::new(l, 0),
+            (Some(l), _) => Pos::new(l, self.doc.line(l).len()),
+            (None, Some(l)) => Pos::new(l, 0),
+            (None, None) => p,
+        }
+    }
+
     /// The shut piece a line is the first of.
     fn shut_piece_at(&self, line: usize) -> Option<&Piece> {
         self.shut.iter().find(|(f, l, _)| *f <= line && line <= *l).and_then(|(f, _, _)| self.pieces.iter().find(|p| p.first == *f))
@@ -2659,7 +2996,7 @@ impl Editor {
     fn open_piece_at(&mut self, first: usize, cx: &mut Context<Self>) {
         self.open_piece = Some(first);
         self.sel = Sel::caret(Pos::new(first, 0));
-        self.want_scroll = true;
+        self.seek = Seek::Caret;
         cx.notify();
     }
 
@@ -2930,16 +3267,65 @@ impl Editor {
         Some((at + point(px(left), px(top)), crate::links::said(&url)))
     }
 
-    /// Whether the scroller was moved.
-    fn scroll_to_caret(&mut self, bounds: Bounds<Pixels>, window: &Window) -> bool {
-        self.want_scroll = false;
-        let dy = self.caret_shift(bounds.top(), window.content_mask().bounds, self.scroll.offset().y);
-        if dy.abs() > 0.5 {
-            let offset = self.scroll.offset();
-            self.scroll.set_offset(point(offset.x, offset.y + px(dy)));
-            return true;
+    /// The page moved by what came or went over the line the eye is on, so
+    /// that line stands where it stood: the marks shown by ⌘A wrap a line, a
+    /// picture comes in, a code block over it opens.
+    fn hold_eye(&self) -> f32 {
+        let cache = self.cache.borrow();
+        self.eye.and_then(|(line, was)| Some(cache.tops.get(line)? - was)).unwrap_or(0.)
+    }
+
+    /// The line the eye is on, once the page has been put down: the caret's
+    /// where it is in sight, else the first one whole in it.
+    fn eye_now(&self, view: Bounds<Pixels>) -> Option<(usize, f32)> {
+        let cache = self.cache.borrow();
+        let (top, foot) = (f32::from(view.top() - self.origin.y), f32::from(view.bottom() - self.origin.y));
+        // At the file's very top nothing is over what is read.
+        if top <= 0. {
+            return None;
         }
-        false
+        let head = self.sel.head.line;
+        let at = |line: usize| cache.tops.get(line).copied();
+        let line = match at(head) {
+            Some(y) if y >= top && y < foot => head,
+            _ => cache.tops.partition_point(|y| *y < top).min(cache.tops.len().checked_sub(1)?),
+        };
+        Some((line, at(line)?))
+    }
+
+    /// How far the page goes for what is asked of it (`Seek`), with the
+    /// editor's top at `top` and the scroller at `offset`. Down the text is
+    /// below zero, as a scroller's offset is.
+    fn seek_shift(&self, seek: Seek, top: Pixels, view: Bounds<Pixels>, offset: Pixels) -> f32 {
+        match seek {
+            Seek::Rest => 0.,
+            Seek::Caret => self.caret_shift(top, view, offset),
+            Seek::Chosen | Seek::Place => {
+                let (a, b) = self.sel.range();
+                let (Some(from), Some(to)) = (self.caret_at(a), self.caret_at(b)) else { return 0. };
+                // As places down what is scrolled, which the editor may not begin.
+                let at = -f64::from(f32::from(offset));
+                let (over, room) = (f64::from(f32::from(top - view.top())) + at, f64::from(f32::from(view.size.height)));
+                let (from, to) = (over + f64::from(from.y), over + f64::from(to.y + to.h));
+                if seek == Seek::Chosen && crate::sight::seen(from, to, at, room) {
+                    return 0.;
+                }
+                crate::sight::jump(from, to, at, room).map_or(0., |to| self.held_shift((at - to) as f32, offset))
+            }
+        }
+    }
+
+    /// `dy` held to the ends of what is scrolled.
+    fn held_shift(&self, dy: f32, offset: Pixels) -> f32 {
+        let offset = f32::from(offset);
+        let y = (offset + dy).clamp(-self.most(), 0.);
+        if (y - offset).abs() > 0.5 { y - offset } else { 0. }
+    }
+
+    /// The most the page scrolls: the scroller has measured this frame's text by
+    /// the time the text is put down.
+    fn most(&self) -> f32 {
+        f32::from(self.scroll.max_offset().y).max(0.)
     }
 
     /// How far the scroller moves to bring the caret into a view, with
@@ -2958,12 +3344,32 @@ impl Editor {
         } else if caret_bottom > vb - margin {
             dy = (vb - margin) - caret_bottom;
         }
-        if dy.abs() <= 0.5 {
-            return 0.;
+        self.held_shift(dy, offset)
+    }
+
+    /// The page put down for this frame: what grew over the eye's line, then
+    /// what is asked of it. Where the editor's top is then.
+    fn put_down(&mut self, bounds: Bounds<Pixels>, view: Bounds<Pixels>) -> Pixels {
+        self.origin = bounds.origin;
+        let from = self.scroll.offset();
+        let mut to = f32::from(from.y);
+        let mut held = -self.hold_eye();
+        // A card come out over the text, or gone: the words stay in the window
+        // where they were, but at the text's very start.
+        if let Some((was, _)) = self.view.filter(|(was, _)| (was.bottom() - view.bottom()).abs() < px(0.5) && from.y < px(0.)) {
+            held -= f32::from(view.top() - was.top());
         }
-        let (offset, max) = (f32::from(offset), f32::from(self.scroll.max_offset().y));
-        let y = (offset + dy).clamp(-max.max(0.), 0.);
-        if (y - offset).abs() > 0.5 { y - offset } else { 0. }
+        if held.abs() > 0.01 {
+            to = (to + held).clamp(-self.most(), 0.);
+        }
+        let top = |to: f32| bounds.top() + px(to) - from.y;
+        let seek = std::mem::replace(&mut self.seek, Seek::Rest);
+        to += self.seek_shift(seek, top(to), view, px(to));
+        if (to - f32::from(from.y)).abs() > 0.01 {
+            self.scroll.set_offset(point(from.x, px(to)));
+        }
+        self.nudge = self.scroll.offset().y - from.y;
+        bounds.top() + self.nudge
     }
 }
 
@@ -3010,12 +3416,17 @@ impl EntityInputHandler for Editor {
         if self.locked() {
             return;
         }
+        if self.marked.is_none() && range_utf16.is_none() && self.surround(text, cx) {
+            return;
+        }
         let (a, b, before) = self.input_range(range_utf16);
         self.marked = None;
         let text = self.set_apart(a, self.cell_words(text, a, b));
+        let rest = self.ghost_rest(a, b, &text);
         let end = self.doc.replace(a, b, &text, before);
         self.sel = Sel::caret(end);
         self.after_edit(cx);
+        self.ghost_after(rest, cx);
     }
 
     fn replace_and_mark_text_in_range(&mut self, range_utf16: Option<Range<usize>>, new_text: &str, new_selected_range: Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) {
@@ -3038,11 +3449,12 @@ impl EntityInputHandler for Editor {
             None => Sel::caret(end),
         };
         self.reanalyze();
+        self.ghost_gone();
         if !self.find_query.is_empty() {
             self.refind();
         }
         self.text_changed();
-        self.want_scroll = true;
+        self.seek = Seek::Caret;
         self.kick_blink(cx);
         cx.emit(EditorEvent::Changed);
         cx.notify();
@@ -3086,8 +3498,16 @@ impl Render for Editor {
             .key_context(LIVE_CONTEXT)
             .track_focus(&self.focus)
             .w_full()
-            .on_action(cx.listener(Self::enter))
-            .on_action(cx.listener(Self::new_line))
+            .on_action(cx.listener(|this, a: &Enter, window, cx| {
+                this.enter(a, window, cx);
+                this.ask_next(cx);
+            }))
+            .on_action(cx.listener(|this, a: &NewLine, window, cx| {
+                this.new_line(a, window, cx);
+                this.ask_next(cx);
+            }))
+            .on_action(cx.listener(|this, _: &TakeWord, _, cx| if !this.take_ghost(false, cx) { cx.propagate() }))
+            .on_action(cx.listener(|this, _: &Escape, _, cx| if !this.drop_ghost(cx) { cx.propagate() }))
             .on_action(cx.listener(Self::tab))
             .on_action(cx.listener(Self::outdent))
             .on_action(cx.listener(Self::backspace))
@@ -3140,6 +3560,20 @@ impl Render for Editor {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
+            // The editor of the text as it is written has the same (`sublime.rs`).
+            .on_action(cx.listener(|this, _: &sublime::SwapLineUp, _, cx| this.move_block(true, cx)))
+            .on_action(cx.listener(|this, _: &sublime::SwapLineDown, _, cx| this.move_block(false, cx)))
+            .on_action(cx.listener(|this, _: &sublime::DuplicateLine, _, cx| this.duplicate_line(cx)))
+            .on_action(cx.listener(|this, _: &sublime::DeleteLine, _, cx| this.delete_line(cx)))
+            .on_action(cx.listener(|this, _: &sublime::JoinLines, _, cx| if !this.in_cell() { this.lines_do(sublime::join_lines, cx) }))
+            .on_action(cx.listener(|this, _: &sublime::UpperCase, _, cx| this.lines_do(|t, s| sublime::change_case(t, s, true), cx)))
+            .on_action(cx.listener(|this, _: &sublime::LowerCase, _, cx| this.lines_do(|t, s| sublime::change_case(t, s, false), cx)))
+            .on_action(cx.listener(|this, _: &sublime::UseSelectionForFind, _, _| {
+                this.seek_selected();
+            }))
+            .on_action(cx.listener(|this, _: &sublime::FindUnderExpand, _, cx| this.select_next(cx)))
+            .on_action(cx.listener(|this, _: &sublime::FindNext, _, cx| if !this.find_beside(true, cx) { cx.propagate() }))
+            .on_action(cx.listener(|this, _: &sublime::FindPrevious, _, cx| if !this.find_beside(false, cx) { cx.propagate() }))
             .child(EditorElement { editor: cx.entity().clone() })
             .children(self.link_over.clone().map(|(at, words)| crate::links::label(SharedString::from(format!("live-link-{:?}", at.origin)), at, words)))
             .into_any_element()
@@ -3209,6 +3643,8 @@ struct PaintInfo {
     /// element's top left: where, how far in it has faded, whether the
     /// pointer is on it, and whether it has just copied.
     code_copy: Option<(Bounds<Pixels>, f32, bool, bool)>,
+    /// What comes next, and the line it stands in.
+    ghost: Option<(usize, Rc<gpui_base::input::Ghost>)>,
 }
 
 /// Words, with what stands behind and over them: chips, what a find
@@ -3221,21 +3657,22 @@ fn paint_flow(flow: &super::layout::Flow, origin: Point<Pixels>, line: usize, pa
         let b = Bounds::new(point(b.origin.x - px(flow.pad), b.origin.y + px(lh * 0.08)), size(b.size.width + px(flow.pad * 2.), px(lh * 0.84)));
         window.paint_quad(quad(b, px(4.), color, px(0.), clear, BorderStyle::default()));
     }
-    // The find's matches on this line, washed; the one the find stands on
-    // is the selection, painted after.
+    // The find's matches on this line, and the one it stands on, which is
+    // what is selected and has no selection's color over its own.
+    let (sa, sb) = info.sel.range();
+    let here = sa != sb && info.find.contains(&(sa, sb));
     if !info.find.is_empty() {
-        let wash = Hsla { s: 0.1, ..inks.selection };
         for &(fa, fb) in info.find.iter().filter(|(a, b)| a.line <= line && line <= b.line) {
             let from = if fa.line == line { fa.col } else { 0 };
             let to = if fb.line == line { fb.col } else { usize::MAX };
+            let ground = rgba(if (fa, fb) == (sa, sb) { crate::sight::HERE } else { crate::sight::FOUND });
             for b in flow.boxes(from, to, origin) {
-                window.paint_quad(quad(b, px(2.), wash, px(0.), clear, BorderStyle::default()));
+                window.paint_quad(quad(b, px(2.), ground, px(0.), clear, BorderStyle::default()));
             }
         }
     }
     // The selection, as far as it lies on this line.
-    let (sa, sb) = info.sel.range();
-    if sa != sb && sa.line <= line && line <= sb.line {
+    if sa != sb && !here && sa.line <= line && line <= sb.line {
         let from = if sa.line == line { sa.col } else { 0 };
         let to = if sb.line == line { sb.col } else { usize::MAX };
         let mut boxes = flow.boxes(from, to, origin);
@@ -3496,26 +3933,31 @@ impl Element for EditorElement {
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) -> Prepainted {
+        // Where the page goes at this frame. The scroller read its offset before
+        // its child was laid out, so what is painted is moved with it here,
+        // and the next frame, which is asked for, has it from the scroller: a
+        // notify made while a frame is drawn asks for none.
+        let view = window.content_mask().bounds;
+        let (bounds, moved) = self.editor.update(cx, |e, _| {
+            let reached = e.take_reach(bounds);
+            // The table first: it moves the caret the page then goes to.
+            let slid = e.seek != Seek::Rest && e.slide_to_caret();
+            let top = e.put_down(bounds, view);
+            let bounds = Bounds::new(point(bounds.left(), top), bounds.size);
+            e.origin = bounds.origin;
+            e.view = Some((view, e.scroll.offset().y));
+            e.eye = e.eye_now(view);
+            e.painted = true;
+            (bounds, e.nudge != px(0.) || reached || slid)
+        });
+        if moved {
+            window.request_animation_frame();
+        }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let far = px(cells::ADD + cells::ADD_GAP + 4.);
         let wide = window.insert_hitbox(Bounds::new(point(bounds.origin.x - far, bounds.origin.y), size(bounds.size.width + far * 2., bounds.size.height + far)), HitboxBehavior::Normal);
         let reach = self.editor.read(cx).press_room;
         let near = window.insert_hitbox(Bounds::new(point(bounds.origin.x - reach.left, bounds.origin.y - reach.top), size(bounds.size.width + reach.left + reach.right, bounds.size.height + reach.top + reach.bottom)), HitboxBehavior::Normal);
-        let moved = self.editor.update(cx, |e, _| {
-            e.origin = bounds.origin;
-            e.view = Some((window.content_mask().bounds, e.scroll.offset().y));
-            e.painted = true;
-            let reached = e.take_reach(bounds);
-            // The table first: it moves the caret the page then goes to.
-            let slid = e.want_scroll && e.slide_to_caret();
-            (e.want_scroll && e.scroll_to_caret(bounds, window)) || reached || slid
-        });
-        // The scroller read its offset before its child was laid out, so a
-        // move made here shows at the next frame, which is asked for: a
-        // notify made while a frame is drawn asks for none.
-        if moved {
-            window.request_animation_frame();
-        }
         // Each piece over its row, after the editor's own hitboxes, so a
         // press on a piece's fold or link is the piece's. Every piece is
         // measured at a width once, in sight or not, so nothing moves
@@ -3526,6 +3968,8 @@ impl Element for EditorElement {
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), prepaint: &mut Prepainted, window: &mut Window, cx: &mut App) {
         let editor = self.editor.clone();
+        // Where the page was put down (`put_down`).
+        let bounds = Bounds::new(editor.read(cx).origin, bounds.size);
         let (ox, oy) = (f32::from(bounds.origin.x), f32::from(bounds.origin.y));
         let info = editor.read(cx).paint_info();
         let inks = info.inks;
@@ -3578,7 +4022,13 @@ impl Element for EditorElement {
             if entry.height <= 0. || !visible(top, entry.height) {
                 continue;
             }
-            paint_row(&entry.row, ox, oy + top, entry.height, bounds.size.width, line, &info, window, cx);
+            let mut row = |at: Point<Pixels>, window: &mut Window, cx: &mut App| paint_row(&entry.row, f32::from(at.x), f32::from(at.y), entry.height, bounds.size.width, line, &info, window, cx);
+            let at = point(px(ox), px(oy + top));
+            match &info.ghost {
+                // No further down than the line goes: a quote's bar is as tall as it.
+                Some((l, ghost)) if *l == line => ghost.paint(at, Bounds::from_corners(view.origin, point(view.right(), view.bottom().min(at.y + px(entry.height)))), window, cx, &mut row),
+                _ => row(at, window, cx),
+            }
         }
         drop(cache);
         // Where more of a table lies past a side, its rows fade into the
@@ -3722,6 +4172,7 @@ impl Element for EditorElement {
                         let Some(p) = e.pos_at(x, y, &e.cache.borrow()) else { return };
                         // A press on a piece opens it, the caret where the
                         // press was; ⇧ and a press take it whole.
+                        let p = if ev.modifiers.shift { p } else { e.past_stop(p, true) };
                         if !ev.modifiers.shift {
                             if let Some(first) = e.shut_piece_at(p.line).map(|piece| piece.first) {
                                 e.open_piece_toward(first, x, y, Some(ev.position), cx);
@@ -3729,6 +4180,11 @@ impl Element for EditorElement {
                                 e.kick_blink(cx);
                                 return;
                             }
+                        }
+                        // On what is selected, it is taken up; let go where it
+                        // was, the press is a caret there.
+                        if !ev.modifiers.shift && ev.click_count <= 1 && !beside && e.take_up(x, y, ev.position) {
+                            return;
                         }
                         let grain = Grain::of_clicks(ev.click_count);
                         let (a, b) = e.grain_range(if grain == Grain::Word { e.letter_under(x, y, p) } else { p }, grain);
@@ -3793,6 +4249,12 @@ impl Element for EditorElement {
                         cx.notify();
                     }
                 }
+                if let (Some(carry), Some(MouseButton::Left)) = (&e.carry, ev.pressed_button) {
+                    if carry.to.is_some() || !crate::links::stayed(carry.from, ev.position) {
+                        e.drag_held(ev.position, cx);
+                    }
+                    return;
+                }
                 if let (Some(_), Some(MouseButton::Left)) = (e.drag, ev.pressed_button) {
                     e.drag_held(ev.position, cx);
                     if y < 0. || y > e.cache.borrow().total {
@@ -3831,10 +4293,13 @@ impl Element for EditorElement {
             });
         });
         let ed = editor;
-        window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+        window.on_mouse_event(move |ev: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Bubble {
                 ed.update(cx, |e, cx| {
                     e.edge_scroll.stop();
+                    if ev.button == MouseButton::Left && e.put_carried(ev.position, ev.modifiers.alt, cx) {
+                        return;
+                    }
                     if e.drop_control(cx) {
                         return;
                     }
@@ -3848,7 +4313,7 @@ impl Element for EditorElement {
                     // A piece a press opened puts the caret where the
                     // press was, in sight already.
                     if e.drag.take().is_some() && e.reach.is_none() {
-                        e.want_scroll = true;
+                        e.seek = Seek::Caret;
                         cx.notify();
                     }
                 });
@@ -3865,6 +4330,11 @@ impl Editor {
         let shift = |b: Bounds<Pixels>| Bounds::new(point(origin.x + b.origin.x, origin.y + b.origin.y), b.size);
         // A caret in a table's column that is scrolled out of sight is not drawn.
         let caret = (self.sel.is_caret() && self.caret_here()).then(|| self.caret_at(sa)).flatten().filter(|c| self.table_shows(sa.line, c.x)).map(|c| shift(Bounds::new(point(px(c.x), px(c.bar_y)), size(px(CARET_W), px(c.bar_h)))));
+        // What is carried by the pointer shows where it would go.
+        let caret = match self.carry.as_ref().and_then(|c| self.caret_at(c.to?)) {
+            Some(c) => Some(shift(Bounds::new(point(px(c.x), px(c.bar_y)), size(px(CARET_W), px(c.bar_h))))),
+            None => caret,
+        };
         let on = self.hover.and_then(|_| self.control_at(self.pointer_at.0, self.pointer_at.1));
         let cache = self.cache.borrow();
         let cuts = self
@@ -3929,6 +4399,7 @@ impl Editor {
             cuts,
             controls,
             drop_line,
+            ghost: self.drawn_ghost(),
             code_copy: self.code_hover.and_then(|(first, since)| {
                 let b = self.code_copy_box(first)?;
                 let on = b.contains(&point(px(self.pointer_at.0), px(self.pointer_at.1)));
@@ -4198,7 +4669,7 @@ fn drawn_in_source(source: &str, text: &str, index: usize, before: &str) -> Opti
 
 #[cfg(test)]
 mod tests {
-    use super::{carry_marks, changed, drawn_in_source, reading_of, Grain, Mark};
+    use super::{carried_line, carry_marks, changed, drawn_in_source, reading_of, Grain, Mark};
     use crate::live::layout::{Reader, Rhythm};
     use crate::live::lines::Doc;
     use crate::live::markdown;
@@ -4276,6 +4747,20 @@ mod tests {
         // 费 and 贺 share their first two bytes: the change is the whole character.
         assert_eq!(changed("a费b", "a贺b"), (1, 4, 4));
         assert_eq!(changed("", "x"), (0, 0, 1));
+    }
+
+    #[test]
+    fn the_line_read_is_carried_over_a_change() {
+        let old = "a\nb\nc\nd";
+        // Lines over it, put in and taken out; under it.
+        assert_eq!(carried_line(old, "a\nx\ny\nb\nc\nd", 2), Some(4));
+        assert_eq!(carried_line(old, "a\nc\nd", 3), Some(2));
+        assert_eq!(carried_line(old, "a\nb\nc\nd\ne", 2), Some(2));
+        // Its own words, or every line's: the same line.
+        assert_eq!(carried_line(old, "a\nb\ncc\nd", 2), Some(2));
+        assert_eq!(carried_line(old, "*a*\n*b*\n*c*\n*d*", 2), Some(2));
+        // Joined to the one over it, no line stands for it.
+        assert_eq!(carried_line(old, "a\nbc\nd", 2), None);
     }
 
     #[test]

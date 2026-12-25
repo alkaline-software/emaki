@@ -185,8 +185,31 @@ impl WordPane {
         }
         let sections = id.starts_with("layout.") || (id == "insert.pageNumber" && with["position"] != "current");
         if !sections || !self.in_header() {
-            if self.run(id, with, cx) && matches!(id, "insert.shape" | "insert.chart" | "insert.smartArt") {
-                self.choose_put(cx);
+            let was = self.session.rev();
+            // A picture let out of the words stands where it stood in them, as Word leaves it: it went to the column's left edge.
+            let stood = if id == "arrange.wrap" && self.wrap_here() == Some("inline") { let layout = self.session.layout(); self.chosen_thing(&layout) } else { None };
+            if !self.run(id, with, cx) {
+                return;
+            }
+            if let Some((page, r, _)) = stood.filter(|_| self.wrap_here().is_some_and(|w| w != "inline")) {
+                self.session.join_next_undo();
+                self.run_to("arrange.bounds", json!({"x": r.x, "y": r.y, "page": page}), Some(View::Stays), cx);
+            }
+            match id {
+                "insert.shape" | "insert.chart" | "insert.smartArt" => self.choose_put(cx),
+                // One change settled, the next is chosen, as Word goes on through them.
+                "review.accept" | "review.reject" if self.session.rev() != was => {
+                    let left = self.session.run("review.changes", &json!({})).is_ok_and(|c| c.as_array().is_some_and(|c| !c.is_empty()));
+                    if left {
+                        self.run("review.nextChange", json!({}), cx);
+                    }
+                }
+                // All settled, none is chosen.
+                "review.acceptAll" | "review.rejectAll" => {
+                    self.session.sel = Selection::caret(self.session.sel.ordered().0);
+                    self.after_with(View::Stays, cx);
+                }
+                _ => {}
             }
             return;
         }
@@ -205,7 +228,7 @@ impl WordPane {
 
     /// The story a press at a point of a page is in: a note's, a text
     /// box's, else the body's, or the header's while one is written in.
-    fn story_under(&mut self, page: usize, x: f32, y: f32) -> StoryRef {
+    pub(super) fn story_under(&mut self, page: usize, x: f32, y: f32) -> StoryRef {
         let story = self.session.sel.focus.story;
         let host = self.host();
         let layout = self.session.layout();
@@ -265,7 +288,7 @@ impl WordPane {
             self.run("equation.exit", json!({}), cx);
         }
         let Some(pos) = layout.hit(page, x, y, story) else { return false };
-        self.run("caret.set", json!({"pos": pos, "extend": extend}), cx);
+        self.run_to("caret.set", json!({"pos": pos, "extend": extend}), Some(View::Seen), cx);
         true
     }
 
@@ -527,9 +550,12 @@ impl WordPane {
         if self.session.math.is_some() {
             return self.run("equation.exit", json!({}), cx);
         }
+        if self.hand_drop(cx) {
+            return true;
+        }
         if !self.session.sel.is_collapsed() {
             self.session.sel = Selection::caret(self.session.sel.focus.clone());
-            self.after(cx);
+            self.after_with(View::Stays, cx);
             return true;
         }
         let story = self.session.sel.focus.story;
@@ -546,7 +572,7 @@ impl WordPane {
                 match self.note_mark(id) {
                     Some(at) => {
                         self.session.sel = Selection::caret(at);
-                        self.after(cx);
+                        self.after_with(View::Place, cx);
                     }
                     None => self.leave_header(cx),
                 }
@@ -595,6 +621,9 @@ impl WordPane {
                 return corner(right, foot);
             }
         }
+        if self.carrying() {
+            return self.hand_cursor(page, x, y).unwrap_or(Cursor::Arrow);
+        }
         if if crate::scroll::command(&keys) { self.link_under(page, x, y) } else { self.link_to_press(page, x, y) }.is_some() {
             return Cursor::Press;
         }
@@ -612,12 +641,22 @@ impl WordPane {
         if self.session.painter.is_some() {
             return Cursor::Paint;
         }
+        if let Some(cursor) = self.hand_cursor(page, x, y) {
+            return cursor;
+        }
         let story = self.story_under(page, x, y);
         let turned = layout.hit(page, x, y, story).and_then(|pos| {
             let (table, row, column) = pos.path.cell()?;
             Some(self.session.doc.table(pos.story, &table)?.rows.get(row)?.cells.get(column)?.props.text_direction)
         });
         if turned.is_some_and(|t| t != wordcraft_doc::props::TextDirection::Horizontal) { Cursor::TextDown } else { Cursor::Text }
+    }
+
+    /// Whether a point is on a corner of the chosen thing, or on the thing where it stands free of the words.
+    pub(super) fn on_corner(&mut self, page: usize, x: f32, y: f32) -> bool {
+        let layout = self.session.layout();
+        let near = CORNER / self.zoom(&layout);
+        self.chosen_thing(&layout).is_some_and(|(on, r, _)| on == page && x >= r.x - near && x <= r.x + r.w + near && y >= r.y - near && y <= r.y + r.h + near)
     }
 
     /// Takes the chosen thing where the press is on one of its corners, or
@@ -692,6 +731,9 @@ impl WordPane {
                     caret = Some((page, x + slot.x, base - slot.y - slot.a, slot.a + slot.d));
                 }
             }
+        }
+        if let Some(to) = self.carried_caret(layout) {
+            caret = Some(to);
         }
         if self.in_header() {
             let foot = self.part_kind() == Some(PartKind::Footer);

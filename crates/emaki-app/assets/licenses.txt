@@ -3017,6 +3017,7 @@ typst-html 0.15.1  Apache-2.0  https://github.com/typst/typst
 typst-layout 0.15.1  Apache-2.0  https://github.com/typst/typst
 typst-library 0.15.1  Apache-2.0  https://github.com/typst/typst
 typst-macros 0.15.1  Apache-2.0  https://github.com/typst/typst
+typst-pdf 0.15.1  Apache-2.0  https://github.com/typst/typst
 typst-realize 0.15.1  Apache-2.0  https://github.com/typst/typst
 typst-svg 0.15.1  Apache-2.0  https://github.com/typst/typst
 typst-syntax 0.15.1  Apache-2.0  https://github.com/typst/typst
@@ -6639,7 +6640,7 @@ deckcraft-media 0.6.0  MIT OR Apache-2.0
 deckcraft-model 0.6.0  MIT OR Apache-2.0
 deckcraft-ogg 0.6.0  MIT OR Apache-2.0
 deckcraft-opus 0.6.0  MIT OR Apache-2.0
-deckcraft-pdf 0.6.0  MIT OR Apache-2.0
+deckcraft-pdf 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/deckcraft
 deckcraft-pptx 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/deckcraft
 deckcraft-render 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/deckcraft
 deckcraft-text 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/deckcraft
@@ -6683,7 +6684,6 @@ deckcraft-media 0.6.0  MIT OR Apache-2.0
 deckcraft-model 0.6.0  MIT OR Apache-2.0
 deckcraft-ogg 0.6.0  MIT OR Apache-2.0
 deckcraft-opus 0.6.0  MIT OR Apache-2.0
-deckcraft-pdf 0.6.0  MIT OR Apache-2.0
 deckcraft-vp9 0.6.0  MIT OR Apache-2.0
 
 DeckCraft
@@ -11430,6 +11430,32 @@ DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
+infer 0.19.0  MIT  https://github.com/bojand/infer
+
+MIT License
+
+Copyright (c) 2019 Bojan
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+==============================================================================
+
 inotify 0.10.2  ISC  https://github.com/hannobraun/inotify
 inotify-sys 0.1.8  ISC  https://github.com/hannobraun/inotify-sys
 
@@ -11600,6 +11626,20 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
+
+==============================================================================
+
+krilla-svg 0.8.1  MIT OR Apache-2.0  https://github.com/LaurenzV/krilla
+
+MIT License
+
+Copyright (c) Laurenz Stampfl
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 ==============================================================================
 
@@ -15428,6 +15468,7 @@ THE SOFTWARE.
 
 resvg 0.45.1  Apache-2.0 OR MIT  https://github.com/linebender/resvg
 resvg 0.46.0  Apache-2.0 OR MIT  https://github.com/linebender/resvg
+resvg 0.47.0  Apache-2.0 OR MIT  https://github.com/linebender/resvg
 resvg 0.49.0  Apache-2.0 OR MIT  https://github.com/linebender/resvg
 usvg 0.45.1  Apache-2.0 OR MIT  https://github.com/linebender/resvg
 usvg 0.46.0  Apache-2.0 OR MIT  https://github.com/linebender/resvg
@@ -23294,7 +23335,7 @@ wordcraft-formats 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/wordcra
 wordcraft-geom 0.6.0  MIT OR Apache-2.0
 wordcraft-layout 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/wordcraft
 wordcraft-metafile 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/wordcraft
-wordcraft-pdf 0.6.0  MIT OR Apache-2.0
+wordcraft-pdf 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/wordcraft
 wordcraft-proof 0.6.0  MIT OR Apache-2.0
 wordcraft-render 0.6.0  MIT OR Apache-2.0
 
@@ -23324,7 +23365,6 @@ SOFTWARE.
 
 wordcraft-engine 0.6.0  MIT OR Apache-2.0
 wordcraft-geom 0.6.0  MIT OR Apache-2.0
-wordcraft-pdf 0.6.0  MIT OR Apache-2.0
 wordcraft-proof 0.6.0  MIT OR Apache-2.0
 wordcraft-render 0.6.0  MIT OR Apache-2.0
 

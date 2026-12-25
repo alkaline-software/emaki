@@ -12,6 +12,10 @@ pub trait Cells: Sync {
     fn rows(&self) -> usize;
     fn cols(&self) -> usize;
     fn cell(&self, row: usize, col: usize) -> Cow<'_, str>;
+    /// Whether its figures have a comma for their point (`1.249,50`), as most of Europe writes them.
+    fn comma(&self) -> bool {
+        false
+    }
 }
 
 impl Cells for super::Table {
@@ -24,6 +28,41 @@ impl Cells for super::Table {
     fn cell(&self, row: usize, col: usize) -> Cow<'_, str> {
         super::Table::cell(self, row, col)
     }
+    /// Looked for where cells are parted by semicolons, which is what leaves the comma free: among the first rows there are figures that read only so, and none that read only the other way.
+    fn comma(&self) -> bool {
+        let mut found = false;
+        for row in 0..if self.sep() == ';' { self.rows().min(60) } else { 0 } {
+            for cell in self.row(row).iter().filter(|c| c.contains([',', '.'])) {
+                match (number(cell).is_some(), number(&turned(cell)).is_some()) {
+                    (false, true) => found = true,
+                    (true, false) => return false,
+                    _ => {}
+                }
+            }
+        }
+        found
+    }
+}
+
+/// Commas for points, and points for commas.
+fn turned(cell: &str) -> String {
+    cell.chars().map(|c| match c { ',' => '.', '.' => ',', c => c }).collect()
+}
+
+/// A cell as a number, with a comma for the point where `comma` says so.
+pub fn figure(cell: &str, comma: bool) -> Option<f64> {
+    if comma { number(&turned(cell)) } else { number(cell) }
+}
+
+/// A cell as what stands in its order: a number or a date, `31.1.2026` among them where a comma is the point.
+pub fn value(cell: &str, comma: bool) -> Option<f64> {
+    let dotted = || {
+        let mut parts = cell.trim().split('.');
+        let (d, m, y) = (parts.next()?, parts.next()?, parts.next()?);
+        let plain = |s: &str, n: usize| (1..=n).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+        (parts.next().is_none() && plain(d, 2) && plain(m, 2) && y.len() == 4 && plain(y, 4)).then(|| date(&format!("{m}/{d}/{y}"))).flatten()
+    };
+    figure(cell, comma).or_else(|| date(cell)).or_else(|| if comma { dotted() } else { None })
 }
 
 /// `each` over `rows` on a few threads, what it answers kept in order.
@@ -114,15 +153,16 @@ pub enum Kind {
 /// What a column holds, from its first cells with something in them.
 pub fn kind(cells: &dyn Cells, col: usize, from: usize) -> Kind {
     let (mut seen, mut numbers, mut dates) = (0, 0, 0);
+    let comma = cells.comma();
     for row in from..cells.rows().min(from + 2000) {
         let cell = cells.cell(row, col);
         if cell.trim().is_empty() || matches!(cell.trim(), "NA" | "N/A" | "NaN" | "null" | "NULL" | "-") {
             continue;
         }
         seen += 1;
-        if number(&cell).is_some() {
+        if figure(&cell, comma).is_some() {
             numbers += 1;
-        } else if date(&cell).is_some() {
+        } else if value(&cell, comma).is_some() {
             dates += 1;
         }
         if seen >= 100 {
@@ -148,12 +188,12 @@ enum Key {
     Empty,
 }
 
-fn key(cell: &str) -> Key {
+fn key(cell: &str, comma: bool) -> Key {
     let cell = cell.trim();
     if cell.is_empty() {
         return Key::Empty;
     }
-    match number(cell).or_else(|| date(cell)) {
+    match value(cell, comma) {
         Some(v) if !v.is_nan() => Key::Number(v, (cell.bytes().filter(u8::is_ascii_digit).count() > 15).then(|| cell.to_string())),
         _ => Key::Text(cell.to_lowercase()),
     }
@@ -186,7 +226,8 @@ pub fn natural(a: &str, b: &str) -> Ordering {
 /// each up or down. Numbers stand before words and empty cells last, both
 /// ways, and rows that are alike keep the order they had.
 pub fn sorted(cells: &dyn Cells, rows: &[u32], by: &[(usize, bool)]) -> Vec<u32> {
-    let mut keyed: Vec<(u32, Vec<Key>)> = over(rows, |r| Some((r, by.iter().map(|(c, _)| key(&cells.cell(r as usize, *c))).collect())));
+    let comma = cells.comma();
+    let mut keyed: Vec<(u32, Vec<Key>)> = over(rows, |r| Some((r, by.iter().map(|(c, _)| key(&cells.cell(r as usize, *c), comma)).collect())));
     keyed.sort_by(|(_, a), (_, b)| {
         for ((x, y), (_, down)) in a.iter().zip(b).zip(by) {
             let order = match (x, y) {
@@ -242,7 +283,8 @@ pub struct Filter {
 /// them with `any`. Words are compared without their case.
 pub fn fits(cells: &dyn Cells, head: usize, filters: &[Filter], any: bool) -> Vec<u32> {
     type Test = Box<dyn Fn(&str) -> bool + Sync>;
-    let value = |cell: &str| number(cell).or_else(|| date(cell));
+    let comma = cells.comma();
+    let value = move |cell: &str| value(cell, comma);
     let tests: Vec<(usize, Test)> = filters
         .iter()
         .filter(|f| f.on)
@@ -279,11 +321,6 @@ pub fn fits(cells: &dyn Cells, head: usize, filters: &[Filter], any: bool) -> Ve
     })
 }
 
-/// What the words typed beside a comparison are worth, a date's included.
-pub fn worth(words: &str) -> Option<f64> {
-    number(words).or_else(|| date(words))
-}
-
 /// What a column holds, in figures.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Figures {
@@ -309,7 +346,8 @@ pub fn figures(cells: &dyn Cells, rows: &[u32], col: usize) -> Figures {
     let mut out = Figures { cells: rows.len(), ..Default::default() };
     let mut often: HashMap<String, usize> = HashMap::new();
     let mut nums: Vec<f64> = Vec::new();
-    for (cell, value) in over(rows, |r| { let c = cells.cell(r as usize, col).into_owned(); let n = number(&c); Some((c, n)) }) {
+    let comma = cells.comma();
+    for (cell, value) in over(rows, |r| { let c = cells.cell(r as usize, col).into_owned(); let n = figure(&c, comma); Some((c, n)) }) {
         if cell.trim().is_empty() {
             out.empty += 1;
         }
@@ -386,6 +424,19 @@ mod tests {
         Table::new("name,qty,when\nb10,\"1,200\",2026-01-03\nB2,5,1/2/2026\n,,\na,x,2025-12-31\nb2,5,2026-02-01\n", ',')
     }
 
+    /// A file of Europe's: semicolons between the cells and a comma for the point.
+    #[test]
+    fn a_comma_is_a_point_where_the_file_has_it_so() {
+        let t = Table::new("name;price;day\na;1.249,00;03.02.2026\nb;49,90;15.01.2026\nc;12;1.12.2025\n", ';');
+        assert!(t.comma());
+        assert_eq!((kind(&t, 1, 1), kind(&t, 2, 1)), (Kind::Number, Kind::Date));
+        assert_eq!(figures(&t, &[1, 2, 3], 1).sum, 1310.9);
+        assert_eq!((sorted(&t, &[1, 2, 3], &[(1, false)]), sorted(&t, &[1, 2, 3], &[(2, false)])), (vec![3, 2, 1], vec![3, 2, 1]));
+        assert_eq!(figure("-12,5 %", true), Some(-0.125));
+        // The same signs the other way, and a file that says neither.
+        assert!(!Table::new("a;12.5\nb;1,249.00\n", ';').comma() && !Table::new("a;1\n", ';').comma() && !Table::new("a,\"1,5\"\n", ',').comma());
+    }
+
     #[test]
     fn numbers_and_dates_are_read() {
         let n = |s| number(s);
@@ -418,7 +469,7 @@ mod tests {
         assert_eq!(fits(&t, 1, &[f(0, Rule::Begins("B".into()))], false), [1, 2, 5]);
         assert_eq!(fits(&t, 1, &[f(0, Rule::Begins("b".into())), f(1, Rule::Over(5.))], false), [1]);
         assert_eq!(fits(&t, 1, &[f(0, Rule::Empty), f(1, Rule::Over(5.))], true), [1, 3]);
-        assert_eq!(fits(&t, 1, &[f(2, Rule::AtLeast(worth("2026-01-03").unwrap()))], false), [1, 5]);
+        assert_eq!(fits(&t, 1, &[f(2, Rule::AtLeast(value("2026-01-03", false).unwrap()))], false), [1, 5]);
         assert_eq!(fits(&t, 1, &[f(0, Rule::Matches("[".into()))], false), [0u32; 0]);
     }
 

@@ -7,6 +7,8 @@ license.workspace = true
 [dependencies]
 # What files are, without a window: the same crate in every product that shows them.
 file-core = { path = "../file-core" }
+# The agents' own programs, asked a small question.
+copilot = { path = "../copilot" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

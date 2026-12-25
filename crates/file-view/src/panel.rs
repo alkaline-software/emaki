@@ -72,6 +72,17 @@ struct Pull {
     wide: f32,
 }
 
+/// A small page carried to another place among the rest.
+#[derive(Clone, Copy)]
+pub struct Carry {
+    pub from: usize,
+    /// Before which page it would stand.
+    pub to: usize,
+    /// It has gone far enough to be more than a press.
+    pub moved: bool,
+    at: Point<Pixels>,
+}
+
 type Rows = Rc<Vec<(usize, bool)>>;
 
 /// What has a panel, and what a press in it does.
@@ -83,6 +94,14 @@ pub trait Paneled: Sized + 'static {
     fn panel_head(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>);
     /// A page was chosen.
     fn panel_page(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>);
+    /// A right click on a page.
+    fn panel_page_menu(&mut self, _page: usize, _at: Point<Pixels>, _window: &mut Window, _cx: &mut Context<Self>) {}
+    /// Whether its pages can be carried into another order.
+    fn panel_carries(&self) -> bool {
+        false
+    }
+    /// One was let go.
+    fn panel_carried(&mut self, _carry: &Carry, _window: &mut Window, _cx: &mut Context<Self>) {}
     /// The other of the two was chosen, and is to be kept.
     fn panel_turned(&mut self, _cx: &mut Context<Self>) {}
 }
@@ -104,6 +123,10 @@ pub struct Panel {
     changes: u64,
     rows: RefCell<Option<(String, u64, Rows)>>,
     pull: Option<Pull>,
+    carry: Option<Carry>,
+    let_go: bool,
+    /// The file has a list of marks besides.
+    pub marks: bool,
     /// The page or the row last brought into view in it.
     here: Option<(Beside, usize)>,
     motion: Motion,
@@ -132,6 +155,9 @@ impl Panel {
             changes: 0,
             rows: Default::default(),
             pull: None,
+            carry: None,
+            let_go: false,
+            marks: false,
             here: None,
             motion: Motion::default(),
             swap: Swap::default(),
@@ -245,6 +271,7 @@ impl Panel {
             return Beside::Contents;
         }
         match self.was {
+            Beside::Marks if self.marks => Beside::Marks,
             Beside::Contents if heads || !pages => Beside::Contents,
             _ if pages => Beside::Pages,
             _ => Beside::Contents,
@@ -310,6 +337,12 @@ impl Panel {
         first..tops.partition_point(|y| *y < top + tall).min(tops.len() - 1).max(first)
     }
 
+    /// The rows in view of a list of them, each `row` tall.
+    pub fn rows_seen(&self, row: f32, tall: f32, all: usize) -> Range<usize> {
+        let from = ((self.at() / row).max(0.) as usize).min(all);
+        from..(from + (tall / row) as usize + 2).min(all)
+    }
+
     /// The small pages, the one read now lit and kept in view.
     pub fn draw_pages<V: Paneled>(&mut self, tops: &[f32], pages: Vec<Thumb>, now: usize, ground: Hsla, cx: &mut Context<V>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -318,6 +351,7 @@ impl Panel {
             self.keep(tops[now], tops[now + 1] - tops[now]);
         }
         let owner = cx.entity_id();
+        let carried = self.carry.filter(|c| c.moved);
         let rows = pages.into_iter().map(|Thumb { page, size: (w, h), image }| {
             let on = page == now;
             v_flex()
@@ -332,16 +366,90 @@ impl Panel {
                 .rounded(px(8.))
                 .cursor_pointer()
                 .lights_or(format!("panel-page-{owner}-{page}"), on, theme.foreground.opacity(0.06), theme.primary.opacity(0.16))
+                .when(carried.is_some_and(|c| c.from == page), |d| d.opacity(0.45))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        if this.panel_carries() {
+                            this.panel().carry = Some(Carry { from: page, to: page, moved: false, at: e.position });
+                            cx.notify();
+                        }
+                    }),
+                )
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.panel_page_menu(page, e.position, window, cx);
+                    }),
+                )
                 .on_click(cx.listener(move |this, _, window, cx| {
                     swallow_click(window, cx);
-                    this.panel_page(page, window, cx);
+                    // Carried and let go over itself, it was no press.
+                    if !std::mem::take(&mut this.panel().let_go) {
+                        this.panel_page(page, window, cx);
+                    }
                 }))
                 .child(div().w(px(w)).h(px(h)).flex_shrink_0().border_1().border_color(theme.border).bg(ground).children(image.map(|i| img(ImageSource::Render(i)).size_full())))
                 .child(div().h(px(20.)).flex().items_center().text_size(px(10.5)).text_color(mix(theme.muted_foreground, theme.foreground, crate::widgets::chosen(&format!("panel-page-{owner}-{page}"), on))).child((page + 1).to_string()))
                 .into_any_element()
         });
         let rows: Vec<AnyElement> = rows.collect();
-        self.scrolls(div().relative().w_full().h(px(*tops.last().unwrap_or(&0.))).children(rows))
+        let line = carried.map(|c| div().absolute().left(px(4.)).right(px(4.)).top(px((tops[c.to.min(tops.len() - 1)] - 1.).max(0.))).h(px(2.)).rounded(px(1.)).bg(theme.primary));
+        let hears = self.carry.is_some().then(|| self.carry_hears(tops, cx));
+        self.scrolls(div().relative().w_full().h(px(*tops.last().unwrap_or(&0.))).children(rows).children(line).children(hears))
+    }
+
+    /// While a page is held, the pointer is followed wherever it goes.
+    fn carry_hears<V: Paneled>(&self, tops: &[f32], cx: &mut Context<V>) -> AnyElement {
+        let (this, up, tops) = (cx.entity().downgrade(), cx.entity().downgrade(), tops.to_vec());
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = this.update(cx, |this, cx| {
+                            let panel = this.panel();
+                            let room = panel.scroll.bounds();
+                            let off = panel.scroll.offset();
+                            let Some(carry) = panel.carry.as_mut() else { return };
+                            if !carry.moved && (e.position - carry.at).magnitude() < 4. {
+                                return;
+                            }
+                            carry.moved = true;
+                            let y = f32::from(e.position.y - room.top() - off.y) - PAD;
+                            // Before the page whose upper half it is over.
+                            carry.to = tops.windows(2).take_while(|t| (t[0] + t[1]) / 2. < y).count();
+                            // Near an end the list comes along.
+                            let by = if e.position.y < room.top() + px(28.) { 10. } else if e.position.y > room.bottom() - px(28.) { -10. } else { 0. };
+                            if by != 0. {
+                                panel.scroll.set_offset(point(off.x, (off.y + px(by)).clamp(-panel.scroll.max_offset().y, px(0.))));
+                            }
+                            cx.notify();
+                        });
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = up.update(cx, |this, cx| {
+                            if let Some(carry) = this.panel().carry.take() {
+                                this.panel().let_go = carry.moved;
+                                if carry.moved {
+                                    this.panel_carried(&carry, window, cx);
+                                    // The click that may come of it is over with this event.
+                                    cx.defer_in(window, |this, _, _| this.panel().let_go = false);
+                                }
+                                cx.notify();
+                            }
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+        .cursor(Cursor::Grabbing.style())
+        .into_any_element()
     }
 
     // -- the headings ---------------------------------------------------------
@@ -441,7 +549,7 @@ impl Panel {
         self.scrolls(div().relative().w_full().h(px(ROW * shown.len() as f32)).children(rows))
     }
 
-    fn scrolls(&self, list: Div) -> AnyElement {
+    pub fn scrolls(&self, list: Div) -> AnyElement {
         if self.held {
             return div().relative().size_full().overflow_hidden().child(div().absolute().top(px(-self.gone_at)).left_0().right_0().px(px(PAD)).py(px(PAD)).child(list)).into_any_element();
         }
@@ -471,15 +579,30 @@ impl Panel {
                 .child(gpui_component::input::Input::new(filter).appearance(false).bordered(false).px(px(0.)))
         });
         let choices = both.then(|| {
-            let now = if what == Beside::Contents { "contents" } else { "pages" };
+            let now = match what {
+                Beside::Contents => "contents",
+                Beside::Marks => "marks",
+                _ => "pages",
+            };
             let turn: Rc<dyn Fn(&mut V, &'static str, &mut Window, &mut Context<V>)> = Rc::new(|this, to, window, cx| {
                 swallow_click(window, cx);
                 let panel = this.panel();
-                panel.change(if to == "contents" { Beside::Contents } else { Beside::Pages });
+                panel.change(match to {
+                    "contents" => Beside::Contents,
+                    "marks" => Beside::Marks,
+                    _ => Beside::Pages,
+                });
                 this.panel_turned(cx);
                 cx.notify();
             });
-            self.motion.segmented("panel-of", vec![("pages", "icons/gallery-vertical-end.svg", "".into()), ("contents", "icons/list-details.svg", "".into())], now, true, turn, cx)
+            let mut of = vec![("pages", "icons/gallery-vertical-end.svg", "".into())];
+            if !self.heads.is_empty() || !self.marks {
+                of.push(("contents", "icons/list-details.svg", "".into()));
+            }
+            if self.marks {
+                of.push(("marks", "icons/message.svg", "".into()));
+            }
+            self.motion.segmented("panel-of", of, now, true, turn, cx)
         });
         let under = choices.is_some();
         let head = choices.map(|c| div().flex_shrink_0().px(px(PAD)).pt(px(PAD)).child(c));

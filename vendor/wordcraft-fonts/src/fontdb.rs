@@ -1098,6 +1098,28 @@ impl FontDb {
         added
     }
 
+    /// The faces of a file a document carries, under the name its text asks for them by: a file cut down to the letters used has a name of its own. (Studio addition, after upstream's `add_document_fonts`.)
+    pub fn add_named(&self, data: FontData, name: &str) -> usize {
+        let name: String = name.trim().chars().take(128).collect();
+        let mut added = 0;
+        for f in enumerate_faces((*data).as_ref()).into_iter().take(32) {
+            let Some(mut face) = make_face(FontBytes::Owned(data.clone()), f.index, f.family, f.style, f.legacy, f.coords) else { continue };
+            face.local_names = f.local;
+            if !name.is_empty() && !face.named(&name) && !face.local_names.iter().any(|l| l.name.eq_ignore_ascii_case(&name)) {
+                (face.family, face.legacy_family) = (name.clone(), name.clone());
+            }
+            let mut faces = self.faces.write().unwrap_or_else(|e| e.into_inner());
+            if !faces.iter().any(|g| g.family.eq_ignore_ascii_case(&face.family) && g.style.eq_ignore_ascii_case(&face.style)) {
+                faces.push(Arc::new(face));
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
+        added
+    }
+
     /// Catalog the installed fonts unless that has been done: the first caller scans the font
     /// folders, any other waits for that scan to finish.
     #[cfg(not(target_arch = "wasm32"))]

@@ -18,6 +18,8 @@ icons = { path = "../icons" }
 file-browser = { path = "../file-browser" }
 file-core = { path = "../file-core" }
 file-view = { path = "../file-view" }
+# What comes next as a person writes in a file.
+copilot = { path = "../copilot" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

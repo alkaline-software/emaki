@@ -1151,15 +1151,6 @@
   "de": "Schließen",
   "es": "Cerrar"
  },
- "Close (esc)": {
-  "zh-Hans": "关闭 (esc)",
-  "zh-Hant": "關閉 (esc)",
-  "ja": "閉じる (esc)",
-  "ko": "닫기 (esc)",
-  "fr": "Fermer (esc)",
-  "de": "Schließen (esc)",
-  "es": "Cerrar (esc)"
- },
  "Cloud Callout": {
   "zh-Hans": "云形标注",
   "zh-Hant": "雲朵形圖說文字",
@@ -1832,7 +1823,7 @@
   "ja": "図表",
   "ko": "다이어그램",
   "fr": "Schéma",
-  "de": "Diagramm",
+  "de": "Schaubild",
   "es": "Esquema"
  },
  "Diamond": {
@@ -4184,15 +4175,6 @@
   "de": "Weiter",
   "es": "Siguiente"
  },
- "Next (↩)": {
-  "zh-Hans": "下一个 (↩)",
-  "zh-Hant": "下一個 (↩)",
-  "ja": "次へ (↩)",
-  "ko": "다음 (↩)",
-  "fr": "Suivant (↩)",
-  "de": "Weiter (↩)",
-  "es": "Siguiente (↩)"
- },
  "Next (⌘G)": {
   "zh-Hans": "下一个（⌘G）",
   "zh-Hant": "下一個（⌘G）",
@@ -4939,15 +4921,6 @@
   "fr": "Précédente",
   "de": "Zurück",
   "es": "Anterior"
- },
- "Previous (⇧↩)": {
-  "zh-Hans": "上一个 (⇧↩)",
-  "zh-Hant": "上一個 (⇧↩)",
-  "ja": "前へ (⇧↩)",
-  "ko": "이전 (⇧↩)",
-  "fr": "Précédent (⇧↩)",
-  "de": "Zurück (⇧↩)",
-  "es": "Anterior (⇧↩)"
  },
  "Previous (⇧⌘G)": {
   "zh-Hans": "上一个（⇧⌘G）",
@@ -7271,15 +7244,6 @@
   "de": "Ganzes Wort",
   "es": "Palabra completa"
  },
- "Whole Words": {
-  "zh-Hans": "全字匹配",
-  "zh-Hant": "全字拼寫須相符",
-  "ja": "単語単位",
-  "ko": "단어 단위",
-  "fr": "Mots entiers",
-  "de": "Ganze Wörter",
-  "es": "Palabras completas"
- },
  "Wide Margins": {
   "zh-Hans": "宽页边距",
   "zh-Hant": "寬邊界",
@@ -7451,15 +7415,6 @@
   "de": "kleinbuchstaben",
   "es": "minúsculas"
  },
- "no matches": {
-  "zh-Hans": "无匹配",
-  "zh-Hant": "無相符項目",
-  "ja": "一致なし",
-  "ko": "일치 항목 없음",
-  "fr": "aucun résultat",
-  "de": "keine Treffer",
-  "es": "sin coincidencias"
- },
  "{lang} code could not be colored: {e}": {
   "zh-Hans": "无法为 {lang} 代码着色：{e}",
   "zh-Hant": "無法為 {lang} 程式碼著色：{e}",
@@ -7585,15 +7540,6 @@
   "fr": "{n} mots sur {all}",
   "de": "{n} von {all} Wörtern",
   "es": "{n} de {all} palabras"
- },
- "{n} of {total}": {
-  "zh-Hans": "{n}/{total}",
-  "zh-Hant": "{n}/{total}",
-  "ja": "{n}/{total}",
-  "ko": "{n}/{total}",
-  "fr": "{n} sur {total}",
-  "de": "{n} von {total}",
-  "es": "{n} de {total}"
  },
  "{n} place changed.": {
   "zh-Hans": "已替换 {n} 处。",
@@ -11878,5 +11824,1058 @@
   "fr": "Fournie avec Office",
   "de": "In Office enthalten",
   "es": "Incluida con Office"
+ },
+ "Stand-ins for Other Office Fonts": {
+  "zh-Hans": "其他 Office 字体的替代字体",
+  "zh-Hant": "其他 Office 字型的替代字型",
+  "ja": "その他の Office フォントの代替フォント",
+  "ko": "다른 Office 글꼴의 대체 글꼴",
+  "fr": "Substituts des autres polices Office",
+  "de": "Ersatz für weitere Office-Schriften",
+  "es": "Sustitutas de otras fuentes de Office"
+ },
+ "{name} is shown in {face}.": {
+  "zh-Hans": "{name} 以 {face} 显示。",
+  "zh-Hant": "{name} 以 {face} 顯示。",
+  "ja": "{name} は {face} で表示しています。",
+  "ko": "{name}은(는) {face}(으)로 표시됩니다.",
+  "fr": "{name} s’affiche en {face}.",
+  "de": "{name} wird in {face} angezeigt.",
+  "es": "{name} se muestra en {face}."
+ },
+ "Wrap Lines": {
+  "zh-Hans": "自动换行",
+  "zh-Hant": "自動換行",
+  "ja": "行を折り返す",
+  "ko": "자동 줄 바꿈",
+  "fr": "Retour à la ligne",
+  "de": "Zeilen umbrechen",
+  "es": "Ajustar líneas"
+ },
+ "Read with Encoding…": {
+  "zh-Hans": "以编码读取…",
+  "zh-Hant": "以編碼讀取…",
+  "ja": "エンコーディングを指定して読み込む…",
+  "ko": "인코딩을 지정하여 읽기…",
+  "fr": "Lire avec l’encodage…",
+  "de": "Mit Kodierung lesen…",
+  "es": "Leer con la codificación…"
+ },
+ "Save with Encoding…": {
+  "zh-Hans": "以编码保存…",
+  "zh-Hant": "以編碼儲存…",
+  "ja": "エンコーディングを指定して保存…",
+  "ko": "인코딩을 지정하여 저장…",
+  "fr": "Enregistrer avec l’encodage…",
+  "de": "Mit Kodierung sichern…",
+  "es": "Guardar con la codificación…"
+ },
+ "{name} has characters {encoding} cannot write.": {
+  "zh-Hans": "{name} 中有 {encoding} 无法写入的字符。",
+  "zh-Hant": "{name} 中有 {encoding} 無法寫入的字元。",
+  "ja": "{name} には {encoding} で書けない文字があります。",
+  "ko": "{name}에 {encoding}(으)로 쓸 수 없는 문자가 있습니다.",
+  "fr": "{name} contient des caractères que {encoding} ne peut pas écrire.",
+  "de": "{name} enthält Zeichen, die {encoding} nicht schreiben kann.",
+  "es": "{name} tiene caracteres que {encoding} no puede escribir."
+ },
+ "{name} is not written in {encoding}.": {
+  "zh-Hans": "{name} 不是以 {encoding} 写成的。",
+  "zh-Hant": "{name} 不是以 {encoding} 寫成的。",
+  "ja": "{name} は {encoding} で書かれていません。",
+  "ko": "{name}은(는) {encoding}(으)로 작성되지 않았습니다.",
+  "fr": "{name} n’est pas écrit en {encoding}.",
+  "de": "{name} ist nicht in {encoding} geschrieben.",
+  "es": "{name} no está escrito en {encoding}."
+ },
+ "No app on this computer opens {what}": {
+  "zh-Hans": "这台电脑上没有可打开 {what} 的 App",
+  "zh-Hant": "這部電腦上沒有可打開 {what} 的 App",
+  "ja": "このコンピュータには {what} を開くアプリがありません",
+  "ko": "이 컴퓨터에 {what}을(를) 여는 앱이 없습니다",
+  "fr": "Aucune app de cet ordinateur n’ouvre {what}",
+  "de": "Keine App auf diesem Computer öffnet {what}",
+  "es": "Ninguna app de este ordenador abre {what}"
+ },
+ "There is a mistake in this formula.": {
+  "zh-Hans": "这个公式有错误。",
+  "zh-Hant": "這個公式有錯誤。",
+  "ja": "この数式には間違いがあります。",
+  "ko": "이 수식에 오류가 있습니다.",
+  "fr": "Cette formule contient une erreur.",
+  "de": "Diese Formel enthält einen Fehler.",
+  "es": "Hay un error en esta fórmula."
+ },
+ "This cannot be done to several blocks at once.": {
+  "zh-Hans": "不能同时对多个区域这样做。",
+  "zh-Hant": "不能同時對多個範圍這樣做。",
+  "ja": "複数の範囲に対してまとめて行うことはできません。",
+  "ko": "여러 범위에 한꺼번에 할 수 없습니다.",
+  "fr": "Impossible de le faire sur plusieurs plages à la fois.",
+  "de": "Das geht nicht mit mehreren Bereichen auf einmal.",
+  "es": "No se puede hacer en varios rangos a la vez."
+ },
+ "So many rows or columns do not fit in the window to stay in view.": {
+  "zh-Hans": "要固定的行或列太多，窗口里放不下。",
+  "zh-Hant": "要固定的列或欄太多，視窗裡放不下。",
+  "ja": "固定する行または列が多すぎて、ウインドウに収まりません。",
+  "ko": "고정할 행이나 열이 너무 많아 윈도우에 다 들어가지 않습니다.",
+  "fr": "Trop de lignes ou de colonnes à figer pour tenir dans la fenêtre.",
+  "de": "So viele fixierte Zeilen oder Spalten passen nicht in das Fenster.",
+  "es": "Son demasiadas filas o columnas para que quepan fijas en la ventana."
+ },
+ "This cell does not take that value.": {
+  "zh-Hans": "这个单元格不接受这个值。",
+  "zh-Hant": "這個儲存格不接受這個值。",
+  "ja": "このセルにはその値を入力できません。",
+  "ko": "이 셀에는 그 값을 입력할 수 없습니다.",
+  "fr": "Cette cellule n’accepte pas cette valeur.",
+  "de": "Diese Zelle nimmt diesen Wert nicht an.",
+  "es": "Esta celda no admite ese valor."
+ },
+ "There is nothing to paste.": {
+  "zh-Hans": "没有可粘贴的内容。",
+  "zh-Hant": "沒有可貼上的內容。",
+  "ja": "ペーストするものがありません。",
+  "ko": "붙여넣을 내용이 없습니다.",
+  "fr": "Il n’y a rien à coller.",
+  "de": "Es gibt nichts einzusetzen.",
+  "es": "No hay nada que pegar."
+ },
+ "There are no such cells.": {
+  "zh-Hans": "没有这样的单元格。",
+  "zh-Hant": "沒有這樣的儲存格。",
+  "ja": "該当するセルはありません。",
+  "ko": "그런 셀이 없습니다.",
+  "fr": "Aucune cellule de ce genre.",
+  "de": "Solche Zellen gibt es nicht.",
+  "es": "No hay celdas así."
+ },
+ "There is no such cell or name.": {
+  "zh-Hans": "没有这个单元格或名称。",
+  "zh-Hant": "沒有這個儲存格或名稱。",
+  "ja": "そのセルまたは名前はありません。",
+  "ko": "그런 셀이나 이름이 없습니다.",
+  "fr": "Cette cellule ou ce nom n’existe pas.",
+  "de": "Diese Zelle oder diesen Namen gibt es nicht.",
+  "es": "No existe esa celda ni ese nombre."
+ },
+ "The sheet this was copied from is gone.": {
+  "zh-Hans": "复制来源的工作表已经不在了。",
+  "zh-Hant": "拷貝來源的工作表已經不在了。",
+  "ja": "コピー元のシートがなくなっています。",
+  "ko": "복사한 시트가 더 이상 없습니다.",
+  "fr": "La feuille d’où vient la copie n’existe plus.",
+  "de": "Das Blatt, aus dem kopiert wurde, gibt es nicht mehr.",
+  "es": "La hoja de la que se copió ya no existe."
+ },
+ "No pattern was found to fill in by.": {
+  "zh-Hans": "没有找到可以照着填充的规律。",
+  "zh-Hant": "沒有找到可以照著填滿的規律。",
+  "ja": "入力の手がかりになる規則が見つかりませんでした。",
+  "ko": "채울 규칙을 찾지 못했습니다.",
+  "fr": "Aucun modèle trouvé pour remplir.",
+  "de": "Kein Muster zum Ausfüllen gefunden.",
+  "es": "No se encontró un patrón para rellenar."
+ },
+ "A workbook keeps at least one sheet in view.": {
+  "zh-Hans": "工作簿至少要有一个可见的工作表。",
+  "zh-Hant": "活頁簿至少要有一個可見的工作表。",
+  "ja": "ブックには表示されたシートが少なくとも1枚必要です。",
+  "ko": "통합 문서에는 보이는 시트가 하나 이상 있어야 합니다.",
+  "fr": "Un classeur garde au moins une feuille visible.",
+  "de": "Eine Arbeitsmappe behält mindestens ein sichtbares Blatt.",
+  "es": "Un libro conserva al menos una hoja visible."
+ },
+ "Cut cells go in between others as whole rows or columns.": {
+  "zh-Hans": "剪切的单元格只能以整行或整列插入。",
+  "zh-Hant": "剪下的儲存格只能以整列或整欄插入。",
+  "ja": "カットしたセルは行全体または列全体としてのみ挿入できます。",
+  "ko": "잘라낸 셀은 전체 행이나 열로만 삽입할 수 있습니다.",
+  "fr": "Des cellules coupées s’insèrent par lignes ou colonnes entières.",
+  "de": "Ausgeschnittene Zellen werden als ganze Zeilen oder Spalten eingefügt.",
+  "es": "Las celdas cortadas se insertan como filas o columnas enteras."
+ },
+ "The copied cells do not fit there.": {
+  "zh-Hans": "复制的单元格在那里放不下。",
+  "zh-Hant": "拷貝的儲存格在那裡放不下。",
+  "ja": "コピーしたセルはそこに収まりません。",
+  "ko": "복사한 셀이 그곳에 들어가지 않습니다.",
+  "fr": "Les cellules copiées ne tiennent pas à cet endroit.",
+  "de": "Die kopierten Zellen passen dort nicht hin.",
+  "es": "Las celdas copiadas no caben ahí."
+ },
+ "Cut rows or columns cannot go inside themselves.": {
+  "zh-Hans": "剪切的行或列不能插入到它们自己中间。",
+  "zh-Hant": "剪下的列或欄不能插入到它們自己中間。",
+  "ja": "カットした行や列をその中に挿入することはできません。",
+  "ko": "잘라낸 행이나 열을 그 안에 넣을 수 없습니다.",
+  "fr": "Des lignes ou colonnes coupées ne peuvent pas aller en elles-mêmes.",
+  "de": "Ausgeschnittene Zeilen oder Spalten passen nicht in sich selbst.",
+  "es": "Las filas o columnas cortadas no pueden ir dentro de sí mismas."
+ },
+ "This workbook is protected.": {
+  "zh-Hans": "这个工作簿受保护。",
+  "zh-Hant": "這個活頁簿受保護。",
+  "ja": "このブックは保護されています。",
+  "ko": "이 통합 문서는 보호되어 있습니다.",
+  "fr": "Ce classeur est protégé.",
+  "de": "Diese Arbeitsmappe ist geschützt.",
+  "es": "Este libro está protegido."
+ },
+ "This would move part of a table.": {
+  "zh-Hans": "这样会移动表格的一部分。",
+  "zh-Hant": "這樣會移動表格的一部分。",
+  "ja": "表の一部がずれてしまいます。",
+  "ko": "표의 일부가 옮겨지게 됩니다.",
+  "fr": "Cela déplacerait une partie d’un tableau.",
+  "de": "Das würde einen Teil einer Tabelle verschieben.",
+  "es": "Esto movería parte de una tabla."
+ },
+ "Cells at the end of the sheet would be lost.": {
+  "zh-Hans": "工作表末尾的单元格会丢失。",
+  "zh-Hant": "工作表末尾的儲存格會遺失。",
+  "ja": "シートの端にあるセルが失われてしまいます。",
+  "ko": "시트 끝에 있는 셀이 없어지게 됩니다.",
+  "fr": "Des cellules au bout de la feuille seraient perdues.",
+  "de": "Zellen am Ende des Blatts gingen verloren.",
+  "es": "Se perderían celdas del final de la hoja."
+ },
+ "A column is between 0 and 255 characters wide.": {
+  "zh-Hans": "列宽在 0 到 255 个字符之间。",
+  "zh-Hant": "欄寬在 0 到 255 個字元之間。",
+  "ja": "列の幅は0〜255文字です。",
+  "ko": "열 너비는 0에서 255자 사이입니다.",
+  "fr": "Une colonne fait entre 0 et 255 caractères de large.",
+  "de": "Eine Spalte ist zwischen 0 und 255 Zeichen breit.",
+  "es": "Una columna mide entre 0 y 255 caracteres."
+ },
+ "A row is between 0 and 409 points tall.": {
+  "zh-Hans": "行高在 0 到 409 磅之间。",
+  "zh-Hant": "列高在 0 到 409 點之間。",
+  "ja": "行の高さは0〜409ポイントです。",
+  "ko": "행 높이는 0에서 409포인트 사이입니다.",
+  "fr": "Une ligne fait entre 0 et 409 points de haut.",
+  "de": "Eine Zeile ist zwischen 0 und 409 Punkt hoch.",
+  "es": "Una fila mide entre 0 y 409 puntos."
+ },
+ "The size is between 1 and 409.": {
+  "zh-Hans": "字号在 1 到 409 之间。",
+  "zh-Hant": "字級在 1 到 409 之間。",
+  "ja": "サイズは1〜409です。",
+  "ko": "크기는 1에서 409 사이입니다.",
+  "fr": "La taille est comprise entre 1 et 409.",
+  "de": "Die Größe liegt zwischen 1 und 409.",
+  "es": "El tamaño está entre 1 y 409."
+ },
+ "Merged cells of different sizes cannot be sorted.": {
+  "zh-Hans": "大小不同的合并单元格不能排序。",
+  "zh-Hant": "大小不同的合併儲存格不能排序。",
+  "ja": "大きさの異なる結合セルは並べ替えられません。",
+  "ko": "크기가 다른 병합된 셀은 정렬할 수 없습니다.",
+  "fr": "Des cellules fusionnées de tailles différentes ne se trient pas.",
+  "de": "Verbundene Zellen verschiedener Größe lassen sich nicht sortieren.",
+  "es": "No se pueden ordenar celdas combinadas de distinto tamaño."
+ },
+ "A formula over several cells cannot stand in a table.": {
+  "zh-Hans": "跨多个单元格的公式不能放在表格里。",
+  "zh-Hant": "跨多個儲存格的公式不能放在表格裡。",
+  "ja": "複数のセルにわたる数式は表の中に置けません。",
+  "ko": "여러 셀에 걸친 수식은 표 안에 둘 수 없습니다.",
+  "fr": "Une formule sur plusieurs cellules ne peut pas être dans un tableau.",
+  "de": "Eine Formel über mehrere Zellen kann nicht in einer Tabelle stehen.",
+  "es": "Una fórmula de varias celdas no puede estar en una tabla."
+ },
+ "Two tables cannot overlap.": {
+  "zh-Hans": "两个表格不能重叠。",
+  "zh-Hant": "兩個表格不能重疊。",
+  "ja": "2つの表を重ねることはできません。",
+  "ko": "두 표가 겹칠 수 없습니다.",
+  "fr": "Deux tableaux ne peuvent pas se chevaucher.",
+  "de": "Zwei Tabellen können sich nicht überschneiden.",
+  "es": "Dos tablas no pueden solaparse."
+ },
+ "Choose the figures for the chart first.": {
+  "zh-Hans": "请先选择图表的数据。",
+  "zh-Hant": "請先選擇圖表的資料。",
+  "ja": "先にグラフのデータを選んでください。",
+  "ko": "먼저 차트의 데이터를 선택하세요.",
+  "fr": "Choisissez d’abord les données du graphique.",
+  "de": "Wähle zuerst die Daten für das Diagramm.",
+  "es": "Elige primero los datos del gráfico."
+ },
+ "This name is taken.": {
+  "zh-Hans": "这个名称已被使用。",
+  "zh-Hant": "這個名稱已被使用。",
+  "ja": "この名前はすでに使われています。",
+  "ko": "이미 사용 중인 이름입니다.",
+  "fr": "Ce nom est déjà pris.",
+  "de": "Dieser Name ist schon vergeben.",
+  "es": "Ese nombre ya está en uso."
+ },
+ "This name cannot be used.": {
+  "zh-Hans": "这个名称不能使用。",
+  "zh-Hant": "這個名稱不能使用。",
+  "ja": "この名前は使えません。",
+  "ko": "사용할 수 없는 이름입니다.",
+  "fr": "Ce nom ne peut pas être utilisé.",
+  "de": "Dieser Name kann nicht verwendet werden.",
+  "es": "Ese nombre no se puede usar."
+ },
+ "Part of a formula over several cells cannot be changed.": {
+  "zh-Hans": "跨多个单元格的公式不能只改一部分。",
+  "zh-Hant": "跨多個儲存格的公式不能只改一部分。",
+  "ja": "複数のセルにわたる数式の一部だけを変えることはできません。",
+  "ko": "여러 셀에 걸친 수식은 일부만 바꿀 수 없습니다.",
+  "fr": "On ne peut pas changer une partie d’une formule sur plusieurs cellules.",
+  "de": "Ein Teil einer Formel über mehrere Zellen lässt sich nicht ändern.",
+  "es": "No se puede cambiar parte de una fórmula de varias celdas."
+ },
+ "There are no comments in this workbook.": {
+  "zh-Hans": "这个工作簿里没有批注。",
+  "zh-Hant": "這個活頁簿裡沒有註解。",
+  "ja": "このブックにコメントはありません。",
+  "ko": "이 통합 문서에는 메모가 없습니다.",
+  "fr": "Ce classeur n’a pas de commentaires.",
+  "de": "In dieser Arbeitsmappe gibt es keine Kommentare.",
+  "es": "Este libro no tiene comentarios."
+ },
+ "This cell has no formula.": {
+  "zh-Hans": "这个单元格没有公式。",
+  "zh-Hant": "這個儲存格沒有公式。",
+  "ja": "このセルに数式はありません。",
+  "ko": "이 셀에는 수식이 없습니다.",
+  "fr": "Cette cellule n’a pas de formule.",
+  "de": "Diese Zelle hat keine Formel.",
+  "es": "Esta celda no tiene fórmula."
+ },
+ "There is no room for the totals.": {
+  "zh-Hans": "没有放总计的位置。",
+  "zh-Hant": "沒有放總計的位置。",
+  "ja": "合計を置く場所がありません。",
+  "ko": "합계를 넣을 자리가 없습니다.",
+  "fr": "Il n’y a pas de place pour les totaux.",
+  "de": "Für die Summen ist kein Platz.",
+  "es": "No hay sitio para los totales."
+ },
+ "A table keeps the row of its names and some of the cells it had.": {
+  "zh-Hans": "表格要保留标题行和原有的部分单元格。",
+  "zh-Hant": "表格要保留標題列和原有的部分儲存格。",
+  "ja": "表の見出し行と元のセルの一部は残す必要があります。",
+  "ko": "표의 머리글 행과 원래 셀의 일부는 남아 있어야 합니다.",
+  "fr": "Un tableau garde la ligne de ses noms et une partie de ses cellules.",
+  "de": "Eine Tabelle behält ihre Kopfzeile und einen Teil ihrer Zellen.",
+  "es": "Una tabla conserva la fila de sus nombres y parte de sus celdas."
+ },
+ "The PivotTable would cover other cells.": {
+  "zh-Hans": "数据透视表会盖住其他单元格。",
+  "zh-Hant": "樞紐分析表會蓋住其他儲存格。",
+  "ja": "ピボットテーブルがほかのセルに重なります。",
+  "ko": "피벗 테이블이 다른 셀을 덮게 됩니다.",
+  "fr": "Le tableau croisé couvrirait d’autres cellules.",
+  "de": "Die Pivot-Tabelle würde andere Zellen verdecken.",
+  "es": "La tabla dinámica taparía otras celdas."
+ },
+ "The PivotTable does not fit on the sheet.": {
+  "zh-Hans": "数据透视表在工作表上放不下。",
+  "zh-Hant": "樞紐分析表在工作表上放不下。",
+  "ja": "ピボットテーブルがシートに収まりません。",
+  "ko": "피벗 테이블이 시트에 들어가지 않습니다.",
+  "fr": "Le tableau croisé ne tient pas sur la feuille.",
+  "de": "Die Pivot-Tabelle passt nicht auf das Blatt.",
+  "es": "La tabla dinámica no cabe en la hoja."
+ },
+ "A PivotTable needs a name over each column of its data.": {
+  "zh-Hans": "数据透视表的每列数据上方都要有名称。",
+  "zh-Hant": "樞紐分析表的每欄資料上方都要有名稱。",
+  "ja": "ピボットテーブルには各列の見出しが必要です。",
+  "ko": "피벗 테이블에는 데이터의 각 열에 이름이 있어야 합니다.",
+  "fr": "Un tableau croisé demande un nom au-dessus de chaque colonne.",
+  "de": "Eine Pivot-Tabelle braucht über jeder Datenspalte einen Namen.",
+  "es": "Una tabla dinámica necesita un nombre sobre cada columna de datos."
+ },
+ "The name of a sheet has at most 31 characters.": {
+  "zh-Hans": "工作表名称最多 31 个字符。",
+  "zh-Hant": "工作表名稱最多 31 個字元。",
+  "ja": "シート名は31文字までです。",
+  "ko": "시트 이름은 최대 31자입니다.",
+  "fr": "Le nom d’une feuille a au plus 31 caractères.",
+  "de": "Der Name eines Blatts hat höchstens 31 Zeichen.",
+  "es": "El nombre de una hoja tiene como máximo 31 caracteres."
+ },
+ "The name of a sheet cannot begin or end with an apostrophe.": {
+  "zh-Hans": "工作表名称不能以单引号开头或结尾。",
+  "zh-Hant": "工作表名稱不能以單引號開頭或結尾。",
+  "ja": "シート名の先頭と末尾にアポストロフィは使えません。",
+  "ko": "시트 이름은 작은따옴표로 시작하거나 끝날 수 없습니다.",
+  "fr": "Le nom d’une feuille ne peut ni commencer ni finir par une apostrophe.",
+  "de": "Der Name eines Blatts darf nicht mit einem Apostroph beginnen oder enden.",
+  "es": "El nombre de una hoja no puede empezar ni acabar con apóstrofo."
+ },
+ "This file is written in UTF-8 now: {was} does not have all of its letters.": {
+  "zh-Hans": "这个文件现在以 UTF-8 存储：{was} 没有其中的全部字符。",
+  "zh-Hant": "這個檔案現在以 UTF-8 儲存：{was} 沒有其中的全部字元。",
+  "ja": "このファイルは UTF-8 で保存されました。{was} にない文字が含まれています。",
+  "ko": "이 파일은 이제 UTF-8로 저장됩니다. {was}에는 없는 글자가 있습니다.",
+  "fr": "Ce fichier est maintenant écrit en UTF-8 : {was} n’a pas toutes ses lettres.",
+  "de": "Diese Datei wird jetzt in UTF-8 geschrieben: {was} hat nicht alle ihre Zeichen.",
+  "es": "Este archivo se escribe ahora en UTF-8: {was} no tiene todas sus letras."
+ },
+ "The formulas of this file are shown as what they came to, and do not follow a change.": {
+  "zh-Hans": "这个文件的公式以计算结果显示，修改后不会重新计算。",
+  "zh-Hant": "這個檔案的公式以計算結果顯示，修改後不會重新計算。",
+  "ja": "このファイルの数式は計算結果として表示され、変更しても再計算されません。",
+  "ko": "이 파일의 수식은 계산 결과로 표시되며 내용을 바꿔도 다시 계산되지 않습니다.",
+  "fr": "Les formules de ce fichier sont montrées par leur résultat et ne suivent pas les changements.",
+  "de": "Die Formeln dieser Datei werden als Ergebnis gezeigt und folgen keiner Änderung.",
+  "es": "Las fórmulas de este archivo se muestran como su resultado y no siguen los cambios."
+ },
+ "Rows cut with others hidden between them cannot be put over themselves.": {
+  "zh-Hans": "剪切的行中间有隐藏的行，不能粘贴到它们自己上面。",
+  "zh-Hant": "剪下的列中間有隱藏的列，不能貼到它們自己上面。",
+  "ja": "間に隠れた行があるカットは、元の行の上にはペーストできません。",
+  "ko": "사이에 숨은 행이 있는 상태로 잘라낸 행은 원래 자리 위에 붙일 수 없습니다.",
+  "fr": "Des lignes coupées avec d’autres masquées entre elles ne se collent pas sur elles-mêmes.",
+  "de": "Zeilen, die mit ausgeblendeten dazwischen ausgeschnitten wurden, lassen sich nicht über sich selbst einsetzen.",
+  "es": "Las filas cortadas con otras ocultas entre ellas no se pueden pegar sobre sí mismas."
+ },
+ "Cells cannot be carried over rows a filter keeps out.": {
+  "zh-Hans": "不能把单元格拖过被筛选隐藏的行。",
+  "zh-Hant": "不能把儲存格拖過被篩選隱藏的列。",
+  "ja": "フィルタで隠れた行をまたいでセルを移動することはできません。",
+  "ko": "필터로 숨겨진 행 위로 셀을 옮길 수 없습니다.",
+  "fr": "Des cellules ne se déplacent pas par-dessus des lignes filtrées.",
+  "de": "Zellen lassen sich nicht über ausgefilterte Zeilen ziehen.",
+  "es": "No se pueden arrastrar celdas sobre filas ocultas por un filtro."
+ },
+ "The name of a sheet cannot have a slash or any of : ? * [ ] in it.": {
+  "zh-Hans": "工作表名称不能包含斜杠或 : ? * [ ]。",
+  "zh-Hant": "工作表名稱不能包含斜線或 : ? * [ ]。",
+  "ja": "シート名にスラッシュと : ? * [ ] は使えません。",
+  "ko": "시트 이름에는 슬래시와 : ? * [ ] 를 쓸 수 없습니다.",
+  "fr": "Le nom d’une feuille ne peut contenir ni barre oblique ni : ? * [ ].",
+  "de": "Der Name eines Blatts darf keinen Schrägstrich und kein : ? * [ ] enthalten.",
+  "es": "El nombre de una hoja no puede tener barras ni : ? * [ ]."
+ },
+ "A picture is kept beside the file. Save the file first.": {
+  "zh-Hans": "图片保存在文件旁边。请先保存文件。",
+  "zh-Hant": "圖片儲存在檔案旁邊。請先儲存檔案。",
+  "ja": "画像はファイルの隣に保存されます。先にファイルを保存してください。",
+  "ko": "그림은 파일 옆에 저장됩니다. 먼저 파일을 저장하세요.",
+  "fr": "L’image est gardée à côté du fichier. Enregistrez d’abord le fichier.",
+  "de": "Das Bild wird neben der Datei abgelegt. Sichern Sie zuerst die Datei.",
+  "es": "La imagen se guarda junto al archivo. Guarde primero el archivo."
+ },
+ "Go to Line": {
+  "zh-Hans": "转到行",
+  "zh-Hant": "前往行",
+  "ja": "行へ移動",
+  "ko": "줄로 이동",
+  "fr": "Aller à la ligne",
+  "de": "Zu Zeile gehen",
+  "es": "Ir a la línea"
+ },
+ "The picture could not be written: {e}": {
+  "zh-Hans": "无法写入图片：{e}",
+  "zh-Hant": "無法寫入圖片：{e}",
+  "ja": "画像を書き込めませんでした: {e}",
+  "ko": "그림을 쓸 수 없습니다: {e}",
+  "fr": "L’image n’a pas pu être écrite : {e}",
+  "de": "Das Bild konnte nicht geschrieben werden: {e}",
+  "es": "No se pudo escribir la imagen: {e}"
+ },
+ "Continue Numbering": {
+  "zh-Hans": "继续编号",
+  "zh-Hant": "繼續編號",
+  "ja": "番号を続ける",
+  "ko": "번호 이어서 매기기",
+  "fr": "Continuer la numérotation",
+  "de": "Nummerierung fortsetzen",
+  "es": "Continuar la numeración"
+ },
+ "Add Note": {
+  "zh-Hans": "添加注释",
+  "zh-Hant": "加入註解",
+  "ja": "メモを追加",
+  "ko": "메모 추가",
+  "fr": "Ajouter une note",
+  "de": "Notiz hinzufügen",
+  "es": "Añadir nota"
+ },
+ "Edit Note": {
+  "zh-Hans": "编辑注释",
+  "zh-Hant": "編輯註解",
+  "ja": "メモを編集",
+  "ko": "메모 편집",
+  "fr": "Modifier la note",
+  "de": "Notiz bearbeiten",
+  "es": "Editar nota"
+ },
+ "Show Note": {
+  "zh-Hans": "显示注释",
+  "zh-Hant": "顯示註解",
+  "ja": "メモを表示",
+  "ko": "메모 보기",
+  "fr": "Afficher la note",
+  "de": "Notiz anzeigen",
+  "es": "Mostrar nota"
+ },
+ "Delete Page": {
+  "zh-Hans": "删除页面",
+  "zh-Hant": "刪除頁面",
+  "ja": "ページを削除",
+  "ko": "페이지 삭제",
+  "fr": "Supprimer la page",
+  "de": "Seite löschen",
+  "es": "Eliminar página"
+ },
+ "Draw": {
+  "zh-Hans": "绘图",
+  "zh-Hant": "繪圖",
+  "ja": "描画",
+  "ko": "그리기",
+  "fr": "Dessiner",
+  "de": "Zeichnen",
+  "es": "Dibujar"
+ },
+ "Drawing": {
+  "zh-Hans": "手绘",
+  "zh-Hant": "手繪",
+  "ja": "手描き",
+  "ko": "손그림",
+  "fr": "Dessin",
+  "de": "Zeichnung",
+  "es": "Dibujo"
+ },
+ "Highlight Color": {
+  "zh-Hans": "突出显示颜色",
+  "zh-Hant": "醒目提示顏色",
+  "ja": "蛍光ペンの色",
+  "ko": "강조 색상",
+  "fr": "Couleur du surligneur",
+  "de": "Markierungsfarbe",
+  "es": "Color del resaltador"
+ },
+ "Insert Blank Page": {
+  "zh-Hans": "插入空白页",
+  "zh-Hant": "插入空白頁",
+  "ja": "空白ページを挿入",
+  "ko": "빈 페이지 삽입",
+  "fr": "Insérer une page blanche",
+  "de": "Leere Seite einfügen",
+  "es": "Insertar página en blanco"
+ },
+ "Insert Pages from a PDF…": {
+  "zh-Hans": "插入 PDF 中的页面…",
+  "zh-Hant": "插入 PDF 中的頁面…",
+  "ja": "PDF からページを挿入…",
+  "ko": "PDF에서 페이지 삽입…",
+  "fr": "Insérer les pages d’un PDF…",
+  "de": "Seiten aus einer PDF einfügen …",
+  "es": "Insertar páginas de un PDF…"
+ },
+ "Line Width": {
+  "zh-Hans": "线条粗细",
+  "zh-Hant": "線條粗細",
+  "ja": "線の太さ",
+  "ko": "선 두께",
+  "fr": "Épaisseur du trait",
+  "de": "Linienstärke",
+  "es": "Grosor de línea"
+ },
+ "Mark Up": {
+  "zh-Hans": "标记",
+  "zh-Hant": "標示",
+  "ja": "マークアップ",
+  "ko": "마크업",
+  "fr": "Annoter",
+  "de": "Markieren",
+  "es": "Marcar"
+ },
+ "Stamp": {
+  "zh-Hans": "图章",
+  "zh-Hant": "圖章",
+  "ja": "スタンプ",
+  "ko": "스탬프",
+  "fr": "Tampon",
+  "de": "Stempel",
+  "es": "Sello"
+ },
+ "Straight Line": {
+  "zh-Hans": "直线",
+  "zh-Hant": "直線",
+  "ja": "直線",
+  "ko": "직선",
+  "fr": "Ligne droite",
+  "de": "Gerade Linie",
+  "es": "Línea recta"
+ },
+ "Underline": {
+  "zh-Hans": "下划线",
+  "zh-Hant": "底線",
+  "ja": "下線",
+  "ko": "밑줄",
+  "fr": "Souligner",
+  "de": "Unterstreichen",
+  "es": "Subrayar"
+ },
+ "Yellow": {
+  "zh-Hans": "黄色",
+  "zh-Hant": "黃色",
+  "ja": "イエロー",
+  "ko": "노란색",
+  "fr": "Jaune",
+  "de": "Gelb",
+  "es": "Amarillo"
+ },
+ "Green": {
+  "zh-Hans": "绿色",
+  "zh-Hant": "綠色",
+  "ja": "グリーン",
+  "ko": "초록색",
+  "fr": "Vert",
+  "de": "Grün",
+  "es": "Verde"
+ },
+ "Blue": {
+  "zh-Hans": "蓝色",
+  "zh-Hant": "藍色",
+  "ja": "ブルー",
+  "ko": "파란색",
+  "fr": "Bleu",
+  "de": "Blau",
+  "es": "Azul"
+ },
+ "Pink": {
+  "zh-Hans": "粉色",
+  "zh-Hant": "粉紅色",
+  "ja": "ピンク",
+  "ko": "분홍색",
+  "fr": "Rose",
+  "de": "Rosa",
+  "es": "Rosa"
+ },
+ "Purple": {
+  "zh-Hans": "紫色",
+  "zh-Hant": "紫色",
+  "ja": "パープル",
+  "ko": "보라색",
+  "fr": "Violet",
+  "de": "Lila",
+  "es": "Morado"
+ },
+ "That could not be done to this PDF.": {
+  "zh-Hans": "无法对此 PDF 进行该操作。",
+  "zh-Hant": "無法對此 PDF 進行該操作。",
+  "ja": "この PDF ではその操作を行えませんでした。",
+  "ko": "이 PDF에는 그 작업을 할 수 없습니다.",
+  "fr": "Cela n’a pas pu être fait sur ce PDF.",
+  "de": "Das war bei dieser PDF nicht möglich.",
+  "es": "No se ha podido hacer eso en este PDF."
+ },
+ "The lock on this PDF lets nobody change it.": {
+  "zh-Hans": "此 PDF 的加密方式不允许修改。",
+  "zh-Hant": "此 PDF 的加密方式不允許修改。",
+  "ja": "この PDF の暗号化により変更できません。",
+  "ko": "이 PDF의 잠금 방식 때문에 변경할 수 없습니다.",
+  "fr": "Le verrouillage de ce PDF empêche toute modification.",
+  "de": "Die Sperre dieser PDF lässt keine Änderungen zu.",
+  "es": "El bloqueo de este PDF no permite cambiarlo."
+ },
+ "The owner of this PDF lets nobody change it.": {
+  "zh-Hans": "此 PDF 的所有者不允许修改。",
+  "zh-Hant": "此 PDF 的擁有者不允許修改。",
+  "ja": "この PDF の所有者は変更を許可していません。",
+  "ko": "이 PDF의 소유자가 변경을 허용하지 않습니다.",
+  "fr": "Le propriétaire de ce PDF n’autorise aucune modification.",
+  "de": "Der Eigentümer dieser PDF erlaubt keine Änderungen.",
+  "es": "El propietario de este PDF no permite cambiarlo."
+ },
+ "This PDF cannot be written.": {
+  "zh-Hans": "无法写入此 PDF。",
+  "zh-Hant": "無法寫入此 PDF。",
+  "ja": "この PDF は書き込めません。",
+  "ko": "이 PDF에 쓸 수 없습니다.",
+  "fr": "Impossible d’écrire ce PDF.",
+  "de": "Diese PDF kann nicht geschrieben werden.",
+  "es": "No se puede escribir en este PDF."
+ },
+ "This PDF is damaged and cannot be written.": {
+  "zh-Hans": "此 PDF 已损坏，无法写入。",
+  "zh-Hant": "此 PDF 已損毀，無法寫入。",
+  "ja": "この PDF は壊れているため書き込めません。",
+  "ko": "이 PDF는 손상되어 쓸 수 없습니다.",
+  "fr": "Ce PDF est endommagé et ne peut pas être écrit.",
+  "de": "Diese PDF ist beschädigt und kann nicht geschrieben werden.",
+  "es": "Este PDF está dañado y no se puede escribir en él."
+ },
+ "{name} is locked with a password.": {
+  "zh-Hans": "{name} 已用密码加锁。",
+  "zh-Hant": "{name} 已用密碼鎖定。",
+  "ja": "{name} はパスワードでロックされています。",
+  "ko": "{name}은(는) 암호로 잠겨 있습니다.",
+  "fr": "{name} est verrouillé par un mot de passe.",
+  "de": "{name} ist mit einem Passwort gesperrt.",
+  "es": "{name} está bloqueado con una contraseña."
+ },
+ "Shapes": {
+  "zh-Hans": "形状",
+  "zh-Hant": "圖案",
+  "ja": "図形",
+  "ko": "도형",
+  "fr": "Formes",
+  "de": "Formen",
+  "es": "Formas"
+ },
+ "As in the file": {
+  "zh-Hans": "与文件一致",
+  "zh-Hant": "與檔案一致",
+  "ja": "ファイルのまま",
+  "ko": "파일과 동일",
+  "fr": "Comme dans le fichier",
+  "de": "Wie in der Datei",
+  "es": "Como en el archivo"
+ },
+ "Export": {
+  "zh-Hans": "导出",
+  "zh-Hant": "輸出",
+  "ja": "書き出し",
+  "ko": "내보내기",
+  "fr": "Exporter",
+  "de": "Exportieren",
+  "es": "Exportar"
+ },
+ "Exported {name}": {
+  "zh-Hans": "已导出 {name}",
+  "zh-Hant": "已輸出 {name}",
+  "ja": "{name} を書き出しました",
+  "ko": "{name}을(를) 내보냈습니다",
+  "fr": "{name} a été exporté",
+  "de": "{name} wurde exportiert",
+  "es": "Se exportó {name}"
+ },
+ "Export…": {
+  "zh-Hans": "导出…",
+  "zh-Hant": "輸出…",
+  "ja": "書き出す…",
+  "ko": "내보내기…",
+  "fr": "Exporter…",
+  "de": "Exportieren …",
+  "es": "Exportar…"
+ },
+ "File": {
+  "zh-Hans": "文件",
+  "zh-Hant": "檔案",
+  "ja": "ファイル",
+  "ko": "파일",
+  "fr": "Fichier",
+  "de": "Ablage",
+  "es": "Archivo"
+ },
+ "Hidden Slides": {
+  "zh-Hans": "隐藏的幻灯片",
+  "zh-Hant": "隱藏的投影片",
+  "ja": "非表示のスライド",
+  "ko": "숨겨진 슬라이드",
+  "fr": "Diapositives masquées",
+  "de": "Ausgeblendete Folien",
+  "es": "Diapositivas ocultas"
+ },
+ "Include": {
+  "zh-Hans": "包含",
+  "zh-Hant": "包含",
+  "ja": "含める内容",
+  "ko": "포함",
+  "fr": "Inclure",
+  "de": "Einschließen",
+  "es": "Incluir"
+ },
+ "Large": {
+  "zh-Hans": "大",
+  "zh-Hant": "大",
+  "ja": "大",
+  "ko": "크게",
+  "fr": "Grandes",
+  "de": "Groß",
+  "es": "Grandes"
+ },
+ "Legal": {
+  "zh-Hans": "Legal",
+  "zh-Hant": "Legal",
+  "ja": "リーガル",
+  "ko": "리갈",
+  "fr": "Legal",
+  "de": "Legal",
+  "es": "Legal"
+ },
+ "Letter": {
+  "zh-Hans": "Letter",
+  "zh-Hant": "Letter",
+  "ja": "レター",
+  "ko": "레터",
+  "fr": "Letter",
+  "de": "Letter",
+  "es": "Carta"
+ },
+ "Linked Files": {
+  "zh-Hans": "链接的文件",
+  "zh-Hant": "連結的檔案",
+  "ja": "リンク先のファイル",
+  "ko": "연결된 파일",
+  "fr": "Fichiers liés",
+  "de": "Verknüpfte Dateien",
+  "es": "Archivos enlazados"
+ },
+ "One Page": {
+  "zh-Hans": "一页",
+  "zh-Hant": "一頁",
+  "ja": "1 ページ",
+  "ko": "한 페이지",
+  "fr": "Une page",
+  "de": "Eine Seite",
+  "es": "Una página"
+ },
+ "Page Numbers": {
+  "zh-Hans": "页码",
+  "zh-Hant": "頁碼",
+  "ja": "ページ番号",
+  "ko": "페이지 번호",
+  "fr": "Numéros de page",
+  "de": "Seitenzahlen",
+  "es": "Números de página"
+ },
+ "Page Size": {
+  "zh-Hans": "纸张大小",
+  "zh-Hant": "紙張大小",
+  "ja": "用紙サイズ",
+  "ko": "용지 크기",
+  "fr": "Format du papier",
+  "de": "Papierformat",
+  "es": "Tamaño del papel"
+ },
+ "Page {page} of {pages}": {
+  "zh-Hans": "第 {page} 页，共 {pages} 页",
+  "zh-Hant": "第 {page} 頁，共 {pages} 頁",
+  "ja": "{page} / {pages} ページ",
+  "ko": "{page} / {pages}페이지",
+  "fr": "Page {page} sur {pages}",
+  "de": "Seite {page} von {pages}",
+  "es": "Página {page} de {pages}"
+ },
+ "Preparing to print…": {
+  "zh-Hans": "正在准备打印…",
+  "zh-Hant": "正在準備列印…",
+  "ja": "プリントを準備中…",
+  "ko": "인쇄 준비 중…",
+  "fr": "Préparation de l’impression…",
+  "de": "Druck wird vorbereitet …",
+  "es": "Preparando la impresión…"
+ },
+ "Print…": {
+  "zh-Hans": "打印…",
+  "zh-Hant": "列印…",
+  "ja": "プリント…",
+  "ko": "인쇄…",
+  "fr": "Imprimer…",
+  "de": "Drucken …",
+  "es": "Imprimir…"
+ },
+ "Resolution": {
+  "zh-Hans": "分辨率",
+  "zh-Hant": "解析度",
+  "ja": "解像度",
+  "ko": "해상도",
+  "fr": "Résolution",
+  "de": "Auflösung",
+  "es": "Resolución"
+ },
+ "Scale": {
+  "zh-Hans": "缩放",
+  "zh-Hant": "縮放比例",
+  "ja": "拡大縮小",
+  "ko": "배율",
+  "fr": "Échelle",
+  "de": "Skalierung",
+  "es": "Escala"
+ },
+ "Script": {
+  "zh-Hans": "脚本",
+  "zh-Hant": "指令碼",
+  "ja": "スクリプト",
+  "ko": "스크립트",
+  "fr": "Script",
+  "de": "Skript",
+  "es": "Script"
+ },
+ "Selection": {
+  "zh-Hans": "所选区域",
+  "zh-Hant": "所選範圍",
+  "ja": "選択範囲",
+  "ko": "선택 영역",
+  "fr": "Sélection",
+  "de": "Auswahl",
+  "es": "Selección"
+ },
+ "Sheets": {
+  "zh-Hans": "工作表",
+  "zh-Hant": "工作表",
+  "ja": "シート",
+  "ko": "시트",
+  "fr": "Feuilles",
+  "de": "Blätter",
+  "es": "Hojas"
+ },
+ "Slides": {
+  "zh-Hans": "幻灯片",
+  "zh-Hant": "投影片",
+  "ja": "スライド",
+  "ko": "슬라이드",
+  "fr": "Diapositives",
+  "de": "Folien",
+  "es": "Diapositivas"
+ },
+ "Slides and notes": {
+  "zh-Hans": "幻灯片和备注",
+  "zh-Hant": "投影片與備忘稿",
+  "ja": "スライドとノート",
+  "ko": "슬라이드 및 노트",
+  "fr": "Diapositives et notes",
+  "de": "Folien und Notizen",
+  "es": "Diapositivas y notas"
+ },
+ "Small": {
+  "zh-Hans": "小",
+  "zh-Hant": "小",
+  "ja": "小",
+  "ko": "작게",
+  "fr": "Petites",
+  "de": "Klein",
+  "es": "Pequeños"
+ },
+ "Tabloid": {
+  "zh-Hans": "Tabloid",
+  "zh-Hant": "Tabloid",
+  "ja": "タブロイド",
+  "ko": "타블로이드",
+  "fr": "Tabloïd",
+  "de": "Tabloid",
+  "es": "Tabloide"
+ },
+ "The file was not made: {why}": {
+  "zh-Hans": "文件未能生成：{why}",
+  "zh-Hant": "檔案未能產生：{why}",
+  "ja": "ファイルを作成できませんでした: {why}",
+  "ko": "파일을 만들지 못했습니다: {why}",
+  "fr": "Le fichier n’a pas été créé : {why}",
+  "de": "Die Datei wurde nicht erstellt: {why}",
+  "es": "No se creó el archivo: {why}"
+ },
+ "There are no words in it: its pages are pictures.": {
+  "zh-Hans": "其中没有文字：页面都是图片。",
+  "zh-Hant": "其中沒有文字：頁面都是圖片。",
+  "ja": "文字がありません。ページは画像です。",
+  "ko": "텍스트가 없습니다. 페이지가 모두 이미지입니다.",
+  "fr": "Il ne contient pas de texte : ses pages sont des images.",
+  "de": "Es enthält keinen Text: Die Seiten sind Bilder.",
+  "es": "No contiene texto: sus páginas son imágenes."
+ },
+ "There is nothing in it to export.": {
+  "zh-Hans": "其中没有可导出的内容。",
+  "zh-Hant": "其中沒有可輸出的內容。",
+  "ja": "書き出す内容がありません。",
+  "ko": "내보낼 내용이 없습니다.",
+  "fr": "Il n’y a rien à exporter.",
+  "de": "Es gibt nichts zu exportieren.",
+  "es": "No hay nada que exportar."
+ },
+ "This Sheet": {
+  "zh-Hans": "此工作表",
+  "zh-Hant": "此工作表",
+  "ja": "このシート",
+  "ko": "현재 시트",
+  "fr": "Cette feuille",
+  "de": "Dieses Blatt",
+  "es": "Esta hoja"
+ },
+ "This file could not be printed.": {
+  "zh-Hans": "无法打印此文件。",
+  "zh-Hant": "無法列印此檔案。",
+  "ja": "このファイルをプリントできませんでした。",
+  "ko": "이 파일을 인쇄할 수 없습니다.",
+  "fr": "Impossible d’imprimer ce fichier.",
+  "de": "Diese Datei konnte nicht gedruckt werden.",
+  "es": "No se pudo imprimir este archivo."
+ },
+ "Web Page": {
+  "zh-Hans": "网页",
+  "zh-Hant": "網頁",
+  "ja": "Web ページ",
+  "ko": "웹 페이지",
+  "fr": "Page web",
+  "de": "Webseite",
+  "es": "Página web"
+ },
+ "nothing can be written in this folder": {
+  "zh-Hans": "无法写入此文件夹",
+  "zh-Hant": "無法寫入此檔案夾",
+  "ja": "このフォルダには書き込めません",
+  "ko": "이 폴더에는 쓸 수 없습니다",
+  "fr": "impossible d’écrire dans ce dossier",
+  "de": "in diesen Ordner kann nicht geschrieben werden",
+  "es": "no se puede escribir en esta carpeta"
+ },
+ "the disk is full": {
+  "zh-Hans": "磁盘已满",
+  "zh-Hant": "磁碟已滿",
+  "ja": "ディスクの空き容量がありません",
+  "ko": "디스크가 가득 찼습니다",
+  "fr": "le disque est plein",
+  "de": "das Volume ist voll",
+  "es": "el disco está lleno"
+ },
+ "{n} on a page": {
+  "zh-Hans": "每页 {n} 张",
+  "zh-Hant": "每頁 {n} 張",
+  "ja": "1 ページに {n} 枚",
+  "ko": "페이지당 {n}장",
+  "fr": "{n} par page",
+  "de": "{n} pro Seite",
+  "es": "{n} por página"
+ },
+ "Changes": {
+  "zh-Hans": "修订",
+  "zh-Hant": "修訂",
+  "ja": "変更履歴",
+  "ko": "변경 내용",
+  "fr": "Modifications",
+  "de": "Änderungen",
+  "es": "Cambios"
+ },
+ "line {n}: {why}": {
+  "zh-Hans": "第 {n} 行：{why}",
+  "zh-Hant": "第 {n} 行：{why}",
+  "ja": "{n} 行目: {why}",
+  "ko": "{n}행: {why}",
+  "fr": "ligne {n} : {why}",
+  "de": "Zeile {n}: {why}",
+  "es": "línea {n}: {why}"
+ },
+ "Image": {
+  "zh-Hans": "图片",
+  "zh-Hant": "圖片",
+  "ja": "画像",
+  "ko": "이미지",
+  "fr": "Image",
+  "de": "Bild",
+  "es": "Imagen"
+ },
+ "Exporting…": {
+  "zh-Hans": "正在导出…",
+  "zh-Hant": "正在輸出…",
+  "ja": "書き出し中…",
+  "ko": "내보내는 중…",
+  "fr": "Exportation…",
+  "de": "Wird exportiert …",
+  "es": "Exportando…"
  }
 }

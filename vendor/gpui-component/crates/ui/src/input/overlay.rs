@@ -295,9 +295,10 @@ impl<M: OverlayMode> InputOverlayHost<M> {
         let (search_open, replace_mode, search_session) = {
             let state = state.read(cx);
             let search = state.search_session();
-            (search.open, search.replace_mode, search.clone())
+            // Studio: none where the application draws its own.
+            (search.open && !search.apart, search.replace_mode, search.clone())
         };
-        let search_closing = search_session.closing();
+        let search_closing = search_session.closing() && !search_session.apart;
 
         self.search
             .update(cx, |panel, _| panel.sync_session(&search_session));
@@ -358,7 +359,7 @@ pub(super) fn render_overlays<M: OverlayMode>(
     M::install_action_handler(state, cx);
     let has_overlay = {
         let state = state.read(cx);
-        (state.search_session().open || state.search_session().closing())
+        (!state.search_session().apart && (state.search_session().open || state.search_session().closing()))
             || M::lsp_snapshot(state, cx).is_some_and(|lsp| lsp.has_overlay())
     };
     if !has_overlay {

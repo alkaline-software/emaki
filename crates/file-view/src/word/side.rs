@@ -119,7 +119,7 @@ impl Paneled for WordPane {
 
     fn panel_page(&mut self, page: usize, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-        self.go_to(Some((page, 0.)), |this, cx| this.run("edit.goto", json!({"page": page + 1}), cx), cx);
+        self.turn_to(page, cx);
     }
 
     fn panel_turned(&mut self, cx: &mut Context<Self>) {
@@ -152,6 +152,12 @@ impl WordPane {
             places::kept().put_beside(&self.path, self.side.panel.what());
             cx.background_executor().spawn(async { places::write() }).detach();
         }
+    }
+
+    /// The caret to a page's first line, and its top to the view's.
+    pub(super) fn turn_to(&mut self, page: usize, cx: &mut Context<Self>) {
+        let page = page.min(self.session.layout().pages.len().saturating_sub(1));
+        self.go_to(Some((page, 0.)), |this, cx| this.run("edit.goto", json!({"page": page + 1}), cx), cx);
     }
 
     /// The caret moved by `run`, and the pages brought to a place: gliding

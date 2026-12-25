@@ -75,6 +75,7 @@ impl Pane {
             // Longer than the rendered editor takes, it reads as it reads
             // and is written as it is written.
             FileBody::Markdown(_) if self.raw || self.doc_writable() => ToolSet::Prose,
+            FileBody::Notebook(_) if self.doc_editable() => ToolSet::Prose,
             FileBody::Markdown(_) => ToolSet::None,
             FileBody::Code(..) => ToolSet::Code,
             _ if self.raw => ToolSet::Code,
@@ -93,7 +94,7 @@ impl Pane {
     }
 
     /// The canvas, when the file is written in as it reads.
-    fn canvas(&self) -> Option<Entity<crate::live::Editor>> {
+    pub(super) fn canvas(&self) -> Option<Entity<crate::live::Editor>> {
         self.doc_canvas.as_ref().filter(|_| self.doc_editable()).map(|c| c.editor.clone())
     }
 
@@ -152,30 +153,80 @@ impl Pane {
         state.update(cx, |s, cx| s.focus(window, cx));
         match make {
             Make::Undo | Make::Redo => {
-                state.update(cx, |s, cx| if make == Make::Redo { s.redo_step(window, cx) } else { s.undo_step(window, cx) });
+                self.raw_history(make == Make::Redo, window, cx);
             }
             _ => {
-                let (text, sel) = {
-                    let s = state.read(cx);
-                    (s.value().to_string(), s.selected_range())
-                };
-                let scratch = self.scratch(&text, crate::sublime::plain_range(&text, &sel), cx);
-                scratch.update(cx, |e, cx| e.make(make, cx));
-                let (now, sel) = {
-                    let e = scratch.read(cx);
-                    let now = file_core::coding::keep_ends(&text, &e.text());
-                    let sel = crate::sublime::own_range(&now, &e.selection_bytes());
-                    (now, sel)
-                };
-                state.update(cx, |s, cx| {
-                    if let Some((span, with)) = difference(&text, &now) {
-                        s.replace_bytes(span, &with, sel.end, window, cx);
-                    }
-                    s.set_selected_range(sel, cx);
-                });
+                self.by_scratch(&state, |e, cx| {
+                    e.make(make, cx);
+                    true
+                }, window, cx);
             }
         }
         cx.notify();
+    }
+
+    /// `act` done by the rendered editor to the text as it is written, one step
+    /// of undo. False where it did nothing.
+    fn by_scratch(&mut self, state: &Entity<gpui_component::input::EditorState>, act: impl FnOnce(&mut crate::live::Editor, &mut Context<crate::live::Editor>) -> bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (text, sel) = {
+            let s = state.read(cx);
+            (s.value().to_string(), s.selected_range())
+        };
+        let scratch = self.scratch(&text, crate::sublime::plain_range(&text, &sel), cx);
+        if !scratch.update(cx, act) {
+            return false;
+        }
+        let (now, sel) = {
+            let e = scratch.read(cx);
+            let now = file_core::coding::keep_ends(&text, &e.text());
+            let sel = crate::sublime::own_range(&now, &e.selection_bytes());
+            (now, sel)
+        };
+        state.update(cx, |s, cx| {
+            let edit = difference(&text, &now).map(|(range, with)| crate::sublime::Edit { range, with, select: sel.clone() });
+            match edit {
+                Some(edit) => crate::sublime::put(s, edit, window, cx),
+                None => s.set_selected_range(sel, cx),
+            }
+        });
+        true
+    }
+
+    /// ↩, ⇥ and ⇧⇥ in a list or a quote of a text as it is written, done as the
+    /// rendered side does them; `lists` for a list alone. False anywhere else: the code editor's own.
+    pub(crate) fn raw_item(&mut self, lists: bool, act: fn(&mut crate::live::Editor, &mut Context<crate::live::Editor>), window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(state) = self.raw_prose() else { return false };
+        // Told from the line alone first: the whole text is read for no other.
+        let marked = {
+            let s = state.read(cx);
+            let text = s.text();
+            let line: String = text.line(text.byte_to_line_idx(s.selected_range().start, ropey::LineType::LF), ropey::LineType::LF).chars().take(200).collect();
+            crate::live::begins_block(&line)
+        };
+        marked && self.by_scratch(&state, |e, cx| {
+            let here = e.in_item(lists);
+            if here {
+                act(e, cx);
+            }
+            here
+        }, window, cx)
+    }
+
+    /// The editor of a text of words that shows as it is written and may be
+    /// written in, where it is short enough to be read whole at a key.
+    fn raw_prose(&self) -> Option<Entity<gpui_component::input::EditorState>> {
+        (self.raw && self.doc_writable() && !doc::notebook(&self.path)).then(|| self.editor.as_ref().map(|ed| ed.state.clone())).flatten()
+    }
+
+    /// An address pasted on words selected in a text as it is written is their
+    /// link. False for any other paste.
+    pub(crate) fn raw_link(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(state) = self.raw_prose() else { return false };
+        let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return false };
+        if crate::live::address(&text).is_none() || state.read(cx).selected_range().is_empty() {
+            return false;
+        }
+        self.by_scratch(&state, |e, cx| e.link_to(&text, cx), window, cx)
     }
 
     /// A tool pressed. The words take the keyboard first.
@@ -237,31 +288,14 @@ impl Pane {
             return;
         }
         if let Some(deck) = self.deck() {
-            deck.update(cx, |d, cx| d.find_open(window, cx));
-            return;
-        }
-        if self.canvas().is_some() {
-            self.doc_find_open(replace, window, cx);
+            deck.update(cx, |d, cx| d.find_open_with(replace, window, cx));
             return;
         }
         if let Some(reader) = self.reader.clone() {
             reader.update(cx, |r, cx| r.find_open(window, cx));
             return;
         }
-        if let Some(state) = self.editor.as_ref().filter(|_| self.writes_here()).map(|ed| ed.state.clone()) {
-            state.update(cx, |s, cx| s.focus(window, cx));
-            let focus = state.read(cx).focus_handle(cx);
-            window.defer(cx, move |window, cx| if replace { focus.dispatch_action(&gpui_component::input::Replace, window, cx) } else { focus.dispatch_action(&gpui_component::input::Search, window, cx) });
-            return;
-        }
-        window.focus(&self.focus, cx);
-        let this = cx.entity().downgrade();
-        window.defer(cx, move |window, cx| {
-            let _ = this.update(cx, |this, cx| {
-                this.text_find_open_here(window, cx);
-                cx.notify();
-            });
-        });
+        self.text_find_open(replace, window, cx);
     }
 
     /// A press on a Find or a Replace button: the find out, or, out already,
@@ -290,14 +324,10 @@ impl Pane {
         if let Some(word) = self.word_here() {
             return word.read(cx).replacing();
         }
-        if self.canvas().is_some() {
-            return self.doc_canvas.as_ref().is_some_and(|c| c.find.read(cx).is_replacing());
+        if let Some(deck) = self.deck() {
+            return deck.read(cx).replacing();
         }
-        self.editor.as_ref().filter(|_| self.writes_here()).is_some_and(|ed| {
-            let state = ed.state.read(cx);
-            let find = state.search_session();
-            find.open && find.replace_mode
-        })
+        self.text_find_replacing()
     }
 
     /// Whether the find's field has the keyboard, where the find is this
@@ -315,7 +345,7 @@ impl Pane {
         if let Some(reader) = &self.reader {
             return reader.read(cx).find_held(window, cx);
         }
-        self.find_input.read(cx).focus_handle(cx).is_focused(window)
+        self.text_find_held(window, cx)
     }
 
     /// Whether there are words here to look through.
@@ -334,16 +364,10 @@ impl Pane {
         if let Some(deck) = self.deck() {
             return deck.read(cx).finding();
         }
-        if self.canvas().is_some() {
-            return self.doc_canvas.as_ref().is_some_and(|c| c.find.read(cx).is_open());
-        }
         if let Some(reader) = &self.reader {
             return reader.read(cx).now().find;
         }
-        if let Some(ed) = self.editor.as_ref().filter(|_| self.writes_here()) {
-            return ed.state.read(cx).search_session().open;
-        }
-        self.text_find_open
+        self.finder.open
     }
 
     /// The find put away: whether it was out.
@@ -357,15 +381,8 @@ impl Pane {
             word.update(cx, |w, cx| w.find_close(window, cx));
         } else if let Some(deck) = self.deck().cloned() {
             deck.update(cx, |d, cx| d.find_close(window, cx));
-        } else if let Some(find) = self.canvas().and(self.doc_canvas.as_ref()).map(|c| c.find.clone()) {
-            find.update(cx, |f, cx| f.hide(window, cx));
         } else if let Some(reader) = self.reader.clone() {
             reader.update(cx, |r, cx| r.find_close(window, cx));
-        } else if let Some(state) = self.editor.as_ref().filter(|_| self.writes_here()).map(|ed| ed.state.clone()) {
-            state.update(cx, |s, cx| {
-                s.close_search(cx);
-                s.focus(window, cx);
-            });
         } else {
             self.text_find_close(window, cx);
         }
@@ -397,23 +414,60 @@ impl Pane {
             deck.update(cx, |d, cx| d.put_files(files, cx));
             return;
         }
-        let root = self.root();
-        let words: Vec<String> = files
-            .iter()
-            .map(|f| {
-                let at = relative(f, &root);
-                let at = if at.contains([' ', '(', ')']) { format!("<{at}>") } else { at };
-                let name = f.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                format!("{}[{name}]({at})", if is_picture(f) { "!" } else { "" })
-            })
-            .collect();
+        let (root, dialect) = (self.root(), doc::dialect_of(&self.path));
+        let words: Vec<String> = files.iter().map(|f| file_words(f, &relative(f, &root), dialect)).collect();
         // Pictures are blocks of their own: in the words the caret was in,
         // one split the line.
         let words = words.join("\n\n");
-        match self.canvas().filter(|_| files.iter().all(|f| is_picture(f)) && doc::dialect_of(&self.path).is_none()) {
-            Some(editor) => drop(editor.update(cx, |e, cx| e.put_block(&words, cx))),
-            None => self.type_in(&words, window, cx),
+        let blocks = files.iter().all(|f| is_picture(f)) && dialect.is_none();
+        match (self.canvas().filter(|_| blocks), self.raw_prose().filter(|_| blocks)) {
+            (Some(editor), _) => drop(editor.update(cx, |e, cx| e.put_block(&words, cx))),
+            (None, Some(state)) => {
+                self.by_scratch(&state, |e, cx| {
+                    e.put_block(&words, cx);
+                    true
+                }, window, cx);
+            }
+            _ => self.type_in(&words, window, cx),
         }
+    }
+
+    /// What is on the clipboard put in a text of words, where it is a picture or
+    /// files and no words: a picture is written beside the file, as a picture
+    /// of its own, and named where the caret is. False for any other paste.
+    pub(crate) fn paste_files(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let here = self.canvas().map(|e| e.read(cx).keyboard()).or_else(|| self.raw_prose().map(|s| s.read(cx).focus_handle(cx)));
+        if self.tool_set() != ToolSet::Prose || !here.is_some_and(|h| h.is_focused(window)) {
+            return false;
+        }
+        let Some(item) = cx.read_from_clipboard() else { return false };
+        let mut files = Vec::new();
+        for entry in item.entries() {
+            match entry {
+                ClipboardEntry::String(s) if !s.text().trim().is_empty() => return false,
+                ClipboardEntry::ExternalPaths(paths) => files.extend(paths.paths().iter().cloned()),
+                _ => {}
+            }
+        }
+        let picture = item.entries().iter().find_map(|e| if let ClipboardEntry::Image(i) = e { Some(i.clone()) } else { None });
+        if let (true, Some(picture)) = (files.is_empty(), picture) {
+            if self.untitled.is_some() {
+                cx.emit(PaneEvent::Bad(t("A picture is kept beside the file. Save the file first.").to_string()));
+                return true;
+            }
+            match beside(&self.root(), picture.format.extension(), &picture.bytes) {
+                Ok(path) => files.push(path),
+                Err(e) => {
+                    cx.emit(PaneEvent::Bad(tf("The picture could not be written: {e}", &[("e", &e)])));
+                    return true;
+                }
+            }
+        }
+        if files.is_empty() {
+            return false;
+        }
+        self.put_files(&files, window, cx);
+        true
     }
 
     /// Words put in at the caret, whichever way the file shows.
@@ -436,6 +490,36 @@ impl Pane {
     }
 }
 
+/// A file named in a text's language, at `at` from the text's folder: a picture
+/// as one, any other as a link.
+fn file_words(file: &Path, at: &str, dialect: Option<crate::live::Dialect>) -> String {
+    let (name, picture) = (file.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(), is_picture(file));
+    match dialect {
+        None => {
+            let at = if at.contains([' ', '(', ')']) { format!("<{at}>") } else { at.to_string() };
+            format!("{}[{name}]({at})", if picture { "!" } else { "" })
+        }
+        Some(crate::live::Dialect::Typst) if picture => format!("#image(\"{at}\")"),
+        Some(crate::live::Dialect::Typst) => format!("#link(\"{at}\")[{name}]"),
+        Some(crate::live::Dialect::Latex) if picture => format!("\\includegraphics{{{at}}}"),
+        Some(crate::live::Dialect::Latex) => format!("\\href{{{at}}}{{{name}}}"),
+    }
+}
+
+/// A picture written in a folder under a name nothing there has.
+fn beside(dir: &Path, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::io::Write as _;
+    let mut n = 0;
+    loop {
+        let path = dir.join(if n == 0 { format!("image.{ext}") } else { format!("image-{n}.{ext}") });
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => return file.write_all(bytes).map(|_| path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 /// A file's path from a folder, with `..` where it stands beside it, or
 /// whole where the two share nothing.
 fn relative(file: &Path, from: &Path) -> String {
@@ -450,8 +534,27 @@ fn relative(file: &Path, from: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::relative;
+    use super::{beside, file_words, relative};
+    use crate::live::Dialect;
     use std::path::Path;
+
+    #[test]
+    fn a_picture_pasted_takes_no_files_name() {
+        let dir = std::env::temp_dir().join(format!("beside-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let names: Vec<_> = (0..3).map(|_| beside(&dir, "png", b"x").unwrap().file_name().unwrap().to_string_lossy().to_string()).collect();
+        assert_eq!(names, ["image.png", "image-1.png", "image-2.png"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_is_named_in_the_texts_language() {
+        let of = |file: &str, d| file_words(Path::new(file), file, d);
+        assert_eq!(of("a b.png", None), "![a b](<a b.png>)");
+        assert_eq!(of("a.pdf", None), "[a](a.pdf)");
+        assert_eq!(of("a.png", Some(Dialect::Typst)), "#image(\"a.png\")");
+        assert_eq!(of("a.png", Some(Dialect::Latex)), "\\includegraphics{a.png}");
+    }
 
     #[test]
     fn a_picture_is_named_from_the_files_folder() {

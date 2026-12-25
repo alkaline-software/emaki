@@ -42,6 +42,12 @@ pub trait Host: 'static {
         Rows::Tall
     }
 
+    /// What a file is exported with: how what a text links to is found, and
+    /// the faces it may be set in.
+    fn export(&self) -> crate::export::Wants {
+        crate::export::Wants::default()
+    }
+
     /// A file opened outside the product: with the app the system has for
     /// its kind.
     fn open_elsewhere(&self, path: &Path) {
@@ -100,7 +106,8 @@ pub const BASIC: Tools = Tools::Only(&[
     "tool-h1", "tool-h2", "tool-h3", "tool-bold", "tool-italic", "tool-underline", "tool-strike", "tool-code", "tool-link", "tool-bullets", "tool-numbers", "tool-tasks", "tool-quote", "tool-outdent", "tool-indent", "tool-table", "tool-picture",
     "tool-comment", "tool-up", "tool-down", "tool-duplicate", "tool-find",
     "table-row-above", "table-row-below", "table-col-left", "table-col-right", "table-sort", "table-filter", "table-find",
-    "pdf-two", "pdf-turn", "pdf-night", "pdf-search",
+    "pdf-mark", "pdf-two", "pdf-turn", "pdf-night", "pdf-search",
+    "pdf-highlight", "pdf-underline", "pdf-strike", "pdf-note", "pdf-text", "pdf-draw", "pdf-shape", "pdf-ink", "pdf-fill", "pdf-width", "pdf-face", "pdf-size", "pdf-bold", "pdf-italic",
     // Word: words, what is put in, what others said of it.
     "word-style", "word-font", "word-size", "word-bold", "word-italic", "word-underline", "word-strike", "word-ink", "word-marker", "word-clear", "word-left", "word-center", "word-right", "word-justify", "word-spacing", "word-bullets", "word-numbers", "word-outdent", "word-indent",
     "word-table", "word-picture", "word-link", "word-equation", "word-symbol", "word-header", "word-footer", "word-number", "word-newpage",
@@ -146,6 +153,11 @@ pub struct Kept {
     pub ruler: Option<bool>,
     /// A deck's notes show under its slide.
     pub notes: Option<bool>,
+    /// A long line of a file as it is written goes on past the window's edge
+    /// and is scrolled to.
+    pub unwrapped: Option<bool>,
+    /// How the export sheet was last left.
+    pub export: Option<crate::export::Kept>,
 }
 
 /// What of a product's settings the panes go by.
@@ -175,6 +187,24 @@ thread_local! {
     static ACTS: std::cell::Cell<Acts> = const { std::cell::Cell::new(Acts::Row) };
 }
 
+/// Who a comment and a tracked change are signed by: the name the person gave for themself, and "Author" where they gave none. The account's own name is never written into a file unasked.
+static AUTHOR: std::sync::RwLock<String> = std::sync::RwLock::new(String::new());
+
+pub fn set_author(name: &str) {
+    if let Ok(mut author) = AUTHOR.write() {
+        *author = name.trim().to_string();
+    }
+}
+
+/// That name, empty where they gave none.
+pub(crate) fn given_name() -> String {
+    AUTHOR.read().map(|a| a.clone()).unwrap_or_default()
+}
+
+pub(crate) fn author() -> String {
+    Some(given_name()).filter(|a| !a.is_empty()).unwrap_or_else(|| crate::i18n::t("Author").to_string())
+}
+
 /// The product's side, said once as it starts, after the toolkit's own
 /// `init`: the languages code is colored in, the client that fetches what a
 /// page shows, and every key of the panes. `file_core::install` comes before
@@ -192,17 +222,22 @@ pub fn install(host: Rc<dyn Host>, cx: &mut App) {
     crate::asking::bind_keys(cx);
     crate::office_ui::bind_keys(cx);
     crate::reader::bind_keys(cx);
+    crate::export::bind_keys(cx);
 }
 
 /// The panes' keys that go among the window's own, which may be looked at
 /// and changed there: the find's, the rendered editor's and the code
 /// editor's.
 pub fn key_bindings() -> Vec<KeyBinding> {
-    use crate::pane::{FindClose, FindNextHere, FindPreviousHere, FIND_CONTEXT, PANE_CONTEXT};
+    use crate::pane::{FindCase, FindClose, FindNextHere, FindRegex, FindWhole, FindPreviousHere, FIND_CONTEXT, PANE_CONTEXT};
     let mut keys = vec![
         KeyBinding::new("escape", FindClose, Some(PANE_CONTEXT)),
         KeyBinding::new("escape", FindClose, Some(FIND_CONTEXT)),
         KeyBinding::new("secondary-g", FindNextHere, Some(PANE_CONTEXT)),
+        // The card's three ways of reading its words, as VS Code has them.
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-c" } else { "alt-c" }, FindCase, Some(FIND_CONTEXT)),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-w" } else { "alt-w" }, FindWhole, Some(FIND_CONTEXT)),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-r" } else { "alt-r" }, FindRegex, Some(FIND_CONTEXT)),
         KeyBinding::new("secondary-shift-g", FindPreviousHere, Some(PANE_CONTEXT)),
     ];
     keys.extend(crate::live::key_bindings());
@@ -285,7 +320,7 @@ mod tests {
     /// What the short list names is a tool there is.
     #[test]
     fn every_basic_tool_is_one() {
-        let all = [include_str!("word/tools.rs"), include_str!("word/more.rs"), include_str!("sheet/tools.rs"), include_str!("sheet/more.rs"), include_str!("deck/tools.rs"), include_str!("deck/more.rs"), include_str!("pane/bar.rs"), include_str!("sheet/strip.rs")].concat();
+        let all = [include_str!("word/tools.rs"), include_str!("word/more.rs"), include_str!("sheet/tools.rs"), include_str!("sheet/more.rs"), include_str!("deck/tools.rs"), include_str!("deck/more.rs"), include_str!("pane/bar.rs"), include_str!("sheet/strip.rs"), include_str!("reader/tools.rs"), include_str!("reader/strip.rs")].concat();
         let super::Tools::Only(ids) = super::BASIC else { panic!() };
         let none: Vec<_> = ids.iter().filter(|id| !all.contains(&format!("\"{id}\""))).collect();
         assert!(none.is_empty(), "{none:?}");

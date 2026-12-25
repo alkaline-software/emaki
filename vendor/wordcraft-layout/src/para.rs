@@ -708,7 +708,7 @@ impl<'a> Builder<'a> {
             }
         }
         let size = rc.draw_size() * if small { 0.8 } else { 1.0 };
-        let (a, d) = line_metrics(&face);
+        let (a, d) = line_as_named(&face, rc);
         let k = size as f64 / face.upem.max(1.0);
         // A fallback face (letters the requested font lacks) is emboldened or slanted when it has
         // no bold or italic of its own.
@@ -755,7 +755,8 @@ impl<'a> Builder<'a> {
             .as_ref()
             .filter(|f| !f.eq_ignore_ascii_case(&rc.font) && text.chars().any(east_asian))
             .map(|f| wordcraft_fonts::word::resolve(f, rc.bold, rc.italic))
-            .filter(|r| !r.substituted)
+            // (Studio change: one of its kind that stands in for it as well.)
+            .filter(|r| !r.substituted || r.face.is_east_asian())
             .map(|r| r.face);
         let use_levels = para_text && !self.levels.is_empty();
         let context = if self.env.numeral == NumeralMode::Context && use_levels { context_digit_dirs(text, &self.levels, base) } else { Vec::new() };
@@ -2324,6 +2325,21 @@ fn reorder_line(pl: &ParaLayout, line: &mut Line, width: f32) {
 /// Narrowest span text flows into beside a floating object, points. Word puts an empty
 /// paragraph beside a floating table in a 21.3pt gap but not in an 18.6pt one.
 const MIN_SPAN: f32 = 20.0;
+
+/// `line_metrics`, or for an East Asian face standing in for one that is not here, as tall as Word makes the line of the one named. (Studio addition.)
+fn line_as_named(face: &wordcraft_fonts::FontFace, rc: &ResolvedChar) -> (f64, f64) {
+    let (a, d) = line_metrics(face);
+    if !face.is_east_asian() {
+        return (a, d);
+    }
+    let named = [rc.font_ea.as_ref(), Some(&rc.font)].into_iter().flatten().find_map(|name| {
+        let tall = wordcraft_fonts::word::east_asian_line(name)?;
+        let set = wordcraft_fonts::word::resolve(name, rc.bold, rc.italic);
+        (set.substituted && set.face.id() == face.id()).then_some(tall)
+    });
+    let more = named.map_or(0., |tall| (tall * face.upem - a - d) / 2.);
+    (a + more, d + more)
+}
 
 /// A face's ascent and descent as a line of Word's takes them. An East Asian face gets three tenths of its height more, half above and half below, whatever the text drawn with it, and no line gap (Word with 21 faces: SimSun, Microsoft YaHei, DengXian, Yu Gothic, Meiryo, Malgun Gothic and others, to a tenth of a point); any other face is as `wordcraft_fonts` has it. (Studio addition.)
 pub(crate) fn line_metrics(face: &wordcraft_fonts::FontFace) -> (f64, f64) {

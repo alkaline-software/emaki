@@ -33,6 +33,26 @@ A note's editor, made to take in a whole file. A span's marks hide unless the ca
 - **What an input method composes is one step of undo** (`input_range`, `Doc::unmake`): its letters are taken out with their step before the next come.
 - **A piece is read alone**, so what it says of the rest of the file is written into its words first: a footnote's mark (`noted`).
 - A selection that ends at the start of a line has nothing of that line (`selected_lines`), as a triple click's does.
+- **Where the page goes is asked for with a `Seek` and done in one place** (`put_down`): the caret after a move or a letter, nothing while what is chosen is in sight after a change of its look or its undo, `sight::jump` for a match. What is painted moves in the same frame.
+- **The line the eye is on stays where it stands** (`eye`): the caret's where it is in sight, else the first whole one. What comes over it (the marks ⌘A shows, a picture, a narrower window, a change on the disk, the find's card) moves the page by as much. A change of the text carries the line with it (`carried_line`).
+- **A mark typed over a selection goes round it** (`surround`), and a tab over several lines of words does nothing: each took the words' place once. In a block of code ⇥, ⇧⇥ and ↩ are its language's (`code_tab`, `code_enter`).
+- **⌫ where a line's words begin takes its marks whole** (`blocks::marks_gone`), and under a table it goes into the last cell: with the empty line between gone, the words were a row.
+- **What is pasted is read by where it falls** (`paste_as`, `Pane::paste_files`): an address on words is their link, a sheet's cells are a table, a picture is written beside the file as `image.png` and named there.
+- **Lines move by what they are in** (`traded`): an item with what is under it past its neighbor, a paragraph past the next, a line of code within its fences, a table's row under its head.
+- A word begun after a space is a step of undo of its own (`Doc::replace`), as in the raw editor.
+
+## A notebook
+
+A Jupyter notebook is written in as it reads through a text of its cells (`file_core::notebook`): words as they are, code fenced with its language in braces, `<!-- cell -->` where two cells of words meet, and `<!-- output name -->` under code that has run. Each of those two lines is a piece that never opens (`Piece::stop`): a hairline, and what was printed with the number it ran by. What is typed goes into the JSON the raw side has (`doc_changed`), and so into its undo and the save.
+
+- **A cell nothing was done to keeps its every byte**: the JSON is cut by the places of its parts and never written out whole. A notebook whose cells would not all be found again in its text is only read, as is one over `notebook::MOST`.
+- **What a cell printed is found by its name, in all that was read since the file was opened** (`DocCanvas::printed`), so a cell taken out and brought back by an undo has it again. Its line erased, the cell has printed nothing and has no number.
+- **⌃⌘↑ and ⌃⌘↓ move a line of code, and past the first or the last the cell** with what it printed (`notebook::moved`).
+- **Nothing formats a notebook at a save**: its layout is Jupyter's.
+
+## LaTeX's commands
+
+↩ after an item begins another, and on an empty last one leaves the list; ↩ in a section's words goes to the line under it; ⌫ where an item's or a section's words begin takes the whole command (`tex_enter`, `tex_erase`). An environment moves and is passed whole (`environment`).
 
 ## Code's colors
 
@@ -53,6 +73,17 @@ The code editor's editing is the studio's (`file_core::editing` and its table `e
 - **Comments**: ⌘/ and the strip's Comment take the language's marks from the table (`editing::comment_marks`).
 - **Format on save** (`file_core::format`): R by Air and TypeScript, JavaScript, JSON, Markdown and TOML by dprint, built in; the rest by the studio's programs (`editing::FORMATTERS`). A save that formats waits for its formatter on a thread and writes the file when it answers (`Pane::formatting`, `write_typed`); text typed meanwhile is written as it is, unformatted. The caret goes with the words it was in (`format::carry_caret`). A question's Save that closes the file waits for it too (`PaneEvent::Saved`). Settings looks for each program on a thread when Files is first drawn; where one is not on the machine its row has a pill in the formatter's name's place: Download, which fetches it from its own release as the standards' entries name it (`file_core::formatters`, `formatter_packs.rs`) into `~/.alkaline/formatters/`, shared by the studio's apps, or, for one that comes with other tools (Prettier, rustfmt, gofmt), its name opening the page that says how it is had. Its switch is off, pale and deaf while the program is not here (`switch_live`), since turned on it would leave the file as typed. The programs are looked for again as Files is shown and as the settings come to the front, so one installed from a terminal is found; a program that has come since the last look, fetched or installed, turns its languages on.
 
+## What comes next
+
+What comes next, in gray after the caret, from an AI of the person's, where the product has one and they turned it on (`suggest.rs`; the studio's is `crates/copilot`, its rules in its `README.md`). Both editors have it, in code, markdown, Quarto, LaTeX, Typst and plain text; Word, sheets and decks do not.
+
+- Asked when typing has rested 300 ms after a letter or a new line, never after an erasure, a paste, an undo or a move. A selection, an input method composing, a text that cannot be written in, a table's cell as it reads, or a caret inside a word: none.
+- ⇥ takes it whole, ⌘→ (Ctrl→ off a Mac) its next word, each one step of undo; Escape puts it away; ↩ is a new line. With none in sight each key is what it is without one. Letters it begins with go into it, and the rest stands.
+- The raw editor's is the toolkit's inline completion (`UPSTREAM.md` 141), the rendered editor's `live/editor/ghost.rs`; both are laid out and drawn by the toolkit's `Ghost`.
+- **It is laid out, never laid over**: words after the caret go to its end, what is under it goes down by its rows, nothing over it moves. Its line is that much taller in the layout itself (`LineLayout::ghost_rows`, `make_room`), so a selection, a find's wash and the line numbers are where the words are.
+- **It is for one place in one text**: the caret and the count of the text's changes it was made for are kept with it, and it is gone with either.
+- **A key takes only what is in sight.** With the caret scrolled away ⇥ is a tab.
+
 ## The tools' row
 
 `pane/bar.rs` says what the row holds, by `Pane::tool_set`, and `pane/tools.rs` does the work; `ribbon.rs` draws it (`viewer.md`). A tool the language has nothing for is left out (LaTeX has no lists here), and one with nothing to act on at the caret is pale. On raw prose a tool is run on a rendered editor held for it and the difference is put in the code editor (`Pane::make`), so one way of making a list serves both.
@@ -61,7 +92,7 @@ What is put in on lines of its own is a `Block` (`live/editor/making.rs`): code,
 
 ## Keys
 
-Sublime Text's on a Mac and off one (`sublime.rs`). In the rendered editor ⌥ goes and erases by the word and, up and down, by the paragraph, ⌘ by the line and the text, and ⇧ selects with each; off a Mac Ctrl does what ⌥ does. In the raw editor Cut and Copy with nothing selected take the line, and Paste puts it over the caret's. Those a person may change are `shortcuts.rs`'s commands, kept in `config.json` as `app.shortcuts`. ⌘B is bold where the rendered editor has the keyboard and the sidebar elsewhere.
+Sublime Text's on a Mac and off one (`sublime.rs`). In the rendered editor ⌥ goes and erases by the word and, up and down, by the paragraph, ⌘ by the line and the text, and ⇧ selects with each; off a Mac Ctrl does what ⌥ does. The raw editor has ⌥ up and down too. The commands of lines, ⌘D, ⌘E and ⌘G are both editors' (`shortcuts::RENDERED`). A page down or up moves the page and the caret by as much. ⌃G goes to a line of the raw editor (`pane/line.rs`). A file that is read, with the keyboard in the pane and no caret, is moved by the arrows, Space, and the page keys (`pane/read_keys.rs`). In the raw editor Cut and Copy with nothing selected take the line, and Paste puts it over the caret's. Those a person may change are `shortcuts.rs`'s commands, kept in `config.json` as `app.shortcuts`. ⌘B is bold where the rendered editor has the keyboard and the sidebar elsewhere.
 
 ## Spelling
 
@@ -75,6 +106,12 @@ Every document that can be written in is checked: markdown, Quarto, LaTeX, Typst
 ## Rules
 
 - **A turn from one side to the other keeps the caret, the undo and the place read** (`pane/turn.rs`): the caret's line, or the first in view, stands at the same height after it. The rendered editor (`DocCanvas`) and the raw one are kept while the other shows; dropped at a turn, they took their undo with them. HTML, a notebook and a long document have no line to tell, and each side keeps its own scroll.
+- **A change of the raw editor made here goes through `sublime::put`**, and its undo through `raw_history`: the view stays while any of what is chosen is in sight. `replace_bytes` alone sends it to the caret.
+- **In a list or a quote of raw prose ↩, ⇥ and ⇧⇥ are the rendered editor's** (`raw_item`, `by_scratch`), numbers put right included.
+- **No field of the pane's own stands in `sublime::CONTEXT`**: heard in the find's, ⌘↩ put a line in the file.
+- **What is selected is carried in the code editor by the pane** (`take_up`, `carry`, `put_down` in `sublime.rs`), which hears the press before the toolkit does.
+- **One card finds in every text** (`pane/find.rs`), the one every kind has (`widgets::find_card`), over the page and moving nothing: in the rendered editor, in the code editor through the toolkit's search session with its own panel left out (`set_search_apart`), and in what is only read. A turn to the other side takes the find along (`find_follow`). A web page's stands in a strip above the page, since the system draws the page over all of the window.
+- **A find opened on the words it had goes nowhere** until they change or a step is asked for, in both editors (`find_on`, the toolkit's `SearchSession::on`).
 - **What is written to the raw editor from elsewhere says where its caret goes** (`carry_edit`, `carry_caret`): a caret left at its byte is in other words after the change, and what is typed next goes there.
 - **A side that is written in has the keyboard when it is turned to** (`focus_land`), of every kind, and not before the file is read.
 - **A press that gives the keyboard to something inside the pane ends there** (`prevent_default`), or the pane, which the press goes on to, takes it.

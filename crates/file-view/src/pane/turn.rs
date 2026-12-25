@@ -20,7 +20,10 @@ const FRAMES: u8 = 4;
 impl Pane {
     /// Called with the side still showing that is turned from.
     pub(crate) fn turn_begin(&mut self, cx: &App) {
+        // A notebook's cells are no lines of its JSON.
+        let apart = self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Notebook(_)));
         let (line, caret) = match (self.raw, self.rendered()) {
+            _ if apart => (None, None),
             (true, _) => (self.raw_line(cx), self.editor.as_ref().map(|ed| {
                 let s = ed.state.read(cx);
                 crate::sublime::plain_range(&s.text().to_string(), &s.selected_range())
@@ -106,7 +109,7 @@ impl Pane {
     }
 
     /// Where the top of the raw editor's view is in the window.
-    fn raw_top(&self) -> Pixels {
+    pub(super) fn raw_top(&self) -> Pixels {
         self.editor_at.get().top() + px(8.)
     }
 
@@ -128,7 +131,7 @@ impl Pane {
         in_view(caret, text.matches('\n').count() + 1, y, view.top(), view.bottom()).map(|line| (line, y(line)))
     }
 
-    fn raw_to(&mut self, line: usize, y: Pixels, cx: &mut Context<Self>) {
+    pub(super) fn raw_to(&mut self, line: usize, y: Pixels, cx: &mut Context<Self>) {
         let top = self.raw_top();
         let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) else { return };
         state.update(cx, |s, cx| {
@@ -139,7 +142,7 @@ impl Pane {
         });
     }
 
-    fn rendered_to(&mut self, line: usize, y: Pixels, cx: &mut Context<Self>) {
+    pub(super) fn rendered_to(&mut self, line: usize, y: Pixels, cx: &mut Context<Self>) {
         let Some(at) = self.rendered().and_then(|e| e.read(cx).line_top(line)) else { return };
         let now = self.scroll.offset();
         let to = (now.y + y - at).clamp(-self.scroll.max_offset().y, px(0.));

@@ -107,6 +107,9 @@ pub(crate) struct InlineCompletion {
     pub(crate) item: Option<InlineCompletionItem>,
     /// Task for debouncing inline completion requests
     pub(crate) task: Task<Result<InlineCompletionResponse>>,
+    /// Where the caret was that it is for, and whether it is drawn. (Studio addition.)
+    pub(crate) at: usize,
+    pub(crate) shown: std::cell::Cell<bool>,
 }
 
 impl Default for InlineCompletion {
@@ -114,6 +117,8 @@ impl Default for InlineCompletion {
         Self {
             item: None,
             task: Task::ready(Ok(InlineCompletionResponse::Array(vec![]))),
+            at: 0,
+            shown: Default::default(),
         }
     }
 }
@@ -136,7 +141,13 @@ impl InputBaseState<EditorMode> {
 
         // Always schedule inline completion (debounced).
         // It will check if menu is open before showing the suggestion.
-        self.schedule_inline_completion(window, cx);
+        // Studio: letters that are the suggestion's own go into it, and what
+        // is left stands; an erasure puts it away and asks for none.
+        if new_text.is_empty() {
+            self.clear_inline_completion(cx);
+        } else if !self.type_along(range.start, new_text, cx) {
+            self.schedule_inline_completion(window, cx);
+        }
 
         let start = range.end;
         let new_offset = self.cursor();
@@ -280,6 +291,9 @@ impl InputBaseState<EditorMode> {
         let Some(provider) = self.extras.lsp.completion_provider.clone() else {
             return;
         };
+        if !self.takes_inline_completion() {
+            return;
+        }
 
         let offset = self.cursor();
         let text = self.text.clone();
@@ -293,7 +307,7 @@ impl InputBaseState<EditorMode> {
             // Now fetch the inline completion after the debounce period
             let task = editor.update_in(cx, |editor, window, cx| {
                 // Check if cursor has moved during debounce
-                if editor.cursor() != offset {
+                if editor.cursor() != offset || !editor.takes_inline_completion() {
                     return None;
                 }
 
@@ -318,7 +332,7 @@ impl InputBaseState<EditorMode> {
 
             editor.update_in(cx, |editor, _window, cx| {
                 // Only apply if cursor still hasn't moved
-                if editor.cursor() != offset {
+                if editor.cursor() != offset || !editor.takes_inline_completion() {
                     return;
                 }
 
@@ -332,6 +346,7 @@ impl InputBaseState<EditorMode> {
                     InlineCompletionResponse::List(comp_list) => comp_list.items.into_iter().next(),
                 } {
                     editor.extras.inline_completion.item = Some(item);
+                    editor.extras.inline_completion.at = offset;
                     cx.notify();
                 }
             })?;
@@ -352,6 +367,36 @@ impl InputBaseState<EditorMode> {
         cx.notify();
     }
 
+    /// Whether the caret is where one may stand: no selection, nothing an input method composes, a text that can be written in. (Studio addition.)
+    fn takes_inline_completion(&self) -> bool {
+        self.selected_range.is_empty() && self.ime_marked_range.is_none() && self.is_editable()
+    }
+
+    /// Letters just typed at `from` that the suggestion begins with: they are taken from its head and the rest stands where the caret is now. (Studio addition.)
+    fn type_along(&mut self, from: usize, typed: &str, cx: &mut Context<Self>) -> bool {
+        let cursor = self.cursor();
+        let ghost = &mut self.extras.inline_completion;
+        if ghost.at != from || cursor != from + typed.len() {
+            return false;
+        }
+        let Some(item) = ghost.item.as_mut() else { return false };
+        match item.insert_text.strip_prefix(typed) {
+            Some(rest) if !rest.is_empty() => {
+                item.insert_text = rest.to_string();
+                ghost.at = cursor;
+                cx.notify();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether there is one at the caret and in sight, for a key to take. (Studio addition.)
+    fn inline_completion_here(&self) -> bool {
+        let ghost = &self.extras.inline_completion;
+        ghost.item.is_some() && ghost.at == self.cursor() && ghost.shown.get() && self.takes_inline_completion()
+    }
+
     /// Accept the inline completion, inserting it at the cursor position.
     /// Returns true if a completion was accepted, false if there was none.
     pub(crate) fn accept_inline_completion(
@@ -359,14 +404,34 @@ impl InputBaseState<EditorMode> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(completion_item) = self.extras.inline_completion.item.take() else {
-            return false;
-        };
+        self.take_inline_completion(usize::MAX, window, cx)
+    }
 
-        let cursor = self.cursor();
-        let range_utf16 = self.range_to_utf16(&(cursor..cursor));
-        let completion_text = completion_item.insert_text;
-        self.replace_text_in_range_silent(Some(range_utf16), &completion_text, window, cx);
+    /// The next word of it alone, the rest left standing. (Studio addition.)
+    pub(crate) fn accept_inline_word(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let most = self.extras.inline_completion.item.as_ref().map_or(0, |item| crate::input::next_word(&item.insert_text));
+        self.take_inline_completion(most, window, cx)
+    }
+
+    /// The first `most` bytes of it put in the text, one step of undo, apart from what was typed before it. (Studio change.)
+    fn take_inline_completion(&mut self, most: usize, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.inline_completion_here() {
+            self.clear_inline_completion(cx);
+            return false;
+        }
+        let Some(mut item) = self.extras.inline_completion.item.take() else { return false };
+        let rest = item.insert_text.split_off(most.min(item.insert_text.len()));
+        let words = self.with_line_breaks(&item.insert_text);
+        self.undo_manager.pending_intent = Some(crate::input::undo_manager::EditIntent::Atomic);
+        self.replace_text_in_range_silent(None, &words, window, cx);
+        self.scroll_to(self.cursor(), None, cx);
+        if !rest.is_empty() {
+            item.insert_text = rest;
+            self.extras.inline_completion.item = Some(item);
+            self.extras.inline_completion.at = self.cursor();
+            // Drawn before the next key comes, or taken by it unseen.
+            self.extras.inline_completion.shown.set(true);
+        }
         true
     }
 }

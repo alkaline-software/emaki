@@ -41,6 +41,7 @@ eye
 eye-off
 file
 file-code
+file-export
 file-plus
 file-table
 file-text

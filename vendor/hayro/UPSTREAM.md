@@ -1,6 +1,6 @@
 # hayro
 
-The PDF rasterizer, copied from crates.io at 0.8.0 (https://github.com/LaurenzV/hayro, MIT OR Apache-2.0). The root `Cargo.toml` `[patch]`es crates.io with this copy. Only this crate is here: the parser and the interpreter (`hayro-syntax`, `hayro-interpret`) are the registry's. Upstream's `render` draws a page white and to its end, and its renderer is private, so neither of the two things below can be done from outside it.
+The PDF rasterizer, copied from crates.io at 0.8.0 (https://github.com/LaurenzV/hayro, MIT OR Apache-2.0). The root `Cargo.toml` `[patch]`es crates.io with this copy. The interpreter is in `vendor/hayro-interpret`, with changes of its own; the parser (`hayro-syntax`) is the registry's. Upstream's `render` draws a page white and to its end, and its renderer is private, so neither of the two things below can be done from outside it.
 
 ## Changes
 

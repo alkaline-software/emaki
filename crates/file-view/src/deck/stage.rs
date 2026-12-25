@@ -3,16 +3,14 @@
 //! to, the words selected, the caret), and the pointer, which the engine's
 //! tools take in the slide's own points.
 
-use deckcraft_engine::geom::Point as At2;
+use deckcraft_engine::geom::{Point as At2, Rect, Xfrm};
 use deckcraft_engine::tools::{box_handles, Hit};
 use deckcraft_engine::{PointerEvent, PointerKind, ToolKind};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::tooltip::ManagedTooltipExt as _;
-use gpui_component::{Icon, IconName, Sizable as _};
+use gpui_component::{Icon, Sizable as _};
 
 use super::*;
 use crate::widgets::Lights as _;
-use crate::widgets::swallow_click;
 
 /// How many of the window's points one of a slide's is at 100%.
 const FULL: f32 = 4. / 3.;
@@ -83,6 +81,28 @@ impl Mark {
     }
 }
 
+/// How far a view that is `room` long and scrolled to `at`, of all there is `most` past it, goes to have a stretch in sight: no farther than it must, and by nothing where the stretch is longer than the room and some of it shows.
+fn step(from: f32, to: f32, at: f32, room: f32, most: f32) -> f32 {
+    let pad = 18f32.min(room / 4.);
+    let go = if to - from > room - 2. * pad {
+        if crate::sight::seen(from as f64, to as f64, at as f64, room as f64) { at } else { from - pad }
+    } else if from - pad < at {
+        from - pad
+    } else if to + pad > at + room {
+        to + pad - room
+    } else {
+        at
+    };
+    go.clamp(0., most.max(0.))
+}
+
+/// A shape sized as another was, each by its own box: as many times as wide and as tall, from the same side of its own.
+fn sized(of: &Xfrm, was: &Xfrm, now: &Xfrm) -> Xfrm {
+    let by = |now: f64, was: f64| if was > 1e-6 { now / was } else { 1. };
+    let (kx, ky) = (by(now.w, was.w), by(now.h, was.h));
+    Xfrm { x: of.x + (now.x - was.x) * by(of.w, was.w), y: of.y + (now.y - was.y) * by(of.h, was.h), w: of.w * kx, h: of.h * ky, ..*of }
+}
+
 /// Words written in a shape just drawn stand in its middle, as Office has
 /// them; the engine leaves them at its corner. It is one step with the
 /// shape.
@@ -136,6 +156,14 @@ impl DeckPane {
         (scale, ((slide.0 * scale + 2. * size::SIDE).max(w), (slide.1 * scale + 2. * size::SIDE).max(h)))
     }
 
+    /// Where the slide stands in what its room scrolls, by sum: its left, its top, and how many of the window's points one of its is. What was last drawn may be another slide at another size.
+    fn stands(&self) -> (f32, f32, f32) {
+        let room = self.stage_room();
+        let (scale, (_, tall)) = self.fitted(room);
+        let (w, h) = self.slide_size();
+        (size::left(room.0, self.beside.takes(), w * scale).round(), ((tall - h * scale) / 2.).round(), scale)
+    }
+
     /// How far the slide's middle is from the window's, for the tools.
     pub(crate) fn aside_in(&mut self, wide: f32) -> f32 {
         self.room.0 = wide;
@@ -163,34 +191,107 @@ impl DeckPane {
         if to == self.fit {
             return;
         }
-        let by = self.scale_of(to, self.stage_room()) / self.scale_of(self.fit, self.stage_room());
-        // What is under the pointer, or in the middle, stays there.
+        // What is under the pointer stays there: with no pointer the caret or what is chosen, where it is in sight, or the middle.
         let room = self.stage_at.get();
-        let at = at.unwrap_or(room.center()) - room.origin;
+        let (left, top, scale) = self.stands();
         let off = self.stage_scroll.offset();
+        let chosen = self.chosen_box().map(|b| {
+            let c = b.center();
+            point(px(left + c.x as f32 * scale) + off.x, px(top + c.y as f32 * scale) + off.y)
+        });
+        let within = |p: &Point<Pixels>| p.x >= px(0.) && p.y >= px(0.) && p.x <= room.size.width && p.y <= room.size.height;
+        let at = at.map(|at| at - room.origin).or(chosen.filter(within)).unwrap_or(room.center() - room.origin);
+        let on = point(f32::from(at.x - off.x) - left, f32::from(at.y - off.y) - top).map(|v| v / scale);
         self.fit = to;
-        let keep = |off: Pixels, at: Pixels| (off - at) * by + at;
-        self.stage_scroll.set_offset(point(keep(off.x, at.x).min(px(0.)), keep(off.y, at.y).min(px(0.))));
+        let (left, top, scale) = self.stands();
+        let (w, h) = self.stage_room();
+        let (_, (wide, tall)) = self.fitted((w, h));
+        let keep = |on: f32, lead: f32, at: Pixels, most: f32| px((f32::from(at) - lead - on * scale).clamp(-most.max(0.), 0.));
+        self.stage_scroll.set_offset(point(keep(on.x, left, at.x, wide - w), keep(on.y, top, at.y, tall - h)));
         cx.notify();
     }
 
-    /// The caret brought into view where the slide is larger than its room.
-    pub(super) fn caret_in_view(&mut self) {
-        let Some((st, t)) = self.state().zip(self.writing()) else { return };
-        let Some((layout, by)) = place::words(st, t) else { return };
-        let Some((x, top, bottom)) = layout.caret(place::pos(t.caret)) else { return };
-        let (origin, scale) = self.slide_at.get();
-        let on = |p: At2| origin + point(px(p.x as f32 * scale), px(p.y as f32 * scale));
-        let (a, b) = (on(by * At2::new(x, top)), on(by * At2::new(x, bottom)));
-        let (room, most, mut off) = (self.stage_at.get(), self.stage_scroll.max_offset(), self.stage_scroll.offset());
-        if most.x <= px(0.) && most.y <= px(0.) {
-            return;
+    /// Where a part of the slide is in the window.
+    pub(super) fn in_window(&self, b: Rect) -> Bounds<Pixels> {
+        let ((left, top, scale), off, room) = (self.stands(), self.stage_scroll.offset(), self.stage_at.get());
+        let on = |x: f64, y: f64| room.origin + off + point(px(left + x as f32 * scale), px(top + y as f32 * scale));
+        Bounds::from_corners(on(b.x0, b.y0), on(b.x1, b.y1))
+    }
+
+    /// The line a place in the words being written is on, at that place, in the slide's points.
+    fn line_box(&self, at: At) -> Option<Rect> {
+        let (st, t) = self.state().zip(self.writing())?;
+        let (layout, by) = place::words(st, t)?;
+        let up = at == t.caret && self.line_side.as_ref() == Some(t);
+        let (x, top, bottom) = layout.caret_at(place::pos(at), place::side(up))?;
+        Some(Rect::from_points(by * At2::new(x, top), by * At2::new(x, bottom)))
+    }
+
+    /// The caret, or the box round the shapes chosen.
+    pub(super) fn chosen_box(&self) -> Option<Rect> {
+        if let Some(t) = self.writing() {
+            return self.line_box(t.caret);
         }
-        let pad = px(18.);
-        let shift = |lo: Pixels, hi: Pixels, from: Pixels, to: Pixels| if lo < from + pad { from + pad - lo } else if hi > to - pad { to - pad - hi } else { px(0.) };
-        off.x = (off.x + shift(a.x.min(b.x), a.x.max(b.x), room.left(), room.right())).clamp(-most.x, px(0.));
-        off.y = (off.y + shift(a.y.min(b.y), a.y.max(b.y), room.top(), room.bottom())).clamp(-most.y, px(0.));
-        self.stage_scroll.set_offset(off);
+        let st = self.state()?;
+        st.selected_shapes()
+            .into_iter()
+            .map(|s| {
+                let x = deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, s);
+                let by = place::affine(st, s);
+                let [a, b, c, d] = [(0., 0.), (x.w, 0.), (x.w, x.h), (0., x.h)].map(|(a, b)| by * At2::new(a, b));
+                Rect::from_points(a, c).union(Rect::from_points(b, d))
+            })
+            .reduce(|a, b| a.union(b))
+    }
+
+    /// The view brought to a part of the slide where the slide is larger than its room: no farther than it must, or, jumped to, where every kind of file has such a place (`sight.rs`).
+    fn bring(&mut self, b: Rect, jump: bool) {
+        let ((w, h), (left, top, scale)) = (self.stage_room(), self.stands());
+        let (_, (wide, tall)) = self.fitted((w, h));
+        let off = self.stage_scroll.offset();
+        let (x, y) = (-f32::from(off.x), -f32::from(off.y));
+        let on = |v: f64, lead: f32| lead + v as f32 * scale;
+        let (from, to) = (on(b.y0, top), on(b.y1, top));
+        let y = if jump { crate::sight::jump(from as f64, to as f64, y as f64, h as f64).map_or(y, |to| (to as f32).min((tall - h).max(0.))) } else { step(from, to, y, h, tall - h) };
+        let x = step(on(b.x0, left), on(b.x1, left), x, w, wide - w);
+        self.stage_scroll.set_offset(point(px(-x), px(-y)));
+    }
+
+    /// The caret, or what is chosen, brought into view.
+    pub(super) fn caret_in_view(&mut self) {
+        if let Some(b) = self.chosen_box() {
+            self.bring(b, false);
+        }
+    }
+
+    /// The view at what was jumped to, which is what is chosen.
+    pub(super) fn place_in_view(&mut self) {
+        let ends = self.writing().map(|t| t.ordered());
+        let b = match ends {
+            Some((from, to)) => self.line_box(from).map(|a| match self.line_box(to) {
+                // On one line, all of it is to be seen.
+                Some(z) if from.0 == to.0 && (z.y0 - a.y0).abs() < 1. => a.union(z),
+                _ => a,
+            }),
+            None => self.chosen_box(),
+        };
+        if let Some(b) = b {
+            self.bring(b, true);
+        }
+    }
+
+    /// The view after a step undone or done again: as it is while any of what is chosen is in sight, or at it.
+    pub(super) fn back_in_view(&mut self) {
+        let b = match self.writing().map(|t| t.ordered()) {
+            Some((from, to)) => self.line_box(from).zip(self.line_box(to)).map(|(a, b)| a.union(b)),
+            None => self.chosen_box(),
+        };
+        let Some(b) = b else { return };
+        let ((_, top, scale), y) = (self.stands(), -f32::from(self.stage_scroll.offset().y) as f64);
+        let on = |v: f64| top as f64 + v * scale as f64;
+        if !crate::sight::seen(on(b.y0), on(b.y1), y, self.stage_room().1 as f64) {
+            self.place_in_view();
+        }
     }
 
     pub(super) fn on_slide(&self, at: Point<Pixels>) -> At2 {
@@ -208,7 +309,228 @@ impl DeckPane {
         // guard: one that panics does nothing.
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.session.pointer(e).is_ok()));
         self.session.ui_requests.clear();
+        self.side_at(At2::new(e.x, e.y));
         cx.notify();
+    }
+
+    /// The caret put by the pointer at the end of a line that runs on is seen at that end.
+    fn side_at(&mut self, p: At2) {
+        let Some((st, t)) = self.state().zip(self.writing()) else { return };
+        let up = place::words(st, t).is_some_and(|(layout, by)| {
+            let (at, side) = layout.hit_affinity(by.inverse() * p);
+            side == place::side(true) && (at.para, at.ch) == t.caret && place::splits(&layout, t.caret)
+        });
+        self.line_side = up.then(|| t.clone());
+    }
+
+    /// The deck as it is now is what a drag that begins can be taken back to, and one step to undo.
+    fn begin(&mut self, label: &str) {
+        if let Some(st) = self.session.active_mut().filter(|st| st.interaction.is_none()) {
+            st.interaction = Some(deckcraft_engine::Interaction { label: label.into(), doc: st.doc.clone(), selection: st.selection.clone() });
+        }
+    }
+
+    /// What was begun is over: a step to undo where the deck has changed.
+    fn end(&mut self) {
+        let Some(st) = self.session.active_mut() else { return };
+        let Some(was) = st.interaction.take().filter(|was| !Arc::ptr_eq(&was.doc, &st.doc)) else { return };
+        st.history.undo.push(HistoryEntry { label: was.label, doc: was.doc, selection: was.selection });
+        if st.history.undo.len() > st.history.limit.max(1) {
+            st.history.undo.remove(0);
+        }
+        st.history.redo.clear();
+    }
+
+    /// What was begun came to nothing: the deck is the one there was, with what is chosen now.
+    fn undone(&mut self) {
+        if let Some(st) = self.session.active_mut() {
+            if let Some(was) = st.interaction.take() {
+                st.doc = was.doc;
+                st.revision += 1;
+            }
+        }
+    }
+
+    /// The groups round a shape given the slide's points, as a part of what was begun.
+    fn bake(&mut self, id: ShapeId) {
+        if self.state().and_then(|st| within::on_slide(st, id)).is_some() {
+            let _ = self.session.edit(|deck, sel| Ok(within::bake(deck, sel, id)));
+        }
+    }
+
+    /// The handle of the shape of a group chosen that is under a point.
+    fn member_handle(&self, p: At2, tol: f64) -> Option<Hit> {
+        let st = self.state()?;
+        let (_, id) = within::chosen(st)?;
+        let (shape, x) = (st.shape(id)?, within::on_slide(st, id)?);
+        let near = |q: At2, by: f64| (q - p).hypot() <= tol * by;
+        if shape.is_line() {
+            return [At2::new(0., 0.), At2::new(x.w, x.h)].into_iter().position(|q| near(x.affine() * q, 1.6)).map(|end| Hit::LineEnd { id, end: end as u8 });
+        }
+        if let Some(h) = deckcraft_render::shape_geometry(shape, x.w, x.h).handles.iter().find(|h| near(x.affine() * h.pos, 1.6)) {
+            return Some(Hit::Adjust { id, index: h.index });
+        }
+        let (all, turn) = box_handles(&x);
+        if near(turn, 1.8) {
+            return Some(Hit::Rotate { id });
+        }
+        all.into_iter().position(|q| near(q, 1.6)).map(|n| Hit::Resize { id, handle: n as u8 })
+    }
+
+    /// A press while a group, or a shape of one, is chosen. Whether it was a shape's of the group to take.
+    fn press_member(&mut self, e: &MouseDownEvent, p: At2, tol: f64, cx: &mut Context<Self>) -> bool {
+        self.member_press = None;
+        let Some(st) = self.state() else { return false };
+        let one = within::chosen(st);
+        let toggles = e.modifiers.shift || crate::scroll::command(&e.modifiers);
+        if toggles {
+            // Several are chosen among the slide's own.
+            if let Some((group, _)) = one {
+                let _ = self.session.select(|_, sel| sel.shapes = vec![group]);
+            }
+            return false;
+        }
+        let deck = st.doc.clone();
+        let Some((group, id)) = one else {
+            let [group] = st.selection.shapes[..] else { return false };
+            if st.selection.text.is_none() && st.shape(group).is_some_and(|s| s.is_group()) && !self.smart(group) {
+                self.member_press = within::under(st, group, p, tol).map(|id| (id, e.position, deck));
+            }
+            return false;
+        };
+        if self.member_handle(p, tol).is_some() {
+            self.begin("Size");
+            self.bake(id);
+            self.fitting = Some((id, self.state().and_then(|st| st.shape(id)?.xfrm)));
+            self.pointer(self.event(PointerKind::Down, e.position, &e.modifiers), cx);
+            return true;
+        }
+        let Some(on) = within::under(st, group, p, tol) else { return false };
+        if on == id {
+            self.member_press = Some((id, e.position, deck));
+        } else {
+            let _ = self.session.select(|_, sel| (sel.shapes, sel.text, sel.cells) = (vec![on], None, None));
+        }
+        if self.state().and_then(|st| within::on_slide(st, on)).is_some() {
+            self.begin("Move");
+            self.bake(on);
+            if let Some(was) = self.state().and_then(|st| st.shape(on)?.xfrm) {
+                self.own = Some(Held::Member { id: on, from: p, was });
+            }
+        }
+        self.after(cx);
+        true
+    }
+
+    /// What is held is carried to a point of the slide.
+    fn carry(&mut self, p: At2, m: &Modifiers, cx: &mut Context<Self>) {
+        match &self.own {
+            Some(Held::Member { id, from, was }) => {
+                let (id, was, mut by) = (*id, *was, p - *from);
+                let now = self.state().and_then(|st| st.shape(id)?.xfrm);
+                if now == Some(was) && by.hypot() < NEAR / self.slide_at.get().1 as f64 {
+                    return;
+                }
+                if m.shift {
+                    if by.x.abs() > by.y.abs() { by.y = 0. } else { by.x = 0. }
+                }
+                let _ = self.session.edit(|deck, sel| {
+                    if let Some(s) = deckcraft_engine::shapes_mut(deck, sel).and_then(|l| deckcraft_model::find_shape_mut(l, id)) {
+                        s.xfrm = Some(Xfrm { x: was.x + by.x, y: was.y + by.y, ..was });
+                    }
+                    Ok(())
+                });
+            }
+            Some(Held::Crop { id, mark, from, was: (x, crop) }) => {
+                let own = x.affine().inverse();
+                let by = own * p - own * *from;
+                let now = match mark {
+                    Some(mark) => crop::framed(x, *crop, crop::pulled(x, *crop, *mark, by)),
+                    None => (*x, crop::carried(x, *crop, by)),
+                };
+                crop::put(&mut self.session, *id, now);
+            }
+            None => {}
+        }
+        cx.notify();
+    }
+
+    /// What was held is let go: a step to undo, or a press in one place.
+    fn let_own_go(&mut self, own: Held, at: Point<Pixels>, cx: &mut Context<Self>) {
+        let Held::Member { id, was, .. } = own else {
+            self.end();
+            return self.after(cx);
+        };
+        let pressed = self.member_press.take();
+        if self.state().and_then(|st| st.shape(id)?.xfrm) != Some(was) {
+            self.fit_groups(id);
+            self.end();
+        } else {
+            self.undone();
+            // One chosen already is written in, as a shape of the slide's own is.
+            let words = pressed.filter(|(_, from, _)| crate::links::stayed(*from, at)).and_then(|(id, ..)| {
+                let st = self.state()?;
+                (matches!(st.shape(id)?.kind, ShapeKind::Shape) && !place::body(st, &TextSel { shape: id, ..Default::default() })?.is_empty()).then_some(id)
+            });
+            if let Some(id) = words {
+                self.into_words(TextSel { shape: id, ..Default::default() }, self.on_slide(at), false, cx);
+                self.words_drag = false;
+            }
+        }
+        self.after(cx);
+    }
+
+    fn fit_groups(&mut self, id: ShapeId) {
+        let _ = self.session.edit(|deck, sel| {
+            within::fit_round(deck, sel, id);
+            Ok(())
+        });
+    }
+
+    /// Escape while something is held with the pointer: it is back as it stood, as if the press had not been. The engine's own way out leaves it where it was carried, with no step to undo.
+    pub(super) fn drop_drag(&mut self) {
+        if let Some(st) = self.session.active_mut() {
+            if let Some(was) = st.interaction.take() {
+                (st.doc, st.selection) = (was.doc, was.selection);
+                st.revision += 1;
+            }
+        }
+        self.session.set_tool(ToolKind::Select);
+        let tool = &mut self.session.tool;
+        (tool.glue, tool.path_closing) = (None, false);
+        tool.guides.clear();
+        tool.sites.clear();
+        tool.path_preview.clear();
+        self.edge.stop();
+        (self.sizing, self.own, self.fitting, self.member_press) = (None, None, None, None);
+    }
+
+    /// Several shapes chosen and one taken by a handle: the others are sized with it.
+    fn size_with(&mut self, e: &MouseDownEvent) {
+        let (p, tol) = (self.on_slide(e.position), NEAR / self.slide_at.get().1 as f64);
+        let Some(Hit::Resize { id, .. }) = self.session.hit_test(p, tol) else { return };
+        let Some(st) = self.state().filter(|st| st.selection.shapes.len() > 1 && st.selection.shapes.contains(&id)) else { return };
+        // A table is as wide as its columns.
+        let all = st.selected_shapes().into_iter().filter(|s| s.id == id || !matches!(s.kind, ShapeKind::Table(_))).map(|s| (s.id, deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, s))).collect();
+        self.sizing = Some((id, all));
+    }
+
+    fn size_others(&mut self) {
+        let Some((id, all)) = &self.sizing else { return };
+        let (Some(was), Some(now)) = (all.iter().find(|(x, _)| x == id).map(|(_, x)| *x), self.state().and_then(|st| st.shape(*id)?.xfrm)) else { return };
+        if now == was || self.state().is_none_or(|st| st.interaction.is_none()) {
+            return;
+        }
+        let next: Vec<(ShapeId, Xfrm)> = all.iter().filter(|(x, _)| x != id).map(|(x, of)| (*x, sized(of, &was, &now))).collect();
+        let _ = self.session.edit(|deck, sel| {
+            let Some(list) = deckcraft_engine::shapes_mut(deck, sel) else { return Ok(()) };
+            for (id, x) in &next {
+                if let Some(s) = deckcraft_model::find_shape_mut(list, *id) {
+                    s.xfrm = Some(*x);
+                }
+            }
+            Ok(())
+        });
     }
 
     /// The table or the group under a point that its words are written in
@@ -261,23 +583,40 @@ impl DeckPane {
         if let (true, Some(from)) = (extend, was) {
             self.run("text.select", json!({"anchor": [from.0, from.1], "caret": [at.0, at.1]}), cx);
         }
+        self.side_at(p);
         self.words_drag = true;
         self.cells_from = t.cell.map(|cell| (t.shape, cell, at));
+    }
+
+    /// Pressed on, the slide showing is the one chosen: what is done on it is done to it alone, whichever others were chosen in the list.
+    fn this_slide(&mut self) {
+        if self.state().is_some_and(|d| d.selection.slides.len() > 1) {
+            let _ = self.session.select(|deck, sel| sel.slides = deck.slides.get(sel.slide).map(|s| vec![s.id]).unwrap_or_default());
+        }
     }
 
     fn press(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.close_picker(window, cx);
         self.take_side(Side::Stage, window, cx);
         self.settle_composing();
-        self.typing = None;
+        (self.typing, self.nudge, self.sizing) = (None, None, None);
         self.pending.clear();
         self.blink.moved();
+        self.this_slide();
         if self.deck().is_none_or(|d| d.slides.is_empty()) {
             self.run("slide.new", json!({"layout": "title"}), cx);
             return;
         }
         let tool = self.session.tool.kind != ToolKind::Select;
         let (p, tol) = (self.on_slide(e.position), NEAR / self.slide_at.get().1 as f64);
+        if !tool && self.cropping.is_some() {
+            if let (Some(mark), Some((id, x, crop))) = (self.crop_under(p, tol), self.cropped()) {
+                self.begin("Crop");
+                self.own = Some(Held::Crop { id, mark, from: p, was: (x, crop) });
+                return cx.notify();
+            }
+            self.cropping = None;
+        }
         if !tool && e.click_count == 1 && self.link_down.is_none() {
             if let Some(action) = self.link_to_press(p, &e.modifiers) {
                 self.link_down = Some((action, e.clone()));
@@ -292,6 +631,10 @@ impl DeckPane {
                         return self.into_words(t, p, e.modifiers.shift, cx);
                     }
                     self.let_words_go(p, tol, cx);
+                    if self.press_member(e, p, tol, cx) {
+                        return;
+                    }
+                    self.size_with(e);
                 }
                 self.pointer(self.event(PointerKind::Down, e.position, &e.modifiers), cx);
             }
@@ -465,33 +808,92 @@ impl DeckPane {
         if e.pressed_button != Some(MouseButton::Left) {
             return self.lift(e.position, &e.modifiers, cx);
         }
+        self.drag_to(e.position, e.modifiers, cx);
+        // Held past an edge of the room, the slide comes along for as long as it is.
+        self.held = e.modifiers;
+        self.edge.last_drag_position = Some(e.position);
+        let (x, y) = self.edge_pull(e.position);
+        let pulls = x != px(0.) || y != px(0.);
+        self.edge.set(pulls.then_some(px(1.)), cx, |_, this: &mut Self, cx| {
+            let (Some(at), true) = (this.edge.last_drag_position, this.session.tool.dragging() || this.words_drag || this.own.is_some()) else { return this.edge.stop() };
+            let (x, y) = this.edge_pull(at);
+            if x == px(0.) && y == px(0.) {
+                return this.edge.stop();
+            }
+            this.stage_scroll.set_offset(this.stage_scroll.offset() - point(x, y));
+            // The slide is where it now is once it is drawn there.
+            let (origin, scale) = this.slide_at.get();
+            this.slide_at.set((origin - point(x, y), scale));
+            this.drag_to(at, this.held, cx);
+        });
+    }
+
+    /// How far the slide goes at once for a pointer past an edge of its room, held to what there is to scroll.
+    fn edge_pull(&self, at: Point<Pixels>) -> (Pixels, Pixels) {
+        let (room, off, most) = (self.stage_at.get(), self.stage_scroll.offset(), self.stage_scroll.max_offset());
+        let by = |at: Pixels, from: Pixels, long: Pixels, off: Pixels, most: Pixels| {
+            let by = gpui_component::scroll::AutoScroll::compute_delta(at, Bounds::new(point(px(0.), from), size(px(1.), long))).unwrap_or(px(0.)) / 2.;
+            let to = (-off + by).clamp(px(0.), most.max(px(0.)));
+            to + off
+        };
+        (by(at.x, room.left(), room.size.width, off.x, most.x), by(at.y, room.top(), room.size.height, off.y, most.y))
+    }
+
+    fn drag_to(&mut self, at: Point<Pixels>, m: Modifiers, cx: &mut Context<Self>) {
+        if self.own.is_some() {
+            return self.carry(self.on_slide(at), &m, cx);
+        }
         if self.words_drag {
-            let p = self.on_slide(e.position);
+            let p = self.on_slide(at);
             if self.drag_cells(p, cx) {
                 return;
             }
             let Some(t) = self.writing().cloned() else { return };
             if let Some(at) = self.state().and_then(|st| place::words(st, &t)).map(|w| place::hit(&w, p)).filter(|at| *at != t.caret) {
                 self.run("text.select", json!({"anchor": [t.anchor.0, t.anchor.1], "caret": [at.0, at.1]}), cx);
+                self.side_at(p);
             }
             return;
         }
         self.blink.moved();
-        self.pointer(self.event(PointerKind::Drag, e.position, &e.modifiers), cx);
+        self.pointer(self.event(PointerKind::Drag, at, &m), cx);
+        self.size_others();
     }
 
     fn lift(&mut self, at: Point<Pixels>, m: &Modifiers, cx: &mut Context<Self>) {
         self.cells_from = None;
+        self.edge.stop();
         if let Some((action, _)) = self.link_down.take() {
             return self.follow_link(&action, cx);
+        }
+        if let Some(own) = self.own.take() {
+            return self.let_own_go(own, at, cx);
         }
         if std::mem::take(&mut self.words_drag) || !self.session.tool.dragging() {
             return;
         }
         let made = matches!(&self.session.tool.kind, ToolKind::Shape { preset } if !deckcraft_engine::geom::preset::is_line_like(preset));
+        // Taken by a handle and let go where it was, a shape of a group has changed nothing.
+        let fitted = self.fitting.take();
+        if fitted.is_some_and(|(id, was)| self.state().is_some_and(|st| st.shape(id).is_some_and(|s| s.xfrm == was))) && !matches!(self.session.tool.hover, Some(Hit::Adjust { .. })) {
+            self.undone();
+        }
         self.pointer(self.event(PointerKind::Up, at, m), cx);
         if made {
             middle(&mut self.session);
+        }
+        if let Some((id, _)) = fitted {
+            self.fit_groups(id);
+        }
+        // A second press on a group, let go in its place, is for the shape of it that is there.
+        if let Some((id, from, deck)) = self.member_press.take() {
+            if crate::links::stayed(from, at) && self.deck().is_some_and(|now| Arc::ptr_eq(now, &deck)) {
+                let _ = self.session.select(|_, sel| (sel.shapes, sel.text, sel.cells) = (vec![id], None, None));
+            }
+        }
+        // A box as tall as its words is that at its new width.
+        for (id, _) in self.sizing.take().map(|(_, all)| all).unwrap_or_default() {
+            let _ = deckcraft_engine::cmd::text::fit_text_box(&mut self.session, id);
         }
         self.after(cx);
     }
@@ -503,12 +905,21 @@ impl DeckPane {
             self.press(&down, window, cx);
             return;
         }
-        if self.session.tool.dragging() || self.words_drag || e.pressed_button.is_some() {
+        // Files carried over the slide from another app are let go where the pointer is.
+        self.carried = (cx.has_active_drag() && e.pressed_button.is_some()).then_some(e.position);
+        if self.session.tool.dragging() || self.words_drag || self.own.is_some() || e.pressed_button.is_some() {
             return;
         }
         let was = self.cursor();
         self.alt = e.modifiers.alt;
         let _ = self.session.pointer(self.event(PointerKind::Move, e.position, &e.modifiers));
+        // The engine looks for a shape's handles by the slide's points, and one in a group has others.
+        let (p, tol) = (self.on_slide(e.position), NEAR / self.slide_at.get().1 as f64);
+        if let Some((group, _)) = self.state().filter(|st| st.selection.text.is_none()).and_then(within::chosen) {
+            let on = self.member_handle(p, tol).or_else(|| Some(Hit::Shape { id: within::under(self.state()?, group, p, tol)?, text: false }));
+            self.session.tool.hover = on.or(self.session.tool.hover.take().filter(|h| matches!(h, Hit::Shape { .. })));
+        }
+        self.crop_over = self.cropping.as_ref().and_then(|_| self.crop_under(p, tol));
         let spot = if self.session.tool.kind == ToolKind::Select { self.link_spot(self.on_slide(e.position), &e.modifiers) } else { None };
         let over = spot.map(|(at, l)| (at, self.link_said(&l.action).unwrap_or_default()));
         let moved = over != self.link_over;
@@ -522,6 +933,15 @@ impl DeckPane {
     /// under it.
     fn cursor(&self) -> Cursor {
         let writing = self.writing();
+        if let Some(over) = self.crop_over.filter(|_| self.cropping.is_some()) {
+            return match over {
+                Some(0 | 4) => Cursor::CornerDown,
+                Some(2 | 6) => Cursor::CornerUp,
+                Some(1 | 5) => Cursor::Height,
+                Some(_) => Cursor::Width,
+                None => Cursor::Move,
+            };
+        }
         if self.link_over.is_some() && !matches!(self.session.tool.hover, Some(Hit::Resize { .. } | Hit::Rotate { .. } | Hit::Adjust { .. } | Hit::LineEnd { .. })) {
             return Cursor::Press;
         }
@@ -578,11 +998,7 @@ impl DeckPane {
         if sum.abs() > 60. {
             let id = if *sum < 0. { "slide.next" } else { "slide.previous" };
             self.turned = (0., Some(now));
-            let at = self.slide();
             self.run(id, json!({}), cx);
-            if self.slide() != at {
-                self.list_in_view();
-            }
         }
     }
 
@@ -592,12 +1008,18 @@ impl DeckPane {
         self.take_side(Side::Stage, window, cx);
         let (p, tol) = (self.on_slide(e.position), NEAR / self.slide_at.get().1 as f64);
         self.settle_composing();
+        self.this_slide();
         self.word_for_menu(p, tol, cx);
         let Some(st) = self.state() else { return };
         let writing = self.writing().map(|t| t.shape);
         let on = match self.session.hit_test(p, tol) {
             Some(Hit::Shape { id, .. } | Hit::Resize { id, .. } | Hit::Rotate { id } | Hit::Adjust { id, .. } | Hit::LineEnd { id, .. }) => Some(id),
             None => None,
+        };
+        // A shape of a group that is chosen is what the menu is about, pressed on.
+        let on = match within::chosen(st) {
+            Some((group, id)) if on == Some(group) && within::under(st, group, p, tol) == Some(id) => Some(id),
+            _ => on,
         };
         let block = self.cells_chosen().filter(|b| Some(b.0) == on);
         let cell = block.is_some() || self.writing().is_some_and(|t| t.cell.is_some());
@@ -638,6 +1060,20 @@ impl DeckPane {
         cx.notify();
     }
 
+    /// The marks of a picture being cropped, and the edge of all of it.
+    fn crop_marks(&self, scale: f64) -> Vec<Mark> {
+        let Some((_, x, crop)) = self.cropped() else { return Vec::new() };
+        let (by, all) = (x.affine(), crop::whole(&x, crop));
+        let ring = |r: Rect| [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(a, b)| by * At2::new(a, b)).to_vec();
+        let mut out = vec![Mark::Line { points: ring(all), closed: true, dashed: true, wide: 1., ink: INK }, Mark::Line { points: ring(Rect::new(0., 0., x.w, x.h)), closed: true, dashed: false, wide: 1., ink: INK }];
+        for n in 0..8 {
+            let points: Vec<At2> = crop::lines(&x, n, 18. / scale).into_iter().map(|p| by * p).collect();
+            // Dark on a light picture, with a light edge on a dark one.
+            out.extend([(6., 0xFFFFFF), (3.5, 0x1C1C1E)].map(|(wide, ink)| Mark::Line { points: points.clone(), closed: false, dashed: false, wide, ink }));
+        }
+        out
+    }
+
     /// What is drawn over the slide now.
     fn marks(&self, blink: Option<&crate::ambient::Blink>, words: Option<&(deckcraft_text::TextLayout, deckcraft_engine::geom::Affine)>) -> Vec<Mark> {
         let mut out = Vec::new();
@@ -668,10 +1104,25 @@ impl DeckPane {
                 continue;
             }
             let corners = [(0., 0.), (x.w, 0.), (x.w, x.h), (0., x.h)].map(|(a, b)| by * At2::new(a, b)).to_vec();
-            out.push(Mark::Line { points: corners, closed: true, dashed: here, wide: 1.25, ink: INK });
-            if grouped {
+            if self.cropping.as_ref().is_some_and(|c| c.id == *id) {
+                out.extend(self.crop_marks(scale));
                 continue;
             }
+            out.push(Mark::Line { points: corners, closed: true, dashed: here, wide: 1.25, ink: INK });
+            // A shape of a group stands within its group's box, and has its handles where the group is not turned.
+            let x = if grouped {
+                if let Some(group) = place::group_of(st, *id).and_then(|(g, _)| st.shape(g)) {
+                    let (gx, by) = (deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, group), place::affine(st, group));
+                    let round = [(0., 0.), (gx.w, 0.), (gx.w, gx.h), (0., gx.h)].map(|(a, b)| by * At2::new(a, b)).to_vec();
+                    out.push(Mark::Line { points: round, closed: true, dashed: true, wide: 1., ink: INK });
+                }
+                match within::on_slide(st, *id).filter(|_| !here) {
+                    Some(x) => x,
+                    None => continue,
+                }
+            } else {
+                x
+            };
             let (handles, turn) = box_handles(&x);
             // Too small a box has its corners alone.
             let small = x.w.min(x.h) * scale < 28.;
@@ -684,7 +1135,7 @@ impl DeckPane {
                 out.push(Mark::Dot { at, r: 4.5, ink: INK, ground: 0xFFFFFF });
             }
             for h in deckcraft_render::shape_geometry(shape, x.w, x.h).handles {
-                out.push(Mark::Dot { at: by * h.pos, r: 4.5, ink: 0x8A6A00, ground: 0xFFD23F });
+                out.push(Mark::Dot { at: x.affine() * h.pos, r: 4.5, ink: 0x8A6A00, ground: 0xFFD23F });
             }
         }
         if let Some((t, (layout, by))) = writing.zip(words) {
@@ -703,11 +1154,13 @@ impl DeckPane {
                 }
             }
             let (a, b) = t.ordered();
-            if t.is_range() {
+            if t.is_range() && self.find_here().is_some() {
+                // The find's own color is on them.
+            } else if t.is_range() {
                 for r in layout.selection_rects(place::pos(a), place::pos(b)) {
                     out.push(Mark::Fill { points: [(r.x0, r.y0), (r.x1, r.y0), (r.x1, r.y1), (r.x0, r.y1)].map(|(x, y)| by * At2::new(x, y)).to_vec(), ink: 0x2F7CF650 });
                 }
-            } else if let Some(((x, top, bottom), blink)) = place::caret(layout, t.caret).zip(blink) {
+            } else if let Some(((x, top, bottom), blink)) = place::caret(layout, t.caret, self.line_side.as_ref() == Some(t)).zip(blink) {
                 out.push(Mark::Caret { top: by * At2::new(x, top), bottom: by * At2::new(x, bottom), blink: blink.clone() });
             }
         }
@@ -781,13 +1234,12 @@ impl DeckPane {
 
     pub(super) fn render_stage(&mut self, (w, h): (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let (scale, (inner_w, inner_h)) = self.fitted((w, h));
+        let (_, (inner_w, inner_h)) = self.fitted((w, h));
         let focused = self.focus.is_focused(window);
         let Some(deck) = self.deck().cloned() else { return div().into_any_element() };
         let at = self.slide();
+        let (left, top, scale) = self.stands();
         let (sw, sh) = (deck.slide_size.width as f32 * scale, deck.slide_size.height as f32 * scale);
-        let left = size::left(w, self.beside.takes(), sw).round();
-        let top = ((inner_h - sh) / 2.).round();
         let dense = window.scale_factor();
 
         // The slide whole, at its own pixels or at the most drawn, then what
@@ -807,7 +1259,7 @@ impl DeckPane {
             of.part = Some([x as i32, y as i32, most(x, w, sw) as i32, most(y, h, sh) as i32]);
             Some(of)
         });
-        let idle = !self.session.tool.dragging();
+        let idle = !self.session.tool.dragging() && self.own.is_none();
         let mut wants: Vec<draw::Of> = part.clone().into_iter().chain(whole.clone()).collect();
         if idle && part.is_none() {
             wants.extend([at + 1, at.wrapping_sub(1)].into_iter().filter_map(|n| draw::Of::new(&deck, n, wide.min(draw::WHOLE), true)));
@@ -826,22 +1278,27 @@ impl DeckPane {
         let mut marks: Vec<Mark> = self.waves().into_iter().map(|(kind, w)| Mark::Wave { from: w.from, to: w.to, ink: crate::proof::ink(kind, cx) }).collect();
         // The words written in, laid out once a draw for all that asks.
         let words = self.state().zip(self.writing()).and_then(|(st, t)| place::words(st, t));
+        let here = self.find_here();
+        marks.extend(self.find_lit().iter().map(|(n, q)| Mark::Fill { points: q.to_vec(), ink: if Some(*n) == here { crate::sight::HERE } else { crate::sight::FOUND } }));
         marks.extend(self.marks(blink.as_ref(), words.as_ref()));
         // Where an input method's list goes: the caret, or the shape that
         // typing would write in.
         let spot = self.state().and_then(|st| {
             if let Some(t) = self.writing() {
                 let (layout, by) = words.as_ref()?;
-                let (by, (x, top, bottom)) = (*by, place::caret(layout, t.caret)?);
+                let (by, (x, top, bottom)) = (*by, place::caret(layout, t.caret, self.line_side.as_ref() == Some(t))?);
                 return Some((by * At2::new(x, top), by * At2::new(x, bottom)));
             }
-            let [id] = st.selection.shapes[..] else { return None };
+            let id = match st.selection.shapes[..] {
+                [id] => id,
+                _ => self.first_holder()?,
+            };
             let shape = st.shape(id).filter(|s| matches!(s.kind, ShapeKind::Shape) && !s.is_line())?;
             let x = deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, shape);
             Some((At2::new(x.x, x.y), At2::new(x.x, x.y + x.h.min(40.))))
         });
         let (entity, focus, slide_at) = (cx.entity(), self.focus.clone(), self.slide_at.clone());
-        let dragging = self.session.tool.dragging() || self.words_drag;
+        let dragging = self.session.tool.dragging() || self.words_drag || self.own.is_some();
         let over = canvas(
             move |b, _, _| slide_at.set((b.origin, scale)),
             move |b, _, window, cx| {
@@ -866,7 +1323,7 @@ impl DeckPane {
         );
         let stage_at = self.stage_at.clone();
         let said: Vec<AnyElement> = slide.map(|s| &s.comments[..]).unwrap_or_default().iter().enumerate().map(|(i, c)| self.said_mark(i, (c.x as f32 * scale).clamp(0., sw - 24.), (c.y as f32 * scale).clamp(0., sh - 24.), &theme, cx)).collect();
-        let paper = div().absolute().left(px(left)).top(px(top)).w(px(sw)).h(px(sh)).bg(white()).shadow_sm().children(picture.map(|p| img(ImageSource::Render(p)).absolute().inset_0().size_full())).children(near).child(div().absolute().inset_0().border_1().border_color(theme.border)).child(over.absolute().inset_0().size_full())
+        let paper = div().absolute().left(px(left)).top(px(top)).w(px(sw)).h(px(sh)).bg(white()).shadow_sm().children(picture.map(|p| img(ImageSource::Render(p)).absolute().inset_0().size_full())).children(near).children(self.crop_pale(scale)).child(div().absolute().inset_0().border_1().border_color(theme.border)).child(over.absolute().inset_0().size_full())
             .children(self.link_over.as_ref().filter(|(_, words)| !words.is_empty()).map(|(r, words)| {
                 let at = |v: f64| px(v as f32 * scale);
                 crate::links::label(SharedString::from(format!("deck-link-{}-{}", r.x0, r.y0)), Bounds::from_corners(point(at(r.x0), at(r.y0)), point(at(r.x1), at(r.y1))), words.clone())
@@ -905,82 +1362,6 @@ impl DeckPane {
             .when(inner_w > w + 1., |d| d.horizontal_scrollbar(&self.stage_scroll))
             .into_any_element()
     }
-
-    /// The find's card, over the slide at its top right, so nothing moves
-    /// for it.
-    pub(super) fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let moving = self.motion.amount("deck-find", self.find_open, cx);
-        let k = moving.unwrap_or(if self.find_open { 1. } else { 0. });
-        if k <= 0. {
-            return None;
-        }
-        let theme = cx.theme().clone();
-        let (n, at) = self.find.as_ref().map_or((0, 0), |f| (f.found.len(), f.at));
-        let typed = !self.find_input.read(cx).value().is_empty();
-        let count = if !typed { String::new() } else if n == 0 { t("no matches").into() } else { tf("{n} of {total}", &[("n", &(at + 1)), ("total", &n)]) };
-        let hover = theme.foreground.opacity(0.07);
-        let tool = |id: &'static str, icon: IconName, words: &'static str, able: bool| {
-            div()
-                .id(id)
-                .size(px(22.))
-                .flex_shrink_0()
-                .rounded(px(5.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .when(able, |d| d.cursor_pointer().lights(id, hover))
-                .managed_tooltip(move |window, cx| crate::widgets::tip(words, window, cx))
-                .child(Icon::new(icon).with_size(px(14.)).text_color(if able { theme.muted_foreground } else { theme.muted_foreground.opacity(0.45) }))
-        };
-        Some(
-            h_flex()
-                .id("deck-find")
-                .absolute()
-                .top(px(10. - 5. * (1. - k)))
-                .right(px(12.))
-                .w(px(310.))
-                .max_w(relative(0.92))
-                .occlude()
-                .opacity(k)
-                .h(px(40.))
-                .px(px(6.))
-                .gap(px(4.))
-                .items_center()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .shadow(crate::widgets::float_shadow(&theme))
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(64.))
-                        .h(px(28.))
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.))
-                        .bg(gpui_component::input::ground(&theme))
-                        .text_size(px(12.5))
-                        .child(gpui_component::input::Input::new(&self.find_input).appearance(false).bordered(false).px(px(0.))),
-                )
-                .when(!count.is_empty(), |d| d.child(div().flex_shrink_0().px(px(2.)).text_size(px(11.5)).text_color(if n == 0 { theme.danger } else { theme.muted_foreground }).child(count)))
-                .child(tool("deck-find-prev", IconName::ChevronUp, t("Previous (⇧↩)"), n > 0).on_click(cx.listener(|this, _, window, cx| {
-                    swallow_click(window, cx);
-                    this.find_step(-1, window, cx)
-                })))
-                .child(tool("deck-find-next", IconName::ChevronDown, t("Next (↩)"), n > 0).on_click(cx.listener(|this, _, window, cx| {
-                    swallow_click(window, cx);
-                    this.find_step(1, window, cx)
-                })))
-                .child(tool("deck-find-close", IconName::Close, t("Close (esc)"), true).on_click(cx.listener(|this, _, window, cx| {
-                    swallow_click(window, cx);
-                    this.find_close(window, cx)
-                })))
-                .when(moving.is_some(), |d| d.child(crate::widgets::next_frame()))
-                .into_any_element(),
-        )
-    }
 }
 
 impl EntityInputHandler for DeckPane {
@@ -1018,5 +1399,30 @@ impl EntityInputHandler for DeckPane {
 
     fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{sized, step, Xfrm};
+
+    #[test]
+    fn the_view_goes_no_farther_than_it_must() {
+        // In sight, over and under, held to the ends.
+        assert_eq!((step(500., 520., 300., 600., 2000.), step(100., 120., 300., 600., 2000.), step(1000., 1020., 300., 600., 2000.)), (300., 82., 438.));
+        assert_eq!((step(5., 20., 300., 600., 2000.), step(2590., 2600., 300., 600., 2000.)), (0., 2000.));
+        // Longer than the room: by nothing while any of it shows.
+        assert_eq!((step(0., 3000., 700., 600., 2400.), step(2000., 2900., 700., 600., 2400.)), (700., 1982.));
+        assert_eq!(step(0., 10., 0., 600., -50.), 0.);
+    }
+
+    #[test]
+    fn shapes_are_sized_together_each_from_its_own_side() {
+        let (was, of) = (Xfrm::new(100., 100., 100., 50.), Xfrm::new(300., 200., 40., 20.));
+        let x = sized(&of, &was, &Xfrm::new(100., 100., 200., 50.));
+        assert_eq!((x.x, x.y, x.w, x.h), (300., 200., 80., 20.));
+        // By its left side, the right one stays.
+        let x = sized(&of, &was, &Xfrm::new(50., 100., 150., 100.));
+        assert_eq!((x.x + x.w, x.w, x.h), (340., 60., 40.));
     }
 }

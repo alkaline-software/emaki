@@ -13,6 +13,7 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 5. **Effects** (`lib.rs`): a blur is a third of what the file says; soft edges are drawn in from the shape's outline and leave nothing at it; a shadow is slanted about the point it is aligned by; an inner shadow is on the side the shadow falls to; a reflection has the shape's words and the strength the file says; the shadow of a shape with no fill is its line's and its words'.
 6. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
 7. `src/placed.rs` (`PlacedLink::words`): whether a link is on words or on a whole shape. Marked `(Studio.)`.
+8. **What a slide asks of its canvas can be kept** (`src/canvas.rs`, `record_slide` in `lib.rs`): everything draws through a `RenderContext` of its own, which paints pixels as before or keeps each call on a tape, which `deckcraft-pdf` writes as shapes and text. `chart.rs`, `table.rs`, `paint.rs` and `morph_text.rs` name that one where they named the renderer's.
 
 ## Taking a newer one
 

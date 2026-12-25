@@ -43,64 +43,24 @@ pub(crate) struct DocCanvas {
     /// What the pieces were made from: the editor's count of readings and
     /// the look.
     pub(crate) made: Option<(u64, u64)>,
-    /// Its find, the raw editor's card (the vendored `SearchPanel`) on
-    /// this editor (`DocFind`).
-    pub(crate) find: Entity<gpui_component::input::SearchPanel<DocFind>>,
+    /// What a notebook's cells printed, by the names their lines go by
+    /// (`file_core::notebook`). None for any other text.
+    pub(crate) printed: Option<file_core::notebook::Kept>,
     pub(crate) _subs: Vec<Subscription>,
 }
 
-/// The rendered editor as what a find card finds in: what the file reads
-/// as, its matches mapped to the file's text (`doc_edit::Reading`), and a
-/// replace written into that text as any change made in the editor is,
-/// one step of its undo.
-#[derive(Clone)]
-pub(crate) struct DocFind(WeakEntity<live::Editor>);
-
-impl gpui_component::input::FindTarget for DocFind {
-    fn find(&self, query: &str, options: gpui_component::input::SearchOptions, cx: &mut App) {
-        let options = text::FindOptions { case_insensitive: options.case_insensitive, whole_word: options.whole_word, regex: options.regex };
-        let _ = self.0.update(cx, |e, cx| e.find_with(query, options, cx));
-    }
-
-    fn found(&self, cx: &App) -> gpui_component::input::FindState {
-        self.0
-            .read_with(cx, |e, _| {
-                let (count, current, invalid) = e.find_state();
-                gpui_component::input::FindState { count, current, invalid }
-            })
-            .unwrap_or_default()
-    }
-
-    fn replaceable(&self, cx: &App) -> bool {
-        self.0.read_with(cx, |e, _| !e.locked()).unwrap_or(false)
-    }
-
-    fn step(&self, forward: bool, cx: &mut App) {
-        let _ = self.0.update(cx, |e, cx| e.find_step(if forward { 1 } else { -1 }, cx));
-    }
-
-    fn replace_current(&self, with: &str, _: &mut Window, cx: &mut App) {
-        let _ = self.0.update(cx, |e, cx| e.replace_found(with, cx));
-    }
-
-    fn replace_all(&self, with: &str, _: &mut Window, cx: &mut App) {
-        let _ = self.0.update(cx, |e, cx| e.replace_all_found(with, cx));
-    }
-
-    fn close(&self, cx: &mut App) {
-        let _ = self.0.update(cx, |e, cx| e.end_find(cx));
-    }
-
-    fn focus_handle(&self, cx: &App) -> Option<FocusHandle> {
-        self.0.upgrade().map(|e| e.read(cx).focus_handle(cx))
-    }
-
-    fn refresh(&self, cx: &mut App) {
-        let _ = self.0.update(cx, |_, cx| cx.notify());
-    }
-}
-
 impl Pane {
+    /// Whether a notebook is one its cells can be written in: told once a
+    /// reading of the file.
+    fn notebook_writes(&self, v: &FileView) -> bool {
+        let Some(source) = v.source.as_ref().filter(|s| s.len() <= file_core::notebook::MOST) else { return false };
+        let of = Arc::as_ptr(source) as *const u8 as usize;
+        if self.book_reads.get().0 != of {
+            self.book_reads.set((of, file_core::notebook::read(source).is_some()));
+        }
+        self.book_reads.get().1
+    }
+
     /// Whether the file showing is written in as it reads: markdown or
     /// Quarto the pane holds whole, with its editor.
     pub(crate) fn doc_editable(&self) -> bool {
@@ -111,7 +71,12 @@ impl Pane {
     /// rendered: its rendered side is the rendered editor.
     pub(crate) fn doc_writable(&self) -> bool {
         self.view.as_ref().is_some_and(|v| {
-            matches!(&v.body, FileBody::Markdown(text) if text.len() <= DOC_MOST) && v.source.is_some() && self.editor.as_ref().is_some_and(|ed| ed.path == v.path && ed.saved.is_some())
+            let short = match &v.body {
+                FileBody::Markdown(text) => text.len() <= DOC_MOST,
+                FileBody::Notebook(_) => self.notebook_writes(v),
+                _ => false,
+            };
+            short && v.source.is_some() && self.editor.as_ref().is_some_and(|ed| ed.path == v.path && ed.saved.is_some())
         })
     }
 
@@ -130,6 +95,13 @@ impl Pane {
         let fresh = self.doc_canvas.as_ref().is_none_or(|c| c.path != path);
         let changed = fresh || self.doc_canvas.as_ref().is_some_and(|c| !c.held.is(state.read(cx).text()));
         let mut source = if changed { Held::of(state.read(cx).text()) } else { Held::default() };
+        // A notebook's cells as a text of their own.
+        let book = notebook(&path).then(|| if changed { file_core::notebook::read(&source) } else { Some(Default::default()) });
+        let book = match book {
+            Some(None) => return None,
+            Some(book) => book,
+            None => None,
+        };
         let look = self.doc_look(cx);
         if fresh {
             let editor = cx.new(live::Editor::new);
@@ -140,9 +112,11 @@ impl Pane {
                 // as markdown, its YAML header a header.
                 let dialect = dialect_of(&path);
                 e.set_dialect(dialect, cx);
-                e.set_header(dialect.is_none(), cx);
+                e.set_header(dialect.is_none() && book.is_none(), cx);
                 e.set_block_copy(true, cx);
-                e.set_text(&source, cx);
+                e.set_suggests(book.is_none().then(|| path.clone()));
+                e.set_notebook(book.as_ref().map(|_| file_core::notebook::lang_of(&source)));
+                e.set_text(book.as_ref().map_or(&*source, |(text, _)| text), cx);
                 e.scroll = scroll;
                 // A press in the pane's margin beside the words or over
                 // them is the editor's, as one in the composer's room is.
@@ -167,8 +141,7 @@ impl Pane {
                 EditorEvent::OpenLink(url) => this.open_link(&SharedString::from(url.clone()), window, cx),
                 _ => {}
             })];
-            let find = gpui_component::input::SearchPanel::new(DocFind(editor.downgrade()), window, cx);
-            self.doc_canvas = Some(DocCanvas { path, editor, held: std::mem::take(&mut source), states: HashMap::new(), kept: KeptViews::default(), waves: HashMap::new(), made: None, find, _subs: subs });
+            self.doc_canvas = Some(DocCanvas { path, editor, held: std::mem::take(&mut source), states: HashMap::new(), kept: KeptViews::default(), waves: HashMap::new(), made: None, printed: book.as_ref().map(|_| Default::default()), _subs: subs });
         }
         let canvas = self.doc_canvas.as_mut()?;
         if changed && !fresh {
@@ -176,7 +149,11 @@ impl Pane {
             let held = canvas.held.whole();
             // One step of its undo, so what was typed here before a turn to
             // the file as written can still be taken back.
-            canvas.editor.update(cx, |e, cx| e.replace_text_quietly(&held, cx));
+            let text = book.as_ref().map_or(&*held, |(text, _)| text);
+            canvas.editor.update(cx, |e, cx| e.replace_text_quietly(text, cx));
+        }
+        if let (Some(kept), Some((_, more))) = (&mut canvas.printed, book) {
+            kept.extend(more);
         }
         let editor = canvas.editor.clone();
         editor.update(cx, |e, cx| {
@@ -196,26 +173,6 @@ impl Pane {
         self.doc_canvas.as_ref().filter(|c| !self.raw && self.doc_editable() && self.view.as_ref().is_some_and(|v| v.path == c.path)).map(|c| c.editor.clone())
     }
 
-    /// ⌘F (⌥⌘F with `replace`) with the keyboard in a file written in as
-    /// it reads: the raw editor's find card, on what the file reads as,
-    /// the selection's words in its field. False when the file is not
-    /// written in this way, and the find is someone else's.
-    pub(crate) fn doc_find_open(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some((editor, find)) = self.doc_canvas.as_ref().filter(|c| self.doc_editable() && self.view.as_ref().is_some_and(|v| v.path == c.path)).map(|c| (c.editor.clone(), c.find.clone())) else { return false };
-        let query = editor.update(cx, |e, _| e.begin_find());
-        find.update(cx, |f, cx| f.open(query, replace, window, cx));
-        true
-    }
-
-    /// The rendered editor's find card, under the pane's head where the
-    /// raw editor's stands, drawn while it is open or closing. It goes
-    /// with the editor when the file is turned to as written or another
-    /// shows (`sync_file_editor`).
-    pub(crate) fn doc_find_card(&self, path: &Path, cx: &App) -> Option<AnyElement> {
-        let canvas = self.doc_canvas.as_ref().filter(|c| c.path == path && self.doc_editable())?;
-        canvas.find.read(cx).shown().then(|| canvas.find.clone().into_any_element())
-    }
-
     /// What was typed goes into the file's editor: the stretch that
     /// differs and no more, a step of its undo.
     pub(crate) fn doc_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -224,7 +181,13 @@ impl Pane {
         // change left alone keeps its own (the rendered editor has plain
         // ones); a file with one way is plain in both (`coding`).
         let now = canvas.editor.read(cx).text();
-        let now = file_core::coding::keep_ends(&canvas.held, &now);
+        let now = match &canvas.printed {
+            Some(kept) => match file_core::notebook::write(&canvas.held, &now, kept) {
+                Some(json) => json,
+                None => return,
+            },
+            None => file_core::coding::keep_ends(&canvas.held, &now),
+        };
         if now == *canvas.held {
             return;
         }
@@ -287,6 +250,7 @@ impl Pane {
     /// look has changed.
     pub(crate) fn doc_pieces(&mut self, cx: &mut Context<Self>) {
         let Some(canvas) = self.doc_canvas.as_ref() else { return };
+        let book = canvas.printed.is_some();
         let dark = cx.theme().mode.is_dark();
         let size = self.cfg.preview;
         let face = Some(crate::fonts::words_family(cx));
@@ -335,11 +299,12 @@ impl Pane {
         let source = editor.read(cx).text();
         let shown = match edited_body(&path, &source) {
             FileBody::Markdown(shown) => shown,
+            _ if book => pictures_from(&source, path.parent().unwrap_or(Path::new("")), None).into(),
             _ => source.as_str().into(),
         };
         let map = Map::new(&source, &shown);
         let formulas = |block: &str| (quarto.is_none() && has_formula(block)).then_some(Dialect::Tex);
-        let header = header_whole(&source);
+        let header = header_whole(&source).filter(|_| !book);
         let notes = editor.read(cx).footnotes();
         let Some(canvas) = self.doc_canvas.as_mut() else { return };
         let kept = canvas.kept.clone();
@@ -357,6 +322,12 @@ impl Pane {
             counted = range.start;
             let first = lines_before;
             let body = source[range.clone()].trim_end_matches('\n');
+            // A notebook's own lines are drawn as what they stand for.
+            if let Some(piece) = canvas.printed.as_ref().and_then(|kept| cell_line(body, first, kept, look_key, size)) {
+                used.insert(piece.key);
+                pieces.push(piece);
+                continue;
+            }
             let last = first + body.matches('\n').count();
             let is_header = header.as_ref() == Some(&range);
             let words = if is_header {
@@ -408,7 +379,7 @@ impl Pane {
                 })
             };
             let out = (0., 0., 0.);
-            pieces.push(live::Piece { first, last, key, out, draw, hits: (!is_header).then_some(hits) });
+            pieces.push(live::Piece { first, last, key, out, draw, hits: (!is_header).then_some(hits), stop: None });
         }
         used.extend(fold_pieces.iter().map(|p| p.key));
         pieces.extend(fold_pieces);
@@ -495,7 +466,7 @@ impl Pane {
                     Rc::new(move |_, cx| div().w_full().text_size(px(size)).child(crate::prose::md_view_piece(state.clone(), words.clone(), quarto, kept.clone(), crate::fonts::code_px(size), None, Default::default(), cx)).into_any_element())
                 }
             };
-            out.push(live::Piece { first: fold.first, last: fold.last, key, out: (0., 0., 0.), draw, hits: None });
+            out.push(live::Piece { first: fold.first, last: fold.last, key, out: (0., 0., 0.), draw, hits: None, stop: None });
         }
         out
     }
@@ -572,6 +543,73 @@ impl Pane {
         true
     }
 
+}
+
+/// Whether a file is a Jupyter notebook.
+pub(crate) fn notebook(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ipynb"))
+}
+
+/// A notebook's line that parts two cells, as a hairline, or that names what a
+/// cell printed, as that, with the number it ran by at its right. None for any
+/// other.
+fn cell_line(body: &str, line: usize, kept: &file_core::notebook::Kept, look_key: u64, size: f32) -> Option<live::Piece> {
+    use file_core::notebook::{output_of, printed, Printed, CELL};
+    let key_of = |what: &str| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (what, "cell", look_key).hash(&mut h);
+        h.finish()
+    };
+    let piece = |key: u64, stop, draw| Some(live::Piece { first: line, last: line, key, out: (0., 0., 0.), draw, hits: None, stop: Some(stop) });
+    if body.trim() == CELL {
+        let draw: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement> = Rc::new(|_, cx| div().w_full().h(px(17.)).py(px(8.)).child(div().w_full().h(px(1.)).bg(cx.theme().border)).into_any_element());
+        return piece(key_of(CELL), live::Stop::Parts, draw);
+    }
+    let raw = kept.get(output_of(body)?).cloned().unwrap_or_default();
+    let key = key_of(&raw);
+    let (ran, what) = printed(&raw);
+    // Each picture read once, not at each draw.
+    let what: Rc<Vec<(Printed, Option<Arc<Image>>)>> = Rc::new(
+        what.into_iter()
+            .map(|p| match p {
+                Printed::Picture(kind, bytes) => {
+                    let format = match kind {
+                        "jpeg" => ImageFormat::Jpeg,
+                        "gif" => ImageFormat::Gif,
+                        "svg" => ImageFormat::Svg,
+                        _ => ImageFormat::Png,
+                    };
+                    (Printed::Picture(kind, Vec::new()), Some(Arc::new(Image::from_bytes(format, bytes))))
+                }
+                other => (other, None),
+            })
+            .collect(),
+    );
+    let draw: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement> = Rc::new(move |_, cx| {
+        let theme = cx.theme();
+        let quiet = theme.muted_foreground;
+        let code = crate::fonts::code_px(size);
+        let rows = what.iter().map(|(p, picture)| match (p, picture) {
+            (_, Some(picture)) => img(ImageSource::Image(picture.clone())).max_w_full().into_any_element(),
+            (Printed::Error(words), _) => div().text_color(theme.danger).child(words.clone()).into_any_element(),
+            (Printed::Words(words), _) => v_flex().children(words.trim_end().lines().map(|l| div().min_h(px(code * 1.5)).child(l.to_string())).collect::<Vec<_>>()).into_any_element(),
+            _ => div().into_any_element(),
+        });
+        h_flex()
+            .w_full()
+            .items_start()
+            .gap(px(12.))
+            .px(px(8.))
+            .py(px(6.))
+            .font_family(theme.mono_font_family.clone())
+            .text_size(px(code))
+            .line_height(px(code * 1.5))
+            .text_color(theme.foreground.opacity(0.8))
+            .child(v_flex().flex_1().min_w_0().gap(px(6.)).children(rows))
+            .children(ran.map(|n| div().flex_shrink_0().text_color(quiet).child(format!("[{n}]"))))
+            .into_any_element()
+    });
+    piece(key, live::Stop::Kept, draw)
 }
 
 /// The language a file's words are marked up in, where it is not markdown.
@@ -795,7 +833,7 @@ impl DocSet {
                 .child(crate::prose::md_view_piece(state.clone(), words.clone(), Some(dialect), kept.clone(), crate::fonts::code_px(size), Some(shown.clone()), waves.clone(), cx))
                 .into_any_element()
         });
-        live::Piece { first, last, key, out: (0., 0., 0.), draw, hits: Some(hits) }
+        live::Piece { first, last, key, out: (0., 0., 0.), draw, hits: Some(hits), stop: None }
     }
 }
 

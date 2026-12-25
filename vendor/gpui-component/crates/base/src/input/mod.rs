@@ -24,6 +24,8 @@ mod diagnostics;
 #[path = "editor/display_map/mod.rs"]
 mod display_map;
 mod editor;
+#[path = "base/ghost.rs"]
+mod ghost;
 #[path = "base/element.rs"]
 mod element;
 #[path = "editor/highlighting.rs"]
@@ -78,6 +80,7 @@ pub use highlighting::{
     InputHighlighterFactory, SharedHighlightStyleResolver,
 };
 pub use indent::TabSize;
+pub use ghost::{Ghost, GhostRoom, next_word};
 pub use input::{Input, InputState};
 pub use kind::{
     EditorExtras, EditorMode, InputExtras, InputMode, InputModeKind, MultiLineMode, TextareaMode,

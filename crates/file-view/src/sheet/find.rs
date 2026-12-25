@@ -128,10 +128,14 @@ impl SheetPane {
         let work: Box<dyn FnOnce() -> Vec<(u32, u32)> + Send> = match &self.data {
             Data::Text(d) => {
                 let (table, shown) = (d.table.clone(), d.shown.clone());
+                // A match in a hidden column could not be gone to.
+                let unseen: std::collections::HashSet<u32> = d.cols.iter().filter(|(_, i)| i.hidden).map(|(c, _)| *c).collect();
                 Box::new(move || {
                     let rows: Vec<u32> = shown.map_or_else(|| (0..table.rows() as u32).collect(), |s| s.to_vec());
                     let cols = table.cols();
-                    query::found(&table, &rows, 0..cols, &re)
+                    let mut hits = query::found(&table, &rows, 0..cols, &re);
+                    hits.retain(|h| !unseen.contains(&h.1));
+                    hits
                 })
             }
             Data::Book(b) => {
@@ -140,7 +144,9 @@ impl SheetPane {
                 let wb = b.wb().clone();
                 Box::new(move || {
                     let rows: Vec<u32> = (0..used.0).filter(|r| wb.sheet(sheet).is_some_and(|s| !s.is_row_hidden(*r))).collect();
-                    query::found(&cells, &rows, 0..used.1 as usize, &re)
+                    let mut hits = query::found(&cells, &rows, 0..used.1 as usize, &re);
+                    hits.retain(|h| wb.sheet(sheet).is_some_and(|s| !s.is_col_hidden(h.1)));
+                    hits
                 })
             }
         };
@@ -246,12 +252,10 @@ impl SheetPane {
         let n = cells.len();
         self.put(cells, cx);
         if all {
-            self.tell(crate::i18n::count(n, "{n} cell changed.", "{n} cells changed."), cx);
+            self.tell(super::strip::many(n, phrase("{n} cell changed."), phrase("{n} cells changed.")), cx);
         } else {
             self.find.go = false;
-            let at = self.sel.active;
             self.find_step(1, cx);
-            let _ = at;
         }
     }
 
@@ -295,7 +299,11 @@ impl SheetPane {
                 .pl(px(26.))
                 .child(div().w(px(190.)).child(Input::new(&self.find.with).small().focus_bordered(false)))
                 .child(button("sheet-replace", "icons/replace.svg", phrase("Replace"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.replace(false, cx))))
-                .child(button("sheet-replace-all", "icons/replace-all.svg", phrase("Replace All"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.replace(true, cx))))
+                .child(button("sheet-replace-all", "icons/replace-all.svg", phrase("Replace All"), false, n > 0).on_click(cx.listener(|this, _, window, cx| {
+                    this.replace(true, cx);
+                    // ⌘Z after it is for the cells.
+                    window.focus(&this.focus_handle(cx), cx);
+                })))
         });
         Some(
             crate::widgets::find_card("sheet-find", if self.data.book().is_some_and(|b| !b.sheet().show_headings) { 8. } else { HEAD_H + 8. }, theme)

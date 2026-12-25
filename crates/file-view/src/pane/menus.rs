@@ -27,7 +27,7 @@ impl Pane {
             }
             MenuDo::Read(what, _) => {
                 if let Some(reader) = self.reader.clone() {
-                    reader.update(cx, |r, cx| r.do_it(what, cx));
+                    reader.update(cx, |r, cx| r.do_it(what, window, cx));
                 }
             }
             MenuDo::Table(what, at, _) => {

@@ -58,6 +58,11 @@ impl Office {
         Arc::new(Self { ext: TEXT.into(), whole: true, write: Box::new(move || Ok(words.to_string().into_bytes())), text: Some(text), done: Default::default() })
     }
 
+    /// The document as a file of its fullest kind. Slow for a long one.
+    pub(crate) fn bytes(&self) -> Result<Vec<u8>, String> {
+        (self.write)()
+    }
+
     /// Writes the copy, once. Slow for a long document.
     fn settle(&self) -> Option<&Wrote> {
         self.done
@@ -401,6 +406,12 @@ impl Pane {
             }
             return;
         }
+        if let Some(reader) = self.reader.clone() {
+            if reader.read(cx).dirty() {
+                self.save_pdf(cx);
+            }
+            return;
+        }
         if self.formatting {
             return;
         }
@@ -499,7 +510,7 @@ impl Pane {
     /// where `formed` has it for `typed`, the text the formatter was
     /// given. Text typed since is written as it is, unformatted: the next
     /// save forms it.
-    fn write_typed(&mut self, typed: String, formed: Result<Option<String>, String>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn write_typed(&mut self, typed: String, formed: Result<Option<String>, String>, window: &mut Window, cx: &mut Context<Self>) {
         let (unformatted, formed) = match self.take_form(&typed, formed, window, cx) {
             Ok(formed) => (None, formed),
             Err(why) => (Some(why), None),
@@ -554,6 +565,27 @@ impl Pane {
         cx.notify();
     }
 
+    /// The PDF showing is written to its file. Whether it was.
+    pub(crate) fn save_pdf(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(reader) = self.reader.clone() else { return false };
+        let path = self.path.clone();
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let on_disk = std::fs::metadata(&path).ok().and_then(|m| m.modified().ok());
+        if !reader.read(cx).stands() && self.conflict != Some(on_disk) {
+            self.conflict = Some(on_disk);
+            cx.emit(PaneEvent::Bad(tf("{name} changed on disk since it was opened. Save again to write over it.", &[("name", &name)])));
+            cx.notify();
+            return false;
+        }
+        self.conflict = None;
+        let saved = reader.update(cx, |r, cx| r.save(cx));
+        if let Err(why) = &saved {
+            cx.emit(PaneEvent::Bad(tf("{name} could not be saved: {e}", &[("name", &name), ("e", why)])));
+        }
+        cx.notify();
+        saved.is_ok()
+    }
+
     /// The file written at another path, which it is from now on. Whether
     /// it was.
     pub fn save_as(&mut self, to: &Path, cx: &mut Context<Self>) -> bool {
@@ -590,6 +622,14 @@ impl Pane {
                 cx.emit(PaneEvent::Done(tf("Saved a copy as {name}.", &[("name", &to.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default())])));
             }
             cx.notify();
+            return true;
+        }
+        if let Some(reader) = self.reader.clone().filter(|r| r.read(cx).dirty()) {
+            if let Err(e) = reader.update(cx, |r, cx| r.save_as(to, cx)) {
+                self.could_not(to, &e, cx);
+                return false;
+            }
+            self.moved(to.to_path_buf(), cx);
             return true;
         }
         if let Some(deck) = self.deck().cloned() {
@@ -648,6 +688,7 @@ impl Pane {
     /// holds, as one step, so even this can be undone while it shows.
     pub fn revert(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.draft = None;
+        self.reader = None;
         self.deck = Default::default();
         if self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Word)) {
             self.word = None;
@@ -673,6 +714,12 @@ impl Pane {
         if let Some(deck) = self.deck().map(|d| d.read(cx)).filter(|d| d.dirty()) {
             return Some(Draft { text: Typed::Office(deck.draft()?), base: deck.mtime });
         }
+        if let Some(reader) = self.reader.as_ref().map(|r| r.read(cx)).filter(|r| r.dirty()) {
+            return match reader.draft().filter(|_| !reader.restoring()) {
+                Some(kept) => Some(Draft { text: Typed::Office(kept), base: reader.mtime() }),
+                None => self.draft.clone(),
+            };
+        }
         if let Some(grid) = self.grid().map(|g| g.read(cx)).filter(|g| g.dirty(cx)) {
             if grid.data.book().is_some() {
                 // One that opened with a password is not written down
@@ -697,7 +744,7 @@ impl Pane {
         if let Some(grid) = self.grid() {
             return grid.read(cx).dirty(cx);
         }
-        self.editor.as_ref().is_some_and(|ed| ed.dirty(cx)) || self.draft.is_some() || self.word.as_ref().is_some_and(|w| w.read(cx).dirty()) || self.deck().is_some_and(|d| d.read(cx).dirty())
+        self.editor.as_ref().is_some_and(|ed| ed.dirty(cx)) || self.draft.is_some() || self.word.as_ref().is_some_and(|w| w.read(cx).dirty()) || self.deck().is_some_and(|d| d.read(cx).dirty()) || self.reader.as_ref().is_some_and(|r| r.read(cx).dirty())
     }
 }
 

@@ -12,13 +12,15 @@
 //! * **Nothing ever blocks.** The model runs on a thread and its answer is
 //!   handed back through a callback whenever it lands.
 //!
-//! The model is asked through the `claude` binary itself (`claude -p
-//! --model claude-haiku-4-5`), so it runs on the person's own subscription
-//! with no key and no HTTP client of ours. The child is a real Claude Code
-//! session: it runs with `cwd` under `~/.alkaline/emaki/run/explain` so the index
-//! recognizes and drops its transcripts (`paths::is_explainer_cwd`), with no
-//! settings, no MCP servers and no tools, and never with `--bare`, which
-//! reads auth only from `ANTHROPIC_API_KEY` and breaks subscription users.
+//! The model is asked through the agent's own program, so it runs on the
+//! person's own subscription with no key and no HTTP client of ours. The
+//! program is the studio's copilot's to run (`crates/copilot`, its
+//! `README.md`): kept for a few minutes between questions, each question
+//! with nothing of the one before it, no settings, no MCP servers, no tools
+//! and no session kept. It runs with `cwd` under
+//! `~/.alkaline/emaki/run/explain`, so the index recognizes and drops what
+//! a release that keeps a transcript all the same would write
+//! (`paths::is_explainer_cwd`).
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -51,9 +53,6 @@ allow it.";
 pub const OPAQUE_MARKERS: &[&str] = &[
     "<<", "-c '", "-c \"", "-e '", "-e \"", "eval ", "base64", "| sh", "|sh", "| bash", "|bash", "rm -rf", "sudo ", "curl ", "wget ", "chmod ", "> /", "dd ", "mkfs", ":(){", "xargs ",
 ];
-
-/// The child must be a single cheap completion and nothing else.
-pub const DISALLOWED_TOOLS: &[&str] = &["Bash", "Read", "Edit", "Write", "Glob", "Grep", "WebFetch", "WebSearch", "Task", "Agent", "NotebookEdit", "Skill"];
 
 /// If the CLI answers with one of these, it is reporting its own failure
 /// rather than explaining anything. Rendering it as an explanation would be
@@ -165,31 +164,9 @@ pub fn key_for(tool_name: &str, input: &Map<String, Value>) -> String {
     sha1_smol::Sha1::from(blob.as_bytes()).digest().to_string()
 }
 
-/// The exact command line the explainer child runs. Separate from the spawn
-/// so the isolation flags can be asserted without spawning anything:
-/// getting these wrong is how the app ends up recursively logging its own
-/// explainer.
-pub fn build_argv(cfg: &Explain, tool_name: &str, input: &Map<String, Value>) -> Vec<String> {
-    let model = helper_model(cfg, crate::model::AgentId::ClaudeCode).unwrap_or_else(|| crate::config::FAST_CLAUDE.to_string());
-    let mut argv: Vec<String> = vec![
-        "-p".into(),
-        "--model".into(),
-        model,
-        // No user settings, no MCP servers, no tools: this must be a single
-        // cheap completion and nothing else.
-        "--setting-sources".into(),
-        String::new(),
-        "--strict-mcp-config".into(),
-        "--disallowed-tools".into(),
-    ];
-    argv.extend(DISALLOWED_TOOLS.iter().map(|s| s.to_string()));
-    argv.push("--system-prompt".into());
-    argv.push(SYSTEM_PROMPT.into());
-    argv.push(user_message(tool_name, input));
-    argv
-}
-
-fn user_message(tool_name: &str, input: &Map<String, Value>) -> String {
+/// What the model is told of a call: its tool and its arguments, cut to
+/// what is worth reading.
+pub fn user_message(tool_name: &str, input: &Map<String, Value>) -> String {
     if tool_name == "Bash" {
         let command = input.get("command").and_then(Value::as_str).unwrap_or("");
         return format!("Tool: Bash\n\nCommand:\n{}", truncate(command, 4000));
@@ -229,9 +206,9 @@ pub fn clean(text: &str) -> String {
 }
 
 /// Delete transcripts left behind by explainer children older than
-/// `max_age`. Every explanation runs a real `claude -p`, and Claude Code
-/// writes a transcript for it; invisible in the window, but they would pile
-/// up in `~/.claude/projects` forever. Answers how many went.
+/// `max_age`. Until each was asked of a process that keeps none, Claude
+/// Code wrote a transcript for every explanation; invisible in the window,
+/// but they would stay in `~/.claude/projects` forever. Answers how many went.
 pub fn prune_transcripts(max_age: Duration) -> usize {
     let Some(folder) = crate::archive::claude_project_dir(&workdir().to_string_lossy()).filter(|f| f.is_dir()) else { return 0 };
     let cutoff = SystemTime::now().checked_sub(max_age).unwrap_or(SystemTime::UNIX_EPOCH);
@@ -301,38 +278,50 @@ pub fn helper_model(cfg: &Explain, agent: crate::model::AgentId) -> Option<Strin
 }
 
 /// An agent's fast model, by its own list. Claude Code's is `FAST_CLAUDE`
-/// while the list has it (by its id, which the list gives with a date
-/// after it), else the first the list calls fast, else its `haiku`.
+/// while the list has it, else the first the list calls fast.
 /// Codex's is the first its list calls fast, since its names change with
 /// every release; with no list yet, none, which is Codex's default.
 pub fn fast_model(agent: crate::model::AgentId, options: &crate::options::Options) -> Option<String> {
-    let fast = light_of(options.models.iter().map(|m| (m.key.as_str(), m.detail.as_str())));
-    match agent {
-        crate::model::AgentId::Codex | crate::model::AgentId::Antigravity | crate::model::AgentId::Pi(_) => fast,
-        crate::model::AgentId::ClaudeCode => {
-            let kept = crate::config::FAST_CLAUDE;
-            let listed = options.models.is_empty() || options.models.iter().any(|m| m.key == kept || m.resolved.starts_with(kept));
-            Some(if listed { kept.to_string() } else { fast.unwrap_or_else(|| "haiku".to_string()) })
-        }
+    match studio_agent(agent) {
+        Some(theirs) => copilot::fast_model(theirs, options.models.iter().map(|m| (m.key.as_str(), m.resolved.as_str(), m.detail.as_str()))),
+        None => light_of(options.models.iter().map(|m| (m.key.as_str(), m.detail.as_str()))),
     }
 }
 
-/// The first of those models whose own description says it is fast.
-pub fn light_of<'a>(models: impl Iterator<Item = (&'a str, &'a str)>) -> Option<String> {
-    let models: Vec<(&str, &str)> = models.collect();
-    let says = |word: &str| models.iter().find(|(_, detail)| detail.to_lowercase().contains(word)).map(|(key, _)| key.to_string());
-    says("fast").or_else(|| says("affordable")).or_else(|| says("efficient"))
+pub use copilot::light_of;
+
+/// An agent as the studio's copilot knows it, for those it can ask.
+pub fn studio_agent(agent: crate::model::AgentId) -> Option<copilot::Agent> {
+    match agent {
+        crate::model::AgentId::ClaudeCode => Some(copilot::Agent::Claude),
+        crate::model::AgentId::Codex => Some(copilot::Agent::Codex),
+        crate::model::AgentId::Antigravity | crate::model::AgentId::Pi(_) => None,
+    }
 }
 
-/// The command line that asks Codex what a Claude Code child would have
-/// been asked: `argv` is that child's, whose system prompt and message
-/// are the two halves of the one prompt `codex exec` takes. Nothing is
-/// kept of the run (`--ephemeral`), the person's config and rules are
-/// left out as their settings are for Claude Code, and the sandbox reads
-/// only. The answer is written to `out`.
-pub fn codex_argv(argv: &[String], model: Option<&str>, out: &std::path::Path) -> Vec<String> {
-    let system = argv.iter().position(|a| a == "--system-prompt").and_then(|i| argv.get(i + 1)).map(String::as_str).unwrap_or("");
-    let message = argv.last().map(String::as_str).unwrap_or("");
+/// The agents' processes the window's own asking goes through, one set for
+/// the explanations, the outline and what comes next in a file.
+pub fn pool() -> &'static Arc<copilot::Pool> {
+    static POOL: std::sync::OnceLock<Arc<copilot::Pool>> = std::sync::OnceLock::new();
+    POOL.get_or_init(|| {
+        copilot::Pool::new(copilot::House {
+            name: "emaki",
+            version: env!("CARGO_PKG_VERSION"),
+            program: Box::new(|agent| match agent {
+                copilot::Agent::Claude => driver::claude_binary(),
+                copilot::Agent::Codex => crate::codex::codex_binary(),
+            }),
+            env: Box::new(|| driver::child_env().into_iter().chain([("EMAKI_DISABLE".to_string(), "1".to_string())]).collect()),
+            folder: workdir(),
+        })
+    })
+}
+
+/// The command line that asks a Codex too old for the copilot's wire: a
+/// run of its own, of which nothing is kept (`--ephemeral`), with the
+/// person's config and rules left out and a sandbox that reads only. The
+/// answer is written to `out`.
+pub fn codex_argv(system: &str, words: &str, model: Option<&str>, out: &std::path::Path) -> Vec<String> {
     let mut cmd: Vec<String> = ["exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules", "--sandbox", "read-only", "--color", "never", "-c", "model_reasoning_effort=\"low\""].iter().map(|s| s.to_string()).collect();
     if let Some(model) = model {
         cmd.push("--model".into());
@@ -340,25 +329,21 @@ pub fn codex_argv(argv: &[String], model: Option<&str>, out: &std::path::Path) -
     }
     cmd.push("--output-last-message".into());
     cmd.push(out.to_string_lossy().to_string());
-    cmd.push(format!("{system}\n\nRun no command and read no file: answer from the words below alone.\n\n{message}"));
+    cmd.push(format!("{system}\n\nRun no command and read no file: answer from the words below alone.\n\n{words}"));
     cmd
 }
 
-/// `run_child`, asked of Codex, of `model`, or its own default with
-/// none. It is slower to start than Claude Code, so it gets a minute at
-/// the least.
-fn run_codex(model: Option<String>, argv: &[String], env: &[(&str, &str)], timeout: Duration) -> Option<String> {
+fn run_codex(question: &copilot::Ask, timeout: Duration) -> Option<String> {
     static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let codex = crate::codex::codex_binary()?;
     let out = workdir().join(format!("codex-{}-{}.txt", std::process::id(), SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
     let mut cmd = crate::process::command(codex);
-    cmd.args(codex_argv(argv, model.as_deref(), &out)).current_dir(workdir()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+    cmd.args(codex_argv(&question.system, &question.words, question.model.as_deref(), &out)).current_dir(workdir()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     cmd.env_clear();
     cmd.envs(driver::child_env());
     cmd.env("EMAKI_DISABLE", "1");
-    cmd.envs(env.iter().copied());
     let mut child = cmd.spawn().ok()?;
-    let deadline = Instant::now() + timeout.max(Duration::from_secs(60));
+    let deadline = Instant::now() + timeout;
     let done = loop {
         match child.try_wait() {
             Ok(Some(s)) => break s.success(),
@@ -375,49 +360,20 @@ fn run_codex(model: Option<String>, argv: &[String], env: &[(&str, &str)], timeo
     said.filter(|_| done)
 }
 
-/// Run one small-model child with that command line and answer what it
-/// printed, or nothing when it failed or took longer than `timeout`. The
-/// child is isolated as every explainer child is: our scratch folder, no
-/// `CLAUDE*` variable of a parent session, `EMAKI_DISABLE` set, and
-/// whatever `env` adds. Claude Code's model is in `argv`; Codex's is
-/// `helper_model`'s.
-pub fn run_child(cfg: &Explain, agent: crate::model::AgentId, argv: &[String], env: &[(&str, &str)], timeout: Duration) -> Option<String> {
-    // The small model of the session's own agent (`helper`).
-    let claude = match helper(agent)? {
-        Helper::Claude => driver::claude_binary()?,
-        Helper::Codex => return run_codex(helper_model(cfg, crate::model::AgentId::Codex), argv, env, timeout),
+/// What the small model of a session's own agent (`helper`) says to one
+/// question, or nothing when it failed or took longer than `timeout`.
+/// `think` lets it think first. Codex gets a minute at the least: its
+/// first answer after a start is slow. Blocking.
+pub fn ask_helper(cfg: &Explain, agent: crate::model::AgentId, system: &str, words: String, think: bool, timeout: Duration) -> Option<String> {
+    let (whose, timeout) = match helper(agent)? {
+        Helper::Claude => (copilot::Agent::Claude, timeout),
+        Helper::Codex => (copilot::Agent::Codex, timeout.max(Duration::from_secs(60))),
     };
-    let mut cmd = crate::process::command(claude);
-    cmd.args(argv).current_dir(workdir()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
-    cmd.env_clear();
-    cmd.envs(driver::child_env());
-    cmd.env("EMAKI_DISABLE", "1");
-    cmd.envs(env.iter().copied());
-    let mut child = cmd.spawn().ok()?;
-    let mut stdout = child.stdout.take()?;
-    // Read on a thread so the timeout can kill a child that never answers.
-    let reader = thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut stdout, &mut buf);
-        buf
-    });
-    // A time set by hand past what a clock holds waits as long as it can.
-    let deadline = Instant::now().checked_add(timeout).unwrap_or_else(|| Instant::now() + Duration::from_secs(86_400));
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(s)) => break Some(s),
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(50)),
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break None;
-            }
-        }
-    };
-    let out = reader.join().unwrap_or_default();
-    match status {
-        Some(s) if s.success() => Some(String::from_utf8_lossy(&out).to_string()),
-        _ => None,
+    let question = copilot::Ask { agent: whose, model: helper_model(cfg, agent), system: system.to_string(), words, think };
+    match pool().ask(&question, &copilot::Stop::default(), timeout, &mut |_| true) {
+        Ok(answer) => Some(answer.words),
+        Err(copilot::Failure::Old) if whose == copilot::Agent::Codex => run_codex(&question, timeout),
+        Err(_) => None,
     }
 }
 
@@ -566,8 +522,7 @@ impl Explainer {
 
     fn ask_model(&self, agent: crate::model::AgentId, tool_name: &str, input: &Map<String, Value>) -> String {
         let cfg = self.cfg();
-        let argv = build_argv(&cfg, tool_name, input);
-        run_child(&cfg, agent, &argv, &[], Duration::from_secs(cfg.timeout_s.max(1))).map(|out| clean(&out)).unwrap_or_default()
+        ask_helper(&cfg, agent, SYSTEM_PROMPT, user_message(tool_name, input), true, Duration::from_secs(cfg.timeout_s.max(1))).map(|out| clean(&out)).unwrap_or_default()
     }
 
     /// Fill in every tool call in a session that has a cached explanation.

@@ -28,6 +28,9 @@ pub(super) enum AskFor {
     Rename(usize),
 }
 
+/// How much of the room rows and columns that stay in view may take.
+const MOST_HELD: f64 = 0.8;
+
 const TRANSFORMS: [(&str, &str, Transform); 14] = [
     (phrase("UPPER CASE"), "text-upper", Transform::Upper),
     (phrase("lower case"), "text-lower", Transform::Lower),
@@ -54,7 +57,8 @@ impl SheetPane {
         cx.stop_propagation();
         window.prevent_default();
         self.close_pop(cx);
-        if !self.commit(None, window, cx) {
+        let away = self.away();
+        if !self.commit(None, window, cx) || away {
             return;
         }
         window.focus(&self.focus_handle(cx), cx);
@@ -65,7 +69,7 @@ impl SheetPane {
                 self.object_menu()
             }
             Hit::Hand(_) => self.object_menu(),
-            Hit::Cell(r, c) | Hit::Filter(r, c) | Hit::Tick(r, c) => {
+            Hit::Cell(r, c) | Hit::Edge(r, c) | Hit::Filter(r, c) | Hit::Tick(r, c) => {
                 self.choose_object(None, cx);
                 // A press on what is chosen is about all of it; elsewhere
                 // it chooses.
@@ -292,7 +296,7 @@ impl SheetPane {
             "cut" => self.copy(false, true, cx),
             "paste" => self.paste(false, cx),
             "paste-plain" => self.paste(true, cx),
-            "all" => self.select_all(cx),
+            "all" => self.select_more(cx),
             "undo" => self.turn_back(false, cx),
             "redo" => self.turn_back(true, cx),
             "clear" => self.clear(cx),
@@ -384,20 +388,27 @@ impl SheetPane {
             "freeze" => {
                 let on = self.data.book().is_some_and(|b| b.sheet().freeze.is_some());
                 let at = self.sel.active;
+                let geo = self.geo();
+                let room = self.room(&geo);
                 if on {
                     self.run("view.unfreezePanes", json!({}), cx);
                 } else if at == (0, 0) {
                     self.run("view.freezeTopRow", json!({}), cx);
+                } else if geo.x(at.1) > room.0 * MOST_HELD || geo.y(at.0) > room.1 * MOST_HELD {
+                    // Nothing would be left to scroll.
+                    return self.say(t("So many rows or columns do not fit in the window to stay in view."), cx);
                 } else {
                     self.run("view.freezePanes", json!({"cell": gridcraft_core::CellRef::new(at.0, at.1).a1()}), cx);
                 }
-                self.at.set((0., 0.));
+                // What is under them stays where it is.
                 self.reveal(self.sel.active);
             }
             "sheet-add" => {
+                let names = self.sheet_names();
                 let ix = self.data.book().map(|b| b.ix()).unwrap_or(0);
                 self.places.insert(ix, (self.sel.clone(), self.at.get()));
                 self.run("home.insertSheet", json!({}), cx);
+                self.named_again(&names);
                 self.landed(cx);
             }
             id => self.more_act(id, window, cx),
@@ -424,6 +435,9 @@ impl SheetPane {
         } else if id == "fit-page" {
             self.fit_page(cx);
         } else if let Some((what, ix)) = id.strip_prefix("tab-").and_then(|s| s.split_once('-')).and_then(|(w, ix)| Some((w.to_string(), ix.parse::<usize>().ok()?))) {
+            let names = self.sheet_names();
+            let here = self.data.book().map(|b| b.ix()).unwrap_or(0);
+            self.places.insert(here, (self.sel.clone(), self.at.get()));
             match what.as_str() {
                 "rename" => return self.open_ask(AskFor::Rename(ix), window, cx),
                 "twice" => {
@@ -446,8 +460,10 @@ impl SheetPane {
                 }
                 _ => {}
             }
-            self.places.clear();
-            self.landed(cx);
+            self.named_again(&names);
+            // The same sheet in another place shows what it showed.
+            let now = self.data.book().map(|b| b.ix()).unwrap_or(0);
+            if self.places.contains_key(&now) { self.on_sheet(now, cx) } else { self.landed(cx) }
         }
     }
 
@@ -455,7 +471,7 @@ impl SheetPane {
     pub(super) fn landed(&mut self, cx: &mut Context<Self>) {
         self.at.set((0., 0.));
         self.take_selection();
-        self.reveal(self.sel.active);
+        self.look_at(self.sel.active);
         self.after(cx);
     }
 
@@ -557,8 +573,6 @@ impl SheetPane {
             }
             Data::Book(_) => {
                 let (list, key) = if on {
-                    let g = self.sel.ranges.clone();
-                    let _ = g;
                     (super::edit::runs(&lines), if col { "cols" } else { "rows" })
                 } else {
                     (vec![(0, if col { gridcraft_core::MAX_COLS - 1 } else { gridcraft_core::MAX_ROWS - 1 })], if col { "cols" } else { "rows" })
@@ -799,10 +813,10 @@ impl SheetPane {
             };
             let to = to.min(match &self.data { Data::Text(_) => n.0.saturating_sub(1), Data::Book(_) => gridcraft_core::MAX_ROWS - 1 });
             self.far((to, self.sel.active.1));
-            self.select(to, self.sel.active.1, cx);
+            self.choose(to, self.sel.active.1, cx);
         } else if let Some(r) = range {
             self.far((r.end.row.min(gridcraft_core::MAX_ROWS - 1), r.end.col.min(gridcraft_core::MAX_COLS - 1)));
-            self.select(r.start.row, r.start.col, cx);
+            self.choose(r.start.row, r.start.col, cx);
             if !r.is_single() {
                 self.sel.ranges = vec![Rg { r0: r.start.row, c0: r.start.col, r1: if r.is_full_cols() { ALL } else { r.end.row }, c1: if r.is_full_rows() { ALL } else { r.end.col } }];
                 self.sel.head = (r.end.row, r.end.col);
@@ -817,7 +831,7 @@ impl SheetPane {
             let names = d.table.row(0);
             let at = names.iter().position(|c| c.eq_ignore_ascii_case(&words)).or_else(|| names.iter().position(|c| c.to_lowercase().contains(&words.to_lowercase())));
             if let Some(c) = at.filter(|_| !words.is_empty()) {
-                self.select(self.sel.active.0, c as u32, cx);
+                self.choose(self.sel.active.0, c as u32, cx);
             }
         }
         self.look_at(self.sel.active);
@@ -836,7 +850,9 @@ impl SheetPane {
 
     /// What is chosen, as the name box has it.
     pub(super) fn place_name(&self) -> String {
-        let g = self.sel.last();
+        let g = if self.single() { Rg::of(self.sel.active, self.sel.active) } else { self.sel.last() };
+        // All of a table is as far as it goes.
+        let g = g.within(self.data.dims()).filter(|_| self.data.text().is_some() && g.rows() && g.cols()).unwrap_or(g);
         match &self.data {
             Data::Text(d) if g.one() => {
                 let (r, c) = self.sel.active;
@@ -845,7 +861,7 @@ impl SheetPane {
             }
             Data::Book(_) if g.one() || self.sel.ranges.len() > 1 => gridcraft_core::CellRef::new(self.sel.active.0, self.sel.active.1).a1(),
             Data::Text(d) if !g.rows() && !g.cols() => {
-                let name = |r: u32, c: u32| format!("{}{}", gridcraft_core::col_to_letters(c), (d.row(r).saturating_add(1)).saturating_sub(d.head as usize));
+                let name = |r: u32, c: u32| format!("{}{}", gridcraft_core::col_to_letters(c), (d.row(r).saturating_add(1)).saturating_sub(d.head as usize).max(1));
                 format!("{}:{}", name(g.r0, g.c0), name(g.r1, g.c1))
             }
             _ => a1(g),

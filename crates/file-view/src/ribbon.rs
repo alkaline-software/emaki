@@ -450,6 +450,10 @@ pub trait Ribbon: Sized + 'static {
     fn thing(&self) -> Option<(&'static str, &'static str)>;
     fn sets(&self, page: Self::Page) -> Vec<Set<Self>>;
     fn history(&self) -> Set<Self>;
+    /// Tools that stand by themselves (`lone`), for a press to find.
+    fn lone_tools(&self) -> Vec<Tool<Self>> {
+        Vec::new()
+    }
     /// How long the rows of tools are dealt out to be, and how long at most.
     fn long_rows(&self) -> (f32, f32) {
         (ROW, LONG)
@@ -499,7 +503,7 @@ pub trait Ribbon: Sized + 'static {
     /// What a tool does, found again as it is pressed: what it was drawn
     /// from may have changed since.
     fn press_tool(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let sets = std::iter::once(self.history()).chain(self.listed_sets(self.kept().on));
+        let sets = std::iter::once(self.history()).chain(std::iter::once(set(Hue::Plain, self.lone_tools()))).chain(self.listed_sets(self.kept().on));
         let known = |tool: &Tool<Self>| tool.live && (tool.id == id || tool.kinds.as_ref().is_some_and(|k| k.0 == id));
         let Some(tool) = sets.flat_map(|s| s.tools).find(known) else { return };
         self.ready(window, cx);
@@ -576,7 +580,11 @@ fn face<V: Ribbon>(v: &V, tool: &Tool<V>, hue: Hue, share: f32, theme: &Theme, c
     let button = match &tool.face {
         Face::Icon => strip_tool(id, tool.icon, said, hint, None, ink, tool.lit, live, theme).child(anchor(a, id)),
         Face::Color(color) => strip_tool(id, tool.icon, said, hint, Some(*color), ink, tool.lit, live, theme).child(anchor(a, id)),
-        Face::Words(said, wide) => drop_button(id, said.clone(), words, *wide, live, a, theme),
+        // A face that is not here says what stands in for it.
+        Face::Words(said, wide) => {
+            let shown = id.ends_with("-font").then(|| crate::office_faces::set_in(said)).flatten();
+            drop_button(id, said.clone(), shown.map_or_else(|| SharedString::from(words), SharedString::from), *wide, live, a, theme)
+        }
     };
     let press = |id: &'static str, d: Stateful<Div>, cx: &mut Context<V>| {
         d.when(live, |d| {
@@ -705,6 +713,14 @@ pub fn history<V: Ribbon>(v: &V, cx: &mut Context<V>) -> AnyElement {
     let theme = cx.theme().clone();
     let tools = v.history().tools;
     h_flex().gap(px(2.)).children(tools.iter().map(|tool| face(v, tool, Hue::Plain, 1., &theme, cx)).collect::<Vec<_>>()).into_any_element()
+}
+
+/// One tool that stands by itself at an end of the row, with its name or without, and how wide it is.
+pub fn lone<V: Ribbon>(v: &V, tool: &Tool<V>, hue: Hue, named: bool, cx: &mut Context<V>) -> (AnyElement, f32) {
+    let theme = cx.theme().clone();
+    let (wide, name) = tool.wide(cx);
+    let share = chosen(&format!("{}:named", tool.id), named);
+    (div().child(face(v, tool, hue, share, &theme, cx)).when(share > 0. && share < 1., |d| d.child(next_frame())).into_any_element(), wide - name * (1. - share))
 }
 
 pub fn history_w<V: Ribbon>(v: &V) -> f32 {

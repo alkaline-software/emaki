@@ -34,7 +34,7 @@ impl SheetPane {
         let b = self.data.book()?;
         let at = |(r, c): (u32, u32)| gridcraft_core::CellRef::new(r, c);
         let on = match self.hit {
-            Hit::Cell(r, c) if self.grab.is_none() && self.edit.is_none() => Some((r, c)).filter(|p| b.sheet().comments.contains_key(&at(*p))),
+            Hit::Cell(r, c) | Hit::Edge(r, c) if self.grab.is_none() && self.edit.is_none() => Some((r, c)).filter(|p| b.sheet().comments.contains_key(&at(*p))),
             _ => None,
         };
         if on.is_some() {
@@ -44,15 +44,16 @@ impl SheetPane {
         let cell = self.noted.get()?;
         let moving = shown != on.is_some() as u8 as f32;
         let note = b.sheet().comments.get(&at(cell)).filter(|_| shown > 0. || moving)?;
-        let place = self.cell_box(geo, cell.0, cell.1);
+        let (place, room) = (self.cell_box(geo, cell.0, cell.1), self.frame.get().size);
         let said = |who: &str, words: &str| {
             v_flex().gap(px(2.)).when(!who.is_empty(), |d| d.child(div().text_size(px(11.)).text_color(theme.muted_foreground).child(who.to_string()))).child(div().text_size(px(12.5)).child(words.to_string()))
         };
         Some(
             v_flex()
                 .absolute()
-                .left(place.right() + px(6.))
-                .top(place.top())
+                // At the other side of its cell where there is no room at this one.
+                .map(|d| if place.right() + px(6. + 280.) > room.width && place.left() > room.width - place.right() { d.right(room.width - place.left() + px(6.)) } else { d.left(place.right() + px(6.)) })
+                .map(|d| if place.top() > room.height * 0.6 { d.bottom(room.height - place.bottom()) } else { d.top(place.top()) })
                 .max_w(px(280.))
                 .p(px(10.))
                 .gap(px(8.))
@@ -233,7 +234,7 @@ impl SheetPane {
         let head = self.data.text().map_or(0, |d| d.head);
         let to = (r + 1..n).chain(head..(r + 1).min(n)).find(|r| self.data.says(*r, c) == words);
         if let Some(to) = to {
-            self.select(to, c, cx);
+            self.choose(to, c, cx);
             self.look_at((to, c));
         }
     }

@@ -158,7 +158,7 @@ impl DeckPane {
                     for l in layout.lines.iter().filter(|l| l.para == k.3 && l.start < b && l.end > a) {
                         // Past the middle of what hangs under the letters,
                         // as the editors draw theirs.
-                        let foot = place::caret(&layout, (k.3, b.min(l.end))).map_or(l.bottom, |c| c.2).clamp(l.baseline, l.bottom.max(l.baseline));
+                        let foot = place::caret(&layout, (k.3, b.min(l.end)), false).map_or(l.bottom, |c| c.2).clamp(l.baseline, l.bottom.max(l.baseline));
                         let y = l.baseline + (foot - l.baseline) * 0.618;
                         waves.extend(l.spans(a, b).into_iter().filter(|(x0, x1)| x1 > x0).map(|(x0, x1)| Wave { from: by * At2::new(x0, y), to: by * At2::new(x1, y) }));
                     }

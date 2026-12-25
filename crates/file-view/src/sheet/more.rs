@@ -607,6 +607,7 @@ impl SheetPane {
             "sheet-tab-ink" => {
                 // A sheet's tab has one of the theme's colors or its own.
                 let ink = super::tools::color_of(key);
+                self.mind();
                 let Some(b) = self.data.book_mut() else { return true };
                 let ix = b.ix();
                 b.change("Tab Color", |wb| {
@@ -618,6 +619,7 @@ impl SheetPane {
             }
             "sheet-chart-ink" => {
                 let (Some(o), ink, at) = (self.object, super::tools::color_of(key), self.series_at) else { return true };
+                self.mind();
                 let Some(b) = self.data.book_mut() else { return true };
                 let ix = b.ix();
                 b.change("Series Color", |wb| {

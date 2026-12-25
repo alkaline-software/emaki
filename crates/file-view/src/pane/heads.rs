@@ -183,6 +183,14 @@ impl PartialEq for HeadsOf {
     }
 }
 
+/// Where a scroller at `at` goes for a place from `top` to `bottom` of what it
+/// scrolls, its room `room` tall (`sight::jump`): offsets, as a scroller has
+/// them. None where the place is well in sight.
+pub(crate) fn jumped(top: Pixels, bottom: Pixels, at: Pixels, room: Pixels) -> Option<Pixels> {
+    let f = |p: Pixels| f64::from(f32::from(p));
+    crate::sight::jump(f(top), f(bottom), -f(at), f(room)).map(|to| px(-to as f32))
+}
+
 impl Pane {
     /// The headings of the file shown, when it is markdown: of what its
     /// editor holds when there is one for it (as written, or with changes
@@ -333,11 +341,9 @@ impl Pane {
     }
 
     /// Goes to a heading chosen in the structure: the caret to its line in
-    /// the file as written, or the heading marked as it reads. A heading
-    /// out of view glides to a third of the way down the pane, as VS Code
-    /// shows a symbol picked in its outline: on the page with the start of
-    /// its section under it, not on the pane's last line. One in view
-    /// stays where it is.
+    /// the file as written, or the heading marked as it reads. It glides to
+    /// where a place jumped to stands (`sight.rs`); one well in view stays
+    /// where it is.
     pub(crate) fn head_go(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some((_, heads)) = self.heads.clone() else { return };
         let Some(head) = heads.get(ix) else { return };
@@ -346,10 +352,7 @@ impl Pane {
             let (at, to) = {
                 let s = state.read(cx);
                 let at = s.scroll_offset();
-                let to = s.line_top(head.line).zip(s.line_height()).and_then(|((top, view), line)| {
-                    let shown = top + at.y >= px(0.) && top + at.y + line <= view;
-                    (!shown).then(|| (view / 3. - top).min(px(0.)))
-                });
+                let to = s.line_top(head.line).zip(s.line_height()).and_then(|((top, view), line)| jumped(top, top + line, at.y, view));
                 (at, to)
             };
             let line = head.line as u32;
@@ -377,16 +380,16 @@ impl Pane {
         cx.notify();
     }
 
-    /// The file as it reads glides till that heading stands a third of the
-    /// way down, when it is out of view; the heading is lit either way.
+    /// The file as it reads glides till that heading stands where a place
+    /// jumped to does; the heading is lit either way.
     pub(crate) fn head_glide(&mut self, ix: usize, cx: &mut Context<Self>) {
         let Some(path) = self.view.as_ref().map(|v| v.path.clone()) else { return };
         if let Some(b) = self.head_stands(ix, cx) {
             let b = &b;
             let (view, at) = (self.scroll.bounds(), self.scroll.offset());
-            if b.top() < view.top() || b.bottom() > view.bottom() {
-                let to = (at.y - (b.top() - view.top() - view.size.height / 3.)).clamp(-self.scroll.max_offset().y, px(0.));
-                self.view_glide(to, cx);
+            let down = view.top() + at.y;
+            if let Some(to) = jumped(b.top() - down, b.bottom() - down, at.y, view.size.height) {
+                self.view_glide(to.clamp(-self.scroll.max_offset().y, px(0.)), cx);
             }
             self.head_pick = Some((path, ix, self.glide));
         }

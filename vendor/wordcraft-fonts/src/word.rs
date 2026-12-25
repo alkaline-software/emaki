@@ -21,6 +21,87 @@ pub struct Resolved {
     pub substituted: bool,
 }
 
+/// Open faces drawn to the widths and the line of one of Office's, letter by letter (Open Metric Fonts, OFL), so a line and a page break where they do in Office. They are used where they have been added. (Studio addition.)
+pub const STAND_INS: [(&str, &str); 41] = [
+    ("Aptos", "Morrow Sans"),
+    ("Aptos Light", "Morrow Sans Light"),
+    ("Aptos SemiBold", "Morrow Sans SemiBold"),
+    ("Aptos Display", "Morrow Sans Display"),
+    ("Aptos Narrow", "Morrow Sans Narrow"),
+    ("Aptos Serif", "Morrow Serif"),
+    ("Aptos Mono", "Morrow Mono"),
+    ("Segoe UI", "Casement"),
+    ("Segoe UI Light", "Casement Light"),
+    ("Segoe UI Semibold", "Casement Semibold"),
+    ("Calibri Light", "Vernier Light"),
+    ("Candara", "Taper"),
+    ("Candara Light", "Taper Light"),
+    ("Corbel", "Lintel"),
+    ("Corbel Light", "Lintel Light"),
+    ("Constantia", "Fidela"),
+    ("Consolas", "Balm Mono"),
+    ("Garamond", "Colines"),
+    ("Century Gothic", "Compass"),
+    ("Book Antiqua", "Vellum"),
+    ("Palatino Linotype", "Loggia"),
+    ("Bookman Old Style", "Bindery"),
+    ("Century Schoolbook", "Hornbook"),
+    ("Century", "Almanac"),
+    ("Goudy Old Style", "Oakwood"),
+    ("Perpetua", "Ditchling"),
+    ("Calisto MT", "Ursa"),
+    ("Gill Sans MT", "Rill"),
+    ("Gill Sans MT Condensed", "Rill Condensed"),
+    ("Gill Sans MT Ext Condensed Bold", "Rill Ext Condensed Bold"),
+    ("Gill Sans Ultra Bold", "Rill Ultra Bold"),
+    ("Gill Sans Ultra Bold Condensed", "Rill Ultra Bold Condensed"),
+    ("Franklin Gothic Book", "Leyden Book"),
+    ("Franklin Gothic Medium", "Leyden Medium"),
+    ("Franklin Gothic Medium Cond", "Leyden Medium Cond"),
+    ("Franklin Gothic Demi", "Leyden Demi"),
+    ("Franklin Gothic Demi Cond", "Leyden Demi Cond"),
+    ("Franklin Gothic Heavy", "Leyden Heavy"),
+    ("Tw Cen MT", "Zenith"),
+    ("Tw Cen MT Condensed", "Zenith Condensed"),
+    ("Tw Cen MT Condensed Extra Bold", "Zenith Condensed Extra Bold"),
+];
+
+/// The open face drawn to the widths of this one of Office's. (Studio addition.)
+pub fn stand_in(family: &str) -> Option<&'static str> {
+    let family = family.trim();
+    STAND_INS.iter().find(|(theirs, _)| theirs.eq_ignore_ascii_case(family)).map(|(_, ours)| *ours)
+}
+
+/// An East Asian face of Office's or of Windows', the faces of other systems of its kind, and how tall its line is in ems. (Studio addition.)
+struct EastAsian {
+    names: &'static [&'static str],
+    near: &'static [&'static str],
+    line: f64,
+}
+
+const EAST_ASIAN: [EastAsian; 10] = [
+    EastAsian { names: &["simsun", "宋体", "nsimsun", "新宋体"], near: &["Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Serif SC"], line: 1.3 },
+    EastAsian { names: &["simhei", "黑体"], near: &["Heiti SC", "STHeiti", "Noto Sans CJK SC", "Source Han Sans SC", "Noto Sans SC"], line: 1.3 },
+    EastAsian { names: &["kaiti", "楷体", "楷体_gb2312", "kaiti_gb2312"], near: &["Kaiti SC", "STKaiti", "LXGW WenKai"], line: 1.3 },
+    EastAsian { names: &["fangsong", "仿宋", "仿宋_gb2312", "fangsong_gb2312"], near: &["STFangsong", "Fangsong SC", "Songti SC"], line: 1.3 },
+    EastAsian { names: &["microsoft yahei", "微软雅黑", "microsoft yahei ui"], near: &["PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC", "Noto Sans SC"], line: 1.72 },
+    EastAsian { names: &["dengxian", "等线"], near: &["PingFang SC", "Hiragino Sans GB", "Noto Sans CJK SC", "Source Han Sans SC", "Noto Sans SC"], line: 1.36 },
+    EastAsian { names: &["microsoft jhenghei", "微軟正黑體"], near: &["PingFang TC", "Heiti TC", "Noto Sans CJK TC"], line: 1.73 },
+    EastAsian { names: &["ms gothic", "ｍｓ ゴシック", "ms pgothic", "ｍｓ ｐゴシック"], near: &["Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP"], line: 1.3 },
+    EastAsian { names: &["ms mincho", "ｍｓ 明朝", "ms pmincho", "ｍｓ ｐ明朝"], near: &["Hiragino Mincho ProN", "Noto Serif CJK JP"], line: 1.3 },
+    EastAsian { names: &["malgun gothic", "맑은 고딕"], near: &["Apple SD Gothic Neo", "Noto Sans CJK KR"], line: 1.73 },
+];
+
+fn east_asian(family: &str) -> Option<&'static EastAsian> {
+    let family = family.trim().to_lowercase();
+    EAST_ASIAN.iter().find(|f| f.names.contains(&family.as_str()))
+}
+
+/// How tall Word makes a line of an East Asian face, in ems, for one that stands in for it: measured on Word's own pages, by ElyOffice's makers and by the studio's. (Studio addition.)
+pub fn east_asian_line(family: &str) -> Option<f64> {
+    east_asian(family).map(|f| f.line)
+}
+
 /// Substitutes to try, in order, for a family that isn't installed. Open fonts that are
 /// metric-compatible come first (Carlito ↔ Calibri, Caladea ↔ Cambria, Liberation ↔ Arial /
 /// Times New Roman / Courier New), then common system fonts, then our bundled families.
@@ -195,7 +276,9 @@ pub fn resolve(family: &str, bold: bool, italic: bool) -> Resolved {
     let (fam, substituted) = if db.has_family(family) {
         (family.to_string(), false)
     } else {
-        let s = substitutes(family).iter().find(|s| db.has_family(s)).copied().unwrap_or(crate::FALLBACK_FAMILY);
+        // (Studio change: the open face drawn to its widths first, and an East Asian one's own kind.)
+        let near = stand_in(family).into_iter().chain(east_asian(family).into_iter().flat_map(|f| f.near.iter().copied()));
+        let s = near.chain(substitutes(family).iter().copied()).find(|s| db.has_family(s)).unwrap_or(crate::FALLBACK_FAMILY);
         (s.to_string(), true)
     };
     let face = db.face(&fam, style_name(bold, italic));

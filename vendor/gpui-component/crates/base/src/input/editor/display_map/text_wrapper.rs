@@ -617,6 +617,8 @@ pub(crate) struct LineLayout {
     pub(crate) whitespace_indicators: Option<WhitespaceIndicators>,
     /// Whitespace indicators: (line_index, x_position, is_tab)
     pub(crate) whitespace_chars: Vec<(usize, Pixels, bool)>,
+    /// How many rows a suggestion after the caret adds to this line, so that everything under it goes down by them. (Studio addition.)
+    pub(crate) ghost_rows: usize,
 }
 
 impl LineLayout {
@@ -628,6 +630,7 @@ impl LineLayout {
             wrap_indent: px(0.),
             whitespace_chars: Vec::new(),
             whitespace_indicators: None,
+            ghost_rows: 0,
         }
     }
 
@@ -823,6 +826,12 @@ impl LineLayout {
         None
     }
 
+    /// The rows it takes, a suggestion's among them. (Studio addition.)
+    #[inline]
+    pub(crate) fn rows(&self) -> usize {
+        self.wrapped_lines.len() + self.ghost_rows
+    }
+
     pub(crate) fn size(&self, line_height: Pixels) -> Size<Pixels> {
         let width = self
             .wrapped_lines
@@ -831,7 +840,7 @@ impl LineLayout {
             .map(|(ix, line)| line.width + self.line_indent(ix))
             .max()
             .unwrap_or(self.longest_width);
-        size(width, self.wrapped_lines.len() * line_height)
+        size(width, self.rows() * line_height)
     }
 
     pub(crate) fn paint(

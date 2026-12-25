@@ -1,0 +1,14 @@
+[package]
+name = "copilot"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "A small model of the person's own AI subscription, reached through the command line they have: what comes next in a text, and a question asked once."
+
+# This crate is the same in every product: it is written in the standards'
+# template and copied from there (docs/components.md of the standards).
+[dependencies]
+# How a child process is started, and where a person's programs are.
+file-core = { path = "../file-core" }
+serde_json = { version = "1", features = ["preserve_order"] }

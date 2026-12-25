@@ -12,6 +12,7 @@ Each is marked `(Studio addition.)` where it is made.
 4. **Seven more underlines and seventeen more borders** (`Underline`, `BorderStyle`): upstream read them as a near one, and saved that in their place.
 5. **The document's compatibility switches** (`Settings::compat_on`, `compat_set`), kept as they were read.
 6. **A paragraph deleted whole leaves the next as it was** (`delete_range` in `edit.rs`): upstream gave what followed the deleted one's form, so the text under a heading taken out became a heading.
+7. **A paragraph pasted keeps its looks and leaves the others theirs** (`insert_fragment` in `edit.rs`): upstream gave what is pasted at a paragraph's start that paragraph's form, and what follows it the form of the last one pasted, so a line pasted over a heading became a heading and the heading plain text.
 
 ## Taking a newer one
 

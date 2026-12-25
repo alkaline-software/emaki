@@ -9,11 +9,16 @@
 use crate::office_ui::{Place, Zoom};
 use super::acts::ways_w;
 use super::*;
+use crate::widgets::Lights as _;
 use crate::ribbon::{self, Dress, Ribbon};
 use crate::pane::{shows_two_ways, ToolSet};
 
 /// Between the place and zoom at the row's right end and what is after it.
 const VIEW_GAP: f32 = 16.;
+/// Between how a text is written and what is after it, and the narrowest row
+/// that says it.
+const WRITTEN_GAP: f32 = 8.;
+const WRITTEN_LEAST: f32 = 640.;
 /// Between two buttons.
 const TOOL_GAP: f32 = 2.;
 
@@ -48,7 +53,8 @@ impl Viewer {
             // its page of tools has (`Bar::Read`).
             FileBody::Html(_) => true,
             _ if crate::host::acts_apart() => (shows_two_ways(v) && crate::host::lists("tool-elsewhere")) || (self.beside(cx).is_some() && !crate::panel::is_apart()),
-            _ => shows_two_ways(v) || self.beside(cx).is_some(),
+            // Any file can be exported, and its button is in the row.
+            _ => self.exports(cx) || shows_two_ways(v) || self.beside(cx).is_some(),
         }
     }
 
@@ -107,14 +113,15 @@ impl Viewer {
         let beside = self.render_beside(cx);
         let apart = crate::host::acts_apart();
         let save = (!apart).then(|| self.save_button(dirty, cx));
+        let export = (!apart).then(|| self.export_button(cx));
         let step = crate::office_ui::step();
-        let left = if beside.is_some() { step + crate::office_ui::hairline_w() } else { 0. } + if apart { 0. } else { step + ribbon::history_w(of.read(cx)) };
+        let left = if beside.is_some() { step + crate::office_ui::hairline_w() } else { 0. } + if apart { 0. } else { step * 2. + ribbon::history_w(of.read(cx)) };
         let fits = |&(place, zoom, dress, middle): &(Place, Zoom, Dress, bool)| ribbon::fits(of.read(cx), whole, (left, wide(of.read(cx), place, zoom.share(), cx)), dress, middle, cx);
         let (place, zoom, dress, _) = GIVING.into_iter().find(fits).unwrap_or(GIVING[8]);
         let share = crate::office_ui::zoom_share(id, zoom);
         let (right, least, aside) = (wide(of.read(cx), place, share, cx), wide(of.read(cx), place.min(Place::Said), 0., cx), self.aside);
         let (history, names, tools, view) = of.update(cx, |v, cx| ((!apart).then(|| ribbon::history(v, cx)), ribbon::names(v, whole, aside, (left, right), least, dress, cx), ribbon::tools(v, whole, aside, cx), view(v, place, share, cx)));
-        let ends = h_flex().gap(px(TOOL_GAP)).when_some(beside, |d, b| d.child(b).when(!apart, |d| d.child(crate::office_ui::divider(&theme)))).children(save).children(history);
+        let ends = h_flex().gap(px(TOOL_GAP)).when_some(beside, |d, b| d.child(b).when(!apart, |d| d.child(crate::office_ui::divider(&theme)))).children(save).children(export).children(history);
         v_flex()
             .w_full()
             .flex_shrink_0()
@@ -161,8 +168,17 @@ impl Viewer {
                 Some(sheet) => sheet.update(cx, |s, cx| (ribbon::history(s, cx), ribbon::history_w(s))),
                 None => pane.update(cx, |p, cx| (ribbon::history(p, cx), ribbon::history_w(p))),
             };
-            left = left.child(self.save_button(dirty, cx)).child(history);
-            left_w += step + wide;
+            left = left.child(self.save_button(dirty, cx)).child(self.export_button(cx)).child(history);
+            left_w += step * 2. + wide;
+            if let Some((mark, wide)) = pane.update(cx, |p, cx| p.mark_up(whole, cx)) {
+                left = left.child(crate::office_ui::divider(cx.theme())).child(mark);
+                left_w += crate::office_ui::hairline_w() + wide;
+            }
+        } else if !apart {
+            if left_w > 0. {
+                (left, left_w) = (left.child(crate::office_ui::divider(cx.theme())), left_w + crate::office_ui::hairline_w());
+            }
+            (left, left_w) = (left.child(self.export_button(cx)), left_w + step);
         }
         let reader = pane.read(cx).reader.clone();
         let ways = if apart { None } else { self.ways_switch(cx) };
@@ -199,6 +215,12 @@ impl Viewer {
                 (right, right_w) = (right.child(div().w(px(VIEW_GAP))), right_w + VIEW_GAP);
             }
         }
+        if let Some((written, wide)) = self.render_written(whole, cx) {
+            (right, right_w) = (right.child(written), right_w + wide);
+            if ways.is_some() {
+                (right, right_w) = (right.child(div().w(px(WRITTEN_GAP))), right_w + WRITTEN_GAP);
+            }
+        }
         if let Some(ways) = ways {
             (right, right_w) = (right.child(ways), right_w + ways_w());
         }
@@ -212,6 +234,46 @@ impl Viewer {
         // Off the tools it is the page's margin: a press there leaves the
         // keyboard where it is.
         Some(div().w_full().flex_shrink_0().px(px(SHEET_MARGIN)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(row).into_any_element())
+    }
+
+    /// How a text is written, by its encoding and its line breaks, for one
+    /// shown so, and the menu that changes them (`pane/written.rs`). The first
+    /// to go in a narrow window.
+    fn render_written(&self, whole: f32, cx: &mut Context<Self>) -> Option<(AnyElement, f32)> {
+        let pane = self.pane.clone()?;
+        let (coding, ends) = pane.read(cx).written_how()?;
+        if whole < WRITTEN_LEAST {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let words = SharedString::from(format!("{}  {ends}", coding.choice()));
+        let wide = ribbon::measure(&words, 12., FontWeight::NORMAL, cx) + 16.;
+        let anchors = self.written_at.clone();
+        let button = div()
+            .id("written")
+            .relative()
+            .w(px(wide))
+            .h(px(crate::office_ui::button()))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(6.))
+            .text_size(px(12.))
+            .text_color(theme.muted_foreground)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .lights("written", theme.foreground.opacity(0.07))
+            .child(crate::widgets::anchor(&anchors, "written"))
+            .child(words)
+            .on_click(move |_, window, cx| {
+                swallow_click(window, cx);
+                let under = anchors.borrow().get("written").copied();
+                if let Some(under) = under {
+                    pane.update(cx, |p, cx| p.written_menu(under, cx));
+                }
+            });
+        Some((button.into_any_element(), wide))
     }
 
     /// How large a page of HTML is: the same control as every file's.

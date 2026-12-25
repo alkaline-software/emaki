@@ -48,6 +48,8 @@ pub fn of(word: &str) -> Lang {
         "md" | "markdown" | "asis" => ("markdown", "Markdown", 0x787c84),
         "quarto" | "qmd" => ("quarto", "Quarto", 0x75aadb),
         "" => ("code", "", 0x787c84),
+        // A notebook's cell passed on as it is, and no camera's file.
+        "raw" => ("code", "Raw", 0x787c84),
         // Any other the app knows the files of: their icon, in its color.
         other => {
             let lang = if icons::files::of_lang(other).is_some() { other } else { file_core::files::lang_for_path(&format!("a.{other}")) };

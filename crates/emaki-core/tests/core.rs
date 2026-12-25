@@ -2224,34 +2224,9 @@ mod explain_tests {
     }
 
     #[test]
-    fn the_child_runs_with_no_settings_no_mcp_and_no_tools() {
-        // Without these the child would load the person's own settings and
-        // tools; it must be a single cheap completion and nothing else.
-        let argv = explain::build_argv(&Explain::default(), "Bash", &bash("ls"));
-        assert_eq!(argv[0], "-p");
-        assert!(argv.iter().any(|a| a == "--strict-mcp-config"));
-        let i = argv.iter().position(|a| a == "--setting-sources").unwrap();
-        assert_eq!(argv[i + 1], "");
-        for tool in ["Bash", "Read", "Write", "Edit", "Task"] {
-            assert!(argv.iter().any(|a| a == tool), "{tool}");
-        }
-        // `--bare` reads auth only from ANTHROPIC_API_KEY and never the
-        // keychain, which breaks subscription users. It must stay absent.
-        assert!(!argv.iter().any(|a| a == "--bare"));
-        assert!(argv.last().unwrap().contains("ls"));
-        let i = argv.iter().position(|a| a == "--model").unwrap();
-        assert_eq!(argv[i + 1], "claude-haiku-4-5");
-
-        let cfg = Explain { model: "claude-sonnet-5".into(), ..Explain::default() };
-        let argv = explain::build_argv(&cfg, "Bash", &bash("ls"));
-        let i = argv.iter().position(|a| a == "--model").unwrap();
-        assert_eq!(argv[i + 1], "claude-sonnet-5");
-    }
-
-    #[test]
     fn huge_arguments_are_truncated_before_the_child_sees_them() {
-        let argv = explain::build_argv(&Explain::default(), "Bash", &bash(&"x".repeat(50_000)));
-        assert!(argv.last().unwrap().len() < 5000);
+        assert!(explain::user_message("Bash", &bash("ls")).ends_with("ls"));
+        assert!(explain::user_message("Bash", &bash(&"x".repeat(50_000))).len() < 5000);
     }
 
     #[test]
@@ -2996,9 +2971,8 @@ fn outline_says_what_was_asked_and_what_came_of_it() {
     assert_eq!(emaki_core::outline::parse_summaries("1: Fix it\n2: **If you have code to review**, I can help with that", 2), vec![None, None]);
     assert_eq!(emaki_core::outline::parse_summaries("1: Fix it\n9: out of range", 2), vec![None, None]);
     assert_eq!(emaki_core::outline::parse_summaries("Please run /login", 2), vec![None, None]);
-    let argv = emaki_core::outline::summary_argv("claude-haiku-4-5", &[("one", "did it"), ("two", "")]);
-    assert!(argv.contains(&"claude-haiku-4-5".to_string()) && argv.contains(&"--strict-mcp-config".to_string()));
-    assert!(argv.last().unwrap().contains("<round n=\"1\"><asked>one</asked><reply>did it</reply></round>\n<round n=\"2\"><asked>two</asked></round>"));
+    let message = emaki_core::outline::summary_message(&[("one", "did it"), ("two", "")]);
+    assert!(message.contains("<round n=\"1\"><asked>one</asked><reply>did it</reply></round>\n<round n=\"2\"><asked>two</asked></round>"));
 }
 
 #[test]
@@ -4580,10 +4554,9 @@ fn the_helper_asks_codex_with_nothing_kept_and_its_light_model() {
     let models = [("gpt-big", "Most capable for hard work."), ("gpt-small", "Fast and affordable model for easier tasks."), ("gpt-old", "Older fast and efficient model.")];
     assert_eq!(light_of(models.iter().copied()).as_deref(), Some("gpt-small"));
     assert_eq!(light_of([("gpt-big", "Most capable.")].iter().copied()), None);
-    // A Claude Code child's command line becomes one prompt, and the run
-    // leaves no session, reads no config and writes nowhere.
-    let claude: Vec<String> = ["-p", "--model", "claude-haiku-4-5", "--system-prompt", "Say what it does.", "Tool: Bash"].iter().map(|s| s.to_string()).collect();
-    let argv = codex_argv(&claude, Some("gpt-small"), std::path::Path::new("/tmp/out.txt"));
+    // One too old for the copilot's wire is run by itself: that leaves no
+    // session, reads no config and writes nowhere.
+    let argv = codex_argv("Say what it does.", "Tool: Bash", Some("gpt-small"), std::path::Path::new("/tmp/out.txt"));
     assert_eq!(argv[0], "exec");
     for flag in ["--ephemeral", "--ignore-user-config", "--ignore-rules", "--skip-git-repo-check"] {
         assert!(argv.iter().any(|a| a == flag), "{flag} is missing");
@@ -4595,7 +4568,7 @@ fn the_helper_asks_codex_with_nothing_kept_and_its_light_model() {
     let prompt = argv.last().unwrap();
     assert!(prompt.starts_with("Say what it does.") && prompt.ends_with("Tool: Bash"));
     // With no light model known, the choice is Codex's.
-    assert!(!codex_argv(&claude, None, std::path::Path::new("/tmp/out.txt")).iter().any(|a| a == "--model"));
+    assert!(!codex_argv("Say what it does.", "Tool: Bash", None, std::path::Path::new("/tmp/out.txt")).iter().any(|a| a == "--model"));
 }
 
 /// A prompt sent as the context is full: Claude Code compacts before it
@@ -5326,16 +5299,15 @@ fn a_helper_runs_on_a_model_its_agent_still_lists() {
     assert_eq!(helper_model(&Explain::default(), AgentId::ClaudeCode).as_deref(), Some(FAST_CLAUDE));
     assert_eq!(helper_model(&chose("opus", ""), AgentId::ClaudeCode).as_deref(), Some("opus"));
     assert_eq!(helper_model(&Explain::default(), AgentId::Codex), None);
-    // A list that no longer has Haiku 4.5: its own fast one, and a model
-    // chosen once and gone from it falls back to that.
+    // The list's own fast one, and a model chosen once and gone from it
+    // falls back to that.
     Options { models: vec![model("opus", "For complex work"), model("haiku", "Fastest for quick answers")], ..Options::default() }.remember(AgentId::ClaudeCode);
     assert_eq!(helper_model(&Explain::default(), AgentId::ClaudeCode).as_deref(), Some("haiku"));
     assert_eq!(helper_model(&chose(FAST_CLAUDE, ""), AgentId::ClaudeCode).as_deref(), Some("haiku"));
     assert_eq!(helper_model(&chose("opus", ""), AgentId::ClaudeCode).as_deref(), Some("opus"));
     assert_eq!(helper_model(&chose("claude-opus-3", ""), AgentId::ClaudeCode).as_deref(), Some("haiku"));
-    // One that still has it, listed by its dated id: Haiku 4.5 stays.
-    Options { models: vec![ModelChoice { resolved: format!("{FAST_CLAUDE}-20251001"), ..model(&format!("{FAST_CLAUDE}-20251001"), "Fastest") }, model("haiku", "Fastest")], ..Options::default() }.remember(AgentId::ClaudeCode);
-    assert_eq!(helper_model(&Explain::default(), AgentId::ClaudeCode).as_deref(), Some(FAST_CLAUDE));
+    // Haiku 4.5, which every settings file had before there was a choice, is no choice.
+    assert_eq!(helper_model(&chose("claude-haiku-4-5", ""), AgentId::ClaudeCode).as_deref(), Some(FAST_CLAUDE));
     // Codex: the first it calls fast, and a chosen one while listed.
     Options { models: vec![model("gpt-big", "Most capable"), model("gpt-small", "Fast and affordable")], ..Options::default() }.remember(AgentId::Codex);
     assert_eq!(helper_model(&Explain::default(), AgentId::Codex).as_deref(), Some("gpt-small"));

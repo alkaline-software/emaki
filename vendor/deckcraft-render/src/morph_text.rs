@@ -7,7 +7,7 @@ use deckcraft_model::resolve::Ctx;
 use deckcraft_model::{Shape, ShapeId};
 use deckcraft_text::{Fields, GlyphRun, Opts, TextLayout};
 use kurbo::{Affine, Point, Vec2};
-use vello_cpu::RenderContext;
+use crate::canvas::RenderContext;
 
 use crate::{color, draw_glyph, draw_layout, shape_geometry, text_transform};
 

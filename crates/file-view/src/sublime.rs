@@ -1,7 +1,7 @@
 //! Sublime Text's keys in the file's editor, and nowhere else: what its
 //! default key map (`Default (OSX).sublime-keymap`, and the Windows and
 //! Linux ones off a Mac) does to the text of one view with one selection.
-//! Bound under `FileEditor > Input`, the editor's own text, so the
+//! Bound under `CONTEXT`, the editor's own text, so the
 //! composer, a name's field and the find card's field keep their keys,
 //! and a key the window has (⌘L, ⌘E, ⌘K) is the editor's while the
 //! keyboard is in it. The find card has Find Next and Find Previous of
@@ -63,10 +63,17 @@ actions!(
         Unfold,
         UnfoldAll,
         ToggleCode,
+        GoToLine,
+        ParagraphUp,
+        ParagraphDown,
+        SelectParagraphUp,
+        SelectParagraphDown,
     ]
 );
 
-/// The key context the editor's text stands in (`wrap`).
+/// The key context the editor's text stands in (`sublime_wrap`). No field of
+/// the pane's own stands in it: heard in the find's, ⌘↩ put a line in the file
+/// and ⌃⇧K took one out of it.
 pub const CONTEXT: &str = "FileEditor > Input";
 
 /// Sublime Text's keys that do not change. Those of its commands used
@@ -106,6 +113,11 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-k", DeleteToEndOfLine, c),
         KeyBinding::new("cmd-k cmd-backspace", DeleteToBeginningOfLine, c),
         KeyBinding::new("cmd-y", gpui_component::input::Redo, c),
+        // The Mac's own, as in the rendered editor.
+        KeyBinding::new("alt-up", ParagraphUp, c),
+        KeyBinding::new("alt-down", ParagraphDown, c),
+        KeyBinding::new("alt-shift-up", SelectParagraphUp, c),
+        KeyBinding::new("alt-shift-down", SelectParagraphDown, c),
     ];
     // Sublime Text's own keys on Windows and Linux, where the two maps
     // agree on every one of these.
@@ -135,6 +147,10 @@ pub fn bindings() -> Vec<KeyBinding> {
     ];
     let mut keys = keys;
     keys.push(code);
+    // The next of what was looked for, in the rendered editor too.
+    let live = Some(crate::live::LIVE_CONTEXT);
+    let (next, previous) = if cfg!(target_os = "macos") { ("cmd-g", "cmd-shift-g") } else { ("f3", "shift-f3") };
+    keys.extend([KeyBinding::new(next, FindNext, live), KeyBinding::new(previous, FindPrevious, live)]);
     keys
 }
 
@@ -142,9 +158,9 @@ pub fn bindings() -> Vec<KeyBinding> {
 /// selected, in the new text.
 #[derive(Debug, PartialEq)]
 pub struct Edit {
-    range: Range<usize>,
-    with: String,
-    select: Range<usize>,
+    pub(crate) range: Range<usize>,
+    pub(crate) with: String,
+    pub(crate) select: Range<usize>,
 }
 
 /// A range of a text as one of the same text with plain line breaks, and
@@ -210,6 +226,67 @@ fn word_at(text: &str, at: usize) -> Range<usize> {
 /// commands of a word take with nothing selected.
 fn selection_or_word(text: &str, sel: &Range<usize>) -> Range<usize> {
     if sel.is_empty() { word_at(text, sel.start) } else { sel.clone() }
+}
+
+/// ⌥↑ and ⌥↓: the line's start or its end, and from there that of the next line
+/// with words that way, as a Mac's text goes by the paragraph.
+pub fn paragraph_edge(text: &str, at: usize, down: bool) -> usize {
+    let blank = |a: usize, b: usize| text[a..b].trim().is_empty();
+    if down {
+        let mut end = line_end(text, at);
+        if at < end && !blank(at, end) {
+            return end;
+        }
+        while end < text.len() {
+            let from = end + 1;
+            end = line_end(text, from);
+            if !blank(from, end) {
+                return end;
+            }
+        }
+        text.len()
+    } else {
+        let mut start = line_start(text, at);
+        if at > start && !blank(start, at) {
+            return start;
+        }
+        while start > 0 {
+            let to = start - 1;
+            start = line_start(text, to);
+            if !blank(start, to) {
+                return start;
+            }
+        }
+        0
+    }
+}
+
+/// What is selected dropped at `to`, taken from where it was or with `copy` once
+/// more. None where it is already.
+pub fn dropped(text: &str, sel: Range<usize>, to: usize, copy: bool) -> Option<Edit> {
+    if sel.is_empty() || (sel.start..=sel.end).contains(&to) {
+        return None;
+    }
+    let words = text[sel.clone()].to_string();
+    if copy {
+        let select = to..to + words.len();
+        return Some(Edit { range: to..to, with: words, select });
+    }
+    Some(if to < sel.start {
+        let select = to..to + words.len();
+        Edit { range: to..sel.end, with: format!("{words}{}", &text[to..sel.start]), select }
+    } else {
+        let at = to - words.len();
+        Edit { range: sel.start..to, with: format!("{}{words}", &text[sel.end..to]), select: at..to }
+    })
+}
+
+/// What is selected in the code editor, held by the pointer: where the press
+/// was, and once it has gone from there the byte it would go to.
+#[derive(Default)]
+pub(crate) struct Carried {
+    held: Option<(gpui::Point<gpui::Pixels>, Option<usize>)>,
+    edge: gpui_component::scroll::AutoScroll,
 }
 
 /// ⌃⇧K: the lines gone, the caret where it was across the line under.
@@ -677,6 +754,57 @@ pub fn expand_to_line(text: &str, sel: Range<usize>, up: bool) -> Range<usize> {
     whole
 }
 
+const LF: ropey::LineType = ropey::LineType::LF;
+
+type State = gpui_component::input::EditorState;
+
+/// Where the view of a code editor is before a change: how far it is scrolled,
+/// the first line in it and how far down that stands, and how many lines there
+/// are.
+pub(crate) struct Stood {
+    at: gpui::Point<gpui::Pixels>,
+    first: usize,
+    top: gpui::Pixels,
+    lines: usize,
+}
+
+impl Stood {
+    pub(crate) fn of(s: &State) -> Option<Stood> {
+        let first = s.visible_row_range()?.start;
+        Some(Stood { at: s.scroll_offset(), first, top: s.line_top(first)?.0, lines: s.text().len_lines(LF) })
+    }
+
+    /// After it, the view stays where it was while any of what is chosen is in
+    /// sight (`sight.rs`); a caret is followed as by any key.
+    pub(crate) fn hold(self, s: &mut State, cx: &mut Context<State>) {
+        let sel = s.selected_range();
+        if sel.is_empty() {
+            return;
+        }
+        let text = s.text();
+        let row = |at: usize| text.byte_to_line_idx(at.min(text.len()), LF);
+        let (Some((from, room)), Some((to, _)), Some(line)) = (s.line_top(row(sel.start)), s.line_top(row(sel.end)), s.line_height()) else { return };
+        // As many lines as there were, some of them wrapped over more rows: the
+        // first one read stays the first.
+        let went = if text.len_lines(LF) == self.lines { s.line_top(self.first).map_or(px(0.), |(top, _)| top - self.top) } else { px(0.) };
+        let y = self.at.y - went;
+        let f = |p: gpui::Pixels| f64::from(f32::from(p));
+        if crate::sight::seen(f(from), f(to + line), -f(y), f(room)) {
+            s.set_scroll_offset(point(self.at.x, y), cx);
+        }
+    }
+}
+
+/// A change made in the code editor, one step of undo.
+pub(crate) fn put(s: &mut State, edit: Edit, window: &mut Window, cx: &mut Context<State>) {
+    let stood = Stood::of(s);
+    s.replace_bytes(edit.range, &edit.with, edit.select.end, window, cx);
+    s.set_selected_range(edit.select, cx);
+    if let Some(stood) = stood {
+        stood.hold(s, cx);
+    }
+}
+
 impl Pane {
     /// The editor's element, set in the context the keys are bound
     /// under, with what each does.
@@ -684,6 +812,53 @@ impl Pane {
         div()
             .key_context("FileEditor")
             .size_full()
+            // What is selected is taken up by a press on it, before the editor
+            // hears the press, which would let it go.
+            .capture_any_mouse_down(cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
+                if this.take_up(e, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, e: &gpui::MouseMoveEvent, _, cx| this.carry(e, cx)))
+            .capture_any_mouse_up(cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
+                if this.put_down(e, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .on_mouse_up_out(gpui::MouseButton::Left, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| {
+                this.put_down(e, window, cx);
+            }))
+            // A list and a quote go on as they do on the rendered side
+            // (`Pane::raw_item`); anywhere else the key is the editor's.
+            .capture_action(cx.listener(|this, e: &gpui_component::input::Enter, window, cx| {
+                if !e.secondary && !e.shift && this.raw_item(false, |e, cx| e.go_on(cx), window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_component::input::IndentInline, window, cx| {
+                if this.raw_item(true, |e, cx| e.make(crate::live::Make::Indent, cx), window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_component::input::OutdentInline, window, cx| {
+                if this.raw_item(true, |e, cx| e.make(crate::live::Make::Outdent, cx), window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            // The editor's own, with the view held after them.
+            .capture_action(cx.listener(|this, _: &gpui_component::input::Undo, window, cx| {
+                this.raw_history(false, window, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_component::input::Redo, window, cx| {
+                this.raw_history(true, window, cx);
+                cx.stop_propagation();
+            }))
+            .capture_action(cx.listener(|this, _: &gpui_component::input::Paste, window, cx| {
+                if this.raw_link(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             .on_action(cx.listener(|this, _: &FindNext, _, cx| this.sublime_find(true, false, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, _, cx| this.sublime_find(false, false, cx)))
             .on_action(cx.listener(|this, _: &FindUnder, _, cx| this.sublime_find(true, true, cx)))
@@ -740,6 +915,10 @@ impl Pane {
             .on_action(cx.listener(|this, _: &SubwordRight, _, cx| this.sublime_move(true, false, cx)))
             .on_action(cx.listener(|this, _: &SelectSubwordLeft, _, cx| this.sublime_move(false, true, cx)))
             .on_action(cx.listener(|this, _: &SelectSubwordRight, _, cx| this.sublime_move(true, true, cx)))
+            .on_action(cx.listener(|this, _: &ParagraphUp, _, cx| this.sublime_paragraph(false, false, cx)))
+            .on_action(cx.listener(|this, _: &ParagraphDown, _, cx| this.sublime_paragraph(true, false, cx)))
+            .on_action(cx.listener(|this, _: &SelectParagraphUp, _, cx| this.sublime_paragraph(false, true, cx)))
+            .on_action(cx.listener(|this, _: &SelectParagraphDown, _, cx| this.sublime_paragraph(true, true, cx)))
             .on_action(cx.listener(|this, _: &DeleteSubwordLeft, window, cx| this.sublime_edit(|t, s| (s.is_empty() && s.start > 0).then(|| { let a = subword_start(t, s.start); Edit { range: a..s.start, with: String::new(), select: a..a } }), window, cx)))
             .on_action(cx.listener(|this, _: &DeleteSubwordRight, window, cx| this.sublime_edit(|t, s| (s.is_empty() && s.start < t.len()).then(|| Edit { range: s.start..subword_end(t, s.start), with: String::new(), select: s.start..s.start }), window, cx)))
             .on_action(cx.listener(|this, _: &ShowAtCenter, _, cx| this.sublime_scroll(None, cx)))
@@ -749,7 +928,107 @@ impl Pane {
             .on_action(cx.listener(|this, _: &Unfold, _, cx| this.sublime_fold(Some(false), cx)))
             .on_action(cx.listener(|this, _: &UnfoldAll, _, cx| this.sublime_fold(None, cx)))
             .child(editor)
+            .children(self.carried_caret(cx))
             .into_any_element()
+    }
+
+    fn take_up(&mut self, e: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(state) = self.editor.as_ref().filter(|ed| ed.saved.is_some()).map(|ed| ed.state.clone()) else { return false };
+        let on = {
+            let s = state.read(cx);
+            let (sel, at) = (s.selected_range(), s.offset_at(e.position));
+            // On its letters: past a line's end the nearest place is that end.
+            let near = s.range_to_bounds(&(at..at)).is_some_and(|b| {
+                let x = f32::from(e.position.x - b.left());
+                e.position.y >= b.top() - px(4.) && e.position.y <= b.bottom() + px(4.) && x <= 5. && (at != sel.start || x >= -5.)
+            });
+            near && !sel.is_empty() && (sel.start..=sel.end).contains(&at)
+        };
+        if !on || e.button != gpui::MouseButton::Left || e.click_count > 1 || e.modifiers.shift {
+            return false;
+        }
+        self.carried.held = Some((e.position, None));
+        state.update(cx, |s, cx| s.focus(window, cx));
+        true
+    }
+
+    fn carry(&mut self, e: &gpui::MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some((from, to)) = self.carried.held.filter(|_| e.pressed_button == Some(gpui::MouseButton::Left)) else { return };
+        if to.is_none() && crate::links::stayed(from, e.position) {
+            return;
+        }
+        self.carry_at(e.position, cx);
+        // Held by an edge, the text goes on under it.
+        let delta = gpui_component::scroll::AutoScroll::compute_delta(e.position.y, self.editor_at.get());
+        self.carried.edge.last_drag_position = Some(e.position);
+        self.carried.edge.set(delta, cx, |delta, this: &mut Pane, cx| {
+            let (Some(at), Some(state)) = (this.carried.edge.last_drag_position, this.editor.as_ref().map(|ed| ed.state.clone())) else { return this.carried.edge.stop() };
+            state.update(cx, |s, cx| {
+                let (now, room) = (s.scroll_offset(), s.scroll_room().1);
+                s.set_scroll_offset(point(now.x, (now.y - delta).clamp(-room, px(0.))), cx);
+            });
+            this.carry_at(at, cx);
+        });
+    }
+
+    fn carry_at(&mut self, at: gpui::Point<gpui::Pixels>, cx: &mut Context<Self>) {
+        let Some(to) = self.editor.as_ref().map(|ed| ed.state.read(cx).offset_at(at)) else { return };
+        if let Some((_, was)) = &mut self.carried.held {
+            *was = Some(to);
+            cx.notify();
+        }
+    }
+
+    /// Let go: the words where the pointer is, or, the press having gone
+    /// nowhere, a caret there. Whether anything was held.
+    fn put_down(&mut self, e: &gpui::MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.carried.edge.stop();
+        let Some((_, to)) = self.carried.held.take() else { return false };
+        cx.notify();
+        match to {
+            Some(to) => {
+                let copy = e.modifiers.alt;
+                let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) else { return true };
+                let (text, sel) = {
+                    let s = state.read(cx);
+                    (s.value().to_string(), s.selected_range())
+                };
+                if let Some(edit) = dropped(&text, sel, to.min(text.len()), copy) {
+                    state.update(cx, |s, cx| put(s, edit, window, cx));
+                }
+            }
+            None => {
+                if let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) {
+                    state.update(cx, |s, cx| {
+                        let at = s.offset_at(e.position);
+                        s.set_selected_range(at..at, cx);
+                    });
+                }
+            }
+        }
+        true
+    }
+
+    /// Where what is held would go.
+    fn carried_caret(&self, cx: &gpui::App) -> Option<AnyElement> {
+        use gpui_component::ActiveTheme as _;
+        let to = self.carried.held.and_then(|(_, to)| to)?;
+        let b = self.editor.as_ref()?.state.read(cx).range_to_bounds(&(to..to))?;
+        let ink = cx.theme().caret;
+        let bar = gpui::Bounds::new(b.origin, gpui::size(px(1.5), b.size.height));
+        Some(gpui::canvas(|_, _, _| (), move |_, _, window, _| window.paint_quad(gpui::fill(bar, ink))).absolute().size_0().into_any_element())
+    }
+
+    /// A step of the code editor's history taken back, or made again.
+    pub(crate) fn raw_history(&mut self, redo: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.editor.as_ref().filter(|ed| ed.saved.is_some()).map(|ed| ed.state.clone()) else { return };
+        state.update(cx, |s, cx| {
+            let stood = Stood::of(s);
+            if redo { s.redo_step(window, cx) } else { s.undo_step(window, cx) }
+            if let Some(stood) = stood {
+                stood.hold(s, cx);
+            }
+        });
     }
 
     /// The editor's text and selection.
@@ -771,10 +1050,7 @@ impl Pane {
             (s.value().to_string(), s.selected_range())
         };
         let Some(edit) = edit_with_ends(&text, sel, make) else { return };
-        state.update(cx, |s, cx| {
-            s.replace_bytes(edit.range, &edit.with, edit.select.end, window, cx);
-            s.set_selected_range(edit.select, cx);
-        });
+        state.update(cx, |s, cx| put(s, edit, window, cx));
     }
 
     /// A new selection worked out from the text and the selection.
@@ -820,11 +1096,22 @@ impl Pane {
     /// The caret to the next part of a word, or the selection's moving
     /// end there.
     fn sublime_move(&mut self, forward: bool, extend: bool, cx: &mut Context<Self>) {
+        self.sublime_go(|text, head| if forward { subword_end(text, head) } else { subword_start(text, head) }, extend, cx);
+    }
+
+    fn sublime_paragraph(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) {
+        self.sublime_go(|text, head| own_range(text, &{
+            let plain = file_core::coding::plain_ends(text);
+            let at = paragraph_edge(&plain, plain_range(text, &(head..head)).start, down);
+            at..at
+        }).start, extend, cx);
+    }
+
+    fn sublime_go(&mut self, to: impl FnOnce(&str, usize) -> usize, extend: bool, cx: &mut Context<Self>) {
         let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) else { return };
         state.update(cx, |s, cx| {
             let text = s.value().to_string();
-            let head = s.cursor();
-            let to = if forward { subword_end(&text, head) } else { subword_start(&text, head) };
+            let to = to(&text, s.cursor());
             if extend {
                 s.extend_selection_to(to, cx);
             } else {
@@ -998,6 +1285,14 @@ mod tests {
         assert_eq!(expand_to_brackets("f(a [b] c)", 5..5), Some(5..6));
         assert_eq!(expand_to_brackets("f(a [b] c)", 5..6), Some(4..7));
         assert_eq!(expand_to_brackets("f(a [b] c)", 4..7), Some(2..9));
+        let drop = |sel, to, copy| dropped("one two three", sel, to, copy).map(|e| (apply("one two three", &e), e.select));
+        assert_eq!(drop(4..8, 0, false), Some(("two one three".into(), 0..4)));
+        assert_eq!(drop(0..4, 8, false), Some(("two one three".into(), 4..8)));
+        assert_eq!(drop(0..4, 8, true), Some(("one two one three".into(), 8..12)));
+        assert!(drop(0..4, 3, false).is_none());
+        let t = "ab cd\n\n  ef\ngh";
+        assert_eq!([paragraph_edge(t, 1, true), paragraph_edge(t, 5, true), paragraph_edge(t, 14, true)], [5, 11, 14]);
+        assert_eq!([paragraph_edge(t, 14, false), paragraph_edge(t, 12, false), paragraph_edge(t, 7, false), paragraph_edge(t, 0, false)], [12, 7, 0, 0]);
         let e = transpose("ab", 1).unwrap();
         assert_eq!(apply("ab", &e), "ba");
         assert_eq!(apply("ab", &transpose("ab", 2).unwrap()), "ba");

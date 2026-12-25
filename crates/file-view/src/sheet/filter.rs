@@ -41,7 +41,7 @@ const RULES: [(&str, bool); 12] = [
     (phrase("Is Not Empty"), false),
 ];
 
-fn rule(ix: usize, words: &str) -> Option<Rule> {
+fn rule(ix: usize, words: &str, comma: bool) -> Option<Rule> {
     let w = || words.to_string();
     if RULES[ix].1 && words.is_empty() {
         return None;
@@ -53,18 +53,18 @@ fn rule(ix: usize, words: &str) -> Option<Rule> {
         3 => Rule::IsNot(w()),
         4 => Rule::Begins(w()),
         5 => Rule::Ends(w()),
-        6 => Rule::Over(query::worth(words)?),
-        7 => Rule::AtLeast(query::worth(words)?),
-        8 => Rule::Under(query::worth(words)?),
-        9 => Rule::AtMost(query::worth(words)?),
+        6 => Rule::Over(query::value(words, comma)?),
+        7 => Rule::AtLeast(query::value(words, comma)?),
+        8 => Rule::Under(query::value(words, comma)?),
+        9 => Rule::AtMost(query::value(words, comma)?),
         10 => Rule::Empty,
         _ => Rule::Filled,
     })
 }
 
 /// Which rule one is, and the words beside it.
-fn read_rule(r: &Rule) -> Option<(usize, String)> {
-    let n = |v: &f64| v.to_string();
+fn read_rule(r: &Rule, comma: bool) -> Option<(usize, String)> {
+    let n = |v: &f64| if comma { v.to_string().replace('.', ",") } else { v.to_string() };
     Some(match r {
         Rule::Contains(w) => (0, w.clone()),
         Rule::Lacks(w) => (1, w.clone()),
@@ -80,6 +80,26 @@ fn read_rule(r: &Rule) -> Option<(usize, String)> {
         Rule::Filled => (11, String::new()),
         Rule::In(_) | Rule::Matches(_) => return None,
     })
+}
+
+/// The same of a workbook's own comparison, where it is one of these.
+fn read_custom(op: &str, value: &str) -> (usize, String) {
+    let (from, to) = (value.starts_with('*'), value.len() > 1 && value.ends_with('*'));
+    let bare = value.trim_matches('*').to_string();
+    match (op, from, to) {
+        (">", ..) => (6, value.into()),
+        (">=", ..) => (7, value.into()),
+        ("<", ..) => (8, value.into()),
+        ("<=", ..) => (9, value.into()),
+        ("<>", ..) if value.is_empty() => (11, bare),
+        (_, ..) if value.is_empty() => (10, bare),
+        ("<>", true, true) => (1, bare),
+        ("<>", ..) => (3, value.into()),
+        (_, true, true) => (0, bare),
+        (_, false, true) => (4, bare),
+        (_, true, false) => (5, bare),
+        _ => (2, value.into()),
+    }
 }
 
 impl SheetPane {
@@ -173,13 +193,16 @@ impl SheetPane {
             for f in d.filters.iter().filter(|f| f.col == c) {
                 match &f.rule {
                     Rule::In(set) => only = Some(set.clone()),
-                    r => (kind, words) = read_rule(r).unwrap_or_default(),
+                    r => (kind, words) = read_rule(r, query::Cells::comma(&d.table)).unwrap_or_default(),
                 }
             }
         } else if let Some(b) = self.data.book() {
             let s = b.sheet();
             if let Some(a) = s.autofilter.as_ref() {
                 for (_, f) in a.criteria.iter().filter(|(o, _)| *o + a.range.start.col == col) {
+                    if let gridcraft_model::FilterCriterion::Custom { a, .. } = f {
+                        (kind, words) = read_custom(&a.0, &a.1);
+                    }
                     if let gridcraft_model::FilterCriterion::Values { values, blanks } = f {
                         let mut set: BTreeSet<String> = values.iter().cloned().collect();
                         if *blanks {
@@ -206,7 +229,8 @@ impl SheetPane {
                     }
                     // In order of what they are, as a list to look through.
                     let mut values = values;
-                    values.sort_by(|a, b| match (query::number(&a.0), query::number(&b.0)) {
+                    let comma = this.data.text().is_some_and(|d| query::Cells::comma(&d.table));
+                    values.sort_by(|a, b| match (query::value(&a.0, comma), query::value(&b.0, comma)) {
                         (Some(x), Some(y)) => x.total_cmp(&y),
                         _ => query::natural(&a.0.to_lowercase(), &b.0.to_lowercase()),
                     });
@@ -225,7 +249,8 @@ impl SheetPane {
         let Some(p) = self.pop.as_ref() else { return };
         let (col, kind) = (p.col, p.rule);
         let ticked: Option<BTreeSet<String>> = (!p.off.is_empty()).then(|| p.values.iter().flatten().map(|v| v.0.clone()).filter(|v| !p.off.contains(v)).collect());
-        let typed = rule(kind, &words);
+        let comma = self.data.text().is_some_and(|d| query::Cells::comma(&d.table));
+        let typed = rule(kind, &words, comma);
         match &mut self.data {
             Data::Text(d) => {
                 let before = d.filters.clone();
@@ -277,6 +302,21 @@ impl SheetPane {
             }
         }
         cx.notify();
+    }
+
+    /// Return in the card's find: the values found are the ones ticked, as Excel has it, and the card is done with.
+    pub(super) fn pop_found(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let find = self.pop_find.read(cx).value().to_lowercase();
+        if let Some(p) = self.pop.as_mut().filter(|_| !find.is_empty()) {
+            let (on, off): (Vec<_>, Vec<_>) = p.values.iter().flatten().map(|v| v.0.clone()).partition(|v| v.to_lowercase().contains(&find));
+            if on.is_empty() {
+                return;
+            }
+            p.off = off.into_iter().collect();
+            self.pop_apply(cx);
+        }
+        self.close_pop(cx);
+        window.focus(&self.focus_handle(cx), cx);
     }
 
     fn shown_again(&mut self, cx: &mut Context<Self>) {
@@ -472,17 +512,22 @@ impl SheetPane {
 
 #[cfg(test)]
 mod tests {
-    use super::{read_rule, rule, RULES};
+    use super::{read_custom, read_rule, rule, RULES};
 
     #[test]
     fn a_rule_reads_back_as_it_was_set() {
         for ix in 0..RULES.len() {
-            let made = rule(ix, "12").unwrap();
-            let (back, words) = read_rule(&made).unwrap();
+            let made = rule(ix, "12", false).unwrap();
+            let (back, words) = read_rule(&made, false).unwrap();
             assert_eq!(back, ix);
             assert_eq!(words, if RULES[ix].1 { "12" } else { "" });
         }
-        assert_eq!(rule(6, "twelve"), None);
-        assert_eq!(rule(0, ""), None);
+        let custom = [("=", "*ab*"), ("<>", "*ab*"), ("=", "ab"), ("<>", "ab"), ("=", "ab*"), ("=", "*ab"), (">", "3"), (">=", "3"), ("<", "3"), ("<=", "3"), ("=", ""), ("<>", "")];
+        for (ix, (op, value)) in custom.into_iter().enumerate() {
+            assert_eq!(read_custom(op, value), (ix, value.trim_matches('*').to_string()), "{op}{value}");
+        }
+        assert_eq!(rule(6, "twelve", false), None);
+        assert_eq!(rule(0, "", false), None);
+        assert_eq!(read_rule(&rule(6, "1.012,5", true).unwrap(), true), Some((6, "1012,5".into())));
     }
 }

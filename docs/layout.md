@@ -28,7 +28,7 @@ crates/emaki-core/        everything without a window
   src/outline.rs             a conversation's outline: an entry a round, and the labels a small model writes for them
   src/agents.rs              the coding agents there are: whether each is installed here, and how to install one and sign in
   src/options.rs             the modes, models and effort levels an agent offers, as it lists them
-  src/explain.rs             opaque tool calls in plain words, via `claude -p`
+  src/explain.rs             opaque tool calls in plain words, and the one way the window asks a small model (`ask_helper`)
   src/git.rs                 what git says of a folder's files, as VS Code's explorer shows it
   src/files.rs               a folder's files for "@" in the composer: the list, the match, the tokens
   src/fsops.rs               what the files tree does to the disk, as moves to take back and do again; what is removed is held, not thrown away
@@ -45,6 +45,7 @@ crates/emaki-core/        everything without a window
 crates/file-core/         what files are, read and written, without a window: the studio's, the same in every product that shows them
 crates/file-view/         what shows a file and lets it be written in: the panes, the tools, the rendered editor, the widgets; its own docs/ (the studio's)
 crates/file-browser/      the panel that asks for a folder or files (the studio's)
+crates/copilot/           the person's own AI asked a small question: what comes next in a file, an explanation, a label (the studio's; its README.md)
 crates/icons/             the icons, and how some of them move (the studio's)
 crates/cursors/           the studio's cursors, which file-view rests on; Emaki wears the system's
 crates/emaki-app/         the window

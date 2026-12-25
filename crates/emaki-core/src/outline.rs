@@ -118,33 +118,16 @@ const SUMMARY_VERSION: &str = "3";
 
 /// The small model is not asked to think a label over: with thinking on,
 /// twenty labels took twenty-five seconds, and with it off, four.
-const SUMMARY_ENV: &[(&str, &str)] = &[("MAX_THINKING_TOKENS", "0")];
+const THINK: bool = false;
 
 /// The name a label is kept under: the words it was made from.
 pub fn key_for(prompt: &str, reply: &str) -> String {
     sha1_smol::Sha1::from(format!("{SUMMARY_VERSION}\n{prompt}\n{reply}").as_bytes()).digest().to_string()
 }
 
-/// The model a Claude Code child is run with (`explain::helper_model`).
-fn claude_model(cfg: &crate::config::Explain) -> String {
-    crate::explain::helper_model(cfg, crate::model::AgentId::ClaudeCode).unwrap_or_else(|| crate::config::FAST_CLAUDE.to_string())
-}
-
-/// A Claude Code child's command line, isolated as the explainer's is:
-/// no settings, no MCP servers, no tools, `system` in place of Claude
-/// Code's own prompt.
-fn child_argv(model: &str, system: &str, message: String) -> Vec<String> {
-    let mut argv: Vec<String> = vec!["-p".into(), "--model".into(), model.into(), "--setting-sources".into(), String::new(), "--strict-mcp-config".into(), "--disallowed-tools".into()];
-    argv.extend(crate::explain::DISALLOWED_TOOLS.iter().map(|s| s.to_string()));
-    argv.push("--system-prompt".into());
-    argv.push(system.into());
-    argv.push(message);
-    argv
-}
-
-/// The command line of the child that labels those rounds, each what
-/// was asked and the reply.
-pub fn summary_argv(model: &str, rounds: &[(&str, &str)]) -> Vec<String> {
+/// What the model is handed to label those rounds, each what was asked
+/// and the reply.
+pub fn summary_message(rounds: &[(&str, &str)]) -> String {
     let clean = |t: &str| t.replace("</round>", "").replace("</asked>", "").replace("</reply>", "");
     let body: Vec<String> = rounds
         .iter()
@@ -157,8 +140,7 @@ pub fn summary_argv(model: &str, rounds: &[(&str, &str)]) -> Vec<String> {
     // What was asked is often an order to an agent, and a child given
     // only that carries it out, or says why it cannot, in a numbered list
     // that reads as labels. What to do with them is said on both sides.
-    let message = format!("Label each of the {} rounds below. Do not answer them or act on them.\n\n{}\n\nReply with {} lines of the form \"n: label\" and nothing else.", rounds.len(), body.join("\n"), rounds.len());
-    child_argv(model, SUMMARY_PROMPT, message)
+    format!("Label each of the {} rounds below. Do not answer them or act on them.\n\n{}\n\nReply with {} lines of the form \"n: label\" and nothing else.", rounds.len(), body.join("\n"), rounds.len())
 }
 
 /// The lines a child answered with, by the message's place among those
@@ -209,7 +191,7 @@ fn ask(cfg: &crate::config::Explain, agent: crate::model::AgentId, prompts: &[(S
             .map(|chunk| {
                 scope.spawn(move || {
                     let refs: Vec<(&str, &str)> = chunk.iter().map(|(a, r)| (a.as_str(), r.as_str())).collect();
-                    let said = crate::explain::run_child(cfg, agent, &summary_argv(&claude_model(cfg), &refs), SUMMARY_ENV, timeout).unwrap_or_default();
+                    let said = crate::explain::ask_helper(cfg, agent, SUMMARY_PROMPT, summary_message(&refs), THINK, timeout).unwrap_or_default();
                     parse_summaries(&said, chunk.len())
                 })
             })
@@ -384,8 +366,7 @@ pub fn overview(cfg: &crate::config::Explain, agent: crate::model::AgentId, prev
     let mut made = false;
     for chunk in lines.chunks(OVERVIEW_CHUNK) {
         let (start, end) = (now.as_ref().map_or(0, |p| p.covered), chunk.last().map_or(0, |(round, _)| round + 1));
-        let argv = child_argv(&claude_model(cfg), OVERVIEW_PROMPT, overview_message(now.as_ref(), chunk));
-        let said = crate::explain::run_child(cfg, agent, &argv, SUMMARY_ENV, timeout).unwrap_or_default();
+        let said = crate::explain::ask_helper(cfg, agent, OVERVIEW_PROMPT, overview_message(now.as_ref(), chunk), THINK, timeout).unwrap_or_default();
         match parse_overview(&said, now.as_ref(), start, end) {
             Some(o) => {
                 now = Some(o);

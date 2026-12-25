@@ -4,6 +4,7 @@
 //! but for what is said to be kept.
 
 use std::collections::HashMap;
+use std::io::{Seek as _, Write as _};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -68,18 +69,34 @@ pub(crate) enum Shut {
 }
 
 pub(crate) struct Doc {
-    /// Another at each opening, so what was drawn of the last one is never
-    /// taken for this one's.
+    /// Another at each opening and at each change drawn, so what was drawn of
+    /// the last one is never taken for this one's.
     pub(crate) id: u64,
-    pub(crate) pdf: Pdf,
+    pub(crate) pdf: Arc<Pdf>,
     /// Each page's size in its units, as the file turns it.
     pub(crate) sizes: Arc<Vec<(f32, f32)>>,
+    /// Each page's name while the file is open, wherever it goes, and what was
+    /// drawn of it last changed with: a page that was not changed keeps its
+    /// pictures.
+    pub(crate) leaves: Vec<(u32, u64)>,
+    places: HashMap<u32, usize>,
+    /// The same for as long as the pages stand as they do.
+    order: Arc<Order>,
+    words: Mutex<Vec<(usize, Arc<Words>)>>,
+    /// Each page as the find looks in it, once it has been read for that.
+    pub(crate) texts: Vec<Arc<OnceLock<PageText>>>,
+    /// The password it opened with, which an owner's is changed for.
+    pub(crate) key: String,
+    /// A large file's copy with no name, which each change is written after.
+    room: Option<Arc<Mutex<std::fs::File>>>,
+}
+
+/// What leads to the pages by where they stand.
+#[derive(Default)]
+struct Order {
     names: OnceLock<HashMap<Vec<u8>, Dest>>,
     numbers: OnceLock<HashMap<(i32, i32), usize>>,
     headings: OnceLock<Vec<Heading>>,
-    words: Mutex<Vec<(usize, Arc<Words>)>>,
-    /// Each page as the find looks in it, once it has been read for that.
-    pub(crate) texts: Vec<OnceLock<PageText>>,
 }
 
 /// The bytes of a file, mapped from a copy nobody else writes to.
@@ -95,44 +112,69 @@ impl AsRef<[u8]> for Mapped {
 /// file itself is never mapped: a program that writes it anew (LaTeX does,
 /// at every run) cuts it short first, and a page of a mapping past the end
 /// of its file stops the app.
-fn bytes_of(path: &Path, len: u64) -> std::io::Result<hayro::hayro_syntax::PdfData> {
+fn bytes_of(path: &Path, len: u64) -> std::io::Result<(hayro::hayro_syntax::PdfData, Option<Arc<Mutex<std::fs::File>>>)> {
     if len > READ_WHOLE {
         if let Some(file) = crate::sys::snapshot(path) {
-            // SAFETY: the snapshot has no name on the disk any more, so nothing but this mapping reaches it.
+            // SAFETY: the snapshot has no name on the disk any more, so nothing but this app reaches it, which writes after what is mapped and never in it (`Doc::changed`).
             if let Ok(map) = unsafe { memmap2::Mmap::map(&file) } {
-                return Ok(Arc::new(Mapped(map)).into());
+                return Ok((Arc::new(Mapped(map)).into(), Some(Arc::new(Mutex::new(file)))));
             }
         }
     }
-    Ok(std::fs::read(path)?.into())
+    Ok((std::fs::read(path)?.into(), None))
+}
+
+static NEXT: AtomicU64 = AtomicU64::new(1);
+
+/// A number nothing drawn has yet.
+fn next() -> u64 {
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+fn sizes_of(pdf: &Pdf) -> Vec<(f32, f32)> {
+    pdf.pages().iter().map(|p| p.render_dimensions()).map(|(w, h)| (w.max(1.), h.max(1.))).collect()
 }
 
 pub(crate) fn open(path: &Path, password: &str) -> Result<Doc, Shut> {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
     let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     if len > MOST {
         return Err(Shut::Why(t("This PDF is too large to show here.").into()));
     }
-    let bytes = bytes_of(path, len).map_err(|e| Shut::Why(tf("Could not read it: {e}", &[("e", &e)])))?;
+    let (bytes, room) = bytes_of(path, len).map_err(|e| Shut::Why(tf("Could not read it: {e}", &[("e", &e)])))?;
     // The parser is someone else's, and a panic off the main thread aborts
     // the app: a file it stops on is said to be one that cannot be drawn.
     let opened = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        Pdf::new_with_password(bytes, password).map(|pdf| {
-            let sizes: Vec<(f32, f32)> = pdf.pages().iter().map(|p| p.render_dimensions()).map(|(w, h)| (w.max(1.), h.max(1.))).collect();
-            (pdf, sizes)
-        })
+        let mut key = password.to_string();
+        let pdf = match Pdf::new_with_password(bytes.clone(), password) {
+            // Its owner's password opens it too, by the one that gives.
+            Err(LoadPdfError::Decryption(DecryptionError::PasswordProtected)) if !password.is_empty() => match file_core::pdf_marks::users_password(bytes.as_ref(), password) {
+                Some(users) => {
+                    key = users;
+                    Pdf::new_with_password(bytes, &key)?
+                }
+                None => return Err(LoadPdfError::Decryption(DecryptionError::PasswordProtected)),
+            },
+            other => other?,
+        };
+        let sizes = sizes_of(&pdf);
+        Ok((pdf, sizes, key))
     }));
     match opened {
-        Ok(Ok((pdf, sizes))) if !sizes.is_empty() => Ok(Doc {
-            id: NEXT.fetch_add(1, Ordering::Relaxed),
-            pdf,
-            texts: (0..sizes.len()).map(|_| OnceLock::new()).collect(),
-            sizes: Arc::new(sizes),
-            names: Default::default(),
-            numbers: Default::default(),
-            headings: Default::default(),
-            words: Default::default(),
-        }),
+        Ok(Ok((pdf, sizes, key))) if !sizes.is_empty() => {
+            let id = next();
+            Ok(Doc {
+                id,
+                pdf: Arc::new(pdf),
+                texts: (0..sizes.len()).map(|_| Default::default()).collect(),
+                leaves: (0..sizes.len()).map(|n| (n as u32, id)).collect(),
+                places: (0..sizes.len()).map(|n| (n as u32, n)).collect(),
+                sizes: Arc::new(sizes),
+                order: Default::default(),
+                words: Default::default(),
+                key,
+                room,
+            })
+        }
         Ok(Err(LoadPdfError::Decryption(DecryptionError::PasswordProtected))) => Err(Shut::Locked(!password.is_empty())),
         _ => Err(Shut::Why(t("This PDF could not be drawn.").into())),
     }
@@ -165,9 +207,63 @@ pub(crate) fn opens(url: &str) -> bool {
     url.len() <= 8192 && !url.chars().any(|c| c.is_control() || c.is_whitespace() || hides(c)) && ["http://", "https://", "mailto:"].iter().any(|s| low.starts_with(s) && low.len() > s.len()) && (mail || !url.contains('\\')) && heads
 }
 
+/// What a page's leaf is now: its name, and whether it looks as it did.
+pub(crate) type Kept = (u32, bool);
+
 impl Doc {
     pub(crate) fn len(&self) -> usize {
         self.sizes.len()
+    }
+
+    /// Where a page is by its name.
+    pub(crate) fn place_of(&self, leaf: u32) -> Option<usize> {
+        self.places.get(&leaf).copied()
+    }
+
+    /// The file with a change written after it (`file_core::pdf_marks`), to be
+    /// seen: `base` is the file as it was opened, and `self` as it was seen
+    /// last, whose pages that look the same keep what was drawn and read of
+    /// them. The change is written from `after` past the base's end. Off the
+    /// main thread.
+    pub(crate) fn changed(&self, base: &Doc, leaves: &[Kept], write: impl Fn(usize) -> Option<Vec<u8>>) -> Option<Doc> {
+        let own: &[u8] = base.pdf.data().as_ref();
+        let bytes: hayro::hayro_syntax::PdfData = match &base.room {
+            // A large file is not copied for each change. The copy it is read
+            // from grows by it, and what was mapped of it before stays as it is.
+            Some(room) => {
+                let mut file = room.lock().unwrap_or_else(|e| e.into_inner());
+                let end = file.seek(std::io::SeekFrom::End(0)).ok()?;
+                file.write_all(&write((end as usize).checked_sub(own.len())?)?).ok()?;
+                // SAFETY: as in `bytes_of`.
+                Arc::new(Mapped(unsafe { memmap2::Mmap::map(&*file) }.ok()?)).into()
+            }
+            None => [own, &write(0)?].concat().into(),
+        };
+        let read = || {
+            let pdf = Pdf::new_with_password(bytes.clone(), &base.key).ok()?;
+            let sizes = sizes_of(&pdf);
+            (sizes.len() == leaves.len()).then_some((pdf, sizes))
+        };
+        let (pdf, sizes) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).ok().flatten()?;
+        let id = next();
+        let was: Vec<Option<(usize, u64)>> = leaves.iter().map(|(leaf, same)| self.place_of(*leaf).filter(|_| *same).map(|n| (n, self.leaves[n].1))).collect();
+        let still = leaves.len() == self.len() && leaves.iter().zip(&self.leaves).all(|(a, b)| a.0 == b.0);
+        let words = {
+            let kept = self.words.lock().unwrap_or_else(|e| e.into_inner());
+            kept.iter().filter_map(|(page, words)| Some((was.iter().position(|w| w.is_some_and(|w| w.0 == *page))?, words.clone()))).collect()
+        };
+        Some(Doc {
+            id,
+            pdf: Arc::new(pdf),
+            sizes: if sizes == *self.sizes { self.sizes.clone() } else { Arc::new(sizes) },
+            leaves: leaves.iter().zip(&was).map(|((leaf, _), was)| (*leaf, was.map_or(id, |w| w.1))).collect(),
+            places: leaves.iter().enumerate().map(|(n, l)| (l.0, n)).collect(),
+            order: if still { self.order.clone() } else { Default::default() },
+            words: Mutex::new(words),
+            texts: was.iter().map(|w| w.map_or_else(Default::default, |w| self.texts[w.0].clone())).collect(),
+            key: base.key.clone(),
+            room: None,
+        })
     }
 
     fn root(&self) -> Option<Dict<'_>> {
@@ -177,7 +273,7 @@ impl Doc {
 
     /// Each page's object, by which a destination names it.
     fn numbers(&self) -> &HashMap<(i32, i32), usize> {
-        self.numbers.get_or_init(|| self.pdf.pages().iter().enumerate().filter_map(|(ix, p)| p.raw().obj_id().map(|id| ((id.obj_number, id.gen_number), ix))).collect())
+        self.order.numbers.get_or_init(|| self.pdf.pages().iter().enumerate().filter_map(|(ix, p)| p.raw().obj_id().map(|id| ((id.obj_number, id.gen_number), ix))).collect())
     }
 
     /// Where a destination's own array leads: the page, and the top of
@@ -230,7 +326,7 @@ impl Doc {
     /// figure and citation, and a link looked up by reading the tree anew
     /// reads thousands of names for it.
     fn names(&self) -> &HashMap<Vec<u8>, Dest> {
-        self.names.get_or_init(|| {
+        self.order.names.get_or_init(|| {
             let mut out = HashMap::new();
             let Some(root) = self.root() else { return out };
             // The way of PDF 1.1, a dictionary.
@@ -313,7 +409,7 @@ impl Doc {
 
     /// The file's own table of contents, read once.
     pub(crate) fn headings(&self) -> &[Heading] {
-        self.headings.get_or_init(|| {
+        self.order.headings.get_or_init(|| {
             let read = || {
                 let mut out = Vec::new();
                 self.read_headings(self.root()?.get::<Dict<'_>>("Outlines")?.get::<Dict<'_>>("First"), 0, &mut out);
@@ -325,7 +421,7 @@ impl Doc {
 
     /// The headings where they were read already.
     pub(crate) fn headings_now(&self) -> &[Heading] {
-        self.headings.get().map_or(&[], |h| h)
+        self.order.headings.get().map_or(&[], |h| h)
     }
 
     fn read_headings<'a>(&'a self, mut item: Option<Dict<'a>>, depth: usize, out: &mut Vec<Heading>) {

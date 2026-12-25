@@ -104,8 +104,7 @@ impl WordPane {
         // Past the mark, the caret is in the words.
         let mut at = list[to].1.clone();
         at.off += '\u{FFFC}'.len_utf8();
-        self.run("caret.set", json!({ "pos": at }), cx);
-        self.show_comment();
+        self.run_to("caret.set", json!({ "pos": at }), Some(View::Place), cx);
     }
 
     pub(super) fn render_comment(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {

@@ -19,6 +19,9 @@ const SPACE: f32 = 0.18;
 const OVER: f64 = 880.;
 const UNDER: f64 = -220.;
 
+/// A letter whose word the file does not say, and nothing here can tell.
+const UNSAID: char = '\u{FFFD}';
+
 /// What stands between a letter and the one before it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Gap {
@@ -99,7 +102,13 @@ impl<'a> Device<'a> for Collect {
             let text = match glyph.as_unicode() {
                 Some(BfString::Char(c)) => c.to_string(),
                 Some(BfString::String(s)) => s,
-                None => continue,
+                // A letter the file does not say is one all the same: it is
+                // chosen and marked as the rest are, or a page of them has
+                // nothing on it for the pointer.
+                None => match &**glyph {
+                    Drawn::Outline(outline) if outline.outline().elements().is_empty() => continue,
+                    _ => UNSAID.to_string(),
+                },
             };
             if text.chars().all(char::is_control) {
                 continue;
@@ -350,9 +359,31 @@ impl Words {
 
     /// The boxes a stretch of the words is marked with, one a line.
     pub(crate) fn marks(&self, range: Range<usize>) -> Vec<[f32; 4]> {
+        self.marks_with_way(range).into_iter().map(|(b, _)| b).collect()
+    }
+
+    /// The same, each with the way its line runs, in quarter turns: right,
+    /// down, left, up.
+    pub(crate) fn marks_with_way(&self, range: Range<usize>) -> Vec<([f32; 4], u8)> {
         let range = range.start..range.end.min(self.len());
         let first = self.lines.partition_point(|l| l.end <= range.start);
-        self.lines[first..].iter().take_while(|l| l.start < range.end).map(|l| self.line_box(&(l.start.max(range.start)..l.end.min(range.end)))).collect()
+        self.lines[first..].iter().take_while(|l| l.start < range.end).map(|l| (self.line_box(&(l.start.max(range.start)..l.end.min(range.end))), self.letters[l.start].way)).collect()
+    }
+
+    /// The words whose middle is in a box of the page.
+    pub(crate) fn inside(&self, b: [f32; 4]) -> String {
+        let mut out = String::new();
+        for (ix, l) in self.letters.iter().enumerate() {
+            let (x, y) = ((l.at[0] + l.at[2]) / 2., (l.at[1] + l.at[3]) / 2.);
+            if x < b[0] || x > b[2] || y < b[1] || y > b[3] {
+                continue;
+            }
+            if !out.is_empty() && l.gap != Gap::None {
+                out.push(' ');
+            }
+            out.push_str(self.of(ix));
+        }
+        out
     }
 }
 

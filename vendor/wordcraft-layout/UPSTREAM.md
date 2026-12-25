@@ -32,9 +32,12 @@ Each is marked `(Studio addition.)` where it is made.
 24. **A grid of characters leaves room after a justified line's last character** (`grid_room`), which is not counted when the line is fitted.
 25. **With `doNotUseHTMLParagraphAutoSpacing`** a space Word chooses is 5pt, and spaces add up.
 26. **Waves and slanted dashes** (`borders.rs`) are Word's own tiles, laid from the top corners for the sides and the bottom corners for the foot; which dash of a row comes first goes by the line's width.
-27. **What a key costs** (`next_first_line`, `place_objects`): the look at the next paragraph, for one kept with it, is remembered as any paragraph's layout is, and a paragraph with no object in it is not gone through for one. The lookaheads were nine tenths of laying a document out again after a key.
+27. **What a key costs** (`next_first_lines`, `place_objects`): the look at the next paragraph, for one kept with it, is remembered as any paragraph's layout is, and a paragraph with no object in it is not gone through for one. The lookaheads were nine tenths of laying a document out again after a key.
 28. **Up and Down pass over nothing** (`vertical` and `next_line` in `hit.rs`): the next line in the document's order, across a table's rows the cell the caret's column is in, and a column's foot goes on at the next one's head. Upstream took the nearest line whose own extent held the caret's column, so a list or a quote was skipped whole.
-29. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
+29. **What a heading is kept with** (`next_first_lines`): as many lines of the next paragraph as may stand alone at a page's foot, and the paragraph after that where the next one is kept with it. Upstream asked for one line, and a heading was left at the foot with its two-line paragraph on the next page.
+30. **An even page with no header of its own has an empty one** (`headers_footers`), where the document has two kinds: upstream showed the odd pages'.
+31. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
+32. **A missing East Asian face** (`line_as_named`, `primary_ea`): what stands in for it is used where it is of its kind, and its line is as tall as Word makes the line of the one named.
 
 ## Taking a newer one
 

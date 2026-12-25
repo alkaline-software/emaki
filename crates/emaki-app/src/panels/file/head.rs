@@ -1,7 +1,7 @@
 //! The head over the file beside the conversation, one row for all that is
 //! done to the file as a whole: its icon, its name, where it is and its size,
 //! then Save, Undo and Redo, and at the right end the two ways it is seen, its
-//! find, Open, Reveal, Enlarge and Close. The tools under it are the words'
+//! find, Export, Open, Reveal, Enlarge and Close. The tools under it are the words'
 //! alone (`file_view::Acts::Apart`).
 //!
 //! The pane is dragged to any width, so what stands in the row is worked out
@@ -44,6 +44,7 @@ struct Wants {
     writes: bool,
     ways: bool,
     finds: bool,
+    exports: bool,
 }
 
 /// What stands in the row, in so much room.
@@ -51,7 +52,7 @@ struct Wants {
 struct Plan {
     folder: bool,
     size: bool,
-    /// Open and Reveal, Undo and Redo, the find, Enlarge: each in the row, or
+    /// Export, Open and Reveal, Undo and Redo, the find, Enlarge: each in the row, or
     /// in More's list.
     apps: bool,
     history: bool,
@@ -76,6 +77,7 @@ struct There {
     writes: f32,
     ways: f32,
     finds: f32,
+    exports: f32,
     size: f32,
     apps: f32,
     history: f32,
@@ -84,6 +86,11 @@ struct There {
 }
 
 impl There {
+    /// Export, Open and Reveal.
+    fn apps_w(&self) -> f32 {
+        (2. + self.exports) * STEP * self.apps
+    }
+
     /// What everything but the name and the folder takes.
     fn taken(&self, wants: &Wants) -> f32 {
         ICON + BARE
@@ -91,7 +98,7 @@ impl There {
             + self.writes * (RULE + STEP + 2. * STEP * self.history)
             + self.ways * (file_view::ways_w() + 4.)
             + self.finds * self.find * STEP
-            + 2. * STEP * self.apps
+            + self.apps_w()
             + STEP * (1. - self.apps)
             + STEP * self.enlarge
             + BUTTON
@@ -105,7 +112,7 @@ impl Wants {
 
     fn at_rest(&self, plan: &Plan) -> f32 {
         let is = |on: bool| if on { 1. } else { 0. };
-        There { writes: is(self.writes), ways: is(self.ways), finds: is(self.finds), size: is(plan.size), apps: is(plan.apps), history: is(plan.history), find: is(plan.find), enlarge: is(plan.enlarge) }.taken(self)
+        There { writes: is(self.writes), ways: is(self.ways), finds: is(self.finds), exports: is(self.exports), size: is(plan.size), apps: is(plan.apps), history: is(plan.history), find: is(plan.find), enlarge: is(plan.enlarge) }.taken(self)
     }
 }
 
@@ -157,6 +164,8 @@ pub(crate) enum HeadDo {
     Undo,
     Redo,
     Find,
+    Export,
+    Print,
     Enlarge,
 }
 
@@ -166,6 +175,8 @@ impl HeadDo {
             HeadDo::Undo => "icons/arrow-back-up.svg",
             HeadDo::Redo => "icons/arrow-forward-up.svg",
             HeadDo::Find => "icons/search.svg",
+            HeadDo::Export => "icons/file-export.svg",
+            HeadDo::Print => "icons/printer.svg",
             HeadDo::Enlarge => "icons/maximize.svg",
         }
     }
@@ -185,6 +196,8 @@ impl Workbench {
         match what {
             HeadDo::Undo | HeadDo::Redo => self.file_viewer.update(cx, |v, cx| v.undo(what == HeadDo::Redo, window, cx)),
             HeadDo::Find => self.file_viewer.update(cx, |v, cx| v.find(false, window, cx)),
+            HeadDo::Export => self.file_viewer.update(cx, |v, cx| v.export(window, cx)),
+            HeadDo::Print => self.file_viewer.update(cx, |v, cx| v.print(window, cx)),
             HeadDo::Enlarge => self.file_enlarge(window, cx),
         }
     }
@@ -217,7 +230,7 @@ impl Workbench {
             *had = (v.path.clone(), now);
             now
         };
-        let wants = Wants { name: said(&name, cx), folder: folder_w, size: size_w + GAP, writes: here.writes, ways: raw.is_some(), finds: here.finds };
+        let wants = Wants { name: said(&name, cx), folder: folder_w, size: size_w + GAP, writes: here.writes, ways: raw.is_some(), finds: here.finds, exports: here.exports };
         let room = w - 1. - LEAD - TRAIL;
         let plan = plan(&wants, room);
 
@@ -228,6 +241,7 @@ impl Workbench {
             writes: share("writes", wants.writes),
             ways: share("ways", wants.ways),
             finds: share("finds", wants.finds),
+            exports: share("exports", wants.exports),
             size: share("size", plan.size),
             apps: share("apps", plan.apps),
             history: share("history", plan.history),
@@ -245,10 +259,10 @@ impl Workbench {
 
         let act = |id: &'static str, icon: &'static str, words: &'static str| strip_button(id, icon, words, Lit::Off, true, &theme);
         let big = self.file_big;
-        let (save, undos, finder) = viewer.update(cx, |v, cx| {
+        let (save, undos, finder, export) = viewer.update(cx, |v, cx| {
             let save = (there.writes > 0.).then(|| v.save_button(here.dirty, cx));
             let undos = if there.writes > 0. { v.undo_buttons(cx) } else { None };
-            (save, undos, (there.finds > 0.).then(|| v.find_button(here.finding, cx)))
+            (save, undos, (there.finds > 0.).then(|| v.find_button(here.finding, cx)), (there.exports > 0.).then(|| v.export_button(cx)))
         });
         let me = cx.weak_entity();
         let switch = raw.map(|raw| {
@@ -262,9 +276,10 @@ impl Workbench {
                 .items_center()
                 .children(switch.and_then(|d| part(there.ways, file_view::ways_w() + 4., || d)))
                 .children(finder.and_then(|d| part(there.finds * there.find, STEP, || d)))
-                .children(part(there.apps, 2. * STEP, || {
+                .children(part(there.apps, (2. + there.exports) * STEP, || {
                     h_flex()
                         .gap(px(2.))
+                        .children(export.and_then(|d| part(there.exports, BUTTON, || d)))
                         .child(act("file-open", "icons/external-link.svg", t("Open with default app")).on_click(move |_, _, _| crate::sys::open_path(&open)))
                         .child(act("file-reveal", "icons/folder-open.svg", t(crate::sys::REVEAL_LABEL)).on_click(move |_, _, _| crate::sys::reveal_path(&reveal)))
                         .into_any_element()
@@ -285,6 +300,10 @@ impl Workbench {
                             }
                             if here.finds && !plan.find {
                                 rows.push((t("Find"), MenuDo::FileHead(HeadDo::Find)));
+                            }
+                            if here.exports {
+                                rows.push((t("Export…"), MenuDo::FileHead(HeadDo::Export)));
+                                rows.push((t("Print…"), MenuDo::FileHead(HeadDo::Print)));
                             }
                             if !rows.is_empty() {
                                 rows.push(("", MenuDo::Rule));
@@ -405,8 +424,8 @@ mod tests {
     #[test]
     fn the_head_fits_at_every_width() {
         for name in [40., 90., 400.] {
-            for (writes, ways, finds) in [(true, true, true), (true, false, true), (false, true, true), (false, false, false)] {
-                let wants = Wants { name, folder: 80., size: 45., writes, ways, finds };
+            for (writes, ways, finds, exports) in [(true, true, true, true), (true, false, true, true), (false, true, true, true), (true, true, true, false), (false, false, false, false)] {
+                let wants = Wants { name, folder: 80., size: 45., writes, ways, finds, exports };
                 let mut last = 0;
                 for w in (f32::from(FILE_MIN) as usize..1400).rev() {
                     let room = w as f32 - 1. - LEAD - TRAIL;

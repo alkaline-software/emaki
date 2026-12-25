@@ -19,6 +19,7 @@ A comma- or tab-separated file, a Parquet file and a workbook are all one grid (
 | `src/sheet/objects.rs` | charts, pictures and shapes over the cells: drawing, choosing, moving, sizing, writing in a shape |
 | `src/sheet/keeps.rs` | the test of what a workbook has that is not shown |
 | `src/sheet/letters.rs` | words drawn at a turn |
+| `src/sheet/names.rs` | the cells a formula names, for the frames round them and the `$` |
 | `src/sheet/filter.rs` `find.rs` `side.rs` `strip.rs` | the filter's card, the find, the list at the side and a comment's card, a text file's tools, the zoom, the bar and the foot |
 | `src/pane/grid.rs` | the grid in a pane: its text to and from the code editor, saving, a workbook's password |
 
@@ -27,11 +28,15 @@ A comma- or tab-separated file, a Parquet file and a workbook are all one grid (
 | Keys | |
 |---|---|
 | arrows, ⇧ and arrows, ⌘ and arrows | move, take the block further, go to the end of what is filled |
-| ↩, F2, a letter | write in the cell; a letter writes over it |
-| ↩, ⇥, ⇧ with either, ⌥↩, ⌘↩, esc | done and down, done and across, the other way, a new line, done and stay, as it was |
+| ↩, ⇧↩ | the cell under, the cell over; after ⇥, the column that began in |
+| F2, a double click, a letter | write in the cell; a letter writes over it |
+| ↩, ⇥, ⇧ with either, ⌥↩, ⌘↩, esc | done and down, done and across, the other way, a new line, done and stay, as it was; with several cells chosen ↩ and ⇥ go round those, which stay chosen |
+| in a formula: arrows, ⇧ and ⌘ with them, F2, F4 or ⌘T | point at a cell, take the block further, to the end of what is filled; the arrows given to the words and back; the `$` of the cell at the caret. A press on another sheet's tab, or ⌃ and a page key, shows it to point at a cell there |
+| the frame of what is chosen, dragged | the cells moved, formulas following; with ⌥ another of them |
 | ⌥ and an arrow, ⌥⇧ and an arrow | a row or a column put in on that side; the chosen ones moved |
 | ⌘⌫ | the chosen rows or columns taken out |
-| ⇧space, ⌃space, ⌘A | whole rows, whole columns, all |
+| ⇧space, ⌃space, ⌘A | whole rows, whole columns, the filled cells around and then all (a text file: all) |
+| ⌘home, home | the first cell that scrolls with the sheet at its beginning, the first of the row |
 | ⌘D, ⌘R, ⇧⌘D | fill down, fill right, the rows once more |
 | ⌥⌘C, ⇧⌘V | copy with the columns' names, paste values |
 | ⌘F, ⌘G, ⌘E, ⌃G | find, the next, what the cell says, go to a place |
@@ -64,9 +69,21 @@ A comma- or tab-separated file, a Parquet file and a workbook are all one grid (
 - **The engine's own choices are checked where they could lose something**: its AutoSum writes in the row under a block whatever that holds, so `sum` finds an empty one first.
 - **A Parquet file is read, written in and saved as a CSV is** (`parquet_file.rs`, Apache's own `parquet` and `arrow` crates), and goes back as Parquet: each column in the type it had, with the codec, the size of the row groups and what another program wrote about the file. A missing value is an empty cell, and an empty text is `""` in the cell, so the two stay apart. A column a cell no longer fits (a word among whole numbers) is written in a type that holds it, and the notice names the column; nothing typed is refused.
 - **A Parquet file that was not read whole is never written over** (`Shape::whole`): more than five million rows, bytes too many to spell out, or a type with no way back from words. It opens to look at, and a save asks for another name.
-- `.xls`, `.xlsb` and `.ods` are read, and saved as `.xlsx`. A workbook opened with a password is saved without it, and says so as it opens.
+- **Figures with a comma for their point** are read so where a file parts its cells by semicolons and its first rows have such figures (`Cells::comma`): how a column stands, its order, its filters and its sums. Ask `query::figure` and `query::value` with it.
+- `.xls`, `.xlsb` and `.ods` are read, and saved as `.xlsx`. The formulas of an `.ods` are read as what they came to, and the window says so as it opens.
+- A text written in letters its file's encoding lacks is saved in UTF-8, and that is said. A workbook opened with a password is saved without it, and says so as it opens.
 - A file whose lines end in a carriage return alone, as an old Mac wrote them, is cut by it and keeps it (`table::index`).
 - Text is cut with the separator its first lines agree on (`table::sniff`). The foot names it, and a press there reads the file with another, which changes nothing in it.
+
+- **What a filter keeps out is not touched.** The engine's commands write in every row of a block, those out of sight too. `BookData::run` puts those cells back after a command on cells (`on_cells`, `spare`), `SheetPane::lines` leaves their rows out of what is deleted or doubled, and a copy takes the rows in sight. A new command on cells is one of `on_cells`, and new work that goes over a block by itself asks `kept_out`.
+- **A change begins with `SheetPane::mind`**, which keeps what is chosen for the undo to come back to: `run` and `put` call it, and whatever changes the workbook or the table another way calls it first. Without it an undo chooses A1 and takes the view there.
+- **The view goes by `sight.rs`** (`docs/design.md` in the standards): `look_at` for a place jumped to (the find, the name box, a comment, an error), `reveal` for the cell the keys move, and nothing for ⌘A, for a look given to what is chosen, or for an undo while any of what it chooses is in sight.
+- **The cell being written in is on a sheet of its own** (`Edit::on`): another may show while its formula is given cells there. Whatever ends the writing comes home first (`come_home`), and what asks for the cell's words asks `Data::holds_on`, never the sheet that shows.
+- **Rows cut from among others a filter hides are moved run by run** (`move_runs`): cut as one block they take the hidden ones along.
+- **What the engine says is said in the window's words** (`SAID` in `sheet/data.rs`): a new command's refusals get a line there.
+- **Many values go in at once** (`BookData::put_plain`): one command for each cell took more than half a minute for a Replace All over a large sheet.
+- **What an input method is composing opens the cell** (`SheetPane::composed`). It is said by no change of the field, which is only drawn anew, and taken back it leaves the cell as it was.
+- **A drag is followed off the grid** by a listener of the window's own (`drawing` in `sheet/paint.rs`): an element hears the pointer only while it is over it, and a choice dragged to the foot stopped there.
 
 ## As Excel has it
 
@@ -80,6 +97,8 @@ Measured on Excel 16.118 for the Mac. `sheet/fit.rs` has the sizes and `sheet/ta
 - **A date in the short or long form of the machine follows its region**, as Excel shows it, whatever the file was made with.
 - **A chart, a picture or a shape nobody touched is saved as it was read**, moved or not. The model knows a part of what one can say.
 - **Borders** (`sheet/borders.rs`): two cells share one line, the heavier of what they ask for, on the grid's own line. A double line closes round each cell. Dashes are counted from the sheet's corner, so they go on from cell to cell. Words that run over the cells beside them hide the lines they cross, the grid's too.
+- **A column no one gave a width widens for a figure typed in it** (`BookData::widen`), as part of the same step. Words never widen one.
+- **A cell's rule is asked as it is typed in** (`BookData::refused`): one that stops keeps the cell open, one that warns says so and lets it in.
 - **A cell is written in where it stands** (`Hand` in `sheet/paint.rs`): the field has the cell's face, size, ink and ground, and its words do not move as it opens.
 - **Words in cells are checked as they come into view** (`sheet/proof.rs`): text only, never a formula, a number or a cell in a monospaced face. The marks are drawn where the letters are.
 - **A format is tidied before it is saved.** Excel calls a file damaged for one wrong letter in it.

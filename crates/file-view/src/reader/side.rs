@@ -4,7 +4,7 @@
 
 use super::*;
 
-use crate::panel::{Head, Panel, Paneled, Thumb};
+use crate::panel::{Carry, Head, Panel, Paneled, Thumb};
 
 impl Paneled for Reader {
     fn panel(&mut self) -> &mut Panel {
@@ -18,11 +18,24 @@ impl Paneled for Reader {
     fn panel_head(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(to) = self.doc().and_then(|d| d.headings_now().get(ix)?.to) {
             self.go(to, true, cx);
+            self.went = Some((ix, self.heading_for()));
         }
     }
 
     fn panel_page(&mut self, page: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.go((page, None), true, cx);
+    }
+
+    fn panel_page_menu(&mut self, page: usize, at: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) {
+        self.leaf_menu(page, at, cx);
+    }
+
+    fn panel_carries(&self) -> bool {
+        self.marking.may().pages && self.layout.len() > 1
+    }
+
+    fn panel_carried(&mut self, carry: &Carry, _: &mut Window, cx: &mut Context<Self>) {
+        self.leaf_carried(carry, cx);
     }
 }
 
@@ -52,7 +65,7 @@ impl Reader {
 
     fn thumb_look(&self, doc: &Doc, page: usize) -> Look {
         let size = layout::turned(doc.sizes[page], self.turn);
-        Look { doc: doc.id, page: page as u32, turn: self.turn, night: self.night, scale: tiles::steps(self.side.thumb(size).0 * self.scale / size.0) }
+        Look { doc: doc.leaves[page].1, page: doc.leaves[page].0, turn: self.turn, night: self.night, scale: tiles::steps(self.side.thumb(size).0 * self.scale / size.0) }
     }
 
     fn thumb_tops(&self, doc: &Doc) -> Vec<f32> {
@@ -85,7 +98,9 @@ impl Reader {
                 let look = self.thumb_look(doc, page);
                 let size_of = doc.sizes[page];
                 // Its own, or the page's other small picture until that is in.
-                let made = self.shelf.get(&(look, Part::Whole)).or_else(|| self.shelf.get(&(Look { scale: tiles::whole_scale(size_of), ..look }, Part::Whole)));
+                let made = self.shelf.get(&(look, Part::Whole)).or_else(|| self.shelf.get(&(Look { scale: tiles::whole_scale(size_of), ..look }, Part::Whole)))
+                    // As it was, while a change of it is drawn.
+                    .or_else(|| self.shelf.get(&(Look { doc: *self.before.get(&look.page)?, ..look }, Part::Whole)));
                 let image = match made {
                     Some(Made::Image(image, _)) => Some(image),
                     _ => None,
@@ -104,7 +119,8 @@ impl Reader {
         let down = self.roll.at().1 + self.view_room().1 as f64 * 0.3 - self.layout.page(now)[1];
         let down = (down / self.layout.zoom as f64) as f32;
         let past = |h: &file::Heading| h.to.is_some_and(|(page, at)| page < now || page == now && at.unwrap_or(0.) <= down.max(1.));
-        let under = heads.iter().rposition(past).or_else(|| heads.iter().position(|h| h.to.is_some_and(|(p, _)| p == now)));
+        self.went = self.went.filter(|(ix, at)| *ix < heads.len() && (self.heading_for() - at).abs() < 1.);
+        let under = self.went.map(|(ix, _)| ix).or_else(|| heads.iter().rposition(past)).or_else(|| heads.iter().position(|h| h.to.is_some_and(|(p, _)| p == now)));
         {
             let tall = self.side.tall(self.room.1);
             self.side.draw_heads(under, tall, cx)
@@ -133,8 +149,14 @@ impl Reader {
         let doc = self.doc().cloned()?;
         // Until the headings are read the panel kept on them stays on them.
         let has = self.side.has_heads() || !self.side_known && self.side.what() == Beside::Contents;
+        let marks = self.lists_marks(cx);
+        self.side.marks = marks;
         let what = self.side.shows(has, true);
-        let mut list = |this: &mut Self, what| if what == Beside::Contents { this.draw_heads(&doc, cx) } else { this.draw_thumbs(&doc, cx) };
+        let mut list = |this: &mut Self, what| match what {
+            Beside::Contents => this.draw_heads(&doc, cx),
+            Beside::Marks => this.draw_marks(cx),
+            _ => this.draw_thumbs(&doc, cx),
+        };
         let gone = self.side.going(what).map(|gone| {
             self.side.hold(true);
             let gone = list(self, gone);
@@ -143,6 +165,6 @@ impl Reader {
         });
         let list = list(self, what);
         self.side.filter.as_ref()?;
-        Some(self.side.draw(has, what, list, gone, cx))
+        Some(self.side.draw(has || marks, what, list, gone, cx))
     }
 }

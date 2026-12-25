@@ -13,11 +13,9 @@
 //! test, a probe) keeps it there.
 
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use sha2::{Digest, Sha256};
-
-use crate::paths;
+use crate::shelf;
 
 const URL: &str = "https://download.microsoft.com/download/8/6/0/860a94fa-7feb-44ef-ac79-c072d9113d69/Microsoft%20Aptos%20Fonts.zip";
 pub const BYTES: u64 = 2_979_784;
@@ -25,50 +23,20 @@ const SHA256: &str = "6528fd120e719a9f985e94214eca6887d1653b88456916a792a630b02e
 /// Microsoft's page of it, for when the file is no longer the one known.
 pub const PAGE: &str = "https://www.microsoft.com/en-us/download/details.aspx?id=106087";
 
-/// Where Office's faces the person fetched are kept, a folder each.
-pub fn shelf() -> PathBuf {
-    let root = paths::root();
-    if root.starts_with(paths::studio()) { paths::studio().join("office-fonts") } else { root.join("office-fonts") }
-}
-
 /// The folder of its faces, where it is here.
 pub fn folder() -> Option<PathBuf> {
-    Some(shelf().join("aptos")).filter(|d| d.is_dir())
+    shelf::folder("aptos")
 }
 
 fn waiting() -> PathBuf {
-    shelf().join(".aptos.zip")
+    shelf::shelf().join(".aptos.zip")
 }
 
 /// The file fetched and checked, saying the bytes so far, and the terms it
 /// brings. Nothing is installed by it.
 pub fn fetch(progress: &dyn Fn(u64)) -> Result<String, String> {
-    let to = waiting();
-    let got = (|| {
-        std::fs::create_dir_all(shelf()).map_err(|e| e.to_string())?;
-        let from = std::env::var("ALKALINE_APTOS").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| URL.into());
-        let response = crate::update::agent(true).get(&from).call().map_err(crate::update::describe)?;
-        let mut reader = response.into_reader().take(BYTES + 1);
-        let mut file = std::fs::File::create(&to).map_err(|e| e.to_string())?;
-        let mut hash = Sha256::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        let mut came = 0u64;
-        loop {
-            let n = reader.read(&mut buf).map_err(|e| format!("the download stopped: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buf[..n]);
-            std::io::Write::write_all(&mut file, &buf[..n]).map_err(|e| e.to_string())?;
-            came += n as u64;
-            progress(came);
-        }
-        let sum: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-        if came != BYTES || sum != SHA256 {
-            return Err("the file that came is not the one expected".to_string());
-        }
-        terms_in(std::fs::File::open(&to).map_err(|e| e.to_string())?)
-    })();
+    let from = std::env::var("ALKALINE_APTOS").ok().filter(|u| !u.is_empty()).unwrap_or_else(|| URL.into());
+    let got = shelf::take(&from, BYTES, SHA256, &waiting(), progress).and_then(|()| terms_in(std::fs::File::open(waiting()).map_err(|e| e.to_string())?));
     if got.is_err() {
         refuse();
     }
@@ -86,7 +54,7 @@ fn terms_in(zip: impl Read + std::io::Seek) -> Result<String, String> {
 
 /// The terms agreed to: the faces and the terms put in their folder.
 pub fn agree() -> Result<PathBuf, String> {
-    let done = unpack(&shelf(), std::fs::File::open(waiting()).map_err(|e| e.to_string())?);
+    let done = shelf::unpack(&shelf::shelf(), "aptos", "rtf", std::fs::File::open(waiting()).map_err(|e| e.to_string())?);
     refuse();
     done
 }
@@ -95,28 +63,6 @@ pub fn agree() -> Result<PathBuf, String> {
 /// fetched is thrown away.
 pub fn refuse() {
     let _ = std::fs::remove_file(waiting());
-}
-
-fn unpack(shelf: &Path, zip: impl Read + std::io::Seek) -> Result<PathBuf, String> {
-    let part = shelf.join(".aptos.part");
-    let _ = std::fs::remove_dir_all(&part);
-    std::fs::create_dir_all(&part).map_err(|e| e.to_string())?;
-    let mut archive = zip::ZipArchive::new(zip).map_err(|e| e.to_string())?;
-    for i in 0..archive.len() {
-        let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
-        // Only a file's own name, never a path the zip names.
-        let Some(name) = entry.enclosed_name().and_then(|p| p.file_name().map(PathBuf::from)) else { continue };
-        let kept = name.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("ttf") || e.eq_ignore_ascii_case("rtf"));
-        if !entry.is_file() || !kept {
-            continue;
-        }
-        let mut out = std::fs::File::create(part.join(name)).map_err(|e| e.to_string())?;
-        std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
-    }
-    let dest = shelf.join("aptos");
-    let _ = std::fs::remove_dir_all(&dest);
-    std::fs::rename(&part, &dest).map_err(|e| e.to_string())?;
-    Ok(dest)
 }
 
 /// The words of an RTF text, a line a paragraph.
@@ -230,7 +176,7 @@ mod tests {
         }
         zip.finish().unwrap();
         assert_eq!(terms_in(std::io::Cursor::new(bytes.get_ref())).unwrap(), "The terms");
-        let to = unpack(shelf.path(), std::io::Cursor::new(bytes.get_ref())).unwrap();
+        let to = crate::shelf::unpack(shelf.path(), "aptos", "rtf", std::io::Cursor::new(bytes.get_ref())).unwrap();
         assert!(to.join("Aptos.ttf").is_file() && to.join("Terms.rtf").is_file() && !to.join("run.sh").exists());
     }
 }

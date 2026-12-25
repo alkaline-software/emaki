@@ -19,17 +19,15 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::button::{Button, ButtonVariants as _};
 use gpui_component::scroll::ScrollableElement as _;
-use gpui_component::tooltip::ManagedTooltipExt as _;
 use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, IconName, Sizable as _};
 
 use file_core::git;
 
-use crate::widgets::Lights as _;
 use crate::Settings;
 use crate::i18n::{count, t, tf};
 use crate::menu::MenuDo;
 use crate::scroll::Scrollers;
-use crate::widgets::{choice_pill, float_shadow, swallow_click, Motion, Press};
+use crate::widgets::{choice_pill, float_shadow, swallow_click, Press};
 
 mod body;
 mod deck;
@@ -37,17 +35,22 @@ mod doc;
 mod find;
 mod grid;
 mod heads;
+mod left;
+mod line;
 mod marks;
 mod menus;
 mod page;
+mod read_keys;
 mod save;
 mod tools;
 mod turn;
+pub(crate) mod written;
 mod zoom;
 mod bar;
 
 pub(crate) use body::*;
 pub use body::is_picture;
+pub(crate) use find::{FindCase, FindRegex, FindWhole};
 pub(crate) use doc::{dialect_of, has_formula, same_rope, DocCanvas, Held};
 pub(crate) use grid::*;
 pub(crate) use heads::*;
@@ -139,7 +142,6 @@ pub struct Pane {
     /// A new file with no place on the disk yet, and its name.
     pub untitled: Option<String>,
     pub(crate) cfg: Rc<Settings>,
-    pub(crate) motion: Motion,
     pub(crate) scrollers: Rc<Scrollers>,
     /// The tab is the one the window shows.
     pub(crate) shown: bool,
@@ -179,9 +181,14 @@ pub struct Pane {
     /// keyboard when it is turned back to.
     wrote_here: bool,
     left_at: Pixels,
+    /// Where the file was left, still to be gone back to, and on the way there.
+    left: crate::left::Left,
+    going: left::Going,
     pub(crate) editor: Option<FileEditor>,
     pub(crate) draft: Option<Draft>,
     pub(crate) doc_canvas: Option<DocCanvas>,
+    /// Whether a notebook's cells can be written in, and of which reading.
+    book_reads: std::cell::Cell<(usize, bool)>,
     /// The pointer is under its last line, where a press writes on.
     under_words: bool,
     reading_view: std::cell::RefCell<Option<Entity<FileDoc>>>,
@@ -218,10 +225,12 @@ pub struct Pane {
     page_size: f32,
     page_found: Option<(usize, usize)>,
     magnet: crate::magnet::Magnet,
-    pub(crate) find_input: Entity<gpui_component::input::InputState>,
+    pub(crate) finder: find::FindBar,
+    line_ask: line::LineAsk,
+    /// What is selected in the code editor, held by the pointer.
+    pub(crate) carried: crate::sublime::Carried,
     // -- the find of a file as it reads
     pub(crate) text_find: gpui_component::text::TextFind,
-    pub(crate) text_find_open: bool,
     text_find_due: std::cell::Cell<bool>,
     /// The part of the file a link leads to, by its address, and since when:
     /// gone to once its headings are known and laid out (`pane/heads.rs`).
@@ -245,7 +254,7 @@ pub struct Pane {
     peek_scroll: ScrollHandle,
     here: tools::HereKept,
     /// Where the code editor was last laid out, for the scroll router.
-    editor_at: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    pub(crate) editor_at: Rc<std::cell::Cell<Bounds<Pixels>>>,
     /// The offer of a language's grammar, at the code's corner.
     pub(crate) grammar_offer: Option<crate::grammars::Offer>,
     _subs: Vec<Subscription>,
@@ -301,7 +310,6 @@ impl Pane {
     fn new(path: &Path, scrollers: Rc<Scrollers>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         use gpui_component::input::{InputEvent, InputState};
         let password_input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t("Password")));
-        let find_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Find")));
         let me = cx.weak_entity();
         let all = cx.default_global::<Panes>();
         all.open.retain(|p| p.upgrade().is_some());
@@ -315,21 +323,13 @@ impl Pane {
                     this.unlock(window, cx);
                 }
             }),
-            cx.subscribe_in(&find_input, window, |this, _, ev: &InputEvent, _, cx| match ev {
-                InputEvent::Change if this.text_find_open => this.text_find_run(cx),
-                InputEvent::PressEnter { shift, .. } if this.text_find_open => {
-                    let by = if *shift { -1 } else { 1 };
-                    this.text_find_step(by, cx)
-                }
-                _ => {}
-            }),
         ];
-        let raw = cfg.raw;
+        let left = crate::left::Left::of(path);
+        let raw = left::Place::of(&left).and_then(|p| p.raw).unwrap_or(cfg.raw);
         Self {
             path: path.to_path_buf(),
             untitled: None,
             cfg,
-            motion: Motion::default(),
             scrollers,
             shown: true,
             covered: false,
@@ -353,9 +353,12 @@ impl Pane {
             turn: None,
             wrote_here: false,
             left_at: px(0.),
+            left,
+            going: Default::default(),
             editor: None,
             draft: None,
             doc_canvas: None,
+            book_reads: Default::default(),
             under_words: false,
             reading_view: Default::default(),
             focus: cx.focus_handle(),
@@ -379,9 +382,10 @@ impl Pane {
             page_size: 1.,
             page_found: None,
             magnet: Default::default(),
-                                                                                            find_input,
-                            text_find: Default::default(),
-            text_find_open: false,
+            finder: find::FindBar::new(window, cx),
+            line_ask: line::LineAsk::new(window, cx),
+            carried: Default::default(),
+            text_find: Default::default(),
             text_find_due: Default::default(),
             part_due: None,
             read_views: Default::default(),
@@ -484,6 +488,7 @@ impl Pane {
         use crate::links::{target, Target};
         match target(url) {
             Target::Here(part) => self.part_due = (!part.is_empty()).then(|| (part, std::time::Instant::now())),
+            Target::Url(u) if !crate::sys::opens(&u) => cx.emit(PaneEvent::Bad(tf("No app on this computer opens {what}", &[("what", &u)]))),
             Target::Url(u) => cx.open_url(&u),
             Target::Path(p, part) => {
                 let p = match p.strip_prefix("~") {
@@ -535,6 +540,9 @@ impl Pane {
         if let Some(grid) = self.grid() {
             grid.read(cx).name_over(scrollers, cx);
         }
+        if let Some(reader) = &self.reader {
+            reader.read(cx).name_over(scrollers, cx);
+        }
     }
 
     /// Everything a frame is made from brought up to date. The window calls
@@ -564,8 +572,10 @@ impl Pane {
         self.writing_sync(cx);
         self.html_web_sync(window, cx);
         self.html_fit(cx);
+        self.find_follow(window, cx);
         self.text_find_show(window, cx);
         self.part_go(window, cx);
+        crate::left::keep(self, window, cx);
     }
 }
 
@@ -708,7 +718,7 @@ impl Render for FileDoc {
 /// the top and the foot. A table's grid has none.
 pub(crate) const FILE_PAD: (f32, f32) = (18., 16.);
 
-/// The file pane's find: the card's own height and the room around it.
+/// The PDF's find: the card's own height and the room around it.
 pub(crate) const FIND_CARD_H: f32 = 6. + 4. + 40.;
 
 /// What `sync_file_editor` makes an editor from.
@@ -817,13 +827,19 @@ impl Pane {
         };
         let room = (self.room, self.ui_scale);
         if let Some(reader) = &self.reader {
+            // Until it is read, what was typed is still the draft's alone.
+            if self.draft.is_some() && !reader.read(cx).restoring() {
+                self.draft = None;
+            }
             reader.update(cx, |r, _| {
                 r.path = path;
                 r.set_room(room.0, room.1);
             });
             return;
         }
-        let reader = cx.new(|cx| crate::reader::Reader::new(&path, window, cx));
+        // What was typed and not saved is read in the file's place.
+        let draft = self.draft.as_ref().and_then(|d| Some((d.copy()?, d.base)));
+        let reader = cx.new(|cx| crate::reader::Reader::new(&path, draft, window, cx));
         cx.subscribe(&reader, |this, _, said: &crate::reader::ReaderEvent, cx| {
             match said {
                 crate::reader::ReaderEvent::Shut(why) => {
@@ -833,6 +849,12 @@ impl Pane {
                     this.serial += 1;
                 }
                 crate::reader::ReaderEvent::Menu(at, items) => this.open_menu(*at, items.clone(), cx),
+                crate::reader::ReaderEvent::Lost(copy) => {
+                    let (left, path) = (save::unread(copy), this.path.clone());
+                    this.lost(&path, Some(left), cx);
+                }
+                crate::reader::ReaderEvent::Changed => cx.emit(PaneEvent::Changed),
+                crate::reader::ReaderEvent::Bad(why) => cx.emit(PaneEvent::Bad(why.clone())),
             }
             cx.notify();
         })
@@ -1041,7 +1063,7 @@ impl Pane {
         let written = self.writes_here();
         // A file with nothing in it is there to be written in; one with
         // words in it is read first, with no mark of its markup showing.
-        let empty = v.source.as_ref().is_some_and(|s| s.trim().is_empty());
+        let empty = v.source.as_ref().is_some_and(|s| s.trim().is_empty()) || self.canvas().is_some_and(|e| e.read(cx).is_blank());
         let canvas = self.doc_canvas.as_ref().filter(|_| (empty || self.wrote_here) && self.doc_editable()).map(|c| c.editor.read(cx).keyboard());
         if matches!(v.body, FileBody::Locked(_)) {
             self.password_input.update(cx, |s, cx| s.focus(window, cx));
@@ -1129,12 +1151,16 @@ impl Pane {
         let tabs = step == "\t";
         let columns = if tabs { file_core::editing::lang(key).map_or(4, |l| l.tab_width.max(1)) } else { step.len() };
         crate::editing::indent_query(language, key);
+        let pane = cx.entity().downgrade();
         let state = cx.new(|cx| {
-            let mut state = gpui_component::input::EditorState::new(window, cx).language(language).line_number(true).soft_wrap(true).tab_size(gpui_component::input::TabSize { tab_size: columns, hard_tabs: tabs });
+            let mut state = gpui_component::input::EditorState::new(window, cx).language(language).line_number(true).soft_wrap(written::wraps()).tab_size(gpui_component::input::TabSize { tab_size: columns, hard_tabs: tabs });
             state.set_next_line_indent(move |line| Some(crate::editing::enter(language, key, line, &step)));
             // A pair's close as its open is typed, and a pair around a
             // selection, the language's.
             state.set_auto_pairs(crate::editing::pairs(key));
+            state.lsp_mut().completion_provider = Some(std::rc::Rc::new(crate::suggest::Raw(pane)));
+            // Its find's card is the pane's (`pane/find.rs`).
+            state.set_search_apart(cx);
             state.set_value(text, window, cx);
             state
         });
@@ -1181,7 +1207,7 @@ impl Pane {
             // editor's text (`pane/doc.rs`), as a table's cell is.
             FileBody::Markdown(text) if v.source.is_some() && text.len() <= doc::DOC_MOST => (v.source.clone()?, if written_as(&v.path).is_some() { file_core::files::lang_for_path(&v.path.to_string_lossy()) } else { "markdown" }),
             FileBody::Html(text) if self.raw => (v.source.clone().unwrap_or_else(|| text.clone()), "html"),
-            FileBody::Notebook(_) if self.raw => (v.source.clone()?, "json"),
+            FileBody::Notebook(_) if self.raw || v.source.as_ref().is_some_and(|s| s.len() <= file_core::notebook::MOST) => (v.source.clone()?, "json"),
             FileBody::Grid(_) if self.raw => (v.source.clone()?, if v.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tsv")) { "tsv" } else { "csv" }),
             _ => return None,
         };
@@ -1470,7 +1496,7 @@ impl Pane {
             FileBody::Markdown(_) if self.raw => div().into_any_element(),
             // Written in as it reads: the whole file one editor
             // (`pane/doc.rs`).
-            FileBody::Markdown(_) if self.doc_editable() => match self.doc_canvas.as_ref().filter(|c| c.path == v.path) {
+            FileBody::Markdown(_) | FileBody::Notebook(_) if self.doc_editable() => match self.doc_canvas.as_ref().filter(|c| c.path == v.path) {
                 Some(c) => div().w_full().child(c.editor.clone()).into_any_element(),
                 None => div().into_any_element(),
             },
@@ -1478,7 +1504,7 @@ impl Pane {
             FileBody::Markdown(text) => {
                 let shown = DocShown {
                     quarto: reads_as_quarto(&v.path),
-                    find: self.text_find_open.then(|| (self.text_find.query(), self.text_find.case_sensitive(), self.text_find.current())),
+                    find: self.read_finds().then(|| (self.text_find.query(), self.text_find.case_sensitive(), self.text_find.current())),
                     size: self.cfg.preview,
                     face: Some(crate::fonts::words_family(cx)),
                     pad: (FILE_PAD.0, pad_y),
@@ -1514,7 +1540,7 @@ impl Pane {
                     doc.into_any_element()
                 }
             }
-            FileBody::Notebook(text) => div().text_size(px(self.cfg.preview)).line_height(relative(1.6)).child(crate::prose::md_view_find(format!("file-{}", v.path.display()), text.to_string(), self.text_find_open.then(|| self.text_find.clone()), None, self.read_views.clone(), crate::fonts::code_px(self.cfg.preview), cx)).into_any_element(),
+            FileBody::Notebook(text) => div().text_size(px(self.cfg.preview)).line_height(relative(1.6)).child(crate::prose::md_view_find(format!("file-{}", v.path.display()), text.to_string(), self.read_finds().then(|| self.text_find.clone()), None, self.read_views.clone(), crate::fonts::code_px(self.cfg.preview), cx)).into_any_element(),
             // The web view stands over the pane's room; nothing of the
             // page is drawn under it.
             FileBody::Html(_) if self.html_web.is_some() => div().into_any_element(),
@@ -1649,76 +1675,11 @@ impl Pane {
         };
         // Markdown as it reads fades by itself (`FileDoc`).
         let body = if markdown && !self.raw { div().child(body) } else { self.came_in(div().child(body)) }.into_any_element();
-        // The file's own find, under the head while it is asked for, as
-        // it reads. A card as the code editor's
-        // find is, without its replace, opening and closing in motion with
-        // its room around it inside what is cut (`FIND_CARD_H`).
-        let text_find = self.text_find_open && self.find_here();
-        let find_open = text_find;
-        let moving = self.motion.amount("file-find", find_open, cx);
-        let find = (find_open || moving.is_some()).then(|| {
-            let focus = self.find_input.read(cx).focus_handle(cx);
-            let value = self.find_input.read(cx).value().to_string();
-            let answered = !self.page_here() || self.page_found.is_some();
-            let (n, at) = if self.page_here() { self.page_found.unwrap_or_default() } else { (self.text_find.count(), self.text_find.current()) };
-            let count = if value.trim().is_empty() || !answered { String::new() } else if n == 0 { t("no matches").into() } else { tf("{n} of {total}", &[("n", &(at + 1)), ("total", &n)]) };
-            let hover = theme.foreground.opacity(0.07);
-            let tool = |id: &'static str, icon: Icon, tip: &'static str, able: bool| {
-                div()
-                    .id(id)
-                    .size(px(22.))
-                    .flex_shrink_0()
-                    .rounded(px(5.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(able, |d| d.cursor_pointer().lights(id, hover))
-                    .managed_tooltip(move |window, cx| crate::widgets::tip(tip, window, cx))
-                    .child(icon.with_size(px(14.)).text_color(if able { theme.muted_foreground } else { theme.muted_foreground.opacity(0.45) }))
-            };
-            let card = h_flex()
-                .id("file-find")
-                .key_context(FIND_CONTEXT)
-                .flex_shrink_0()
-                .h(px(40.))
-                .px(px(6.))
-                .gap(px(4.))
-                .items_center()
-                .rounded(px(10.))
-                .border_1()
-                .border_color(theme.border)
-                .bg(theme.popover)
-                .shadow_sm()
-                .child(
-                    div()
-                        .id("file-find-field")
-                        .track_focus(&focus)
-                        .flex_1()
-                        .min_w(px(64.))
-                        .h(px(28.))
-                        .px(px(8.))
-                        .flex()
-                        .items_center()
-                        .rounded(px(6.))
-                        .bg(gpui_component::input::ground(&theme))
-                        .text_size(px(12.5))
-                        .child(gpui_component::input::Input::new(&self.find_input).appearance(false).bordered(false)),
-                )
-                .when(!count.is_empty(), |d| d.child(div().flex_shrink_0().px(px(2.)).text_size(px(11.5)).text_color(if n == 0 { theme.danger } else { theme.muted_foreground }).child(count)))
-                .child(tool("file-find-prev", Icon::new(IconName::ChevronUp), t("Previous (⇧↩)"), n > 0).on_click(cx.listener(move |this, _, _, cx| this.text_find_step(-1, cx))))
-                .child(tool("file-find-next", Icon::new(IconName::ChevronDown), t("Next (↩)"), n > 0).on_click(cx.listener(move |this, _, _, cx| this.text_find_step(1, cx))))
-                .child(tool("file-find-close", Icon::new(IconName::Close), t("Close (esc)"), true).on_click(cx.listener(move |this, _, window, cx| this.text_find_close(window, cx))));
-            let shell = div().w_full().flex_shrink_0().overflow_hidden().child(div().w_full().flex_shrink_0().px(px(8.)).pt(px(6.)).pb(px(4.)).child(card));
-            // Off the presence's clock on a box with no id, so its field and
-            // buttons keep their ids as it comes to rest (`docs/design.md`,
-            // A motion keeps no id).
-            match moving {
-                Some(k) => {
-                    shell.max_h(px(FIND_CARD_H * k)).opacity(k).child(crate::widgets::next_frame()).into_any_element()
-                }
-                None => shell.into_any_element(),
-            }
-        });
+        // Its find, over the page (`pane/find.rs`), and the line gone to.
+        let cards = [self.draw_find(f32::from(w), cx), self.line_card(cx)];
+        let hangs = self.find_hangs();
+        let [find, line] = cards;
+        let (above, over) = if hangs { (None, find) } else { (find, None) };
         let scroller = v_flex().id("file-body").flex_1().min_h_0().pl(px(pad_l)).pr(px(pad_r)).py(px(pad_y)).track_scroll(&self.scroll)
             .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, window, cx| this.body_menu(e.position, window, cx)))
             // A press under the file's last line puts the caret at its end
@@ -1760,6 +1721,9 @@ impl Pane {
                 if e.keystroke.key == "a" && e.keystroke.modifiers.secondary(cx) && !e.keystroke.modifiers.shift && this.focus.is_focused(window) && (this.doc_select_all(window, cx) || this.read_select_all(cx)) {
                     cx.stop_propagation();
                 }
+                if this.read_key(&e.keystroke, window, cx) {
+                    cx.stop_propagation();
+                }
             }))
             .on_click(|_, window, cx| swallow_click(window, cx))
             // What is only read, whole: from ⌘A with no press in it first,
@@ -1769,24 +1733,34 @@ impl Pane {
                     cx.propagate();
                 }
             }))
+            // A picture or files on the clipboard, in a text of words.
+            .capture_action(cx.listener(|this, _: &gpui_component::input::Paste, window, cx| {
+                if this.paste_files(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             // ⌥⌘F in a file written in as it reads: its find with the
             // replace row, as in the raw editor (`pane/doc.rs`).
             .on_action(cx.listener(|this, _: &gpui_component::input::Replace, window, cx| {
-                if !this.doc_find_open(true, window, cx) {
+                if !this.find_here() {
                     cx.propagate();
+                } else {
+                    this.find_key(true, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FindClose, window, cx| {
-                if this.text_find_open {
+                if this.line_out() {
+                    this.line_shut(false, window, cx);
+                } else if this.finder.open {
                     this.text_find_close(window, cx);
                 } else {
                     cx.propagate();
                 }
             }))
-            .on_action(cx.listener(|this, _: &FindNextHere, _, cx| this.text_find_step(1, cx)))
-            .on_action(cx.listener(|this, _: &FindPreviousHere, _, cx| this.text_find_step(-1, cx)))
-            .children(find)
-            .children(self.doc_find_card(&v.path, cx))
+            .on_action(cx.listener(|this, _: &FindNextHere, _, cx| this.find_step(true, cx)))
+            .on_action(cx.listener(|this, _: &FindPreviousHere, _, cx| this.find_step(false, cx)))
+            .children(above)
+            .on_action(cx.listener(|this, _: &crate::sublime::GoToLine, window, cx| this.line_turn(window, cx)))
             .child(
                 h_flex().flex_1().min_h_0().items_stretch().child(
                     v_flex()
@@ -1823,7 +1797,9 @@ impl Pane {
                                     .child(crate::look::edge_fade(&self.scroll, crate::look::sheet_ground(&theme), true)).child(crate::look::edge_fade(&self.scroll, crate::look::sheet_ground(&theme), false))
                                     .vertical_scrollbar(&self.scroll)
                                     .children(cut),
-                        }),
+                        })
+                        .children(over)
+                        .children(line),
                 ),
             )
             .into_any_element()

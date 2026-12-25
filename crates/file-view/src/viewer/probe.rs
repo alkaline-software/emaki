@@ -24,6 +24,7 @@ impl Viewer {
             "contents" => self.toggle_contents(cx),
             "raw" => self.toggle_raw(cx),
             "save" => self.save(window, cx),
+            "export" => self.export_step(with, window, cx),
             "tools" => {
                 for (page, tools) in self.tools_there_are(cx) {
                     println!("{page}: {}", tools.iter().map(|(id, name)| format!("{id} ({name})")).collect::<Vec<_>>().join(", "));

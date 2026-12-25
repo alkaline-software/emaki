@@ -104,10 +104,13 @@ pub trait InputExtras: Default + 'static {
         None
     }
 
-    /// The inline completion to paint as ghost text.
-    fn inline_completion_item(&self) -> Option<&lsp_types::InlineCompletionItem> {
+    /// The inline completion to paint after a caret at `cursor`; none that was made for another place. (Studio change.)
+    fn inline_completion_words(&self, _cursor: usize) -> Option<&str> {
         None
     }
+
+    /// Whether it is drawn, said as it is laid out: one out of sight is taken by no key. (Studio addition.)
+    fn inline_completion_shown(&self, _shown: bool) {}
 
     /// What this mode can offer its context menu: go-to-definition, code actions.
     fn context_menu_capabilities(&self) -> (bool, bool) {
@@ -208,6 +211,23 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
         _cx: &mut gpui::Context<InputBaseState<Self>>,
     ) -> bool {
         false
+    }
+
+    /// Takes the next word of it alone. (Studio addition.)
+    fn accept_inline_word(
+        _state: &mut InputBaseState<Self>,
+        _window: &mut Window,
+        _cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) -> bool {
+        false
+    }
+
+    /// Asks for one after an edit that is not a letter typed: a new line. (Studio addition.)
+    fn ask_inline_completion(
+        _state: &mut InputBaseState<Self>,
+        _window: &mut Window,
+        _cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
     }
 
     /// Whether an inline completion is waiting to be accepted.

@@ -22,7 +22,7 @@ use file_core::table::Table;
 use serde_json::{json, Value};
 
 use super::Rg;
-use crate::i18n::{t, tf};
+use crate::i18n::{phrase, t, tf};
 
 /// How tall a table's row is and how wide a column is at first, in points;
 /// a point of the grid is `PX` of the window's at 100%.
@@ -89,6 +89,8 @@ pub struct BookData {
     /// How far past the cells with something in them the grid goes.
     pub grown: (u32, u32),
     pub turn: u64,
+    /// The widths `widen` gave, by the sheet and the column: one the person changes since is theirs.
+    widened: std::collections::HashMap<(String, u32), f32>,
 }
 
 /// What is read off the disk, off the main thread.
@@ -255,6 +257,8 @@ impl TextData {
                 let w = w.max(self.holds(c).map_or(0, str::len));
                 let most = if only.is_some() { 110 } else { 48 };
                 let size = ((w.clamp(3, most) as f64 * 7.3 + 24.) / PX) as f32;
+                // In a file that began with nothing the columns were there before their words, and none gets narrower as they come.
+                let size = if only.is_none() && self.spare.1 > 0 { size.max(COL_PT) } else { size };
                 self.cols.entry(c).or_default().size = Some(size);
             }
         }
@@ -345,7 +349,7 @@ impl BookData {
         let mut session = Session::new();
         session.prefs.user_name = String::new();
         session.add_document(doc);
-        BookData { session, cf: RefCell::new((u64::MAX, 0, Default::default())), sparks: RefCell::new((u64::MAX, 0, Default::default())), used: Default::default(), grown: (0, 0), turn: 0 }
+        BookData { session, cf: RefCell::new((u64::MAX, 0, Default::default())), sparks: RefCell::new((u64::MAX, 0, Default::default())), used: Default::default(), grown: (0, 0), turn: 0, widened: Default::default() }
     }
 
     pub fn doc(&self) -> &DocState {
@@ -401,6 +405,9 @@ impl BookData {
         // Undone or done again, a workbook is as it was.
         if let Some(d) = self.session.active_mut().filter(|d| !id.ends_with(".undo") && !id.ends_with(".redo") && was.as_ref().is_some_and(|w| w.0 == d.uid && !Arc::ptr_eq(&w.1, &d.wb))) {
             if let Some((_, was)) = &was {
+                if on_cells(id) {
+                    spare(d, was);
+                }
                 super::fit::settle(&mut d.wb, was);
                 let on = |c: CellRef| onto.map_or_else(|| d.selection.ranges.iter().any(|r| r.contains(c)), |r| r.contains(c));
                 gridcraft_xlsx::restyle(&mut d.wb, was, font, on);
@@ -417,7 +424,75 @@ impl BookData {
         // What the engine would ask with a dialog of its own is not asked.
         self.session.take_ui_requests();
         self.turn += 1;
-        out
+        out.map_err(|why| in_words(&why))
+    }
+
+    /// Many values written at once, each as the engine would read it, and worked out from once: one command for each would take minutes over the matches of a large sheet. Answers with what is left for the engine, which is formulas, words of several lines and all of a sheet where a cell may be refused.
+    fn put_plain(&mut self, cells: Vec<(u32, u32, String)>) -> Vec<(u32, u32, String)> {
+        let ix = self.ix();
+        let s = self.sheet();
+        if s.is_protected() || !s.spill.is_empty() || !s.tables.is_empty() {
+            return cells;
+        }
+        let (rest, plain): (Vec<_>, Vec<_>) = cells.into_iter().partition(|(.., v)| v.starts_with(['=', '+', '-', '@']) && v.parse::<f64>().is_err() || v.contains('\n'));
+        let mut keys = Vec::with_capacity(plain.len());
+        self.change("Set Values", |wb| {
+            let dates = wb.date_system;
+            for (r, c, v) in plain {
+                let at = CellRef::new(r, c);
+                let mut style = wb.sheets[ix].style_id(at);
+                let format = wb.styles.get(style).num_fmt.as_str().to_string();
+                let value = if format == "@" && !v.is_empty() {
+                    gridcraft_core::Value::text(v.as_str())
+                } else {
+                    let read = gridcraft_core::parse::parse_input(&v, dates);
+                    if let Some(code) = read.format.filter(|_| format == "General") {
+                        style = wb.styles.derive(style, |s| s.num_fmt = gridcraft_model::NumFmt::new(code));
+                    }
+                    read.value
+                };
+                let cell = gridcraft_model::Cell { value, formula: None, style };
+                let Some(sheet) = wb.sheet_mut(ix) else { return false };
+                if cell.is_blank() {
+                    sheet.remove_cell(at);
+                } else {
+                    sheet.set_cell(at, cell);
+                }
+                keys.push((ix, at));
+            }
+            !keys.is_empty()
+        });
+        if let Some(d) = self.session.active_mut().filter(|_| !keys.is_empty()) {
+            d.calc.cells_changed(Arc::make_mut(&mut d.wb), &keys);
+        }
+        rest
+    }
+
+    /// Why a cell's rule keeps out what is typed in it, and whether it may go in all the same. A formula is let in, as what it comes to is not known yet.
+    pub fn refused(&self, at: CellRef, words: &str) -> Option<(String, bool)> {
+        if words.starts_with('=') {
+            return None;
+        }
+        let (rule, _) = gridcraft_engine::cmd::data::check_validation(self.wb(), self.ix(), at, words)?;
+        let why = if rule.error_message.is_empty() { t("This cell does not take that value.").to_string() } else { rule.error_message };
+        Some((why, rule.error_style != gridcraft_model::ErrorStyle::Stop))
+    }
+
+    /// A column no one gave a width made as wide as the figures just written in it, as Excel does: a date in a new sheet would be a row of `#`. Part of the step that wrote them.
+    pub fn widen(&mut self, at: CellRef) {
+        let ix = self.ix();
+        let name = self.sheet().name.clone();
+        let Some(d) = self.session.active_mut() else { return };
+        let sheet = &d.wb.sheets[ix];
+        let size = sheet.cols.get(&at.col).and_then(|i| i.size);
+        let ours = size.is_none() || size.is_some_and(|s| self.widened.get(&(name.clone(), at.col)) == Some(&s));
+        if !ours || sheet.is_col_hidden(at.col) || sheet.merge_at(at).is_some() {
+            return;
+        }
+        let Some(wide) = super::fit::figure(&d.wb, sheet, at).filter(|w| *w > sheet.col_width(at.col)) else { return };
+        Arc::make_mut(&mut Arc::make_mut(&mut d.wb).sheets[ix]).cols.entry(at.col).or_default().size = Some(wide);
+        self.widened.insert((name, at.col), wide);
+        self.turn += 1;
     }
 
     /// A change the engine has no command for, as one step of undo. Not
@@ -492,6 +567,101 @@ impl BookData {
         }
         cf.2.look(self.wb(), ix, c)
     }
+}
+
+/// Commands whose work is on the chosen cells, which leave alone the ones a filter keeps out of sight.
+fn on_cells(id: &str) -> bool {
+    const LINES: [&str; 12] = ["Row", "Column", "Cells", "Sheet", "Table", "merge", "Rules", "conditional", "Width", "insert", "delete", "newCell"];
+    match id.split_once('.') {
+        Some(("home", what)) => what == "formatCells" || !LINES.iter().any(|w| what.contains(w)),
+        Some(("edit", what)) => what.starts_with("clear") || what.starts_with("fill") || matches!(what, "autoFill" | "flashFill" | "formatPainter"),
+        _ => id == "range.fill",
+    }
+}
+
+/// The cells of the rows a filter keeps out put back as they were, after a command on a block they stand in the middle of: the engine writes in every row of it, and a person who sees three of ten would lose the seven.
+fn spare(d: &mut DocState, was: &Workbook) {
+    let ix = was.active_sheet;
+    let (Some(old), Some(new)) = (was.sheet(ix), d.wb.sheet(ix)) else { return };
+    let back: Vec<CellRef> = old.cells.diff(&new.cells).into_iter().filter(|c| old.is_row_filtered(c.row)).collect();
+    if back.is_empty() {
+        return;
+    }
+    let wb = Arc::make_mut(&mut d.wb);
+    let Some(sheet) = wb.sheet_mut(ix) else { return };
+    for c in &back {
+        match old.cell(*c) {
+            Some(x) => sheet.set_cell(*c, x.clone()),
+            None => {
+                sheet.remove_cell(*c);
+            }
+        }
+    }
+    let keys: Vec<_> = back.into_iter().map(|c| (ix, c)).collect();
+    d.calc.cells_changed(wb, &keys);
+}
+
+/// How each thing the engine says of what it does not do begins, and the window's words for it.
+const SAID: [(&str, &str); 50] = [
+    ("There's a problem with this formula", phrase("There is a mistake in this formula.")),
+    ("The cell or chart you're trying to change is on a protected sheet.", phrase("This sheet is protected.")),
+    ("The cell you're trying to change is on a protected sheet.", phrase("This sheet is protected.")),
+    ("The sheet is protected with a password.", phrase("This sheet is protected.")),
+    ("This action won't work on multiple selections.", phrase("This cannot be done to several blocks at once.")),
+    ("Nothing to paste.", phrase("There is nothing to paste.")),
+    ("the clipboard is empty", phrase("There is nothing to paste.")),
+    ("No cells were found.", phrase("There are no such cells.")),
+    ("We couldn't find what you were looking for", phrase("There are no such cells.")),
+    ("Reference isn't valid.", phrase("There is no such cell or name.")),
+    ("The reference isn't valid.", phrase("There is no such cell or name.")),
+    ("The copied sheet no longer exists.", phrase("The sheet this was copied from is gone.")),
+    ("We looked at all the data next to your selection", phrase("No pattern was found to fill in by.")),
+    ("A workbook must contain at least one visible worksheet.", phrase("A workbook keeps at least one sheet in view.")),
+    ("Insert Cut Cells works on whole rows or columns", phrase("Cut cells go in between others as whole rows or columns.")),
+    ("The copied cells don't fit on the sheet", phrase("The copied cells do not fit there.")),
+    ("The copy area is the whole sheet", phrase("The copied cells do not fit there.")),
+    ("The cut rows or columns can't be inserted inside themselves.", phrase("Cut rows or columns cannot go inside themselves.")),
+    ("The workbook is protected and cannot be changed.", phrase("This workbook is protected.")),
+    ("This operation isn't allowed: it would shift cells in a table", phrase("This would move part of a table.")),
+    ("To prevent possible loss of data", phrase("Cells at the end of the sheet would be lost.")),
+    ("Column width must be between 0 and 255 characters.", phrase("A column is between 0 and 255 characters wide.")),
+    ("Row height must be between 0 and 409 points.", phrase("A row is between 0 and 409 points tall.")),
+    ("The number must be between 1 and 409.", phrase("The size is between 1 and 409.")),
+    ("To do this, all the merged cells need to be the same size.", phrase("Merged cells of different sizes cannot be sorted.")),
+    ("Multi-cell array formulas aren't allowed in tables.", phrase("A formula over several cells cannot stand in a table.")),
+    ("A table can't overlap another table.", phrase("Two tables cannot overlap.")),
+    ("Select data for the chart first.", phrase("Choose the figures for the chart first.")),
+    ("The name entered already exists.", phrase("This name is taken.")),
+    ("That name is already taken.", phrase("This name is taken.")),
+    ("The name that you entered is not valid.", phrase("This name cannot be used.")),
+    ("\"History\" is a reserved name.", phrase("This name cannot be used.")),
+    ("You can't change part of an array.", phrase("Part of a formula over several cells cannot be changed.")),
+    ("There are no comments in this workbook.", phrase("There are no comments in this workbook.")),
+    ("there are no comments in this workbook", phrase("There are no comments in this workbook.")),
+    ("There's no comment in this cell.", phrase("There are no comments in this workbook.")),
+    ("The cell has no formula.", phrase("This cell has no formula.")),
+    ("There's no room below the selection for the totals.", phrase("There is no room for the totals.")),
+    ("The headers must remain in the same row", phrase("A table keeps the row of its names and some of the cells it had.")),
+    ("A PivotTable report cannot overlap", phrase("The PivotTable would cover other cells.")),
+    ("The PivotTable report can't overlap", phrase("The PivotTable would cover other cells.")),
+    ("There's already data in", phrase("The PivotTable would cover other cells.")),
+    ("The PivotTable report is too large.", phrase("The PivotTable does not fit on the sheet.")),
+    ("The PivotTable report will not fit", phrase("The PivotTable does not fit on the sheet.")),
+    ("The source range is too large for a PivotTable.", phrase("The PivotTable does not fit on the sheet.")),
+    ("The PivotTable field name is not valid.", phrase("A PivotTable needs a name over each column of its data.")),
+    ("The table needs a header row", phrase("A PivotTable needs a name over each column of its data.")),
+    ("A sheet name can't be longer than 31 characters.", phrase("The name of a sheet has at most 31 characters.")),
+    ("A sheet name can't contain any of these characters", phrase("The name of a sheet cannot have a slash or any of : ? * [ ] in it.")),
+    ("A sheet name can't begin or end with an apostrophe.", phrase("The name of a sheet cannot begin or end with an apostrophe.")),
+];
+
+/// What the engine says, in the window's words and language. A sentence not known here is told as it is to who reads English, and one that is about the command and nothing the person did is not told.
+fn in_words(why: &str) -> String {
+    if let Some((_, ours)) = SAID.iter().find(|(said, _)| why.starts_with(said)) {
+        return t(ours).into();
+    }
+    let inner = ["unknown command", "command `", "invalid parameters", "internal error", "no "].iter().any(|s| why.starts_with(s));
+    if inner || crate::i18n::lang() != "en" { t("This could not be done.").into() } else { why.into() }
 }
 
 /// Rows whose height no person chose are as tall as their words, which Excel works out as it opens a file, whatever height the file gives them. Nothing the person did: the workbook is not changed by it.
@@ -655,6 +825,17 @@ impl Data {
         }
     }
 
+    /// The same, of a cell on a sheet of a workbook that may not be the one that shows.
+    pub fn holds_on(&self, ix: usize, r: u32, c: u32) -> String {
+        match self {
+            Data::Book(b) if ix != b.ix() => {
+                let at = CellRef::new(r, c);
+                b.wb().sheet(ix).filter(|s| !display::formula_hidden(b.wb(), s, at)).map(|s| display::edit_text(b.wb(), s, at)).unwrap_or_default()
+            }
+            _ => self.holds(r, c),
+        }
+    }
+
     /// Whether anything is in a cell.
     pub fn is_filled(&self, r: u32, c: u32) -> bool {
         match self {
@@ -685,12 +866,15 @@ impl Data {
             }
             Data::Book(b) => {
                 if let [(r, c, v)] = &cells[..] {
-                    return b.run("cell.set", json!({"cell": CellRef::new(*r, *c).a1(), "input": v})).map(|_| ());
+                    b.run("cell.set", json!({"cell": CellRef::new(*r, *c).a1(), "input": v}))?;
+                    b.widen(CellRef::new(*r, *c));
+                    return Ok(());
                 }
                 // Cells that make a block go in as one paste, which is one
                 // step; others one by one, gathered into one step.
                 let mark = b.mark();
                 let mut out = Ok(());
+                let cells = if cells.len() > MANY { b.put_plain(cells) } else { cells };
                 for (r, c, v) in cells {
                     if let Err(why) = b.run("cell.set", json!({"cell": CellRef::new(r, c).a1(), "input": v})) {
                         out = out.and(Err(why));
@@ -720,7 +904,25 @@ impl Data {
                 Some((row as u32, at.1 as u32))
             }
             Data::Book(b) => {
+                // Either way what was chosen for the change is chosen again.
+                let d = b.doc();
+                let chosen = if forward { &d.redo } else { &d.undo }.last()?.selection.clone();
                 b.run(if forward { "edit.redo" } else { "edit.undo" }, json!({})).ok()?;
+                if let Some(d) = b.session.active_mut() {
+                    let names = |wb: &Workbook| wb.sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+                    if let Some(step) = if forward { &mut d.undo } else { &mut d.redo }.last_mut() {
+                        step.selection = chosen.clone();
+                        // The step the other way is kept with the sheet the person was looking at, and shows its own work.
+                        if step.wb.active_sheet != d.wb.active_sheet && names(&step.wb) == names(&d.wb) {
+                            let saved = Arc::ptr_eq(&step.wb, &d.saved);
+                            Arc::make_mut(&mut step.wb).active_sheet = d.wb.active_sheet;
+                            if saved {
+                                d.saved = step.wb.clone();
+                            }
+                        }
+                    }
+                    d.selection = chosen;
+                }
                 let at = b.doc().selection.active;
                 Some((at.row, at.col))
             }
@@ -784,6 +986,9 @@ fn font_of(id: &str, params: &Value) -> Looks {
     }
 }
 
+/// More cells than this are written together (`put_plain`).
+const MANY: usize = 60;
+
 /// The most steps the engine takes back.
 const STEPS: usize = 100;
 
@@ -840,6 +1045,156 @@ mod tests {
         d.undo(false);
         assert_eq!(d.text().unwrap().table.text(), "name,n\na,1\nb,2\na,3\n");
         assert!(!d.dirty());
+    }
+
+    /// A workbook of ten rows under a name, every other of which a filter lets through.
+    fn filtered() -> Data {
+        let mut d = Data::new(blank("/tmp/x.xlsx".as_ref())).0;
+        let rows = (0..10).flat_map(|r| [(r + 1, 0, if r % 2 == 0 { "a" } else { "b" }.to_string()), (r + 1, 1, (r + 1).to_string()), (r + 1, 2, format!("=B{}*2", r + 2))]);
+        d.put([(0, 0, "Kind".to_string()), (0, 1, "N".into()), (0, 2, "Twice".into())].into_iter().chain(rows).collect()).unwrap();
+        let b = d.book_mut().unwrap();
+        b.run("selection.set", json!({"range": "A1"})).unwrap();
+        b.run("data.filter", json!({})).unwrap();
+        b.run("data.filterBy", json!({"column": "A", "values": ["a"], "blanks": false})).unwrap();
+        assert!(b.sheet().is_row_filtered(2) && !b.sheet().is_row_filtered(1));
+        d
+    }
+
+    #[test]
+    fn what_a_filter_keeps_out_is_left_alone() {
+        let says = |d: &Data, c: u32| (1..11).map(|r| d.says(r, c)).collect::<Vec<_>>();
+        let run = |d: &mut Data, id: &str, params| d.book_mut().unwrap().run(id, params).unwrap();
+        let mut d = filtered();
+        run(&mut d, "edit.clearContents", json!({"range": "B2:B6"}));
+        assert_eq!(says(&d, 1), ["", "2", "", "4", "", "6", "7", "8", "9", "10"]);
+        // The figures counted from them follow.
+        assert_eq!(says(&d, 2)[..5], ["0", "4", "0", "8", "0"]);
+        d.undo(false);
+        assert_eq!(says(&d, 1)[..3], ["1", "2", "3"]);
+        run(&mut d, "edit.fillDown", json!({"range": "B2:B6"}));
+        assert_eq!(says(&d, 1)[..6], ["1", "2", "1", "4", "1", "6"]);
+        assert_eq!(says(&d, 2)[..6], ["2", "4", "2", "8", "2", "12"]);
+        run(&mut d, "home.bold", json!({"range": "A2:A6"}));
+        let b = d.book().unwrap();
+        assert_eq!((1..6).map(|r| b.style_of(super::CellRef::new(r, 0)).font.bold).collect::<Vec<_>>(), [true, false, true, false, true]);
+    }
+
+    #[test]
+    fn an_undo_and_a_redo_choose_what_was_chosen() {
+        let mut d = filtered();
+        let b = d.book_mut().unwrap();
+        b.run("selection.set", json!({"range": "B2:C4", "active": "B3"})).unwrap();
+        b.run("home.italic", json!({})).unwrap();
+        b.run("selection.set", json!({"range": "A9"})).unwrap();
+        for forward in [false, true, false] {
+            assert_eq!(d.undo(forward), Some((2, 1)));
+            assert_eq!(d.book().unwrap().doc().selection.a1(), "B2:C4");
+        }
+    }
+
+    /// Written together, cells say what they say written one by one.
+    #[test]
+    fn many_values_are_read_as_one_is() {
+        let typed = ["12", "1,234.5", "25-Dec", "2026-12-25", "15%", "'007", "TRUE", "words", "", "-4", "+5", "=A1*2", "-A1", "$3.50", "two\nlines", "1e5"];
+        let book = || {
+            let mut d = Data::new(blank("/tmp/x.xlsx".as_ref())).0;
+            d.book_mut().unwrap().run("home.numberFormat", json!({"range": "C1:C200", "format": "Text"})).unwrap();
+            d.put(vec![(0, 5, "=SUM(A1:A200)".into())]).unwrap();
+            d
+        };
+        let cells = |n: u32| (0..n).flat_map(|r| [0, 2].map(|c| (r, c, typed[r as usize % typed.len()].to_string()))).collect::<Vec<_>>();
+        let (mut one, mut many) = (book(), book());
+        for c in cells(100) {
+            one.put(vec![c]).unwrap();
+        }
+        many.put(cells(100)).unwrap();
+        for r in 0..100 {
+            for c in [0, 2] {
+                assert_eq!((one.says(r, c), one.holds(r, c)), (many.says(r, c), many.holds(r, c)), "{r} {c}");
+            }
+        }
+        assert_eq!(one.says(0, 5), many.says(0, 5));
+        many.undo(false);
+        assert_eq!((many.says(0, 0), many.says(0, 5)), (String::new(), "0".into()));
+    }
+
+    #[test]
+    fn a_rule_keeps_out_what_it_does_not_take() {
+        let mut d = Data::new(blank("/tmp/x.xlsx".as_ref())).0;
+        let b = d.book_mut().unwrap();
+        b.run("data.validation", json!({"range": "A1:A9", "type": "whole", "operator": "between", "formula1": "1", "formula2": "9"})).unwrap();
+        let at = super::CellRef::new(2, 0);
+        assert!(b.refused(at, "5").is_none() && b.refused(at, "=1+1").is_none() && b.refused(super::CellRef::new(2, 1), "50").is_none());
+        assert_eq!(b.refused(at, "50").map(|r| r.1), Some(false));
+    }
+
+    /// Each beginning in `SAID` is one of the engine's own sentences, and a command it refuses is told in our words.
+    #[test]
+    fn what_the_engine_refuses_is_said_in_our_words() {
+        let mut d = filtered();
+        let b = d.book_mut().unwrap();
+        b.run("home.insertSheet", json!({"name": "Two"})).unwrap();
+        let mut said = |id: &str, params| b.run(id, params).unwrap_err();
+        assert_eq!(said("sheet.rename", json!({"sheet": 0, "name": "two"})), "This name is taken.");
+        assert_eq!(said("sheet.rename", json!({"sheet": 0, "name": "a/b"})), "The name of a sheet cannot have a slash or any of : ? * [ ] in it.");
+        assert_eq!(said("edit.goTo", json!({"reference": "Nowhere"})), "There is no such cell or name.");
+        assert_eq!(said("home.columnWidth", json!({"cols": "??", "width": 1})), "This could not be done.");
+        assert_eq!(said("no.such", json!({})), "This could not be done.");
+    }
+
+    /// A cut and a paste of a part, by the sheet it is on, as rows cut from among hidden ones are moved.
+    #[test]
+    fn formulas_follow_what_is_moved_to_another_sheet() {
+        let mut d = Data::new(blank("/tmp/x.xlsx".as_ref())).0;
+        d.put(vec![(0, 0, "5".into()), (0, 1, "=A1*2".into())]).unwrap();
+        let b = d.book_mut().unwrap();
+        b.run("home.insertSheet", json!({"name": "Two"})).unwrap();
+        let (first, two) = (b.wb().sheets.iter().position(|s| s.name != "Two").unwrap(), b.wb().sheets.iter().position(|s| s.name == "Two").unwrap());
+        b.run("sheet.activate", json!({ "sheet": two })).unwrap();
+        let name = super::super::names::sheet(&b.wb().sheets[first].name);
+        b.run("edit.cut", json!({"range": format!("{name}A1"), "sheet": first})).unwrap();
+        b.run("edit.paste", json!({"at": "C3"})).unwrap();
+        assert_eq!((d.says(2, 2), d.holds_on(first, 0, 1), d.holds_on(first, 0, 0)), ("5".into(), "=Two!C3*2".into(), String::new()));
+    }
+
+    #[test]
+    fn a_step_shows_the_sheet_it_was_done_on() {
+        let mut d = filtered();
+        d.book_mut().unwrap().run("home.insertSheet", json!({})).unwrap();
+        let go = |d: &mut Data, ix: usize| d.book_mut().unwrap().run("sheet.activate", json!({ "sheet": ix })).unwrap();
+        let here = |d: &Data| d.book().unwrap().ix();
+        let first = 1 - here(&d);
+        go(&mut d, first);
+        d.put(vec![(20, 0, "x".into())]).unwrap();
+        let b = d.book_mut().unwrap().session.active_mut().unwrap();
+        b.saved = b.wb.clone();
+        for forward in [false, true, false, true] {
+            go(&mut d, 1 - first);
+            d.undo(forward);
+            assert_eq!((here(&d), d.says(20, 0) == "x"), (first, forward));
+        }
+    }
+
+    #[test]
+    fn a_column_widens_for_a_date_and_for_no_word() {
+        let mut d = Data::new(blank("/tmp/x.xlsx".as_ref())).0;
+        let wide = |d: &Data, c: u32| d.book().unwrap().sheet().col_width(c);
+        let was = wide(&d, 0);
+        d.put(vec![(0, 0, "words that are longer than the column".into())]).unwrap();
+        d.put(vec![(0, 1, "12".into())]).unwrap();
+        assert_eq!((wide(&d, 0), wide(&d, 1)), (was, was));
+        d.put(vec![(1, 1, "$1,234,567.00".into())]).unwrap();
+        let once = wide(&d, 1);
+        assert!(once > was);
+        d.put(vec![(2, 1, "$1,234,567,890.00".into())]).unwrap();
+        assert!(wide(&d, 1) > once);
+        // One step each, the width with the figure.
+        d.undo(false);
+        assert_eq!((wide(&d, 1), d.says(2, 1)), (once, String::new()));
+        // A width the person gave stays.
+        d.book_mut().unwrap().run("home.columnWidth", json!({"cols": "D:D", "width": 40})).unwrap();
+        d.put(vec![(0, 3, "$1,234,567.00".into())]).unwrap();
+        assert_eq!(wide(&d, 3), 40.);
     }
 
     /// The names, the widths and the filters stand beside the table, and

@@ -41,8 +41,8 @@ pub(crate) fn steps(scale: f32) -> u32 {
     (scale * 256.).round().max(1.) as u32
 }
 
-/// A page drawn one way: of which opened file, how far turned, how large,
-/// and whether for the dark.
+/// A page drawn one way: which leaf of the file and which change of it
+/// (`Doc::leaves`), how far turned, how large, and whether for the dark.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) struct Look {
     pub(crate) doc: u64,
@@ -257,13 +257,17 @@ pub(crate) struct Plan {
 /// the pages a screen away, and the squares half a screen ahead. `still`
 /// is false while the zoom is on its way, when no square is asked for.
 /// `block` says how many squares of a page are drawn at a time: a page that
-/// takes long to read is read once for all of them.
+/// takes long to read is read once for all of them. `name` is what a page is
+/// drawn as: its leaf, and the change it last had (`Doc::leaves`).
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn plan(look: Look, sizes: &[(f32, f32)], l: &Layout, at: (f64, f64), room: (f32, f32), scale: f32, still: bool, has: &dyn Fn(&Key) -> bool, block: &dyn Fn(usize) -> u16) -> Plan {
+pub(crate) fn plan(look: Look, name: &dyn Fn(usize) -> (u32, u64), sizes: &[(f32, f32)], l: &Layout, at: (f64, f64), room: (f32, f32), scale: f32, still: bool, has: &dyn Fn(&Key) -> bool, block: &dyn Fn(usize) -> u16) -> Plan {
     let (x, y, w, h) = (at.0, at.1, room.0 as f64, room.1 as f64);
     let side = TILE as f64 / scale as f64;
     let seen = l.between(y, y + h);
-    let page = |ix: usize| Look { page: ix as u32, ..look };
+    let page = |ix: usize| {
+        let (page, doc) = name(ix);
+        Look { page, doc, ..look }
+    };
     let whole = |ix: usize| Look { scale: whole_scale(sizes[ix]), ..page(ix) };
     // The squares of a page between two heights.
     let squares_in = |ix: usize, from: f64, to: f64| {
@@ -290,15 +294,15 @@ pub(crate) fn plan(look: Look, sizes: &[(f32, f32)], l: &Layout, at: (f64, f64),
         list.iter().filter(|(c, r)| !has(&(page(ix), Part::Tile(*c, *r)))).map(|(c, r)| Task::Block(page(ix), c / n * n, r / n * n, n)).collect::<Vec<_>>()
     };
     if still {
-        let off = |task: &Task| {
-            let Task::Block(look, c, r, n) = task else { return 0. };
-            let [px, py, _, _] = l.page(look.page as usize);
+        let off = |(ix, task): &(usize, Task)| {
+            let Task::Block(_, c, r, n) = task else { return 0. };
+            let [px, py, _, _] = l.page(*ix);
             let mid = |v: u16| (v as f64 + *n as f64 / 2.) * side;
             (px + mid(*c) - x - w / 2.).powi(2) + (py + mid(*r) - y - h / 2.).powi(2)
         };
-        let mut near: Vec<Task> = shown.iter().flat_map(|(ix, list)| missing(*ix, list)).collect();
+        let mut near: Vec<(usize, Task)> = shown.iter().flat_map(|(ix, list)| missing(*ix, list).into_iter().map(|t| (*ix, t))).collect();
         near.sort_by(|a, b| off(a).total_cmp(&off(b)));
-        for task in near {
+        for (_, task) in near {
             ask(task, &mut tasks);
         }
     }
@@ -332,7 +336,7 @@ mod tests {
         let l = Layout::new(&sizes, Fit::At(2.), 0, false, (900., 700.), 0., 2.);
         let look = Look { scale: steps(l.zoom * 2.), ..LOOK };
         let at = (0., l.page(500)[1]);
-        let plan = plan(look, &sizes, &l, at, (900., 700.), 2., true, &|_| false, &|_| 1);
+        let plan = plan(look, &|ix| (ix as u32, 1), &sizes, &l, at, (900., 700.), 2., true, &|_| false, &|_| 1);
         assert_eq!(plan.tasks[0], Task::Whole(Look { page: 500, scale: whole_scale(sizes[500]), ..LOOK }));
         assert!(plan.tasks.len() < 60, "{}", plan.tasks.len());
         assert!(plan.seen[0].1.iter().all(|(_, r)| *r < 3));
@@ -340,10 +344,10 @@ mod tests {
         let first = plan.tasks.iter().find_map(|t| if let Task::Block(_, c, r, _) = t { Some((*c, *r)) } else { None }).unwrap();
         assert_eq!(first, (1, 1));
         // On its way to another zoom only whole pages are drawn.
-        let moving = super::plan(look, &sizes, &l, at, (900., 700.), 2., false, &|_| false, &|_| 1);
+        let moving = super::plan(look, &|ix| (ix as u32, 1), &sizes, &l, at, (900., 700.), 2., false, &|_| false, &|_| 1);
         assert!(!moving.tasks.iter().any(|t| matches!(t, Task::Block(..))));
         // A page slow to read is read once for many squares.
-        let slow = super::plan(look, &sizes, &l, at, (900., 700.), 2., true, &|_| false, &|_| 4);
+        let slow = super::plan(look, &|ix| (ix as u32, 1), &sizes, &l, at, (900., 700.), 2., true, &|_| false, &|_| 4);
         assert!(slow.tasks.iter().filter(|t| matches!(t, Task::Block(l, ..) if l.page == 500)).count() <= 2);
     }
 

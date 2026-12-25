@@ -39,12 +39,22 @@ pub(super) fn neat(v: f64) -> String {
     let b = b.trim_end_matches('0');
     let a = thousands(a.parse::<usize>().unwrap_or(0));
     let sign = if v < 0. && (a != "0" || !b.is_empty()) { "−" } else { "" };
-    if b.is_empty() { format!("{sign}{a}") } else { format!("{sign}{a}.{b}") }
+    // Where the thousands are parted by a point or a space, a comma is the point.
+    let point = if matches!(crate::i18n::lang(), "de" | "es" | "fr") { ',' } else { '.' };
+    if b.is_empty() { format!("{sign}{a}") } else { format!("{sign}{a}{point}{b}") }
+}
+
+/// The same for a program to read: no thousands parted, and a point for the point.
+fn bare(v: f64) -> String {
+    let said = format!("{v:.4}");
+    let said = said.trim_end_matches('0').trim_end_matches('.');
+    if !v.is_finite() || (v != 0. && (v.abs() >= 1e15 || v.abs() < 1e-4)) { v.to_string() } else if said == "-0" { "0".into() } else { said.into() }
 }
 
 /// A count in its words, its thousands parted.
-fn many(n: usize, one: &'static str, more: &'static str) -> String {
-    tf(if n == 1 { one } else { more }, &[("n", &thousands(n))])
+pub(super) fn many(n: usize, one: &'static str, more: &'static str) -> String {
+    let single = n == 1 || n == 0 && crate::i18n::lang() == "fr";
+    tf(if single { one } else { more }, &[("n", &thousands(n))])
 }
 
 /// The sizes offered.
@@ -73,13 +83,14 @@ impl SheetPane {
                 let work = {
                     let (table, shown) = (d.table.clone(), d.shown.clone());
                     move || {
+                        let comma = query::Cells::comma(&table);
                         let mut out = Sums { cells, min: f64::INFINITY, max: f64::NEG_INFINITY, ..Default::default() };
                         for g in &blocks {
                             for r in g.r0..=g.r1 {
                                 let row = table.row(shown.as_ref().map_or(r as usize, |s| s.get(r as usize).map_or(usize::MAX, |r| *r as usize)));
                                 for cell in row.iter().take(g.c1 as usize + 1).skip(g.c0 as usize).filter(|c| !c.is_empty()) {
                                     out.filled += 1;
-                                    if let Some(v) = query::number(cell) {
+                                    if let Some(v) = query::figure(cell, comma) {
                                         out.numbers += 1;
                                         out.sum += v;
                                         out.min = out.min.min(v);
@@ -112,6 +123,23 @@ impl SheetPane {
         }
         *self.figures.borrow_mut() = Some((self.sel.clone(), key, now));
         now
+    }
+
+    /// How many rows of a workbook's table its filter shows, of how many. Counted once for the cells as they are.
+    fn let_through(&self) -> Option<(usize, usize)> {
+        let key = self.data.key();
+        if let Some((_, n)) = self.let_through.get().filter(|(k, _)| *k == key) {
+            return n;
+        }
+        let n = self.data.book().and_then(|b| {
+            let s = b.sheet();
+            let range = s.autofilter.as_ref().filter(|a| !a.criteria.is_empty())?.range;
+            let all = (range.end.row.min(b.used().0.saturating_sub(1))).saturating_sub(range.start.row) as usize;
+            let gone = s.rows.range(range.start.row + 1..=range.end.row.max(range.start.row + 1)).filter(|(_, i)| i.hidden).count();
+            Some((all.saturating_sub(gone), all))
+        });
+        self.let_through.set(Some((key, n)));
+        n
     }
 
     /// The tools of a table that is a text file. A workbook's are
@@ -327,7 +355,7 @@ impl SheetPane {
                 .child(div().text_color(theme.foreground).child(text.clone()))
                 .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(text.replace('−', "-").replace(',', "")));
+                    cx.write_to_clipboard(ClipboardItem::new_string(bare(v)));
                     this.tell(tf("{what} copied.", &[("what", &text)]), cx);
                 }))
                 .into_any_element()
@@ -343,6 +371,7 @@ impl SheetPane {
         } else {
             let all = self.data.text().map_or(n.0, |d| d.table.rows() as u32 - d.head.min(d.table.rows() as u32)) as usize;
             let shown = self.data.text().filter(|d| d.shown.is_some()).map(|d| d.rows().saturating_sub(d.head) as usize);
+            let (shown, all) = self.let_through().map_or((shown, all), |(some, of)| (Some(some), of));
             let rows = match shown {
                 Some(shown) => tf("{n} of {all} rows", &[("n", &thousands(shown)), ("all", &thousands(all))]),
                 None => many(all, phrase("{n} row"), phrase("{n} rows")),
@@ -350,7 +379,9 @@ impl SheetPane {
             words.push(div().px(px(5.)).flex_shrink_0().child(rows).into_any_element());
             words.push(div().px(px(5.)).flex_shrink_0().child(many(n.1 as usize, phrase("{n} column"), phrase("{n} columns"))).into_any_element());
         }
-        let mut row = h_flex().flex_shrink_0().w_full().h(px(28.)).px(px(8.)).gap(px(2.)).border_t_1().border_color(theme.border).text_size(px(11.)).text_color(theme.muted_foreground);
+        let mut row = h_flex().flex_shrink_0().w_full().h(px(28.)).px(px(8.)).gap(px(2.)).border_t_1().border_color(theme.border).text_size(px(11.)).text_color(theme.muted_foreground)
+            // A press beside its words leaves the keyboard with the grid.
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
         if let Some(b) = self.data.book() {
             let now = b.ix();
             let tabs = h_flex().id("sheet-tabs").flex_shrink(1.).min_w_0().overflow_x_scroll().gap(px(2.)).children(b.wb().sheets.iter().enumerate().filter(|(_, s)| s.visibility == gridcraft_model::Visibility::Visible).map(|(ix, s)| {
@@ -374,13 +405,17 @@ impl SheetPane {
                         crate::widgets::swallow_click(window, cx);
                         this.show_sheet(ix, window, cx);
                         window.focus(&this.focus_handle(cx), cx);
-                        if e.click_count() >= 2 {
+                        if e.click_count() >= 2 && this.edit.is_none() {
                             this.menu_at = e.position();
                             this.open_ask(menus::AskFor::Rename(ix), window, cx);
                         }
                     }))
                     .on_mouse_down(MouseButton::Right, cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                         cx.stop_propagation();
+                        // What is written goes in first, a formula among it.
+                        if !this.commit(None, window, cx) {
+                            return;
+                        }
                         this.show_sheet(ix, window, cx);
                         this.menu_at = e.position;
                         let list = this.tab_menu(ix);
@@ -423,11 +458,12 @@ impl SheetPane {
 
 #[cfg(test)]
 mod tests {
-    use super::neat;
+    use super::{bare, neat};
 
     #[test]
     fn figures_are_said_plainly() {
         assert_eq!((neat(1234.5), neat(-2.), neat(0.), neat(1. / 3.)), ("1,234.5".into(), "−2".into(), "0".into(), "0.3333".into()));
+        assert_eq!((bare(1234.5), bare(-2.), bare(-0.00001), bare(100.), bare(1. / 3.)), ("1234.5".into(), "-2".into(), "-0.00001".into(), "100".into(), "0.3333".into()));
         assert_eq!((neat(1e20), neat(0.00001), neat(f64::INFINITY)), ("1.0000e20".into(), "1.0000e-5".into(), "–".into()));
     }
 }

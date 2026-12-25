@@ -18,7 +18,7 @@ use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 
-use crate::size::Fit;
+use crate::i18n::t;
 use crate::widgets::Lights as _;
 use crate::widgets::{float_shadow, swallow_click, MENU_IN, MENU_OUT};
 
@@ -97,15 +97,7 @@ impl MenuDo {
             MenuDo::Page("paste") => "icons/clipboard.svg",
             MenuDo::Page(_) => "icons/select-all.svg",
             MenuDo::Deck(what) => crate::deck::menu_icon(what),
-            MenuDo::Read(crate::reader::ReadDo::Copy, _) => "icons/copy.svg",
-            MenuDo::Read(crate::reader::ReadDo::SelectAll, _) => "icons/select-all.svg",
-            MenuDo::Read(crate::reader::ReadDo::Two, _) => "icons/book-open.svg",
-            MenuDo::Read(crate::reader::ReadDo::Turn, _) => "icons/rotate-clockwise.svg",
-            MenuDo::Read(crate::reader::ReadDo::Night, _) => "icons/moon.svg",
-            MenuDo::Read(crate::reader::ReadDo::Size(Fit::Page), _) => "icons/focus-2.svg",
-            MenuDo::Read(crate::reader::ReadDo::Size(Fit::Width), _) => "icons/width-wide.svg",
-            MenuDo::Read(crate::reader::ReadDo::Size(Fit::Whole), _) => "icons/file.svg",
-            MenuDo::Read(crate::reader::ReadDo::Size(Fit::At(_)), _) => "icons/search.svg",
+            MenuDo::Read(what, _) => what.icon(),
             MenuDo::Note(_) | MenuDo::Rule => "",
         }
     }
@@ -120,9 +112,9 @@ impl MenuDo {
                 MenuDo::Rule => Entry::Rule,
                 MenuDo::Note(words) => Entry::Note(words.clone().into()),
                 MenuDo::Fix(_, with) => Entry::choice(ix.to_string(), what.icon(), crate::proof::said(with)),
-                MenuDo::Table(_, _, chosen) => Entry::Choice { id: ix.to_string().into(), icon: what.icon(), label: (*label).into(), picture: false, chosen: *chosen },
-                MenuDo::Read(_, chosen) => Entry::Choice { id: ix.to_string().into(), icon: what.icon(), label: (*label).into(), picture: false, chosen: *chosen },
-                _ => Entry::choice(ix.to_string(), what.icon(), *label),
+                MenuDo::Table(_, _, chosen) => Entry::Choice { id: ix.to_string().into(), icon: what.icon(), label: t(label).into(), picture: false, chosen: *chosen },
+                MenuDo::Read(does, chosen) => Entry::Choice { id: ix.to_string().into(), icon: what.icon(), label: does.said().map_or_else(|| SharedString::from(t(label).to_string()), |s| s.to_string().into()), picture: false, chosen: *chosen },
+                _ => Entry::choice(ix.to_string(), what.icon(), t(label)),
             })
             .collect()
     }

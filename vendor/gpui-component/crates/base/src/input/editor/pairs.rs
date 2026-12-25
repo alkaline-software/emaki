@@ -61,6 +61,11 @@ impl AutoPairs {
             return Typed::StepOver;
         }
         let Some(close) = self.close_of(ch) else { return Typed::Plain };
+        // The third of three quotes opens a string of its own kind, whose close
+        // is three more: one alone was left under the words.
+        if ch == close && before.ends_with([ch, ch].iter().collect::<String>().as_str()) {
+            return Typed::Plain;
+        }
         // Only at the line's end, or before a space or what ends a term.
         if let Some(next) = after.chars().next() {
             if !CLOSE_BEFORE.contains(next) && !self.is_close(next) {
@@ -157,6 +162,7 @@ mod tests {
         assert_eq!(p.typed('"', "x = \"a ", "", None, false), Typed::Plain, "inside a string");
         assert_eq!(p.typed('"', "x = \"a\\\" ", "", None, false), Typed::Plain, "an escaped quote does not end it");
         assert_eq!(p.typed('"', "x = \"a\" + ", "", None, false), Typed::Close('"'));
+        assert_eq!(p.typed('"', "\"\"", "", None, false), Typed::Plain, "the third of three");
         assert_eq!(p.typed('"', "x = ", "\"", None, false), Typed::Close('"'), "before a quote, as VS Code allows");
     }
 

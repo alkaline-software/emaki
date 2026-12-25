@@ -104,6 +104,7 @@ fn now(cx: &mut App) -> Option<(u64, HashMap<PathBuf, Draft>)> {
 /// written yet stays as it was last written, and is written again after
 /// where the app goes on.
 pub fn settle(cx: &mut App) {
+    crate::reader::places::settle();
     let turn = drafts_turn();
     let mut left = all(cx);
     let d = cx.default_global::<Drafts>();

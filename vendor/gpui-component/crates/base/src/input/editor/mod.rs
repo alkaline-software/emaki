@@ -65,6 +65,22 @@ impl InputModeKind for EditorMode {
         state.accept_inline_completion(window, cx)
     }
 
+    fn accept_inline_word(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) -> bool {
+        state.accept_inline_word(window, cx)
+    }
+
+    fn ask_inline_completion(
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        state.schedule_inline_completion(window, cx);
+    }
+
     fn has_inline_completion(state: &InputBaseState<Self>) -> bool {
         state.has_inline_completion()
     }
@@ -232,8 +248,13 @@ impl crate::input::InputExtras for super::EditorExtras {
             .map(|session| session.symbol_range.clone())
     }
 
-    fn inline_completion_item(&self) -> Option<&lsp_types::InlineCompletionItem> {
-        self.inline_completion.item.as_ref()
+    fn inline_completion_words(&self, cursor: usize) -> Option<&str> {
+        let ghost = &self.inline_completion;
+        ghost.item.as_ref().filter(|_| ghost.at == cursor).map(|item| item.insert_text.as_str())
+    }
+
+    fn inline_completion_shown(&self, shown: bool) {
+        self.inline_completion.shown.set(shown);
     }
 
     fn context_menu_capabilities(&self) -> (bool, bool) {

@@ -704,6 +704,19 @@ impl WordPane {
         self.session.doc.numbering.level(num, level).map(|l| (l.format.ooxml().to_string(), l.text.clone()))
     }
 
+    /// Whether the caret is in a list with numbers.
+    pub(super) fn in_numbers(&self) -> bool {
+        self.list_now().is_some_and(|(format, _)| format != "bullet")
+    }
+
+    /// The list the caret is in goes on from the one before it.
+    pub(super) fn continue_numbers(&mut self, cx: &mut Context<Self>) {
+        self.settle_composing();
+        if continued(&mut self.session) {
+            self.after(cx);
+        }
+    }
+
     pub(super) fn drop_bullets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.list_now().filter(|(f, _)| f == "bullet").map(|(_, text)| text.into());
         let mut cells = vec![PickCell { key: "off".into(), words: t("None").into(), face: Look::Letter(t("None").into()) }];
@@ -716,7 +729,7 @@ impl WordPane {
         let now = self.list_now().and_then(|(f, text)| NUMBERS.iter().find(|n| n.1 == f && n.2.replace("%1", "") == text.replace(|c: char| c == '%' || c.is_ascii_digit(), "")).map(|n| n.0.into()));
         let mut cells = vec![PickCell { key: "off".into(), words: t("None").into(), face: Look::Letter(t("None").into()) }];
         cells.extend(NUMBERS.iter().map(|(key, format, text)| PickCell { key: (*key).into(), words: (1..=3).map(|n| counted(format, text, n)).collect::<Vec<_>>().join(" ").into(), face: Look::Lines((1..=3).map(|n| (0., counted(format, text, n).into())).collect()) }));
-        let more = if now.is_some() || self.list_now().is_some() { vec![Row::new("restart", t("Restart at 1")), Row::new("from", t("Start At…"))] } else { Vec::new() };
+        let more = if now.is_some() || self.list_now().is_some() { vec![Row::new("restart", t("Restart at 1")), Row::new("continue", t("Continue Numbering")), Row::new("from", t("Start At…"))] } else { Vec::new() };
         let card = Cells { cells, across: 5, size: (76., 66.), named: false, chosen: now, more };
         self.drop("word-number-kinds", Card::Cells(card), window, cx);
     }
@@ -784,6 +797,10 @@ impl WordPane {
             "word-number-kinds" => match key {
                 "off" => ("para.numbering", json!({"off": true})),
                 "restart" => ("para.restartNumbering", json!({})),
+                "continue" => {
+                    self.continue_numbers(cx);
+                    return None;
+                }
                 "from" => {
                     self.ask(ask::Asked::From, Some("word-number-kinds"), window, cx);
                     return None;
@@ -870,6 +887,31 @@ impl WordPane {
 }
 
 /// What a document's words can be taken from: another document, or text.
+/// The numbers from the caret's paragraph on made the last list's before it with numbers. Whether there was one.
+fn continued(s: &mut Session) -> bool {
+    let at = s.sel.focus.clone();
+    let paths = s.doc.para_paths(at.story);
+    let list = |s: &Session, path: &wordcraft_doc::Path| s.doc.para(at.story, path).and_then(|p| p.props.numbering).filter(|n| n.num != 0);
+    let Some(own) = list(s, &at.path) else { return false };
+    let counts = |s: &Session, n: &wordcraft_doc::props::NumRef| s.doc.numbering.level(n.num, n.level).is_some_and(|l| !matches!(l.format, wordcraft_doc::section::NumFormat::Bullet));
+    let Some(before) = paths.iter().rev().filter(|p| **p < at.path).filter_map(|p| list(s, p)).find(|n| n.num != own.num && counts(s, n)) else { return false };
+    s.close_typing();
+    s.checkpoint("Continue Numbering");
+    for path in paths.iter().filter(|p| **p >= at.path) {
+        if list(s, path).is_none_or(|n| n.num != own.num) {
+            continue;
+        }
+        if let Ok(p) = s.doc.para_mut(at.story, path) {
+            if let Some(n) = p.props.numbering.as_mut() {
+                n.num = before.num;
+            }
+            p.touch();
+        }
+    }
+    s.touch();
+    true
+}
+
 fn is_document(name: &str) -> bool {
     let ext = Path::new(name).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
     matches!(ext.as_str(), "docx" | "docm" | "dotx" | "dotm" | "txt" | "md" | "rtf" | "html" | "htm")
@@ -922,6 +964,29 @@ mod tests {
     /// A library shows what it makes: each kind of number counts as its
     /// format does, and the levels the headings are numbered by are saved
     /// with them.
+    /// Two lists with words between: the second counts on, and one undo has it from 1 again.
+    #[test]
+    fn a_list_goes_on_from_the_one_before() {
+        let mut s = wordcraft_engine::Session::new(wordcraft_doc::Document::new());
+        s.run("document.setText", &serde_json::json!({"text": "a\nb\nbetween\nc\nd"})).unwrap();
+        for (from, to) in [(0, 1), (3, 4)] {
+            s.sel = wordcraft_engine::Selection { anchor: wordcraft_doc::Pos::body(from, 0), focus: wordcraft_doc::Pos::body(to, 1) };
+            s.run("para.numbering", &serde_json::json!({})).unwrap();
+        }
+        let num = |s: &wordcraft_engine::Session, at: usize| s.doc.para_at(&wordcraft_doc::Pos::body(at, 0)).unwrap().props.numbering.unwrap().num;
+        s.sel = wordcraft_engine::Selection::caret(wordcraft_doc::Pos::body(3, 0));
+        if num(&s, 3) == num(&s, 0) {
+            s.run("para.restartNumbering", &serde_json::json!({})).unwrap();
+        }
+        assert_ne!(num(&s, 3), num(&s, 1));
+        assert!(super::continued(&mut s));
+        assert_eq!((num(&s, 3), num(&s, 4)), (num(&s, 0), num(&s, 0)));
+        s.undo();
+        assert_ne!(num(&s, 4), num(&s, 1));
+        s.sel = wordcraft_engine::Selection::caret(wordcraft_doc::Pos::body(0, 0));
+        assert!(!super::continued(&mut s));
+    }
+
     #[test]
     fn the_libraries_make_what_they_show() {
         assert_eq!(counted("decimal", "%1)", 2), "2)");

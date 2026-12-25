@@ -20,6 +20,16 @@ pub(super) struct FindBar {
     hits: Option<(u64, Value, Rc<Vec<(Pos, Pos)>>)>,
 }
 
+/// Places on the pages.
+pub(super) type Spots = Rc<Vec<(usize, wordcraft_geom::Rect)>>;
+
+/// The body's first place and last on the pages in view and one either side.
+pub(super) fn body_in(layout: &DocLayout, (first, last): (usize, usize)) -> Option<(Pos, Pos)> {
+    let (first, last) = (first.saturating_sub(1), (last + 1).min(layout.pages.len().checked_sub(1)?));
+    let foot = &layout.pages[last];
+    Some((layout.hit(first, 0., 0., StoryRef::Body)?, layout.hit(last, foot.w, foot.h, StoryRef::Body)?))
+}
+
 impl FindBar {
     pub(super) fn new(window: &mut Window, cx: &mut Context<WordPane>, subs: &mut Vec<Subscription>) -> Self {
         let words = cx.new(|cx| InputState::new(window, cx).placeholder(t("Find")));
@@ -84,6 +94,25 @@ impl WordPane {
         cx.notify();
     }
 
+    /// ⌘G and ⇧⌘G, wherever the keyboard is: the next place of what was looked for last, or the find itself while nothing was.
+    pub(super) fn find_key(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.words.read(cx).value().is_empty() {
+            self.find_open(false, window, cx);
+        } else {
+            self.find_step(on, cx);
+        }
+    }
+
+    /// Tab in the card: from the words looked for to those put in their place, and back.
+    pub(super) fn find_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let on = self.find.words.read(cx).focus_handle(cx).is_focused(window) && self.find.with_open;
+        let field = if on { &self.find.with } else { &self.find.words };
+        field.update(cx, |s, cx| {
+            s.focus(window, cx);
+            s.select_all(window, cx);
+        });
+    }
+
     /// What is asked of the engine.
     fn find_asks(&self, cx: &App) -> Value {
         json!({"text": self.find.words.read(cx).value().to_string(), "matchCase": self.find.case, "wholeWord": self.find.whole, "special": false})
@@ -124,6 +153,30 @@ impl WordPane {
         hits
     }
 
+    /// Where the places found stand on the pages in view, for the find while it is out: a word on every line of three hundred pages took half a second to look up whole.
+    pub(super) fn found_rects(&mut self, layout: &DocLayout, view: (usize, usize), cx: &App) -> Spots {
+        if !self.find.open {
+            return Default::default();
+        }
+        let hits = self.hits(cx);
+        let of_body = hits.partition_point(|(a, _)| a.story == StoryRef::Body);
+        let (body, rest) = hits.split_at(of_body);
+        let body = match body_in(layout, view) {
+            Some((from, to)) => &body[body.partition_point(|(_, b)| *b < from)..body.partition_point(|(a, _)| *a <= to)],
+            None => body,
+        };
+        Rc::new(body.iter().chain(rest).flat_map(|(a, b)| layout.selection_rects(&self.session.doc, a, b, self.session.page_hint)).collect())
+    }
+
+    /// The place found that is chosen, while the find is out.
+    pub(super) fn stands_on(&mut self, cx: &App) -> Option<(Pos, Pos)> {
+        if !self.find.open {
+            return None;
+        }
+        let sel = self.session.sel.ordered();
+        self.hits(cx).contains(&sel).then_some(sel)
+    }
+
     /// One place found is selected and brought into view.
     fn go_to_hit(&mut self, hit: (Pos, Pos), cx: &mut Context<Self>) {
         let was = self.session.sel.focus.clone();
@@ -137,7 +190,7 @@ impl WordPane {
             self.session.page_hint = caret.page;
         }
         self.session.sel = Selection { anchor: hit.0, focus: hit.1 };
-        self.after(cx);
+        self.after_with(View::Place, cx);
     }
 
     /// The place after one, or the one it is at, round to the first.
@@ -184,7 +237,7 @@ impl WordPane {
         if !all {
             let sel = self.session.sel.ordered();
             if hits.contains(&sel) {
-                self.run("edit.replace", asks, cx);
+                self.run_to("edit.replace", asks, Some(View::Stays), cx);
             }
             return self.find_again(cx);
         }
@@ -203,8 +256,9 @@ impl WordPane {
             }
         }
         self.session.sel = Selection::caret(self.session.doc.clamp(&was.ordered().0));
+
         cx.emit(WordEvent::Done(crate::i18n::count(done, "{n} place changed.", "{n} places changed.")));
-        self.after(cx);
+        self.after_with(View::Stays, cx);
     }
 
     pub(super) fn render_find(&mut self, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -251,8 +305,8 @@ impl WordPane {
                     if k.key == "escape" {
                         this.find_close(window, cx);
                         cx.stop_propagation();
-                    } else if k.key == "g" && k.modifiers.secondary(cx) {
-                        this.find_step(!k.modifiers.shift, cx);
+                    } else if k.key == "enter" {
+                        // Its field has heard it.
                         cx.stop_propagation();
                     }
                 }))

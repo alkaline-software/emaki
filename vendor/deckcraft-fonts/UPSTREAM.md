@@ -10,6 +10,7 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 2. **Bytes are shared** (`FontData`, `FontFace::shared`, `FontDb::add_shared`): the same file serves this engine, the other one and the window, with no copy between them.
 3. **A face under a name it is asked for by** (`FontDb::add_face`): the engine knows a family by one name, and a deck may say 微软雅黑 or Calibri Light. The app wrote a copy of the whole file with other names in it before.
 4. `Cargo.toml` writes out what upstream's takes from its workspace.
+5. `STAND_IN` (`fontdb.rs`): the product names the open face drawn to the widths of one that is not here, which comes before the substitutes.
 
 ## Taking a newer one
 

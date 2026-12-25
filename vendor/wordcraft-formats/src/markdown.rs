@@ -1105,7 +1105,8 @@ fn inlines_md(inlines: &[Inline]) -> String {
                 }
             }
             Inline::Image(img) => {
-                let name = format!("image.{}", img.ext);
+                // The picture itself, as `import` reads it: upstream named a file it did not write. (Studio addition.)
+                let name = format!("data:{};base64,{}", super::model::mime_of(&img.ext), super::model::base64_encode(&img.data));
                 pieces.push((String::new(), Fmt::default(), Some(format!("![{}]({})", escape(&img.alt), name))));
             }
             Inline::Anchor(a) => {

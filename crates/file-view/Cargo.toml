@@ -25,6 +25,8 @@ gpui = "0.3.0"
 # The grammars color code. R has none in the toolkit's set, so its grammar is
 # registered here (`look::install_languages`).
 gpui-component = { git = "https://github.com/longbridge/gpui-component", rev = "fd3bc2bbb8a2c4dfe268c1475682476ada54cd0c", features = ["tree-sitter-languages", "tree-sitter-wasm"] }
+# The shapes the toolkit asks the raw editor's suggestions in (`suggest.rs`), at its version.
+lsp-types = { version = "0.97.0", features = ["proposed"] }
 tree-sitter = "0.26"
 tree-sitter-r = "1.3"
 # Languages carried for those most met, each with its own queries or, where the crate has none, Helix's (`look.rs`, `register_languages`). The rest are fetched as WebAssembly (`grammars.rs`).
@@ -53,6 +55,8 @@ gpui-base = { git = "https://github.com/longbridge/gpui-component", rev = "fd3bc
 # The live-preview editor (`live/`): markdown read with every span's place in the text, a caret that steps by grapheme, and a code block's text as the highlighter takes it. Each at the version the lock already has.
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-segmentation = "1"
+# Which way a line runs, on a page written by hand (`export/paper.rs`).
+unicode-bidi = "0.3"
 ropey = "2.0.0-beta.1"
 # Whether a page is XHTML an XML parser takes (html_web.rs).
 roxmltree = "0.21"
@@ -80,6 +84,7 @@ wordcraft-docx = { git = "https://github.com/storytold/wordcraft", rev = "325e5a
 wordcraft-layout = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
 wordcraft-render = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
 wordcraft-engine = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
+wordcraft-pdf = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
 wordcraft-geom = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "tiff"] }
 # A moving GIF's frames, laid on its canvas a frame at a time (`pictures.rs`):
@@ -94,8 +99,12 @@ deckcraft-render = { git = "https://github.com/storytold/deckcraft", rev = "0ec0
 deckcraft-engine = { git = "https://github.com/storytold/deckcraft", rev = "0ec0cc5e815caea982a7deec51bc437f3ba187ad" }
 deckcraft-anim = { git = "https://github.com/storytold/deckcraft", rev = "0ec0cc5e815caea982a7deec51bc437f3ba187ad" }
 deckcraft-text = { git = "https://github.com/storytold/deckcraft", rev = "0ec0cc5e815caea982a7deec51bc437f3ba187ad" }
+deckcraft-pdf = { git = "https://github.com/storytold/deckcraft", rev = "0ec0cc5e815caea982a7deec51bc437f3ba187ad" }
 deckcraft-color = { git = "https://github.com/storytold/deckcraft", rev = "0ec0cc5e815caea982a7deec51bc437f3ba187ad" }
 deckcraft-fonts = { git = "https://github.com/storytold/deckcraft", rev = "0ec0cc5e815caea982a7deec51bc437f3ba187ad" }
+
+# A workbook's and a code file's pages written as a PDF (`export/paper.rs`): the writer the engines' own PDFs are made with.
+krilla = { version = "0.8", features = ["pdf"] }
 
 # A deck's package, written back with only what was changed in it (`deck/keep.rs`): the version and the features `file-core` has.
 zip = { version = "8", default-features = false, features = ["deflate-flate2-zlib-rs"] }
@@ -118,8 +127,8 @@ objc2 = "0.6"
 block2 = "0.6"
 # Where the file of a face of the system's is (`fonts::cut_mono`): gpui's own, already in the build.
 core-text = "21"
-objc2-app-kit = { version = "0.3", features = ["NSMenu", "NSMenuItem", "NSView", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSRunningApplication", "NSWorkspace", "NSSpellChecker", "NSPasteboard", "NSColor", "NSFontManager", "NSButton", "NSControl", "NSBitmapImageRep", "NSImageRep", "NSGraphicsContext", "NSGraphics", "block2"] }
-objc2-foundation = { version = "0.3", features = ["NSData", "NSString", "NSURL", "NSArray", "NSRange", "NSDictionary", "NSUserDefaults", "NSBundle", "NSNotification", "NSGeometry", "NSError", "NSProcessInfo", "block2"] }
+objc2-app-kit = { version = "0.3", features = ["NSMenu", "NSMenuItem", "NSView", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSRunningApplication", "NSWorkspace", "NSSpellChecker", "NSPasteboard", "NSColor", "NSFontManager", "NSPrintInfo", "NSPrintOperation", "NSPrintPanel", "NSButton", "NSControl", "NSBitmapImageRep", "NSImageRep", "NSGraphicsContext", "NSGraphics", "block2"] }
+objc2-foundation = { version = "0.3", features = ["NSData", "NSString", "NSURL", "NSArray", "NSRange", "NSDictionary", "NSUserDefaults", "NSBundle", "NSNotification", "NSGeometry", "NSError", "NSProcessInfo", "NSLocale", "block2"] }
 raw-window-handle = "0.6"
 
 # A window of its own for the example (`examples/one_file.rs`).

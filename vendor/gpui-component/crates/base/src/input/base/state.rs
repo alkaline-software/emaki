@@ -107,6 +107,8 @@ actions!(
         MoveEnd,
         MovePageUp,
         MovePageDown,
+        SelectPageUp,
+        SelectPageDown,
         SelectAll,
         SelectToStartOfLine,
         SelectToEndOfLine,
@@ -126,6 +128,7 @@ actions!(
         MoveToEnd,
         MoveToPreviousWord,
         MoveToNextWord,
+        TakeNextWord,
         Escape,
         ToggleCodeActions,
         Search,
@@ -227,6 +230,9 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("right", MoveRight, Some(CONTEXT)),
         KeyBinding::new("pageup", MovePageUp, Some(CONTEXT)),
         KeyBinding::new("pagedown", MovePageDown, Some(CONTEXT)),
+        // (Studio addition.)
+        KeyBinding::new("shift-pageup", SelectPageUp, Some(CONTEXT)),
+        KeyBinding::new("shift-pagedown", SelectPageDown, Some(CONTEXT)),
         KeyBinding::new("tab", IndentInline, Some(CONTEXT)),
         KeyBinding::new("shift-tab", OutdentInline, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
@@ -303,6 +309,8 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("ctrl-left", MoveToPreviousWord, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-right", MoveToNextWord, Some(CONTEXT)),
+        // Studio: a suggestion's next word, before what the key does with none.
+        KeyBinding::new("secondary-right", TakeNextWord, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
         KeyBinding::new("cmd-shift-up", SelectToStart, Some(CONTEXT)),
         #[cfg(target_os = "macos")]
@@ -2053,7 +2061,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// `text` with its line breaks written as those here are, for a code
     /// editor: words copied out of a file with other breaks brought theirs
     /// along. (Studio addition.)
-    fn with_line_breaks(&self, text: &str) -> String {
+    pub(crate) fn with_line_breaks(&self, text: &str) -> String {
         if !M::CODE_EDITOR || !text.contains(['\n', '\r']) {
             return text.to_string();
         }
@@ -2104,6 +2112,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 None => self.replace_text_in_range_silent(None, &new_line_text, window, cx),
             }
             self.pause_blink_cursor(cx);
+            M::ask_inline_completion(self, window, cx);
         } else {
             // Single line input or submit-on-enter: just emit the event
             // (e.g.: in a dialog to confirm, or a chat textarea to send).
@@ -3136,9 +3145,29 @@ impl<M: InputModeKind> InputBaseState<M> {
         };
     }
 
-    pub(super) fn set_input_bounds(&mut self, new_bounds: Bounds<Pixels>, cx: &mut Context<Self>) {
+    /// The room is less at its top, or more: a card came out over the text or
+    /// went. The text stays where it is under it, but at its very start, which
+    /// is not left behind the card. (Studio addition.)
+    pub(super) fn hold_under(&mut self, bounds: Bounds<Pixels>) {
+        let (was, at) = (self.input_bounds, self.scroll_handle.offset());
+        let gone = bounds.top() - was.top();
+        if self.is_code_editor() && self.last_layout.is_some() && gone != px(0.) && (bounds.bottom() - was.bottom()).abs() < px(0.5) && at.y < px(0.) {
+            let y = (at.y - gone).min(px(0.));
+            self.scroll_handle.set_offset(point(at.x, y));
+            if let Some(due) = &mut self.deferred_scroll_offset {
+                due.y = (due.y - gone).min(px(0.));
+            }
+            self.input_bounds = bounds;
+        }
+    }
+
+    /// How far the first line in view went as the lines were wrapped anew, for
+    /// the view to go with it. (Studio addition.)
+    pub(super) fn set_input_bounds(&mut self, new_bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> Pixels {
         let wrap_width_changed = self.input_bounds.size.width != new_bounds.size.width;
         self.input_bounds = new_bounds;
+        let first = self.last_layout.as_ref().filter(|_| wrap_width_changed && self.is_code_editor()).map(|l| (l.visible_range.start, l.line_height));
+        let was = first.map(|(line, _)| self.display_map.buffer_line_to_display_row(line));
 
         // Update display_map wrap_width if changed.
         if let Some(last_layout) = self.last_layout.as_ref() {
@@ -3157,6 +3186,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                 cx.notify();
             }
         }
+        first.zip(was).map_or(px(0.), |((line, tall), was)| tall * (self.display_map.buffer_line_to_display_row(line) as f32 - was as f32))
     }
 
     pub(super) fn selected_text(&self) -> RopeSlice<'_> {
@@ -3359,6 +3389,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                         self.auto_closed.retain(|(_, c)| *c != sel.start);
                         self.selected_range = (at..at).into();
                         self.preferred_column = None;
+                        M::clear_inline_completion(self, cx);
                         cx.notify();
                         return;
                     }
@@ -3510,6 +3541,9 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         }
         if !self.silent_replace_text {
             M::on_text_typed(self, &range, &new_text, window, cx);
+        } else if M::has_inline_completion(self) {
+            // What was suggested was for the text before. (Studio addition.)
+            M::clear_inline_completion(self, cx);
         }
         if self.emit_events {
             cx.emit(InputEvent::Change);
@@ -3543,6 +3577,8 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             self.undo_manager.begin_transaction();
         }
 
+        // Nothing is suggested while an input method composes. (Studio addition.)
+        M::clear_inline_completion(self, cx);
         M::reset_language_features(self);
 
         // See the same NOTE in `replace_text_in_range`.
@@ -3815,6 +3851,8 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
             .when(self.is_multi_line(), |this| {
                 this.on_action(window.listener_for(&entity, InputBaseState::page_up))
                     .on_action(window.listener_for(&entity, InputBaseState::page_down))
+                    .on_action(window.listener_for(&entity, InputBaseState::select_page_up))
+                    .on_action(window.listener_for(&entity, InputBaseState::select_page_down))
             })
             .on_action(window.listener_for(&entity, InputBaseState::on_action_select_all))
             .on_action(window.listener_for(&entity, InputBaseState::select_to_start_of_line))
@@ -3827,6 +3865,7 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
             .on_action(window.listener_for(&entity, InputBaseState::move_to_end))
             .on_action(window.listener_for(&entity, InputBaseState::move_to_previous_word))
             .on_action(window.listener_for(&entity, InputBaseState::move_to_next_word))
+            .on_action(window.listener_for(&entity, InputBaseState::take_next_word))
             .on_action(window.listener_for(&entity, InputBaseState::select_to_start))
             .on_action(window.listener_for(&entity, InputBaseState::select_to_end))
             .on_action(window.listener_for(&entity, InputBaseState::show_character_palette))

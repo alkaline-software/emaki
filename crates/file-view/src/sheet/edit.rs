@@ -94,6 +94,8 @@ impl SheetPane {
             return;
         }
         let at = self.sel.active;
+        // The cell may have been scrolled away from.
+        self.reveal(at);
         let held = self.data.holds(at.0, at.1);
         self.field.update(cx, |s, cx| {
             let end = held.len();
@@ -101,7 +103,7 @@ impl SheetPane {
             s.set_selected_range(end..end, cx);
             s.focus(window, cx);
         });
-        self.edit = Some(Edit { at, place, over: false, pointed: None });
+        self.edit = Some(Edit { at, on: self.data.key().2, place, over: false, pointed: None, composing: false });
         if !self.sel.has(at.0, at.1) {
             self.sel = Sel::at(at.0, at.1);
         }
@@ -120,7 +122,29 @@ impl SheetPane {
             return;
         }
         self.reveal(self.sel.active);
-        self.edit = Some(Edit { at: self.sel.active, place: Place::Cell, over: true, pointed: None });
+        self.edit = Some(Edit { at: self.sel.active, on: self.data.key().2, place: Place::Cell, over: true, pointed: None, composing: false });
+    }
+
+    /// The field drawn anew: letters an input method is still at open the cell as typed ones do, and taken back leave it as it was.
+    pub(super) fn composed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let marked = self.field.update(cx, |s, cx| EntityInputHandler::marked_text_range(s, window, cx)).is_some_and(|r| !r.is_empty());
+        match self.edit.as_mut() {
+            None if marked => {
+                self.open_over(cx);
+                if let Some(e) = self.edit.as_mut() {
+                    e.composing = true;
+                }
+                cx.notify();
+            }
+            Some(e) if e.composing && !marked => {
+                e.composing = false;
+                if self.written(cx).is_empty() {
+                    self.edit = None;
+                }
+                cx.notify();
+            }
+            _ => {}
+        }
     }
 
     /// The field a cell is written in.
@@ -158,7 +182,8 @@ impl SheetPane {
 
     /// Left as it was.
     pub(super) fn cancel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(e) = self.edit.take() {
+        self.come_home(cx);
+        if let Some(e) = self.edit.take().filter(|e| !self.sel.has(e.at.0, e.at.1)) {
             self.sel = Sel::at(e.at.0, e.at.1);
         }
         self.close(window, cx);
@@ -169,10 +194,19 @@ impl SheetPane {
     /// written in. What the workbook refuses (a formula that is none, a
     /// value a rule keeps out) stays as it was typed, to be mended.
     pub(super) fn enter(&mut self, cx: &mut Context<Self>) -> bool {
+        self.come_home(cx);
         let Some(e) = self.edit.clone() else { return true };
         let words = self.written(cx);
-        if words != self.data.holds(e.at.0, e.at.1) && !self.put(vec![(e.at.0, e.at.1, words)], cx) {
-            return false;
+        if words != self.data.holds(e.at.0, e.at.1) {
+            if let Some((why, goes)) = self.data.book().and_then(|b| b.refused(CellRef::new(e.at.0, e.at.1), &words)) {
+                self.say(why, cx);
+                if !goes {
+                    return false;
+                }
+            }
+            if !self.put(vec![(e.at.0, e.at.1, words)], cx) {
+                return false;
+            }
         }
         self.edit = None;
         self.sel = Sel::at(e.at.0, e.at.1);
@@ -204,12 +238,39 @@ impl SheetPane {
         true
     }
 
+    /// Return and Tab in a cell being written in: on to the next, among those chosen where there are several.
+    fn commit_on(&mut self, by: i64, across: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.come_home(cx);
+        let at = self.edit.as_ref().map(|e| e.at);
+        let several = Some(self.sel.clone()).filter(|s| !self.single() && Some(s.active) == at);
+        let Some(sel) = several else {
+            self.commit(Some(if across { (0, by) } else { (by, 0) }), window, cx);
+            return;
+        };
+        if self.commit(None, window, cx) {
+            self.sel = sel;
+            self.go_on(by, across, cx);
+        }
+    }
+
+    /// The cell written in goes on among those chosen, which stay so. Whether there are several.
+    fn go_on(&mut self, by: i64, across: bool, cx: &mut Context<Self>) -> bool {
+        let Some(to) = self.next_in(by, across) else { return false };
+        self.sel.active = to;
+        self.reveal(to);
+        self.side_again();
+        cx.notify();
+        true
+    }
+
     /// The words being written in every chosen cell, a formula's cells
     /// counted from each.
     fn commit_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.come_home(cx);
         let Some(e) = self.edit.clone() else { return };
         let (words, chosen) = (self.written(cx), self.sel.clone());
         let blocks = self.blocks();
+        self.mind();
         let mark = self.data.book().map(|b| b.mark());
         if self.data.book().is_none() {
             let cells = blocks.iter().flat_map(|b| (b.r0..=b.r1).flat_map(move |r| (b.c0..=b.c1).map(move |c| (r, c)))).chain([e.at]).map(|(r, c)| (r, c, words.clone())).collect();
@@ -239,6 +300,7 @@ impl SheetPane {
         if cells.is_empty() {
             return true;
         }
+        self.mind();
         let put = self.data.put(cells);
         let all = put.is_ok();
         if let Err(why) = put {
@@ -250,11 +312,19 @@ impl SheetPane {
         all
     }
 
+    /// What is chosen, kept before a change for an undo to come back to. A workbook's engine keeps its own with each step, and is told of this one first.
+    pub(super) fn mind(&mut self) {
+        self.before = Some(self.sel.clone());
+        let (active, ranges) = (self.sel.active, self.sel.ranges.iter().map(|g| a1(*g)).collect::<Vec<_>>().join(","));
+        if let Some(b) = self.data.book_mut() {
+            let _ = b.run("selection.set", json!({"range": ranges, "active": CellRef::new(active.0, active.1).a1()}));
+        }
+    }
+
     /// One of the workbook engine's commands, on what is chosen.
     pub(super) fn run(&mut self, id: &str, params: serde_json::Value, cx: &mut Context<Self>) -> Option<serde_json::Value> {
-        let (active, ranges) = (self.sel.active, self.sel.ranges.iter().map(|g| a1(*g)).collect::<Vec<_>>().join(","));
+        self.mind();
         let b = self.data.book_mut()?;
-        let _ = b.run("selection.set", json!({"range": ranges, "active": CellRef::new(active.0, active.1).a1()}));
         let out = b.run(id, params);
         let out = match out {
             Ok(v) => Some(v),
@@ -277,12 +347,14 @@ impl SheetPane {
         let Some(e) = self.edit.clone() else { return false };
         let text = self.written(cx);
         let sel = self.field.read(cx).selected_range();
-        let span = match e.pointed.clone().filter(|p| p.end == sel.end && p.end <= text.len()) {
-            Some(p) => p,
+        let span = match e.pointed.clone().filter(|p| p.0.end == sel.end && p.0.end <= text.len()) {
+            Some(p) => p.0,
             None if wants_cell(&text, sel.start) => sel,
             None => return false,
         };
-        let name = a1(Rg::of(from, to));
+        // A cell of another sheet is named with it.
+        let sheet = self.data.book().filter(|_| self.away()).map(|b| super::names::sheet(&b.sheet().name)).unwrap_or_default();
+        let name = format!("{sheet}{}", a1(Rg::of(from, to)));
         let now = format!("{}{name}{}", &text[..span.start], &text[span.end..]);
         let end = span.start + name.len();
         self.field.update(cx, |s, cx| {
@@ -291,10 +363,17 @@ impl SheetPane {
             s.focus(window, cx);
         });
         if let Some(e) = self.edit.as_mut() {
-            e.pointed = Some(span.start..end);
+            e.pointed = Some((span.start..end, from, to));
         }
         cx.notify();
         true
+    }
+
+    /// Whether a formula is being written and a cell would go into it now, or it is on another sheet for one already.
+    pub(super) fn pointing(&self, cx: &App) -> bool {
+        let Some(e) = self.edit.as_ref().filter(|_| self.data.book().is_some()) else { return false };
+        let (text, caret) = (self.written(cx), self.field.read(cx).selected_range().end);
+        self.away() || wants_cell(&text, caret) || e.pointed.as_ref().is_some_and(|p| p.0.end == caret)
     }
 
     // -- the keys
@@ -350,25 +429,55 @@ impl SheetPane {
             }
             // The same into every chosen cell.
             "enter" if m.secondary(cx) => self.commit_all(window, cx),
-            "enter" => {
-                self.commit(Some((if m.shift { -1 } else { 1 }, 0)), window, cx);
-            }
-            "tab" => {
-                self.commit(Some((0, if m.shift { -1 } else { 1 })), window, cx);
-            }
+            "enter" => self.commit_on(if m.shift { -1 } else { 1 }, false, window, cx),
+            "tab" if !m.secondary(cx) && !m.control => self.commit_on(if m.shift { -1 } else { 1 }, true, window, cx),
             "escape" => self.cancel(window, cx),
-            "up" | "down" | "left" | "right" if over && !m.modified() => {
-                // With a formula that wants a cell, an arrow points at one.
+            "pageup" | "pagedown" if (m.control || m.secondary(cx)) && self.pointing(cx) => return self.turn_sheet(if k.key == "pageup" { -1 } else { 1 }, window, cx),
+            // Typing over a cell and writing in it, by turns: which of them an arrow is for.
+            "f2" => {
+                if let Some(e) = self.edit.as_mut() {
+                    (e.over, e.pointed) = (!e.over, None);
+                }
+            }
+            // The cell named at the caret held in place, a way more at each press.
+            "f4" | "t" if self.data.book().is_some() && (k.key == "f4" || m.secondary(cx) && !m.shift && !m.alt) => {
+                let (text, caret) = (self.written(cx), self.field.read(cx).selected_range().end);
+                if let Some((now, span)) = super::names::held(&text, caret) {
+                    self.field.update(cx, |s, cx| {
+                        s.set_value(now, window, cx);
+                        s.set_selected_range(span.end..span.end, cx);
+                    });
+                    // The cells last pointed at, where they are these.
+                    if let Some(e) = self.edit.as_mut() {
+                        e.pointed = e.pointed.take().filter(|p| p.0.start == span.start).map(|p| (span, p.1, p.2));
+                    }
+                }
+            }
+            "up" | "down" | "left" | "right" if over && !m.alt => {
+                // With a formula that wants a cell, an arrow points at one, and with ⇧ takes the block further.
                 let (dr, dc) = arrow(&k.key);
+                let far = m.secondary(cx) || m.control;
                 let text = self.written(cx);
                 let caret = self.field.read(cx).selected_range().end;
-                let from = self.edit.as_ref().and_then(|e| e.pointed.clone()).and_then(|p| text.get(p).and_then(CellRef::parse)).map(|c| (c.row, c.col));
-                if self.data.book().is_some() && (from.is_some() || wants_cell(&text, caret)) {
-                    let at = from.or(self.edit.as_ref().map(|e| e.at)).unwrap_or_default();
-                    let to = ((at.0 as i64 + dr).max(0) as u32, (at.1 as i64 + dc).max(0) as u32);
-                    if self.point_at(to, to, window, cx) {
+                let was = self.edit.as_ref().and_then(|e| e.pointed.clone()).filter(|p| p.0.end == caret && p.1.0 != ALL && p.2.0 != ALL && p.2.1 != ALL);
+                if self.data.book().is_some() && (was.is_some() || wants_cell(&text, caret)) {
+                    let at = self.edit.as_ref().map(|e| e.at).filter(|_| !self.away()).unwrap_or(self.sel.active);
+                    let (first, last) = was.map_or((at, at), |p| (p.1, p.2));
+                    let from = if m.shift { last } else { first };
+                    let to = if far {
+                        self.edge(from, dr, dc)
+                    } else {
+                        let geo = self.geo();
+                        (self.step_line(&geo, from.0, dr, false), self.step_line(&geo, from.1, dc, true))
+                    };
+                    if self.point_at(if m.shift { first } else { to }, to, window, cx) {
+                        self.reveal(to);
                         return true;
                     }
+                }
+                if m.shift || far {
+                    // The words' own.
+                    return false;
                 }
                 self.commit(Some((dr, dc)), window, cx);
             }
@@ -399,6 +508,7 @@ impl SheetPane {
                     }
                 }
             }
+            "tab" if !cmd && !ctrl && self.go_on(if m.shift { -1 } else { 1 }, true, cx) => {}
             "tab" if !cmd && !ctrl => {
                 if self.tab_from.is_none() {
                     self.tab_from = Some(self.sel.active.1);
@@ -414,12 +524,25 @@ impl SheetPane {
                     self.step(0, by, false, false, cx);
                 }
             }
+            "enter" if !cmd && !ctrl && !m.alt && self.go_on(if m.shift { -1 } else { 1 }, false, cx) => {}
             "enter" if !cmd && !ctrl && !m.alt => {
-                if m.shift { self.step(-1, 0, false, false, cx) } else { self.open(Place::Cell, window, cx) }
+                // After Tab it goes back to the column that began in, as from a cell being written in.
+                if let Some(c) = self.tab_from.take().filter(|_| !m.shift) {
+                    self.choose(self.sel.active.0, c, cx);
+                }
+                self.step(if m.shift { -1 } else { 1 }, 0, false, false, cx);
             }
             "f2" => self.open(Place::Cell, window, cx),
-            "home" if cmd || ctrl => self.go((0, 0), m.shift, cx),
-            "home" => self.go((self.sel.head.0, 0), m.shift, cx),
+            // The first cell that scrolls, with the sheet at its beginning.
+            "home" if cmd || ctrl => {
+                let (n, held) = (self.geo().n, self.geo().held);
+                self.go((held.0.min(n.0.saturating_sub(1)), held.1.min(n.1.saturating_sub(1))), m.shift, cx);
+                self.at.set((0., 0.));
+            }
+            "home" => {
+                let held = self.geo().held.1;
+                self.go((self.sel.head.0, if self.sel.head.1 > held { held } else { 0 }), m.shift, cx);
+            }
             "end" if cmd || ctrl => {
                 let n = self.data.filled();
                 self.go((n.0.saturating_sub(1), n.1.saturating_sub(1)), m.shift, cx);
@@ -461,7 +584,15 @@ impl SheetPane {
                     cx.notify();
                     return true;
                 }
-                if self.copied.take().is_none() {
+                if self.copied.take().is_some() {
+                    // What was to be cut stays, and is pasted as words from here on.
+                    if self.cut_runs.take().is_some() || self.data.book().is_some_and(|b| b.session.clipboard.as_ref().is_some_and(|c| c.cut)) {
+                        self.copied_text.clear();
+                        if let Some(b) = self.data.book_mut() {
+                            b.session.clipboard = None;
+                        }
+                    }
+                } else {
                     let at = self.sel.active;
                     if self.sel == Sel::at(at.0, at.1) {
                         return false;
@@ -470,7 +601,7 @@ impl SheetPane {
                 }
                 cx.notify();
             }
-            "a" if cmd && !m.shift => self.select_all(cx),
+            "a" if cmd && !m.shift => self.select_more(cx),
             "c" if cmd && m.alt => self.copy(true, false, cx),
             "c" if cmd && !m.shift => self.copy(false, false, cx),
             "x" if cmd && !m.shift => self.copy(false, true, cx),
@@ -483,7 +614,7 @@ impl SheetPane {
             "b" if cmd && book => self.menu_act("bold", window, cx),
             "i" if cmd && book => self.menu_act("italic", window, cx),
             "u" if cmd && book => self.menu_act("underline", window, cx),
-            "e" if cmd => self.find_chosen(window, cx),
+            "e" if cmd && !m.shift => self.find_chosen(window, cx),
             "g" if ctrl && !cmd => self.name_open(window, cx),
             "`" if ctrl && book => self.menu_act("show-formulas", window, cx),
             "=" if m.alt && book => self.menu_act("sum", window, cx),
@@ -521,21 +652,48 @@ impl SheetPane {
         true
     }
 
-    /// Back a step, or forward again, and the cell it was at.
+    /// Back a step, or forward again, with what was chosen for it. The view goes there where none of it is in sight.
     pub(super) fn turn_back(&mut self, forward: bool, cx: &mut Context<Self>) {
         let was = self.data.book().map(|b| b.ix());
+        let (names, rev) = (self.sheet_names(), self.data.text().map(|d| d.table.rev()));
+        let left = (self.sel.clone(), self.at.get());
         let Some(at) = self.data.undo(forward) else { return };
         self.copied = None;
-        if was == self.data.book().map(|b| b.ix()) {
-            self.sel = Sel::at(at.0, at.1);
+        if let Some(was) = was {
+            self.places.insert(was, left);
+            self.named_again(&names);
+            let now = self.data.book().map(|b| b.ix()).unwrap_or(0);
+            if names.get(was) != self.sheet_names().get(now) {
+                self.on_sheet(now, cx);
+            }
+            self.take_selection();
         } else {
-            self.at.set((0., 0.));
-            self.sel = Sel::at(at.0, at.1);
+            let now = self.data.text().map(|d| d.table.rev());
+            let step = if forward { now } else { rev };
+            let plain = self.data.text().is_some_and(|d| d.shown.is_none());
+            let kept = step.and_then(|s| self.steps.get(&s)).filter(|s| plain || s.has(at.0, at.1)).cloned();
+            self.sel = kept.unwrap_or_else(|| Sel::at(at.0, at.1));
+            self.rev = now.unwrap_or(0);
+            self.keep_inside();
         }
-        self.keep_inside();
-        self.look_at(self.sel.active);
+        if !self.chosen_seen() {
+            self.look_at(self.sel.active);
+        }
         self.side_again();
         self.after(cx);
+    }
+
+    pub(super) fn sheet_names(&self) -> Vec<String> {
+        self.data.book().map(|b| b.wb().sheets.iter().map(|s| s.name.clone()).collect()).unwrap_or_default()
+    }
+
+    /// Where each sheet was left, after sheets came, went or changed places: `was` is what they were called in order before it.
+    pub(super) fn named_again(&mut self, was: &[String]) {
+        let now = self.sheet_names();
+        if now != was {
+            let find = |ix: usize| was.get(ix).and_then(|name| now.iter().position(|n| n == name));
+            self.places = std::mem::take(&mut self.places).into_iter().filter_map(|(ix, place)| Some((find(ix)?, place))).collect();
+        }
     }
 
     // -- the clipboard
@@ -577,7 +735,11 @@ impl SheetPane {
         }
         let text = copied(&self.chosen(head));
         if self.data.book().is_some() {
-            let _ = self.run(if cut { "edit.cut" } else { "edit.copy" }, json!({}), cx);
+            // Rows a filter keeps out are not copied, as Excel has it.
+            let parted = blocks.iter().any(|b| (b.r0..=b.r1).any(|r| self.kept_out(r)));
+            self.cut_runs = (cut && parted).then(|| (self.data.key().2, self.parts(&blocks)));
+            let with = if parted { json!({ "range": self.parts(&blocks).iter().map(|g| a1(*g)).collect::<Vec<_>>().join(",") }) } else { json!({}) };
+            let _ = self.run(if cut && !parted { "edit.cut" } else { "edit.copy" }, with, cx);
         }
         cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
         self.copied_text = text;
@@ -610,10 +772,18 @@ impl SheetPane {
             return;
         }
         let ours = text == self.copied_text;
+        if let Some((from, runs)) = self.cut_runs.clone().filter(|_| ours && !plain) {
+            return self.move_runs(from, runs, cx);
+        }
         if self.data.book().is_some() && ours {
             let out = if plain { self.run("edit.pasteSpecial", json!({"what": "values"}), cx) } else { self.run("edit.paste", json!({}), cx) };
             if out.is_some() {
                 self.take_selection();
+                // What was cut has moved, once.
+                if self.data.book().is_some_and(|b| b.session.clipboard.as_ref().is_none_or(|c| c.cut)) {
+                    self.copied = None;
+                    self.copied_text.clear();
+                }
                 self.after(cx);
             }
             return;
@@ -649,6 +819,92 @@ impl SheetPane {
         cx.notify();
     }
 
+    /// Runs of rows cut from among others that a filter keeps out, put one under the other from the chosen cell on, with the formulas that read them following. As one step.
+    fn move_runs(&mut self, from: usize, runs: Vec<Rg>, cx: &mut Context<Self>) {
+        let (ix, at) = (self.data.key().2, self.sel.last());
+        let (Some(first), Some(last)) = (runs.first().copied(), runs.last().copied()) else { return };
+        let tall: u32 = runs.iter().map(|g| g.r1 - g.r0 + 1).sum();
+        let to = Rg { r0: at.r0, c0: at.c0, r1: at.r0 + tall - 1, c1: at.c0 + (first.c1 - first.c0) };
+        // Over the rows they come from, one would be written over before it is taken.
+        if from == ix && to.r0 <= last.r1 && first.r0 <= to.r1 && to.c0 <= first.c1 && first.c0 <= to.c1 {
+            return self.say(t("Rows cut with others hidden between them cannot be put over themselves."), cx);
+        }
+        self.mind();
+        let Some(b) = self.data.book_mut() else { return };
+        let name = b.wb().sheet(from).map(|s| super::names::sheet(&s.name)).unwrap_or_default();
+        let mark = b.mark();
+        let mut row = to.r0;
+        let mut went = Ok(());
+        for g in runs {
+            let part = b.run("edit.cut", json!({"range": format!("{name}{}", a1(g)), "sheet": from})).and_then(|_| b.run("edit.paste", json!({"at": CellRef::new(row, to.c0).a1()})));
+            if let Err(why) = part {
+                went = Err(why);
+                break;
+            }
+            row += g.r1 - g.r0 + 1;
+        }
+        b.session.clipboard = None;
+        b.gather(mark);
+        (self.cut_runs, self.copied) = (None, None);
+        self.copied_text.clear();
+        match went {
+            Ok(()) => self.sel = Sel { active: (to.r0, to.c0), anchor: (to.r0, to.c0), head: (to.r1, to.c1), ranges: vec![to] },
+            Err(why) => self.say(why, cx),
+        }
+        self.keep_inside();
+        self.after(cx);
+    }
+
+    /// The chosen block carried by its frame to `to`, or with `copying` another of it put there. Formulas follow what is moved.
+    pub(super) fn carry_cells(&mut self, to: Rg, copying: bool, cx: &mut Context<Self>) {
+        let Some(g) = self.sel.last().within(self.data.dims()).filter(|g| *g != to) else { return };
+        if (g.r0..=g.r1).any(|r| self.kept_out(r)) || (to.r0..=to.r1).any(|r| self.kept_out(r)) {
+            return self.say(t("Cells cannot be carried over rows a filter keeps out."), cx);
+        }
+        if self.data.book().is_some() {
+            self.mind();
+            let Some(b) = self.data.book_mut() else { return };
+            let mark = b.mark();
+            // What was copied before stays what is pasted after.
+            let held = b.session.clipboard.take();
+            let at = CellRef::new(to.r0, to.c0).a1();
+            let went = b.run(if copying { "edit.copy" } else { "edit.cut" }, json!({"range": a1(g)})).and_then(|_| b.run("edit.paste", json!({"at": at})));
+            b.session.clipboard = held;
+            b.gather(mark);
+            if let Err(why) = went {
+                self.say(why, cx);
+                return self.after(cx);
+            }
+        } else {
+            let mut cells: Vec<(u32, u32, String)> = Vec::new();
+            for r in g.r0..=g.r1 {
+                for c in g.c0..=g.c1 {
+                    if !copying && !to.has(r, c) {
+                        cells.push((r, c, String::new()));
+                    }
+                    cells.push((to.r0 + r - g.r0, to.c0 + c - g.c0, self.data.says(r, c)));
+                }
+            }
+            self.put(cells, cx);
+        }
+        self.copied = None;
+        let active = (self.sel.active.0 - g.r0 + to.r0, self.sel.active.1 - g.c0 + to.c0);
+        self.sel = Sel { active, anchor: (to.r0, to.c0), head: (to.r1, to.c1), ranges: vec![to] };
+        self.keep_inside();
+        self.after(cx);
+    }
+
+    /// Blocks without the rows a filter keeps out.
+    fn parts(&self, blocks: &[Rg]) -> Vec<Rg> {
+        blocks
+            .iter()
+            .flat_map(|g| {
+                let rows: Vec<u32> = (g.r0..=g.r1).filter(|r| !self.kept_out(*r)).collect();
+                runs(&rows).into_iter().map(|(a, z)| Rg { r0: a, r1: z, ..*g })
+            })
+            .collect()
+    }
+
     /// The engine's own selection taken up here, after a command that
     /// moves it.
     pub(super) fn take_selection(&mut self) {
@@ -672,7 +928,7 @@ impl SheetPane {
     pub(super) fn transform(&mut self, how: Transform, cx: &mut Context<Self>) {
         let mut cells = Vec::new();
         for b in self.blocks() {
-            for r in b.r0..=b.r1 {
+            for r in (b.r0..=b.r1).filter(|r| !self.kept_out(*r)) {
                 for c in b.c0..=b.c1 {
                     let was = self.data.holds(r, c);
                     if was.is_empty() || (was.starts_with('=') && self.data.book().is_some()) {
@@ -694,7 +950,9 @@ impl SheetPane {
     pub(super) fn fill(&mut self, to: Rg, _: &mut Window, cx: &mut Context<Self>) {
         let g = self.sel.last();
         if self.data.book().is_some() {
-            if self.run("edit.autoFill", json!({"source": a1(g), "target": a1(to)}), cx).is_some() {
+            // With rows kept out by a filter there is no series to go on with: the cells are repeated.
+            let mode = if (to.r0..=to.r1).any(|r| self.kept_out(r)) { "copy" } else { "series" };
+            if self.run("edit.autoFill", json!({"source": a1(g), "target": a1(to), "mode": mode}), cx).is_some() {
                 self.sel.ranges = vec![to];
             }
             self.keep_inside();
@@ -782,6 +1040,7 @@ impl SheetPane {
             return;
         };
         let count = lines.len().min(1000) as u32;
+        self.mind();
         // Over the columns' names there is no row to put in.
         let head = self.data.text().map_or(0, |d| if col { 0 } else { d.head });
         let at = if after { last + 1 } else { first }.max(head);
@@ -821,6 +1080,7 @@ impl SheetPane {
         if lines.is_empty() {
             return;
         }
+        self.mind();
         match &mut self.data {
             Data::Text(d) => {
                 if col {
@@ -859,7 +1119,7 @@ impl SheetPane {
         }
         self.copied = None;
         let (r, c) = self.sel.active;
-        let first = lines[0];
+        let first = if col { lines[0] } else { self.shown_row(lines[0]) };
         self.select(if col { r } else { first }, if col { first } else { c }, cx);
         self.after(cx);
     }
@@ -868,6 +1128,7 @@ impl SheetPane {
     pub(super) fn twice(&mut self, col: bool, cx: &mut Context<Self>) {
         let lines = self.lines(col);
         let Some(last) = lines.last().copied() else { return };
+        self.mind();
         match &mut self.data {
             Data::Text(d) => {
                 if col {
@@ -919,6 +1180,7 @@ impl SheetPane {
             return;
         }
         let n = last - first + 1;
+        self.mind();
         // Where each line stands after it.
         let now = |c: u32| {
             if (first..=last).contains(&c) {
@@ -991,6 +1253,7 @@ impl SheetPane {
         if self.sel.ranges.iter().any(|g| if col { g.cols() && (g.c0..=g.c1).contains(&line) } else { g.rows() && (g.r0..=g.r1).contains(&line) }) {
             lines = self.lines(col);
         }
+        self.mind();
         match &mut self.data {
             Data::Text(d) => {
                 for c in lines {
@@ -1016,6 +1279,11 @@ impl SheetPane {
         if self.sel.ranges.iter().any(|g| if col { g.cols() && (g.c0..=g.c1).contains(&line) } else { g.rows() && (g.r0..=g.r1).contains(&line) }) {
             lines = self.lines(col);
         }
+        self.fit_lines(col, lines, cx);
+    }
+
+    pub(super) fn fit_lines(&mut self, col: bool, lines: Vec<u32>, cx: &mut Context<Self>) {
+        self.mind();
         match &mut self.data {
             Data::Text(d) => {
                 d.measure(Some(&lines));
@@ -1038,9 +1306,11 @@ impl SheetPane {
                         true
                     });
                 } else {
+                    let mark = b.mark();
                     for (a, z) in runs(&lines) {
                         let _ = b.run("home.autofitRowHeight", json!({"rows": format!("{}:{}", a + 1, z + 1)}));
                     }
+                    b.gather(mark);
                 }
             }
         }

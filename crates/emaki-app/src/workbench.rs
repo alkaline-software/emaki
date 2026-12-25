@@ -2786,6 +2786,10 @@ pub struct Workbench {
     /// The Explain button last pressed, and when: its change of state
     /// is the one drawn in motion.
     pub(crate) explain_flip: Option<(String, Instant)>,
+    /// What each agent last said of itself for the suggestions in a file
+    /// (`copilot::Offer`), and which is being asked.
+    pub(crate) suggest_said: HashMap<::copilot::Agent, Result<::copilot::Offer, ::copilot::Failure>>,
+    pub(crate) suggest_asking: Option<::copilot::Agent>,
     /// Whether the panel showed before the last press and after, when,
     /// and which press that was.
     pub(crate) side_term_anim: Option<(bool, bool, Instant, u32)>,
@@ -4287,6 +4291,7 @@ impl Workbench {
         // the text sizes say (`set_text_sizes`). Whether there are
         // explanations at all is its switch's (`set_explain`).
         cfg.explain.scope = "permission".into();
+        crate::copilot::take(&cfg);
         cfg.terminal.spacing = "normal".into();
         cfg.terminal.padding = "medium".into();
         cfg.terminal.size = cfg.app.text_sizes().terminal;
@@ -4493,6 +4498,7 @@ impl Workbench {
             let _ = Config::edit(|c| c.app.you_taken = true);
         }
         let you = emaki_core::you::read();
+        file_view::set_author(&you.name);
         cx.subscribe_in(&search_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => this.run_search(window, cx),
             InputEvent::PressEnter { .. } => {
@@ -5264,6 +5270,8 @@ impl Workbench {
             side_term_w: px(ui.term_w.unwrap_or(f32::from(crate::term_panel::TERM_W))),
             side_term_drag: false,
             explain_flip: None,
+            suggest_said: HashMap::new(),
+            suggest_asking: None,
             side_term_anim: None,
             side_term_poll: None,
             term_tell: None,
@@ -6040,6 +6048,65 @@ impl Workbench {
         cx.notify();
     }
 
+    /// The suggestions in a file: on or off, and whose. The first time
+    /// they are turned on they are the agent's that is on this machine.
+    fn set_suggest(&mut self, on: bool, from: Option<::copilot::Agent>, cx: &mut Context<Self>) {
+        let pool = emaki_core::explain::pool();
+        let now = from.unwrap_or_else(|| crate::copilot::agent_of(&self.cfg));
+        let from = if on && !pool.has(now) && from.is_none() { ::copilot::Agent::ALL.into_iter().find(|a| pool.has(*a)).unwrap_or(now) } else { now };
+        let set = move |c: &mut Config| (c.app.suggest, c.app.suggest_from) = (on, from.key().into());
+        set(&mut self.cfg);
+        if let Err(e) = Config::edit(set) {
+            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+        }
+        crate::copilot::take(&self.cfg);
+        self.suggest_said.remove(&from);
+        cx.notify();
+    }
+
+    /// The agent of the suggestions asked whether anyone is signed in, once
+    /// for each time it is chosen. No model is called.
+    pub(crate) fn suggest_ask(&mut self, cx: &mut Context<Self>) {
+        let agent = crate::copilot::agent_of(&self.cfg);
+        if !self.cfg.app.suggest || self.suggest_said.contains_key(&agent) || self.suggest_asking == Some(agent) {
+            return;
+        }
+        self.suggest_asking = Some(agent);
+        let said = cx.background_spawn(async move { emaki_core::explain::pool().offer(agent, true) });
+        cx.spawn(async move |this, cx| {
+            let said = said.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.suggest_asking == Some(agent) {
+                    this.suggest_asking = None;
+                }
+                this.suggest_said.insert(agent, said);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// What stands in the way of the suggestions, with what to do about it.
+    fn suggest_trouble(&self) -> Option<String> {
+        use ::copilot::Failure;
+        let agent = crate::copilot::agent_of(&self.cfg);
+        if !self.cfg.app.suggest {
+            return None;
+        }
+        let why = match self.suggest_said.get(&agent) {
+            Some(Err(why)) => Some(why.clone()),
+            Some(Ok(offer)) if !offer.signed_in => Some(Failure::SignedOut),
+            _ => crate::copilot::trouble(),
+        }?;
+        Some(match why {
+            Failure::Missing => tf("{name} is not installed.", &[("name", &agent.name())]),
+            Failure::SignedOut => tf("Not signed in. Run {command} in a terminal.", &[("command", &agent.sign_in())]),
+            Failure::Old => tf("Update {name} to use it here.", &[("name", &agent.name())]),
+            Failure::Refused(words) if !words.trim().is_empty() => words,
+            Failure::Refused(_) | Failure::Ended | Failure::Slow | Failure::Stopped => tf("{name} did not answer.", &[("name", &agent.name())]),
+        })
+    }
+
     /// The model `agent`'s sessions are asked of for explanations and
     /// the outline, `key` off its list, or empty for its fast one.
     fn set_helper_model(&mut self, agent: AgentId, key: &str, cx: &mut Context<Self>) {
@@ -6050,6 +6117,7 @@ impl Workbench {
         };
         set(&mut self.cfg.explain);
         self.hub.explainer.set_cfg(self.cfg.explain.clone());
+        crate::copilot::take(&self.cfg);
         if let Err(e) = Config::edit(move |c| set(&mut c.explain)) {
             self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
         }
@@ -8686,6 +8754,7 @@ impl Workbench {
     fn see_you(&mut self, cx: &mut Context<Self>) {
         let now = emaki_core::you::read();
         if self.you != now {
+            file_view::set_author(&now.name);
             self.you = now;
             cx.notify();
         }
@@ -24277,6 +24346,8 @@ impl Render for Workbench {
             // The file's: what it is written with and how large it is, each
             // where one shows.
             .on_action(cx.listener(|this, _: &file_view::Save, window, cx| this.save_file(window, cx)))
+            .on_action(cx.listener(|this, _: &file_view::Export, window, cx| this.file_head_do(crate::panels::HeadDo::Export, window, cx)))
+            .on_action(cx.listener(|this, _: &file_view::Print, window, cx| this.file_head_do(crate::panels::HeadDo::Print, window, cx)))
             .on_action(cx.listener(|this, _: &file_view::ToggleContents, _, cx| this.file_viewer.update(cx, |v, cx| v.toggle_contents(cx))))
             .on_action(cx.listener(|this, _: &file_view::ZoomIn, _, cx| this.file_viewer.update(cx, |v, cx| v.zoom(Some(true), cx))))
             .on_action(cx.listener(|this, _: &file_view::ZoomOut, _, cx| this.file_viewer.update(cx, |v, cx| v.zoom(Some(false), cx))))

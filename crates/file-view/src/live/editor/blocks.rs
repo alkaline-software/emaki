@@ -16,7 +16,7 @@ pub(super) type Changes = Vec<(Pos, Pos, String)>;
 // -- numbers ----------------------------------------------------------------
 
 /// The number an item is written with, and where it stands in its line.
-fn number_of(doc: &Doc, a: &Analysis, line: usize) -> Option<(u64, Range<usize>)> {
+pub(super) fn number_of(doc: &Doc, a: &Analysis, line: usize) -> Option<(u64, Range<usize>)> {
     number_in(doc.line(line), a, line)
 }
 
@@ -318,6 +318,31 @@ pub(super) fn joined(doc: &Doc, a: &Analysis, at: Pos) -> Pos {
     Pos::new(next.line, words_of(doc, a, next.line).start)
 }
 
+/// What ⌫ takes where a line's words begin, or before its quote's marks: a
+/// heading's marks, which leave the words a paragraph, or a quote's, with the
+/// line's end over them where the line over it is in the quote too. None
+/// elsewhere.
+pub(super) fn marks_gone(doc: &Doc, a: &Analysis, at: Pos) -> Option<(Pos, Pos)> {
+    let text = doc.line(at.line);
+    let info = a.lines.get(at.line)?;
+    let (depth, body) = quote_line(text).filter(|_| info.quote_depth > 0).unwrap_or((0, 0));
+    if let LineKind::Heading(_) = info.kind {
+        let (rest, body) = quote_line(text).map_or((text, 0), |(_, at)| (&text[at..], at));
+        let words = rest.trim_start_matches(['#', '=']);
+        let end = text.len() - words.trim_start_matches(' ').len();
+        return (words.len() < rest.len() && words.starts_with(' ') && at.col == end).then(|| (Pos::new(at.line, body), Pos::new(at.line, end)));
+    }
+    if depth == 0 || (at.col != body && at.col != 0) || !info.lead.is_empty() {
+        return None;
+    }
+    let over = at.line.checked_sub(1).filter(|l| quote_line(doc.line(*l)).is_some_and(|(d, _)| d == depth) && a.lines[*l].quote_depth > 0);
+    match over {
+        Some(l) => Some((Pos::new(l, doc.line(l).len()), Pos::new(at.line, body))),
+        None if at.col == 0 => None,
+        None => Some((Pos::new(at.line, 0), Pos::new(at.line, body))),
+    }
+}
+
 /// Where a line's own words are: past the marks it opens with (a quote's, a
 /// heading's, a list's marker, an indent) and before those it closes with.
 fn words_of(doc: &Doc, a: &Analysis, line: usize) -> Range<usize> {
@@ -432,6 +457,12 @@ pub(super) fn marked(doc: &Doc, spans: &[Span], runs: &[Range<usize>], kind: &Sp
 
 // -- a block on lines of its own ----------------------------------------------
 
+/// Whether what a notebook's code printed stands right under the line it ends
+/// on, and is the code's.
+pub(super) fn printed_under(doc: &Doc, last: usize) -> bool {
+    file_core::notebook::output_of(doc.line(last + 1)).is_some()
+}
+
 /// A block put in at a selection's end: in place of the empty line it is
 /// on, else under its line, whose words stay whole, and after the whole of
 /// a table, a block of code or of HTML, or the file's header. What the change reaches, what goes there and
@@ -444,7 +475,7 @@ pub(super) fn put_block(doc: &Doc, a: &Analysis, at: Pos, text: &str) -> (Pos, P
     let last = a
         .table_at(at.line)
         .map(|t| t.last)
-        .or_else(|| a.code_block_at(at.line).map(|c| c.last))
+        .or_else(|| a.code_block_at(at.line).map(|c| c.last + usize::from(printed_under(doc, c.last))))
         .or_else(|| a.html_block_at(at.line).map(|h| h.last))
         .or_else(|| header(at.line).then(|| (at.line..a.lines.len()).take_while(|l| header(*l)).last()).flatten())
         .unwrap_or(at.line);
@@ -611,6 +642,24 @@ mod tests {
         assert_eq!(shift("1. a\n\t1. b", 1..2, false), "1. a\n2. b");
         assert_eq!(shift("- a", 0..1, false), "- a");
         assert_eq!(shift("- a\n  - b\n    - c", 1..3, false), "- a\n- b\n  - c");
+    }
+
+    #[test]
+    fn erasing_at_a_lines_words_takes_its_marks() {
+        let gone = |text: &str, line: usize, col: usize| {
+            let (doc, a) = (Doc::from_text(text), analyze(text));
+            marks_gone(&doc, &a, Pos::new(line, col)).map(|(from, to)| done(text, vec![(from, to, String::new())]))
+        };
+        assert_eq!(gone("## Head", 0, 3).as_deref(), Some("Head"));
+        assert_eq!(gone("> # Head", 0, 4).as_deref(), Some("> Head"));
+        // A quote's line goes on from the one over it, from either side of
+        // its marks; the first leaves the quote.
+        assert_eq!(gone("> a\n> b", 1, 2).as_deref(), Some("> ab"));
+        assert_eq!(gone("> a\n> b", 1, 0).as_deref(), Some("> ab"));
+        assert_eq!(gone("> a\n> b", 0, 2).as_deref(), Some("a\n> b"));
+        assert_eq!(gone("## Head", 0, 5), None);
+        assert_eq!(gone("## Head", 0, 0), None);
+        assert_eq!(gone("words", 0, 0), None);
     }
 
     #[test]

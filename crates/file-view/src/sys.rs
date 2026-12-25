@@ -6,6 +6,19 @@ pub fn open(target: &str) {
     let _ = opener::open(target);
 }
 
+/// Whether an app takes a link or a file: asked before it is opened, since
+/// the system says nothing where none does.
+#[cfg(target_os = "macos")]
+pub fn opens(target: &str) -> bool {
+    use objc2_foundation::{NSString, NSURL};
+    let url = if target.starts_with('/') { Some(NSURL::fileURLWithPath(&NSString::from_str(target))) } else { NSURL::URLWithString(&NSString::from_str(target)) };
+    url.is_some_and(|url| objc2_app_kit::NSWorkspace::sharedWorkspace().URLForApplicationToOpenURL(&url).is_some())
+}
+#[cfg(not(target_os = "macos"))]
+pub fn opens(_: &str) -> bool {
+    true
+}
+
 /// Show `path` selected in the file manager. macOS and Windows can select
 /// a file; on Linux the folder opens, as close as xdg gets without D-Bus.
 pub fn reveal(path: &std::path::Path) {
@@ -40,7 +53,13 @@ pub fn snapshot(path: &std::path::Path) -> Option<std::fs::File> {
     if unsafe { libc::clonefile(from_c.as_ptr(), to_c.as_ptr(), 0) } != 0 {
         return None;
     }
-    let file = std::fs::File::open(&to).ok();
+    // A file that is only read is one that cannot be written to in its copy
+    // either, until it is said that this may be.
+    let _ = std::fs::metadata(&to).map(|m| {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&to, std::fs::Permissions::from_mode(m.permissions().mode() | 0o600))
+    });
+    let file = std::fs::File::options().read(true).write(true).open(&to).or_else(|_| std::fs::File::open(&to)).ok();
     let _ = std::fs::remove_file(&to);
     file
 }
@@ -296,6 +315,52 @@ pub fn shoot_window(_window: &gpui::Window, _path: &std::path::Path) -> Result<(
     Err("a picture of the window is only taken on macOS".into())
 }
 
+/// How often the clipboard was written, which tells one copy from the next.
+#[cfg(target_os = "macos")]
+pub fn clipboard_count() -> isize {
+    objc2_app_kit::NSPasteboard::generalPasteboard().changeCount()
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn clipboard_count() -> isize {
+    0
+}
+
+/// What is on the clipboard written a second way and a third, as HTML and as
+/// RTF, beside the words the toolkit put there. An empty one is left out.
+#[cfg(target_os = "macos")]
+pub fn put_clipboard_looks(html: &str, rtf: &str) {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeHTML, NSPasteboardTypeRTF};
+    use objc2_foundation::{NSArray, NSData};
+    let board = NSPasteboard::generalPasteboard();
+    // SAFETY: the two names are constants of AppKit's.
+    for (kind, text) in unsafe { [(NSPasteboardTypeHTML, html), (NSPasteboardTypeRTF, rtf)] } {
+        if !text.is_empty() {
+            unsafe { board.addTypes_owner(&NSArray::from_slice(&[kind]), None) };
+            board.setData_forType(Some(&NSData::with_bytes(text.as_bytes())), kind);
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn put_clipboard_looks(_html: &str, _rtf: &str) {}
+
+/// The HTML and the RTF on the clipboard, by whichever app, empty where there
+/// is none.
+#[cfg(target_os = "macos")]
+pub fn clipboard_looks() -> (String, String) {
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeHTML, NSPasteboardTypeRTF};
+    let board = NSPasteboard::generalPasteboard();
+    let text = |kind| board.dataForType(kind).map(|d| String::from_utf8_lossy(&d.to_vec()).into_owned()).unwrap_or_default();
+    // SAFETY: as above.
+    unsafe { (text(NSPasteboardTypeHTML), text(NSPasteboardTypeRTF)) }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn clipboard_looks() -> (String, String) {
+    Default::default()
+}
+
 /// The pointer is not drawn until it is moved again, over a show.
 #[cfg(target_os = "macos")]
 pub fn rest_pointer() {
@@ -451,4 +516,86 @@ pub fn spelling_fixes(word: &str, language: &str) -> Vec<String> {
 #[cfg(not(target_os = "macos"))]
 pub fn spelling_fixes(_word: &str, _language: &str) -> Vec<String> {
     Vec::new()
+}
+
+/// The person's locale, `en-US`, for the paper a page begins on. Empty where
+/// the system does not say.
+pub fn locale() -> String {
+    #[cfg(target_os = "macos")]
+    return objc2_foundation::NSLocale::currentLocale().localeIdentifier().to_string();
+    #[cfg(not(target_os = "macos"))]
+    sys_locale::get_locale().unwrap_or_default()
+}
+
+/// A PDF put through the system's printing, with its panel over the window:
+/// the person's printers, pages and copies, and Save as PDF. The paper starts
+/// as `page`, or as the file's own first page. False when it could not be
+/// done.
+#[cfg(target_os = "macos")]
+pub fn print_pdf(window: &gpui::Window, bytes: &[u8], title: &str, page: Option<(f32, f32)>) -> bool {
+    use objc2::msg_send;
+    use objc2::rc::{Allocated, Retained};
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2_app_kit::{NSPrintInfo, NSPrintOperation, NSPrintPanelOptions};
+    use objc2_foundation::{NSData, NSSize, NSString};
+
+    #[link(name = "PDFKit", kind = "framework")]
+    unsafe extern "C" {}
+    /// PDFKit's `kPDFPrintPageScaleToFit`.
+    const SCALE_TO_FIT: isize = 1;
+
+    // For a script: how far a print came, with no panel put up.
+    if let Some(to) = crate::env("PRINT_TO") {
+        return std::fs::write(to, bytes).is_ok();
+    }
+    let Some(class) = AnyClass::get(c"PDFDocument") else { return false };
+    let data = NSData::with_bytes(bytes);
+    // SAFETY: `PDFDocument`'s documented initializer, handed the bytes it
+    // reads; it answers nil for what it cannot read.
+    let document: Option<Retained<AnyObject>> = unsafe {
+        let made: Allocated<AnyObject> = msg_send![class, alloc];
+        msg_send![made, initWithData: &*data]
+    };
+    let Some(document) = document else { return false };
+    let info = NSPrintInfo::sharedPrintInfo();
+    // SAFETY: a copy of the shared info, so the person's other printing
+    // keeps its own paper.
+    let info: Retained<NSPrintInfo> = unsafe { msg_send![&*info, copy] };
+    if let Some((w, h)) = page {
+        info.setPaperSize(NSSize::new(w as f64, h as f64));
+    }
+    info.setTopMargin(0.);
+    info.setBottomMargin(0.);
+    info.setLeftMargin(0.);
+    info.setRightMargin(0.);
+    info.setHorizontallyCentered(true);
+    info.setVerticallyCentered(true);
+    // SAFETY: PDFKit's documented call, with its documented arguments.
+    let operation: Option<Retained<NSPrintOperation>> = unsafe { msg_send![&*document, printOperationForPrintInfo: &*info, scalingMode: SCALE_TO_FIT, autoRotate: true] };
+    let Some(operation) = operation else { return false };
+    operation.setJobTitle(Some(&NSString::from_str(title)));
+    operation.setShowsPrintPanel(true);
+    operation.setShowsProgressPanel(true);
+    let panel = operation.printPanel();
+    panel.setOptions(NSPrintPanelOptions::ShowsCopies | NSPrintPanelOptions::ShowsPageRange | NSPrintPanelOptions::ShowsPaperSize | NSPrintPanelOptions::ShowsOrientation | NSPrintPanelOptions::ShowsScaling | NSPrintPanelOptions::ShowsPreview);
+    match ns_view(window).and_then(|v| v.window()) {
+        // SAFETY: no delegate and no selector: the sheet runs and closes by
+        // itself, and AppKit holds the operation while it does.
+        Some(native) => unsafe { operation.runOperationModalForWindow_delegate_didRunSelector_contextInfo(&native, None, None, std::ptr::null_mut()) },
+        None => {
+            operation.runOperation();
+        }
+    }
+    true
+}
+
+/// Elsewhere the PDF opens in the system's viewer, which prints it.
+#[cfg(not(target_os = "macos"))]
+pub fn print_pdf(_window: &gpui::Window, bytes: &[u8], title: &str, _page: Option<(f32, f32)>) -> bool {
+    let file = std::env::temp_dir().join(format!("{}.pdf", title.replace(['/', '\\'], "-")));
+    if file_core::paths::write_atomic(&file, bytes).is_err() {
+        return false;
+    }
+    open(&file.to_string_lossy());
+    true
 }

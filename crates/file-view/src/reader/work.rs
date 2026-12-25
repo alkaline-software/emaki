@@ -162,11 +162,46 @@ fn serve(first: (Job, Arc<AtomicBool>)) {
     }
 }
 
+/// What turns a page `size` large by quarters, back into the room it then
+/// takes.
+pub(crate) fn turn_of(turn: u8, size: (f32, f32)) -> Affine {
+    let (w, h) = (size.0 as f64, size.1 as f64);
+    Affine::new(match turn % 4 {
+        0 => [1., 0., 0., 1., 0., 0.],
+        1 => [0., 1., -1., 0., h, 0.],
+        2 => [-1., 0., 0., -1., w, h],
+        _ => [0., -1., 1., 0., 0., w],
+    })
+}
+
+/// What a page has in a box of it, on nothing: a mark alone, in the hand. The
+/// box is of the turned page, in its units, and the page a file's of its own
+/// with that mark on it (`file_core::pdf_marks::How::only`).
+pub(crate) fn picture(doc: &Doc, page: usize, turn: u8, at: [f32; 4], pixels: f32, night: bool) -> Option<Arc<RenderImage>> {
+    let read = || {
+        let own = doc.pdf.pages().get(page)?;
+        let pixels = pixels.min(3000. / (at[2] - at[0]).max(at[3] - at[1]).max(1.));
+        let (w, h) = (((at[2] - at[0]) * pixels).ceil().max(1.) as u32, ((at[3] - at[1]) * pixels).ceil().max(1.) as u32);
+        let mut ctx = vello_cpu::RenderContext::new(w as u16, h as u16);
+        let place = Affine::scale(pixels as f64) * Affine::translate((-at[0] as f64, -at[1] as f64)) * turn_of(turn, doc.sizes[page]) * own.initial_transform(true).to_kurbo();
+        hayro::render_into_until(own, &RenderCache::new(), &super::faces::settings(), &RenderSettings { night, ..Default::default() }, &mut ctx, place, None);
+        ctx.flush();
+        let mut out = vello_cpu::Pixmap::new(w as u16, h as u16);
+        ctx.render(&mut out, &mut vello_cpu::Resources::default());
+        // The window takes colors as they are, with how clear each is apart.
+        let mut plain: Vec<u8> = out.data_as_u8_slice().chunks_exact(4).flat_map(|p| if p[3] == 0 { [0; 4] } else { [0, 1, 2, 3].map(|n| if n == 3 { p[3] } else { (p[n] as u32 * 255 / p[3] as u32).min(255) as u8 }) }).collect();
+        crate::widgets::blue_first(&mut plain);
+        Some(Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_raw(w, h, plain)?)])))
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).ok().flatten()
+}
+
 /// A page whole, or a block of its squares, cut up. None where it was
 /// stopped. A page the engine panics on is drawn as bare paper, once.
 fn draw<'a>(doc: &'a Doc, cache: &RenderCache<'a>, look: Look, block: Option<(u16, u16, u16)>, stop: &Arc<AtomicBool>) -> Option<Done> {
     let began = Instant::now();
-    let size = *doc.sizes.get(look.page as usize)?;
+    let ix = doc.place_of(look.page)?;
+    let size = doc.sizes[ix];
     let scale = look.pixels();
     let (w, h) = turned(size, look.turn);
     let (all_w, all_h) = (((w * scale).ceil() as u32).max(1), ((h * scale).ceil() as u32).max(1));
@@ -179,16 +214,9 @@ fn draw<'a>(doc: &'a Doc, cache: &RenderCache<'a>, look: Look, block: Option<(u1
     };
     let paper = if look.night { hayro::NIGHT_PAPER } else { [255; 4] };
     let drawn = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let page = doc.pdf.pages().get(look.page as usize)?;
+        let page = doc.pdf.pages().get(ix)?;
         let mut ctx = vello_cpu::RenderContext::new(pw as u16, ph as u16);
-        let (uw, uh) = (size.0 as f64, size.1 as f64);
-        let turn = Affine::new(match look.turn % 4 {
-            0 => [1., 0., 0., 1., 0., 0.],
-            1 => [0., 1., -1., 0., uh, 0.],
-            2 => [-1., 0., 0., -1., uw, uh],
-            _ => [0., -1., 1., 0., 0., uw],
-        });
-        let place = Affine::translate((-(x as f64), -(y as f64))) * Affine::scale(scale as f64) * turn * page.initial_transform(true).to_kurbo();
+        let place = Affine::translate((-(x as f64), -(y as f64))) * Affine::scale(scale as f64) * turn_of(look.turn, size) * page.initial_transform(true).to_kurbo();
         hayro::render_into_until(page, cache, &super::faces::settings(), &RenderSettings { night: look.night, ..Default::default() }, &mut ctx, place, Some(stop.clone()));
         ctx.flush();
         let mut out = vello_cpu::Pixmap::new(pw as u16, ph as u16);
@@ -377,6 +405,32 @@ mod tests {
         assert_eq!(words.caret(21., 46.), Some(0));
     }
 
+    /// A face in the file that says nothing of its words, as many Chinese and
+    /// Japanese files have them, has them by its collection: CID 34 of Japan's
+    /// is an A (`vendor/hayro-interpret/UPSTREAM.md`). One of its maker's own
+    /// order has letters all the same, which can be chosen and marked.
+    #[test]
+    fn a_face_that_says_no_words_has_them() {
+        let face = include_bytes!("../../../../vendor/hayro-interpret/assets/FoxitSans.pfb").iter().map(|b| format!("{b:02x}")).collect::<String>();
+        let ink = "BT /F 12 Tf 20 150 Td <002200230024> Tj ET";
+        let page = |order: &str| {
+            let doc = file_of(&[
+                "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+                "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 200 200]>>".into(),
+                "<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>>>".into(),
+                format!("<</Length {}>>stream\n{ink}\nendstream", ink.len()),
+                "<</Type/Font/Subtype/Type0/BaseFont/X/Encoding/Identity-H/DescendantFonts[6 0 R]>>".into(),
+                format!("<</Type/Font/Subtype/CIDFontType0/BaseFont/X/CIDSystemInfo<</Registry(Adobe)/Ordering({order})/Supplement 0>>/FontDescriptor 7 0 R/DW 600>>"),
+                "<</Type/FontDescriptor/FontName/X/Flags 4/FontFile 8 0 R>>".into(),
+                format!("<</Filter/ASCIIHexDecode/Length {}>>stream\n{face}>\nendstream", face.len() + 1),
+            ]);
+            let words = words::read(&doc, 0, &InterpreterCache::new());
+            words.text(0..words.len())
+        };
+        assert_eq!(page("Japan1"), "ABC");
+        assert_eq!(page("Identity"), "\u{fffd}\u{fffd}\u{fffd}");
+    }
+
     #[test]
     fn links_and_headings_lead_where_the_file_says() {
         let doc = made();
@@ -389,6 +443,26 @@ mod tests {
         assert_eq!(heads[1].to, Some((1, Some(0.))));
     }
 
+    /// How many letters each page of the files named in `FILE_VIEW_PDFS` (by
+    /// `:`) has here, to set beside what another reader finds in them.
+    #[test]
+    #[ignore]
+    fn letters_of() {
+        for path in std::env::var("FILE_VIEW_PDFS").unwrap_or_default().split(':') {
+            let password = std::env::var("FILE_VIEW_PDF_PASSWORD").unwrap_or_default();
+            let opened = super::super::file::open(std::path::Path::new(path), "").or_else(|_| super::super::file::open(std::path::Path::new(path), &password));
+            let Ok(doc) = opened else {
+                println!("{path}: does not open");
+                continue;
+            };
+            let (cache, count) = (InterpreterCache::new(), |w: &words::Words| w.text(0..w.len()).chars().filter(|c| !c.is_whitespace()).count());
+            if std::env::var_os("FILE_VIEW_PDF_WORDS").is_some() {
+                (0..doc.len().min(6)).for_each(|page| println!("--- {}\n{}", page + 1, { let w = words::read(&doc, page, &cache); w.text(0..w.len()) }));
+            }
+            println!("{path}: {}", (0..doc.len().min(6)).map(|page| count(&words::read(&doc, page, &cache)).to_string()).collect::<Vec<_>>().join(" "));
+        }
+    }
+
     /// How long the parts of reading a file take, for a file named in
     /// `FILE_VIEW_PDF`: `cargo test -p file-view how_long -- --ignored --nocapture`.
     #[test]
@@ -398,6 +472,24 @@ mod tests {
         let began = Instant::now();
         let doc = super::super::file::open(std::path::Path::new(&path), &std::env::var("FILE_VIEW_PDF_PASSWORD").unwrap_or_default()).unwrap_or_else(|_| panic!("it opens"));
         println!("open {:?}, {} pages", began.elapsed(), doc.len());
+        {
+            use file_core::pdf_marks::{Base, Edits, How, Kind, Mark, NoFaces};
+            let at = Instant::now();
+            let base = Base::read(doc.pdf.clone(), &doc.key).unwrap_or_else(|why| panic!("{why:?}"));
+            println!("what writing needs {:?}", at.elapsed());
+            let mut edits = Edits::none(base.len());
+            let mark = Mark { quads: vec![[[50., 70.], [90., 70.], [50., 50.], [90., 50.]]], rect: [50., 50., 90., 70.], ..Mark::new(1, Kind::Highlight) };
+            Arc::make_mut(&mut edits.leaves)[0].marks = Some(Arc::new(vec![mark]));
+            let kept: Vec<_> = doc.leaves.iter().map(|(leaf, _)| (*leaf, *leaf != 0)).collect();
+            let at = Instant::now();
+            let new = doc.changed(&doc, &kept, |after| base.tail(&edits, &NoFaces, &How { after, ..Default::default() }).ok()).expect("it is shown");
+            println!("a mark written and read back {:?}", at.elapsed());
+            assert!(new.leaves[0].1 != doc.leaves[0].1 && new.leaves[1..] == doc.leaves[1..]);
+            Arc::make_mut(&mut edits.leaves).reverse();
+            let at = Instant::now();
+            let tail = base.tail(&edits, &NoFaces, &How::default()).map_or(0, |t| t.len());
+            println!("its pages the other way round {:?}, {tail} bytes", at.elapsed());
+        }
         let (cache, stop) = (RenderCache::new(), Arc::new(AtomicBool::new(false)));
         let look = |page: usize, scale: u32, night: bool| Look { doc: doc.id, page: page as u32, turn: 0, night, scale };
         for page in [0, 0, doc.len() / 2, doc.len() - 1] {

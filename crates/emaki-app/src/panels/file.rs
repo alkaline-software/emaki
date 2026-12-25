@@ -398,6 +398,7 @@ impl Workbench {
     pub(crate) fn file_asked(&mut self, _: Entity<Viewer>, ev: &ViewerEvent, cx: &mut Context<Self>) {
         match ev {
             ViewerEvent::Bad(words) => self.notice = Some(Notice::error(words.clone())),
+            ViewerEvent::Made { words, .. } => self.notice = Some(Notice::said(words.clone())),
             ViewerEvent::Navigation => self.file_nav_toggle(cx),
             ViewerEvent::Size { written, closer } => {
                 let (written, closer) = (*written, *closer);

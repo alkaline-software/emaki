@@ -8,7 +8,7 @@ use deckcraft_model::style::{ColorRef, Fill};
 use deckcraft_model::text::{Align, Anchor, Bullet, TextBody};
 use gridcraft_chart::{ChartKind, HAlign, LegendPos, Prim, VAlign};
 use kurbo::{Affine, BezPath, Point, Rect, Shape as _};
-use vello_cpu::RenderContext;
+use crate::canvas::RenderContext;
 
 use crate::color;
 

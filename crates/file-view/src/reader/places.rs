@@ -19,6 +19,8 @@ pub enum Beside {
     None,
     Pages,
     Contents,
+    /// A PDF's marks.
+    Marks,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -44,12 +46,17 @@ pub(crate) struct Kept {
     pub(crate) side: f32,
     /// What stands beside the slides of a deck, none until it is changed.
     pub(crate) deck: Option<Beside>,
+    /// What the next mark on a PDF is made with.
+    pub(crate) kit: super::hand::Kit,
     files: HashMap<PathBuf, Place>,
+    /// Where the other kinds were left, each in its own words (`crate::left`),
+    /// and when, as `Place::at` counts.
+    left: HashMap<PathBuf, (u64, serde_json::Value)>,
 }
 
 impl Default for Kept {
     fn default() -> Self {
-        Kept { night: true, night_by_day: false, side: 200., deck: None, files: HashMap::new() }
+        Kept { night: true, night_by_day: false, side: 200., deck: None, kit: Default::default(), files: HashMap::new(), left: HashMap::new() }
     }
 }
 
@@ -71,7 +78,58 @@ pub(crate) fn write() {
     }
 }
 
+/// Where a file was left, by a pane that is no PDF's.
+pub(crate) fn left(path: &Path) -> Option<serde_json::Value> {
+    kept().left.get(path).map(|(_, at)| at.clone())
+}
+
+/// Whether the places are to be written down in a moment.
+static DUE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Where a file stands now: kept at once, and written down once it has rested.
+pub(crate) fn leave(path: &Path, at: serde_json::Value, cx: &mut gpui::App) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if !kept().leave(path, at) || DUE.swap(true, Relaxed) {
+        return;
+    }
+    cx.background_executor()
+        .spawn({
+            let rest = cx.background_executor().timer(std::time::Duration::from_millis(800));
+            async move {
+                rest.await;
+                if DUE.swap(false, Relaxed) {
+                    write();
+                }
+            }
+        })
+        .detach();
+}
+
+/// Written here and now where it is due, as the app may be about to end.
+pub(crate) fn settle() {
+    if DUE.swap(false, std::sync::atomic::Ordering::Relaxed) {
+        write();
+    }
+}
+
 impl Kept {
+    /// Whether it is another place than the one kept. A file never saved has
+    /// none.
+    fn leave(&mut self, path: &Path, at: serde_json::Value) -> bool {
+        if self.left.get(path).is_some_and(|(_, was)| *was == at) || path.starts_with(file_core::paths::state_dir().join("untitled")) {
+            return false;
+        }
+        let turn = self.left.values().map(|(n, _)| *n).max().unwrap_or(0);
+        let own = self.left.get(path).map(|(n, _)| *n).filter(|n| *n == turn);
+        self.left.insert(path.to_path_buf(), (own.unwrap_or(turn + 1), at));
+        if self.left.len() > MOST {
+            if let Some(old) = self.left.iter().min_by_key(|(_, (n, _))| *n).map(|(path, _)| path.clone()) {
+                self.left.remove(&old);
+            }
+        }
+        true
+    }
+
     pub(crate) fn of(&self, path: &Path) -> Option<&Place> {
         self.files.get(path)
     }
@@ -105,6 +163,19 @@ impl Kept {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_left_is_found_again_and_the_oldest_goes() {
+        let mut kept = Kept::default();
+        let at = |n: usize| serde_json::json!({"line": n});
+        assert!(kept.leave(Path::new("/a.md"), at(3)) && !kept.leave(Path::new("/a.md"), at(3)));
+        let back: Kept = serde_json::from_value(serde_json::to_value(&kept).unwrap()).unwrap();
+        assert_eq!(back.left[Path::new("/a.md")].1, at(3));
+        for n in 0..MOST {
+            kept.leave(&PathBuf::from(format!("/{n}.md")), at(n));
+        }
+        assert!(!kept.left.contains_key(Path::new("/a.md")) && kept.left.len() == MOST);
+    }
 
     #[test]
     fn a_place_is_kept_by_its_file_and_the_oldest_goes() {

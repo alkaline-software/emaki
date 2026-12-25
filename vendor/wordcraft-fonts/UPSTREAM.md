@@ -13,6 +13,7 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 5. **A glyph that is a picture** (`FontDb::glyph_picture`), an emoji's, and where it stands on the line. The renderer fills outlines alone, so file-view puts these on the page itself (`word/emoji.rs`).
 6. **A face added is found** (`add_shared` moves `generation`): a family looked for before it came was set in its stand-in for the life of the app.
 7. `Cargo.toml` writes out what upstream's takes from its workspace.
+8. **Stand-ins** (`word.rs`: `STAND_INS`, `stand_in`, `EAST_ASIAN`, `east_asian_line`; `fontdb.rs`: `add_named`): an open face drawn to the widths of one of Office's comes before every other substitute, an East Asian face is set in another of its kind, and a file a document carries is known by the name its text uses.
 
 ## Taking a newer one
 

@@ -13,6 +13,8 @@ use super::letters::Turned;
 use super::*;
 use crate::widgets::mix;
 
+pub(crate) mod on_paper;
+
 /// A cell as it is drawn.
 struct Look {
     text: String,
@@ -164,7 +166,12 @@ impl SheetPane {
     }
 
     fn look(&self, r: u32, c: u32, theme: &gpui_component::Theme) -> Look {
-        match &self.data {
+        Self::look_of(&self.data, r, c, theme)
+    }
+
+    /// How a cell looks, on the screen and on paper (`on_paper.rs`).
+    fn look_of(data: &Data, r: u32, c: u32, theme: &gpui_component::Theme) -> Look {
+        match data {
             Data::Text(d) => {
                 let row = d.row(r);
                 let mut text = d.table.cell(row, c as usize).into_owned();
@@ -303,6 +310,8 @@ impl SheetPane {
             (None, Hit::Row(r)) => if self.held_whole(false, r) && self.can_move(false) { Cursor::Grab } else { Cursor::Row },
             (None, Hit::Filter(..) | Hit::Tick(..) | Hit::List) => Cursor::Press,
             (None, Hit::Cell(r, c)) if (self.link_over && !brush && !keys.modified()) || (crate::scroll::command(&keys) && self.link_at((r, c)).is_some()) => Cursor::Press,
+            (Some(Grab::Carry { .. }), _) => if self.copying { Cursor::Copy } else { Cursor::Grabbing },
+            (None, Hit::Edge(..)) => Cursor::Grab,
             (None, Hit::Cell(..) | Hit::Corner) => cell,
             (None, Hit::None) => Cursor::Arrow,
         }
@@ -330,6 +339,13 @@ impl SheetPane {
                 window.set_cursor_style(style, &hitbox);
                 window.with_content_mask(Some(ContentMask { bounds }), |window| {
                     me.update(cx, |s, cx| s.paint(bounds, &geo, band, &theme, window, cx));
+                });
+                // What is dragged is followed wherever the pointer goes: over the foot, the tools and off the window.
+                let own = me.downgrade();
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble && !hitbox.is_hovered(window) {
+                        let _ = own.update(cx, |s, cx| if s.grab.is_some() { s.drag(e, window, cx) });
+                    }
                 });
             },
         )
@@ -528,10 +544,11 @@ impl SheetPane {
         }
         for (r, c) in self.found_in(&rows, &cols) {
             let p = Bounds::from_corners(point(x(c), y(r)), point(x(c + 1) - px(1.), y(r + 1) - px(1.)));
-            window.paint_quad(fill(p, gpui::yellow().opacity(if dark { 0.18 } else { 0.28 })));
+            let ground = gpui::rgba(if self.sel.active == (r, c) { crate::sight::HERE } else { crate::sight::FOUND });
+            window.paint_quad(fill(p, Hsla::from(ground).opacity(if dark { 0.7 } else { 1. })));
         }
-        let writing = self.edit.as_ref().filter(|e| e.place == Place::Cell).map(|e| e.at);
-        let mirrored = self.edit.as_ref().filter(|e| e.place == Place::Bar).map(|e| (e.at, self.written(cx)));
+        let writing = self.edit.as_ref().filter(|e| e.place == Place::Cell && !self.away()).map(|e| e.at);
+        let mirrored = self.edit.as_ref().filter(|e| e.place == Place::Bar && !self.away()).map(|e| (e.at, self.written(cx)));
         for (r, c, place, look) in &looks {
             if writing == Some((*r, *c)) {
                 continue;
@@ -613,7 +630,7 @@ impl SheetPane {
                     continue;
                 }
                 let on = self.filtered(c, r);
-                let here = matches!(self.hit, Hit::Cell(hr, hc) | Hit::Filter(hr, hc) if (hr, hc) == (r, c)) || matches!(self.hit, Hit::Col(hc) if hc == c) || self.pop.as_ref().is_some_and(|p| p.col == c);
+                let here = matches!(self.hit, Hit::Cell(hr, hc) | Hit::Edge(hr, hc) | Hit::Filter(hr, hc) if (hr, hc) == (r, c)) || matches!(self.hit, Hit::Col(hc) if hc == c) || self.pop.as_ref().is_some_and(|p| p.col == c);
                 if !on && !here && book.is_none() {
                     continue;
                 }
@@ -644,6 +661,12 @@ impl SheetPane {
                 dashed(p, ink, window);
             }
         }
+        if let Some(Grab::Carry { to: Some(to), .. }) = self.grab {
+            if let Some(p) = boxed(to) {
+                window.paint_quad(fill(p, wash));
+                window.paint_quad(outline(p, theme.primary, gpui::BorderStyle::Solid).border_widths(px(2.)));
+            }
+        }
         // What is being filled, and what was copied.
         if let Some(Grab::Fill(Some(to))) = self.grab {
             if let Some(p) = boxed(to) {
@@ -657,6 +680,26 @@ impl SheetPane {
                 }
             }
         }
+        // The cells the formula being written names, each in its own color.
+        if self.edit.is_some() && book.is_some() {
+            let words = self.written(cx);
+            let here = book.map(|b| b.sheet().name.to_lowercase());
+            // One with no sheet named is on the formula's own.
+            let away = self.away();
+            let inks = [theme.blue, theme.red, theme.magenta, theme.green, theme.cyan];
+            let pointed = self.edit.as_ref().and_then(|e| e.pointed.as_ref()).map(|p| p.0.end);
+            for (i, (span, _, g)) in super::names::named(&words).into_iter().enumerate().filter(|(_, n)| n.1.as_ref().map_or(!away, |s| Some(s.to_lowercase()) == here)) {
+                let Some(p) = boxed(g) else { continue };
+                let ink = inks[i % inks.len()];
+                window.paint_quad(fill(p, ink.opacity(0.07)));
+                if pointed == Some(span.end) {
+                    dashed(p, ink, window);
+                } else {
+                    let p = Bounds::from_corners(point(p.left() - px(1.), p.top() - px(1.)), p.bottom_right());
+                    window.paint_quad(outline(p, ink, gpui::BorderStyle::Solid).border_widths(px(1.5)));
+                }
+            }
+        }
         // The frame around the last block, and the cell that is written in.
         if self.edit.is_none() && chosen {
             for (i, g) in self.sel.ranges.iter().enumerate() {
@@ -664,6 +707,10 @@ impl SheetPane {
                     let last = i + 1 == self.sel.ranges.len();
                     let p = Bounds::from_corners(point(p.left() - px(1.), p.top() - px(1.)), p.bottom_right());
                     let w = if last { px(2.) } else { px(1.) };
+                    // On a dark ground the frame is told by the pale line within it.
+                    if !dark && looks.iter().any(|(r, c, _, look)| g.has(*r, *c) && look.fill.is_some_and(|f| light(f) < 0.55)) {
+                        window.paint_quad(outline(p.dilate(-w), theme.background, gpui::BorderStyle::Solid));
+                    }
                     window.paint_quad(outline(p, theme.primary, gpui::BorderStyle::Solid).border_widths(w).corner_radii(px(2.)));
                 }
             }
@@ -972,7 +1019,7 @@ impl SheetPane {
         if geo.head_h == 0. {
             return;
         }
-        let (ground, line, lit) = (theme.sidebar, theme.border, theme.primary.opacity(0.16));
+        let (ground, line, lit, gone) = (theme.sidebar, theme.border, theme.primary.opacity(0.16), theme.muted_foreground.opacity(0.7));
         let top = Bounds::new(b.origin, size(b.size.width, px(geo.head_h)));
         let side = Bounds::new(point(b.left(), b.top() + px(geo.head_h)), size(px(geo.num_w), b.size.height - px(geo.head_h)));
         window.paint_quad(fill(top, ground));
@@ -1005,6 +1052,12 @@ impl SheetPane {
                     let words = typed.and_then(|d| d.holds(c)).map(str::to_string).unwrap_or_else(|| gridcraft_core::col_to_letters(c));
                     label(words, p, here, window, cx);
                     window.paint_quad(fill(Bounds::new(point(r - px(1.), b.top()), size(px(1.), px(geo.head_h))), line));
+                    // Where columns are hidden two lines stand close.
+                    let (before, after) = (c > 0 && geo.x(c) <= 0., c + 1 < n.1 && geo.x(c + 2) <= geo.x(c + 1));
+                    for x in [before.then_some(l), after.then_some(r - px(4.))].into_iter().flatten() {
+                        window.paint_quad(fill(Bounds::new(point(x, b.top()), size(px(1.), px(geo.head_h))), gone));
+                        window.paint_quad(fill(Bounds::new(point(x + px(3.), b.top()), size(px(1.), px(geo.head_h))), gone));
+                    }
                 }
             });
         }
@@ -1025,6 +1078,12 @@ impl SheetPane {
                     };
                     label(words, p, here, window, cx);
                     window.paint_quad(fill(Bounds::new(point(b.left(), e - px(1.)), size(px(geo.num_w), px(1.))), line));
+                    // The numbers say where a filter leaves rows out, and these the ones hidden by hand.
+                    let (before, after) = (r > 0 && geo.y(r) <= 0. && !self.kept_out(r - 1), r + 1 < n.0 && geo.y(r + 2) <= geo.y(r + 1) && !self.kept_out(r + 1));
+                    for y in [before.then_some(t), after.then_some(e - px(4.))].into_iter().flatten() {
+                        window.paint_quad(fill(Bounds::new(point(b.left(), y), size(px(geo.num_w), px(1.))), gone));
+                        window.paint_quad(fill(Bounds::new(point(b.left(), y + px(3.)), size(px(geo.num_w), px(1.))), gone));
+                    }
                 }
             });
         }

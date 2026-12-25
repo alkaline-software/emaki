@@ -42,11 +42,14 @@ mod find;
 mod fit;
 #[cfg(test)]
 mod keeps;
+mod left;
 mod letters;
 mod menus;
 mod more;
+mod names;
 mod objects;
 mod paint;
+pub(crate) use paint::on_paper;
 mod proof;
 mod pull;
 mod side;
@@ -141,11 +144,15 @@ enum Place {
 #[derive(Clone, PartialEq)]
 struct Edit {
     at: (u32, u32),
+    /// The sheet it is on: another may show while cells are pointed at for a formula.
+    on: usize,
     place: Place,
     /// Opened by typing over it: an arrow is then done with it.
     over: bool,
-    /// The cells last pointed at for a formula, as they stand in its text.
-    pointed: Option<std::ops::Range<usize>>,
+    /// The cells last pointed at for a formula: where they stand in its text, the first of them and the one the block goes to.
+    pointed: Option<(std::ops::Range<usize>, (u32, u32), (u32, u32))>,
+    /// Nothing but what an input method has not decided on is in it: taken back, the cell is as it was.
+    composing: bool,
 }
 
 /// Where things stand: each row's and column's place in points of the grid.
@@ -197,7 +204,38 @@ fn across(from: &LineIndex, to: &LineIndex, x: f64) -> f64 {
     to.start(c) + part * (to.start(c + 1) - to.start(c))
 }
 
+/// The cell of some blocks `by` one on from another, along the rows or down the columns, among those that show.
+fn next_of(blocks: &[Rg], from: (u32, u32), by: i64, across: bool, shows: impl Fn(u32, u32) -> bool) -> Option<(u32, u32)> {
+    let mut ix = blocks.iter().position(|g| g.has(from.0, from.1))?;
+    let (mut r, mut c) = (from.0 as i64, from.1 as i64);
+    // Rows that do not show may be many, and no end of them is waited for.
+    for _ in 0..1_000_000 {
+        let g = blocks[ix];
+        let (r0, r1, c0, c1) = (g.r0 as i64, g.r1 as i64, g.c0 as i64, g.c1 as i64);
+        if across { c += by } else { r += by }
+        if across && !(c0..=c1).contains(&c) {
+            (r, c) = (r + by, if by > 0 { c0 } else { c1 });
+        } else if !across && !(r0..=r1).contains(&r) {
+            (r, c) = (if by > 0 { r0 } else { r1 }, c + by);
+        }
+        if !(r0..=r1).contains(&r) || !(c0..=c1).contains(&c) {
+            ix = (ix as i64 + by).rem_euclid(blocks.len() as i64) as usize;
+            let g = blocks[ix];
+            (r, c) = if by > 0 { (g.r0 as i64, g.c0 as i64) } else { (g.r1 as i64, g.c1 as i64) };
+        }
+        if shows(r as u32, c as u32) {
+            return Some((r as u32, c as u32));
+        }
+    }
+    None
+}
+
 const HEAD_H: f32 = 24.;
+
+/// Whether a point of the grid is in a cell with a button.
+fn button_at(pane: &SheetPane, geo: &Geo, x: f64, y: f64) -> bool {
+    x < geo.x(geo.n.1) && y < geo.y(geo.n.0) && pane.drops(geo.row_at(y), geo.col_at(x))
+}
 
 /// What is under a point.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
@@ -212,6 +250,8 @@ enum Hit {
     RowEdge(u32),
     Corner,
     Fill,
+    /// The frame round the block chosen, by which it is carried elsewhere, over this cell.
+    Edge(u32, u32),
     /// The button that drops a column's filter.
     Filter(u32, u32),
     /// The box in a cell that is ticked.
@@ -234,6 +274,8 @@ enum Grab {
     /// The chosen columns or rows, to stand before this one.
     Move { col: bool, from: f32, to: Option<u32> },
     Fill(Option<Rg>),
+    /// The block chosen, from the cell it was taken by, to where it would stand.
+    Carry { by: (u32, u32), to: Option<Rg> },
     /// Cells being pointed at for a formula, from this one.
     Point(u32, u32),
     /// A chart, a picture or a shape, from where the pointer took it, with
@@ -271,6 +313,13 @@ pub struct SheetPane {
     tab_from: Option<u32>,
     /// Each sheet's own place and selection.
     places: HashMap<usize, (Sel, (f64, f64))>,
+    /// What was chosen before a change that is being made, and before each a text's table had, by the table's `rev` after it: an undo comes back to it.
+    before: Option<Sel>,
+    steps: HashMap<u64, Sel>,
+    rev: u64,
+    /// How many rows a filter lets through of how many, for the cells as they were counted.
+    let_through: Cell<Option<LetThrough>>,
+    left: crate::left::Left,
     at: Rc<Cell<(f64, f64)>>,
     /// Where the whole drawing is in the window.
     frame: Rc<Cell<Bounds<Pixels>>>,
@@ -298,6 +347,10 @@ pub struct SheetPane {
     /// something changes.
     copied: Option<(Rg, usize)>,
     copied_text: String,
+    /// A cut of rows with others between them that a filter keeps out: the sheet and the runs, which are moved one by one.
+    cut_runs: Option<(usize, Vec<Rg>)>,
+    /// Whether ⌥ is held as something is carried, which leaves the first where it is.
+    copying: bool,
     pull: Cell<pull::Pull>,
     menus: Menus,
     menu_at: Point<Pixels>,
@@ -348,6 +401,8 @@ pub struct SheetPane {
 /// The workbook a draft was made of, the words then being written, and the draft.
 type Drafted = (Arc<gridcraft_model::Workbook>, Option<((u32, u32), String)>, Arc<crate::pane::Office>);
 
+type LetThrough = ((u64, u64, usize), Option<(usize, usize)>);
+
 type GeoKey = ((u64, u64, usize), u32, Option<(bool, u32, u32)>);
 
 impl EventEmitter<SheetEvent> for SheetPane {}
@@ -365,6 +420,9 @@ fn told(data: &Data, warnings: &[String]) -> (bool, Option<String>) {
     }
     let lost = warnings.iter().any(|w| w.starts_with(gridcraft_xlsx::LOST));
     let unseen = warnings.iter().any(|w| w.contains("not shown"));
+    if warnings.iter().any(|w| w == gridcraft_xlsx::FIXED_FORMULAS) {
+        return (!lost, Some(t("The formulas of this file are shown as what they came to, and do not follow a change.").into()));
+    }
     let words = if lost {
         Some(t("This workbook has parts that cannot be written back, so it is saved under another name."))
     } else {
@@ -433,6 +491,8 @@ impl SheetPane {
                 }
                 _ => {}
             }),
+            // An input method's letters are in the field before they are typed, and said by no change.
+            cx.observe_in(&field, window, |this, _, window, cx| this.composed(window, cx)),
             cx.subscribe_in(&ask_field, window, |this, _, ev: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = ev {
                     this.ask_done(window, cx);
@@ -446,10 +506,10 @@ impl SheetPane {
                 }
                 _ => {}
             }),
-            cx.subscribe_in(&pop_find, window, |_, _, ev: &InputEvent, _, cx| {
-                if let InputEvent::Change = ev {
-                    cx.notify();
-                }
+            cx.subscribe_in(&pop_find, window, |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => cx.notify(),
+                InputEvent::PressEnter { .. } => this.pop_found(window, cx),
+                _ => {}
             }),
             cx.subscribe_in(&pop_rule, window, |this, _, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change if this.pop.is_some() => this.pop_apply(cx),
@@ -485,6 +545,11 @@ impl SheetPane {
             sel: Sel::at(0, 0),
             tab_from: None,
             places: HashMap::new(),
+            before: None,
+            steps: HashMap::new(),
+            rev: 0,
+            let_through: Cell::new(None),
+            left: crate::left::Left::of(path),
             at: Default::default(),
             frame: Default::default(),
             zoom: 1.,
@@ -502,6 +567,8 @@ impl SheetPane {
             hit: Hit::None,
             copied: None,
             copied_text: String::new(),
+            cut_runs: None,
+            copying: false,
             pull: Default::default(),
             menus: Menus::default(),
             menu_at: Point::default(),
@@ -568,6 +635,8 @@ impl SheetPane {
         let (data, warnings) = Data::new(read);
         (self.whole, _) = told(&data, &warnings);
         self.data = data;
+        self.steps.clear();
+        self.rev = self.data.text().map_or(0, |d| d.table.rev());
         if let (Some(d), Some(widths)) = (self.data.text_mut(), widths) {
             d.cols.extend(widths);
         }
@@ -666,8 +735,9 @@ impl SheetPane {
 
     /// The words of the open cell where they are not what it holds.
     fn typed(&self, cx: &App) -> Option<((u32, u32), String)> {
-        let at = self.edit.as_ref()?.at;
-        Some(self.written(cx)).filter(|w| *w != self.data.holds(at.0, at.1)).map(|w| (at, w))
+        let e = self.edit.as_ref()?;
+        let at = e.at;
+        Some(self.written(cx)).filter(|w| *w != self.data.holds_on(e.on, at.0, at.1)).map(|w| (at, w))
     }
 
     /// What is being written goes in, for a save or a turn to the text.
@@ -742,6 +812,12 @@ impl SheetPane {
             (self.was_dirty, self.said) = (self.data.dirty(), key);
             cx.emit(SheetEvent::Dirty);
         }
+        if let Some(rev) = self.data.text().map(|d| d.table.rev()).filter(|r| *r != self.rev) {
+            self.rev = rev;
+            let was = self.before.take().unwrap_or_else(|| self.sel.clone());
+            self.steps.entry(rev).or_insert(was);
+        }
+        self.before = None;
         self.find_again(cx);
         if let Some(o) = self.object {
             if !self.objects().contains(&o) {
@@ -782,13 +858,31 @@ impl SheetPane {
         }
         let ext = self.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
         let ext = if matches!(ext.as_str(), "xlsm" | "xltm") { "xlsm" } else { "xlsx" };
-        let (what, words) = (wb.clone(), typed.clone());
+        let (mut what, words) = (wb.clone(), typed.clone());
+        if let Some(e) = self.edit.as_ref().filter(|e| e.on != what.active_sheet) {
+            Arc::make_mut(&mut what).active_sheet = e.on;
+        }
         let kept = crate::pane::Office::new(ext, self.whole, move || {
             let what = words.as_ref().map_or_else(|| what.clone(), |(at, words)| data::with_words(&what, *at, words));
             gridcraft_engine::io::save_bytes(&what, &format!("a.{ext}")).map_err(|e| e.to_string())
         });
         *self.kept.borrow_mut() = Some((wb.clone(), typed, kept.clone()));
         Some(kept)
+    }
+
+    /// The table or the workbook as it stands, what is being written in it
+    /// too, for its export.
+    pub(crate) fn for_export(&self, cx: &App) -> Option<crate::export::Source> {
+        use crate::export::Source;
+        let typed = self.typed(cx);
+        Some(match &self.data {
+            Data::Text(d) => Source::Table { shown: Box::new(on_paper::Shown::of(d, typed)), path: self.path.clone() },
+            Data::Book(b) => {
+                let g = self.sel.ranges.last().copied()?;
+                let chosen = gridcraft_core::RangeRef::new(gridcraft_core::CellRef::new(g.r0, g.c0), gridcraft_core::CellRef::new(g.r1, g.c1));
+                Source::Book { wb: b.wb().clone(), typed, chosen, path: self.path.clone(), whole: self.draft(cx)? }
+            }
+        })
     }
 
     /// What is here was read from a draft: it is still to be saved, over the
@@ -934,7 +1028,13 @@ impl SheetPane {
             (ext, Data::Text(d)) if matches!(ext, "csv" | "tsv" | "tab" | "txt") => {
                 let same = to == self.path || ext == "txt";
                 if same {
-                    d.coding.encode(&d.table.text())
+                    let (bytes, coding) = d.coding.write(&d.table.text());
+                    if coding.name() != d.coding.name() {
+                        said = Some(tf("This file is written in UTF-8 now: {was} does not have all of its letters.", &[("was", &d.coding.name())]));
+                        // Its words are what they were, and only the foot has it to say.
+                        d.coding = coding;
+                    }
+                    bytes
                 } else {
                     other(if ext == "csv" { As::Csv } else { As::Tsv }, &self.data)
                 }
@@ -1087,11 +1187,13 @@ impl SheetPane {
             return Hit::List;
         }
         if let Some(h) = self.handle_box(&geo) {
-            let h = Bounds::new(h.origin + b.origin, h.size).dilate(px(3.));
-            if h.contains(&p) {
+            // It is taken from a little around it, but for the button of a filter beside it.
+            let h = Bounds::new(h.origin + b.origin, h.size);
+            if h.contains(&p) || !button_at(self, &geo, gx, gy) && h.dilate(px(3.)).contains(&p) {
                 return Hit::Fill;
             }
         }
+        let edge = !button_at(self, &geo, gx, gy) && self.on_frame(&geo, p - b.origin);
         if gx >= geo.x(geo.n.1) || gy >= geo.y(geo.n.0) {
             return Hit::None;
         }
@@ -1102,7 +1204,24 @@ impl SheetPane {
         if self.drops(r, c) && geo.x(c + 1) - gx < 20. * self.zoom.min(1.) as f64 {
             return Hit::Filter(r, c);
         }
-        Hit::Cell(r, c)
+        if edge { Hit::Edge(r, c) } else { Hit::Cell(r, c) }
+    }
+
+    /// Whether a point is on the frame round the block chosen, where that can be carried.
+    fn on_frame(&self, geo: &Geo, p: Point<Pixels>) -> bool {
+        // A little to each side, and less of a small cell, which is mostly pressed to be chosen.
+        const NEAR: Pixels = px(3.);
+        if self.sel.ranges.len() != 1 || self.edit.is_some() || self.object.is_some() || self.data.book().is_some_and(|b| b.session.format_painter.is_some()) {
+            return false;
+        }
+        let Some(g) = self.sel.last().within(geo.n).filter(|_| !self.sel.last().rows() && !self.sel.last().cols()) else { return false };
+        let (a, z) = (self.cell_box(geo, g.r0, g.c0), self.cell_box(geo, g.r1, g.c1));
+        let all = Bounds::from_corners(a.origin, z.bottom_right());
+        // What has gone under the rows and columns that stay is not there to be taken.
+        let held = geo.held_px();
+        let under = (p.y < px(geo.head_h + held.1 as f32) && g.r0 >= geo.held.0) || (p.x < px(geo.num_w + held.0 as f32) && g.c0 >= geo.held.1);
+        let near = NEAR.min(all.size.height / 6.);
+        !under && all.dilate(near).contains(&p) && !all.dilate(-near).contains(&p)
     }
 
     /// Whether a column or a row is chosen whole.
@@ -1151,10 +1270,15 @@ impl SheetPane {
     // -- choosing
 
     pub(crate) fn select(&mut self, r: u32, c: u32, cx: &mut Context<Self>) {
+        self.choose(r, c, cx);
+        self.reveal(self.sel.active);
+    }
+
+    /// A cell chosen, and the view left where it is.
+    fn choose(&mut self, r: u32, c: u32, cx: &mut Context<Self>) {
         self.sel = Sel::at(r, c);
         self.keep_inside();
         self.extend(self.sel.active.0, self.sel.active.1, cx);
-        self.reveal(self.sel.active);
         self.side_again();
         cx.notify();
     }
@@ -1213,6 +1337,35 @@ impl SheetPane {
         cx.notify();
     }
 
+    /// ⌘A: the filled cells the chosen one stands among, and from those the whole sheet, as Excel has it. A text is one table, and all of it is taken at once.
+    fn select_more(&mut self, cx: &mut Context<Self>) {
+        let around = self.data.book().and_then(|b| {
+            let r = gridcraft_engine::selection::current_region(b.sheet(), gridcraft_core::CellRef::new(self.sel.active.0, self.sel.active.1));
+            (!r.is_single()).then(|| self.whole(Rg { r0: r.start.row, c0: r.start.col, r1: r.end.row, c1: r.end.col }))
+        });
+        let all = Rg { r0: 0, c0: 0, r1: ALL, c1: ALL };
+        match around.filter(|g| self.sel.ranges != [*g] && self.sel.ranges != [all]) {
+            Some(g) => {
+                self.sel = Sel { active: self.sel.active, anchor: (g.r0, g.c0), head: (g.r1, g.c1), ranges: vec![g] };
+                cx.notify();
+            }
+            None => self.select_all(cx),
+        }
+    }
+
+    /// The next cell of several chosen, for Return and Tab: down each column or along each row of a block, then the next block, and from the last to the first again. None where one cell is chosen.
+    fn next_in(&self, by: i64, across: bool) -> Option<(u32, u32)> {
+        if self.single() {
+            return None;
+        }
+        let geo = self.geo();
+        let blocks: Vec<Rg> = self.sel.ranges.iter().filter_map(|g| g.within(geo.n)).collect();
+        let shows = |r: u32, c: u32| {
+            geo.x(c + 1) > geo.x(c) && geo.y(r + 1) > geo.y(r) && self.data.book().and_then(|b| b.sheet().merge_at(gridcraft_core::CellRef::new(r, c))).is_none_or(|m| (m.start.row, m.start.col) == (r, c))
+        };
+        next_of(&blocks, self.sel.active, by, across, shows)
+    }
+
     fn select_all(&mut self, cx: &mut Context<Self>) {
         let at = self.sel.active;
         self.sel.ranges = vec![Rg { r0: 0, c0: 0, r1: ALL, c1: ALL }];
@@ -1224,10 +1377,23 @@ impl SheetPane {
     /// The rows chosen, in order, and the columns.
     fn lines(&self, col: bool) -> Vec<u32> {
         let n = self.data.dims();
-        let mut out: Vec<u32> = self.sel.ranges.iter().filter_map(|g| g.within(n)).flat_map(|g| if col { g.c0..=g.c1 } else { g.r0..=g.r1 }).collect();
+        // Rows a filter keeps out are not among those chosen: what is done to the rows is done to the ones in sight.
+        let mut out: Vec<u32> = self.sel.ranges.iter().filter_map(|g| g.within(n)).flat_map(|g| if col { g.c0..=g.c1 } else { g.r0..=g.r1 }).filter(|l| col || !self.kept_out(*l)).collect();
         out.sort_unstable();
         out.dedup();
         out
+    }
+
+    /// Whether a filter of a workbook keeps a row out. A text's grid has none of those rows.
+    fn kept_out(&self, r: u32) -> bool {
+        self.data.book().is_some_and(|b| b.sheet().is_row_filtered(r))
+    }
+
+    /// The nearest row that shows, this one or one after it, else one before.
+    fn shown_row(&self, r: u32) -> u32 {
+        let geo = self.geo();
+        let shows = |r: &u32| geo.y(r + 1) > geo.y(*r);
+        (r..geo.n.0).find(shows).or_else(|| (0..r).rev().find(shows)).unwrap_or(r)
     }
 
     /// Every chosen block, held to the cells with anything in them.
@@ -1345,16 +1511,29 @@ impl SheetPane {
         self.at.set((x.max(0.), y.max(0.)));
     }
 
-    /// A cell brought to the middle of the view when it is out of it.
+    /// The view gone to a place jumped to: a match, a comment, a cell named (`sight.rs`). Rows and columns that stay in view are in sight wherever the rest is.
     fn look_at(&self, (r, c): (u32, u32)) {
         let geo = self.geo();
-        let b = self.cell_box(&geo, r, c);
-        let (room, held) = (self.room(&geo), geo.held_px());
-        let y = f32::from(b.top()) as f64 - geo.head_h as f64;
-        if r >= geo.held.0 && (y < held.1 || y + f32::from(b.size.height) as f64 > room.1) {
-            self.scroll_to(self.at.get().0, geo.y(r) - room.1 / 2.);
+        let (room, held, at) = (self.room(&geo), geo.held_px(), self.at.get());
+        if room.0 <= held.0 || room.1 <= held.1 {
+            return;
         }
+        let y = (r >= geo.held.0).then(|| crate::sight::jump(geo.y(r) - held.1, geo.y(r + 1) - held.1, at.1, room.1 - held.1)).flatten();
+        // Across, what is in sight at all is well in sight.
+        let (left, right) = (geo.x(c) - held.0, geo.x(c + 1) - held.0);
+        let x = (c >= geo.held.1 && (left < at.0 || right > at.0 + room.0 - held.0)).then(|| crate::sight::jump(left, right, at.0, room.0 - held.0)).flatten();
+        self.scroll_to(x.unwrap_or(at.0), y.unwrap_or(at.1));
         self.reveal((r, c));
+    }
+
+    /// Whether any of what is chosen is in sight.
+    fn chosen_seen(&self) -> bool {
+        let geo = self.geo();
+        let (room, held, at) = (self.room(&geo), geo.held_px(), self.at.get());
+        self.sel.ranges.iter().filter_map(|g| g.within(geo.n)).any(|g| {
+            let down = g.r0 < geo.held.0 || crate::sight::seen(geo.y(g.r0) - held.1, geo.y(g.r1 + 1) - held.1, at.1, room.1 - held.1);
+            down && (g.c0 < geo.held.1 || crate::sight::seen(geo.x(g.c0) - held.0, geo.x(g.c1 + 1) - held.0, at.0, room.0 - held.0))
+        })
     }
 
     // -- the pointer
@@ -1366,14 +1545,31 @@ impl SheetPane {
         self.link_down = None;
         let hit = self.hit_at(e.position);
         let add = e.modifiers.secondary(cx);
+        // Without a key held, and once: with one, or twice, it is the cell under it that is meant.
+        let hit = match hit {
+            Hit::Edge(r, c) if e.modifiers.shift || add || e.click_count >= 2 => Hit::Cell(r, c),
+            hit => hit,
+        };
         if self.edit.is_some() {
-            if let Hit::Cell(r, c) = hit {
-                if self.point_at((r, c), (r, c), window, cx) {
-                    self.grab = Some(Grab::Point(r, c));
+            // Any part of a cell names it, and a column's or a row's name all of it. With ⇧ the block goes on from where it began.
+            let to = match hit {
+                Hit::Cell(r, c) | Hit::Filter(r, c) | Hit::Tick(r, c) => Some(((r, c), (r, c))),
+                Hit::Col(c) => Some(((0, c), (ALL, c))),
+                Hit::Row(r) => Some(((r, 0), (r, ALL))),
+                _ => None,
+            };
+            if let Some((mut from, to)) = to {
+                if let Some((_, first, _)) = self.edit.as_ref().and_then(|e| e.pointed.clone()).filter(|_| e.modifiers.shift) {
+                    from = first;
+                }
+                if self.point_at(from, to, window, cx) {
+                    self.grab = (to.0 != ALL && to.1 != ALL).then_some(Grab::Point(from.0, from.1));
                     return;
                 }
             }
-            if !self.commit(None, window, cx) {
+            let away = self.away();
+            if !self.commit(None, window, cx) || away {
+                // From another sheet it is the formula's own that shows again, and the press was for this one.
                 return;
             }
         }
@@ -1463,6 +1659,10 @@ impl SheetPane {
                 self.grab = Some(Grab::Size { col, line, from: from.into(), was: was as f32 });
             }
             Hit::Corner => self.select_all(cx),
+            Hit::Edge(r, c) => {
+                self.copying = e.modifiers.alt;
+                self.grab = Some(Grab::Carry { by: (r, c), to: None });
+            }
             Hit::Fill => {
                 if e.click_count >= 2 {
                     self.grab = None;
@@ -1496,7 +1696,10 @@ impl SheetPane {
             return;
         }
         self.pointer = Some(e.position);
+        self.copying = e.modifiers.alt;
         self.drag_to(grab, e.position, window, cx);
+        // Held past an edge it goes on by itself, frame by frame.
+        cx.notify();
     }
 
     /// The cell nearest a point, wherever it is.
@@ -1565,6 +1768,18 @@ impl SheetPane {
                     cx.notify();
                 }
             }
+            Grab::Carry { by, to: was } => {
+                let g = self.sel.last();
+                let n = self.geo().n;
+                // As far as the sheet goes, whole.
+                let put = |from: u32, to: u32, by: u32, size: u32, n: u32| (from as i64 + to as i64 - by as i64).clamp(0, (n as i64 - size as i64).max(0)) as u32;
+                let (h, w) = (g.r1 - g.r0 + 1, g.c1 - g.c0 + 1);
+                let (r0, c0) = (put(g.r0, r, by.0, h, n.0), put(g.c0, c, by.1, w, n.1));
+                // Taken up once it has left the cell it was taken by.
+                let to = (was.is_some() || (r, c) != by).then_some(Rg { r0, c0, r1: r0 + h - 1, c1: c0 + w - 1 });
+                self.grab = Some(Grab::Carry { by, to });
+                cx.notify();
+            }
             Grab::Point(r0, c0) => {
                 self.point_at((r0, c0), (r, c), window, cx);
             }
@@ -1627,6 +1842,14 @@ impl SheetPane {
                 }
             }
             Grab::Fill(Some(to)) => self.fill(to, window, cx),
+            Grab::Carry { to: Some(to), .. } => self.carry_cells(to, self.copying, cx),
+            // Put down where it was: a press on a cell, as any other.
+            Grab::Carry { by, to: None } => {
+                if self.sel.last().one() {
+                    self.sel = Sel::at(by.0, by.1);
+                    self.extend(by.0, by.1, cx);
+                }
+            }
             Grab::Object { .. } => self.put_down(cx),
             Grab::Cells | Grab::Cols | Grab::Rows => self.paint_on(cx),
             _ => {}
@@ -1690,7 +1913,16 @@ impl SheetPane {
     /// As the file opened: the size its room gives it.
     pub fn fit_page(&mut self, cx: &mut Context<Self>) {
         (self.shown, self.table_w) = (Fit::Page, None);
+        self.fit_across();
         cx.notify();
+    }
+
+    /// A table that fits its room stands at its beginning, with none of it left out at the left.
+    fn fit_across(&mut self) {
+        let to = self.fitted();
+        if self.table_w.is_some_and(|w| w * to + self.geo().num_w <= self.wide) {
+            self.at.set((0., self.at.get().1));
+        }
     }
 
     /// A pinch, or ⌘ and the wheel: through every size, held at 100% and at
@@ -1704,6 +1936,7 @@ impl SheetPane {
             _ => {
                 self.zoom_to(fit, Some(about), cx);
                 self.shown = Fit::Page;
+                self.fit_across();
                 cx.notify();
             }
         }
@@ -1740,7 +1973,9 @@ impl SheetPane {
 
     /// Another sheet of the workbook, each with its own place.
     fn show_sheet(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.commit(None, window, cx) {
+        // A formula that waits for a cell may be given one of another sheet.
+        let pointing = self.pointing(cx);
+        if !pointing && !self.commit(None, window, cx) {
             return;
         }
         let Some(b) = self.data.book_mut() else { return };
@@ -1750,6 +1985,33 @@ impl SheetPane {
         }
         b.grown = (0, 0);
         self.places.insert(was, (self.sel.clone(), self.at.get()));
+        self.on_sheet(ix, cx);
+        if let Some(e) = self.edit.as_mut() {
+            // Its cell is not here to be written in, so its words stand in the bar.
+            e.place = Place::Bar;
+            window.focus(&self.focus_handle(cx), cx);
+        }
+    }
+
+    /// Whether another sheet than that of the cell being written in shows.
+    fn away(&self) -> bool {
+        self.edit.as_ref().is_some_and(|e| e.on != self.data.key().2)
+    }
+
+    /// Back on the sheet of the cell being written in, before what is written goes in it or is given up.
+    fn come_home(&mut self, cx: &mut Context<Self>) {
+        let Some(on) = self.edit.as_ref().map(|e| e.on).filter(|_| self.away()) else { return };
+        let here = self.data.key().2;
+        self.places.insert(here, (self.sel.clone(), self.at.get()));
+        if let Some(b) = self.data.book_mut() {
+            let _ = b.run("sheet.activate", serde_json::json!({ "sheet": on }));
+            b.grown = (0, 0);
+        }
+        self.on_sheet(on, cx);
+    }
+
+    /// The sheet that has come to show, where it was left.
+    fn on_sheet(&mut self, ix: usize, cx: &mut Context<Self>) {
         (self.object, self.table_w) = (None, None);
         match self.places.get(&ix).cloned() {
             Some((sel, at)) => {
@@ -1758,12 +2020,12 @@ impl SheetPane {
                 self.at.set(at);
             }
             None => {
-                let (zoom, at) = (self.zoom, self.at.clone());
-                at.set((0., 0.));
-                let here = self.data.book().map(|b| b.sheet().view_active).unwrap_or_default();
+                // Where the file was left on it.
+                let (here, top) = self.data.book().map(|b| (b.sheet().view_active, b.sheet().view_top_left)).unwrap_or_default();
                 self.sel = Sel::at(here.row, here.col);
-                self.zoom = zoom;
-                self.reveal(self.sel.active);
+                let geo = self.geo();
+                let held = geo.held_px();
+                self.at.set(((geo.x(top.col) - held.0).max(0.), (geo.y(top.row) - held.1).max(0.)));
             }
         }
         self.find_again(cx);
@@ -1777,6 +2039,7 @@ impl Render for SheetPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.drag_on(window, cx);
         self.fit_on();
+        crate::left::keep(self, window, cx);
         let theme = cx.theme().clone();
         let geo = self.geo();
         // Held to the grid, which may have got shorter or the window larger.
@@ -1888,5 +2151,26 @@ impl SheetPane {
                 .child(div().ml(hand.left - px(8.)).mt(top - px(2.)).child(Textarea::new(&self.field).with_size(gpui_component::Size::Size(hand.words / 0.875)).appearance(false).bordered(false).line_height(hand.tall).on_secondary_click(self.field_ask(cx))))
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{next_of, Rg};
+
+    #[test]
+    fn return_and_tab_go_round_what_is_chosen() {
+        let g = |r0, c0, r1, c1| Rg { r0, c0, r1, c1 };
+        let walk = |blocks: &[Rg], from: (u32, u32), by: i64, across: bool, n: usize| {
+            let mut at = from;
+            (0..n).map(|_| { at = next_of(blocks, at, by, across, |r, _| r != 7).unwrap(); at }).collect::<Vec<_>>()
+        };
+        assert_eq!(walk(&[g(1, 1, 2, 2)], (1, 1), 1, false, 4), [(2, 1), (1, 2), (2, 2), (1, 1)]);
+        assert_eq!(walk(&[g(1, 1, 2, 2)], (1, 1), 1, true, 4), [(1, 2), (2, 1), (2, 2), (1, 1)]);
+        assert_eq!(walk(&[g(1, 1, 2, 2)], (1, 1), -1, true, 2), [(2, 2), (2, 1)]);
+        // Over a row that does not show, and from one block to the next.
+        assert_eq!(walk(&[g(6, 0, 8, 0), g(3, 3, 3, 3)], (6, 0), 1, false, 3), [(8, 0), (3, 3), (6, 0)]);
+        assert_eq!(next_of(&[g(1, 1, 2, 2)], (5, 5), 1, false, |_, _| true), None);
+        assert_eq!(next_of(&[g(7, 0, 7, 3)], (7, 0), 1, false, |r, _| r != 7), None);
     }
 }

@@ -1093,89 +1093,45 @@ impl<M: InputModeKind> TextElement<M> {
         Some(WhitespaceIndicators { space, tab })
     }
 
-    /// Compute inline completion ghost lines for rendering.
-    ///
-    /// Returns (first_line, ghost_lines) where:
-    /// - first_line: Shaped text for the first line (goes after cursor on same line)
-    /// - ghost_lines: Shaped lines for subsequent lines (shift content down)
+    /// The inline completion after the caret, laid out where the caret is in its line, which is told how many rows it adds: everything under it is placed by that. None where the field has no keyboard or the caret's row is not laid out. (Studio change.)
     fn layout_inline_completion(
         state: &InputBaseState<M>,
-        visible_range: &Range<usize>,
+        last_layout: &LastLayout,
+        lines: &mut [LineLayout],
         font_size: Pixels,
+        font: &gpui::Font,
         window: &mut Window,
-        _cx: &App,
-    ) -> (Option<ShapedLine>, Vec<ShapedLine>) {
-        // Must be focused to show inline completion
-        if !state.focus_handle.is_focused(window) {
-            return (None, vec![]);
-        }
-
-        let Some(completion_item) = state.extras.inline_completion_item() else {
-            return (None, vec![]);
+    ) -> Option<super::Ghost> {
+        let cursor = state.cursor();
+        let words = state.extras.inline_completion_words(cursor).filter(|_| state.focus_handle.is_focused(window))?;
+        let row = state.text.offset_to_point(cursor).row;
+        let vi = last_layout.visible_buffer_lines.iter().position(|&line| line == row)?;
+        let line = lines.get_mut(vi)?;
+        let local = cursor.saturating_sub(*last_layout.visible_line_byte_offsets.get(vi)?);
+        let caret = line.position_for_index(local, last_layout, state.cursor_line_end_affinity)?;
+        let own = (caret.y / last_layout.line_height).round() as usize;
+        let shaped = line.wrapped_lines.get(own)?;
+        let end = shaped.width + if own > 0 { line.wrap_indent } else { px(0.) };
+        let room = super::GhostRoom {
+            caret,
+            left: px(0.),
+            hang: matches!(state.wrapping_indent, crate::input::WrappingIndent::Same).then(|| {
+                let first = &line.wrapped_lines[0];
+                first.x_for_index(first.text.len() - first.text.trim_start().len())
+            }),
+            right: last_layout.wrap_width,
+            // Room alone after the caret is not kept.
+            tail: if state.text.slice(cursor..state.text.line_end_offset(row)).chars().all(char::is_whitespace) { px(0.) } else { (end - caret.x).max(px(0.)) },
+            line_height: last_layout.line_height,
         };
-
-        // Get cursor row from cursor position
-        let cursor_row = state.cursor_position().line as usize;
-
-        // Only show if cursor row is visible
-        if cursor_row < visible_range.start || cursor_row >= visible_range.end {
-            return (None, vec![]);
-        }
-
-        let completion_text = &completion_item.insert_text;
-        let completion_color = state.editor_style.muted_foreground.opacity(0.5);
-
-        let text_style = window.text_style();
-        let font = text_style.font();
-
-        let lines: Vec<&str> = completion_text.split('\n').collect();
-        if lines.is_empty() {
-            return (None, vec![]);
-        }
-
-        // Shape first line (goes after cursor)
-        let first_text: SharedString = lines[0].to_string().into();
-        let first_line = if !first_text.is_empty() {
-            let first_run = TextRun {
-                len: first_text.len(),
-                font: font.clone(),
-                color: completion_color,
-                background_color: None,
-                underline: None,
-                strikethrough: None,
-            };
-            Some(
-                window
-                    .text_system()
-                    .shape_line(first_text, font_size, &[first_run], None),
-            )
-        } else {
-            None
+        let run = TextRun { len: 0, font: font.clone(), color: state.editor_style.muted_foreground.opacity(0.65), background_color: None, underline: None, strikethrough: None };
+        let split = |text: &str, runs: Vec<TextRun>| match &state.split_runs {
+            Some(f) => f(text, runs),
+            None => runs,
         };
-
-        // Shape ghost lines (lines 2+ that shift content down)
-        let ghost_lines: Vec<ShapedLine> = lines[1..]
-            .iter()
-            .map(|line_text| {
-                let text: SharedString = line_text.to_string().into();
-                let len = text.len().max(1); // Ensure at least 1 for empty lines
-                let run = TextRun {
-                    len,
-                    font: font.clone(),
-                    color: completion_color,
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                // Use space for empty lines so they take up height
-                let shaped_text = if text.is_empty() { " ".into() } else { text };
-                window
-                    .text_system()
-                    .shape_line(shaped_text, font_size, &[run], None)
-            })
-            .collect();
-
-        (first_line, ghost_lines)
+        let ghost = super::Ghost::new(words, room, font_size, run, &split, window);
+        line.ghost_rows = ghost.rows();
+        Some(ghost)
     }
 
     /// Return (line_number_width, line_number_len)
@@ -1237,7 +1193,7 @@ impl<M: InputModeKind> TextElement<M> {
                     });
                 }
 
-                offset_y += line.wrapped_lines.len() * last_layout.line_height;
+                offset_y += line.rows() * last_layout.line_height;
             }
 
             infos
@@ -1671,11 +1627,8 @@ pub(super) struct PrepaintState {
     /// Fold icon layout data
     fold_icon_layout: FoldIconLayout,
     // Inline completion rendering data
-    /// Shaped ghost lines to paint after cursor row (completion lines 2+)
-    ghost_lines: Vec<ShapedLine>,
-    /// First line of inline completion (painted after cursor on same line)
-    ghost_first_line: Option<ShapedLine>,
-    ghost_lines_height: Pixels,
+    /// What comes next, in gray after the caret. (Studio change.)
+    ghost: Option<super::Ghost>,
 }
 
 impl PrepaintState {
@@ -1777,6 +1730,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
         self.state.update(cx, |state, cx| {
             state.display_map.set_font(font, text_size, cx);
             state.display_map.ensure_text_prepared(&state.text, cx);
+            state.hold_under(bounds);
         });
 
         let state = self.state.read(cx);
@@ -1988,17 +1942,11 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 )
                 .width;
         }
+        let mut lines = lines;
+        let ghost = Self::layout_inline_completion(state, &last_layout, &mut lines, text_size, &style.font(), window);
+        state.extras.inline_completion_shown(ghost.is_some());
+        let ghost_lines_height = ghost.as_ref().map_or(0, |g| g.rows()) as f32 * line_height;
         last_layout.lines = Rc::new(lines);
-
-        let (ghost_first_line, ghost_lines) = Self::layout_inline_completion(
-            state,
-            &last_layout.visible_range,
-            text_size,
-            window,
-            cx,
-        );
-        let ghost_line_count = ghost_lines.len();
-        let ghost_lines_height = ghost_line_count as f32 * line_height;
 
         let total_wrapped_lines = state.display_map.wrap_row_count();
         let empty_bottom_height = empty_bottom_height(
@@ -2070,7 +2018,13 @@ impl<M: InputModeKind> Element for TextElement<M> {
         last_layout.cursor_bounds = cursor_bounds;
 
         let search_match_paths = self.layout_search_matches(&last_layout, &mut bounds, cx);
-        let selection_path = self.layout_selections(&last_layout, &mut bounds, window, cx);
+        let on_match = {
+            let state = self.state.read(cx);
+            let matcher = &state.search_session.matcher;
+            let selected: Range<usize> = state.selected_range.into();
+            state.search_session.open && matcher.matched_ranges().get(matcher.current_match_index()) == Some(&selected)
+        };
+        let selection_path = self.layout_selections(&last_layout, &mut bounds, window, cx).filter(|_| !on_match);
         let hover_highlight_path = self.layout_hover_highlight(&last_layout, &mut bounds, cx);
         let document_color_paths =
             self.layout_document_colors(&document_colors, &last_layout, &bounds, cx);
@@ -2116,7 +2070,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
                         .text_system()
                         .shape_line(line_no, text_size, &runs, None),
                 );
-                for _ in 0..line.wrapped_lines.len().saturating_sub(1) {
+                for _ in 0..line.rows().saturating_sub(1) {
                     sub_lines.push(ShapedLine::default());
                 }
                 line_numbers.push(sub_lines);
@@ -2156,9 +2110,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             document_color_paths,
             indent_guides_path,
             fold_icon_layout,
-            ghost_first_line,
-            ghost_lines,
-            ghost_lines_height,
+            ghost,
         }
     }
 
@@ -2253,11 +2205,13 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 let (dy, clip) = FoldMove::place(&fold_move, buffer_line);
                 let p = point(input_bounds.origin.x, origin.y + offset_y + dy);
                 let height = line_height * lines.len() as f32;
+                // A suggestion's rows are not the line's. (Studio addition.)
+                let own = height - line_height * prepaint.ghost.as_ref().filter(|_| is_active).map_or(0, |g| g.rows()) as f32;
                 // Paint the current line background
                 if is_active && clip.is_none() {
                     if let Some(bg_color) = active_line_color {
                         window.paint_quad(fill(
-                            Bounds::new(p, size(bounds.size.width, height)),
+                            Bounds::new(p, size(bounds.size.width, own)),
                             bg_color,
                         ));
                     }
@@ -2271,18 +2225,19 @@ impl<M: InputModeKind> Element for TextElement<M> {
             window.paint_path(path, editor_style.border.opacity(0.85));
         }
 
-        // Paint selections
-        if window.is_window_active() && !moving {
+        // Paint selections. Behind another app's window too, where a person
+        // looks at what they chose while they write of it: upstream took it
+        // away with the window's front. (Studio change.)
+        if !moving {
             let secondary_selection = Hsla {
                 s: 0.1,
                 ..editor_style.selection
             };
+            // A find's matches are yellow and the one it stands on orange,
+            // which no selection's color goes over: laid on the selection's
+            // own, the one looked for was the hardest to see. (Studio change.)
             for (path, is_active) in prepaint.search_match_paths.iter() {
-                window.paint_path(path.clone(), secondary_selection);
-
-                if *is_active {
-                    window.paint_path(path.clone(), editor_style.selection);
-                }
+                window.paint_path(path.clone(), gpui::rgba(if *is_active { 0xff7b0291 } else { 0xffc7004e }));
             }
 
             if let Some(path) = prepaint.selection_path.take() {
@@ -2303,8 +2258,6 @@ impl<M: InputModeKind> Element for TextElement<M> {
 
         // Paint text with inline completion ghost line support
         let mut offset_y = invisible_top_padding;
-        let ghost_lines = &prepaint.ghost_lines;
-        let has_ghost_lines = !ghost_lines.is_empty();
 
         // Keep scrollbar offset always be positive，Start from the left position
         let scroll_offset = if text_align == TextAlign::Right {
@@ -2316,9 +2269,6 @@ impl<M: InputModeKind> Element for TextElement<M> {
         } else {
             px(0.)
         };
-
-        // Track the y-position of the cursor row for positioning the first line suffix
-        let mut cursor_row_y = None;
 
         // A folded line says so after its last word, as VS Code does:
         // dots where what it holds went. (Studio addition.)
@@ -2359,14 +2309,12 @@ impl<M: InputModeKind> Element for TextElement<M> {
                     _ = line.paint(p, line_height, text_align, Some(prepaint.last_layout.content_width), window, cx);
                 }),
                 None => {
-                    _ = line.paint(
-                        p,
-                        line_height,
-                        text_align,
-                        Some(prepaint.last_layout.content_width),
-                        window,
-                        cx,
-                    );
+                    let mut paint = |p: Point<Pixels>, window: &mut Window, cx: &mut App| line.paint(p, line_height, text_align, Some(prepaint.last_layout.content_width), window, cx);
+                    match prepaint.ghost.as_ref().filter(|_| Some(row) == prepaint.current_row) {
+                        // The caret's line, a suggestion standing in it. (Studio change.)
+                        Some(ghost) => ghost.paint(p, input_bounds, window, cx, &mut paint),
+                        None => paint(p, window, cx),
+                    }
                 }
             }
             if let (Some(dots), Some(last)) = (fold_dots.as_ref().filter(|_| folded_rows.contains(&row)), line.wrapped_lines.last()) {
@@ -2376,40 +2324,6 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 _ = dots.paint(at, line_height, TextAlign::Left, None, window, cx);
             }
             offset_y += line.size(line_height).height;
-
-            if Some(row) == prepaint.current_row {
-                cursor_row_y = Some(line_y);
-            }
-
-            // After the cursor row, paint ghost lines (which shifts subsequent content down)
-            if has_ghost_lines && Some(row) == prepaint.current_row {
-                let ghost_x = origin.x + prepaint.last_layout.line_number_width;
-
-                for ghost_line in ghost_lines {
-                    let ghost_p = point(ghost_x, origin.y + offset_y);
-
-                    // Paint semi-transparent background for ghost line
-                    let ghost_bounds = Bounds::new(
-                        ghost_p,
-                        size(
-                            bounds.size.width - prepaint.last_layout.line_number_width,
-                            line_height,
-                        ),
-                    );
-                    window.paint_quad(fill(ghost_bounds, editor_background));
-
-                    // Paint ghost line text
-                    _ = ghost_line.paint(
-                        ghost_p,
-                        line_height,
-                        text_align,
-                        Some(prepaint.last_layout.content_width),
-                        window,
-                        cx,
-                    );
-                    offset_y += line_height;
-                }
-            }
         }
 
         // Paint blinking cursor
@@ -2441,7 +2355,7 @@ impl<M: InputModeKind> Element for TextElement<M> {
             let gutter_bounds = editor_gutter_bounds(
                 input_bounds,
                 prepaint.last_layout.line_number_width,
-                prepaint.ghost_lines_height,
+                px(0.),
                 editor_paddings,
             );
             window.paint_quad(fill(gutter_bounds, gutter_bg));
@@ -2520,13 +2434,14 @@ impl<M: InputModeKind> Element for TextElement<M> {
                 let hidden = clip.is_some_and(|clip_y| p.y >= clip_y);
 
                 let height = line_height * lines.len() as f32;
+                let own = height - line_height * prepaint.ghost.as_ref().filter(|_| is_active).map_or(0, |g| g.rows()) as f32;
                 // paint active line number background
                 if is_active {
                     if let Some(bg_color) = active_line_color {
                         window.paint_quad(fill(
                             Bounds::new(
                                 point(gutter_bounds.origin.x, p.y),
-                                size(gutter_bounds.size.width, height),
+                                size(gutter_bounds.size.width, own),
                             ),
                             bg_color,
                         ));
@@ -2561,10 +2476,6 @@ impl<M: InputModeKind> Element for TextElement<M> {
                     offset_y += line_height;
                 }
 
-                // Add ghost line height after cursor row for line numbers alignment
-                if !prepaint.ghost_lines.is_empty() && prepaint.current_row == Some(buffer_line) {
-                    offset_y += prepaint.ghost_lines_height;
-                }
             }
         }
 
@@ -2580,10 +2491,15 @@ impl<M: InputModeKind> Element for TextElement<M> {
             state.last_layout = Some(prepaint.last_layout.clone());
             state.last_bounds = Some(bounds);
             state.last_cursor = Some(state.cursor());
-            state.set_input_bounds(input_bounds, cx);
+            let went = state.set_input_bounds(input_bounds, cx);
             state.last_selected_range = Some(selected_range);
             state.scroll_size = prepaint.scroll_size;
-            state.update_scroll_offset(Some(prepaint.cursor_scroll_offset), cx);
+            // Lines wrapped anew in another width: the first one read stays the
+            // first. (Studio addition.)
+            if went != px(0.) {
+                state.scroll_size.height += went.max(px(0.));
+            }
+            state.update_scroll_offset(Some(prepaint.cursor_scroll_offset - point(px(0.), went)), cx);
             state.deferred_scroll_offset = None;
 
             cx.notify();
@@ -2595,25 +2511,6 @@ impl<M: InputModeKind> Element for TextElement<M> {
         }
         if let Some(hitbox) = prepaint.hover_definition_hitbox.as_ref() {
             window.set_cursor_style(gpui::CursorStyle::PointingHand, &hitbox);
-        }
-
-        // Paint inline completion first line suffix (after cursor on same line)
-        if focused {
-            if let Some(first_line) = &prepaint.ghost_first_line {
-                if let (Some(cursor_bounds), Some(cursor_row_y)) =
-                    (prepaint.cursor_bounds_with_scroll(), cursor_row_y)
-                {
-                    let first_line_x = cursor_bounds.origin.x + cursor_bounds.size.width;
-                    let p = point(first_line_x, cursor_row_y);
-
-                    // Paint background to cover any existing text
-                    let bg_bounds = Bounds::new(p, size(first_line.width + px(4.), line_height));
-                    window.paint_quad(fill(bg_bounds, editor_background));
-
-                    // Paint first line completion text
-                    _ = first_line.paint(p, line_height, text_align, None, window, cx);
-                }
-            }
         }
 
         self.paint_mouse_listeners(window, cx);

@@ -119,8 +119,8 @@ impl Pane {
             }
             // Read anew, it has none of the marks a find put in it.
             Said::Ready => {
-                if self.text_find_open {
-                    self.text_find_run(cx);
+                if self.finder.open {
+                    self.find_run(cx);
                 }
             }
         }

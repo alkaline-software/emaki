@@ -27,12 +27,12 @@ use gpui::{Bounds, Pixels, Window};
 
 /// The scheme the page's own files are asked for under.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-const SCHEME: &str = "studiofile";
+pub(crate) const SCHEME: &str = "studiofile";
 
 /// Where a file is, as the web view is told it. WebView2 has no schemes
 /// of its own making and is given them as hosts.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn url_of(file: &Path) -> String {
+pub(crate) fn url_of(file: &Path) -> String {
     let mut path = String::new();
     for part in file.to_string_lossy().replace('\\', "/").split('/') {
         if !path.is_empty() || part.is_empty() {
@@ -52,7 +52,7 @@ fn url_of(file: &Path) -> String {
 /// The file a request's path names: its escapes undone, and on Windows
 /// the slash before the drive taken off.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn file_of(path: &str) -> PathBuf {
+pub(crate) fn file_of(path: &str) -> PathBuf {
     let bytes = path.as_bytes();
     let (mut out, mut i) = (Vec::with_capacity(bytes.len()), 0);
     while i < bytes.len() {
@@ -76,7 +76,7 @@ fn file_of(path: &str) -> PathBuf {
 /// `<meta charset>` names, else UTF-8 where it reads as UTF-8. A header
 /// that named UTF-8 always would win over a Windows-1252 page's own word.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn page_mime(file: &Path, bytes: &[u8]) -> &'static str {
+pub(crate) fn page_mime(file: &Path, bytes: &[u8]) -> &'static str {
     let mime = mime_of(file);
     if !mime.starts_with("text/html") {
         return mime;

@@ -12,6 +12,7 @@ mod assets;
 mod beside;
 mod branches;
 mod browser;
+mod copilot;
 mod csd;
 mod fonts;
 mod format;
@@ -156,6 +157,8 @@ pub(crate) fn app_menus() -> Vec<Menu> {
                 MenuItem::action(t("Refresh"), Refresh),
                 MenuItem::separator(),
                 MenuItem::action(t("Save File"), file_view::Save),
+                MenuItem::action(t("Export…"), file_view::Export),
+                MenuItem::action(t("Print…"), file_view::Print),
                 MenuItem::separator(),
                 MenuItem::action(t("Reopen Closed Tab"), ReopenTab),
                 MenuItem::action(t("Close Window"), CloseWindow),

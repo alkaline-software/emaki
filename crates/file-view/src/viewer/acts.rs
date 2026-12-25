@@ -23,6 +23,8 @@ pub struct ActsHere {
     pub raw: Option<bool>,
     pub finds: bool,
     pub finding: bool,
+    /// It can be made into another file, and printed.
+    pub exports: bool,
 }
 
 /// What the file showing is written in.
@@ -97,6 +99,7 @@ impl Viewer {
             raw: p.view.as_ref().filter(|v| shows_two_ways(v)).map(|_| p.raw),
             finds: p.finds(),
             finding: p.finding(cx),
+            exports: self.exports(cx),
         };
         self.acts_were
     }
@@ -119,6 +122,19 @@ impl Viewer {
                 d.on_click(cx.listener(|this, _, window, cx| {
                     swallow_click(window, cx);
                     this.save(window, cx);
+                }))
+            })
+            .into_any_element()
+    }
+
+    /// The file made into another: a press puts its sheet out.
+    pub fn export_button(&self, cx: &mut Context<Self>) -> AnyElement {
+        let live = self.exports(cx);
+        strip_button("tool-export", "icons/file-export.svg", crate::shortcuts::keyed(t("Export"), "export"), if self.export.is_some() { Lit::On } else { Lit::Off }, live, cx.theme())
+            .when(live, |d| {
+                d.on_click(cx.listener(|this, _, window, cx| {
+                    swallow_click(window, cx);
+                    this.export(window, cx);
                 }))
             })
             .into_any_element()

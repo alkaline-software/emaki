@@ -6,7 +6,8 @@ use deckcraft_model::resolve::Ctx;
 use deckcraft_model::style::{Fill, GradientShape, PictureFill, PictureMode};
 use deckcraft_model::{PhType, Presentation};
 use kurbo::{Affine, BezPath, Point, Rect, Shape as _};
-use vello_cpu::{RenderContext, peniko};
+use crate::canvas::RenderContext;
+use vello_cpu::peniko;
 
 use crate::{color, images, shade};
 
@@ -192,7 +193,7 @@ pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, b
         missing(ctx, bounds);
         return;
     };
-    let px_scale = crate::scale_of(m);
+    let px_scale = crate::scale_of(m) * ctx.fineness();
     let want = (bounds.width().max(bounds.height()) * px_scale).max(1.0);
     let frame = gif_time.and_then(|t| images::gif_pixmap(&item.data, &pf.adjust, t));
     let Some(pm) = frame.or_else(|| images::decode_for(&item.data, want, &pf.adjust)) else {

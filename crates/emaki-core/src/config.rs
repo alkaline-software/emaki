@@ -129,6 +129,11 @@ pub struct AppConfig {
     /// by what came of each, and summarizes a session when asked. Off, no
     /// call is made and nothing it wrote before is shown.
     pub outline_summaries: bool,
+    /// What comes next is suggested as a person writes in a file, by a
+    /// small model on their account: `claude`'s or `codex`'s. Off until it
+    /// is turned on, since the words around the caret go to its maker.
+    pub suggest: bool,
+    pub suggest_from: String,
     /// Three or more tool calls in a row fold into one row of the
     /// conversation that opens; off, each call is a card of its own.
     pub fold_runs: bool,
@@ -161,7 +166,7 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
-        Self { chat_font: "source-serif".into(), cjk_font: "auto".into(), chat_custom: String::new(), cjk_custom: String::new(), chat_custom_style: String::new(), cjk_custom_style: String::new(), chat_preset: String::new(), cjk_preset: String::new(), chat_size: "medium".into(), sizes: None, send_key: "cmd-enter".into(), appearance: "system".into(), accent: "periwinkle".into(), check_updates: true, user_name: String::new(), avatar: String::new(), you_taken: false, auto_capitalize: true, check_writing: true, live_markdown: true, writing_language: "en-US".into(), format_on_save: false, format_langs: crate::format::all_keys(), outline: true, outline_summaries: true, fold_runs: true, keep_display_on: false, file_view: "rendered".into(), file_browser: "builtin".into(), language: "system".into(), files_side: "left".into(), outline_side: "left".into(), shortcuts: Default::default() }
+        Self { chat_font: "source-serif".into(), cjk_font: "auto".into(), chat_custom: String::new(), cjk_custom: String::new(), chat_custom_style: String::new(), cjk_custom_style: String::new(), chat_preset: String::new(), cjk_preset: String::new(), chat_size: "medium".into(), sizes: None, send_key: "cmd-enter".into(), appearance: "system".into(), accent: "periwinkle".into(), check_updates: true, user_name: String::new(), avatar: String::new(), you_taken: false, auto_capitalize: true, check_writing: true, live_markdown: true, writing_language: "en-US".into(), format_on_save: false, format_langs: crate::format::all_keys(), outline: true, outline_summaries: true, suggest: false, suggest_from: "claude".into(), fold_runs: true, keep_display_on: false, file_view: "rendered".into(), file_browser: "builtin".into(), language: "system".into(), files_side: "left".into(), outline_side: "left".into(), shortcuts: Default::default() }
     }
 }
 
@@ -338,7 +343,7 @@ impl Default for Explain {
 
 /// Claude Code's model for the window's own asking when none is chosen,
 /// while Claude Code still lists it.
-pub const FAST_CLAUDE: &str = "claude-haiku-4-5";
+pub use copilot::FAST_CLAUDE;
 
 impl Explain {
     /// Whether any call may reach a model at all.
@@ -347,13 +352,13 @@ impl Explain {
     }
 
     /// The model chosen for `agent`'s sessions, or empty for the agent's
-    /// fast one. `FAST_CLAUDE` was written into every settings file as the
+    /// fast one. Haiku 4.5 was written into every settings file as the
     /// default before there was a choice, so it reads as none chosen.
     pub fn chosen(&self, agent: crate::model::AgentId) -> &str {
         match agent {
             crate::model::AgentId::Codex => self.codex_model.as_str(),
             crate::model::AgentId::Antigravity | crate::model::AgentId::Pi(_) => "",
-            crate::model::AgentId::ClaudeCode if self.model == FAST_CLAUDE => "",
+            crate::model::AgentId::ClaudeCode if matches!(self.model.as_str(), "claude-haiku-4-5" | FAST_CLAUDE) => "",
             crate::model::AgentId::ClaudeCode => self.model.as_str(),
         }
     }

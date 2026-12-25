@@ -8,7 +8,8 @@ Each is marked `(Studio addition.)` where it is made.
 
 1. **Cells merged down in an .odt** (`odt.rs`): a file that has the span and leaves out the cells under it (pandoc's) had the rest of each row moved a column to the left.
 2. **Footnotes and endnotes in an .odt and an .rtf** (`Inline::Note` in `model.rs`), read and written with what they say: upstream passed over them, and a save dropped them.
-3. `Cargo.toml` writes out what upstream's takes from its workspace.
+3. **A picture in Markdown** (`markdown.rs`) is written into it as a `data:` address, which the reader already takes: upstream named an `image.png` there was none of.
+4. `Cargo.toml` writes out what upstream's takes from its workspace.
 
 What it still passes over in an .odt or an .rtf is told by `left_out` in file-view's `word/kept.rs`, so such a file is never written over. A change here that reads more goes there too.
 

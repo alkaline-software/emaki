@@ -44,6 +44,8 @@ static WINDOW: [Group; 4] = [
     (
         phrase("File"),
         &[
+            file_view::shortcuts::EXPORT,
+            file_view::shortcuts::PRINT,
             Command { id: "contents", name: phrase("Navigation"), keys: "secondary-alt-n", aliases: &[], editor: false, action: || Box::new(file_view::ToggleContents) },
             Command { id: "zoom-in", name: phrase("Zoom In"), keys: "secondary-=", aliases: &["secondary-+"], editor: false, action: || Box::new(file_view::ZoomIn) },
             Command { id: "zoom-out", name: phrase("Zoom Out"), keys: "secondary--", aliases: &[], editor: false, action: || Box::new(file_view::ZoomOut) },
@@ -65,6 +67,11 @@ static WINDOW: [Group; 4] = [
             Command { id: "pdf-right", name: phrase("Rotate Right"), keys: "secondary-alt-r", aliases: &[], editor: false, action: || Box::new(reader::TurnRight) },
             Command { id: "pdf-two", name: phrase("Two Pages"), keys: "secondary-alt-2", aliases: &[], editor: false, action: || Box::new(reader::TwoPages) },
             Command { id: "pdf-dark", name: phrase("Dark Pages"), keys: "secondary-alt-i", aliases: &[], editor: false, action: || Box::new(reader::DarkPages) },
+            // ⇧⌘H is the window's Home here.
+            Command { id: "pdf-mark", name: phrase("Mark Up"), keys: "secondary-shift-a", aliases: &[], editor: false, action: || Box::new(reader::MarkUp) },
+            Command { id: "pdf-highlight", name: phrase("Highlight"), keys: "secondary-shift-y", aliases: &[], editor: false, action: || Box::new(reader::HighlightWords) },
+            Command { id: "pdf-underline", name: phrase("Underline"), keys: "secondary-alt-u", aliases: &[], editor: false, action: || Box::new(reader::UnderlineWords) },
+            Command { id: "pdf-strike", name: phrase("Strikethrough"), keys: "secondary-alt-x", aliases: &[], editor: false, action: || Box::new(reader::StrikeWords) },
         ],
     ),
 ];

@@ -6,7 +6,7 @@ use super::*;
 
 use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::tooltip::ManagedTooltipExt as _;
-use gpui_component::{h_flex, v_flex, Icon, Sizable as _};
+use gpui_component::{h_flex, v_flex};
 
 use crate::widgets::Lights as _;
 use crate::pane::{FindClose, FindNextHere, FindPreviousHere};
@@ -24,7 +24,7 @@ struct Paper {
     marks: Vec<(Bounds<Pixels>, Rgba)>,
 }
 
-fn color([r, g, b, a]: [u8; 4]) -> Rgba {
+pub(super) fn color([r, g, b, a]: [u8; 4]) -> Rgba {
     Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a: a as f32 / 255. }
 }
 
@@ -41,11 +41,17 @@ impl Reader {
                 self.glide = None;
             }
         }
-        if let Some(at) = self.pulled.filter(|_| self.drag.is_some()) {
+        if let Some((at, last)) = self.pulled.filter(|_| self.drag.is_some()) {
+            // By the clock: a screen of more frames a second is no faster.
+            let took = last.elapsed().as_secs_f32().min(0.05);
             let view = self.roll.0.view.get();
-            let over = if at.y < view.top() { f32::from(at.y - view.top()) } else { f32::from(at.y - view.bottom()) };
+            let by = |v: Pixels, a: Pixels, b: Pixels| {
+                let over = if v < a { f32::from(v - a).min(-4.) } else if v >= b - px(1.) { f32::from(v - b).max(4.) } else { 0. };
+                ((over * 18.).clamp(-2400., 2400.) * took) as f64
+            };
             let (x, y) = self.roll.at();
-            self.roll.set((x, y + (over * 0.3).clamp(-40., 40.) as f64));
+            self.roll.set((x + by(at.x, view.left(), view.right()), y + by(at.y, view.top(), view.bottom())));
+            self.pulled = Some((at, Instant::now()));
             self.dragged(at, cx);
             moves = true;
         }
@@ -65,7 +71,7 @@ impl Reader {
         if still {
             self.moving = None;
         }
-        let look = Look { doc: doc.id, page: 0, turn: self.turn, night: self.night, scale: tiles::steps(zoom * scale) };
+        let look = Look { doc: 0, page: 0, turn: self.turn, night: self.night, scale: tiles::steps(zoom * scale) };
         let room = self.view_room();
         let at = self.roll.at();
         let plan = {
@@ -75,7 +81,7 @@ impl Reader {
                 Some(t) if *t > SLOW => 2,
                 _ => 1,
             };
-            tiles::plan(look, &doc.sizes, &self.layout, at, room, scale, still, &|key| shelf.has(key), &block)
+            tiles::plan(look, &|page| doc.leaves[page], &doc.sizes, &self.layout, at, room, scale, still, &|key| shelf.has(key), &block)
         };
         let snap = |v: f64| ((v * scale as f64).round() / scale as f64) as f32;
         let (hits, sel) = (self.marks_found(&plan.seen), self.sel);
@@ -83,7 +89,9 @@ impl Reader {
         let mut papers = Vec::new();
         for (page, squares) in &plan.seen {
             let page = *page;
-            let look = Look { page: page as u32, ..look };
+            let (leaf, drawn) = doc.leaves[page];
+            let look = Look { page: leaf, doc: drawn, ..look };
+            let before = self.before.get(&leaf).copied();
             let size_of = doc.sizes[page];
             let [left, top, w, h] = self.layout.page(page);
             let corner = point(px(snap(left - at.0)), px(snap(top - at.1)));
@@ -113,7 +121,7 @@ impl Reader {
             match self.shelf.get(&(small, Part::Whole)) {
                 Some(made) => layers.push((place(&small, Part::Whole, &made), made)),
                 None => {
-                    if let Some((was, made)) = self.before.map(|doc| Look { doc, ..small }).and_then(|was| Some((was, self.shelf.get(&(was, Part::Whole))?))) {
+                    if let Some((was, made)) = before.map(|doc| Look { doc, ..small }).and_then(|was| Some((was, self.shelf.get(&(was, Part::Whole))?))) {
                         layers.push((place(&was, Part::Whole, &made), made));
                     }
                 }
@@ -124,7 +132,7 @@ impl Reader {
                 for ((was, part), made) in self.shelf.others(&look) {
                     layers.push((place(&was, part, &made), made));
                 }
-                if let Some(doc) = self.before {
+                if let Some(doc) = before {
                     let was = Look { doc, ..look };
                     for (key, _) in exact.iter().filter(|(_, made)| made.is_none()) {
                         if let Some(made) = self.shelf.get(&(was, key.1)) {
@@ -138,7 +146,7 @@ impl Reader {
                 let [x0, y0, x1, y1] = layout::turn_box(b, size_of, self.turn);
                 Bounds::new(corner + point(px(x0 * zoom), px(y0 * zoom)), size(px((x1 - x0) * zoom), px((y1 - y0) * zoom)))
             };
-            let mut marks: Vec<(Bounds<Pixels>, Rgba)> = hits.iter().filter(|(p, ..)| *p == page).map(|(_, b, on)| (box_of(*b), if *on { rgba(0xff922bb0) } else { rgba(0xffd43b66) })).collect();
+            let mut marks: Vec<(Bounds<Pixels>, Rgba)> = hits.iter().filter(|(p, ..)| *p == page).map(|(_, b, on)| (box_of(*b), if *on { rgba(crate::sight::HERE) } else { rgba(crate::sight::FOUND) })).collect();
             if let Some((from, to)) = sel.filter(|(from, to)| from.0 <= page && page <= to.0) {
                 if let Some(words) = doc.words_now(page) {
                     let range = if page == from.0 { from.1 } else { 0 }..if page == to.0 { to.1 } else { words.len() };
@@ -148,9 +156,13 @@ impl Reader {
             let ground = if self.night { color(hayro::NIGHT_PAPER) } else { color([255; 4]) };
             papers.push(Paper { at: Bounds::new(corner, size(px(w as f32), px(h as f32))), ground, layers, marks });
         }
-        if whole && self.before.is_some() {
-            self.before = None;
-            let gone = self.shelf.keep(|(look, _)| look.doc == doc.id);
+        if whole {
+            self.marks_drawn();
+        }
+        if whole && !self.before.is_empty() {
+            self.before.clear();
+            let now: HashMap<u32, u64> = doc.leaves.iter().copied().collect();
+            let gone = self.shelf.keep(|(look, _)| now.get(&look.page) == Some(&look.doc));
             drop_images(gone, cx);
         }
         drop_images(self.shelf.off_the_card(), cx);
@@ -167,6 +179,7 @@ impl Reader {
             work::want(self.id, &doc, tasks.clone(), &self.tell);
             self.asked = tasks;
         }
+        self.marks_read(plan.seen.iter().map(|s| s.0), cx);
         papers
     }
 
@@ -224,9 +237,17 @@ impl Reader {
         let papers = self.put_together(cx);
         let edge = theme.border;
         let (view, this) = (self.roll.0.clone(), cx.entity().downgrade());
-        let dragging = self.drag.is_some();
-        let links = self.draw_links(cx);
-        let over = self.over_words;
+        let dragging = self.drag.is_some() || self.marking.grip.is_some();
+        // With a tool in the hand a press is the tool's, on a link too.
+        let links = if self.marking.hand.is_some() { Vec::new() } else { self.draw_links(cx) };
+        let fields = self.draw_fields(cx);
+        let writing = self.draw_writing(cx);
+        let card = self.draw_card(cx);
+        let pages: Vec<usize> = self.layout.between(self.roll.at().1, self.roll.at().1 + self.view_room().1 as f64).collect();
+        let drawn = self.marks_over(&pages);
+        let accent = theme.primary;
+        let held = self.marking.grip.is_some();
+        let over = self.pointer.unwrap_or(if self.over_words { Cursor::Text } else { Cursor::Arrow });
         let sideways = self.roll.most().0 > 0.5;
         div()
             .id("pdf-pages")
@@ -235,7 +256,7 @@ impl Reader {
             .min_w_0()
             .h_full()
             .overflow_hidden()
-            .pointer(if over { Cursor::Text } else { Cursor::Arrow })
+            .pointer(over)
             .child(
                 canvas(
                     move |b, _, _| {
@@ -261,18 +282,27 @@ impl Reader {
                                     window.paint_quad(fill(Bounds::new(place.origin + origin, place.size), ink));
                                 }
                             }
+                            for one in drawn {
+                                over::paint(one, origin, accent, window);
+                            }
                         });
                         if dragging {
                             // Heard wherever the pointer is carried.
                             let on = this.clone();
-                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                            window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                                 if phase == DispatchPhase::Capture {
-                                    let _ = on.update(cx, |this, cx| if e.pressed_button == Some(MouseButton::Left) { this.dragged(e.position, cx) } else { this.released() });
+                                    let _ = on.update(cx, |this, cx| {
+                                        this.shift = e.modifiers.shift;
+                                        if e.pressed_button == Some(MouseButton::Left) { this.dragged(e.position, cx) } else { this.released(window, cx) }
+                                    });
                                 }
                             });
-                            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                            window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
                                 if phase == DispatchPhase::Capture {
-                                    let _ = this.update(cx, |this, _| this.released());
+                                    let _ = this.update(cx, |this, cx| {
+                                        this.released(window, cx);
+                                        cx.notify();
+                                    });
                                 }
                             });
                         }
@@ -289,6 +319,17 @@ impl Reader {
                     swallow_click(window, cx);
                 }),
             )
+            // A press let go before a frame was drawn between: nothing follows
+            // the pointer yet (`dragging`).
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if this.marking.grip.is_some() || this.drag.is_some() {
+                        this.released(window, cx);
+                        cx.notify();
+                    }
+                }),
+            )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, e: &MouseDownEvent, window, cx| {
@@ -298,8 +339,9 @@ impl Reader {
             )
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 let over = this.drag.is_some() || this.on_page(e.position).is_some_and(|(page, x, y)| this.words_of(page).is_some_and(|w| w.on(x, y).is_some()));
-                if over != this.over_words {
-                    this.over_words = over;
+                let pointer = this.marks_cursor(e.position);
+                if over != this.over_words || pointer != this.pointer {
+                    (this.over_words, this.pointer) = (over, pointer);
                     cx.notify();
                 }
             }))
@@ -312,6 +354,10 @@ impl Reader {
                 this.zoom_by(crate::magnet::by_pinch(e.delta), e.position, cx);
             }))
             .children(links)
+            .children(fields)
+            .children(writing)
+            .children(card)
+            .when(held, |d| d.child(div().absolute().inset_0().pointer(over)))
             .when(moves, |d| d.child(crate::widgets::next_frame()))
             .vertical_scrollbar(&self.roll)
             .when(sideways, |d| d.horizontal_scrollbar(&self.roll))
@@ -358,24 +404,6 @@ impl Reader {
             .child(div().h(px(18.)).text_size(px(12.)).text_color(theme.danger).when(wrong && empty, |d| d.child(t("That is not its password."))))
             .into_any_element()
     }
-
-    /// A round-cornered icon of the reader's own cards.
-    pub(super) fn small_tool(&self, id: &'static str, icon: &'static str, tip: String, lit: bool, able: bool, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme().clone();
-        let (hover, tip): (Hsla, SharedString) = (theme.foreground.opacity(0.07), tip.into());
-        div()
-            .id(id)
-            .size(px(22.))
-            .flex_shrink_0()
-            .rounded(px(5.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .lights_or(id, lit, hover.opacity(if able { 1. } else { 0. }), theme.primary.opacity(if theme.mode.is_dark() { 0.24 } else { 0.14 }))
-            .when(able, |d| d.cursor_pointer())
-            .managed_tooltip(move |window, cx| crate::widgets::tip(tip.clone(), window, cx))
-            .child(Icon::default().path(icon).with_size(px(14.)).text_color(crate::widgets::mix(theme.muted_foreground.opacity(if able { 1. } else { 0.45 }), theme.link, crate::widgets::chosen(id, lit))))
-    }
 }
 
 /// With `<NAME>_TIMING` set, how long after the process began the first
@@ -401,6 +429,14 @@ impl Render for Reader {
         }
         self.side.step(self.room.0);
         self.card = crate::pane::FIND_CARD_H * self.find_out(cx);
+        let over = if self.find.open { crate::pane::FIND_CARD_H as f64 } else { 0. };
+        if self.roll.0.over.replace(over) > over {
+            // At the pages' top the room it stood over goes with it.
+            let y = self.heading_for();
+            if y < 0. {
+                self.glide_to(0., cx);
+            }
+        }
         self.lay_out(cx);
         let moves = self.move_on(cx);
         self.page_shown(window, cx);
@@ -431,14 +467,17 @@ impl Render for Reader {
             .on_action(cx.listener(|this, _: &TurnRight, _, cx| this.turn_by(1, cx)))
             .on_action(cx.listener(|this, _: &TwoPages, _, cx| this.set_two(!this.two, cx)))
             .on_action(cx.listener(|this, _: &DarkPages, _, cx| this.toggle_night(cx)))
-            .on_action(cx.listener(|this, _: &FindNextHere, _, cx| this.find_step(true, cx)))
-            .on_action(cx.listener(|this, _: &FindPreviousHere, _, cx| this.find_step(false, cx)))
+            .on_action(cx.listener(|this, _: &MarkUp, window, cx| this.marks_turn(window, cx)))
+            .on_action(cx.listener(|this, _: &HighlightWords, window, cx| this.take(hand::Hand::Highlight, window, cx)))
+            .on_action(cx.listener(|this, _: &UnderlineWords, window, cx| this.take(hand::Hand::Underline, window, cx)))
+            .on_action(cx.listener(|this, _: &StrikeWords, window, cx| this.take(hand::Hand::Strike, window, cx)))
+            .on_action(cx.listener(|this, _: &FindNextHere, _, cx| this.find_key(true, cx)))
+            .on_action(cx.listener(|this, _: &FindPreviousHere, _, cx| this.find_key(false, cx)))
             .on_action(cx.listener(|this, _: &FindClose, window, cx| {
                 if !this.find_close(window, cx) {
                     cx.propagate();
                 }
             }))
-            .children(find)
-            .child(div().flex_1().min_h_0().w_full().child(body))
+            .child(div().relative().flex_1().min_h_0().w_full().child(body).children(find.map(|find| div().absolute().top_0().left(px(self.side.takes())).right_0().child(find))))
     }
 }

@@ -11,14 +11,14 @@ A file open is a `Pane` (`src/pane.rs`): one entity a file, kept whole while ano
 | Markdown, Quarto, R Markdown, LaTeX, Typst | the rendered editor (`docs/editor.md`), written in as it reads | the code editor |
 | CSV, TSV | a grid, written in (`sheet.rs`, `docs/sheet.md`) | the code editor |
 | HTML, XHTML | the system's web view, XHTML as XML where it is well formed (`html_web::page_mime`) | the code editor |
-| Notebook | its cells read | its JSON |
+| Notebook | its cells, written in as they read (`editor.md`, A notebook) | its JSON |
 | SVG | | the code editor |
 | Code and other text | | the code editor |
 | Word, RTF, ODT | pages, written in (`word.rs`, `docs/word.md`) | |
 | `.doc`, `.dot` | pages, written in, saved as `.docx` | |
 | Workbook, Parquet | the same grid, calculated and written in | |
 | PowerPoint | its slides, written in and presented (`deck.rs`, `docs/deck.md`); `.ppt`, `.pps` and `.pot` saved as `.pptx` | |
-| PDF | pages, read in a pane of their own (`reader.rs`, `docs/pdf.md`) | |
+| PDF | pages in a pane of their own, marked, filled in and put in order there (`reader.rs`, `docs/pdf.md`) | |
 
 A LaTeX or Typst file's rendered view is drawn from its markup; nothing is compiled.
 
@@ -38,7 +38,7 @@ A LaTeX or Typst file's rendered view is drawn from its markup; nothing is compi
 - **What was typed shows, whatever became of its file** (`Pane::keep_words`): gone, moved or no text any more, the words are in the editor with the unsaved mark, and a save writes a file that is gone anew and asks before it goes over another.
 - **A file not where it was is looked at again before it is followed** (`went`): a program that keeps a backup moves the old file aside and writes a new one, and the tab went with the backup. The handle held on a file is opened anew when another file is at its path.
 
-- **Nothing typed is lost.** A tab, a window and the app ask before they close over a pane that is `dirty`; asking is the product's. What is typed in any pane is written to `state/drafts.json` a second after it is typed (`drafts.rs`), and a product puts it back in its panes at the next launch (`drafts::load`). A Word document, a workbook and a deck are drafts too, each a whole file of its kind in `state/drafts/` that the list names (`Typed::Office`, `copies`): the engine writes it as a save would, off the window's thread, from a snapshot that shares what has not changed. After a crash that copy is read in the file's place and the file keeps its path and its unsaved mark.
+- **Nothing typed is lost.** A tab, a window and the app ask before they close over a pane that is `dirty`; asking is the product's. What is typed in any pane is written to `state/drafts.json` a second after it is typed (`drafts.rs`), and a product puts it back in its panes at the next launch (`drafts::load`). A Word document, a workbook, a deck and a PDF are drafts too, each a whole file of its kind in `state/drafts/` that the list names (`Typed::Office`, `copies`): the engine writes it as a save would, off the window's thread, from a snapshot that shares what has not changed. After a crash that copy is read in the file's place and the file keeps its path and its unsaved mark.
 - **Every kind says each change** (`PaneEvent::Changed`), since that is what a draft is written after. A Word document's was let be where the others' was told on, and what was typed in one was written only when something else in the window spoke: ended by force, it was gone (December 2026). A new kind is tried by ending the app with changes in it.
 - **A text over a megabyte is a draft in a file of its own too** (`APART`, `Draft::apart`), since the list is written whole each second someone types in any file. While it rests, a table's words are not even put together (`Draft::rests`).
 - **A draft of its own rests as long as it took** (`rest_after`): a twentieth of the time at most goes into writing copies, four megabytes a second at most, two minutes at the longest. A letter is a second behind what is typed; a long document of photographs, or a table of 100 MB, may be some seconds behind. A file saved since the last copy waits for nothing.
@@ -48,3 +48,4 @@ A LaTeX or Typst file's rendered view is drawn from its markup; nothing is compi
 - **A kind that is read and not written is saved as the kind that took its place** (`Pane::written_as`): `.doc` as `.docx`, `.xls` as `.xlsx`, `.ppt` as `.pptx`. It is changed like any other, and a save asks where the new file goes; the old one is never touched.
 - **`.dot` and `.pot` are told by their bytes** (`ole::is_file`): Office's templates before 2007, or a graph's and a translation's text.
 - **Pictures, video and sound are no kind of file here** (`kinds::MEDIA`, `is_media`): none is opened or offered, and a file browser given `kinds::opens_name` draws them pale with every other kind that is not opened. A product that shows them shows them itself. What reads them stays, for the ones inside documents, and is marked where only a document uses it.
+- **Every file opens where it was left**, after the app was started anew too (`left.rs`): a text at the first line in view and its caret, as written or as it reads; a document at its page and caret; a workbook at its sheet, cell and first cell in view; a deck at its slide; a PDF as `reader/places.rs` has it, where all of them are kept. A line is known by its number and its words, so a file changed since opens at the nearest place that has them. A pane says where it stands and how it goes back (`Leaves`) and calls `left::keep` as it is drawn.

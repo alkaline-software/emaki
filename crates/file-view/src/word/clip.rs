@@ -38,6 +38,10 @@ impl WordPane {
             *COPIED.lock().unwrap_or_else(|p| p.into_inner()) = Some(Copied { number, pane: cx.entity_id(), fragment, from });
         }
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(self.session.clipboard_text.clone(), json!({"studio-word": number, "pid": std::process::id()})));
+        let copied = COPIED.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|c| c.number == number).map(|c| (c.fragment.clone(), c.from.clone()));
+        if let Some((fragment, from)) = copied {
+            rich::put(&self.session.clipboard_text, fragment, from, cx);
+        }
     }
 
     /// What the system holds is pasted: what was copied in a document as it
@@ -52,6 +56,11 @@ impl WordPane {
         let ours = COPIED.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|c| Some(c.number) == number).map(|c| (c.pane, c.fragment.clone(), c.from.clone()));
         if let Some((pane, mut fragment, from)) = ours {
             if pane == cx.entity_id() {
+                self.settle_composing();
+                if self.paste_cells(&fragment) {
+                    return self.after(cx);
+                }
+                self.make_room(&fragment);
                 self.session.clipboard = Some(fragment);
                 self.run("edit.paste", json!({}), cx);
                 return;
@@ -59,8 +68,12 @@ impl WordPane {
             self.settle_composing();
             let mut with = self.session.doc.clone();
             let notes = moved_in(&mut with, &mut fragment, &from);
-            self.session.clipboard = Some(fragment);
-            if self.session.run("edit.paste", &json!({})).is_ok() {
+            let pasted = self.paste_cells(&fragment) || {
+                self.make_room(&fragment);
+                self.session.clipboard = Some(fragment);
+                self.session.run("edit.paste", &json!({})).is_ok()
+            };
+            if pasted {
                 // What it refers to comes in with it, in the paste's own step of undo.
                 let doc = &mut self.session.doc;
                 (doc.media, doc.numbering, doc.styles) = (with.media, with.numbering, with.styles);
@@ -68,6 +81,13 @@ impl WordPane {
                 self.session.touch();
             }
             return self.after(cx);
+        }
+        // Pictures copied in the Finder go in as pictures, where their names went in as words.
+        if let Some(files) = item.entries().iter().find_map(|e| match e {
+            ClipboardEntry::ExternalPaths(files) => Some(files.paths().to_vec()),
+            _ => None,
+        }).filter(|files| files.iter().any(|f| crate::pane::is_picture(f))) {
+            return self.put_files(&files, cx);
         }
         // A picture copied elsewhere goes in as one.
         if let Some(picture) = item.entries().iter().find_map(|e| match e {
@@ -77,8 +97,49 @@ impl WordPane {
             self.put_picture(picture.bytes(), "", cx);
             return;
         }
-        let Some(text) = item.text() else { return };
+        // Another app's words with their looks. What holds nothing to paste, or is not read, goes in as words.
+        let depth = self.session.undo_depth();
+        let rich = rich::taken(item.text().as_deref());
+        // A spreadsheet's cells go in a table's own.
+        if let Some((mut fragment, from)) = rich.as_ref().filter(|_| self.in_table()).and_then(|r| r.table()) {
+            let mut with = self.session.doc.clone();
+            let _ = moved_in(&mut with, &mut fragment, &from);
+            if self.paste_cells(&fragment) {
+                let doc = &mut self.session.doc;
+                (doc.media, doc.numbering, doc.styles) = (with.media, with.numbering, with.styles);
+                self.session.touch();
+                return self.after(cx);
+            }
+        }
+        for way in rich.map(|r| r.ways()).unwrap_or_default() {
+            self.clear_cells();
+            let was = self.session.doc.clone();
+            if self.run("edit.pasteSpecial", way, cx) {
+                if self.session.doc.plain_text(self.session.sel.focus.story) != was.plain_text(self.session.sel.focus.story) || self.session.doc.media.len() > was.media.len() {
+                    return;
+                }
+                if self.session.undo_depth() > depth {
+                    self.session.undo();
+                }
+            }
+        }
+        self.paste_words(item.text(), cx);
+    }
+
+    /// Words as the paragraph they come into is written.
+    pub(super) fn paste_words(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        let Some(text) = text else { return };
+        self.clear_cells();
+        self.keep_mark();
         self.run("edit.pasteText", json!({ "text": text }), cx);
+    }
+
+    /// What is chosen as what comes in takes its place: cells emptied, and a paragraph's end left where no other comes.
+    fn make_room(&mut self, fragment: &Fragment) {
+        self.clear_cells();
+        if matches!(fragment.blocks[..], [Block::Para(_)]) {
+            self.keep_mark();
+        }
     }
 }
 

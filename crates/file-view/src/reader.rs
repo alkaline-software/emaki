@@ -20,7 +20,7 @@ use futures::StreamExt as _;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use cursors::{Cursor, Pointer as _};
-use gpui_component::input::{InputEvent, InputState};
+use gpui_component::input::{InputEvent, InputState, TextareaState};
 use gpui_component::ActiveTheme as _;
 
 use crate::i18n::t;
@@ -32,17 +32,25 @@ pub(crate) use layout::step as size_step;
 mod faces;
 mod file;
 mod find;
+mod hand;
 mod layout;
+mod leaves;
+mod list;
+mod marks;
+mod over;
 pub(crate) mod places;
 pub(crate) mod search;
 mod side;
 mod strip;
 mod tiles;
+pub(crate) mod tools;
 mod view;
 mod words;
 mod work;
 
-use file::{Dest, Doc, Goes, Link, Shut};
+pub(crate) use faces::settings;
+pub(crate) use file::Doc;
+use file::{Dest, Goes, Link, Shut};
 use crate::magnet::Magnet;
 use crate::size::{self, Fit};
 use layout::Layout;
@@ -51,7 +59,7 @@ use tiles::{Look, Made, Part, Shelf, Task};
 use words::Words;
 use work::{Done, Tell};
 
-actions!(reader, [NextPage, PreviousPage, GoToPage, GoBack, GoForward, FitPage, TurnLeft, TurnRight, TwoPages, DarkPages]);
+actions!(reader, [NextPage, PreviousPage, GoToPage, GoBack, GoForward, FitPage, TurnLeft, TurnRight, TwoPages, DarkPages, MarkUp, HighlightWords, UnderlineWords, StrikeWords, NextField, PreviousField]);
 
 /// The key context of a PDF's pages, where the keys of its own are heard.
 pub(crate) const READER_CONTEXT: &str = "Reader";
@@ -65,6 +73,9 @@ const GLIDE: Duration = Duration::from_millis(180);
 const REST: Duration = Duration::from_millis(900);
 /// How many places Back has.
 const TRAIL: usize = 100;
+/// How tall a place a link leads to is taken to be, in the page's units: a
+/// heading and the line under it.
+const PLACE: f32 = 40.;
 /// A page that takes longer than this to draw is drawn in larger blocks:
 /// what takes the time is reading it, or a picture of a page decoded whole,
 /// and each drawing does that again.
@@ -76,6 +87,12 @@ pub(crate) enum ReaderEvent {
     /// It did not open: why.
     Shut(String),
     Menu(Point<Pixels>, Vec<(&'static str, MenuDo)>),
+    /// Something of it changed, or was saved.
+    Changed,
+    /// Something could not be done: why.
+    Bad(String),
+    /// The draft it was opened from could not be read: the file is, in its place.
+    Lost(PathBuf),
 }
 
 /// What the reader's menus do.
@@ -87,10 +104,30 @@ pub enum ReadDo {
     Two,
     Turn,
     Night,
+    /// The words chosen, marked so.
+    Mark(file_core::pdf_marks::Kind),
+    /// The highlight chosen in another color, by its key.
+    Color(String),
+    /// A shape taken in the hand.
+    Take(hand::Hand),
+    Note,
+    Write,
+    Delete,
+    CopyMark,
+    CutMark,
+    /// The mark on the clipboard put at a point of the window.
+    Paste(i32, i32),
+    /// One of a form's list: the page's leaf, the field, the choice and what is shown of it.
+    Pick(u32, usize, String, String),
+    /// A page by its leaf: turned by quarters, taken out, a bare one or another file's after it.
+    PageTurn(u32, u8),
+    PageGone(u32),
+    PageBlank(u32),
+    PageFile(u32),
 }
 
 /// What a reader's tools are drawn from.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct Now {
     pub(crate) live: bool,
     pub(crate) two: bool,
@@ -100,6 +137,7 @@ pub(crate) struct Now {
     pub(crate) sel: bool,
     pub(crate) back: bool,
     pub(crate) forward: bool,
+    pub(crate) marks: tools::Marked,
 }
 
 /// Where the view is over the pages. The scrollbar moves it too, so it is
@@ -110,6 +148,9 @@ pub(crate) struct Roll(Rc<RollAt>);
 #[derive(Default)]
 struct RollAt {
     at: Cell<(f64, f64)>,
+    /// The room over the first page for what hangs over the pages, the find's
+    /// card: with it there the view goes that much past their top.
+    over: Cell<f64>,
     size: Cell<(f64, f64)>,
     view: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -126,7 +167,7 @@ impl Roll {
 
     fn set(&self, (x, y): (f64, f64)) {
         let most = self.most();
-        self.0.at.set((x.clamp(0., most.0), y.clamp(0., most.1)));
+        self.0.at.set((x.clamp(0., most.0), y.clamp(-self.0.over.get(), most.1)));
     }
 }
 
@@ -178,12 +219,11 @@ pub(crate) struct Reader {
     password_input: Entity<InputState>,
     motion: Motion,
     anchors: crate::widgets::Anchors,
-    /// The strip's tools that went to its More menu, short of room.
 
     // -- how it is laid out
     /// The pane's room, and the screen's pixels a point.
     room: (f32, f32),
-    /// How much of its height the find's card has.
+    /// How tall the find's card stands now, over the pages.
     card: f32,
     scale: f32,
     fit: Fit,
@@ -193,6 +233,8 @@ pub(crate) struct Reader {
     layout: Layout,
     /// What the layout was made for.
     made_for: Option<(u64, Fit, u8, bool, (f32, f32), f32, f32)>,
+    /// The sizes it was made of, held so that no others are taken for them.
+    laid: Option<Arc<Vec<(f32, f32)>>>,
     roll: Roll,
     /// Where to stand once the pages are laid out: after opening, or after
     /// the file was written anew.
@@ -207,7 +249,7 @@ pub(crate) struct Reader {
     shelf: Shelf,
     /// The file as it was opened before, whose pictures stand in until this
     /// one's are drawn.
-    before: Option<u64>,
+    before: HashMap<u32, u64>,
     links: HashMap<usize, Rc<Vec<Link>>>,
     took: HashMap<usize, Duration>,
     asked: Vec<Task>,
@@ -217,9 +259,30 @@ pub(crate) struct Reader {
     // -- what is done in it
     sel: Option<(Spot, Spot)>,
     drag: Option<((Spot, Spot), Unit)>,
-    /// Where the pointer is in a drag, for one carried past the edge.
-    pulled: Option<Point<Pixels>>,
+    /// Where the pointer is in a drag carried past the edge, and when the
+    /// pages last went along with it.
+    pulled: Option<(Point<Pixels>, Instant)>,
     over_words: bool,
+    /// What the pointer looks like over a mark or with a tool in the hand.
+    pointer: Option<Cursor>,
+    /// ⇧ is down in a drag.
+    shift: bool,
+
+    // -- what is done to it
+    marking: marks::Marking,
+    /// Where the file is read from while that is a draft of it.
+    draft_at: Option<PathBuf>,
+    /// When the file it is a draft of was written.
+    draft_of: Option<std::time::SystemTime>,
+    /// The file being opened is a draft, still to be saved.
+    restores: bool,
+    /// The leaf the view goes to once the pages stand in their new order.
+    land: Option<u32>,
+    list: list::Listed,
+    picker: Entity<crate::office_ui::Picker>,
+    page_words: Entity<TextareaState>,
+    field_words: Entity<InputState>,
+    card_words: Entity<TextareaState>,
     find: find::Finding,
     find_input: Entity<InputState>,
     page_input: Entity<InputState>,
@@ -227,6 +290,10 @@ pub(crate) struct Reader {
     // -- beside the pages
     side: crate::panel::Panel,
     magnet: Magnet,
+    /// The heading last pressed, and the height the view went to for it: lit
+    /// until the view leaves, though it may be too near the end to stand
+    /// where the one being read does.
+    went: Option<(usize, f64)>,
     /// Whose headings it has: which file, and how many there were by then.
     side_of: Option<(u64, usize)>,
     /// The file's headings have been read, whether it has any.
@@ -251,7 +318,7 @@ impl Focusable for Reader {
 pub(crate) fn bind_keys(cx: &mut App) {
     // The keys that may change are `shortcuts::PAGES`; those every reader
     // has are in `Reader::key`.
-    cx.bind_keys([KeyBinding::new("escape", crate::pane::FindClose, Some(READER_CONTEXT)), KeyBinding::new("secondary-g", crate::pane::FindNextHere, Some(READER_CONTEXT)), KeyBinding::new("secondary-shift-g", crate::pane::FindPreviousHere, Some(READER_CONTEXT))]);
+    cx.bind_keys([KeyBinding::new("escape", crate::pane::FindClose, Some(READER_CONTEXT)), KeyBinding::new("tab", NextField, Some("PdfField > Input")), KeyBinding::new("shift-tab", PreviousField, Some("PdfField > Input")), KeyBinding::new("secondary-g", crate::pane::FindNextHere, Some(READER_CONTEXT)), KeyBinding::new("secondary-shift-g", crate::pane::FindPreviousHere, Some(READER_CONTEXT))]);
 }
 
 /// Pictures let go of, once the frame they may still be in is over.
@@ -266,13 +333,34 @@ fn drop_images(gone: Vec<Arc<RenderImage>>, cx: &mut App) {
 }
 
 impl Reader {
-    pub(crate) fn new(path: &Path, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(path: &Path, draft: Option<(PathBuf, Option<std::time::SystemTime>)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let find_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Find")));
         let page_input = cx.new(|cx| InputState::new(window, cx));
         let password_input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t("Password")));
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Filter")));
+        let picker = cx.new(|cx| crate::office_ui::Picker::new(window, cx));
+        let page_words = cx.new(|cx| TextareaState::new(window, cx));
+        let field_words = cx.new(|cx| InputState::new(window, cx));
+        let card_words = cx.new(|cx| TextareaState::new(window, cx));
         let subs = vec![
+            cx.subscribe_in(&picker, window, |this, _, e: &crate::office_ui::Picked, _, cx| this.card_chose(e.what, &e.key, cx)),
+            cx.observe(&picker, |_, _, cx| cx.notify()),
+            cx.subscribe(&page_words, |this, _, ev: &InputEvent, cx| {
+                if let InputEvent::Change = ev {
+                    this.words_typed(false, cx);
+                }
+            }),
+            cx.subscribe_in(&field_words, window, |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => this.words_typed(false, cx),
+                InputEvent::PressEnter { .. } => this.put_down(window, cx),
+                _ => {}
+            }),
+            cx.subscribe(&card_words, |this, _, ev: &InputEvent, cx| {
+                if let InputEvent::Change = ev {
+                    this.words_typed(true, cx);
+                }
+            }),
             cx.subscribe_in(&find_input, window, |this, _, ev: &InputEvent, _, cx| match ev {
                 InputEvent::Change => this.find_typed(cx),
                 InputEvent::PressEnter { shift, .. } => this.find_step(!*shift, cx),
@@ -334,6 +422,7 @@ impl Reader {
             night: false,
             layout: Layout::default(),
             made_for: None,
+            laid: None,
             roll: Roll::default(),
             due: None,
             moving: None,
@@ -341,7 +430,7 @@ impl Reader {
             back: Vec::new(),
             forward: Vec::new(),
             shelf: Shelf::default(),
-            before: None,
+            before: HashMap::new(),
             links: HashMap::new(),
             took: HashMap::new(),
             asked: Vec::new(),
@@ -351,10 +440,23 @@ impl Reader {
             drag: None,
             pulled: None,
             over_words: false,
+            pointer: None,
+            shift: false,
+            marking: Default::default(),
+            restores: draft.is_some(),
+            draft_of: draft.as_ref().and_then(|d| d.1),
+            draft_at: draft.map(|d| d.0),
+            land: None,
+            list: Default::default(),
+            picker,
+            page_words,
+            field_words,
+            card_words,
             find: Default::default(),
             find_input,
             page_input,
             side: crate::panel::Panel::new(Some(filter_input)),
+            went: None,
             side_of: None,
             side_known: false,
             magnet: Magnet::default(),
@@ -379,7 +481,7 @@ impl Reader {
     fn open(&mut self, cx: &mut Context<Self>) {
         self.opening += 1;
         self.mtime = std::fs::metadata(&self.path).ok().and_then(|m| m.modified().ok());
-        let (serial, path, password) = (self.opening, self.path.clone(), self.password.clone());
+        let (serial, path, password) = (self.opening, self.draft_at.clone().unwrap_or_else(|| self.path.clone()), self.password.clone());
         let task = cx.background_executor().spawn(async move { file::open(&path, &password) });
         match cx.foreground_executor().block_with_timeout(crate::pane::READ_WAIT, task) {
             Ok(got) => self.opened(got, 0, cx),
@@ -400,8 +502,13 @@ impl Reader {
     /// The file was written anew: read again, the pages staying as they are
     /// until it is open, and the place kept.
     pub(crate) fn look_again(&mut self, cx: &mut Context<Self>) {
+        // What was done here stays, and a save asks before it goes over the other.
+        if self.dirty() || self.restores {
+            return;
+        }
         let now = std::fs::metadata(&self.path).ok().and_then(|m| m.modified().ok());
         if now != self.mtime {
+            self.draft_at = None;
             self.open(cx);
         }
     }
@@ -410,17 +517,18 @@ impl Reader {
         match got {
             Ok(doc) => {
                 let doc = Arc::new(doc);
-                if let Some(was) = self.doc().map(|d| d.id) {
+                if self.doc().is_some() {
                     let (page, down) = self.standing();
                     self.due = Some((page.min(doc.len() - 1), down));
-                    self.before = Some(was);
+                    self.before = self.doc().map(|d| d.leaves.iter().copied().collect()).unwrap_or_default();
                 }
-                (self.sel, self.drag) = (None, None);
+                (self.sel, self.drag, self.went) = (None, None, None);
                 (self.links, self.took, self.asked) = (HashMap::new(), HashMap::new(), Vec::new());
                 self.stage = Stage::Open(doc.clone());
+                self.marks_opened(&doc, cx);
                 self.side_known = false;
                 self.side_read(&doc);
-                self.find_run(cx);
+                self.find_again(cx);
                 // The headings are read once the pages show.
                 cx.spawn(async move |this, cx| {
                     let of = doc.clone();
@@ -453,6 +561,14 @@ impl Reader {
                 })
                 .detach();
             }
+            Err(Shut::Why(_)) if self.restores => {
+                self.restores = false;
+                if let Some(copy) = self.draft_at.take() {
+                    let this = cx.entity();
+                    cx.defer(move |cx| this.update(cx, |_, cx| cx.emit(ReaderEvent::Lost(copy))));
+                }
+                self.open(cx);
+            }
             // Said after the pane has it in hand.
             Err(Shut::Why(why)) => {
                 let this = cx.entity();
@@ -472,7 +588,7 @@ impl Reader {
         cx.notify();
     }
 
-    fn doc(&self) -> Option<&Arc<Doc>> {
+    pub(crate) fn doc(&self) -> Option<&Arc<Doc>> {
         match &self.stage {
             Stage::Open(doc) => Some(doc),
             _ => None,
@@ -495,13 +611,16 @@ impl Reader {
 
     /// What the workers made, put on the shelf.
     fn told(&mut self, all: Vec<Done>, cx: &mut Context<Self>) {
-        let Some(id) = self.doc().map(|d| d.id) else { return };
+        let Some(doc) = self.doc().cloned() else { return };
+        let id = doc.id;
+        // A page is drawn as it last changed, whichever change of the file was being shown.
+        let place = |look: &Look| doc.place_of(look.page).filter(|n| doc.leaves[*n].1 == look.doc);
         let (mut gone, room) = (Vec::new(), tiles::room_for(self.view_room(), self.scale));
         for done in all {
             match done {
-                Done::Drawn(look, parts, took) if look.doc == id => {
-                    if matches!(parts.first(), Some((Part::Whole, _))) {
-                        self.took.insert(look.page as usize, took);
+                Done::Drawn(look, parts, took) if place(&look).is_some() => {
+                    if let (Some((Part::Whole, _)), Some(n)) = (parts.first(), place(&look)) {
+                        self.took.insert(n, took);
                     }
                     for (part, made) in parts {
                         gone.extend(self.shelf.put((look, part), made, room));
@@ -519,9 +638,10 @@ impl Reader {
 
     // -- where it stands ----------------------------------------------------------
 
-    /// The room the pages have, beside the list and under the find.
+    /// The room the pages have, beside the list. The find's card hangs over
+    /// them and takes none of it, so nothing moves as it comes and goes.
     fn view_room(&self) -> (f32, f32) {
-        ((self.room.0 - self.side.takes()).max(80.), (self.room.1 - self.card).max(80.))
+        ((self.room.0 - self.side.takes()).max(80.), self.room.1.max(80.))
     }
 
     /// The pane's room as the window lays it out, said before each draw.
@@ -533,12 +653,10 @@ impl Reader {
     /// now. Where they change, what was at the view's top stays there.
     fn lay_out(&mut self, cx: &mut Context<Self>) {
         let Some(doc) = self.doc().cloned() else { return };
-        let view = self.view_room();
-        // The find's card comes over pages as large as they were.
-        let room = (view.0, self.room.1.max(80.));
+        let room = self.view_room();
         let beside = self.side.takes();
-        let want = (doc.id, self.fit, self.turn, self.two, room, beside, self.scale);
-        self.roll.0.view.set(Bounds::new(self.roll.0.view.get().origin, size(px(view.0), px(view.1))));
+        let want = (Arc::as_ptr(&doc.sizes) as u64, self.fit, self.turn, self.two, room, beside, self.scale);
+        self.roll.0.view.set(Bounds::new(self.roll.0.view.get().origin, size(px(room.0), px(room.1))));
         if self.made_for == Some(want) && self.due.is_none() {
             return;
         }
@@ -547,9 +665,10 @@ impl Reader {
         let zoom = self.layout.zoom;
         self.layout = Layout::new(&doc.sizes, self.fit, self.turn, self.two, room, beside, self.scale);
         self.made_for = Some(want);
+        self.laid = Some(doc.sizes.clone());
         self.roll.0.size.set((self.layout.width, self.layout.height));
         // The window dragged wider: sharp once it stands still.
-        if was.is_some_and(|w| w.0 == doc.id && w.1 == self.fit && w.4 != room) && zoom != self.layout.zoom {
+        if was.is_some_and(|w| w.0 == want.0 && w.1 == self.fit && w.4 != room) && zoom != self.layout.zoom {
             self.on_its_way(cx);
         }
         let (page, down) = match (self.due.take(), &stood) {
@@ -599,7 +718,7 @@ impl Reader {
     /// near, at once where it is far.
     fn glide_to(&mut self, y: f64, cx: &mut Context<Self>) {
         let (x, from) = self.roll.at();
-        let to = y.clamp(0., self.roll.most().1);
+        let to = y.clamp(-self.roll.0.over.get(), self.roll.most().1);
         if (to - from).abs() > self.view_room().1 as f64 * 1.5 {
             self.glide = None;
             self.roll.set((x, to));
@@ -609,28 +728,68 @@ impl Reader {
         cx.notify();
     }
 
-    /// To a place of the file. `far` is one jumped to, which Back comes back
-    /// from.
+    /// The height the view is at, or is on its way to.
+    fn heading_for(&self) -> f64 {
+        self.glide.map_or(self.roll.at().1, |g| g.1)
+    }
+
+    /// Where the view is now, for Back to come back to.
+    fn leave(&mut self) {
+        self.back.push(self.standing());
+        if self.back.len() > TRAIL {
+            self.back.remove(0);
+        }
+        self.forward.clear();
+    }
+
+    /// To a place of the file: a page's top, or a height on it, which comes
+    /// to the upper part of the view with what leads up to it on its own page
+    /// (`sight.rs`). `far` is one jumped to, which Back comes back from.
     fn go(&mut self, (page, down): Dest, far: bool, cx: &mut Context<Self>) {
         let Some(doc) = self.doc() else { return };
         if page >= doc.len() || self.layout.len() == 0 {
             return;
         }
-        let size = doc.sizes[page];
-        if far {
-            self.back.push(self.standing());
-            if self.back.len() > TRAIL {
-                self.back.remove(0);
+        let (w, h) = doc.sizes[page];
+        let [left, top, wide, _] = self.layout.page(page);
+        let first = top - layout::GAP.min(8.);
+        let to = match down {
+            Some(down) => {
+                let down = down.clamp(0., h);
+                let b = layout::turn_box([0., down, w, (down + PLACE).min(h)], (w, h), self.turn).map(|v| top + (v * self.layout.zoom) as f64);
+                self.jump_for(b[1], b[3]).map(|to| to.max(first))
             }
-            self.forward.clear();
-        }
-        let [_, top, ..] = self.layout.page(page);
-        let down = match down {
-            // A little of what is over the place shows.
-            Some(down) if self.turn == 0 => (down.min(size.1) * self.layout.zoom) as f64 - 16.,
-            _ => 0.,
+            None => Some(first),
         };
-        self.glide_to(top + down.max(0.) - layout::GAP.min(8.), cx);
+        if far && to.is_some() {
+            self.leave();
+        }
+        // The other page of two, where the view is narrower than both.
+        let (x, y) = self.roll.at();
+        let room = self.view_room().0 as f64;
+        if wide <= room && (left < x || left + wide > x + room) {
+            self.roll.set((left + (wide - room) / 2., y));
+        }
+        if let Some(to) = to {
+            self.glide_to(to, cx);
+        }
+        cx.notify();
+    }
+
+    /// Where the view goes to show what is between two heights of the pages,
+    /// none while it is well in sight: under the find's card, where it is out.
+    fn jump_for(&self, top: f64, bottom: f64) -> Option<f64> {
+        let over = self.roll.0.over.get();
+        crate::sight::jump(top + over, bottom + over, self.heading_for() + over, self.view_room().1 as f64).map(|to| to - over)
+    }
+
+    /// To the very beginning, or the very end.
+    fn go_end(&mut self, last: bool, cx: &mut Context<Self>) {
+        let to = if last { self.roll.most().1 } else { 0. };
+        if (to - self.heading_for()).abs() > 1. {
+            self.leave();
+            self.glide_to(to, cx);
+        }
     }
 
     /// Back to where the last jump was from, or forward again.
@@ -658,7 +817,7 @@ impl Reader {
             return;
         }
         // From where a glide under way is going.
-        let y = self.glide.map_or(self.roll.at().1, |g| g.1) + layout::GAP;
+        let y = self.heading_for() + layout::GAP;
         let row = self.layout.nearest(0., y);
         let [_, top, ..] = self.layout.page(row);
         let by = if self.two { 2 } else { 1 };
@@ -669,7 +828,7 @@ impl Reader {
     /// A screen down, or up, with a little of it still there.
     fn screen(&mut self, down: bool, cx: &mut Context<Self>) {
         let by = (self.view_room().1 as f64 * 0.9).max(40.);
-        let from = self.glide.map_or(self.roll.at().1, |g| g.1);
+        let from = self.heading_for();
         self.glide_to(from + if down { by } else { -by }, cx);
     }
 
@@ -755,7 +914,7 @@ impl Reader {
 
     /// What the tools are drawn from.
     pub(crate) fn now(&self) -> Now {
-        Now { live: self.is_open(), two: self.two, night: self.night, find: self.find.open, fit: self.fit, sel: self.sel.is_some(), back: !self.back.is_empty(), forward: !self.forward.is_empty() }
+        Now { live: self.is_open(), two: self.two, night: self.night, find: self.find.open, fit: self.fit, sel: self.sel.is_some(), back: !self.back.is_empty(), forward: !self.forward.is_empty(), marks: self.marked() }
     }
 
     fn set_two(&mut self, two: bool, cx: &mut Context<Self>) {
@@ -813,8 +972,10 @@ impl Reader {
     }
 
     fn press(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        window.focus(&self.focus, cx);
         self.glide = None;
+        if self.marks_press(e, window, cx) {
+            return;
+        }
         let unit = match e.click_count {
             0 | 1 => Unit::Letter,
             2 => Unit::Word,
@@ -839,10 +1000,17 @@ impl Reader {
     }
 
     fn dragged(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.marks_dragged(at, cx) {
+            return;
+        }
         let Some((hold, unit)) = self.drag else { return };
         let view = self.roll.0.view.get();
-        self.pulled = (at.y < view.top() || at.y > view.bottom()).then_some(at);
-        if self.pulled.is_some() {
+        // The last point of the screen is as far as the pointer goes in a
+        // window that fills it.
+        let past = |v: Pixels, a: Pixels, b: Pixels| v < a || v >= b - px(1.);
+        let out = past(at.y, view.top(), view.bottom()) || self.roll.most().0 > 0.5 && past(at.x, view.left(), view.right());
+        self.pulled = out.then(|| (at, self.pulled.map_or_else(Instant::now, |p| p.1)));
+        if out {
             cx.notify();
         }
         let Some(here) = self.taken(at, unit) else { return };
@@ -854,8 +1022,9 @@ impl Reader {
         }
     }
 
-    fn released(&mut self) {
+    fn released(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         (self.drag, self.pulled) = (None, None);
+        self.marks_released(window, cx);
     }
 
     pub(crate) fn select_all(&mut self, cx: &mut Context<Self>) {
@@ -899,15 +1068,23 @@ impl Reader {
             window.focus(&self.focus, cx);
             return true;
         }
-        self.sel.take().is_some()
+        if self.marking.writing.is_some() {
+            self.put_down(window, cx);
+            return true;
+        }
+        self.marking.card.take().is_some() || self.marking.hand.take().is_some() || self.marking.chosen.take().is_some() || self.sel.take().is_some()
     }
 
     /// A right click on a page: a word under it is selected where nothing
     /// there is, so the menu has something to copy.
     fn page_menu(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        self.put_down(window, cx);
+        self.marking.card = None;
         window.focus(&self.focus, cx);
         let spot = self.on_page(at).and_then(|(page, x, y)| Some((page, self.words_of(page)?.on(x, y)?)));
-        if let Some((page, on)) = spot {
+        // On a mark that lies on words the menu is the mark's.
+        let marked = self.mark_at(at).is_some();
+        if let Some((page, on)) = spot.filter(|_| !marked) {
             if !self.sel.is_some_and(|(from, to)| from <= (page, on) && (page, on) < to) {
                 self.sel = self.taken(at, Unit::Word);
             }
@@ -920,6 +1097,7 @@ impl Reader {
             items.push((t("Copy"), MenuDo::Read(ReadDo::Copy, false)));
         }
         items.push((t("Select All"), MenuDo::Read(ReadDo::SelectAll, false)));
+        self.marks_menu(at, &mut items, cx);
         cx.emit(ReaderEvent::Menu(at, items));
         cx.notify();
     }
@@ -936,15 +1114,23 @@ impl Reader {
         }
     }
 
-    pub(crate) fn do_it(&mut self, what: ReadDo, cx: &mut Context<Self>) {
+    pub(crate) fn do_it(&mut self, what: ReadDo, window: &mut Window, cx: &mut Context<Self>) {
         match what {
             ReadDo::Copy => self.copy(cx),
             ReadDo::SelectAll => self.select_all(cx),
-            ReadDo::Size(Fit::Whole) => self.whole_page(cx),
-            ReadDo::Size(to) => self.zoom_at(to, None, cx),
+            ReadDo::Size(to) => self.set_size(to, cx),
             ReadDo::Two => self.set_two(!self.two, cx),
             ReadDo::Turn => self.turn_by(1, cx),
             ReadDo::Night => self.toggle_night(cx),
+            what @ (ReadDo::PageTurn(..) | ReadDo::PageGone(_) | ReadDo::PageBlank(_) | ReadDo::PageFile(_)) => self.leaf_do(what, cx),
+            what => self.marks_do(what, window, cx),
+        }
+    }
+
+    pub(crate) fn set_size(&mut self, to: Fit, cx: &mut Context<Self>) {
+        match to {
+            Fit::Whole => self.whole_page(cx),
+            to => self.zoom_at(to, None, cx),
         }
     }
 
@@ -967,6 +1153,10 @@ impl Reader {
         if !self.is_open() || !self.focus.is_focused(window) {
             return;
         }
+        if self.marks_key(e, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let m = &e.keystroke.modifiers;
         let plain = !m.modified() || (m.shift && !m.secondary(cx) && !m.alt && !m.control);
         let wide = self.roll.most().0 > 0.5;
@@ -974,8 +1164,8 @@ impl Reader {
             ("space", true, _) => self.screen(!m.shift, cx),
             ("pagedown", true, _) => self.screen(true, cx),
             ("pageup", true, _) => self.screen(false, cx),
-            ("home", true, _) | ("up", _, true) => self.go_page(0, true, cx),
-            ("end", true, _) | ("down", _, true) => self.go_page(i64::MAX, true, cx),
+            ("home", true, _) | ("up", _, true) => self.go_end(false, cx),
+            ("end", true, _) | ("down", _, true) => self.go_end(true, cx),
             ("down", true, _) => self.step_by(0., 48., cx),
             ("up", true, _) => self.step_by(0., -48., cx),
             ("right", true, _) if wide => self.step_by(48., 0., cx),

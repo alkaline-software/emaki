@@ -81,6 +81,9 @@ impl WordPane {
             }
             list.extend([row("references.updateToc", json!({}), "icons/refresh.svg", t("Update Contents")), row("references.removeToc", json!({}), "icons/trash.svg", t("Remove Contents"))]);
         }
+        if self.in_numbers() {
+            list.extend([Entry::Rule, choice("para.restartNumbering", "icons/number-123.svg", phrase("Restart at 1")), choice("continue-numbers", "icons/list-numbers.svg", phrase("Continue Numbering"))]);
+        }
         if here == Some(Here::Table) {
             list.push(Entry::Rule);
             list.extend([
@@ -163,6 +166,7 @@ impl WordPane {
                     self.follow_link(&link, cx);
                 }
             }
+            "continue-numbers" => self.continue_numbers(cx),
             "equation-gone" => {
                 if self.run("equation.exit", json!({}), cx) {
                     self.run("text.backspace", json!({}), cx);
@@ -236,9 +240,7 @@ impl WordPane {
     }
 
     pub(super) fn paste_plain(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = cx.read_from_clipboard().and_then(|i| i.text()) {
-            self.run("edit.pasteText", json!({ "text": text }), cx);
-        }
+        self.paste_words(cx.read_from_clipboard().and_then(|i| i.text()), cx);
     }
 
     // -- pictures
@@ -262,13 +264,31 @@ impl WordPane {
 
     /// Pictures let go on the document go in at the caret.
     pub fn put_files(&mut self, files: &[PathBuf], cx: &mut Context<Self>) {
-        for file in files.iter().filter(|f| crate::pane::is_picture(f)) {
-            let alt = file.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-            match std::fs::read(file) {
-                Ok(bytes) => self.put_picture(&bytes, &alt, cx),
-                Err(e) => cx.emit(WordEvent::Said(e.to_string())),
-            }
-        }
+        let files: Vec<PathBuf> = files.iter().filter(|f| crate::pane::is_picture(f)).cloned().collect();
+        let svg = cx.svg_renderer();
+        // A photo of a phone takes a while to be turned the right way up (`bring.rs`).
+        let ready = cx.background_executor().spawn(async move {
+            files
+                .iter()
+                .map(|f| {
+                    let bytes = std::fs::read(f).map_err(|e| e.to_string());
+                    let named = f.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    (named, bytes.and_then(|b| crate::bring::ready(b, Some(f), &svg).ok_or_else(|| t("This picture could not be read.").to_string())))
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let ready = ready.await;
+            let _ = this.update(cx, |this, cx| {
+                for (alt, picture) in ready {
+                    match picture {
+                        Ok(bytes) => this.put_picture(&bytes, &alt, cx),
+                        Err(why) => cx.emit(WordEvent::Said(why)),
+                    }
+                }
+            });
+        })
+        .detach();
     }
 
     // -- a link

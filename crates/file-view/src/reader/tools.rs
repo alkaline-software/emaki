@@ -1,0 +1,420 @@
+//! The tools for marking a PDF, in the row over it: they take the place of the reader's own while they are out, behind one button that stands first in both (`pane/bar.rs`). What they act on is the mark chosen, or the next one made.
+
+use file_core::pdf_marks::{Kind, Mark, Rgb};
+
+use super::hand::{family_of, Hand, Kit, MARKERS};
+use super::*;
+use crate::i18n::phrase;
+use crate::office_ui::{Card, Colors, Entry as Typed, List, Row, Swatch};
+use crate::pane::Pane;
+use crate::ribbon::{call, set, Act, Face, Hue, Set, Tool};
+
+/// What the marking tools are drawn from.
+#[derive(Clone, Default)]
+pub(crate) struct Marked {
+    /// They are out, in the reader's own tools' place.
+    pub(crate) out: bool,
+    hand: Option<Hand>,
+    pub(crate) undo: bool,
+    pub(crate) redo: bool,
+    /// The kind of what is chosen or in the hand, by which some tools do nothing.
+    kind: Option<Kind>,
+    kit: Kit,
+}
+
+const SIZES: [f32; 16] = [8., 9., 10., 11., 12., 14., 16., 18., 20., 24., 28., 36., 48., 64., 72., 96.];
+const WIDTHS: [f32; 7] = [0.5, 1., 1.5, 2., 3., 5., 8.];
+/// The names of the faces every PDF reader has.
+const FACES: [&str; 3] = ["Helvetica", "Times", "Courier"];
+
+/// The shapes, each with its icon and its name, by the place the kit has it in.
+const SHAPES: [(Hand, &str, &str); 4] = [(Hand::Line, "icons/minus.svg", phrase("Straight Line")), (Hand::Arrow, "icons/arrow-right.svg", phrase("Arrow")), (Hand::Box, "icons/square.svg", phrase("Rectangle")), (Hand::Oval, "icons/circle.svg", phrase("Oval"))];
+
+fn shape_of(n: u8) -> Hand {
+    SHAPES[(n as usize).min(3)].0
+}
+
+fn hue(c: Rgb) -> Hsla {
+    Rgba { r: c[0], g: c[1], b: c[2], a: 1. }.into()
+}
+
+fn key_of(c: Rgb) -> SharedString {
+    let [r, g, b] = c.map(|v| (v * 255.).round() as u8);
+    format!("#{r:02X}{g:02X}{b:02X}").into()
+}
+
+fn rgb_of(key: &str) -> Option<Rgb> {
+    let v = u32::from_str_radix(key.strip_prefix('#')?, 16).ok()?;
+    Some([v >> 16 & 255, v >> 8 & 255, v & 255].map(|v| v as f32 / 255.))
+}
+
+/// One of the reader's.
+macro_rules! on {
+    ($does:expr) => {
+        |p: &mut Pane, window, cx| {
+            if let Some(reader) = p.reader.clone() {
+                let does: fn(&mut Reader, &mut Window, &mut Context<Reader>) = $does;
+                reader.update(cx, |r, cx| does(r, window, cx));
+            }
+        }
+    };
+}
+
+/// One that drops a card from under its button.
+macro_rules! drops {
+    ($id:literal) => {
+        |p: &mut Pane, window, cx| {
+            let under = p.anchors.borrow().get($id).copied();
+            if let (Some(reader), Some(under)) = (p.reader.clone(), under) {
+                reader.update(cx, |r, cx| r.drop_card($id, under, window, cx));
+            }
+        }
+    };
+}
+
+fn tool(id: &'static str, icon: &'static str, words: &'static str, act: Act<Pane>) -> Tool<Pane> {
+    // A PDF is not written in as a text is, and these are its own (`Ribbon::writes`).
+    call(id, icon, words, act).reads()
+}
+
+/// The button that puts the marking tools out and away.
+pub(crate) fn mark_up(out: bool, live: bool) -> Tool<Pane> {
+    tool("pdf-mark", "icons/pencil.svg", phrase("Mark Up"), on!(|r, window, cx| r.marks_turn(window, cx))).keys(crate::shortcuts::signs("pdf-mark")).lit(out).live(live)
+}
+
+/// The row while they are out.
+pub(crate) fn sets(n: &Marked, live: bool) -> Vec<Set<Pane>> {
+    let held = |tool: Tool<Pane>, hand: Hand| tool.lit(n.hand == Some(hand));
+    let is = |kinds: &[Kind]| n.kind.is_none_or(|k| kinds.contains(&k));
+    let color = match n.kind {
+        Some(Kind::Highlight) => n.kit.marker,
+        Some(Kind::Underline | Kind::Strike) => n.kit.under,
+        Some(Kind::Note) => n.kit.note,
+        Some(Kind::Text) => n.kit.words,
+        _ => n.kit.line,
+    };
+    let shape = n.hand.filter(|h| SHAPES.iter().any(|s| s.0 == *h)).unwrap_or_else(|| shape_of(n.kit.shape));
+    let mut all = vec![
+        set(Hue::Text, vec![
+            held(tool("pdf-highlight", "icons/highlight.svg", phrase("Highlight"), on!(|r, w, cx| r.take(Hand::Highlight, w, cx))), Hand::Highlight)
+                .face(Face::Color(Some(hue(n.kit.marker))))
+                .keys(crate::shortcuts::signs("pdf-highlight"))
+                .kinds("pdf-marker", phrase("Highlight Color"), crate::ribbon::Do::Call(drops!("pdf-marker"))),
+            held(tool("pdf-underline", "icons/underline.svg", phrase("Underline"), on!(|r, w, cx| r.take(Hand::Underline, w, cx))), Hand::Underline).keys(crate::shortcuts::signs("pdf-underline")),
+            held(tool("pdf-strike", "icons/strikethrough.svg", phrase("Strikethrough"), on!(|r, w, cx| r.take(Hand::Strike, w, cx))), Hand::Strike).keys(crate::shortcuts::signs("pdf-strike")),
+        ]),
+        set(Hue::Put, vec![
+            held(tool("pdf-note", "icons/message-plus.svg", phrase("Note"), on!(|r, w, cx| r.take(Hand::Note, w, cx))), Hand::Note),
+            held(tool("pdf-text", "icons/square-letter-a.svg", phrase("Text Box"), on!(|r, w, cx| r.take(Hand::Text, w, cx))), Hand::Text),
+            held(tool("pdf-draw", "icons/brush.svg", phrase("Draw"), on!(|r, w, cx| r.take(Hand::Ink, w, cx))), Hand::Ink),
+            tool("pdf-shape", SHAPES.iter().find(|s| s.0 == shape).map_or("icons/square.svg", |s| s.1), phrase("Shape"), on!(|r, w, cx| r.take(shape_of(Kit::now().shape), w, cx)))
+                .lit(n.hand == Some(shape))
+                .kinds("pdf-shapes", phrase("Shapes"), crate::ribbon::Do::Call(drops!("pdf-shapes"))),
+        ]),
+        // What does nothing to what is chosen is pale in its place.
+        set(Hue::Look, vec![
+            tool("pdf-ink", "icons/palette.svg", phrase("Color"), drops!("pdf-ink")).face(Face::Color(Some(hue(color)))).live(n.kind != Some(Kind::Other)),
+            tool("pdf-fill", "icons/bucket-droplet.svg", phrase("Fill"), drops!("pdf-fill")).face(Face::Color(n.kit.fill.map(hue))).live(is(&[Kind::Box, Kind::Oval, Kind::Text])),
+            tool("pdf-width", "icons/line-height.svg", phrase("Line Width"), drops!("pdf-width")).live(is(&[Kind::Ink, Kind::Line, Kind::Box, Kind::Oval])),
+        ]),
+        set(Hue::Text, vec![
+            tool("pdf-face", "icons/typography.svg", phrase("Font"), drops!("pdf-face")),
+            tool("pdf-size", "icons/a-large-small.svg", phrase("Font Size"), drops!("pdf-size")).face(Face::Words(neat(n.kit.size), 58.)),
+            tool("pdf-bold", "icons/bold.svg", phrase("Bold"), on!(|r, _, cx| r.dress(|k| k.bold = !k.bold, cx))).lit(n.kit.bold),
+            tool("pdf-italic", "icons/italic.svg", phrase("Italic"), on!(|r, _, cx| r.dress(|k| k.italic = !k.italic, cx))).lit(n.kit.italic),
+        ]),
+    ];
+    for tool in &mut all[3].tools {
+        tool.live = is(&[Kind::Text]);
+    }
+    for tool in all.iter_mut().flat_map(|s| &mut s.tools) {
+        tool.live &= live;
+    }
+    // In a product with a head of its own there is no other place for it.
+    if crate::host::acts_apart() {
+        all.insert(0, set(Hue::Put, vec![mark_up(true, true)]));
+    }
+    all
+}
+
+fn neat(v: f32) -> String {
+    if v.fract() == 0. { format!("{v:.0}") } else { format!("{v:.1}") }
+}
+
+impl Reader {
+    /// The marking tools out or away. Away, the tool in the hand is put away with them.
+    pub(crate) fn marks_turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.marking.out && self.refuse(cx) {
+            return;
+        }
+        self.put_down(window, cx);
+        self.marking.out = !self.marking.out;
+        self.marking.hand = None;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// What the tools are drawn from.
+    pub(crate) fn marked(&self) -> Marked {
+        let mark = self.marking.chosen.and_then(|c| self.marking.mark(c));
+        let (undo, redo) = self.can_step();
+        Marked { out: self.marking.out, hand: self.marking.hand, undo, redo, kind: mark.as_ref().map(|m| m.kind).or(self.marking.hand.map(Hand::kind)), kit: self.kit_here(mark.as_ref()) }
+    }
+
+    /// The kit as the mark chosen has it, where one is.
+    fn kit_here(&self, mark: Option<&Mark>) -> Kit {
+        let mut kit = Kit::now();
+        let Some(m) = mark else { return kit };
+        let ink = m.ink.unwrap_or([0.; 3]);
+        match m.kind {
+            Kind::Highlight => kit.marker = ink,
+            Kind::Underline | Kind::Strike => kit.under = ink,
+            Kind::Note => kit.note = ink,
+            Kind::Text => {
+                kit.fill = m.fill;
+                (kit.words, kit.size, kit.bold, kit.italic) = (m.face.ink, m.face.size, m.face.bold, m.face.italic);
+                kit.family = (0..3).find(|n| family_of(*n) == m.face.family).unwrap_or(0);
+            }
+            _ => (kit.line, kit.fill, kit.wide) = (ink, m.fill, m.wide),
+        }
+        kit
+    }
+
+    /// Something of how a mark looks changed: of the one chosen, and of the next ones made like it.
+    pub(crate) fn dress(&mut self, change: impl Fn(&mut Kit), cx: &mut Context<Self>) {
+        let chosen = self.marking.chosen.and_then(|c| Some((c, self.marking.mark(c)?)));
+        let mut kit = self.kit_here(chosen.as_ref().map(|c| &c.1));
+        change(&mut kit);
+        Kit::keep(&change, cx);
+        if let Some((named, was)) = chosen.filter(|(_, m)| m.kind != Kind::Other) {
+            let mut now = was.clone();
+            match was.kind {
+                Kind::Highlight => now.ink = Some(kit.marker),
+                Kind::Underline | Kind::Strike => now.ink = Some(kit.under),
+                Kind::Note => now.ink = Some(kit.note),
+                Kind::Text => {
+                    now.fill = kit.fill;
+                    now.face = file_core::pdf_marks::Type { align: was.face.align, ..kit.face() };
+                    self.fit_words(&mut now, named.0, true);
+                }
+                _ => {
+                    (now.ink, now.fill, now.wide) = (Some(kit.line), kit.fill.filter(|_| matches!(was.kind, Kind::Box | Kind::Oval)), kit.wide);
+                    if matches!(was.kind, Kind::Ink | Kind::Line) {
+                        now.bound();
+                    }
+                }
+            }
+            self.change_mark(named, None, |m| *m = now, cx);
+        }
+        cx.notify();
+    }
+
+    /// The color a tool or a menu gives what is chosen.
+    fn recolor(&mut self, what: &str, to: Option<Rgb>, cx: &mut Context<Self>) {
+        let kind = self.marking.chosen.and_then(|c| self.marking.mark(c)).map(|m| m.kind).or(self.marking.hand.map(Hand::kind));
+        match (what, to) {
+            ("pdf-fill", to) => self.dress(|k| k.fill = to, cx),
+            (_, None) => {}
+            ("pdf-marker", Some(c)) => {
+                // Its color alone is asked for: words chosen wait to be marked, and a mark of another kind keeps its own.
+                if kind == Some(Kind::Highlight) { self.dress(|k| k.marker = c, cx) } else { Kit::keep(|k| k.marker = c, cx) }
+            }
+            (_, Some(c)) => match kind {
+                Some(Kind::Highlight) => self.dress(|k| k.marker = c, cx),
+                Some(Kind::Underline | Kind::Strike) => self.dress(|k| k.under = c, cx),
+                Some(Kind::Note) => self.dress(|k| k.note = c, cx),
+                Some(Kind::Text) => self.dress(|k| k.words = c, cx),
+                _ => self.dress(|k| k.line = c, cx),
+            },
+        }
+        cx.notify();
+    }
+
+    /// A tool's card dropped from under it, or put away where it is out.
+    pub(crate) fn drop_card(&mut self, what: &'static str, under: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let n = self.marked();
+        if what == "pdf-shapes" {
+            let now = shape_of(n.kit.shape);
+            let items = SHAPES.iter().map(|(hand, _, name)| (t(name), MenuDo::Read(ReadDo::Take(*hand), *hand == now))).collect();
+            return cx.emit(ReaderEvent::Menu(point(under.left(), under.bottom() + px(4.)), items));
+        }
+        let palette = || [0x4472C4, 0xED7D31, 0xFFC000, 0x70AD47, 0x5B9BD5, 0x7030A0, 0xE64980, 0x808080u32].into_iter().map(shades).collect();
+        let marker = what == "pdf-marker" || what == "pdf-ink" && matches!(n.kind, Some(Kind::Highlight | Kind::Note));
+        let card = match what {
+            _ if marker => {
+                let now = if n.kind == Some(Kind::Note) { n.kit.note } else { n.kit.marker };
+                Card::Colors(Colors { theme: Vec::new(), standard: MARKERS.iter().map(|(_, c)| Swatch { key: key_of(*c), color: hue(*c) }).collect(), none: None, chosen: Some(key_of(now)), more: Vec::new() })
+            }
+            "pdf-fill" => Card::Colors(Colors { theme: palette(), standard: Colors::standard(), none: Some(Row::new("none", t("No Color"))), chosen: Some(n.kit.fill.map_or("none".into(), key_of)), more: Vec::new() }),
+            "pdf-ink" => {
+                let now = match n.kind {
+                    Some(Kind::Underline | Kind::Strike) => n.kit.under,
+                    Some(Kind::Text) => n.kit.words,
+                    _ => n.kit.line,
+                };
+                let mut standard = vec![Swatch { key: "#000000".into(), color: black() }];
+                standard.extend(Colors::standard().into_iter().take(9));
+                Card::Colors(Colors { theme: palette(), standard, none: None, chosen: Some(key_of(now)), more: Vec::new() })
+            }
+            "pdf-width" => Card::List(List { rows: WIDTHS.iter().map(|w| Row::new(w.to_string(), format!("{} pt", neat(*w)))).collect(), chosen: Some(n.kit.wide.to_string().into()), width: 110., entry: Typed::None }),
+            "pdf-size" => Card::List(List { rows: SIZES.iter().map(|s| Row::new(neat(*s), neat(*s))).collect(), chosen: Some(neat(n.kit.size).into()), width: 96., entry: Typed::Value }),
+            "pdf-face" => Card::List(List { rows: FACES.iter().enumerate().map(|(ix, f)| Row { face: Some(if ix == 1 { "Times New Roman".into() } else { SharedString::from(*f) }), ..Row::new(ix.to_string(), *f) }).collect(), chosen: Some(n.kit.family.to_string().into()), width: 170., entry: Typed::None }),
+            _ => return,
+        };
+        self.picker.update(cx, |p, cx| p.open(what, under, card, window, cx));
+    }
+
+    /// A choice made in one of them.
+    pub(super) fn card_chose(&mut self, what: &'static str, key: &str, cx: &mut Context<Self>) {
+        match what {
+            "pdf-width" => {
+                if let Ok(wide) = key.parse::<f32>() {
+                    self.dress(|k| k.wide = wide, cx);
+                }
+            }
+            "pdf-size" => {
+                if let Some(size) = key.trim().replace(',', ".").parse::<f32>().ok().filter(|s| s.is_finite()) {
+                    self.dress(|k| k.size = size.clamp(4., 400.), cx);
+                }
+            }
+            "pdf-face" => {
+                if let Ok(n) = key.parse::<u8>() {
+                    self.dress(|k| k.family = n, cx);
+                }
+            }
+            _ => self.recolor(what, rgb_of(key), cx),
+        }
+    }
+
+    /// What a right click offers of the marks: for one under the pointer, or for the words chosen.
+    pub(super) fn marks_menu(&mut self, at: Point<Pixels>, items: &mut Vec<(&'static str, MenuDo)>, cx: &App) {
+        let may = self.marking.may().mark;
+        let item = |name, what| (name, MenuDo::Read(what, false));
+        let on = self.mark_at(at).filter(|_| self.sel.is_none() || !self.marked_words(at));
+        if let Some((named, mark)) = on {
+            self.marking.chosen = Some(named);
+            items.clear();
+            items.push(item(t("Copy"), ReadDo::CopyMark));
+            if !may || mark.held {
+                items.push(item(t("Show Note"), ReadDo::Note));
+                return;
+            }
+            items.insert(0, item(t("Cut"), ReadDo::CutMark));
+            items.push(("", MenuDo::Rule));
+            items.push(match mark.kind {
+                Kind::Text => item(t("Edit Text"), ReadDo::Write),
+                _ if mark.words.trim().is_empty() => item(t("Add Note"), ReadDo::Note),
+                _ => item(t("Edit Note"), ReadDo::Note),
+            });
+            if mark.kind == Kind::Highlight {
+                items.push(("", MenuDo::Rule));
+                items.extend(MARKERS.iter().map(|(name, c)| (t(name), MenuDo::Read(ReadDo::Color(key_of(*c).to_string()), mark.ink.map(key_of) == Some(key_of(*c))))));
+            }
+            items.push(("", MenuDo::Rule));
+            items.push(item(t("Delete"), ReadDo::Delete));
+            return;
+        }
+        if may && self.sel.is_some() {
+            items.push(("", MenuDo::Rule));
+            items.push(item(t("Highlight"), ReadDo::Mark(Kind::Highlight)));
+            items.push(item(t("Underline"), ReadDo::Mark(Kind::Underline)));
+            items.push(item(t("Strikethrough"), ReadDo::Mark(Kind::Strike)));
+        }
+        if may && super::hand::copied(cx).is_some() {
+            items.push(("", MenuDo::Rule));
+            items.push(item(t("Paste"), ReadDo::Paste(f32::from(at.x) as i32, f32::from(at.y) as i32)));
+        }
+    }
+
+    /// Whether a point is in the words chosen.
+    fn marked_words(&self, at: Point<Pixels>) -> bool {
+        self.on_page(at).and_then(|(page, x, y)| Some((page, self.words_of(page)?.on(x, y)?))).is_some_and(|spot| self.sel.is_some_and(|(from, to)| from <= spot && spot < to))
+    }
+
+    pub(super) fn marks_do(&mut self, what: ReadDo, window: &mut Window, cx: &mut Context<Self>) {
+        let chosen = self.marking.chosen;
+        match (what, chosen) {
+            (ReadDo::Mark(kind), _) => self.mark_words(kind, cx),
+            (ReadDo::Take(hand), _) => {
+                Kit::keep(|k| k.shape = SHAPES.iter().position(|s| s.0 == hand).unwrap_or(0) as u8, cx);
+                if self.marking.hand != Some(hand) {
+                    self.take(hand, window, cx);
+                }
+            }
+            (ReadDo::Color(key), Some(_)) => {
+                if let Some(c) = rgb_of(&key) {
+                    self.dress(|k| k.marker = c, cx);
+                }
+            }
+            (ReadDo::Note, Some(named)) => self.open_card(named, window, cx),
+            (ReadDo::Write, Some(named)) => self.write_in(named, window, cx),
+            (ReadDo::Delete, Some(named)) => self.cut_mark(named, cx),
+            (ReadDo::CopyMark, Some(named)) => self.copy_mark(named, cx),
+            (ReadDo::CutMark, Some(named)) => {
+                self.copy_mark(named, cx);
+                self.cut_mark(named, cx);
+            }
+            (ReadDo::Paste(x, y), _) => drop(self.paste_mark(Some(point(px(x as f32), px(y as f32))), cx)),
+            (ReadDo::Pick(leaf, ix, key, _), _) => {
+                if let Some(field) = self.marking.fields.get(&leaf).and_then(|f| f.get(ix)).cloned() {
+                    self.fill(&field, file_core::pdf_marks::Filled::Words(key), None, cx);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// What stands over the window for the tools: the card one dropped.
+    pub(crate) fn over(&self) -> AnyElement {
+        self.picker.clone().into_any_element()
+    }
+
+    pub(crate) fn name_over(&self, scrollers: &crate::scroll::Scrollers, cx: &App) {
+        self.picker.read(cx).name(scrollers);
+    }
+}
+
+/// A color from light to dark.
+fn shades(c: u32) -> Vec<Swatch> {
+    let base: Hsla = rgb(c).into();
+    [0.88, 0.72, base.l, 0.36, 0.22].into_iter().map(|l| Hsla { l, ..base }).map(|c| Swatch { key: key_of({ let c = Rgba::from(c); [c.r, c.g, c.b] }), color: c }).collect()
+}
+
+impl ReadDo {
+    pub(crate) fn icon(&self) -> &'static str {
+        use crate::size::Fit;
+        match self {
+            ReadDo::Copy | ReadDo::CopyMark => "icons/copy.svg",
+            ReadDo::CutMark => "icons/scissors.svg",
+            ReadDo::Paste(..) => "icons/clipboard.svg",
+            ReadDo::SelectAll => "icons/select-all.svg",
+            ReadDo::Two => "icons/book-open.svg",
+            ReadDo::Turn => "icons/rotate-clockwise.svg",
+            ReadDo::Night => "icons/moon.svg",
+            ReadDo::Size(Fit::Page) => "icons/focus-2.svg",
+            ReadDo::Size(Fit::Width) => "icons/width-wide.svg",
+            ReadDo::Size(Fit::Whole) => "icons/file.svg",
+            ReadDo::Size(Fit::At(_)) => "icons/search.svg",
+            ReadDo::Mark(Kind::Underline) => "icons/underline.svg",
+            ReadDo::Mark(Kind::Strike) => "icons/strikethrough.svg",
+            ReadDo::Mark(_) | ReadDo::Color(_) => "icons/highlight.svg",
+            ReadDo::Take(hand) => SHAPES.iter().find(|s| s.0 == *hand).map_or("icons/shapes.svg", |s| s.1),
+            ReadDo::Note => "icons/message.svg",
+            ReadDo::Write => "icons/pencil.svg",
+            ReadDo::Delete | ReadDo::PageGone(_) => "icons/trash.svg",
+            ReadDo::Pick(..) => "icons/list-details.svg",
+            ReadDo::PageTurn(_, 3) => "icons/rotate.svg",
+            ReadDo::PageTurn(..) => "icons/rotate-clockwise.svg",
+            ReadDo::PageBlank(_) => "icons/file-plus.svg",
+            ReadDo::PageFile(_) => "icons/file-import.svg",
+        }
+    }
+
+    /// Words of the file's own, where a choice is one of those.
+    pub(crate) fn said(&self) -> Option<&str> {
+        match self {
+            ReadDo::Pick(_, _, _, said) => Some(said),
+            _ => None,
+        }
+    }
+}

@@ -321,6 +321,7 @@ impl SheetPane {
 
     /// Another of it, a little down and to the right of the first.
     fn put_again(&mut self, taken: Taken, cx: &mut Context<Self>) {
+        self.mind();
         let Some(b) = self.data.book_mut() else { return };
         if b.sheet().is_protected() {
             return self.say(t("This sheet is protected."), cx);
@@ -362,6 +363,7 @@ impl SheetPane {
 
     /// A shape changed in a way the engine has no command for.
     pub(super) fn reshape(&mut self, o: Object, how: impl FnOnce(&mut Shape) -> bool, cx: &mut Context<Self>) {
+        self.mind();
         let Some(b) = self.data.book_mut() else { return };
         if b.sheet().is_protected() {
             return self.say(t("This sheet is protected."), cx);

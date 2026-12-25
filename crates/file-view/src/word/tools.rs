@@ -726,6 +726,18 @@ mod tests {
         }
     }
 
+    /// The equation tools' icons are put together from their names, where the search for icons by their path sees none: five of them were gone and drew nothing.
+    #[test]
+    fn every_equation_tool_has_its_icon() {
+        let page = include_str!("tools.rs").split("fn equation_page").nth(1).and_then(|p| p.split("set(Hue::Text").next()).unwrap();
+        let named: Vec<&str> = page.lines().filter_map(|l| l.trim().strip_prefix("(\"word-eq-")).filter_map(|l| l.split('"').nth(2)).collect();
+        assert!(named.len() > 9, "{named:?}");
+        for icon in named {
+            let path = format!("icons/{icon}.svg");
+            assert!(crate::host::load(&path).or_else(|| icons::load(&path)).is_some(), "{icon}");
+        }
+    }
+
     /// A command misspelled does nothing when its tool is pressed, and says
     /// nothing either.
     #[test]

@@ -114,7 +114,7 @@ const SECTIONS: [&str; 3] = ["\\section", "\\subsection", "\\subsubsection"];
 
 /// Which of them a line is, and where its command's name ends and its words
 /// stand: past a star and a short title in brackets, in its own braces.
-fn section_of(text: &str) -> Option<(usize, usize, Range<usize>)> {
+pub(super) fn section_of(text: &str) -> Option<(usize, usize, Range<usize>)> {
     let lead = text.len() - text.trim_start().len();
     let bytes = text.as_bytes();
     SECTIONS.iter().enumerate().find_map(|(rank, name)| {
@@ -235,7 +235,10 @@ impl Editor {
         // The text, and where in it the caret goes: a line of it, a column.
         let (text, line, col) = match (block, self.dialect) {
             (Block::Code, Some(Dialect::Latex)) => ("\\begin{verbatim}\n\n\\end{verbatim}".to_string(), 1, 0),
-            (Block::Code, _) => ("```\n\n```".to_string(), 1, 0),
+            (Block::Code, _) => match &self.notebook {
+                Some(lang) => (format!("```{{{lang}}}\n\n```"), 1, 0),
+                None => ("```\n\n```".to_string(), 1, 0),
+            },
             (Block::Equation, None) => ("$$\n\n$$".to_string(), 1, 0),
             (Block::Equation, Some(Dialect::Typst)) => ("$\n  \n$".to_string(), 1, 2),
             (Block::Equation, Some(Dialect::Latex)) => ("\\[\n\n\\]".to_string(), 1, 0),

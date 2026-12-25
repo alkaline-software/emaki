@@ -5,7 +5,8 @@ use super::*;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize};
 
-use gpui_component::h_flex;
+use crate::i18n::phrase;
+use gpui_component::{h_flex, Sizable as _};
 use search::{PageText, Query};
 
 /// How many pages are read at a time for it.
@@ -31,6 +32,16 @@ pub(super) struct Finding {
     run: usize,
     /// The one gone to: its page, and which of that page's.
     on: Option<(usize, usize)>,
+    /// Where the words are looked for from: the page, how far down it, and
+    /// the height the view stood at then. Typed on, a word is looked for from
+    /// where it was begun, unless the person has scrolled since.
+    begun: Option<(usize, f32, f64)>,
+    /// Looked for again with the card closed: from which letter on, and
+    /// whether it is the one before that is wanted.
+    after: Option<Spot>,
+    before: bool,
+    /// The one to be on again in a file written anew, with nothing moved.
+    again: Option<(usize, usize)>,
     stop: Arc<AtomicBool>,
     /// The letters each page's are, worked out once.
     letters: RefCell<HashMap<usize, Rc<Vec<Range<usize>>>>>,
@@ -46,7 +57,10 @@ impl Reader {
         if !self.is_open() {
             return;
         }
-        self.find.open = true;
+        let was = std::mem::replace(&mut self.find.open, true);
+        if !was {
+            self.find.begun = None;
+        }
         // One line selected is what is looked for.
         let picked = self.sel.filter(|(from, to)| from.0 == to.0 && to.1 - from.1 < 80).and_then(|(from, to)| Some(self.words_of(from.0)?.text(from.1..to.1))).filter(|s| !s.contains('\n') && !s.trim().is_empty());
         self.find_input.update(cx, |s, cx| {
@@ -65,6 +79,14 @@ impl Reader {
             return false;
         }
         self.find.stop.store(true, Ordering::Relaxed);
+        // The one gone to is what is selected now, as an editor leaves it.
+        if let Some(((page, ix), words)) = self.find.on.and_then(|on| Some((on, self.words_of(on.0)?))) {
+            if let Some(hit) = self.find.hits.get(&page).and_then(|h| h.get(ix)) {
+                if let Some(at) = search::letters(&words, std::slice::from_ref(hit)).into_iter().next() {
+                    self.sel = Some(((page, at.start), (page, at.end)));
+                }
+            }
+        }
         self.find = Finding { case: self.find.case, whole: self.find.whole, ..Default::default() };
         window.focus(&self.focus, cx);
         cx.notify();
@@ -78,15 +100,48 @@ impl Reader {
         }
     }
 
-    /// Looks for the field's words from the page read now, anew.
+    /// ⌘G and ⇧⌘G: to the next one or the one before, and with the card
+    /// closed the last words looked for are, from what is selected.
+    pub(super) fn find_key(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.find.open || !self.is_open() || self.find_input.read(cx).value().trim().is_empty() {
+            return self.find_step(on, cx);
+        }
+        self.find.open = true;
+        self.find.begun = None;
+        self.find_run(cx);
+        if let Some((from, to)) = self.sel {
+            let after = if on { to } else { from };
+            (self.find.from, self.find.after) = (after.0, Some(after));
+        }
+        self.find.before = !on;
+    }
+
+    /// The file was written anew: looked through again, the one gone to
+    /// still the one, and the view where it is.
+    pub(super) fn find_again(&mut self, cx: &mut Context<Self>) {
+        let on = self.find.on.or(self.find.again);
+        self.find_run(cx);
+        if let Some(on) = on.filter(|_| self.find.open) {
+            self.find.again = Some(on);
+        }
+    }
+
+    /// Looks for the field's words anew, from where they were begun.
     pub(super) fn find_run(&mut self, cx: &mut Context<Self>) {
         self.find.stop.store(true, Ordering::Relaxed);
         let was = std::mem::take(&mut self.find);
-        self.find = Finding { open: was.open, case: was.case, whole: was.whole, from: self.page_now(), ..Default::default() };
+        let here = self.heading_for();
+        let begun = was.begun.filter(|(.., at)| (at - here).abs() < 1.).unwrap_or_else(|| {
+            let page = self.layout.nearest(0., here.max(0.)).min(self.layout.len().saturating_sub(1));
+            let top = if self.layout.len() == 0 { 0. } else { self.layout.page(page)[1] };
+            (page, ((here - top) / self.layout.zoom.max(0.01) as f64) as f32, here)
+        });
+        self.find = Finding { open: was.open, case: was.case, whole: was.whole, from: begun.0, begun: Some(begun), ..Default::default() };
         cx.notify();
         let asked = self.find_input.read(cx).value().to_string();
         self.find.asked = asked.clone();
         let (Some(doc), Some(query), true) = (self.doc().cloned(), Query::new(&asked, was.case, was.whole), was.open) else { return };
+        self.find.from = self.find.from.min(doc.len() - 1);
         let (from, n, stop) = (self.find.from, doc.len(), self.find.stop.clone());
         let next = Arc::new(AtomicUsize::new(0));
         let (tell, mut told) = futures::channel::mpsc::unbounded();
@@ -143,16 +198,43 @@ impl Reader {
                 self.find.hits.insert(page, hits);
             }
         }
-        // The first one, once every page before it has been looked in.
+        if let Some((page, ix)) = self.find.again.filter(|(page, _)| self.find.done.contains(page)) {
+            self.find.again = None;
+            self.find.on = self.find.hits.get(&page).map(|h| (page, ix.min(h.len() - 1)));
+        }
+        // The first one from there on, once every page before it has been
+        // looked in: those over it on its own page come after all the rest.
         while self.find.run < n && self.find.done.contains(&((self.find.from + self.find.run) % n)) {
             let page = (self.find.from + self.find.run) % n;
             self.find.run += 1;
-            if self.find.on.is_none() && self.find.hits.contains_key(&page) {
-                self.find.on = Some((page, 0));
-                self.find_show(cx);
+            if self.find.on.is_none() && self.find.again.is_none() {
+                let first = if self.find.run == 1 { self.first_under(page) } else { self.find.hits.get(&page).map(|_| 0) };
+                self.find.on = first.map(|ix| (page, ix));
+                if !self.find.before {
+                    self.find_show(false, cx);
+                }
             }
         }
+        if self.find.run >= n && self.find.on.is_none() && self.find.again.is_none() && self.find.hits.contains_key(&self.find.from) {
+            self.find.on = Some((self.find.from, 0));
+            self.find_show(false, cx);
+        }
+        if self.find.run >= n && std::mem::take(&mut self.find.before) {
+            self.find_step(false, cx);
+        }
         cx.notify();
+    }
+
+    /// Which of a page's matches is the first at or under where the find
+    /// began: none where all of them are over it.
+    fn first_under(&self, page: usize) -> Option<usize> {
+        let hits = self.find.hits.get(&page)?;
+        let (Some((_, down, _)), Some(words), true) = (self.find.begun, self.words_of(page), self.turn == 0) else { return Some(0) };
+        let mut at = search::letters(&words, hits).into_iter();
+        if let Some((_, letter)) = self.find.after {
+            return at.position(|at| at.start >= letter);
+        }
+        at.position(|at| words.marks(at).first().is_some_and(|b| b[1] >= down))
     }
 
     /// To the next one, or the one before, round the ends.
@@ -170,13 +252,13 @@ impl Reader {
             false if ix > 0 => Some((page, ix - 1)),
             false => ends(hits.range(..page).next_back(), true).or_else(|| ends(hits.iter().next_back(), true)),
         };
-        self.find.on = to;
-        self.find_show(cx);
+        (self.find.on, self.find.again) = (to, None);
+        self.find_show(true, cx);
         cx.notify();
     }
 
-    /// Brings the one gone to into view, a little under the top.
-    fn find_show(&mut self, cx: &mut Context<Self>) {
+    /// Brings the one gone to into view (`sight.rs`).
+    fn find_show(&mut self, stepped: bool, cx: &mut Context<Self>) {
         let (Some((page, ix)), Some(doc)) = (self.find.on, self.doc().cloned()) else { return };
         let Some(hit) = self.find.hits.get(&page).and_then(|h| h.get(ix)).cloned() else { return };
         let stop = self.find.stop.clone();
@@ -194,18 +276,23 @@ impl Reader {
                     return;
                 }
                 let Some(mark) = mark else { return };
+                // Its own mark, with no selection's color over it.
+                this.sel = None;
                 let z = this.layout.zoom as f64;
                 let b = layout::turn_box(mark, size, this.turn).map(|v| v as f64 * z);
                 let [left, top, ..] = this.layout.page(page);
-                let (room, (x, y)) = (this.view_room(), this.roll.at());
-                let (rw, rh) = (room.0 as f64, room.1 as f64);
+                let ((x, y), rw) = (this.roll.at(), this.view_room().0 as f64);
                 let (x0, x1, y0, y1) = (left + b[0], left + b[2], top + b[1], top + b[3]);
                 if x0 < x || x1 > x + rw {
                     this.roll.set(((x0 + x1 - rw) / 2., y));
                 }
-                if y0 < y + 40. || y1 > y + rh - 40. {
-                    this.glide_to(y0 - 110.0_f64.min(rh / 3.), cx);
+                if let Some(to) = this.jump_for(y0, y1) {
+                    this.glide_to(to, cx);
                 }
+                // Typed on, the words are looked for from where they were
+                // begun; gone to by hand, from this one.
+                let at = this.heading_for();
+                this.find.begun = this.find.begun.map(|(from, down, _)| if stepped { (page, mark[1] - 1., at) } else { (from, down, at) });
                 cx.notify();
             });
         })
@@ -234,73 +321,50 @@ impl Reader {
         self.motion.amount("find", self.find.open, cx).unwrap_or(if self.find.open { 1. } else { 0. })
     }
 
-    /// The find's card over the pages, as the code editor's is.
+    /// The find's card, over the pages at their top right, as every other kind's is.
     pub(super) fn find_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::widgets::{card_button, find_card};
         let moving = self.motion.amount("find", self.find.open, cx);
         if self.card <= 0. {
             return None;
         }
         let theme = cx.theme().clone();
-        let input = self.find_input.read(cx);
-        let (focus, asked) = (input.focus_handle(cx), !input.value().trim().is_empty());
+        let empty = self.find_input.read(cx).value().trim().is_empty();
         let total = self.find.total;
         let at = self.find.on.map(|(page, ix)| self.find.hits.range(..page).map(|(_, h)| h.len()).sum::<usize>() + ix + 1);
         let over = self.find.run >= self.layout.len();
-        let count = match at {
-            _ if !asked => String::new(),
-            Some(at) => crate::i18n::tf("{n} of {total}", &[("n", &at), ("total", &total)]),
-            None if over && total == 0 => t("no matches").into(),
+        let figure = match at {
+            _ if empty => String::new(),
+            Some(at) => format!("{at} / {total}"),
+            None if over && total == 0 => "0".into(),
             None => String::new(),
         };
-        let none = over && total == 0;
         let any = total > 0;
-        let card = h_flex()
-            .id("pdf-find")
-            .flex_shrink_0()
-            .h(px(40.))
-            .px(px(6.))
-            .gap(px(4.))
-            .items_center()
-            .rounded(px(10.))
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .shadow_sm()
-            .child(
-                div()
-                    .id("pdf-find-field")
-                    .track_focus(&focus)
-                    .flex_1()
-                    .min_w(px(64.))
-                    .h(px(28.))
-                    .px(px(8.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.))
-                    .bg(gpui_component::input::ground(&theme))
-                    .text_size(px(12.5))
-                    .child(gpui_component::input::Input::new(&self.find_input).appearance(false).bordered(false).px(px(0.))),
-            )
-            .when(!count.is_empty(), |d| d.child(div().flex_shrink_0().px(px(2.)).text_size(px(11.5)).text_color(if none { theme.danger } else { theme.muted_foreground }).child(count)))
-            .child(self.small_tool("pdf-find-case", "icons/case-sensitive.svg", t("Match Case").into(), self.find.case, true, cx).on_click(cx.listener(|this, _, window, cx| {
-                crate::widgets::swallow_click(window, cx);
+        let b = |id: &'static str, icon: &'static str, words: &'static str, on: bool, live: bool| card_button(id, icon, t(words), on, live, &theme);
+        let field = (self.view_room().0 - 32. - 14. - 5. * 26.).clamp(90., 200.);
+        let top = h_flex()
+            .gap(px(2.))
+            .child(div().w(px(field)).child(gpui_component::input::Input::new(&self.find_input).small().focus_bordered(false).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
+            .child(b("pdf-find-case", "icons/case-sensitive.svg", phrase("Match Case"), self.find.case, true).on_click(cx.listener(|this, _, _, cx| {
                 this.find.case = !this.find.case;
                 this.find_run(cx);
             })))
-            .child(self.small_tool("pdf-find-whole", "icons/whole-word.svg", t("Whole Words").into(), self.find.whole, true, cx).on_click(cx.listener(|this, _, window, cx| {
-                crate::widgets::swallow_click(window, cx);
+            .child(b("pdf-find-whole", "icons/whole-word.svg", phrase("Whole Word"), self.find.whole, true).on_click(cx.listener(|this, _, _, cx| {
                 this.find.whole = !this.find.whole;
                 this.find_run(cx);
             })))
-            .child(self.small_tool("pdf-find-previous", "icons/chevron-up.svg", t("Previous (⇧↩)").into(), false, any, cx).on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))))
-            .child(self.small_tool("pdf-find-next", "icons/chevron-down.svg", t("Next (↩)").into(), false, any, cx).on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))
-            .child(self.small_tool("pdf-find-close", "icons/close.svg", t("Close (esc)").into(), false, true, cx).on_click(cx.listener(|this, _, window, cx| {
+            .child(b("pdf-find-previous", "icons/chevron-up.svg", phrase("Previous (⇧⌘G)"), false, any).on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))))
+            .child(b("pdf-find-next", "icons/chevron-down.svg", phrase("Next (⌘G)"), false, any).on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))
+            .child(b("pdf-find-close", "icons/close.svg", phrase("Close"), false, true).on_click(cx.listener(|this, _, window, cx| {
                 this.find_close(window, cx);
             })));
-        let shell = div().w_full().flex_shrink_0().overflow_hidden().child(div().w_full().flex_shrink_0().px(px(8.)).pt(px(6.)).pb(px(4.)).child(card));
+        let card = find_card("pdf-find", 10., &theme)
+            // The field passes Return on; unheard, it came back as a press of its own and stepped twice.
+            .on_action(|_: &gpui_component::input::Enter, _, _| {})
+            .child(top);
         Some(match moving {
-            Some(k) => shell.max_h(px(self.card)).opacity(k).child(crate::widgets::next_frame()).into_any_element(),
-            None => shell.into_any_element(),
+            Some(k) => card.opacity(k).child(crate::widgets::next_frame()).into_any_element(),
+            None => card.into_any_element(),
         })
     }
 }

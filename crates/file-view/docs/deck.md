@@ -8,7 +8,7 @@ DeckCraft (`deckcraft-engine` and the crates under it) holds the deck, the selec
 
 | File | What it is |
 |---|---|
-| `deck.rs` | the pane: reading, saving, typing, the clipboard, the keys, the find, the notes |
+| `deck.rs` | the pane: reading, saving, typing, the clipboard, the keys, the notes |
 | `deck/old.rs`, `deck/old/` | a `.ppt` read as the `.pptx` it would be: its records, words and their styles, and shapes |
 | `deck/stage.rs` | the slide in the middle: what is drawn over it, the pointer, the input method |
 | `deck/slides.rs` | the slides at the left |
@@ -16,8 +16,12 @@ DeckCraft (`deckcraft-engine` and the crates under it) holds the deck, the selec
 | `deck/more.rs` | the tools in the rows under the first, the Review and View pages, and the galleries: bullets, numbers, themes, gradients, a shape's styles |
 | `deck/strip.rs` | what the tools say of the selection (`Look`), the cards they drop, and the slide and zoom at the first row's right end |
 | `deck/cells.rs` | cells of a table chosen together, Tab among cells, and rows and columns put in and taken out round joined ones |
+| `deck/within.rs` | one shape of a group: chosen, carried, sized, ordered, copied and taken out |
+| `deck/crop.rs` | a picture cropped by the marks on it |
+| `bring.rs`, Word's too | a picture's file made one PowerPoint opens, the right way up |
 | `deck/draw.rs` | slides as pictures, off the main thread |
 | `deck/place.rs` | where words stand, in a cell and in a group too; the find's places |
+| `deck/find.rs` | the find's card, the places marked on the slide and in the notes, and putting other words in their place |
 | `deck/faces.rs` | faces for Chinese, Japanese and Korean letters |
 | `deck/keep.rs`, `deck/xml.rs` | the file: a save changes in it only what was changed |
 | `deck/chart.rs` | a chart changed in the part its file has, and the workbook its numbers are in |
@@ -26,7 +30,7 @@ DeckCraft (`deckcraft-engine` and the crates under it) holds the deck, the selec
 
 ## The keys
 
-In a table: a drag from a cell to another, or ⇧ and a press, chooses the cells between; ⌫ empties them, Tab goes to the next cell and past the last makes a row. On the slide: arrows move what is chosen by 6 points and with ⌥ by 1, Tab goes to the next shape, ↩ or typing writes in it, Escape goes out of the words and then out of the shape. ⌘D copies it beside itself, ⌘] and ⌘[ bring it forward and send it back, with ⌥ all the way, ⌥⌘G groups and ⌥⇧⌘G takes a group apart. Among the slides: arrows, ⇧ and ⌘ to choose several, ⌘↑ and ⌘↓ to move them, ↩ for a new one, ⌘D, ⌫. The show: F5 from the first slide, ⇧F5 or ⌥⌘P from this one, ⌥F5 the speaker's window alone on one screen; in it → ↓ Space N ↩ PgDn and a click go on, ← ↑ P ⌫ PgUp and a right click go back, Home, End, a number and ↩, B or `.` black, W or `,` white, Escape ends it.
+In a table: a drag from a cell to another, or ⇧ and a press, chooses the cells between; ⌫ empties them, Tab goes to the next cell and past the last makes a row. An arrow at the edge of a cell's words goes into the cell beside it, and with ⇧ chooses both. ⌘A chooses the cell's words and then every cell. Words with tabs in them, as a sheet copies its cells, are pasted a cell each. On the slide: arrows move what is chosen by 6 points and with ⌥ by 1, ⇧ and an arrow size it about its middle by a tenth and with ⌥ by a hundredth, ⌘K links it, Tab goes to the next shape, ↩ or typing writes in it, Escape goes out of the words, then out of the shape, from a shape of a group to the group first, and puts back what is held with the pointer. With nothing chosen, typing goes into the slide's first empty place for words. A second press on a group chooses the shape of it that is there, and a third writes in it. A picture's Crop puts marks on it, and Return, Escape or a press beside it ends that. ⌃↩ goes to the next of those places, and past the last makes a slide. ⌘D copies it beside itself, ⌘] and ⌘[ bring it forward and send it back, with ⌥ all the way, ⌥⌘G groups and ⌥⇧⌘G takes a group apart. Among the slides: arrows, ⇧ and ⌘ to choose several, ⌘↑ and ⌘↓ to move them, ↩ for a new one, ⌘D, ⌫. The show: F5 or ⇧⌘↩ from the first slide, ⇧F5, ⌘↩ or ⌥⌘P from this one, ⌥F5 the speaker's window alone on one screen; in it → ↓ Space N ↩ PgDn and a click go on, ← ↑ P ⌫ PgUp and a right click go back, Home, End, a number and ↩, B or `.` black, W or `,` white, Escape ends it.
 
 ## Rules
 
@@ -46,6 +50,16 @@ In a table: a drag from a cell to another, or ⇧ and a press, chooses the cells
 - **A picture is known by its `Arc<Slide>`.** The engine makes a new one of the slide an edit touches and leaves the rest. Anything that clones every slide draws every slide again.
 - **Escape and Tab are bound, in the deck's own contexts.** The window binds both, and a key that is bound reaches no `on_key_down`.
 - **A press is let go in `on_mouse_up`, never only in a listener a drag's frame puts up.** A quick click is over before there is a frame with the press in it.
+- **The view moves by `sight.rs`'s rule** (`bring` in `stage.rs`, `list_jump` in `slides.rs`): the find, a number, a link and an undo jump, the caret and the arrows go no farther than they must, and ⌘A and a format move nothing, on the slide and among the slides. Where a place is comes by sum (`stands`): what was last drawn may be another slide at another size.
+- **A step done again goes to the slide it changed** (`came_back`). The engine keeps with it the selection from when it was undone, which may be on any slide, and the change was out of sight.
+- **Escape in a drag takes back the engine's `interaction`** (`drop_drag`). Left open, nothing done after it was a step to undo, and the next undo took away the step before the drag.
+- **A box of words left empty goes** (`leave_box`), with the step that made it. One that is empty in the file stays: looking at a deck changes nothing in it.
+- **What is typed or put over words looks as the first of them did** (`write_over` in `place.rs`). The engine's own typing takes the look of what stands before them.
+- **A picture, a table and a chart go into the slide's empty place** (`free_place`), and what stood there goes. A picture keeps the place's `ph`, so the layout still moves it.
+- **A shape of a group is done to through `within.rs`** (`done_in`). Its box is in its group's points, which the engine takes for the slide's: moved by a command as it stands it goes too far or not far enough. The group is given the slide's points first, which draws the same, and its box is put round its shapes after. In a group that is turned they are left where they are.
+- **A picture goes through `bring.rs` before it is in a deck.** Neither PowerPoint nor the engine reads which way up a photo is, and a HEIC, a WebP or an SVG put in as it is shows nothing.
+- **A crop cuts the frame with the picture** (`framed` in `crop.rs`). The engine's `picture.crop` changes the part shown and leaves the frame, and the picture is drawn out of shape.
+- **The end of a line in Chinese is the next line's beginning as well** (`line_side`). ⌘→, a press and the arrows say which of the two is meant, and the caret is drawn there; a place alone does not.
 - **The engine's pointer knows a slide's own shapes.** Words in a table's cell and in a group go through `own_words` and `into_words`, whose place is worked out in `place.rs`.
 - **Letters typed one after another are one step of undo**: `put_words` takes off the step the engine made. What is changed by several commands goes through `one_step`.
 - **The caret is as tall as its letters** (`place::caret`), and the selection as tall as the line.
