@@ -3,15 +3,26 @@ use gpui::{
     Anchor, App, Context, Edges, ElementId, InteractiveElement as _, IntoElement, ParentElement,
     RenderOnce, SharedString, StyleRefinement, Styled, Window, div, prelude::FluentBuilder,
 };
+use gpui_base::LogicalStyledExt as _;
+use rust_i18n::t;
 
 use crate::{
     Disableable, Selectable, Sizable, Size, StyledExt as _,
     menu::{DropdownMenu, PopupMenu},
-    tooltip::ComponentTooltip,
 };
 
-use super::{Button, ButtonRounded, ButtonVariant, ButtonVariants};
+use super::{Button, ButtonVariant, ButtonVariants};
 
+/// Group name shared by both halves, so hovering one can style the other.
+const HALVES_GROUP: &str = "dropdown-button";
+
+/// A split button: an action button with an attached menu trigger.
+///
+/// The two halves stay visually joined. A `ghost` split is transparent at
+/// rest; hovering either half surfaces the whole control with the hovered half
+/// emphasized, and it stays surfaced while the menu is open, so the pair reads
+/// as one control rather than two buttons.
+///
 #[derive(IntoElement)]
 pub struct DropdownButton {
     id: ElementId,
@@ -21,15 +32,13 @@ pub struct DropdownButton {
         Option<Box<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static>>,
     selected: bool,
     disabled: bool,
-    // The button props
-    compact: bool,
+    menu_accessibility_label: Option<SharedString>,
+    // The button props, applied to both halves. Unset means the inner
+    // [`Button`] keeps whatever it was given.
     outline: bool,
-    loading: bool,
-    variant: ButtonVariant,
-    size: Size,
-    rounded: ButtonRounded,
+    variant: Option<ButtonVariant>,
+    size: Option<Size>,
     anchor: Anchor,
-    tooltip: ComponentTooltip,
 }
 
 impl DropdownButton {
@@ -42,24 +51,32 @@ impl DropdownButton {
             menu: None,
             selected: false,
             disabled: false,
-            compact: false,
+            menu_accessibility_label: None,
             outline: false,
-            loading: false,
-            variant: ButtonVariant::default(),
-            size: Size::default(),
-            rounded: ButtonRounded::default(),
+            variant: None,
+            size: None,
             anchor: Anchor::TopRight,
-            tooltip: ComponentTooltip::default(),
         }
     }
 
-    /// Set tooltip text for the dropdown button.
-    pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
-        self.tooltip.text = Some((tooltip.into(), None));
-        self
+    fn effective_variant(&self) -> ButtonVariant {
+        self.variant
+            .or_else(|| self.button.as_ref().map(Button::variant))
+            .unwrap_or_default()
+    }
+
+    fn effective_size(&self) -> Size {
+        self.size
+            .or_else(|| self.button.as_ref().map(Button::button_size))
+            .unwrap_or_default()
     }
 
     /// Set the left button of the dropdown button.
+    ///
+    /// The button keeps its own label, icon, tooltip and click handler. A
+    /// variant or size set on the [`DropdownButton`] applies to both halves and
+    /// overrides the one set here. When either outer value is unset, this
+    /// button's value becomes the shared value for both halves.
     pub fn button(mut self, button: Button) -> Self {
         self.button = Some(button);
         self
@@ -85,17 +102,13 @@ impl DropdownButton {
         self
     }
 
-    /// Set the rounded style of the button.
-    pub fn rounded(mut self, rounded: impl Into<ButtonRounded>) -> Self {
-        self.rounded = rounded.into();
-        self
-    }
-
-    /// Set the button to compact style.
+    /// Set the name a screen reader announces for the menu trigger. Defaults
+    /// to the localized "More options".
     ///
-    /// See also: [`Button::compact`]
-    pub fn compact(mut self) -> Self {
-        self.compact = true;
+    /// The trigger shows only a caret, so it has no visible label to read.
+    /// The inner [`Button`] names the action half.
+    pub fn menu_accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.menu_accessibility_label = Some(label.into());
         self
     }
 
@@ -104,12 +117,6 @@ impl DropdownButton {
     /// See also: [`Button::outline`]
     pub fn outline(mut self) -> Self {
         self.outline = true;
-        self
-    }
-
-    /// Set the button to loading state.
-    pub fn loading(mut self, loading: bool) -> Self {
-        self.loading = loading;
         self
     }
 }
@@ -129,14 +136,14 @@ impl Styled for DropdownButton {
 
 impl Sizable for DropdownButton {
     fn with_size(mut self, size: impl Into<Size>) -> Self {
-        self.size = size.into();
+        self.size = Some(size.into());
         self
     }
 }
 
 impl ButtonVariants for DropdownButton {
     fn with_variant(mut self, variant: ButtonVariant) -> Self {
-        self.variant = variant;
+        self.variant = Some(variant);
         self
     }
 }
@@ -153,65 +160,86 @@ impl Selectable for DropdownButton {
 }
 
 impl RenderOnce for DropdownButton {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
-        let rounded = self.variant.is_ghost() && !self.selected;
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        debug_assert!(
+            self.button.is_some() || self.menu.is_some(),
+            "a DropdownButton needs a `button`, a `dropdown_menu`, or both"
+        );
+
+        let variant = self.effective_variant();
+        let size = self.effective_size();
+        let selected = self.selected || self.button.as_ref().is_some_and(Selectable::is_selected);
+        // Only a ghost split has no surface at rest, so only it needs hovering
+        // one half to reveal the other, and the action half to stay revealed
+        // while the menu holds the trigger pressed.
+        let is_ghost = variant.is_ghost();
+        let menu_open = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
+        let is_menu_open = *menu_open.read(cx);
 
         div()
             .id(self.id)
+            .when(is_ghost, |this| this.group(HALVES_GROUP))
             .h_flex()
+            .flex_row_dir(cx)
             .refine_style(&self.style)
             .when_some(self.button, |this, button| {
+                let disabled = self.disabled || button.is_disabled();
                 this.child(
                     button
-                        .rounded(self.rounded)
                         .border_corners(Corners {
                             top_left: true,
-                            top_right: rounded,
+                            top_right: false,
                             bottom_left: true,
-                            bottom_right: rounded,
+                            bottom_right: false,
+                        })
+                        .border_edges(Edges::all(true))
+                        .selected(selected)
+                        .disabled(disabled)
+                        .when(self.outline, |this| this.outline())
+                        .with_size(size)
+                        .with_variant(variant)
+                        .when(is_ghost, |this| {
+                            this.hover_group(HALVES_GROUP)
+                                .hover_group_held(is_menu_open)
+                        }),
+                )
+            })
+            .when_some(self.menu, |this, menu| {
+                this.child(
+                    Button::new("popup")
+                        .dropdown_caret(true)
+                        .accessibility_label(
+                            self.menu_accessibility_label
+                                .unwrap_or_else(|| t!("DropdownButton.more_options").into()),
+                        )
+                        .border_corners(Corners {
+                            top_left: false,
+                            top_right: true,
+                            bottom_left: false,
+                            bottom_right: true,
                         })
                         .border_edges(Edges {
-                            left: true,
+                            left: false,
                             top: true,
                             right: true,
                             bottom: true,
                         })
-                        .loading(self.loading)
-                        .selected(self.selected)
-                        .disabled(self.disabled || self.loading)
-                        .when(self.compact, |this| this.compact())
+                        .selected(selected)
+                        .disabled(self.disabled)
+                        .aria_expanded(is_menu_open)
                         .when(self.outline, |this| this.outline())
-                        .with_size(self.size)
-                        .with_variant(self.variant),
+                        .with_size(size)
+                        .with_variant(variant)
+                        .when(is_ghost, |this| this.hover_group(HALVES_GROUP))
+                        .dropdown_menu_with_anchor(self.anchor, menu)
+                        .on_open_change(move |open, _, cx| {
+                            menu_open.update(cx, |state, cx| {
+                                *state = *open;
+                                cx.notify();
+                            })
+                        }),
                 )
-                .when_some(self.menu, |this, menu| {
-                    this.child(
-                        Button::new("popup")
-                            .dropdown_caret(true)
-                            .rounded(self.rounded)
-                            .border_edges(Edges {
-                                left: rounded,
-                                top: true,
-                                right: true,
-                                bottom: true,
-                            })
-                            .border_corners(Corners {
-                                top_left: rounded,
-                                top_right: true,
-                                bottom_left: rounded,
-                                bottom_right: true,
-                            })
-                            .selected(self.selected)
-                            .disabled(self.disabled || self.loading)
-                            .when(self.compact, |this| this.compact())
-                            .when(self.outline, |this| this.outline())
-                            .with_size(self.size)
-                            .with_variant(self.variant)
-                            .dropdown_menu_with_anchor(self.anchor, menu),
-                    )
-                })
             })
-            .map(|this| self.tooltip.apply(this))
     }
 }
 
@@ -227,23 +255,167 @@ mod tests {
             .primary()
             .outline()
             .large()
-            .compact()
-            .loading(false)
             .disabled(false)
             .selected(false)
-            .rounded(ButtonRounded::Medium)
             .dropdown_menu_with_anchor(Anchor::BottomLeft, |menu, _, _| menu);
 
         assert!(dropdown.button.is_some());
-        assert_eq!(dropdown.variant, ButtonVariant::Primary);
+        assert_eq!(dropdown.variant, Some(ButtonVariant::Primary));
         assert!(dropdown.outline);
-        assert_eq!(dropdown.size, Size::Large);
-        assert!(dropdown.compact);
-        assert!(!dropdown.loading);
+        assert_eq!(dropdown.size, Some(Size::Large));
         assert!(!dropdown.disabled);
         assert!(!dropdown.selected);
-        assert!(matches!(dropdown.rounded, ButtonRounded::Medium));
         assert!(dropdown.menu.is_some());
         assert_eq!(dropdown.anchor, Anchor::BottomLeft);
+    }
+
+    /// An unset variant or size leaves the inner button's own to survive, so a
+    /// caller can style the halves from either level.
+    #[gpui::test]
+    fn inner_button_keeps_its_own_variant_and_size(_cx: &mut gpui::TestAppContext) {
+        let dropdown = DropdownButton::new("dropdown")
+            .button(Button::new("inner").label("Action").danger().small())
+            .dropdown_menu(|menu, _, _| menu);
+
+        assert_eq!(dropdown.variant, None);
+        assert_eq!(dropdown.size, None);
+    }
+
+    #[gpui::test]
+    fn inner_ghost_becomes_the_split_variant(_cx: &mut gpui::TestAppContext) {
+        let dropdown = DropdownButton::new("dropdown")
+            .button(Button::new("inner").label("Action").ghost())
+            .dropdown_menu(|menu, _, _| menu);
+
+        assert_eq!(dropdown.effective_variant(), ButtonVariant::Ghost);
+    }
+
+    #[gpui::test]
+    fn inner_size_becomes_the_split_size(_cx: &mut gpui::TestAppContext) {
+        let dropdown = DropdownButton::new("dropdown")
+            .button(Button::new("inner").label("Action").small())
+            .dropdown_menu(|menu, _, _| menu);
+
+        assert_eq!(dropdown.effective_size(), Size::Small);
+    }
+
+    /// The trigger that owns a menu must expose whether that menu is open,
+    /// as Select and DatePicker triggers already do.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn the_menu_trigger_reports_whether_its_menu_is_expanded(cx: &mut gpui::TestAppContext) {
+        use gpui::{Context, Modifiers, MouseButton, Render, actions};
+
+        actions!(dropdown_button_test, [OpenSettings]);
+
+        struct Harness;
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                DropdownButton::new("expanded-dropdown")
+                    .button(Button::new("action").label("Action"))
+                    .dropdown_menu(|menu, _, _| menu.menu("Settings", Box::new(OpenSettings)))
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let trigger = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                gpui_base::test_support::find(window, &[], &ElementId::from("popup"))
+                    .expect("the menu trigger is painted")
+            })
+        };
+
+        assert_eq!(
+            trigger(cx).expanded(),
+            Some(false),
+            "a closed menu trigger reports a collapsed menu"
+        );
+
+        let position = trigger(cx).bounds().center();
+        cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        assert_eq!(
+            trigger(cx).expanded(),
+            Some(true),
+            "an open menu trigger reports an expanded menu"
+        );
+    }
+
+    /// A long dropdown menu must stay capped to the window and scroll to its
+    /// last item.
+    ///
+    /// The height cap and the scroll container only applied to menus that
+    /// went through `with_menu_items`, so a menu assembled item by item -
+    /// every `DropdownButton` menu - grew past the window, and its trailing
+    /// items could be reached by neither pointer nor keyboard.
+    #[cfg(feature = "test-support")]
+    #[gpui::test]
+    fn a_long_dropdown_menu_stays_on_screen_and_scrolls(cx: &mut gpui::TestAppContext) {
+        use crate::menu::PopupMenuItem;
+        use gpui::{Context, Modifiers, MouseButton, Render, px};
+
+        const ITEMS: usize = 24;
+
+        struct Harness;
+
+        impl Render for Harness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                DropdownButton::new("long-dropdown")
+                    .button(Button::new("action").label("Action"))
+                    .dropdown_menu(|mut menu, _, _| {
+                        for ix in 0..ITEMS {
+                            menu = menu.item(PopupMenuItem::new(format!("Item {ix}")));
+                        }
+                        menu
+                    })
+            }
+        }
+
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|_, _| Harness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let trigger = cx.update(|window, _| {
+            gpui_base::test_support::find(window, &[], &ElementId::from("popup"))
+                .expect("the menu trigger is painted")
+                .bounds()
+                .center()
+        });
+        cx.simulate_mouse_down(trigger, MouseButton::Left, Modifiers::default());
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let (menu, viewport) = cx.update(|window, _| {
+            (
+                gpui_base::test_support::find(window, &[], &ElementId::from("popup-menu"))
+                    .expect("the menu is open")
+                    .bounds(),
+                window.viewport_size(),
+            )
+        });
+        // The menu caps itself to half the window, or 450px, plus its padding.
+        let cap = (viewport.height * 0.5).min(px(450.)) + px(10.);
+        assert!(
+            menu.size.height <= cap,
+            "a long menu is capped instead of running off the window, got {menu:?}"
+        );
+
+        let downs = vec!["down"; ITEMS].join(" ");
+        cx.simulate_keystrokes(&downs);
+        cx.run_until_parked();
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        let last = cx.update(|window, _| {
+            gpui_base::test_support::find(window, &[], &ElementId::from(ITEMS - 1))
+                .expect("the last item is drawn")
+                .visible()
+        });
+        assert!(last, "the last item scrolled into view");
     }
 }

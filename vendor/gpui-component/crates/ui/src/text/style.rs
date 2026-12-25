@@ -29,6 +29,8 @@ pub struct TextViewStyle {
     /// scrolls horizontally instead of squeezing further, e.g.
     /// `TextViewStyle::default().table({ let mut s = StyleRefinement::default(); s.overflow.x = Some(Overflow::Scroll); s })`.
     pub table: StyleRefinement,
+    /// Style refinement applied to the table's head row, over its shade.
+    pub table_head: StyleRefinement,
     /// Style refinement applied to each table cell.
     ///
     /// With the scroll layout, set `white_space: nowrap` here to keep cells
@@ -134,6 +136,7 @@ impl PartialEq for TextViewStyle {
             && self.highlight_theme == other.highlight_theme
             && self.code_block == other.code_block
             && self.table == other.table
+            && self.table_head == other.table_head
             && self.table_cell == other.table_cell
             && self.table_ground == other.table_ground
             && self.inline_code == other.inline_code
@@ -158,6 +161,7 @@ impl Default for TextViewStyle {
             highlight_theme: HighlightTheme::default_light().clone(),
             code_block: StyleRefinement::default(),
             table: StyleRefinement::default(),
+            table_head: StyleRefinement::default(),
             table_cell: StyleRefinement::default(),
             table_ground: None,
             inline_code: HighlightStyle::default(),
@@ -220,6 +224,12 @@ impl TextViewStyle {
     /// the table scrolls horizontally instead of shrinking further.
     pub fn table(mut self, style: StyleRefinement) -> Self {
         self.table = style;
+        self
+    }
+
+    /// Set extra style for the table's head row.
+    pub fn table_head(mut self, style: StyleRefinement) -> Self {
+        self.table_head = style;
         self
     }
 

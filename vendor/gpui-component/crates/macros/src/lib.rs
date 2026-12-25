@@ -2,6 +2,7 @@ use proc_macro::TokenStream;
 use quote::quote;
 use syn::parse::{Parse, ParseStream};
 
+mod crate_path;
 mod derive_into_plot;
 
 /// Input for icon_name! macro: EnumName, "path", [optional derives]
@@ -92,10 +93,8 @@ fn pascal_case(filename: &str) -> String {
 /// - **An env-var reference** of the form `"$NAME"`, where `NAME` names a build-time
 ///   environment variable whose value is the absolute path to the icons directory.
 ///   Use this when the icons live in *another* crate and the path is plumbed
-///   through cargo's `links` / `DEP_<X>_<KEY>` propagation mechanism. The default
-///   `IconName` enum in `gpui-component` uses this pattern to consume icons from
-///   `gpui-component-assets` without a sibling-crate reference, which would
-///   otherwise break `cargo vendor` and `cargo publish`.
+///   through cargo's `links` / `DEP_<X>_<KEY>` propagation mechanism. This avoids
+///   sibling-crate references that would break `cargo vendor` and `cargo publish`.
 ///
 /// # Example
 ///
@@ -104,7 +103,7 @@ fn pascal_case(filename: &str) -> String {
 /// icon_named!(IconName, "icons");
 ///
 /// // Env-var reference (resolved at macro expansion time)
-/// icon_named!(IconName, "$GPUI_COMPONENT_DEFAULT_ICONS_DIR");
+/// icon_named!(IconName, "$CUSTOM_ICONS_DIR");
 ///
 /// // With custom derives
 /// icon_named!(IconName, "icons", [Debug, Copy, PartialEq, Eq]);
@@ -163,7 +162,16 @@ pub fn icon_named(input: TokenStream) -> TokenStream {
 
     let variants: Vec<proc_macro2::Ident> = entries
         .iter()
-        .map(|(name, _)| proc_macro2::Ident::new(name, proc_macro2::Span::call_site()))
+        .map(|(name, _)| {
+            let name = if name.chars().next().is_some_and(|ch| ch.is_numeric())
+                && syn::parse_str::<syn::Ident>(name).is_err()
+            {
+                format!("Icon{name}")
+            } else {
+                name.clone()
+            };
+            proc_macro2::Ident::new(&name, proc_macro2::Span::call_site())
+        })
         .collect();
     let paths: Vec<&str> = entries.iter().map(|(_, p)| p.as_str()).collect();
 

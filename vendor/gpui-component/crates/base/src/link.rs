@@ -8,7 +8,7 @@ use gpui::{
 };
 use smallvec::SmallVec;
 
-use crate::{StateStyle, StyledExt as _};
+use crate::{StateStyle, StyledExt as _, a11y_disabled::A11yDisabledExt as _};
 
 type ActivationHandler = Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 type OpenHandler = Rc<dyn Fn(&str, &ClickEvent, &mut Window, &mut App)>;
@@ -188,17 +188,19 @@ impl RenderOnce for Link {
                 })
             })
             .when(!disabled && activates, |this| {
-                this.on_click(move |event, window, cx| {
-                    if let (Some(href), Some(open)) = (&href, &open_with) {
-                        open(href.as_ref(), event, window, cx);
-                    }
-                    if let Some(on_activate) = &on_activate {
-                        on_activate(event, window, cx);
-                    }
-                })
+                this.on_key_down(crate::actions::claim_enter)
+                    .on_click(move |event, window, cx| {
+                        if let (Some(href), Some(open)) = (&href, &open_with) {
+                            open(href.as_ref(), event, window, cx);
+                        }
+                        if let Some(on_activate) = &on_activate {
+                            on_activate(event, window, cx);
+                        }
+                    })
             })
             .children(self.children)
             .refine_style(&style)
+            .a11y_disabled(disabled)
     }
 }
 
@@ -286,7 +288,8 @@ mod tests {
     }
 
     fn activate_key(cx: &mut VisualTestContext, key: &str) {
-        let keystroke = Keystroke::parse(key).unwrap();
+        let keystroke =
+            cx.update(|_, cx| Keystroke::parse_with_os(key, cx.platform_info().os).unwrap());
         cx.simulate_event(KeyDownEvent {
             keystroke: keystroke.clone(),
             is_held: false,
@@ -433,6 +436,7 @@ mod tests {
                             Link::new("enabled")
                                 .href("app://settings")
                                 .accessibility_label("Settings")
+                                .accessibility_id("nav.settings")
                                 .open_with(|_, _, _, _| {}),
                         );
                         let disabled = info(
@@ -456,11 +460,13 @@ mod tests {
 
         assert_eq!(enabled.role(), Role::Link);
         assert_eq!(enabled.label(), Some("Settings"));
+        assert_eq!(enabled.author_id(), Some("nav.settings"));
         assert!(enabled.supports_action(accesskit::Action::Click));
         assert_eq!(enabled.url(), None);
 
         assert_eq!(disabled.role(), Role::Link);
         assert!(!disabled.supports_action(accesskit::Action::Click));
-        assert!(!disabled.is_disabled());
+        assert!(!enabled.is_disabled());
+        assert!(disabled.is_disabled());
     }
 }

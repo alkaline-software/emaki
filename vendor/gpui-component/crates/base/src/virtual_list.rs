@@ -12,7 +12,6 @@
 //! This is useful for more complex layout, for example, a table with different row height.
 use std::{
     cell::RefCell,
-    cmp,
     ops::{Deref, Range},
     rc::Rc,
 };
@@ -31,7 +30,11 @@ use crate::{AxisExt, InteractiveElementExt as _};
 struct VirtualListScrollHandleState {
     axis: Axis,
     items_count: usize,
+    /// Content bounds size (excluding padding and border) from the last frame.
+    last_content_size: Option<Size<Pixels>>,
     pub deferred_scroll_to_item: Option<DeferredScrollToItem>,
+    /// Set by `scroll_to_bottom`, resolved against the item count of the next prepaint.
+    deferred_scroll_to_bottom: bool,
 }
 
 /// A scroll handle for [`VirtualList`].
@@ -54,6 +57,12 @@ impl From<ScrollHandle> for VirtualListScrollHandle {
 impl AsRef<ScrollHandle> for VirtualListScrollHandle {
     fn as_ref(&self) -> &ScrollHandle {
         &self.base_handle
+    }
+}
+
+impl VirtualListScrollHandle {
+    pub(crate) fn scroll_key(&self) -> crate::scroll_bounce::ScrollKey {
+        crate::scroll_bounce::ScrollKey(Rc::as_ptr(&self.state) as *const ())
     }
 }
 
@@ -90,7 +99,9 @@ impl VirtualListScrollHandle {
             state: Rc::new(RefCell::new(VirtualListScrollHandleState {
                 axis: Axis::Vertical,
                 items_count: 0,
+                last_content_size: None,
                 deferred_scroll_to_item: None,
+                deferred_scroll_to_bottom: false,
             })),
             base_handle: ScrollHandle::default(),
         }
@@ -109,6 +120,7 @@ impl VirtualListScrollHandle {
     /// Scroll to the item at the given index, with an additional offset items.
     fn scroll_to_item_with_offset(&self, ix: usize, strategy: ScrollStrategy, offset: usize) {
         let mut state = self.state.borrow_mut();
+        state.deferred_scroll_to_bottom = false;
         state.deferred_scroll_to_item = Some(DeferredScrollToItem {
             item_index: ix,
             strategy,
@@ -118,9 +130,13 @@ impl VirtualListScrollHandle {
     }
 
     /// Scrolls to the bottom of the list.
+    ///
+    /// The last item is resolved when the list is next drawn, so calling this right
+    /// after appending items (or before the first frame) lands on the new last item.
     pub fn scroll_to_bottom(&self) {
-        let items_count = self.state.borrow().items_count;
-        self.scroll_to_item(items_count.saturating_sub(1), ScrollStrategy::Top);
+        let mut state = self.state.borrow_mut();
+        state.deferred_scroll_to_item = None;
+        state.deferred_scroll_to_bottom = true;
     }
 }
 
@@ -131,6 +147,9 @@ impl VirtualListScrollHandle {
 /// The `item_sizes` is the size of each row. Only the `height` is used; `width` is inferred
 /// by measuring the item selected with [`VirtualList::with_item_to_measure_index`], defaulting
 /// to the first item.
+///
+/// Rows are laid out independently. Set `.w_full()` on the row root to
+/// fill the viewport width.
 ///
 /// See also [`h_virtual_list`]
 #[inline]
@@ -152,6 +171,9 @@ where
 /// The `item_sizes` is the size of each column. Only the `width` is used; `height` is inferred
 /// by measuring the item selected with [`VirtualList::with_item_to_measure_index`], defaulting
 /// to the first item.
+///
+/// Columns are laid out independently. Set `.h_full()` on the column root
+/// to fill the viewport height.
 ///
 /// See also [`v_virtual_list`]
 #[inline]
@@ -206,6 +228,7 @@ where
         render_items: Box::new(render_range),
         sizing_behavior: ListSizingBehavior::default(),
         item_to_measure_index: 0,
+        measure_cross_axis: true,
     }
 }
 
@@ -222,6 +245,9 @@ pub struct VirtualList {
     >,
     sizing_behavior: ListSizingBehavior,
     item_to_measure_index: usize,
+    /// Whether to render and lay out an item each frame to infer the
+    /// cross-axis content size.
+    measure_cross_axis: bool,
 }
 
 impl Styled for VirtualList {
@@ -252,24 +278,31 @@ impl VirtualList {
     /// Specify for table.
     ///
     /// Table is special, because the `scroll_handle` is based on Table head (That is not a virtual list).
+    ///
+    /// Such a list only follows the shared handle along its axis and never
+    /// scrolls across it: it fills the size its parent gives it, so the
+    /// cross-axis content size is not measured. That saves rendering and
+    /// laying out one extra item per list every frame, i.e. one per table row.
     #[doc(hidden)]
     pub fn with_scroll_handle(mut self, scroll_handle: &VirtualListScrollHandle) -> Self {
         self.base = div().id(self.id.clone()).size_full();
         self.scroll_handle = scroll_handle.clone();
+        self.measure_cross_axis = false;
         self
     }
 
     fn scroll_to_deferred_item(
         &self,
         scroll_offset: Point<Pixels>,
-        items_bounds: &[Bounds<Pixels>],
+        size_layout: &ItemSizeLayout,
         content_bounds: &Bounds<Pixels>,
         scroll_to_item: DeferredScrollToItem,
     ) -> Point<Pixels> {
-        let Some(bounds) = items_bounds
-            .get(scroll_to_item.item_index + scroll_to_item.offset)
-            .cloned()
-        else {
+        let Some(bounds) = size_layout.item_bounds(
+            scroll_to_item.item_index + scroll_to_item.offset,
+            self.axis,
+            content_bounds,
+        ) else {
             return scroll_offset;
         };
 
@@ -314,7 +347,7 @@ impl VirtualList {
         window: &mut Window,
         cx: &mut App,
     ) -> Size<Pixels> {
-        if self.items_count == 0 {
+        if self.items_count == 0 || !self.measure_cross_axis {
             return Size::default();
         }
 
@@ -340,13 +373,87 @@ pub struct VirtualListFrameState {
     size_layout: ItemSizeLayout,
 }
 
+/// Per-item sizes along the list axis, gap included, and their prefix sums.
+///
+/// Shared between the element state and the frame state so that carrying
+/// them across a frame is a reference count, not a copy of every item.
 #[derive(Default, Clone)]
 pub struct ItemSizeLayout {
     items_sizes: Rc<Vec<Size<Pixels>>>,
+    /// The axis, gap and scale factor the cached `sizes` and `origins` were built for.
+    geometry_key: Option<(Axis, Pixels, f32)>,
     content_size: Size<Pixels>,
-    sizes: Vec<Pixels>,
-    origins: Vec<Pixels>,
+    sizes: Rc<[Pixels]>,
+    origins: Rc<[Pixels]>,
+    /// The snapped gap between items, included in every `sizes` entry but
+    /// the last.
+    gap: Pixels,
     last_layout_bounds: Bounds<Pixels>,
+}
+
+impl ItemSizeLayout {
+    /// The bounds of item `ix` in the list's content space: offset from the
+    /// content origin along the list axis, filling it on the other.
+    fn item_bounds(
+        &self,
+        ix: usize,
+        axis: Axis,
+        content_bounds: &Bounds<Pixels>,
+    ) -> Option<Bounds<Pixels>> {
+        let origin = *self.origins.get(ix)?;
+        // A size carries the gap that follows its item, but the gap is not
+        // part of the item.
+        let item_size = if ix + 1 < self.sizes.len() {
+            self.sizes[ix] - self.gap
+        } else {
+            self.sizes[ix]
+        };
+        Some(match axis {
+            Axis::Horizontal => Bounds {
+                origin: point(content_bounds.left() + origin, px(0.)),
+                size: size(item_size, content_bounds.size.height),
+            },
+            Axis::Vertical => Bounds {
+                origin: point(px(0.), content_bounds.top() + origin),
+                size: size(content_bounds.size.width, item_size),
+            },
+        })
+    }
+}
+
+/// The items that intersect `viewport` along the list axis, plus one item of
+/// overdraw past its end, given each item's origin and size (gap included).
+///
+/// Both edges are binary searches.
+fn visible_range(origins: &[Pixels], sizes: &[Pixels], viewport: Range<Pixels>) -> Range<usize> {
+    let count = origins.len();
+    // Item ends grow with the index, so the first item ending past `edge` is
+    // a partition point over the indices.
+    let ends_before = |edge: Pixels| {
+        let mut low = 0;
+        let mut high = count;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if origins[mid] + sizes[mid] <= edge {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        low
+    };
+    let first = ends_before(viewport.start);
+    let past_end = ends_before(viewport.end);
+    let last = if past_end == count {
+        count
+    } else if origins[past_end] >= viewport.end {
+        // The item at `past_end` starts at or past the viewport end, so it is
+        // the one item of overdraw; adding another would prepare two.
+        (past_end + 1).min(count)
+    } else {
+        (past_end + 2).min(count)
+    };
+    first..last.max(first)
 }
 
 impl Element for VirtualList {
@@ -371,7 +478,21 @@ impl Element for VirtualList {
         let rem_size = window.rem_size();
         let font_size = window.text_style().font_size.to_pixels(rem_size);
         let mut size_layout = ItemSizeLayout::default();
-        let longest_item_size = self.measure_item(None, window, cx);
+        // Measure vertical lists at the last known content width so relative
+        // widths and text truncation resolve like the visible rows; an
+        // unconstrained measure would turn one long non-wrapping text into a
+        // phantom horizontal scroll range.
+        let list_width = if self.axis.is_vertical() {
+            self.scroll_handle
+                .state
+                .borrow()
+                .last_content_size
+                .map(|size| size.width)
+                .filter(|width| !width.is_zero())
+        } else {
+            None
+        };
+        let longest_item_size = self.measure_item(list_width, window, cx);
 
         let layout_id = self.base.interactivity().request_layout(
             global_id,
@@ -381,7 +502,7 @@ impl Element for VirtualList {
             |style, window, cx| {
                 size_layout = window.with_element_state(
                     global_id.unwrap(),
-                    |state: Option<ItemSizeLayout>, _window| {
+                    |state: Option<ItemSizeLayout>, window| {
                         let mut state = state.unwrap_or(ItemSizeLayout::default());
 
                         // Including the gap between items for calculate the item size
@@ -390,47 +511,47 @@ impl Element for VirtualList {
                             .along(self.axis)
                             .to_pixels(font_size.into(), rem_size);
 
-                        if state.items_sizes != self.item_sizes {
+                        let geometry_key = Some((self.axis, gap, window.scale_factor()));
+                        if state.items_sizes != self.item_sizes
+                            || state.geometry_key != geometry_key
+                        {
                             state.items_sizes = self.item_sizes.clone();
+                            state.geometry_key = geometry_key;
+                            // Snap to device pixels so fractional sizes do not
+                            // accumulate into misaligned origins and seams.
+                            let gap = window.pixel_snap(gap);
+                            state.gap = gap;
                             // Prepare each item's size by axis
                             state.sizes = self
                                 .item_sizes
                                 .iter()
                                 .enumerate()
                                 .map(|(i, size)| {
-                                    let size = size.along(self.axis);
+                                    let size = window.pixel_snap(size.along(self.axis));
                                     if i + 1 == self.items_count {
                                         size
                                     } else {
                                         size + gap
                                     }
                                 })
-                                .collect::<Vec<_>>();
+                                .collect();
 
                             // Prepare each item's origin by axis
+                            let mut cumulative = px(0.);
                             state.origins = state
                                 .sizes
                                 .iter()
-                                .scan(px(0.), |cumulative, size| match self.axis {
-                                    Axis::Horizontal => {
-                                        let x = *cumulative;
-                                        *cumulative += *size;
-                                        Some(x)
-                                    }
-                                    Axis::Vertical => {
-                                        let y = *cumulative;
-                                        *cumulative += *size;
-                                        Some(y)
-                                    }
+                                .map(|size| {
+                                    let origin = cumulative;
+                                    cumulative += *size;
+                                    origin
                                 })
-                                .collect::<Vec<_>>();
+                                .collect();
 
                             if self.axis.is_horizontal() {
-                                state.content_size.width =
-                                    px(state.sizes.iter().map(|size| size.as_f32()).sum::<f32>());
+                                state.content_size.width = cumulative;
                             } else {
-                                state.content_size.height =
-                                    px(state.sizes.iter().map(|size| size.as_f32()).sum::<f32>());
+                                state.content_size.height = cumulative;
                             }
                         }
 
@@ -464,7 +585,7 @@ impl Element for VirtualList {
                                                     }
                                                 },
                                             );
-                                            size.height = known_dimensions.width.unwrap_or(
+                                            size.height = known_dimensions.height.unwrap_or(
                                                 match available_space.height {
                                                     AvailableSpace::Definite(x) => x,
                                                     AvailableSpace::MinContent
@@ -554,37 +675,27 @@ impl Element for VirtualList {
                 ),
         );
 
-        // Update scroll_handle with the item bounds
-        let items_bounds = item_origins
-            .iter()
-            .enumerate()
-            .map(|(i, &origin)| {
-                let item_size = item_sizes[i];
-
-                Bounds {
-                    origin: match self.axis {
-                        Axis::Horizontal => point(content_bounds.left() + origin, px(0.)),
-                        Axis::Vertical => point(px(0.), content_bounds.top() + origin),
-                    },
-                    size: match self.axis {
-                        Axis::Horizontal => size(item_size, content_bounds.size.height),
-                        Axis::Vertical => size(content_bounds.size.width, item_size),
-                    },
-                }
-            })
-            .collect::<Vec<_>>();
-
         let axis = self.axis;
 
         let mut scroll_state = self.scroll_handle.state.borrow_mut();
         scroll_state.axis = axis;
         scroll_state.items_count = self.items_count;
+        scroll_state.last_content_size = Some(content_bounds.size);
+
+        if std::mem::take(&mut scroll_state.deferred_scroll_to_bottom) && self.items_count > 0 {
+            scroll_state.deferred_scroll_to_item = Some(DeferredScrollToItem {
+                item_index: self.items_count - 1,
+                strategy: ScrollStrategy::Top,
+                offset: 0,
+                scroll_strict: false,
+            });
+        }
 
         let mut scroll_offset = self.scroll_handle.offset();
         if let Some(scroll_to_item) = scroll_state.deferred_scroll_to_item.take() {
             scroll_offset = self.scroll_to_deferred_item(
                 scroll_offset,
-                &items_bounds,
+                &layout.size_layout,
                 &content_bounds,
                 scroll_to_item,
             );
@@ -627,67 +738,20 @@ impl Element for VirtualList {
                         }
                     }
 
-                    let (first_visible_element_ix, last_visible_element_ix) = match self.axis {
+                    // The viewport in content space: the scroll offset is
+                    // negative, and the leading padding is admitted at the
+                    // start so an item under it is still drawn.
+                    let viewport = match self.axis {
                         Axis::Horizontal => {
-                            let mut cumulative_size = px(0.);
-                            let mut first_visible_element_ix = 0;
-                            for (i, &size) in item_sizes.iter().enumerate() {
-                                cumulative_size += size;
-                                if cumulative_size > -(scroll_offset.x + paddings.left) {
-                                    first_visible_element_ix = i;
-                                    break;
-                                }
-                            }
-
-                            cumulative_size = px(0.);
-                            let mut last_visible_element_ix = 0;
-                            for (i, &size) in item_sizes.iter().enumerate() {
-                                cumulative_size += size;
-                                if cumulative_size > (-scroll_offset.x + content_bounds.size.width)
-                                {
-                                    last_visible_element_ix = i + 1;
-                                    break;
-                                }
-                            }
-                            if last_visible_element_ix == 0 {
-                                last_visible_element_ix = self.items_count;
-                            } else {
-                                last_visible_element_ix += 1;
-                            }
-                            (first_visible_element_ix, last_visible_element_ix)
+                            -(scroll_offset.x + paddings.left)
+                                ..-scroll_offset.x + content_bounds.size.width
                         }
                         Axis::Vertical => {
-                            let mut cumulative_size = px(0.);
-                            let mut first_visible_element_ix = 0;
-                            for (i, &size) in item_sizes.iter().enumerate() {
-                                cumulative_size += size;
-                                if cumulative_size > -(scroll_offset.y + paddings.top) {
-                                    first_visible_element_ix = i;
-                                    break;
-                                }
-                            }
-
-                            cumulative_size = px(0.);
-                            let mut last_visible_element_ix = 0;
-                            for (i, &size) in item_sizes.iter().enumerate() {
-                                cumulative_size += size;
-                                if cumulative_size > (-scroll_offset.y + content_bounds.size.height)
-                                {
-                                    last_visible_element_ix = i + 1;
-                                    break;
-                                }
-                            }
-                            if last_visible_element_ix == 0 {
-                                last_visible_element_ix = self.items_count;
-                            } else {
-                                last_visible_element_ix += 1;
-                            }
-                            (first_visible_element_ix, last_visible_element_ix)
+                            -(scroll_offset.y + paddings.top)
+                                ..-scroll_offset.y + content_bounds.size.height
                         }
                     };
-
-                    let visible_range = first_visible_element_ix
-                        ..cmp::min(last_visible_element_ix, self.items_count);
+                    let visible_range = visible_range(item_origins, item_sizes, viewport);
 
                     let items = (self.render_items)(visible_range.clone(), window, cx);
 
@@ -738,6 +802,14 @@ impl Element for VirtualList {
         window: &mut Window,
         cx: &mut App,
     ) {
+        if let Some(hitbox) = hitbox.as_ref() {
+            self.paint_scroll_claim(hitbox, window);
+            crate::reveal_tab_focus::viewport(
+                window,
+                Rc::new(self.scroll_handle.clone()),
+                self.axis.into(),
+            );
+        }
         self.base.interactivity().paint(
             global_id,
             inspector_id,
@@ -754,11 +826,70 @@ impl Element for VirtualList {
     }
 }
 
+impl VirtualList {
+    /// Keep the wheel from the scroll areas around the list while it can
+    /// scroll along its axis, and stop the event once its own scroll area
+    /// has taken it, so no outer area scrolls with it.
+    ///
+    /// A [`crate::ScrollBounce`] wrapped right around the list scrolls the
+    /// list itself (`List`, `Command`, `MessageScroller`); it keeps the wheel
+    /// and its bounce.
+    fn paint_scroll_claim(&self, hitbox: &Hitbox, window: &mut Window) {
+        let axis = self.axis;
+        let handle = self.scroll_handle.base_handle.clone();
+        let key = self.scroll_handle.scroll_key();
+        let id = hitbox.id;
+        // Registered before the base paints: capture runs before the
+        // children claim, and bubble runs after the base's own handler.
+        window.on_mouse_event(move |event: &gpui::ScrollEvent, phase, window, cx| {
+            crate::scroll_bounce::observe_scroll(event, phase, window, cx);
+            if !id.should_handle_scroll(window) {
+                return;
+            }
+            if phase.capture() {
+                // Give up a claim this list still holds from an earlier
+                // event, so a packet it declines is not stopped in bubble.
+                let _ = crate::scroll_bounce::claimed_around(id, window, cx);
+                let delta = crate::event::wheel_pixels(
+                    event.delta,
+                    window.line_height(),
+                    handle.bounds().size,
+                );
+                let along = if axis.is_vertical() {
+                    delta.y.abs() >= delta.x.abs()
+                } else {
+                    delta.x.abs() > delta.y.abs()
+                };
+                // At its edge the list leaves the wheel to the area around
+                // it, as `ScrollBounce` does; a packet that moves on neither
+                // axis (a gesture's start or end) stays with the list.
+                let max = handle.max_offset().along(axis);
+                let offset = handle.offset().along(axis);
+                let moved = delta.along(axis);
+                let has_room = moved == px(0.)
+                    || (moved < px(0.) && offset > -max)
+                    || (moved > px(0.) && offset < px(0.));
+                if along
+                    && max > px(0.)
+                    && has_room
+                    && !crate::scroll_bounce::owner_scrolls(key, cx)
+                {
+                    crate::scroll_bounce::claim_scroll(id, Some(key), false, event, window, cx);
+                }
+            } else if crate::scroll_bounce::take_scroll(id, event, cx).is_some() {
+                cx.stop_propagation();
+            }
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    use gpui::{Context, TestAppContext};
+    use gpui::{
+        Context, ParentElement as _, TestAppContext, VisualTestContext, prelude::FluentBuilder as _,
+    };
 
     struct VirtualListHarness {
         axis: Axis,
@@ -824,14 +955,316 @@ mod tests {
         }
     }
 
+    fn layout(sizes: &[f32]) -> (Vec<Pixels>, Vec<Pixels>) {
+        let sizes: Vec<Pixels> = sizes.iter().map(|size| px(*size)).collect();
+        let origins = sizes
+            .iter()
+            .scan(px(0.), |cumulative, size| {
+                let origin = *cumulative;
+                *cumulative += *size;
+                Some(origin)
+            })
+            .collect();
+        (origins, sizes)
+    }
+
+    #[test]
+    fn visible_range_starts_at_the_first_item_crossing_the_viewport() {
+        let (origins, sizes) = layout(&[20.; 10]);
+        assert_eq!(visible_range(&origins, &sizes, px(0.)..px(60.)), 0..4);
+        assert_eq!(visible_range(&origins, &sizes, px(50.)..px(110.)), 2..7);
+    }
+
+    #[test]
+    fn visible_range_overdraws_one_item_past_the_viewport_but_not_past_the_end() {
+        let (origins, sizes) = layout(&[20.; 10]);
+        assert_eq!(visible_range(&origins, &sizes, px(150.)..px(210.)), 7..10);
+        assert_eq!(visible_range(&origins, &sizes, px(0.)..px(500.)), 0..10);
+    }
+
+    #[test]
+    fn visible_range_handles_uneven_sizes() {
+        let (origins, sizes) = layout(&[10., 30., 5., 50.]);
+        assert_eq!(visible_range(&origins, &sizes, px(12.)..px(44.)), 1..4);
+        assert_eq!(visible_range(&origins, &sizes, px(45.)..px(50.)), 3..4);
+    }
+
+    #[test]
+    fn visible_range_is_empty_without_items_or_past_the_content() {
+        let (origins, sizes) = layout(&[]);
+        assert_eq!(visible_range(&origins, &sizes, px(0.)..px(60.)), 0..0);
+        let (origins, sizes) = layout(&[20.; 10]);
+        assert!(visible_range(&origins, &sizes, px(300.)..px(360.)).is_empty());
+    }
+
     #[gpui::test]
     fn vertical_visible_range_and_deferred_scroll_are_preserved(cx: &mut TestAppContext) {
         exercise_axis(cx, Axis::Vertical);
     }
 
     #[gpui::test]
+    fn scroll_to_bottom_lands_on_the_last_item_drawn_next(cx: &mut TestAppContext) {
+        let visible_ranges = Rc::new(RefCell::new(Vec::new()));
+        let scroll_handle = VirtualListScrollHandle::new();
+        // Before the first frame the handle has not seen any items yet.
+        scroll_handle.scroll_to_bottom();
+        let (view, cx) = cx.add_window_view({
+            let visible_ranges = visible_ranges.clone();
+            let scroll_handle = scroll_handle.clone();
+            move |_, _| VirtualListHarness {
+                axis: Axis::Vertical,
+                item_sizes: Rc::new(vec![size(px(10.), px(20.)); 20]),
+                scroll_handle,
+                visible_ranges,
+            }
+        });
+
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let range = visible_ranges.borrow().last().cloned().unwrap();
+        assert!(range.contains(&19), "last item visible, got {range:?}");
+
+        // Append items and scroll before they are drawn.
+        cx.update(|window, cx| {
+            view.update(cx, |harness, cx| {
+                harness.item_sizes = Rc::new(vec![size(px(10.), px(20.)); 30]);
+                harness.scroll_handle.scroll_to_bottom();
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        let range = visible_ranges.borrow().last().cloned().unwrap();
+        assert!(
+            range.contains(&29),
+            "appended last item visible, got {range:?}"
+        );
+    }
+
+    #[gpui::test]
     fn horizontal_visible_range_and_deferred_scroll_are_preserved(cx: &mut TestAppContext) {
         exercise_axis(cx, Axis::Horizontal);
+    }
+
+    /// Three 30 by 10 items, laid out along `axis` with `gap` between them.
+    struct GeometryHarness {
+        axis: Axis,
+        gap: Pixels,
+    }
+
+    impl Render for GeometryHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            virtual_list(
+                cx.entity(),
+                "virtual-list-geometry",
+                self.axis,
+                Rc::new(vec![size(px(30.), px(10.)); 3]),
+                |_, visible_range, _, _| {
+                    visible_range
+                        .map(|ix| {
+                            div()
+                                .w(px(30.))
+                                .h(px(10.))
+                                .debug_selector(move || format!("geometry-item-{ix}"))
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .gap(self.gap)
+            .w(px(120.))
+            .h(px(100.))
+        }
+    }
+
+    /// Where the second item sits relative to the first.
+    fn second_item_offset(cx: &mut VisualTestContext) -> Point<Pixels> {
+        let first = cx.debug_bounds("geometry-item-0").unwrap().origin;
+        let second = cx.debug_bounds("geometry-item-1").unwrap().origin;
+        second - first
+    }
+
+    /// Three items with fractional heights and gap.
+    struct FractionalHarness;
+
+    impl Render for FractionalHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            virtual_list(
+                cx.entity(),
+                "virtual-list-geometry",
+                Axis::Vertical,
+                Rc::new(vec![size(px(30.), px(10.3)); 3]),
+                |_, visible_range, _, _| {
+                    visible_range
+                        .map(|ix| {
+                            div()
+                                .w(px(30.))
+                                .h(px(10.3))
+                                .debug_selector(move || format!("geometry-item-{ix}"))
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .gap(px(0.4))
+            .w(px(120.))
+            .h(px(100.))
+        }
+    }
+
+    #[gpui::test]
+    fn fractional_item_sizes_are_snapped_to_device_pixels(cx: &mut TestAppContext) {
+        let (_, cx) = cx.add_window_view(|_, _| FractionalHarness);
+        for scale_factor in [2., 1.5] {
+            cx.simulate_scale_factor_change(scale_factor);
+            let expected = cx.update(|window, cx| {
+                window.draw(cx).clear(cx);
+                window.pixel_snap(px(10.3)) + window.pixel_snap(px(0.4))
+            });
+            let offset = second_item_offset(cx).y;
+            assert_eq!(offset, expected, "at scale factor {scale_factor}");
+            assert_eq!(f32::from(offset * scale_factor).fract(), 0.);
+            let first = cx.debug_bounds("geometry-item-0").unwrap().origin;
+            let third = cx.debug_bounds("geometry-item-2").unwrap().origin;
+            assert_eq!(third.y - first.y, offset * 2., "rows are evenly spaced");
+        }
+    }
+
+    #[gpui::test]
+    fn changing_the_gap_moves_the_items(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| GeometryHarness {
+            axis: Axis::Vertical,
+            gap: px(0.),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(second_item_offset(cx), point(px(0.), px(10.)));
+
+        cx.update(|window, cx| {
+            view.update(cx, |harness, cx| {
+                harness.gap = px(20.);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(second_item_offset(cx), point(px(0.), px(30.)));
+    }
+
+    #[gpui::test]
+    fn changing_the_axis_moves_the_items(cx: &mut TestAppContext) {
+        let (view, cx) = cx.add_window_view(|_, _| GeometryHarness {
+            axis: Axis::Vertical,
+            gap: px(0.),
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(second_item_offset(cx), point(px(0.), px(10.)));
+
+        cx.update(|window, cx| {
+            view.update(cx, |harness, cx| {
+                harness.axis = Axis::Horizontal;
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(second_item_offset(cx), point(px(30.), px(0.)));
+    }
+
+    /// Ten 10px rows with `gap` between them, in a 120 by 100 viewport.
+    struct GapHarness {
+        gap: Pixels,
+        scroll_handle: VirtualListScrollHandle,
+    }
+
+    impl Render for GapHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            virtual_list(
+                cx.entity(),
+                "virtual-list-gap",
+                Axis::Vertical,
+                Rc::new(vec![size(px(30.), px(10.)); 10]),
+                |_, visible_range, _, _| {
+                    visible_range
+                        .map(|ix| {
+                            div()
+                                .w(px(30.))
+                                .h(px(10.))
+                                .debug_selector(move || format!("gap-item-{ix}"))
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+            .track_scroll(&self.scroll_handle)
+            .gap(self.gap)
+            .w(px(120.))
+            .h(px(100.))
+        }
+    }
+
+    #[gpui::test]
+    fn scroll_to_item_aligns_the_item_not_the_gap_after_it(cx: &mut TestAppContext) {
+        let scroll_handle = VirtualListScrollHandle::new();
+        let (view, cx) = cx.add_window_view({
+            let scroll_handle = scroll_handle.clone();
+            move |_, _| GapHarness {
+                gap: px(20.),
+                scroll_handle,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // Bottom puts the item bottom edge on the viewport bottom, not the
+        // bottom of the gap that follows it.
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| {
+                scroll_handle.scroll_to_item(5, ScrollStrategy::Bottom);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(cx.debug_bounds("gap-item-5").unwrap().bottom(), px(100.));
+
+        // Center puts the item middle on the viewport middle.
+        cx.update(|window, cx| {
+            view.update(cx, |_, cx| {
+                scroll_handle.scroll_to_item(5, ScrollStrategy::Center);
+                cx.notify();
+            });
+            window.draw(cx).clear(cx);
+        });
+        assert_eq!(cx.debug_bounds("gap-item-5").unwrap().center().y, px(50.));
+    }
+
+    #[gpui::test]
+    fn a_horizontal_list_infers_its_height_from_its_items(cx: &mut TestAppContext) {
+        struct InferHarness;
+
+        impl Render for InferHarness {
+            fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .w(px(120.))
+                    .child(
+                        virtual_list(
+                            cx.entity(),
+                            "virtual-list-infer",
+                            Axis::Horizontal,
+                            Rc::new(vec![size(px(30.), px(10.)); 3]),
+                            |_, visible_range, _, _| {
+                                visible_range
+                                    .map(|_| div().w(px(30.)).h(px(10.)))
+                                    .collect::<Vec<_>>()
+                            },
+                        )
+                        .with_sizing_behavior(ListSizingBehavior::Infer)
+                        .w(px(120.))
+                        .h_auto()
+                        .flex_none(),
+                    )
+                    .child(div().size(px(1.)).debug_selector(|| "after-list".into()))
+            }
+        }
+
+        let (_, cx) = cx.add_window_view(|_, _| InferHarness);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        // The list is as tall as its items, not as wide as itself.
+        assert_eq!(cx.debug_bounds("after-list").unwrap().top(), px(10.));
     }
 
     #[gpui::test]
@@ -849,5 +1282,181 @@ mod tests {
 
         cx.update(|window, cx| window.draw(cx).clear(cx));
         assert!(visible_ranges.borrow().is_empty());
+    }
+
+    /// A 100px list 100px down a 300px page in a `ScrollBounce`, as
+    /// `Scrollable` builds it; `own_bounce` wraps the list in a bounce of its
+    /// own, as `List` and `Command` do, and makes both bounce on every
+    /// platform (bounce is off by default on Linux and Windows).
+    struct PageHarness {
+        page: ScrollHandle,
+        list: VirtualListScrollHandle,
+        axis: Axis,
+        own_bounce: bool,
+        /// The list fills the page's viewport, with more content below.
+        fills_page: bool,
+    }
+
+    impl Render for PageHarness {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let list = virtual_list(
+                cx.entity(),
+                "page-list",
+                self.axis,
+                Rc::new(vec![size(px(20.), px(20.)); 40]),
+                |_, range, _, _| {
+                    range
+                        .map(|_| div().w(px(20.)).h(px(20.)))
+                        .collect::<Vec<_>>()
+                },
+            )
+            .track_scroll(&self.list)
+            .w(px(if self.fills_page { 200. } else { 100. }))
+            .h(px(if self.fills_page { 300. } else { 100. }));
+            let list = if self.own_bounce {
+                crate::ScrollBounce::new("list-bounce", &self.list, list)
+                    .enabled(true)
+                    .into_any_element()
+            } else {
+                list.into_any_element()
+            };
+            crate::ScrollBounce::new(
+                "page",
+                &self.page,
+                div()
+                    .id("page-viewport")
+                    .w(px(200.))
+                    .h(px(300.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.page)
+                    .when(!self.fills_page, |page| {
+                        page.child(div().h(px(100.)).w_full())
+                    })
+                    .child(list)
+                    .child(div().h(px(600.)).w_full()),
+            )
+            .enabled(self.own_bounce || crate::ScrollBounce::enabled_by_default())
+        }
+    }
+
+    fn wheel_over_list(
+        axis: Axis,
+        own_bounce: bool,
+        fills_page: bool,
+        delta: Point<f32>,
+        cx: &mut TestAppContext,
+    ) -> (ScrollHandle, VirtualListScrollHandle) {
+        let page = ScrollHandle::new();
+        let list = VirtualListScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let (page, list) = (page.clone(), list.clone());
+            move |_, _| PageHarness {
+                page,
+                list,
+                axis,
+                own_bounce,
+                fills_page,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(50.), px(150.)),
+            delta: gpui::ScrollDelta::Lines(delta),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (page, list)
+    }
+
+    #[gpui::test]
+    fn the_wheel_over_a_list_in_a_scrolling_page_scrolls_only_the_list(cx: &mut TestAppContext) {
+        let (page, list) = wheel_over_list(Axis::Vertical, false, false, point(0., -2.), cx);
+        assert!(list.offset().y < px(0.), "the list scrolls");
+        assert_eq!(page.offset().y, px(0.), "the page does not");
+    }
+
+    #[gpui::test]
+    fn the_wheel_at_the_list_end_scrolls_the_page(cx: &mut TestAppContext) {
+        let page = ScrollHandle::new();
+        let list = VirtualListScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let (page, list) = (page.clone(), list.clone());
+            move |_, _| PageHarness {
+                page,
+                list,
+                axis: Axis::Vertical,
+                own_bounce: false,
+                fills_page: false,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let end = -list.max_offset().y;
+        list.set_offset(point(px(0.), end));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_event(gpui::ScrollEvent {
+            position: point(px(50.), px(150.)),
+            delta: gpui::ScrollDelta::Lines(point(0., -2.)),
+            ..Default::default()
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        assert_eq!(list.offset().y, end, "the list stays at its end");
+        assert!(page.offset().y < px(0.), "the page scrolls");
+    }
+
+    #[gpui::test]
+    fn a_trackpad_past_a_bouncing_list_edge_still_moves_something(cx: &mut TestAppContext) {
+        let page = ScrollHandle::new();
+        let list = VirtualListScrollHandle::new();
+        let (_, cx) = cx.add_window_view({
+            let (page, list) = (page.clone(), list.clone());
+            move |_, _| PageHarness {
+                page,
+                list,
+                axis: Axis::Vertical,
+                own_bounce: true,
+                fills_page: false,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let list_origin = list.bounds().origin.y;
+        let page_origin = page.bounds().origin.y;
+        for phase in [gpui::TouchPhase::Started, gpui::TouchPhase::Moved] {
+            cx.simulate_event(gpui::ScrollEvent {
+                position: point(px(50.), px(150.)),
+                delta: gpui::ScrollDelta::Pixels(point(px(0.), px(30.))),
+                touch_phase: phase,
+                ..Default::default()
+            });
+            cx.update(|window, cx| window.draw(cx).clear(cx));
+        }
+        // Both are at their top: the page around the list stretches.
+        assert_eq!(list.offset().y, px(0.));
+        assert!(page.bounds().origin.y > page_origin, "the page stretches");
+        assert_eq!(
+            list.bounds().origin.y - page.bounds().origin.y,
+            list_origin - page_origin,
+            "the list does not stretch inside the page"
+        );
+    }
+
+    #[gpui::test]
+    fn a_list_in_its_own_bounce_scrolls_once(cx: &mut TestAppContext) {
+        let (page, list) = wheel_over_list(Axis::Vertical, true, false, point(0., -2.), cx);
+        assert!(list.offset().y < px(0.), "the list's bounce scrolls it");
+        assert_eq!(page.offset().y, px(0.), "the page does not");
+    }
+
+    #[gpui::test]
+    fn a_vertical_wheel_over_a_horizontal_list_scrolls_the_page(cx: &mut TestAppContext) {
+        let (page, list) = wheel_over_list(Axis::Horizontal, false, false, point(0., -2.), cx);
+        assert_eq!(list.offset().x, px(0.));
+        assert!(page.offset().y < px(0.), "the page scrolls");
+    }
+
+    #[gpui::test]
+    fn a_list_filling_the_page_viewport_still_takes_the_wheel(cx: &mut TestAppContext) {
+        let (page, list) = wheel_over_list(Axis::Vertical, false, true, point(0., -2.), cx);
+        assert!(list.offset().y < px(0.), "the list scrolls");
+        assert_eq!(page.offset().y, px(0.), "the page does not");
     }
 }

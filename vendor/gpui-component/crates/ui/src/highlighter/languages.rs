@@ -1,6 +1,6 @@
 use gpui::SharedString;
 
-use crate::highlighter::LanguageConfig;
+use crate::highlighter::GrammarConfig;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, enum_iterator::Sequence)]
 pub enum Language {
@@ -8,15 +8,15 @@ pub enum Language {
     Plain,
     #[cfg(feature = "tree-sitter-astro")]
     Astro,
-    #[cfg(feature = "tree-sitter-bash")]
+    #[cfg(all(feature = "tree-sitter-bash", not(target_family = "wasm")))]
     Bash,
-    #[cfg(feature = "tree-sitter-c")]
+    #[cfg(all(feature = "tree-sitter-c", not(target_family = "wasm")))]
     C,
-    #[cfg(feature = "tree-sitter-cmake")]
+    #[cfg(all(feature = "tree-sitter-cmake", not(target_family = "wasm")))]
     CMake,
-    #[cfg(feature = "tree-sitter-csharp")]
+    #[cfg(all(feature = "tree-sitter-csharp", not(target_family = "wasm")))]
     CSharp,
-    #[cfg(feature = "tree-sitter-cpp")]
+    #[cfg(all(feature = "tree-sitter-cpp", not(target_family = "wasm")))]
     Cpp,
     #[cfg(feature = "tree-sitter-css")]
     Css,
@@ -42,7 +42,7 @@ pub enum Language {
     JsDoc,
     #[cfg(feature = "tree-sitter-kotlin")]
     Kotlin,
-    #[cfg(feature = "tree-sitter-lua")]
+    #[cfg(all(feature = "tree-sitter-lua", not(target_family = "wasm")))]
     Lua,
     #[cfg(feature = "tree-sitter-make")]
     Make,
@@ -62,11 +62,11 @@ pub enum Language {
     Rust,
     #[cfg(feature = "tree-sitter-scala")]
     Scala,
-    #[cfg(feature = "tree-sitter-sql")]
+    #[cfg(all(feature = "tree-sitter-sql", not(target_family = "wasm")))]
     Sql,
     #[cfg(feature = "tree-sitter-svelte")]
     Svelte,
-    #[cfg(feature = "tree-sitter-swift")]
+    #[cfg(all(feature = "tree-sitter-swift", not(target_family = "wasm")))]
     Swift,
     #[cfg(feature = "tree-sitter-toml")]
     Toml,
@@ -86,6 +86,26 @@ impl From<Language> for SharedString {
     }
 }
 
+/// TSX's highlight query. tree-sitter-typescript's own query covers only the
+/// TypeScript-specific nodes: it is written to run after JavaScript's, so
+/// alone it leaves keywords, strings, functions and JSX uncoloured. The TSX
+/// grammar is TypeScript's with JSX, so it takes the TypeScript query this
+/// crate already chains (JavaScript's rules included) and then
+/// tree-sitter-javascript's JSX rules, which name only JSX nodes.
+#[cfg(feature = "tree-sitter-tsx")]
+fn tsx_highlights_query() -> &'static str {
+    use std::sync::OnceLock;
+
+    static CHAINED: OnceLock<String> = OnceLock::new();
+    CHAINED.get_or_init(|| {
+        format!(
+            "{}\n{}",
+            include_str!("languages/typescript/highlights.scm"),
+            tree_sitter_javascript::JSX_HIGHLIGHT_QUERY
+        )
+    })
+}
+
 impl Language {
     pub fn all() -> impl Iterator<Item = Self> {
         enum_iterator::all::<Language>()
@@ -97,15 +117,15 @@ impl Language {
             Self::Plain => "text",
             #[cfg(feature = "tree-sitter-astro")]
             Self::Astro => "astro",
-            #[cfg(feature = "tree-sitter-bash")]
+            #[cfg(all(feature = "tree-sitter-bash", not(target_family = "wasm")))]
             Self::Bash => "bash",
-            #[cfg(feature = "tree-sitter-c")]
+            #[cfg(all(feature = "tree-sitter-c", not(target_family = "wasm")))]
             Self::C => "c",
-            #[cfg(feature = "tree-sitter-cmake")]
+            #[cfg(all(feature = "tree-sitter-cmake", not(target_family = "wasm")))]
             Self::CMake => "cmake",
-            #[cfg(feature = "tree-sitter-csharp")]
+            #[cfg(all(feature = "tree-sitter-csharp", not(target_family = "wasm")))]
             Self::CSharp => "csharp",
-            #[cfg(feature = "tree-sitter-cpp")]
+            #[cfg(all(feature = "tree-sitter-cpp", not(target_family = "wasm")))]
             Self::Cpp => "cpp",
             #[cfg(feature = "tree-sitter-css")]
             Self::Css => "css",
@@ -131,7 +151,7 @@ impl Language {
             Self::JsDoc => "jsdoc",
             #[cfg(feature = "tree-sitter-kotlin")]
             Self::Kotlin => "kotlin",
-            #[cfg(feature = "tree-sitter-lua")]
+            #[cfg(all(feature = "tree-sitter-lua", not(target_family = "wasm")))]
             Self::Lua => "lua",
             #[cfg(feature = "tree-sitter-make")]
             Self::Make => "make",
@@ -151,11 +171,11 @@ impl Language {
             Self::Rust => "rust",
             #[cfg(feature = "tree-sitter-scala")]
             Self::Scala => "scala",
-            #[cfg(feature = "tree-sitter-sql")]
+            #[cfg(all(feature = "tree-sitter-sql", not(target_family = "wasm")))]
             Self::Sql => "sql",
             #[cfg(feature = "tree-sitter-svelte")]
             Self::Svelte => "svelte",
-            #[cfg(feature = "tree-sitter-swift")]
+            #[cfg(all(feature = "tree-sitter-swift", not(target_family = "wasm")))]
             Self::Swift => "swift",
             #[cfg(feature = "tree-sitter-toml")]
             Self::Toml => "toml",
@@ -181,15 +201,15 @@ impl Language {
             "json" | "jsonc" => Some(Self::Json),
             #[cfg(feature = "tree-sitter-astro")]
             "astro" => Some(Self::Astro),
-            #[cfg(feature = "tree-sitter-bash")]
+            #[cfg(all(feature = "tree-sitter-bash", not(target_family = "wasm")))]
             "bash" | "sh" => Some(Self::Bash),
-            #[cfg(feature = "tree-sitter-c")]
+            #[cfg(all(feature = "tree-sitter-c", not(target_family = "wasm")))]
             "c" => Some(Self::C),
-            #[cfg(feature = "tree-sitter-cmake")]
+            #[cfg(all(feature = "tree-sitter-cmake", not(target_family = "wasm")))]
             "cmake" => Some(Self::CMake),
-            #[cfg(feature = "tree-sitter-cpp")]
+            #[cfg(all(feature = "tree-sitter-cpp", not(target_family = "wasm")))]
             "cpp" | "c++" => Some(Self::Cpp),
-            #[cfg(feature = "tree-sitter-csharp")]
+            #[cfg(all(feature = "tree-sitter-csharp", not(target_family = "wasm")))]
             "csharp" | "cs" => Some(Self::CSharp),
             #[cfg(feature = "tree-sitter-css")]
             "css" | "scss" => Some(Self::Css),
@@ -215,7 +235,7 @@ impl Language {
             "jsdoc" => Some(Self::JsDoc),
             #[cfg(feature = "tree-sitter-kotlin")]
             "kt" | "kts" | "ktm" | "kotlin" => Some(Self::Kotlin),
-            #[cfg(feature = "tree-sitter-lua")]
+            #[cfg(all(feature = "tree-sitter-lua", not(target_family = "wasm")))]
             "lua" => Some(Self::Lua),
             #[cfg(feature = "tree-sitter-make")]
             "make" | "makefile" => Some(Self::Make),
@@ -235,11 +255,11 @@ impl Language {
             "rust" | "rs" => Some(Self::Rust),
             #[cfg(feature = "tree-sitter-scala")]
             "scala" => Some(Self::Scala),
-            #[cfg(feature = "tree-sitter-sql")]
+            #[cfg(all(feature = "tree-sitter-sql", not(target_family = "wasm")))]
             "sql" => Some(Self::Sql),
             #[cfg(feature = "tree-sitter-svelte")]
             "svelte" => Some(Self::Svelte),
-            #[cfg(feature = "tree-sitter-swift")]
+            #[cfg(all(feature = "tree-sitter-swift", not(target_family = "wasm")))]
             "swift" => Some(Self::Swift),
             #[cfg(feature = "tree-sitter-toml")]
             "toml" => Some(Self::Toml),
@@ -290,7 +310,7 @@ impl Language {
                 languages.push("css");
                 #[cfg(feature = "tree-sitter-html")]
                 languages.push("html");
-                #[cfg(feature = "tree-sitter-sql")]
+                #[cfg(all(feature = "tree-sitter-sql", not(target_family = "wasm")))]
                 languages.push("sql");
                 #[cfg(feature = "tree-sitter-typescript")]
                 languages.push("typescript");
@@ -311,7 +331,7 @@ impl Language {
                 languages.push("css");
                 #[cfg(feature = "tree-sitter-html")]
                 languages.push("html");
-                #[cfg(feature = "tree-sitter-sql")]
+                #[cfg(all(feature = "tree-sitter-sql", not(target_family = "wasm")))]
                 languages.push("sql");
                 languages.push("typescript");
                 #[cfg(feature = "tree-sitter-javascript")]
@@ -368,9 +388,9 @@ impl Language {
     /// Return the language info for the language.
     ///
     /// (language, query, injection, locals)
-    pub(super) fn config(&self) -> LanguageConfig {
+    pub(super) fn config(&self) -> GrammarConfig {
         let (language, query, injection, locals) = match self {
-            Self::Plain => return LanguageConfig::plain(self.name()),
+            Self::Plain => return GrammarConfig::plain(self.name()),
             Self::Json => (
                 tree_sitter_json::LANGUAGE,
                 include_str!("languages/json/highlights.scm"),
@@ -419,7 +439,7 @@ impl Language {
                 "",
                 "",
             ),
-            #[cfg(feature = "tree-sitter-c")]
+            #[cfg(all(feature = "tree-sitter-c", not(target_family = "wasm")))]
             Self::C => (
                 tree_sitter_c::LANGUAGE,
                 // (Studio addition.) C's own, its catch-all for names last.
@@ -427,7 +447,7 @@ impl Language {
                 "",
                 "",
             ),
-            #[cfg(feature = "tree-sitter-cpp")]
+            #[cfg(all(feature = "tree-sitter-cpp", not(target_family = "wasm")))]
             Self::Cpp => (
                 tree_sitter_cpp::LANGUAGE,
                 // (Studio addition.) C++'s own extends C's, which it was
@@ -478,7 +498,7 @@ impl Language {
                 "",
                 tree_sitter_ruby::LOCALS_QUERY,
             ),
-            #[cfg(feature = "tree-sitter-bash")]
+            #[cfg(all(feature = "tree-sitter-bash", not(target_family = "wasm")))]
             Self::Bash => (
                 tree_sitter_bash::LANGUAGE,
                 tree_sitter_bash::HIGHLIGHT_QUERY,
@@ -499,9 +519,7 @@ impl Language {
                 "",
                 "",
             ),
-            #[cfg(feature = "tree-sitter-swift")]
-            // (Studio addition.) Swift, C#, GraphQL, Protobuf and CMake had
-            // no highlights at all.
+            #[cfg(all(feature = "tree-sitter-swift", not(target_family = "wasm")))]
             Self::Swift => (
                 tree_sitter_swift::LANGUAGE,
                 tree_sitter_swift::HIGHLIGHTS_QUERY,
@@ -515,14 +533,14 @@ impl Language {
                 "",
                 tree_sitter_scala::LOCALS_QUERY,
             ),
-            #[cfg(feature = "tree-sitter-sql")]
+            #[cfg(all(feature = "tree-sitter-sql", not(target_family = "wasm")))]
             Self::Sql => (
                 tree_sitter_sequel::LANGUAGE,
                 tree_sitter_sequel::HIGHLIGHTS_QUERY,
                 "",
                 "",
             ),
-            #[cfg(feature = "tree-sitter-csharp")]
+            #[cfg(all(feature = "tree-sitter-csharp", not(target_family = "wasm")))]
             Self::CSharp => (
                 tree_sitter_c_sharp::LANGUAGE,
                 tree_sitter_c_sharp::HIGHLIGHTS_QUERY,
@@ -550,7 +568,7 @@ impl Language {
                 "",
                 "",
             ),
-            #[cfg(feature = "tree-sitter-cmake")]
+            #[cfg(all(feature = "tree-sitter-cmake", not(target_family = "wasm")))]
             Self::CMake => (
                 tree_sitter_cmake::LANGUAGE,
                 tree_sitter_cmake::HIGHLIGHTS_QUERY,
@@ -567,8 +585,8 @@ impl Language {
             #[cfg(feature = "tree-sitter-tsx")]
             Self::Tsx => (
                 tree_sitter_typescript::LANGUAGE_TSX,
-                tree_sitter_typescript::HIGHLIGHTS_QUERY,
-                "",
+                tsx_highlights_query(),
+                include_str!("languages/javascript/injections.scm"),
                 tree_sitter_typescript::LOCALS_QUERY,
             ),
             #[cfg(feature = "tree-sitter-diff")]
@@ -620,7 +638,7 @@ impl Language {
                 "",
                 "",
             ),
-            #[cfg(feature = "tree-sitter-lua")]
+            #[cfg(all(feature = "tree-sitter-lua", not(target_family = "wasm")))]
             Self::Lua => (
                 tree_sitter_lua::LANGUAGE,
                 include_str!("languages/lua/highlights.scm"),
@@ -638,7 +656,7 @@ impl Language {
 
         let language = tree_sitter::Language::new(language);
 
-        LanguageConfig::new(
+        GrammarConfig::new(
             self.name(),
             language,
             self.injection_languages(),
@@ -670,17 +688,17 @@ mod tests {
         assert_eq!(Language::Rust.name(), "rust");
         #[cfg(feature = "tree-sitter-go")]
         assert_eq!(Language::Go.name(), "go");
-        #[cfg(feature = "tree-sitter-c")]
+        #[cfg(all(feature = "tree-sitter-c", not(target_family = "wasm")))]
         assert_eq!(Language::C.name(), "c");
-        #[cfg(feature = "tree-sitter-cpp")]
+        #[cfg(all(feature = "tree-sitter-cpp", not(target_family = "wasm")))]
         assert_eq!(Language::Cpp.name(), "cpp");
-        #[cfg(feature = "tree-sitter-sql")]
+        #[cfg(all(feature = "tree-sitter-sql", not(target_family = "wasm")))]
         assert_eq!(Language::Sql.name(), "sql");
         #[cfg(feature = "tree-sitter-javascript")]
         assert_eq!(Language::JavaScript.name(), "javascript");
         #[cfg(feature = "tree-sitter-zig")]
         assert_eq!(Language::Zig.name(), "zig");
-        #[cfg(feature = "tree-sitter-csharp")]
+        #[cfg(all(feature = "tree-sitter-csharp", not(target_family = "wasm")))]
         assert_eq!(Language::CSharp.name(), "csharp");
         #[cfg(feature = "tree-sitter-typescript")]
         assert_eq!(Language::TypeScript.name(), "typescript");
@@ -694,6 +712,87 @@ mod tests {
         assert_eq!(Language::Erb.name(), "erb");
         #[cfg(feature = "tree-sitter-ejs")]
         assert_eq!(Language::Ejs.name(), "ejs");
+    }
+
+    /// The C++ highlight query is C++'s own with C's after it, and C's
+    /// catch-all for names last, since here the first pattern to match a
+    /// node colors it (Studio: upstream chains C's first). Without C's, every C-shaped construct
+    /// (comments, strings, numbers, preprocessor lines, primitive types)
+    /// opens unhighlighted, because tree-sitter-cpp's own query covers
+    /// only the C++-specific nodes.
+    #[test]
+    #[cfg(all(feature = "tree-sitter-cpp", not(target_family = "wasm")))]
+    fn test_cpp_highlights_query_chains_the_c_query() {
+        let highlights = Language::Cpp.config().highlights;
+        let at = |rule: &str| highlights.find(rule).unwrap_or_else(|| panic!("no {rule}"));
+        assert!(at("(this)") < at("(primitive_type)"), "C++'s own rules come first");
+        assert!(at("(primitive_type)") < highlights.rfind("(identifier) @variable").unwrap(), "the catch-all is last");
+        assert!(highlights.contains("(comment) @comment"));
+    }
+
+    /// TSX colours what TypeScript colours, and its JSX: its query used to be
+    /// tree-sitter-typescript's alone, which names only TypeScript-specific
+    /// nodes, so a component's keywords, strings and tags went uncoloured.
+    #[test]
+    #[cfg(feature = "tree-sitter-tsx")]
+    fn test_tsx_highlights_its_code_and_jsx() {
+        let config = Language::Tsx.config();
+        let grammar = config.language.expect("a grammar");
+        let query = tree_sitter::Query::new(&grammar, &config.highlights)
+            .unwrap_or_else(|err| panic!("tsx highlights don't compile: {err}"));
+        let code = "export function Card({ title }: { title: string }) {\n    return <div className=\"card\">{title}</div>;\n}\n";
+        let mut parser = tree_sitter::Parser::new();
+        parser.set_language(&grammar).unwrap();
+        let tree = parser.parse(code, None).unwrap();
+        let mut cursor = tree_sitter::QueryCursor::new();
+        let names = query.capture_names();
+        let mut captured = std::collections::BTreeSet::new();
+        let mut matches = cursor.matches(&query, tree.root_node(), code.as_bytes());
+        use tree_sitter::StreamingIterator as _;
+        while let Some(m) = matches.next() {
+            for capture in m.captures {
+                captured.insert(names[capture.index as usize].to_string());
+            }
+        }
+        for name in [
+            "keyword",
+            "string",
+            "function",
+            "type.builtin",
+            "tag",
+            "attribute",
+        ] {
+            assert!(captured.contains(name), "no {name} in {captured:?}");
+        }
+    }
+
+    /// Swift, C#, Protocol Buffers and CMake used to be registered with
+    /// empty highlights, so their files parsed but were never coloured.
+    #[test]
+    fn test_highlights_compile_for_grammars_that_had_none() {
+        let languages = [
+            #[cfg(all(feature = "tree-sitter-swift", not(target_family = "wasm")))]
+            Language::Swift,
+            #[cfg(all(feature = "tree-sitter-csharp", not(target_family = "wasm")))]
+            Language::CSharp,
+            #[cfg(feature = "tree-sitter-proto")]
+            Language::Proto,
+            #[cfg(all(feature = "tree-sitter-cmake", not(target_family = "wasm")))]
+            Language::CMake,
+        ];
+        for language in languages {
+            let config = language.config();
+            let grammar = config.language.expect("a grammar");
+            let query =
+                tree_sitter::Query::new(&grammar, &config.highlights).unwrap_or_else(|err| {
+                    panic!("{} highlights don't compile: {err}", language.name())
+                });
+            assert!(
+                query.pattern_count() > 0,
+                "{} has no highlights",
+                language.name()
+            );
+        }
     }
 
     #[test]
@@ -718,5 +817,22 @@ mod tests {
         assert_eq!(Language::from_name("ts"), None);
 
         assert_eq!(Language::from_str("unknown"), Language::Plain);
+    }
+
+    #[test]
+    fn test_every_language_query_compiles() {
+        let failures: Vec<String> = Language::all()
+            .filter_map(|language| {
+                let config = language.config();
+                let grammar = config.language?;
+                let source = format!(
+                    "{}{}{}",
+                    config.injections, config.locals, config.highlights
+                );
+                let err = tree_sitter::Query::new(&grammar, &source).err()?;
+                Some(format!("{}: {err}", language.name()))
+            })
+            .collect();
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 }

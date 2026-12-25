@@ -13,8 +13,9 @@ use gpui::{
 };
 
 use crate::{
-    ActiveTheme, Root,
+    ActiveTheme,
     global_state::UiGlobalState,
+    root::WindowState,
     input::Selection,
     text::TextViewMultiClickKind,
     text::node::LinkMark,
@@ -590,6 +591,11 @@ impl Inline {
     }
 }
 
+/// Held by a run of text while it is in the window, for the label over one of
+/// its links. (Studio.)
+#[derive(Default)]
+struct LinkTrigger(std::rc::Rc<()>);
+
 impl Element for Inline {
     type RequestLayoutState = ();
     type PrepaintState = Hitbox;
@@ -839,6 +845,14 @@ impl Element for Inline {
         // one or from one to another, for the link's cursor. The letter
         // under the pointer was compared, so each letter it crossed drew
         // the whole view again.
+        // The run's own element state says it is still in the window: with it
+        // goes the label over its link.
+        let lifetime = global_id.map(|id| {
+            window.with_element_state(id, |state: Option<LinkTrigger>, _| {
+                let state = state.unwrap_or_default();
+                (std::rc::Rc::downgrade(&state.0), state)
+            })
+        });
         window.on_mouse_event({
             let hitbox = hitbox.clone();
             let text_layout = text_layout.clone();
@@ -849,11 +863,7 @@ impl Element for Inline {
             let links = self.links.clone();
             // Studio: a link says where it goes, in the label every control
             // has. It stays while the pointer is on it.
-            if hovered.is_some() {
-                if let Some(overlay) = Root::tooltip_overlay(window, cx) {
-                    overlay.read(cx).claim_by(hitbox.id);
-                }
-            }
+            let trigger = global_id.cloned();
             move |event: &MouseMoveEvent, phase, window, cx| {
                 if !phase.bubble() {
                     return;
@@ -863,12 +873,15 @@ impl Element for Inline {
                     return;
                 }
                 cx.notify(current_view);
-                let Some(overlay) = Root::tooltip_overlay(window, cx) else { return };
                 let said = now.filter(|_| event.pressed_button.is_none()).and_then(|(ix, at)| Some((at, links.get(ix)?.1.said()?)));
-                overlay.update(cx, |overlay, cx| match (said, hovered) {
-                    (Some((at, words)), _) => overlay.request_show(gpui_base::TooltipRequest::new(at, move |window, cx| crate::tooltip::label(words.clone(), window, cx)), window, cx),
-                    (None, Some((_, at))) => overlay.request_hide_from(at, window, cx),
-                    (None, None) => {}
+                if said.is_none() && hovered.is_none() {
+                    return;
+                }
+                let (Some(trigger), Some(lifetime)) = (&trigger, &lifetime) else { return };
+                let Some(overlay) = WindowState::tooltip_overlay_for_trigger(trigger, lifetime.clone(), said.is_some(), window, cx) else { return };
+                overlay.update(cx, |overlay, cx| match said {
+                    Some((at, words)) => overlay.request_show(gpui_base::TooltipRequest::new(at, move |window, cx| crate::tooltip::label(words.clone(), window, cx)), window, cx),
+                    None => overlay.request_hide(window, cx),
                 });
             }
         });
@@ -907,9 +920,7 @@ impl Element for Inline {
                     {
                         gpui_base::TextSelection::end(window, cx);
                         cx.stop_propagation();
-                        if let Some(overlay) = Root::tooltip_overlay(window, cx) {
-                            overlay.update(cx, |overlay, cx| overlay.hide(cx));
-                        }
+                        crate::tooltip::hide_tooltips(window, cx);
                         let click = ClickEvent::Mouse(MouseClickEvent {
                             down: MouseDownEvent {
                                 button: event.button,

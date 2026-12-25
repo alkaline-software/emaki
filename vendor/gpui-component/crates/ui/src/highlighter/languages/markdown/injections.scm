@@ -11,6 +11,9 @@
 
 ((plus_metadata) @injection.content (#set! injection.language "toml"))
 
+; (Studio.) Each block's inline content by itself, where upstream has them all
+; in one combined layer: parsed together, an emphasis opened in one paragraph
+; closed in another (a Quarto `{{< include _a.html >}}` and a later `_b.html`),
+; which CommonMark never allows.
 ((inline) @injection.content
-  (#set! injection.language "markdown_inline")
-  (#set! injection.combined))
+  (#set! injection.language "markdown_inline"))

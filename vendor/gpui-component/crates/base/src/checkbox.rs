@@ -8,7 +8,10 @@ use gpui::{
 };
 use smallvec::SmallVec;
 
-use crate::{RoleOverride, StateStyle, StyledExt as _};
+use crate::{
+    RoleOverride, StateStyle, StyledExt as _, TestSupportExt as _,
+    a11y_disabled::A11yDisabledExt as _,
+};
 
 type ChangeHandler = Rc<dyn Fn(CheckboxState, &ClickEvent, &mut Window, &mut App)>;
 
@@ -126,6 +129,9 @@ impl Checkbox {
     }
 
     /// Sets the label exposed to accessibility clients.
+    ///
+    /// A checkbox without text children has no accessible name, so set this
+    /// whenever it is drawn without visible text.
     pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
         self.accessibility_label = Some(label.into());
         self
@@ -370,6 +376,7 @@ impl RenderOnce for Checkbox {
         let on_change = self.on_change;
 
         self.base
+            .test_support()
             .when_some(self.role.resolve(|| Role::CheckBox), |this, role| {
                 this.role(role)
             })
@@ -377,23 +384,28 @@ impl RenderOnce for Checkbox {
             .when_some(self.accessibility_label, |this, label| {
                 this.aria_label(label)
             })
-            .when(!disabled, |this| {
+            // Keep the current focus in the dispatch tree when activation
+            // disables this control, so Tab can still leave in either direction.
+            .when(!disabled || focus_handle.is_focused(window), |this| {
                 this.track_focus(
                     &focus_handle
                         .tab_index(self.tab_index)
-                        .tab_stop(self.tab_stop),
+                        .tab_stop(self.tab_stop && !disabled),
                 )
             })
             .when_some(
                 (!disabled).then_some(on_change).flatten(),
                 |this, on_change| {
-                    this.on_click(move |event, window, cx| {
-                        on_change(next_state, event, window, cx);
-                    })
+                    this.on_key_down(crate::actions::claim_enter).on_click(
+                        move |event, window, cx| {
+                            on_change(next_state, event, window, cx);
+                        },
+                    )
                 },
             )
             .children(self.children)
             .refine_style(&style)
+            .a11y_disabled(disabled)
     }
 }
 
@@ -663,6 +675,7 @@ mod tests {
                             info(
                                 Checkbox::new("unchecked")
                                     .accessibility_label("Remember me")
+                                    .accessibility_id("login.remember")
                                     .on_change(|_, _, _, _| {}),
                             ),
                             info(
@@ -695,6 +708,8 @@ mod tests {
 
         assert_eq!(unchecked.role(), Role::CheckBox);
         assert_eq!(unchecked.label(), Some("Remember me"));
+        assert_eq!(unchecked.author_id(), Some("login.remember"));
+        assert_eq!(checked.author_id(), None);
         assert_eq!(unchecked.toggled(), Some(Toggled::False));
         assert_eq!(checked.toggled(), Some(Toggled::True));
         assert_eq!(mixed.toggled(), Some(Toggled::Mixed));

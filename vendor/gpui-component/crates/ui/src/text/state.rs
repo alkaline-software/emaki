@@ -7,9 +7,10 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
+use gpui_base::async_util::{Receiver, Sender, unbounded};
+
 use crate::{
     ElementExt,
-    async_util::{Receiver, Sender, unbounded},
     input::{self, SelectAll},
     scroll::AutoScroll,
     text::{

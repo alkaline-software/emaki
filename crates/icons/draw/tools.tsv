@@ -87,6 +87,7 @@ chevron-right	chevron-right	outline
 chevron-up	chevron-up	outline
 chevrons-up-down	chevrons-up-down	outline
 circle	circle	outline
+circle-alert	circle-alert	outline
 circle-check	circle-check	outline
 circle-dashed	circle-dashed	outline
 circle-plus	circle-plus	outline
@@ -237,6 +238,7 @@ message	message-square	outline
 message-plus	message-square-plus	outline
 message-reply	message-square-reply	outline
 messages	messages	outline
+mic	mic	outline
 microphone	mic	outline
 minimize	minimize	outline
 minus	minus	outline
@@ -279,6 +281,7 @@ rectangle-vertical	rectangle-vertical	outline
 redo	redo	outline
 redo-2	redo-2	outline
 refresh	sync	outline
+refresh-cw	sync	outline
 regex	regex	outline
 repeat	repeat	outline
 replace	replace	outline
@@ -287,6 +290,7 @@ required	asterisk	outline
 rewind	rewind	outline
 rotate	rotate-ccw	outline
 rotate-clockwise	rotate-cw	outline
+rotate-cw	rotate-cw	outline
 rss	rss	outline
 ruler-2	ruler	outline
 scissors	scissors	outline

@@ -24,7 +24,21 @@ use gpui_base::input::{SEARCH_ANIM, SearchOptions};
 
 const CONTEXT: &'static str = "SearchPanel";
 
-actions!(input, [Tab, ToggleMatchCase, ToggleWholeWord, ToggleRegex, FindNext, FindPrevious]);
+actions!(
+    input,
+    [
+        Tab,
+        ToggleMatchCase,
+        ToggleWholeWord,
+        ToggleRegex,
+        FindNext,
+        FindPrevious,
+        /// Replace the current search match, as the search panel's Replace button does.
+        ReplaceNext,
+        /// Replace every search match, as the search panel's Replace All button does.
+        ReplaceAll,
+    ]
+);
 
 /// Studio: the panel's own keys for its three toggles, as VS Code has them.
 pub(crate) fn init(cx: &mut App) {
@@ -229,6 +243,16 @@ pub struct SearchPanel<T: FindTarget> {
 impl<T: FindTarget> SearchPanel<T> {
     pub(super) fn sync_session(&mut self, session: &gpui_base::input::SearchSession) {
         self.session = session.clone();
+    }
+
+    #[cfg(test)]
+    pub(super) fn search_input(&self) -> &Entity<InputState> {
+        &self.search_input
+    }
+
+    #[cfg(test)]
+    pub(super) fn replace_input(&self) -> &Entity<InputState> {
+        &self.replace_input
     }
 
     pub fn new(
@@ -504,7 +528,7 @@ impl<T: FindTarget> SearchPanel<T> {
         cx.notify();
     }
 
-    fn replace_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn replace_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.replaceable(cx) {
             self.session.replace_mode = false;
             cx.notify();
@@ -516,7 +540,7 @@ impl<T: FindTarget> SearchPanel<T> {
         cx.notify();
     }
 
-    fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.replaceable(cx) {
             self.session.replace_mode = false;
             cx.notify();
@@ -877,8 +901,9 @@ mod tests {
         matcher.update_cursor_by_offset(30);
         assert_eq!(matcher.current_match_index(), 2);
 
+        // Studio: past the last, round to the first.
         matcher.update_cursor_by_offset(31);
-        assert_eq!(matcher.current_match_index(), 2);
+        assert_eq!(matcher.current_match_index(), 0);
     }
 
     #[test]

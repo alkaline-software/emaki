@@ -109,6 +109,9 @@ impl TextViewSelectionAdapter {
                         });
                     }
                     TextSelectionEvent::Cleared => {}
+                    TextSelectionEvent::TouchSelectionChanged => {
+                        let _ = view_for_events.update(cx, |_, cx| cx.notify());
+                    }
                 },
                 cx,
             )
@@ -186,12 +189,6 @@ impl TextViewSelectionAdapter {
         self.text_bounds.clear();
     }
 
-    /// Keeps last frame's registration, for a frame the view is drawn
-    /// from a cache in (`KeptViews`). (Studio addition.)
-    pub(super) fn keep(&self, window: &mut Window, cx: &mut App) {
-        self.selection.keep_registered(window, cx);
-    }
-
     pub(super) fn register_inline(&mut self, bounds: Vec<Bounds<Pixels>>) {
         self.text_bounds.extend(bounds);
     }
@@ -201,15 +198,18 @@ impl TextViewSelectionAdapter {
         hitbox: Hitbox,
         bounds: Bounds<Pixels>,
         scroll_offset: Point<Pixels>,
-        document_order: u64,
+        self_scroll: bool,
         window: &mut Window,
         cx: &mut App,
     ) {
         self.selection.register(
             TextSelectionRegistration::new(hitbox, bounds)
                 .with_scroll_offset(scroll_offset)
-                .with_document_order(document_order)
-                .with_text_bounds(self.text_bounds.clone()),
+                .in_paint_order()
+                .with_self_scroll(self_scroll)
+                .with_text_bounds(self.text_bounds.clone())
+                // Keeps it through the frames a cached view is replayed in.
+                .with_rendered_element(&self.selection, window, cx),
             window,
             cx,
         );

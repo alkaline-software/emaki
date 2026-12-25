@@ -533,20 +533,20 @@ impl Element for TextView {
         }
 
         if self.selectable {
-            let (adapter, scroll_offset, content_bounds) = {
+            let (adapter, scroll_offset, content_bounds, scrollable) = {
                 let state = state.read(cx);
                 (
                     state.selection_adapter.clone(),
                     state.scroll_offset(),
                     state.bounds(),
+                    state.scrollable,
                 )
             };
-            let document_order = UiGlobalState::global_mut(cx).next_selection_document_order();
             adapter.register(
                 hitbox.clone(),
                 content_bounds,
                 scroll_offset,
-                document_order,
+                scrollable,
                 window,
                 cx,
             );

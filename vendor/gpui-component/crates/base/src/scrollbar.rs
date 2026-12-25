@@ -1,14 +1,19 @@
 use std::{cell::Cell, ops::Deref, panic::Location, rc::Rc};
 
-use instant::{Duration, Instant};
+use std::time::Duration;
+use web_time::Instant;
 
-use crate::{AxisExt, theme::ActiveTheme as _};
+use crate::{
+    AxisExt,
+    animation::{ease_in_cubic, ease_out_cubic},
+    theme::ActiveTheme as _,
+};
 use gpui::{
     Anchor, App, Axis, Background, BorderStyle, Bounds, ContentMask, CursorStyle, Edges, Element,
-    ElementId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId,
-    IsZero, LayoutId, ListState, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels,
-    Point, Position, ScrollHandle, ScrollEvent, Size, Style, UniformListScrollHandle, Window,
-    fill, point, prelude::FluentBuilder, px, relative, size,
+    ElementId, EntityId, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IsZero,
+    LayoutId, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad,
+    Pixels, Point, Position, ScrollEvent, ScrollHandle, Size, Style, TouchDragEvent, TouchPhase,
+    UniformListScrollHandle, Window, fill, point, prelude::FluentBuilder, px, relative, size,
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -27,15 +32,20 @@ const THUMB_ACTIVE_WIDTH: Pixels = px(8.);
 const THUMB_ACTIVE_RADIUS: Pixels = Pixels::ZERO;
 const THUMB_ACTIVE_INSET: Pixels = px(4.);
 
-// The bar stays a second after the last scroll, then fades over half a
-// second (upstream: two seconds, then a one-second fade). (Studio addition.)
-const FADE_OUT_DURATION: f32 = 1.5;
-const FADE_OUT_DELAY: f32 = 1.0;
-// How long after a bar is first drawn a change of its offset is where it
-// starts, not a scroll: a scroller drawn again keeps its offset, and one
-// that moves itself into place as it comes would show its bar unasked.
-// (Studio addition.)
-const SETTLE: f32 = 0.5;
+/// How long visibility is held after the last activity, when the styled layer
+/// projects no [`ScrollbarMotion`] of its own.
+///
+/// This is a visibility hold rather than motion: without it [`ScrollbarMode::Scrolling`]
+/// could never reveal the scrollbar.
+///
+/// Studio: a second, where upstream holds it two.
+const DEFAULT_IDLE: Duration = Duration::from_secs(1);
+
+/// How long after a bar is first drawn a change of its offset is where it
+/// starts, not a scroll: a scroller drawn again keeps its offset, and one
+/// that moves itself into place as it comes would show its bar unasked.
+/// (Studio addition.)
+const SETTLE: Duration = Duration::from_millis(500);
 
 fn clamp_thumb_radius(radius: Pixels, bounds: Bounds<Pixels>) -> Pixels {
     radius
@@ -159,13 +169,19 @@ struct ScrollbarStateInner {
     last_scroll_time: Option<Instant>,
     // Last update offset
     last_update: Instant,
+    drag_update_scheduled: bool,
+    drag_update_generation: u64,
     idle_timer_scheduled: bool,
+    visibility: VisibilityAnimation,
+    vertical_width: WidthAnimation,
+    horizontal_width: WidthAnimation,
     // When the bar was first drawn. (Studio addition.)
     born: Instant,
 }
 
 impl Default for ScrollbarState {
     fn default() -> Self {
+        let now = Instant::now();
         Self(Rc::new(Cell::new(ScrollbarStateInner {
             hovered_axis: None,
             hovered_on_thumb: None,
@@ -173,11 +189,344 @@ impl Default for ScrollbarState {
             drag_pos: point(px(0.), px(0.)),
             last_scroll_offset: point(px(0.), px(0.)),
             last_scroll_time: None,
-            last_update: Instant::now(),
+            last_update: now,
+            drag_update_scheduled: false,
+            drag_update_generation: 0,
             idle_timer_scheduled: false,
-            born: Instant::now(),
+            visibility: VisibilityAnimation::hidden(now),
+            vertical_width: WidthAnimation::new(now),
+            horizontal_width: WidthAnimation::new(now),
+            born: now,
         })))
     }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ScalarTransition<T> {
+    from: T,
+    target: T,
+    started_at: Instant,
+    duration: Duration,
+}
+
+impl<T: Copy + PartialEq> ScalarTransition<T> {
+    fn settled(value: T, now: Instant) -> Self {
+        Self {
+            from: value,
+            target: value,
+            started_at: now,
+            duration: Duration::ZERO,
+        }
+    }
+
+    fn sample(&self, now: Instant, interpolate: impl FnOnce(T, T, f32) -> T) -> (T, bool) {
+        if self.from == self.target || self.duration.is_zero() {
+            return (self.target, false);
+        }
+        let linear = now.saturating_duration_since(self.started_at).as_secs_f32()
+            / self.duration.as_secs_f32();
+        if linear >= 1.0 {
+            (self.target, false)
+        } else {
+            (
+                interpolate(self.from, self.target, linear.clamp(0.0, 1.0)),
+                true,
+            )
+        }
+    }
+
+    fn start(&mut self, from: T, target: T, duration: Duration, now: Instant) {
+        self.from = from;
+        self.target = target;
+        self.started_at = now;
+        self.duration = duration;
+    }
+
+    fn settle(&mut self, target: T, now: Instant) {
+        self.start(target, target, Duration::ZERO, now);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct WidthAnimation {
+    transition: ScalarTransition<Pixels>,
+    initialized: bool,
+}
+
+impl WidthAnimation {
+    fn new(now: Instant) -> Self {
+        Self {
+            transition: ScalarTransition::settled(Pixels::ZERO, now),
+            initialized: false,
+        }
+    }
+
+    fn sample(&self, now: Instant) -> (Pixels, bool) {
+        self.transition.sample(now, |from, target, linear| {
+            from + (target - from) * ease_out_cubic(linear)
+        })
+    }
+
+    /// Move toward `target` over `duration`. A zero duration adopts the target
+    /// immediately, which is how reduced motion and a motionless theme arrive here.
+    fn set_target(&mut self, target: Pixels, duration: Duration, now: Instant) -> (Pixels, bool) {
+        if duration.is_zero() || !self.initialized {
+            self.transition.settle(target, now);
+            self.initialized = true;
+        } else if self.transition.target != target {
+            let from = self.sample(now).0;
+            self.transition.start(from, target, duration, now);
+        }
+        self.sample(now)
+    }
+}
+
+/// How a scrollbar becomes visible.
+///
+/// The styled layer chooses the choreography; Base only plays it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollbarEntrance {
+    /// Fade in without moving.
+    #[default]
+    Fade,
+    /// Slide in from the nearest edge while fading.
+    SlideAndFade,
+}
+
+/// Motion tokens used by [`Scrollbar`].
+///
+/// Base installs no motion of its own: every transition duration defaults to
+/// zero, so visibility and thumb width snap. Product timing belongs to the
+/// styled layer, which projects it through [`crate::ScrollbarTheme`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScrollbarMotion {
+    idle: Duration,
+    enter: Duration,
+    exit: Duration,
+    expand: Duration,
+    entrance: ScrollbarEntrance,
+    thumb_hover_entrance: ScrollbarEntrance,
+}
+
+impl Default for ScrollbarMotion {
+    fn default() -> Self {
+        Self {
+            idle: DEFAULT_IDLE,
+            enter: Duration::ZERO,
+            exit: Duration::ZERO,
+            expand: Duration::ZERO,
+            entrance: ScrollbarEntrance::Fade,
+            thumb_hover_entrance: ScrollbarEntrance::Fade,
+        }
+    }
+}
+
+impl ScrollbarMotion {
+    /// How long visibility is held after the last scroll, drag, or hover.
+    pub fn with_idle(mut self, idle: Duration) -> Self {
+        self.idle = idle;
+        self
+    }
+
+    /// How long the scrollbar takes to become fully visible.
+    pub fn with_enter(mut self, enter: Duration) -> Self {
+        self.enter = enter;
+        self
+    }
+
+    /// How long the scrollbar takes to fade away once the idle hold expires.
+    pub fn with_exit(mut self, exit: Duration) -> Self {
+        self.exit = exit;
+        self
+    }
+
+    /// How long the thumb takes to reach a new width.
+    pub fn with_expand(mut self, expand: Duration) -> Self {
+        self.expand = expand;
+        self
+    }
+
+    /// Which entrance choreography to play.
+    pub fn with_entrance(mut self, entrance: ScrollbarEntrance) -> Self {
+        self.entrance = entrance;
+        self
+    }
+
+    /// Which entrance choreography to play when hover reveals the thumb.
+    pub fn with_thumb_hover_entrance(mut self, entrance: ScrollbarEntrance) -> Self {
+        self.thumb_hover_entrance = entrance;
+        self
+    }
+
+    pub fn idle(&self) -> Duration {
+        self.idle
+    }
+
+    pub fn enter(&self) -> Duration {
+        self.enter
+    }
+
+    pub fn exit(&self) -> Duration {
+        self.exit
+    }
+
+    pub fn expand(&self) -> Duration {
+        self.expand
+    }
+
+    pub fn entrance(&self) -> ScrollbarEntrance {
+        self.entrance
+    }
+
+    pub fn thumb_hover_entrance(&self) -> ScrollbarEntrance {
+        self.thumb_hover_entrance
+    }
+
+    fn entrance_for(&self, mode: ScrollbarMode, thumb_hovered: bool) -> ScrollbarEntrance {
+        if mode.is_hover() && thumb_hovered {
+            self.thumb_hover_entrance
+        } else {
+            self.entrance
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct VisibilityAnimation {
+    opacity: ScalarTransition<f32>,
+    position: ScalarTransition<f32>,
+    entrance: ScrollbarEntrance,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct VisibilitySample {
+    opacity: f32,
+    position: f32,
+    running: bool,
+}
+
+impl VisibilityAnimation {
+    fn hidden(now: Instant) -> Self {
+        Self {
+            opacity: ScalarTransition::settled(0.0, now),
+            position: ScalarTransition::settled(0.0, now),
+            entrance: ScrollbarEntrance::Fade,
+        }
+    }
+
+    fn sample(&self, now: Instant) -> VisibilitySample {
+        let entering =
+            self.opacity.target > self.opacity.from || self.position.target > self.position.from;
+        let (opacity, opacity_running) = self.opacity.sample(now, |from, target, linear| {
+            let factor = if entering {
+                linear
+            } else {
+                ease_in_cubic(linear)
+            };
+            from + (target - from) * factor
+        });
+        let (position, position_running) = self.position.sample(now, |from, target, linear| {
+            let factor = if entering {
+                ease_out_cubic(linear)
+            } else {
+                ease_in_cubic(linear)
+            };
+            from + (target - from) * factor
+        });
+
+        VisibilitySample {
+            opacity,
+            position,
+            running: opacity_running || position_running,
+        }
+    }
+
+    /// Reverse or start a transition toward `visible`.
+    ///
+    /// The leg runs for `enter` or `exit` scaled by the distance still to cover,
+    /// so an interrupted transition keeps its speed instead of restarting.
+    fn set_visible(
+        &mut self,
+        visible: bool,
+        entrance: ScrollbarEntrance,
+        enter: Duration,
+        exit: Duration,
+        now: Instant,
+    ) {
+        let target = if visible { 1.0 } else { 0.0 };
+        let full_duration = if visible { enter } else { exit };
+        if full_duration.is_zero() {
+            // A motionless policy — reduced motion, an always-visible scrollbar,
+            // or a theme that projects no motion — adopts the target outright,
+            // even if a transition was in flight when the policy changed.
+            self.opacity.settle(target, now);
+            self.position.settle(target, now);
+            self.entrance = entrance;
+            return;
+        }
+        if self.opacity.target == target
+            && self.position.target == target
+            && self.entrance == entrance
+        {
+            return;
+        }
+
+        let sample = self.sample(now);
+        let from_position = if visible && entrance == ScrollbarEntrance::Fade {
+            1.0
+        } else {
+            sample.position
+        };
+        let distance = (target - sample.opacity)
+            .abs()
+            .max((target - from_position).abs());
+        let duration = full_duration.mul_f32(distance);
+        self.opacity.start(sample.opacity, target, duration, now);
+        self.position.start(from_position, target, duration, now);
+        self.entrance = entrance;
+    }
+}
+
+fn visibility_translation(
+    axis: Axis,
+    placement: ScrollbarPlacement,
+    track_width: Pixels,
+    progress: f32,
+) -> Point<Pixels> {
+    let offset = track_width * (1.0 - progress.clamp(0.0, 1.0));
+    if axis.is_vertical() {
+        if placement.is_left() {
+            point(-offset, px(0.))
+        } else {
+            point(offset, px(0.))
+        }
+    } else if placement.is_top() {
+        point(px(0.), -offset)
+    } else {
+        point(px(0.), offset)
+    }
+}
+
+fn wants_visible(
+    mode: ScrollbarMode,
+    is_hovered: bool,
+    is_dragging: bool,
+    last_scroll_time: Option<Instant>,
+    idle: Duration,
+    now: Instant,
+) -> bool {
+    mode.is_always()
+        || is_dragging
+        || (mode.is_hover() && is_hovered)
+        || last_scroll_time.is_some_and(|last| now.saturating_duration_since(last) < idle)
+}
+
+fn tracks_thumb_hover(mode: ScrollbarMode, is_visible: bool) -> bool {
+    mode.is_hover() || is_visible
+}
+
+fn hover_keeps_visible(mode: ScrollbarMode, is_hovered: bool, is_currently_visible: bool) -> bool {
+    is_hovered && (mode.is_hover() || (mode == ScrollbarMode::Scrolling && is_currently_visible))
 }
 
 impl Deref for ScrollbarState {
@@ -185,6 +534,47 @@ impl Deref for ScrollbarState {
 
     fn deref(&self) -> &Self::Target {
         &self.0
+    }
+}
+
+impl ScrollbarState {
+    fn notify_drag(
+        &self,
+        now: Instant,
+        interval: Duration,
+        view: EntityId,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let mut inner = self.get();
+        if inner.drag_update_scheduled {
+            return;
+        }
+        let elapsed = now.saturating_duration_since(inner.last_update);
+        if elapsed >= interval {
+            self.set(inner.with_last_update(now));
+            cx.notify(view);
+            return;
+        }
+        inner.drag_update_scheduled = true;
+        self.set(inner);
+        let generation = inner.drag_update_generation;
+        let delay = interval - elapsed;
+        let state = self.clone();
+        window
+            .spawn(cx, async move |cx| {
+                cx.background_executor().timer(delay).await;
+                let mut inner = state.get();
+                // A release or new drag supersedes the pending trailing update.
+                if !inner.drag_update_scheduled || inner.drag_update_generation != generation {
+                    return;
+                }
+                inner.drag_update_scheduled = false;
+                inner.last_update = Instant::now();
+                state.set(inner);
+                cx.update(|_, cx| cx.notify(view)).ok();
+            })
+            .detach();
     }
 }
 
@@ -198,21 +588,25 @@ impl ScrollbarStateInner {
         }
 
         state.dragged_axis = Some(axis);
+        state.last_update = Instant::now();
+        state.drag_update_scheduled = false;
+        state.drag_update_generation = state.drag_update_generation.wrapping_add(1);
         state
     }
 
-    fn with_unset_drag_pos(&self) -> Self {
+    fn with_unset_drag_pos(&self, now: Instant) -> Self {
         let mut state = *self;
         state.dragged_axis = None;
+        state.drag_update_scheduled = false;
+        state.drag_update_generation = state.drag_update_generation.wrapping_add(1);
+        state.last_scroll_time = Some(now);
         state
     }
 
-    fn with_hovered(&self, axis: Option<Axis>) -> Self {
+    fn with_hovered(&self, axis: Option<Axis>, now: Instant) -> Self {
         let mut state = *self;
         state.hovered_axis = axis;
-        if axis.is_some() {
-            state.last_scroll_time = Some(Instant::now());
-        }
+        state.last_scroll_time = Some(now);
         state
     }
 
@@ -238,12 +632,6 @@ impl ScrollbarStateInner {
         state
     }
 
-    fn with_last_scroll_time(&self, t: Option<Instant>) -> Self {
-        let mut state = *self;
-        state.last_scroll_time = t;
-        state
-    }
-
     fn with_last_update(&self, t: Instant) -> Self {
         let mut state = *self;
         state.last_update = t;
@@ -257,17 +645,7 @@ impl ScrollbarStateInner {
     }
 
     fn is_scrollbar_visible(&self) -> bool {
-        // On drag
-        if self.dragged_axis.is_some() {
-            return true;
-        }
-
-        if let Some(last_time) = self.last_scroll_time {
-            let elapsed = Instant::now().duration_since(last_time).as_secs_f32();
-            elapsed < FADE_OUT_DURATION
-        } else {
-            false
-        }
+        self.dragged_axis.is_some() || self.visibility.sample(Instant::now()).opacity > 0.0
     }
 }
 
@@ -280,6 +658,36 @@ pub enum ScrollbarAxis {
     Horizontal,
     /// Show both vertical and horizontal scrollbars.
     Both,
+}
+
+/// Where the scrollbars sit in the viewport.
+///
+/// A single-axis scrollbar uses only the part of the placement for its axis.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ScrollbarPlacement {
+    /// Vertical scrollbar on the right, horizontal scrollbar at the bottom.
+    #[default]
+    BottomRight,
+    /// Vertical scrollbar on the left, horizontal scrollbar at the bottom.
+    BottomLeft,
+    /// Vertical scrollbar on the right, horizontal scrollbar at the top.
+    TopRight,
+    /// Vertical scrollbar on the left, horizontal scrollbar at the top.
+    TopLeft,
+}
+
+impl ScrollbarPlacement {
+    /// Return true if the vertical scrollbar is on the left.
+    #[inline]
+    pub fn is_left(&self) -> bool {
+        matches!(self, Self::BottomLeft | Self::TopLeft)
+    }
+
+    /// Return true if the horizontal scrollbar is at the top.
+    #[inline]
+    pub fn is_top(&self) -> bool {
+        matches!(self, Self::TopRight | Self::TopLeft)
+    }
 }
 
 /// Paint-only styles for a scrollbar track.
@@ -461,10 +869,14 @@ impl ScrollbarAxis {
 pub struct Scrollbar {
     pub(crate) id: ElementId,
     axis: ScrollbarAxis,
+    placement: ScrollbarPlacement,
     mode: Option<ScrollbarMode>,
     scroll_handle: Rc<dyn ScrollbarHandle>,
     scroll_size: Option<Size<Pixels>>,
     viewport_bounds: Option<Bounds<Pixels>>,
+    // Scroll range may use a smaller viewport than the padded track bounds.
+    scroll_viewport_size: Option<Size<Pixels>>,
+    horizontal_viewport_bounds: Option<Bounds<Pixels>>,
     use_layout_bounds: bool,
     /// Maximum frames per second for scrolling by drag. Default is 120 FPS.
     ///
@@ -490,15 +902,18 @@ impl Scrollbar {
         Self {
             id: ElementId::CodeLocation(*caller),
             axis: ScrollbarAxis::Both,
+            placement: ScrollbarPlacement::default(),
             mode: None,
             scroll_handle: Rc::new(scroll_handle.clone()),
             max_fps: 120,
-            click_when_hidden: false,
-            shown: None,
             scroll_size: None,
             viewport_bounds: None,
+            scroll_viewport_size: None,
+            horizontal_viewport_bounds: None,
             use_layout_bounds: false,
             styles: ScrollbarStyles::default(),
+            click_when_hidden: false,
+            shown: None,
         }
     }
 
@@ -519,6 +934,13 @@ impl Scrollbar {
     /// NOTE: In most cases, you don't need to set a specific id for scrollbar.
     pub fn id(mut self, id: impl Into<ElementId>) -> Self {
         self.id = id.into();
+        self
+    }
+
+    /// Editors can exclude a fixed gutter from horizontal scrolling while the
+    /// vertical track stays at the outside edge of the full viewport.
+    pub(crate) fn horizontal_viewport_bounds(mut self, bounds: Bounds<Pixels>) -> Self {
+        self.horizontal_viewport_bounds = Some(bounds);
         self
     }
 
@@ -549,6 +971,11 @@ impl Scrollbar {
         self
     }
 
+    pub(crate) fn scroll_viewport_size(mut self, size: Size<Pixels>) -> Self {
+        self.scroll_viewport_size = Some(size);
+        self
+    }
+
     /// Use the scrollbar element's layout bounds as its viewport.
     ///
     /// This is useful for composite widgets whose scrollbar viewport excludes
@@ -575,6 +1002,15 @@ impl Scrollbar {
         self
     }
 
+    /// Set the scrollbar placement, default is [`ScrollbarPlacement::BottomRight`].
+    ///
+    /// When both scrollbars are shown, the horizontal track ends before the
+    /// vertical one, on the vertical scrollbar's side.
+    pub fn placement(mut self, placement: ScrollbarPlacement) -> Self {
+        self.placement = placement;
+        self
+    }
+
     pub fn styles(mut self, build: impl FnOnce(ScrollbarStyles) -> ScrollbarStyles) -> Self {
         self.styles = build(self.styles);
         self
@@ -585,6 +1021,12 @@ impl Scrollbar {
     /// If you have very high CPU usage, consider reducing this value to improve performance.
     ///
     /// Available values: 30..120
+    #[doc(hidden)]
+    pub fn max_fps(mut self, max_fps: usize) -> Self {
+        self.max_fps = max_fps.clamp(30, 120);
+        self
+    }
+
     /// Take a click in the bar's strip when the bar has faded too, as an
     /// editor's does: the strip is the bar's own there, with nothing
     /// under it to click. Elsewhere a hidden bar lies over rows, and
@@ -603,16 +1045,30 @@ impl Scrollbar {
         self
     }
 
-    #[doc(hidden)]
-    pub fn max_fps(mut self, max_fps: usize) -> Self {
-        self.max_fps = max_fps.clamp(30, 120);
-        self
-    }
-
     // Get the width of the scrollbar.
     #[doc(hidden)]
     pub const fn width() -> Pixels {
         WIDTH
+    }
+
+    /// The width of a track this theme gives scrollbars without styles of their own.
+    pub(crate) fn themed_track_width(cx: &App) -> Pixels {
+        cx.theme().scrollbar.styles().track.width.unwrap_or(WIDTH)
+    }
+
+    fn track_width(&self, cx: &App) -> Pixels {
+        self.styles
+            .track
+            .width
+            .or(cx.theme().scrollbar.styles().track.width)
+            .unwrap_or(WIDTH)
+    }
+
+    /// The width the scrollbar takes from the edge it sits on: its track, or
+    /// its active thumb where that reaches further.
+    pub(crate) fn full_width(&self, cx: &App) -> Pixels {
+        let (_, _, _, width, inset, _, _) = self.style_for_active(cx);
+        self.track_width(cx).max(inset + width)
     }
 
     fn resolve_track(
@@ -622,7 +1078,8 @@ impl Scrollbar {
         global_state: &ScrollbarTrackStyle,
         default_border: Hsla,
     ) -> (Hsla, Hsla) {
-        let global = cx.theme().scrollbar.styles;
+        let theme = cx.theme();
+        let global = theme.scrollbar.styles();
         (
             state
                 .background
@@ -646,7 +1103,8 @@ impl Scrollbar {
         global_state: &ScrollbarThumbStyle,
         defaults: ScrollbarThumbStyle,
     ) -> (Background, Pixels, Pixels, Pixels, Pixels) {
-        let global = cx.theme().scrollbar.styles;
+        let theme = cx.theme();
+        let global = theme.scrollbar.styles();
         (
             state
                 .background
@@ -682,12 +1140,23 @@ impl Scrollbar {
         )
     }
 
-    fn normal_thumb_background(&self, cx: &App) -> Background {
-        self.styles
-            .thumb
-            .background
-            .or(cx.theme().scrollbar.styles.thumb.background)
-            .unwrap_or_else(|| gpui::black().alpha(0.35).into())
+    /// The thumb colour a scrollbar falls back to when nothing has overridden
+    /// it, taken from the active theme rather than fixed.
+    ///
+    /// It used to be literal black at these alphas. That reads as an ordinary
+    /// grey thumb on a light surface and as very nearly nothing at all on a
+    /// dark one, and no palette an application installed could change it:
+    /// `Theme` carries `scrollbar` beside `tokens` rather than derived from
+    /// them, so a theme swap moved every token except the ones the scrollbar
+    /// actually paints with.
+    ///
+    /// `foreground` is the token that already means "ink on this surface" and
+    /// already flips with the appearance, so on a light theme this stays within
+    /// a hair of the old constant and on a dark one it becomes visible. An
+    /// explicit `ScrollbarStyles` still wins: this is the bottom of the
+    /// cascade, not a new top of it.
+    fn thumb_default_background(cx: &App, alpha: f32) -> Background {
+        cx.theme().tokens.colors.foreground.alpha(alpha).into()
     }
 
     fn thumb_defaults(
@@ -709,7 +1178,8 @@ impl Scrollbar {
         &self,
         cx: &App,
     ) -> (Background, Hsla, Hsla, Pixels, Pixels, Pixels, Pixels) {
-        let global = cx.theme().scrollbar.styles;
+        let theme = cx.theme();
+        let global = theme.scrollbar.styles();
         let (track, border) = self.resolve_track(
             cx,
             &self.styles.track_active,
@@ -721,7 +1191,7 @@ impl Scrollbar {
             &self.styles.thumb_active,
             &global.thumb_active,
             Self::thumb_defaults(
-                gpui::black().alpha(0.55).into(),
+                Self::thumb_default_background(cx, 0.55),
                 THUMB_ACTIVE_WIDTH,
                 THUMB_ACTIVE_INSET,
                 THUMB_ACTIVE_RADIUS,
@@ -734,7 +1204,8 @@ impl Scrollbar {
         &self,
         cx: &App,
     ) -> (Background, Hsla, Hsla, Pixels, Pixels, Pixels, Pixels) {
-        let global = cx.theme().scrollbar.styles;
+        let theme = cx.theme();
+        let global = theme.scrollbar.styles();
         let (track, border) = self.resolve_track(
             cx,
             &self.styles.track_active,
@@ -746,7 +1217,7 @@ impl Scrollbar {
             &self.styles.thumb_hover,
             &global.thumb_hover,
             Self::thumb_defaults(
-                gpui::black().alpha(0.55).into(),
+                Self::thumb_default_background(cx, 0.55),
                 THUMB_ACTIVE_WIDTH,
                 THUMB_ACTIVE_INSET,
                 THUMB_ACTIVE_RADIUS,
@@ -759,7 +1230,8 @@ impl Scrollbar {
         &self,
         cx: &App,
     ) -> (Background, Hsla, Hsla, Pixels, Pixels, Pixels, Pixels) {
-        let global = cx.theme().scrollbar.styles;
+        let theme = cx.theme();
+        let global = theme.scrollbar.styles();
         let (track, border) = self.resolve_track(
             cx,
             &self.styles.track_hover,
@@ -771,10 +1243,10 @@ impl Scrollbar {
             &self.styles.thumb,
             &global.thumb,
             Self::thumb_defaults(
-                gpui::black().alpha(0.35).into(),
-                THUMB_ACTIVE_WIDTH,
-                THUMB_ACTIVE_INSET,
-                THUMB_ACTIVE_RADIUS,
+                Self::thumb_default_background(cx, 0.35),
+                THUMB_WIDTH,
+                THUMB_INSET,
+                THUMB_RADIUS,
             ),
         );
         (thumb, track, border, width, inset, radius, min_length)
@@ -784,12 +1256,8 @@ impl Scrollbar {
         &self,
         cx: &App,
     ) -> (Background, Hsla, Hsla, Pixels, Pixels, Pixels, Pixels) {
-        let global = cx.theme().scrollbar.styles;
-        let mode = self.mode.unwrap_or_else(|| cx.theme().scrollbar.mode);
-        let (width, inset, radius) = match mode {
-            ScrollbarMode::Scrolling => (THUMB_WIDTH, THUMB_INSET, THUMB_RADIUS),
-            _ => (THUMB_ACTIVE_WIDTH, THUMB_ACTIVE_INSET, THUMB_ACTIVE_RADIUS),
-        };
+        let theme = cx.theme();
+        let global = theme.scrollbar.styles();
 
         let (track, border) = self.resolve_track(
             cx,
@@ -801,34 +1269,14 @@ impl Scrollbar {
             cx,
             &self.styles.thumb,
             &global.thumb,
-            Self::thumb_defaults(gpui::black().alpha(0.35).into(), width, inset, radius),
+            Self::thumb_defaults(
+                Self::thumb_default_background(cx, 0.35),
+                THUMB_WIDTH,
+                THUMB_INSET,
+                THUMB_RADIUS,
+            ),
         );
         (thumb, track, border, width, inset, radius, min_length)
-    }
-
-    fn style_for_idle(&self, cx: &App) -> (Background, Hsla, Hsla, Pixels, Pixels, Pixels, Pixels) {
-        let global = cx.theme().scrollbar.styles;
-        let mode = self.mode.unwrap_or_else(|| cx.theme().scrollbar.mode);
-        let (width, inset, radius) = match mode {
-            ScrollbarMode::Scrolling => (THUMB_WIDTH, THUMB_INSET, THUMB_RADIUS),
-            _ => (THUMB_ACTIVE_WIDTH, THUMB_ACTIVE_INSET, THUMB_ACTIVE_RADIUS),
-        };
-
-        let (_, width, inset, radius, min_length) = self.resolve_thumb(
-            cx,
-            &self.styles.thumb,
-            &global.thumb,
-            Self::thumb_defaults(gpui::transparent_black().into(), width, inset, radius),
-        );
-        (
-            gpui::transparent_black().into(),
-            gpui::transparent_black(),
-            gpui::transparent_black(),
-            width,
-            inset,
-            radius,
-            min_length,
-        )
     }
 }
 
@@ -851,10 +1299,75 @@ pub struct AxisPrepaintState {
     // Bounds of thumb to be rendered.
     thumb_fill_bounds: Bounds<Pixels>,
     thumb_bg: Background,
-    scroll_size: Pixels,
-    container_size: Pixels,
-    thumb_size: Pixels,
-    margin_end: Pixels,
+    geometry: ThumbGeometry,
+    active_geometry: ThumbGeometry,
+    track_width: Pixels,
+    visibility_opacity: f32,
+    visibility_position: f32,
+    visibility_requested: bool,
+}
+
+/// The same longitudinal geometry drives painting, track clicks and dragging.
+/// `length` excludes the inset, while `travel` excludes the full logical thumb.
+#[derive(Clone, Copy)]
+struct ThumbGeometry {
+    origin: Pixels,
+    inset: Pixels,
+    length: Pixels,
+    travel: Pixels,
+    extent: Pixels,
+}
+
+impl ThumbGeometry {
+    fn new(
+        origin: Pixels,
+        track_size: Pixels,
+        viewport_size: Pixels,
+        content: Pixels,
+        margin_end: Pixels,
+        inset: Pixels,
+        min_length: Pixels,
+    ) -> Self {
+        let track = (track_size - margin_end).max(px(0.));
+        let logical_length = (viewport_size / content * track).max(min_length).min(track);
+        let inset = inset.clamp(px(0.), logical_length / 2.);
+        Self {
+            origin,
+            inset,
+            length: logical_length - inset * 2.,
+            travel: track - logical_length,
+            extent: content - viewport_size,
+        }
+    }
+
+    fn start(self, offset: Pixels) -> Pixels {
+        self.origin + self.inset + (-offset / self.extent).clamp(0., 1.) * self.travel
+    }
+
+    fn offset(self, position: Pixels, grab: Pixels) -> Pixels {
+        if self.travel <= px(0.) {
+            return px(0.);
+        }
+        -self.extent * ((position - self.origin - self.inset - grab) / self.travel).clamp(0., 1.)
+    }
+
+    fn drag_offset(
+        self,
+        axis: Axis,
+        position: Point<Pixels>,
+        grab: Point<Pixels>,
+        mut offset: Point<Pixels>,
+    ) -> Point<Pixels> {
+        if self.travel <= px(0.) {
+            return offset;
+        }
+        if axis.is_vertical() {
+            offset.y = self.offset(position.y, grab.y);
+        } else {
+            offset.x = self.offset(position.x, grab.x);
+        }
+        offset
+    }
 }
 
 impl Element for Scrollbar {
@@ -900,212 +1413,287 @@ impl Element for Scrollbar {
             window.insert_hitbox(bounds, HitboxBehavior::Normal)
         });
 
-        // A new bar starts from where its scroller is. (Studio addition.)
-        let start = self.scroll_handle.offset();
         let state = window
-            .use_state(cx, move |_, _| {
-                let state = ScrollbarState::default();
-                state.set(state.get().with_last_scroll(start, None));
-                state
-            })
+            .use_state(cx, |_, _| ScrollbarState::default())
             .read(cx)
             .clone();
 
+        let now = Instant::now();
+        let base_theme = cx.theme();
+        let mode = self.mode.unwrap_or(base_theme.scrollbar.mode());
+        let motion = base_theme.scrollbar.motion();
+        // Always-visible scrollbars skip visibility motion but still animate
+        // their activity width. Reduced motion snaps every channel.
+        let reduce_motion = cx.reduce_motion();
+        let (enter, exit) = if !mode.is_always() && !reduce_motion {
+            (motion.enter(), motion.exit())
+        } else {
+            (Duration::ZERO, Duration::ZERO)
+        };
+        let expand = if reduce_motion {
+            Duration::ZERO
+        } else {
+            motion.expand()
+        };
+
+        let mut inner = state.get();
+        let current_offset = self.scroll_handle.offset();
+        if current_offset != inner.last_scroll_offset {
+            // While a new bar settles, only the offset. (Studio addition.)
+            let settling = now.saturating_duration_since(inner.born) < SETTLE;
+            let time = if settling { inner.last_scroll_time } else { Some(now) };
+            inner = inner.with_last_scroll(current_offset, time);
+        }
+
+        let is_hovered = inner.hovered_axis.is_some() || inner.hovered_on_thumb.is_some();
+        let is_dragging = inner.dragged_axis.is_some();
+        let is_currently_visible = inner.visibility.sample(now).opacity > 0.0;
+        let visible = hover_keeps_visible(mode, is_hovered, is_currently_visible)
+            || wants_visible(
+                mode,
+                is_hovered,
+                is_dragging,
+                inner.last_scroll_time,
+                motion.idle(),
+                now,
+            );
+        inner.visibility.set_visible(
+            visible,
+            motion.entrance_for(mode, inner.hovered_on_thumb.is_some()),
+            enter,
+            exit,
+            now,
+        );
+        let visibility = inner.visibility.sample(now);
+        if visibility.running {
+            window.request_animation_frame();
+        }
+
+        if !is_hovered && !is_dragging {
+            if let Some(last_time) = inner.last_scroll_time {
+                let elapsed = now.saturating_duration_since(last_time);
+                if elapsed < motion.idle() && !inner.idle_timer_scheduled {
+                    inner.idle_timer_scheduled = true;
+                    let state = state.clone();
+                    let current_view = window.current_view();
+                    let next_delay = motion.idle() - elapsed;
+                    window
+                        .spawn(cx, async move |cx| {
+                            cx.background_executor().timer(next_delay).await;
+                            state.set(state.get().with_idle_timer_scheduled(false));
+                            cx.update(|_, cx| cx.notify(current_view)).ok();
+                        })
+                        .detach();
+                }
+            }
+        }
+        state.set(inner);
+
         let mut states = vec![];
-        let mut has_both = self.axis.is_both();
         let scroll_size = self
             .scroll_size
             .unwrap_or(self.scroll_handle.content_size());
+        let scroll_viewport_size = self.scroll_viewport_size.unwrap_or(hitbox.size);
+        // The horizontal track ends before the vertical one only when the
+        // vertical scrollbar is actually shown. Reserving its width otherwise
+        // leaves a dead gap at the end of a horizontally overflowing area that
+        // has nothing to scroll vertically.
+        let shows_vertical =
+            self.axis.has_vertical() && scroll_size.height > scroll_viewport_size.height;
 
         for axis in self.axis.all().into_iter() {
             let is_vertical = axis.is_vertical();
-            let track_width = self
-                .styles
-                .track
-                .width
-                .or(cx.theme().scrollbar.styles.track.width)
-                .unwrap_or(WIDTH);
-            let (scroll_area_size, container_size, scroll_position) = if is_vertical {
-                (
-                    scroll_size.height,
-                    hitbox.size.height,
-                    self.scroll_handle.offset().y,
-                )
+            let viewport = if is_vertical {
+                hitbox.bounds
             } else {
-                (
-                    scroll_size.width,
-                    hitbox.size.width,
-                    self.scroll_handle.offset().x,
-                )
+                self.horizontal_viewport_bounds.unwrap_or(hitbox.bounds)
             };
+            let track_width = self.track_width(cx);
+            let (scroll_area_size, container_size, scroll_viewport_size, scroll_position) =
+                if is_vertical {
+                    (
+                        scroll_size.height,
+                        viewport.size.height,
+                        scroll_viewport_size.height,
+                        self.scroll_handle.offset().y,
+                    )
+                } else {
+                    let excluded = hitbox.size.width - viewport.size.width;
+                    (
+                        scroll_size.width - excluded,
+                        viewport.size.width,
+                        scroll_viewport_size.width - excluded,
+                        self.scroll_handle.offset().x,
+                    )
+                };
 
             // The horizontal scrollbar is set avoid overlapping with the vertical scrollbar, if the vertical scrollbar is visible.
-            let margin_end = if has_both && !is_vertical {
+            let margin = if shows_vertical && !is_vertical {
                 track_width
             } else {
                 px(0.)
             };
 
             // Hide scrollbar, if the scroll area is smaller than the container.
-            if scroll_area_size <= container_size {
-                has_both = false;
+            if scroll_area_size <= scroll_viewport_size {
                 continue;
             }
 
             let bounds = Bounds {
                 origin: if is_vertical {
-                    point(
-                        hitbox.origin.x + hitbox.size.width - track_width,
-                        hitbox.origin.y,
-                    )
+                    if self.placement.is_left() {
+                        viewport.origin
+                    } else {
+                        point(
+                            viewport.origin.x + viewport.size.width - track_width,
+                            viewport.origin.y,
+                        )
+                    }
+                } else if self.placement.is_top() {
+                    viewport.origin
                 } else {
                     point(
-                        hitbox.origin.x,
-                        hitbox.origin.y + hitbox.size.height - track_width,
+                        viewport.origin.x,
+                        viewport.origin.y + viewport.size.height - track_width,
                     )
                 },
                 size: gpui::Size {
                     width: if is_vertical {
                         track_width
                     } else {
-                        hitbox.size.width
+                        viewport.size.width
                     },
                     height: if is_vertical {
-                        hitbox.size.height
+                        viewport.size.height
                     } else {
                         track_width
                     },
                 },
             };
 
-            let mode = self.mode.unwrap_or(cx.theme().scrollbar.mode);
             let is_always_to_show = mode.is_always();
             let is_hover_to_show = mode.is_hover();
             let is_hovered_on_bar = state.get().hovered_axis == Some(axis);
             let is_hovered_on_thumb = state.get().hovered_on_thumb == Some(axis);
-            let settling = state.get().born.elapsed().as_secs_f32() < SETTLE;
-            let is_offset_changed = !settling && state.get().last_scroll_offset != self.scroll_handle.offset();
 
-            let (thumb_bg, bar_bg, bar_border, thumb_width, inset, radius, min_length) =
+            let (thumb_bg, bar_bg, bar_border, mut thumb_width, inset, radius, min_length) =
                 if state.get().dragged_axis == Some(axis) {
                     self.style_for_active(cx)
-                } else if is_hover_to_show && (is_hovered_on_bar || is_hovered_on_thumb) {
+                } else if (is_hover_to_show || mode == ScrollbarMode::Scrolling)
+                    && (is_hovered_on_bar || is_hovered_on_thumb)
+                {
                     if is_hovered_on_thumb {
                         self.style_for_hovered_thumb(cx)
                     } else {
                         self.style_for_hovered_bar(cx)
                     }
-                } else if is_offset_changed {
-                    self.style_for_normal(cx)
-                } else if is_always_to_show {
+                } else if is_always_to_show && (is_hovered_on_bar || is_hovered_on_thumb) {
                     if is_hovered_on_thumb {
                         self.style_for_hovered_thumb(cx)
                     } else {
                         self.style_for_hovered_bar(cx)
                     }
                 } else {
-                    let mut idle_state = self.style_for_idle(cx);
-                    // Delay 2s to fade out the scrollbar thumb (in 1s)
-                    if let Some(last_time) = state.get().last_scroll_time {
-                        let elapsed = Instant::now().duration_since(last_time).as_secs_f32();
-                        if is_hovered_on_bar {
-                            state.set(state.get().with_last_scroll_time(Some(Instant::now())));
-                            idle_state = if is_hovered_on_thumb {
-                                self.style_for_hovered_thumb(cx)
-                            } else {
-                                self.style_for_hovered_bar(cx)
-                            };
-                        } else if elapsed < FADE_OUT_DELAY {
-                            idle_state.0 = self.normal_thumb_background(cx);
-
-                            if !state.get().idle_timer_scheduled {
-                                let state = state.clone();
-                                state.set(state.get().with_idle_timer_scheduled(true));
-                                let current_view = window.current_view();
-                                let next_delay = Duration::from_secs_f32(FADE_OUT_DELAY - elapsed);
-                                window
-                                    .spawn(cx, async move |cx| {
-                                        cx.background_executor().timer(next_delay).await;
-                                        state.set(state.get().with_idle_timer_scheduled(false));
-                                        cx.update(|_, cx| cx.notify(current_view)).ok();
-                                    })
-                                    .detach();
-                            }
-                        } else if elapsed < FADE_OUT_DURATION {
-                            // The fade runs over its own length. Upstream
-                            // raises the seconds past the delay to the
-                            // tenth power, which is a fade only when the
-                            // fade lasts one second: over half a second
-                            // it left the bar at full strength and then
-                            // cut it. (Studio addition.)
-                            let t = (elapsed - FADE_OUT_DELAY) / (FADE_OUT_DURATION - FADE_OUT_DELAY);
-                            let opacity = 1.0 - t * t;
-                            idle_state.0 = self.normal_thumb_background(cx).opacity(opacity);
-
-                            window.request_animation_frame();
-                        }
-                    }
-
-                    idle_state
+                    self.style_for_normal(cx)
                 };
 
-            // Off a Mac the thumb stands at the end of its track while the
-            // content runs past its end, and keeps its length: there is no
-            // rubber band to show. Measured from the offset as it is, it
-            // shrank and grew at every step there, and shook. (Studio
-            // addition.)
-            let scroll_position = if cfg!(target_os = "macos") {
-                scroll_position
-            } else {
-                scroll_position.max(container_size - scroll_area_size).min(px(0.))
-            };
             // On Windows the bar is a thin line until the pointer is on it,
             // as Windows 11's own is. (Studio addition.)
-            let (thumb_width, radius) = if cfg!(target_os = "windows")
+            let (radius, resting) = if cfg!(target_os = "windows")
                 && !is_hovered_on_bar
                 && !is_hovered_on_thumb
                 && state.get().dragged_axis != Some(axis)
             {
-                (px(2.), px(1.))
+                (px(1.), true)
             } else {
-                (thumb_width, radius)
+                (radius, false)
             };
+            if resting {
+                thumb_width = px(2.);
+            }
 
-            let thumb_size = (container_size / scroll_area_size * container_size).max(min_length);
-            let thumb_start = -(scroll_position / (scroll_area_size - container_size)
-                * (container_size - margin_end - thumb_size));
-            let thumb_end = (thumb_start + thumb_size).min(container_size - margin_end);
+            let mut width_animation = if is_vertical {
+                state.get().vertical_width
+            } else {
+                state.get().horizontal_width
+            };
+            let (animated_width, running) = width_animation.set_target(thumb_width, expand, now);
+            let mut updated = state.get();
+            if is_vertical {
+                updated.vertical_width = width_animation;
+            } else {
+                updated.horizontal_width = width_animation;
+            }
+            state.set(updated);
+            thumb_width = animated_width;
+            if running {
+                window.request_animation_frame();
+            }
+
+            let origin = if is_vertical {
+                bounds.origin.y
+            } else {
+                bounds.origin.x
+            };
+            let track_origin = if !is_vertical && self.placement.is_left() {
+                origin + margin
+            } else {
+                origin
+            };
+            let geometry = ThumbGeometry::new(
+                track_origin,
+                container_size,
+                scroll_viewport_size,
+                scroll_area_size,
+                margin,
+                inset,
+                min_length,
+            );
+            let (_, _, _, _, active_inset, _, active_min_length) = self.style_for_active(cx);
+            let active_geometry = ThumbGeometry::new(
+                track_origin,
+                container_size,
+                scroll_viewport_size,
+                scroll_area_size,
+                margin,
+                active_inset,
+                active_min_length,
+            );
+            let thumb_start = geometry.start(scroll_position) - origin;
+
+            let thumb_length = geometry.length;
+            let (thumb_anchor, thumb_origin) = if is_vertical {
+                if self.placement.is_left() {
+                    (Anchor::TopLeft, bounds.origin + point(inset, thumb_start))
+                } else {
+                    (
+                        Anchor::TopRight,
+                        bounds.top_right() + point(-inset, thumb_start),
+                    )
+                }
+            } else if self.placement.is_top() {
+                (Anchor::TopLeft, bounds.origin + point(thumb_start, inset))
+            } else {
+                (
+                    Anchor::BottomLeft,
+                    bounds.bottom_left() + point(thumb_start, -inset),
+                )
+            };
+            let thumb_size = |width: Pixels| {
+                if is_vertical {
+                    size(width, thumb_length)
+                } else {
+                    size(thumb_length, width)
+                }
+            };
 
             // The clickable area of the thumb
-            let thumb_length = thumb_end - thumb_start - inset * 2;
-            let thumb_bounds = if is_vertical {
-                Bounds::from_anchor_and_size(
-                    Anchor::TopRight,
-                    bounds.top_right() + point(-inset, inset + thumb_start),
-                    size(track_width, thumb_length),
-                )
-            } else {
-                Bounds::from_anchor_and_size(
-                    Anchor::BottomLeft,
-                    bounds.bottom_left() + point(inset + thumb_start, -inset),
-                    size(thumb_length, track_width),
-                )
-            };
+            let thumb_bounds =
+                Bounds::from_anchor_and_size(thumb_anchor, thumb_origin, thumb_size(track_width));
 
             // The actual render area of the thumb
-            let thumb_fill_bounds = if is_vertical {
-                Bounds::from_anchor_and_size(
-                    Anchor::TopRight,
-                    bounds.top_right() + point(-inset, inset + thumb_start),
-                    size(thumb_width, thumb_length),
-                )
-            } else {
-                Bounds::from_anchor_and_size(
-                    Anchor::BottomLeft,
-                    bounds.bottom_left() + point(inset + thumb_start, -inset),
-                    size(thumb_length, thumb_width),
-                )
-            };
+            let thumb_fill_bounds =
+                Bounds::from_anchor_and_size(thumb_anchor, thumb_origin, thumb_size(thumb_width));
 
             let bar_hitbox = window.with_content_mask(Some(ContentMask { bounds }), |window| {
                 window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal)
@@ -1121,10 +1709,12 @@ impl Element for Scrollbar {
                 thumb_bounds,
                 thumb_fill_bounds,
                 thumb_bg,
-                scroll_size: scroll_area_size,
-                container_size,
-                thumb_size: thumb_length,
-                margin_end,
+                geometry,
+                active_geometry,
+                track_width,
+                visibility_opacity: visibility.opacity,
+                visibility_position: visibility.position,
+                visibility_requested: visible,
             })
         }
 
@@ -1147,31 +1737,17 @@ impl Element for Scrollbar {
     ) {
         let scrollbar_state = &prepaint.scrollbar_state;
         let theme = cx.theme();
-        let mode = self.mode.unwrap_or(theme.scrollbar.mode);
+        let mode = self.mode.unwrap_or(theme.scrollbar.mode());
         let view_id = window.current_view();
         let hitbox_bounds = prepaint.hitbox.bounds;
-        let is_visible = scrollbar_state.get().is_scrollbar_visible() || mode.is_always();
         let is_hover_to_show = mode.is_hover();
 
-        // Update last_scroll_time when offset is changed; while the bar
-        // settles, only the offset. (Studio addition.)
-        if self.scroll_handle.offset() != scrollbar_state.get().last_scroll_offset {
-            let settling = scrollbar_state.get().born.elapsed().as_secs_f32() < SETTLE;
-            let time = if settling { scrollbar_state.get().last_scroll_time } else { Some(Instant::now()) };
-            scrollbar_state.set(scrollbar_state.get().with_last_scroll(self.scroll_handle.offset(), time));
-            // The next frame starts the bar's wait to fade. Asked for in
-            // paint, a view's notify marks no frame due: the last frame of
-            // a scroll left the bar shown until something else drew.
-            // (Studio change.)
-            window.request_animation_frame();
-        }
-        // Whether it is drawn, said once the scroll just made is counted.
-        // (Studio addition.)
+        // Whether it is drawn. (Studio addition.)
         if let Some(flag) = &self.shown {
-            let drawn = scrollbar_state.get().is_scrollbar_visible() || mode.is_always() || (is_hover_to_show && scrollbar_state.get().hovered_axis.is_some());
+            let drawn = prepaint.states.iter().any(|state| state.visibility_requested || state.visibility_opacity > 0.);
             if flag.get() != drawn {
                 flag.set(drawn);
-                cx.notify(view_id);
+                window.on_next_frame(move |_, cx| cx.notify(view_id));
             }
         }
 
@@ -1187,22 +1763,31 @@ impl Element for Scrollbar {
                         radius = px(0.);
                     }
                     radius = clamp_thumb_radius(radius, state.thumb_fill_bounds);
-                    let bounds = state.bounds;
                     let thumb_bounds = state.thumb_bounds;
-                    let scroll_area_size = state.scroll_size;
-                    let container_size = state.container_size;
-                    let thumb_size = state.thumb_size;
-                    let margin_end = state.margin_end;
+                    let geometry = state.geometry;
+                    let active_geometry = state.active_geometry;
                     let is_vertical = axis.is_vertical();
+                    let visibility_opacity = state.visibility_opacity;
+                    let is_visible = state.visibility_requested || visibility_opacity > 0.0;
+                    let translation = visibility_translation(
+                        axis,
+                        self.placement,
+                        state.track_width,
+                        state.visibility_position,
+                    );
+                    let painted_bounds = state.bounds + translation;
+                    let painted_thumb_bounds = state.thumb_fill_bounds + translation;
+                    let painted_track_bg = state.bg.opacity(visibility_opacity);
+                    let painted_border = state.border.opacity(visibility_opacity);
+                    let painted_thumb_bg = state.thumb_bg.clone().opacity(visibility_opacity);
 
                     window.set_cursor_style(CursorStyle::default(), &state.bar_hitbox);
-                    let state_bar_hitbox = state.bar_hitbox.clone();
 
-                    window.paint_layer(|cx| {
-                        cx.paint_quad(fill(state.bounds, state.bg));
+                    let paint = |cx: &mut Window| {
+                        cx.paint_quad(fill(painted_bounds, painted_track_bg));
 
                         cx.paint_quad(PaintQuad {
-                            bounds,
+                            bounds: painted_bounds,
                             corner_radii: (0.).into(),
                             background: gpui::transparent_black().into(),
                             border_widths: if is_vertical {
@@ -1220,14 +1805,19 @@ impl Element for Scrollbar {
                                     left: px(0.),
                                 }
                             },
-                            border_color: state.border,
+                            border_color: painted_border,
                             border_style: BorderStyle::default(),
                         });
 
                         cx.paint_quad(
-                            fill(state.thumb_fill_bounds, state.thumb_bg).corner_radii(radius),
+                            fill(painted_thumb_bounds, painted_thumb_bg).corner_radii(radius),
                         );
-                    });
+                    };
+                    // GPUI Fast keeps the layer bounds to record scroll layers.
+                    #[cfg(feature = "gpui-fast")]
+                    window.paint_layer(hitbox_bounds, paint);
+                    #[cfg(not(feature = "gpui-fast"))]
+                    window.paint_layer(paint);
 
                     window.on_mouse_event({
                         let state = scrollbar_state.clone();
@@ -1246,19 +1836,73 @@ impl Element for Scrollbar {
                         }
                     });
 
-                    let safe_range = (-scroll_area_size + container_size)..px(0.);
+                    // A thumb follows the finger, unlike content panning. Claim
+                    // this touch before the window turns it into wheel deltas.
+                    window.on_mouse_event({
+                        let state = scrollbar_state.clone();
+                        let scroll_handle = self.scroll_handle.clone();
+                        let max_fps_duration = Duration::from_secs_f64(1. / self.max_fps as f64);
+                        move |event: &TouchDragEvent, phase, window, cx| {
+                            if !phase.bubble() {
+                                return;
+                            }
+                            if event.phase == TouchPhase::Started {
+                                if !is_visible
+                                    || window.default_prevented()
+                                    || !thumb_bounds.contains(&event.start_position)
+                                {
+                                    return;
+                                }
+                                scroll_handle.start_drag();
+                                state.set(state.get().with_drag_pos(
+                                    axis,
+                                    event.start_position - thumb_bounds.origin,
+                                ));
+                            } else if state.get().dragged_axis != Some(axis) {
+                                return;
+                            }
+                            if event.phase != TouchPhase::Cancelled {
+                                scroll_handle.set_offset(active_geometry.drag_offset(
+                                    axis,
+                                    event.position,
+                                    state.get().drag_pos,
+                                    scroll_handle.offset(),
+                                ));
+                            }
+                            if matches!(event.phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                                scroll_handle.end_drag();
+                                state.set(state.get().with_unset_drag_pos(Instant::now()));
+                            }
+                            window.prevent_default();
+                            cx.stop_propagation();
+                            if event.phase == TouchPhase::Moved {
+                                state.notify_drag(
+                                    Instant::now(),
+                                    max_fps_duration,
+                                    view_id,
+                                    window,
+                                    cx,
+                                );
+                            } else {
+                                cx.notify(view_id);
+                            }
+                        }
+                    });
 
-                    if is_hover_to_show || is_visible || self.click_when_hidden {
+                    if is_visible || self.click_when_hidden {
                         window.on_mouse_event({
+                            // The hitbox rather than the bounds, so that an
+                            // element above the bar (a menu, a dialog) keeps
+                            // the press.
+                            let bar_hitbox = state.bar_hitbox.clone();
                             let state = scrollbar_state.clone();
                             let scroll_handle = self.scroll_handle.clone();
-                            let bar_hitbox = state_bar_hitbox.clone();
 
-                            // A press on a card over the bar is the card's:
-                            // the bar takes it only where its own hitbox is
-                            // under the pointer. (Studio addition.)
                             move |event: &MouseDownEvent, phase, window, cx| {
-                                if phase.bubble() && bounds.contains(&event.position) && bar_hitbox.is_hovered(window) {
+                                if phase.bubble()
+                                    && event.button == MouseButton::Left
+                                    && bar_hitbox.is_hovered(window)
+                                {
                                     cx.stop_propagation();
 
                                     if thumb_bounds.contains(&event.position) {
@@ -1267,70 +1911,60 @@ impl Element for Scrollbar {
 
                                         scroll_handle.start_drag();
                                         state.set(state.get().with_drag_pos(axis, pos));
-
-                                        cx.notify(view_id);
+                                        // Active styling can change the inset or minimum length.
+                                        // Keep the original grab point under the pointer on that frame.
+                                        scroll_handle.set_offset(active_geometry.drag_offset(
+                                            axis,
+                                            event.position,
+                                            pos,
+                                            scroll_handle.offset(),
+                                        ));
                                     } else {
                                         // click on the scrollbar, jump to the position
-                                        // Set the thumb bar center to the click position.
-                                        // The thumb's start runs over the track less the
-                                        // thumb while the offset runs over what scrolls
-                                        // less the view (see `thumb_start`), so the share
-                                        // of the one is the share of the other. Upstream
-                                        // took the share of everything that scrolls, and
-                                        // the thumb landed lower than the click the
-                                        // further down it was. (Studio addition.)
-                                        let offset = scroll_handle.offset();
-                                        let track = if is_vertical { bounds.size.height } else { bounds.size.width } - margin_end - thumb_size;
-                                        let at = if is_vertical { event.position.y - bounds.origin.y } else { event.position.x - bounds.origin.x } - thumb_size / 2.;
-                                        let percentage = if track > px(0.) { (at / track).clamp(0., 1.) } else { 0. };
-                                        let to = (-(scroll_area_size - container_size) * percentage).clamp(safe_range.start, safe_range.end);
-
-                                        if is_vertical {
-                                            scroll_handle.set_offset(point(offset.x, to));
-                                        } else {
-                                            scroll_handle.set_offset(point(to, offset.y));
-                                        }
-                                        cx.notify(view_id);
+                                        // Set the thumb bar center to the click position
+                                        let center =
+                                            point(geometry.length / 2., geometry.length / 2.);
+                                        scroll_handle.set_offset(geometry.drag_offset(
+                                            axis,
+                                            event.position,
+                                            center,
+                                            scroll_handle.offset(),
+                                        ));
                                     }
+
+                                    cx.notify(view_id);
                                 }
                             }
                         });
                     }
 
                     window.on_mouse_event({
+                        let bar_hitbox = state.bar_hitbox.clone();
                         let scroll_handle = self.scroll_handle.clone();
                         let state = scrollbar_state.clone();
-                        let max_fps_duration = Duration::from_millis((1000 / self.max_fps) as u64);
-                        let bar_hitbox = state_bar_hitbox.clone();
+                        let max_fps_duration = Duration::from_secs_f64(1. / self.max_fps as f64);
 
                         move |event: &MouseMoveEvent, _, window, cx| {
                             let mut notify = false;
                             // When is hover to show mode or it was visible,
                             // we need to update the hovered state and increase the last_scroll_time.
                             let need_hover_to_update = is_hover_to_show || is_visible;
-                            // The bar is under the pointer only where nothing
-                            // that occludes stands over it: a card over a
-                            // scroller does not light the scroller's bar.
-                            // (Studio addition.)
-                            let over = bar_hitbox.is_hovered(window);
                             // Update hovered state for scrollbar
-                            if over && bounds.contains(&event.position) && need_hover_to_update {
-                                state.set(state.get().with_hovered(Some(axis)));
-
-                                if state.get().hovered_axis != Some(axis) {
-                                    notify = true;
-                                }
-                            } else {
-                                if state.get().hovered_axis == Some(axis) {
-                                    if state.get().hovered_axis.is_some() {
-                                        state.set(state.get().with_hovered(None));
-                                        notify = true;
-                                    }
-                                }
+                            let bar_hovered = bar_hitbox.is_hovered(window);
+                            if bar_hovered && need_hover_to_update {
+                                let hover_changed = state.get().hovered_axis != Some(axis);
+                                state.set(state.get().with_hovered(Some(axis), Instant::now()));
+                                notify |= hover_changed;
+                            } else if state.get().hovered_axis == Some(axis) {
+                                state.set(state.get().with_hovered(None, Instant::now()));
+                                notify = true;
                             }
 
                             // Update hovered state for scrollbar thumb
-                            if over && thumb_bounds.contains(&event.position) {
+                            if tracks_thumb_hover(mode, is_visible)
+                                && bar_hovered
+                                && thumb_bounds.contains(&event.position)
+                            {
                                 if state.get().hovered_on_thumb != Some(axis) {
                                     state.set(state.get().with_hovered_on_thumb(Some(axis)));
                                     notify = true;
@@ -1347,43 +1981,27 @@ impl Element for Scrollbar {
                                 // Stop the event propagation to avoid selecting text or other side effects.
                                 cx.stop_propagation();
 
-                                // drag_pos is the position of the mouse down event
-                                // We need to keep the thumb bar still at the origin down position
-                                let drag_pos = state.get().drag_pos;
-
-                                let percentage = (if is_vertical {
-                                    (event.position.y - drag_pos.y - bounds.origin.y)
-                                        / (bounds.size.height - thumb_size)
-                                } else {
-                                    (event.position.x - drag_pos.x - bounds.origin.x)
-                                        / (bounds.size.width - thumb_size - margin_end)
-                                })
-                                .clamp(0., 1.);
-
-                                let offset = if is_vertical {
-                                    point(
-                                        scroll_handle.offset().x,
-                                        (-(scroll_area_size - container_size) * percentage)
-                                            .clamp(safe_range.start, safe_range.end),
-                                    )
-                                } else {
-                                    point(
-                                        (-(scroll_area_size - container_size) * percentage)
-                                            .clamp(safe_range.start, safe_range.end),
-                                        scroll_handle.offset().y,
-                                    )
-                                };
-
-                                if (scroll_handle.offset().y - offset.y).abs() > px(1.)
-                                    || (scroll_handle.offset().x - offset.x).abs() > px(1.)
-                                {
-                                    // Limit update rate
-                                    if state.get().last_update.elapsed() > max_fps_duration {
-                                        scroll_handle.set_offset(offset);
-                                        state.set(state.get().with_last_update(Instant::now()));
-                                        notify = true;
-                                    }
+                                let offset = active_geometry.drag_offset(
+                                    axis,
+                                    event.position,
+                                    state.get().drag_pos,
+                                    scroll_handle.offset(),
+                                );
+                                if scroll_handle.offset() != offset {
+                                    // Coalesce rendering, never discard the newest pointer position.
+                                    scroll_handle.set_offset(offset);
+                                    notify = true;
                                 }
+                                if notify {
+                                    state.notify_drag(
+                                        Instant::now(),
+                                        max_fps_duration,
+                                        view_id,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                                return;
                             }
 
                             if notify {
@@ -1396,10 +2014,19 @@ impl Element for Scrollbar {
                         let state = scrollbar_state.clone();
                         let scroll_handle = self.scroll_handle.clone();
 
-                        move |_event: &MouseUpEvent, phase, _, cx| {
-                            if phase.bubble() {
+                        move |event: &MouseUpEvent, phase, _, cx| {
+                            if phase.bubble()
+                                && event.button == MouseButton::Left
+                                && state.get().dragged_axis == Some(axis)
+                            {
+                                scroll_handle.set_offset(active_geometry.drag_offset(
+                                    axis,
+                                    event.position,
+                                    state.get().drag_pos,
+                                    scroll_handle.offset(),
+                                ));
                                 scroll_handle.end_drag();
-                                state.set(state.get().with_unset_drag_pos());
+                                state.set(state.get().with_unset_drag_pos(Instant::now()));
                                 cx.notify(view_id);
                             }
                         }
@@ -1414,11 +2041,11 @@ impl Element for Scrollbar {
 mod tests {
     use super::*;
 
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
 
     use gpui::{
-        Context, Modifiers, MouseButton, ParentElement as _, Render, Styled as _, TestAppContext,
-        VisualTestContext, div,
+        Context, InteractiveElement as _, Modifiers, MouseButton, ParentElement as _, Render,
+        Styled as _, TestAppContext, VisualTestContext, div,
     };
 
     #[test]
@@ -1432,6 +2059,362 @@ mod tests {
             clamp_thumb_radius(Pixels::ZERO, vertical_thumb),
             Pixels::ZERO
         );
+    }
+
+    /// Timing standing in for what a styled layer projects. Base itself ships
+    /// none of these; see [`motionless_base_snaps_every_transition`].
+    const ENTER: Duration = Duration::from_millis(300);
+    const EXIT: Duration = Duration::from_millis(500);
+    const EXPAND: Duration = Duration::from_millis(300);
+
+    #[test]
+    fn visibility_animation_uses_direction_specific_curves_and_durations() {
+        let start = Instant::now();
+        let mut animation = VisibilityAnimation::hidden(start);
+
+        animation.set_visible(true, ScrollbarEntrance::SlideAndFade, ENTER, EXIT, start);
+        assert_eq!(animation.sample(start).opacity, 0.0);
+        let entering = animation.sample(start + ENTER / 2).position;
+        assert!(entering > 0.5, "ease-out must advance quickly");
+        let entered = animation.sample(start + ENTER);
+        assert_eq!(entered.opacity, 1.0);
+        assert_eq!(entered.position, 1.0);
+
+        animation.set_visible(
+            false,
+            ScrollbarEntrance::SlideAndFade,
+            ENTER,
+            EXIT,
+            start + ENTER,
+        );
+        let exiting = animation.sample(start + ENTER + EXIT / 2).opacity;
+        assert!(exiting > 0.5, "ease-in must remain visible early in exit");
+        assert_eq!(animation.sample(start + ENTER + EXIT).opacity, 0.0);
+    }
+
+    #[test]
+    fn entrance_fades_linearly_while_position_eases_out() {
+        let start = Instant::now();
+        let mut animation = VisibilityAnimation::hidden(start);
+        animation.set_visible(true, ScrollbarEntrance::SlideAndFade, ENTER, EXIT, start);
+
+        let halfway = animation.sample(start + ENTER / 2);
+        assert!((halfway.opacity - 0.5).abs() < 0.001);
+        assert!(halfway.position > halfway.opacity);
+    }
+
+    #[test]
+    fn fade_entrance_snaps_position_and_animates_opacity() {
+        let start = Instant::now();
+        let mut animation = VisibilityAnimation::hidden(start);
+        animation.set_visible(true, ScrollbarEntrance::Fade, ENTER, EXIT, start);
+
+        let initial = animation.sample(start);
+        assert_eq!(initial.opacity, 0.0);
+        assert_eq!(initial.position, 1.0);
+        let halfway = animation.sample(start + ENTER / 2);
+        assert!((halfway.opacity - 0.5).abs() < 0.001);
+        assert_eq!(halfway.position, 1.0);
+    }
+
+    #[test]
+    fn active_visibility_adopts_a_changed_entrance_policy() {
+        let start = Instant::now();
+        let halfway = start + ENTER / 2;
+        let mut animation = VisibilityAnimation::hidden(start);
+        animation.set_visible(true, ScrollbarEntrance::SlideAndFade, ENTER, EXIT, start);
+        let before = animation.sample(halfway);
+
+        animation.set_visible(true, ScrollbarEntrance::Fade, ENTER, EXIT, halfway);
+        let after = animation.sample(halfway);
+
+        assert_eq!(
+            after.opacity, before.opacity,
+            "policy changes must not flash"
+        );
+        assert_eq!(after.position, 1.0, "fade entrance must stop stale sliding");
+    }
+
+    #[test]
+    fn base_ships_no_motion_of_its_own() {
+        let motion = ScrollbarMotion::default();
+        assert_eq!(motion.enter(), Duration::ZERO);
+        assert_eq!(motion.exit(), Duration::ZERO);
+        assert_eq!(motion.expand(), Duration::ZERO);
+        assert_eq!(motion.entrance(), ScrollbarEntrance::Fade);
+        assert_eq!(motion.thumb_hover_entrance(), ScrollbarEntrance::Fade);
+        assert_eq!(
+            motion.idle(),
+            DEFAULT_IDLE,
+            "the visibility hold is behavior, not motion, and must stay usable"
+        );
+    }
+
+    #[test]
+    fn hover_mode_slides_only_when_the_thumb_is_hovered() {
+        let motion = ScrollbarMotion::default()
+            .with_entrance(ScrollbarEntrance::Fade)
+            .with_thumb_hover_entrance(ScrollbarEntrance::SlideAndFade);
+
+        assert_eq!(
+            motion.entrance_for(ScrollbarMode::Hover, false),
+            ScrollbarEntrance::Fade
+        );
+        assert_eq!(
+            motion.entrance_for(ScrollbarMode::Hover, true),
+            ScrollbarEntrance::SlideAndFade
+        );
+        assert_eq!(
+            motion.entrance_for(ScrollbarMode::Scrolling, true),
+            ScrollbarEntrance::Fade
+        );
+    }
+
+    #[test]
+    fn hidden_scrolling_mode_does_not_track_thumb_hover() {
+        assert!(!tracks_thumb_hover(ScrollbarMode::Scrolling, false));
+        assert!(tracks_thumb_hover(ScrollbarMode::Scrolling, true));
+        assert!(tracks_thumb_hover(ScrollbarMode::Hover, false));
+    }
+
+    #[test]
+    fn visible_scrolling_mode_stays_visible_while_hovered() {
+        assert!(!hover_keeps_visible(ScrollbarMode::Scrolling, true, false));
+        assert!(hover_keeps_visible(ScrollbarMode::Scrolling, true, true));
+        assert!(hover_keeps_visible(ScrollbarMode::Hover, true, false));
+    }
+
+    #[test]
+    fn motionless_base_snaps_every_transition() {
+        let now = Instant::now();
+        let motion = ScrollbarMotion::default();
+        let mut visibility = VisibilityAnimation::hidden(now);
+
+        visibility.set_visible(true, motion.entrance(), motion.enter(), motion.exit(), now);
+        let shown = visibility.sample(now);
+        assert_eq!(shown.opacity, 1.0);
+        assert_eq!(shown.position, 1.0);
+        assert!(!shown.running, "a motionless theme must request no frames");
+        assert_eq!(
+            visibility_translation(
+                Axis::Vertical,
+                ScrollbarPlacement::BottomRight,
+                px(16.),
+                shown.position
+            ),
+            Point::default()
+        );
+
+        visibility.set_visible(false, motion.entrance(), motion.enter(), motion.exit(), now);
+        let hidden = visibility.sample(now);
+        assert_eq!(hidden.opacity, 0.0);
+        assert_eq!(hidden.position, 0.0);
+        assert!(!hidden.running);
+
+        let mut width = WidthAnimation::new(now);
+        assert_eq!(
+            width.set_target(px(8.), motion.expand(), now),
+            (px(8.), false)
+        );
+    }
+
+    #[test]
+    fn a_zero_duration_settles_a_transition_already_in_flight() {
+        let start = Instant::now();
+        let mut animation = VisibilityAnimation::hidden(start);
+        animation.set_visible(true, ScrollbarEntrance::SlideAndFade, ENTER, EXIT, start);
+
+        // Reduced motion turns on midway through the entrance.
+        let midway = start + ENTER / 2;
+        animation.set_visible(
+            true,
+            ScrollbarEntrance::SlideAndFade,
+            Duration::ZERO,
+            Duration::ZERO,
+            midway,
+        );
+        let settled = animation.sample(midway);
+        assert_eq!(settled.opacity, 1.0);
+        assert_eq!(settled.position, 1.0);
+        assert!(!settled.running);
+    }
+
+    #[test]
+    fn thumb_expansion_animates_in_both_directions() {
+        let start = Instant::now();
+        let mut animation = WidthAnimation::new(start);
+        assert_eq!(animation.set_target(px(6.), EXPAND, start), (px(6.), false));
+
+        let (initial, running) = animation.set_target(px(8.), EXPAND, start);
+        assert_eq!(initial, px(6.));
+        assert!(running);
+        let (expanded_halfway, _) = animation.sample(start + EXPAND / 2);
+        assert!(expanded_halfway > px(7.));
+
+        let reversal = start + EXPAND / 2;
+        let before = animation.sample(reversal).0;
+        let (after_reversal, running) = animation.set_target(px(6.), EXPAND, reversal);
+        assert_eq!(after_reversal, before);
+        assert!(running);
+        assert_eq!(animation.sample(reversal + EXPAND).0, px(6.));
+    }
+
+    #[test]
+    fn reduced_motion_snaps_thumb_expansion() {
+        let now = Instant::now();
+        let mut animation = WidthAnimation::new(now);
+        assert_eq!(
+            animation.set_target(px(8.), Duration::ZERO, now),
+            (px(8.), false)
+        );
+    }
+
+    #[test]
+    fn visibility_translation_moves_toward_the_nearest_edge() {
+        for (placement, vertical, horizontal) in [
+            (ScrollbarPlacement::BottomRight, px(16.), px(16.)),
+            (ScrollbarPlacement::BottomLeft, px(-16.), px(16.)),
+            (ScrollbarPlacement::TopRight, px(16.), px(-16.)),
+            (ScrollbarPlacement::TopLeft, px(-16.), px(-16.)),
+        ] {
+            assert_eq!(
+                visibility_translation(Axis::Vertical, placement, px(16.), 0.0),
+                point(vertical, px(0.))
+            );
+            assert_eq!(
+                visibility_translation(Axis::Horizontal, placement, px(16.), 0.0),
+                point(px(0.), horizontal)
+            );
+            assert_eq!(
+                visibility_translation(Axis::Vertical, placement, px(16.), 1.0),
+                Point::default()
+            );
+            assert_eq!(
+                visibility_translation(Axis::Horizontal, placement, px(16.), 1.0),
+                Point::default()
+            );
+        }
+    }
+
+    #[test]
+    fn visibility_animation_reverses_from_current_progress() {
+        let start = Instant::now();
+        let mut animation = VisibilityAnimation::hidden(start);
+        animation.set_visible(true, ScrollbarEntrance::SlideAndFade, ENTER, EXIT, start);
+        let reversal_time = start + Duration::from_millis(60);
+        let before = animation.sample(reversal_time);
+
+        animation.set_visible(
+            false,
+            ScrollbarEntrance::SlideAndFade,
+            ENTER,
+            EXIT,
+            reversal_time,
+        );
+        let reversed = animation.sample(reversal_time);
+        assert_eq!(reversed.opacity, before.opacity);
+        assert_eq!(reversed.position, before.position);
+        let after = animation.sample(reversal_time + Duration::from_millis(10));
+        assert!(after.opacity < before.opacity);
+        assert!(after.position < before.position);
+    }
+
+    #[test]
+    fn always_hover_drag_and_recent_scroll_request_visibility() {
+        let now = Instant::now();
+        let idle = DEFAULT_IDLE;
+        assert!(wants_visible(
+            ScrollbarMode::Always,
+            false,
+            false,
+            None,
+            idle,
+            now
+        ));
+        assert!(wants_visible(
+            ScrollbarMode::Hover,
+            true,
+            false,
+            None,
+            idle,
+            now
+        ));
+        assert!(wants_visible(
+            ScrollbarMode::Scrolling,
+            false,
+            true,
+            None,
+            idle,
+            now
+        ));
+        assert!(wants_visible(
+            ScrollbarMode::Scrolling,
+            false,
+            false,
+            Some(now - idle + Duration::from_millis(1)),
+            idle,
+            now,
+        ));
+        assert!(!wants_visible(
+            ScrollbarMode::Scrolling,
+            false,
+            false,
+            Some(now - idle),
+            idle,
+            now,
+        ));
+
+        let mut settled = VisibilityAnimation::hidden(now - ENTER);
+        settled.set_visible(
+            true,
+            ScrollbarEntrance::SlideAndFade,
+            ENTER,
+            EXIT,
+            now - ENTER,
+        );
+        assert!(!settled.sample(now).running, "idle hold must not animate");
+    }
+
+    #[test]
+    fn leaving_hover_starts_a_fresh_idle_hold() {
+        let entered_at = Instant::now();
+        let left_at = entered_at + Duration::from_secs(5);
+        let state = ScrollbarState::default().get();
+
+        let hovered = state.with_hovered(Some(Axis::Vertical), entered_at);
+        assert_eq!(hovered.last_scroll_time, Some(entered_at));
+        let left = hovered.with_hovered(None, left_at);
+        assert_eq!(left.last_scroll_time, Some(left_at));
+        assert!(wants_visible(
+            ScrollbarMode::Hover,
+            false,
+            false,
+            left.last_scroll_time,
+            DEFAULT_IDLE,
+            left_at + DEFAULT_IDLE - Duration::from_millis(1),
+        ));
+    }
+
+    #[test]
+    fn idle_boundary_starts_the_exit_without_a_jump() {
+        let activity = Instant::now();
+        let exit_start = activity + DEFAULT_IDLE;
+        let mut animation = VisibilityAnimation::hidden(activity - ENTER);
+        animation.set_visible(true, ScrollbarEntrance::Fade, ENTER, EXIT, activity - ENTER);
+        assert!(!wants_visible(
+            ScrollbarMode::Scrolling,
+            false,
+            false,
+            Some(activity),
+            DEFAULT_IDLE,
+            exit_start,
+        ));
+
+        animation.set_visible(false, ScrollbarEntrance::Fade, ENTER, EXIT, exit_start);
+        let start = animation.sample(exit_start);
+        assert_eq!(start.opacity, 1.0);
+        assert_eq!(start.position, 1.0);
+        assert_eq!(animation.sample(exit_start + EXIT).opacity, 0.0);
     }
 
     #[derive(Clone)]
@@ -1482,30 +2465,90 @@ mod tests {
     struct ScrollbarHarness {
         handle: TestHandle,
         axis: ScrollbarAxis,
+        placement: ScrollbarPlacement,
+        mode: ScrollbarMode,
+        scroll_viewport_size: Option<Size<Pixels>>,
     }
 
     impl Render for ScrollbarHarness {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().relative().size(px(100.)).child(
-                Scrollbar::new(&self.handle)
-                    .axis(self.axis)
-                    .mode(ScrollbarMode::Always),
-            )
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            let mut scrollbar = Scrollbar::new(&self.handle)
+                .axis(self.axis)
+                .placement(self.placement)
+                .mode(self.mode);
+            if let Some(size) = self.scroll_viewport_size {
+                scrollbar = scrollbar.scroll_viewport_size(size);
+            }
+
+            div().relative().size(px(100.)).child(scrollbar)
         }
     }
 
     fn harness(
         cx: &mut TestAppContext,
         axis: ScrollbarAxis,
+        mode: ScrollbarMode,
+        content_size: Size<Pixels>,
+    ) -> (&mut VisualTestContext, TestHandle) {
+        harness_with_placement(cx, axis, ScrollbarPlacement::default(), mode, content_size)
+    }
+
+    fn harness_with_placement(
+        cx: &mut TestAppContext,
+        axis: ScrollbarAxis,
+        placement: ScrollbarPlacement,
+        mode: ScrollbarMode,
         content_size: Size<Pixels>,
     ) -> (&mut VisualTestContext, TestHandle) {
         let handle = TestHandle::new(content_size);
         let (_, cx) = cx.add_window_view({
             let handle = handle.clone();
-            move |_, _| ScrollbarHarness { handle, axis }
+            move |_, _| ScrollbarHarness {
+                handle,
+                axis,
+                placement,
+                mode,
+                scroll_viewport_size: None,
+            }
         });
         cx.update(|window, cx| window.draw(cx).clear(cx));
         (cx, handle)
+    }
+
+    #[gpui::test]
+    fn thumb_drag_reaches_content_end_when_track_includes_padding(cx: &mut TestAppContext) {
+        let handle = TestHandle::new(size(px(100.), px(160.)));
+        let (_, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |_, _| ScrollbarHarness {
+                handle,
+                axis: ScrollbarAxis::Vertical,
+                placement: ScrollbarPlacement::default(),
+                mode: ScrollbarMode::Always,
+                scroll_viewport_size: Some(size(px(100.), px(80.))),
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        cx.simulate_mouse_down(
+            point(px(95.), px(20.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_move(
+            point(px(95.), px(99.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_mouse_up(
+            point(px(95.), px(99.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+
+        assert_eq!(handle.offset().y, px(-80.));
     }
 
     #[test]
@@ -1572,18 +2615,55 @@ mod tests {
     }
 
     #[gpui::test]
+    fn unstyled_thumb_follows_the_theme_rather_than_a_fixed_colour(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let scrollbar = Scrollbar::new(&TestHandle::new(Size::default()));
+
+            let light = gpui::hsla(0., 0., 0.04, 1.0);
+            crate::Theme::global_mut(cx).tokens.colors.foreground = light;
+            let (on_light, ..) = scrollbar.style_for_normal(cx);
+
+            let dark = gpui::hsla(0., 0., 0.98, 1.0);
+            crate::Theme::global_mut(cx).tokens.colors.foreground = dark;
+            let (on_dark, ..) = scrollbar.style_for_normal(cx);
+
+            assert_eq!(on_light, Background::from(light.alpha(0.35)));
+            assert_eq!(on_dark, Background::from(dark.alpha(0.35)));
+            // The point of the change: a thumb that never moved with the
+            // palette was invisible on one of the two surfaces.
+            assert_ne!(on_light, on_dark);
+        });
+    }
+
+    #[gpui::test]
+    fn a_styled_thumb_still_beats_the_theme_derived_default(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let chosen = gpui::hsla(0.6, 0.5, 0.5, 1.0);
+            crate::Theme::global_mut(cx).tokens.colors.foreground = gpui::hsla(0., 0., 0.98, 1.0);
+
+            let scrollbar = Scrollbar::new(&TestHandle::new(Size::default()))
+                .styles(|styles| styles.thumb(|style| style.bg(chosen)));
+            let (thumb, ..) = scrollbar.style_for_normal(cx);
+
+            assert_eq!(thumb, Background::from(chosen));
+        });
+    }
+
+    #[gpui::test]
     fn instance_styles_override_theme_scrollbar_defaults(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let theme_track = gpui::hsla(0.1, 0.2, 0.3, 1.0);
             let theme_thumb = gpui::hsla(0.2, 0.3, 0.4, 1.0);
             let instance_thumb = gpui::hsla(0.3, 0.4, 0.5, 1.0);
 
-            crate::Theme::global_mut(cx).scrollbar = crate::ScrollbarTheme {
-                mode: ScrollbarMode::Always,
-                styles: ScrollbarStyles::default()
-                    .track(|style| style.width(px(13.)).bg(theme_track))
-                    .thumb(|style| style.width(px(7.)).bg(theme_thumb)),
-            };
+            crate::Theme::global_mut(cx).scrollbar = crate::ScrollbarTheme::new()
+                .with_mode(ScrollbarMode::Always)
+                .with_motion(ScrollbarMotion::default())
+                .with_styles(
+                    ScrollbarStyles::default()
+                        .track(|style| style.width(px(13.)).bg(theme_track))
+                        .thumb(|style| style.width(px(7.)).bg(theme_thumb)),
+                );
 
             let scrollbar = Scrollbar::new(&TestHandle::new(Size::default()))
                 .styles(|styles| styles.thumb(|style| style.bg(instance_thumb)));
@@ -1592,21 +2672,247 @@ mod tests {
             assert_eq!(thumb, Background::from(instance_thumb));
             assert_eq!(track, theme_track);
             assert_eq!(width, px(7.));
-            assert_eq!(cx.theme().scrollbar.styles.track.width, Some(px(13.)));
+            assert_eq!(cx.theme().scrollbar.styles().track.width, Some(px(13.)));
+        });
+    }
+
+    #[gpui::test]
+    fn the_full_width_is_the_track_or_an_active_thumb_reaching_further(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let scrollbar = Scrollbar::vertical(&TestHandle::new(Size::default()));
+            assert_eq!(scrollbar.full_width(cx), Scrollbar::width());
+
+            crate::Theme::global_mut(cx).scrollbar = crate::ScrollbarTheme::new()
+                .with_styles(ScrollbarStyles::default().track(|style| style.width(px(24.))));
+            assert_eq!(scrollbar.full_width(cx), px(24.));
+
+            crate::Theme::global_mut(cx).scrollbar = crate::ScrollbarTheme::new().with_styles(
+                ScrollbarStyles::default().thumb_active(|style| style.width(px(20.)).inset(px(4.))),
+            );
+            assert_eq!(scrollbar.full_width(cx), px(24.));
+        });
+    }
+
+    #[gpui::test]
+    fn auto_hide_modes_use_a_six_pixel_resting_thumb(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let handle = TestHandle::new(Size::default());
+            let scrolling = Scrollbar::new(&handle).mode(ScrollbarMode::Scrolling);
+            let always = Scrollbar::new(&handle).mode(ScrollbarMode::Always);
+
+            assert_eq!(scrolling.style_for_normal(cx).3, px(6.));
+            assert_eq!(always.style_for_normal(cx).3, px(6.));
+        });
+    }
+
+    #[gpui::test]
+    fn every_mode_expands_only_for_thumb_hover(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let handle = TestHandle::new(Size::default());
+            for mode in [
+                ScrollbarMode::Scrolling,
+                ScrollbarMode::Hover,
+                ScrollbarMode::Always,
+            ] {
+                let scrollbar = Scrollbar::new(&handle).mode(mode);
+                assert_eq!(scrollbar.style_for_normal(cx).3, px(6.));
+                assert_eq!(scrollbar.style_for_hovered_bar(cx).3, px(6.));
+                assert_eq!(scrollbar.style_for_hovered_thumb(cx).3, px(8.));
+            }
         });
     }
 
     #[gpui::test]
     fn vertical_track_click_updates_vertical_offset(cx: &mut TestAppContext) {
-        let (cx, vertical) = harness(cx, ScrollbarAxis::Vertical, size(px(100.), px(500.)));
+        let (cx, vertical) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Always,
+            size(px(100.), px(500.)),
+        );
         cx.simulate_click(point(px(95.), px(80.)), Modifiers::default());
         assert!(vertical.offset().y < px(0.));
         assert_eq!(vertical.offset().x, px(0.));
     }
 
     #[gpui::test]
+    fn horizontal_viewport_excludes_fixed_content_without_changing_scroll_extent(
+        cx: &mut TestAppContext,
+    ) {
+        struct FixedGutterHarness(TestHandle);
+        impl Render for FixedGutterHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                div().relative().size(px(100.)).child(
+                    Scrollbar::new(&self.0)
+                        .mode(ScrollbarMode::Always)
+                        .placement(ScrollbarPlacement::BottomLeft)
+                        .horizontal_viewport_bounds(Bounds::new(
+                            Point::default(),
+                            size(px(70.), px(100.)),
+                        )),
+                )
+            }
+        }
+        let handle = TestHandle::new(size(px(500.), px(500.)));
+        let (_, cx) = cx.add_window_view(|_, _| FixedGutterHarness(handle.clone()));
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(point(px(90.), px(95.)), Modifiers::default());
+        assert_eq!(
+            handle.offset(),
+            Point::default(),
+            "fixed gutter must not be a horizontal track"
+        );
+        cx.simulate_click(point(px(69.), px(95.)), Modifiers::default());
+        assert_eq!(
+            handle.offset(),
+            point(px(-400.), px(0.)),
+            "cropping the track must preserve the horizontal range"
+        );
+        cx.simulate_click(point(px(5.), px(80.)), Modifiers::default());
+        assert_eq!(
+            handle.offset(),
+            point(px(-400.), px(-400.)),
+            "vertical range must use the full viewport"
+        );
+    }
+
+    #[gpui::test]
+    fn left_placement_puts_the_vertical_track_and_thumb_on_the_left_edge(cx: &mut TestAppContext) {
+        let (cx, handle) = harness_with_placement(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarPlacement::BottomLeft,
+            ScrollbarMode::Always,
+            size(px(100.), px(500.)),
+        );
+        cx.simulate_click(point(px(95.), px(80.)), Modifiers::default());
+        assert_eq!(handle.offset(), Point::default());
+
+        cx.simulate_mouse_down(
+            point(px(14.), px(20.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.drag_starts.get(), 1);
+        assert_eq!(handle.offset(), Point::default());
+        cx.simulate_mouse_move(
+            point(px(14.), px(46.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(px(14.), px(46.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.offset(), point(px(0.), px(-200.)));
+
+        cx.simulate_click(point(px(5.), px(80.)), Modifiers::default());
+        assert_eq!(handle.offset(), point(px(0.), px(-400.)));
+    }
+
+    #[gpui::test]
+    fn left_placement_starts_the_horizontal_track_after_the_vertical_one(cx: &mut TestAppContext) {
+        let (cx, handle) = harness_with_placement(
+            cx,
+            ScrollbarAxis::Both,
+            ScrollbarPlacement::BottomLeft,
+            ScrollbarMode::Always,
+            size(px(500.), px(500.)),
+        );
+        cx.simulate_click(point(px(50.), px(95.)), Modifiers::default());
+        assert_eq!(handle.drag_starts.get(), 1);
+        assert_eq!(handle.offset(), Point::default());
+
+        cx.simulate_click(point(px(99.), px(95.)), Modifiers::default());
+        assert_eq!(handle.offset(), point(px(-400.), px(0.)));
+    }
+
+    #[gpui::test]
+    fn top_placement_puts_the_horizontal_track_and_thumb_on_the_top_edge(cx: &mut TestAppContext) {
+        let (cx, handle) = harness_with_placement(
+            cx,
+            ScrollbarAxis::Horizontal,
+            ScrollbarPlacement::TopRight,
+            ScrollbarMode::Always,
+            size(px(500.), px(100.)),
+        );
+        cx.simulate_click(point(px(80.), px(95.)), Modifiers::default());
+        assert_eq!(handle.offset(), Point::default());
+
+        cx.simulate_mouse_down(
+            point(px(20.), px(14.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.drag_starts.get(), 1);
+        assert_eq!(handle.offset(), Point::default());
+        cx.simulate_mouse_move(
+            point(px(46.), px(14.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(px(46.), px(14.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.offset(), point(px(-200.), px(0.)));
+
+        cx.simulate_click(point(px(90.), px(5.)), Modifiers::default());
+        assert_eq!(handle.offset(), point(px(-400.), px(0.)));
+    }
+
+    #[gpui::test]
+    fn top_right_placement_ends_the_horizontal_track_before_the_vertical_one(
+        cx: &mut TestAppContext,
+    ) {
+        let (cx, handle) = harness_with_placement(
+            cx,
+            ScrollbarAxis::Both,
+            ScrollbarPlacement::TopRight,
+            ScrollbarMode::Always,
+            size(px(500.), px(500.)),
+        );
+        cx.simulate_click(point(px(60.), px(5.)), Modifiers::default());
+        assert_eq!(handle.offset(), point(px(-400.), px(0.)));
+
+        cx.simulate_click(point(px(95.), px(90.)), Modifiers::default());
+        assert_eq!(handle.offset(), point(px(-400.), px(-400.)));
+        cx.simulate_click(point(px(95.), px(5.)), Modifiers::default());
+        assert_eq!(handle.offset(), point(px(-400.), px(0.)));
+    }
+
+    #[gpui::test]
+    fn top_left_placement_starts_the_horizontal_track_after_the_vertical_one(
+        cx: &mut TestAppContext,
+    ) {
+        let (cx, handle) = harness_with_placement(
+            cx,
+            ScrollbarAxis::Both,
+            ScrollbarPlacement::TopLeft,
+            ScrollbarMode::Always,
+            size(px(500.), px(500.)),
+        );
+        cx.simulate_click(point(px(50.), px(5.)), Modifiers::default());
+        assert_eq!(handle.drag_starts.get(), 1);
+        assert_eq!(handle.offset(), Point::default());
+
+        cx.simulate_click(point(px(99.), px(5.)), Modifiers::default());
+        assert_eq!(handle.offset(), point(px(-400.), px(0.)));
+
+        cx.simulate_click(point(px(5.), px(95.)), Modifiers::default());
+        assert_eq!(handle.offset(), point(px(-400.), px(-400.)));
+    }
+
+    #[gpui::test]
     fn horizontal_track_click_updates_horizontal_offset(cx: &mut TestAppContext) {
-        let (cx, horizontal) = harness(cx, ScrollbarAxis::Horizontal, size(px(500.), px(100.)));
+        let (cx, horizontal) = harness(
+            cx,
+            ScrollbarAxis::Horizontal,
+            ScrollbarMode::Always,
+            size(px(500.), px(100.)),
+        );
         cx.simulate_click(point(px(80.), px(95.)), Modifiers::default());
         assert!(horizontal.offset().x < px(0.));
         assert_eq!(horizontal.offset().y, px(0.));
@@ -1614,14 +2920,494 @@ mod tests {
 
     #[gpui::test]
     fn no_overflow_has_no_interactive_track(cx: &mut TestAppContext) {
-        let (cx, handle) = harness(cx, ScrollbarAxis::Both, size(px(100.), px(100.)));
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Both,
+            ScrollbarMode::Always,
+            size(px(100.), px(100.)),
+        );
         cx.simulate_click(point(px(95.), px(80.)), Modifiers::default());
         assert_eq!(handle.offset(), Point::default());
     }
 
     #[gpui::test]
+    fn hidden_hover_scrollbar_ignores_track_click(cx: &mut TestAppContext) {
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Hover,
+            size(px(100.), px(500.)),
+        );
+        cx.simulate_click(point(px(95.), px(80.)), Modifiers::default());
+        assert_eq!(handle.offset(), Point::default());
+    }
+
+    #[gpui::test]
+    fn hidden_hover_scrollbar_ignores_thumb_drag(cx: &mut TestAppContext) {
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Hover,
+            size(px(100.), px(500.)),
+        );
+        cx.simulate_mouse_down(
+            point(px(95.), px(20.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_move(
+            point(px(95.), px(70.)),
+            Some(MouseButton::Left),
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(px(95.), px(70.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+
+        assert_eq!(handle.drag_starts.get(), 0);
+        assert_eq!(handle.drag_ends.get(), 0);
+        assert_eq!(handle.offset(), Point::default());
+    }
+
+    /// A vertical scrollbar with an occluding element over part of it, as a
+    /// menu or dialog would be.
+    struct CoveredHarness {
+        handle: TestHandle,
+        mode: ScrollbarMode,
+        cover: Bounds<Pixels>,
+    }
+
+    impl Render for CoveredHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+            div()
+                .relative()
+                .size(px(100.))
+                .child(
+                    Scrollbar::new(&self.handle)
+                        .axis(ScrollbarAxis::Vertical)
+                        .mode(self.mode),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .left(self.cover.left())
+                        .top(self.cover.top())
+                        .w(self.cover.size.width)
+                        .h(self.cover.size.height)
+                        .occlude(),
+                )
+        }
+    }
+
+    fn covered_harness(
+        cx: &mut TestAppContext,
+        mode: ScrollbarMode,
+        cover: Bounds<Pixels>,
+    ) -> (&mut VisualTestContext, TestHandle) {
+        let handle = TestHandle::new(size(px(100.), px(500.)));
+        let (_, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |_, _| CoveredHarness {
+                handle,
+                mode,
+                cover,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        (cx, handle)
+    }
+
+    #[gpui::test]
+    fn a_press_on_an_element_over_the_track_is_left_to_it(cx: &mut TestAppContext) {
+        let cover = Bounds::new(point(px(50.), px(60.)), size(px(50.), px(40.)));
+        let (cx, handle) = covered_harness(cx, ScrollbarMode::Always, cover);
+        cx.simulate_click(point(px(95.), px(80.)), Modifiers::default());
+        assert_eq!(handle.offset(), Point::default());
+
+        // The track left uncovered still takes a press.
+        cx.simulate_click(point(px(95.), px(50.)), Modifiers::default());
+        assert!(handle.offset().y < px(0.));
+    }
+
+    #[gpui::test]
+    fn hovering_an_element_over_a_hover_scrollbar_does_not_reveal_it(cx: &mut TestAppContext) {
+        let cover = Bounds::new(point(px(50.), px(0.)), size(px(50.), px(50.)));
+        let (cx, handle) = covered_harness(cx, ScrollbarMode::Hover, cover);
+        cx.simulate_mouse_move(point(px(95.), px(20.)), None, Modifiers::default());
+        cx.run_until_parked();
+
+        // Uncovered, but the bar never showed, so it takes no press.
+        cx.simulate_click(point(px(95.), px(80.)), Modifiers::default());
+        assert_eq!(handle.offset(), Point::default());
+    }
+
+    #[gpui::test]
+    fn hovering_reveals_scrollbar_for_track_interaction(cx: &mut TestAppContext) {
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Hover,
+            size(px(100.), px(500.)),
+        );
+        // Base ships no motion, so the reveal is immediate.
+        cx.simulate_mouse_move(point(px(95.), px(50.)), None, Modifiers::default());
+        cx.run_until_parked();
+
+        cx.simulate_click(point(px(95.), px(80.)), Modifiers::default());
+        assert!(handle.offset().y < px(0.));
+    }
+
+    #[gpui::test]
+    fn drag_notifications_are_throttled_and_deliver_the_latest_offset(cx: &mut TestAppContext) {
+        let handle = TestHandle::new(size(px(100.), px(1000.)));
+        let (view, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            move |_, _| ScrollbarHarness {
+                handle,
+                axis: ScrollbarAxis::Vertical,
+                placement: ScrollbarPlacement::default(),
+                mode: ScrollbarMode::Always,
+                scroll_viewport_size: None,
+            }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let observed = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = cx.update(|_, cx| {
+            let observed = observed.clone();
+            let handle = handle.clone();
+            cx.observe(&view, move |_, _| {
+                observed.borrow_mut().push(handle.offset().y)
+            })
+        });
+        let state = ScrollbarState::default();
+        let now = Instant::now();
+        let interval = Duration::from_secs_f64(1. / 30.);
+        let mut inner = state.get().with_drag_pos(Axis::Vertical, Point::default());
+        inner.last_update = now;
+        state.set(inner);
+        let update = |offset, elapsed, cx: &mut VisualTestContext| {
+            handle.set_offset(point(px(0.), px(offset)));
+            cx.update(|window, cx| {
+                state.notify_drag(now + elapsed, interval, view.entity_id(), window, cx)
+            });
+            cx.run_until_parked();
+        };
+        update(-10., Duration::ZERO, cx);
+        cx.executor().advance_clock(Duration::from_millis(16));
+        update(-20., Duration::from_millis(16), cx);
+        update(-30., Duration::from_millis(16), cx);
+        // Rendering at 120 Hz must not bypass the configured 30 Hz timer.
+        cx.update(|window, cx| {
+            window.simulate_next_frame(cx);
+        });
+        cx.run_until_parked();
+        assert!(observed.borrow().is_empty());
+        cx.executor().advance_clock(Duration::from_millis(16));
+        cx.run_until_parked();
+        assert!(observed.borrow().is_empty());
+        cx.executor().advance_clock(Duration::from_millis(2));
+        cx.run_until_parked();
+        assert_eq!(
+            *observed.borrow(),
+            vec![px(-30.)],
+            "one trailing notification must see the newest offset even when movement stops"
+        );
+
+        // A second burst gets its own interval, and release invalidates its timer.
+        let next = state.get().last_update;
+        handle.set_offset(point(px(0.), px(-40.)));
+        cx.update(|window, cx| state.notify_drag(next, interval, view.entity_id(), window, cx));
+        cx.run_until_parked();
+        state.set(state.get().with_unset_drag_pos(Instant::now()));
+        handle.set_offset(point(px(0.), px(-50.)));
+        cx.update(|_, cx| cx.notify(view.entity_id()));
+        assert_eq!(*observed.borrow(), vec![px(-30.), px(-50.)]);
+        cx.executor().advance_clock(interval);
+        cx.run_until_parked();
+        assert_eq!(
+            *observed.borrow(),
+            vec![px(-30.), px(-50.)],
+            "release must not leave a stale trailing notification"
+        );
+    }
+
+    #[test]
+    fn full_track_thumb_does_not_reset_the_scroll_offset() {
+        let geometry =
+            ThumbGeometry::new(px(20.), px(40.), px(40.), px(500.), px(0.), px(4.), px(64.));
+        let offset = point(px(0.), px(-100.));
+        assert_eq!(
+            geometry.drag_offset(
+                Axis::Vertical,
+                point(px(0.), px(50.)),
+                point(px(0.), px(8.)),
+                offset
+            ),
+            offset
+        );
+    }
+
+    #[test]
+    fn thumb_geometry_maps_content_viewport_to_padded_track() {
+        let geometry =
+            ThumbGeometry::new(px(20.), px(96.), px(80.), px(160.), px(0.), px(0.), px(0.));
+
+        assert_eq!(geometry.length, px(48.));
+        assert_eq!(geometry.travel, px(48.));
+        assert_eq!(geometry.extent, px(80.));
+        assert_eq!(geometry.offset(px(68.), px(0.)), px(-80.));
+
+        let barely_overflowing =
+            ThumbGeometry::new(px(20.), px(96.), px(80.), px(85.), px(0.), px(0.), px(0.));
+        assert_eq!(barely_overflowing.extent, px(5.));
+        assert!(barely_overflowing.travel > px(0.));
+        assert_eq!(
+            barely_overflowing.offset(px(20.) + barely_overflowing.travel, px(0.)),
+            px(-5.)
+        );
+    }
+
+    #[gpui::test]
+    fn repeated_touch_and_mouse_drags_keep_the_painted_grab_point(cx: &mut TestAppContext) {
+        struct Probe {
+            scrollbar: Scrollbar,
+            painted: Rc<Cell<Bounds<Pixels>>>,
+        }
+        impl Element for Probe {
+            type RequestLayoutState = ();
+            type PrepaintState = PrepaintState;
+            fn id(&self) -> Option<ElementId> {
+                Element::id(&self.scrollbar)
+            }
+            fn source_location(&self) -> Option<&'static Location<'static>> {
+                None
+            }
+            fn request_layout(
+                &mut self,
+                id: Option<&GlobalElementId>,
+                inspector: Option<&InspectorElementId>,
+                window: &mut Window,
+                cx: &mut App,
+            ) -> (LayoutId, ()) {
+                self.scrollbar.request_layout(id, inspector, window, cx)
+            }
+            fn prepaint(
+                &mut self,
+                id: Option<&GlobalElementId>,
+                inspector: Option<&InspectorElementId>,
+                bounds: Bounds<Pixels>,
+                layout: &mut (),
+                window: &mut Window,
+                cx: &mut App,
+            ) -> PrepaintState {
+                let state = self
+                    .scrollbar
+                    .prepaint(id, inspector, bounds, layout, window, cx);
+                self.painted.set(state.states[0].thumb_fill_bounds);
+                state
+            }
+            fn paint(
+                &mut self,
+                id: Option<&GlobalElementId>,
+                inspector: Option<&InspectorElementId>,
+                bounds: Bounds<Pixels>,
+                layout: &mut (),
+                state: &mut PrepaintState,
+                window: &mut Window,
+                cx: &mut App,
+            ) {
+                self.scrollbar
+                    .paint(id, inspector, bounds, layout, state, window, cx);
+            }
+        }
+        struct Root {
+            handle: TestHandle,
+            painted: Rc<Cell<Bounds<Pixels>>>,
+            axis: ScrollbarAxis,
+            viewport: Bounds<Pixels>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                div().size(px(400.)).child(Probe {
+                    scrollbar: Scrollbar::new(&self.handle)
+                        .axis(self.axis)
+                        .mode(ScrollbarMode::Always)
+                        .viewport_bounds(self.viewport)
+                        .styles(|style| {
+                            style
+                                .thumb(|style| style.inset(px(6.)).min_length(px(64.)))
+                                .thumb_active(|style| style.inset(px(3.)).min_length(px(72.)))
+                        }),
+                    painted: self.painted.clone(),
+                })
+            }
+        }
+        for touch in [true, false] {
+            for vertical in [true, false] {
+                for (origin, viewport_size, content_size) in [
+                    (Point::default(), 200., 1000.),
+                    (point(px(30.), px(40.)), 240., 500.),
+                ] {
+                    let handle = TestHandle::new(size(px(content_size), px(content_size)));
+                    handle.set_offset(point(px(-100.), px(-100.)));
+                    let painted = Rc::new(Cell::new(Bounds::default()));
+                    let (_, cx) = cx.add_window_view({
+                        let handle = handle.clone();
+                        let painted = painted.clone();
+                        move |_, _| Root {
+                            handle,
+                            painted,
+                            axis: if vertical {
+                                ScrollbarAxis::Vertical
+                            } else {
+                                ScrollbarAxis::Both
+                            },
+                            viewport: Bounds::new(
+                                origin,
+                                size(px(viewport_size), px(viewport_size)),
+                            ),
+                        }
+                    });
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                    let initial = painted.get();
+                    let start = initial.center();
+                    let grab = if vertical {
+                        start.y - initial.origin.y
+                    } else {
+                        start.x - initial.origin.x
+                    };
+                    let axis_delta = |value| {
+                        if vertical {
+                            point(px(0.), px(value))
+                        } else {
+                            point(px(value), px(0.))
+                        }
+                    };
+                    let axis_value =
+                        |point: Point<Pixels>| if vertical { point.y } else { point.x };
+                    let started_position = if touch { start + axis_delta(5.) } else { start };
+                    if touch {
+                        cx.simulate_event(TouchDragEvent {
+                            phase: TouchPhase::Started,
+                            start_position: start,
+                            position: started_position,
+                        });
+                    } else {
+                        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::default());
+                    }
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                    assert!(
+                        (axis_value(painted.get().origin) + grab - axis_value(started_position))
+                            .abs()
+                            < px(0.1),
+                        "starting must preserve the grab point and first displacement"
+                    );
+                    let mut reference_offset = px(0.);
+                    let mut offset_per_pixel = 0.;
+                    for delta in [0., 24., -8., 32., -10., 8., 0.] {
+                        let position = start + axis_delta(delta);
+                        if touch {
+                            cx.simulate_event(TouchDragEvent {
+                                phase: TouchPhase::Moved,
+                                start_position: start,
+                                position,
+                            });
+                        } else {
+                            cx.simulate_mouse_move(
+                                position,
+                                Some(MouseButton::Left),
+                                Modifiers::default(),
+                            );
+                        }
+                        cx.update(|window, cx| window.draw(cx).clear(cx));
+                        if delta == 0. {
+                            reference_offset = axis_value(handle.offset());
+                        }
+                        if delta == 24. {
+                            offset_per_pixel =
+                                (axis_value(handle.offset()) - reference_offset) / px(24.);
+                        }
+                        let actual = if vertical {
+                            painted.get().origin.y + grab
+                        } else {
+                            painted.get().origin.x + grab
+                        };
+                        let expected = if vertical { position.y } else { position.x };
+                        assert!(
+                            (actual - expected).abs() < px(0.1),
+                            "touch={touch} vertical={vertical} delta={delta}: painted grab {actual:?}, pointer {expected:?}"
+                        );
+                    }
+                    // Release contains a final displacement without an intervening move.
+                    let expected_offset = reference_offset + px(12.) * offset_per_pixel;
+                    if touch {
+                        cx.simulate_event(TouchDragEvent {
+                            phase: TouchPhase::Ended,
+                            start_position: start,
+                            position: start + axis_delta(12.),
+                        });
+                    } else {
+                        cx.simulate_mouse_up(
+                            start + axis_delta(12.),
+                            MouseButton::Left,
+                            Modifiers::default(),
+                        );
+                    }
+                    assert!(
+                        (axis_value(handle.offset()) - expected_offset).abs() < px(0.1),
+                        "release must flush the last displacement"
+                    );
+                    let released_offset = handle.offset();
+                    cx.update(|window, cx| window.draw(cx).clear(cx));
+                    assert_eq!(
+                        handle.offset(),
+                        released_offset,
+                        "leaving active styling must not scroll"
+                    );
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn touch_thumb_drag_moves_down_and_cancel_releases_handle(cx: &mut TestAppContext) {
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Always,
+            size(px(100.), px(500.)),
+        );
+        let start_position = point(px(95.), px(20.));
+        for (phase, position) in [
+            (TouchPhase::Started, start_position),
+            (TouchPhase::Moved, point(px(95.), px(45.))),
+            (TouchPhase::Cancelled, point(px(95.), px(45.))),
+        ] {
+            cx.simulate_event(TouchDragEvent {
+                phase,
+                start_position,
+                position,
+            });
+        }
+        assert!(
+            handle.offset().y < px(0.),
+            "thumb down must scroll toward later content"
+        );
+        assert_eq!(handle.offset().x, px(0.));
+        assert_eq!(handle.drag_starts.get(), 1);
+        assert_eq!(handle.drag_ends.get(), 1);
+    }
+
+    #[gpui::test]
     fn thumb_drag_notifies_handle_start_and_end(cx: &mut TestAppContext) {
-        let (cx, handle) = harness(cx, ScrollbarAxis::Vertical, size(px(100.), px(500.)));
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Always,
+            size(px(100.), px(500.)),
+        );
         cx.simulate_mouse_down(
             point(px(95.), px(20.)),
             MouseButton::Left,
@@ -1640,5 +3426,127 @@ mod tests {
 
         assert_eq!(handle.drag_starts.get(), 1);
         assert_eq!(handle.drag_ends.get(), 1);
+    }
+
+    #[gpui::test]
+    fn only_the_primary_button_drags_or_jumps(cx: &mut TestAppContext) {
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Always,
+            size(px(100.), px(500.)),
+        );
+        for button in [MouseButton::Right, MouseButton::Middle] {
+            // Thumb press, then the track.
+            for y in [px(20.), px(80.)] {
+                cx.simulate_mouse_down(point(px(95.), y), button, Modifiers::default());
+                cx.simulate_mouse_up(point(px(95.), y), button, Modifiers::default());
+            }
+        }
+        assert_eq!(handle.drag_starts.get(), 0);
+        assert_eq!(handle.offset(), Point::default());
+
+        // A secondary release does not end a primary drag.
+        cx.simulate_mouse_down(
+            point(px(95.), px(20.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        cx.simulate_mouse_up(
+            point(px(95.), px(20.)),
+            MouseButton::Right,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.drag_ends.get(), 0);
+        cx.simulate_mouse_up(
+            point(px(95.), px(20.)),
+            MouseButton::Left,
+            Modifiers::default(),
+        );
+        assert_eq!(handle.drag_ends.get(), 1);
+    }
+
+    #[gpui::test]
+    fn horizontal_only_overflow_uses_the_full_track(cx: &mut TestAppContext) {
+        struct Probe {
+            scrollbar: Scrollbar,
+            thumb: Rc<Cell<Bounds<Pixels>>>,
+        }
+        impl Element for Probe {
+            type RequestLayoutState = ();
+            type PrepaintState = PrepaintState;
+            fn id(&self) -> Option<ElementId> {
+                Element::id(&self.scrollbar)
+            }
+            fn source_location(&self) -> Option<&'static Location<'static>> {
+                None
+            }
+            fn request_layout(
+                &mut self,
+                id: Option<&GlobalElementId>,
+                inspector: Option<&InspectorElementId>,
+                window: &mut Window,
+                cx: &mut App,
+            ) -> (LayoutId, ()) {
+                self.scrollbar.request_layout(id, inspector, window, cx)
+            }
+            fn prepaint(
+                &mut self,
+                id: Option<&GlobalElementId>,
+                inspector: Option<&InspectorElementId>,
+                bounds: Bounds<Pixels>,
+                layout: &mut (),
+                window: &mut Window,
+                cx: &mut App,
+            ) -> PrepaintState {
+                let state = self
+                    .scrollbar
+                    .prepaint(id, inspector, bounds, layout, window, cx);
+                self.thumb.set(state.states[0].thumb_fill_bounds);
+                state
+            }
+            fn paint(
+                &mut self,
+                id: Option<&GlobalElementId>,
+                inspector: Option<&InspectorElementId>,
+                bounds: Bounds<Pixels>,
+                layout: &mut (),
+                state: &mut PrepaintState,
+                window: &mut Window,
+                cx: &mut App,
+            ) {
+                self.scrollbar
+                    .paint(id, inspector, bounds, layout, state, window, cx);
+            }
+        }
+        struct Root {
+            handle: TestHandle,
+            thumb: Rc<Cell<Bounds<Pixels>>>,
+        }
+        impl Render for Root {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl gpui::IntoElement {
+                div().size(px(100.)).child(Probe {
+                    scrollbar: Scrollbar::new(&self.handle)
+                        .axis(ScrollbarAxis::Both)
+                        .mode(ScrollbarMode::Always),
+                    thumb: self.thumb.clone(),
+                })
+            }
+        }
+
+        // Only the horizontal axis overflows, so no vertical scrollbar is
+        // shown and the horizontal track keeps the full 100px width.
+        let handle = TestHandle::new(size(px(500.), px(100.)));
+        handle.set_offset(point(px(-400.), px(0.)));
+        let thumb = Rc::new(Cell::new(Bounds::default()));
+        let (_, cx) = cx.add_window_view({
+            let handle = handle.clone();
+            let thumb = thumb.clone();
+            move |_, _| Root { handle, thumb }
+        });
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+
+        // At the content end the thumb ends at the track end, one inset in.
+        assert_eq!(thumb.get().right(), px(96.));
     }
 }

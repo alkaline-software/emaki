@@ -1,13 +1,13 @@
-use chrono::Weekday;
 use gpui::{
     App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, RenderOnce,
-    SharedString, StyleRefinement, Styled, Window, prelude::FluentBuilder as _, px, relative,
+    SharedString, StyleRefinement, Styled, Window, prelude::FluentBuilder as _, px,
 };
+use jiff::civil::Weekday;
 use rust_i18n::t;
 
 use crate::{ActiveTheme, Icon, IconName, Sizable, Size, StyledExt as _};
 
-use gpui_base::{Calendar as BaseCalendar, CalendarItemKind};
+use gpui_base::{Calendar as BaseCalendar, CalendarItemKind, LayoutDirection};
 pub use gpui_base::{CalendarEvent, CalendarState, Date, Matcher};
 
 fn month_name(month: i32) -> SharedString {
@@ -29,6 +29,14 @@ fn month_name(month: i32) -> SharedString {
     .into()
 }
 
+fn year_first(locale: &str) -> bool {
+    t!("Calendar.year_first", locale = locale) == "true"
+}
+
+fn uses_compact_text(kind: CalendarItemKind) -> bool {
+    kind == CalendarItemKind::Month
+}
+
 /// Styled facade for the complete behavior and structure in `gpui-base`.
 #[derive(IntoElement)]
 pub struct Calendar {
@@ -48,7 +56,7 @@ impl Calendar {
             state: state.clone(),
             style: StyleRefinement::default(),
             number_of_months: 1,
-            first_day_of_week: Weekday::Sun,
+            first_day_of_week: Weekday::Sunday,
         }
     }
     pub fn number_of_months(mut self, count: usize) -> Self {
@@ -80,6 +88,7 @@ impl RenderOnce for Calendar {
         BaseCalendar::new(self.id, &self.state)
             .number_of_months(self.number_of_months)
             .first_day_of_week(self.first_day_of_week)
+            .year_first(year_first(&crate::locale()))
             .label(|kind, value| match kind {
                 CalendarItemKind::Previous => "‹".into(),
                 CalendarItemKind::Next => "›".into(),
@@ -98,12 +107,13 @@ impl RenderOnce for Calendar {
             })
             .item(move |item, state, _, cx| {
                 let item = match state.kind() {
+                    // Previous points toward the start edge: the right in RTL.
                     CalendarItemKind::Previous => item
                         .clear_children()
-                        .child(Icon::new(IconName::ChevronLeft).size_4()),
+                        .child(Icon::new(start_chevron(cx)).size_4()),
                     CalendarItemKind::Next => item
                         .clear_children()
-                        .child(Icon::new(IconName::ChevronRight).size_4()),
+                        .child(Icon::new(end_chevron(cx)).size_4()),
                     _ => item,
                 };
                 item.map(|this| match size {
@@ -114,14 +124,19 @@ impl RenderOnce for Calendar {
                 .flex()
                 .items_center()
                 .justify_center()
-                .when(state.kind() != CalendarItemKind::Weekday, |this| {
-                    this.text_sm()
-                })
+                .when(
+                    state.kind() != CalendarItemKind::Weekday,
+                    |this| match size {
+                        Size::Small => this.text_xs(),
+                        _ => this.text_sm(),
+                    },
+                )
                 .when(state.kind() == CalendarItemKind::Weekday, |this| {
                     this.text_xs()
                         .font_normal()
                         .text_color(cx.theme().muted_foreground)
                 })
+                .when(uses_compact_text(state.kind()), |this| this.text_xs())
                 .when(
                     matches!(
                         state.kind(),
@@ -136,7 +151,7 @@ impl RenderOnce for Calendar {
                     ),
                     |this| {
                         this.when(state.kind() == CalendarItemKind::Month, |this| {
-                            this.w(relative(0.3)).m_1()
+                            this.w_full().my_1()
                         })
                         .when(state.kind() == CalendarItemKind::MonthToggle, |this| {
                             this.w_auto().px_2()
@@ -150,7 +165,7 @@ impl RenderOnce for Calendar {
                     ),
                     |this| {
                         this.when(state.kind() == CalendarItemKind::Year, |this| {
-                            this.w(relative(0.16)).m_1()
+                            this.w_full().my_1()
                         })
                         .when(state.kind() == CalendarItemKind::YearToggle, |this| {
                             this.w_auto().px_2()
@@ -192,25 +207,57 @@ impl RenderOnce for Calendar {
             .p_3()
             .gap_0p5()
             .map(|this| match size {
-                Size::Small => this.w(px(232.) * month_count),
-                Size::Large => this.w(px(316.) * month_count),
-                _ => this.w(px(288.) * month_count),
+                Size::Small => this.w(px(220.) * month_count),
+                Size::Large => this.w(px(304.) * month_count),
+                _ => this.w(px(248.) * month_count),
             })
             .refine_style(&self.style)
     }
 }
 
+fn start_chevron(cx: &App) -> IconName {
+    if LayoutDirection::global(cx).is_rtl() {
+        IconName::ChevronRight
+    } else {
+        IconName::ChevronLeft
+    }
+}
+
+fn end_chevron(cx: &App) -> IconName {
+    if LayoutDirection::global(cx).is_rtl() {
+        IconName::ChevronLeft
+    } else {
+        IconName::ChevronRight
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Date;
-    use chrono::NaiveDate;
+    use super::{CalendarItemKind, Date, uses_compact_text, year_first};
 
     #[test]
     fn date_display_is_stable() {
         assert_eq!(
-            Date::Single(Some(NaiveDate::from_ymd_opt(2024, 8, 3).unwrap())).to_string(),
+            Date::Single(Some(jiff::civil::date(2024, 8, 3))).to_string(),
             "2024-08-03"
         );
         assert_eq!(Date::Single(None).to_string(), "nil");
+    }
+
+    #[test]
+    fn only_month_options_use_compact_text() {
+        assert!(uses_compact_text(CalendarItemKind::Month));
+        assert!(!uses_compact_text(CalendarItemKind::MonthToggle));
+        assert!(!uses_compact_text(CalendarItemKind::Day));
+    }
+
+    #[test]
+    fn year_first_follows_the_locale() {
+        for locale in ["ja", "ko", "zh-CN", "zh-HK", "zh-TW"] {
+            assert!(year_first(locale), "{locale} puts the year first");
+        }
+        for locale in ["en", "fr", "ru"] {
+            assert!(!year_first(locale), "{locale} puts the month first");
+        }
     }
 }

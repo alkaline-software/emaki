@@ -267,14 +267,10 @@ impl KeptViews {
         }
     }
 
-    /// For a frame the views are drawn from the cache in.
-    pub fn keep(&self, window: &mut gpui::Window, cx: &mut gpui::App) {
-        let views: Vec<_> = self.0.borrow().iter().filter_map(|v| v.upgrade()).collect();
-        for view in views {
-            let adapter = view.read(cx).selection_adapter.clone();
-            adapter.keep(window, cx);
-        }
-    }
+    /// For a frame the views are drawn from the cache in. The selection
+    /// keeps their places by itself now, so there is nothing to do; the call
+    /// stays for the products that make it.
+    pub fn keep(&self, _: &mut gpui::Window, _: &mut gpui::App) {}
 }
 
 #[cfg(test)]

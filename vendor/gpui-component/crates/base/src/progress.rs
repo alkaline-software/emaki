@@ -1,41 +1,56 @@
 use gpui::{
     AnyElement, App, Div, ElementId, InteractiveElement, Interactivity, IntoElement, ParentElement,
-    RenderOnce, Role, StatefulInteractiveElement, StyleRefinement, Styled, Window, div,
-    prelude::FluentBuilder as _,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement, StyleRefinement, Styled, Window,
+    div, prelude::FluentBuilder as _,
 };
 use smallvec::SmallVec;
 
-use crate::StyledExt as _;
+use crate::{StyledExt as _, TestSupportExt as _};
 
 /// An unstyled linear progress root with controlled value accessibility.
 #[derive(IntoElement)]
 pub struct Progress {
-    base: gpui::Stateful<Div>,
+    base: crate::ObservedElement<gpui::Stateful<Div>>,
     style: StyleRefinement,
     value: f32,
     indeterminate: bool,
+    accessibility_label: Option<SharedString>,
     children: SmallVec<[AnyElement; 2]>,
 }
 
 impl Progress {
     pub fn new(id: impl Into<ElementId>) -> Self {
         Self {
-            base: div().id(id),
+            base: div().id(id).test_support(),
             style: StyleRefinement::default(),
             value: 0.,
             indeterminate: false,
+            accessibility_label: None,
             children: SmallVec::new(),
         }
     }
 
     /// Sets the controlled percentage value, clamped to `0..=100`.
+    ///
+    /// `NaN` is treated as `0`, so a percentage computed from a zero total
+    /// (for example `done / total * 100.`) cannot leak into the accessibility
+    /// tree or poison the indicator.
     pub fn value(mut self, value: f32) -> Self {
-        self.value = value.clamp(0., 100.);
+        self.value = if value.is_nan() {
+            0.
+        } else {
+            value.clamp(0., 100.)
+        };
         self
     }
 
     pub fn indeterminate(mut self, indeterminate: bool) -> Self {
         self.indeterminate = indeterminate;
+        self
+    }
+
+    pub fn accessibility_label(mut self, label: impl Into<SharedString>) -> Self {
+        self.accessibility_label = Some(label.into());
         self
     }
 }
@@ -64,6 +79,9 @@ impl RenderOnce for Progress {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         self.base
             .role(Role::ProgressIndicator)
+            .when_some(self.accessibility_label, |this, label| {
+                this.aria_label(label)
+            })
             .aria_min_numeric_value(0.)
             .aria_max_numeric_value(100.)
             .when(!self.indeterminate, |this| {
@@ -140,6 +158,31 @@ mod tests {
     }
 
     #[gpui::test]
+    fn non_finite_values_clamp_to_the_range(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            for (value, expected) in [
+                (f32::NAN, 0.),
+                (f32::INFINITY, 100.),
+                (f32::NEG_INFINITY, 0.),
+            ] {
+                let mut node = accesskit::Node::new(Role::ProgressIndicator);
+                Progress::new("progress")
+                    .value(value)
+                    .render(window, cx)
+                    .into_element()
+                    .write_a11y_info(&mut node);
+
+                assert_eq!(
+                    node.numeric_value(),
+                    Some(expected),
+                    "value({value}) must clamp to the 0..=100 range"
+                );
+            }
+        });
+    }
+
+    #[gpui::test]
     fn indeterminate_progress_omits_numeric_value(cx: &mut gpui::TestAppContext) {
         let window = cx.add_empty_window();
         window.update(|window, cx| {
@@ -152,6 +195,23 @@ mod tests {
                 .write_a11y_info(&mut node);
 
             assert_eq!(node.numeric_value(), None);
+        });
+    }
+
+    #[gpui::test]
+    fn progress_projects_its_accessible_name(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_empty_window();
+        window.update(|window, cx| {
+            let mut node = accesskit::Node::new(Role::ProgressIndicator);
+            Progress::new("download")
+                .accessibility_label("Downloading release")
+                .accessibility_id("release.download")
+                .render(window, cx)
+                .into_element()
+                .write_a11y_info(&mut node);
+
+            assert_eq!(node.label(), Some("Downloading release"));
+            assert_eq!(node.author_id(), Some("release.download"));
         });
     }
 }

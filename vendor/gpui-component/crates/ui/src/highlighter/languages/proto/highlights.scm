@@ -1,5 +1,5 @@
-; (Studio addition.) tree-sitter-proto 0.2.0's queries/highlights.scm (MIT),
-; which its crate does not export.
+;; Protocol Buffers highlights, from tree-sitter-proto 0.2.0 (MIT License).
+;; The crate ships this file but doesn't export it.
 
 [
   "syntax"
