@@ -88,7 +88,7 @@ Fifteen (`fonts.rs`), chosen in Settings, Text, Fonts, where each is a tile draw
 Four settings in `config.json` under `app`, changed in the settings window (the first two in Appearance, the others in Fonts with the monospace face):
 
 - `appearance` (`system`, `light`, `dark`), drawn by `look::apply`.
-- `accent`, a name from `look::ACCENTS`, periwinkle to begin with. The palette stays in `themes/emaki.json`; an accent is a substitution over the keys that carry periwinkle there, and what is drawn on it (`primary.foreground`) with them. A name from before the seven (`terracotta`, `blue`, `graphite`) is periwinkle, `violet` orchid, `green` jade and `brass` amber (`look::accent`).
+- `accent`, a name from `look::ACCENTS`, periwinkle to begin with. The palette stays in `themes/emaki.json`; an accent is a substitution over the keys that carry periwinkle there, and what is drawn on it (`primary.foreground`) with them. A name from before the seven (`terracotta`, `blue`, `graphite`) is periwinkle, `violet` orchid, `green`, `jade` and `moss` leaf, `amber` and `brass` peach (`look::accent`).
 - `chat_font`, one of the eight chat faces (The faces).
 - `chat_size` (`small`, `medium`, `large`, `custom`) and `sizes`: how large text is set in each place (`AppConfig::text_sizes`), a preset's set or, Custom, the person's own, kept in `sizes` while a preset is chosen (Text Size, `docs/window.md`). `chat_px` is the reply's size, the prompt and thoughts a little under. Medium's conversation is the Claude desktop app's body size and line height, read from its stylesheet, which also sets bold to weight 600, matched through the vendored toolkit's `strong_font_weight`.
 

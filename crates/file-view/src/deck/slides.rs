@@ -367,7 +367,7 @@ impl DeckPane {
                     .h(px(th))
                     .flex()
                     .pointer(if self.pull.as_ref().is_some_and(|p| p.moved) { Cursor::Grabbing } else { Cursor::Press })
-                    .child(div().w(px(PAD + NUMBER - 5.)).flex_shrink_0().pt(px(1.)).text_right().text_size(px(10.5)).text_color(if n == now { theme.primary } else { theme.muted_foreground }).when(n == now, |d| d.font_weight(FontWeight::SEMIBOLD)).child((n + 1).to_string()))
+                    .child(div().w(px(PAD + NUMBER - 5.)).flex_shrink_0().pt(px(1.)).text_right().text_size(px(10.5)).text_color(if n == now { theme.link } else { theme.muted_foreground }).when(n == now, |d| d.font_weight(FontWeight::SEMIBOLD)).child((n + 1).to_string()))
                     .child(
                         div()
                             .relative()

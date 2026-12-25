@@ -150,7 +150,7 @@ impl SheetPane {
                 ),
                 act!("table-filter", "icons/filter.svg", phrase("Filter"), "filter").lit(filtered),
             ]),
-            set(Hue::Plain, vec![call("table-find", "icons/search.svg", phrase("Find (⌘F)"), |this: &mut Self, w, cx| this.find_open(false, w, cx)).reads()]),
+            set(Hue::Plain, vec![call("table-find", "icons/search.svg", phrase("Find (⌘F)"), |this: &mut Self, w, cx| this.find_turn(false, w, cx)).lit(self.finding()).reads()]),
             under(Hue::Plain, vec![
                 act!("table-rows-out", "icons/row-remove.svg", phrase("Delete Row (⌘⌫)"), "rows-out").short(phrase("Delete Row")),
                 act!("table-cols-out", "icons/column-remove.svg", phrase("Delete Column"), "cols-out"),

@@ -213,7 +213,7 @@ impl Viewer {
 
     pub fn find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(pane) = &self.pane {
-            pane.update(cx, |p, cx| p.find(replace, window, cx));
+            pane.update(cx, |p, cx| p.find_key(replace, window, cx));
         }
     }
 

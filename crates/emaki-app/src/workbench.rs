@@ -7006,19 +7006,16 @@ impl Workbench {
             // What ended while another session showed.
             self.read_shell_said(&r.session_id, cx);
             self.load_detail(r, cx);
-            // `EMAKI_GO=terminal` presses the go-to-terminal action once the
-            // session is open, `EMAKI_GO=type:<text>` types that into its
-            // terminal, and `EMAKI_GO=pill:mode` (or `model`, `effort`)
-            // clicks that pill, for a check from a script.
-            // Several, with `;` between, are done five seconds apart.
-            self.probe_steps(cx);
         } else {
             self.pending_select = Some(key.to_string());
         }
         cx.notify();
     }
 
-    /// The steps of `EMAKI_GO`, five seconds apart.
+    /// The steps of `EMAKI_GO`, five seconds apart, for a check from a
+    /// script: `terminal` presses the go-to-terminal action, `type:<text>`
+    /// types that into the session's terminal, `pill:mode` (or `model`,
+    /// `effort`) clicks that pill (`docs/probing.md`).
     fn probe_steps(&mut self, cx: &mut Context<Self>) {
         let Some(go) = self.go_probe.take() else { return };
         for (ix, step) in go.split(';').map(str::to_string).enumerate() {
@@ -8328,6 +8325,10 @@ impl Workbench {
                     this.request_live_explanations();
                 }
                 this.after_detail_loaded(cx);
+                // `EMAKI_GO`'s steps, once the session is read and its folder
+                // known: begun while it was being read, the first found no
+                // folder and was lost without a word.
+                this.probe_steps(cx);
                 this.agy_usage(cx);
                 this.agy_window(cx);
                 // The conversation may be the last to know of a stop the
@@ -9058,7 +9059,7 @@ impl Workbench {
             .children(fading.map(|_| next_frame()))
             // Filled in and moving as its panel comes.
             .child(Icon::default().path(turned(id, icon, on)).with_size(px(15.)))
-            .child(quiet_mark(line.unwrap_or(if on { 1. } else { 0. }), 14., theme.primary))
+            .child(quiet_mark(line.unwrap_or(if on { 1. } else { 0. }), 14., theme.link))
             .children(line.map(|_| next_frame()))
             .into_any_element()
     }
@@ -10004,7 +10005,7 @@ impl Workbench {
                                 Tint::Plain => div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child(name.clone()),
                                 tint => tinted(name, tint).text_size(px(13.)),
                             })
-                            .when(active, |d| d.child(Icon::new(IconName::Check).with_size(px(12.)).text_color(theme.primary))),
+                            .when(active, |d| d.child(Icon::new(IconName::Check).with_size(px(12.)).text_color(theme.link))),
                     )
                     // A choice's line is prose and wraps; a folder's is a
                     // path, kept to one line so the list stays short.
@@ -13871,6 +13872,7 @@ impl Workbench {
             let (accent, on) = crate::look::on_frame();
             theme.primary = gpui::Rgba::try_from(accent).map(Hsla::from).unwrap_or(theme.primary);
             theme.primary_foreground = gpui::Rgba::try_from(on).map(Hsla::from).unwrap_or(theme.primary_foreground);
+            theme.link = theme.primary;
         }
         theme.sidebar_foreground = theme.foreground;
         theme.sidebar_accent = theme.foreground.opacity(0.1);
@@ -13941,7 +13943,7 @@ impl Workbench {
                 div()
                     .relative()
                     .text_size(px(23.5))
-                    .text_color(theme.primary)
+                    .text_color(theme.link)
                     .when_some(crate::fonts::wordmark_family(cx), |d, f| d.font_family(f))
                     .child("Emaki")
                     .child(div().absolute().top_0().left(px(0.5)).child("Emaki")),
@@ -16422,6 +16424,13 @@ impl Workbench {
     }
 
     /// A right click: the menu opens where the pointer is.
+    /// Whether a rewind is under way in that session: its list being walked,
+    /// or its question on the card, which is answered there and not asked
+    /// again.
+    pub(crate) fn rewinding(&self, sid: &str) -> bool {
+        self.rewind_driving.as_ref().is_some_and(|(s, _)| s == sid) || self.rewind_seen.as_ref().is_some_and(|r| r.sid == sid)
+    }
+
     pub(crate) fn open_menu(&mut self, at: Point<Pixels>, items: Vec<(&'static str, MenuDo)>, cx: &mut Context<Self>) {
         self.menu_serial += 1;
         self.menu_gone = None;
@@ -16966,7 +16975,7 @@ impl Workbench {
                     .child(crate::look::row_plate(6., (false, false)).bg((if theme.mode.is_dark() { theme.foreground.opacity(0.11) } else { theme.sidebar_accent }).opacity(over(("menu-item", ix)))))
                     .text_color(what.ink(&theme))
                     .when(!bare, |d| d.child(Icon::default().path(what.icon()).with_size(px(icon_w)).text_color(what.ink(&theme)).flex_shrink_0()))
-                    .on_click(cx.listener(move |this, _, window, cx| this.menu_pick(what.clone(), window, cx)))
+                    .when(gone.is_none(), |d| d.on_click(cx.listener(move |this, _, window, cx| this.menu_pick(what.clone(), window, cx))))
                     .child(words),
             );
         }
@@ -18222,7 +18231,7 @@ impl Workbench {
                 let newest = list.iter().map(|r| r.active).fold(0., f64::max);
                 let live: Vec<(&SessionRef, Column)> = list.iter().filter_map(|r| self.dot_of(r).map(|col| (r, col))).collect();
                 let chip = Column::LIVE.iter().find(|c| live.iter().any(|(_, col)| col == *c)).map(|c| (*c, self.column_color(*c, cx)));
-                let tint = if live.is_empty() { theme.muted_foreground } else { theme.primary };
+                let tint = if live.is_empty() { theme.muted_foreground } else { theme.link };
                 let folder_cwd = list.iter().map(|r| r.folder().to_string()).find(|c| emaki_core::remote::is_there(c));
                 let list_n = list.len();
                 let mut sub = vec![crate::i18n::count(list_n, "{n} session", "{n} sessions")];
@@ -18652,7 +18661,7 @@ impl Workbench {
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .border_color(toward(theme.border, theme.primary, "unread-pill")).child(hover_layer("unread-pill"))
-            .child(Icon::default().path("icons/arrow-down.svg").with_size(px(13.)).text_color(theme.primary))
+            .child(Icon::default().path("icons/arrow-down.svg").with_size(px(13.)).text_color(theme.link))
             .child(t("New messages"))
             .when(now, |d| {
                 d.on_click(cx.listener(|this, _, window, cx| {
@@ -20064,7 +20073,7 @@ impl Workbench {
                     .border_color(if here { theme.primary } else { theme.transparent })
                     .bg(if *done { theme.primary.opacity(0.12) } else { theme.muted })
                     .text_size(px(11.))
-                    .text_color(if *done || here { theme.primary } else { theme.muted_foreground })
+                    .text_color(if *done || here { theme.link } else { theme.muted_foreground })
                     .when(reachable, |d| d.cursor_pointer().bg(toward(if *done { theme.primary.opacity(0.12) } else { theme.muted }, theme.list_hover, SharedString::from(format!("dialog-tab-{ix}")))).child(hover_layer(light(SharedString::from(format!("dialog-tab-{ix}"))))))
                     .when(reachable, |d| {
                         d.on_click(cx.listener(move |this, _, window, cx| {
@@ -20274,7 +20283,7 @@ impl Workbench {
                             .when_some(chat_font.clone().filter(|_| !approval), |d, f| d.faced(f, cx))
                             .children(before.into_iter().filter(|l| !(review && l.starts_with("Review your answers"))).map(|l| match l.strip_prefix("→ ") {
                                 // An answer under review, under its question.
-                                Some(answer) => div().pb(px(4.)).whitespace_normal().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.primary).child(answer.to_string()),
+                                Some(answer) => div().pb(px(4.)).whitespace_normal().text_size(px(13.)).font_weight(FontWeight::MEDIUM).text_color(theme.link).child(answer.to_string()),
                                 // A change's own lines, in a diff's inks.
                                 None => {
                                     let ink = if approval { diff_mark(&l).map(|plus| if plus { theme.success } else { theme.danger }) } else { None };
@@ -20336,7 +20345,7 @@ impl Workbench {
                     h_flex()
                         .gap(px(8.))
                         .items_center()
-                        .child(div().flex_shrink_0().child(badge_str(head.into(), theme.primary.opacity(0.14), theme.primary)))
+                        .child(div().flex_shrink_0().child(badge_str(head.into(), theme.primary.opacity(0.14), theme.link)))
                         .child(div().flex_shrink_0().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(says)),
                 )
                 .child(body);
@@ -20435,7 +20444,7 @@ impl Workbench {
                     h_flex()
                         .gap(px(8.))
                         .items_center()
-                        .child(Icon::new(IconName::TriangleAlert).with_size(px(14.)).text_color(theme.primary))
+                        .child(Icon::new(IconName::TriangleAlert).with_size(px(14.)).text_color(theme.link))
                         .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(heading))
                         .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(subject)),
                 )
@@ -20497,7 +20506,7 @@ impl Workbench {
                 h_flex()
                     .gap(px(8.))
                     .items_center()
-                    .child(Icon::default().path("icons/shield.svg").with_size(px(14.)).text_color(theme.primary))
+                    .child(Icon::default().path("icons/shield.svg").with_size(px(14.)).text_color(theme.link))
                     .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(t("Implement this plan?")))
                     .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(t("Yes leaves Plan mode and starts the work"))),
             )
@@ -20529,7 +20538,7 @@ impl Workbench {
                 h_flex()
                     .gap(px(8.))
                     .items_center()
-                    .child(badge_str(t("question").into(), theme.primary.opacity(0.14), theme.primary))
+                    .child(badge_str(t("question").into(), theme.primary.opacity(0.14), theme.link))
                     .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(tf("{agent} asks", &[("agent", &self.agent_now().speaker())]))),
             )
             // An MCP server's form says what it is for.
@@ -21862,7 +21871,7 @@ impl Workbench {
             .border_1()
             .border_color(theme.primary.opacity(0.35))
             .bg(theme.primary.opacity(0.07))
-            .child(Icon::default().path("icons/sparkles.svg").with_size(px(16.)).text_color(theme.primary).flex_shrink_0())
+            .child(Icon::default().path("icons/sparkles.svg").with_size(px(16.)).text_color(theme.link).flex_shrink_0())
             .child(
                 v_flex()
                     .flex_1()
@@ -24232,7 +24241,10 @@ impl Render for Workbench {
             // ⌘O and ⌘N: the Open a Project in view.
             .on_action(cx.listener(|this, _: &OpenProject, _, cx| this.picker_open(cx)))
             .on_action(cx.listener(|this, _: &NewSessionHere, window, cx| this.new_session_here(window, cx)))
-            .on_action(cx.listener(|this, _: &NewBranch, window, cx| this.branch_new_open(None, window, cx)))
+            .on_action(cx.listener(|this, _: &NewBranch, window, cx| {
+                // Asked again, the sheet goes.
+                if this.branch_new.is_some() { this.branch_new_close(window, cx) } else { this.branch_new_open(None, window, cx) }
+            }))
             .on_action(cx.listener(|this, _: &GoAgents, _, cx| this.show_agents(None, cx)))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_nearest(window, cx)))
             // Quit and Close Window ask first when a file has changes

@@ -18,24 +18,24 @@ The standard every part of Emaki a person sees is held to: the window, its pages
 
 ## The accents
 
-Seven, in `look::ACCENTS`, chosen in Settings, Appearance. Periwinkle is the first and the one a new install wears.
+The studio's seven, in `look::ACCENTS`, chosen in Settings, Appearance. They stand in one ring, the same in every product (periwinkle, orchid, rose, peach, moon, leaf, teal, and round to periwinkle), and the settings show it from the product's own on (`look::offered`). Periwinkle is Emaki's (`look::OWN`), the first and the one a new install wears.
 
 | Accent | Light: base, hover, active | Dark: base, hover, active |
 |---|---|---|
 | Periwinkle | `#5061B3` `#4A5BAC` `#4050A0` | `#94A7ED` `#A0B3FB` `#879AE0` |
 | Orchid | `#845293` `#7E4C8D` `#724181` | `#C498D2` `#D1A4DF` `#B78BC4` |
 | Rose | `#9C4A66` `#954360` `#893856` | `#DA93A9` `#E79FB5` `#CC879C` |
-| Amber | `#A86003` `#A05B00` `#905203` | `#DD9B5F` `#EAA76B` `#CF8E52` |
-| Moss | `#5A723A` `#556C34` `#4A6129` | `#9CB67C` `#A7C288` `#8FA86F` |
-| Jade | `#327860` `#2B725A` `#1E6750` | `#77BCA1` `#83C8AD` `#6AAE95` |
+| Peach | `#FE9B7D` `#F88F6F` `#EB8464` | `#FFA790` `#FEBBA6` `#F39980` |
+| Moon | `#393567` `#322D5F` `#2B2556` | `#E2D191` `#ECDB9A` `#D5C484` |
+| Leaf | `#46764C` `#417046` `#35653B` | `#88B98C` `#94C699` `#7CAD80` |
 | Teal | `#277580` `#1F6F79` `#0E646E` | `#6FB9C4` `#7BC5D0` `#61ACB7` |
 
-- **One family.** Periwinkle is emaki.lol's indigo, OKLCH lightness 0.52 and chroma 0.13 in the light appearance, 0.74 and 0.105 in the dark. The other six are other hues at that lightness, so every accent weighs the same on the page. Hover is 0.02 darker in the light appearance and 0.04 lighter in the dark, active 0.06 and 0.04 darker. A link is the hover shade in the light appearance and the base in the dark.
-- **Soft.** At one chroma the greens and the cyan are loud, so their chroma is eased, by most for teal and jade. An orange at 0.52 is brown, so amber's light shade is 0.56, as light as keeps white on it at 4.5 to 1. Brass, a gold at 0.52, took that place first and read as olive.
-- **Even steps, two gaps.** The hues go round the wheel 40 to 66 degrees apart (272, 318, 0, 62, 128, 168, 208) and leave out two places on purpose: the red-orange around hue 40, Anthropic's (terracotta `#D97757`, and Crail `#C15F3C` beside it), and the blues between teal and periwinkle, which periwinkle stands for. Amber, at 62, is an orange of its own: yellower and further from red than theirs. Terracotta was the accent until v0.2.8; graphite was dropped as too pale to mark anything.
-- **On an accent.** White on the light shade, the ink (`#1F1E1D`) on the dark one: 4.8 to 5.9 to 1 and 6.9 to 7.5 to 1 across the seven.
+- **One family.** Periwinkle is emaki.lol's indigo, OKLCH lightness 0.52 and chroma 0.13 in the light appearance, 0.74 and 0.105 in the dark. The others are other hues near that lightness, so each accent weighs about the same on the page. Hover is 0.02 darker in the light appearance and 0.04 lighter in the dark, active 0.06 and 0.04 darker. A link is the hover shade in the light appearance and the base in the dark.
+- **Soft.** At one chroma the greens and the cyan are loud, so their chroma is eased. Peach stays light in both appearances, the ink on it, and what is written in it is pink (`#CA4166`, `#FD9EB0`): an orange deep enough for white is rust. A yellow deep enough for white is olive (brass, a gold at 0.52, was tried), so moon is a navy in the light appearance and the yellow in the dark.
+- **Steps a glance can tell.** The hues are 272, 318, 0, 45, 95, 148 and 208. The blues between teal and periwinkle are left out, which periwinkle stands for. Peach is near Claude's terracotta (`#D97757`), so an agent's color is never told by the accent: its mark stands beside its name. Terracotta was the accent until v0.2.8; graphite was dropped as too pale to mark anything.
+- **On an accent.** White on the light shade, the ink (`#1F1E1D`) on peach's and on every dark one: 4.8 to 1 or more. What is filled is `theme.primary`; what is written in the accent, and a mark as thin as a letter, is `theme.link`.
 - **On the frame.** The sidebar stands on graphite beside a light page, where the light shade is 2 to 1. It wears the dark shade in both appearances (`look::on_frame`), as emaki.lol's navbar does.
-- A new accent is a hue in a gap that keeps the steps even, at the same lightness, its contrast checked on and off it in both appearances. The icon's rolls are periwinkle's dark shade whatever accent is worn.
+- A new accent is the studio's to add, in every product at once. The icon's rolls are periwinkle's dark shade whatever accent is worn.
 
 ## The settings window
 
@@ -52,9 +52,9 @@ Kotoba's settings window: a window of its own, 820 by 600 as it opens, on the po
 
 ## The icon
 
-`scripts/icon/icon.html`: a handscroll seen from the front, a sheet with a conversation between two rolls of paper, on the Alkaline Software cream washed with a fifth of periwinkle. Navy lines, an amber line and the violet spark, the studio's three and the same in every one of its icons, and the rolls in periwinkle's dark shade (`#94A7ED`), the one place the subject has for a color of its own, which keeps the terracotta's weight and stands clear of the navy at 16 pixels (6 to 1). Chosen from five treatments of periwinkle; one with a light band and a shade on each roll looked the same as the flat fill below 32 pixels. `scripts/make-icon.sh` renders every size.
+`scripts/icon/icon.html`: a handscroll seen from the front, a sheet with a conversation between two rolls of paper, on the Alkaline Software cream washed with periwinkle. Navy lines, an amber line and the violet spark, the studio's three and the same in every one of its icons, and the rolls in periwinkle's dark shade (`#94A7ED`), the one place the subject has for a color of its own, which keeps the terracotta's weight and stands clear of the navy at 16 pixels (6 to 1). Chosen from five treatments of periwinkle; one with a light band and a shade on each roll looked the same as the flat fill below 32 pixels. `scripts/make-icon.sh` renders every size.
 
-**The ground** is the studio's cream gradient (`#fdf8ee` at the top left to `#f1e4d0` at the bottom right) with the accent in it, so the Dock tells Emaki from the studio's other icons by its ground while the drawing stays in the studio's hand: each end mixed with the mean of periwinkle's two base shades (`#5061B3` and `#94A7ED`, `look::ACCENTS`), 16% at the top left and 24% at the bottom right, so the wash deepens toward the shadowed corner. That gives `#e7e5e9` to `#d3cdd0`, a cool gray where the warm cream and the cool periwinkle meet; `ground()` on the page computes it, and every studio icon mixes its ground the same way, at the same fifth (the standards' rule; it was found on Onyx, where a tenth to a third were tried and a fifth was where the ground read as the app's own without losing the cream). Until v0.4.3 the ground was the plain cream, which made Emaki and the studio's other icons the same app from across the Dock. A stronger or a differently shaped wash (the cream kept at the light corner, the periwinkle on white) is not Emaki's to choose: the grounds of the studio's icons are one rule, and a product changes the rule in the standards or not at all.
+**The ground** is the studio's cream gradient (`#fdf8ee` at the top left to `#f1e4d0` at the bottom right) with periwinkle in it, so the Dock tells Emaki from the studio's other icons by its ground while the drawing stays in the studio's hand: each end mixed with the mean of periwinkle's two base shades (`THEME` on the page, `#7284d0`), 34% at the top left and 48% at the bottom right, so the wash deepens toward the shadowed corner. That gives `#ced1e4` to `#b4b6d0`; `ground()` on the page computes it, and every studio icon mixes its ground the same way, at the same strength (the standards' rule). At a fifth, until v0.8.3, Emaki's, Onyx's and Sekai's looked like one app from across the Dock; from a half up the grounds were loud. The strength is not Emaki's to choose: the grounds of the studio's icons are one rule, and a product changes the rule in the standards or not at all.
 
 ## The README's picture
 

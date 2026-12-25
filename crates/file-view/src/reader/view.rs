@@ -376,7 +376,7 @@ impl Reader {
             .lights_or(id, lit, hover.opacity(if able { 1. } else { 0. }), theme.primary.opacity(if theme.mode.is_dark() { 0.24 } else { 0.14 }))
             .when(able, |d| d.cursor_pointer())
             .managed_tooltip(move |window, cx| crate::widgets::tip(tip.clone(), window, cx))
-            .child(Icon::default().path(icon).with_size(px(14.)).text_color(crate::widgets::mix(theme.muted_foreground.opacity(if able { 1. } else { 0.45 }), theme.primary, crate::widgets::chosen(id, lit))))
+            .child(Icon::default().path(icon).with_size(px(14.)).text_color(crate::widgets::mix(theme.muted_foreground.opacity(if able { 1. } else { 0.45 }), theme.link, crate::widgets::chosen(id, lit))))
     }
 }
 

@@ -62,6 +62,14 @@ impl View {
         }
     }
 
+    fn icon(self) -> &'static str {
+        match self {
+            View::Icons => "icons/view-icons.svg",
+            View::List => "icons/view-list.svg",
+            View::Columns => "icons/view-columns.svg",
+        }
+    }
+
     /// The digit ⌘ chooses it with.
     pub(crate) fn digit(self) -> &'static str {
         match self {
@@ -115,10 +123,9 @@ fn scroll_into(s: &ScrollHandle, top: f32, tall: f32) {
 
 impl Browser {
     /// The three views as one control, at the top as the Finder has it,
-    /// each named with its keys on the hover.
+    /// each an icon, named with its keys on the hover.
     pub(crate) fn picker_views(&self, cx: &mut Context<Self>) -> AnyElement {
-        const KEYS: [&str; 3] = ["⌘1", "⌘2", "⌘3"];
-        let options = View::ALL.into_iter().zip(KEYS).map(|(v, keys)| (v.key(), keys, t(v.word()).into())).collect();
+        let options = View::ALL.into_iter().map(|v| (v.key(), v.icon(), format!("{} (⌘{})", t(v.word()), v.digit()).into())).collect();
         let control = self.motion.segmented(
             "panel-view",
             options,

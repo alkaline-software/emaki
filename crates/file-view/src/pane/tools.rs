@@ -264,6 +264,60 @@ impl Pane {
         });
     }
 
+    /// A press on a Find or a Replace button: the find out, or, out already,
+    /// away. Replace with the find out and no replace row puts the row out.
+    pub(crate) fn find_turn(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if (replace && !self.replacing(cx)) || !self.find_shut(window, cx) {
+            self.find(replace, window, cx);
+        }
+    }
+
+    /// ⌘F and ⌥⌘F: as the buttons, once the keyboard is in the find's own
+    /// field; from the file, the keyboard goes there first.
+    pub(crate) fn find_key(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.finding(cx) && self.find_held(window, cx) {
+            self.find_turn(replace, window, cx);
+        } else {
+            self.find(replace, window, cx);
+        }
+    }
+
+    /// Whether the find out has its replace row.
+    fn replacing(&self, cx: &App) -> bool {
+        if let Some(grid) = self.grid() {
+            return grid.read(cx).replacing();
+        }
+        if let Some(word) = self.word_here() {
+            return word.read(cx).replacing();
+        }
+        if self.canvas().is_some() {
+            return self.doc_canvas.as_ref().is_some_and(|c| c.find.read(cx).is_replacing());
+        }
+        self.editor.as_ref().filter(|_| self.writes_here()).is_some_and(|ed| {
+            let state = ed.state.read(cx);
+            let find = state.search_session();
+            find.open && find.replace_mode
+        })
+    }
+
+    /// Whether the find's field has the keyboard, where the find is this
+    /// crate's own: the toolkit's card hears its keys itself.
+    fn find_held(&self, window: &Window, cx: &App) -> bool {
+        if let Some(grid) = self.grid() {
+            return grid.read(cx).find_held(window, cx);
+        }
+        if let Some(word) = self.word_here() {
+            return word.read(cx).find_held(window, cx);
+        }
+        if let Some(deck) = self.deck() {
+            return deck.read(cx).find_held(window, cx);
+        }
+        if let Some(reader) = &self.reader {
+            return reader.read(cx).find_held(window, cx);
+        }
+        self.find_input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     /// Whether there are words here to look through.
     pub(crate) fn finds(&self) -> bool {
         !matches!(self.tool_set(), ToolSet::None) || self.find_here()

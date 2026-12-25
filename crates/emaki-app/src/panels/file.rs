@@ -236,6 +236,10 @@ impl Workbench {
         if self.files_root().is_none() {
             return;
         }
+        // The folder showing is taken up first: done at the draw after, a
+        // file opened before the folder's first one was put away with what
+        // the folder before had shown.
+        self.sync_file_root(window, cx);
         // One file shows at a time, so another takes this one's place:
         // not while this one has changes not saved.
         if self.file_view.as_ref().is_some_and(|v| v.path != path) && !self.file_guard(FileThen::Open(path.to_path_buf()), cx) {

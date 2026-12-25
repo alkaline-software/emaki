@@ -215,14 +215,68 @@
     "de": "Auch auf {origin} löschen",
     "es": "Eliminarla también en {origin}"
   },
-  "Amber": {
-    "zh-Hans": "琥珀",
-    "zh-Hant": "琥珀",
-    "ja": "アンバー",
-    "ko": "앰버",
-    "fr": "Ambre",
-    "de": "Bernstein",
-    "es": "Ámbar"
+  "Periwinkle": {
+    "zh-Hans": "长春花蓝",
+    "zh-Hant": "長春花藍",
+    "ja": "ペリウィンクル",
+    "ko": "페리윙클",
+    "fr": "Pervenche",
+    "de": "Immergrün",
+    "es": "Pervinca"
+  },
+  "Orchid": {
+    "zh-Hans": "兰花紫",
+    "zh-Hant": "蘭花紫",
+    "ja": "オーキッド",
+    "ko": "오키드",
+    "fr": "Orchidée",
+    "de": "Orchidee",
+    "es": "Orquídea"
+  },
+  "Rose": {
+    "zh-Hans": "玫瑰",
+    "zh-Hant": "玫瑰",
+    "ja": "ローズ",
+    "ko": "로즈",
+    "fr": "Rose",
+    "de": "Rosé",
+    "es": "Rosa"
+  },
+  "Peach": {
+    "zh-Hans": "蜜桃",
+    "zh-Hant": "蜜桃",
+    "ja": "ピーチ",
+    "ko": "피치",
+    "fr": "Pêche",
+    "de": "Pfirsich",
+    "es": "Melocotón"
+  },
+  "Moon": {
+    "zh-Hans": "月色",
+    "zh-Hant": "月色",
+    "ja": "ムーン",
+    "ko": "문",
+    "fr": "Lune",
+    "de": "Mond",
+    "es": "Luna"
+  },
+  "Leaf": {
+    "zh-Hans": "叶绿",
+    "zh-Hant": "葉綠",
+    "ja": "リーフ",
+    "ko": "리프",
+    "fr": "Feuille",
+    "de": "Blatt",
+    "es": "Hoja"
+  },
+  "Teal": {
+    "zh-Hans": "青绿",
+    "zh-Hant": "青綠",
+    "ja": "ティール",
+    "ko": "틸",
+    "fr": "Bleu canard",
+    "de": "Petrol",
+    "es": "Verde azulado"
   },
   "Another session": {
     "zh-Hans": "另一个会话",
@@ -1997,15 +2051,6 @@
     "de": "JSON",
     "es": "JSON"
   },
-  "Jade": {
-    "zh-Hans": "翡翠",
-    "zh-Hant": "翡翠",
-    "ja": "ジェイド",
-    "ko": "제이드",
-    "fr": "Jade",
-    "de": "Jade",
-    "es": "Jade"
-  },
   "Jan": {
     "zh-Hans": "1月",
     "zh-Hant": "1月",
@@ -2203,15 +2248,6 @@
     "fr": "Police à chasse fixe",
     "de": "Monospace-Schrift",
     "es": "Tipo de letra monoespaciado"
-  },
-  "Moss": {
-    "zh-Hans": "苔绿",
-    "zh-Hant": "苔綠",
-    "ja": "モス",
-    "ko": "모스",
-    "fr": "Mousse",
-    "de": "Moos",
-    "es": "Musgo"
   },
   "Most Linux systems have git. If not, on Ubuntu or Debian, run:": {
     "zh-Hans": "大多数 Linux 系统自带 git。如果没有，在 Ubuntu 或 Debian 上运行：",
@@ -3131,15 +3167,6 @@
     "de": "Der Coding-Agent von OpenAI für das Terminal.",
     "es": "El agent de programación de OpenAI para el terminal."
   },
-  "Orchid": {
-    "zh-Hans": "兰花紫",
-    "zh-Hant": "蘭花紫",
-    "ja": "オーキッド",
-    "ko": "오키드",
-    "fr": "Orchidée",
-    "de": "Orchidee",
-    "es": "Orquídea"
-  },
   "Outline (⌘⇧O)": {
     "zh-Hans": "大纲 (⌘⇧O)",
     "zh-Hant": "大綱 (⌘⇧O)",
@@ -3166,15 +3193,6 @@
     "fr": "Collez une commande dans un terminal. GitHub Desktop se connecte pour lui seul : y être connecté ne connecte pas git pour les autres apps.",
     "de": "Füge einen Befehl in ein Terminal ein. GitHub Desktop meldet nur sich selbst an: Dort angemeldet zu sein, meldet git für andere Apps nicht an.",
     "es": "Pega un comando en un terminal. GitHub Desktop inicia sesión solo para sí mismo: tener la sesión iniciada allí no inicia sesión en git para otras apps."
-  },
-  "Periwinkle": {
-    "zh-Hans": "长春花蓝",
-    "zh-Hant": "長春花藍",
-    "ja": "ペリウィンクル",
-    "ko": "페리윙클",
-    "fr": "Pervenche",
-    "de": "Immergrün",
-    "es": "Pervinca"
   },
   "Permission mode": {
     "zh-Hans": "Permission mode",
@@ -3571,15 +3589,6 @@
     "fr": "Vérifier",
     "de": "Überprüfen",
     "es": "Revisar"
-  },
-  "Rose": {
-    "zh-Hans": "玫瑰",
-    "zh-Hant": "玫瑰",
-    "ja": "ローズ",
-    "ko": "로즈",
-    "fr": "Rose",
-    "de": "Rosé",
-    "es": "Rosa"
   },
   "Run in a terminal on that computer:": {
     "zh-Hans": "在那台电脑的终端中运行：",
@@ -4174,15 +4183,6 @@
     "fr": "Annuler le dernier commit en gardant ses modifications",
     "de": "Den letzten Commit zurücknehmen, seine Änderungen behalten",
     "es": "Deshacer el último commit y conservar sus cambios"
-  },
-  "Teal": {
-    "zh-Hans": "青绿",
-    "zh-Hant": "青綠",
-    "ja": "ティール",
-    "ko": "틸",
-    "fr": "Bleu canard",
-    "de": "Petrol",
-    "es": "Verde azulado"
   },
   "Temporary": {
     "zh-Hans": "临时",

@@ -147,7 +147,7 @@ pub(crate) fn agent_ink(a: &Agent, theme: &gpui_component::Theme) -> Hsla {
     match a.reads {
         Some(agent) => crate::workbench::agent_color(agent, theme),
         None if !a.accent.is_empty() => gpui::Rgba::try_from(crate::look::accent_hex(a.accent, theme.mode.is_dark())).map(Hsla::from).unwrap_or(theme.primary),
-        None => theme.primary,
+        None => theme.link,
     }
 }
 
@@ -1037,6 +1037,7 @@ impl Workbench {
         // The pills here light up in the agent's color, not the accent.
         let mut tinted = theme.clone();
         tinted.primary = ink;
+        tinted.link = ink;
         let found = self.agent_found(a.id).cloned();
         let installed = found.as_ref().is_some_and(|f| f.installed());
         let prose = |words: String, cx: &App| div().text_size(px(13.)).line_height(px(20.)).text_color(theme.foreground.opacity(0.85)).child(self.selectable(&words, cx));

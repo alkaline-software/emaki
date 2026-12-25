@@ -129,4 +129,7 @@ typography
 undo-2
 unfold
 unlink
+view-columns
+view-icons
+view-list
 wand

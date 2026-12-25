@@ -1305,6 +1305,20 @@ impl DeckPane {
         self.find_run(false, window, cx);
     }
 
+    /// A press on the Find button: the find out, or, out already, away.
+    pub(crate) fn find_turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find_open {
+            self.find_close(window, cx);
+        } else {
+            self.find_open(window, cx);
+        }
+    }
+
+    /// Whether the keyboard is in the find.
+    pub(crate) fn find_held(&self, window: &Window, cx: &App) -> bool {
+        self.find_input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     pub(crate) fn finding(&self) -> bool {
         self.find_open
     }

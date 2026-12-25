@@ -248,9 +248,9 @@ impl Pane {
     }
 
     fn find_tools(&self, writes: bool) -> Vec<Button<Self>> {
-        let mut all = vec![word("tool-find", "icons/search.svg", phrase("Find"), |p, w, cx| p.find(false, w, cx)).keys("⌘F").reads()];
+        let mut all = vec![word("tool-find", "icons/search.svg", phrase("Find"), |p, w, cx| p.find_turn(false, w, cx)).keys("⌘F").reads()];
         if writes {
-            all.push(word("tool-replace", "icons/replace.svg", phrase("Replace"), |p, w, cx| p.find(true, w, cx)).keys("⌥⌘F"));
+            all.push(word("tool-replace", "icons/replace.svg", phrase("Replace"), |p, w, cx| p.find_turn(true, w, cx)).keys("⌥⌘F"));
         }
         all
     }

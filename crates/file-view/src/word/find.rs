@@ -55,6 +55,25 @@ impl WordPane {
         self.find_again(cx);
     }
 
+    /// A press on a Find or a Replace button: the find out, or, out already,
+    /// away. Replace with the find out and no replace row puts the row out.
+    pub(crate) fn find_turn(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.open && (!replace || self.find.with_open) {
+            self.find_close(window, cx);
+        } else {
+            self.find_open(replace, window, cx);
+        }
+    }
+
+    pub(crate) fn replacing(&self) -> bool {
+        self.find.open && self.find.with_open
+    }
+
+    /// Whether the keyboard is in the find.
+    pub(crate) fn find_held(&self, window: &Window, cx: &App) -> bool {
+        [&self.find.words, &self.find.with].iter().any(|f| f.read(cx).focus_handle(cx).is_focused(window))
+    }
+
     pub(crate) fn finding(&self) -> bool {
         self.find.open
     }

@@ -468,6 +468,12 @@ upstream revision finds them.
 
 129. `crates/base/src/input/base/blink_cursor.rs` (`turn`, `painted_in`), `element.rs`, `state.rs` (`show_cursor`): a turn of a field's caret paints the caret again alone (`Window::paint_live`, gpui's 16), and behind another app's window its clock stops. Upstream had the window laid out and painted whole twice a second for as long as a field had the keyboard.
 
+130. `crates/base/src/input/editor/search.rs` (`SearchSession::open`): a find asked for again while it is open is not counted as another opening. ⌘F with its panel open and the keyboard back in the text gave the panel a new id, so it went and came in again. Marked `(Studio.)`.
+
+131. `crates/base/src/input/base/element.rs` (`mark_click`), `crates/ui/src/input/search.rs` (`SearchPanel::is_replacing`): a press on a mark in the margin is heard only where the margin is what the pointer is over. Heard under the card the mark had opened, a second press opened the card anew and never shut it, and a press on any menu over a mark opened the mark's change. The find says whether its replace row is out, for a button that puts it out and away. Marked `(Studio.)`.
+
+132. `crates/ui/src/input/search.rs` (`SearchPanel`), `locales/ui.yml` (`Find`): the find's words, its tooltips and what it says of the matches are in the window's language, in the studio's eight. They were written in English in the source, and stood in English in every language. Marked `(Studio.)` where the placeholders are set.
+
 ## Its tests
 
 The whole suite runs in a copy, since this folder is a workspace of its own whose lock is upstream's: copy `vendor/` elsewhere, put the product's `Cargo.lock` and upstream's `themes/` (from the cargo checkout of the revision above) in the copy of this folder, add `[patch."https://github.com/zed-industries/zed"]` with `gpui = { path = "../gpui/crates/gpui" }` and `gpui_macos = { path = "../gpui/crates/gpui_macos" }` to its `Cargo.toml` (and `gpui_apple` the same way, where a product has its own), and run `cargo test --workspace --lib`. Four tests say what this copy does where upstream does otherwise: the room after the line numbers, the find's panel drawn until its close has played, and two of undo, which takes a word at a time.

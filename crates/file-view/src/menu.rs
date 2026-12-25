@@ -251,7 +251,7 @@ fn row<V: 'static>(what: &'static str, id: SharedString, mark: AnyElement, label
         .lights(format!("menu-{what}-{id}"), wash)
         .child(mark)
         .child(div().flex_1().min_w_0().truncate().child(label))
-        .when(chosen, |d| d.child(Icon::default().path("icons/check.svg").with_size(px(14.)).text_color(theme.primary)))
+        .when(chosen, |d| d.child(Icon::default().path("icons/check.svg").with_size(px(14.)).text_color(theme.link)))
         .when(live, |d| {
             d.on_click(cx.listener(move |this, _, window, cx| {
                 swallow_click(window, cx);

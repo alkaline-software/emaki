@@ -417,7 +417,7 @@ fn tool_badge(call: &ToolCall, theme: &gpui_component::Theme) -> impl IntoElemen
         ToolKind::Edit => Some(rgb(k.violet).into()),
         ToolKind::Write => Some(rgb(k.green).into()),
         ToolKind::Web => Some(rgb(k.rose).into()),
-        ToolKind::Task => Some(theme.primary),
+        ToolKind::Task => Some(theme.link),
         _ => None,
     };
     match ink {
@@ -756,7 +756,7 @@ impl Workbench {
             return match self.shell_live.as_ref().filter(|(s, ..)| key.ends_with(&format!(":{s}"))) {
                 Some((_, text, false)) if text.is_empty() => quiet(t("no output"), theme.muted_foreground),
                 Some((_, text, _)) if !text.is_empty() => div().w_full().pt(px(4.)).text_size(px(12.5)).child(mono_block(format!("shell-out-{ix}"), text, "text", cx)).into_any_element(),
-                _ => quiet(t("running…"), theme.primary),
+                _ => quiet(t("running…"), theme.link),
             };
         };
         if call.status == CallStatus::NoResult {
@@ -830,7 +830,10 @@ impl Workbench {
                 .managed_tooltip(|window, cx| crate::workbench::tip(t("Rewind to before this message"), window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| {
                     swallow_click(window, cx);
-                    this.via_terminal(action.clone(), cx);
+                    let asked = this.selected_ref().map(|r| r.session_id.clone()).is_some_and(|sid| this.rewinding(&sid));
+                    if !asked {
+                        this.via_terminal(action.clone(), cx);
+                    }
                 }))
                 .child(Icon::default().path("icons/rewind.svg").with_size(px(14.)).text_color(theme.muted_foreground)),
         )
@@ -1247,7 +1250,7 @@ impl Workbench {
             CallStatus::Error => (t("error"), theme.danger),
             CallStatus::Interrupted => (t("interrupted"), theme.warning),
             CallStatus::NoResult => (t("not run"), theme.muted_foreground),
-            CallStatus::Pending => (t("running…"), theme.primary),
+            CallStatus::Pending => (t("running…"), theme.link),
         };
         let stat = if call.tool_kind == ToolKind::Edit { patch_stat(&call.patch) } else { String::new() };
         let duration = if call.duration_ms > 1500 { human_duration(call.duration_ms) } else { String::new() };
@@ -1269,7 +1272,7 @@ impl Workbench {
             // whenever its element is first drawn, so every button of a
             // run of calls flashed the accent as the run opened or shut.
             let (off_border, off_bg, off_ink) = (theme.border, theme.transparent, theme.muted_foreground);
-            let (on_border, on_bg, on_ink) = (theme.primary.opacity(0.6), theme.primary.opacity(0.14), theme.primary);
+            let (on_border, on_bg, on_ink) = (theme.primary.opacity(0.6), theme.primary.opacity(0.14), theme.link);
             // The flip off its own clock on the button itself: an
             // animation's box around it until the flip was over gave the
             // button a new id as it went, its press and tooltip with it
@@ -1417,8 +1420,8 @@ impl Workbench {
                 h_flex()
                     .gap(px(8.))
                     .items_center()
-                    .child(badge_str(t("question").into(), theme.primary.opacity(0.14), theme.primary))
-                    .when(!state.is_empty(), |d| d.child(div().text_size(px(11.5)).text_color(if pending { theme.primary } else { theme.muted_foreground }).child(state))),
+                    .child(badge_str(t("question").into(), theme.primary.opacity(0.14), theme.link))
+                    .when(!state.is_empty(), |d| d.child(div().text_size(px(11.5)).text_color(if pending { theme.link } else { theme.muted_foreground }).child(state))),
             )
             .children(qs.iter().map(|q| {
                 let answer = call.answers.iter().find(|(k, _)| *k == q.question).map(|(_, a)| a.clone()).unwrap_or_default();
@@ -1488,8 +1491,8 @@ impl Workbench {
                 h_flex()
                     .gap(px(8.))
                     .items_center()
-                    .child(badge_str(t("plan").into(), theme.primary.opacity(0.14), theme.primary))
-                    .child(div().text_size(px(11.5)).text_color(if pending { theme.primary } else { theme.muted_foreground }).child(state)),
+                    .child(badge_str(t("plan").into(), theme.primary.opacity(0.14), theme.link))
+                    .child(div().text_size(px(11.5)).text_color(if pending { theme.link } else { theme.muted_foreground }).child(state)),
             )
             .child(div().w_full().text_size(px(self.cfg.app.chat_px())).line_height(relative(1.5)).child(chat_md_view(format!("plan-{ix}-{jx}"), plan.to_string(), cx)))
             .into_any_element()

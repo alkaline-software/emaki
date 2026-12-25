@@ -606,6 +606,7 @@ impl Workbench {
         };
         let mut tinted = theme.clone();
         tinted.primary = ink;
+        tinted.link = ink;
         let room = harness::room();
         let begin = crate::branches::small_pill("pi-build", "icons/hammer.svg", t("Build an Agent"), Press::Primary, !room, &tinted).when(room, |d| {
             d.on_click(cx.listener(|this, _, window, cx| {

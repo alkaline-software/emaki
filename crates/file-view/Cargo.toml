@@ -50,8 +50,6 @@ async-lock = "3"
 http_client = { git = "https://github.com/zed-industries/zed" }
 # The window selection layer, for ending a drag a swallowed click would leave open.
 gpui-base = { git = "https://github.com/longbridge/gpui-component", rev = "fd3bc2bbb8a2c4dfe268c1475682476ada54cd0c" }
-# The parser behind the toolkit's text view, at the same version, so a
-# text can be tried before the view gets it (see `md_view`).
 # The live-preview editor (`live/`): markdown read with every span's place in the text, a caret that steps by grapheme, and a code block's text as the highlighter takes it. Each at the version the lock already has.
 pulldown-cmark = { version = "0.13", default-features = false }
 unicode-segmentation = "1"

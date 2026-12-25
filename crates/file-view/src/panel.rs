@@ -434,7 +434,7 @@ impl Panel {
                                 }),
                         )
                     })
-                    .child(div().flex_1().min_w_0().child(weighted(h.title.clone(), there, theme.primary, if own && (filtered || h.depth == 0) { theme.foreground } else { theme.muted_foreground })))
+                    .child(div().flex_1().min_w_0().child(weighted(h.title.clone(), there, theme.link, if own && (filtered || h.depth == 0) { theme.foreground } else { theme.muted_foreground })))
                     .into_any_element()
             })
             .collect();

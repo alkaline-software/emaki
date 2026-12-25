@@ -135,7 +135,7 @@ impl Viewer {
             .on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
                 if let Some(pane) = &this.pane {
-                    pane.update(cx, |p, cx| if !p.find_shut(window, cx) { p.find(false, window, cx) });
+                    pane.update(cx, |p, cx| p.find_turn(false, window, cx));
                 }
                 cx.notify();
             }))

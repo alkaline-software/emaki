@@ -37,6 +37,11 @@ pub(super) struct Finding {
 }
 
 impl Reader {
+    /// Whether the keyboard is in the find.
+    pub(crate) fn find_held(&self, window: &Window, cx: &App) -> bool {
+        self.find_input.read(cx).focus_handle(cx).is_focused(window)
+    }
+
     pub(crate) fn find_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_open() {
             return;

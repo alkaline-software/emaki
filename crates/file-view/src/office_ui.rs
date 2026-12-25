@@ -188,7 +188,7 @@ pub fn strip_tool(id: impl Into<SharedString>, icon: &'static str, said: Option<
     });
     let over = crate::widgets::lit(&id) * alive;
     // Lit in part the icon stays in the ink.
-    let inked = |rest: Hsla| mix(mix(rest.opacity(0.4 + 0.6 * alive), ink, over), theme.primary, (held * 2. - 1.).max(0.));
+    let inked = |rest: Hsla| mix(mix(rest.opacity(0.4 + 0.6 * alive), ink, over), theme.link, (held * 2. - 1.).max(0.));
     div()
         .id(id.clone())
         .relative()
@@ -809,7 +809,7 @@ impl Picker {
             .cursor_pointer()
             .lights_or(format!("pick-row-{}", row.key), lit, wash, wash)
             .child(div().flex_1().min_w_0().truncate().when_some(row.face.clone(), |d, f| d.font_family(f)).child(row.words.clone()))
-            .when(here, |d| d.child(Icon::default().path("icons/check.svg").with_size(px(13.)).text_color(theme.primary)))
+            .when(here, |d| d.child(Icon::default().path("icons/check.svg").with_size(px(13.)).text_color(theme.link)))
             .on_click(cx.listener(move |this, _, window, cx| {
                 swallow_click(window, cx);
                 this.pick(key.clone(), window, cx);
@@ -886,7 +886,7 @@ impl Picker {
             let (key, words, here) = (c.key.clone(), c.words.clone(), cells.chosen.as_ref() == Some(&c.key));
             let face: AnyElement = match &c.face {
                 Face::Draw(draw) => {
-                    let (draw, ink) = (draw.clone(), if here { theme.primary } else { theme.muted_foreground });
+                    let (draw, ink) = (draw.clone(), if here { theme.link } else { theme.muted_foreground });
                     canvas(|_, _, _| (), move |b, _, window, _| draw(b, ink, window)).size_full().into_any_element()
                 }
                 Face::Picture(picture) => div().size_full().rounded(px(4.)).border_1().border_color(theme.border).bg(gpui::white()).overflow_hidden().children(picture.clone().map(|p| img(ImageSource::Render(p)).size_full())).into_any_element(),

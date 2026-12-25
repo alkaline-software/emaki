@@ -222,6 +222,7 @@ pub struct Pressed {
 impl Pressed {
     /// The page's own scripts can say anything here: what is no press is
     /// nothing.
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
     fn read(said: &str) -> Option<Pressed> {
         let said: serde_json::Value = serde_json::from_str(said).ok()?;
         said.get("menu")?;
@@ -256,6 +257,7 @@ pub enum Said {
 impl Said {
     /// The page's own scripts can say anything here: what is none of these
     /// is nothing.
+    #[cfg(any(target_os = "macos", target_os = "windows", test))]
     fn read(said: &str) -> Option<Said> {
         if let Some(press) = Pressed::read(said) {
             return Some(Said::Press(press));

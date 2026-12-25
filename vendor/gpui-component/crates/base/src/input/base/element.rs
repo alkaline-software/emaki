@@ -2467,8 +2467,11 @@ impl<M: InputModeKind> Element for TextElement<M> {
                     return;
                 }
                 let state = self.state.clone();
+                // Under a card or a menu the margin hears nothing: heard
+                // there, a second press on a mark opened its card anew.
+                let margin = prepaint.fold_icon_layout.line_number_hitbox.clone();
                 window.on_mouse_event(move |ev: &gpui::MouseDownEvent, phase, window, cx| {
-                    if phase == gpui::DispatchPhase::Capture && ev.button == MouseButton::Left && hit.contains(&ev.position) {
+                    if phase == gpui::DispatchPhase::Capture && ev.button == MouseButton::Left && hit.contains(&ev.position) && margin.is_hovered(window) {
                         if let Some(click) = state.read(cx).gutter_click.clone() {
                             cx.stop_propagation();
                             click(id, ev.position, window, cx);

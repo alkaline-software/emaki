@@ -623,7 +623,7 @@ impl SheetPane {
             set(Hue::Lay, vec![
                 call("sheet-column", "icons/chart-histogram.svg", phrase("Column in Figures"), |this: &mut Self, _, cx| this.side_turn(Which::Column, cx)).lit(self.side.open == Some(Which::Column)),
                 call("sheet-row", "icons/list-details.svg", phrase("Row as a List"), |this: &mut Self, _, cx| this.side_turn(Which::Row, cx)).lit(self.side.open == Some(Which::Row)),
-                call("sheet-find", "icons/search.svg", phrase("Find (⌘F)"), |this: &mut Self, w, cx| this.find_open(false, w, cx)),
+                call("sheet-find", "icons/search.svg", phrase("Find (⌘F)"), |this: &mut Self, w, cx| this.find_turn(false, w, cx)).lit(self.finding()),
             ]),
         ]
     }

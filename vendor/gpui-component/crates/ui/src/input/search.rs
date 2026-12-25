@@ -1,6 +1,7 @@
 use ropey::Rope;
 use std::time::Instant;
 
+use rust_i18n::t;
 use gpui::{
     Animation, AnimationExt as _, App, AppContext as _, Context, ElementId, Empty, Entity,
     FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding, ParentElement as _,
@@ -235,8 +236,8 @@ impl<T: FindTarget> SearchPanel<T> {
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<Self> {
-        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Find"));
-        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("Replace"));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Find.find")));
+        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder(t!("Find.replace")));
 
         cx.new(|cx| {
             let _subscriptions =
@@ -295,6 +296,11 @@ impl<T: FindTarget> SearchPanel<T> {
         self.session.open
     }
 
+    /// Studio: open with its replace row.
+    pub fn is_replacing(&self) -> bool {
+        self.session.open && self.session.replace_mode
+    }
+
     pub(super) fn show_with_focus(
         &mut self,
         selected_text: &Rope,
@@ -303,6 +309,10 @@ impl<T: FindTarget> SearchPanel<T> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Studio: in the language in use now, which may have changed since.
+        for (input, words) in [(&self.search_input, t!("Find.find")), (&self.replace_input, t!("Find.replace"))] {
+            input.update(cx, |s, cx| s.set_placeholder(words, window, cx));
+        }
         self.session.open = true;
         self.session.replace_mode = replace_mode;
         if focus {
@@ -524,15 +534,17 @@ impl<T: FindTarget> SearchPanel<T> {
         &self,
         id: &'static str,
         icon: Icon,
-        tip: &'static str,
+        tip: impl Into<SharedString>,
         on: bool,
         enabled: bool,
         size: f32,
         cx: &mut Context<Self>,
         act: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
     ) -> gpui::AnyElement {
+        let tip: SharedString = tip.into();
         let theme = cx.theme();
-        let lit = theme.primary;
+        // Studio: the accent as it is written in, which reads on the page.
+        let lit = theme.link;
         let ink = if !enabled {
             theme.muted_foreground.opacity(0.45)
         } else if on {
@@ -555,7 +567,7 @@ impl<T: FindTarget> SearchPanel<T> {
                     .hover(move |s| s.bg(hover))
                     .on_click(cx.listener(move |this, _, window, cx| act(this, window, cx)))
             })
-            .managed_tooltip(move |window, cx| crate::tooltip::label(tip, window, cx))
+            .managed_tooltip(move |window, cx| crate::tooltip::label(tip.clone(), window, cx))
             .child(icon.with_size(px(14.)).text_color(ink))
             .into_any_element()
     }
@@ -594,11 +606,11 @@ impl<T: FindTarget> Render for SearchPanel<T> {
         let (count, bad): (SharedString, bool) = if empty {
             ("".into(), false)
         } else if found.invalid {
-            ("invalid".into(), true)
+            (t!("Find.invalid").into(), true)
         } else if n == 0 {
-            ("no matches".into(), true)
+            (t!("Find.none").into(), true)
         } else {
-            (format!("{at} of {n}").into(), false)
+            (t!("Find.count", at = at, n = n).into(), false)
         };
 
         // The replace row: drawn while it is on, and while it goes.
@@ -622,7 +634,7 @@ impl<T: FindTarget> Render for SearchPanel<T> {
                 .cursor_pointer()
                 .hover(|s| s.bg(theme.foreground.opacity(0.07)))
                 .on_click(cx.listener(|this, _, window, cx| this.toggle_replace_mode(window, cx)))
-                .managed_tooltip(|window, cx| crate::tooltip::label("Replace (⌥⌘F)", window, cx))
+                .managed_tooltip(|window, cx| crate::tooltip::label(t!("Find.replace_row"), window, cx))
                 .child(
                     icon.with_size(px(14.))
                         .text_color(theme.muted_foreground)
@@ -636,9 +648,9 @@ impl<T: FindTarget> Render for SearchPanel<T> {
 
         let mut toggles = Some(h_flex()
             .gap(px(1.))
-            .child(self.tool("search-case", Icon::new(IconName::CaseSensitive), "Match Case (⌥⌘C)", !options.case_insensitive, true, 20., cx, |this, _, cx| this.toggle_case(cx)))
-            .child(self.tool("search-word", Icon::default().path("icons/whole-word.svg"), "Whole Word (⌥⌘W)", options.whole_word, true, 20., cx, |this, _, cx| this.toggle_word(cx)))
-            .child(self.tool("search-regex", Icon::default().path("icons/regex.svg"), "Regular Expression (⌥⌘R)", options.regex, true, 20., cx, |this, _, cx| this.toggle_regex(cx))));
+            .child(self.tool("search-case", Icon::new(IconName::CaseSensitive), t!("Find.case"), !options.case_insensitive, true, 20., cx, |this, _, cx| this.toggle_case(cx)))
+            .child(self.tool("search-word", Icon::default().path("icons/whole-word.svg"), t!("Find.word"), options.whole_word, true, 20., cx, |this, _, cx| this.toggle_word(cx)))
+            .child(self.tool("search-regex", Icon::default().path("icons/regex.svg"), t!("Find.regex"), options.regex, true, 20., cx, |this, _, cx| this.toggle_regex(cx))));
 
         let field = div()
             .flex_1()
@@ -662,9 +674,9 @@ impl<T: FindTarget> Render for SearchPanel<T> {
                 .text_color(if bad { theme.danger } else { theme.muted_foreground })
                 .child(count)
         });
-        let prev = self.tool("search-prev", Icon::new(IconName::ChevronUp), "Previous (⇧↩)", false, has_matches, TOOL, cx, |this, window, cx| this.prev(window, cx));
-        let next = self.tool("search-next", Icon::new(IconName::ChevronDown), "Next (↩)", false, has_matches, TOOL, cx, |this, window, cx| this.next(window, cx));
-        let close = self.tool("search-close", Icon::new(IconName::Close), "Close (esc)", false, true, TOOL, cx, |this, window, cx| this.hide(window, cx));
+        let prev = self.tool("search-prev", Icon::new(IconName::ChevronUp), t!("Find.previous"), false, has_matches, TOOL, cx, |this, window, cx| this.prev(window, cx));
+        let next = self.tool("search-next", Icon::new(IconName::ChevronDown), t!("Find.next"), false, has_matches, TOOL, cx, |this, window, cx| this.next(window, cx));
+        let close = self.tool("search-close", Icon::new(IconName::Close), t!("Find.close"), false, true, TOOL, cx, |this, window, cx| this.hide(window, cx));
         let mut find_row = h_flex().h(px(ROW_H)).gap(px(4.)).items_center().children(chevron).child(field);
         // Narrow, the field has the row with the close button, and what
         // stands beside it in a wide panel goes under it.
@@ -701,8 +713,8 @@ impl<T: FindTarget> Render for SearchPanel<T> {
                     let input = Input::new(&self.replace_input).focus_bordered(false).small().shadow_none();
                     if narrow { div().flex_1().min_w(px(64.)).child(input.w_full()) } else { div().child(input.w(self.input_width)) }
                 })
-                .child(self.tool("search-replace-one", Icon::new(IconName::Replace), "Replace (↩)", false, has_matches, TOOL, cx, |this, window, cx| this.replace_next(window, cx)))
-                .child(self.tool("search-replace-all", Icon::default().path("icons/replace-all.svg"), "Replace All (⌘↩)", false, has_matches, TOOL, cx, |this, window, cx| this.replace_all(window, cx)));
+                .child(self.tool("search-replace-one", Icon::new(IconName::Replace), t!("Find.replace_one"), false, has_matches, TOOL, cx, |this, window, cx| this.replace_next(window, cx)))
+                .child(self.tool("search-replace-all", Icon::default().path("icons/replace-all.svg"), t!("Find.replace_all"), false, has_matches, TOOL, cx, |this, window, cx| this.replace_all(window, cx)));
             // (Studio addition.) Off the turn's clock on a box with no id:
             // one keyed on the turn gave the field in it a new id as the
             // row began to go, and its state was lost.

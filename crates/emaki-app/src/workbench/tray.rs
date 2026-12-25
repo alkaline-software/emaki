@@ -391,7 +391,7 @@ impl Workbench {
         let theme = cx.theme().clone();
         let newly = self.amount(&format!("{key}-new"), new.unseen, cx);
         let fresh = newly.unwrap_or(if new.unseen { 1. } else { 0. });
-        let (rest, lit, plate) = (crate::transcript::mix(theme.muted_foreground, new.color, fresh), theme.primary, theme.primary.opacity(0.14));
+        let (rest, lit, plate) = (crate::transcript::mix(theme.muted_foreground, new.color, fresh), theme.link, theme.primary.opacity(0.14));
         let number = (n > 1).then(|| n.to_string());
         let wide = TOGGLE_W + number.as_ref().map_or(0., |s| TOGGLE_GAP + TOGGLE_DIGIT * s.len() as f32);
         let mark = div()

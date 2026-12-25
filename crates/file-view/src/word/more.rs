@@ -239,7 +239,7 @@ impl WordPane {
             ]),
             under(Hue::Plain, vec![
                 call("word-paste-plain", "icons/clipboard-text.svg", phrase("Paste as Plain Text"), |this: &mut Self, _, cx| this.paste_plain(cx)).short(phrase("Paste Text")),
-                call("word-replace", "icons/replace.svg", phrase("Replace"), |this: &mut Self, w, cx| this.find_open(true, w, cx)),
+                call("word-replace", "icons/replace.svg", phrase("Replace"), |this: &mut Self, w, cx| this.find_turn(true, w, cx)).lit(self.replacing()),
                 does("word-all-of-it", "icons/select-all.svg", phrase("Select All"), "select.all", json!({})),
             ]),
         ]
@@ -481,7 +481,7 @@ impl WordPane {
                 does("word-view-changes", "icons/eye.svg", phrase("Show Changes"), "review.markup", json!({})).lit(self.session.view.show_markup).reads(),
             ]),
             set(Hue::Data, vec![zoom("word-view-fit", "icons/focus-2.svg", phrase("Fit Page"), Fit::Page), zoom("word-view-whole", "icons/zoom-reset.svg", phrase("Actual Size"), Fit::At(1.)), zoom("word-view-wide", "icons/width-wide.svg", phrase("Fit Width"), Fit::Width), zoom("word-view-page", "icons/file.svg", phrase("Whole Page"), Fit::Whole)]),
-            set(Hue::Plain, vec![call("word-view-find", "icons/search.svg", phrase("Find (⌘F)"), |this: &mut Self, w, cx| this.find_open(false, w, cx)).short(phrase("Find")).reads()]),
+            set(Hue::Plain, vec![call("word-view-find", "icons/search.svg", phrase("Find (⌘F)"), |this: &mut Self, w, cx| this.find_turn(false, w, cx)).short(phrase("Find")).lit(self.finding()).reads()]),
         ]
     }
 

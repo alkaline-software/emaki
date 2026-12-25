@@ -73,8 +73,12 @@ impl Default for SearchSession {
 
 impl SearchSession {
     pub(crate) fn open(&mut self, replace_mode: bool, replaceable: bool) {
+        // Studio: asked again while open, it stays as it is: counted as
+        // another opening, the panel went and came in again.
+        if !self.open {
+            self.opened += 1;
+        }
         self.open = true;
-        self.opened += 1;
         self.closed_at = None;
         self.replace_mode = replace_mode && replaceable;
     }

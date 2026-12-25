@@ -1895,6 +1895,16 @@ impl Browser {
             cx.stop_propagation();
             return window.remove_window();
         }
+        // ⌘1 to ⌘3: the three views, as the Finder has them, from the
+        // search and the name of a new file too. A name being written is
+        // finished first.
+        if cmd && !shift && !k.modifiers.alt && self.naming.is_none() && self.renaming.is_none() {
+            if let Some(v) = View::ALL.into_iter().find(|v| v.digit() == k.key) {
+                self.picker_set_view(v, cx);
+                cx.stop_propagation();
+                return;
+            }
+        }
         let about = cmd && matches!(k.key.as_str(), "1" | "2" | "3" | "[" | "]" | "." | "w");
         let typing = (saving && !about && k.key != "escape") || [self.search.as_ref(), self.naming.as_ref(), self.renaming.as_ref().map(|(_, i)| i)].into_iter().flatten().any(|i| i.read(cx).focus_handle(cx).is_focused(window));
         if typing {
@@ -1919,14 +1929,6 @@ impl Browser {
             cx.stop_propagation();
             cx.notify();
             return;
-        }
-        // ⌘1 to ⌘3: the three views, as the Finder has them.
-        if cmd && !shift && !k.modifiers.alt {
-            if let Some(v) = View::ALL.into_iter().find(|v| v.digit() == k.key) {
-                self.picker_set_view(v, cx);
-                cx.stop_propagation();
-                return;
-            }
         }
         // The arrows, as each view lays its rows out.
         if self.view_key(k, cx) {
@@ -2286,7 +2288,7 @@ impl Browser {
                 .child(div().w(px(16.)).flex().flex_shrink_0().justify_center().child(icon))
                 .child(div().flex_1().min_w_0().truncate().text_size(px(13.)).text_color(if on { theme.foreground } else { theme.sidebar_foreground }).child(name))
         };
-        let accent = theme.primary;
+        let accent = theme.link;
         let line_icon = |path: &'static str| Icon::default().path(path).with_size(px(15.)).text_color(accent).into_any_element();
         let mut side = v_flex().pb(px(12.)).child(self.picker_switch(cx)).child(self.picker_places_block(&here, home.as_deref(), cx));
         let pinned = self.picker_places();
@@ -2395,7 +2397,7 @@ impl Browser {
                         cx.notify();
                     }))
             })
-            .child(div().w(px(16.)).flex().flex_shrink_0().justify_center().child(Icon::default().path(icon).with_size(px(15.)).text_color(tint.unwrap_or(theme.primary))))
+            .child(div().w(px(16.)).flex().flex_shrink_0().justify_center().child(Icon::default().path(icon).with_size(px(15.)).text_color(tint.unwrap_or(theme.link))))
             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
             .when(many, |d| d.child(Icon::default().path("icons/chevrons-up-down.svg").with_size(px(13.)).flex_shrink_0().text_color(theme.muted_foreground)))
             .into_any_element()
@@ -2444,13 +2446,11 @@ impl Browser {
                 .absolute()
                 .inset_0()
                 .when(p.computers, |d| {
-                    d.occlude().on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.computers = false;
-                            cx.notify();
-                        }),
-                    )
+                    let shut = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+                        this.computers = false;
+                        cx.notify();
+                    };
+                    d.occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut))
                 })
                 .child(menu)
                 .into_any_element(),
@@ -2464,7 +2464,7 @@ impl Browser {
     fn picker_places_block(&self, here: &str, home: Option<&str>, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let p = self;
-        let accent = theme.primary;
+        let accent = theme.link;
         let list = self.picker_places();
         let key = p.place.clone().unwrap_or_default();
         let ready = matches!(p.read, Read::Ready(_)) && !here.is_empty();
@@ -2771,13 +2771,11 @@ impl Browser {
                 // shuts it, the folder's button too, which would open it
                 // again.
                 .when(p.crumbs, |d| {
-                    d.occlude().on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.crumbs = false;
-                            cx.notify();
-                        }),
-                    )
+                    let shut = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
+                        this.crumbs = false;
+                        cx.notify();
+                    };
+                    d.occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut))
                 })
                 .child(menu)
                 .into_any_element(),

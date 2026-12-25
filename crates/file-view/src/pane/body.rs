@@ -190,6 +190,16 @@ fn grid_body(read: crate::sheet::Read) -> (FileBody, Option<Arc<str>>, Coding) {
     (FileBody::Grid(Arc::new(std::sync::Mutex::new(Some(read)))), source, coding)
 }
 
+/// A path as a picture's address. Windows' own mark between two folders is
+/// markdown's for a letter meant as it is, and `C:\d\_a.png` was looked for
+/// without it.
+fn address(path: &str, windows: bool) -> String {
+    match windows {
+        true => format!("file://{}", path.replace('\\', "/")),
+        false => format!("file://{path}"),
+    }
+}
+
 /// `text` with each picture it shows by a path relative to the file
 /// given the whole path from `dir`, the file's folder, as GitHub reads a
 /// README: the view reads a relative path from the app's own folder, and
@@ -203,8 +213,8 @@ pub(crate) fn pictures_from(text: &str, dir: &Path, root: Option<&Path>) -> Stri
     // (Quarto's rule); elsewhere it is left alone.
     let relative = |url: &str| !url.is_empty() && !url.starts_with(['#', '\\']) && !url.contains("://") && !url.starts_with("data:") && !url.starts_with("mailto:") && (root.is_some() || !url.starts_with('/'));
     let whole = |url: &str| match (url.strip_prefix('/'), root) {
-        (Some(rest), Some(root)) => format!("file://{}", root.join(rest).display()),
-        _ => format!("file://{}", dir.join(url).display()),
+        (Some(rest), Some(root)) => address(&root.join(rest).to_string_lossy(), cfg!(windows)),
+        _ => address(&dir.join(url).to_string_lossy(), cfg!(windows)),
     };
     // Only a picture's address or an `<img>`'s `src` is changed: a text
     // with neither is not read through the parser, a whole file's at every
@@ -392,8 +402,14 @@ pub(crate) fn html_hash(text: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     // Named, or `#[test]` is gpui's.
-    use super::pictures_from;
+    use super::{address, pictures_from};
     use std::path::Path;
+
+    #[test]
+    fn a_windows_path_is_an_address_with_no_backslash() {
+        assert_eq!(address(r"C:\d\_a\b.png", true), "file://C:/d/_a/b.png");
+        assert_eq!(address(r"/d/a\b.png", false), r"file:///d/a\b.png");
+    }
 
     #[test]
     fn a_picture_is_found_from_the_files_folder() {

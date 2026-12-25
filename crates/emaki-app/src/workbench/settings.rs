@@ -812,7 +812,7 @@ impl Workbench {
         let accents = h_flex()
             .w(CONTROL_W)
             .justify_between()
-            .children(crate::look::ACCENTS.iter().map(|a| {
+            .children(crate::look::offered().map(|a| {
                 let active = crate::look::accent(&app.accent).key == a.key;
                 let color: Hsla = gpui::Rgba::try_from(crate::look::accent_hex(a.key, dark)).map(Hsla::from).unwrap_or(theme.primary);
                 let key = a.key;
@@ -1533,7 +1533,7 @@ impl Workbench {
                             .lights_or(light(("font-row", ix)), ix == at, if dark { theme.foreground.opacity(0.06) } else { theme.muted }, if dark { theme.foreground.opacity(0.11) } else { theme.list_hover })
                             .when(!style_row, |d| d.child(div().size(px(18.)).flex_shrink_0().children(chevron)))
                             .child(div().flex_1().min_w_0().truncate().child(name))
-                            .when(chosen, |d| d.child(Icon::new(IconName::Check).with_size(px(12.)).text_color(theme.primary)))
+                            .when(chosen, |d| d.child(Icon::new(IconName::Check).with_size(px(12.)).text_color(theme.link)))
                             .on_click(move |_, window, cx| {
                                 swallow_click(window, cx);
                                 let _ = this.update(cx, |this, cx| {
@@ -1870,7 +1870,7 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_color(theme.primary)
+                        .text_color(theme.link)
                         .child(Icon::default().path(icon).with_size(px(10.))),
                 )
                 .child(div().absolute().left(px(x - 40.)).w(px(80.)).top(px(mid + 13.)).text_center().text_size(px(10.)).text_color(ink).child(words))
@@ -2026,7 +2026,7 @@ impl Workbench {
         // letters of each, or the window's own face would join them here.
         // They are blanks of the sentence, so its words are kept whole.
         let joins = div().child(tf("Joins {arrow} and {unequal} into one mark.", &[("arrow", &"-\u{200C}>"), ("unequal", &"!\u{200C}=")])).into_any_element();
-        let (link_color, link_hover) = (theme.muted_foreground, theme.primary);
+        let (link_color, link_hover) = (theme.muted_foreground, theme.link);
         let credit_link = |id: &'static str, name: &'static str, url: &'static str| {
             div()
                 .id(id)
@@ -3389,10 +3389,10 @@ impl Workbench {
         let keys = shortcuts::keys_of(id);
         let caps = if waiting { shortcuts::held(&self.shortcut_held) } else { shortcuts::caps(&keys) };
         let keys_shown = if caps.is_empty() {
-            div().text_size(px(12.)).text_color(theme.primary).child(t("Press a shortcut")).into_any_element()
+            div().text_size(px(12.)).text_color(theme.link).child(t("Press a shortcut")).into_any_element()
         } else {
             // A chord's strokes stand apart.
-            h_flex().gap(px(3.)).text_color(if waiting { theme.primary } else { theme.foreground }).children(caps.iter().map(|k| if k.is_empty() { div().w(px(4.)) } else { crate::workbench::key_cap_sized(k, 20., 11.) })).into_any_element()
+            h_flex().gap(px(3.)).text_color(if waiting { theme.link } else { theme.foreground }).children(caps.iter().map(|k| if k.is_empty() { div().w(px(4.)) } else { crate::workbench::key_cap_sized(k, 20., 11.) })).into_any_element()
         };
         // New keys, or the wait begun or ended, fade in.
         let keys_shown = div().flex().items_center().child(keys_shown).with_animation(
@@ -3762,7 +3762,7 @@ impl Workbench {
         } else {
             press("update-check", if checking { t("Checking…") } else { t("Check for updates") }.into(), Press::Quiet, checking).on_click(cx.listener(|this, _, _, cx| this.check_updates_now(cx))).into_any_element()
         };
-        let (link_color, link_hover) = (theme.muted_foreground, theme.primary);
+        let (link_color, link_hover) = (theme.muted_foreground, theme.link);
         // The version is on the title card above; the line says only what
         // a check found, or links the new release's notes.
         let words: Option<SharedString> = (!update_line.is_empty()).then(|| update_line.clone().into());
@@ -3806,7 +3806,7 @@ impl Workbench {
         // A copy from the Microsoft Store is updated by the Store.
         let updates = (!update::from_store()).then(|| self.updates_group(cx));
         let current = update::current_version();
-        let link_hover = theme.primary;
+        let link_hover = theme.link;
         let link = |id: &'static str, name: &'static str, url: &'static str| {
             div()
                 .id(id)
@@ -3847,7 +3847,7 @@ impl Workbench {
                         .opacity(1. - 0.18 * over("about-name")).child(hover_layer("about-name"))
                         .on_click(|_, _, cx| cx.open_url("https://emaki.lol"))
                         .line_height(px(48.))
-                        .text_color(theme.primary)
+                        .text_color(theme.link)
                         .child(div().text_size(px(42.)).when_some(crate::fonts::wordmark_family(cx), |d, f| d.font_family(f)).child("Emaki"))
                         .child(crate::fonts::kanji(42., cx)),
                 )

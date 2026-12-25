@@ -663,7 +663,7 @@ impl Workbench {
                 )
                 // A release's tag, and a mark on a commit still to push.
                 .children(m.tags.first().map(|t| div().flex_shrink_0().px(px(6.)).py(px(1.)).rounded(px(5.)).bg(theme.muted).text_size(px(10.5)).text_color(quiet).child(t.clone())))
-                .when(m.local, |d| d.child(Icon::default().path("icons/arrow-up.svg").with_size(px(12.)).text_color(theme.primary).flex_shrink_0()))
+                .when(m.local, |d| d.child(Icon::default().path("icons/arrow-up.svg").with_size(px(12.)).text_color(theme.link).flex_shrink_0()))
                 .into_any_element()
         });
         let files = c.commit_files.as_ref().filter(|(of, _)| Some(of) == c.commit.as_ref()).map(|(_, f)| f.clone());
@@ -746,7 +746,7 @@ impl Workbench {
                         .child(div().flex_shrink_0().child(m.author.clone()))
                         .child(div().flex_shrink_0().font_family(theme.mono_font_family.clone()).child(m.short.clone()))
                         .child(div().min_w_0().truncate().child(crate::format::ago(m.when as f64, now)))
-                        .when(m.local, |d| d.child(div().flex_shrink_0().text_color(theme.primary).child(t("not pushed yet")))),
+                        .when(m.local, |d| d.child(div().flex_shrink_0().text_color(theme.link).child(t("not pushed yet")))),
                 )
                 .when(!m.body.is_empty(), |d| {
                     // Its own scroller, with the bar every one has.
@@ -1013,7 +1013,7 @@ impl Workbench {
         // as an icon in the accent, five solid petals: the letter sat
         // high on its line, and a star of thin lines read as a scribble.
         let need = self.amount("commit-need", summary, cx);
-        let star = div().flex_shrink_0().size(px(16.)).mr(px(2.)).flex().items_center().justify_center().child(Icon::default().path("icons/required.svg").with_size(px(12.)).text_color(theme.primary));
+        let star = div().flex_shrink_0().size(px(16.)).mr(px(2.)).flex().items_center().justify_center().child(Icon::default().path("icons/required.svg").with_size(px(12.)).text_color(theme.link));
         // With a comment the star's place is the key that commits. The
         // two fade across each other in one slot, as wide as the key,
         // so the field's words keep their room.

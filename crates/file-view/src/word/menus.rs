@@ -191,7 +191,9 @@ impl WordPane {
             cx.notify();
         });
         let mut out = vec![self.picker.clone().into_any_element()];
-        out.extend(self.menus.render(pick, close, cx));
+        // Over what else stands over the window (a filter's card, a comment's),
+        // which is drawn after all that is not deferred.
+        out.extend(self.menus.render(pick, close, cx).map(|m| deferred(m).with_priority(2).into_any_element()));
         out
     }
 

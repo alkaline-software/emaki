@@ -69,7 +69,7 @@ impl Glide {
 
     /// Setting off now from one value to another.
     pub fn going(from: f32, to: f32, len: Duration) -> Self {
-        Self { from, to, at: Some(Instant::now()), len, curve: eased }
+        Self { from, to, at: Some(clock()), len, curve: eased }
     }
 
     /// With the gentler curve, for a color, and for a plate whose way is
@@ -82,13 +82,13 @@ impl Glide {
     /// at every draw.
     pub fn head(&mut self, to: f32) {
         if (self.to - to).abs() > 0.01 {
-            *self = Self { from: self.now(), to, at: Some(Instant::now()), ..*self };
+            *self = Self { from: self.now(), to, at: Some(clock()), ..*self };
         }
     }
 
     pub fn now(&self) -> f32 {
         let Some(at) = self.at.filter(|_| !self.done()) else { return self.to };
-        self.from + (self.to - self.from) * (self.curve)((at.elapsed().as_secs_f32() / self.len.as_secs_f32()).min(1.))
+        self.from + (self.to - self.from) * (self.curve)((since(at).as_secs_f32() / self.len.as_secs_f32()).min(1.))
     }
 
     pub fn to(&self) -> f32 {
@@ -96,7 +96,7 @@ impl Glide {
     }
 
     pub fn done(&self) -> bool {
-        self.at.is_none_or(|at| at.elapsed() >= self.len)
+        self.at.is_none_or(|at| since(at) >= self.len)
     }
 }
 
@@ -219,17 +219,17 @@ impl Light {
     /// Its icon sets off, unless it is still under way.
     fn play(&mut self) {
         if let Some(len) = icons::moving::length(self.icon).filter(|_| !self.playing()) {
-            self.plays = Some((Instant::now(), len));
+            self.plays = Some((clock(), len));
         }
     }
 
     fn playing(&self) -> bool {
-        self.plays.is_some_and(|(at, len)| at.elapsed() < len)
+        self.plays.is_some_and(|(at, len)| since(at) < len)
     }
 
     fn shown(&self) -> SharedString {
         match self.plays {
-            Some((at, _)) => icons::moving::at(self.icon, at.elapsed()),
+            Some((at, _)) => icons::moving::at(self.icon, since(at)),
             None => self.icon.into(),
         }
     }
@@ -250,8 +250,24 @@ thread_local! {
     static BEGUN: RefCell<HashSet<(u64, SharedString)>> = RefCell::default();
     /// The window being drawn.
     static HERE: Cell<u64> = const { Cell::new(0) };
+    /// When the frame being drawn began, while one is (`clock`).
+    static FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Whether the person asked for less motion.
     static STILL: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The moment a motion goes by: one for all of a frame. What a thing drew
+/// itself at and whether it is to have another frame are asked one after the
+/// other, and with a clock read at each, a motion whose end fell between the
+/// two had no last frame: an icon stayed a sixtieth of a second short of
+/// where it stands, until something else had the window drawn.
+fn clock() -> Instant {
+    FRAME.get().unwrap_or_else(Instant::now)
+}
+
+/// How long ago `at` was, by it.
+fn since(at: Instant) -> Duration {
+    clock().saturating_duration_since(at)
 }
 
 /// Said by each window's root as it begins to draw: one thing has one key
@@ -263,6 +279,8 @@ thread_local! {
 /// went only once something else had the window drawn.
 pub fn drawing(window: &mut Window, cx: &mut App) {
     STILL.set(cx.reduce_motion());
+    FRAME.set(Some(Instant::now()));
+    cx.defer(|_| FRAME.set(None));
     let here = window.window_handle().window_id().as_u64();
     HERE.set(here);
     window.defer(cx, move |window, _| {
@@ -963,7 +981,7 @@ impl Motion {
 /// whether it still runs: for a motion with a clock of its own, drawn with
 /// no id (`next_frame`).
 pub fn run(at: Instant, len: Duration) -> (f32, bool) {
-    let r = at.elapsed().as_secs_f32() / len.as_secs_f32();
+    let r = since(at).as_secs_f32() / len.as_secs_f32();
     (eased(r.min(1.)), r < 1.)
 }
 
@@ -1045,6 +1063,7 @@ pub fn blinks(src: &str) -> Vec<String> {
     // last ones are written here, where the clocks are, and nowhere
     // else.
     let never = [
+        (concat!(".on_mouse_down", "_out("), "the press goes on to the control, whose click opens it again: `press_off` under the card", false),
         (concat!(".hover", "(|"), LIGHT, false),
         (concat!(".hover", "(move|"), LIGHT, false),
         (concat!(".group_", "hover("), LIGHT, false),
@@ -1102,6 +1121,19 @@ mod tests {
         assert!(!begun(), "the first sight plays nothing");
         assert!(super::chosen("a-row", false) > 0.9);
         assert!(begun());
+    }
+
+    /// Drawn short of its end, a motion is not done for the rest of the
+    /// frame, however long that takes.
+    #[test]
+    fn a_motion_has_its_last_frame() {
+        let g = Glide { at: Instant::now().checked_sub(HOVER * 9 / 10), ..Glide::going(0., 1., HOVER) };
+        super::FRAME.set(Some(Instant::now()));
+        let drawn = g.now();
+        std::thread::sleep(HOVER / 5);
+        assert!(drawn < 1. && g.now() == drawn && !g.done());
+        super::FRAME.set(None);
+        assert!(g.done() && g.now() == 1.);
     }
 
     /// Turned round at any moment it goes on from where it is seen, and
@@ -1311,7 +1343,7 @@ pub fn card_button(id: &'static str, icon: &'static str, words: impl Into<Shared
         .items_center()
         .justify_center()
         .rounded(px(6.))
-        .text_color(mix(theme.muted_foreground, theme.primary, chosen(id, on)))
+        .text_color(mix(theme.muted_foreground, theme.link, chosen(id, on)))
         .lights_or(id, on, if live { wash } else { transparent_black() }, theme.primary.opacity(0.14))
         .when(!live, |d| d.opacity(0.4))
         .cursor_pointer()

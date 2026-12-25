@@ -70,8 +70,9 @@ impl Viewer {
     }
 
     /// How tall what stands over the sheet is, and whether it is on its way: a
-    /// file with tools the one way and none the other has them slide in.
-    pub(super) fn tools_h(&self, cx: &App) -> (f32, bool) {
+    /// file with tools the one way and none the other has them slide in. A
+    /// product hangs a notice under it.
+    pub fn tools_h(&self, cx: &App) -> (f32, bool) {
         let Some(pane) = &self.pane else { return (0., false) };
         let there = crate::widgets::chosen(&format!("tools-row-{}", pane.entity_id()), self.has_row(cx));
         ((self.tools_whole(cx) * there).round(), there > 0. && there < 1.)

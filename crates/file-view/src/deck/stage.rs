@@ -680,7 +680,7 @@ impl DeckPane {
             .cursor_pointer()
             .lights(format!("deck-said-{i}"), theme.foreground.opacity(0.08))
             .child(canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| ()).absolute().inset_0())
-            .child(Icon::default().path("icons/message.svg").with_size(px(14.)).text_color(theme.primary))
+            .child(Icon::default().path("icons/message.svg").with_size(px(14.)).text_color(theme.link))
             .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation();

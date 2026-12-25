@@ -228,7 +228,7 @@ impl WordPane {
             strip_button("word-find-tool", "icons/search.svg", t("Find (⌘F)"), if self.find.open { Lit::On } else { Lit::Off }, true, &theme)
                 .on_click(cx.listener(|this, _, window, cx| {
                     swallow_click(window, cx);
-                    if this.find.open { this.find_close(window, cx) } else { this.find_open(false, window, cx) }
+                    this.find_turn(false, window, cx)
                 }))
                 .into_any_element()
         }));

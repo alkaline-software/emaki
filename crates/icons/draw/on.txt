@@ -59,3 +59,6 @@ star
 sun
 table-options
 terminal
+view-columns
+view-icons
+view-list

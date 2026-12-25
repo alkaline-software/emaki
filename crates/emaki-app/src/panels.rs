@@ -4105,7 +4105,7 @@ impl Workbench {
                 .shadow_md()
                 .text_size(px(12.))
                 .text_color(theme.foreground)
-                .child(Icon::default().path(if self.tree_drop_copy { "icons/copy.svg" } else { "icons/arrow-right.svg" }).with_size(px(13.)).text_color(theme.primary))
+                .child(Icon::default().path(if self.tree_drop_copy { "icons/copy.svg" } else { "icons/arrow-right.svg" }).with_size(px(13.)).text_color(theme.link))
                 .child(div().max_w(px(220.)).truncate().child(text))
         };
         let drop_words = match (&drop_dir, &self.tree_drop_gone) {
@@ -5361,7 +5361,7 @@ impl Workbench {
                             // with something left to do.
                             let busy = self.branch_publishing.as_deref() == Some(name.as_str());
                             let (to, tip) = (name.clone(), if busy { tf("Pushing to {where}…", &[("where", &there)]) } else { tf("Push to {where}", &[("where", &there)]) });
-                            d.gap(px(4.)).child(div().flex_shrink_0().px(px(6.)).rounded_full().border_1().border_color(theme.primary.opacity(0.6)).text_size(px(10.5)).text_color(theme.primary).child(t("local"))).child(
+                            d.gap(px(4.)).child(div().flex_shrink_0().px(px(6.)).rounded_full().border_1().border_color(theme.primary.opacity(0.6)).text_size(px(10.5)).text_color(theme.link).child(t("local"))).child(
                                 div()
                                     .id(("branch-publish", ix))
                                     .size(px(18.))
@@ -5381,9 +5381,9 @@ impl Workbench {
                                         this.branch_publish(to.clone(), cx);
                                     }))
                                     .child(if busy {
-                                        crate::ambient::spinner(px(11.), theme.primary).into_any_element()
+                                        crate::ambient::spinner(px(11.), theme.link).into_any_element()
                                     } else {
-                                        Icon::new(IconName::ArrowUp).with_size(px(11.)).text_color(theme.primary).into_any_element()
+                                        Icon::new(IconName::ArrowUp).with_size(px(11.)).text_color(theme.link).into_any_element()
                                     }),
                             )
                         } else {
@@ -5404,7 +5404,7 @@ impl Workbench {
                     .py(px(18.))
                     .gap(px(6.))
                     .items_center()
-                    .child(div().size(px(36.)).rounded_full().bg(theme.primary.opacity(0.10)).flex().items_center().justify_center().child(Icon::default().path("icons/git-branch.svg").with_size(px(17.)).text_color(theme.primary)))
+                    .child(div().size(px(36.)).rounded_full().bg(theme.primary.opacity(0.10)).flex().items_center().justify_center().child(Icon::default().path("icons/git-branch.svg").with_size(px(17.)).text_color(theme.link)))
                     .child(div().pt(px(4.)).text_size(px(13.5)).font_weight(FontWeight::SEMIBOLD).child(t("Sorry, I can't find that branch")))
                     .child(div().text_size(px(12.5)).text_color(theme.muted_foreground).child(t("Do you want to create a new branch instead?")))
                     .child(div().pt(px(8.)).w_full().child(choice_pill("branch-make-new", "icons/git-branch-plus.svg", t("Create New Branch"), Press::Primary, false, &theme).w_full().justify_center().on_click(cx.listener(move |this, _, window, cx| {

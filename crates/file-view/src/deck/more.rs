@@ -199,7 +199,7 @@ impl DeckPane {
                 menu("deck-comments", "icons/message.svg", phrase("Comments"), self.comment_rows(None)).live(slide.is_some_and(|s| !s.comments.is_empty())),
                 does("deck-comments-gone", "icons/trash.svg", phrase("Delete All Comments"), "comment.delete", json!({"all": true})).live(writes && self.deck().is_some_and(|d| d.slides.iter().any(|s| !s.comments.is_empty()))),
             ]),
-            set(Hue::Plain, vec![call("deck-find", "icons/search.svg", phrase("Find (⌘F)"), |this: &mut Self, w, cx| this.find_open(w, cx)).short(phrase("Find"))]),
+            set(Hue::Plain, vec![call("deck-find", "icons/search.svg", phrase("Find (⌘F)"), |this: &mut Self, w, cx| this.find_turn(w, cx)).short(phrase("Find")).lit(self.finding())]),
         ]
     }
 
