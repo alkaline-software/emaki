@@ -20,4 +20,10 @@ The [docs](https://emaki.lol/docs/) cover each part of the window, the settings 
 
 ## License
 
-MIT.
+MIT licensed. What it is made with is in [the notices](crates/emaki-app/assets/licenses.txt), which the app shows too (Settings, About, Licenses).
+
+## Good to know
+
+We do our best to keep your files safe and correct. Keep a copy of anything important; you use Emaki at your own risk.
+
+Microsoft, Word, Excel and PowerPoint are trademarks of the Microsoft group of companies. Emaki is an independent app and is not affiliated with Microsoft.

@@ -3798,6 +3798,17 @@ impl Workbench {
         group(None, None, vec![line_noted(t("Updates"), note, button, &theme), line(t("Check automatically"), None, auto_check, &theme)], &theme)
     }
 
+    /// A file of Emaki's own (`licenses.rs`) in the file's pane. The pane
+    /// stands on a project's page: false with none showing, and nothing is
+    /// opened.
+    pub(crate) fn show_own_file(&mut self, path: &std::path::Path, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.page != Page::Session || self.files_root().is_none() {
+            return false;
+        }
+        self.file_preview(path, window, cx);
+        true
+    }
+
     /// Who makes Emaki: the app on a title card, a sentence naming the
     /// studio and its two owners, each name a link to where they are
     /// found, and the updates last, so the credits stay with the card.
@@ -3829,8 +3840,8 @@ impl Workbench {
             v_flex()
                 .w_full()
                 .items_center()
-                .pt(px(30.))
-                .pb(px(28.))
+                .pt(px(24.))
+                .pb(px(20.))
                 .rounded(CARD_R)
                 .border_1()
                 .border_color(theme.border)
@@ -3863,13 +3874,29 @@ impl Workbench {
                         .gap(px(8.))
                         .child(go("about-site", "icons/globe.svg", t("Website"), "https://emaki.lol".into()))
                         .child(go("about-source", "icons/github.svg", "GitHub", update::repo_page()))
-                        .child(go("about-notes", "icons/file-text.svg", t("Release Notes"), update::release_page(&current))),
+                        .child(go("about-notes", "icons/file-text.svg", t("Release Notes"), update::release_page(&current)))
+                        .child(crate::branches::small_pill("about-licenses", "icons/book-open.svg", t("Licenses"), Press::Quiet, false, &theme).h(CONTROL_H).on_click(|_, _, cx| cx.defer(crate::licenses::show))),
                 )
                 .into_any_element(),
         ];
         // More room over it than the page's gap, so the pills close the
         // credits and the card starts something else.
         rows.extend(updates.map(|u| div().w_full().pt(px(12.)).child(u).into_any_element()));
+        // The words of care, the README's too.
+        let said = |words: &'static str| div().max_w(px(540.)).text_center().child(words);
+        rows.push(
+            v_flex()
+                .w_full()
+                .items_center()
+                .pt(px(2.))
+                .gap(px(5.))
+                .text_size(px(11.5))
+                .line_height(px(16.))
+                .text_color(theme.muted_foreground)
+                .child(said(t("We do our best to keep your files safe and correct. Keep a copy of anything important; you use Emaki at your own risk.")))
+                .child(said(t("Microsoft, Word, Excel and PowerPoint are trademarks of the Microsoft group of companies. Emaki is an independent app and is not affiliated with Microsoft.")))
+                .into_any_element(),
+        );
         rows
     }
 }

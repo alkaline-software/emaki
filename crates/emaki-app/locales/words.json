@@ -215,6 +215,24 @@
     "de": "Auch auf {origin} löschen",
     "es": "Eliminarla también en {origin}"
   },
+  "Licenses": {
+    "zh-Hans": "许可声明",
+    "zh-Hant": "授權聲明",
+    "ja": "ライセンス",
+    "ko": "라이선스",
+    "fr": "Licences",
+    "de": "Lizenzen",
+    "es": "Licencias"
+  },
+  "Microsoft, Word, Excel and PowerPoint are trademarks of the Microsoft group of companies. Emaki is an independent app and is not affiliated with Microsoft.": {
+    "zh-Hans": "Microsoft、Word、Excel 和 PowerPoint 是微软集团公司的商标。Emaki 是独立软件，与微软无关。",
+    "zh-Hant": "Microsoft、Word、Excel 和 PowerPoint 是微軟集團公司的商標。Emaki 是獨立軟體，與微軟無關。",
+    "ja": "Microsoft、Word、Excel、PowerPoint は Microsoft グループの商標です。Emaki は独立したアプリで、Microsoft とは関係ありません。",
+    "ko": "Microsoft, Word, Excel, PowerPoint는 Microsoft 그룹사의 상표입니다. Emaki는 독립적으로 만든 앱이며 Microsoft와 관련이 없습니다.",
+    "fr": "Microsoft, Word, Excel et PowerPoint sont des marques du groupe Microsoft. Emaki est une application indépendante, sans lien avec Microsoft.",
+    "de": "Microsoft, Word, Excel und PowerPoint sind Marken der Microsoft-Unternehmensgruppe. Emaki ist eine unabhängige App und steht in keiner Verbindung zu Microsoft.",
+    "es": "Microsoft, Word, Excel y PowerPoint son marcas del grupo de empresas Microsoft. Emaki es una aplicación independiente y no está afiliada a Microsoft."
+  },
   "Periwinkle": {
     "zh-Hans": "长春花蓝",
     "zh-Hant": "長春花藍",
@@ -2383,6 +2401,15 @@
     "fr": "La version {latest} est disponible.",
     "de": "Version {latest} ist erschienen.",
     "es": "Ya está la versión {latest}."
+  },
+  "We do our best to keep your files safe and correct. Keep a copy of anything important; you use Emaki at your own risk.": {
+    "zh-Hans": "我们会尽力让 Emaki 运行正确、保证文件无损。重要的文件请留一份备份，使用风险由用户自行承担。",
+    "zh-Hant": "我們會盡力讓 Emaki 運作正確、確保檔案無損。重要的檔案請留一份備份，使用風險由使用者自行承擔。",
+    "ja": "ファイルを安全かつ正確に扱えるよう最善を尽くしています。大切なファイルは控えを残し、ご自身の責任でご利用ください。",
+    "ko": "파일을 안전하고 정확하게 다루도록 최선을 다하고 있습니다. 중요한 파일은 사본을 남겨 두시고, 사용에 따른 책임은 사용자에게 있습니다.",
+    "fr": "Nous faisons de notre mieux pour que vos fichiers restent intacts et exacts. Gardez une copie de ce qui compte ; vous utilisez Emaki à vos propres risques.",
+    "de": "Wir tun unser Bestes, damit deine Dateien sicher und korrekt bleiben. Bewahre von Wichtigem eine Kopie auf; die Nutzung von Emaki erfolgt auf eigene Gefahr.",
+    "es": "Hacemos todo lo posible para que tus archivos estén seguros y correctos. Guarda una copia de lo importante; el uso de Emaki corre por tu cuenta y riesgo."
   },
   "the move could not be taken back: {error}": {
     "zh-Hans": "无法撤销迁移：{error}",

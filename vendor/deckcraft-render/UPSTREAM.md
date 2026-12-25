@@ -12,6 +12,7 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 4. **Patterns** (`bits` in `paint.rs`): PowerPoint's own 8 by 8 marks, a point each, open to whoever reads a pattern by them.
 5. **Effects** (`lib.rs`): a blur is a third of what the file says; soft edges are drawn in from the shape's outline and leave nothing at it; a shadow is slanted about the point it is aligned by; an inner shadow is on the side the shadow falls to; a reflection has the shape's words and the strength the file says; the shadow of a shape with no fill is its line's and its words'.
 6. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
+7. `src/placed.rs` (`PlacedLink::words`): whether a link is on words or on a whole shape. Marked `(Studio.)`.
 
 ## Taking a newer one
 

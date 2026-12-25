@@ -271,6 +271,11 @@ mod tests {
             "<</Title(One)/Parent 8 0 R/Dest[3 0 R/Fit]/First 10 0 R/Last 10 0 R/Count -1>>".into(),
             "<</Title<FEFF4E16754C>/Parent 9 0 R/A<</S/GoTo/D(there)>>>>".into(),
         ];
+        file_of(&parts)
+    }
+
+    /// A file of these objects, the first its catalog.
+    fn file_of(parts: &[String]) -> Doc {
         let mut out = b"%PDF-1.7\n".to_vec();
         let mut at = Vec::new();
         for (ix, part) in parts.iter().enumerate() {
@@ -346,6 +351,30 @@ mod tests {
         let doc = made();
         let look = Look { doc: doc.id, page: 0, turn: 0, night: false, scale: 256 };
         assert!(draw(&doc, &RenderCache::new(), look, None, &Arc::new(AtomicBool::new(true))).is_none());
+    }
+
+    /// What stands on a page leaves the page's own words to be read, however
+    /// large its letters are and with a box of no size.
+    #[test]
+    fn a_page_drawn_on_has_its_words() {
+        let ink = "BT /F 12 Tf 20 150 Td (own words) Tj ET";
+        let on = "BT /F 12 Tf 0 0 Td (typed) Tj ET";
+        let form = |bbox: &str| format!("<</Type/XObject/Subtype/Form/BBox[{bbox}]/Resources<</Font<</F 5 0 R>>>>/Length {}>>stream\n{on}\nendstream", on.len());
+        let mark = |rect: &str, n: u32| format!("<</Type/Annot/Subtype/FreeText/Rect[{rect}]/AP<</N {n} 0 R>>>>");
+        let doc = file_of(&[
+            "<</Type/Catalog/Pages 2 0 R>>".to_string(),
+            "<</Type/Pages/Kids[3 0 R]/Count 1/MediaBox[0 0 200 200]>>".into(),
+            format!("<</Type/Page/Parent 2 0 R/Contents 4 0 R/Resources<</Font<</F 5 0 R>>>>/Annots[{}{}{}]>>", mark("20 60 80 80", 6), mark("0 0 200 200", 7), mark("10 10 10 10", 8)),
+            format!("<</Length {}>>stream\n{ink}\nendstream", ink.len()),
+            "<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>".into(),
+            form("0 0 60 20"),
+            form("0 0 6 6"),
+            form("0 0 0 0"),
+        ]);
+        let words = words::read(&doc, 0, &InterpreterCache::new());
+        assert_eq!(words.text(0..words.len()), "own words\ntyped");
+        // A press on the page's own words is on them.
+        assert_eq!(words.caret(21., 46.), Some(0));
     }
 
     #[test]

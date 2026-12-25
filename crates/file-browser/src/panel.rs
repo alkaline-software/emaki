@@ -3146,7 +3146,7 @@ impl Browser {
                     .items_center()
                     .pl(px(STEP * r.depth as f32))
                     .child(twist)
-                    .child(row_icon(self.host.icon(&step_name(&r.entry.name), r.entry.dir, open, dark), on && !dark, ink))
+                    .child(self.row_art(r, open, on && !dark, ink, cx))
                     .child(div().w(px(ICON_GAP)).flex_shrink_0())
                     .child(name),
             )

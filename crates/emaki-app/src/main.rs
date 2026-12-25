@@ -19,6 +19,7 @@ mod harness_page;
 mod hub;
 mod i18n;
 mod lane;
+mod licenses;
 mod look;
 mod panels;
 mod pull_all;

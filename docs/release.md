@@ -45,6 +45,8 @@ cargo check --locked -p emaki-app
 
 Add `## vX.Y.Z` to `CHANGELOG.md`, newest first, written for the person installing the app: what changed for them, not which files moved. It is a numbered list, a topic in bold and then one sentence, small fixes gathered under **Fixes**, ten items at most. `scripts/release-notes.sh X.Y.Z` prints exactly what the release page will show.
 
+When a dependency, a face or a set of icons came or went since the last release, `Rscript scripts/licenses.R` writes the notices again (`crates/emaki-app/assets/licenses.txt`); step 3 stops where they are behind.
+
 ### 3. Check it before the tag
 
 Commit the bump and the changelog, then:

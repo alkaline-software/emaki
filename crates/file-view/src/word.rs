@@ -129,6 +129,9 @@ pub struct WordPane {
     room: Cell<f32>,
     width_at: (f32, Instant),
     dragging: bool,
+    /// The link a press began on, where, and what was selected before: let
+    /// go of in the same place it is followed, and the selection put back.
+    link_down: Option<(String, Point<Pixels>, wordcraft_engine::Selection)>,
     /// What a press where the pointer is does.
     cursor: Cursor,
     ruler_cursor: Cursor,
@@ -288,6 +291,7 @@ impl WordPane {
             room: Cell::new(0.),
             width_at: (0., Instant::now()),
             dragging: false,
+            link_down: None,
             cursor: Cursor::Text,
             ruler_cursor: Cursor::Arrow,
             composing: None,
@@ -612,6 +616,11 @@ impl WordPane {
         self.settle_composing();
         let Some((page, x, y)) = self.page_at(e.position) else { return };
         self.session.close_typing();
+        self.link_down = None;
+        if e.click_count <= 1 && !e.modifiers.modified() && self.session.painter.is_none() {
+            let held = self.session.sel.clone();
+            self.link_down = self.link_to_press(page, x, y).map(|link| (link, e.position, held));
+        }
         if e.modifiers.secondary() {
             if let Some(link) = self.link_under(page, x, y) {
                 return self.follow_link(&link, cx);
@@ -682,7 +691,13 @@ impl WordPane {
 
     /// The button let go of: what was taken is put down, and a brush that
     /// was taken paints what was gone over.
-    fn lift(&mut self, cx: &mut Context<Self>) {
+    fn lift(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Some((link, _, held)) = self.link_down.take().filter(|(_, from, _)| crate::links::stayed(*from, at)) {
+            (self.dragging, self.grab) = (false, None);
+            self.session.sel = held;
+            self.follow_link(&link, cx);
+            return cx.notify();
+        }
         self.ruler_drop(cx);
         self.drop_thing(cx);
         if std::mem::take(&mut self.dragging) && self.session.painter.is_some() {
@@ -1112,8 +1127,8 @@ impl Render for WordPane {
                 this.run("para.align", json!({"value": "right"}), cx);
             }))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.drag(e, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| this.lift(cx)))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| this.lift(cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.lift(e.position, cx)))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.lift(e.position, cx)))
             .children(ruler)
             .child(
                 div().relative().flex_1().min_h_0().child(

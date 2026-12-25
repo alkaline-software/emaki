@@ -377,18 +377,6 @@ pub fn mix(from: Hsla, to: Hsla, t: f32) -> Hsla {
     Rgba { r: along(a.r, b.r), g: along(a.g, b.g), b: along(a.b, b.b), a: alpha }.into()
 }
 
-/// Words heavier while they are on, `there` from 0 to 1, in one ink then
-/// and another at rest: the two weights one over the other, one of them
-/// always whole, since two halves over each other are paler than either
-/// and the words would dim on their way. The heavier gives the room, so the
-/// change moves nothing beside them.
-pub fn weighted(words: impl Into<SharedString>, there: f32, on: Hsla, off: Hsla) -> Div {
-    let words: SharedString = words.into();
-    let ink = mix(off, on, there);
-    let name = |weight, by: f32| div().truncate().font_weight(weight).text_color(ink).opacity((by * 2.).min(1.)).child(words.clone());
-    div().relative().min_w_0().child(name(FontWeight::MEDIUM, there)).when(there < 1., |d| d.child(name(FontWeight::NORMAL, 1. - there).absolute().inset_0()))
-}
-
 /// What a button is, which is how its pill is drawn.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Press {

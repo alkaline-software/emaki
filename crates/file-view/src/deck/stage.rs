@@ -278,6 +278,13 @@ impl DeckPane {
         }
         let tool = self.session.tool.kind != ToolKind::Select;
         let (p, tol) = (self.on_slide(e.position), NEAR / self.slide_at.get().1 as f64);
+        if !tool && e.click_count == 1 && self.link_down.is_none() {
+            if let Some(action) = self.link_to_press(p, &e.modifiers) {
+                self.link_down = Some((action, e.clone()));
+                return;
+            }
+        }
+        self.link_down = None;
         match e.click_count {
             1 => {
                 if !tool {
@@ -317,6 +324,50 @@ impl DeckPane {
                 self.run("text.selectParagraph", json!({}), cx);
             }
             _ => {}
+        }
+    }
+
+    /// The link a press at a point follows: the one its words have, unless
+    /// the caret is in that link already; with ⌘, a shape's own too, which a
+    /// plain press chooses.
+    fn link_to_press(&self, p: At2, m: &Modifiers) -> Option<deckcraft_model::text::Action> {
+        if (m.modified() && !m.secondary()) || self.session.painter.is_some() {
+            return None;
+        }
+        let deck = self.deck()?.clone();
+        let slide = self.state()?.selection.slide;
+        let mut kept = self.link_places.borrow_mut();
+        if kept.as_ref().is_none_or(|(d, n, _)| !Arc::ptr_eq(d, &deck) || *n != slide) {
+            let links = Rc::new(deckcraft_render::place_slide(&deck, slide).links);
+            *kept = Some((deck, slide, links));
+        }
+        let links = kept.as_ref()?.2.clone();
+        let link = links.iter().rev().find(|l| (l.words || m.secondary()) && l.rect.contains(p))?.link.clone();
+        let writing = self.state().zip(self.writing()).and_then(|(st, w)| place::link_at(place::body(st, w)?, w.ordered().0));
+        (m.secondary() || writing.is_none_or(|(_, _, l)| l != link)).then_some(link.action)
+    }
+
+    /// Where a link goes from the slide being made: another slide, or an
+    /// address of the web or of mail.
+    pub(super) fn follow_link(&mut self, action: &deckcraft_model::text::Action, cx: &mut Context<Self>) {
+        use deckcraft_model::text::Action;
+        let Some((n, now)) = self.deck().map(|d| d.slides.len()).zip(self.state().map(|s| s.selection.slide)) else { return };
+        let to = match action {
+            Action::Url { url } => {
+                if wordcraft_doc::link::is_web_or_mail_link(url.trim()) {
+                    cx.open_url(url.trim());
+                }
+                return;
+            }
+            Action::Slide { slide } => self.deck().and_then(|d| d.slides.iter().position(|s| s.id == *slide)),
+            Action::NextSlide => Some(now + 1),
+            Action::PreviousSlide => now.checked_sub(1),
+            Action::FirstSlide => Some(0),
+            Action::LastSlide => n.checked_sub(1),
+            _ => None,
+        };
+        if let Some(to) = to.filter(|to| *to < n) {
+            self.go(to, cx);
         }
     }
 
@@ -413,6 +464,9 @@ impl DeckPane {
 
     fn lift(&mut self, at: Point<Pixels>, m: &Modifiers, cx: &mut Context<Self>) {
         self.cells_from = None;
+        if let Some((action, _)) = self.link_down.take() {
+            return self.follow_link(&action, cx);
+        }
         if std::mem::take(&mut self.words_drag) || !self.session.tool.dragging() {
             return;
         }
@@ -424,13 +478,20 @@ impl DeckPane {
         self.after(cx);
     }
 
-    fn hover(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn hover(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Carried off a link, a press is what it is anywhere else.
+        if let Some((_, down)) = self.link_down.as_ref().filter(|(_, down)| !crate::links::stayed(down.position, e.position)) {
+            let down = down.clone();
+            self.press(&down, window, cx);
+            return;
+        }
         if self.session.tool.dragging() || self.words_drag || e.pressed_button.is_some() {
             return;
         }
         let was = self.cursor();
         self.alt = e.modifiers.alt;
         let _ = self.session.pointer(self.event(PointerKind::Move, e.position, &e.modifiers));
+        self.link_over = self.session.tool.kind == ToolKind::Select && self.link_to_press(self.on_slide(e.position), &e.modifiers).is_some();
         if self.cursor() != was {
             cx.notify();
         }
@@ -440,6 +501,9 @@ impl DeckPane {
     /// under it.
     fn cursor(&self) -> Cursor {
         let writing = self.writing();
+        if self.link_over && !matches!(self.session.tool.hover, Some(Hit::Resize { .. } | Hit::Rotate { .. } | Hit::Adjust { .. } | Hit::LineEnd { .. })) {
+            return Cursor::Press;
+        }
         match (&self.session.tool.kind, &self.session.tool.hover) {
             (ToolKind::Select, Some(hit)) => match hit {
                 Hit::Resize { id, handle } => {
@@ -799,7 +863,7 @@ impl DeckPane {
             // is let go before there is a frame with it.
             .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.lift(e.position, &e.modifiers, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.lift(e.position, &e.modifiers, cx)))
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.hover(e, cx)))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| this.hover(e, window, cx)))
             .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| this.wheel(e, cx)))
             .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.zoom_by(crate::magnet::by_pinch(e.delta), e.position, cx)))
             .child(canvas(move |b, _, _| stage_at.set(b), |_, _, _, _| ()).absolute().inset_0())

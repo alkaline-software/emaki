@@ -312,6 +312,13 @@ impl WordPane {
         })
     }
 
+    /// The link a plain press at a point follows: the one under it, unless
+    /// the caret is in that link already, where a press places the caret.
+    pub(super) fn link_to_press(&mut self, page: usize, x: f32, y: f32) -> Option<String> {
+        let link = self.link_under(page, x, y)?;
+        (self.link_here().as_ref() != Some(&link)).then_some(link)
+    }
+
     /// A place in the document, or a page or an address of the web: a
     /// document opens nothing else on the machine.
     pub(super) fn follow_link(&mut self, link: &str, cx: &mut Context<Self>) {
@@ -554,7 +561,7 @@ impl WordPane {
                 return corner(right, foot);
             }
         }
-        if keys.secondary() && self.link_under(page, x, y).is_some() {
+        if if keys.secondary() { self.link_under(page, x, y) } else { self.link_to_press(page, x, y) }.is_some() {
             return Cursor::Press;
         }
         let host = self.host();

@@ -74,6 +74,7 @@ crates/emaki-app/         the window
   src/ui_state.rs            ~/.alkaline/emaki/state/ui.json, what the window remembers
   src/shortcuts.rs           the commands whose keys Settings, Shortcuts, changes, the window's and the file editor's: their keys, the bindings made from them, the labels that name them
   src/i18n.rs                the window's words in the person's language; locales/words.json holds them
+  src/licenses.rs            the notices of what the app is made with (assets/licenses.txt), shown in the file's pane from About
   assets/icon/               the icon in every size, drawn by scripts/icon/icon.html
 scripts/make-app.sh        Emaki.app bundle for a quick local run, ad-hoc signed
 scripts/make-icon.sh       remakes assets/icon from scripts/icon/icon.html
@@ -88,11 +89,12 @@ scripts/release-check.sh   before a tag: version, lock, changelog, the notary cr
 scripts/release-publish.sh after CI: the notarized Mac images onto the draft release, then publish
 scripts/release-clean.sh   after a release: deletes target/ and dist/, then quits the dev build and opens the installed app
 scripts/statusline.sh      Claude Code's status line, ours: prints the line, leaves the rate limits
+scripts/licenses.R         the notices of all that is linked in, gathered into assets/licenses.txt, with the usual texts in scripts/licenses/
 scripts/relaunch.sh        quit the running Emaki and start the new build, once the agent's turn is over; --installed starts /Applications/Emaki.app
 scripts/remote-build.R     from a session on a remote computer: built here, the program and the changes sent to the person's computer and relaunched there; --commit after a commit
 scripts/dev-app.sh         start the build in target/debug as an app: on a Mac a bundle opened through the system, never a bare executable
 scripts/home-scroll.py     the landscape on the handscroll over the greeting, as line drawings a depth each
-docs/                      how each part works and its traps; the index below says which to read; docs/release.md, how to cut a release
+docs/                      how each part works and its traps; the index below says which to read; docs/release.md, how to cut a release; docs/attribution.md, the code and ideas taken from others
 CHANGELOG.md               one section per release; the release job reads it
 .github/workflows/rust.yml     tests and a build on macOS, Windows, Linux, every push
 .github/workflows/release.yml  installers on a v* tag: cargo-packager, Velopack on Windows, the Store's package, the snap

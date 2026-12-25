@@ -19,6 +19,12 @@ pub enum Target {
     Here(String),
 }
 
+/// Whether a press was let go of where it began. A press on a link follows
+/// it then, and one that went on is a selection.
+pub(crate) fn stayed(from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) -> bool {
+    (from - to).magnitude() < 4.
+}
+
 /// What a link's address is. A scheme is two or more letters before a
 /// colon, so a Windows drive (`C:\`) is a path; `file:` is a path too,
 /// with its host and its percent signs undone.

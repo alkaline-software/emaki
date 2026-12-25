@@ -1138,8 +1138,9 @@ fn human_size(n: u64) -> String {
 #[derive(Clone)]
 pub(crate) struct TreeDrag(Vec<PathBuf>);
 
-/// What follows the pointer while rows are dragged: a name, or how many.
-struct TreeDragged(String);
+/// What follows the pointer while rows are dragged: a name, or how many;
+/// and of one, whether it is a folder, for its icon.
+struct TreeDragged(String, Option<bool>);
 
 impl Render for TreeDragged {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1156,7 +1157,11 @@ impl Render for TreeDragged {
             .shadow_md()
             .text_size(px(12.))
             .text_color(theme.foreground)
-            .child(Icon::default().path("icons/file.svg").with_size(px(13.)).text_color(theme.muted_foreground))
+            .child(match self.1 {
+                Some(true) => crate::assets::folder_icon(&self.0, false, theme.mode.is_dark(), px(16.)).into_any_element(),
+                Some(false) => crate::assets::file_icon(&self.0, theme.mode.is_dark(), px(16.)).into_any_element(),
+                None => Icon::default().path("icons/files.svg").with_size(px(13.)).text_color(theme.muted_foreground).into_any_element(),
+            })
             .child(div().max_w(px(200.)).truncate().child(self.0.clone()))
     }
 }
@@ -4005,7 +4010,11 @@ impl Workbench {
                                         count(n, "{n} item", "{n} items")
                                     }
                                 };
-                                cx.new(|_| TreeDragged(label))
+                                let one = match drag.0.as_slice() {
+                                    [one] => Some(one.is_dir()),
+                                    _ => None,
+                                };
+                                cx.new(|_| TreeDragged(label, one))
                             })
                             .on_drag_move::<ExternalPaths>(cx.listener({
                                 let over = over.clone();

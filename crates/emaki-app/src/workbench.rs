@@ -21262,6 +21262,7 @@ impl Workbench {
                 .child(key_glyph(label, 10.))
         };
         let key = |cap: &'static str, does: &'static str| h_flex().flex_shrink_0().gap(px(5.)).items_center().child(keycap(cap)).child(does);
+        let dark = theme.mode.is_dark();
         let wash = theme.primary.opacity(if theme.is_dark() { 0.16 } else { 0.10 });
         let list = v_flex().p(px(6.)).gap(px(1.)).children(rows.into_iter().enumerate().skip(start).take(SLASH_ROWS).map(|(i, (name, description, hint))| {
             // A file reads as its own name, with the folder it is in
@@ -21303,7 +21304,7 @@ impl Workbench {
                         .gap(px(8.))
                         .items_baseline()
                         .font_family(mono.clone())
-                        .when(file, |d| d.items_center().child(Icon::new(if folder { IconName::Folder } else { IconName::File }).with_size(px(13.)).flex_shrink_0().text_color(theme.muted_foreground)))
+                        .when(file, |d| d.items_center().child(if folder { crate::assets::folder_icon(command.trim_end_matches('/'), false, dark, px(16.)) } else { crate::assets::file_icon(&command, dark, px(16.)) }.flex_shrink_0()))
                         .child(div().flex_shrink_0().max_w_full().truncate().text_size(px(12.5)).text_color(if chosen { theme.link } else { theme.foreground }).child(command))
                         .when(!hint.is_empty(), |d| d.child(div().flex_1().min_w_0().truncate().text_size(px(11.)).text_color(theme.muted_foreground.opacity(0.8)).child(hint))),
                 )

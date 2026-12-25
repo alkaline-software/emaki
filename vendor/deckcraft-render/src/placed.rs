@@ -22,6 +22,8 @@ pub struct PlacedLink {
     /// Slide-space bounding box.
     pub rect: Rect,
     pub link: Hyperlink,
+    /// On words, and not on a whole shape. (Studio.)
+    pub words: bool,
 }
 
 #[derive(Default)]
@@ -65,7 +67,7 @@ fn place(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, parent: 
     }
     let m = parent * x.affine();
     if let Some(link) = &s.click {
-        out.links.push(PlacedLink { rect: m.transform_rect_bbox(Rect::new(0.0, 0.0, x.w, x.h)), link: link.clone() });
+        out.links.push(PlacedLink { rect: m.transform_rect_bbox(Rect::new(0.0, 0.0, x.w, x.h)), link: link.clone(), words: false });
     }
     match &s.kind {
         ShapeKind::Group { children, child } => {
@@ -105,7 +107,7 @@ fn place_text(out: &mut Placed, rctx: &Ctx, fields: &SlideFields, s: &Shape, bod
         let first = run.glyphs.first().map(|g| g.1).unwrap_or(0.0);
         let (x0, x1) = line.span(run.chars.0, run.chars.1).unwrap_or((first, first));
         let r = Rect::new(x0, line.top, x1, line.bottom);
-        out.links.push(PlacedLink { rect: m.transform_rect_bbox(r), link });
+        out.links.push(PlacedLink { rect: m.transform_rect_bbox(r), link, words: true });
     }
     out.texts.push(PlacedText { layout, transform: m, body: body.clone() });
 }

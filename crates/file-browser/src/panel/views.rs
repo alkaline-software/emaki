@@ -654,6 +654,24 @@ impl Browser {
         img(icon).size(px(framed)).into_any_element()
     }
 
+    /// What a row of the list or of a column begins with: a picture of this
+    /// computer drawn small, as it is among the icons, and anything else by
+    /// its kind's icon, which stands there too until the picture is read.
+    pub(super) fn row_art(&self, r: &Row, open: bool, on_accent: bool, ink: Hsla, cx: &App) -> AnyElement {
+        let name = step_name(&r.entry.name);
+        let icon = self.host.icon(&name, r.entry.dir, open, cx.theme().mode.is_dark());
+        let Some(kept) = self.pictures.as_ref().filter(|k| !r.entry.dir && self.picker_local() && k.draws(&name)) else { return row_icon(icon, on_accent, ink) };
+        let source = kept.source(ImageSource::from(PathBuf::from(&r.path)), TILE_PX);
+        let (waiting, failed) = (icon.clone(), icon);
+        img(source)
+            .size(px(ICON_W))
+            .flex_shrink_0()
+            .object_fit(ObjectFit::Contain)
+            .with_loading(move || row_icon(waiting.clone(), on_accent, ink))
+            .with_fallback(move || row_icon(failed.clone(), on_accent, ink))
+            .into_any_element()
+    }
+
     /// The name of a row being renamed, in a field where it stands.
     fn renaming_field(&self, r: &Row, w: f32, center: bool, cx: &App) -> Option<AnyElement> {
         let theme = cx.theme();
@@ -993,7 +1011,7 @@ impl Browser {
             }))
             .when(takes && live, |d| d.child(hover_layer(group)))
             .when(!takes, |d| d.opacity(0.4))
-            .child(row_icon(self.host.icon(&step_name(&r.entry.name), r.entry.dir, open, dark), on && !dark, ink))
+            .child(self.row_art(r, open, on && !dark, ink, cx))
             .child(name)
             .when(r.entry.dir, |d| d.child(Icon::new(IconName::ChevronRight).with_size(px(10.)).flex_shrink_0().text_color(quiet)));
         if !live {

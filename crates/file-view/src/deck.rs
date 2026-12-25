@@ -293,6 +293,12 @@ pub struct DeckPane {
     /// A selection being dragged out over words the engine's own tools do
     /// not reach: a cell's, a group's.
     words_drag: bool,
+    /// The link a press began on, and the press: let go of in the same place
+    /// the link is followed, and carried off it is the press it would be.
+    link_down: Option<(deckcraft_model::text::Action, MouseDownEvent)>,
+    /// The links of the slide showing, for the deck they were read from.
+    link_places: RefCell<Option<(Arc<Presentation>, usize, Rc<Vec<deckcraft_render::PlacedLink>>)>>,
+    link_over: bool,
     /// How far the wheel has been turned toward another slide.
     turned: (f32, Option<Instant>),
     pull: Option<slides::Pull>,
@@ -437,6 +443,9 @@ impl DeckPane {
             typing: None,
             pending: Vec::new(),
             words_drag: false,
+            link_down: None,
+            link_places: Default::default(),
+            link_over: false,
             turned: (0., None),
             pull: None,
             from_slide: None,

@@ -493,6 +493,12 @@ impl SheetPane {
         Some(self.data.book()?.sheet().hyperlinks.get(&gridcraft_core::CellRef::new(r, c))?.target.clone())
     }
 
+    /// Whether a point is on the words of a cell with a link. The rest of the
+    /// cell is pressed to choose it.
+    pub(super) fn on_link_words(&self, at: (u32, u32), p: Point<Pixels>) -> bool {
+        self.link_at(at).is_some() && self.link_words.borrow().get(&at).is_some_and(|b| b.contains(&p))
+    }
+
     /// Where a cell's link goes: a place in the workbook, or an address the
     /// system opens.
     pub(super) fn follow_link(&mut self, at: (u32, u32), cx: &mut Context<Self>) {

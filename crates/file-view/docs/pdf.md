@@ -49,6 +49,7 @@ A PDF has a pane of its own (`Reader` in `src/reader.rs`), as a Word document ha
 - A field says it changed at a Return too, so the find compares the words before it begins anew (`find_typed`).
 - `use super::*` in a test module of a file that has gpui's names brings in gpui's `test` macro, which does not end. Name what the test needs.
 - Highlights and notes the file has are drawn; none can be made.
+- **What stands on a page is read apart from the page** (`words::read`): the page's own words first, then those written on it. In one reading, a mark the engine stopped on took every word of the page with it, and a mark with a letter as large as the page took every press.
 
 ## Measuring
 

@@ -302,7 +302,7 @@ impl SheetPane {
             (None, Hit::Col(c)) => if self.held_whole(true, c) && self.can_move(true) { Cursor::Grab } else { Cursor::Column },
             (None, Hit::Row(r)) => if self.held_whole(false, r) && self.can_move(false) { Cursor::Grab } else { Cursor::Row },
             (None, Hit::Filter(..) | Hit::Tick(..) | Hit::List) => Cursor::Press,
-            (None, Hit::Cell(r, c)) if keys.secondary() && self.link_at((r, c)).is_some() => Cursor::Press,
+            (None, Hit::Cell(r, c)) if (self.link_over && !brush && !keys.modified()) || (keys.secondary() && self.link_at((r, c)).is_some()) => Cursor::Press,
             (None, Hit::Cell(..) | Hit::Corner) => cell,
             (None, Hit::None) => Cursor::Arrow,
         }
@@ -712,6 +712,9 @@ impl SheetPane {
             underline: (look.under || look.link).then_some(UnderlineStyle { thickness: px(1.), color: Some(ink), wavy: false }),
             strikethrough: look.strike.then_some(StrikethroughStyle { thickness: px(1.), color: Some(ink) }),
         };
+        // The words' own box, for a press on a link: the cell until it is known.
+        let link_at = |b: Bounds<Pixels>| if look.link { self.link_words.borrow_mut().insert((r, c), b.intersect(&place)); };
+        link_at(place);
         if look.turn != 0 {
             return self.paint_turned(place, look, whole, family.as_ref().unwrap_or(&theme.font_family), &face, ink, window, cx);
         }
@@ -849,6 +852,7 @@ impl SheetPane {
             return;
         }
         let at = point(x, top(tall) + lift);
+        link_at(Bounds::new(at, size(line.width(), tall)));
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
             let _ = line.paint(at, tall, TextAlign::Left, None, window, cx);
             self.paint_wrong((r, c), &wrong, 0..has, &line, at, tall, place.bottom(), window, cx);

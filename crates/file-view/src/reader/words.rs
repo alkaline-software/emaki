@@ -7,7 +7,8 @@ use std::ops::Range;
 use hayro::hayro_interpret::font::{Glyph as Drawn, GlyphRun};
 use hayro::hayro_interpret::hayro_cmap::BfString;
 use hayro::hayro_interpret::util::TransformExt as _;
-use hayro::hayro_interpret::{interpret_page, BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache, SoftMask};
+use hayro::hayro_interpret::{interpret_page, BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps, InterpreterCache, InterpreterSettings, SoftMask};
+use hayro::hayro_syntax::object::{Array, Dict};
 use hayro::kurbo::{Affine, BezPath, Point, Rect};
 
 use super::file::Doc;
@@ -116,18 +117,30 @@ impl<'a> Device<'a> for Collect {
     fn pop_transparency_group(&mut self) {}
 }
 
-/// The words of a page, by the same reading of it that draws it. A page the
-/// interpreter stops on has none.
+/// The words of a page, by the same reading of it that draws it: the page's
+/// own, then what is written on it since (a note typed on it). A page the
+/// interpreter stops on has the words up to there, and what stands on a page
+/// takes none of the page's own with it, however it is made.
 pub(crate) fn read<'a>(doc: &'a Doc, page: usize, cache: &InterpreterCache<'a>) -> Words {
     let Some(p) = doc.pdf.pages().get(page) else { return Words::default() };
     let (w, h) = p.render_dimensions();
-    let raw = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let letters = |render_annotations: bool| {
         let mut words = Collect::default();
-        let mut context = Context::new(p.initial_transform(true).to_kurbo(), Rect::new(0., 0., w as f64, h as f64), cache, p.xref(), super::faces::settings());
-        interpret_page(p, &mut context, &mut words);
-        words.out
-    }))
-    .unwrap_or_default();
+        let whole = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let settings = InterpreterSettings { render_annotations, ..super::faces::settings() };
+            let mut context = Context::new(p.initial_transform(true).to_kurbo(), Rect::new(0., 0., w as f64, h as f64), cache, p.xref(), settings);
+            interpret_page(p, &mut context, &mut words);
+        }));
+        (words.out, whole.is_ok())
+    };
+    let (mut raw, whole) = letters(false);
+    let drawn_on = || p.raw().get::<Array<'_>>("Annots").is_some_and(|all| all.iter::<Dict<'_>>().any(|a| a.contains_key("AP")));
+    if whole && std::panic::catch_unwind(std::panic::AssertUnwindSafe(drawn_on)).unwrap_or(false) {
+        // A letter as large as the page is a mark, and a press anywhere
+        // would be on it.
+        let (own, most) = (raw.len(), w.max(h) / 4.);
+        raw.extend(letters(true).0.into_iter().skip(own).filter(|l| l.em < most));
+    }
     Words::from(raw)
 }
 

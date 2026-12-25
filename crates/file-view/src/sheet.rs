@@ -286,6 +286,12 @@ pub struct SheetPane {
     geo: RefCell<Option<(GeoKey, Rc<Geo>)>>,
     size: Option<(bool, u32, f32)>,
     grab: Option<Grab>,
+    /// Where the words of each cell with a link were last drawn, and the
+    /// one a press began on: let go of in the same place it is followed.
+    link_words: RefCell<HashMap<(u32, u32), Bounds<Pixels>>>,
+    link_down: Option<((u32, u32), Point<Pixels>)>,
+    /// Whether the pointer is on such words.
+    link_over: bool,
     pointer: Option<Point<Pixels>>,
     hit: Hit,
     /// What was last copied here, and the block it was, outlined until
@@ -489,6 +495,9 @@ impl SheetPane {
             geo: Default::default(),
             size: None,
             grab: None,
+            link_words: Default::default(),
+            link_down: None,
+            link_over: false,
             pointer: None,
             hit: Hit::None,
             copied: None,
@@ -1354,6 +1363,7 @@ impl SheetPane {
         // The field keeps the keyboard.
         window.prevent_default();
         self.close_pop(cx);
+        self.link_down = None;
         let hit = self.hit_at(e.position);
         let add = e.modifiers.secondary();
         if self.edit.is_some() {
@@ -1414,6 +1424,7 @@ impl SheetPane {
                     self.sel.head = (r, c);
                     self.sel.ranges.push(Rg::of((r, c), (r, c)));
                 } else {
+                    self.link_down = self.on_link_words((r, c), e.position).then_some(((r, c), e.position));
                     self.sel = Sel::at(r, c);
                     self.extend(r, c, cx);
                     self.side_again();
@@ -1473,6 +1484,10 @@ impl SheetPane {
         let hit = self.hit_at(e.position);
         if hit != self.hit {
             self.hit = hit;
+            cx.notify();
+        }
+        let over = matches!(hit, Hit::Cell(r, c) if self.on_link_words((r, c), e.position));
+        if std::mem::replace(&mut self.link_over, over) != over {
             cx.notify();
         }
         let Some(grab) = self.grab else { return };
@@ -1798,7 +1813,12 @@ impl Render for SheetPane {
             .on_mouse_move(cx.listener(Self::drag))
             // ⌘ on a cell with a link makes a press open it.
             .on_modifiers_changed(cx.listener(|this, _, _, cx| if matches!(this.hit, Hit::Cell(r, c) if this.link_at((r, c)).is_some()) { cx.notify() }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.drop_grab(window, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, window, cx| {
+                this.drop_grab(window, cx);
+                if let Some((at, _)) = this.link_down.take().filter(|(_, from)| crate::links::stayed(*from, e.position)) {
+                    this.follow_link(at, cx);
+                }
+            }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, window, cx| this.drop_grab(window, cx)))
             .on_scroll_wheel(cx.listener(Self::wheeled))
             .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.zoom_by(crate::magnet::by_pinch(e.delta), e.position, cx)))
