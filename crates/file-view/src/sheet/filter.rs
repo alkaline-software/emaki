@@ -418,10 +418,10 @@ impl SheetPane {
                                 cx.notify();
                             })),
                     )
-                    .when(typed, |d| d.child(div().flex_1().min_w_0().child(Input::new(&self.pop_rule).small()))),
+                    .when(typed, |d| d.child(div().flex_1().min_w_0().child(Input::new(&self.pop_rule).small().focus_bordered(false)))),
             )
             .child(div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(rest))
-            .child(div().px(px(4.)).pb(px(2.)).child(Input::new(&self.pop_find).small().prefix(gpui_component::Icon::default().path("icons/search.svg").with_size(px(13.)).text_color(theme.muted_foreground))))
+            .child(div().px(px(4.)).pb(px(2.)).child(Input::new(&self.pop_find).small().focus_bordered(false).prefix(gpui_component::Icon::default().path("icons/search.svg").with_size(px(13.)).text_color(theme.muted_foreground))))
             .child(
                 h_flex()
                     .id("pop-all")

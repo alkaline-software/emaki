@@ -540,7 +540,7 @@ fn open_window(browser: Entity<Browser>, host: Rc<dyn Host>, title: SharedString
     } else {
         TitlebarOptions { title: Some(title), appears_transparent: false, traffic_light_position: None }
     };
-    let opened = cx.open_window(
+    let opened = cx.open_window_sync(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(titlebar),
@@ -1154,11 +1154,11 @@ impl Browser {
         // A press on a row among several chosen lets them be, so they can
         // be dragged together; its release, with no drag, chooses it
         // alone (`picker_release`).
-        if !keys.secondary() && !keys.shift && p.chosen.len() > 1 && p.chosen.contains(&row.path) {
+        if !keys.secondary(cx) && !keys.shift && p.chosen.len() > 1 && p.chosen.contains(&row.path) {
             p.anchor = Some(row.path);
             return;
         }
-        if keys.secondary() {
+        if keys.secondary(cx) {
             if let Some(ix) = p.chosen.iter().position(|c| *c == row.path) {
                 p.chosen.remove(ix);
             } else {
@@ -1881,7 +1881,7 @@ impl Browser {
     /// keeps its keys.
     fn picker_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
-        let (cmd, shift) = (k.modifiers.secondary(), k.modifiers.shift);
+        let (cmd, shift) = (k.modifiers.secondary(cx), k.modifiers.shift);
         if self.replacing.is_some() {
             if k.key == "escape" {
                 self.replace(false, window, cx);
@@ -2621,7 +2621,7 @@ impl Browser {
         let theme = cx.theme().clone();
         let dark = theme.mode.is_dark();
         let p = self;
-        let well = theme.foreground.opacity(if dark { 0.07 } else { 0.055 });
+        let well = gpui_component::input::ground(&theme);
         let wash = theme.foreground.opacity(if dark { 0.12 } else { 0.1 });
         // Each half rounds its own outer corners: the control's clip is
         // square, so a hover fill would show square in its round ends.
@@ -3179,7 +3179,7 @@ impl Browser {
                 )
                 .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                     let keys = ev.modifiers();
-                    if ev.click_count() == 1 && !keys.secondary() && !keys.shift && this.chosen.len() > 1 && this.chosen.contains(&release) {
+                    if ev.click_count() == 1 && !keys.secondary(cx) && !keys.shift && this.chosen.len() > 1 && this.chosen.contains(&release) {
                         this.chosen = vec![release.clone()];
                         cx.notify();
                     }
@@ -3301,7 +3301,7 @@ impl Browser {
                 .border_t_1()
                 .border_color(theme.border)
                 .child(icons::icon(self.host.icon(&name, false, false, theme.mode.is_dark()), px(20.)).flex_shrink_0())
-                .child(h_flex().flex_1().min_w_0().h(px(30.)).px(px(10.)).items_center().rounded(px(7.)).bg(theme.foreground.opacity(if theme.mode.is_dark() { 0.07 } else { 0.055 })).child(Input::new(input).appearance(false).bordered(false).px_0().text_size(px(13.))))
+                .child(h_flex().flex_1().min_w_0().h(px(30.)).px(px(10.)).items_center().rounded(px(7.)).bg(gpui_component::input::ground(&theme)).child(Input::new(input).appearance(false).bordered(false).px_0().text_size(px(13.))))
                 .into_any_element(),
         )
     }
@@ -3409,7 +3409,7 @@ impl Browser {
         cx.defer(move |cx| {
             let _ = handle.update(cx, |_, window, cx| {
                 if let Some(key) = step.strip_prefix("panelpress:") {
-                    if let Ok(key) = Keystroke::parse(key) {
+                    if let Ok(key) = Keystroke::parse_with_os(key, cx.platform_info().os) {
                         window.dispatch_keystroke(key, cx);
                     }
                     return;

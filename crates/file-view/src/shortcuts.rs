@@ -162,10 +162,13 @@ pub fn changed(id: &str) -> bool {
     command(id).is_some_and(|c| !same(&keys_of(id), c.keys))
 }
 
+/// The system this is built for, whose ⌘ or Ctrl a `secondary-` is.
+pub(crate) const OS: gpui::OperatingSystem = if cfg!(target_os = "macos") { gpui::OperatingSystem::Mac } else if cfg!(windows) { gpui::OperatingSystem::Windows } else { gpui::OperatingSystem::Linux };
+
 /// The keystrokes of keys as gpui writes them, a chord's one by one;
 /// none where one does not read.
 fn strokes(keys: &str) -> Option<Vec<Keystroke>> {
-    let all: Vec<Keystroke> = keys.split_whitespace().map(Keystroke::parse).collect::<Result<_, _>>().ok()?;
+    let all: Vec<Keystroke> = keys.split_whitespace().map(|k| Keystroke::parse_with_os(k, OS)).collect::<Result<_, _>>().ok()?;
     (!all.is_empty()).then_some(all)
 }
 
@@ -252,8 +255,8 @@ fn context_of(c: &Command) -> Option<Rc<KeyBindingContextPredicate>> {
 /// stand first among the window's, so a binding of the same keys bound
 /// after them (⌘⇧G's Find Previous over Changes and History) is asked
 /// first and may pass the key on.
-pub fn bindings() -> Vec<KeyBinding> {
-    let bind = |keys: &str, c: &Command| KeyBinding::load(keys, (c.action)(), context_of(c), false, None, &gpui::DummyKeyboardMapper).ok();
+pub fn bindings(cx: &gpui::App) -> Vec<KeyBinding> {
+    let bind = |keys: &str, c: &Command| KeyBinding::load(keys, (c.action)(), context_of(c), false, None, cx).ok();
     let mut out = Vec::new();
     for c in commands() {
         out.extend(bind(&keys_of(c.id), c).or_else(|| bind(c.keys, c)));
@@ -279,7 +282,7 @@ pub fn rebind(cx: &mut App) {
         if !ours(&b) {
             new.push(b);
         } else if !placed {
-            new.extend(bindings());
+            new.extend(bindings(cx));
             placed = true;
         }
     }
@@ -331,7 +334,7 @@ pub fn held(m: &Modifiers) -> Vec<String> {
         return Vec::new();
     }
     // A key no modifier names, to drop again.
-    let mut out = caps(&Keystroke { modifiers: Modifiers { function: false, ..*m }, key: "a".into(), key_char: None }.unparse());
+    let mut out = caps(&Keystroke { modifiers: Modifiers { function: false, ..*m }, key: "a".into(), key_char: None }.unparse(OS));
     out.pop();
     out
 }
@@ -402,7 +405,7 @@ pub fn recorded(k: &Keystroke) -> Option<Result<String, &'static str>> {
         return Some(Err(NEEDS));
     }
     let modifiers = Modifiers { function: false, ..m };
-    Some(Ok(Keystroke { modifiers, key: k.key.clone(), key_char: None }.unparse()))
+    Some(Ok(Keystroke { modifiers, key: k.key.clone(), key_char: None }.unparse(OS)))
 }
 
 #[cfg(test)]
@@ -440,7 +443,7 @@ mod tests {
 
     #[test]
     fn a_shortcut_is_modifiers_and_a_key() {
-        let press = |s: &str| recorded(&Keystroke::parse(s).unwrap());
+        let press = |s: &str| recorded(&Keystroke::parse_with_os(s, OS).unwrap());
         let cmd = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
         // One modifier or several, with a letter or a mark.
         assert_eq!(press(&format!("{cmd}-k")), Some(Ok(format!("{cmd}-k"))));

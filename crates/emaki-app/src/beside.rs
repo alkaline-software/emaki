@@ -445,7 +445,7 @@ fn wheel(w: Wheel) -> PlatformInput {
         "ended" => TouchPhase::Ended,
         _ => TouchPhase::Moved,
     };
-    PlatformInput::ScrollWheel(ScrollWheelEvent { position: point(px(w.x), px(w.y)), delta, modifiers: modifiers(&w.mods), touch_phase })
+    PlatformInput::Scroll(ScrollEvent { position: point(px(w.x), px(w.y)), delta, modifiers: modifiers(&w.mods), touch_phase, ..Default::default() })
 }
 
 fn files(f: Files) -> Vec<FileDropEvent> {

@@ -1006,8 +1006,7 @@ impl Workbench {
         // A field is a hollow in the panel, as the list of branches' is.
         // In the light appearance the hollow's gray is the panel's own,
         // so there it is the page's ground inside a line.
-        let dark = theme.mode.is_dark();
-        let field = |id: &'static str, focus: FocusHandle| h_flex().id(id).track_focus(&focus).w_full().px(px(8.)).rounded(px(8.)).text_size(px(13.)).border_1().map(|d| if dark { d.bg(theme.muted).border_color(theme.transparent) } else { d.bg(theme.background).border_color(theme.input) });
+        let field = |id: &'static str, focus: FocusHandle| h_flex().id(id).track_focus(&focus).w_full().px(px(8.)).rounded(px(8.)).text_size(px(13.)).bg(gpui_component::input::ground(&theme));
         // The comment is the one thing a commit needs: a star at the
         // field's end says so until there is one, drawn
         // as an icon in the accent, five solid petals: the letter sat
@@ -1615,8 +1614,8 @@ impl Workbench {
                             .items_center()
                             .rounded(px(8.))
                             .border_1()
-                            .border_color(if taken { theme.danger.opacity(0.7) } else { theme.border })
-                            .bg(theme.background)
+                            .border_color(if taken { theme.danger.opacity(0.7) } else { gpui::transparent_black() })
+                            .bg(gpui_component::input::ground(&theme))
                             .text_size(px(13.))
                             .child(div().flex_1().min_w_0().child(gpui_component::input::Input::new(&self.branch_name_input).appearance(false).bordered(false).on_secondary_click(self.input_menu(&self.branch_name_input, false, cx)))),
                     )

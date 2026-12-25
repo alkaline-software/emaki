@@ -232,7 +232,7 @@ impl Workbench {
             .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
                 swallow_click(window, cx);
                 let keys = ev.modifiers();
-                if keys.secondary() || keys.shift || !this.side_sessions.is_empty() {
+                if keys.secondary(cx) || keys.shift || !this.side_sessions.is_empty() {
                     this.side_session_more(&open_key, keys.shift, cx);
                 } else {
                     this.folder_home_open(&open_key, window, cx);

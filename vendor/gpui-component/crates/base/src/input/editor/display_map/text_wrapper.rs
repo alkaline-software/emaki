@@ -300,7 +300,7 @@ impl TextWrapper {
             new_text,
             &mut |line_str, wrap_width| {
                 line_wrapper
-                    .wrap_line(&[LineFragment::text(line_str)], wrap_width)
+                    .wrap_line(&[LineFragment::text(line_str)], wrap_width, gpui::IndentAdjustment::SameIndent)
                     .collect()
             },
         );
@@ -382,10 +382,10 @@ impl TextWrapper {
             true
         };
         if kept > 0 {
-            let prev = changed_text.char_at(prev_char(changed_text, start + begin)).unwrap_or('\0');
-            wrapper.wrap_line_after(&fragments, width, prev, old.indent).any(&mut step);
+            let before = changed_text.slice(start + rows[kept - 1].start..start + begin).to_string();
+            wrapper.wrap_line_after(&fragments, width, &before, old.indent).any(&mut step);
         } else {
-            wrapper.wrap_line(&fragments, width).any(&mut step);
+            wrapper.wrap_line(&fragments, width, gpui::IndentAdjustment::SameIndent).any(&mut step);
         }
         if !met && (last < len || last == 0) {
             wrapped.push(last..len);

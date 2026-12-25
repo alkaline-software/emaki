@@ -66,7 +66,7 @@ jobs:
           fi
           scripts/release-notes.sh "$v" >/dev/null
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
         with:
           targets: ${{ matrix.target }}
 

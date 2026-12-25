@@ -16,7 +16,7 @@ use smallvec::SmallVec;
 
 use super::line_layout::{LineLayout, ShapedRun, WrapBoundary};
 use super::LineWrapper;
-use crate::{Pixels, point, px};
+use crate::{Pixels, px};
 
 /// A letter, or what is drawn as one, of a row: its bytes, and its sides from
 /// the row's left.
@@ -158,15 +158,14 @@ fn row_starts(text: &str, layout: &LineLayout, wrap_width: Pixels, max_lines: Op
     let mut starts = vec![0];
     let (mut x, mut row_x, mut inked) = (px(0.), px(0.), false);
     let mut candidate: Option<(usize, Pixels)> = None;
-    let (mut prev, mut in_room) = ('\0', false);
+    let places: Vec<usize> = LineWrapper::break_indices(text).collect();
     for ix in &whole.written {
         let cell = &whole.seen[*ix];
         let at = cell.text.start;
         let c = text[at..].chars().next().unwrap_or(' ');
-        let breaks = LineWrapper::breaks_before(prev, c);
-        let before = text[..at].chars().next_back().unwrap_or('\0');
-        in_room = LineWrapper::code_room(before, c, breaks && before == prev, in_room);
-        if (breaks || in_room) && inked {
+        let breaks = places.binary_search(&at).is_ok();
+        let in_room = breaks && c == LineWrapper::CODE_ROOM;
+        if breaks && inked {
             candidate = Some((at, x));
         }
         inked |= c != ' ';
@@ -180,7 +179,6 @@ fn row_starts(text: &str, layout: &LineLayout, wrap_width: Pixels, max_lines: Op
             row_x = from;
         }
         x = next;
-        prev = c;
     }
     starts
 }
@@ -205,15 +203,15 @@ pub(crate) fn wrap(text: &str, layout: &LineLayout, wrap_width: Pixels, max_line
             return None;
         }
         row.runs.retain(|r| !r.glyphs.is_empty());
-        for glyph in row.runs.iter_mut().flat_map(|r| &mut r.glyphs) {
-            glyph.index += range.start;
+        for run in &mut row.runs {
+            run.glyphs.edit(|glyphs| glyphs.iter_mut().for_each(|glyph| glyph.index += range.start));
         }
         rows.push(Row::new(range, text, &row.runs, row.width));
         if n > 0 {
             boundaries.push(WrapBoundary { run_ix: all.runs.len(), glyph_ix: 0 });
         }
-        for glyph in row.runs.iter_mut().flat_map(|r| &mut r.glyphs) {
-            glyph.position = point(glyph.position.x + all.width, glyph.position.y);
+        for position in row.runs.iter_mut().flat_map(|r| r.glyphs.positions_mut()) {
+            position.x += all.width;
         }
         all.runs.append(&mut row.runs);
         all.width += row.width;
@@ -231,8 +229,8 @@ fn hang(row: &mut LineLayout, text: &str) {
     let mut leads = 0;
     let first = glyphs.by_ref().find(|g| if g.index >= words { leads += 1; false } else { true }).map(|g| g.position.x);
     let Some(room) = first.filter(|_| leads > 0) else { return };
-    for glyph in row.runs.iter_mut().flat_map(|r| &mut r.glyphs) {
-        glyph.position.x = (glyph.position.x - room).max(px(0.));
+    for position in row.runs.iter_mut().flat_map(|r| r.glyphs.positions_mut()) {
+        position.x = (position.x - room).max(px(0.));
     }
     row.width -= room;
 }
@@ -240,6 +238,7 @@ fn hang(row: &mut LineLayout, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::point;
     use crate::{FontId, GlyphId, ShapedGlyph};
 
     /// A stretch shaped as the system does with letters ten wide: words of

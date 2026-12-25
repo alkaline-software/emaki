@@ -32,6 +32,7 @@ macro_rules! the_macs {
 
 impl Platform for Beside {
     the_macs! {
+        fn platform_info(&self) -> PlatformInfo;
         fn background_executor(&self) -> BackgroundExecutor;
         fn foreground_executor(&self) -> ForegroundExecutor;
         fn text_system(&self) -> Arc<dyn PlatformTextSystem>;
@@ -43,6 +44,7 @@ impl Platform for Beside {
         fn unhide_other_apps(&self);
         fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>>;
         fn primary_display(&self) -> Option<Rc<dyn PlatformDisplay>>;
+        fn on_displays_changed(&self, callback: Box<dyn FnMut()>);
         fn window_appearance(&self) -> WindowAppearance;
         fn set_window_appearance(&self, appearance: Option<WindowAppearance>);
         fn open_url(&self, url: &str);
@@ -63,11 +65,16 @@ impl Platform for Beside {
         fn on_app_menu_action(&self, callback: Box<dyn FnMut(&dyn Action)>);
         fn on_will_open_app_menu(&self, callback: Box<dyn FnMut()>);
         fn on_validate_app_menu_command(&self, callback: Box<dyn FnMut(&dyn Action) -> bool>);
+        fn set_initial_windowing(&self, request: WindowingRequest);
+        fn request_windowing(&self, request: WindowingRequest) -> Task<Result<()>>;
+        fn set_activation_policy(&self, policy: ActivationPolicy);
+        fn power_mode(&self) -> PowerMode;
+        fn on_power_mode_change(&self, callback: Box<dyn FnMut()>);
         fn thermal_state(&self) -> ThermalState;
         fn on_thermal_state_change(&self, callback: Box<dyn FnMut()>);
         fn prevent_idle_sleep(&self, reason: &str) -> Task<Result<ActivityGuard>>;
         fn show_system_notification(&self, notification: SystemNotification);
-        fn dismiss_system_notification(&self, tag: &str);
+        fn dismiss_system_notification(&self, tag: &str) -> Task<()>;
         fn on_system_notification_response(&self, callback: Box<dyn FnMut(SystemNotificationResponse)>);
         fn app_path(&self) -> Result<PathBuf>;
         fn path_for_auxiliary_executable(&self, name: &str) -> Result<PathBuf>;
@@ -106,7 +113,7 @@ impl Platform for Beside {
         if pane::handle().is_some() {
             return self.inner.open_window(handle, options);
         }
-        Ok(Box::new(pane::Pane::new(handle, options.bounds.size, self.inner.primary_display(), self.inner.window_appearance())))
+        Ok(Box::new(pane::Pane::new(handle, options.bounds.size, self.inner.primary_display(), self.inner.window_appearance())?))
     }
 
     fn set_cursor_style(&self, style: CursorStyle) {

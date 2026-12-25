@@ -100,13 +100,18 @@ thread_local! {
     static HELD: std::cell::Cell<Modifiers> = const { std::cell::Cell::new(Modifiers { control: false, alt: false, shift: false, platform: false, function: false }) };
 }
 
+/// ⌘ alone, which is Ctrl off a Mac.
+fn command() -> Modifiers {
+    Modifiers { platform: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..Default::default() }
+}
+
 /// The pointer's events at a point, as the system gives them: a press, two,
 /// one of the right button, or the wheel (`wheel=x,y,by`, or `x,y,by,across`),
 /// with ⌘ held for `zoomwheel`.
 pub fn press(what: &str, n: &[f32], window: &mut Window, cx: &mut App) {
     // ⌘ alone held down, till a key is pressed or it is let go (`hold=0`).
     if what == "hold" {
-        let modifiers = if n.first() == Some(&0.) { Modifiers::default() } else { Modifiers::secondary_key() };
+        let modifiers = if n.first() == Some(&0.) { Modifiers::default() } else { command() };
         window.dispatch_event(PlatformInput::ModifiersChanged(ModifiersChangedEvent { modifiers, ..Default::default() }), cx);
         return;
     }
@@ -116,9 +121,9 @@ pub fn press(what: &str, n: &[f32], window: &mut Window, cx: &mut App) {
         window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, modifiers: HELD.get(), ..Default::default() }), cx);
     }
     if what == "wheel" || what == "zoomwheel" {
-        let modifiers = if what == "wheel" { Modifiers::default() } else { Modifiers::secondary_key() };
+        let modifiers = if what == "wheel" { Modifiers::default() } else { command() };
         let delta = ScrollDelta::Pixels(point(px(-n.get(3).copied().unwrap_or(0.)), px(-n.get(2).copied().unwrap_or(120.))));
-        window.dispatch_event(PlatformInput::ScrollWheel(ScrollWheelEvent { position, delta, modifiers, ..Default::default() }), cx);
+        window.dispatch_event(PlatformInput::Scroll(ScrollEvent { position, delta, modifiers, ..Default::default() }), cx);
         return;
     }
     if what == "drag" {

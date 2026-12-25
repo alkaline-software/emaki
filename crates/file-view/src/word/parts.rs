@@ -301,6 +301,40 @@ impl WordPane {
 
     /// The link on the letter under a point.
     pub(super) fn link_under(&mut self, page: usize, x: f32, y: f32) -> Option<String> {
+        self.link_letter(page, x, y).map(|(link, _)| link)
+    }
+
+    /// What the label over a link needs: its page, the box of its words on
+    /// the line a place in the window is on, and where it goes.
+    pub(super) fn link_spot_at(&mut self, at: Point<Pixels>) -> Option<(usize, wordcraft_geom::Rect, gpui::SharedString)> {
+        let (page, x, y) = self.page_at(at)?;
+        let (link, pos) = self.link_letter(page, x, y)?;
+        let layout = self.session.layout();
+        let para = self.session.doc.para_at(&pos)?;
+        let same = |off: usize| para.props_of_char(off).link.as_ref() == Some(&link);
+        let (mut a, mut b) = (pos.off, para.next_boundary(pos.off));
+        while a > 0 && same(para.prev_boundary(a)) {
+            a = para.prev_boundary(a);
+        }
+        while b < para.text.len() && same(b) {
+            b = para.next_boundary(b);
+        }
+        let rows = layout.selection_rects(&self.session.doc, &Pos { off: a, ..pos.clone() }, &Pos { off: b, ..pos.clone() }, page);
+        let (_, row) = rows.into_iter().find(|(p, r)| *p == page && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)?;
+        let words = match link.strip_prefix('#') {
+            // A place in the document, by its page: its name is often one
+            // Word made up (`_Toc1234`).
+            Some(name) => {
+                let to = self.session.doc.bookmarks().into_iter().find(|(n, _)| n == name)?.1;
+                tf("Page {n}", &[("n", &(layout.caret_on(&to, page)?.page + 1))]).into()
+            }
+            None => crate::links::said(&link),
+        };
+        Some((page, row, words))
+    }
+
+    /// The link under a point of a page, and the letter of it there.
+    fn link_letter(&mut self, page: usize, x: f32, y: f32) -> Option<(String, Pos)> {
         let story = self.story_under(page, x, y);
         let layout = self.session.layout();
         let pos = layout.hit(page, x, y, story)?;
@@ -308,7 +342,7 @@ impl WordPane {
         [(pos.off, para.next_boundary(pos.off)), (para.prev_boundary(pos.off), pos.off)].into_iter().filter(|(a, b)| a < b).find_map(|(a, b)| {
             let link = para.props_of_char(a).link.clone()?;
             let on = layout.selection_rects(&self.session.doc, &Pos { off: a, ..pos.clone() }, &Pos { off: b, ..pos.clone() }, page).iter().any(|(p, r)| *p == page && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h);
-            on.then_some(link)
+            on.then(|| (link, Pos { off: a, ..pos.clone() }))
         })
     }
 
@@ -458,7 +492,7 @@ impl WordPane {
     /// A key while an equation is written in. Whether it was one of its.
     pub(super) fn equation_key(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let m = e.keystroke.modifiers;
-        if self.session.math.is_none() || m.secondary() || m.alt || m.control {
+        if self.session.math.is_none() || m.secondary(cx) || m.alt || m.control {
             return false;
         }
         let (id, with) = match e.keystroke.key.as_str() {
@@ -561,7 +595,7 @@ impl WordPane {
                 return corner(right, foot);
             }
         }
-        if if keys.secondary() { self.link_under(page, x, y) } else { self.link_to_press(page, x, y) }.is_some() {
+        if if crate::scroll::command(&keys) { self.link_under(page, x, y) } else { self.link_to_press(page, x, y) }.is_some() {
             return Cursor::Press;
         }
         let host = self.host();

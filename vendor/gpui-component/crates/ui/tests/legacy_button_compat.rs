@@ -89,7 +89,7 @@ fn legacy_button_variants_and_rounding_types_remain_public() {
 
     let _variant_helpers = Button::new("variant-helpers")
         .primary()
-        .secondary()
+        .secondary(cx)
         .danger()
         .warning()
         .success()

@@ -785,14 +785,12 @@ impl Picker {
     }
 
     fn field(&self, theme: &Theme) -> Div {
-        let dark = theme.mode.is_dark();
         div()
             .h(px(28.))
             .flex()
             .items_center()
             .rounded(px(6.))
-            .border_1()
-            .map(|d| if dark { d.bg(theme.muted).border_color(theme.transparent) } else { d.bg(theme.background).border_color(theme.input) })
+            .bg(gpui_component::input::ground(theme))
             .text_size(px(12.5))
             .child(Input::new(&self.entry).appearance(false).bordered(false))
     }

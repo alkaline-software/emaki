@@ -1,0 +1,4 @@
+# gpui 0.3.0 wants this one; `rustup` fetches it for this folder alone.
+[toolchain]
+channel = "1.100.0"
+profile = "minimal"

@@ -968,9 +968,9 @@ impl Reader {
             return;
         }
         let m = &e.keystroke.modifiers;
-        let plain = !m.modified() || (m.shift && !m.secondary() && !m.alt && !m.control);
+        let plain = !m.modified() || (m.shift && !m.secondary(cx) && !m.alt && !m.control);
         let wide = self.roll.most().0 > 0.5;
-        match (e.keystroke.key.as_str(), plain, m.secondary() && !m.alt && !m.shift) {
+        match (e.keystroke.key.as_str(), plain, m.secondary(cx) && !m.alt && !m.shift) {
             ("space", true, _) => self.screen(!m.shift, cx),
             ("pagedown", true, _) => self.screen(true, cx),
             ("pageup", true, _) => self.screen(false, cx),
@@ -991,9 +991,9 @@ impl Reader {
 
     /// A turn of the wheel: the pages moved, or with ⌘ held their size
     /// changed about the pointer.
-    pub(crate) fn wheel(&mut self, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    pub(crate) fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
         let by = e.delta.pixel_delta(px(40.));
-        if e.modifiers.secondary() {
+        if e.modifiers.secondary(cx) {
             self.zoom_by(crate::magnet::by_wheel(e), e.position, cx);
         } else {
             self.step_by(-f32::from(by.x) as f64, -f32::from(by.y) as f64, cx);

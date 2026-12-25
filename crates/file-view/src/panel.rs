@@ -458,7 +458,6 @@ impl Panel {
         // The field goes with the headings, whichever way they go.
         let field = self.filter.as_ref().filter(|_| (what == Beside::Contents || gone.is_some()) && (both || !self.heads.is_empty())).map(|filter| {
             let focus = filter.read(cx).focus_handle(cx);
-            let dark = theme.mode.is_dark();
             div()
                 .id("panel-filter")
                 .track_focus(&focus)
@@ -467,8 +466,7 @@ impl Panel {
                 .flex()
                 .items_center()
                 .rounded(px(7.))
-                .border_1()
-                .map(|d| if dark { d.bg(theme.muted).border_color(theme.transparent) } else { d.bg(theme.background).border_color(theme.input) })
+                .bg(gpui_component::input::ground(&theme))
                 .text_size(px(12.))
                 .child(gpui_component::input::Input::new(filter).appearance(false).bordered(false).px(px(0.)))
         });

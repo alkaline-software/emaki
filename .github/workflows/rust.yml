@@ -27,7 +27,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.100.0
 
       # Everything gpui links against on Linux. The list is zed's own
       # (script/linux), minus the audio and the editor-only parts.

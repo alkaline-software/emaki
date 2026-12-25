@@ -106,7 +106,7 @@ impl SheetPane {
         let grid = self.focus_handle(cx).is_focused(window);
         match k.key.as_str() {
             "escape" if here || (grid && self.edit.is_none() && self.copied.is_none()) => self.find_close(window, cx),
-            "g" if m.secondary() && (here || grid) => self.find_step(if m.shift { -1 } else { 1 }, cx),
+            "g" if m.secondary(cx) && (here || grid) => self.find_step(if m.shift { -1 } else { 1 }, cx),
             _ => return false,
         }
         true
@@ -270,7 +270,7 @@ impl SheetPane {
                 this.find.with_open = !this.find.with_open;
                 cx.notify();
             })))
-            .child(div().w(px(190.)).child(Input::new(&self.find.words).small().when(bad, |d| d.text_color(theme.danger)).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
+            .child(div().w(px(190.)).child(Input::new(&self.find.words).small().focus_bordered(false).when(bad, |d| d.text_color(theme.danger)).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
             .child(button("sheet-find-case", "icons/case-sensitive.svg", phrase("Match Case"), self.find.how.case, true).on_click(cx.listener(|this, _, _, cx| {
                 this.find.how.case = !this.find.how.case;
                 this.find_again(cx);
@@ -293,7 +293,7 @@ impl SheetPane {
             h_flex()
                 .gap(px(2.))
                 .pl(px(26.))
-                .child(div().w(px(190.)).child(Input::new(&self.find.with).small()))
+                .child(div().w(px(190.)).child(Input::new(&self.find.with).small().focus_bordered(false)))
                 .child(button("sheet-replace", "icons/replace.svg", phrase("Replace"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.replace(false, cx))))
                 .child(button("sheet-replace-all", "icons/replace-all.svg", phrase("Replace All"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.replace(true, cx))))
         });

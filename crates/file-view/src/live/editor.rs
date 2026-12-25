@@ -429,9 +429,14 @@ pub struct Editor {
     /// A drag under way: how the press began (a caret, a word, a line),
     /// and the range that press selected.
     drag: Option<(Grain, Pos, Pos)>,
-    /// A link pressed as the text reads, followed at the release unless
-    /// the press became a selection, so a selection can begin on a link.
+    /// A link pressed, followed at the release unless the press became a
+    /// selection, so a selection can begin on a link.
     pressed_link: Option<Target>,
+    /// Where the press on a link was as the text is written, till it is let
+    /// go or carried off: no caret is put there before that.
+    link_from: Option<Point<Pixels>>,
+    /// The box of the link under the pointer, in the text, and its address.
+    link_over: Option<(Bounds<Pixels>, SharedString)>,
     /// The page moving under a drag held at its edge, for as long as it is
     /// held there.
     edge_scroll: gpui_component::scroll::AutoScroll,
@@ -680,6 +685,8 @@ impl Editor {
             focus_subs: None,
             drag: None,
             pressed_link: None,
+            link_from: None,
+            link_over: None,
             edge_scroll: Default::default(),
             keys_due: false,
             reach: None,
@@ -2905,6 +2912,24 @@ impl Editor {
         }
     }
 
+    /// The box of the words of the link under a point, and its address.
+    fn link_spot(&self, x: f32, y: f32) -> Option<(Bounds<Pixels>, SharedString)> {
+        let Some(Hit::Link(Target::Link(url))) = self.hit(x, y) else { return None };
+        let cache = self.cache.borrow();
+        let line = self.line_at(y, &cache);
+        let top = *cache.tops.get(line)?;
+        let (flow, left, top) = match &*cache.entries.get(line)?.row {
+            Row::Text(r) => (&r.flow, r.inset, top + r.top_pad),
+            Row::Table(t) => {
+                let c = t.column_at(t.within(x) - t.left());
+                (&**t.cells.get(c)?, x - (t.within(x) - t.left()) + t.grid.xs.get(c)? + CELL_X, top + t.cell_y)
+            }
+            _ => return None,
+        };
+        let at = flow.link_box(x - left, y - top)?;
+        Some((at + point(px(left), px(top)), crate::links::said(&url)))
+    }
+
     /// Whether the scroller was moved.
     fn scroll_to_caret(&mut self, bounds: Bounds<Pixels>, window: &Window) -> bool {
         self.want_scroll = false;
@@ -3116,6 +3141,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .child(EditorElement { editor: cx.entity().clone() })
+            .children(self.link_over.clone().map(|(at, words)| crate::links::label(SharedString::from(format!("live-link-{:?}", at.origin)), at, words)))
             .into_any_element()
     }
 }
@@ -3183,14 +3209,6 @@ struct PaintInfo {
     /// element's top left: where, how far in it has faded, whether the
     /// pointer is on it, and whether it has just copied.
     code_copy: Option<(Bounds<Pixels>, f32, bool, bool)>,
-}
-
-impl IntoElement for EditorElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 /// Words, with what stands behind and over them: chips, what a find
@@ -3542,7 +3560,7 @@ impl Element for EditorElement {
                 if t.grid.slack() > 0. {
                     let room = Bounds::new(point(px(ox + t.inset), px(oy + top)), size(px(t.grid.shown()), px(bottom - top))).intersect(&view);
                     let to = editor.downgrade();
-                    let wheel = move |e: &ScrollWheelEvent, _: &mut Window, cx: &mut App| {
+                    let wheel = move |e: &ScrollEvent, _: &mut Window, cx: &mut App| {
                         let dx = f32::from(e.delta.pixel_delta(px(20.)).x);
                         let _ = to.update(cx, |ed, cx| ed.slide_table(first_line, dx, cx));
                     };
@@ -3687,10 +3705,14 @@ impl Element for EditorElement {
                         e.toggle_task_on(line, cx);
                         e.doc.end_step();
                     }
-                    Some(Hit::Link(target)) if !reading && (ev.modifiers.secondary() || (ev.click_count <= 1 && !e.writing_link(x, y))) => e.follow(target, cx),
+                    Some(Hit::Link(target)) if !reading && (ev.modifiers.secondary(cx) || (ev.click_count <= 1 && !e.writing_link(x, y))) => {
+                        e.pressed_link = Some(target);
+                        e.link_from = Some(ev.position);
+                    }
                     hit => {
+                        e.link_from = None;
                         e.pressed_link = match hit {
-                            Some(Hit::Link(target)) if reading && (ev.modifiers.secondary() || ev.click_count <= 1) => Some(target),
+                            Some(Hit::Link(target)) if reading && (ev.modifiers.secondary(cx) || ev.click_count <= 1) => Some(target),
                             _ => None,
                         };
                         if !ev.modifiers.shift && e.write_cell_at(x, y, cx) {
@@ -3759,6 +3781,18 @@ impl Element for EditorElement {
                     }
                     return;
                 }
+                // Carried off a link, a press is what it is anywhere else.
+                if let Some(from) = e.link_from.filter(|from| ev.pressed_button == Some(MouseButton::Left) && !crate::links::stayed(*from, ev.position)) {
+                    e.link_from = None;
+                    e.pressed_link = None;
+                    let place = e.pos_at(f32::from(from.x - bounds.origin.x), f32::from(from.y - bounds.origin.y), &e.cache.borrow());
+                    if let Some(p) = place {
+                        e.sel = Sel::caret(p);
+                        e.drag = Some((Grain::Char, p, p));
+                        e.kick_blink(cx);
+                        cx.notify();
+                    }
+                }
                 if let (Some(_), Some(MouseButton::Left)) = (e.drag, ev.pressed_button) {
                     e.drag_held(ev.position, cx);
                     if y < 0. || y > e.cache.borrow().total {
@@ -3779,13 +3813,18 @@ impl Element for EditorElement {
                         Some(cells::Control::RowGrip(_) | cells::Control::ColumnGrip(_)) => Cursor::Grab,
                         Some(_) => Cursor::Press,
                         None => match e.hit(x, y) {
-                            Some(Hit::Link(_)) if inside && (e.mode == Mode::Reading || ev.modifiers.secondary() || !e.writing_link(x, y)) => Cursor::Press,
+                            Some(Hit::Link(_)) if inside && (e.mode == Mode::Reading || ev.modifiers.secondary(cx) || !e.writing_link(x, y)) => Cursor::Press,
                             Some(Hit::Task(_)) if inside && !e.read_only => Cursor::Press,
                             _ => Cursor::Text,
                         },
                     });
                     if pointer != e.pointer {
                         e.pointer = pointer;
+                        cx.notify();
+                    }
+                    let over = if in_box && inside && ev.pressed_button.is_none() { e.link_spot(x, y) } else { None };
+                    if over != e.link_over {
+                        e.link_over = over;
                         cx.notify();
                     }
                 }
@@ -3799,6 +3838,7 @@ impl Element for EditorElement {
                     if e.drop_control(cx) {
                         return;
                     }
+                    e.link_from = None;
                     if let Some(target) = e.pressed_link.take() {
                         e.follow(target, cx);
                     }

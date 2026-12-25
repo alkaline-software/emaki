@@ -293,7 +293,7 @@ impl Browser {
     pub(crate) fn view_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {
         let m = &k.modifiers;
         let key = k.key.as_str();
-        if m.secondary() || m.control || m.alt || !matches!(key, "left" | "right" | "up" | "down") {
+        if m.secondary(cx) || m.control || m.alt || !matches!(key, "left" | "right" | "up" | "down") {
             return false;
         }
         match self.view {
@@ -536,7 +536,7 @@ impl Browser {
                 )
                 .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                     let keys = ev.modifiers();
-                    if ev.click_count() == 1 && !keys.secondary() && !keys.shift && this.chosen.len() > 1 && this.chosen.contains(&release) {
+                    if ev.click_count() == 1 && !keys.secondary(cx) && !keys.shift && this.chosen.len() > 1 && this.chosen.contains(&release) {
                         this.chosen = vec![release.clone()];
                         cx.notify();
                     }

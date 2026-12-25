@@ -157,7 +157,7 @@ impl DeckPane {
         if e.modifiers.shift {
             let from = self.from_slide.and_then(|f| ids.iter().position(|x| *x == f)).unwrap_or(now);
             self.choose(from, n, cx);
-        } else if e.modifiers.secondary() {
+        } else if e.modifiers.secondary(cx) {
             let mut next = chosen;
             match next.iter().position(|x| *x == id) {
                 Some(at) if next.len() > 1 => {
@@ -245,7 +245,7 @@ impl DeckPane {
 
     fn list_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (key, m) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
-        let cmd = m.secondary();
+        let cmd = m.secondary(cx);
         let (at, n) = (self.slide(), self.deck().map_or(0, |d| d.slides.len()));
         if n == 0 && !matches!(key, "enter" | "v" | "z") {
             return;

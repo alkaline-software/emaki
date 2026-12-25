@@ -239,7 +239,7 @@ impl SheetPane {
         match k.key.as_str() {
             "escape" => self.choose_object(None, cx),
             "backspace" | "delete" => self.object_act("out", window, cx),
-            "up" | "down" | "left" | "right" if !m.secondary() && !m.control => {
+            "up" | "down" | "left" | "right" if !m.secondary(cx) && !m.control => {
                 let by = if m.shift { 10. } else { 1. };
                 let geo = self.geo();
                 if let Some([x, y, w, h]) = self.place_of(&geo, o) {
@@ -253,9 +253,9 @@ impl SheetPane {
                 }
             }
             "enter" if !m.modified() => self.write_in(o, window, cx),
-            "d" if m.secondary() && !m.shift => self.object_act("twice", window, cx),
-            "c" if m.secondary() && !m.shift => self.object_act("copy", window, cx),
-            "x" if m.secondary() && !m.shift => self.object_act("cut", window, cx),
+            "d" if m.secondary(cx) && !m.shift => self.object_act("twice", window, cx),
+            "c" if m.secondary(cx) && !m.shift => self.object_act("copy", window, cx),
+            "x" if m.secondary(cx) && !m.shift => self.object_act("cut", window, cx),
             // What else is typed is the cell's again.
             _ => {
                 if !m.modified() {

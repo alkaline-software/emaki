@@ -241,7 +241,6 @@ impl Reader {
             return None;
         }
         let theme = cx.theme().clone();
-        let dark = theme.mode.is_dark();
         let input = self.find_input.read(cx);
         let (focus, asked) = (input.focus_handle(cx), !input.value().trim().is_empty());
         let total = self.find.total;
@@ -278,8 +277,7 @@ impl Reader {
                     .flex()
                     .items_center()
                     .rounded(px(6.))
-                    .border_1()
-                    .map(|d| if dark { d.bg(theme.muted).border_color(theme.transparent) } else { d.bg(theme.background).border_color(theme.input) })
+                    .bg(gpui_component::input::ground(&theme))
                     .text_size(px(12.5))
                     .child(gpui_component::input::Input::new(&self.find_input).appearance(false).bordered(false).px(px(0.))),
             )

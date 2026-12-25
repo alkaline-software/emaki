@@ -1431,7 +1431,7 @@ impl Workbench {
         let (col, row) = self.term_cell(agent, e.position, &pty);
         // ⌘ and a click opens the link under the pointer, in a program
         // that hears the mouse too; Ctrl off a Mac.
-        if e.button == MouseButton::Left && e.modifiers.secondary() {
+        if e.button == MouseButton::Left && e.modifiers.secondary(cx) {
             if let Some(link) = self.term_link_at(agent, &pty, row, col) {
                 match link.target {
                     Target::Url(url) => cx.open_url(&url),

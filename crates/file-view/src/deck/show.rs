@@ -739,7 +739,7 @@ impl DeckPane {
                 ..Default::default()
             };
             let its = show.clone();
-            let opened = cx.open_window(options, move |window, cx| {
+            let opened = cx.open_window_sync(options, move |window, cx| {
                 if small {
                     // Over the main window, which a script keeps over all
                     // others: a window that is covered is not drawn.
@@ -779,7 +779,7 @@ mod tests {
 
     #[test]
     fn the_keys_of_a_show() {
-        let key = |k: &str| Keystroke::parse(k).unwrap();
+        let key = |k: &str| Keystroke::parse_with_os(k, crate::shortcuts::OS).unwrap();
         for (k, typed, want) in [
             ("right", "", Some(Step::Next)),
             ("down", "", Some(Step::Next)),

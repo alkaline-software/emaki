@@ -29,14 +29,6 @@ pub struct Live {
     build: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>,
 }
 
-impl IntoElement for Live {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Live {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();
@@ -181,19 +173,19 @@ mod tests {
             move |_, cx| Root { kept: cx.new(|_| Kept { phase, drawn, shape }), lead: 0 }
         });
         let test_window = cx.test_window(window.into());
-        test_window.simulate_frame_request(RequestFrameOptions::default());
+        test_window.simulate_frame_request(RequestFrameOptions { require_presentation: true, ..Default::default() });
         let step = |cx: &mut TestAppContext| {
             let said = Rc::new(Cell::new(None));
             let told = said.clone();
             window.update(cx, |_, window, _| window.request_live_step(move |moved, _, _| told.set(Some(moved)))).unwrap();
-            test_window.simulate_frame_request(RequestFrameOptions::default());
+            test_window.simulate_frame_request(RequestFrameOptions { require_presentation: true, ..Default::default() });
             said.get()
         };
         for lead in [0, 3, 1] {
             // The kept view is replayed, not made, and what is live in it is
             // still found.
             window.update(cx, |root, _, cx| { root.lead = lead; cx.notify(); }).unwrap();
-            test_window.simulate_frame_request(RequestFrameOptions::default());
+            test_window.simulate_frame_request(RequestFrameOptions { require_presentation: true, ..Default::default() });
             for at in [0.25, 0.75, 0.5] {
                 let before = drawn.get();
                 phase.set(at);
@@ -201,7 +193,7 @@ mod tests {
                 assert_eq!(drawn.get(), before, "no view is made for a step");
                 let stepped = window.update(cx, |_, window, _| quads(window)).unwrap();
                 window.update(cx, |root, _, cx| root.kept.update(cx, |_, cx| cx.notify())).unwrap();
-                test_window.simulate_frame_request(RequestFrameOptions::default());
+                test_window.simulate_frame_request(RequestFrameOptions { require_presentation: true, ..Default::default() });
                 assert_eq!(drawn.get(), before + 1);
                 assert_eq!(stepped, window.update(cx, |_, window, _| quads(window)).unwrap());
             }

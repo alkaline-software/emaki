@@ -7,7 +7,7 @@ use gpui::{
     Action, App, AppContext, Bounds, ClipboardItem, Context, Edges, Entity, EntityInputHandler,
     EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, Point, Render, ScrollHandle, ScrollWheelEvent, SharedString, Styled as _, Subscription,
+    Pixels, Point, Render, ScrollHandle, ScrollEvent, SharedString, Styled as _, Subscription,
     UTF16Selection, Window, actions, div, point, prelude::FluentBuilder as _, px,
 };
 use ropey::{Rope, RopeSlice};
@@ -327,6 +327,10 @@ pub(crate) fn init(cx: &mut App) {
     ]);
 }
 
+/// A field's runs cut again before they are shaped, given a line's text
+/// and the runs over it. (Studio addition.)
+pub type SplitRuns = Rc<dyn Fn(&str, Vec<gpui::TextRun>) -> Vec<gpui::TextRun>>;
+
 /// The shared text-editing engine behind [`crate::input::InputState`],
 /// [`crate::input::TextareaState`] and [`crate::input::EditorState`].
 ///
@@ -377,6 +381,13 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(crate) text_align: TextAlign,
     pub(super) masked: bool,
     pub(super) clean_on_escape: bool,
+    /// Cuts each line's runs before it is shaped, where set: an app that
+    /// sets one script in one face and another in another. (Studio
+    /// addition.)
+    pub(crate) split_runs: Option<SplitRuns>,
+    /// A touch keyboard leaves the words as typed: an address, a path.
+    /// (Studio addition.)
+    pub(super) plain: bool,
     pub(super) submit_on_enter: bool,
     pub(super) show_whitespaces: bool,
     /// This flag tells the renderer to prefer the end of the current visual line.
@@ -692,6 +703,8 @@ impl<M: InputModeKind> InputBaseState<M> {
             text_align: TextAlign::Left,
             masked: false,
             clean_on_escape: false,
+            split_runs: None,
+            plain: false,
             submit_on_enter: false,
             show_whitespaces: false,
             loading: false,
@@ -754,6 +767,19 @@ impl<M: InputModeKind> InputBaseState<M> {
     #[doc(hidden)]
     pub fn replaceable(mut self, allow: bool) -> Self {
         self.replaceable = allow;
+        self
+    }
+
+    /// Each line's runs cut again before it is shaped, as `f` gives them.
+    /// (Studio addition.)
+    pub fn set_split_runs(&mut self, f: Option<SplitRuns>) {
+        self.split_runs = f;
+    }
+
+    /// Words a touch keyboard leaves as typed: no correction, capitals or
+    /// suggestions (an address, a path). (Studio addition.)
+    pub fn plain(mut self, plain: bool) -> Self {
+        self.plain = plain;
         self
     }
 
@@ -2279,7 +2305,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     pub(super) fn on_scroll_wheel(
         &mut self,
-        event: &ScrollWheelEvent,
+        event: &ScrollEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2568,7 +2594,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// A wheel's event, from wherever the pointer is: a gesture begun over
     /// the editor and carried off it goes on moving the editor and nothing
     /// else, as the app's scroll router hands it here. (Studio addition.)
-    pub fn scroll_wheel(&mut self, event: &gpui::ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn scroll_wheel(&mut self, event: &gpui::ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.on_scroll_wheel(event, window, cx);
     }
 
@@ -3282,6 +3308,15 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         if !self.is_editable() {
             return;
         }
+        // A touch keyboard's Return arrives as a line break typed, not as
+        // the Enter key: where Enter submits (a single line, or a field
+        // that submits on it) it submits, as the key does, and nothing is
+        // typed. (Studio addition.)
+        if matches!(new_text, "\n" | "\r") && self.ime_marked_range.is_none() && (self.is_single_line() || self.submit_on_enter) {
+            self.undo_manager.break_transaction_coalescing();
+            cx.emit(InputEvent::PressEnter { secondary: false, shift: false });
+            return;
+        }
         // The selection and what an input method marks on characters'
         // starts, whatever put them where they are: an offset inside a
         // character panicked at the slices below as a letter was typed,
@@ -3687,6 +3722,26 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
 
         None
     }
+
+    /// (Studio addition.) The text's length, which gpui's iOS backend asks
+    /// before it brings the keyboard out for a field: a handler that says
+    /// none has no document to type in.
+    fn text_length_utf16(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> Option<usize> {
+        Some(self.offset_to_utf16(self.text.len()))
+    }
+
+    /// (Studio addition.) What a touch keyboard does for the words typed:
+    /// it corrects, capitalizes sentences and suggests, as the system's own
+    /// fields do, but in a code editor, a password and a field kept plain;
+    /// its Return says Done where Enter submits. gpui's default turns all
+    /// of it off, and a note's name came out in small letters.
+    fn text_input_configuration(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> gpui::TextInputConfiguration {
+        let action = if self.is_single_line() || self.submit_on_enter { gpui::TextInputAction::Done } else { gpui::TextInputAction::Unspecified };
+        if self.is_code_editor() || self.masked || self.plain {
+            return gpui::TextInputConfiguration { input_action: action, ..Default::default() };
+        }
+        gpui::TextInputConfiguration { autocorrect: true, autocapitalize: gpui::Autocapitalize::Sentences, suggestions: true, input_action: action }
+    }
 }
 
 impl<M: InputModeKind> Focusable for InputBaseState<M> {
@@ -3796,7 +3851,7 @@ impl<M: InputModeKind> Render for InputBaseState<M> {
                 window.listener_for(&entity, InputBaseState::on_mouse_up),
             )
             .on_mouse_move(window.listener_for(&entity, InputBaseState::on_mouse_move))
-            .on_scroll_wheel(window.listener_for(&entity, InputBaseState::on_scroll_wheel))
+            .on_scroll(window.listener_for(&entity, InputBaseState::on_scroll_wheel))
             .when(!self.disabled, |this| this.cursor_text())
             .flex_1()
             .when(self.is_multi_line(), |this| this.h_full())

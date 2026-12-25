@@ -224,7 +224,7 @@ impl WordPane {
                 this.find.with_open = !this.find.with_open;
                 cx.notify();
             })))
-            .child(div().w(px(200.)).child(Input::new(&self.find.words).small().suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
+            .child(div().w(px(200.)).child(Input::new(&self.find.words).small().focus_bordered(false).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
             .child(b("word-find-case", "icons/case-sensitive.svg", phrase("Match Case"), self.find.case, true).on_click(cx.listener(|this, _, _, cx| {
                 this.find.case = !this.find.case;
                 this.find_again(cx);
@@ -240,7 +240,7 @@ impl WordPane {
             h_flex()
                 .gap(px(2.))
                 .pl(px(26.))
-                .child(div().w(px(200.)).child(Input::new(&self.find.with).small()))
+                .child(div().w(px(200.)).child(Input::new(&self.find.with).small().focus_bordered(false)))
                 .child(b("word-replace", "icons/replace.svg", phrase("Replace"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.replace(false, cx))))
                 .child(b("word-replace-all", "icons/replace-all.svg", phrase("Replace All"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.replace(true, cx))))
         });
@@ -251,7 +251,7 @@ impl WordPane {
                     if k.key == "escape" {
                         this.find_close(window, cx);
                         cx.stop_propagation();
-                    } else if k.key == "g" && k.modifiers.secondary() {
+                    } else if k.key == "g" && k.modifiers.secondary(cx) {
                         this.find_step(!k.modifiers.shift, cx);
                         cx.stop_propagation();
                     }

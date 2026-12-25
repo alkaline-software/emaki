@@ -1368,5 +1368,5 @@ pub fn find_card(id: &'static str, top: f32, theme: &gpui_component::Theme) -> S
         .shadow(float_shadow(theme))
         .occlude()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
 }

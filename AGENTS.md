@@ -76,7 +76,7 @@ Open the doc for a file before changing that file. This is not optional for a sm
 | The sidebar, sessions page, tabs, menus, rename, `route_scroll`, the top strip in `workbench.rs`; `browser.rs`; `main.rs`; `ui_state.rs`; `format.rs`; `i18n.rs`, `locales/words.json`, any word the window shows | `docs/window.md` |
 | Anything a person sees, new or changed: a control, a color, a layout; `workbench/settings.rs`; `look::ACCENTS`; `scripts/icon/`; the README's picture, `scripts/readme/` | `docs/design.md`, then the doc of the part it is in (the settings window: `docs/window.md`) |
 | `look.rs`, `fonts.rs`, `emaki-core/src/faces.rs`, `you.rs`, `assets.rs`, `assets/`, `themes/`, the avatar; `scripts/home-scroll.py` | `docs/look.md` |
-| `emaki-app/src/beside.rs`, `beside/`, `sys::beside`, `vendor/gpui/crates/gpui_apple`, `beside::on()` anywhere, a new way between projects: the panel in another app's window, its protocol | `docs/beside.md` |
+| `emaki-app/src/beside.rs`, `beside/`, `sys::beside`, `vendor/gpui/crates/gpui_platform_apple`, `beside::on()` anywhere, a new way between projects: the panel in another app's window, its protocol | `docs/beside.md` |
 | `emaki-core/src/agents.rs`, `harness.rs`, `workshop.rs`, `guides/`; `emaki-app/src/agents_page.rs`, `harness_page.rs`, `lane.rs`; the Agents entry in the sidebar | `docs/agents.md` |
 | Building or changing a Pi agent of the person's ("build a Pi agent in Emaki that …") | `crates/emaki-core/guides/pi-agent.md`, and follow it |
 | `emaki-core/src/build.rs`, `transcript.rs`, `archive.rs`, `model.rs`; anything that reads a Claude Code row or its registry | `docs/transcript-format.md` |

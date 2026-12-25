@@ -781,7 +781,7 @@ impl Workbench {
             .relative()
             .w_full()
             .pt(px(4.))
-            .on_scroll_wheel(crate::workbench::chain_wheel(handle.clone(), scroll.stroke.clone()))
+            .on_scroll(crate::workbench::chain_wheel(handle.clone(), scroll.stroke.clone()))
             .child(
                 div()
                     .id(SharedString::from(format!("shell-body-{ix}")))
@@ -1370,7 +1370,7 @@ impl Workbench {
                     .w_full()
                     .border_t_1()
                     .border_color(theme.border)
-                    .on_scroll_wheel(crate::workbench::chain_wheel(handle.clone(), scroll.stroke.clone()))
+                    .on_scroll(crate::workbench::chain_wheel(handle.clone(), scroll.stroke.clone()))
                     .child(
                         div()
                             .id(SharedString::from(format!("tool-body-{ix}-{jx}")))

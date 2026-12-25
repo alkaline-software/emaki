@@ -3048,7 +3048,7 @@ impl Workbench {
         }
         let Some(root) = self.files_root() else { return };
         let (key, m) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
-        if !m.secondary() {
+        if !m.secondary(cx) {
             if m.modified() {
                 return;
             }
@@ -4048,7 +4048,7 @@ impl Workbench {
                                 // chooses from the row last clicked to
                                 // this one. Neither opens anything.
                                 let keys = ev.modifiers();
-                                if keys.secondary() || keys.shift {
+                                if keys.secondary(cx) || keys.shift {
                                     return this.tree_click_more(&click.path, keys.shift, cx);
                                 }
                                 this.tree_anchor = Some(click.path.clone());
@@ -5507,7 +5507,7 @@ impl Workbench {
                     .gap(px(4.))
                     .items_center()
                     .rounded(px(8.))
-                    .bg(theme.muted)
+                    .bg(gpui_component::input::ground(&theme))
                     .text_size(px(13.))
                     .child(Icon::new(IconName::Search).with_size(px(13.)).text_color(theme.muted_foreground).flex_shrink_0())
                     .child(div().flex_1().min_w_0().child(gpui_component::input::Input::new(&self.branch_input).appearance(false).bordered(false).on_secondary_click(self.input_menu(&self.branch_input, false, cx)))),
@@ -5689,7 +5689,7 @@ impl Workbench {
             if let Some(to) = order.iter().position(|p| *p == path) {
                 c.marked = order[from.min(to)..=from.max(to)].to_vec();
             }
-        } else if m.secondary() {
+        } else if m.secondary(cx) {
             match c.marked.iter().position(|p| *p == path) {
                 Some(ix) => {
                     c.marked.remove(ix);
@@ -6264,7 +6264,7 @@ impl Workbench {
                     }))
                     .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                         let keys = &e.keystroke;
-                        if keys.key == "p" && keys.modifiers.secondary() && !keys.modifiers.shift && !keys.modifiers.alt {
+                        if keys.key == "p" && keys.modifiers.secondary(cx) && !keys.modifiers.shift && !keys.modifiers.alt {
                             if this.sync_words().is_some_and(|(_, what)| what == Some(false)) {
                                 this.sync_go(false, false, cx);
                             }
@@ -6273,13 +6273,13 @@ impl Workbench {
                         }
                         // After a press in the lines, ⌘A and ⌘C are theirs.
                         let lines = this.changes.as_ref().is_some_and(|c| c.lines_active) && this.changes_focus.is_focused(window);
-                        let plain = keys.modifiers.secondary() && !keys.modifiers.shift && !keys.modifiers.alt;
+                        let plain = keys.modifiers.secondary(cx) && !keys.modifiers.shift && !keys.modifiers.alt;
                         if lines && plain && matches!(keys.key.as_str(), "a" | "c") {
                             this.diff_do(if keys.key == "a" { DiffDo::SelectAll } else { DiffDo::Copy }, cx);
                             cx.stop_propagation();
                             return;
                         }
-                        if keys.key == "a" && keys.modifiers.secondary() && !keys.modifiers.shift && !keys.modifiers.alt && this.changes_focus.is_focused(window) {
+                        if keys.key == "a" && keys.modifiers.secondary(cx) && !keys.modifiers.shift && !keys.modifiers.alt && this.changes_focus.is_focused(window) {
                             let all: Vec<PathBuf> = this.change_rows().iter().filter_map(|i| this.tree.changed.get(*i)).map(|(p, _)| p.clone()).collect();
                             if let Some(c) = &mut this.changes {
                                 c.anchor = all.first().cloned();
@@ -7102,7 +7102,7 @@ impl Workbench {
             t if t.starts_with("changeclick:") => {
                 let rest = &t["changeclick:".len()..];
                 let (m, path) = match rest.split_once(':') {
-                    Some(("cmd", path)) => (Modifiers::secondary_key(), path),
+                    Some(("cmd", path)) => (Modifiers::secondary_key(cx), path),
                     Some(("shift", path)) => (Modifiers::shift(), path),
                     _ => (Modifiers::default(), rest),
                 };

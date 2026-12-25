@@ -16,7 +16,7 @@ futures = "0.3"
 chrono = "0.4"
 usvg = { version = "0.46.0", default-features = false }
 # The same sources the product names, so there is one gpui in the build.
-gpui = { git = "https://github.com/zed-industries/zed" }
+gpui = "0.3.0"
 gpui-component = { git = "https://github.com/longbridge/gpui-component", rev = "fd3bc2bbb8a2c4dfe268c1475682476ada54cd0c" }
 gpui-base = { git = "https://github.com/longbridge/gpui-component", rev = "fd3bc2bbb8a2c4dfe268c1475682476ada54cd0c" }
 

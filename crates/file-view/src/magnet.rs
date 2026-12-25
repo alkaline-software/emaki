@@ -12,7 +12,7 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{px, ScrollWheelEvent};
+use gpui::{px, ScrollEvent};
 
 /// How near a zoom comes to a notch before it is drawn onto it: 3%.
 const DRAWN: f32 = 0.03;
@@ -27,7 +27,7 @@ const REST: Duration = Duration::from_millis(260);
 const WHEEL: f32 = 220.;
 
 /// How far a wheel's event goes, as `Magnet::turn` counts.
-pub(crate) fn by_wheel(e: &ScrollWheelEvent) -> f32 {
+pub(crate) fn by_wheel(e: &ScrollEvent) -> f32 {
     f32::from(e.delta.pixel_delta(px(20.)).y) / WHEEL
 }
 

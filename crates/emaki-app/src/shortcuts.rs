@@ -108,8 +108,8 @@ pub(crate) fn install() {
 
 /// The bindings of the commands, the window's and the editor's, with the
 /// keys now chosen.
-pub(crate) fn bindings() -> Vec<gpui::KeyBinding> {
-    file_view::shortcuts::bindings()
+pub(crate) fn bindings(cx: &gpui::App) -> Vec<gpui::KeyBinding> {
+    file_view::shortcuts::bindings(cx)
 }
 
 /// What has these keys already, as its name (`file_view::shortcuts`), and for

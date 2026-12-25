@@ -82,8 +82,6 @@ gpui-base = { path = "vendor/gpui-component/crates/base" }
 gpui-component-macros = { path = "vendor/gpui-component/crates/macros" }
 gpui-component-assets = { path = "vendor/gpui-component/crates/assets" }
 
-# gpui itself, for where a line may break and how it is measured
-# (vendor/gpui/UPSTREAM.md).
 # Seven of the Word engine's crates: a font's file mapped, the ligatures a run asks for, a pattern's shade under words, where Word breaks lines and pages, the words of a Windows picture, the raised letters of an older .doc, and the notes of an .odt and an .rtf (each one's `UPSTREAM.md`).
 [patch."https://github.com/storytold/wordcraft"]
 wordcraft-doc = { path = "vendor/wordcraft-doc" }
@@ -108,16 +106,11 @@ deckcraft-pptx = { path = "vendor/deckcraft-pptx" }
 deckcraft-render = { path = "vendor/deckcraft-render" }
 deckcraft-text = { path = "vendor/deckcraft-text" }
 
-[patch."https://github.com/zed-industries/zed"]
-gpui = { path = "vendor/gpui/crates/gpui" }
-gpui_macos = { path = "vendor/gpui/crates/gpui_macos" }
-# Its renderer for a Mac, which draws into a surface another app shows
-# (`docs/beside.md`). Emaki's alone: the other two are the studio's.
-gpui_apple = { path = "vendor/gpui/crates/gpui_apple" }
-
-# The Objective-C blocks crate under gpui's Mac backend, changed so a
-# future Rust still compiles it without a word (vendor/block/UPSTREAM.md).
 [patch.crates-io]
+# gpui itself, its Mac backend, and what that shares with an iPhone (vendor/gpui/UPSTREAM.md).
+gpui = { path = "vendor/gpui/crates/gpui" }
+gpui_platform_macos = { path = "vendor/gpui/crates/gpui_platform_macos" }
+gpui_platform_apple = { path = "vendor/gpui/crates/gpui_platform_apple" }
 # A crate at the end of its line, changed in a line so a future Rust still compiles it without a word (`vendor/block/UPSTREAM.md`): the Objective-C blocks crate cocoa pulls in under gpui's Mac backend.
 block = { path = "vendor/block" }
 mitex = { path = "vendor/mitex" }

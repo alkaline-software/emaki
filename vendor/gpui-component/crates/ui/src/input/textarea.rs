@@ -28,12 +28,15 @@ pub struct Textarea {
     /// (Studio addition.)
     secondary_click: Option<Rc<dyn Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut App)>>,
     size: Option<crate::Size>,
+    /// (Studio addition.)
+    flush: bool,
 }
 
 impl Textarea {
     pub fn new(state: &Entity<TextareaState>) -> Self {
         Self {
             size: None,
+            flush: false,
             state: state.clone(),
             style: StyleRefinement::default(),
             height: None,
@@ -96,6 +99,12 @@ impl Textarea {
 }
 
 impl Textarea {
+    /// As `Input::flush`. (Studio addition.)
+    pub fn flush(mut self, flush: bool) -> Self {
+        self.flush = flush;
+        self
+    }
+
     /// As `Input::on_secondary_click`. (Studio addition.)
     pub fn on_secondary_click(
         mut self,
@@ -125,6 +134,7 @@ impl RenderOnce for Textarea {
             .when_some(self.size, |this, size| crate::Sizable::with_size(this, size))
             .appearance(self.appearance)
             .bordered(self.bordered)
+            .flush(self.flush)
             .disabled(self.disabled)
             .readonly(self.readonly)
             .tab_index(self.tab_index)

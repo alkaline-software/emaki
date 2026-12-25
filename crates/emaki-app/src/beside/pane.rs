@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use gpui::*;
-use gpui_apple::metal_renderer::{InstanceBufferPool, MetalRenderer};
+use gpui_platform_apple::metal_renderer::{InstanceBufferPool, MetalRenderer, SurfaceTexture};
 
 use super::{say, Say};
 
@@ -35,7 +35,7 @@ struct Callbacks {
 
 struct Surface {
     memory: SurfaceRef,
-    texture: metal::Texture,
+    texture: SurfaceTexture,
     size: Size<DevicePixels>,
 }
 
@@ -153,7 +153,7 @@ pub fn input(event: PlatformInput) -> DispatchEventResult {
         PlatformInput::MouseMove(e) => Some((e.position, e.modifiers, true)),
         PlatformInput::MouseDown(e) => Some((e.position, e.modifiers, true)),
         PlatformInput::MouseUp(e) => Some((e.position, e.modifiers, true)),
-        PlatformInput::ScrollWheel(e) => Some((e.position, e.modifiers, true)),
+        PlatformInput::Scroll(e) => Some((e.position, e.modifiers, true)),
         PlatformInput::MouseExited(e) => Some((e.position, e.modifiers, false)),
         PlatformInput::ModifiersChanged(e) => {
             p.modifiers.set(e.modifiers);
@@ -210,7 +210,7 @@ pub fn shown(on: bool) {
 fn frame(force: bool) {
     let Some(p) = pane() else { return };
     let owed = p.owed.take();
-    with(|c| &mut c.frame, |f| f(RequestFrameOptions { require_presentation: owed, force_render: force }));
+    with(|c| &mut c.frame, |f| f(RequestFrameOptions { require_presentation: owed, force_render: force, ..Default::default() }));
     let caret = with_input(|i| {
         let b = i.ime_candidate_bounds().unwrap_or_default();
         Caret { typing: true, x: b.origin.x.into(), y: b.origin.y.into(), w: b.size.width.into(), h: b.size.height.into() }
@@ -226,8 +226,8 @@ fn frame(force: bool) {
 pub struct Pane(Rc<State>);
 
 impl Pane {
-    pub fn new(handle: AnyWindowHandle, size: Size<Pixels>, display: Option<Rc<dyn PlatformDisplay>>, appearance: WindowAppearance) -> Self {
-        let mut renderer = MetalRenderer::new_offscreen(Arc::new(parking_lot::Mutex::new(InstanceBufferPool::default())));
+    pub fn new(handle: AnyWindowHandle, size: Size<Pixels>, display: Option<Rc<dyn PlatformDisplay>>, appearance: WindowAppearance) -> anyhow::Result<Self> {
+        let mut renderer = MetalRenderer::new_offscreen(Arc::new(parking_lot::Mutex::new(InstanceBufferPool::default())))?;
         let scale = 2.;
         renderer.update_drawable_size(size.to_device_pixels(scale));
         let state = Rc::new(State {
@@ -250,7 +250,7 @@ impl Pane {
         });
         PANE.set(Some(state.clone()));
         clock::run(true);
-        Self(state)
+        Ok(Self(state))
     }
 }
 
@@ -386,6 +386,8 @@ impl PlatformWindow for Pane {
     fn on_should_close(&self, _: Box<dyn FnMut() -> bool>) {}
     fn on_hit_test_window_control(&self, _: Box<dyn FnMut() -> Option<WindowControlArea>>) {}
     fn on_close(&self, _: Box<dyn FnOnce()>) {}
+    /// The host's window goes from screen to screen, and says its scale.
+    fn on_display_changed(&self, _: Box<dyn FnMut()>) {}
     fn on_appearance_changed(&self, f: Box<dyn FnMut()>) {
         self.0.callbacks.borrow_mut().appearance = Some(f);
     }

@@ -139,7 +139,8 @@ impl Window1 {
                                 }
                             }
                             "key" => {
-                                for stroke in with.split(' ').filter_map(|k| Keystroke::parse(k).ok()) {
+                                let os = cx.platform_info().os;
+                                for stroke in with.split(' ').filter_map(|k| Keystroke::parse_with_os(k, os).ok()) {
                                     window.dispatch_keystroke(stroke, cx);
                                 }
                             }
@@ -194,14 +195,15 @@ fn main() {
         file_view::pane::set(Settings::default(), cx);
         // Its keys: the commands', with those chosen in place of their own,
         // and the panes' others.
-        cx.bind_keys(file_view::shortcuts::bindings());
+        let keys = file_view::shortcuts::bindings(cx);
+        cx.bind_keys(keys);
         cx.bind_keys([KeyBinding::new("secondary-s", file_view::Save, None), KeyBinding::new("secondary-f", file_view::FindHere, None)]);
         cx.bind_keys(file_view::key_bindings());
         // A field's right click is answered by the product, in a menu of its
         // own (`menu::Menus`); here its choices are let be.
         let _ = |items: Vec<(&'static str, MenuDo)>| items;
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1000.), px(720.)), cx))), ..Default::default() };
-        let opened = cx.open_window(options, |window, cx| {
+        let opened = cx.open_window_sync(options, |window, cx| {
             let view = cx.new(|cx| Window1::new(file, window, cx));
             if let Ok(steps) = std::env::var("ONE_FILE_GO") {
                 view.update(cx, |v, cx| v.go(steps, window, cx));

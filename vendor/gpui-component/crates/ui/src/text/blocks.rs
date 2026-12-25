@@ -128,14 +128,6 @@ impl Blocks {
     }
 }
 
-impl IntoElement for Blocks {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Blocks {
     type RequestLayoutState = Made;
     type PrepaintState = ();

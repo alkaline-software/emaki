@@ -28,6 +28,14 @@ pub(crate) fn init(_cx: &mut App) {
 /// application draws keys. Unset, the label is plain text.
 static LABEL: std::sync::OnceLock<fn(SharedString, &mut Window, &mut App) -> AnyView> = std::sync::OnceLock::new();
 
+/// The tooltip the window shows put away, and one coming called off: for
+/// a list or a card that opens over its trigger. (Studio addition.)
+pub fn hide_tooltips(window: &mut Window, cx: &mut App) {
+    if let Some(overlay) = Root::tooltip_overlay(window, cx) {
+        overlay.update(cx, |o, cx| o.hide(cx));
+    }
+}
+
 /// Studio: set how a hover's label is drawn (`label`).
 pub fn set_label(build: fn(SharedString, &mut Window, &mut App) -> AnyView) {
     let _ = LABEL.set(build);
@@ -343,6 +351,12 @@ pub trait ManagedTooltipExt:
             let trigger_bounds_cell = trigger_bounds_cell.clone();
             let build_tooltip = build_tooltip.clone();
             move |hovered, window, cx| {
+                // A finger has no pointer to hover with: after a tap gpui
+                // keeps the pointer where the finger was, and what is under
+                // it would show its tooltip and keep it. (Studio addition.)
+                if *hovered && window.last_input_was_touch() {
+                    return;
+                }
                 if let Some(overlay) = Root::tooltip_overlay(window, cx) {
                     if *hovered {
                         let bounds = trigger_bounds_cell.get();

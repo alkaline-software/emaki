@@ -51,7 +51,7 @@ Then each side writes lines, each one JSON object. The host's first is `hello`. 
 
 `platform::Beside` is the Mac's platform with one thing of its own: the first window opened is a `Pane`. `clock` ticks the main thread as the display is due a frame, and gpui draws when something changed, as in any window. The frame goes into the surface least lately used of four (`free_surface`) that nobody holds: `IOSurfaceIsInUse` counts across apps, so a host that holds the frame it shows keeps it from being drawn in again. It is said once the graphics processor has drawn it. A surface is made findable by its number from another process (`IOSurfaceIsGlobal`), which any program of the person's could do too, as it could read the transcripts.
 
-gpui's renderer draws into a layer of a window's or, for tests, an image in memory. `vendor/gpui/crates/gpui_apple` is carried for a third way, into a texture given (`render_to_texture`).
+gpui's renderer draws into a layer of a window's or, for tests, an image in memory. The studio's copy has a third way, into a texture given (`render_to_texture`, `vendor/gpui/UPSTREAM.md`).
 
 ## The keyboard
 
@@ -75,7 +75,7 @@ A press on a row's mark chooses it, as ⌘ and a press anywhere on the row does,
 
 ## Another app as a host
 
-Onyx's `emaki.rs` and the end of its `sys.rs` are the whole of a host: finding Emaki and reading `EmakiBeside`, the states without it (not installed, too old, did not open), the socket, the frames, the pointer and the keys. It needs gpui's renderer to paint a surface of one plane, blue first, which upstream's does not: Onyx's `vendor/gpui_apple` has the change.
+Onyx's `emaki.rs` and the end of its `sys.rs` are the whole of a host: finding Emaki and reading `EmakiBeside`, the states without it (not installed, too old, did not open), the socket, the frames, the pointer and the keys. It needs gpui's renderer to paint a surface of one plane, blue first, which upstream's does not: the studio's copy has the change (`vendor/gpui/UPSTREAM.md`).
 
 ## Looking at it
 

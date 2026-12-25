@@ -21,7 +21,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 # The same sources the product names, so there is one gpui in the build.
-gpui = { git = "https://github.com/zed-industries/zed" }
+gpui = "0.3.0"
 # The grammars color code. R has none in the toolkit's set, so its grammar is
 # registered here (`look::install_languages`).
 gpui-component = { git = "https://github.com/longbridge/gpui-component", rev = "fd3bc2bbb8a2c4dfe268c1475682476ada54cd0c", features = ["tree-sitter-languages", "tree-sitter-wasm"] }
@@ -47,7 +47,7 @@ futures = "0.3"
 async-lock = "3"
 # gpui's HTTP client trait, for a picture a markdown file shows from an
 # address (`fetch.rs`); the same zed revision as gpui, from the lock.
-http_client = { git = "https://github.com/zed-industries/zed" }
+http_client = { package = "gpui_http_client", version = "0.3.0" }
 # The window selection layer, for ending a drag a swallowed click would leave open.
 gpui-base = { git = "https://github.com/longbridge/gpui-component", rev = "fd3bc2bbb8a2c4dfe268c1475682476ada54cd0c" }
 # The live-preview editor (`live/`): markdown read with every span's place in the text, a caret that steps by grapheme, and a code block's text as the highlighter takes it. Each at the version the lock already has.
@@ -105,9 +105,6 @@ cfb = "0.15"
 # A .ppt keeps its slides' pictures deflated (`deck/old.rs`).
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 
-# The system's region, for a date in a cell (`sys::sheet_region`), off a Mac.
-sys-locale = "0.3"
-
 # A fetched face's file, read in place (`fonts.rs`).
 memmap2 = "0.9"
 
@@ -127,12 +124,12 @@ raw-window-handle = "0.6"
 
 # A window of its own for the example (`examples/one_file.rs`).
 [dev-dependencies]
-gpui_platform = { git = "https://github.com/zed-industries/zed", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
+gpui_platform = { version = "0.3.0", features = ["font-kit", "x11", "wayland", "runtime_shaders"] }
 
 # gpui's text system by itself, which a test asks what a character is drawn
 # from (`fonts.rs`).
 [target.'cfg(target_os = "macos")'.dev-dependencies]
-gpui_macos = { git = "https://github.com/zed-industries/zed", features = ["font-kit"] }
+gpui_platform_apple = { version = "0.3.0", features = ["font-kit"] }
 
 # An HTML file as a browser shows it: the system's own web view set in
 # the file's pane (`html_web.rs`).
@@ -150,3 +147,7 @@ blitz-paint = "=0.3.0-beta.2"
 blitz-traits = "=0.3.0-beta.2"
 anyrender = "=0.13.0"
 anyrender_vello_cpu = "=0.17.0"
+
+# The system's region, for a date in a cell (`sys::sheet_region`), off a Mac.
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+sys-locale = "0.3"

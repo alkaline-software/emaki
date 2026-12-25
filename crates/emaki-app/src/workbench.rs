@@ -1500,7 +1500,7 @@ pub const STROKE_GAP: Duration = Duration::from_millis(160);
 /// `at - dy`, and an edge there in the wheel's direction means it had
 /// nothing to give and the conversation takes the stroke. One whose
 /// content fits passes everything on.
-pub(crate) fn chain_wheel(handle: ScrollHandle, stroke: Rc<std::cell::RefCell<Stroke>>) -> impl Fn(&ScrollWheelEvent, &mut Window, &mut App) + 'static {
+pub(crate) fn chain_wheel(handle: ScrollHandle, stroke: Rc<std::cell::RefCell<Stroke>>) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static {
     move |event, window, cx| {
         let max = handle.max_offset().y;
         if max <= px(0.) {
@@ -3931,7 +3931,7 @@ impl Workbench {
     /// them. The wait is a timer from the press, answered only if that
     /// press is still the one held.
     fn modifiers_changed(&mut self, m: &Modifiers, cx: &mut Context<Self>) {
-        let alone = m.secondary() && m.number_of_modifiers() == 1;
+        let alone = m.secondary(cx) && m.number_of_modifiers() == 1;
         if alone == self.hint_press.is_some() {
             return;
         }
@@ -11594,7 +11594,7 @@ impl Workbench {
         v_flex()
             .relative()
             .w_full()
-            .on_scroll_wheel(chain_wheel(scroll.handle.clone(), scroll.stroke))
+            .on_scroll(chain_wheel(scroll.handle.clone(), scroll.stroke))
             .child(div().id(key).when(inset == px(0.), |d| d.w_full()).mx(inset).max_h(self.card_most()).overflow_scroll().track_scroll(&scroll.handle).child(div().w_full().when_some(wide, |d, w| d.min_w(w)).child(body)))
             .vertical_scrollbar(&scroll.handle)
             .into_any_element()
@@ -11615,7 +11615,7 @@ impl Workbench {
     /// conversation's. A gesture begun over one waits for its first four
     /// points, since a flick down may begin a hair across; what was held back
     /// goes to whoever it is.
-    fn side_owns(&mut self, e: &ScrollWheelEvent, begins: bool, over: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    fn side_owns(&mut self, e: &ScrollEvent, begins: bool, over: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
         const SURE: Pixels = px(4.);
         let line = px(20.);
         if begins {
@@ -11672,7 +11672,7 @@ impl Workbench {
         }
     }
 
-    fn route_scroll(&mut self, e: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn route_scroll(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         if std::env::var("EMAKI_SCROLL_DEBUG").is_ok() {
             eprintln!("scroll {:?} at ({:.0},{:.0}) delta {:?} owner {:?}", e.touch_phase, f32::from(e.position.x), f32::from(e.position.y), e.delta, self.scroll_owner);
         }
@@ -14197,7 +14197,7 @@ impl Workbench {
                             return;
                         }
                         let keys = ev.modifiers();
-                        if keys.secondary() || keys.shift {
+                        if keys.secondary(cx) || keys.shift {
                             // With sessions chosen, a project is not one more.
                             if !this.side_sessions.is_empty() {
                                 return;
@@ -14437,7 +14437,7 @@ impl Workbench {
                                 return;
                             }
                             let keys = ev.modifiers();
-                            if keys.secondary() || keys.shift {
+                            if keys.secondary(cx) || keys.shift {
                                 // With projects chosen, a session is not one more.
                                 if this.side_marked.is_empty() {
                                     window.focus(&this.side_focus, cx);
@@ -14815,12 +14815,12 @@ impl Workbench {
                 .track_focus(&self.side_focus)
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     let keys = &e.keystroke;
-                    if keys.key == "a" && keys.modifiers.secondary() && !keys.modifiers.shift && !keys.modifiers.alt {
+                    if keys.key == "a" && keys.modifiers.secondary(cx) && !keys.modifiers.shift && !keys.modifiers.alt {
                         this.side_sessions.clear();
                         this.side_marked = this.side_drawn.borrow().clone();
                         cx.stop_propagation();
                         cx.notify();
-                    } else if keys.key_char.is_some() && !keys.modifiers.secondary() && !keys.modifiers.control && this.page == Page::Session {
+                    } else if keys.key_char.is_some() && !keys.modifiers.secondary(cx) && !keys.modifiers.control && this.page == Page::Session {
                         let (to, key) = (this.composer.read(cx).focus_handle(cx), keys.clone());
                         window.focus(&to, cx);
                         cx.stop_propagation();
@@ -17037,7 +17037,7 @@ impl Workbench {
                             .flex()
                             .items_center()
                             .rounded(px(8.))
-                            .bg(theme.muted)
+                            .bg(gpui_component::input::ground(&theme))
                             .text_size(px(14.))
                             .child(Input::new(&self.rename_input).appearance(false).bordered(false).on_secondary_click(self.input_menu(&self.rename_input, false, cx))),
                     )
@@ -19887,7 +19887,7 @@ impl Workbench {
                 .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     // ⌘V pastes, as in the agent terminal: the code a
                     // sign-in page shows goes in so.
-                    if e.keystroke.modifiers.secondary() && e.keystroke.key == "v" {
+                    if e.keystroke.modifiers.secondary(cx) && e.keystroke.key == "v" {
                         this.term_paste(true, cx);
                         cx.stop_propagation();
                         return;
@@ -23754,7 +23754,7 @@ impl Render for Workbench {
         }
         // The key let go while the window was not looking (⌘Tab to
         // another app sends no release here) takes the numbers with it.
-        if self.hint_press.is_some() && !(window.is_window_active() && window.modifiers().secondary()) {
+        if self.hint_press.is_some() && !(window.is_window_active() && window.modifiers().secondary(cx)) {
             self.hint_press = None;
             self.tab_hints = false;
         }
@@ -23981,7 +23981,7 @@ impl Render for Workbench {
                 let at = |list: &Option<ListState>| list.as_ref().map(|l| { let t = l.logical_scroll_top(); (t.item_ix, f32::from(t.offset_in_item).round()) });
                 let before = (at(&list), handles.iter().map(|(_, h)| f32::from(h.offset().y).round()).collect::<Vec<_>>());
                 let wheel = |window: &mut Window, cx: &mut App, p: Point<Pixels>, dy: f32, phase: TouchPhase| {
-                    window.dispatch_event(gpui::PlatformInput::ScrollWheel(ScrollWheelEvent { position: p, delta: ScrollDelta::Pixels(point(px(0.), px(dy))), modifiers: Modifiers::default(), touch_phase: phase }), cx);
+                    window.dispatch_event(gpui::PlatformInput::Scroll(ScrollEvent { position: p, delta: ScrollDelta::Pixels(point(px(0.), px(dy))), modifiers: Modifiers::default(), touch_phase: phase, ..Default::default() }), cx);
                 };
                 window.dispatch_event(gpui::PlatformInput::MouseMove(MouseMoveEvent { position: from, pressed_button: None, modifiers: Modifiers::default() }), cx);
                 wheel(window, cx, from, 30. * dir, TouchPhase::Started);
@@ -24009,12 +24009,12 @@ impl Render for Workbench {
                 // An infinite step is a right click (`rightat:`).
                 // Less than none: fingers lifted off the pad (`wheelend:`).
                 if how == Some(f32::NEG_INFINITY) {
-                    window.dispatch_event(gpui::PlatformInput::ScrollWheel(ScrollWheelEvent { position: at, delta: ScrollDelta::Pixels(point(px(0.), px(0.))), modifiers: Modifiers::default(), touch_phase: TouchPhase::Ended }), cx);
+                    window.dispatch_event(gpui::PlatformInput::Scroll(ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(px(0.), px(0.))), modifiers: Modifiers::default(), touch_phase: TouchPhase::Ended, ..Default::default() }), cx);
                 } else if how == Some(f32::INFINITY) {
                     window.dispatch_event(gpui::PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Right, position: at, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }), cx);
                     window.dispatch_event(gpui::PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Right, position: at, modifiers: Modifiers::default(), click_count: 1 }), cx);
                 } else if let Some(dy) = how.filter(|dy| *dy != 0.) {
-                    window.dispatch_event(gpui::PlatformInput::ScrollWheel(ScrollWheelEvent { position: at, delta: ScrollDelta::Pixels(point(px(0.), px(dy))), modifiers: Modifiers::default(), touch_phase: TouchPhase::Started }), cx);
+                    window.dispatch_event(gpui::PlatformInput::Scroll(ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(px(0.), px(dy))), modifiers: Modifiers::default(), touch_phase: TouchPhase::Started, ..Default::default() }), cx);
                 } else if how.is_some() {
                     window.dispatch_event(gpui::PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }), cx);
                     window.dispatch_event(gpui::PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: at, modifiers: Modifiers::default(), click_count: 1 }), cx);
@@ -24024,7 +24024,7 @@ impl Render for Workbench {
         for (at, dx) in std::mem::take(&mut self.pending_sideways) {
             window.defer(cx, move |window, cx| {
                 window.dispatch_event(gpui::PlatformInput::MouseMove(MouseMoveEvent { position: at, pressed_button: None, modifiers: Modifiers::default() }), cx);
-                window.dispatch_event(gpui::PlatformInput::ScrollWheel(ScrollWheelEvent { position: at, delta: ScrollDelta::Pixels(point(px(dx), px(0.))), modifiers: Modifiers::default(), touch_phase: TouchPhase::Started }), cx);
+                window.dispatch_event(gpui::PlatformInput::Scroll(ScrollEvent { position: at, delta: ScrollDelta::Pixels(point(px(dx), px(0.))), modifiers: Modifiers::default(), touch_phase: TouchPhase::Started, ..Default::default() }), cx);
             });
         }
         // A drag, let go at its end or held there (`holdat`) until a
@@ -24154,7 +24154,7 @@ impl Render for Workbench {
                     |_, _, _| (),
                     move |_, _, window, _| {
                         let scroll = this.clone();
-                        window.on_mouse_event(move |e: &ScrollWheelEvent, phase, window, cx| {
+                        window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
                             if phase == DispatchPhase::Capture {
                                 let _ = scroll.update(cx, |w, cx| w.route_scroll(e, window, cx));
                             }

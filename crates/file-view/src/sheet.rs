@@ -1365,7 +1365,7 @@ impl SheetPane {
         self.close_pop(cx);
         self.link_down = None;
         let hit = self.hit_at(e.position);
-        let add = e.modifiers.secondary();
+        let add = e.modifiers.secondary(cx);
         if self.edit.is_some() {
             if let Hit::Cell(r, c) = hit {
                 if self.point_at((r, c), (r, c), window, cx) {
@@ -1635,9 +1635,9 @@ impl SheetPane {
         cx.notify();
     }
 
-    fn wheeled(&mut self, e: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn wheeled(&mut self, e: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let d = e.delta.pixel_delta(px(20.));
-        if e.modifiers.secondary() {
+        if e.modifiers.secondary(cx) {
             self.zoom_by(crate::magnet::by_wheel(e), e.position, cx);
             return;
         }
@@ -1820,9 +1820,10 @@ impl Render for SheetPane {
                 }
             }))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, window, cx| this.drop_grab(window, cx)))
-            .on_scroll_wheel(cx.listener(Self::wheeled))
+            .on_scroll(cx.listener(Self::wheeled))
             .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.zoom_by(crate::magnet::by_pinch(e.delta), e.position, cx)))
             .child(self.drawing(geo.clone(), band, cx))
+            .children(self.link_label())
             .children(field)
             .children(self.render_inside(&geo, &theme))
             .children(self.render_note(&geo, &theme))

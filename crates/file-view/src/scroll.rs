@@ -55,7 +55,7 @@ use std::ops::Range;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui::{canvas, div, point, px, AnyElement, App, Bounds, DispatchPhase, Div, EntityId, HitboxBehavior, IntoElement, ParentElement as _, Pixels, Point, ScrollDelta, ScrollHandle, ScrollWheelEvent, Styled as _, TouchPhase, Window};
+use gpui::{canvas, div, point, px, AnyElement, App, Bounds, DispatchPhase, Div, EntityId, HitboxBehavior, IntoElement, ParentElement as _, Pixels, Point, ScrollDelta, ScrollHandle, ScrollEvent, Styled as _, TouchPhase, Window};
 
 /// A wheel event this long after the previous one begins a new gesture.
 const GAP: Duration = Duration::from_millis(150);
@@ -65,7 +65,7 @@ const GAP: Duration = Duration::from_millis(150);
 const SURE: Pixels = px(4.);
 
 /// What moves a place that scrolls by itself, given a wheel's event.
-pub type Wheel = Rc<dyn Fn(&ScrollWheelEvent, &mut Window, &mut App)>;
+pub type Wheel = Rc<dyn Fn(&ScrollEvent, &mut Window, &mut App)>;
 
 /// A scroller as the router knows it: a handle it moves itself, a place
 /// that scrolls by its own count, where it was last laid out. A handle that
@@ -193,7 +193,7 @@ impl Scrollers {
     /// One wheel event, in the capture phase: what to do with it. `side` is
     /// what goes sideways alone under the pointer, and `on_card` whether the
     /// pointer is on something that takes it from all that is under it.
-    pub fn route(&self, e: &ScrollWheelEvent, side: Option<Wheel>, on_card: bool) -> Route {
+    pub fn route(&self, e: &ScrollEvent, side: Option<Wheel>, on_card: bool) -> Route {
         let now = Instant::now();
         let since = self.last.get().map(|at| now.duration_since(at));
         let fresh = since.is_none_or(|since| since > GAP);
@@ -221,7 +221,7 @@ impl Scrollers {
         }
         let gone = self.gone.get() + delta;
         if self.still.get() && gone != Point::default() {
-            let held = e.modifiers.secondary();
+            let held = command(&e.modifiers);
             let ends = matches!(e.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
             if side.is_some() && !held && !ends && e.delta.precise() && gone.x.abs().max(gone.y.abs()) < SURE {
                 self.gone.set(gone);
@@ -252,7 +252,7 @@ impl Scrollers {
         // something else while a page still runs does not zoom it.
         if self.zoom.get() {
             return match owner {
-                _ if !e.modifiers.secondary() => Route::Stop,
+                _ if !command(&e.modifiers) => Route::Stop,
                 Owner::Some(Scroller::Handle(_, Some(zoom))) => Route::Give(zoom, true),
                 Owner::Some(Scroller::Own(bounds, wheel, _)) if !bounds.get().contains(&e.position) => Route::Give(wheel, true),
                 _ => Route::Pass,
@@ -271,7 +271,7 @@ impl Scrollers {
                 }
             }
             Owner::Some(Scroller::Own(bounds, wheel, _)) => {
-                if bounds.get().contains(&e.position) && !e.modifiers.secondary() {
+                if bounds.get().contains(&e.position) && !command(&e.modifiers) {
                     Route::Pass
                 } else {
                     Route::Give(wheel, false)
@@ -299,7 +299,7 @@ impl Scrollers {
     /// One wheel event heard in the capture phase and done with (`route`):
     /// what `router` does with each, for a window that has a router of its
     /// own and gives this one the events over a part of it.
-    pub fn hear(&self, e: &ScrollWheelEvent, on_card: bool, view: EntityId, window: &mut Window, cx: &mut App) {
+    pub fn hear(&self, e: &ScrollEvent, on_card: bool, view: EntityId, window: &mut Window, cx: &mut App) {
         match self.route(e, gpui_component::scroll::side_under(window, cx), on_card) {
             Route::Stop => {
                 cx.stop_propagation();
@@ -334,7 +334,7 @@ pub fn router(scrollers: &Rc<Scrollers>, view: EntityId) -> impl IntoElement {
         // the pointer from this, it takes it from every scroller too.
         |_, window, _| window.insert_hitbox(Bounds::new(Point::default(), window.viewport_size()), HitboxBehavior::Normal),
         move |_, all, window, _| {
-            window.on_mouse_event(move |e: &ScrollWheelEvent, phase, window, cx| {
+            window.on_mouse_event(move |e: &ScrollEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture {
                     return;
                 }
@@ -393,14 +393,19 @@ pub fn show_row(handle: &ScrollHandle, lead: f32, each: f32, ix: usize) {
     }
 }
 
+/// Whether ⌘ is held, which is Ctrl off a Mac.
+pub fn command(held: &gpui::Modifiers) -> bool {
+    if cfg!(target_os = "macos") { held.platform } else { held.control }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use gpui::{size, Modifiers, ScrollDelta};
 
-    fn event(cmd: bool, phase: TouchPhase) -> ScrollWheelEvent {
-        let modifiers = if cmd { Modifiers::secondary_key() } else { Modifiers::default() };
-        ScrollWheelEvent { position: point(px(50.), px(50.)), delta: ScrollDelta::Pixels(point(px(0.), px(-10.))), modifiers, touch_phase: phase }
+    fn event(cmd: bool, phase: TouchPhase) -> ScrollEvent {
+        let modifiers = if cmd { Modifiers { platform: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..Default::default() } } else { Modifiers::default() };
+        ScrollEvent { position: point(px(50.), px(50.)), delta: ScrollDelta::Pixels(point(px(0.), px(-10.))), modifiers, touch_phase: phase, ..Default::default() }
     }
 
     fn over(zooms: bool) -> Scrollers {
@@ -425,8 +430,8 @@ mod tests {
         assert!(matches!(code.route(&event(true, TouchPhase::Started), None, false), Route::Give(_, false)));
     }
 
-    fn stroke(x: f32, y: f32, phase: TouchPhase) -> ScrollWheelEvent {
-        ScrollWheelEvent { position: point(px(50.), px(50.)), delta: ScrollDelta::Pixels(point(px(x), px(y))), modifiers: Modifiers::default(), touch_phase: phase }
+    fn stroke(x: f32, y: f32, phase: TouchPhase) -> ScrollEvent {
+        ScrollEvent { position: point(px(50.), px(50.)), delta: ScrollDelta::Pixels(point(px(x), px(y))), modifiers: Modifiers::default(), touch_phase: phase, ..Default::default() }
     }
 
     /// With something over the window nothing under it hears the wheel, up
@@ -489,7 +494,7 @@ mod tests {
         assert!(of_table(page.route(&stroke(-9., 1., TouchPhase::Moved), on(), false)));
         // A page that zooms is zoomed with ⌘ held, whatever is under it.
         let mut held = stroke(-9., 0., TouchPhase::Started);
-        held.modifiers = Modifiers::secondary_key();
+        held.modifiers = Modifiers { platform: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..Default::default() };
         assert!(matches!(over(true).route(&held, on(), false), Route::Pass));
     }
 

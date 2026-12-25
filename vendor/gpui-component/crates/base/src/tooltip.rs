@@ -15,6 +15,21 @@ const SHOW_DELAY: Duration = Duration::from_millis(500);
 /// upstream's went from one frame to the next.)
 pub const LEAVE_DURATION: Duration = Duration::from_millis(120);
 
+thread_local! {
+    static ROOM: std::cell::RefCell<std::collections::HashMap<gpui::WindowId, Pixels>> = Default::default();
+}
+
+/// Keeps every tooltip of `window` this far in from its edges. (Studio
+/// addition: a window drawn as a card inside clear room for its shadow
+/// had tooltips stand out past the card, in that room.)
+pub fn keep_tooltips_in(window: &Window, margin: Pixels) {
+    ROOM.with(|r| r.borrow_mut().insert(window.window_handle().window_id(), margin));
+}
+
+fn margin_of(window: &Window) -> Pixels {
+    ROOM.with(|r| r.borrow().get(&window.window_handle().window_id()).copied()).unwrap_or(WINDOW_MARGIN)
+}
+
 type TooltipBuilder = Rc<dyn Fn(&mut Window, &mut App) -> AnyView>;
 type TooltipRenderer = Rc<dyn Fn(AnyView, TooltipTransition, &mut Window, &mut App) -> AnyElement>;
 
@@ -290,7 +305,7 @@ impl Render for TooltipOverlay {
             let view = (leaving.build)(window, cx);
             let rendered = (self.renderer)(view, TooltipTransition::Leave { epoch: *epoch }, window, cx);
             return deferred(
-                TooltipPositioner::new(leaving.trigger_bounds)
+                TooltipPositioner::new(leaving.trigger_bounds).margin(margin_of(window))
                     .when_some(leaving.preferred_placement, |this, placement| this.placement(placement))
                     .child(rendered),
             )
@@ -336,7 +351,7 @@ impl Render for TooltipOverlay {
         .absolute()
         .size_0();
         deferred(
-            TooltipPositioner::new(content.trigger_bounds)
+            TooltipPositioner::new(content.trigger_bounds).margin(margin_of(window))
                 .when_some(content.preferred_placement, |this, placement| {
                     this.placement(placement)
                 })
@@ -360,6 +375,12 @@ impl TooltipPositioner {
 
     pub fn placement(mut self, placement: Placement) -> Self {
         self.0 = self.0.placement(placement);
+        self
+    }
+
+    /// (Studio addition.)
+    pub fn margin(mut self, margin: Pixels) -> Self {
+        self.0 = self.0.margin(margin);
         self
     }
 }

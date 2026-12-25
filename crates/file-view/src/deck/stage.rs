@@ -35,7 +35,7 @@ enum Mark {
     Wave { from: At2, to: At2, ink: Hsla },
 }
 
-fn path(points: &[Point<Pixels>], mut b: PathBuilder, closed: bool) -> Option<gpui::Path<Pixels>> {
+fn path(points: &[Point<Pixels>], mut b: PathBuilder, closed: bool) -> Option<gpui::Path> {
     let (first, rest) = points.split_first()?;
     b.move_to(*first);
     rest.iter().for_each(|p| b.line_to(*p));
@@ -200,7 +200,7 @@ impl DeckPane {
 
     fn event(&self, kind: PointerKind, at: Point<Pixels>, m: &Modifiers) -> PointerEvent {
         let p = self.on_slide(at);
-        PointerEvent { kind, x: p.x, y: p.y, mods: Mods { shift: m.shift, alt: m.alt, cmd: m.secondary() }, tol: NEAR / self.slide_at.get().1 as f64 }
+        PointerEvent { kind, x: p.x, y: p.y, mods: Mods { shift: m.shift, alt: m.alt, cmd: crate::scroll::command(m) }, tol: NEAR / self.slide_at.get().1 as f64 }
     }
 
     fn pointer(&mut self, e: PointerEvent, cx: &mut Context<Self>) {
@@ -331,7 +331,11 @@ impl DeckPane {
     /// the caret is in that link already; with ⌘, a shape's own too, which a
     /// plain press chooses.
     fn link_to_press(&self, p: At2, m: &Modifiers) -> Option<deckcraft_model::text::Action> {
-        if (m.modified() && !m.secondary()) || self.session.painter.is_some() {
+        self.link_spot(p, m).map(|(_, l)| l.action)
+    }
+
+    fn link_spot(&self, p: At2, m: &Modifiers) -> Option<(deckcraft_engine::geom::Rect, deckcraft_model::text::Hyperlink)> {
+        if (m.modified() && !crate::scroll::command(m)) || self.session.painter.is_some() {
             return None;
         }
         let deck = self.deck()?.clone();
@@ -342,31 +346,45 @@ impl DeckPane {
             *kept = Some((deck, slide, links));
         }
         let links = kept.as_ref()?.2.clone();
-        let link = links.iter().rev().find(|l| (l.words || m.secondary()) && l.rect.contains(p))?.link.clone();
+        let link = links.iter().rev().find(|l| (l.words || crate::scroll::command(m)) && l.rect.contains(p))?;
         let writing = self.state().zip(self.writing()).and_then(|(st, w)| place::link_at(place::body(st, w)?, w.ordered().0));
-        (m.secondary() || writing.is_none_or(|(_, _, l)| l != link)).then_some(link.action)
+        (crate::scroll::command(m) || writing.is_none_or(|(_, _, l)| l != link.link)).then(|| (link.rect, link.link.clone()))
+    }
+
+    /// Where a link goes, in words: an address, or a slide by its number.
+    fn link_said(&self, action: &deckcraft_model::text::Action) -> Option<SharedString> {
+        use deckcraft_model::text::Action;
+        match action {
+            Action::Url { url } => Some(crate::links::said(url)),
+            other => self.slide_of(other).map(|n| tf("Slide {n}", &[("n", &(n + 1))]).into()),
+        }
+    }
+
+    /// The slide a link goes to, where it goes to one there is.
+    fn slide_of(&self, action: &deckcraft_model::text::Action) -> Option<usize> {
+        use deckcraft_model::text::Action;
+        let (deck, now) = (self.deck()?, self.state()?.selection.slide);
+        let n = deck.slides.len();
+        match action {
+            Action::Slide { slide } => deck.slides.iter().position(|s| s.id == *slide),
+            Action::NextSlide => Some(now + 1),
+            Action::PreviousSlide => now.checked_sub(1),
+            Action::FirstSlide => Some(0),
+            Action::LastSlide => n.checked_sub(1),
+            _ => None,
+        }
+        .filter(|to| *to < n)
     }
 
     /// Where a link goes from the slide being made: another slide, or an
     /// address of the web or of mail.
     pub(super) fn follow_link(&mut self, action: &deckcraft_model::text::Action, cx: &mut Context<Self>) {
         use deckcraft_model::text::Action;
-        let Some((n, now)) = self.deck().map(|d| d.slides.len()).zip(self.state().map(|s| s.selection.slide)) else { return };
-        let to = match action {
-            Action::Url { url } => {
-                if wordcraft_doc::link::is_web_or_mail_link(url.trim()) {
-                    cx.open_url(url.trim());
-                }
-                return;
+        if let Action::Url { url } = action {
+            if wordcraft_doc::link::is_web_or_mail_link(url.trim()) {
+                cx.open_url(url.trim());
             }
-            Action::Slide { slide } => self.deck().and_then(|d| d.slides.iter().position(|s| s.id == *slide)),
-            Action::NextSlide => Some(now + 1),
-            Action::PreviousSlide => now.checked_sub(1),
-            Action::FirstSlide => Some(0),
-            Action::LastSlide => n.checked_sub(1),
-            _ => None,
-        };
-        if let Some(to) = to.filter(|to| *to < n) {
+        } else if let Some(to) = self.slide_of(action) {
             self.go(to, cx);
         }
     }
@@ -491,8 +509,11 @@ impl DeckPane {
         let was = self.cursor();
         self.alt = e.modifiers.alt;
         let _ = self.session.pointer(self.event(PointerKind::Move, e.position, &e.modifiers));
-        self.link_over = self.session.tool.kind == ToolKind::Select && self.link_to_press(self.on_slide(e.position), &e.modifiers).is_some();
-        if self.cursor() != was {
+        let spot = if self.session.tool.kind == ToolKind::Select { self.link_spot(self.on_slide(e.position), &e.modifiers) } else { None };
+        let over = spot.map(|(at, l)| (at, self.link_said(&l.action).unwrap_or_default()));
+        let moved = over != self.link_over;
+        self.link_over = over;
+        if moved || self.cursor() != was {
             cx.notify();
         }
     }
@@ -501,7 +522,7 @@ impl DeckPane {
     /// under it.
     fn cursor(&self) -> Cursor {
         let writing = self.writing();
-        if self.link_over && !matches!(self.session.tool.hover, Some(Hit::Resize { .. } | Hit::Rotate { .. } | Hit::Adjust { .. } | Hit::LineEnd { .. })) {
+        if self.link_over.is_some() && !matches!(self.session.tool.hover, Some(Hit::Resize { .. } | Hit::Rotate { .. } | Hit::Adjust { .. } | Hit::LineEnd { .. })) {
             return Cursor::Press;
         }
         match (&self.session.tool.kind, &self.session.tool.hover) {
@@ -534,9 +555,9 @@ impl DeckPane {
         self.state().and_then(|st| st.shape(id)?.text.as_ref()?.body.vert).is_some_and(|v| v != deckcraft_model::text::TextDir::Horizontal)
     }
 
-    fn wheel(&mut self, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = e.delta.pixel_delta(px(20.));
-        if e.modifiers.secondary() {
+        if e.modifiers.secondary(cx) {
             self.zoom_by(crate::magnet::by_wheel(e), e.position, cx);
             cx.stop_propagation();
             return;
@@ -845,7 +866,12 @@ impl DeckPane {
         );
         let stage_at = self.stage_at.clone();
         let said: Vec<AnyElement> = slide.map(|s| &s.comments[..]).unwrap_or_default().iter().enumerate().map(|(i, c)| self.said_mark(i, (c.x as f32 * scale).clamp(0., sw - 24.), (c.y as f32 * scale).clamp(0., sh - 24.), &theme, cx)).collect();
-        let paper = div().absolute().left(px(left)).top(px(top)).w(px(sw)).h(px(sh)).bg(white()).shadow_sm().children(picture.map(|p| img(ImageSource::Render(p)).absolute().inset_0().size_full())).children(near).child(div().absolute().inset_0().border_1().border_color(theme.border)).child(over.absolute().inset_0().size_full()).children(said);
+        let paper = div().absolute().left(px(left)).top(px(top)).w(px(sw)).h(px(sh)).bg(white()).shadow_sm().children(picture.map(|p| img(ImageSource::Render(p)).absolute().inset_0().size_full())).children(near).child(div().absolute().inset_0().border_1().border_color(theme.border)).child(over.absolute().inset_0().size_full())
+            .children(self.link_over.as_ref().filter(|(_, words)| !words.is_empty()).map(|(r, words)| {
+                let at = |v: f64| px(v as f32 * scale);
+                crate::links::label(SharedString::from(format!("deck-link-{}-{}", r.x0, r.y0)), Bounds::from_corners(point(at(r.x0), at(r.y0)), point(at(r.x1), at(r.y1))), words.clone())
+            }))
+            .children(said);
         div()
             .id("deck-stage")
             .key_context(STAGE_CONTEXT)
@@ -864,7 +890,7 @@ impl DeckPane {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.lift(e.position, &e.modifiers, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.lift(e.position, &e.modifiers, cx)))
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| this.hover(e, window, cx)))
-            .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| this.wheel(e, cx)))
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| this.wheel(e, cx)))
             .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.zoom_by(crate::magnet::by_pinch(e.delta), e.position, cx)))
             .child(canvas(move |b, _, _| stage_at.set(b), |_, _, _, _| ()).absolute().inset_0())
             .child(
@@ -892,7 +918,7 @@ impl DeckPane {
         let (n, at) = self.find.as_ref().map_or((0, 0), |f| (f.found.len(), f.at));
         let typed = !self.find_input.read(cx).value().is_empty();
         let count = if !typed { String::new() } else if n == 0 { t("no matches").into() } else { tf("{n} of {total}", &[("n", &(at + 1)), ("total", &n)]) };
-        let (hover, dark) = (theme.foreground.opacity(0.07), theme.mode.is_dark());
+        let hover = theme.foreground.opacity(0.07);
         let tool = |id: &'static str, icon: IconName, words: &'static str, able: bool| {
             div()
                 .id(id)
@@ -934,8 +960,7 @@ impl DeckPane {
                         .flex()
                         .items_center()
                         .rounded(px(6.))
-                        .border_1()
-                        .map(|d| if dark { d.bg(theme.muted).border_color(theme.transparent) } else { d.bg(theme.background).border_color(theme.input) })
+                        .bg(gpui_component::input::ground(&theme))
                         .text_size(px(12.5))
                         .child(gpui_component::input::Input::new(&self.find_input).appearance(false).bordered(false).px(px(0.))),
                 )

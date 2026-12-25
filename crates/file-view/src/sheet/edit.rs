@@ -349,7 +349,7 @@ impl SheetPane {
                 self.field.update(cx, |s, cx| s.insert("\n", window, cx));
             }
             // The same into every chosen cell.
-            "enter" if m.secondary() => self.commit_all(window, cx),
+            "enter" if m.secondary(cx) => self.commit_all(window, cx),
             "enter" => {
                 self.commit(Some((if m.shift { -1 } else { 1 }, 0)), window, cx);
             }
@@ -384,7 +384,7 @@ impl SheetPane {
 
     fn key_choosing(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let m = k.modifiers;
-        let (cmd, book) = (m.secondary(), self.data.book().is_some());
+        let (cmd, book) = (m.secondary(cx), self.data.book().is_some());
         let ctrl = m.control && cfg!(target_os = "macos");
         let key = k.key.as_str();
         match key {

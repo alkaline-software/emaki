@@ -16,10 +16,10 @@
 
 use std::rc::{Rc, Weak};
 
-use gpui::{App, Bounds, Global, Hitbox, Pixels, ScrollHandle, ScrollWheelEvent, Window, WindowId, point, px};
+use gpui::{App, Bounds, Global, Hitbox, Pixels, ScrollHandle, ScrollEvent, Window, WindowId, point, px};
 
 /// What moves such a place, given a wheel's event.
-pub type SideWheel = Rc<dyn Fn(&ScrollWheelEvent, &mut Window, &mut App)>;
+pub type SideWheel = Rc<dyn Fn(&ScrollEvent, &mut Window, &mut App)>;
 
 struct Room {
     window: WindowId,
@@ -47,7 +47,7 @@ pub fn name_side(hitbox: &Hitbox, bounds: Bounds<Pixels>, wheel: SideWheel, wind
         rooms.most = rooms.all.len() * 2 + 16;
     }
     rooms.all.push(Rc::downgrade(&room));
-    window.on_mouse_event(move |_: &ScrollWheelEvent, _, _, _| {
+    window.on_mouse_event(move |_: &ScrollEvent, _, _, _| {
         let _held = &room;
     });
 }
@@ -58,7 +58,7 @@ pub fn name_side_handle(hitbox: &Hitbox, handle: &ScrollHandle, window: &mut Win
         return;
     }
     let (view, handle, line) = (window.current_view(), handle.clone(), window.line_height());
-    let wheel = move |e: &ScrollWheelEvent, _: &mut Window, cx: &mut App| {
+    let wheel = move |e: &ScrollEvent, _: &mut Window, cx: &mut App| {
         let (at, most) = (handle.offset(), handle.max_offset().x.max(px(0.)));
         handle.set_offset(point((at.x + e.delta.pixel_delta(line).x).clamp(-most, px(0.)), at.y));
         cx.notify(view);
@@ -105,7 +105,7 @@ mod tests {
             let (wide, fits) = (wide.clone(), fits.clone());
             move |_, _| Two { wide, fits }
         });
-        let stroke = |y: f32| ScrollWheelEvent { position: point(px(10.), px(y)), delta: gpui::ScrollDelta::Pixels(point(px(-500.), px(0.))), ..Default::default() };
+        let stroke = |y: f32| ScrollEvent { position: point(px(10.), px(y)), delta: gpui::ScrollDelta::Pixels(point(px(-500.), px(0.))), ..Default::default() };
         for _ in 0..60 {
             cx.update(|window, cx| _ = window.draw(cx));
         }

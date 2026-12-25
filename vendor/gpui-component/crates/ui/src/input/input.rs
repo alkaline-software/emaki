@@ -102,6 +102,14 @@ pub(crate) fn input_style(disabled: bool, cx: &App) -> (Hsla, Hsla) {
     }
 }
 
+/// The ground of a field words are typed in: a shade of the ink, so it is
+/// there on a page, on a card and in a bar, light and dark. A field has no line
+/// round it: it nearly always stands in something that has one. (Studio
+/// addition.)
+pub fn ground(theme: &crate::Theme) -> gpui::Hsla {
+    theme.foreground.opacity(if theme.mode.is_dark() { 0.08 } else { 0.055 })
+}
+
 /// A text input element bind to an [`InputState`].
 #[derive(IntoElement)]
 pub struct Input {
@@ -131,6 +139,8 @@ pub struct Input {
     /// What a right click does in place of any native menu. (Studio
     /// addition.)
     secondary_click: Option<Rc<dyn Fn(gpui::Point<gpui::Pixels>, &mut Window, &mut App)>>,
+    /// No room round the text of a multi-line field. (Studio addition.)
+    flush: bool,
 }
 
 impl Sizable for Input {
@@ -198,6 +208,7 @@ impl Input {
             accessibility_id: None,
             aria_label: None,
             secondary_click: None,
+            flush: false,
         }
     }
 
@@ -315,6 +326,13 @@ impl Input {
         self
     }
 
+    /// No room round the text of a multi-line field, for a field set in
+    /// the text around it. (Studio addition.)
+    pub fn flush(mut self, flush: bool) -> Self {
+        self.flush = flush;
+        self
+    }
+
     fn render_toggle_mask_button(state: &TextInputState, cx: &App) -> impl IntoElement {
         let masked = state.presentation(cx).is_masked();
         Button::new("toggle-mask")
@@ -412,7 +430,7 @@ impl RenderOnce for Input {
             cx,
         );
         state.set_editor_paddings(
-            if state.presentation(cx).is_multi_line() {
+            if state.presentation(cx).is_multi_line() && !self.flush {
                 Edges {
                     top: self.size.input_py(),
                     right: self.size.input_px(),
@@ -481,6 +499,8 @@ impl RenderOnce for Input {
         } else {
             bg
         };
+        // Studio: a soft ground and no line round it (`ground`).
+        let bg = if self.bordered && !presentation.is_code_editor() { ground(cx.theme()) } else { bg };
         let bg = if presentation.is_disabled() {
             bg.opacity(0.5)
         } else {
@@ -547,7 +567,7 @@ impl RenderOnce for Input {
                 this.bg(bg)
                     .rounded(cx.theme().radius)
                     .when(self.bordered, |this| {
-                        this.border_1().border_color(cx.theme().input)
+                        this.border_1().border_color(gpui::transparent_black())
                     })
             })
             .items_center()

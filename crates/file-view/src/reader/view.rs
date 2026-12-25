@@ -187,7 +187,7 @@ impl Reader {
                     continue;
                 }
                 let words: SharedString = match &link.goes {
-                    Goes::Web(url) => url.clone().into(),
+                    Goes::Web(url) => crate::links::said(url),
                     Goes::Place((page, _)) => crate::i18n::tf("Page {n}", &[("n", &(page + 1))]).into(),
                 };
                 let goes = link.goes.clone();
@@ -303,7 +303,7 @@ impl Reader {
                     cx.notify();
                 }
             }))
-            .on_scroll_wheel(cx.listener(|this, e: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, e: &ScrollEvent, _, cx| {
                 cx.stop_propagation();
                 this.wheel(e, cx);
             }))
@@ -322,7 +322,6 @@ impl Reader {
     /// room that is there before, what was wrong with the last.
     fn draw_lock(&self, wrong: bool, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let dark = theme.mode.is_dark();
         let input = self.password_input.read(cx);
         let (focus, empty) = (input.focus_handle(cx), input.value().is_empty());
         v_flex()
@@ -345,8 +344,7 @@ impl Reader {
                             .flex()
                             .items_center()
                             .rounded(px(7.))
-                            .border_1()
-                            .map(|d| if dark { d.bg(theme.muted).border_color(theme.transparent) } else { d.bg(theme.background).border_color(theme.input) })
+                            .bg(gpui_component::input::ground(&theme))
                             .text_size(px(12.5))
                             .child(gpui_component::input::Input::new(&self.password_input).appearance(false).bordered(false).px(px(0.))),
                     )

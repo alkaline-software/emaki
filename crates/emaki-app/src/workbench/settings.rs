@@ -175,7 +175,7 @@ fn open_settings_window(workbench: WeakEntity<Workbench>, cx: &mut App) {
     } else {
         TitlebarOptions { title: Some(t("Settings").into()), appears_transparent: false, traffic_light_position: None }
     };
-    let opened = cx.open_window(
+    let opened = cx.open_window_sync(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(titlebar),
@@ -1466,7 +1466,7 @@ impl Workbench {
                     .gap(px(6.))
                     .items_center()
                     .rounded(px(8.))
-                    .bg(theme.muted)
+                    .bg(gpui_component::input::ground(&theme))
                     .child(Icon::default().path("icons/search.svg").with_size(px(13.)).text_color(theme.muted_foreground))
                     .child(div().flex_1().min_w_0().track_focus(&q.read(cx).focus_handle(cx)).child(Input::new(q).appearance(false).bordered(false).px_0().on_secondary_click(self.input_menu(q, false, cx))))
             }));
@@ -4135,20 +4135,21 @@ fn account_color(account: Account, theme: &gpui_component::Theme) -> Hsla {
 }
 
 /// How a field words are typed in looks, wherever it is (`text_field`, the
-/// fields of a Pi agent's page): on the page's own ground with an edge,
-/// rounded, the edge darker under the pointer, and the accent's with a soft
-/// ring of it while the field has the keyboard. The element is the one that
-/// tracks the field's focus.
+/// fields of a Pi agent's page): a soft ground with no line round it, for the
+/// card it is on has one; a little more of it under the pointer, and the
+/// accent's ring while the field has the keyboard, which says which of
+/// several is written in. The element is the one that tracks the field's
+/// focus.
 pub(crate) fn typed_look(id: impl Into<ElementId>, d: Div, theme: &gpui_component::Theme) -> Stateful<Div> {
     let id: ElementId = id.into();
-    let edge = theme.foreground.opacity(if theme.mode.is_dark() { 0.16 } else { 0.14 });
-    let (ring, hover) = (theme.primary, theme.foreground.opacity(0.28));
+    let ground = gpui_component::input::ground(theme);
+    let ring = theme.primary;
     d.rounded(px(8.))
         .border_1()
-        .border_color(toward(edge, hover, id.clone()))
+        .border_color(gpui::transparent_black())
+        .bg(toward(ground, theme.foreground.opacity(ground.a + 0.035), id.clone()))
         .child(hover_layer(light(id.clone())))
         .id(id)
-        .bg(theme.background)
         .cursor_text()
         .focus(move |s| s.border_color(ring).shadow(vec![gpui::BoxShadow { color: ring.opacity(0.22), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(3.), inset: false }]))
 }

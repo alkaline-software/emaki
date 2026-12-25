@@ -302,7 +302,7 @@ impl SheetPane {
             (None, Hit::Col(c)) => if self.held_whole(true, c) && self.can_move(true) { Cursor::Grab } else { Cursor::Column },
             (None, Hit::Row(r)) => if self.held_whole(false, r) && self.can_move(false) { Cursor::Grab } else { Cursor::Row },
             (None, Hit::Filter(..) | Hit::Tick(..) | Hit::List) => Cursor::Press,
-            (None, Hit::Cell(r, c)) if (self.link_over && !brush && !keys.modified()) || (keys.secondary() && self.link_at((r, c)).is_some()) => Cursor::Press,
+            (None, Hit::Cell(r, c)) if (self.link_over && !brush && !keys.modified()) || (crate::scroll::command(&keys) && self.link_at((r, c)).is_some()) => Cursor::Press,
             (None, Hit::Cell(..) | Hit::Corner) => cell,
             (None, Hit::None) => Cursor::Arrow,
         }
@@ -558,10 +558,14 @@ impl SheetPane {
             }
             if look.note {
                 let t = point(place.right() - px(1.), place.top());
-                let mut path = gpui::Path::new(point(t.x - px(6.), t.y));
+                let mut path = gpui::PathBuilder::fill();
+                path.move_to(point(t.x - px(6.), t.y));
                 path.line_to(t);
                 path.line_to(point(t.x, t.y + px(6.)));
-                window.paint_path(path, theme.danger);
+                path.close();
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, theme.danger);
+                }
             }
         }
         if let Some(b) = book {

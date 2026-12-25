@@ -124,7 +124,7 @@ impl Lane {
                     .restrict_scroll_to_axis()
                     .track_scroll(&self.scroll)
                     // The fingers have it from a button's way.
-                    .on_scroll_wheel(cx.listener(move |this, ev: &ScrollWheelEvent, window, _| {
+                    .on_scroll(cx.listener(move |this, ev: &ScrollEvent, window, _| {
                         let by = ev.delta.pixel_delta(window.line_height());
                         if by.x.abs() > by.y.abs() {
                             which(this).to.set(None);

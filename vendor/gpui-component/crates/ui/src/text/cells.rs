@@ -148,14 +148,6 @@ pub(crate) fn cell_mark(child: impl IntoElement) -> CellMark {
     CellMark { child: child.into_any_element(), table: None }
 }
 
-impl IntoElement for CellMark {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for CellMark {
     type RequestLayoutState = ();
     type PrepaintState = ();

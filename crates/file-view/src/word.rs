@@ -131,7 +131,9 @@ pub struct WordPane {
     dragging: bool,
     /// The link a press began on, where, and what was selected before: let
     /// go of in the same place it is followed, and the selection put back.
-    link_down: Option<(String, Point<Pixels>, wordcraft_engine::Selection)>,
+    link_down: Option<(String, MouseDownEvent)>,
+    /// The link under the pointer: its page, its words' box there and where it goes.
+    link_over: Option<(usize, wordcraft_geom::Rect, SharedString)>,
     /// What a press where the pointer is does.
     cursor: Cursor,
     ruler_cursor: Cursor,
@@ -292,6 +294,7 @@ impl WordPane {
             width_at: (0., Instant::now()),
             dragging: false,
             link_down: None,
+            link_over: None,
             cursor: Cursor::Text,
             ruler_cursor: Cursor::Arrow,
             composing: None,
@@ -530,7 +533,7 @@ impl WordPane {
 
     /// ⌘ and the wheel over the pages, which the window's router hears
     /// (`scroll.rs`).
-    pub fn zoom_wheel(&mut self, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    pub fn zoom_wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
         self.zoom_by(crate::magnet::by_wheel(e), e.position, cx);
     }
 
@@ -616,12 +619,15 @@ impl WordPane {
         self.settle_composing();
         let Some((page, x, y)) = self.page_at(e.position) else { return };
         self.session.close_typing();
-        self.link_down = None;
-        if e.click_count <= 1 && !e.modifiers.modified() && self.session.painter.is_none() {
-            let held = self.session.sel.clone();
-            self.link_down = self.link_to_press(page, x, y).map(|link| (link, e.position, held));
+        // On a link the caret stays where it is until the press turns out to
+        // be a selection's beginning (`drag`).
+        if self.link_down.take().is_none() && e.click_count <= 1 && !e.modifiers.modified() && self.session.painter.is_none() {
+            self.link_down = self.link_to_press(page, x, y).map(|link| (link, e.clone()));
+            if self.link_down.is_some() {
+                return;
+            }
         }
-        if e.modifiers.secondary() {
+        if e.modifiers.secondary(cx) {
             if let Some(link) = self.link_under(page, x, y) {
                 return self.follow_link(&link, cx);
             }
@@ -692,9 +698,7 @@ impl WordPane {
     /// The button let go of: what was taken is put down, and a brush that
     /// was taken paints what was gone over.
     fn lift(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if let Some((link, _, held)) = self.link_down.take().filter(|(_, from, _)| crate::links::stayed(*from, at)) {
-            (self.dragging, self.grab) = (false, None);
-            self.session.sel = held;
+        if let Some((link, _)) = self.link_down.take().filter(|(_, down)| crate::links::stayed(down.position, at)) {
             self.follow_link(&link, cx);
             return cx.notify();
         }
@@ -705,7 +709,21 @@ impl WordPane {
         }
     }
 
-    fn drag(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+    fn drag(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // Carried off a link, a press is what it is anywhere else.
+        if e.pressed_button == Some(MouseButton::Left) {
+            if let Some((_, down)) = self.link_down.as_ref().filter(|(_, down)| !crate::links::stayed(down.position, e.position)) {
+                let down = down.clone();
+                self.press(&down, window, cx);
+            }
+        } else {
+            self.link_down = None;
+        }
+        let over = if e.pressed_button.is_none() { self.link_spot_at(e.position) } else { None };
+        if over != self.link_over {
+            self.link_over = over;
+            cx.notify();
+        }
         let cursor = self.cursor_at(e.position, e.modifiers);
         if cursor != self.cursor {
             self.cursor = cursor;
@@ -757,7 +775,7 @@ impl WordPane {
 
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (k, m) = (&e.keystroke, e.keystroke.modifiers);
-        let cmd = m.secondary();
+        let cmd = m.secondary(cx);
         // A key is the input method's while it is composing.
         if self.composing.is_some() && !cmd {
             return;
@@ -1081,6 +1099,10 @@ impl Render for WordPane {
                     .left_0()
                     .size_full(),
                 )
+                .children(self.link_over.as_ref().filter(|l| l.0 == ix).map(|(_, r, words)| {
+                    let at = Bounds::new(point(px(r.x * zoom), px(r.y * zoom)), size(px(r.w * zoom), px(r.h * zoom)));
+                    crate::links::label(SharedString::from(format!("word-link-{}-{}", r.x, r.y)), at, words.clone())
+                }))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &MouseDownEvent, window, cx| this.press(e, window, cx)))
         });
         let pages: Vec<_> = pages.collect();
@@ -1126,7 +1148,7 @@ impl Render for WordPane {
             .on_action(cx.listener(|this, _: &AlignRight, _, cx| {
                 this.run("para.align", json!({"value": "right"}), cx);
             }))
-            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.drag(e, cx)))
+            .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, window, cx| this.drag(e, window, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.lift(e.position, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, e: &MouseUpEvent, _, cx| this.lift(e.position, cx)))
             .children(ruler)
@@ -1137,7 +1159,7 @@ impl Render for WordPane {
                         .size_full()
                         .overflow_scroll()
                         .track_scroll(&self.scroll)
-                        .on_scroll_wheel(cx.listener(|_, _, _, cx| cx.notify()))
+                        .on_scroll(cx.listener(|_, _, _, cx| cx.notify()))
                         .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.zoom_by(crate::magnet::by_pinch(e.delta), e.position, cx)))
                         .on_mouse_down(MouseButton::Right, cx.listener(Self::right_press))
                         .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {

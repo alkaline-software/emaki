@@ -23,7 +23,7 @@ pub(crate) use cells::TableSpot;
 pub use find::{HeadingSpots, KeptViews, TextAt, TextFind, TextHits, TextWaves};
 pub use inline::right_clicked_link;
 pub use edit::{EditSlot, EditUnit, UnitClick, UnitClickFn, UnitKind};
-pub use node::{LinkMark, Span};
+pub use node::{link_said, LinkMark, Span};
 pub use markdown_ext::*;
 pub use math::{MathFace, MathPicture, MathSetFn};
 pub use state::*;

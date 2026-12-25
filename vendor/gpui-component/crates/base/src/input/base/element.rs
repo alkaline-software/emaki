@@ -201,14 +201,6 @@ impl<M: InputModeKind> EditorScrollbar<M> {
     }
 }
 
-impl<M: InputModeKind> IntoElement for EditorScrollbar<M> {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl<M: InputModeKind> Element for EditorScrollbar<M> {
     type RequestLayoutState = ();
     type PrepaintState = Option<AnyElement>;
@@ -678,7 +670,7 @@ impl<M: InputModeKind> TextElement<M> {
         range: Range<usize>,
         last_layout: &LastLayout,
         bounds: &Bounds<Pixels>,
-    ) -> Option<Path<Pixels>> {
+    ) -> Option<Path> {
         if range.is_empty() {
             return None;
         }
@@ -824,7 +816,7 @@ impl<M: InputModeKind> TextElement<M> {
         last_layout: &LastLayout,
         bounds: &Bounds<Pixels>,
         cx: &mut App,
-    ) -> Vec<(Path<Pixels>, bool)> {
+    ) -> Vec<(Path, bool)> {
         let state = self.state.read(cx);
         if !state.search_session.open {
             return vec![];
@@ -847,7 +839,7 @@ impl<M: InputModeKind> TextElement<M> {
         last_layout: &LastLayout,
         bounds: &Bounds<Pixels>,
         cx: &mut App,
-    ) -> Option<Path<Pixels>> {
+    ) -> Option<Path> {
         let state = self.state.read(cx);
         let Some(symbol_range) = state.extras.hover_symbol_range() else {
             return None;
@@ -862,7 +854,7 @@ impl<M: InputModeKind> TextElement<M> {
         last_layout: &LastLayout,
         bounds: &Bounds<Pixels>,
         _cx: &mut App,
-    ) -> Vec<(Path<Pixels>, Hsla)> {
+    ) -> Vec<(Path, Hsla)> {
         let mut paths = vec![];
         for (range, color) in document_colors.iter() {
             if let Some(path) = Self::layout_match_range(range.clone(), last_layout, bounds) {
@@ -879,7 +871,7 @@ impl<M: InputModeKind> TextElement<M> {
         bounds: &mut Bounds<Pixels>,
         window: &mut Window,
         cx: &mut App,
-    ) -> Option<Path<Pixels>> {
+    ) -> Option<Path> {
         let state = self.state.read(cx);
         if !state.focus_handle.is_focused(window) {
             return None;
@@ -1393,10 +1385,18 @@ impl<M: InputModeKind> TextElement<M> {
         window: &mut Window,
     ) -> Vec<LineLayout> {
         let is_single_line = state.is_single_line();
+        // The app's own cut of each line's runs, where it set one. (Studio
+        // addition.)
+        let split = |text: &str, runs: Vec<TextRun>| match &state.split_runs {
+            Some(f) => f(text, runs),
+            None => runs,
+        };
 
         if is_single_line {
+            let text = display_text.to_string();
+            let runs = split(&text, runs.to_vec());
             let shaped_line = window.text_system().shape_line(
-                display_text.to_string().into(),
+                text.into(),
                 font_size,
                 &runs,
                 None,
@@ -1414,6 +1414,7 @@ impl<M: InputModeKind> TextElement<M> {
             let mut placeholder_lines = SmallVec::new();
 
             for (line, line_runs) in placeholder_line_runs(&placeholder_text, runs) {
+                let line_runs = split(line, line_runs);
                 let shaped_line = window.text_system().shape_line(
                     line.to_string().into(),
                     font_size,
@@ -1473,6 +1474,7 @@ impl<M: InputModeKind> TextElement<M> {
                 };
 
                 let sub_line: SharedString = line_text.slice(range.clone()).to_string().into();
+                let line_runs = split(&sub_line, line_runs);
                 let shaped_line = window
                     .text_system()
                     .shape_line(sub_line, font_size, &line_runs, None);
@@ -1659,12 +1661,12 @@ pub(super) struct PrepaintState {
     cursor_scroll_offset: Point<Pixels>,
     /// row index (zero based), no wrap, same line as the cursor.
     current_row: Option<usize>,
-    selection_path: Option<Path<Pixels>>,
-    hover_highlight_path: Option<Path<Pixels>>,
-    search_match_paths: Vec<(Path<Pixels>, bool)>,
-    document_color_paths: Vec<(Path<Pixels>, Hsla)>,
+    selection_path: Option<Path>,
+    hover_highlight_path: Option<Path>,
+    search_match_paths: Vec<(Path, bool)>,
+    document_color_paths: Vec<(Path, Hsla)>,
     hover_definition_hitbox: Option<Hitbox>,
-    indent_guides_path: Option<Path<Pixels>>,
+    indent_guides_path: Option<Path>,
     bounds: Bounds<Pixels>,
     /// Fold icon layout data
     fold_icon_layout: FoldIconLayout,
@@ -1683,14 +1685,6 @@ impl PrepaintState {
             bounds.origin.y += self.cursor_scroll_offset.y;
             bounds
         })
-    }
-}
-
-impl<M: InputModeKind> IntoElement for TextElement<M> {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -2545,10 +2539,14 @@ impl<M: InputModeKind> Element for TextElement<M> {
                         let below = mark.lines.start > last_line && buffer_line == last_line;
                         if mark.lines.start == buffer_line || below {
                             let y = if below { p.y + height } else { p.y };
-                            let mut wedge = gpui::Path::new(point(mark_x, y - px(4.)));
+                            let mut wedge = gpui::PathBuilder::fill();
+                            wedge.move_to(point(mark_x, y - px(4.)));
                             wedge.line_to(point(mark_x + px(5.), y));
                             wedge.line_to(point(mark_x, y + px(4.)));
-                            window.paint_path(wedge, mark.color);
+                            wedge.close();
+                            if let Ok(wedge) = wedge.build() {
+                                window.paint_path(wedge, mark.color);
+                            }
                             mark_click(Bounds::new(point(mark_x - px(4.), y - px(6.)), size(px(12.), px(12.))), mark.id, window);
                         }
                     } else if mark.lines.contains(&buffer_line) {

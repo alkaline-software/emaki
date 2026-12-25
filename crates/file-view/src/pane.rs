@@ -1676,7 +1676,6 @@ impl Pane {
                     .managed_tooltip(move |window, cx| crate::widgets::tip(tip, window, cx))
                     .child(icon.with_size(px(14.)).text_color(if able { theme.muted_foreground } else { theme.muted_foreground.opacity(0.45) }))
             };
-            let dark = theme.mode.is_dark();
             let card = h_flex()
                 .id("file-find")
                 .key_context(FIND_CONTEXT)
@@ -1701,8 +1700,7 @@ impl Pane {
                         .flex()
                         .items_center()
                         .rounded(px(6.))
-                        .border_1()
-                        .map(|d| if dark { d.bg(theme.muted).border_color(theme.transparent) } else { d.bg(theme.background).border_color(theme.input) })
+                        .bg(gpui_component::input::ground(&theme))
                         .text_size(px(12.5))
                         .child(gpui_component::input::Input::new(&self.find_input).appearance(false).bordered(false)),
                 )
@@ -1745,7 +1743,7 @@ impl Pane {
             // The code editor scrolls by its own count: the router is told
             // where it is and what moves it.
             let state = ed.state.downgrade();
-            let wheel = move |e: &ScrollWheelEvent, window: &mut Window, cx: &mut App| {
+            let wheel = move |e: &ScrollEvent, window: &mut Window, cx: &mut App| {
                 let _ = state.update(cx, |s, cx| s.scroll_wheel(e, window, cx));
             };
             let at = self.editor_at.clone();
@@ -1759,7 +1757,7 @@ impl Pane {
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 // ⌘A with the keyboard in the pane: the whole file as it
                 // reads, selected to write over (`pane/doc.rs`).
-                if e.keystroke.key == "a" && e.keystroke.modifiers.secondary() && !e.keystroke.modifiers.shift && this.focus.is_focused(window) && (this.doc_select_all(window, cx) || this.read_select_all(cx)) {
+                if e.keystroke.key == "a" && e.keystroke.modifiers.secondary(cx) && !e.keystroke.modifiers.shift && this.focus.is_focused(window) && (this.doc_select_all(window, cx) || this.read_select_all(cx)) {
                     cx.stop_propagation();
                 }
             }))

@@ -499,6 +499,15 @@ impl SheetPane {
         self.link_at(at).is_some() && self.link_words.borrow().get(&at).is_some_and(|b| b.contains(&p))
     }
 
+    /// The label over the words of the link under the pointer: its address, or
+    /// the place in the workbook it goes to.
+    pub(super) fn link_label(&self) -> Option<AnyElement> {
+        let Hit::Cell(r, c) = self.hit else { return None };
+        let to = self.link_over.then(|| self.link_at((r, c))).flatten()?;
+        let at = *self.link_words.borrow().get(&(r, c))?;
+        Some(crate::links::label(("sheet-link", ((r as usize) << 16) + c as usize), Bounds::new(at.origin - self.frame.get().origin, at.size), crate::links::said(to.trim_start_matches('#'))))
+    }
+
     /// Where a cell's link goes: a place in the workbook, or an address the
     /// system opens.
     pub(super) fn follow_link(&mut self, at: (u32, u32), cx: &mut Context<Self>) {
@@ -736,7 +745,7 @@ impl SheetPane {
             .opacity(amount)
             .text_size(px(12.))
             .child(div().flex_shrink_0().text_color(theme.muted_foreground).child(label))
-            .child(div().w(px(if matches!(ask.kind, AskFor::Rename(_)) { 180. } else { 84. })).child(Input::new(&self.ask_field).small()));
+            .child(div().w(px(if matches!(ask.kind, AskFor::Rename(_)) { 180. } else { 84. })).child(Input::new(&self.ask_field).small().focus_bordered(false)));
         Some(self.floating("sheet-ask", ask.at, card.into_any_element(), cx))
     }
 

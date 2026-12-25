@@ -391,7 +391,7 @@ mod tests {
         use gpui::{font, px, FontFallbacks, FontRun, PlatformTextSystem as _};
         const ONE: &[u8] = include_bytes!("../tests/files/probe-one.ttf");
         const TWO: &[u8] = include_bytes!("../tests/files/probe-two.ttf");
-        let text = gpui_macos::MacTextSystem::new();
+        let text = gpui_platform_apple::AppleTextSystem::new();
         text.add_fonts(vec![std::borrow::Cow::Borrowed(ONE), std::borrow::Cow::Borrowed(TWO)]).unwrap();
         super::register_with_system(TWO);
         let one = text.font_id(&gpui::Font { fallbacks: Some(FontFallbacks::from_fonts(vec!["Folio Probe Two".into()])), ..font("Folio Probe One") }).unwrap();

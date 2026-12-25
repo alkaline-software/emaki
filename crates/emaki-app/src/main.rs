@@ -41,13 +41,13 @@ actions!(emaki_app, [Quit, CloseWindow, Hide, HideOthers, ShowAll, Minimize, Zoo
 
 pub use workbench::{ToggleChanges, CloseTab, Escape, FindInPage, FindNext, FindPrev, GoAgents, GoHome, GoSessions, NewBranch, OpenProject, NewSessionHere, OpenSettings, Refresh, ReopenTab, Send, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, TermBackTab, TermClear, TermNewTab, TermTab, ToggleAgent, ToggleFiles, ToggleOutline, ToggleShell, ToggleSearch, ToggleSidebar};
 
-fn key_bindings() -> Vec<KeyBinding> {
+fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     // The commands whose keys Settings, Shortcuts, changes, first: a
     // binding of the same keys after them is asked first (⌘⇧G's Find
     // Previous, which passes it on to Changes and History while no find
     // is open). The menu names the first binding of an action, so the
     // sidebar's ⌘⇧B stands before its ⌘B.
-    let mut keys = shortcuts::bindings();
+    let mut keys = shortcuts::bindings(cx);
     keys.extend([
         KeyBinding::new("secondary-1", Tab1, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-2", Tab2, Some(KEY_CONTEXT)),
@@ -287,7 +287,7 @@ fn open_main_window(cx: &mut App) -> anyhow::Result<WindowHandle<Root>> {
     } else {
         TitlebarOptions { title: Some("Emaki".into()), appears_transparent: false, traffic_light_position: None }
     };
-    cx.open_window(
+    cx.open_window_sync(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(titlebar),
@@ -452,7 +452,8 @@ fn main() {
         cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
         cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
 
-        cx.bind_keys(key_bindings());
+        let keys = key_bindings(cx);
+        cx.bind_keys(keys);
         cx.bind_keys(file_browser::key_bindings());
         cx.set_menus(app_menus());
 

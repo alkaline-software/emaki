@@ -199,6 +199,18 @@ impl Flow {
         p.links.iter().find(|(r, _)| r.contains(&ix)).map(|(_, t)| t.clone())
     }
 
+    /// The box of the link's words on the row under a point of the box.
+    pub fn link_box(&self, x: f32, y: f32) -> Option<Bounds<Pixels>> {
+        let p = self.para_at(y)?;
+        let local_y = (y - p.top).max(0.);
+        let row = ((local_y / self.line_h) as usize).min(p.rows() - 1);
+        let ix = p.line.index_for_position(point(px(x - p.x_of(row)), px(local_y)), px(self.line_h)).ok()?;
+        let (range, _) = p.links.iter().find(|(r, _)| r.contains(&ix))?;
+        let mut boxes = Vec::new();
+        self.para_boxes(p, range.clone(), Point::default(), &mut boxes);
+        boxes.into_iter().find(|b| b.contains(&point(px(x), px(y))))
+    }
+
     /// The boxes a run of the line's bytes takes, one a wrapped row.
     pub fn boxes(&self, from: usize, to: usize, origin: Point<Pixels>) -> Vec<Bounds<Pixels>> {
         let mut out = Vec::new();

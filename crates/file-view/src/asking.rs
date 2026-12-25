@@ -181,7 +181,7 @@ pub fn render<V: Asks>(v: &V, window: &mut Window, cx: &mut Context<V>) -> Optio
     let many = ask.fields.len() > 1;
     let dress = ask.dress;
     let rows = ask.fields.iter().map(|(words, field)| {
-        let field = Input::new(field).small();
+        let field = Input::new(field).small().focus_bordered(many);
         if !many {
             return field.into_any_element();
         }

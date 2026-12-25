@@ -46,14 +46,6 @@ struct Left {
     going: Option<(Vec<PaintOperation>, Instant, usize)>,
 }
 
-impl IntoElement for Leaving {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Leaving {
     type RequestLayoutState = ();
     type PrepaintState = ();

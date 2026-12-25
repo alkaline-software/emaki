@@ -7,13 +7,13 @@ use std::{
 
 use gpui::{
     App, BorderStyle, Bounds, ClickEvent, CursorStyle, Edges, Element, ElementId, GlobalElementId,
-    Half, HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId,
+    Half, HighlightStyle, Hitbox, HitboxBehavior, Hsla, InspectorElementId, LayoutId,
     MouseButton, MouseClickEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
     SharedString, StyledText, TextLayout, Window, point, px, quad,
 };
 
 use crate::{
-    ActiveTheme,
+    ActiveTheme, Root,
     global_state::UiGlobalState,
     input::Selection,
     text::TextViewMultiClickKind,
@@ -257,6 +257,15 @@ impl Inline {
         }
     }
 
+    /// Studio: the link under a point, and the box of its words on that row.
+    fn link_spot(text: &str, layout: &TextLayout, bounds: &Bounds<Pixels>, links: &[(Range<usize>, LinkMark)], position: Point<Pixels>) -> Option<(usize, Bounds<Pixels>)> {
+        let index = layout.index_for_position(position).ok()?;
+        let ix = links.iter().position(|(range, _)| range.contains(&index))?;
+        let boxes = Self::range_boxes(text, &links[ix].0, layout, bounds);
+        let at = boxes.iter().find(|b| b.contains(&position)).or(boxes.first())?;
+        Some((ix, *at))
+    }
+
     /// Get link at given mouse position.
     fn link_for_position(
         layout: &TextLayout,
@@ -474,28 +483,30 @@ impl Inline {
     /// Studio: a found range's ground, a box a line it is on; the first
     /// line's box, where the range begins.
     fn paint_range(text: &str, range: &Range<usize>, color: Hsla, text_layout: &TextLayout, bounds: &Bounds<Pixels>, window: &mut Window) -> Option<Bounds<Pixels>> {
+        let boxes = Self::range_boxes(text, range, text_layout, bounds);
+        for b in &boxes {
+            window.paint_quad(quad(*b, px(2.), color, Edges::default(), gpui::transparent_black(), BorderStyle::default()));
+        }
+        boxes.first().copied()
+    }
+
+    /// Studio: the boxes a range is in: its first line's, those between as
+    /// one, and its last line's.
+    fn range_boxes(text: &str, range: &Range<usize>, text_layout: &TextLayout, bounds: &Bounds<Pixels>) -> Vec<Bounds<Pixels>> {
         if let Some(boxes) = text_layout.boxes_back(range) {
-            for b in &boxes {
-                window.paint_quad(quad(*b, px(2.), color, Edges::default(), gpui::transparent_black(), BorderStyle::default()));
-            }
-            return boxes.first().copied();
+            return boxes;
         }
-        let start = drawn_at(text, text_layout, range.start)?;
-        let end = text_layout.position_for_index(range.end)?;
+        let Some((start, end)) = drawn_at(text, text_layout, range.start).zip(text_layout.position_for_index(range.end)) else { return Vec::new() };
         let line_height = text_layout.line_height();
-        let fill = |b: Bounds<Pixels>, window: &mut Window| window.paint_quad(quad(b, px(2.), color, Edges::default(), gpui::transparent_black(), BorderStyle::default()));
         if start.y == end.y {
-            let b = Bounds::from_corners(start, point(end.x, end.y + line_height));
-            fill(b, window);
-            return Some(b);
+            return vec![Bounds::from_corners(start, point(end.x, end.y + line_height))];
         }
-        let first = Bounds::from_corners(start, point(bounds.right(), start.y + line_height));
-        fill(first, window);
+        let mut boxes = vec![Bounds::from_corners(start, point(bounds.right(), start.y + line_height))];
         if end.y > start.y + line_height {
-            fill(Bounds::from_corners(point(bounds.left(), start.y + line_height), point(bounds.right(), end.y)), window);
+            boxes.push(Bounds::from_corners(point(bounds.left(), start.y + line_height), point(bounds.right(), end.y)));
         }
-        fill(Bounds::from_corners(point(bounds.left(), end.y), point(end.x, end.y + line_height)), window);
-        Some(first)
+        boxes.push(Bounds::from_corners(point(bounds.left(), end.y), point(end.x, end.y + line_height)));
+        boxes
     }
 
     /// Paint the selection background.
@@ -576,14 +587,6 @@ impl Inline {
                 BorderStyle::default(),
             ));
         }
-    }
-}
-
-impl IntoElement for Inline {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -840,18 +843,33 @@ impl Element for Inline {
             let hitbox = hitbox.clone();
             let text_layout = text_layout.clone();
             let links = self.links.clone();
-            let link_at = move |position: Point<Pixels>| {
-                let index = text_layout.index_for_position(position).ok()?;
-                links.iter().position(|(range, _)| range.contains(&index))
-            };
+            let (text, bounds) = (self.text.clone(), bounds);
+            let link_at = move |position: Point<Pixels>| Self::link_spot(&text, &text_layout, &bounds, &links, position);
             let hovered = hitbox.is_hovered(window).then(|| link_at(mouse_position)).flatten();
+            let links = self.links.clone();
+            // Studio: a link says where it goes, in the label every control
+            // has. It stays while the pointer is on it.
+            if hovered.is_some() {
+                if let Some(overlay) = Root::tooltip_overlay(window, cx) {
+                    overlay.read(cx).claim_by(hitbox.id);
+                }
+            }
             move |event: &MouseMoveEvent, phase, window, cx| {
-                if !phase.bubble() || !hitbox.is_hovered(window) {
+                if !phase.bubble() {
                     return;
                 }
-                if link_at(event.position) != hovered {
-                    cx.notify(current_view);
+                let now = if hitbox.is_hovered(window) { link_at(event.position) } else { None };
+                if now == hovered {
+                    return;
                 }
+                cx.notify(current_view);
+                let Some(overlay) = Root::tooltip_overlay(window, cx) else { return };
+                let said = now.filter(|_| event.pressed_button.is_none()).and_then(|(ix, at)| Some((at, links.get(ix)?.1.said()?)));
+                overlay.update(cx, |overlay, cx| match (said, hovered) {
+                    (Some((at, words)), _) => overlay.request_show(gpui_base::TooltipRequest::new(at, move |window, cx| crate::tooltip::label(words.clone(), window, cx)), window, cx),
+                    (None, Some((_, at))) => overlay.request_hide_from(at, window, cx),
+                    (None, None) => {}
+                });
             }
         });
 
@@ -889,6 +907,9 @@ impl Element for Inline {
                     {
                         gpui_base::TextSelection::end(window, cx);
                         cx.stop_propagation();
+                        if let Some(overlay) = Root::tooltip_overlay(window, cx) {
+                            overlay.update(cx, |overlay, cx| overlay.hide(cx));
+                        }
                         let click = ClickEvent::Mouse(MouseClickEvent {
                             down: MouseDownEvent {
                                 button: event.button,

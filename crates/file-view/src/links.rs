@@ -2,7 +2,8 @@
 
 use std::path::PathBuf;
 
-use gpui::{App, ClickEvent, MouseButton, SharedString, Window};
+use gpui::{div, prelude::*, AnyElement, App, Bounds, ClickEvent, ElementId, MouseButton, Pixels, SharedString, Window};
+use gpui_component::tooltip::ManagedTooltipExt as _;
 
 use crate::i18n::phrase;
 use crate::menu::MenuDo;
@@ -23,6 +24,25 @@ pub enum Target {
 /// it then, and one that went on is a selection.
 pub(crate) fn stayed(from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) -> bool {
     (from - to).magnitude() < 4.
+}
+
+/// What a link says of itself while the pointer rests on it.
+pub(crate) use gpui_component::text::link_said as said;
+
+/// A box over the words of the link under the pointer, in a view that draws
+/// its own words: nothing to see, and the label every control has comes from
+/// it (`said`, or a page's or a slide's name). Every press goes on to the view.
+/// `key` is the same for as long as the link is.
+pub(crate) fn label(key: impl Into<ElementId>, at: Bounds<Pixels>, words: SharedString) -> AnyElement {
+    div()
+        .id(key)
+        .absolute()
+        .left(at.origin.x)
+        .top(at.origin.y)
+        .w(at.size.width)
+        .h(at.size.height)
+        .managed_tooltip(move |window, cx| crate::widgets::tip(words.clone(), window, cx))
+        .into_any_element()
 }
 
 /// What a link's address is. A scheme is two or more letters before a
@@ -105,6 +125,14 @@ pub fn items(url: &str, words: &str, raw: &str) -> Vec<(&'static str, MenuDo)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_address_keeps_its_host_and_its_end() {
+        assert_eq!(said(" https://a.b/c "), "https://a.b/c");
+        let long = format!("https://a.b/{}/标题.html", "x".repeat(200));
+        let said = said(&long);
+        assert!(said.starts_with("https://a.b/x") && said.ends_with("x/标题.html") && said.chars().count() == 89);
+    }
 
     #[test]
     fn an_address_leads_where_it_says() {

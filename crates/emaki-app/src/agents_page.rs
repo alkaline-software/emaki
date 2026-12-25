@@ -1271,7 +1271,6 @@ impl Workbench {
             };
             let name = typed(&self.git_name_input, &known_name);
             let email = typed(&self.git_email_input, &known_email);
-            let well = if theme.mode.is_dark() { theme.sidebar } else { theme.muted };
             let field = |id: &'static str, label: &'static str, input: &Entity<gpui_component::input::InputState>, cx: &mut Context<Self>| {
                 v_flex().flex_1().min_w_0().gap(px(4.)).child(div().text_size(px(11.5)).font_weight(FontWeight::MEDIUM).text_color(theme.muted_foreground).child(label)).child(
                     div()
@@ -1282,7 +1281,7 @@ impl Workbench {
                         .flex()
                         .items_center()
                         .rounded(px(8.))
-                        .bg(well)
+                        .bg(gpui_component::input::ground(&theme))
                         .text_size(px(13.))
                         .child(gpui_component::input::Input::new(input).appearance(false).bordered(false).on_secondary_click(self.input_menu(input, false, cx))),
                 )
