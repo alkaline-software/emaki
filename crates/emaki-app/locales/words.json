@@ -233,6 +233,15 @@
     "de": "Microsoft, Word, Excel und PowerPoint sind Marken der Microsoft-Unternehmensgruppe. Emaki ist eine unabhängige App und steht in keiner Verbindung zu Microsoft.",
     "es": "Microsoft, Word, Excel y PowerPoint son marcas del grupo de empresas Microsoft. Emaki es una aplicación independiente y no está afiliada a Microsoft."
   },
+  "Office documents": {
+    "zh-Hans": "Office 文档",
+    "zh-Hant": "Office 文件",
+    "ja": "Office 書類",
+    "ko": "Office 문서",
+    "fr": "Documents Office",
+    "de": "Office-Dokumente",
+    "es": "Documentos de Office"
+  },
   "Periwinkle": {
     "zh-Hans": "长春花蓝",
     "zh-Hant": "長春花藍",
@@ -628,15 +637,6 @@
     "fr": "Apporter mes modifications sur {branch}",
     "de": "Meine Änderungen nach {branch} mitnehmen",
     "es": "Llevar mis cambios a {branch}"
-  },
-  "Cancel": {
-    "zh-Hans": "取消",
-    "zh-Hant": "取消",
-    "ja": "キャンセル",
-    "ko": "취소",
-    "fr": "Annuler",
-    "de": "Abbrechen",
-    "es": "Cancelar"
   },
   "Changes": {
     "zh-Hans": "更改",
@@ -1474,15 +1474,6 @@
     "fr": "Téléchargement…",
     "de": "Lädt …",
     "es": "Descargando…"
-  },
-  "Downloading… {percent}%": {
-    "zh-Hans": "正在下载… {percent}%",
-    "zh-Hant": "正在下載… {percent}%",
-    "ja": "ダウンロード中… {percent}%",
-    "ko": "다운로드 중… {percent}%",
-    "fr": "Téléchargement… {percent} %",
-    "de": "Lädt … {percent} %",
-    "es": "Descargando… {percent} %"
   },
   "Drawing the picture…": {
     "zh-Hans": "正在绘制图片…",
@@ -9601,24 +9592,6 @@
     "fr": "GraphQL",
     "de": "GraphQL",
     "es": "GraphQL"
-  },
-  "Download failed": {
-    "zh-Hans": "下载失败",
-    "zh-Hant": "下載失敗",
-    "ja": "ダウンロードできませんでした",
-    "ko": "다운로드 실패",
-    "fr": "Échec du téléchargement",
-    "de": "Laden fehlgeschlagen",
-    "es": "No se pudo descargar"
-  },
-  "Download {size}": {
-    "zh-Hans": "下载 {size}",
-    "zh-Hant": "下載 {size}",
-    "ja": "ダウンロード {size}",
-    "ko": "다운로드 {size}",
-    "fr": "Télécharger ({size})",
-    "de": "Laden ({size})",
-    "es": "Descargar ({size})"
   },
   "Download All": {
     "zh-Hans": "全部下载",

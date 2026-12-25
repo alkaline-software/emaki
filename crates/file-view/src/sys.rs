@@ -51,8 +51,12 @@ pub fn snapshot(_: &std::path::Path) -> Option<std::fs::File> {
 }
 
 /// Where Office for the Mac keeps its own faces: inside each of its apps, where no other app finds them. The first of them that is installed. On Windows Office installs them for everyone, and there is no Office elsewhere.
+/// `FILE_VIEW_NO_OFFICE` hides it, for a look at a document as on a Mac without Office.
 #[cfg(target_os = "macos")]
 pub fn office_fonts() -> Option<std::path::PathBuf> {
+    if std::env::var_os("FILE_VIEW_NO_OFFICE").is_some() {
+        return None;
+    }
     ["Word", "Excel", "PowerPoint"].iter().map(|app| std::path::PathBuf::from(format!("/Applications/Microsoft {app}.app/Contents/Resources/DFonts"))).find(|p| p.is_dir())
 }
 

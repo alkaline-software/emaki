@@ -11815,5 +11815,68 @@
   "fr": "Encadré",
   "de": "Hinweisblock",
   "es": "Recuadro"
+ },
+ "Download {size}": {
+  "zh-Hans": "下载 {size}",
+  "zh-Hant": "下載 {size}",
+  "ja": "ダウンロード {size}",
+  "ko": "다운로드 {size}",
+  "fr": "Télécharger ({size})",
+  "de": "Laden ({size})",
+  "es": "Descargar ({size})"
+ },
+ "Downloading… {percent}%": {
+  "zh-Hans": "正在下载… {percent}%",
+  "zh-Hant": "正在下載… {percent}%",
+  "ja": "ダウンロード中… {percent}%",
+  "ko": "다운로드 중… {percent}%",
+  "fr": "Téléchargement… {percent} %",
+  "de": "Lädt … {percent} %",
+  "es": "Descargando… {percent} %"
+ },
+ "Download failed": {
+  "zh-Hans": "下载失败",
+  "zh-Hant": "下載失敗",
+  "ja": "ダウンロードできませんでした",
+  "ko": "다운로드 실패",
+  "fr": "Échec du téléchargement",
+  "de": "Laden fehlgeschlagen",
+  "es": "No se pudo descargar"
+ },
+ "Cancel": {
+  "zh-Hans": "取消",
+  "zh-Hant": "取消",
+  "ja": "キャンセル",
+  "ko": "취소",
+  "fr": "Annuler",
+  "de": "Abbrechen",
+  "es": "Cancelar"
+ },
+ "Agree and Install": {
+  "zh-Hans": "同意并安装",
+  "zh-Hant": "同意並安裝",
+  "ja": "同意してインストール",
+  "ko": "동의하고 설치",
+  "fr": "Accepter et installer",
+  "de": "Zustimmen und installieren",
+  "es": "Aceptar e instalar"
+ },
+ "Installed": {
+  "zh-Hans": "已安装",
+  "zh-Hant": "已安裝",
+  "ja": "インストール済み",
+  "ko": "설치됨",
+  "fr": "Installée",
+  "de": "Installiert",
+  "es": "Instalada"
+ },
+ "Comes with Office": {
+  "zh-Hans": "随 Office 提供",
+  "zh-Hant": "隨 Office 提供",
+  "ja": "Office に付属",
+  "ko": "Office에 포함됨",
+  "fr": "Fournie avec Office",
+  "de": "In Office enthalten",
+  "es": "Incluida con Office"
  }
 }

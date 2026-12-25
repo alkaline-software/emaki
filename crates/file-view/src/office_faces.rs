@@ -8,7 +8,8 @@
 //! Where Office is installed its own faces are used: a document's lines
 //! then break where Office breaks them, and its letters are the same
 //! ones. They stay where they are, inside Office, and are read from there
-//! a family at a time, as a document names it.
+//! a family at a time, as a document names it. Aptos the person may have
+//! from Microsoft without Office (`aptos.rs`), and it is read the same way.
 
 use std::borrow::Cow;
 use std::collections::HashMap;
@@ -50,10 +51,37 @@ pub enum For {
     Sheet,
 }
 
-/// The faces Office keeps for itself, listed at the first asking. None where there is no Office.
+/// The faces Office keeps for itself and those fetched from Microsoft, listed at the first asking and again once one was fetched. None where there is neither.
+static OFFICES: Mutex<Option<Option<&'static wordcraft_fonts::FontDb>>> = Mutex::new(None);
+
 fn offices() -> Option<&'static wordcraft_fonts::FontDb> {
-    static DB: OnceLock<Option<wordcraft_fonts::FontDb>> = OnceLock::new();
-    DB.get_or_init(|| crate::sys::office_fonts().map(|dir| wordcraft_fonts::FontDb::with_font_dirs(vec![dir]))).as_ref()
+    *OFFICES.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| {
+        let dirs: Vec<_> = crate::sys::office_fonts().into_iter().chain(file_core::aptos::folder()).collect();
+        // Kept for the app's life, as the faces read from it are. A second is made at most once, when Aptos comes.
+        (!dirs.is_empty()).then(|| &*Box::leak(Box::new(wordcraft_fonts::FontDb::with_font_dirs(dirs))))
+    })
+}
+
+/// How many times faces came while the app ran: a pane laid out at another count lays its file out anew.
+static ARRIVALS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+pub fn arrivals() -> usize {
+    ARRIVALS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Aptos has come: its families are read in for the documents already open, which are laid out anew.
+pub fn arrived(cx: &mut App) {
+    let Some(folder) = file_core::aptos::folder() else { return };
+    *OFFICES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    let names = wordcraft_fonts::FontDb::with_font_dirs(vec![folder]).families();
+    BROUGHT.lock().unwrap_or_else(|e| e.into_inner()).retain(|(_, n)| !names.iter().any(|f| f.eq_ignore_ascii_case(n)));
+    for to in [For::Word, For::Deck, For::Sheet] {
+        bring(&names, to);
+    }
+    read_in(cx);
+    KNOWN.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    ARRIVALS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    cx.refresh_windows();
 }
 
 /// The families Office has, for the lists of faces.
@@ -95,9 +123,11 @@ pub fn monospaced(name: &str) -> bool {
 /// Faces to give to the window at the next `read_in`, which is on the main thread: the family's name and its files.
 static WAITING: Mutex<Vec<(String, wordcraft_fonts::FontData)>> = Mutex::new(Vec::new());
 
+/// The families asked for so far, and for whom.
+static BROUGHT: Mutex<Vec<(For, String)>> = Mutex::new(Vec::new());
+
 /// Reads in the families of these names that Office has and this machine lacks. Off the main thread at a document's opening.
 pub fn bring<S: AsRef<str>>(names: impl IntoIterator<Item = S>, to: For) {
-    static BROUGHT: Mutex<Vec<(For, String)>> = Mutex::new(Vec::new());
     let Some(office) = offices() else { return };
     for name in names {
         let name = name.as_ref().trim();

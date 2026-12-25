@@ -134,6 +134,8 @@ pub struct WordPane {
     link_down: Option<(String, MouseDownEvent)>,
     /// The link under the pointer: its page, its words' box there and where it goes.
     link_over: Option<(usize, wordcraft_geom::Rect, SharedString)>,
+    /// The faces there were when it was last laid out (`office_faces::arrivals`).
+    faces: usize,
     /// What a press where the pointer is does.
     cursor: Cursor,
     ruler_cursor: Cursor,
@@ -214,8 +216,9 @@ pub fn read(path: &Path) -> Result<wordcraft_doc::Document, String> {
     std::panic::catch_unwind(move || {
         let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
         let names = crate::office_faces::for_pages(&bytes);
-        // A file that is no zip (an older .doc, an .rtf) is most often in these.
-        let names = if names.is_empty() { ["Calibri", "Cambria", "SimSun"].map(String::from).to_vec() } else { names };
+        // A file that is no zip (an older .doc, an .rtf) is most often in the
+        // first three; one that names no face at all is set in the last.
+        let names = if names.is_empty() { ["Calibri", "Cambria", "SimSun", "Aptos"].map(String::from).to_vec() } else { names };
         crate::office_faces::bring(names, crate::office_faces::For::Word);
         // The older kind is told by its bytes, whatever its name says.
         let name = if crate::ole::is(&bytes) { "a.doc".into() } else { path.to_string_lossy() };
@@ -295,6 +298,7 @@ impl WordPane {
             dragging: false,
             link_down: None,
             link_over: None,
+            faces: crate::office_faces::arrivals(),
             cursor: Cursor::Text,
             ruler_cursor: Cursor::Arrow,
             composing: None,
@@ -996,6 +1000,13 @@ impl WordPane {
 
 impl Render for WordPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Faces that came since are what it is laid out in now.
+        if std::mem::replace(&mut self.faces, crate::office_faces::arrivals()) != crate::office_faces::arrivals() {
+            self.session.relayout();
+            // Their pictures are of the faces before. Each goes once the frame being painted is done with it.
+            let old: Vec<_> = self.drawn.drain().flat_map(|(_, d)| d.images()).chain(self.side.pictures()).collect();
+            cx.defer(move |cx| old.into_iter().for_each(|image| cx.drop_image(image, None)));
+        }
         self.drag_on(window, cx);
         self.glide_on(window);
         self.sync_side(cx);

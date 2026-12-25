@@ -1089,6 +1089,12 @@ impl FontDb {
                 added += 1;
             }
         }
+        drop(faces);
+        // A family that was not here and was set in another is asked for anew
+        // (`word::resolve` keeps what it found until this moves).
+        if added > 0 {
+            self.generation.fetch_add(1, Ordering::AcqRel);
+        }
         added
     }
 

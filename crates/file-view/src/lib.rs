@@ -14,6 +14,7 @@
 //! one it is in. How each kind of file works is in `docs/` here.
 
 pub mod ambient;
+pub mod aptos;
 pub mod asking;
 pub mod ask;
 pub mod deck;

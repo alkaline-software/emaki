@@ -2046,6 +2046,7 @@ pub struct Workbench {
     pub(crate) font_families_reading: bool,
     /// The list's search field, and where each custom tile was drawn.
     pub(crate) font_query: Option<Entity<InputState>>,
+    pub(crate) office_face: Option<Entity<file_view::aptos::Aptos>>,
     pub(crate) font_list_scroll: gpui::ListState,
     pub(crate) font_tiles: Rc<std::cell::RefCell<HashMap<crate::fonts::Slot, Bounds<Pixels>>>>,
     /// How wide a pill's list was last drawn, which sets how far it
@@ -5035,6 +5036,7 @@ impl Workbench {
             font_families: None,
             font_families_reading: false,
             font_query: None,
+            office_face: None,
             font_list_scroll: gpui::ListState::new(0, gpui::ListAlignment::Top, px(300.)),
             font_tiles: Default::default(),
             pick_w: Rc::new(Cell::new(px(380.))),
@@ -7501,6 +7503,17 @@ impl Workbench {
             // In Settings, Text: the list of the system's faces for a
             // place (`fontlist:chat`, `cjk`, `mono`), words typed in its
             // search, and the face ↑ and ↓ are on chosen, as ↩ does.
+            // `aptos:fetch`, `aptos:agree` and `aptos:refuse`, in the settings.
+            Some(t) if t.starts_with("aptos:") => {
+                let step = t["aptos:".len()..].to_string();
+                let (Some(h), me) = (self.settings_window, cx.entity()) else { return };
+                cx.defer(move |cx| {
+                    let _ = h.update(cx, |_, window, cx| {
+                        let face = me.update(cx, |this, cx| this.office_face(cx));
+                        face.update(cx, |face, cx| face.probe(&step, window, cx));
+                    });
+                });
+            }
             Some(t) if t.starts_with("fontlist:") || t.starts_with("fontclear:") || t.starts_with("fonttype:") || t == "fontpick" => {
                 let step = t.to_string();
                 let (Some(h), me) = (self.settings_window, cx.entity()) else { return };

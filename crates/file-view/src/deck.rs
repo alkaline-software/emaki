@@ -300,6 +300,8 @@ pub struct DeckPane {
     link_places: RefCell<Option<(Arc<Presentation>, usize, Rc<Vec<deckcraft_render::PlacedLink>>)>>,
     /// The box on the slide of the link under the pointer, and where it goes.
     link_over: Option<(deckcraft_engine::geom::Rect, SharedString)>,
+    /// The faces there were when it was last drawn (`office_faces::arrivals`).
+    faces: usize,
     /// How far the wheel has been turned toward another slide.
     turned: (f32, Option<Instant>),
     pull: Option<slides::Pull>,
@@ -447,6 +449,7 @@ impl DeckPane {
             link_down: None,
             link_places: Default::default(),
             link_over: None,
+            faces: crate::office_faces::arrivals(),
             turned: (0., None),
             pull: None,
             from_slide: None,
@@ -1838,6 +1841,10 @@ fn put_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 impl Render for DeckPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Faces that came since are what its slides are drawn in now.
+        if std::mem::replace(&mut self.faces, crate::office_faces::arrivals()) != crate::office_faces::arrivals() {
+            self.shots.let_go(cx);
+        }
         self.sync_notes(window, cx);
         self.proof_sync(cx);
         if self.focus.is_focused(window) {

@@ -849,7 +849,7 @@ impl Workbench {
     /// rows, and beside the chat font's two rows, as tall as both, since it
     /// is one more choice of the eight and of neither kind. Their sizes
     /// are Text Size's.
-    fn fonts_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn fonts_rows(&mut self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         use crate::fonts::{Custom, Slot, CUSTOM};
         let theme = cx.theme().clone();
         let app = self.cfg.app.clone();
@@ -920,7 +920,12 @@ impl Workbench {
         let mono = div().p(px(10.)).child(tiles(crate::fonts::monos(), mono_now, "fn(0) -> 1", 1, Some(Slot::Mono), cx)).into_any_element();
         // Five columns, as the chat font's and the monospace font's.
         let cjk = div().p(px(10.)).child(tiles(crate::fonts::CJK, cjk_now, "汉字", 2, Some(Slot::Cjk), cx)).into_any_element();
-        vec![group(Some(t("Chat font")), self.fetch_all_pill(cx), vec![chat], &theme), group(Some(t("CJK font")), None, vec![cjk], &theme), group(Some(t("Monospace font")), None, vec![mono], &theme)]
+        vec![group(Some(t("Chat font")), self.fetch_all_pill(cx), vec![chat], &theme), group(Some(t("CJK font")), None, vec![cjk], &theme), group(Some(t("Monospace font")), None, vec![mono], &theme), group(Some(t("Office documents")), None, vec![self.office_face(cx).into_any_element()], &theme)]
+    }
+
+    /// The row for Office's own face, made as the section is first drawn.
+    pub(crate) fn office_face(&mut self, cx: &mut Context<Self>) -> Entity<file_view::aptos::Aptos> {
+        self.office_face.get_or_insert_with(|| cx.new(file_view::aptos::Aptos::new)).clone()
     }
 
     /// A face's tile: its sample drawn in it over its name, ringed in the

@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+pub mod aptos;
 pub mod check;
 pub mod coding;
 pub mod doc_edit;
