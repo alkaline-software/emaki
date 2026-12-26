@@ -1462,6 +1462,22 @@ impl Ribbon for SheetPane {
             Tab::Text => self.text_page(),
         }
     }
+    fn breaks(&self, page: Tab) -> &'static [&'static str] {
+        match page {
+            Tab::Home => &["sheet-paste"],
+            Tab::Insert => &["sheet-link"],
+            Tab::Page => &["sheet-print-fit"],
+            Tab::Formulas => &["sheet-names"],
+            Tab::Data => &["sheet-group"],
+            Tab::Here => match self.here() {
+                Some(Here::Chart) => &["sheet-chart-kind"],
+                Some(Here::Pivot) => &["sheet-pivot-fresh"],
+                Some(Here::Table) => &["sheet-table-name"],
+                _ => &[],
+            },
+            Tab::Review | Tab::View | Tab::Text => &[],
+        }
+    }
     fn history(&self) -> Set<Self> {
         let (undo, redo) = self.data.can();
         set(Hue::Plain, vec![

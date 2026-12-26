@@ -70,6 +70,8 @@ pub struct Viewer {
     /// What each line of the file's own menu does, by its place, and whose.
     doing: Vec<(&'static str, MenuDo)>,
     doing_for: Option<WeakEntity<Pane>>,
+    /// Where how the text is written was last drawn (`pane/written.rs`).
+    written_at: crate::widgets::Anchors,
     /// Where what the row's left end folds away was last drawn.
     pub(super) ends_at: crate::widgets::Anchors,
     /// The headings of a text, beside it. A PDF, a Word document and a deck
@@ -144,6 +146,7 @@ impl Viewer {
             making: None,
             doing: Vec::new(),
             doing_for: None,
+            written_at: Default::default(),
             ends_at: Default::default(),
             heads,
             apart: cx.focus_handle(),
@@ -495,7 +498,7 @@ impl Viewer {
                 }
                 "written" => {
                     if let Some(pane) = this.doing_for.as_ref().and_then(|p| p.upgrade()) {
-                        let under = pane.read(cx).anchors.borrow().get("tool-written").copied();
+                        let under = this.written_at.borrow().get("written").copied();
                         pane.update(cx, |p, cx| p.written_pick(&id, under, window, cx));
                     }
                 }

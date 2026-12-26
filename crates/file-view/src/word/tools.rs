@@ -150,6 +150,18 @@ impl Ribbon for WordPane {
         }
     }
 
+    fn breaks(&self, page: Tab) -> &'static [&'static str] {
+        match page {
+            Tab::Home => &["word-paste"],
+            Tab::Insert => &["word-box"],
+            Tab::Layout => &["word-para"],
+            Tab::References => &["word-cite"],
+            Tab::Review => &["word-markup"],
+            Tab::Here if matches!(self.here(), Some(Here::Picture)) => &["word-pic-clear"],
+            Tab::Design | Tab::View | Tab::Here => &[],
+        }
+    }
+
     fn history(&self) -> Set<Self> {
         set(Hue::Plain, vec![
             does("word-undo", "icons/arrow-back-up.svg", phrase("Undo (⌘Z)"), "edit.undo", json!({})).live(self.session.can_undo()),

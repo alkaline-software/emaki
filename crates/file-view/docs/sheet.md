@@ -48,7 +48,7 @@ A comma- or tab-separated file, a Parquet file and a workbook are all one grid (
 Each page holds what Excel for Mac's tab of the same name holds, as far as the engine can do it and the file can keep it. What Excel has in a dialog or in a menu is in a menu here.
 
 - **Home** is icons alone, as Excel has it. Its first row is what a sheet is opened for: the font, the looks, the three alignments with wrapping and merging, the sum and the sort, the number formats. Its second is the clipboard, the letters' size and effects, the vertical alignments, indents and direction, the styles, the cells, and what fills, clears, replaces and selects.
-- **Every other page** has names, since each tool there is a thing of its own to do. Every one of them is one row from about 600 points up, its names there as far as there is room.
+- **Every other page** has names, since each tool there is a thing of its own to do. View, Review, a picture and a shape are one row and the rest two, whatever the width (`Ribbon::breaks`), and in less room the names go before any tool does.
 - **A tool with kinds has them behind the arrow after it** (`Tool::kinds`), and the press alone does the usual one: the underline, the wrapping, the merge, the sum, the paste, the filter, a table's total row, a report's refresh, Calculate Now.
 - **A row of a menu that ends in `…` and begins with `more:`** opens its own list, or a card of drawings, in the menu's place: the rules of conditional formatting, a chart's legend and trendline, the outline's levels, the kinds of chart used less.
 - **The find stands beside the zoom**, as in Word. A table that is a text has it at the end of its row.

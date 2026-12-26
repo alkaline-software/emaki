@@ -10,10 +10,13 @@ use crate::office_ui::Zoom;
 use super::acts::ways_w;
 use super::*;
 use crate::ribbon::{self, Dress, Ribbon};
+use crate::widgets::Lights as _;
 use crate::pane::{shows_two_ways, ToolSet};
 
 /// Between the place and zoom at the row's right end and what is after it.
 const VIEW_GAP: f32 = 16.;
+/// Between how a text is written and what is after it.
+const WRITTEN_GAP: f32 = 8.;
 /// Between two buttons.
 const TOOL_GAP: f32 = 2.;
 
@@ -219,6 +222,17 @@ impl Viewer {
         if let Some(ways) = ways {
             (right, right_w) = (right.child(ways), right_w + ways_w());
         }
+        // How a text is written stands at the right end, its words giving way to
+        // an icon before any tool does.
+        if let Some((said, wide)) = self.written_said(cx) {
+            let after = right_w + if right_w > 0. { WRITTEN_GAP } else { 0. } + 8.;
+            let roomy = ribbon::all_said(pane.read(cx), whole, (left_w, wide + after), cx);
+            let share = crate::widgets::chosen("written-words", roomy);
+            let wide = step - TOOL_GAP + (wide - step + TOOL_GAP) * share;
+            let button = self.render_written(&pane, said, wide, share, cx);
+            let gap = if right_w > 0. { WRITTEN_GAP } else { 0. };
+            (right, right_w) = (h_flex().child(button).child(div().w(px(gap))).child(right), right_w + gap + wide);
+        }
         // Between the last tool and them, for the button to the other rows.
         let ends = ((left.into_any_element(), left_w), (div().pl(px(8.)).child(right).into_any_element(), if right_w > 0. { right_w + 8. } else { 0. }));
         let aside = self.aside;
@@ -229,6 +243,50 @@ impl Viewer {
         // Off the tools it is the page's margin: a press there leaves the
         // keyboard where it is.
         Some(div().w_full().flex_shrink_0().px(px(SHEET_MARGIN)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).child(row).into_any_element())
+    }
+
+    /// How a text is written, by its encoding and its line breaks, for one
+    /// shown so, and how wide the words stand.
+    fn written_said(&self, cx: &App) -> Option<(SharedString, f32)> {
+        let (coding, ends) = self.pane.as_ref()?.read(cx).written_how()?;
+        let said = SharedString::from(format!("{}  {ends}", coding.choice()));
+        let wide = ribbon::measure(&said, 12., FontWeight::NORMAL, cx) + 16.;
+        Some((said, wide))
+    }
+
+    /// The button that says it, and drops the menu that changes it
+    /// (`pane/written.rs`): `share` of the way from its icon to its words.
+    fn render_written(&self, pane: &Entity<Pane>, said: SharedString, wide: f32, share: f32, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (pane, anchors) = (pane.clone(), self.written_at.clone());
+        let part = |there: f32| h_flex().absolute().inset_0().justify_center().opacity((2. * there - 1.).max(0.));
+        let hint = SharedString::from(format!("{} · {said}", t("Encoding and Line Breaks")));
+        div()
+            .id("written")
+            .relative()
+            .w(px(wide))
+            .h(px(crate::office_ui::button()))
+            .flex_shrink_0()
+            .overflow_hidden()
+            .rounded(px(6.))
+            .text_size(px(12.))
+            .text_color(theme.muted_foreground)
+            .whitespace_nowrap()
+            .cursor_pointer()
+            .lights("written", theme.foreground.opacity(0.07))
+            .child(crate::widgets::anchor(&anchors, "written"))
+            .when(share < 0.5, |d| d.child(part(1. - share).child(Icon::default().path("icons/file-code.svg").with_size(px(crate::office_ui::icon_w())))))
+            .when(share > 0.5, |d| d.child(part(share).child(said)))
+            .when(share > 0. && share < 1., |d| d.child(crate::widgets::next_frame()))
+            .when(share <= 0., |d| d.managed_tooltip(move |window, cx| crate::widgets::tip(hint.clone(), window, cx)))
+            .on_click(move |_, window, cx| {
+                swallow_click(window, cx);
+                let under = anchors.borrow().get("written").copied();
+                if let Some(under) = under {
+                    pane.update(cx, |p, cx| p.written_menu(under, cx));
+                }
+            })
+            .into_any_element()
     }
 
     /// How large a page of HTML is: the same control as every file's.

@@ -8,7 +8,7 @@ use super::*;
 use crate::i18n::phrase;
 use crate::live::{Block, Dialect, Here, Listed, Make};
 use crate::menu::Entry;
-use crate::ribbon::{call, menu, row, set, named, Hue, Kept, Ribbon, Set, Tool as Button, Face};
+use crate::ribbon::{call, menu, row, set, named, Hue, Kept, Ribbon, Set, Tool as Button};
 use crate::size::Fit;
 use crate::sublime;
 use crate::widgets::Anchors;
@@ -248,7 +248,6 @@ impl Pane {
         if n.forms {
             sets.push(named(Hue::Look, vec![word("tool-form", "icons/wand.svg", phrase("Tidy Up"), |p, w, cx| p.form(w, cx))]));
         }
-        sets.extend(self.written_tool());
         sets.retain(|s| !s.tools.is_empty());
         sets
     }
@@ -259,21 +258,6 @@ impl Pane {
             all.push(word("tool-replace", "icons/replace.svg", phrase("Replace"), |p, w, cx| p.find_turn(true, w, cx)).keys("⌥⌘F"));
         }
         all
-    }
-
-    /// How the text is written, by its encoding and its line breaks, for one
-    /// shown so, and the menu that changes them (`pane/written.rs`).
-    fn written_tool(&self) -> Option<Set<Self>> {
-        let (coding, ends) = self.written_how()?;
-        let said = format!("{}  {ends}", coding.choice());
-        let wide = 34. + 6.6 * said.chars().count() as f32;
-        let drop = |p: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
-            let at = p.anchors.borrow().get("tool-written").copied();
-            if let Some(at) = at {
-                p.written_menu(at, cx);
-            }
-        };
-        Some(set(Hue::Plain, vec![word("tool-written", "icons/file-code.svg", phrase("Encoding and Line Breaks"), drop).face(Face::Words(said, wide))]))
     }
 
     fn code_tools(&self) -> Vec<Set<Self>> {
@@ -313,7 +297,6 @@ impl Pane {
                 edit!("tool-lower", "icons/letter-case-lower.svg", phrase("lowercase"), "lower-case", sublime::LowerCase),
             ]),
         ];
-        sets.extend(self.written_tool());
         sets.retain(|s| !s.tools.is_empty());
         sets
     }
@@ -401,6 +384,7 @@ impl Ribbon for Pane {
     const PAGES: &'static [(Bar, &'static str, &'static str)] = &[(Bar::Prose, "icons/pencil.svg", "Text"), (Bar::Code, "icons/code.svg", "Code"), (Bar::Pdf, "icons/file.svg", "PDF"), (Bar::Marks, "icons/pencil.svg", "Mark Up"), (Bar::Read, "icons/eye.svg", "Reading")];
     const OWN: Bar = Bar::Own;
     const THINGS: &'static [&'static str] = &[];
+    const PAGED: bool = false;
     const MORE: &'static str = "tools-more";
 
     fn kept(&self) -> &Kept<Bar> {
@@ -420,6 +404,14 @@ impl Ribbon for Pane {
             Bar::Marks => crate::reader::tools::sets(&self.bar_now.pdf.marks, self.bar_now.pdf.live),
             Bar::Read => self.read_tools(),
             Bar::None | Bar::Own => Vec::new(),
+        }
+    }
+    fn breaks(&self, page: Bar) -> &'static [&'static str] {
+        match page {
+            // LaTeX has few enough for one row.
+            Bar::Prose if self.bar_now.dialect != Some(Dialect::Latex) => &["tool-code-block"],
+            Bar::Code => &["tool-next-match"],
+            _ => &[],
         }
     }
     fn history(&self) -> Set<Self> {

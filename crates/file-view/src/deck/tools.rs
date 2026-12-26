@@ -1501,6 +1501,21 @@ impl Ribbon for DeckPane {
             },
         }
     }
+    fn breaks(&self, page: Tab) -> &'static [&'static str] {
+        match page {
+            Tab::Home => &["deck-paste"],
+            Tab::Insert => &["deck-link"],
+            Tab::Animations => &["deck-anim-start"],
+            Tab::Here => match self.here() {
+                Some(Here::Shape) => &["deck-measure"],
+                Some(Here::Picture) => &["deck-stack"],
+                Some(Here::Table) => &["deck-cell-left"],
+                Some(Here::Chart) => &["deck-chart-labels"],
+                None => &[],
+            },
+            Tab::Design | Tab::Transitions | Tab::Show | Tab::Review | Tab::View => &[],
+        }
+    }
     fn history(&self) -> Set<Self> {
         let (undo, redo) = self.state().map_or((false, false), |d| (!d.history.undo.is_empty(), !d.history.redo.is_empty()));
         set(Hue::Plain, vec![does("deck-undo", "icons/arrow-back-up.svg", phrase("Undo (⌘Z)"), "edit.undo", json!({})).live(undo), does("deck-redo", "icons/arrow-forward-up.svg", phrase("Redo (⌘⇧Z)"), "edit.redo", json!({})).live(redo)])
