@@ -10,7 +10,7 @@
 //! once into the file's editor, so saving and the dot are the editor's
 //! either way.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::rc::Rc;
@@ -47,6 +47,10 @@ pub(crate) struct DocCanvas {
     /// What the pieces were made from: the editor's count of readings and
     /// the look.
     pub(crate) made: Option<(u64, u64)>,
+    /// The formulas among its words being set, and for which reading and
+    /// selection they were looked for.
+    formulas: HashSet<String>,
+    formulas_for: Option<(u64, Range<usize>)>,
     /// What a notebook's cells printed, by the names their lines go by
     /// (`file_core::notebook`). None for any other text.
     pub(crate) printed: Option<file_core::notebook::Kept>,
@@ -122,6 +126,7 @@ impl Pane {
                 e.set_header(dialect.is_none() && book.is_none(), cx);
                 e.set_wiki((dialect.is_none() && book.is_none()).then(things::wiki_from_the_first), cx);
                 e.set_block_copy(true, cx);
+                e.set_maths(dialect.is_none() && reads_as_quarto(&path).is_none(), cx);
                 e.set_suggests(book.is_none().then(|| path.clone()));
                 e.set_notebook(book.as_ref().map(|_| file_core::notebook::lang_of(&source)));
                 e.set_text(book.as_ref().map_or(&*source, |(text, _)| text), cx);
@@ -154,7 +159,7 @@ impl Pane {
                 EditorEvent::Moved => cx.notify(),
                 _ => {}
             })];
-            self.doc_canvas = Some(DocCanvas { path, editor, held: std::mem::take(&mut source), states: HashMap::new(), kept: KeptViews::default(), waves: HashMap::new(), made: None, printed: book.as_ref().map(|_| Default::default()), names: Default::default(), _subs: subs });
+            self.doc_canvas = Some(DocCanvas { path, editor, held: std::mem::take(&mut source), states: HashMap::new(), kept: KeptViews::default(), waves: HashMap::new(), made: None, formulas: HashSet::new(), formulas_for: None, printed: book.as_ref().map(|_| Default::default()), names: Default::default(), _subs: subs });
         }
         let canvas = self.doc_canvas.as_mut()?;
         if changed && !fresh {
@@ -170,17 +175,64 @@ impl Pane {
         }
         let editor = canvas.editor.clone();
         let capitals = crate::page().capitals.then(|| self.cfg.writing.as_deref().is_none_or(file_core::check::is_english));
+        let (reading, covered) = (self.reading_only, self.foot_covered);
         editor.update(cx, |e, cx| {
             if *e.look() != look {
                 e.set_look(look, cx);
             }
             e.set_capitals(capitals);
+            e.set_foot_covered(covered);
+            e.set_mode(if reading { live::Mode::Reading } else { live::Mode::Live }, cx);
         });
+        self.doc_formulas(cx);
         self.doc_pieces(window, cx);
         if changed {
             self.mark_writing(cx);
         }
         Some(editor)
+    }
+
+    /// The formulas among the words that were never set are, off the window's
+    /// thread; a few are there in the same frame.
+    fn doc_formulas(&mut self, cx: &mut Context<Self>) {
+        let Some(canvas) = self.doc_canvas.as_mut() else { return };
+        let now = {
+            let e = canvas.editor.read(cx);
+            (e.version(), e.selection_bytes())
+        };
+        if canvas.formulas_for.as_ref() == Some(&now) {
+            return;
+        }
+        canvas.formulas_for = Some(now);
+        let due: Vec<String> = canvas.editor.read(cx).formulas_due().into_iter().filter(|src| canvas.formulas.insert(src.clone())).collect();
+        if due.is_empty() {
+            return;
+        }
+        let editor = canvas.editor.clone();
+        let asked = due.clone();
+        let task = cx.background_executor().spawn(async move {
+            for src in asked {
+                // Another's code, over what a person wrote.
+                let _ = std::panic::catch_unwind(|| file_core::math::formula(&src, Dialect::Tex, false));
+            }
+        });
+        match cx.foreground_executor().block_with_timeout(READ_WAIT, task) {
+            Ok(()) => {
+                canvas.formulas.retain(|src| file_core::math::known(src, Dialect::Tex, false).is_none());
+                editor.update(cx, |e, cx| e.formulas_set(cx));
+            }
+            Err(rest) => cx
+                .spawn(async move |this, cx| {
+                    rest.await;
+                    let _ = this.update(cx, |this, cx| {
+                        if let Some(canvas) = this.doc_canvas.as_mut() {
+                            canvas.formulas.retain(|src| file_core::math::known(src, Dialect::Tex, false).is_none());
+                            canvas.editor.update(cx, |e, cx| e.formulas_set(cx));
+                        }
+                    });
+                })
+                .detach(),
+        }
     }
 
     /// The editor of the file as it reads, where that is what shows.
@@ -252,7 +304,7 @@ impl Pane {
         // What the words stand on is the file's pane, a step off the page:
         // a table wider than the pane fades into that at a cut side, and
         // its corners are cut in it.
-        look.colors.ground = crate::look::sheet_ground(theme);
+        look.colors.ground = crate::page().ground.unwrap_or_else(|| crate::look::sheet_ground(theme));
         let h = |scale: f32| live::Heading { scale, line: 1.6, above: 0. };
         look.headings = Some([h(1.7), h(1.5), h(1.25), h(1.125), h(1.), h(1.)]);
         look.cells = Some((1., 1.4));
@@ -505,14 +557,14 @@ impl Pane {
             let s = editor.read(cx);
             (s.has_selection(), s.focus_handle(cx))
         };
-        let table = table.filter(|_| self.framed.is_none());
+        let table = table.filter(|_| self.framed.is_none() && !self.reading_only);
         let mut items = Vec::new();
         // On a table's handle its row's or its column's; in a cell, the
         // table's after the words'.
         if let Some((cell, scope, facts)) = table.as_ref().filter(|(_, scope, _)| *scope != live::Scope::Cell) {
             return self.open_menu(at, table_items(*scope, facts, *cell), cx);
         }
-        let locked = self.framed.is_some();
+        let locked = self.framed.is_some() || self.reading_only;
         if selection && !locked {
             items.push((crate::i18n::phrase("Cut"), MenuDo::Edit(crate::menu::EditDo::Cut, focus.clone())));
         }
@@ -530,7 +582,18 @@ impl Pane {
             items.push(("", MenuDo::Rule));
             items.extend(table_items(scope, &facts, cell));
         }
+        items.extend(self.choices_here());
         self.open_menu(at, items, cx);
+    }
+
+    /// The product's own choices in the menu of the text (`Host::choices_here`).
+    pub(super) fn choices_here(&self) -> Vec<(&'static str, MenuDo)> {
+        if self.framed.is_some() || self.reading_only {
+            return Vec::new();
+        }
+        let own = crate::host().map(|h| h.choices_here(&self.path)).unwrap_or_default();
+        let rule = (!own.is_empty()).then_some(("", MenuDo::Rule));
+        rule.into_iter().chain(own.into_iter().map(|c| ("", MenuDo::Own(c, self.path.clone())))).collect()
     }
 
     /// ⌘A with the keyboard in the pane: the keyboard to the file, all of
@@ -776,9 +839,8 @@ pub(crate) fn piece_ranges(source: &str, quarto: bool) -> Vec<Range<usize>> {
         t.starts_with('<')
             || shows_picture(block)
             || block.contains("<img")
-            || block.contains("[^")
-            || has_formula(block)
-            || (quarto && (block.contains('$') || block.contains("{{<") || block.contains("]{") || (t.starts_with('#') && t.lines().next().is_some_and(|l| l.trim_end().ends_with('}'))) || has_reference(block)))
+            || has_formula(block) && (quarto || !formulas_in_lines(block))
+            || (quarto && (block.contains("[^") || block.contains('$') || block.contains("{{<") || block.contains("]{") || (t.starts_with('#') && t.lines().next().is_some_and(|l| l.trim_end().ends_with('}'))) || has_reference(block)))
     };
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES);
@@ -792,7 +854,8 @@ pub(crate) fn piece_ranges(source: &str, quarto: bool) -> Vec<Range<usize>> {
             Event::Start(tag) => {
                 if level == 0 {
                     let own = match &tag {
-                        Tag::HtmlBlock | Tag::FootnoteDefinition(_) => true,
+                        Tag::HtmlBlock => true,
+                        Tag::FootnoteDefinition(_) => quarto,
                         // A chunk and a raw block are code the editor sets
                         // as written; raw HTML is drawn as the page it is.
                         Tag::CodeBlock(CodeBlockKind::Fenced(lang)) => quarto && lang.trim().replace(' ', "").eq_ignore_ascii_case("{=html}"),
@@ -882,6 +945,13 @@ impl DocSet {
         });
         live::Piece { hits: Some(hits), ..live::Piece::new(first, last, key, draw) }
     }
+}
+
+/// Whether every formula of a block stands among the words of one line, where the
+/// editor draws it. One on lines of its own is the reading view's.
+fn formulas_in_lines(block: &str) -> bool {
+    use pulldown_cmark::{Event, Options, Parser};
+    !block.contains("$$") && Parser::new_ext(block, Options::ENABLE_MATH | Options::ENABLE_TABLES).into_offset_iter().all(|(e, r)| !matches!(e, Event::DisplayMath(_)) && !(matches!(e, Event::InlineMath(_)) && block[r].contains('\n')))
 }
 
 /// Whether words hold a formula between dollar signs, by Pandoc's rule: no
@@ -1076,8 +1146,10 @@ mod tests {
     #[test]
     pub(crate) fn quarto_has_more_than_markdown() {
         let text = "Cost $5 and $x^2$.\n\n```{r}\nx\n```\n\n```{=typst}\n#v(6pt)\n```\n\n```{=html}\n<b>x</b>\n```\n\nSee @fig-a.\n\nMail me@home.\n";
-        // A formula and a block of HTML are drawn in any markdown.
-        assert_eq!(pieces(text, false), vec!["Cost $5 and $x^2$."]);
+        // A formula among words is the editor's in any other markdown, and one
+        // on lines of its own is not.
+        assert!(pieces(text, false).is_empty());
+        assert_eq!(pieces("So[^1] $x^2$.\n\n$$\nx\n$$\n\n> on $a\n> +b$\n\n[^1]: Its $y$.\n", false), vec!["$$\nx\n$$", "> on $a\n> +b$"]);
         assert_eq!(pieces(text, true), vec!["Cost $5 and $x^2$.", "```{=html}\n<b>x</b>\n```", "See @fig-a."]);
     }
 

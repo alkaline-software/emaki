@@ -52,6 +52,32 @@ impl Editor {
         cx.notify();
     }
 
+    /// A stretch of the text selected and in the upper part of the view, with
+    /// the keyboard here: one of these there as the one thing it is.
+    pub fn show_place(&mut self, at: Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_on = false;
+        self.sel = Sel { anchor: self.doc.pos_of(at.start), head: self.doc.pos_of(at.end) };
+        self.fresh = false;
+        // Of a stretch inside one its whole line is taken.
+        let (a, b) = self.sel.range();
+        if a.line == b.line && self.whole_line(a.line) {
+            self.sel = self.whole_sel(a.line);
+        }
+        self.preferred_x = None;
+        self.placed = Some(std::time::Instant::now());
+        self.seek = super::Seek::Place;
+        window.focus(&self.focus, cx);
+        cx.emit(super::EditorEvent::Moved);
+        cx.notify();
+    }
+
+    /// The caret to a place, with the keyboard.
+    pub(crate) fn caret_to(&mut self, at: Pos, window: &mut Window, cx: &mut Context<Self>) {
+        self.sel = Sel::caret(self.doc.clamp(at));
+        window.focus(&self.focus, cx);
+        self.after_move(cx);
+    }
+
     /// A caret come to rest on one selects it.
     pub(super) fn hold_whole(&mut self) {
         if self.sel.is_caret() && self.whole_line(self.sel.head.line) {

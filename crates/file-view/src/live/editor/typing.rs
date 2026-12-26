@@ -350,7 +350,7 @@ impl Editor {
 
     /// Whether a line is one of code, with where its own words begin: past what
     /// the blocks round it take of its start.
-    fn code_line(&self, line: usize) -> Option<usize> {
+    pub(super) fn code_line(&self, line: usize) -> Option<usize> {
         let info = self.analysis.lines.get(line).filter(|i| i.kind == LineKind::Code)?;
         let text = self.doc.line(line);
         Some(info.lead.end.max(quote_line(text).filter(|_| info.quote_depth > 0).map_or(0, |(_, body)| body)).min(text.len()))

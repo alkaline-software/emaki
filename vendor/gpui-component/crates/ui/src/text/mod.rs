@@ -25,7 +25,7 @@ pub use inline::right_clicked_link;
 pub use edit::{EditSlot, EditUnit, UnitClick, UnitClickFn, UnitKind};
 pub use node::{link_said, LinkMark, Span};
 pub use markdown_ext::*;
-pub use math::{MathFace, MathPicture, MathSetFn};
+pub use math::{room as math_room, MathFace, MathPicture, MathSetFn};
 pub use state::*;
 pub use style::*;
 pub use text_view::*;

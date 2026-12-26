@@ -44,6 +44,11 @@ fn ends_fold(ends: f32, whole: f32, pages: bool) -> bool {
     ends > whole * if pages { 0.4 } else { 1. / 3. }
 }
 
+/// Whether the tools of a text of words are the product's to draw.
+fn drawn_by_product() -> bool {
+    crate::host().is_some_and(|h| h.draws_tools())
+}
+
 impl Viewer {
     /// Whether the file showing has a row: any tools, a panel beside it or
     /// two ways to be seen, those that stand in the row. One still being read
@@ -53,9 +58,15 @@ impl Viewer {
         let p = pane.read(cx);
         let Some(v) = p.view.as_ref() else { return false };
         match &v.body {
-            FileBody::Reading => true,
+            // Only looked at: what goes through its pages and makes them larger.
+            FileBody::Pdf | FileBody::Picture(..) if p.looks() => true,
+            _ if p.looks() => false,
+            FileBody::Reading => !(drawn_by_product() && file_core::files::lang_for_path(&v.path.to_string_lossy()) == "markdown"),
             // A document seen by itself (Word's Focus) has nothing over it.
             FileBody::Word if p.word.as_ref().is_some_and(|w| w.read(cx).is_alone()) => false,
+            // From its first frame, before its editor is made: a row that was there
+            // for that one frame was room the words went without.
+            FileBody::Markdown(_) if drawn_by_product() => false,
             _ if p.tool_set() != ToolSet::None => true,
             // Read and not written in: how large a page of HTML is, and what
             // its page of tools has (`Bar::Read`).
@@ -167,7 +178,8 @@ impl Viewer {
         if let Some(beside) = self.render_beside(cx) {
             (left, left_w) = (left.child(beside), step);
         }
-        let apart = crate::host::acts_apart();
+        let looked = pane.read(cx).looks();
+        let apart = crate::host::acts_apart() || looked;
         if !apart && self.written(cx).is_some() {
             let dirty = self.is_dirty(cx);
             if left_w > 0. {
@@ -306,14 +318,14 @@ impl Viewer {
             }
         };
         let how = how.on_click(does(|p, cx| p.drop_page_sizes(cx))).into_any_element();
-        let parts = vec![out.on_click(does(|p, _| p.page_zoom_step(Some(false)))).into_any_element(), how, closer.on_click(does(|p, _| p.page_zoom_step(Some(true)))).into_any_element()];
+        let parts = vec![out.on_click(does(|p, cx| p.zoom_step(Some(false), cx))).into_any_element(), how, closer.on_click(does(|p, cx| p.zoom_step(Some(true), cx))).into_any_element()];
         crate::office_ui::view_row(parts, None, crate::office_ui::zoom_w(share, cx), share).into_any_element()
     }
 
     /// The panel beside the file out or away: lit while it is out, pale
     /// until the file is read.
     fn render_beside(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if crate::panel::is_apart() {
+        if crate::panel::is_apart() && !self.looks(cx) {
             return None;
         }
         let (live, out) = match self.beside(cx)? {

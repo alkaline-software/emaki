@@ -10,6 +10,7 @@
 //! `NOTES_PLAIN=1` leaves the folder out: each file is one on its own.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -18,7 +19,7 @@ use std::time::Duration;
 use file_view::notes::{beside, Notes, Offer};
 use file_view::pane::{Pane, PaneEvent};
 use file_view::scroll::{router, Scrollers};
-use file_view::{Asked, Host, Kept, Page, Settings, Viewer, ViewerEvent};
+use file_view::{Asked, Choice, Host, Kept, Navigation, Page, Settings, Viewer, ViewerEvent};
 use gpui::*;
 use gpui_component::{h_flex, v_flex, ActiveTheme as _, Root};
 
@@ -98,6 +99,8 @@ struct Here {
     kept: RefCell<Kept>,
     notes: Option<Arc<Folder>>,
     window: RefCell<Option<WeakEntity<Window1>>>,
+    /// `NOTES_ROUND`: the corners of the sheet, as a product that rounds it.
+    round: f32,
 }
 
 impl Host for Here {
@@ -120,7 +123,11 @@ impl Host for Here {
         if self.notes.is_none() {
             return Page::default();
         }
-        Page { words: 720., saves: Some(Duration::from_secs(2)), capitals: true, ..Default::default() }
+        Page { words: 720., saves: Some(Duration::from_secs(2)), capitals: true, corners: Corners::all(px(self.round)), bar: self.round, ..Default::default() }
+    }
+
+    fn choices_here(&self, _: &Path) -> Vec<Choice> {
+        vec![Choice { id: "own", icon: "icons/file-export.svg", words: "Export…".into() }]
     }
 
     fn over_words(&self, pane: &Entity<Pane>, _: &mut Window, cx: &mut App) -> Option<AnyElement> {
@@ -128,6 +135,16 @@ impl Host for Here {
         let called = stem(&pane.read(cx).path);
         let theme = cx.theme();
         Some(div().w_full().pb(px(8.)).mb(px(12.)).border_b_1().border_color(theme.border).text_size(px(30.)).line_height(relative(1.25)).font_weight(FontWeight::BOLD).child(called).into_any_element())
+    }
+
+    fn navigation(&self) -> Navigation {
+        if self.draws_tools() { Navigation::Apart } else { Navigation::Beside }
+    }
+
+    /// `NOTES_TOOLS`: as a product that draws them itself has it, with the headings
+    /// in a place of its own.
+    fn draws_tools(&self) -> bool {
+        std::env::var_os("NOTES_TOOLS").is_some()
     }
 
     fn asked(&self, what: Asked, cx: &mut App) {
@@ -145,11 +162,18 @@ impl Host for Here {
                 if let Err(e) = std::fs::rename(&file, file.with_file_name(&name)) {
                     return eprintln!("{e}");
                 }
-                // The links to it are the product's to change, in every note:
-                // the one that is open takes them in from the disk. Here only
+                // The links to it are the product's to change, in every note: in
+                // an open one as it is typed, in the rest on the disk. Here only
                 // those by its whole name are.
                 let was = file.file_name().unwrap_or_default().to_string_lossy().to_string();
-                for note in self.notes.iter().flat_map(|n| n.files()).filter(|f| is_note(f)) {
+                let open = window.read(cx).open.clone();
+                for pane in open.values() {
+                    pane.update(cx, |p, cx| {
+                        let text = p.text(cx).unwrap_or_default();
+                        p.edit(text.match_indices(&was).map(|(at, w)| (at..at + w.len(), name.clone())).collect(), cx);
+                    });
+                }
+                for note in self.notes.iter().flat_map(|n| n.files()).filter(|f| is_note(f) && !open.contains_key(f)) {
                     let Ok(text) = std::fs::read_to_string(&note) else { continue };
                     if text.contains(&was) {
                         let _ = std::fs::write(note, text.replace(&was, &name));
@@ -158,7 +182,10 @@ impl Host for Here {
                 file_view::notes_changed(cx);
             }
             Asked::Written { file } => eprintln!("written {}", file.display()),
-            Asked::Choice { .. } => {}
+            Asked::Joined { file } => eprintln!("joined {}", file.display()),
+            // The file worked in now, for a list of them to mark.
+            Asked::Pressed { .. } => {}
+            Asked::Choice { id, .. } => eprintln!("chosen {id}"),
         }
     }
 }
@@ -212,9 +239,18 @@ struct Window1 {
     scrollers: Rc<Scrollers>,
     focus: FocusHandle,
     pane: Option<Entity<Pane>>,
+    /// Every note there was a turn to, as an app's tabs are.
+    open: HashMap<PathBuf, Entity<Pane>>,
     /// Another note, to be shown at the next draw.
     next: Option<PathBuf>,
     beside: bool,
+    /// Words to be shown in the note turned to.
+    place: Option<String>,
+    sought: Option<String>,
+    /// The same note in a window of its own, a menu bar's say.
+    twin: Option<(AnyWindowHandle, Entity<Window1>)>,
+    /// The next file is only looked at.
+    looks: bool,
 }
 
 impl Window1 {
@@ -230,13 +266,15 @@ impl Window1 {
         .detach();
         // What is still to be written is, before the app is gone.
         cx.on_app_quit(|this, cx| {
-            if let Some(pane) = &this.pane {
-                pane.update(cx, |p, cx| p.write_now(cx));
+            for pane in this.open.values() {
+                if let Err(why) = pane.update(cx, |p, cx| p.write(cx)) {
+                    eprintln!("not written: {why}");
+                }
             }
             async {}
         })
         .detach();
-        Self { viewer, scrollers, focus: cx.focus_handle(), pane: None, next: Some(file), beside: false }
+        Self { viewer, scrollers, focus: cx.focus_handle(), pane: None, open: HashMap::new(), next: Some(file), beside: false, place: None, sought: None, twin: None, looks: false }
     }
 
     fn next(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -251,7 +289,12 @@ impl Window1 {
         if std::env::var_os("NOTES_TIME").is_some() {
             window.on_next_frame(move |_, _| eprintln!("opened in {:.1} ms", at.elapsed().as_secs_f64() * 1000.));
         }
-        let pane = cx.new(|cx| Pane::open(path, scrollers, None, window, cx));
+        if let Some(pane) = self.open.get(path).cloned() {
+            return self.turned_to(pane, window, cx);
+        }
+        let looks = std::mem::take(&mut self.looks);
+        let pane = cx.new(|cx| if looks { Pane::look_at(path, scrollers, window, cx) } else { Pane::open(path, scrollers, None, window, cx) });
+        self.open.insert(path.to_path_buf(), pane.clone());
         cx.observe(&pane, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&pane, |this, _, ev: &PaneEvent, cx| match ev {
             PaneEvent::Bad(words) => eprintln!("{words}"),
@@ -260,12 +303,34 @@ impl Window1 {
         })
         .detach();
         pane.update(cx, |p, cx| p.set_beside(self.beside, cx));
+        self.turned_to(pane, window, cx);
+    }
+
+    fn turned_to(&mut self, pane: Entity<Pane>, window: &mut Window, cx: &mut Context<Self>) {
         self.viewer.update(cx, |v, cx| v.show(Some(pane.clone()), window, cx));
         self.pane = Some(pane);
+        if let Some(words) = self.place.take() {
+            self.show(&words, cx);
+        }
+        if let (Some(words), Some(pane)) = (self.sought.take(), &self.pane) {
+            pane.update(cx, |p, cx| p.find_words(&words, cx));
+        }
+    }
+
+    fn show(&self, words: &str, cx: &mut Context<Self>) {
+        let Some(pane) = &self.pane else { return };
+        pane.update(cx, |p, cx| {
+            if let Some(at) = p.text(cx).unwrap_or_default().find(words) {
+                p.show_place(at..at + words.len(), cx);
+            }
+        });
     }
 
     /// A script's step: the text beside, another note, files held over a place
-    /// (`held=x,y`) and let go there (`drop=x,y,a file`).
+    /// (`held=x,y`) and let go there (`drop=x,y,a file`); words put in place of
+    /// others in a note by its name (`change=Plan.md,was,with`), a place shown
+    /// (`place=words`), a link put by a sheet (`link=words,address`), and what
+    /// there is of the note said (`say`).
     fn step(&mut self, what: &str, with: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(pane) = self.pane.clone() else { return false };
         match what {
@@ -288,6 +353,94 @@ impl Window1 {
                     None => p.files_held(Some(at), cx),
                 });
             }
+            "change" => {
+                let of: Vec<&str> = with.splitn(3, ',').collect();
+                if let [name, was, with] = of[..] {
+                    for (_, pane) in self.open.iter().filter(|(p, _)| p.ends_with(name)) {
+                        pane.update(cx, |p, cx| {
+                            let text = p.text(cx).unwrap_or_default();
+                            p.edit(text.match_indices(was).map(|(at, w)| (at..at + w.len(), with.to_string())).collect(), cx)
+                        });
+                    }
+                }
+            }
+            "place" if self.next.is_some() => self.place = Some(with.to_string()),
+            "place" => self.show(with, cx),
+            "link" => pane.update(cx, |p, cx| {
+                let ask = p.link_ask(cx);
+                eprintln!("{ask:?}");
+                if let (Some(ask), Some((words, href))) = (ask, with.split_once(',')) {
+                    p.put_link(&ask, words, href, window, cx);
+                }
+            }),
+            "say" => {
+                for (path, pane) in &self.open {
+                    let p = pane.read(cx);
+                    eprintln!("{}: {}{:?}", path.file_name().unwrap_or_default().to_string_lossy(), if p.dirty(cx) { "changed " } else { "" }, p.text(cx).unwrap_or_default());
+                }
+            }
+            // A file only looked at, the keyboard to the other side, and the
+            // note in a second window, whose steps begin with `2.`.
+            "look" => {
+                if let Some(path) = beside(&pane.read(cx).path, with) {
+                    self.looks = true;
+                    self.next(path, cx);
+                }
+            }
+            "hand" => pane.update(cx, |p, cx| {
+                use file_view::pane::Side;
+                let to = if p.keyboard(window, cx) == Some(Side::Words) { Side::Written } else { Side::Words };
+                p.turn_hand(to, window, cx);
+                eprintln!("the keyboard is in {:?}", p.keyboard(window, cx));
+            }),
+            "putaway" => pane.update(cx, |p, cx| p.let_go(window, cx)),
+            "covered" => pane.update(cx, |p, cx| p.set_covered(with.parse().unwrap_or(0.), cx)),
+            "twin" => {
+                let (path, me) = (pane.read(cx).path.clone(), cx.weak_entity());
+                cx.defer(move |cx| {
+                    let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(560.), px(600.)), cx))), ..Default::default() };
+                    let mut twin = None;
+                    let opened = cx.open_window_sync(options, |window, cx| {
+                        let view = cx.new(|cx| Window1::new(path, window, cx));
+                        twin = Some((window.window_handle(), view.clone()));
+                        cx.new(|cx| Root::new(view, window, cx))
+                    });
+                    if let Err(e) = opened {
+                        eprintln!("the window did not open: {e}");
+                    }
+                    let _ = me.update(cx, |w, _| w.twin = twin);
+                });
+            }
+            // The product's own bar and tools: words looked for (`words=`), the
+            // next one, the one before (`next=back`) or an end of it, and what
+            // the caret stands in.
+            "words" if self.next.is_some() => self.sought = Some(with.to_string()),
+            "words" => pane.update(cx, |p, cx| p.find_words(with, cx)),
+            "next" => pane.update(cx, |p, cx| p.find_step(with != "back", cx)),
+            "ends" => pane.update(cx, |p, cx| p.find_ends(cx)),
+            "here" => pane.update(cx, |p, cx| eprintln!("{:?} found {:?}", p.here(cx), p.found(cx))),
+            "make" => {
+                use file_view::live::{Listed, Make};
+                let make = match with {
+                    "bold" => Make::Bold,
+                    "tasks" => Make::List(Listed::Tasks),
+                    "table" => Make::Table,
+                    "redo" => Make::Redo,
+                    _ => Make::Undo,
+                };
+                pane.update(cx, |p, cx| p.make(make, window, cx));
+            }
+            "reading" => pane.update(cx, |p, cx| p.set_reading(!p.reads(), cx)),
+            "size" => {
+                let size: Vec<f32> = with.split(',').filter_map(|n| n.parse().ok()).collect();
+                pane.update(cx, |p, cx| p.set_size((size.len() == 2).then(|| (size[0], size[1])), cx));
+            }
+            "learn" => {
+                if let Err(e) = file_view::proof::learn(with, cx) {
+                    eprintln!("{e}");
+                }
+            }
+            "letgo" => pane.update(cx, |p, cx| p.let_changes_go(cx)),
             _ => return false,
         }
         cx.notify();
@@ -304,9 +457,12 @@ impl Window1 {
                     cx.background_executor().timer(Duration::from_millis(with.parse().unwrap_or(200))).await;
                     continue;
                 }
+                let twin = what.strip_prefix("2.").map(str::to_string);
+                let other = twin.is_some().then(|| this.read_with(cx, |w, cx| w.twin.as_ref().map(|(h, w)| (*h, w.downgrade(), w.read(cx).viewer.clone()))).ok().flatten()).flatten();
+                let what = twin.unwrap_or(what);
                 let (viewer, this) = (viewer.clone(), this.clone());
                 let _ = cx.update(move |window, cx| {
-                    let handle = window.window_handle();
+                    let (handle, this, viewer) = other.unwrap_or((window.window_handle(), this, viewer));
                     cx.defer(move |cx| {
                         let _ = handle.update(cx, |_, window, cx| match what.as_str() {
                             "quit" => cx.quit(),
@@ -328,6 +484,7 @@ impl Window1 {
                             }
                             _ if this.update(cx, |w, cx| w.step(&what, &with, window, cx)).unwrap_or(false) => {}
                             _ if viewer.update(cx, |v, cx| v.step(&what, &with, window, cx)) => {}
+                            _ if viewer.read(cx).pane().cloned().is_some_and(|p| p.update(cx, |p, cx| p.step(&what, &with, window, cx))) => {}
                             _ => file_view::press(&what, &with.split(',').filter_map(|n| n.trim().parse().ok()).collect::<Vec<f32>>(), window, cx),
                         });
                     });
@@ -413,7 +570,7 @@ fn main() {
         }
         file_view::i18n::set(&std::env::var("NOTES_LANG").unwrap_or_default());
         let notes = std::env::var_os("NOTES_PLAIN").is_none().then(|| Arc::new(Folder(folder)));
-        let here = Rc::new(Here { kept: Default::default(), notes, window: Default::default() });
+        let here = Rc::new(Here { kept: Default::default(), notes, window: Default::default(), round: std::env::var("NOTES_ROUND").ok().and_then(|n| n.parse().ok()).unwrap_or(0.) });
         file_browser::install(here.clone(), cx);
         cx.bind_keys(file_browser::key_bindings());
         file_view::install(here.clone(), cx);

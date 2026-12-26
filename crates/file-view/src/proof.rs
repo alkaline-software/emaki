@@ -98,6 +98,8 @@ pub fn learn(word: &str, cx: &mut App) -> std::io::Result<()> {
     let p = cx.global_mut::<Proof>();
     p.learned.insert(word.to_lowercase());
     p.rev += 1;
+    // Every text in every window has its marks anew at its next draw.
+    cx.refresh_windows();
     kept
 }
 
@@ -113,6 +115,7 @@ pub fn ignore(kind: Kind, rule: &str, words: &str, cx: &mut App) -> std::io::Res
         Kind::Grammar => p.ignored.insert(check::ignore_key(rule, words)),
     };
     p.rev += 1;
+    cx.refresh_windows();
     kept
 }
 

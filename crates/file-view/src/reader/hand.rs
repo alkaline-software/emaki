@@ -295,7 +295,7 @@ impl Reader {
 
     /// What the pointer looks like where it is, where the marks have a say in it.
     pub(super) fn marks_cursor(&self, at: Point<Pixels>) -> Option<Cursor> {
-        if self.framed {
+        if self.framed || self.unmarked {
             return None;
         }
         if let Some(grip) = &self.marking.grip {
@@ -360,7 +360,7 @@ impl Reader {
         let writing = self.marking.writing.is_some();
         self.put_down(window, cx);
         window.focus(&self.focus, cx);
-        if self.framed {
+        if self.framed || self.unmarked {
             return false;
         }
         if self.area_press(e.position, cx) {
@@ -1008,7 +1008,7 @@ impl Reader {
 
     /// A key on the pages that is the marks' business. Whether it was.
     pub(super) fn marks_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.framed {
+        if self.framed || self.unmarked {
             return false;
         }
         let m = &e.keystroke.modifiers;

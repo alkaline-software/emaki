@@ -59,12 +59,13 @@ impl Pane {
         };
         self.scrollers.name_own(self.beside_at.clone(), Rc::new(wheel));
         let editor = self.written_editor(cx)?;
-        let fades = self.written_fades(crate::look::sheet_ground(&theme), cx);
+        let fades = self.written_fades(crate::page().written.unwrap_or_else(|| crate::look::sheet_ground(&theme)), cx);
         let at = self.beside_at.clone();
         let find = self.hand_beside.then(|| self.draw_find(f32::from(self.beside_at.get().size.width), cx)).flatten();
         Some(
             self.offers_keys(div().key_context(PANE_CONTEXT).relative().size_full(), cx)
                 .id("file-beside")
+                .capture_any_mouse_down(cx.listener(|this, _, _, cx| crate::ask_host(crate::Asked::Pressed { file: this.path.clone() }, cx)))
                 .child(canvas(move |b, _, _| at.set(b), |_, _, _, _| ()).absolute().inset_0())
                 .capture_action(cx.listener(|this, _: &gpui_component::input::Paste, window, cx| {
                     if this.paste_files(window, cx) {
@@ -72,7 +73,7 @@ impl Pane {
                     }
                 }))
                 .on_action(cx.listener(|this, _: &FindClose, window, cx| {
-                    if this.finder.open {
+                    if this.find_card_out() {
                         this.text_find_close(window, cx);
                     } else {
                         cx.propagate();
@@ -99,7 +100,7 @@ impl Pane {
     /// pointer is, or none as they leave. A line stands where they would come
     /// in, and by an edge of the page the text goes by under them.
     pub fn files_held(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
-        let at = at.filter(|p| self.canvas().is_some() && self.scroll.bounds().contains(p));
+        let at = at.filter(|p| self.canvas().is_some() && !self.reading_only && self.scroll.bounds().contains(p));
         if at != self.held_at {
             self.held_at = at;
             cx.notify();

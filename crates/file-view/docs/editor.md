@@ -4,7 +4,8 @@ Two editors share one text: the code editor's (`EditorState`, the toolkit's, ven
 
 ## The rendered editor
 
-A note's editor, made to take in a whole file. A span's marks hide unless the caret is in them. What it does not draw itself is a **piece** (`pane/doc.rs`): the reading view drawn over the piece's lines, which opens to its source at a press. Pieces are a YAML header, a picture among words, a footnote, HTML, a fenced div, and any paragraph with a formula; in Quarto also references, shortcodes and attributes. A piece may also be one thing that is never opened (`Stop::Whole`): a picture, a file or a card alone on its line (Pictures, frames and cards).
+A note's editor, made to take in a whole file. A span's marks hide unless the caret is in them. What it does not draw itself is a **piece** (`pane/doc.rs`): the reading view drawn over the piece's lines, which opens to its source at a press. Pieces are a YAML header, a picture among words, HTML, a fenced div and a formula on lines of its own; in Quarto also any paragraph with a formula or a footnote, references, shortcodes and attributes. A piece may also be one thing that is never opened (`Stop::Whole`): a picture, a file or a card alone on its line (Pictures, frames and cards).
+- **A formula among words is the editor's own** (`Reader::formula`, `live/layout.rs`), in every markdown but Quarto's: the no-break spaces its width takes stand in the line, and its picture is painted over them on the words' baseline, in their ink. With the caret by it, it is as it is written. A line with a tall one is as much taller. So a paragraph, an item, a cell or a heading with one in it has the links, the marks and the spelling of any other; drawn as a piece, as they were, `[[links]]` stood as typed and one in bold words was not drawn at all (December 2026). Setting one is off the window's thread, and what cannot be set stays as written (`doc_formulas`). A footnote's mark reads `[1]` the same way.
 
 - **Formulas** are in every markdown file and in LaTeX and Typst (`has_formula`, `formula_blocks`). A dollar sign opens one by Pandoc's rule, so `$5 and $10` is two prices. A LaTeX or Typst paragraph is written as markdown by itself, so a macro of the preamble's is not known in it. MiTeX's table of commands names some symbols as Typst named them before 0.13 (`diff`, `angle.l`); `math::spec` gives them their names now, and the copy in `vendor/mitex` writes with the table it is given. One old name and Typst sets nothing of the formula.
 - **Code among a LaTeX or Typst file's words** that the editor does not draw is hidden when it makes room or rules (`\noindent`, `#h(4pt)`, `TYPST_LAYOUT`) and shown as written, quiet, when it has words of its own (`\SI{14}{\hour}`, `#station("K1")`): hidden, they would go from the sentence.
@@ -206,5 +207,38 @@ What a product with a library of notes answers and calls, on top of `viewer.md`'
 8. **Files carried over the page**: `Pane::files_held(Some(position))` while they are over it (a line shows where they would come in, and the page goes by near an edge), `files_held(None)` as they leave, `files_dropped(files, position)` as they are let go. `Pane::put_files` puts files in at the caret, for an Insert of the product's.
 
 9. **The keys** are `key_bindings()` and `shortcuts::bindings`. In the rendered editor's context (`live::LIVE_CONTEXT`) are ⌘B, ⌘I, ⌘U, ⇧⌘X, ⇧⌘C, ⌘↩ and the moves; a key of the window's own that is the same is bound with no context, before them.
+
+10. **The text from outside** (`pane/given.rs`), in a note that shows or one that waits in its tab, with no window:
+
+    | Call | What it does |
+    |---|---|
+    | `text(cx)` | the text with what is typed and not yet written. None while the file is still being read |
+    | `edit(edits, cx)` | stretches of `text`, by its bytes, put in the place of others: one step of undo, a change that writes itself down. A file's new name in the links to it, in the notes that are open; the rest are written on the disk |
+    | `write(cx)` | `write_now` with the reason given back and nothing said. With `dirty`, what a tab, a window and the app ask before they close |
+    | `let_changes_go(cx)` | for Close Without Saving: it is no longer `dirty`, writes nothing and leaves no draft, until it is typed in again |
+    | `show_place(range, cx)` | a stretch of `text` in view and selected, a picture or a frame as the one thing it is. A note made in the same turn goes there once it is drawn, and not to where it was left |
+    | `link_ask(cx)`, `put_link(&ask, words, href, window, cx)` | what a link's sheet is filled from (`live::LinkAsk`: the link the caret is in, or the words selected), and its answer in one step. None on a link by name, in code or a cell, over several lines. A window with no sheet has `make(Make::Link, …)`, which begins one in the words |
+
+11. **The tools, drawn by the product.** `Host::draws_tools` true leaves the row out over a text of words, and the line under it; every other kind of file keeps its own. `Pane::here(cx)` is what the caret stands in (`live::Here`: a heading's level, bold and its like, the kind of list, a quote, `fixed` in code or a cell and `table` in a cell, `undo` and `redo`), and `Pane::make(live::Make::…, window, cx)` does one, a table and undo among them, to the side of the text that has the hand. The pane says `PaneEvent::Changed` and notifies as they change.
+
+12. **Only read.** `Pane::set_reading(true, cx)` takes every change by hand away, with nothing marked and no tools on a picture's bar that change it; a task's box is still ticked. `Pane::reads` says so, for the name in `Host::over_words` too. `edit` goes on.
+
+13. **The find, driven by the product's bar.** `find_words(words, cx)` at each letter, `find_step(on, cx)`, `found(cx)` for how many and which (from 1, 0 for none yet), `find_ends(cx)`, which leaves the keyboard where it is. The pane's own card stays in, and Escape in the page goes on to the window. Asked of a note just opened, as from a search of the library, it goes to the first match once the note is drawn. Pages in frames are looked through too. It is for texts: a PDF only looked at has the reader's own find.
+
+14. **A word learned or let be** by the product: `proof::learn(word, cx)` and `proof::ignore(kind, rule, words, cx)`. Every text in every window has its marks anew at once, whichever of them it was asked in.
+
+15. **Another size in one window**: `Pane::set_size(Some((as it reads, as it is written)), cx)`, over the settings'.
+
+16. **The keyboard**: `focus_words(window, cx)` puts it in the words, once they are drawn where they are not yet; `keyboard(window, cx)` says which side has it (`pane::Side::Words`, `Written`), and `turn_hand(side, window, cx)` takes it to the other at the same place in the text.
+
+17. **The sheet**: `Page::corners` where the product rounds the sheet the words are on (its ground and its fades keep them), `Page::ground` and `Page::written` for what the words and the text beside them stand on where it is not the sheet every file has, `Page::bar` for how far the scrollbar keeps from its ends, `Page::foot` for the room under the last line, where a press is the last line's. `Pane::set_covered(points, cx)` for what of the foot something floating covers: the caret keeps clear of it.
+
+18. **What else is said** in `Host::asked`: `Joined`, as what another program wrote was joined with what was typed here, and `Pressed`, a press in the file. `Host::choices_here` gives the product's own choices for the menu of the words, after Select All, asked as `Choice` with the note as the file.
+
+19. **A window of its own that goes** and comes again, as a menu bar's: `Pane::window_gone(cx)`. A pane let go of takes its pictures with it; one kept in a tab that is put away has `let_go(window, cx)`.
+
+20. **A file that is only looked at** (`pane/looked.rs`): `Pane::look_at(path, …)` in place of `Pane::open`, for an asset's tab. Nothing in it changes, and it is read again as it is written. A PDF has the reader's row with what goes through its pages and makes them larger, its pages and outline beside them whatever `Host::navigation` says; a picture has its percent; no other kind has a row. A picture is whole or as large as `Viewer::zoom`, the wheel with ⌘ and a pinch make it, a PDF its pages without marks, a Word document and a deck the pages they print on, a workbook and a CSV tables of up to 2,000 rows, a film and a sound their player, code and any text what they are in a tab. Words and tables go by `set_size` as `ViewerEvent::Size` asks.
+
+A script's steps on the text are `Pane::step` (`where`, `sel`, `text`, `caret=`, `cell=`, `table=`, `thing=`), beside `Viewer::step`.
 
 What is not here yet: a finger's handles, its loupe and the system's edit menu over a selection, and a scroller pulled past its end. An iPhone's and an iPad's editor brings them when it moves (the product's `editor/touch.rs` and `scroll.rs`).

@@ -346,6 +346,9 @@ impl Pane {
 impl Pane {
     /// F7, for whatever shows: what is misspelled gone through from the caret.
     pub(crate) fn check_spelling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reads() {
+            return;
+        }
         if let Some(word) = self.word_here() {
             word.update(cx, |w, cx| w.spell_turn(window, cx));
         } else if let Some(grid) = self.grid().cloned() {

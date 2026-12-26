@@ -32,6 +32,8 @@ pub struct Here {
     /// The caret is in a table's cell, or among code: a line there is no
     /// heading's and no list's.
     pub fixed: bool,
+    /// Of the two, a table's cell.
+    pub table: bool,
 }
 
 /// A kind of list.
@@ -472,7 +474,7 @@ impl Editor {
             }
         }
         if self.in_cell() || self.analysis.code_block_at(a.line).is_some() {
-            here.fixed = true;
+            (here.fixed, here.table) = (true, self.in_cell());
             return here;
         }
         let text = self.doc.line(a.line);

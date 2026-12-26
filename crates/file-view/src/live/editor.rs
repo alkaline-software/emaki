@@ -43,12 +43,14 @@ mod blocks;
 mod capitals;
 mod cells;
 mod ghost;
+mod linking;
 mod making;
 mod typing;
 mod whole;
 
 pub(crate) use capitals::Capitals;
 pub use cells::{CellAt, Scope, TableFacts};
+pub use linking::LinkAsk;
 pub use making::{Block, Here, Listed, Make};
 pub(crate) use typing::address;
 
@@ -441,6 +443,9 @@ pub struct Editor {
     /// Nobody has gone to where the caret is: a file just come begins at its
     /// first line, and a picture there is not one a person took (`whole.rs`).
     fresh: bool,
+    /// A place was gone to just now: what comes to stand over the words, or
+    /// goes, moves it no more (`set_pieces`).
+    placed: Option<Instant>,
     analysis: Analysis,
     mode: Mode,
     plain: bool,
@@ -465,6 +470,11 @@ pub struct Editor {
     /// How far the caret is kept from the top and foot of what shows: the
     /// height of the scroller's edge fade, where it has one.
     scroll_margin: f32,
+    /// How much of the view's foot something over the page covers.
+    foot_covered: f32,
+    /// Formulas among words are drawn as they read, and how many times some were
+    /// set since (`formulas_due`).
+    maths: Option<u64>,
     /// How far past its box, each way, a press is still the editor's: the
     /// padding of the room it stands in (`set_press_room`).
     press_room: Edges<Pixels>,
@@ -613,6 +623,10 @@ enum Seek {
     /// A place jumped to, which stands in the upper part.
     Place,
 }
+
+/// How long what a note shows takes to come in at most, after a place in it was
+/// gone to.
+const PLACED: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Grain {
@@ -771,6 +785,7 @@ impl Editor {
             shut: Vec::new(),
             sel: Sel::default(),
             fresh: true,
+            placed: None,
             analysis: markdown::analyze(""),
             mode: Mode::Live,
             plain: false,
@@ -786,6 +801,8 @@ impl Editor {
             rope: Default::default(),
             scroll: ScrollHandle::new(),
             scroll_margin: 0.,
+            foot_covered: 0.,
+            maths: None,
             press_room: Edges::default(),
             cache: Rc::new(RefCell::new(Cache::default())),
             marked: None,
@@ -852,6 +869,7 @@ impl Editor {
             marks: &self.marks,
             hold: self.hold.as_ref(),
             pieces: &self.shut,
+            maths: self.maths,
             version: self.version,
         }
     }
@@ -1380,6 +1398,53 @@ impl Editor {
     /// around the editor: the height of its edge fade, where it has one.
     pub fn set_scroll_margin(&mut self, margin: f32) {
         self.scroll_margin = margin.max(0.);
+    }
+
+    /// How much of the view's foot something that stands over the page covers:
+    /// the caret is kept above it.
+    pub fn set_foot_covered(&mut self, covered: f32) {
+        if self.foot_covered != covered {
+            self.foot_covered = covered;
+            if self.focused {
+                self.seek = Seek::Caret;
+            }
+        }
+    }
+
+    /// Whether a formula among words (`$…$`) is drawn as it reads while the caret
+    /// is not by it.
+    pub fn set_maths(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.maths.is_some() != on {
+            self.maths = on.then_some(0);
+            cx.notify();
+        }
+    }
+
+    /// The formulas that are to be drawn and were never set, each once. Setting
+    /// one takes its time, so it is the view's around to do, off the window's
+    /// thread, and `formulas_set` says it is done.
+    pub fn formulas_due(&self) -> Vec<String> {
+        if self.maths.is_none() {
+            return Vec::new();
+        }
+        let reader = self.reader();
+        let mut due = std::collections::BTreeSet::new();
+        for s in self.analysis.spans.iter().filter(|s| s.kind == SpanKind::Math) {
+            let src = reader.formula_source(s).filter(|_| !reader.by_caret(s));
+            due.extend(src.filter(|src| file_core::math::known(src, file_core::math::Dialect::Tex, false).is_none()).map(str::to_string));
+        }
+        due.into_iter().collect()
+    }
+
+    pub fn formulas_set(&mut self, cx: &mut Context<Self>) {
+        self.maths = self.maths.map(|n| n + 1);
+        cx.notify();
+    }
+
+    /// The window it was drawn in is gone, with nobody left to say the keyboard
+    /// went too: its caret would blink on for no one.
+    pub fn window_gone(&mut self) {
+        self.focused = false;
     }
 
     /// How far past the editor's box a press is still its own: the room
@@ -1990,7 +2055,7 @@ impl Editor {
             self.reanalyze();
         }
         self.shifting = false;
-        self.fresh = false;
+        (self.fresh, self.placed) = (false, None);
         self.hold_whole();
         self.gray_gone();
         if !self.find_query.is_empty() {
@@ -2015,7 +2080,7 @@ impl Editor {
     }
 
     fn after_move(&mut self, cx: &mut Context<Self>) {
-        self.fresh = false;
+        (self.fresh, self.placed) = (false, None);
         self.hold_whole();
         self.seek = Seek::Caret;
         cx.emit(EditorEvent::Moved);
@@ -2989,6 +3054,9 @@ impl Editor {
         self.pieces = pieces;
         self.pieces.sort_by_key(|p| p.first);
         self.hold_whole();
+        if self.placed.is_some_and(|at| at.elapsed() < PLACED) {
+            self.seek = Seek::Place;
+        }
         cx.notify();
     }
 
@@ -3479,7 +3547,7 @@ impl Editor {
         let Some((y, h)) = self.caret_at(self.sel.head).map(|at| (at.y, at.h)) else { return 0. };
         let caret_top = f32::from(top) + y;
         let caret_bottom = caret_top + h;
-        let (vt, vb) = (f32::from(view.top()), f32::from(view.bottom()));
+        let (vt, vb) = (f32::from(view.top()), f32::from(view.bottom()) - self.foot_covered);
         // No more margin than leaves the caret's line room between the two.
         let margin = self.scroll_margin.min(((vb - vt - h) / 2.).max(0.));
         let mut dy = 0.;
@@ -4880,7 +4948,7 @@ mod tests {
         let doc = Doc::from_text(text);
         let analysis = markdown::analyze_with(text, true);
         let look = super::Look::default();
-        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), mode: Default::default(), sel: Some((super::Pos::new(0, 0), super::Pos::new(0, 3))), issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
+        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), maths: None, mode: Default::default(), sel: Some((super::Pos::new(0, 0), super::Pos::new(0, 3))), issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
         let (reading, spans) = reading_of(&reader, true, &[]);
         let finder = Finder::new(query, options);
         let all = finder.find(&reading);

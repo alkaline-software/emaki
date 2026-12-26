@@ -23,17 +23,14 @@ const TEXT_MOST: u64 = 2 << 20;
 /// Pages made of a document and not asked for again in this long are let go.
 const PAGES_KEPT: Duration = Duration::from_secs(30 * 24 * 3600);
 
-fn ext_of(path: &Path) -> String {
+pub(super) fn ext_of(path: &Path) -> String {
     path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default()
 }
 
 /// Whether a file of this name can stand in a frame, and as what.
 pub(crate) fn frames(path: &Path) -> Option<Frames> {
     let ext = ext_of(path);
-    // A deck from before 2007 is made anew by the deck's own reader, which
-    // hands none out.
-    let deck = crate::deck::opens(&ext).is_some() && !["ppt", "pps", "pot"].contains(&ext.as_str());
-    if ext == "pdf" || crate::word::opens(&ext).is_some() || deck {
+    if ext == "pdf" || crate::word::opens(&ext).is_some() || crate::deck::opens(&ext).is_some() {
         return Some(Frames::Pages);
     }
     if crate::sheet::opens(&ext).is_some() {
@@ -45,7 +42,7 @@ pub(crate) fn frames(path: &Path) -> Option<Frames> {
 
 /// What was read of a file for its frame.
 pub(crate) struct Read {
-    view: FileView,
+    pub(super) view: FileView,
     /// Of pages, the first one's size in points.
     pub first: Option<(f32, f32)>,
 }
@@ -74,7 +71,7 @@ fn read_as(path: &Path, part: Option<&str>) -> Result<Read, String> {
             let first = std::fs::read(&shown).ok().and_then(|bytes| file_core::export::Pages::made(bytes).ok()).and_then(|p| p.size(0));
             Ok(Read { view: FileView { path: shown, mtime, body: FileBody::Pdf, source: None, coding: Default::default() }, first })
         }
-        Frames::Table => Ok(words(path, mtime, as_table(path)?)),
+        Frames::Table => Ok(words(path, mtime, as_table(path, TABLE_MOST)?)),
         Frames::Words => {
             if meta.len() > TEXT_MOST {
                 return Err(t("This file is too long to show here.").into());
@@ -101,7 +98,7 @@ fn read_as(path: &Path, part: Option<&str>) -> Result<Read, String> {
 }
 
 /// Markdown made of a file that is none, read from the file's own folder.
-fn words(path: &Path, mtime: Option<std::time::SystemTime>, text: String) -> Read {
+pub(super) fn words(path: &Path, mtime: Option<std::time::SystemTime>, text: String) -> Read {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".md");
     let path = path.with_file_name(name);
@@ -110,11 +107,11 @@ fn words(path: &Path, mtime: Option<std::time::SystemTime>, text: String) -> Rea
 }
 
 /// A table's first rows, or a workbook's sheets one under another by name.
-fn as_table(path: &Path) -> Result<String, String> {
+pub(super) fn as_table(path: &Path, most: (usize, usize)) -> Result<String, String> {
     use file_core::table::export::{write, As};
     use file_core::table::query::Cells;
     let of = |cells: &dyn Cells, rows: usize, cols: usize| {
-        let (r, c): (Vec<u32>, Vec<usize>) = ((0..rows.min(TABLE_MOST.0) as u32).collect(), (0..cols.min(TABLE_MOST.1)).collect());
+        let (r, c): (Vec<u32>, Vec<usize>) = ((0..rows.min(most.0) as u32).collect(), (0..cols.min(most.1)).collect());
         write(cells, &r, &c, true, As::Markdown)
     };
     match crate::sheet::read(path, None)? {
@@ -157,11 +154,8 @@ fn as_pages(path: &Path, meta: &std::fs::Metadata) -> Result<PathBuf, String> {
         return Ok(to);
     }
     let bytes = if crate::deck::opens(&ext_of(path)).is_some() {
-        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-        crate::office_faces::lend(crate::embedded::faces(&bytes), crate::office_faces::For::Deck);
-        crate::office_faces::bring(crate::office_faces::named_in(&bytes), crate::office_faces::For::Deck);
-        let deck = deckcraft_engine::cmd::file::open_presentation(&path.to_string_lossy(), &bytes).map_err(|e| e.to_string())?;
-        deckcraft_pdf::export(&deck, &deckcraft_pdf::PdfOptions::default()).map_err(|e| e.to_string())?
+        let deck = crate::deck::read(path)?;
+        deckcraft_pdf::export(deck.shown(), &deckcraft_pdf::PdfOptions::default()).map_err(|e| e.to_string())?
     } else {
         let doc = crate::word::read(path)?;
         let lay = wordcraft_layout::layout(&doc, &mut wordcraft_layout::LayoutCache::new(), &Default::default());
@@ -228,6 +222,15 @@ mod tests {
 
     fn text_of(read: Read) -> String {
         read.view.source.unwrap().to_string()
+    }
+
+    #[test]
+    fn a_deck_from_before_2007_has_its_pages() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/layout-check-powerpoint97.ppt");
+        assert_eq!(frames(&path), Some(Frames::Pages));
+        let deck = crate::deck::read(&path).unwrap();
+        let bytes = deckcraft_pdf::export(deck.shown(), &Default::default()).unwrap();
+        assert!(file_core::export::Pages::made(bytes).unwrap().size(0).is_some());
     }
 
     #[test]

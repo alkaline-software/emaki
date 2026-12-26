@@ -62,7 +62,7 @@ thread_local! {
 
 /// How long a part asked for is waited on: a file is read, its headings
 /// worked out and its lines laid out in less.
-const PART_WAIT: Duration = Duration::from_secs(5);
+pub(super) const PART_WAIT: Duration = Duration::from_secs(5);
 
 /// The line a part names, from 0: `L42`, `L42-L50` and `L42C7` as GitHub and
 /// the editors write them, or the bare `42` and `42:7` of a compiler.

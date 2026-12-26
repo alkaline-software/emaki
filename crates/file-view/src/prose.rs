@@ -52,7 +52,7 @@ fn marked(cx: &App) -> Option<Hsla> {
 
 /// How much larger a formula is set than the words around it: New
 /// Computer Modern's small letters are shorter than the window's faces'.
-const MATH_SCALE: f32 = 1.1;
+pub(crate) const MATH_SCALE: f32 = 1.1;
 
 /// Formulas set by Typst (`file_core::math`), each once, in the face the
 /// window carries for them; its two no-break spaces' widths are what the

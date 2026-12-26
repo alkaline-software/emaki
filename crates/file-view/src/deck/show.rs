@@ -1010,6 +1010,7 @@ fn slanted(image: Arc<RenderImage>, l: &deckcraft_anim::Layer, (w, h): (f32, f32
 }
 
 /// The videos that play, each where it stands on the slide, or over all of it.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables, unused_mut))]
 fn clips_over(show: &Show, w: f32, h: f32) -> Vec<AnyElement> {
     let mut out: Vec<AnyElement> = Vec::new();
     #[cfg(target_os = "macos")]

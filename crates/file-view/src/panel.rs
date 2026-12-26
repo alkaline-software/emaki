@@ -138,6 +138,9 @@ pub struct Panel {
     /// How wide and tall the place the product lists it in is, while that is
     /// open (`Navigation::Apart`).
     apart: Option<(f32, f32)>,
+    /// Beside its file wherever the product lists others: one that is only looked
+    /// at has no other place for it.
+    pub(crate) stays: bool,
 }
 
 impl Panel {
@@ -164,6 +167,7 @@ impl Panel {
             gone_at: 0.,
             held: false,
             apart: None,
+            stays: false,
         }
     }
 
@@ -172,7 +176,12 @@ impl Panel {
     }
 
     pub fn is_out(&self) -> bool {
-        self.apart.is_some() || !is_apart() && self.what != Beside::None
+        self.apart.is_some() || !self.elsewhere() && self.what != Beside::None
+    }
+
+    /// Whether it is the product's to list, in a place of its own.
+    fn elsewhere(&self) -> bool {
+        !self.stays && is_apart()
     }
 
     /// Listed in a place of the product's, this large, or in none now.
@@ -236,7 +245,7 @@ impl Panel {
     /// wide.
     pub fn step(&mut self, room: f32) {
         // Apart from the file it takes none of its room.
-        if is_apart() {
+        if self.elsewhere() {
             self.out = 0.;
             return;
         }
@@ -248,7 +257,7 @@ impl Panel {
     }
 
     pub fn moving(&self) -> bool {
-        !is_apart() && !self.way.done()
+        !self.elsewhere() && !self.way.done()
     }
 
     pub fn pulling(&self) -> bool {

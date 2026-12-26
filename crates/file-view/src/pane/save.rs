@@ -376,6 +376,9 @@ impl Pane {
     }
 
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.looked {
+            return;
+        }
         // One with no place yet asks for it, and so does one of a kind that
         // is only read, once it has changes.
         // Words still in a cell go in first; the workbook may refuse them.
@@ -732,6 +735,13 @@ impl Pane {
             }
             return grid.text_typed(cx).map(|text| Draft { text: Typed::Text(text), base: grid.mtime }.apart(last));
         }
+        if self.let_go {
+            return None;
+        }
+        if let Some(taken) = &self.taken {
+            let base = self.editor.as_ref().map_or_else(|| self.view.as_ref().and_then(|v| v.mtime), |ed| ed.mtime);
+            return self.dirty(cx).then(|| Draft { text: Typed::Text(taken.text.as_str().into()), base }.apart(last));
+        }
         // Under a grid the editor has the text as it last showed it.
         if let Some(ed) = self.editor.as_ref().filter(|ed| self.grid().is_none() && ed.dirty(cx)) {
             return Some(Draft { text: Typed::Rope(ed.state.read(cx).text().clone()), base: ed.mtime }.apart(last));
@@ -744,7 +754,11 @@ impl Pane {
         if let Some(grid) = self.grid() {
             return grid.read(cx).dirty(cx);
         }
-        self.editor.as_ref().is_some_and(|ed| ed.dirty(cx)) || self.draft.is_some() || self.word.as_ref().is_some_and(|w| w.read(cx).dirty()) || self.deck().is_some_and(|d| d.read(cx).dirty()) || self.reader.as_ref().is_some_and(|r| r.read(cx).dirty())
+        let typed = match &self.taken {
+            Some(taken) => self.text_saved().is_none_or(|saved| *saved != *taken.text),
+            None => self.editor.as_ref().is_some_and(|ed| ed.dirty(cx)),
+        };
+        typed && !self.let_go || self.draft.is_some() || self.word.as_ref().is_some_and(|w| w.read(cx).dirty()) || self.deck().is_some_and(|d| d.read(cx).dirty()) || self.reader.as_ref().is_some_and(|r| r.read(cx).dirty())
     }
 }
 

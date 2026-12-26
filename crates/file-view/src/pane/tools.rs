@@ -106,7 +106,7 @@ impl Pane {
     }
 
     /// What the words at the caret have.
-    pub(crate) fn here(&self, cx: &mut Context<Self>) -> Here {
+    pub fn here(&self, cx: &mut Context<Self>) -> Here {
         if let Some(editor) = self.canvas() {
             return editor.read(cx).here();
         }
@@ -148,7 +148,10 @@ impl Pane {
 
     /// Something made of the words at the caret, or put in there, whichever
     /// way the file shows.
-    pub(crate) fn make(&mut self, make: Make, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn make(&mut self, make: Make, window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading_only {
+            return;
+        }
         if let Some(editor) = self.canvas() {
             let focus = editor.read(cx).keyboard();
             window.focus(&focus, cx);
@@ -168,6 +171,41 @@ impl Pane {
                     true
                 }, window, cx);
             }
+        }
+        cx.notify();
+    }
+
+    /// The editor of the text as it is written, where the words' tools act on it.
+    fn raw_words(&self) -> Option<Entity<gpui_component::input::EditorState>> {
+        self.editor.as_ref().filter(|ed| ed.saved.is_some() && !self.reading_only && self.tool_set() == ToolSet::Prose).map(|ed| ed.state.clone())
+    }
+
+    /// Something asked of the words at the caret, whichever way the file shows.
+    pub(super) fn asked_of_words<T>(&self, ask: impl FnOnce(&crate::live::Editor) -> Option<T>, cx: &mut Context<Self>) -> Option<T> {
+        if let Some(editor) = self.canvas() {
+            return ask(editor.read(cx));
+        }
+        let state = self.raw_words()?;
+        let (text, sel) = {
+            let s = state.read(cx);
+            (s.value().to_string(), s.selected_range())
+        };
+        let editor = self.scratch(&text, crate::sublime::plain_range(&text, &sel), cx);
+        ask(editor.read(cx))
+    }
+
+    /// Something done to them, with the keyboard back in the words.
+    pub(super) fn done_to_words(&mut self, does: impl FnOnce(&mut crate::live::Editor, &mut Context<crate::live::Editor>), window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(editor) = self.canvas() {
+            let focus = editor.read(cx).keyboard();
+            window.focus(&focus, cx);
+            editor.update(cx, does);
+        } else if let Some(state) = self.raw_words() {
+            state.update(cx, |s, cx| s.focus(window, cx));
+            self.by_scratch(&state, |e, cx| {
+                does(e, cx);
+                true
+            }, window, cx);
         }
         cx.notify();
     }
@@ -414,6 +452,9 @@ impl Pane {
 
     /// Files put in at the caret as links, a picture as a picture.
     pub fn put_files(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        if self.reading_only {
+            return;
+        }
         if let Some(word) = self.word_here() {
             return word.update(cx, |w, cx| w.put_files(files, cx));
         }
@@ -460,7 +501,7 @@ impl Pane {
     /// of its own, and named where the caret is. False for any other paste.
     pub(crate) fn paste_files(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let here = self.canvas().map(|e| e.read(cx).keyboard()).or_else(|| self.raw_prose().map(|s| s.read(cx).focus_handle(cx)));
-        if self.tool_set() != ToolSet::Prose || !here.is_some_and(|h| h.is_focused(window)) {
+        if self.reading_only || self.tool_set() != ToolSet::Prose || !here.is_some_and(|h| h.is_focused(window)) {
             return false;
         }
         let Some(item) = cx.read_from_clipboard() else { return false };

@@ -49,6 +49,9 @@ pub(crate) enum FileBody {
     Word,
     /// A PowerPoint deck, written in by its own pane (`deck.rs`).
     Deck,
+    /// A picture, as large as it is in points, only to be looked at
+    /// (`pane/looked.rs`), and the file it is drawn from.
+    Picture((f32, f32), Arc<Path>),
     /// A workbook that opens with a password; true once a wrong one was
     /// given.
     Locked(bool),

@@ -312,6 +312,8 @@ pub(crate) struct Reader {
     side: crate::panel::Panel,
     /// In a frame in a note, where nothing is marked and no place is kept.
     framed: bool,
+    /// Only looked at (`pane/looked.rs`): it takes no marks.
+    unmarked: bool,
     /// What a note's find looks for in it (`find_for_note`).
     given: Option<String>,
     magnet: Magnet,
@@ -499,6 +501,7 @@ impl Reader {
             side_of: None,
             side_known: false,
             framed: false,
+            unmarked: false,
             given: None,
             magnet: Magnet::default(),
             kept: Place::default(),
@@ -525,6 +528,12 @@ impl Reader {
             (self.turn, self.two, self.due) = (0, false, Some((0, -1.)));
             self.side.set(crate::panel::Beside::None);
         }
+    }
+
+    /// Only looked at: it takes no marks, and what lists its pages stands beside
+    /// them in every product.
+    pub(crate) fn only_looked_at(&mut self) {
+        (self.unmarked, self.side.stays) = (true, true);
     }
 
     /// Whether it has anything left to scroll the way a gesture goes, for the
@@ -1195,7 +1204,7 @@ impl Reader {
                 items.push((t("Speak"), MenuDo::Read(ReadDo::Speak(true), false)));
             }
         }
-        if !self.framed {
+        if !self.framed && !self.unmarked {
             self.marks_menu(at, &mut items, cx);
         }
         cx.emit(ReaderEvent::Menu(at, items));

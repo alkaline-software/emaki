@@ -153,7 +153,6 @@ pub struct Opened {
 
 impl Opened {
     /// The deck as it was read, for what shows one without its pane: a frame in a note.
-    #[allow(dead_code)] // the frames in a note read it
     pub(crate) fn shown(&self) -> &Presentation {
         &self.deck
     }

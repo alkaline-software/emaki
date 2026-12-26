@@ -36,11 +36,13 @@ mod links;
 mod find;
 mod find_pages;
 pub(crate) mod framed;
+mod given;
 mod grid;
 mod heads;
 mod itself;
 mod left;
 mod line;
+mod looked;
 mod marks;
 mod menus;
 mod page;
@@ -56,6 +58,7 @@ mod beside;
 
 pub(crate) use body::*;
 pub use body::is_picture;
+pub use given::Side;
 pub(crate) use find::{FindCase, FindRegex, FindWhole};
 pub(crate) use doc::{dialect_of, has_formula, same_rope, DocCanvas, Held};
 pub(crate) use grid::*;
@@ -124,7 +127,7 @@ pub fn set(settings: Settings, cx: &mut App) {
     let settings = Rc::new(settings);
     cx.default_global::<Panes>().settings = settings.clone();
     each(cx, |p, cx| {
-        p.cfg = settings.clone();
+        p.cfg = p.sized(&settings);
         cx.notify();
     });
 }
@@ -200,7 +203,23 @@ pub struct Pane {
     /// due, a text to be taken in at the next draw, and what the code editor's
     /// capitals go by.
     write_due: Option<gpui::Task<()>>,
-    taken: Option<String>,
+    taken: Option<given::Taken>,
+    /// What the product asked of it from outside (`pane/given.rs`): its changes
+    /// let go of, a place to be shown and since when.
+    let_go: bool,
+    /// The text last taken in from outside: come back as a change of this pane's
+    /// own, it is not one, and no other window is told of it.
+    took: Option<String>,
+    place_due: Option<(std::ops::Range<usize>, std::time::Instant)>,
+    /// It takes no change, and its words are this large where that is not what
+    /// the settings say.
+    reading_only: bool,
+    sizes: Option<(f32, f32)>,
+    /// How much of the page's foot something of the product's covers.
+    foot_covered: f32,
+    /// Only to be looked at (`pane/looked.rs`), and how large a picture is.
+    looked: bool,
+    enlarged: Option<f32>,
     /// The text as it is written stands beside it (`pane/beside.rs`), where,
     /// and whether that side was written in last; and files held over the page.
     beside_out: bool,
@@ -390,6 +409,14 @@ impl Pane {
             doc_canvas: None,
             write_due: None,
             taken: None,
+            let_go: false,
+            took: None,
+            place_due: None,
+            reading_only: false,
+            sizes: None,
+            foot_covered: 0.,
+            looked: false,
+            enlarged: None,
             beside_out: false,
             beside_at: Default::default(),
             hand_beside: false,
@@ -602,6 +629,10 @@ impl Pane {
     pub(crate) fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.ui_scale = window.scale_factor();
         self.sync_deck(window, cx);
+        // Before the rendered editor is made to follow the text, so that a letter
+        // typed next is typed in what was taken in; and after, for a file whose
+        // editor is made just now.
+        self.take_in(window, cx);
         self.sync_editor(window, cx);
         self.take_in(window, cx);
         if std::mem::take(&mut self.look_due) {
@@ -632,8 +663,11 @@ impl Pane {
         self.html_fit(cx);
         self.find_follow(window, cx);
         self.text_find_show(window, cx);
-        self.part_go(window, cx);
+        // Before a part or a place asked for is gone to: with one due, where
+        // the file was left is let be.
         crate::left::keep(self, window, cx);
+        self.part_go(window, cx);
+        self.place_go(window, cx);
     }
 }
 
@@ -883,14 +917,16 @@ impl Pane {
             self.reader = None;
             return;
         };
-        let room = (self.room, self.ui_scale);
+        let (room, looked) = ((self.room, self.ui_scale), self.looked);
         if let Some(reader) = &self.reader {
             // Until it is read, what was typed is still the draft's alone.
             if self.draft.is_some() && !reader.read(cx).restoring() {
                 self.draft = None;
             }
             reader.update(cx, |r, _| {
-                r.path = path;
+                if !looked && r.path != path {
+                    r.path = path;
+                }
                 r.set_room(room.0, room.1);
             });
             return;
@@ -918,7 +954,12 @@ impl Pane {
         })
         .detach();
         cx.observe(&reader, |_, _, cx| cx.notify()).detach();
-        reader.update(cx, |r, _| r.set_room(room.0, room.1));
+        reader.update(cx, |r, _| {
+            if looked {
+                r.only_looked_at();
+            }
+            r.set_room(room.0, room.1);
+        });
         self.reader = Some(reader);
         self.focus_due = true;
     }
@@ -954,7 +995,8 @@ impl Pane {
         self.reads += 1;
         let serial = self.reads;
         let (from, copy) = (path.to_path_buf(), self.draft.as_ref().and_then(Draft::copy));
-        let task = cx.background_executor().spawn(async move { read_drafted(&from, copy) });
+        let looked = self.looked;
+        let task = cx.background_executor().spawn(async move { if looked { (looked::read(&from), None) } else { read_drafted(&from, copy) } });
         match cx.foreground_executor().block_with_timeout(READ_WAIT, task) {
             Ok((view, lost)) => {
                 self.reading = false;
@@ -963,7 +1005,7 @@ impl Pane {
             }
             Err(rest) => {
                 self.reading = true;
-                if self.view.as_ref().is_none_or(|v| v.path != path) {
+                if self.view.as_ref().is_none_or(|v| v.path != path && !(self.looked && !matches!(v.body, FileBody::Reading))) {
                     self.view = Some(FileView { path: path.to_path_buf(), mtime: None, body: FileBody::Reading, source: None, coding: Default::default() });
                 }
                 cx.spawn(async move |this, cx| {
@@ -1247,6 +1289,7 @@ impl Pane {
                     ed.marks_due = true;
                 }
                 this.wrote_here |= this.raw;
+                this.let_go = false;
                 cx.emit(PaneEvent::Changed);
                 this.changed_here(cx);
                 this.writing_changed(&state, cx);
@@ -1348,7 +1391,8 @@ impl Pane {
         self.look_due = true;
         self.look_for_names(cx);
         let Some(v) = self.view.as_ref() else { return };
-        let path = v.path.clone();
+        // What is looked at may be shown by another file, made of it.
+        let path = if self.looked { self.path.clone() } else { v.path.clone() };
         match std::fs::metadata(&path) {
             Ok(meta) => {
                 if file_core::follow::CAN_FOLLOW && self.held.as_ref().is_none_or(|(held, f)| *held != path || !file_core::follow::is_same(f, &meta)) {
@@ -1400,6 +1444,13 @@ impl Pane {
     /// The file this tab shows is at `to` now, what was typed in it with it.
     pub fn moved(&mut self, to: PathBuf, cx: &mut Context<Self>) {
         self.path = to.clone();
+        if self.looked {
+            // Read again from there: what shows it may be made of its name.
+            self.held = None;
+            self.read(&to, cx);
+            cx.emit(PaneEvent::Moved { to });
+            return cx.notify();
+        }
         if let Some(v) = self.view.as_mut() {
             v.path = to.clone();
         }
@@ -1539,11 +1590,20 @@ impl Pane {
         }
     }
 
+    /// What the file stands on: the sheet, or for a text of words what the
+    /// product says of each of its sides.
+    pub(crate) fn stands_on(&self, cx: &App) -> Hsla {
+        let words = self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Markdown(_)));
+        let page = crate::page();
+        let own = if self.raw { page.written } else { page.ground };
+        own.filter(|_| words).unwrap_or_else(|| crate::look::sheet_ground(cx.theme()))
+    }
+
     /// The code editor of the file's text, with its menu and its keys.
     fn written_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let theme = cx.theme().clone();
         self.editor.as_ref().map(|ed| {
-            let (state, readonly) = (&ed.state, ed.saved.is_none());
+            let (state, readonly) = (&ed.state, ed.saved.is_none() || self.reading_only);
             let menu = {
                 let (this, state) = (cx.entity().downgrade(), state.clone());
                 move |at: Point<Pixels>, window: &mut Window, cx: &mut App| {
@@ -1571,6 +1631,7 @@ impl Pane {
                                     items.push(("", MenuDo::Rule));
                                 }
                                 items.push((t("Select All"), MenuDo::Edit(EditDo::SelectAll, focus)));
+                                items.extend(this.choices_here());
                             }
                             // The text's own, as the composer's are, and no
                             // more: what is asked of the file is on its
@@ -1627,7 +1688,13 @@ impl Pane {
             // Written in as it reads: the whole file one editor
             // (`pane/doc.rs`).
             FileBody::Markdown(_) | FileBody::Notebook(_) if self.doc_editable() => match self.doc_canvas.as_ref().filter(|c| c.path == v.path) {
-                Some(c) => v_flex().w_full().children(self.over_now.borrow_mut().take()).child(c.editor.clone()).into_any_element(),
+                // A film or a sound that is only looked at stands in the middle of
+                // the page, as a picture does.
+                Some(c) => {
+                    let alone = self.looked && file_core::kinds::is_media(&self.path);
+                    let tall = (self.room.1 - page.top - page.foot).max(0.);
+                    v_flex().w_full().when(alone, |d| d.min_h(px(tall)).justify_center()).children(self.over_now.borrow_mut().take()).child(div().w_full().child(c.editor.clone())).into_any_element()
+                }
                 None => div().into_any_element(),
             },
             FileBody::Code(..) => div().into_any_element(),
@@ -1713,6 +1780,7 @@ impl Pane {
             FileBody::Deck if self.deck().is_some() => div().into_any_element(),
             FileBody::Word | FileBody::Deck => v_flex().py(px(60.)).items_center().child(quiet(t("Opening the document…").into())).into_any_element(),
             FileBody::Reading => div().into_any_element(),
+            FileBody::Picture(own, from) => return self.draw_picture(*own, from, f32::from(w), cx),
             FileBody::Grid(_) => div().into_any_element(),
             FileBody::Locked(wrong) => self.draw_locked(*wrong, &theme),
             FileBody::None(why) => v_flex()
@@ -1738,7 +1806,7 @@ impl Pane {
         let two_ways = shows_two_ways(v);
         let code = matches!(v.body, FileBody::Code(..)) || (two_ways && self.raw);
         let editor = if code { self.written_editor(cx) } else { None };
-        let editor_fades = editor.is_some().then(|| self.written_fades(crate::look::sheet_ground(&theme), cx));
+        let editor_fades = editor.is_some().then(|| self.written_fades(self.stands_on(cx), cx));
         let editor_fades = editor_fades.into_iter().flatten();
         let word = self.word.as_ref().filter(|w| matches!(v.body, FileBody::Word) && w.read(cx).path == v.path).map(|w| {
             w.clone().into_any_element()
@@ -1762,7 +1830,7 @@ impl Pane {
         let hangs = self.find_hangs();
         let [find, line] = cards;
         let (above, over) = if hangs { (None, find) } else { (find, None) };
-        let scroller = v_flex().id("file-body").flex_1().min_h_0().pl(px(pad_l)).pr(px(pad_r)).py(px(pad_y)).track_scroll(&self.scroll)
+        let scroller = v_flex().id("file-body").flex_1().min_h_0().pl(px(pad_l)).pr(px(pad_r)).pt(px(pad_y)).pb(px(if prose { page.foot } else { pad_y })).track_scroll(&self.scroll)
             .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, window, cx| this.body_menu(e.position, window, cx)))
             // A press under the file's last line puts the caret at its end
             // (`pane/doc.rs`).
@@ -1806,6 +1874,7 @@ impl Pane {
                 }
             }))
             .on_click(|_, window, cx| swallow_click(window, cx))
+            .capture_any_mouse_down(cx.listener(|this, _, _, cx| crate::ask_host(crate::Asked::Pressed { file: this.path.clone() }, cx)))
             // What is only read, whole: from ⌘A with no press in it first,
             // and from its menu.
             .on_action(cx.listener(|this, _: &gpui_component::input::SelectAll, _, cx| {
@@ -1831,7 +1900,7 @@ impl Pane {
             .on_action(cx.listener(|this, _: &FindClose, window, cx| {
                 if this.line_out() {
                     this.line_shut(false, window, cx);
-                } else if this.finder.open {
+                } else if this.find_card_out() {
                     this.text_find_close(window, cx);
                 } else {
                     cx.propagate();
@@ -1876,8 +1945,8 @@ impl Pane {
                             // an edge with more past it.
                             (None, None) => d
                                     .child(if wide { scroller.items_start().overflow_scroll().child(body) } else { scroller.overflow_y_scroll().child(body) })
-                                    .child(crate::look::edge_fade(&self.scroll, crate::look::sheet_ground(&theme), true)).child(crate::look::edge_fade(&self.scroll, crate::look::sheet_ground(&theme), false))
-                                    .vertical_scrollbar(&self.scroll)
+                                    .children([true, false].map(|top| crate::look::edge_fade_in(&self.scroll, self.stands_on(cx), top, page.corners)))
+                                    .child(div().absolute().left_0().right_0().top(px(page.bar)).bottom(px(page.bar)).vertical_scrollbar(&self.scroll))
                                     .children(cut),
                         })
                         .children(over)

@@ -248,6 +248,11 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Whether the file showing is only looked at (`Pane::look_at`).
+    pub(crate) fn looks(&self, cx: &App) -> bool {
+        self.pane.as_ref().is_some_and(|p| p.read(cx).looks())
+    }
+
     /// Long lines folded or not, in every file.
     pub fn turn_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         crate::pane::written::turn_wrap(window, cx);
@@ -255,7 +260,7 @@ impl Viewer {
 
     /// The panel beside the file out, or away.
     pub fn toggle_contents(&mut self, cx: &mut Context<Self>) {
-        if crate::panel::is_apart() {
+        if crate::panel::is_apart() && !self.looks(cx) {
             return cx.emit(ViewerEvent::Navigation);
         }
         match self.beside(cx) {
@@ -397,6 +402,9 @@ impl Viewer {
     /// for it. None for a kind of file that has neither, and until the file is
     /// read. What is round it leaves alone the keys typed in it (`navigating`).
     pub fn navigation(&mut self, room: Option<(f32, f32)>, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.looks(cx) {
+            return None;
+        }
         let list = match self.beside(cx)? {
             BesideOf::Pdf(reader) => reader?.update(cx, |r, cx| r.navigation(room, cx)),
             BesideOf::Word(word) => word?.update(cx, |w, cx| w.navigation(room, window, cx)),
@@ -418,7 +426,7 @@ impl Viewer {
 
     /// Whether the file showing is of a kind with pages or headings to list.
     pub fn navigates(&self, cx: &App) -> bool {
-        self.beside(cx).is_some()
+        !self.looks(cx) && self.beside(cx).is_some()
     }
 
     // -- the page -------------------------------------------------------------------
@@ -468,15 +476,21 @@ impl Viewer {
             let me = cx.weak_entity();
             cx.defer(move |cx| drop(me.update(cx, |_, cx| cx.notify())));
         }
-        let ground = crate::look::sheet_ground(&theme);
-        let sheet = div().relative().w(px(sheet_w)).h_full().flex_shrink_0().bg(ground).overflow_hidden().child(body);
+        let ground = pane.read(cx).stands_on(cx);
+        // The sheet's own corners, where the product rounds them.
+        let c = crate::page().corners;
+        let round = |d: Div| d.rounded_tl(c.top_left).rounded_tr(c.top_right).rounded_bl(c.bottom_left).rounded_br(c.bottom_right);
+        // Its line is the tools' foot, or the edge of what the product has over
+        // it: with neither there is none.
+        let lined = bar.is_some() || sliding || !crate::host().is_some_and(|h| h.draws_tools());
+        let sheet = round(div()).relative().w(px(sheet_w)).h_full().flex_shrink_0().bg(ground).overflow_hidden().child(body);
         v_flex()
             .size_full()
             .child(match sliding {
                 true => div().w_full().h(px(bar_h)).flex_shrink_0().overflow_hidden().children(bar).child(crate::widgets::next_frame()),
                 false => div().w_full().flex_shrink_0().children(bar),
             })
-            .child(h_flex().w_full().h(px(sheet_h)).flex_shrink_0().items_stretch().border_t_1().border_color(theme.border).bg(ground).children(heads).child(sheet))
+            .child(round(h_flex()).w_full().h(px(sheet_h)).flex_shrink_0().items_stretch().when(lined, |d| d.border_t_1().border_color(theme.border)).bg(ground).children(heads).child(sheet))
             .into_any_element()
     }
 

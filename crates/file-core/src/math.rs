@@ -266,6 +266,12 @@ type Key = (Dialect, bool, String);
 
 static SET: LazyLock<Mutex<HashMap<Key, Option<Arc<Formula>>>>> = LazyLock::new(Default::default);
 
+/// What came of setting `src` before; none where it was not asked yet. It sets
+/// nothing, so a layout may ask it.
+pub fn known(src: &str, dialect: Dialect, display: bool) -> Option<Option<Arc<Formula>>> {
+    SET.lock().unwrap().get(&(dialect, display, src.to_string())).cloned()
+}
+
 /// `src` set, from what was set before when it was; None when Typst
 /// cannot set it, and the view draws it as words.
 pub fn formula(src: &str, dialect: Dialect, display: bool) -> Option<Arc<Formula>> {

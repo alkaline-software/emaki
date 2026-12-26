@@ -19,8 +19,10 @@ use std::hash::{Hash, Hasher};
 use std::ops::Range;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::rc::Rc;
+use std::sync::Arc;
 
 use file_core::check::{Issue, Kind};
+use file_core::math::Formula;
 use gpui::*;
 
 use super::editor::{Look, Mark, Mode};
@@ -156,6 +158,9 @@ pub struct Para {
     pub links: Vec<(Range<usize>, Target)>,
     /// Shown ranges with a plate behind them (code), or a wash (a highlight).
     pub chips: Vec<(Range<usize>, Hsla)>,
+    /// Shown ranges that are the room of a formula, painted over them in the
+    /// color of the words there.
+    pub maths: Vec<(Range<usize>, Arc<Formula>, Hsla)>,
 }
 
 impl Para {
@@ -301,7 +306,30 @@ impl Flow {
             let at = point(origin.x, origin.y + px(p.top));
             let bounds = (self.align != TextAlign::Left).then(|| Bounds::new(at, size(px(self.width), px(self.height))));
             let _ = p.line.paint(at, px(self.line_h), self.align, bounds, window, cx);
+            for (range, formula, color) in &p.maths {
+                self.paint_formula(p, range, formula, *color, origin, window, cx);
+            }
         }
+    }
+}
+
+impl Flow {
+    /// A formula over its room, in its middle and on the words' baseline.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_formula(&self, p: &Para, range: &Range<usize>, formula: &Formula, color: Hsla, origin: Point<Pixels>, window: &mut Window, cx: &mut App) {
+        let mut boxes = Vec::new();
+        self.para_boxes(p, range.clone(), origin, &mut boxes);
+        // One word to the wrapper, so on the last of the rows it is said to be on.
+        let Some(room) = boxes.last() else { return };
+        let layout = &p.line.unwrapped_layout;
+        let scale = layout.font_size * crate::prose::MATH_SCALE;
+        let (w, h) = (scale * formula.width, scale * formula.height);
+        let baseline = room.origin.y + (px(self.line_h) - layout.ascent - layout.descent) / 2. + layout.ascent;
+        let at = point(room.origin.x + (room.size.width - w) / 2., baseline - scale * formula.baseline);
+        let mut h_ = Keys::new();
+        formula.svg.hash(&mut h_);
+        let key = SharedString::from(format!("__formula__{}", h_.finish()));
+        let _ = window.paint_svg(Bounds::new(at, size(w, h)), key, Some(&formula.svg), TransformationMatrix::unit(), color, cx);
     }
 }
 
@@ -567,6 +595,9 @@ pub struct Reader<'a> {
     /// The lines the view around draws, shut: first, last, and the
     /// height of what is drawn (`editor::Piece`).
     pub pieces: &'a [(usize, usize, f32)],
+    /// Formulas are drawn as they read, and how many times some were set since;
+    /// none where the text is not one with any.
+    pub maths: Option<u64>,
     /// The editor's count of its readings of the text (`Editor::version`):
     /// each new text, or a new way of reading it, has a new one.
     pub version: u64,
@@ -586,6 +617,29 @@ impl<'a> Reader<'a> {
         let at = |p: Pos| self.analysis.line_starts.get(p.line).map_or_else(|| self.doc.offset_of(p), |s| s + p.col);
         let (ga, gb) = (at(a), at(b));
         if inclusive { ga <= r.end && gb >= r.start } else { ga < r.end && gb > r.start }
+    }
+
+    /// What a formula reads as, where it is on one line, is set and has the caret
+    /// nowhere by it.
+    pub fn formula(&self, s: &markdown::Span) -> Option<Arc<Formula>> {
+        self.maths?;
+        let src = self.formula_source(s).filter(|_| !self.touches(&s.range, true))?;
+        file_core::math::known(src, file_core::math::Dialect::Tex, false).flatten()
+    }
+
+    /// Whether the caret, or what is selected, is by a span, whose marks show.
+    pub fn by_caret(&self, s: &markdown::Span) -> bool {
+        self.touches(&s.range, true)
+    }
+
+    /// What is written between a formula's dollars, for one among words.
+    pub fn formula_source(&self, s: &markdown::Span) -> Option<&str> {
+        if s.kind != SpanKind::Math || s.open.len() != 1 {
+            return None;
+        }
+        let line = self.analysis.line_starts.partition_point(|at| *at <= s.range.start).checked_sub(1)?;
+        let start = self.analysis.line_starts[line];
+        self.doc.line(line).get(s.open.end - start..s.close.start - start)
     }
 
     /// The marks hidden on a line, in the line's bytes, by the mode and
@@ -684,7 +738,7 @@ impl<'a> Reader<'a> {
     /// text (marks, issues, pieces, a table's columns held in a drag).
     fn inputs_key(&self, look_key: u64, width: f32) -> u64 {
         let mut h = Keys::new();
-        (self.version, self.doc.revision, look_key, width.to_bits(), self.sel, self.quiet).hash(&mut h);
+        (self.version, self.doc.revision, look_key, width.to_bits(), self.sel, self.quiet, self.maths).hash(&mut h);
         for i in self.issues {
             (&i.range, i.kind == Kind::Spelling).hash(&mut h);
         }
@@ -773,6 +827,9 @@ impl<'a> Reader<'a> {
                 let s = &self.analysis.spans[ix];
                 for r in [&s.range, &s.open, &s.close] {
                     local(r).hash(&mut h);
+                }
+                if s.kind == SpanKind::Math && self.maths.is_some() {
+                    self.formula(s).is_some().hash(&mut h);
                 }
                 // Where a link by name leads is found after its words are drawn.
                 if let SpanKind::Link(url) = &s.kind {
@@ -961,6 +1018,8 @@ impl<'a> Reader<'a> {
                     st.color = link;
                     st.chip = Some(chip_bg);
                 }),
+                // Drawn, it has the ink of the words it is among.
+                SpanKind::Math if self.formula(s).is_some() => {}
                 SpanKind::Math => paint(&mut styles, inner.clone(), &|st| {
                     st.mono = true;
                     st.color = link;
@@ -981,6 +1040,7 @@ impl<'a> Reader<'a> {
                     st.color = link;
                     st.italic = true;
                 }),
+                SpanKind::Footnote if !s.open.is_empty() => paint(&mut styles, local(&s.range), &|st| st.italic = true),
                 SpanKind::Footnote => paint(&mut styles, local(&s.range), &|st| st.color = link),
                 SpanKind::Underline => paint(&mut styles, inner.clone(), &|st| st.underline = Some(st.color)),
                 SpanKind::Sub => paint(&mut styles, inner.clone(), &|st| st.raise = -1),
@@ -1083,8 +1143,17 @@ impl<'a> Reader<'a> {
         let mut paras = Vec::new();
         let mut top = 0.;
         let pads = self.code_pads(line, hidden);
-        // Most lines are of one style, and are not looked through byte by byte.
-        let plain = self.analysis.line_spans[line].is_empty() && self.analysis.lines[line].kind != LineKind::Code && self.analysis.lines[line].marks.is_empty() && self.analysis.lines[line].list.is_none() && self.issues_on(line).is_empty() && self.marks_on(line).next().is_none();
+        let start = self.analysis.line_starts[line];
+        let maths: Vec<(Range<usize>, Arc<Formula>)> = match self.maths {
+            Some(_) => self.analysis.line_spans[line].iter().map(|&ix| &self.analysis.spans[ix]).filter_map(|s| Some((s.range.start.checked_sub(start)?..s.range.end - start, self.formula(s)?))).filter(|(r, _)| range.start <= r.start && r.end <= range.end).collect(),
+            None => Vec::new(),
+        };
+        // One taller than the line has room for makes the lines so much taller.
+        let line_h = if maths.is_empty() { line_h } else { self.formula_line(&maths, font_px, line_h, window) };
+        // Most lines are of one style, and are not looked through byte by byte:
+        // one with marks of its own (a heading's, a quote's) has theirs besides.
+        let info = &self.analysis.lines[line];
+        let plain = self.analysis.line_spans[line].is_empty() && info.kind != LineKind::Code && info.marks.is_empty() && info.list.is_none() && self.issues_on(line).is_empty() && self.marks_on(line).next().is_none();
         for r in self.para_ranges(line, range, hidden) {
             let mut out: Vec<Range<usize>> = hidden.to_vec();
             out.push(0..r.start);
@@ -1095,7 +1164,14 @@ impl<'a> Reader<'a> {
             for (at, _) in &pads {
                 out = out.into_iter().flat_map(|h| if h.contains(at) { vec![h.start..*at, at + 1..h.end] } else { vec![h] }).filter(|h| h.start < h.end).collect();
             }
+            // A formula stands as the room it takes, its dollars with it.
+            let maths: Vec<&(Range<usize>, Arc<Formula>)> = maths.iter().filter(|(m, _)| r.start <= m.start && m.end <= r.end).collect();
+            for (m, _) in &maths {
+                out = out.into_iter().flat_map(|h| [h.start..h.end.min(m.start), h.start.max(m.end)..h.end]).filter(|h| h.start < h.end).collect();
+            }
             let mut swaps = raised_chars(text, r.clone(), styles, &out);
+            swaps.retain(|(s, _)| !maths.iter().any(|(m, _)| m.start < s.end && s.start < m.end));
+            swaps.extend(maths.iter().map(|(m, f)| (m.clone(), formula_room(f, m.len()))));
             // Code that begins or ends the paragraph stands at its edge,
             // as a letter would: its backtick there is the plate's padding
             // alone, with no margin outside it. A line a wrap begins is
@@ -1108,7 +1184,19 @@ impl<'a> Reader<'a> {
             let shown = Shown::with(text, &out, &swaps);
             let mut runs: Vec<TextRun> = Vec::new();
             let mut chips: Vec<(Range<usize>, Hsla)> = Vec::new();
+            let mut set: Vec<(Range<usize>, Arc<Formula>, Hsla)> = Vec::new();
             for &(d, s, len, out_len) in &shown.pieces {
+                if let Some((_, f)) = maths.iter().find(|(m, _)| m.start == s && m.len() == len) {
+                    // Its first letter's, past the dollar, which has a mark's ink.
+                    let st = styles[(s + 1).min(styles.len() - 1)];
+                    let font = Font { family: crate::fonts::math_family(), features: FontFeatures::default(), fallbacks: None, weight: FontWeight::NORMAL, style: FontStyle::Normal };
+                    runs.push(TextRun { len: out_len, font, color: st.color, background_color: None, underline: st.underline.map(|c| UnderlineStyle { thickness: px(1.), color: Some(c), wavy: false }), strikethrough: st.strike.then(|| StrikethroughStyle { thickness: px(1.), color: Some(st.color) }) });
+                    if let Some(c) = st.chip {
+                        chips.push((d..d + out_len, c));
+                    }
+                    set.push((d..d + out_len, f.clone(), st.color));
+                    continue;
+                }
                 let mut at = s;
                 while at < s + len {
                     let Some(&st) = styles.get(at) else { break };
@@ -1160,7 +1248,7 @@ impl<'a> Reader<'a> {
                 let run = TextRun { len: 1, font: self.font(&self.look.text_family, FontWeight::NORMAL, false), color: ink, background_color: None, underline: None, strikethrough: None };
                 window.text_system().shape_text(" ".into(), px(font_px), &[run], None, None).ok().and_then(|mut v| v.pop()).unwrap_or_default()
             });
-            let mut para = Para { from: r.start, to: r.end, shown, line: wrapped, top, rows_x: Vec::new(), links: shown_links, chips };
+            let mut para = Para { from: r.start, to: r.end, shown, line: wrapped, top, rows_x: Vec::new(), links: shown_links, chips, maths: set };
             if align != TextAlign::Left {
                 let len = para.line.len();
                 para.rows_x = text_boxes(&para.line, 0..len, line_h, point(px(0.), px(0.)))
@@ -1184,6 +1272,17 @@ impl<'a> Reader<'a> {
             window.text_system().advance(window.text_system().resolve_font(&font), px(font_px), CODE_PAD).map_or(2., |s| f32::from(s.width))
         };
         Flow { paras, line_h, caret_h: Rhythm::caret(font_px, line_h), height: top, width: wrap, align, pad }
+    }
+
+    /// The line's height that has room for formulas among words so large.
+    fn formula_line(&self, maths: &[(Range<usize>, Arc<Formula>)], font_px: f32, line_h: f32, window: &mut Window) -> f32 {
+        let text = window.text_system();
+        let font = text.resolve_font(&self.font(&self.look.text_family, FontWeight::NORMAL, false));
+        let (up, down) = (f32::from(text.ascent(font, px(font_px))), f32::from(text.descent(font, px(font_px))).abs());
+        let scale = font_px * crate::prose::MATH_SCALE;
+        let spare = (line_h - up - down) / 2.;
+        let over = maths.iter().map(|(_, f)| (scale * f.baseline - up - spare).max(scale * (f.height - f.baseline) - down - spare)).fold(0., f32::max);
+        line_h + (over.max(0.) * 2.).ceil()
     }
 
     /// Where on a line code among words has room around its plate, as
@@ -1282,7 +1381,8 @@ impl<'a> Reader<'a> {
         let wrap = (width - inset - if on_plate { PLATE_X } else { 0. }).max(40.);
         let len = self.doc.line(line).len();
         let flow = self.flow(line, 0..len, &styles, &links, hidden, font_px, line_h, wrap, TextAlign::Left, self.look.colors.ink, window);
-        let widgets = self.widgets(line, top_pad, line_h, window);
+        // With a tall formula in it, by the line as it came out.
+        let widgets = self.widgets(line, top_pad, flow.line_h, window);
         Row::Text(TextRow { flow, inset, top_pad, widgets })
     }
 
@@ -1566,6 +1666,17 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// The room a formula takes among words. Never as many bytes as what it stands
+/// for: a place inside it would be taken for one in the formula as written.
+fn formula_room(f: &Formula, written: usize) -> String {
+    static GLUE: std::sync::LazyLock<(f32, f32)> = std::sync::LazyLock::new(file_core::math::glue);
+    let mut room = gpui_component::text::math_room(f.width * crate::prose::MATH_SCALE, *GLUE);
+    if room.len() == written {
+        room.insert(0, '\u{2060}');
+    }
+    room
+}
+
 /// What of a run stands raised or lowered and has a character of its own
 /// for it: text has one size to a line, so `<sup>2</sup>` is drawn as `²`.
 /// Hidden bytes are passed by, and a word with no such character stands
@@ -1677,9 +1788,33 @@ impl HashKey for LineKind {
 #[cfg(test)]
 mod tests {
     use super::super::editor::Look;
+    use super::{formula_room, SpanKind};
     use super::{floors, shared, unbroken, Reader, Rhythm};
     use crate::live::lines::{Doc, Pos};
     use crate::live::markdown;
+
+    /// A formula among words stands for its source once it is set, and its marks
+    /// come back with the caret by it.
+    #[test]
+    fn a_formula_is_drawn_while_the_caret_is_elsewhere() {
+        let text = "So $x^2$ is\nnot $a\nb$";
+        let doc = Doc::from_text(text);
+        let analysis = markdown::analyze(text);
+        let look = Look::default();
+        let mut reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), maths: Some(0), mode: Default::default(), sel: None, issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
+        let maths: Vec<&markdown::Span> = analysis.spans.iter().filter(|s| s.kind == SpanKind::Math).collect();
+        // One over two lines is the reading view's.
+        assert_eq!(maths.iter().map(|s| reader.formula_source(s)).collect::<Vec<_>>(), [Some("x^2"), None]);
+        file_core::math::formula("x^2", file_core::math::Dialect::Tex, false);
+        let set = reader.formula(maths[0]).expect("set");
+        reader.sel = Some((Pos::new(0, 5), Pos::new(0, 5)));
+        assert!(reader.formula(maths[0]).is_none() && reader.by_caret(maths[0]));
+        reader.maths = None;
+        assert!(reader.formula(maths[0]).is_none());
+        // Its room is told from what it stands for by its length alone.
+        let room = formula_room(&set, 5);
+        assert_eq!((formula_room(&set, room.len()).len() == room.len(), room.chars().all(|c| "\u{2060}\u{A0}\u{202F}".contains(c))), (false, true));
+    }
 
     #[test]
     fn columns_share_the_room_as_a_browser_shares_it() {
@@ -1748,7 +1883,7 @@ mod tests {
         let doc = Doc::from_text(text);
         let analysis = markdown::analyze(text);
         let look = Look::default();
-        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), mode: Default::default(), sel: sel.map(|(a, b)| (Pos::new(0, a), Pos::new(0, b))), issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
+        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), maths: None, mode: Default::default(), sel: sel.map(|(a, b)| (Pos::new(0, a), Pos::new(0, b))), issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
         markdown::Shown::new(doc.line(0), &reader.hidden_on(0)).text
     }
 
@@ -1782,7 +1917,7 @@ mod tests {
         let doc = Doc::from_text(text);
         let analysis = markdown::analyze(text);
         let look = Look::default();
-        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), mode: Default::default(), sel: None, issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
+        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), maths: None, mode: Default::default(), sel: None, issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
         let shown = |line: usize| markdown::Shown::new(doc.line(line), &reader.hidden_on(line)).text;
         // Every line of the code as markdown reads it, none of its indent
         // drawn, so a wrapped line goes on under its first.
@@ -1797,7 +1932,7 @@ mod tests {
         // A block at the margin is where it was.
         let top = markdown::analyze("```\nx\n```\n");
         let doc = Doc::from_text("```\nx\n```\n");
-        let reader = Reader { doc: &doc, analysis: &top, look: &look, rhythm: Rhythm::of(&look), mode: Default::default(), sel: None, issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
+        let reader = Reader { doc: &doc, analysis: &top, look: &look, rhythm: Rhythm::of(&look), maths: None, mode: Default::default(), sel: None, issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
         assert_eq!((reader.column_of(&top.lines[1]), reader.inset_of(&top.lines[1])), (0., super::PLATE_X));
     }
 

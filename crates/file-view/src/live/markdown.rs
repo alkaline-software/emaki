@@ -845,7 +845,13 @@ fn read(text: &str, header: bool) -> Analysis {
                 let m = 2.min(r.len() / 2);
                 a.spans.push(Span { range: r.clone(), kind: SpanKind::Math, open: r.start..r.start + m, close: r.end - m..r.end });
             }
-            Event::FootnoteReference(_) => a.spans.push(Span { range: r.clone(), kind: SpanKind::Footnote, open: r.start..r.start, close: r.end..r.end }),
+            Event::FootnoteReference(_) => a.spans.push(Span { range: r.clone(), kind: SpanKind::Footnote, open: r.start + 1..r.start + 2, close: r.end..r.end }),
+            // Its note begins with the same mark.
+            Event::Start(Tag::FootnoteDefinition(_)) => {
+                if let Some(end) = text[r.clone()].find("]:").map(|i| r.start + i + 1) {
+                    a.spans.push(Span { range: r.start..end, kind: SpanKind::Footnote, open: r.start + 1..r.start + 2, close: end..end });
+                }
+            }
             Event::InlineHtml(tag) => match html::read_tag(&tag) {
                 // A comment, and a tag that is no style of ours, are
                 // words of the message: a prompt's `<task>` is not put

@@ -48,9 +48,9 @@ impl Side {
 /// What was found: how many, which it stands on from 1 (0 for none yet), and
 /// whether the words are a regular expression that does not read.
 #[derive(Default)]
-struct Found {
-    count: usize,
-    at: usize,
+pub(super) struct Found {
+    pub(super) count: usize,
+    pub(super) at: usize,
     bad: bool,
 }
 
@@ -66,6 +66,11 @@ pub(crate) struct FindBar {
     side: Option<Which>,
     /// The pages in the text's frames are looked through too, and which match of
     /// theirs it is on, by its frame's line (`find_pages.rs`).
+    /// The words the product's own bar asks for (`Pane::find_words`), in place of
+    /// the card's, which stays in; and the find begins at the caret, once there
+    /// is something to look through.
+    pub(super) asked: Option<String>,
+    pub(super) from_here: bool,
     pub(super) in_pages: bool,
     pub(super) on_page: Option<(usize, usize)>,
     _subs: [Subscription; 2],
@@ -86,21 +91,33 @@ impl FindBar {
                 _ => {}
             }),
         ];
-        FindBar { open: false, with_open: false, words, with, case: false, whole: false, regex: false, side: None, in_pages: false, on_page: None, _subs: subs }
+        FindBar { open: false, with_open: false, words, with, case: false, whole: false, regex: false, side: None, asked: None, from_here: false, in_pages: false, on_page: None, _subs: subs }
+    }
+
+    fn query(&self, cx: &App) -> String {
+        self.asked.clone().unwrap_or_else(|| self.words.read(cx).value().to_string())
     }
 
     /// The words looked for with no pattern in them, which pages are not looked
     /// through for, and how they are read.
     pub(super) fn plain_words(&self, cx: &App) -> (String, bool, bool) {
-        (if self.regex { String::new() } else { self.words.read(cx).value().to_string() }, self.case, self.whole)
+        (if self.reads_as().2 { String::new() } else { self.query(cx) }, self.reads_as().0, self.reads_as().1)
+    }
+
+    /// Whether case tells, whole words only, and a pattern: the card's three,
+    /// and none of them for a bar of the product's.
+    fn reads_as(&self) -> (bool, bool, bool) {
+        if self.asked.is_some() { (false, false, false) } else { (self.case, self.whole, self.regex) }
     }
 
     fn options(&self) -> FindOptions {
-        FindOptions { case_insensitive: !self.case, whole_word: self.whole, regex: self.regex }
+        let (case, whole_word, regex) = self.reads_as();
+        FindOptions { case_insensitive: !case, whole_word, regex }
     }
 
     fn code_options(&self) -> SearchOptions {
-        SearchOptions { case_insensitive: !self.case, whole_word: self.whole, regex: self.regex }
+        let (case, whole_word, regex) = self.reads_as();
+        SearchOptions { case_insensitive: !case, whole_word, regex }
     }
 }
 
@@ -118,6 +135,11 @@ impl Pane {
             return Some(Side::Page);
         }
         self.text_find_here().then_some(Side::Read)
+    }
+
+    /// Whether the card is out: a find of the product's has none.
+    pub(super) fn find_card_out(&self) -> bool {
+        self.finder.open && self.finder.asked.is_none()
     }
 
     /// Whether there is a text here to look through.
@@ -179,6 +201,7 @@ impl Pane {
         if let Some(words) = chosen {
             self.finder.words.update(cx, |s, cx| s.set_value(words, window, cx));
         }
+        self.finder.asked = None;
         self.finder.open = true;
         self.finder.with_open |= replace;
         let to = if replace && self.find_replaces(&side, cx) && !self.finder.words.read(cx).value().is_empty() { &self.finder.with } else { &self.finder.words };
@@ -193,7 +216,7 @@ impl Pane {
     /// The find begun on a side: with `quiet` the page and the caret stay.
     fn find_begin(&mut self, side: &Side, quiet: bool, cx: &mut Context<Self>) {
         self.finder.side = Some(side.which());
-        let words = self.finder.words.read(cx).value().to_string();
+        let words = self.finder.query(cx);
         let (options, code) = (self.finder.options(), self.finder.code_options());
         match side {
             Side::Doc(e) => e.update(cx, |e, cx| if quiet { e.find_quietly(&words, options, cx) } else { e.find_with(&words, options, cx) }),
@@ -221,7 +244,13 @@ impl Pane {
         }
         self.find_end(cx);
         match side {
-            Some(side) => self.find_begin(&side, true, cx),
+            Some(side) => {
+                let here = std::mem::take(&mut self.finder.from_here);
+                if let (true, Side::Doc(e)) = (here, &side) {
+                    e.update(cx, |e, _| e.begin_find());
+                }
+                self.find_begin(&side, !here, cx);
+            }
             // Still being read.
             None if self.reading => {}
             None => self.text_find_close(window, cx),
@@ -229,7 +258,7 @@ impl Pane {
     }
 
     /// The side the find was on lets it go.
-    fn find_end(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn find_end(&mut self, cx: &mut Context<Self>) {
         match self.finder.side.take() {
             Some(Which::Doc) => {
                 if let Some(e) = self.doc_canvas.as_ref().map(|c| c.editor.clone()) {
@@ -267,7 +296,7 @@ impl Pane {
     /// The field's words, and how they are read, are what is looked for, from
     /// where the find began.
     pub(crate) fn find_run(&mut self, cx: &mut Context<Self>) {
-        let words = self.finder.words.read(cx).value().to_string();
+        let words = self.finder.query(cx);
         let (options, code) = (self.finder.options(), self.finder.code_options());
         match self.find_side() {
             Some(Side::Doc(e)) => e.update(cx, |e, cx| e.find_with(&words, options, cx)),
@@ -281,7 +310,7 @@ impl Pane {
                 }
             }
             Some(Side::Read) => {
-                self.text_find.set_query(&words, self.finder.case);
+                self.text_find.set_query(&words, self.finder.reads_as().0);
                 self.text_find_due.set(true);
             }
             None => {}
@@ -289,7 +318,8 @@ impl Pane {
         cx.notify();
     }
 
-    pub(crate) fn find_step(&mut self, on: bool, cx: &mut Context<Self>) {
+    /// The next one, or the one before.
+    pub fn find_step(&mut self, on: bool, cx: &mut Context<Self>) {
         let by = if on { 1 } else { -1 };
         if self.find_step_pages(on, cx) {
             return cx.notify();
@@ -329,7 +359,7 @@ impl Pane {
         cx.notify();
     }
 
-    fn found(&self, cx: &App) -> Found {
+    pub(super) fn found_now(&self, cx: &App) -> Found {
         match self.find_side() {
             Some(Side::Doc(e)) => {
                 let (count, at, bad) = e.read(cx).find_state();
@@ -399,9 +429,9 @@ impl Pane {
     /// web page, which the system draws over all of the window's, it stands in a
     /// strip above it.
     pub(super) fn draw_find(&self, w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let side = self.find_side().filter(|_| self.finder.open)?;
+        let side = self.find_side().filter(|_| self.find_card_out())?;
         let theme = cx.theme().clone();
-        let Found { count, at, bad } = self.found(cx);
+        let Found { count, at, bad } = self.found_now(cx);
         let empty = self.finder.words.read(cx).value().is_empty();
         let figure = if empty { String::new() } else if count == 0 { "0".into() } else { format!("{at} / {count}") };
         let b = |id: &'static str, icon: &'static str, words: &'static str, on: bool, live: bool| card_button(id, icon, t(words), on, live, &theme);

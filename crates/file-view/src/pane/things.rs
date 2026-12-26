@@ -103,6 +103,12 @@ fn file_of(notes: &dyn notes::Notes, from: &Path, lone: &Lone) -> Option<PathBuf
     notes.find(from, &lone.src).filter(|f| notes.at_hand(f))
 }
 
+impl DocCanvas {
+    pub(super) fn let_figures_go(&mut self) {
+        self.names.figures.clear();
+    }
+}
+
 impl Pane {
     /// What the text names is looked for again: files came, went or moved.
     pub(crate) fn look_for_names(&mut self, cx: &mut Context<Self>) {
@@ -170,7 +176,7 @@ impl Pane {
     pub(crate) fn thing_pieces(&mut self, source: &str, window: &mut Window, cx: &mut Context<Self>) -> Vec<live::Piece> {
         let things = lone_lines(source);
         self.ask_names(&things, cx);
-        let (scrollers, changes, library) = (self.scrollers.clone(), self.framed.is_none(), crate::notes());
+        let (scrollers, changes, library) = (self.scrollers.clone(), self.framed.is_none() && !self.reading_only, crate::notes());
         let Some(canvas) = self.doc_canvas.as_mut() else { return Vec::new() };
         let mut pieces = Vec::new();
         let mut nth: HashMap<String, usize> = HashMap::new();
@@ -189,7 +195,10 @@ impl Pane {
             let held = canvas.names.figures.get(&id).filter(|k| k.figure.read(cx).file == stand.file).map(|k| k.figure.clone());
             let figure = match held {
                 Some(figure) => {
-                    figure.update(cx, |f, cx| f.set_lone(lone, cx));
+                    figure.update(cx, |f, cx| {
+                        f.changes = changes;
+                        f.set_lone(lone, cx);
+                    });
                     if let Some(kept) = canvas.names.figures.get_mut(&id) {
                         kept.line = line;
                     }
@@ -445,7 +454,7 @@ impl Pane {
                 _ => None,
             },
         };
-        if self.framed.is_none() && (web || file.is_some()) {
+        if self.framed.is_none() && !self.reading_only && (web || file.is_some()) {
             let place = format!("{}-{}", link.at.start, link.at.end);
             let frames = file.as_deref().is_some_and(|f| super::framed::frames(f).is_some() || is_picture(f));
             items.push(("", MenuDo::Rule));

@@ -56,6 +56,13 @@ pub trait Host: 'static {
         Page::default()
     }
 
+    /// Whether the product draws the tools of a text of words itself, by what
+    /// `Pane::here` says and with `Pane::make`: it has no row then. Every other
+    /// kind of file keeps its own.
+    fn draws_tools(&self) -> bool {
+        false
+    }
+
     /// What stands over a note's words, at the top of what they scroll in, as
     /// wide as they are: its name. None for a file on its own.
     fn over_words(&self, _pane: &gpui::Entity<crate::pane::Pane>, _window: &mut gpui::Window, _cx: &mut App) -> Option<gpui::AnyElement> {
@@ -70,6 +77,12 @@ pub trait Host: 'static {
     /// link leads to, after those it has everywhere: each an icon, its words and
     /// the name it is asked by (`Asked::Choice`).
     fn choices(&self, _file: &Path) -> Vec<Choice> {
+        Vec::new()
+    }
+
+    /// The same for the menu of a note's own words, after Select All: what of the
+    /// product's a person looks for there. The file asked with is the note.
+    fn choices_here(&self, _note: &Path) -> Vec<Choice> {
         Vec::new()
     }
 
@@ -102,6 +115,11 @@ pub enum Asked {
     Choice { from: std::path::PathBuf, file: std::path::PathBuf, id: &'static str },
     /// The note was written down by itself (`Page::saves`), as it is now.
     Written { file: std::path::PathBuf },
+    /// What another program wrote in the note is joined with what was typed
+    /// here: there to be said.
+    Joined { file: std::path::PathBuf },
+    /// A press landed in the file, which is the one worked in now.
+    Pressed { file: std::path::PathBuf },
 }
 
 /// How a note reads and is written down, where a product's notes differ from a
@@ -113,6 +131,16 @@ pub struct Page {
     /// How far its words stand clear of the pane's sides and its top, at least.
     pub sides: f32,
     pub top: f32,
+    /// The room kept under its last line.
+    pub foot: f32,
+    /// The corners of the sheet it stands on, where the product rounds one, and
+    /// how far the scrollbar keeps from the sheet's ends.
+    pub corners: gpui::Corners<gpui::Pixels>,
+    /// What the words stand on as they read, and the text as it is written, where
+    /// it is not the sheet every file has.
+    pub ground: Option<gpui::Hsla>,
+    pub written: Option<gpui::Hsla>,
+    pub bar: f32,
     /// A change writes itself down, this long after the first one since the
     /// last writing; what another program wrote meanwhile is joined with it.
     /// None where a person saves.
@@ -124,7 +152,7 @@ pub struct Page {
 
 impl Default for Page {
     fn default() -> Self {
-        Page { words: crate::size::WORDS, sides: 18., top: 16., saves: None, capitals: false }
+        Page { words: crate::size::WORDS, sides: 18., top: 16., foot: 16., corners: gpui::Corners::default(), ground: None, written: None, bar: 0., saves: None, capitals: false }
     }
 }
 

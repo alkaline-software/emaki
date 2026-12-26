@@ -88,7 +88,7 @@ impl MathSource {
 /// narrow no-break spaces that follows a space, where code among words
 /// begins (`code_room`, the vendored `line_wrapper.rs`); after the joiner
 /// the room is one word, and a formula is never cut between two lines.
-pub(crate) fn room(width: f32, glue: (f32, f32)) -> String {
+pub fn room(width: f32, glue: (f32, f32)) -> String {
     let (wide, narrow) = glue;
     if wide <= 0. || narrow <= 0. {
         return "\u{2060}\u{A0}".into();

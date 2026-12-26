@@ -563,7 +563,10 @@ impl Editor {
         }
         let row = "|  |  |  |";
         let first = self.put_block(&format!("{row}\n| --- | --- | --- |\n{row}\n{row}"), cx);
-        self.sel = Sel::caret(Pos::new(first, 2));
+        // By the cell as it was read: a place counted in the line was another
+        // cell's.
+        let (at, _) = self.cell_span(CellAt { table: first, row: 0, col: 0 });
+        self.sel = Sel::caret(at);
         self.after_move(cx);
     }
 

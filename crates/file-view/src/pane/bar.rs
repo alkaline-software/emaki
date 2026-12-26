@@ -107,7 +107,7 @@ impl Pane {
                 line.is_some() || block.is_some()
             },
             forms: written && self.form_key().is_some(),
-            page: html.then_some(self.page_size),
+            page: if html { Some(self.page_size) } else { self.picture_size() },
             pdf: self.reader.as_ref().map(|r| r.read(cx).now(cx)).unwrap_or_default(),
         };
     }
@@ -128,7 +128,7 @@ impl Pane {
 
     /// The sizes a page of HTML is offered, dropped under its percent.
     pub(crate) fn drop_page_sizes(&mut self, cx: &mut Context<Self>) {
-        let now = (self.page_size * 100.).round() as i32;
+        let now = (self.bar_now.page.unwrap_or(self.page_size) * 100.).round() as i32;
         let rows = [50, 75, 90, 100, 125, 150, 200].into_iter().map(|z| Entry::Choice { id: format!("page-size:{z}").into(), icon: "icons/search.svg", label: format!("{z}%").into(), picture: false, chosen: z == now }).collect();
         let at = self.anchors.borrow().get("page-size").copied();
         if let Some(at) = at {
@@ -142,7 +142,9 @@ impl Pane {
             return self.press_folded(what, id, window, cx);
         }
         if let Some(z) = id.strip_prefix("page-size:").and_then(|z| z.parse::<f32>().ok()) {
-            self.page_zoom(z / 100.);
+            if !self.picture_to(z / 100., cx) {
+                self.page_zoom(z / 100.);
+            }
             return cx.notify();
         }
         if let Some((cmd, with)) = crate::ribbon::command(id) {
@@ -344,8 +346,13 @@ impl Pane {
                 .lit(n.about),
             ]),
         ];
+        // Only looked at, it has those that change how it is seen: no bookmark is
+        // kept, and what is said of the file is the product's to say.
+        if self.looked {
+            sets.truncate(5);
+        }
         // Where a product has a head of its own there is no other place for it.
-        if crate::host::acts_apart() {
+        if crate::host::acts_apart() && !self.looked {
             sets.insert(0, set(Hue::Put, vec![crate::reader::tools::mark_up(false, live)]));
         }
         for tool in sets.iter_mut().flat_map(|s| &mut s.tools) {
@@ -356,7 +363,7 @@ impl Pane {
 
     /// The button to a PDF's marking tools, which stands at the row's left end: in the row it would move as the tools change under it.
     pub(crate) fn mark_up(&self, whole: f32, cx: &mut Context<Self>) -> Option<(AnyElement, f32)> {
-        let now = self.reader.as_ref()?.read(cx).now(cx);
+        let now = self.reader.as_ref().filter(|_| !self.looked)?.read(cx).now(cx);
         Some(crate::ribbon::lone(self, &crate::reader::tools::mark_up(now.marks.out, now.live), Hue::Put, whole >= NAMED, cx))
     }
 

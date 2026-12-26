@@ -121,12 +121,20 @@ impl Player {
         if !self.film {
             return div().size_full().child(row).into_any_element();
         }
+        // A film plays on a Mac alone, and gpui has what draws its frames there.
+        #[cfg(target_os = "macos")]
+        let picture = self.clip.frame().map(|frame| surface(frame).w(px(place.w - 2.)).h(px(place.h - 2.)).object_fit(ObjectFit::Fill));
+        #[cfg(not(target_os = "macos"))]
+        let picture: Option<Div> = {
+            let _ = &place;
+            None
+        };
         let ground = linear_gradient(180., linear_color_stop(black().opacity(0.), 0.), linear_color_stop(black().opacity(0.6), 1.));
         div()
             .relative()
             .size_full()
             .bg(black())
-            .children(self.clip.frame().map(|frame| surface(frame).w(px(place.w - 2.)).h(px(place.h - 2.)).object_fit(ObjectFit::Fill)))
+            .children(picture)
             .child(div().absolute().left_0().right_0().bottom_0().rounded_b(px(super::ROUND - 1.)).when(true, |d| d.bg(ground)).child(row))
             .into_any_element()
     }

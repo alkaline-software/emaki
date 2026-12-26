@@ -137,8 +137,8 @@ impl Leaves for Pane {
         if matches!(self.view.as_ref().map(|v| &v.body), None | Some(FileBody::Reading)) {
             return false;
         }
-        // Another kind's, or a part of the file a link asked for.
-        let Some(place) = serde_json::from_value::<Place>(at.clone()).ok().filter(|_| self.place_mine() && self.part_due.is_none()) else { return true };
+        // Another kind's, or a part of the file a link or the product asked for.
+        let Some(place) = serde_json::from_value::<Place>(at.clone()).ok().filter(|_| self.place_mine() && self.part_due.is_none() && self.place_due.is_none() && self.finder.asked.is_none()) else { return true };
         if !self.place_ready(cx) {
             return false;
         }
