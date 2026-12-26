@@ -58,6 +58,12 @@ fn lay(draw: &Draw, i: usize, width: Pixels, window: &mut Window, cx: &mut App) 
     (el, size.height)
 }
 
+/// How much wider a column of `said` is than that, drawn `real` wide. Less than a point is the drawing's rounding to the screen's pixels, which words are not broken by: gone by, a word at a line's end went to the next line, and every piece was measured a second time at each new width.
+fn beside(said: Pixels, real: Pixels) -> Pixels {
+    let off = real - said;
+    if off.abs() < px(1.) { px(0.) } else { off }
+}
+
 impl Laid {
     fn at(&mut self, width: Pixels, pieces: &[Piece], kept: &RefCell<Kept>, draw: &Draw, window: &mut Window, cx: &mut App) {
         if self.width.replace(width) == Some(width) {
@@ -102,6 +108,7 @@ impl Element for Stretch {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, Self::RequestLayoutState) {
+        // Here, and not as the column is asked its size (`request_measured_layout`): gpui lays nothing else out while it asks, and a piece made there ended the app.
         let mut laid = Laid::default();
         let width = self.width + self.kept.borrow().off;
         laid.at(width, &self.pieces, &self.kept, &self.draw, window, cx);
@@ -116,9 +123,9 @@ impl Element for Stretch {
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, laid: &mut Self::RequestLayoutState, window: &mut Window, cx: &mut App) -> Self::PrepaintState {
         // As wide as it was said to be, but where the page is laid out
         // another way than whoever said so knows of: right in the next frame.
-        let off = bounds.size.width - self.width;
+        let off = beside(self.width, bounds.size.width);
         let was = std::mem::replace(&mut self.kept.borrow_mut().off, off);
-        let mut moved = (was - off).abs() > px(0.5);
+        let mut moved = was != off;
         let width = if moved { bounds.size.width } else { laid.width.unwrap_or(bounds.size.width) };
         let view = window.content_mask().bounds;
         let (from, to) = (view.top() - AROUND, view.bottom() + AROUND);
@@ -165,5 +172,20 @@ impl Element for Stretch {
         for el in drawn {
             el.paint(window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::beside;
+    use gpui::px;
+
+    /// The rounding of a drawn width is no other width; a column laid out another way is.
+    #[test]
+    fn a_width_rounded_to_the_screen_is_the_width_said() {
+        for real in [625.5, 626., 626.5] {
+            assert_eq!(beside(px(626.), px(real)), px(0.), "{real}");
+        }
+        assert_eq!((beside(px(626.), px(600.)), beside(px(626.), px(640.))), (px(-26.), px(14.)));
     }
 }
