@@ -231,6 +231,8 @@ impl PropCtx {
                 "w:autoSpaceDN" => p.auto_space_dn = Some(on_off(k)),
                 "w:snapToGrid" => p.snap_to_grid = Some(on_off(k)),
                 "w:framePr" => {
+                    // (Studio addition.)
+                    p.frame = Some(k.attrs.iter().filter(|(n, v)| n.starts_with("w:") && !v.contains(['\n', '\r'])).take(24).map(|(n, v)| format!("{n}={v}")).collect::<Vec<_>>().join("\n")).filter(|f| !f.is_empty() && f.len() < 2000);
                     if matches!(k.attr("w:dropCap"), Some("drop") | Some("margin")) {
                         p.drop_cap = Some(k.attr("w:lines").and_then(u32_of).unwrap_or(3).clamp(1, 10) as u8);
                     }

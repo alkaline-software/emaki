@@ -177,6 +177,7 @@ Each is marked `(Studio addition.)`, `(Studio.)` or `Studio:` in the source, so 
 153. `crates/base/src/input/editor/search.rs` (`set_search_apart`, `SearchSession::apart`), `crates/ui/src/input/overlay.rs`: an application that draws the find's card itself opens the search session with no panel drawn, and the find's keys go on to its window. A find opened on what is selected stands on it, so the first step goes to the next.
 154. `crates/base/src/input/base/element.rs` (`paint`): a find's matches are yellow and the one it stands on orange, with no selection's color over it, as `file-view`'s `sight.rs` has them in every other kind of file. Marked `(Studio change.)`.
 155. `crates/ui/src/highlighter/registry.rs` (`HighlightTheme`): an application can make one, as `file-view` does for a page set for paper. Upstream closed it (`non_exhaustive`).
+156. `crates/ui/src/input/input.rs`: a field with the keyboard has its border in the ring's color and no ring round it, which a card that scrolls or clips cut off at that side.
 
 ## Its tests
 

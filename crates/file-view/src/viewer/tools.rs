@@ -39,8 +39,7 @@ const GIVING: [(bool, Zoom, Dress, bool); 9] = [
 ];
 
 /// Whether two ends as wide as this leave the middle too little of a row. Tools
-/// have two thirds of it at least; the names of pages, which leave room at their
-/// end for the longest, a little less.
+/// have two thirds of it at least; the names of pages a little less.
 fn ends_fold(ends: f32, whole: f32, pages: bool) -> bool {
     ends > whole * if pages { 0.4 } else { 1. / 3. }
 }
@@ -55,6 +54,8 @@ impl Viewer {
         let Some(v) = p.view.as_ref() else { return false };
         match &v.body {
             FileBody::Reading => true,
+            // A document seen by itself (Word's Focus) has nothing over it.
+            FileBody::Word if p.word.as_ref().is_some_and(|w| w.read(cx).is_alone()) => false,
             _ if p.tool_set() != ToolSet::None => true,
             // Read and not written in: how large a page of HTML is, and what
             // its page of tools has (`Bar::Read`).
@@ -124,7 +125,7 @@ impl Viewer {
         let folded = ends_fold(first + step * 4. + wide(of.read(cx), false, Zoom::One.share(), cx), whole, true);
         let (file, file_w) = (!apart).then(|| self.file_ends(dirty, folded, cx)).unzip();
         let left = first + file_w.unwrap_or(0.);
-        let fits = |&(counted, zoom, dress, middle): &(bool, Zoom, Dress, bool)| ribbon::fits::<V>(whole, (left, wide(of.read(cx), counted, zoom.share(), cx)), dress, middle, cx);
+        let fits = |&(counted, zoom, dress, middle): &(bool, Zoom, Dress, bool)| ribbon::fits(of.read(cx), whole, (left, wide(of.read(cx), counted, zoom.share(), cx)), dress, middle, cx);
         let (counted, zoom, dress, _) = GIVING.into_iter().find(fits).unwrap_or(GIVING[8]);
         let share = crate::office_ui::zoom_share(id, zoom);
         let (right, aside) = (wide(of.read(cx), counted, share, cx), self.aside);

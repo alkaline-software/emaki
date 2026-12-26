@@ -12,6 +12,7 @@ mod richdata_tests;
 mod roundtrip;
 mod smooth_roundtrip;
 mod trendline_roundtrip;
+mod whole_tests;
 mod xls_tests;
 mod xlsb_tests;
 

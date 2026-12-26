@@ -28,6 +28,17 @@ A Word document has a pane of its own (`src/word.rs`): its pages as Word lays th
 | `src/word/patch.rs` | a page's picture, and the rows of it a key changes |
 | `src/word/emoji.rs` | the emoji, put on a page's picture |
 | `src/word/menus.rs` | the menus, pictures, links |
+| `src/word/own.rs` | the commands that are ours, beside the engine's or in their place (`own::session`) |
+| `src/word/mail.rs`, `merge.rs` | the Mailings page, and what a merge makes of its fields and its list |
+| `src/word/shapes.rs` | every shape Word has, its yellow dots |
+| `src/word/several.rs` | drawings chosen together: lined up, put in order, grouped, named, hidden |
+| `src/word/pens.rs`, `looks.rs` | a table drawn by hand, the eraser, the styles of borders; Word's 103 table styles |
+| `src/word/watermark.rs`, `covers.rs`, `heads.rs`, `little.rs` | watermarks, cover pages, headers and footers ready to take, and what a card offers drawn small |
+| `src/word/ink.rs` | the ink of the pages, handed to `src/ink/` |
+| `src/word/things.rs` | the shared parts (`docs/parts.md`) in a document: icons, diagrams, 3D models, a background taken out, other words, what is hard for some to read |
+| `src/word/views.rs`, `split.rs` | the ways a document is seen (Web Layout, Outline, Draft, many pages, gridlines), two views of it, and Focus |
+| `src/word/tray.rs`, `aids.rs`, `aloud.rs`, `bits.rs` | the panel at the right and its lists (drawings, recipients, changes), the word in hand and hyphens by hand, reading aloud, AutoText and Number |
+| `src/word/cases.rs`, `both.rs` | the table of authorities; compare, combine and a file put in |
 | `src/office_ui.rs` | the strip's parts, shared with PowerPoint: buttons, lists, colors |
 | `src/office_faces.rs` | Office's own faces where it is installed, and the ones that stand in for them |
 
@@ -45,7 +56,7 @@ A Word document has a pane of its own (`src/word.rs`): its pages as Word lays th
 - **All pages have one middle**, the widest one's as it is drawn, and the tools stand over it (`Scale::left`, `aside`).
 - **The words counted stand at the first row's right end while it has room**, and are the first to be left out of it. Word Count on the Review page counts them, the letters, the lines and the pages in every width.
 - **The tools are in rows** (`docs/design.md`): the pages by name, the first tools of the one showing, and the rest under them, folded away at first. Home, Insert, Design, Layout, References, Review, View, and the thing the caret is in (a table, an equation, a header, a picture), which comes forward when the caret goes in and gives the last page back when it leaves. What each holds is under Beside Word's ribbon.
-- **The work of every tool is in the file.** The engine draws things it does not write: a watermark showed on the page and was gone when the file was opened again, so there is no tool for one. A new tool gets a line in `the_work_of_every_tool_is_in_the_file` (`tools.rs`), which runs it, saves, reads the file back and fails if nothing of it is there. `every_command_named_is_one_of_the_engines` finds an id misspelled, which would do nothing and say nothing. What a command is given can be refused as quietly: the middle three of a cell's nine places were, under names the engine has for a page's. The script step `tools=try` runs every tool and every row of every menu here on a copy and prints what the engine refuses; it is run in the text, a table, a picture, a shape, a chart, a diagram, an equation and a header after a change to the tools.
+- **The work of every tool is in the file.** The engine draws things it does not write: its own watermark showed on the page and was gone when the file was opened again, and ours is written as Word writes one (`own.rs`). A new tool gets a line in `the_work_of_every_tool_is_in_the_file` (`tools.rs`), which runs it, saves, reads the file back and fails if nothing of it is there. `every_command_named_is_one_of_the_engines` finds an id misspelled, which would do nothing and say nothing. What a command is given can be refused as quietly: the middle three of a cell's nine places were, under names the engine has for a page's. The script step `tools=try` runs every tool and every row of every menu here on a copy and prints what the engine refuses; it is run in the text, a table, a picture, a shape, a chart, a diagram, an equation and a header after a change to the tools.
 - **A double press on a page's top or foot goes into its header or footer**, and a double press on the body, or Escape, comes out on the same page. The engine's `insert.editHeader` knows only the default header, and its `insert.closeHeader` goes to the document's start, so `enter_header` and `leave_header` are ours: they mind a first page's and an even page's own.
 - **A command about a section runs from the page's body** (`act`): from inside a header the engine takes the wrong section.
 - **An .odt or an .rtf is not written over with less than it had** (`kept::left_out`): the engine reads neither's headers, equations or boxes, nor an .odt's styles by name and its indents, so an .rtf with any, an .odt another program wrote, or a document with any written here, asks for another name. A reader that learns one of them takes it off that list.
@@ -72,7 +83,17 @@ A Word document has a pane of its own (`src/word.rs`): its pages as Word lays th
 - **Headings are Word's own**: a paragraph with an outline level, by its style or by itself. A document that only sets its titles large and bold has none, and its panel has the pages alone.
 - **The panel's work is off the main thread**: the headings are read again once typing rests, and small pages are drawn one at a time, those in view first, with no spelling marks on them.
 - **Spelling and grammar are the app's own** (`word/proof.rs`, `docs/editor.md`, Spelling). WordCraft's check stays off. Words in a monospaced face are code and are not checked. A line under turned words runs the way they do, and the header and footer are checked while they are written in.
+- **A drawing keeps what the model has no field for** (`Float::kept` in `wordcraft-doc`): its fill of several colors, its dashes, its frame, the room round its text, its link are the file's own markup, and only what was changed is written anew. An outline is known by its name in the file (`ShapeExtra::preset`), and the kind beside it is the engine's nearest.
+- **A merge is written for every Word to read.** A field's name has Word's line where the column has a space, or Word finds no such column. Address Block and Greeting Line are put in as a field for each part, since Word for Mac fills its own one of each with an error; one in a file is read all the same. The list, how it is asked for and who is shown are the document's, and Word merges the letter from them.
+- **Showing a recipient is no step of undo** (`show_people`), and after an undo the fields are shown again as they are to be.
+- **A list written for a merge has no end after its last line**: Word takes one for a recipient more.
+- **What is taken from another document is changed to this one's numbers and names** (`both::taken`): pictures, notes, lists, comments, changes and styles. The engine's compare and Text from File put blocks in with the other's.
+- **Of two views the pane works on one** (`split.rs`): a press in the other changes the two about first, their offsets and the places of their pages, and the scroller the file's pane has stays the same.
 - **A document's East Asian faces are found before it is laid out** (`office_faces::for_pages`): Word sets a character its face lacks in Microsoft YaHei and hangul in Batang, so those two are loaded where a named face lacks them. PingFang is shown as the file says; Word on a Mac does not know it and sets SimSun.
+- **A thing of the shared parts goes in through a document of its own** (`things::object`): it is written there as a file and read again, and what is read is taken over (`both::taken`). What stands in the pages is then what a file opened again has.
+- **A diagram made here has no definitions in the file** (`things::thin`): Word draws one by the definition the file has, and the studio's are short ones, so every layout came out in Word as boxes in a row. With none Word uses its own by the name in the data, and what Office wrote is kept. `diagram_of` lends the studio's while one is read.
+- **A diagram or a model is drawn again for a new size** in the size's own step of undo (`relaid`).
+- **The words that ask for a diagram's own are the window's alone** (`things::unasked`), and never on paper.
 
 ## Beside Word's ribbon
 
@@ -80,20 +101,24 @@ A page holds what Word for Mac's page of the same name does and the engine can s
 
 | Page | What it has, in its order |
 |---|---|
-| Insert | what is put in (a table, a picture, a shape, a chart, a diagram), links and comments, headers and page numbers, boxes and words, equations and symbols, places and files, pages |
-| Design | the document's theme, styles, colors, faces and spacing; the page's color and border, which goes round every page as Word's does |
+| Insert | what is put in (a table, a picture, a shape, a chart, a diagram, an icon, a 3D model), links and comments, headers and page numbers, boxes and words, equations and symbols, places and files, pages |
+| Draw | the pens, the erasers and the trackpad (`docs/ink.md`); nothing else, as in Word |
+| Design | the document's theme, styles, colors, faces and spacing; the page's color and border, which goes round every page as Word's does; the watermark |
 | Layout | the paper; the paragraph and where its lines may part (Pagination, Word's Line and Page Breaks); line numbers, hyphens, the way words run |
-| References | the contents, notes, captions, citations, the index |
-| Review | comments, changes, what of them is shown, the language and the count, who may write |
-| View | what stands round the page, and how large it is |
+| References | the contents, notes, captions, citations, the index, the table of authorities |
+| Mailings | envelopes and labels; the merge begun, its list; the fields, the rules, how it reads for each, the letters made |
+| Review | comments, changes, what of them is shown and all of them in a panel, two documents compared or combined, the language, the count, other words, reading aloud, what is hard to read for some; who may write |
+| View | what stands round the page, how large it is, two views of it, and the way it is seen; an outline has a page of its own |
 | Table | Word's Table Design and Layout in one row of icons: rows and columns, cells joined and parted, how it looks, how words and cells lie, sorting and sums, its properties |
-| Picture, Shape, Chart, Diagram | what is its own, by name; then `arrange`, the same icons for all four: how words go round it, its place, its turn, its size |
+| Picture, Graphic, 3D Model, Shape, Chart, Diagram, Ink | what is its own, by name; then `arrange`, the same icons for all of them: how words go round it, its place, its turn, its size |
 | Header, Equation | what goes in, how it is set, and Done |
 
 - **Names stand beside the icons on a page of a few things to do; a page of many (Home, a table, an equation) has icons alone.** Tools a page shares with every other of its kind, and arrows on to the next, are icons beside named ones.
-- **One thing is in one place.** Bringing a picture forward is, in this engine, putting it in front of the words, so Wrap Text has it and no second tool does.
-- **Left out, since the file or the page would not have it**: watermarks (not written), gridlines and hidden white space (not drawn), manual hyphenation, words round a chart or a diagram, its place on the page and its turn (the engine keeps both in the text), grouping (two things cannot be chosen at once; a group in a file can be let apart), a table's lines in a style beside single, and a cell split into rows.
-- **Left out, though the engine has it**: a table drawn by hand, ink, letters from a list of addresses, a table of authorities, a program's controls in a page, and its own set of icons.
+- **One thing is in one place.** Which drawing lies over which is in Bring Forward and Send Backward; in front of the words and behind them is in Wrap Text.
+- **Left out, since the file or the page would not have it**: a chart's and a diagram's turn (Word has none either), the simple and the original ways of seeing changes (the engine shows them or leaves out what was deleted), Set as Default (there is no template here to set it in), and another file as an object (its picture is drawn by the app that made it).
+- **Left out, though the engine has it**: a program's controls in a page.
+- **Left to the app or the system**: a new window, windows put side by side, a screenshot, dictation, translation.
+- **The box written in stands level** (`patch::upright`), its words with it, and is turned again when it is left; Word does the same.
 - **Borders go on the cells chosen as a block, and on the whole table with none** (`line_cells`): the engine has them for a table alone. An edge between two cells is written on both.
 
 ## Beside Word

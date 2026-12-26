@@ -140,8 +140,8 @@ pub struct Out {
     pub drawings: u32,
     pub tables: u32,
     pub comments: u32,
-    /// Authors of threaded comments, in first-use order; written to `xl/persons/person.xml`.
-    pub persons: Vec<String>,
+    /// Authors of threaded comments, in first-use order; written to `xl/persons/person.xml`: the name shown, the id, and what else is written of each, the id with it. (Studio change.)
+    pub persons: Vec<(String, String, String)>,
     pub table_id: u32,
     pub dynamic_arrays: bool,
     pub needs_calc: bool,
@@ -149,6 +149,12 @@ pub struct Out {
     pub rich: HashMap<usize, String>,
     pub rule_ids: crate::kept::Ids,
     pub cell_pictures: crate::richdata::PicturesOut,
+    /// The caches of the slicers, how many of their parts are written, and the numbers the tables were given. (Studio addition.)
+    pub slicers: crate::slicers::Plan,
+    pub slicer_parts: u32,
+    /// The what-if tables of the sheet being written, by the cell each begins at. (Studio addition.)
+    pub what_if: HashMap<gridcraft_core::CellRef, String>,
+    pub table_ids: HashMap<String, u32>,
     /// Kept (pass-through) parts written so far.
     pub kept: crate::passthrough::KeptOut,
 }
@@ -193,11 +199,13 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
     if wb.sheets.iter().any(|sheet| sheet.cell_pictures.keys().any(|c| sheet.cell(*c).is_some_and(|cell| cell.formula.is_some()))) {
         return Err(IoError::Format("a static cell picture cannot also contain a formula".into()));
     }
+    // The file's own differential formats keep their numbers. (Studio addition.)
+    let kept_styles = crate::styles::Kept::of(wb);
     let mut out = Out {
         parts: vec![],
         overrides: vec![],
         defaults: BTreeMap::new(),
-        dxfs: vec![],
+        dxfs: kept_styles.dxfs.iter().map(|(s, _)| s.clone()).collect(),
         sst: Sst::default(),
         images: 0,
         charts: 0,
@@ -205,13 +213,17 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
         drawings: 0,
         tables: 0,
         comments: 0,
-        persons: vec![],
+        persons: crate::whole::persons(wb),
         table_id: 0,
         dynamic_arrays: false,
         needs_calc: false,
         rich: crate::kept::rich(wb).into_iter().map(|(at, raw)| (at, raw.to_string())).collect(),
         rule_ids: Default::default(),
         cell_pictures: Default::default(),
+        slicers: crate::slicers::plan(wb),
+        slicer_parts: 0,
+        what_if: HashMap::new(),
+        table_ids: HashMap::new(),
         kept: Default::default(),
     };
     out.default_type("rels", "application/vnd.openxmlformats-package.relationships+xml");
@@ -226,7 +238,7 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
     };
 
     let mut wb_rels = Rels::default();
-    let mut pivots = crate::pivot::PivotWriter::default();
+    let mut pivots = crate::pivot::PivotWriter::new(wb);
     let mut sheets_xml = String::new();
     for (i, sheet) in wb.sheets.iter().enumerate() {
         // A sheet that is a chart goes back as one. (Studio addition.)
@@ -254,6 +266,7 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
     }
 
     // Defined names, then print areas and titles.
+    let said_names: HashMap<&str, &str> = wb.preserved.iter().flat_map(|p| &p.elements).filter(|e| e.slot.starts_with("name:")).map(|e| (e.slot.as_str(), e.xml.as_str())).collect();
     let mut names = String::new();
     let mut seen = std::collections::HashSet::new();
     for n in &wb.names {
@@ -275,7 +288,14 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
         if !n.comment.is_empty() {
             let _ = write!(names, " comment=\"{}\"", esc_attr(&n.comment));
         }
+        if let Some(more) = said_names.get(format!("name:{n:?}@").as_str()) {
+            names.push_str(more);
+        }
         let _ = write!(names, ">{}</definedName>", esc(&crate::fmla::text_to_file(&n.formula)));
+    }
+    let (slicer_names, slicer_ext) = crate::slicers::write_caches(wb, &pivots, &mut out, &mut wb_rels);
+    for n in &slicer_names {
+        let _ = write!(names, "<definedName name=\"{}\">#N/A</definedName>", esc_attr(n));
     }
     for (i, f) in out.chart_names.iter().enumerate() {
         let _ = write!(
@@ -287,8 +307,13 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
     }
     for (i, sheet) in wb.sheets.iter().enumerate() {
         let q = quote_sheet(&sheet.name);
+        // Excel keeps the cells a filter is on as a name, which it needs to tell them for a filter. (Studio addition.)
+        if let Some(af) = &sheet.autofilter {
+            let _ = write!(names, "<definedName name=\"_xlnm._FilterDatabase\" localSheetId=\"{i}\" hidden=\"1\">{}!{}</definedName>", esc(&q), abs_range(&af.range));
+        }
         if let Some(pa) = &sheet.print.print_area {
-            let _ = write!(names, "<definedName name=\"_xlnm.Print_Area\" localSheetId=\"{i}\">{}!{}</definedName>", esc(&q), abs_range(pa));
+            let more: String = crate::whole::Were::of(sheet).same("areas", pa, None).map(|x| x.split(',').map(|r| format!(",{}!{r}", esc(&q))).collect()).unwrap_or_default();
+            let _ = write!(names, "<definedName name=\"_xlnm.Print_Area\" localSheetId=\"{i}\">{}!{}{more}</definedName>", esc(&q), abs_range(pa));
         }
         let mut titles = vec![];
         if let Some((c0, c1)) = sheet.print.title_cols {
@@ -302,13 +327,25 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
         }
     }
 
+    // What the file says of the workbook beside what the model holds. (Studio addition.)
+    let said = crate::whole::Said::book(wb);
+    let more = |way: &[&str], known: &[&str]| -> String {
+        let at = said.as_ref().and_then(|x| x.child(way.first()?)).and_then(|e| e.path(way.get(1..)?));
+        at.map(|e| crate::whole::but(e, known)).unwrap_or_default()
+    };
+    let as_it_was = |name: &str| said.as_ref().and_then(|x| x.raw(name)).unwrap_or_default();
     let mut w = format!("{XML_DECL}<workbook xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_REL}\">");
-    w.push_str(if wb.date_system == gridcraft_core::DateSystem::D1904 { "<workbookPr date1904=\"1\"/>" } else { "<workbookPr/>" });
+    for name in ["fileVersion", "fileSharing"] {
+        w.push_str(&as_it_was(name));
+    }
+    let _ = write!(w, "<workbookPr{}{}/>", if wb.date_system == gridcraft_core::DateSystem::D1904 { " date1904=\"1\"" } else { "" }, more(&["workbookPr"], &["date1904"]));
     if wb.protected_structure {
         let pw = wb.structure_password.as_ref().map(|h| crate::sheet_write::password_attrs(h, "workbook")).unwrap_or_default();
         let _ = write!(w, "<workbookProtection{pw} lockStructure=\"1\"/>");
     }
-    let _ = write!(w, "<bookViews><workbookView activeTab=\"{active}\"/></bookViews><sheets>{sheets_xml}</sheets>");
+    let first = more(&["bookViews", "workbookView"], &["activeTab", "firstSheet"]);
+    let _ = write!(w, "<bookViews><workbookView{first} activeTab=\"{active}\"/></bookViews><sheets>{sheets_xml}</sheets>");
+    w.push_str(&as_it_was("functionGroups"));
     w.push_str(&crate::passthrough::write_workbook(wb, &mut wb_rels, &mut out));
     if !names.is_empty() {
         let _ = write!(w, "<definedNames>{names}</definedNames>");
@@ -337,12 +374,22 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
     if out.needs_calc {
         w.push_str(" fullCalcOnLoad=\"1\"");
     }
+    w.push_str(&more(&["calcPr"], &["calcId", "calcMode", "iterate", "iterateCount", "iterateDelta", "fullPrecision", "fullCalcOnLoad", "calcCompleted"]));
     w.push_str("/>");
+    w.push_str(&as_it_was("oleSize"));
+    w.push_str(&as_it_was("customWorkbookViews"));
     w.push_str(&pivots.workbook_xml(&mut wb_rels));
+    for name in ["webPublishing", "fileRecoveryPr", "webPublishObjects"] {
+        w.push_str(&as_it_was(name));
+    }
+    let ext = slicer_ext + &crate::whole::book_exts(said.as_ref());
+    if !ext.is_empty() {
+        let _ = write!(w, "<extLst>{ext}</extLst>");
+    }
     w.push_str("</workbook>");
 
     // Workbook-level parts.
-    let (styles, fmt_ids) = crate::styles::write_styles(wb, &out.dxfs, &pivots.number_formats(wb));
+    let (styles, fmt_ids) = crate::styles::write_styles(wb, &out.dxfs, &pivots.number_formats(wb), &kept_styles);
     pivots.finish(wb, &mut out, &|code: &str| crate::tables::builtin_id(code).or_else(|| fmt_ids.get(code).copied()));
     out.part("xl/styles.xml", Some("application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"), styles.into_bytes());
     wb_rels.add("styles", "styles.xml");
@@ -354,8 +401,13 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
     out.part(
         "xl/theme/theme1.xml",
         Some("application/vnd.openxmlformats-officedocument.theme+xml"),
-        crate::theme::write_theme(&wb.theme).into_bytes(),
+        crate::whole::theme(wb),
     );
+    let theme_rels = crate::whole::theme_rels(wb);
+    if !theme_rels.is_empty() {
+        let xml = crate::passthrough::part_rels_xml(theme_rels, &out.kept.book);
+        out.part("xl/theme/_rels/theme1.xml.rels", None, xml.into_bytes());
+    }
     wb_rels.add("theme", "theme/theme1.xml");
     let mut sst = format!("{XML_DECL}<sst xmlns=\"{NS_MAIN}\" count=\"{}\" uniqueCount=\"{}\">", out.sst.count, out.sst.list.len());
     let raws: HashMap<u32, &String> = out.sst.raw.iter().map(|(raw, i)| (*i, raw)).collect();
@@ -382,9 +434,8 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
     }
     if !out.persons.is_empty() {
         let mut x = format!("{XML_DECL}<personList xmlns=\"{NS_THREADED}\" xmlns:x=\"{NS_MAIN}\">");
-        for (i, name) in out.persons.iter().enumerate() {
-            let n = esc_attr(name);
-            let _ = write!(x, "<person displayName=\"{n}\" id=\"{}\" userId=\"{n}\" providerId=\"None\"/>", person_guid(i));
+        for (name, _, more) in &out.persons {
+            let _ = write!(x, "<person displayName=\"{}\"{more}/>", esc_attr(name));
         }
         x.push_str("</personList>");
         out.part("xl/persons/person.xml", Some(CT_PERSONS), x.into_bytes());
@@ -400,6 +451,10 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
 
     // Document properties.
     let p = &wb.props;
+    let ours: Vec<(&str, String)> = [("dc:title", &p.title), ("dc:subject", &p.subject), ("dc:creator", &p.author), ("cp:keywords", &p.keywords), ("dc:description", &p.description)]
+        .into_iter()
+        .map(|(tag, v)| (tag, if v.is_empty() { String::new() } else { format!("<{tag}>{}</{tag}>", esc(v)) }))
+        .collect();
     let mut core = format!(
         "{XML_DECL}<cp:coreProperties xmlns:cp=\"http://schemas.openxmlformats.org/package/2006/metadata/core-properties\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:dcterms=\"http://purl.org/dc/terms/\" xmlns:dcmitype=\"http://purl.org/dc/dcmitype/\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\">"
     );
@@ -415,6 +470,10 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
         }
     }
     core.push_str("</cp:coreProperties>");
+    // The file's own with ours in its place: who saved it last, when it was made. (Studio addition.)
+    if let Some(x) = crate::whole::props(wb, crate::whole::CORE, &ours, &[]) {
+        core = format!("{XML_DECL}{x}");
+    }
     out.part("docProps/core.xml", Some("application/vnd.openxmlformats-package.core-properties+xml"), core.into_bytes());
     let mut app = String::from(XML_DECL);
     app.push_str("<Properties xmlns=\"http://schemas.openxmlformats.org/officeDocument/2006/extended-properties\" xmlns:vt=\"http://schemas.openxmlformats.org/officeDocument/2006/docPropsVTypes\"><Application>GridCraft</Application>");
@@ -422,6 +481,11 @@ pub fn write_xlsx(wb: &Workbook, kind: XlsxKind) -> Result<Vec<u8>, IoError> {
         let _ = write!(app, "<Company>{}</Company>", esc(&p.company));
     }
     app.push_str("</Properties>");
+    let company = if p.company.is_empty() { String::new() } else { format!("<Company>{}</Company>", esc(&p.company)) };
+    // The list of its sheets is what it was made with, and Excel makes it anew. (Studio addition.)
+    if let Some(x) = crate::whole::props(wb, crate::whole::APP, &[("Company", company)], &["HeadingPairs", "TitlesOfParts"]) {
+        app = format!("{XML_DECL}{x}");
+    }
     out.part("docProps/app.xml", Some("application/vnd.openxmlformats-officedocument.extended-properties+xml"), app.into_bytes());
     let mut root = Rels::default();
     root.add("officeDocument", "xl/workbook.xml");

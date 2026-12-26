@@ -98,7 +98,10 @@ pub(crate) fn part(doc: &Document, name: &str, now: Vec<u8>) -> Vec<u8> {
         let (own, before) = (kept(doc, name)?, doc.passthrough.get(&key(&format!("{name}.made")))?);
         let after = made(doc, name);
         match name {
-            "settings" => (after == **before).then(|| settings(own, std::str::from_utf8(&now).ok()?)).flatten(),
+            "settings" => {
+                let now = std::str::from_utf8(&now).ok()?;
+                (after == **before).then(|| settings(own, now)).flatten().or_else(|| changed_settings(own, std::str::from_utf8(before).ok()?, std::str::from_utf8(&after).ok()?, now))
+            }
             _ if after == **before => Some(own.to_string()),
             "styles" => merged(own, std::str::from_utf8(before).ok()?, std::str::from_utf8(&now).ok()?, &[("w:style", "w:styleId")]),
             "numbering" => merged(own, std::str::from_utf8(before).ok()?, std::str::from_utf8(&now).ok()?, &[("w:abstractNum", "w:abstractNumId"), ("w:num", "w:numId")]),
@@ -135,6 +138,45 @@ fn settings(own: &str, now: &str) -> Option<String> {
     }
     out.push_str(own.tail);
     Some(out)
+}
+
+/// The settings with those that changed as they are now, those that did not in the file's own words,
+/// and those only the file has where they stood. One switch turned lost every setting the model has
+/// none of. `before` and `after` are what the writer made of them as they were read and makes now.
+fn changed_settings(own: &str, before: &str, after: &str, now: &str) -> Option<String> {
+    // The standard's order, which a new one goes in by.
+    const ORDER: [&str; 26] = [
+        "w:zoom", "w:displayBackgroundShape", "w:mirrorMargins", "w:attachedTemplate", "w:linkStyles", "w:mailMerge", "w:trackRevisions", "w:documentProtection", "w:defaultTabStop", "w:autoHyphenation",
+        "w:consecutiveHyphenLimit", "w:hyphenationZone", "w:doNotHyphenateCaps", "w:evenAndOddHeaders", "w:drawingGridHorizontalSpacing", "w:drawingGridVerticalSpacing", "w:characterSpacingControl", "w:footnotePr",
+        "w:endnotePr", "w:compat", "w:docVars", "w:rsids", "m:mathPr", "w:themeFontLang", "w:clrSchemeMapping", "w:shapeDefaults",
+    ];
+    let (own, before, after, now) = (Xml::of(own)?, Xml::of(before)?, Xml::of(after)?, Xml::of(now)?);
+    let find = |x: &Xml<'_>, tag: &str| x.children.iter().find(|(t, _)| *t == tag).map(|(_, text)| text.to_string());
+    let made = |tag: &str| now.children.iter().any(|(t, _)| *t == tag) || before.children.iter().any(|(t, _)| *t == tag);
+    let points = |text: &str| text.contains("r:id=");
+    let mut out: Vec<(String, String)> = Vec::new();
+    for (tag, text) in &own.children {
+        let same = find(&before, tag) == find(&after, tag);
+        // The notes' separators are said as the notes are written now.
+        let asked = matches!(*tag, "w:footnotePr" | "w:endnotePr") || points(text) || (made(tag) && !same);
+        if !asked {
+            out.push(((*tag).to_string(), (*text).to_string()));
+        } else if let Some(text) = find(&now, tag) {
+            out.push(((*tag).to_string(), text));
+        }
+    }
+    for (tag, text) in &now.children {
+        let new = find(&before, tag) != find(&after, tag) || matches!(*tag, "w:mailMerge" | "w:attachedTemplate") || (matches!(*tag, "w:footnotePr" | "w:endnotePr") && text.contains("w:id="));
+        if !new || out.iter().any(|(t, _)| t == tag) {
+            continue;
+        }
+        let rank = |tag: &str| ORDER.iter().position(|o| *o == tag);
+        let mine = rank(tag)?;
+        // Before the first of those that come after it.
+        let at = out.iter().position(|(t, _)| rank(t).is_some_and(|r| r > mine)).unwrap_or(out.len());
+        out.insert(at, ((*tag).to_string(), (*text).to_string()));
+    }
+    Some(format!("{}{}{}", head(own.head, now.head)?, out.into_iter().map(|(_, text)| text).collect::<String>(), own.tail))
 }
 
 /// `now`, each of its items that is as it was `before` in the file's own words, and with what
@@ -324,6 +366,18 @@ pub(crate) fn others(doc: &Document, rels: &mut PartRels) -> Vec<(String, Vec<u8
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One setting turned, the rest are the file's own, and a new one stands where the standard has it.
+    #[test]
+    fn a_setting_turned_leaves_the_others() {
+        let own = "<w:settings xmlns:w=\"m\"><w:view w:val=\"print\"/><w:zoom w:percent=\"90\"/><w:proofState/><w:defaultTabStop w:val=\"720\"/><w:compat><w:x/></w:compat><w:docVars/><w:rsids/><w:decimalSymbol w:val=\".\"/></w:settings>";
+        let before = "<w:settings xmlns:w=\"m\"><w:zoom w:percent=\"100\"/><w:defaultTabStop w:val=\"720\"/><w:compat><w:y/></w:compat></w:settings>";
+        let now = "<w:settings xmlns:w=\"m\"><w:zoom w:percent=\"100\"/><w:trackRevisions/><w:defaultTabStop w:val=\"400\"/><w:compat><w:y/></w:compat></w:settings>";
+        assert_eq!(
+            changed_settings(own, before, now, now).unwrap_or_default(),
+            "<w:settings xmlns:w=\"m\"><w:view w:val=\"print\"/><w:zoom w:percent=\"90\"/><w:proofState/><w:trackRevisions/><w:defaultTabStop w:val=\"400\"/><w:compat><w:x/></w:compat><w:docVars/><w:rsids/><w:decimalSymbol w:val=\".\"/></w:settings>"
+        );
+    }
 
     #[test]
     fn only_what_changed_is_written_anew() {

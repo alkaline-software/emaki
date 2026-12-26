@@ -1,6 +1,6 @@
 //! The card of signatures under its tool: those the person keeps, a press on one puts it on the page, and a sheet to make another on, drawn with the pointer or with a finger on the trackpad, or lifted from a picture of one on paper. Where they are kept is `file_core::signatures`.
 
-use file_core::pdf_marks::{closed_curves, Kind, Mark, Spot};
+use file_core::pdf_marks::{Kind, Mark, Spot};
 use file_core::signatures::{self as kept, Dot, Signature};
 use gpui_component::{h_flex, v_flex, Sizable as _, Theme};
 
@@ -8,6 +8,7 @@ use super::drops::Out;
 use super::hand::Kit;
 use super::*;
 use crate::i18n::phrase;
+use crate::ink::pad::{self, Pad};
 use crate::sys::Fingers;
 use crate::widgets::{card_button, choice_pill, small_pill, swallow_click, Lights as _, Press, MENU_OUT};
 
@@ -38,8 +39,8 @@ struct Making {
     ink: Vec<Vec<Spot>>,
     now: Vec<Dot>,
     began: Instant,
-    /// The trackpad, while it is drawn on, and what ends that where the window is left.
-    pad: Option<(crate::sys::Trackpad, Subscription)>,
+    /// The trackpad, while it is drawn on.
+    pad: Option<Pad>,
     /// A picture is being read, or had none in it.
     busy: bool,
     why: Option<String>,
@@ -63,23 +64,9 @@ impl EventEmitter<Signed> for Signer {}
 /// Ink from the corner of its box, as large as `scale`: what is inside any of its lines.
 fn paint_ink(ink: &[Vec<Spot>], corner: Point<Pixels>, scale: f64, color: Hsla, window: &mut Window) {
     let at = |p: Spot| corner + point(px((p[0] * scale) as f32), px((p[1] * scale) as f32));
-    if let Some(path) = ink_path(ink, at) {
+    if let Some(path) = crate::ink::paint::path(ink, true, at) {
         window.paint_path(path, color);
     }
-}
-
-/// The path of ink, each point of it put where `at` says.
-pub(super) fn ink_path(ink: &[Vec<Spot>], at: impl Fn(Spot) -> Point<Pixels>) -> Option<gpui::Path> {
-    let mut path = PathBuilder::fill();
-    path.style = PathStyle::Fill(FillOptions { fill_rule: FillRule::NonZero });
-    for line in ink.iter().filter(|l| l.len() > 2) {
-        path.move_to(at(line[0]));
-        for [a, b, c] in closed_curves(line) {
-            path.cubic_bezier_to(at(c), at(a), at(b));
-        }
-        path.close();
-    }
-    path.build().ok()
 }
 
 impl Signer {
@@ -184,24 +171,10 @@ impl Signer {
     }
 
     fn take_pad(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (tx, mut rx) = futures::channel::mpsc::unbounded::<(Fingers, Instant)>();
-        let pad = crate::sys::trackpad(window, move |f| drop(tx.unbounded_send((f, Instant::now()))));
-        // The pointer is given back as the window is left.
-        let left = cx.observe_window_activation(window, |this, window, cx| {
-            if !window.is_window_active() {
-                this.pad_over(cx);
-            }
-        });
-        let Some(m) = &mut self.making else { return };
-        m.pad = pad.map(|p| (p, left));
-        cx.spawn(async move |this, cx| {
-            while let Some((said, when)) = rx.next().await {
-                if this.update(cx, |this, cx| this.fingers(said, when, cx)).is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        let pad = pad::take(window, cx, |this: &mut Self, said, when, _, cx| this.fingers(said, when, cx));
+        if let Some(m) = &mut self.making {
+            m.pad = pad;
+        }
     }
 
     fn pad_over(&mut self, cx: &mut Context<Self>) {
@@ -217,9 +190,8 @@ impl Signer {
         match said {
             Fingers::Key => self.pad_over(cx),
             Fingers::Finger(f) => {
-                let (w, h) = SHEET;
-                let at = [((w - 1.6 * h) / 2. + f.at.0 * h).clamp(0., w) as f64, (f.at.1 * h).clamp(0., h) as f64];
-                self.dot(at, when);
+                let (x, y) = pad::on(f, SHEET);
+                self.dot([x as f64, y as f64], when);
                 if !f.down {
                     self.lift();
                 }

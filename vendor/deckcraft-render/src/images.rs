@@ -76,6 +76,13 @@ fn adjust_key(a: &PictureAdjust) -> u64 {
     mix(a.saturation.unwrap_or(1.0).to_bits());
     mix(a.grayscale as u64);
     mix(a.sharpen.to_bits());
+    if let Some((x, y)) = &a.duotone {
+        for c in [x, y] {
+            if let deckcraft_model::ColorBase::Rgb { rgb } = c.base {
+                mix(((rgb.r as u64) << 16) | ((rgb.g as u64) << 8) | rgb.b as u64 | 1 << 41);
+            }
+        }
+    }
     if let Some(c) = a.clear_color {
         mix(((c.r as u64) << 16) | ((c.g as u64) << 8) | c.b as u64 | 1 << 40);
     }
@@ -228,7 +235,7 @@ pub(crate) fn gif_pixmap(bytes: &Arc<Vec<u8>>, adj: &PictureAdjust, t: f64) -> O
     a.frames.get(a.at(t).0).cloned()
 }
 
-fn apply_adjust(img: &mut image::RgbaImage, a: &PictureAdjust) {
+pub(crate) fn apply_adjust(img: &mut image::RgbaImage, a: &PictureAdjust) {
     let sat = a.saturation.unwrap_or(1.0);
     if a.brightness == 0.0 && a.contrast == 0.0 && sat == 1.0 && !a.grayscale && a.clear_color.is_none() && a.duotone.is_none() {
         return;
@@ -251,6 +258,14 @@ fn apply_adjust(img: &mut image::RgbaImage, a: &PictureAdjust) {
         for v in &mut rgb {
             *v = y + (*v - y) * s;
             *v = (*v - 128.0) * cf + 128.0 + b;
+        }
+        // From one color in the dark to another in the light. (Studio addition.)
+        if let Some((x, z)) = &a.duotone
+            && let (deckcraft_model::ColorBase::Rgb { rgb: x }, deckcraft_model::ColorBase::Rgb { rgb: z }) = (&x.base, &z.base)
+        {
+            let t = ((0.299 * rgb[0] + 0.587 * rgb[1] + 0.114 * rgb[2]) / 255.0).clamp(0.0, 1.0);
+            let of = |x: u8, z: u8| x as f64 + (z as f64 - x as f64) * t;
+            rgb = [of(x.r, z.r), of(x.g, z.g), of(x.b, z.b)];
         }
         for (i, v) in rgb.iter().enumerate() {
             if let Some(ch) = p.0.get_mut(i) {

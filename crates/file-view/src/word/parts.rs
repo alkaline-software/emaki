@@ -8,11 +8,14 @@ use wordcraft_engine::cmd::objects;
 use wordcraft_engine::Selection;
 use wordcraft_geom::Rect;
 
+use super::tools::Here;
 use super::*;
 
 /// How near a press is to an edge to be on it, and to a corner to take it,
 /// in points of the window.
 const EDGE: f32 = 5.;
+/// How far over a drawing the dot that turns it stands.
+const OVER: f32 = 20.;
 const CORNER: f32 = 9.;
 /// The least a thing is drawn down to, in points of the page.
 const LEAST: f32 = 8.;
@@ -22,6 +25,8 @@ const LEAST: f32 = 8.;
 #[derive(Clone, Copy)]
 pub(super) struct Grab {
     page: usize,
+    /// The page it was taken on.
+    first: usize,
     was: Rect,
     now: Rect,
     how: Hold,
@@ -34,6 +39,10 @@ enum Hold {
     Corner(bool, bool, bool),
     /// By its middle: how far into it the pointer took it.
     Middle(f32, f32),
+    /// By one of a shape's yellow dots: which.
+    Dot(usize),
+    /// By the dot over it: round its middle.
+    Turn(f32, f32),
 }
 
 /// What is drawn over a page and is no part of its picture.
@@ -48,6 +57,13 @@ pub(super) struct Over {
     pub(super) edge: Option<(usize, f32)>,
     /// Under what an input method has not decided on yet.
     pub(super) composing: Vec<(usize, Rect)>,
+    /// What a pen is drawing.
+    pub(super) drawn: Option<(usize, Rect)>,
+    /// Round the drawings chosen beside the first.
+    pub(super) others: Vec<(usize, Rect)>,
+    /// The yellow dots of a shape, and the one that turns what is chosen.
+    pub(super) dots: Vec<(f32, f32)>,
+    pub(super) turn: Option<(f32, f32)>,
 }
 
 impl Over {
@@ -107,6 +123,13 @@ impl WordPane {
     /// Into a page's header or footer, made where it has none: the one the
     /// page shows, which on a first or an even page may be its own.
     pub(super) fn enter_header(&mut self, page: usize, header: bool, at: Option<(f32, f32)>, cx: &mut Context<Self>) {
+        // A long sheet has no headers: they are on the pages, by the caret.
+        let page = if self.as_sheet() {
+            self.view_as("view.printLayout", cx);
+            self.session.layout().caret_on(&self.session.sel.focus, 0).map_or(0, |c| c.page)
+        } else {
+            page
+        };
         if self.session.sel.focus.story == StoryRef::Body {
             self.body_at = Some(self.session.sel.focus.clone());
         }
@@ -173,6 +196,17 @@ impl WordPane {
     /// about a section go by the caret's place in the body, so out of a
     /// header they are run from the page's own first line.
     pub(super) fn act(&mut self, id: &str, with: Value, cx: &mut Context<Self>) {
+        if self.thing_command(id, &with, cx) {
+            return;
+        }
+        // One whose background was taken out here has its first picture in it.
+        if id == "picture.reset" && self.is_cut_here() {
+            self.thing_command("cutout.reset", &with, cx);
+            return;
+        }
+        if matches!(id, "view.printLayout" | "view.webLayout" | "view.outline" | "view.draft") {
+            return self.view_as(id, cx);
+        }
         let page = self.session.page_hint;
         let side = match id {
             "insert.editHeader" => Some(true),
@@ -247,6 +281,9 @@ impl WordPane {
     /// The header or footer a point is over: outside the body, and on no
     /// note.
     fn margin_at(&mut self, page: usize, x: f32, y: f32) -> Option<bool> {
+        if self.as_sheet() {
+            return None;
+        }
         let layout = self.session.layout();
         let body = layout.pages.get(page)?.body;
         if matches!(layout.story_at(page, x, y), Some(StoryRef::Part(_))) {
@@ -261,6 +298,15 @@ impl WordPane {
         self.session.page_hint = page;
         let zoom = self.zoom_on(&layout, page);
         let host = self.host();
+        // With ⇧ held and a drawing chosen, one more is chosen with it.
+        if extend && self.here().is_some_and(Here::drawn) {
+            let from = if matches!(self.kind_of(host), Some(PartKind::Header | PartKind::Footer)) { host } else { StoryRef::Body };
+            if let Some(o) = layout.object_at_in(page, x, y, EDGE / zoom, from) {
+                if self.pick_more(&o.pos(), cx) {
+                    return false;
+                }
+            }
+        }
         if !extend {
             let from = if matches!(self.kind_of(host), Some(PartKind::Header | PartKind::Footer)) { host } else { StoryRef::Body };
             if let Some(o) = layout.object_at_in(page, x, y, EDGE / zoom, from) {
@@ -450,10 +496,9 @@ impl WordPane {
         self.drawing()?.frame().map(|(w, h, _)| (w, h))
     }
 
-    /// Whether what is chosen can be another size. A chart or a diagram
-    /// another program made is a picture the file keeps as it is.
+    /// Whether what is chosen can be another size. A chart another program made is a picture the file keeps as it is.
     pub(super) fn sizes(&self) -> bool {
-        !matches!(self.drawing(), Some(InlineObject::Graphic { graphic, .. }) if graphic.chart.is_none() && graphic.smart_art.is_none())
+        !matches!(self.drawing(), Some(InlineObject::Graphic { graphic, .. }) if graphic.kind == wordcraft_doc::graphic::GraphicKind::Chart && graphic.chart.is_none())
     }
 
     pub(super) fn alt_here(&self) -> String {
@@ -553,6 +598,9 @@ impl WordPane {
             cx.notify();
             return true;
         }
+        if self.pen_down(cx) {
+            return true;
+        }
         if self.session.math.is_some() {
             return self.run("equation.exit", json!({}), cx);
         }
@@ -602,7 +650,7 @@ impl WordPane {
         let b = o.bounds();
         // One turned round is framed as it stands and takes its size in
         // its card.
-        let level = self.sizes() && (b.w - o.rect.w).abs() < 0.5 && (b.h - o.rect.h).abs() < 0.5;
+        let level = self.sizes() && self.session.also_selected.is_empty() && (b.w - o.rect.w).abs() < 0.5 && (b.h - o.rect.h).abs() < 0.5;
         Some((o.page, b, level))
     }
 
@@ -615,12 +663,19 @@ impl WordPane {
         match self.grab.as_ref().map(|g| g.how) {
             Some(Hold::Corner(right, foot, _)) => return corner(right, foot),
             Some(Hold::Middle(..)) => return Cursor::Move,
+            Some(Hold::Dot(_) | Hold::Turn(..)) => return Cursor::Press,
             None if self.dragging => return self.cursor,
             None => {}
         }
         let Some((page, x, y)) = self.page_at(at) else { return Cursor::Arrow };
+        if let Some(cursor) = self.pen_cursor() {
+            return cursor;
+        }
         let layout = self.session.layout();
         let zoom = self.zoom_on(&layout, page);
+        if self.dot_at(&layout, page, x, y).is_some() {
+            return Cursor::Press;
+        }
         if let Some((_, r, true)) = self.chosen_thing(&layout).filter(|c| c.0 == page) {
             let near = CORNER / zoom;
             if let Some((_, _, right, foot)) = corners(&r).into_iter().find(|(cx, cy, ..)| (x - cx).abs() <= near && (y - cy).abs() <= near) {
@@ -658,17 +713,43 @@ impl WordPane {
         if turned.is_some_and(|t| t != wordcraft_doc::props::TextDirection::Horizontal) { Cursor::TextDown } else { Cursor::Text }
     }
 
+    /// A point of a page in a box whose words are turned with it, where it would be with the box upright.
+    pub(super) fn straight(&mut self, page: usize, x: f32, y: f32) -> (f32, f32) {
+        let layout = self.session.layout();
+        let Some(p) = layout.pages.get(page) else { return (x, y) };
+        let here = match self.session.sel.focus.story { StoryRef::Part(id) => Some(id), _ => None };
+        let turned = p.items.iter().chain(&p.header).chain(&p.footer).rev().filter_map(|i| match i {
+            wordcraft_layout::Placed::Object { rect, spin, text_box: Some(id), .. } if !spin.is_identity() && Some(*id) != here => Some((*rect, *spin)),
+            _ => None,
+        });
+        for (r, spin) in turned {
+            let (sin, cos) = (-spin.deg.to_radians()).sin_cos();
+            let (mx, my) = (r.x + r.w / 2., r.y + r.h / 2.);
+            let (ux, uy) = (mx + (x - mx) * cos - (y - my) * sin, my + (x - mx) * sin + (y - my) * cos);
+            // Its edge is what it is taken by.
+            if ux > r.x + 5. && ux < r.x + r.w - 5. && uy > r.y + 5. && uy < r.y + r.h - 5. {
+                return (ux, uy);
+            }
+        }
+        (x, y)
+    }
+
     /// Whether a point is on a corner of the chosen thing, or on the thing where it stands free of the words.
     pub(super) fn on_corner(&mut self, page: usize, x: f32, y: f32) -> bool {
         let layout = self.session.layout();
         let near = CORNER / self.zoom_on(&layout, page);
-        self.chosen_thing(&layout).is_some_and(|(on, r, _)| on == page && x >= r.x - near && x <= r.x + r.w + near && y >= r.y - near && y <= r.y + r.h + near)
+        self.dot_at(&layout, page, x, y).is_some() || self.chosen_thing(&layout).is_some_and(|(on, r, _)| on == page && x >= r.x - near && x <= r.x + r.w + near && y >= r.y - near && y <= r.y + r.h + near)
     }
 
     /// Takes the chosen thing where the press is on one of its corners, or
     /// by its middle where it stands free of the words.
     pub(super) fn take(&mut self, page: usize, x: f32, y: f32) -> bool {
         let layout = self.session.layout();
+        if let Some((how, r)) = self.dot_at(&layout, page, x, y) {
+            self.grab = Some(Grab { page, first: page, was: r, now: r, how });
+            self.turned = false;
+            return true;
+        }
         let Some((on, r, true)) = self.chosen_thing(&layout) else { return false };
         if on != page {
             return false;
@@ -676,12 +757,12 @@ impl WordPane {
         let near = CORNER / self.zoom_on(&layout, page);
         let keeps = !matches!(self.drawing(), Some(InlineObject::Shape { .. }));
         if let Some((_, _, right, foot)) = corners(&r).into_iter().find(|(cx, cy, ..)| (x - cx).abs() <= near && (y - cy).abs() <= near) {
-            self.grab = Some(Grab { page, was: r, now: r, how: Hold::Corner(right, foot, keeps) });
+            self.grab = Some(Grab { page, first: page, was: r, now: r, how: Hold::Corner(right, foot, keeps) });
             return true;
         }
         let inside = x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
         if inside && self.wrap_here().is_some_and(|w| w != "inline") {
-            self.grab = Some(Grab { page, was: r, now: r, how: Hold::Middle(x - r.x, y - r.y) });
+            self.grab = Some(Grab { page, first: page, was: r, now: r, how: Hold::Middle(x - r.x, y - r.y) });
         }
         false
     }
@@ -692,6 +773,22 @@ impl WordPane {
         match grab.how {
             Hold::Corner(right, foot, keeps) if page == grab.page => grab.now = drawn_to(grab.was, right, foot, keeps, x, y),
             Hold::Corner(..) => {}
+            Hold::Dot(_) | Hold::Turn(..) if page != grab.page => {}
+            // Made so as the hand goes, all of it one step of undo.
+            Hold::Dot(i) => {
+                let r = grab.was;
+                let v = self.dots().get(i).map(|d| d.value_at(wordcraft_layout::kurbo::Point::new(f64::from(x - r.x), f64::from(y - r.y))));
+                if let (Some(v), true) = (v, r.w > 0.) {
+                    self.goes_on("shape.adjust", json!({"index": i, "value": v}), cx);
+                }
+            }
+            Hold::Turn(cx0, cy0) => {
+                let by = (x - cx0).atan2(cy0 - y).to_degrees();
+                // Straight up and across are met as the hand nears them.
+                let level = (by / 90.).round() * 90.;
+                let by = if (by - level).abs() < 3. { level } else { by.round() };
+                self.goes_on("arrange.rotation", json!({"degrees": by}), cx);
+            }
             Hold::Middle(dx, dy) => {
                 // A hand that shakes at a press moves nothing.
                 let (nx, ny) = (x - dx, y - dy);
@@ -702,6 +799,40 @@ impl WordPane {
             }
         }
         cx.notify();
+    }
+
+    /// A step of a change that goes on under the hand.
+    fn goes_on(&mut self, id: &'static str, with: Value, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.turned, true) {
+            self.session.join_next_undo();
+        }
+        self.run_to(id, with, Some(View::Stays), cx);
+    }
+
+    /// The dots of what is chosen, on its page: the yellow ones of a shape that lies level, and the one that turns it.
+    fn dots_on(&self, layout: &DocLayout) -> Option<(usize, Rect, Vec<(f32, f32)>, Option<(f32, f32)>)> {
+        let (at, o) = objects::object_selection(&self.session)?;
+        if !self.sizes() || !self.session.also_selected.is_empty() {
+            return None;
+        }
+        let place = layout.object(&at, self.session.page_hint)?;
+        let (r, spin) = (place.rect, o.frame()?.2.spin());
+        let dots = if spin.is_identity() { self.dots().iter().map(|d| (r.x + d.pos.x as f32, r.y + d.pos.y as f32)).collect() } else { Vec::new() };
+        let turns = matches!(o, InlineObject::Image { .. } | InlineObject::Shape { .. } | InlineObject::Group { .. });
+        let over = r.h / 2. + OVER / self.zoom_on(layout, place.page);
+        let (sin, cos) = spin.deg.to_radians().sin_cos();
+        let (mx, my) = (r.x + r.w / 2., r.y + r.h / 2.);
+        Some((place.page, r, dots, turns.then_some((mx + over * sin, my - over * cos))))
+    }
+
+    fn dot_at(&self, layout: &DocLayout, page: usize, x: f32, y: f32) -> Option<(Hold, Rect)> {
+        let (_, r, dots, turn) = self.dots_on(layout).filter(|d| d.0 == page)?;
+        let near = CORNER / self.zoom_on(layout, page);
+        let on = |(dx, dy): (f32, f32)| (x - dx).abs() <= near && (y - dy).abs() <= near;
+        if turn.is_some_and(on) {
+            return Some((Hold::Turn(r.x + r.w / 2., r.y + r.h / 2.), r));
+        }
+        dots.into_iter().position(on).map(|i| (Hold::Dot(i), r))
     }
 
     /// Let go of: it is made so.
@@ -720,6 +851,13 @@ impl WordPane {
                 self.run("picture.size", json!({"width": now.w, "height": now.h}), cx);
                 return;
             }
+            Hold::Middle(..) if self.picks().len() > 1 => {
+                if grab.page == grab.first {
+                    self.run_to("arrange.moveAll", json!({"dx": now.x - was.x, "dy": now.y - was.y}), Some(View::Stays), cx);
+                }
+                return cx.notify();
+            }
+            Hold::Dot(_) | Hold::Turn(..) => return,
             Hold::Middle(..) => json!({"x": now.x, "y": now.y, "page": grab.page}),
         };
         self.run("arrange.bounds", with, cx);
@@ -729,9 +867,21 @@ impl WordPane {
     /// is to be seen.
     pub(super) fn over_pages(&self, layout: &DocLayout) -> (Over, Option<(usize, f32, f32, f32)>) {
         let hint = self.session.page_hint;
-        let mut over = Over { frame: self.chosen_thing(layout), ..Default::default() };
+        let mut over = Over { frame: self.chosen_thing(layout), drawn: self.pen_shows(layout), others: self.others_chosen(layout), ..Default::default() };
         if let (Some(grab), Some(frame)) = (&self.grab, over.frame.as_mut()) {
             (frame.0, frame.1) = (grab.page, grab.now);
+            // Carried, the rest go with it.
+            if let (Hold::Middle(..), true) = (grab.how, grab.page == grab.first) {
+                for (_, r) in &mut over.others {
+                    (r.x, r.y) = (r.x + grab.now.x - grab.was.x, r.y + grab.now.y - grab.was.y);
+                }
+            }
+        }
+        if let (Some(frame), Some((page, _, dots, turn))) = (over.frame, self.dots_on(layout)) {
+            // Not while it is carried off or drawn larger.
+            if frame.0 == page && !self.grab.as_ref().is_some_and(|g| matches!(g.how, Hold::Corner(..) | Hold::Middle(..)) && g.now != g.was) {
+                (over.dots, over.turn) = (dots, turn);
+            }
         }
         let mut caret = layout.caret_on(&self.session.sel.focus, hint).map(|c| (c.page, c.x, c.top, c.height));
         if let Some(m) = &self.session.math {
@@ -768,14 +918,28 @@ pub(super) fn paint_over(over: &Over, ix: usize, zoom: f32, page: Bounds<Pixels>
     for (_, r) in over.composing.iter().filter(|c| c.0 == ix) {
         window.paint_quad(fill(Bounds::new(page.origin + point(px(r.x * zoom), px((r.y + r.h) * zoom - 1.)), size(px(r.w * zoom), px(1.))), gpui::black()));
     }
+    if let Some((_, r)) = over.drawn.as_ref().filter(|d| d.0 == ix) {
+        let b = at(r);
+        window.paint_quad(quad(Bounds::new(b.origin, size(b.size.width.max(px(1.5)), b.size.height.max(px(1.5)))), px(0.), gpui::transparent_black(), px(1.5), accent, BorderStyle::Dashed));
+    }
     if let Some((_, r)) = over.math.as_ref().filter(|m| m.0 == ix) {
         window.paint_quad(fill(at(r), accent.opacity(0.09)).corner_radii(px(4.)));
+    }
+    for (_, r) in over.others.iter().filter(|o| o.0 == ix) {
+        window.paint_quad(quad(at(r), px(2.), gpui::transparent_black(), px(1.5), accent, BorderStyle::Solid));
     }
     if let Some((_, r, holds)) = over.frame.as_ref().filter(|f| f.0 == ix) {
         window.paint_quad(quad(at(r), px(2.), gpui::transparent_black(), px(1.5), accent, BorderStyle::Solid));
         for (x, y, ..) in corners(r).into_iter().filter(|_| *holds) {
             let dot = Bounds::centered_at(page.origin + point(px(x * zoom), px(y * zoom)), size(px(9.), px(9.)));
             window.paint_quad(quad(dot, px(4.5), gpui::white(), px(1.5), accent, BorderStyle::Solid));
+        }
+        let dot = |(x, y): (f32, f32), side: f32, ground: Hsla, edge: Hsla, window: &mut Window| window.paint_quad(quad(Bounds::centered_at(page.origin + point(px(x * zoom), px(y * zoom)), size(px(side), px(side))), px(side / 2.), ground, px(1.5), edge, BorderStyle::Solid));
+        if let Some(at) = over.turn {
+            dot(at, 9., accent, gpui::white(), window);
+        }
+        for at in &over.dots {
+            dot(*at, 9., gpui::rgb(0xffc928).into(), gpui::rgb(0x9a7200).into(), window);
         }
     }
 }

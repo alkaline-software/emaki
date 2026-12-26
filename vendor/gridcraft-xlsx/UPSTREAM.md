@@ -15,7 +15,19 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 7. **What the model does not say is written back** (`kept.rs`, called from `drawing.rs`, `chart.rs`, `read.rs`, `sheet_read.rs`, `sheet_write.rs` and `write.rs`): an object nobody changed as its file has it, objects with no place in the model (groups, diagrams, linked pictures), a chart's own files, a sheet that is a chart (read as one with the chart on it and no cells), the 2010 looks of rules and sparklines, shared strings of several looks. An object with no place in the model is a `ShapeKind::Icon` with no words, so the engine moves it with the others. For the engine's caller: `restyle` gives the runs of such strings the font their cell was given, and `copy_to` gives a copied sheet what the first keeps. `passthrough.rs` lets a drawing bring its charts (`KeptReader::within`).
 8. **A warning of something a save would leave out begins with `LOST`** (`ReadReport::lost`), for the reader's caller to tell it from the others.
 9. **The columns of an `.ods` have the widths and the hiding its file gives them** (`ods.rs`), and its formulas, which are read as what they came to, are told of by a warning of their own (`FIXED_FORMULAS`).
-10. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
+10. **What nobody changed in a package is written back** (`whole.rs`): the theme to the byte while it says what the model holds, and with what was changed put into it otherwise; the runs of comments; what the workbook, a sheet, a table and the properties say beside what is modeled.
+11. **A changed object keeps what was not changed** (`patch.rs`, `groups.rs`): a crop, a turn, a color or a name goes into the object's own XML, a group is made and taken apart there, and a chart's title, legend, labels, lines and colors are put into its file (`patched` in `chart.rs`). A chart whose kind or figures change is written anew.
+12. **Slicers and timelines** (`slicers.rs`), and reports that share a cache (`pivot.rs`).
+13. **Asides** (`asides.rs`): the picture behind a sheet, the views a person named, the file a text was read from, Always Open Read-Only. Excel mends a connection that does not say its columns (`textFields`).
+14. **A combined chart has a group for each kind on each axis**, a stock chart has its up and down bars, and Pareto is written as Excel's own (`chartex.rs`).
+15. **A window split in panes that are not frozen stays split.**
+16. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
+17. **Form controls** (`controls.rs`) are read from the list a sheet keeps of them, their parts and the old drawing's words, and what changed of one (its value, its cell, its place) is written into all three; how each is drawn (an `mc:AlternateContent` with an empty fallback) is kept under `control:<number>`, where it was lost.
+18. **A window parted in panes** is in the model (`Sheet::split`) and written from it, in place of the file's own words (15), and so is whether Page Layout has its rulers.
+19. **A diagram may name no layout, style or colors** (`defined` in `kept.rs`): those ids are written `rIdOwn-lo` and the like, of nothing, and Excel draws it by its own.
+20. **Charts**: which axes a series is on goes by the first axis there is; points with colors of their own, parts of a pie drawn out and what labels say are read and written (`ChartMore`, `SeriesMore`); three dimensions, a pie with a second beside it and surfaces are read as such and made.
+21. **The runs of a cell's words** are given out for the drawing (`runs`), and a kept group can be made one the model knows (`groups::adopt`).
+22. **What a formula spills is written as its own words** (`t="str"`): as a shared string Excel showed it as `#VALUE!` in a sheet that opens in Page Layout.
 
 ## Taking a newer one
 

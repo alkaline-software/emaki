@@ -11,6 +11,7 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made, all 
 3. **`PdfOptions::revisions`** says how changes are marked, the same options the window's drawing has.
 4. **A face's file is shared**, where upstream copied it for each face: a Chinese one is tens of megabytes.
 5. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
+6. **Words turned with their shape** are drawn so (`Page::turns`).
 
 ## Taking a newer one
 

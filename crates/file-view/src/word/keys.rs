@@ -89,6 +89,9 @@ impl WordPane {
         let x = self.session.goal_x.unwrap_or(caret.x);
         let to = tops[caret.page] + (caret.top + caret.height / 2.) * scale.of(&layout.pages[caret.page]) + step;
         let page = tops.iter().rposition(|top| *top <= to).unwrap_or(0);
+        // Side by side, in the caret's own column of pages.
+        let row = scale.row(page, tops.len());
+        let page = (row.start + (caret.page - scale.row(caret.page, tops.len()).start)).min(row.end - 1);
         let story = self.session.sel.focus.story;
         let Some(pos) = layout.hit(page, x, ((to - tops[page]) / scale.of(&layout.pages[page])).clamp(0., layout.pages[page].h), story) else { return false };
         // The caret goes on, or to the end there is no more past. Where a page is blank down to its foot there is no line a screen on, and it goes to the next there is: the document's end was gone to from its first page.

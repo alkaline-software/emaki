@@ -52,7 +52,7 @@ pub fn patched(own: &str, was: &Chart, now: &Chart) -> Option<String> {
     looks(&mut doc.root, was, now, &made)?;
     let text = doc.text();
     let back = deckcraft_pptx::read_chart(text.as_bytes())?;
-    let same = back.kind == now.kind && back.title == now.title && back.legend == now.legend && (back.gridlines == now.gridlines || !plot(&doc.root)?.els().any(|e| e.is("valAx"))) && back.data_labels == now.data_labels && (back.categories == now.categories || pointed(now.kind)) && same_numbers(&back, now);
+    let same = back.kind == now.kind && back.title == now.title && back.legend == now.legend && (back.gridlines == now.gridlines || !plot(&doc.root)?.els().any(|e| e.is("valAx"))) && back.data_labels == now.data_labels && (back.axis_titles == now.axis_titles || !plot(&doc.root)?.els().any(|e| e.is("valAx"))) && (back.categories == now.categories || pointed(now.kind)) && same_numbers(&back, now);
     same.then_some(text)
 }
 
@@ -334,6 +334,38 @@ fn looks(root: &mut El, was: &Chart, now: &Chart, made: &El) -> Option<()> {
             (None, _) => chart.children.retain(|c| !matches!(c, Node::El(e) if e.is("legend"))),
         }
     }
+    for (n, (a, b)) in [(&was.axis_titles.0, &now.axis_titles.0), (&was.axis_titles.1, &now.axis_titles.1)].into_iter().enumerate() {
+        if a == b {
+            continue;
+        }
+        let new = axis_at(plot(made)?, n == 1).and_then(|i| plot(made)?.els().nth(i)?.child("title").cloned());
+        let Some(at) = axis_at(plot(root)?, n == 1) else { continue };
+        let axis = plot_mut(root)?.els_mut().nth(at)?;
+        match (b, axis.child_mut("title")) {
+            (Some(words), Some(own)) if own.find("r").is_some() => retitle(own, words)?,
+            (Some(_), Some(own)) => *own = new?,
+            (Some(_), None) => {
+                let at = axis.children.iter().rposition(|c| matches!(c, Node::El(e) if ["axId", "scaling", "delete", "axPos", "majorGridlines", "minorGridlines"].iter().any(|t| e.is(t)))).map_or(0, |i| i + 1);
+                axis.children.insert(at, Node::El(new?));
+            }
+            (None, _) => axis.children.retain(|c| !matches!(c, Node::El(e) if e.is("title"))),
+        }
+    }
+    let fresh: Vec<El> = all_series(made).into_iter().cloned().collect();
+    each_series(root, &mut |n, s| {
+        let (Some(from), Some(to), Some(new)) = (was.series.get(n), now.series.get(n), fresh.get(n)) else { return };
+        colored(s, new, from.fill != to.fill, from.line != to.line);
+        if from.point_fills != to.point_fills {
+            for dot in new.els().filter(|e| e.is("dPt")) {
+                let idx = dot.child("idx").and_then(|i| i.attr("val")).map(String::from);
+                let has = s.els().position(|e| e.is("dPt") && e.child("idx").and_then(|i| i.attr("val")).map(String::from) == idx);
+                match has.and_then(|i| s.els_mut().nth(i)) {
+                    Some(own) => colored(own, dot, true, false),
+                    None => stand_after(s, &["idx", "order", "tx", "spPr", "invertIfNegative", "pictureOptions", "marker", "explosion", "dPt"], dot.clone()),
+                }
+            }
+        }
+    });
     let own = plot_mut(root)?;
     if own.els().any(|e| e.is("valAx")) && own.els().filter(|e| e.is("valAx")).any(|a| a.child("majorGridlines").is_some()) != now.gridlines {
         let upright = |a: &El| matches!(a.child("axPos").and_then(|p| p.attr("val")), Some("l" | "r"));
@@ -366,6 +398,60 @@ fn looks(root: &mut El, was: &Chart, now: &Chart, made: &El) -> Option<()> {
         }
     });
     Some(())
+}
+
+/// Which of a plot's parts is the axis its numbers are along, or the other, as the engine tells them.
+fn axis_at(plot: &El, numbers: bool) -> Option<usize> {
+    let upright = |a: &El| matches!(a.child("axPos").and_then(|p| p.attr("val")), Some("l" | "r"));
+    let all = || plot.els().enumerate();
+    if numbers {
+        all().find(|(_, e)| e.is("valAx") && upright(e)).or(all().filter(|(_, e)| e.is("valAx")).last())
+    } else {
+        all().find(|(_, e)| e.is("catAx") || e.is("dateAx")).or(all().find(|(_, e)| e.is("valAx") && !upright(e)))
+    }
+    .map(|a| a.0)
+}
+
+/// A part put in after the last of those that go before it.
+fn stand_after(e: &mut El, before: &[&str], part: El) {
+    let at = e.children.iter().rposition(|c| matches!(c, Node::El(e) if before.contains(&local(&e.name)))).map_or(0, |i| i + 1);
+    e.children.insert(at, Node::El(part));
+}
+
+/// A series' or a part's color as the engine's has it: its fill, its line, and its dots with either. The rest of its look stays.
+fn colored(own: &mut El, new: &El, fill: bool, line: bool) {
+    const FILLS: [&str; 6] = ["noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"];
+    let ink = |e: &El| e.els().find(|c| FILLS.contains(&local(&c.name))).cloned();
+    fn put(e: &mut El, ink: El) {
+        let has = e.els().position(|c| FILLS.contains(&local(&c.name)));
+        match has.and_then(|i| e.els_mut().nth(i)) {
+            Some(was) => *was = ink,
+            None => stand_after(e, &["xfrm", "custGeom", "prstGeom"], ink),
+        }
+    }
+    let Some(look) = new.child("spPr") else { return };
+    if own.child("spPr").is_none() {
+        stand_after(own, &["idx", "order", "tx", "invertIfNegative", "bubble3D", "explosion"], El::new("c:spPr"));
+    }
+    let Some(has) = own.child_mut("spPr") else { return };
+    let mut dots = None;
+    if let Some(ink) = ink(look).filter(|_| fill) {
+        dots = Some(ink.clone());
+        put(has, ink);
+    }
+    if let Some(edge) = look.child("ln").filter(|_| line) {
+        dots = dots.or(ink(edge));
+        match (has.child_mut("ln"), ink(edge)) {
+            (Some(ln), Some(ink)) => put(ln, ink),
+            _ => stand_after(has, &["xfrm", "custGeom", "prstGeom", "noFill", "solidFill", "gradFill", "blipFill", "pattFill", "grpFill"], edge.clone()),
+        }
+    }
+    if let (Some(ink), Some(dot)) = (dots, own.child_mut("marker").and_then(|m| m.child_mut("spPr"))) {
+        put(dot, ink.clone());
+        if let Some(ln) = dot.child_mut("ln") {
+            put(ln, ink);
+        }
+    }
 }
 
 /// The words of a title changed, a line a paragraph, in the look its first

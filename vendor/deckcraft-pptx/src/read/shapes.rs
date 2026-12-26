@@ -331,6 +331,8 @@ fn frame(imp: &mut Imp, part: &Part, ctx: &mut IdCtx, e: &El, depth: usize) -> S
     let uri = gd.and_then(|g| g.attr("uri")).unwrap_or("");
     if let Some(gd) = gd {
         if let Some(tbl) = gd.child("tbl") {
+            // (Studio addition.)
+            s.effects = tbl.path(&["tblPr", "effectLst"]).map(dml::effects).filter(|fx| *fx != Default::default());
             s.kind = ShapeKind::Table(table(imp, part, tbl));
             return s;
         }
@@ -378,7 +380,7 @@ fn smartart(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) ->
     let dpart = Part::new(imp.pkg, &drawing_rel, &d);
     let tree = d.root.child("spTree")?;
     let mut sub = IdCtx { fresh: true, ..Default::default() };
-    let children = sp_tree(imp, &dpart, &mut sub, tree, depth + 1);
+    let children = words_apart(sp_tree(imp, &dpart, &mut sub, tree, depth + 1), tree);
     if children.is_empty() {
         return None;
     }
@@ -386,6 +388,39 @@ fn smartart(imp: &mut Imp, part: &Part, gd: &El, frame: &Shape, depth: usize) ->
     let x = frame.xfrm.unwrap_or_default();
     g.kind = ShapeKind::Group { children, child: Xfrm::new(0.0, 0.0, x.w, x.h) };
     Some(g)
+}
+
+/// A diagram's shape says where its words stand (`dsp:txXfrm`), upright in a box that is turned and
+/// clear of a point or an arrow's head: where that is not the shape's own box they are a box of
+/// words over it. (Studio addition.)
+fn words_apart(shapes: Vec<Shape>, tree: &El) -> Vec<Shape> {
+    let told: Vec<&El> = tree.elements().filter(|e| ["sp", "pic", "grpSp", "cxnSp", "graphicFrame"].iter().any(|n| e.is(n))).collect();
+    if told.len() != shapes.len() {
+        return shapes;
+    }
+    let mut next = shapes.iter().map(|s| s.id.0).max().unwrap_or(0);
+    let mut out = Vec::with_capacity(shapes.len());
+    for (mut s, e) in shapes.into_iter().zip(told) {
+        let (Some(own), Some(to)) = (s.xfrm, e.child("txXfrm").map(|x| dml::xfrm(x).0)) else {
+            out.push(s);
+            continue;
+        };
+        let near = |a: f64, b: f64| (a - b).abs() < 0.5;
+        if own.rot == 0.0 && near(own.x, to.x) && near(own.y, to.y) && near(own.w, to.w) && near(own.h, to.h) {
+            out.push(s);
+            continue;
+        }
+        let words = s.text.take().filter(|t| t.paragraphs.iter().any(|p| !p.runs.is_empty()));
+        let (style, name) = (s.style.clone(), s.name.clone());
+        out.push(s);
+        if let Some(text) = words {
+            next += 1;
+            // Its turn is told from the shape's.
+            let rot = (own.rot + to.rot).rem_euclid(360.0);
+            out.push(Shape { id: ShapeId(next), name, xfrm: Some(Xfrm { rot, ..to }), style, fill: Some(Fill::None), line: Some(deckcraft_model::Line { fill: Some(Fill::None), ..Default::default() }), effects: Some(Default::default()), text: Some(text), text_box: true, ..Default::default() });
+        }
+    }
+    out
 }
 
 fn table(imp: &mut Imp, part: &Part, tbl: &El) -> Table {

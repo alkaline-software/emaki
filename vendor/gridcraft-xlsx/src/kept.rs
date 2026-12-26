@@ -46,7 +46,7 @@ pub fn with(frag: &str, under: &Decls) -> String {
 }
 
 /// Where each child of the first element stands in `text`, with its name.
-fn spans(text: &str) -> Option<Vec<(String, usize, usize)>> {
+pub fn spans(text: &str) -> Option<Vec<(String, usize, usize)>> {
     let mut reader = Reader::from_str(text);
     let mut out = vec![];
     let mut inside = false;
@@ -101,6 +101,14 @@ pub fn slot(id: u32) -> String {
     format!("object:{id}")
 }
 
+/// The ids by which a diagram names the definitions of its layout, its style and its colors. They may be of nothing: Excel then draws it by its own definition, which it knows by the name in the diagram's data.
+fn defined(raw: &str) -> Vec<(&'static str, String)> {
+    if !raw.contains("drawingml/2006/diagram") {
+        return vec![];
+    }
+    ["lo", "qs", "cs"].into_iter().filter_map(|k| Some((k, raw.split(&format!(":{k}=\"")).nth(1)?.split('"').next()?.to_string()))).collect()
+}
+
 /// An object kept in `at`, with all it refers to but `main`, which is written anew: a picture's own file, a chart.
 pub fn object(cx: &mut Ctx<'_>, sheet: &mut Sheet, rels: &[PreservedRel], raw: &str, main: Option<&str>, at: String) -> Result<(), String> {
     let mut roots = vec![];
@@ -108,7 +116,11 @@ pub fn object(cx: &mut Ctx<'_>, sheet: &mut Sheet, rels: &[PreservedRel], raw: &
         if main == Some(id.as_str()) || roots.iter().any(|r: &PreservedRel| r.id == id) {
             continue;
         }
-        roots.push(rels.iter().find(|r| r.id == id).ok_or("it refers to nothing")?.clone());
+        match rels.iter().find(|r| r.id == id) {
+            Some(r) => roots.push(r.clone()),
+            None if defined(raw).iter().any(|d| d.1 == id) => {}
+            None => return Err("it refers to nothing".into()),
+        }
     }
     // A diagram's drawing is named inside its data.
     if raw.contains("drawingml/2006/diagram") {
@@ -170,9 +182,12 @@ pub fn raw(sheet: &Sheet, id: u32) -> Option<&str> {
 /// Its ids made those they are written with: `main` is the picture's or the chart's.
 pub fn again(sheet: &Sheet, raw: &str, main: Option<(&str, &str)>) -> Option<String> {
     let have = drawing_rels(sheet);
+    let defined = defined(raw);
     map_rel_ids(raw, &mut |id| match main {
         Some((was, now)) if was == id => Some(now.to_string()),
-        _ => have.iter().any(|r| r.id == id).then(|| id.to_string()),
+        _ if have.iter().any(|r| r.id == id) => Some(id.to_string()),
+        // Of nothing, and of no other part by chance.
+        _ => defined.iter().find(|d| d.1 == id).map(|d| format!("rIdOwn-{}", d.0)),
     })
 }
 
@@ -284,10 +299,9 @@ fn rule_slot(rule: &CfRule) -> String {
 }
 
 /// Keeps what a sheet's extensions say of its rules and its small charts. `rules` are the model's rules by the ids the file ties to the newer ones.
-pub fn extras(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet, rules: &HashMap<String, CfRule>) {
-    let Some(text) = cx.pkg.read(part).ok().flatten().and_then(|b| String::from_utf8(xml::to_utf8(&b).into_owned()).ok()) else { return };
+pub fn extras(cx: &mut Ctx<'_>, text: &str, sheet: &mut Sheet, rules: &HashMap<String, CfRule>) {
     let mut skipped = false;
-    for (name, raw) in extensions(&text).unwrap_or_default() {
+    for (name, raw) in extensions(text).unwrap_or_default() {
         for (_, one) in children(&raw).unwrap_or_default() {
             let one = nameless(one);
             match name.as_str() {
@@ -296,7 +310,19 @@ pub fn extras(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet, rules: &HashMap<S
                     let Ok(el) = xml::parse(one.as_bytes()) else { continue };
                     let known: Vec<&CfRule> = el.kids("cfRule").filter_map(|r| rules.get(r.attr("id")?)).collect();
                     match (known.as_slice(), el.kids("cfRule").count()) {
-                        ([rule], 1) => put(&mut sheet.preserved, rule_slot(rule), one),
+                        ([rule], 1) => {
+                            let mut rule = (*rule).clone();
+                            // Whether a bar fades is said here alone.
+                            let flat = el.child("cfRule").and_then(|r| r.child("dataBar")).is_some_and(|b| !b.flag("gradient", true));
+                            if flat && matches!(rule, CfRule::DataBar { .. }) {
+                                let was = rule.clone();
+                                if let CfRule::DataBar { gradient, .. } = &mut rule {
+                                    *gradient = false;
+                                }
+                                sheet.cond_formats.iter_mut().filter(|c| c.rule == was).for_each(|c| c.rule = rule.clone());
+                            }
+                            put(&mut sheet.preserved, rule_slot(&rule), one);
+                        }
                         ([], _) => {
                             put(&mut sheet.preserved, "rule14".into(), one);
                             skipped = true;
@@ -340,7 +366,33 @@ impl Rules {
     /// The newer looks of one rule at `cells`, and what is written in the rule to name them.
     pub fn of(&mut self, sheet: &Sheet, rule: &CfRule, cells: &str, ids: &mut Ids) -> Option<String> {
         let slot = rule_slot(rule);
-        let raw = sheet.preserved.as_ref()?.elements.iter().filter(|e| e.slot == slot).map(|e| &e.xml).find(|x| !self.used.contains(x))?;
+        let named = |id: &str| format!("<extLst><ext xmlns:x14=\"{NS_X14}\" uri=\"{{B025F937-C7B1-47D3-B67F-A62EFF666E3E}}\"><x14:id>{}</x14:id></ext></extLst>", esc(id));
+        let kept = sheet.preserved.as_ref().and_then(|p| p.elements.iter().filter(|e| e.slot == slot).map(|e| &e.xml).find(|x| !self.used.contains(x)));
+        let Some(raw) = kept else {
+            // A bar in one flat color, made here.
+            let CfRule::DataBar { min, max, color, gradient: false, show_value } = rule else { return None };
+            let id = own("{5EC1A100-0000-4000-8000-000000000000}", ids);
+            let end = |v: &gridcraft_model::CfValueKind, auto: &str| {
+                use gridcraft_model::CfValueKind as K;
+                let with = |kind: &str, v: String| format!("<x14:cfvo type=\"{kind}\"><xm:f>{}</xm:f></x14:cfvo>", esc(&v));
+                match v {
+                    K::Min | K::Max => format!("<x14:cfvo type=\"{auto}\"/>"),
+                    K::Number(n) => with("num", n.to_string()),
+                    K::Percent(n) => with("percent", n.to_string()),
+                    K::Percentile(n) => with("percentile", n.to_string()),
+                    K::Formula(f) => with("formula", f.clone()),
+                }
+            };
+            let _ = color;
+            self.xml.push_str(&format!(
+                "<x14:conditionalFormatting xmlns:xm=\"http://schemas.microsoft.com/office/excel/2006/main\"><x14:cfRule type=\"dataBar\" id=\"{id}\"><x14:dataBar minLength=\"0\" maxLength=\"100\"{} gradient=\"0\">{}{}<x14:negativeFillColor rgb=\"FFFF0000\"/><x14:axisColor rgb=\"FF000000\"/></x14:dataBar></x14:cfRule><xm:sqref>{}</xm:sqref></x14:conditionalFormatting>",
+                if *show_value { "" } else { " showValue=\"0\"" },
+                end(min, "autoMin"),
+                end(max, "autoMax"),
+                esc(cells)
+            ));
+            return Some(named(&id));
+        };
         let was = xml::parse(raw.as_bytes()).ok()?.child("cfRule")?.attr("id")?.to_string();
         let id = own(&was, ids);
         let (a, z) = spans(raw)?.into_iter().find(|(n, ..)| n == "sqref").map(|(_, a, z)| (a, z))?;
@@ -348,7 +400,7 @@ impl Rules {
         let shut = a + raw[a..z].rfind("</")?;
         self.xml.push_str(&format!("{}{}{}", raw[..open].replace(&was, &id), esc(cells), &raw[shut..]));
         self.used.push(raw.clone());
-        Some(format!("<extLst><ext xmlns:x14=\"{NS_X14}\" uri=\"{{B025F937-C7B1-47D3-B67F-A62EFF666E3E}}\"><x14:id>{}</x14:id></ext></extLst>", esc(&id)))
+        Some(named(&id))
     }
 
     /// The extension they stand in, with the rules nothing else says.
@@ -425,7 +477,26 @@ fn place(words: &str) -> usize {
 
 /// The strings with looks of their own by where their words are.
 pub fn rich(wb: &Workbook) -> HashMap<usize, &str> {
-    wb.preserved.iter().flat_map(|p| &p.parts).filter(|p| p.content_type.is_empty()).map(|p| (p.data.as_ptr() as usize, p.name.as_str())).collect()
+    wb.preserved.iter().flat_map(|p| &p.parts).filter(|p| p.content_type.is_empty() && p.name.starts_with("<si")).map(|p| (p.data.as_ptr() as usize, p.name.as_str())).collect()
+}
+
+/// The runs of each string of several looks, by where its words are: how long each is, and its font where it has one of its own.
+pub fn runs(wb: &Workbook) -> HashMap<usize, Vec<(usize, Option<Font>)>> {
+    let of = |raw: &str| -> Option<Vec<(usize, Option<Font>)>> {
+        let si = crate::xml::parse(raw.as_bytes()).ok()?;
+        let all: Vec<_> = si
+            .children
+            .iter()
+            .filter(|c| c.name == "r" || c.name == "t")
+            .map(|r| {
+                let words = if r.name == "t" { Some(r) } else { r.child("t") };
+                (words.map_or(0, |t| crate::xml::decode_xstring(&t.text).len()), r.child("rPr").map(|p| crate::styles::read_font(p, &[])))
+            })
+            .filter(|r| r.0 > 0)
+            .collect();
+        all.iter().any(|r| r.1.is_some()).then_some(all)
+    };
+    rich(wb).into_iter().filter_map(|(at, raw)| Some((at, of(raw)?))).collect()
 }
 
 /// The looks of one cell's words, where they have their own.
@@ -609,12 +680,15 @@ pub fn copy_tables(from: &Sheet, wb: &mut Workbook, to: usize) {
 /// What a sheet keeps goes with a copy of it: its drawing's objects and what they refer to, the newer looks of its rules and small charts, its background, its printer's settings, and that it is a chart. Controls and embedded objects are drawn by a part that numbers them for one sheet, and a query's table is one sheet's: the copy has none, and is marked so (`left_behind`).
 pub fn copy_to(from: &Sheet, to: &mut Sheet) {
     let Some(p) = from.preserved.as_deref() else { return };
-    let goes = |slot: &str| ["object:", "chart:", "file:", "rule14"].iter().any(|s| slot.starts_with(s)) || ["sparks", "chartsheet", "chartsheet-drawing", "picture", "pageSetup", "uncopied"].contains(&slot);
+    let goes = |slot: &str| ["object:", "chart:", "file:", "rule14", "filter:", "rule-of-entry:", "link:", "note:", "note-box:"].iter().any(|s| slot.starts_with(s)) || ["sparks", "chartsheet", "chartsheet-drawing", "picture", "pageSetup", "uncopied", "legacyDrawingHF", crate::whole::FRAME].contains(&slot);
     let mut out = Preserved { package_rels: p.package_rels.clone(), elements: p.elements.iter().filter(|e| goes(&e.slot)).cloned().collect(), ..Default::default() };
+    for e in out.elements.iter_mut().filter(|e| e.slot == crate::whole::FRAME) {
+        e.xml = crate::whole::copied(&e.xml);
+    }
     for e in &out.elements {
         let named = match e.slot.as_str() {
             "pageSetup" => vec![e.xml.clone()],
-            "chartsheet" | "picture" => ids(&e.xml).unwrap_or_default(),
+            "chartsheet" | "picture" | "legacyDrawingHF" => ids(&e.xml).unwrap_or_default(),
             _ => continue,
         };
         out.rels.extend(p.rels.iter().filter(|r| named.contains(&r.id)).cloned());

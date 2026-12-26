@@ -4,7 +4,7 @@
 use std::fmt::Write as _;
 
 use gridcraft_core::{CellRef, MAX_COLS, MAX_ROWS};
-use gridcraft_model::{Anchor, AnchorMode, Color, Image, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme};
+use gridcraft_model::{Anchor, AnchorMode, Color, Grouped, Image, Member, Shape, ShapeFormat, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Sheet, Theme};
 
 use crate::IoError;
 use crate::read::Ctx;
@@ -127,7 +127,22 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
     let raws = text.and_then(|t| crate::kept::children(&t)).filter(|r| r.len() == x.children.len());
     let whole = crate::passthrough::raw_rels(cx, part).unwrap_or_default();
     for (at, a) in x.children.iter().enumerate() {
+        // How a form control is drawn. The control is read elsewhere, and this is kept beside it. (Studio addition.)
+        if a.name == "AlternateContent"
+            && let Some((_, raw)) = raws.as_ref().and_then(|r| r.get(at))
+            && let Some(id) = crate::controls::drawn_id(raw)
+        {
+            if let Err(why) = crate::kept::object(cx, sheet, &whole, raw, None, crate::controls::slot(id)) {
+                cx.lost(format!("how a control on \"{}\" is drawn: {why}", sheet.name));
+            }
+            continue;
+        }
         let Some(anchor) = read_anchor(a, sheet) else { continue };
+        // A slicer is read from its own part, and only stands here. (Studio addition.)
+        if let Some(name) = raws.as_ref().and_then(|r| r.get(at)).and_then(|r| crate::slicers::named_in(&r.1)) {
+            cx.slicers.push((name, anchor));
+            continue;
+        }
         let before = cx.next_id;
         let mut main: Option<String> = None;
         let objs = objects(a);
@@ -148,7 +163,9 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                     main = Some(rid.to_string());
                     let alt = obj.path(&["nvPicPr", "cNvPr"]).and_then(|c| c.attr("descr")).unwrap_or("").to_string();
                     let id = cx.next_object_id();
-                    sheet.images.push(Image { id, anchor, data, mime: mime_for(&target).to_string(), alt });
+                    let look = crate::patch::read_look(obj);
+                    let anchor = crate::patch::on_side(sheet, &anchor, look.place);
+                    sheet.images.push(Image { id, anchor, data, mime: mime_for(&target).to_string(), alt, look });
                 }
                 "graphicFrame" => {
                     let Some(gd) = obj.path(&["graphic", "graphicData"]) else { continue };
@@ -179,17 +196,32 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                 "sp" | "cxnSp" => {
                     if let Some(s) = read_shape(obj, anchor) {
                         let id = cx.next_object_id();
-                        sheet.shapes.push(Shape { id, ..s });
+                        let anchor = crate::patch::on_side(sheet, &anchor, s.format.place);
+                        sheet.shapes.push(Shape { id, anchor, ..s });
                     }
                 }
-                "grpSp" => cx.warn("grouped shapes are not shown"),
+                // (Studio change: upstream showed none.)
+                "grpSp" => {
+                    let mut group = vec![];
+                    let mut file = |id: &str| {
+                        let Some(rel) = rels.iter().find(|r| r.id == id && !r.external) else { return Ok(None) };
+                        Ok(cx.pkg.read(&rel.target)?.map(|data| (rel.target.clone(), data)))
+                    };
+                    read_group(&mut file, obj, [0., 0., 1., 1.], &mut group)?;
+                    if !group.is_empty() {
+                        let id = cx.next_object_id();
+                        let place = crate::patch::read_place(obj.path(&["grpSpPr", "xfrm"]));
+                        let anchor = crate::patch::on_side(sheet, &anchor, place);
+                        sheet.shapes.push(Shape { id, kind: ShapeKind::Rectangle, anchor, fill: Color::Auto, line: Color::Auto, text: String::new(), format: ShapeFormat { no_line: true, group, place, ..Default::default() } });
+                    }
+                }
                 _ => {}
             }
         }
         // (Studio addition.)
         let raw = raws.as_ref().and_then(|r| r.get(at)).map(|r| r.1.as_str());
         let kept = |slot: String, main: Option<&str>, cx: &mut Ctx<'_>, sheet: &mut Sheet| match raw {
-            Some(raw) if raw.contains("/slicer") || raw.contains("/timeslicer") => Err("a slicer's cells".to_string()),
+
             Some(raw) => crate::kept::object(cx, sheet, &whole, raw, main, slot),
             None => Err("its XML is damaged".into()),
         };
@@ -197,12 +229,19 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
             0 if any => match kept(crate::kept::slot(before), None, cx, sheet) {
                 Ok(()) => {
                     let id = cx.next_object_id();
+                    sheet.order.push(id);
                     sheet.shapes.push(crate::kept::stranger(id, anchor));
                 }
                 Err(why) => cx.lost(format!("an object on \"{}\": {why}", sheet.name)),
             },
             // Written from the model where it cannot be kept.
             1 => {
+                sheet.order.push(before);
+                let words = |k: &str| objects(a).first().and_then(|o| o.children.iter().find(|c| c.name.starts_with("nv")).and_then(|n| n.child("cNvPr"))).and_then(|c| c.attr(k)).map(str::to_string);
+                let (name, hidden) = (words("name").unwrap_or_default(), matches!(words("hidden").as_deref(), Some("1" | "true")));
+                if !name.is_empty() || hidden {
+                    sheet.tags.insert(before, gridcraft_model::ObjectTag { name, hidden });
+                }
                 if kept(crate::kept::slot(before), main.as_deref(), cx, sheet).is_ok() {
                     crate::kept::mark_file(sheet, before);
                 }
@@ -227,7 +266,43 @@ fn objects(a: &El) -> Vec<&El> {
         .collect()
 }
 
-fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
+/// A file an object names, by its relationship: what it is called, and its bytes.
+pub(crate) type Files<'a> = dyn FnMut(&str) -> Result<Option<(String, Vec<u8>)>, IoError> + 'a;
+
+/// What a group holds, each at its part of the outermost frame. (Studio addition.)
+pub(crate) fn read_group(file: &mut Files<'_>, g: &El, frame: [f32; 4], out: &mut Vec<Grouped>) -> Result<(), IoError> {
+    let own = g.path(&["grpSpPr", "xfrm"]);
+    let pair = |e: Option<&El>, a: &str, b: &str| e.and_then(|e| Some((e.attr_f64(a)?, e.attr_f64(b)?)));
+    let within = |n: &str| own.and_then(|x| x.child(n));
+    let (off, ext) = (pair(within("chOff").or(within("off")), "x", "y").unwrap_or((0., 0.)), pair(within("chExt").or(within("ext")), "cx", "cy").unwrap_or((1., 1.)));
+    for c in &g.children {
+        let x = match c.name.as_str() {
+            "grpSp" => c.path(&["grpSpPr", "xfrm"]),
+            "sp" | "cxnSp" | "pic" => c.path(&["spPr", "xfrm"]),
+            _ => continue,
+        };
+        let (Some(o), Some(e)) = (pair(x.and_then(|x| x.child("off")), "x", "y"), pair(x.and_then(|x| x.child("ext")), "cx", "cy")) else { continue };
+        let part = |v: f64, of: f64| if of > 0. { (v / of) as f32 } else { 0. };
+        let at = [frame[0] + part(o.0 - off.0, ext.0) * frame[2], frame[1] + part(o.1 - off.1, ext.1) * frame[3], part(e.0, ext.0) * frame[2], part(e.1, ext.1) * frame[3]];
+        match c.name.as_str() {
+            "grpSp" => read_group(file, c, at, out)?,
+            "pic" => {
+                let Some(id) = c.path(&["blipFill", "blip"]).and_then(|b| b.attr("embed")) else { continue };
+                let Some((target, data)) = file(id)? else { continue };
+                let alt = c.path(&["nvPicPr", "cNvPr"]).and_then(|c| c.attr("descr")).unwrap_or("").to_string();
+                out.push(Grouped { at, what: Member::Picture(std::sync::Arc::new(Image { id: 0, anchor: Anchor::default(), data, mime: mime_for(&target).to_string(), alt, look: crate::patch::read_look(c) })) });
+            }
+            _ => {
+                if let Some(s) = read_shape(c, Anchor::default()) {
+                    out.push(Grouped { at, what: Member::Shape(Box::new(s)) });
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
     let sp = obj.child("spPr")?;
     let prst = sp.child("prstGeom").and_then(|g| g.attr("prst")).unwrap_or("rect");
     let tx_box = obj.path(&["nvSpPr", "cNvSpPr"]).is_some_and(|c| c.flag("txBox", false));
@@ -260,6 +335,15 @@ fn read_shape(obj: &El, anchor: Anchor) -> Option<Shape> {
         format.text_color = obj.child("style").and_then(|s| s.child("fontRef")).filter(|r| !white(r)).and_then(dml_color);
     }
     format.no_line = ln.is_some_and(|l| l.child("noFill").is_some());
+    // (Studio addition: the outlines, the turns and the line's own look.)
+    let known = matches!(prst, "rect" | "roundRect" | "ellipse" | "triangle" | "line" | "straightConnector1");
+    let adjust: Vec<f64> = sp.path(&["prstGeom", "avLst"]).into_iter().flat_map(|l| l.kids("gd")).filter_map(|g| g.attr("fmla")?.strip_prefix("val ")?.trim().parse().ok()).collect();
+    if !known || !adjust.is_empty() {
+        (format.geom, format.adjust) = (Some(prst.to_string()), adjust);
+    }
+    format.place = crate::patch::read_place(sp.child("xfrm"));
+    format.line_width = ln.and_then(|l| l.attr_f64("w")).map(|w| (w / 12700.) as f32).filter(|w| *w != 0.75);
+    format.dash = ln.and_then(|l| l.child("prstDash")).and_then(|d| d.attr("val")).filter(|d| *d != "solid").map(str::to_string);
     Some(Shape { id: 0, kind, anchor, fill, line, text, format })
 }
 
@@ -306,7 +390,7 @@ fn read_text_format(body: Option<&El>) -> ShapeFormat {
 /// the standalone `oneCellAnchor`/`absoluteAnchor` elements are read on import but not written.)
 /// Returns the opening tag and the matching closing tag. In a sheet that is a chart (`still`) an
 /// object stands at a place of the page. (Studio change.)
-fn anchor_open(sheet: &Sheet, a: &Anchor, still: bool) -> (String, &'static str) {
+pub(crate) fn anchor_open(sheet: &Sheet, a: &Anchor, still: bool) -> (String, &'static str) {
     let px = |v: f64| ((v.max(0.0)) * EMU_PER_PX).round() as i64;
     let x1 = sheet.col_left(a.cell.col) + a.dx as f64;
     let y1 = sheet.row_top(a.cell.row) + a.dy as f64;
@@ -337,7 +421,7 @@ fn anchor_open(sheet: &Sheet, a: &Anchor, still: bool) -> (String, &'static str)
     (open, "</xdr:twoCellAnchor>")
 }
 
-fn xfrm(a: &Anchor, tag: &str) -> String {
+pub(crate) fn xfrm(a: &Anchor, tag: &str) -> String {
     let e = |v: f32| ((v.max(0.0) as f64) * EMU_PER_PX).round() as i64;
     format!("<{tag}><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{}\" cy=\"{}\"/></{tag}>", e(a.width), e(a.height))
 }
@@ -352,20 +436,33 @@ pub enum Obj<'a> {
     Image(&'a Image, String),
     Chart(&'a gridcraft_model::Chart, String),
     Shape(&'a Shape),
+    /// Its kind and what is said where it is not known. (Studio addition.)
+    Slicer(u8, &'a gridcraft_model::Slicer),
 }
 
 impl Obj<'_> {
+    /// (Studio addition.)
+    pub fn id(&self) -> u32 {
+        match self {
+            Obj::Image(i, _) => i.id,
+            Obj::Chart(c, _) => c.id,
+            Obj::Shape(s) => s.id,
+            Obj::Slicer(_, s) => s.id,
+        }
+    }
     /// The object as its file has it, at the place it has now, where nothing else of it was changed. (Studio addition.)
-    fn again(&self, sheet: &Sheet, still: bool) -> Option<String> {
+    fn again(&self, sheet: &Sheet, theme: &Theme, still: bool) -> Option<String> {
         let (id, anchor) = match self {
             Obj::Image(i, _) => (i.id, &i.anchor),
             Obj::Chart(c, _) => (c.id, &c.anchor),
             Obj::Shape(s) => (s.id, &s.anchor),
+            Obj::Slicer(..) => return None,
         };
         let raw = crate::kept::raw(sheet, id)?;
         let el = crate::xml::parse(raw.as_bytes()).ok()?;
         let obj = objects(&el);
         let mut body = std::borrow::Cow::Borrowed(raw);
+        let mut turned = (gridcraft_model::Turned::default(), gridcraft_model::Turned::default());
         let none = El::default();
         let main = match (self, obj.first().copied().unwrap_or(&none)) {
             (Obj::Image(img, rid), pic) => {
@@ -376,28 +473,47 @@ impl Obj<'_> {
                 if pic.path(&["nvPicPr", "cNvPr"]).and_then(|c| c.attr("descr")).unwrap_or("") != img.alt {
                     body = std::borrow::Cow::Owned(crate::kept::said(raw, &img.alt)?);
                 }
+                let look = crate::patch::read_look(pic);
+                turned = (look.place, img.look.place);
+                if look != img.look {
+                    body = std::borrow::Cow::Owned(crate::patch::picture(&body, &look, img, theme)?);
+                }
                 Some((pic.path(&["blipFill", "blip"])?.attr("embed")?, rid.as_str()))
             }
             (Obj::Chart(ch, rid), frame) => {
                 if crate::chartex::is_chartex(ch.kind) {
                     crate::chartex::kept(sheet, ch, &mut vec![])?;
                 } else {
-                    crate::chart::kept(sheet, ch)?;
+                    crate::chart::kept(sheet, ch, theme)?;
                 }
                 Some((frame.path(&["graphic", "graphicData", "chart"])?.attr("id")?, rid.as_str()))
             }
             (Obj::Shape(sh), _) if crate::kept::is_stranger(sh) => None,
-            (Obj::Shape(sh), obj) => {
-                if (Shape { id, ..read_shape(obj, sh.anchor)? }) != **sh {
-                    return None;
+            (Obj::Shape(sh), obj) if !sh.format.group.is_empty() => {
+                let was = crate::patch::read_place(obj.path(&["grpSpPr", "xfrm"]));
+                turned = (was, sh.format.place);
+                if was != sh.format.place {
+                    body = std::borrow::Cow::Owned(crate::patch::group(&body, sh)?);
                 }
                 None
             }
+            (Obj::Shape(sh), obj) => {
+                let was = Shape { id, ..read_shape(obj, sh.anchor)? };
+                turned = (was.format.place, sh.format.place);
+                if was != **sh {
+                    body = std::borrow::Cow::Owned(crate::patch::shape(&body, &obj.name, &was, sh, theme)?);
+                }
+                None
+            }
+            (Obj::Slicer(..), _) => return None,
         };
-        let was = read_anchor(&el, sheet)?;
+        let was = crate::patch::on_side(sheet, &read_anchor(&el, sheet)?, turned.0);
         let near = |a: f32, b: f32| (a - b).abs() < 0.6;
         if (was.cell, was.mode) != (anchor.cell, anchor.mode) || ![(was.dx, anchor.dx), (was.dy, anchor.dy), (was.width, anchor.width), (was.height, anchor.height)].iter().all(|(a, b)| near(*a, *b)) {
-            let (open, close) = anchor_open(sheet, anchor, still);
+            let (open, close) = anchor_open(sheet, &crate::patch::on_side(sheet, anchor, turned.1), still);
+            body = std::borrow::Cow::Owned(crate::kept::moved(&body, &open, close)?);
+        } else if turned.0.on_side() != turned.1.on_side() {
+            let (open, close) = anchor_open(sheet, &crate::patch::on_side(sheet, anchor, turned.1), still);
             body = std::borrow::Cow::Owned(crate::kept::moved(&body, &open, close)?);
         }
         crate::kept::again(sheet, &body, main)
@@ -406,12 +522,19 @@ impl Obj<'_> {
 
 /// The drawing part for a sheet's objects (relationship ids already assigned).
 pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], still: bool) -> String {
+    write_with(sheet, theme, objs, still, "")
+}
+
+/// The same with the form controls' own drawings after the others. (Studio change.)
+pub fn write_with(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], still: bool, controls: &str) -> String {
     let mut s = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\">",
     );
-    let mut again: Vec<Option<String>> = objs.iter().map(|o| o.again(sheet, still)).collect();
-    let first = crate::kept::last_id(again.iter().flatten().map(String::as_str)).max(1) + 1;
+    let mut again: Vec<Option<String>> = objs.iter().map(|o| o.again(sheet, theme, still)).collect();
+    let first = crate::kept::last_id(again.iter().flatten().map(String::as_str).chain([controls])).max(1) + 1;
+    let mut begun: Vec<(usize, u32)> = vec![];
     for (i, o) in objs.iter().enumerate() {
+        begun.push((s.len(), o.id()));
         if let Some(raw) = again.get_mut(i).and_then(Option::take) {
             s.push_str(&raw);
             continue;
@@ -423,15 +546,18 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], still: bool
         let close_tag;
         match o {
             Obj::Image(img, rid) => {
-                let (open, close) = anchor_open(sheet, &img.anchor, still);
+                let (open, close) = anchor_open(sheet, &crate::patch::on_side(sheet, &img.anchor, img.look.place), still);
                 close_tag = close;
                 s.push_str(&open);
                 let _ = write!(
                     s,
-                    "<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{id}\" name=\"Picture {}\" descr=\"{}\"/><xdr:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill><a:blip r:embed=\"{rid}\"/><a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></xdr:spPr></xdr:pic>",
+                    "<xdr:pic><xdr:nvPicPr><xdr:cNvPr id=\"{id}\" name=\"Picture {}\" descr=\"{}\"/><xdr:cNvPicPr><a:picLocks noChangeAspect=\"1\"/></xdr:cNvPicPr></xdr:nvPicPr><xdr:blipFill>{}{}<a:stretch><a:fillRect/></a:stretch></xdr:blipFill><xdr:spPr>{}<a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom>{}</xdr:spPr></xdr:pic>",
                     id - 1,
                     esc_attr(&img.alt),
-                    xfrm(&img.anchor, "a:xfrm")
+                    crate::patch::blip(rid, &img.look, theme),
+                    crate::patch::cut(&img.look),
+                    crate::patch::xfrm(&img.anchor, img.look.place),
+                    crate::patch::line(img.look.line.map(|l| l.0), img.look.line.map(|l| l.1), None, theme)
                 );
             }
             Obj::Chart(ch, rid) if crate::chartex::is_chartex(ch.kind) => {
@@ -459,8 +585,14 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], still: bool
                     xfrm(&ch.anchor, "xdr:xfrm")
                 );
             }
+            Obj::Slicer(kind, sl) => {
+                let (open, close) = anchor_open(sheet, &sl.anchor, still);
+                close_tag = close;
+                s.push_str(&open);
+                s.push_str(&crate::slicers::frame(*kind, sl, id, &sl.caption));
+            }
             Obj::Shape(sh) => {
-                let (open, close) = anchor_open(sheet, &sh.anchor, still);
+                let (open, close) = anchor_open(sheet, &crate::patch::on_side(sheet, &sh.anchor, sh.format.place), still);
                 close_tag = close;
                 s.push_str(&open);
                 let (prst, tx) = match sh.kind {
@@ -472,12 +604,14 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], still: bool
                     ShapeKind::TextBox => ("rect", true),
                     ShapeKind::Icon | ShapeKind::Ink => ("rect", false),
                 };
+                let prst = sh.format.geom.as_deref().unwrap_or(prst);
+                let handles: String = crate::patch::handles(prst, &sh.format.adjust);
                 let _ = write!(
                     s,
-                    "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst/></a:prstGeom>",
+                    "<xdr:sp macro=\"\" textlink=\"\"><xdr:nvSpPr><xdr:cNvPr id=\"{id}\" name=\"Shape {}\"/><xdr:cNvSpPr{}/></xdr:nvSpPr><xdr:spPr>{}<a:prstGeom prst=\"{prst}\"><a:avLst>{handles}</a:avLst></a:prstGeom>",
                     id - 1,
                     if tx { " txBox=\"1\"" } else { "" },
-                    xfrm(&sh.anchor, "a:xfrm")
+                    crate::patch::xfrm(&sh.anchor, sh.format.place)
                 );
                 if let Some(c) = srgb(&sh.fill, theme) {
                     let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
@@ -486,12 +620,15 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], still: bool
                 if sh.format.no_line {
                     s.push_str("<a:ln><a:noFill/></a:ln>");
                 } else if line_c.is_some() || sh.kind == ShapeKind::Arrow {
-                    s.push_str("<a:ln w=\"9525\">");
+                    let _ = write!(s, "<a:ln w=\"{}\">", (f64::from(sh.format.line_width.unwrap_or(0.75)) * 12700.).round() as i64);
                     match line_c {
                         Some(c) => {
                             let _ = write!(s, "<a:solidFill>{c}</a:solidFill>");
                         }
                         None => s.push_str("<a:solidFill><a:srgbClr val=\"000000\"/></a:solidFill>"),
+                    }
+                    if let Some(d) = &sh.format.dash {
+                        let _ = write!(s, "<a:prstDash val=\"{}\"/>", esc_attr(d));
                     }
                     if sh.kind == ShapeKind::Arrow {
                         s.push_str("<a:tailEnd type=\"triangle\"/>");
@@ -503,6 +640,53 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], still: bool
                 if sh.kind != ShapeKind::TextBox && sh.format.text_color.is_none() && sh.fill != Color::Auto {
                     s.push_str("<xdr:style><a:lnRef idx=\"0\"><a:schemeClr val=\"accent1\"/></a:lnRef><a:fillRef idx=\"0\"><a:schemeClr val=\"accent1\"/></a:fillRef><a:effectRef idx=\"0\"><a:schemeClr val=\"accent1\"/></a:effectRef><a:fontRef idx=\"minor\"><a:schemeClr val=\"lt1\"/></a:fontRef></xdr:style>");
                 }
+                s.push_str(&words_xml(sh, theme));
+                s.push_str("</xdr:sp>");
+            }
+        }
+        s.push_str("<xdr:clientData/>");
+        s.push_str(close_tag);
+    }
+
+    // What each is called, and whether it is hidden. (Studio addition.)
+    for (at, id) in begun.into_iter().rev() {
+        let Some(tag) = sheet.tags.get(&id) else { continue };
+        if let Some(new) = tagged(&s[at..], tag) {
+            s.replace_range(at.., &new);
+        }
+    }
+    s.push_str(controls);
+    s.push_str("</xdr:wsDr>");
+    s
+}
+
+/// The first object of a run with a name of its own. (Studio addition.)
+fn tagged(xml: &str, tag: &gridcraft_model::ObjectTag) -> Option<String> {
+    let a = xml.find("cNvPr ")? + 5;
+    let z = a + xml[a..].find('>')?;
+    let mut words = xml[a..z].to_string();
+    let shut = words.ends_with('/');
+    if shut {
+        words.pop();
+    }
+    for (key, value) in [("name", Some(tag.name.clone()).filter(|n| !n.is_empty())), ("hidden", tag.hidden.then(|| "1".to_string()))] {
+        if key == "name" && value.is_none() {
+            continue;
+        }
+        if let Some(x) = words.find(&format!(" {key}=\"")) {
+            let y = x + key.len() + 3 + words[x + key.len() + 3..].find('"')? + 1;
+            words.replace_range(x..y, "");
+        }
+        if let Some(v) = value {
+            let _ = write!(words, " {key}=\"{}\"", esc_attr(&v));
+        }
+    }
+    Some(format!("{}{words}{}{}", &xml[..a], if shut { "/" } else { "" }, &xml[z..]))
+}
+
+/// A shape's words. (Studio change: upstream wrote them in `write_drawing`.)
+pub(crate) fn words_xml(sh: &Shape, theme: &Theme) -> String {
+    let mut s = String::new();
                 if !sh.text.is_empty() {
                     let f = &sh.format;
                     let anchor = match f.anchor {
@@ -534,13 +718,6 @@ pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], still: bool
                     }
                     s.push_str("</xdr:txBody>");
                 }
-                s.push_str("</xdr:sp>");
-            }
-        }
-        s.push_str("<xdr:clientData/>");
-        s.push_str(close_tag);
-    }
-    s.push_str("</xdr:wsDr>");
     s
 }
 

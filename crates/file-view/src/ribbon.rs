@@ -779,11 +779,36 @@ struct Stands {
     room: f32,
 }
 
+/// How much of what a row has over goes between two tools of a group: up to
+/// `FLUSH` to have it as long as the other row, and `NEAR` where that is not
+/// enough and it is a row of its own length. Four times it goes between two
+/// groups.
+const FLUSH: f32 = 18.;
+const NEAR: f32 = 6.;
+
+/// Among how many shares what a row has over is divided: one to a gap in a
+/// group, four to one between two.
+fn joints(units: &[Unit]) -> f32 {
+    units.windows(2).map(|w| if w[0].set == w[1].set { 1. } else { 4. }).sum()
+}
+
+/// How long a row is and where it begins, with `over` more room than its tools
+/// want, `apart` of the way (0 to 1) from flush with the other row to as long
+/// as it is by itself. By itself it stands in the middle of the room it had
+/// where it has `all` its tools with all they have, and at its beginning where
+/// it is giving way, so its first tool stays where it was.
+fn by_itself(over: f32, joints: f32, apart: f32, all: bool, (wide, from): (f32, f32)) -> (f32, f32) {
+    let less = (over - joints * NEAR).max(0.) * apart;
+    (wide - less, if all { (from + less / 2.).round() } else { from })
+}
+
 /// One row, from its first tool's edge to its last one's. In less room than
 /// it wants the names beside its icons go first, from the right; then its
 /// lists narrow, and stand as icons one by one; and only then do its last tools
 /// go into a menu at its own end. What room is over goes between the tools,
-/// most of it between the groups.
+/// most of it between the groups. A row much shorter than the other is not drawn
+/// out to its length: six tools across a window of 1280 were six words with
+/// holes between them (December 2026).
 fn line<V: Ribbon>(v: &V, sets: &[Set<V>], units: &[Unit], (page, ix): (V::Page, usize), stands: Stands, theme: &Theme, cx: &mut Context<V>) -> Div {
     if units.is_empty() {
         return div();
@@ -829,6 +854,12 @@ fn line<V: Ribbon>(v: &V, sets: &[Set<V>], units: &[Unit], (page, ix): (V::Page,
         if s < 0.02 { 0. } else { s }
     };
     let moving = shares.iter().chain(&worded).any(|s| *s > 0. && *s < 1.);
+    let rest = if n < units.len() { 1. } else { 0. };
+    let over = (left - (0..n).map(|at| units[at].name * share(at)).sum::<f32>()).max(0.);
+    let shares_of = (joints(&units[..n]) + rest).max(1.);
+    let apart = chosen(&format!("{}-row-{ix}:{}", V::MORE, tool(&units[0]).id), over > shares_of * FLUSH);
+    let moving = moving || (apart > 0. && apart < 1.);
+    let (wide, from) = by_itself(over, shares_of, apart, long(units) <= wide, (wide, from));
     let space = |least: f32, grows: f32| {
         let mut d = div().flex_shrink_0().w(px(least)).h(px(1.));
         d.style().flex_grow = Some(grows);
@@ -996,20 +1027,20 @@ fn said_own<V: Ribbon>(cx: &App) -> f32 {
 
 /// Which pages stand in so much `room`, an `icon` each and the button to the
 /// others as wide, and how many from the first have their names, `names`
-/// being how wide each is. The one showing (`on`) always has its own. Of the
-/// others none has one that would go as another page is turned to: those
-/// before it stand where they did, with the names they had.
+/// being how wide each is. The one showing (`on`) always has its own, and the
+/// others have as many as there is room for: none is kept free for a page
+/// that is not showing, which left a third of a narrow row empty beside icons
+/// that had lost their names.
 fn pages_laid(names: &[f32], on: usize, room: f32, icon: f32) -> (Vec<bool>, usize) {
-    let longest = |from: usize| names[from..].iter().copied().fold(0., f32::max);
     let shown = pages_shown(names.len(), on, room - names[on], icon);
     if shown.contains(&false) {
         return (shown, 0);
     }
     let left = room - names.len() as f32 * icon;
-    let mut said = 0.;
+    let mut said = names[on];
     let named = names.iter().enumerate().take_while(|(ix, name)| {
-        said += **name;
-        said + longest(ix + 1) <= left
+        said += if *ix == on { 0. } else { **name };
+        said <= left
     }).count();
     (shown, named)
 }
@@ -1032,8 +1063,9 @@ fn pages_shown(count: usize, on: usize, room: f32, icon: f32) -> Vec<bool> {
 const LEAST_PAGES: f32 = 1.;
 
 /// Whether the pages have room between the two ends, dressed so, and with
-/// `middle` in the middle of the row as well.
-pub fn fits<V: Ribbon>(whole: f32, ends: (f32, f32), dress: Dress, middle: bool, cx: &App) -> bool {
+/// `middle` in the middle of the row as well. The thing's page counts while
+/// it is there.
+pub fn fits<V: Ribbon>(v: &V, whole: f32, ends: (f32, f32), dress: Dress, middle: bool, cx: &App) -> bool {
     if dress.alone() {
         return ends.0 + one_wide::<V>(if dress == Dress::One { 1. } else { 0. }, cx) + APART + ends.1 <= whole;
     }
@@ -1044,7 +1076,7 @@ pub fn fits<V: Ribbon>(whole: f32, ends: (f32, f32), dress: Dress, middle: bool,
     let pages = V::PAGES;
     let w = |words: f32| icon_w() + 2. * dress.pad() + words;
     let fixed = pages.iter().map(|(.., words)| w(said(words, cx))).sum::<f32>();
-    let own = w(said_own::<V>(cx));
+    let own = if v.thing().is_some() { w(said_own::<V>(cx)) } else { 0. };
     if middle {
         let x = (whole - fixed) / 2.;
         x >= ends.0 + APART && x + fixed + own + APART + ends.1 <= whole
@@ -1112,7 +1144,7 @@ fn each_name<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), dress: 
     let shares: Vec<f32> = (0..says.len()).map(|ix| chosen(&format!("{}:named", id(ix)), has_name(ix))).collect();
     let more = 2. * (Dress::Roomy.pad() - Dress::Tight.pad());
     let rest = shown.contains(&false);
-    let stays = |ix: usize| shown.get(ix).copied().unwrap_or(!short);
+    let stays = |ix: usize| shown.get(ix).copied().unwrap_or(false);
     let mut stands: Vec<f32> = (0..says.len()).map(|ix| chosen(&format!("{}:there", id(ix)), stays(ix))).collect();
     let menu = chosen(&format!("{}-pages:rest", V::MORE), rest) * tight;
     let on_its_way = stands.iter().any(|s| *s > 0. && *s < 1.) || (menu > 0. && menu < tight);
@@ -1123,7 +1155,7 @@ fn each_name<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), dress: 
         let fit = ((room - stay) / leave).clamp(0., 1.);
         stands.iter_mut().enumerate().filter(|(ix, _)| !stays(*ix)).for_each(|(_, s)| *s *= fit);
     }
-    let count = says.len() as f32;
+    let count = stands.iter().sum::<f32>();
     // A name on its way out has what room those that stay leave it, and so
     // has the wider pad: a name that stays is never cut for one that goes.
     let pads = count * more * roomy;
@@ -1132,7 +1164,10 @@ fn each_name<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), dress: 
     let fit = |all: f32, room: f32| if all > room { (room / all).max(0.) } else { 1. };
     let (keeps, goes) = (fit(keep, left), fit(gone, (left - keep).max(0.)));
     let moving = on_its_way || (roomy > 0. && roomy < 1.) || shares.iter().any(|s| *s > 0. && *s < 1.);
+    // Room that is too little for another name goes round those there are.
+    let spare = (left - keep * keeps - gone * goes).max(0.) / (2. * count.max(1.));
     let pad = Dress::Tight.pad() + more / 2. * roomy * if dress == Dress::Roomy { keeps } else { goes };
+    let pad = pad + spare.min(Dress::Roomy.pad() - pad).max(0.) * begins;
     let share = |ix: usize| {
         let s = shares[ix] * if has_name(ix) { keeps } else { goes };
         if s < 0.02 { 0. } else { s }
@@ -1313,7 +1348,7 @@ pub fn told<V: Ribbon>(v: &V, cx: &App) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{box_least, button, lean, long, named_of, pages_laid, places, rows_of, shown_of, signs_in, starts, step, Kept, Unit, BACK, BOX_GAP, GAP};
+    use super::{by_itself, joints, box_least, button, lean, long, named_of, pages_laid, places, rows_of, shown_of, signs_in, starts, step, Kept, Unit, BACK, BOX_GAP, GAP};
 
     /// A tool by how wide it is: past a button's width it has a name, and
     /// below none it is a list as wide as that.
@@ -1376,7 +1411,7 @@ mod tests {
             (ids, format!("{}{}", view.replace(body, ""), parts.concat()))
         };
         let views = [
-            of(include_str!("word/tools.rs"), &[include_str!("word/more.rs")]),
+            of(include_str!("word/tools.rs"), &[include_str!("word/more.rs"), include_str!("word/mail.rs"), include_str!("word/views.rs")]),
             of(include_str!("sheet/tools.rs"), &[include_str!("sheet/more.rs")]),
             of(include_str!("deck/tools.rs"), &[include_str!("deck/more.rs")]),
             of(include_str!("pane/bar.rs"), &[]),
@@ -1391,6 +1426,18 @@ mod tests {
 
     /// Every row begins and ends on the same two lines while there is room for
     /// the longest, and as the window is drawn in none jumps.
+    #[test]
+    fn a_short_row_is_not_drawn_out() {
+        let row = page(&[&[30., 30.], &[30., 30., 30.]]);
+        assert_eq!(joints(&row), 7.);
+        // Flush, half way and by itself: in the middle of its room, or at its beginning.
+        assert_eq!(by_itself(100., 7., 0., true, (400., 50.)), (400., 50.));
+        assert_eq!(by_itself(242., 7., 0.5, true, (400., 50.)), (300., 100.));
+        assert_eq!(by_itself(242., 7., 1., true, (400., 50.)), (200., 150.));
+        assert_eq!(by_itself(242., 7., 1., false, (400., 50.)), (200., 50.));
+        assert_eq!(by_itself(30., 7., 1., true, (400., 50.)), (400., 50.));
+    }
+
     #[test]
     fn the_rows_stand_on_one_line() {
         for ends in [(super::edge(), super::edge()), (190., 120.), (40., 260.)] {
@@ -1436,8 +1483,7 @@ mod tests {
 
     /// The page showing always has its name, the others have theirs one at a
     /// time from the left, and then the pages go into the menu, one at a time
-    /// from the right. Whichever is turned to, those before it stand where
-    /// they did, with the names they had.
+    /// from the right.
     #[test]
     fn the_page_showing_has_its_name() {
         let names = [40., 50., 60., 45., 80., 55., 35.];
@@ -1455,7 +1501,8 @@ mod tests {
                 assert!(taken <= room, "{room} {on}: {shown:?} {named}");
                 // No page is in the menu that has room beside the others.
                 assert!(menu == 0. || taken + icon > room, "{room} {on}: {shown:?}");
-                assert!(menu > 0. || laid.iter().all(|(s, n)| s.contains(&false) || n == named), "{room} {on}");
+                // No name is gone that has room.
+                assert!(menu > 0. || *named == names.len() || taken + names[*named + usize::from(*named == on)..].first().copied().unwrap_or(f32::MAX) > room, "{room} {on}: {named}");
             }
             last.push((count(&laid[0].0), laid[0].1));
         }

@@ -12,7 +12,9 @@
 #![forbid(unsafe_code)]
 
 mod array_formula;
+pub mod asides;
 mod cfb;
+mod controls;
 mod chart;
 mod chartex;
 mod crypto;
@@ -20,22 +22,26 @@ mod csv;
 mod drawing;
 mod feature_bags;
 mod fmla;
+pub mod groups;
 mod kept;
 mod ods;
 mod package;
 mod passthrough;
+mod patch;
 mod pivot;
 mod read;
 mod richdata;
 mod sheet_read;
 mod sheet_write;
+mod slicers;
 mod styles;
 mod tables;
 
-pub use kept::{Looks, copy_tables, copy_to, is_stranger, left_behind, restyle};
+pub use kept::{Looks, copy_tables, copy_to, is_stranger, left_behind, restyle, runs};
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 mod theme;
+mod whole;
 mod write;
 mod xls;
 mod xlsb;

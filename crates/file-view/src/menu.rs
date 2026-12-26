@@ -11,6 +11,11 @@
 //! card itself, so a row keeps its id from coming to going. The
 //! toolkit's own popover has no way out but at once, which is why this
 //! is the app's.
+//!
+//! While it is open the keyboard is its own (`by_key`): the arrows, Home and
+//! End go along its choices, a letter goes to the next that begins with it,
+//! Return or Space takes the one lit and Escape puts it away. Nothing typed
+//! reaches what is under it: Return went into the document (December 2026).
 
 use std::time::{Duration, Instant};
 
@@ -146,6 +151,22 @@ impl Entry {
     pub fn choice(id: impl Into<SharedString>, icon: &'static str, label: impl Into<SharedString>) -> Self {
         Entry::Choice { id: id.into(), icon, label: label.into(), picture: false, chosen: false }
     }
+
+    /// What it is answered by, for a line that is a choice.
+    fn id(&self) -> Option<&SharedString> {
+        match self {
+            Entry::Choice { id, .. } | Entry::App { id, .. } | Entry::Keyed { id, .. } | Entry::Person { id, .. } => Some(id),
+            Entry::Note(_) | Entry::Rule => None,
+        }
+    }
+
+    fn label(&self) -> Option<&SharedString> {
+        match self {
+            Entry::Choice { label, .. } | Entry::App { label, .. } | Entry::Keyed { label, .. } => Some(label),
+            Entry::Person { name, .. } => Some(name),
+            Entry::Note(_) | Entry::Rule => None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -160,6 +181,50 @@ pub struct Menu {
     /// When it was first drawn: its coming is drawn off this, from the
     /// frame it first shows, as an animation's would be.
     pub born: std::cell::Cell<Option<Instant>>,
+    /// Which of its lines the keys are on.
+    lit: std::rc::Rc<std::cell::Cell<Option<usize>>>,
+    /// What takes the keys, from its first draw until it is put away.
+    keys: std::rc::Rc<std::cell::RefCell<Option<Subscription>>>,
+}
+
+/// What a key does in a menu.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Struck {
+    /// The keys are on this line now.
+    To(usize),
+    Take(usize),
+    Away,
+    /// Nothing, and what is under the menu does not have it either.
+    None,
+    /// It is a shortcut of the app's: the menu goes, and the key does what it does.
+    Past,
+}
+
+/// What a key does among a menu's lines, `lit` being the one it is on.
+fn by_key(entries: &[Entry], lit: Option<usize>, key: &Keystroke) -> Struck {
+    let m = &key.modifiers;
+    if m.platform || m.control || m.function {
+        return Struck::Past;
+    }
+    let choices: Vec<usize> = (0..entries.len()).filter(|ix| entries[*ix].id().is_some()).collect();
+    let (Some(first), Some(last)) = (choices.first().copied(), choices.last().copied()) else {
+        return if key.key == "escape" { Struck::Away } else { Struck::None };
+    };
+    match key.key.as_str() {
+        "escape" => Struck::Away,
+        "down" => Struck::To(choices.iter().copied().find(|ix| lit.is_none_or(|at| *ix > at)).unwrap_or(first)),
+        "up" => Struck::To(choices.iter().rev().copied().find(|ix| lit.is_none_or(|at| *ix < at)).unwrap_or(last)),
+        "tab" => by_key(entries, lit, &Keystroke { key: if m.shift { "up" } else { "down" }.into(), modifiers: Modifiers::default(), key_char: None }),
+        "home" | "pageup" => Struck::To(first),
+        "end" | "pagedown" => Struck::To(last),
+        "enter" | "space" => lit.map_or(Struck::None, Struck::Take),
+        _ => {
+            let typed = key.key_char.as_deref().unwrap_or(&key.key).to_lowercase();
+            let begins = |ix: &usize| typed.chars().count() == 1 && entries[*ix].label().is_some_and(|l| l.to_lowercase().starts_with(&typed));
+            let after = choices.iter().filter(|ix| lit.is_some_and(|at| **ix > at)).chain(choices.iter()).copied().find(|ix| begins(ix));
+            after.map_or(Struck::None, Struck::To)
+        }
+    }
 }
 
 /// A view's menu: the one open, and the one going out.
@@ -173,7 +238,7 @@ pub struct Menus {
 
 impl Menus {
     pub fn show(&mut self, what: &'static str, at: Point<Pixels>, entries: Vec<Entry>) {
-        self.open = Some(Menu { what, at, least: None, entries, born: Default::default() });
+        self.open = Some(Menu { what, at, least: None, entries, born: Default::default(), lit: Default::default(), keys: Default::default() });
         self.rows = ScrollHandle::new();
     }
 
@@ -199,6 +264,7 @@ impl Menus {
     /// Put the open menu away, keeping it for its going.
     pub fn close<V: 'static>(&mut self, cx: &mut Context<V>) {
         if let Some(m) = self.open.take() {
+            m.keys.take();
             self.gone = Some((m, Instant::now()));
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(MENU_OUT + Duration::from_millis(20)).await;
@@ -213,6 +279,9 @@ impl Menus {
     #[allow(clippy::type_complexity)]
     pub fn render<V: 'static>(&self, pick: std::rc::Rc<dyn Fn(&mut V, &'static str, SharedString, &mut Window, &mut Context<V>)>, close: std::rc::Rc<dyn Fn(&mut V, &mut Context<V>)>, cx: &mut Context<V>) -> Option<AnyElement> {
         if let Some(m) = &self.open {
+            if m.keys.borrow().is_none() {
+                *m.keys.borrow_mut() = Some(take_keys(m, &self.rows, pick.clone(), close.clone(), cx));
+            }
             return Some(card(m, None, &self.rows, pick, close, cx));
         }
         let (m, at) = self.gone.as_ref()?;
@@ -220,9 +289,41 @@ impl Menus {
     }
 }
 
+/// The keys, while the menu is open: before anything under it has them.
+#[allow(clippy::type_complexity)]
+fn take_keys<V: 'static>(m: &Menu, rows: &ScrollHandle, pick: std::rc::Rc<dyn Fn(&mut V, &'static str, SharedString, &mut Window, &mut Context<V>)>, close: std::rc::Rc<dyn Fn(&mut V, &mut Context<V>)>, cx: &mut Context<V>) -> Subscription {
+    let (what, entries, lit, rows, this) = (m.what, m.entries.clone(), m.lit.clone(), rows.clone(), cx.weak_entity());
+    let home = cx.active_window();
+    cx.intercept_keystrokes(move |e, window, cx| {
+        if home.is_some_and(|home| home != window.window_handle()) {
+            return;
+        }
+        let struck = by_key(&entries, lit.get(), &e.keystroke);
+        if struck != Struck::Past {
+            cx.stop_propagation();
+        }
+        let _ = this.update(cx, |this, cx| {
+            match struck {
+                Struck::To(ix) => {
+                    lit.set(Some(ix));
+                    rows.scroll_to_item(ix);
+                }
+                Struck::Take(ix) => {
+                    if let Some(id) = entries[ix].id() {
+                        pick(this, what, id.clone(), window, cx);
+                    }
+                }
+                Struck::Away | Struck::Past => close(this, cx),
+                Struck::None => {}
+            }
+            cx.notify();
+        });
+    })
+}
+
 /// A choice: its mark, its words, and a tick on the one chosen.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
-fn row<V: 'static>(what: &'static str, id: SharedString, mark: AnyElement, label: SharedString, chosen: bool, live: bool, pick: &std::rc::Rc<dyn Fn(&mut V, &'static str, SharedString, &mut Window, &mut Context<V>)>, theme: &gpui_component::Theme, cx: &mut Context<V>) -> Stateful<Div> {
+fn row<V: 'static>(what: &'static str, id: SharedString, mark: AnyElement, label: SharedString, (chosen, lit): (bool, bool), live: bool, pick: &std::rc::Rc<dyn Fn(&mut V, &'static str, SharedString, &mut Window, &mut Context<V>)>, theme: &gpui_component::Theme, cx: &mut Context<V>) -> Stateful<Div> {
     let (pick, wash) = (pick.clone(), theme.foreground.opacity(0.07));
     h_flex()
         .id(ElementId::Name(format!("menu-{what}-{id}").into()))
@@ -240,7 +341,7 @@ fn row<V: 'static>(what: &'static str, id: SharedString, mark: AnyElement, label
         // In the dark appearance the palette's hover is a shade off the
         // card and cannot be seen: a wash of the ink is.
         // On a menu going too, so the row pressed goes as it was.
-        .lights(format!("menu-{what}-{id}"), wash)
+        .lights_or(format!("menu-{what}-{id}"), lit, wash, wash)
         .child(mark)
         .child(div().flex_1().min_w_0().truncate().child(label))
         .when(chosen, |d| d.child(Icon::default().path("icons/check.svg").with_size(px(14.)).text_color(theme.link)))
@@ -252,11 +353,33 @@ fn row<V: 'static>(what: &'static str, id: SharedString, mark: AnyElement, label
         })
 }
 
+/// How tall a line of a menu stands, with the room round it.
+fn line_tall(e: &Entry) -> f32 {
+    match e {
+        Entry::Rule => 9.,
+        Entry::Person { .. } => 42.,
+        _ => 28.,
+    }
+}
+
+/// How much of a menu's lines shows at once: all of them, or as many as are
+/// whole in `most`, for a line cut in two at the foot reads as a fault.
+fn whole_lines(entries: &[Entry], most: f32) -> f32 {
+    let mut down = 0.;
+    for e in entries {
+        if down + line_tall(e) > most {
+            return down;
+        }
+        down += line_tall(e);
+    }
+    down
+}
+
 #[allow(clippy::type_complexity)]
 fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pick: std::rc::Rc<dyn Fn(&mut V, &'static str, SharedString, &mut Window, &mut Context<V>)>, close: std::rc::Rc<dyn Fn(&mut V, &mut Context<V>)>, cx: &mut Context<V>) -> AnyElement {
     let theme = cx.theme().clone();
     let what = m.what;
-    let rows = m.entries.iter().map(|e| match e.clone() {
+    let rows = m.entries.iter().enumerate().map(|(ix, e)| (m.lit.get() == Some(ix), e)).map(|(lit, e)| match e.clone() {
         Entry::Rule => div().h(px(1.)).flex_shrink_0().mx(px(8.)).my(px(4.)).bg(theme.border).into_any_element(),
         Entry::Note(words) => div().h(px(28.)).flex_shrink_0().px(px(10.)).flex().items_center().text_size(px(12.5)).text_color(theme.muted_foreground).child(words).into_any_element(),
         Entry::Choice { id, icon, label, picture, chosen } => {
@@ -267,19 +390,19 @@ fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pi
             } else {
                 Icon::default().path(icon).with_size(px(15.)).text_color(theme.muted_foreground).into_any_element()
             };
-            row(what, id, mark, label, chosen, going.is_none(), &pick, &theme, cx).into_any_element()
+            row(what, id, mark, label, (chosen, lit), going.is_none(), &pick, &theme, cx).into_any_element()
         }
         Entry::Keyed { id, icon, label, keys } => {
             let mark = Icon::default().path(icon).with_size(px(15.)).text_color(theme.muted_foreground).into_any_element();
-            row(what, id, mark, label, false, going.is_none(), &pick, &theme, cx).child(div().ml(px(18.)).child(crate::widgets::kbd_hint(&keys, &theme))).into_any_element()
+            row(what, id, mark, label, (false, lit), going.is_none(), &pick, &theme, cx).child(div().ml(px(18.)).child(crate::widgets::kbd_hint(&keys, &theme))).into_any_element()
         }
-        Entry::Person { id, name, face } => row(what, id, face(28., &theme), name, false, going.is_none(), &pick, &theme, cx).h(px(42.)).px(px(8.)).max_w(px(280.)).into_any_element(),
+        Entry::Person { id, name, face } => row(what, id, face(28., &theme), name, (false, lit), going.is_none(), &pick, &theme, cx).h(px(42.)).px(px(8.)).max_w(px(280.)).into_any_element(),
         Entry::App { id, icon, label, chosen } => {
             let mark = match icon {
                 Some(icon) => img(icon).size(px(18.)).flex_shrink_0().into_any_element(),
                 None => Icon::default().path("icons/app-window.svg").with_size(px(15.)).text_color(theme.muted_foreground).into_any_element(),
             };
-            row(what, id, mark, label, chosen, going.is_none(), &pick, &theme, cx).into_any_element()
+            row(what, id, mark, label, (chosen, lit), going.is_none(), &pick, &theme, cx).into_any_element()
         }
     });
     let body = v_flex()
@@ -291,7 +414,7 @@ fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pi
         .bg(theme.popover)
         .shadow(float_shadow(&theme))
         .occlude()
-        .child(v_flex().id("menu-rows").max_h(px(420.)).overflow_y_scroll().track_scroll(scroll).children(rows));
+        .child(v_flex().id("menu-rows").max_h(px(whole_lines(&m.entries, 476.))).overflow_y_scroll().track_scroll(scroll).children(rows));
     // Both ways drawn off the menu's own clock on the card, never in an
     // animation's box with an id, which would give every row a new id as
     // the menu came to rest or began to go (`docs/design.md`, A motion
@@ -351,4 +474,29 @@ pub fn of_the_system(src: &str) -> Vec<String> {
         }
     }
     bad
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{by_key, whole_lines, Entry, Keystroke, Struck};
+
+    #[test]
+    fn a_long_menu_ends_at_a_whole_line() {
+        let line = || Entry::choice("a", "", "A");
+        assert_eq!(whole_lines(&[line(), Entry::Rule, line()], 100.), 65.);
+        assert_eq!(whole_lines(&[line(), Entry::Rule, line()], 60.), 37.);
+    }
+
+    #[test]
+    fn the_keys_go_along_the_choices() {
+        let list = [Entry::Note("Said".into()), Entry::choice("a", "", "Apple"), Entry::Rule, Entry::choice("b", "", "Banana"), Entry::choice("c", "", "Avocado")];
+        let key = |k: &str| Keystroke::parse(k).unwrap();
+        let of = |lit, k: &str| by_key(&list, lit, &key(k));
+        assert_eq!((of(None, "down"), of(Some(1), "down"), of(Some(4), "down")), (Struck::To(1), Struck::To(3), Struck::To(1)));
+        assert_eq!((of(None, "up"), of(Some(3), "up"), of(Some(1), "up")), (Struck::To(4), Struck::To(1), Struck::To(4)));
+        assert_eq!((of(None, "enter"), of(Some(3), "enter"), of(Some(3), "space")), (Struck::None, Struck::Take(3), Struck::Take(3)));
+        assert_eq!((of(None, "a"), of(Some(1), "a"), of(Some(4), "a"), of(None, "x")), (Struck::To(1), Struck::To(4), Struck::To(1), Struck::None));
+        assert_eq!((of(Some(3), "escape"), of(Some(3), "cmd-b")), (Struck::Away, Struck::Past));
+        assert_eq!(by_key(&[Entry::Rule], None, &key("enter")), Struck::None);
+    }
 }

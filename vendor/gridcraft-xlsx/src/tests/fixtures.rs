@@ -427,7 +427,7 @@ fn chartex_parts_as_excel_expects_them() {
     use gridcraft_model::{Chart, ChartKind, LegendPos, Series};
     let mut wb = gridcraft_model::Workbook::new();
     let mut sheet = gridcraft_model::Sheet::new("Data");
-    sheet.charts.push(Chart {
+    sheet.charts.push(Chart { more: Default::default(),
         id: 1,
         kind: ChartKind::Waterfall,
         anchor: Default::default(),

@@ -1086,8 +1086,8 @@ fn web_view_is_one_page() {
     let d = Document::from_text(&"text ".repeat(3000));
     let mut c = LayoutCache::new();
     let l = layout(&d, &mut c, &LayoutOptions { view: ViewMode::Web, web_width: 800.0, ..Default::default() });
-    assert_eq!(l.pages.len(), 1);
-    assert!(l.pages[0].h > 800.0);
+    // In strips, with nothing between them. (Studio addition.)
+    assert!(l.pages.iter().map(|p| p.h).sum::<f32>() > 800.0);
 }
 
 #[test]
@@ -2843,7 +2843,7 @@ fn graphic_items_draw_inside_the_object() {
             segs: vec![PathSeg::Move(1.0, 2.0), PathSeg::Line(30.0, 40.0), PathSeg::Close],
             fill: None,
             stroke: Some(Rgb::BLACK),
-            stroke_width: 0.0,
+            stroke_width: 0.0, fade: 0.0,
         },
         GraphicItem::Text {
             rect: [0.0, 100.0, 216.0, 20.0],
@@ -2905,7 +2905,7 @@ fn inline_chart_is_a_figure_with_its_alt_text() {
         segs: vec![PathSeg::Move(1.0, 1.0), PathSeg::Line(2.0, 2.0)],
         fill: None,
         stroke: Some(Rgb::BLACK),
-        stroke_width: 1.0,
+        stroke_width: 1.0, fade: 0.0,
     }];
     let graphic = Graphic { kind: GraphicKind::Chart, items, ..Default::default() };
     let obj = InlineObject::Graphic { w: 216.0, h: 144.0, alt: "Sales by quarter".into(), float: Default::default(), graphic: Arc::new(graphic) };
@@ -2931,7 +2931,7 @@ fn graphic_paths_drop_segments_that_cannot_be_drawn() {
         PathSeg::Close,
         PathSeg::Line(9.0, 9.0),
     ];
-    let items = vec![GraphicItem::Path { segs, fill: None, stroke: Some(Rgb::BLACK), stroke_width: 1.0 }];
+    let items = vec![GraphicItem::Path { segs, fill: None, stroke: Some(Rgb::BLACK), stroke_width: 1.0 , fade: 0.0}];
     let graphic = Graphic { kind: GraphicKind::Chart, items, ..Default::default() };
     let obj = InlineObject::Graphic { w: 216.0, h: 144.0, alt: String::new(), float: Default::default(), graphic: Arc::new(graphic) };
     let mut d = Document::from_text("Chart");
@@ -4388,4 +4388,23 @@ fn a_cell_over_several_columns_holds_none_of_them() {
     assert!((x[1] - x[0] - 60.0).abs() < 0.1 && (x[2] - x[1] - 240.0).abs() < 0.1, "{x:?}");
     let x = starts([40.0, 80.0, 40.0], 309.2);
     assert!((x[1] - x[0] - 80.0).abs() < 0.5 && (x[2] - x[1] - 160.0).abs() < 0.5, "{x:?}");
+}
+
+/// (Studio addition.) A page's notes stand by the margins of the section the page is of, and its
+/// text by that section's alignment, where the next section begins another page.
+#[test]
+fn a_sections_last_page_is_its_own() {
+    let mut d = Document::from_text("The first section.\nThe second.");
+    let id = footnote(&mut d, &Pos::body(0, 3), "The note.");
+    let mut first = d.last_section.clone();
+    (first.margin_left, first.valign) = (72.0, wordcraft_doc::props::VAlign::Center);
+    d.last_section.margin_left = 144.0;
+    d.last_section.start = wordcraft_doc::section::SectionStart::NextPage;
+    d.para_mut(StoryRef::Body, &Path::top(0)).unwrap().section = Some(Box::new(first));
+    let l = lay(&d);
+    assert_eq!(l.pages.len(), 2);
+    let note = l.caret_on(&Pos { story: StoryRef::Part(id), path: Path::top(0), off: 0 }, 0).unwrap();
+    let (one, two) = (l.caret_on(&Pos::body(0, 0), 0).unwrap(), l.caret_on(&Pos::body(1, 0), 1).unwrap());
+    assert!(note.x < 100.0 && one.x < 80.0 && two.x > 140.0, "{} {} {}", note.x, one.x, two.x);
+    assert!(one.top > 250.0 && two.top < 120.0, "{} {}", one.top, two.top);
 }

@@ -5,7 +5,6 @@
 //! cell, in one step of undo.
 
 use wordcraft_doc::edit::Fragment;
-use wordcraft_doc::props::{Border, BorderStyle};
 use wordcraft_doc::{Block, Path as At, StoryRef, Table};
 use wordcraft_engine::{ColumnBlock, Selection};
 use wordcraft_geom::Rect;
@@ -314,8 +313,7 @@ pub(super) fn one_table(piece: &Fragment) -> Option<&Table> {
 /// Lines on some cells of a table, as Word puts them on what is chosen: all round each, round the block, between its cells, or at one side of it. A line between two cells is the edge of both, so the cell beside the block has it too.
 fn line_cells(s: &mut Session, cells: &Cells, with: &Value) -> bool {
     let kind = with["kind"].as_str().unwrap_or("all");
-    let color = with["color"].as_str().and_then(wordcraft_doc::props::Rgb::parse);
-    let line = if kind == "none" { Border { style: BorderStyle::None, width: 0., color: None, space: 0. } } else { Border { style: BorderStyle::Single, width: with["width"].as_f64().unwrap_or(0.5).clamp(0.25, 6.) as f32, color, space: 0. } };
+    let line = pens::asked(with);
     let within = |outer: bool, side: &str| match kind {
         "all" | "none" => true,
         "outside" => outer,

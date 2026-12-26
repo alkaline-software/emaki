@@ -39,8 +39,29 @@ pub enum Asked {
     ChartTitle,
     /// The chart's names and numbers, with this many rows of them.
     ChartData(usize),
-    /// What a diagram says, a field an item.
-    Items,
+    /// The words behind the page, their face and their size.
+    Watermark,
+    /// Into how many columns and rows a cell goes.
+    Split,
+    /// What the drawing chosen is called.
+    Name,
+    /// The document's own title, in its properties.
+    DocTitle,
+    /// A citation for the table of authorities, of a category.
+    Citation(usize),
+    /// A number to be written this way, and a name for the words chosen to be put in again by.
+    Number(String),
+    KeepWords,
+    /// Whom an envelope of a size goes to, and labels of a kind.
+    Envelope(String),
+    Labels(String),
+    /// Some words or the number of a recipient, one of the list, its columns, which of them, and what a
+    /// field is compared with.
+    Recipient,
+    Person(usize),
+    Columns,
+    Records,
+    Compared(mail::For, merge::Is),
 }
 
 /// How a source is said in a menu: who, and when, and what.
@@ -103,6 +124,12 @@ impl WordPane {
             Asked::Style => blank(&[phrase("Style Name")]),
             Asked::From => vec![(phrase("Start At"), "1".into())],
             Asked::Tab => blank(&[phrase("Tab Stop")]),
+            Asked::Number(_) => blank(&[phrase("Number|value")]),
+            Asked::KeepWords => vec![(phrase("Name|AutoText"), self.session.selected_text().split_whitespace().take(3).collect::<Vec<_>>().join(" "))],
+            Asked::Citation(_) => {
+                let said = self.session.selected_text().trim().to_string();
+                vec![(phrase("Long Citation"), said.clone()), (phrase("Short Citation"), said)]
+            }
             Asked::Entry => vec![(phrase("Index Entry"), self.session.selected_text().trim().to_string())],
             Asked::Angle => blank(&[phrase("Rotation")]),
             Asked::Cell => {
@@ -120,7 +147,26 @@ impl WordPane {
             }
             Asked::Crop => [phrase("Left"), phrase("Top"), phrase("Right"), phrase("Bottom")].into_iter().zip(self.crop_here()).map(|(w, v)| (w, points(v * 100.))).collect(),
             Asked::ChartTitle => vec![(phrase("Chart Title"), wordcraft_engine::cmd::chart::selected_chart(&self.session).and_then(|c| c.title.clone()).unwrap_or_default())],
-            Asked::ChartData(_) | Asked::Items => Vec::new(),
+            Asked::ChartData(_) => Vec::new(),
+            Asked::Envelope(_) => vec![(phrase("Delivery Address"), self.letter_address()), (phrase("Return Address"), String::new())],
+            Asked::Labels(_) => vec![(phrase("Address"), self.letter_address())],
+            Asked::Recipient => blank(&[phrase("Find Recipient")]),
+            Asked::Columns => vec![(phrase("Columns"), self.columns_said())],
+            Asked::Records => {
+                let (a, b) = self.span_now();
+                vec![(phrase("From|records"), a.to_string()), (phrase("To|records"), b.to_string())]
+            }
+            Asked::Compared(mail::For::Rule("IF"), is) if matches!(is, merge::Is::Blank | merge::Is::Filled) => blank(&[phrase("Insert this text"), phrase("Otherwise insert this text")]),
+            Asked::Compared(mail::For::Rule("IF"), _) => blank(&[phrase("Compare to"), phrase("Insert this text"), phrase("Otherwise insert this text")]),
+            Asked::Compared(..) => blank(&[phrase("Compare to")]),
+            Asked::Person(_) => Vec::new(),
+            Asked::Name => vec![(phrase("Name"), self.name_here())],
+            Asked::DocTitle => vec![(phrase("Title"), self.session.doc.core.title.clone())],
+            Asked::Split => vec![(phrase("Number of Columns"), "2".into()), (phrase("Number of Rows"), "1".into())],
+            Asked::Watermark => {
+                let (text, font, size) = self.watermark_now();
+                vec![(phrase("Text"), text), (phrase("Font"), font), (phrase("Size (Blank for Auto)"), size.map(points).unwrap_or_default())]
+            }
             Asked::Size => {
                 let (w, h) = self.size_here().unwrap_or_default();
                 vec![(phrase("Width"), points(w / CM)), (phrase("Height"), points(h / CM))]
@@ -139,7 +185,8 @@ impl WordPane {
             Asked::Margins | Asked::Size | Asked::Cell | Asked::CellAir | Asked::Edges => dress.unit = "cm",
             Asked::Crop => dress.unit = "%",
             Asked::ChartData(_) => dress.wide = 420.,
-            Asked::Items => dress.wide = 340.,
+            Asked::Envelope(_) | Asked::Labels(_) | Asked::Columns | Asked::Citation(_) => dress.wide = 460.,
+            Asked::Person(_) | Asked::Compared(mail::For::Rule("IF"), _) => dress.wide = 380.,
             Asked::Paragraph => dress.unit = "pt",
             Asked::Source(was) => {
                 (dress.wide, dress.gone) = (380., was.is_some());
@@ -282,6 +329,16 @@ impl Asks for WordPane {
                     self.run("para.tabs", json!({"set": [{"pos": cm * CM as f64}]}), cx);
                 }
             }
+            Asked::Number(way) => {
+                if let Some(n) = at(0) {
+                    self.run("insert.number", json!({"number": n.max(0.) as u64, "way": way}), cx);
+                }
+            }
+            Asked::KeepWords if !one.is_empty() => self.keep_words(&one, cx),
+            // Everywhere its short words stand, as Word's Mark All has it.
+            Asked::Citation(kind) if !one.is_empty() => {
+                self.run("references.markCitation", json!({"entry": one, "short": typed.get(1), "category": kind, "all": true}), cx);
+            }
             Asked::Entry if !one.is_empty() => {
                 self.run("references.markEntry", json!({ "entry": one }), cx);
             }
@@ -336,12 +393,50 @@ impl Asks for WordPane {
                     self.run("chart.editData", json!({"data": {"categories": names, "series": rows}}), cx);
                 }
             }
-            Asked::Items => {
-                let was = wordcraft_engine::cmd::smart_art::selected_smart_art(&self.session);
-                let items: Vec<Value> = typed.iter().enumerate().filter(|(_, t)| !t.is_empty()).map(|(i, text)| json!({"text": text, "level": was.as_ref().and_then(|w| w.items.get(i)).map_or(0, |i| i.level)})).collect();
-                if !items.is_empty() {
-                    self.run("smartArt.items", json!({ "items": items }), cx);
+            // The lines of an address are typed one after another.
+            Asked::Envelope(size) => {
+                let lines = |i: usize| typed.get(i).map(|t| t.split([';', '；']).map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+                self.post(json!({"envelope": size, "address": lines(0), "from": lines(1), "add": !self.is_bare()}), cx);
+            }
+            Asked::Labels(kind) => {
+                let lines = one.split([';', '；']).map(str::trim).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+                self.post(json!({"labels": kind, "address": lines, "add": !self.is_bare()}), cx);
+            }
+            Asked::Recipient if !one.is_empty() => self.find_recipient(&one, cx),
+            Asked::Person(i) => self.person_is(i, typed.clone(), cx),
+            Asked::Columns => self.columns_are(&one, cx),
+            Asked::Records => {
+                if let (Some(a), Some(b)) = (at(0), at(1)) {
+                    self.mail_span(a.max(1.) as usize, b.max(1.) as usize, cx);
                 }
+            }
+            Asked::Compared(mail::For::Filter, is) => self.add_rule(is, &one, cx),
+            Asked::Compared(mail::For::Rule(rule), is) => {
+                let from = usize::from(!matches!(is, merge::Is::Blank | merge::Is::Filled));
+                let get = |i: usize| typed.get(i).cloned().unwrap_or_default();
+                self.run("mailings.rules", json!({"rule": rule, "field": self.mail_field, "is": is.sign(), "value": if from == 1 { get(0) } else { String::new() }, "then": get(from), "else": get(from + 1)}), cx);
+            }
+            Asked::Name if !one.is_empty() => {
+                if let Some((pos, _)) = wordcraft_engine::cmd::objects::object_selection(&self.session) {
+                    self.run_to("object.name", json!({"pos": pos, "name": one}), Some(View::Stays), cx);
+                }
+            }
+            Asked::DocTitle => {
+                self.run_to("file.properties", json!({ "title": one }), Some(View::Stays), cx);
+            }
+            Asked::Split => {
+                let whole = |i: usize| at(i).unwrap_or(1.).clamp(1., 63.) as u64;
+                // Several cells chosen are one first, as Word has it.
+                let several = self.cells().is_some() && self.run("table.merge", json!({}), cx);
+                if several {
+                    self.session.join_next_undo();
+                }
+                if !self.run("table.split", json!({"columns": whole(0), "rows": whole(1)}), cx) {
+                    cx.emit(WordEvent::Said(t("These cells could not be split so.").into()));
+                }
+            }
+            Asked::Watermark if !one.is_empty() => {
+                self.run("design.watermark", json!({"text": one, "font": typed.get(1), "size": at(2).filter(|v| *v > 0.)}), cx);
             }
             _ => {}
         }
@@ -361,10 +456,7 @@ impl WordPane {
                 all.extend((0..=*rows).map(|i| (named(phrase("Series {n}"), i), c.series.get(i).map(|s| format!("{}: {}", s.name, s.values.iter().map(|v| v.map(strip::neat).unwrap_or_default()).collect::<Vec<_>>().join(", "))).unwrap_or_default())));
                 Some(all)
             }
-            Asked::Items => {
-                let d = wordcraft_engine::cmd::smart_art::selected_smart_art(&self.session)?;
-                Some((0..=d.items.len()).map(|i| (named(phrase("Item {n}"), i), d.items.get(i).map(|x| x.text.clone()).unwrap_or_default())).collect())
-            }
+            Asked::Person(i) => Some(self.person(*i)),
             _ => None,
         }
     }

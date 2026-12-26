@@ -74,8 +74,20 @@ fn image(wide: u32, tall: u32, pixels: Vec<u8>) -> Option<Arc<RenderImage>> {
     Some(Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_raw(wide, tall, pixels)?)])))
 }
 
+/// A page with the words of the box written in upright, where they are turned with it: a caret and a choice stand level.
+fn upright<'a>(doc: &Document, page: &'a Page, look: Look) -> std::borrow::Cow<'a, Page> {
+    use std::borrow::Cow;
+    let Some(id) = look.upright else { return Cow::Borrowed(page) };
+    let turns: Vec<_> = [&page.items, &page.header, &page.footer].into_iter().flat_map(|i| wordcraft_layout::display::turned_boxes(doc, i)).collect();
+    if !turns.iter().any(|t| t.0 == id) {
+        return Cow::Borrowed(page);
+    }
+    Cow::Owned(Page { turns: Some(turns.into_iter().filter(|t| t.0 != id).collect()), ..page.clone() })
+}
+
 /// A page drawn whole, `px_w` pixels wide.
 pub(super) fn whole(doc: &Document, page: &Page, px_w: u32, look: Look, rev: u64) -> Option<Drawn> {
+    let page = &*upright(doc, page, look);
     let sheet = page_display(doc, page, &look.how().display);
     let (wide, tall, pixels) = rows(doc, page, &sheet, px_w, look, None)?;
     Some(Drawn { rev, look, px_w, image: image(wide, tall, pixels)?, sheet, paper: doc.settings.page_color, size: (page.w, page.h), patch: None })
@@ -87,6 +99,7 @@ impl Drawn {
         if doc.settings.watermark.is_some() || doc.settings.page_color != self.paper || (page.w, page.h) != self.size {
             return Now::Whole;
         }
+        let page = &*upright(doc, page, self.look);
         let sheet = page_display(doc, page, &self.look.how().display);
         let (top, foot) = match differs(&self.sheet, &sheet) {
             None => return Now::Same,
@@ -213,7 +226,7 @@ mod tests {
     use wordcraft_doc::{Pos, StoryRef};
     use wordcraft_engine::Session;
 
-    const LOOK: Look = Look { body_pale: false, margins_pale: true, changes: true, marks: false };
+    const LOOK: Look = Look { body_pale: false, margins_pale: true, changes: true, marks: false, apart: false, upright: None };
 
     fn pixels(d: &Drawn) -> Vec<u8> {
         let mut all = d.image.as_bytes(0).unwrap().to_vec();

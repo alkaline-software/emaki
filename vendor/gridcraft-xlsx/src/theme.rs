@@ -9,7 +9,7 @@ use gridcraft_model::Theme;
 
 use crate::xml::{El, esc_attr};
 
-const SLOTS: [(&str, usize); 12] = [
+pub(crate) const SLOTS: [(&str, usize); 12] = [
     ("dk1", 1),
     ("lt1", 0),
     ("dk2", 3),

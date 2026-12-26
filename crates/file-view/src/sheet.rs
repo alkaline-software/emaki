@@ -34,13 +34,18 @@ use crate::menu::Menus;
 use crate::size::{self, Fit};
 use crate::widgets::{Anchors, Motion};
 
+mod arrange;
+mod art;
 mod borders;
 pub mod data;
+mod dialogs;
 mod edit;
 mod filter;
 mod find;
 mod fit;
+mod form;
 mod ghost;
+mod gutter;
 #[cfg(test)]
 mod keeps;
 mod left;
@@ -49,14 +54,24 @@ mod menus;
 mod more;
 mod names;
 mod objects;
+mod pages;
 mod paint;
+mod pivots;
 pub(crate) use paint::on_paper;
 mod proof;
 mod pull;
 mod side;
+mod controls;
+mod leaves;
+mod panes;
+mod slicers;
+mod inks;
+mod steps;
+mod things;
 mod strip;
 mod table;
 mod tools;
+mod works;
 
 pub use data::{blank, is_book, of_text, opens, read, Data, Read};
 use data::PX;
@@ -170,6 +185,10 @@ pub struct Geo {
     num_w: f32,
     /// How tall the columns' names stand: nothing where a sheet hides them.
     head_h: f32,
+    /// What of the two the outline has, left of the numbers and over the names, and before it the rulers.
+    gut: (f32, f32),
+    /// How thick the rulers are, where they show.
+    rule: f32,
 }
 
 impl Geo {
@@ -257,11 +276,25 @@ enum Hit {
     Filter(u32, u32),
     /// The box in a cell that is ticked.
     Tick(u32, u32),
+    /// What folds a label of a report.
+    Fold(u32, u32),
+    /// The end of a page, in the preview of them.
+    Break(pages::Break),
+    /// A button of the outline, and the room about them.
+    Outline(gutter::Spot),
+    Gutter,
     /// The button that drops the list the cell takes one of.
     List,
     /// A chart, a picture or a shape, and a corner of the one chosen.
     Object(objects::Object),
     Hand(u8),
+    /// A part of a form control.
+    Knob(u32, controls::Knob),
+    /// The bar between two panes, the one across and the one down.
+    Bars(bool, bool),
+    /// What stands at the top or the foot of a leaf, and a margin on a ruler.
+    End(leaves::End),
+    Margin(leaves::Margin),
 }
 
 /// What the pointer is dragging.
@@ -282,6 +315,14 @@ enum Grab {
     /// A chart, a picture or a shape, from where the pointer took it, with
     /// where it stood, by one of its corners or whole.
     Object { it: objects::Object, from: (f32, f32), was: objects::Place4, hand: Option<u8> },
+    /// Spans of a timeline.
+    Span { it: objects::Object },
+    /// A form control held down, and where.
+    Knob { id: u32, from: (f32, f32) },
+    Bars { x: bool, y: bool },
+    Margin(leaves::Margin),
+    /// The end of a page, to stand before this line.
+    Break { it: pages::Break, to: Option<u32> },
 }
 
 type Kept = (u64, Arc<RenderImage>);
@@ -362,7 +403,15 @@ pub struct SheetPane {
     /// The chart, picture or shape chosen, and where it is while it is
     /// carried.
     object: Option<objects::Object>,
+    /// The others chosen with it.
+    also: Vec<objects::Object>,
     carried: Option<(objects::Object, objects::Place4)>,
+    /// One being turned, and how far it is by now.
+    turning: Option<(objects::Object, f32)>,
+    /// How it was turned as the hand was taken.
+    turn_from: f32,
+    /// A picture whose edges are being cut.
+    cutting: Option<objects::Object>,
     /// A shape being written in.
     inside: Option<(objects::Object, Entity<TextareaState>, Subscription)>,
     /// The cell whose note is out, or was last.
@@ -372,6 +421,18 @@ pub struct SheetPane {
     /// The chart's series a color is chosen for.
     series_at: usize,
     asked: Option<crate::asking::Card<tools::Asked>>,
+    form: Option<form::Form<dialogs::Topic>>,
+    form_focus: FocusHandle,
+    slicers: slicers::Slicers,
+    controls: controls::Controls,
+    panes: panes::Panes,
+    leaf: leaves::Paging,
+    paged: RefCell<Option<((u64, u64, usize), Option<Rc<pages::Paged>>)>>,
+    arrows: Vec<pages::Arrow>,
+    /// Where the outline's buttons were drawn last.
+    gutter: RefCell<Vec<(Bounds<Pixels>, gutter::Spot)>>,
+    /// The cells whose values are watched, by their sheet's name.
+    watched: Vec<(String, gridcraft_core::CellRef)>,
     picker: Entity<crate::office_ui::Picker>,
     pop_find: Entity<InputState>,
     pop_rule: Entity<InputState>,
@@ -385,6 +446,14 @@ pub struct SheetPane {
     find: find::FindBar,
     figures: RefCell<Option<(Sel, (u64, u64, usize), Option<strip::Sums>)>>,
     shots: RefCell<HashMap<u32, Kept>>,
+    /// How large the picture kept for an object stands in it, where that is less than its box: an equation's letters.
+    shot_sizes: RefCell<HashMap<u32, (f32, f32)>>,
+    /// The Draw page and the ink of the sheets (`inks.rs`).
+    inks: inks::Inks,
+    /// The parts Word and PowerPoint have too (`things.rs`).
+    things: things::Things,
+    /// A workbook whose sheets are being chosen, and what they are called.
+    bringing: Option<(String, Vec<String>)>,
     anchors: Anchors,
     /// The strip's groups that went to its More menu, short of room.
     motion: Motion,
@@ -422,7 +491,9 @@ fn told(data: &Data, warnings: &[String]) -> (bool, Option<String>) {
         return (d.shape.as_ref().is_none_or(|s| s.whole), d.cut());
     }
     let lost = warnings.iter().any(|w| w.starts_with(gridcraft_xlsx::LOST));
-    let unseen = warnings.iter().any(|w| w.contains("not shown"));
+    // What the parts know is shown, though the engine reads none of it.
+    let known = data.book().is_some_and(|b| b.wb().sheets.iter().all(|s| s.shapes.iter().filter(|x| gridcraft_xlsx::is_stranger(x)).all(|x| things::shows(s, x.id))));
+    let unseen = warnings.iter().any(|w| w.contains("not shown") && !(known && w.starts_with("an embedded object")));
     if warnings.iter().any(|w| w == gridcraft_xlsx::FIXED_FORMULAS) {
         return (!lost, Some(t("The formulas of this file are shown as what they came to, and do not follow a change.").into()));
     }
@@ -432,30 +503,6 @@ fn told(data: &Data, warnings: &[String]) -> (bool, Option<String>) {
         unseen.then(|| t("Some objects in this workbook are not shown. They are kept when it is saved."))
     };
     (!lost, words.map(String::from))
-}
-
-/// The grid's place as the toolkit's scrollbar asks for it.
-#[derive(Clone)]
-struct Bar {
-    at: Rc<Cell<(f64, f64)>>,
-    view: Bounds<Pixels>,
-    all: Size<Pixels>,
-}
-
-impl gpui_component::scroll::ScrollbarHandle for Bar {
-    fn viewport_bounds(&self) -> Bounds<Pixels> {
-        self.view
-    }
-    fn offset(&self) -> Point<Pixels> {
-        let (x, y) = self.at.get();
-        point(px(-x as f32), px(-y as f32))
-    }
-    fn set_offset(&self, to: Point<Pixels>) {
-        self.at.set(((-f32::from(to.x) as f64).max(0.), (-f32::from(to.y) as f64).max(0.)));
-    }
-    fn content_size(&self) -> Size<Pixels> {
-        self.all
-    }
 }
 
 impl SheetPane {
@@ -541,6 +588,7 @@ impl SheetPane {
         subs.push(cx.observe(&picker, |_, _, cx| cx.notify()));
         let find = find::FindBar::new(window, cx, &mut subs);
         let side = side::Side::default();
+        let things = things::Things::new(window, cx, &mut subs);
         let mut me = SheetPane {
             path: path.to_path_buf(),
             mtime: std::fs::metadata(path).ok().and_then(|m| m.modified().ok()),
@@ -586,6 +634,10 @@ impl SheetPane {
             pop: None,
             ask: None,
             object: None,
+            also: Vec::new(),
+            turning: None,
+            turn_from: 0.,
+            cutting: None,
             carried: None,
             inside: None,
             noted: Default::default(),
@@ -605,8 +657,22 @@ impl SheetPane {
             find,
             figures: Default::default(),
             shots: Default::default(),
+            shot_sizes: Default::default(),
+            inks: Default::default(),
+            things,
+            bringing: None,
             anchors: Default::default(),
             motion: Motion::default(),
+            form: None,
+            form_focus: cx.focus_handle(),
+            watched: Vec::new(),
+            slicers: Default::default(),
+            controls: Default::default(),
+            panes: Default::default(),
+            leaf: Default::default(),
+            gutter: Default::default(),
+            paged: Default::default(),
+            arrows: Vec::new(),
             bar_tall: false,
             was_dirty: false,
             said: Default::default(),
@@ -661,6 +727,8 @@ impl SheetPane {
         self.keep_inside();
         self.at.set(at);
         self.shots.borrow_mut().clear();
+        self.inks.forget();
+        self.things.forget();
         self.after(cx);
     }
 
@@ -1004,12 +1072,13 @@ impl SheetPane {
             }
         };
         let mut said = None;
-        // The first cell in view that scrolls: where a workbook opens again.
-        let top = {
-            let (geo, at) = (self.geo(), self.at.get());
-            let held = geo.held_px();
-            gridcraft_core::CellRef::new(geo.row_at(at.1 + held.1 + 1.), geo.col_at(at.0 + held.0 + 1.))
-        };
+        // Where a workbook opens again.
+        let at = self.sel.active;
+        if let Some(b) = self.data.book_mut() {
+            let _ = b.run("selection.set", serde_json::json!({ "cell": gridcraft_core::CellRef::new(at.0, at.1).a1() }));
+        }
+        self.panes_sync();
+        self.panes_keep();
         let bytes: Vec<u8> = match (ext.as_str(), &mut self.data) {
             ("md" | "markdown" | "qmd", data) => other(As::Markdown, data),
             ("html" | "htm", data) => other(As::Html, data),
@@ -1020,9 +1089,8 @@ impl SheetPane {
                 gridcraft_engine::io::save_bytes(&wb, &name).map_err(|e| e.to_string())?
             }
             ("xlsx" | "xlsm" | "xltx" | "xltm", Data::Book(b)) => {
-                let at = self.sel.active;
-                let _ = b.run("selection.set", serde_json::json!({ "cell": gridcraft_core::CellRef::new(at.0, at.1).a1() }));
-                b.left_at(top);
+
+
                 gridcraft_engine::io::save_bytes(b.wb(), &name).map_err(|e| e.to_string())?
             }
             ("parquet", Data::Text(d)) => {
@@ -1090,7 +1158,8 @@ impl SheetPane {
                 let tall = |h: f32| h * fit::DOT;
                 let rows = LineIndex::new(&sized(&shown(&s.rows, tall), false), tall(s.default_row_height), n.0);
                 let cols = LineIndex::new(&sized(&shown(&s.cols, fit::shown), true), fit::shown(s.default_col_width), n.1);
-                (rows, cols, Some(LineIndex::new(&s.cols, s.default_col_width, n.1)), s.freeze.unwrap_or((0, 0)))
+                // On its leaves nothing is held still.
+                (rows, cols, Some(LineIndex::new(&s.cols, s.default_col_width, n.1)), s.freeze.filter(|_| !self.paging()).unwrap_or((0, 0)))
             }
         };
         let digits = match &self.data {
@@ -1098,7 +1167,9 @@ impl SheetPane {
             Data::Book(_) => n.0.to_string().len(),
         };
         let heads = self.data.book().is_none_or(|b| b.sheet().show_headings);
-        let geo = Rc::new(Geo { rows, cols, filed, n, held: (held.0.min(n.0), held.1.min(n.1)), k, num_w: if heads { (digits as f32 * 7. + 22.).max(44.) } else { 0. }, head_h: if heads { HEAD_H } else { 0. } });
+        let rule = if self.ruled() { leaves::RULE } else { 0. };
+        let gut = self.data.book().map_or((0., 0.), |b| (gutter::room(&b.sheet().rows) + rule, gutter::room(&b.sheet().cols) + rule));
+        let geo = Rc::new(Geo { rule, rows, cols, filed, n, held: (held.0.min(n.0), held.1.min(n.1)), k, num_w: gut.0 + if heads { (digits as f32 * 7. + 22.).max(44.) } else { 0. }, head_h: gut.1 + if heads { HEAD_H } else { 0. }, gut });
         *self.geo.borrow_mut() = Some((key, geo.clone()));
         geo
     }
@@ -1111,15 +1182,13 @@ impl SheetPane {
 
     /// The farthest place the grid goes to.
     fn most(&self, geo: &Geo) -> (f64, f64) {
-        let room = self.room(geo);
-        // A little past the last cell, so the fill handle and the edge of
-        // the last column can be taken hold of.
-        ((geo.x(geo.n.1) + 40. - room.0).max(0.), (geo.y(geo.n.0) + 24. - room.1).max(0.))
+        (self.reach_of(geo, true).1, self.reach_of(geo, false).1)
     }
 
     fn scroll_to(&self, x: f64, y: f64) {
-        let most = self.most(&self.geo());
-        self.at.set((x.clamp(0., most.0), y.clamp(0., most.1)));
+        let geo = self.geo();
+        let (across, down) = (self.reach_of(&geo, true), self.reach_of(&geo, false));
+        self.at.set((x.clamp(across.0, across.1), y.clamp(down.0, down.1)));
     }
 
     /// A workbook's grid goes on as it is scrolled to its end.
@@ -1142,12 +1211,10 @@ impl SheetPane {
 
     /// Where a cell stands in the drawing, from its top left.
     fn cell_box(&self, geo: &Geo, r: u32, c: u32) -> Bounds<Pixels> {
-        let at = self.at.get();
         let merged = self.data.book().and_then(|b| b.sheet().merge_at(gridcraft_core::CellRef::new(r, c)));
         // Merged cells stand where the first of them does.
         let (r0, c0, r1, c1) = merged.map_or((r, c, r, c), |m| (m.start.row, m.start.col, m.end.row, m.end.col));
-        let x = geo.x(c0) - if c0 < geo.held.1 { 0. } else { at.0 };
-        let y = geo.y(r0) - if r0 < geo.held.0 { 0. } else { at.1 };
+        let (x, y) = (geo.x(c0) - self.off_of(geo, true, c0), geo.y(r0) - self.off_of(geo, false, r0));
         let (w, h) = (geo.x(c1 + 1) - geo.x(c0), geo.y(r1 + 1) - geo.y(r0));
         Bounds::new(point(px(geo.num_w + x as f32), px(geo.head_h + y as f32)), size(px(w as f32), px(h as f32)))
     }
@@ -1158,9 +1225,23 @@ impl SheetPane {
             return Hit::None;
         }
         let (x, y) = ((f32::from(p.x - b.left()) - geo.num_w) as f64, (f32::from(p.y - b.top()) - geo.head_h) as f64);
-        let (held, at) = (geo.held_px(), self.at.get());
-        let (gx, gy) = (if x < held.0 { x } else { x + at.0 }, if y < held.1 { y } else { y + at.1 });
+        if let Some(m) = self.margin_at(&geo, f32::from(p.x - b.left()), f32::from(p.y - b.top())) {
+            return Hit::Margin(m);
+        }
+        if let Some((x, y)) = self.bar_at(&geo, x, y) {
+            return Hit::Bars(x, y);
+        }
+        let ((gx, off_x, on_x), (gy, off_y, on_y)) = (self.place_under(&geo, true, x), self.place_under(&geo, false, y));
+        if x >= 0. && y >= 0. && !(on_x && on_y) {
+            return self.end_at(&geo, x, y).map_or(Hit::Gutter, Hit::End);
+        }
+        // What stands over the cells is told by where the pane in hand has it.
+        let real = p;
+        let p = point(p.x + px((off_x - self.off_of(&geo, true, geo.col_at(gx))) as f32), p.y + px((off_y - self.off_of(&geo, false, geo.row_at(gy))) as f32));
         const GRIP: f64 = 4.;
+        if f32::from(real.x - b.left()) < geo.gut.0 || f32::from(real.y - b.top()) < geo.gut.1 {
+            return self.gutter_at(real).map_or(Hit::Gutter, Hit::Outline);
+        }
         if x < 0. && y < 0. {
             return Hit::Corner;
         }
@@ -1191,8 +1272,14 @@ impl SheetPane {
             let grips = self.data.book().is_some();
             return edge(gy, r, &|r| geo.y(r), geo.n.0).filter(|_| grips).map_or(Hit::Row(r), Hit::RowEdge);
         }
+        if let Some((id, knob)) = self.control_at(real) {
+            return Hit::Knob(id, knob);
+        }
         if let Some(hit) = self.object_at(&geo, p - b.origin) {
             return hit;
+        }
+        if let Some(b) = self.break_at(&geo, gx, gy) {
+            return Hit::Break(b);
         }
         if self.list_box(&geo).is_some_and(|l| l.contains(&(p - b.origin))) {
             return Hit::List;
@@ -1211,6 +1298,12 @@ impl SheetPane {
         let (r, c) = (geo.row_at(gy), geo.col_at(gx));
         if self.data.book().is_some_and(|b| b.box_at(gridcraft_core::CellRef::new(r, c)).is_some()) && paint::tick_box(self.cell_box(&geo, r, c), geo.k as f32).dilate(px(2.)).contains(&(p - b.origin)) {
             return Hit::Tick(r, c);
+        }
+        if let Some(b) = self.data.book().filter(|b| b.fold_at(gridcraft_core::CellRef::new(r, c)).is_some()) {
+            let indent = b.style_of(gridcraft_core::CellRef::new(r, c)).align.indent as f32 * 6.75;
+            if paint::fold_box(self.cell_box(&geo, r, c), indent, geo.k as f32).dilate(px(2.)).contains(&(p - self.frame.get().origin)) {
+                return Hit::Fold(r, c);
+            }
         }
         if self.drops(r, c) && geo.x(c + 1) - gx < 20. * self.zoom.min(1.) as f64 {
             return Hit::Filter(r, c);
@@ -1330,7 +1423,9 @@ impl SheetPane {
     fn select_line(&mut self, col: bool, line: u32, add: bool, cx: &mut Context<Self>) {
         let g = if col { Rg { r0: 0, r1: ALL, c0: line, c1: line } } else { Rg { r0: line, r1: line, c0: 0, c1: ALL } };
         let geo = self.geo();
-        let at = if col { (geo.row_at(self.at.get().1 + geo.held_px().1), line) } else { (line, geo.col_at(self.at.get().0 + geo.held_px().0)) };
+        // The first cell of it in sight.
+        let first = |col: bool| geo.line_at(col, self.place_under(&geo, col, self.span(&geo, col).0 + 1.).0);
+        let at = if col { (first(false), line) } else { (line, first(true)) };
         let mut ranges = if add { std::mem::take(&mut self.sel.ranges) } else { Vec::new() };
         if add {
             if let Some(ix) = ranges.iter().position(|r| *r == g) {
@@ -1505,34 +1600,40 @@ impl SheetPane {
     /// A cell brought into view, with no more of a move than it takes.
     fn reveal(&self, (r, c): (u32, u32)) {
         let geo = self.geo();
-        let (room, held) = (self.room(&geo), geo.held_px());
+        let room = self.room(&geo);
         if room.0 <= 0. || room.1 <= 0. {
             return;
         }
-        let (mut x, mut y) = self.at.get();
-        let fit = |start: f64, end: f64, held: f64, room: f64, at: f64| {
-            if start - at < held { start - held } else if end - at > room { (end - room).min(start - held) } else { at }
+        let fit = |col: bool, line: u32, at: f64| {
+            let (from, to) = self.span(&geo, col);
+            // On a leaf a line stands farther on.
+            let more = at - self.off_of(&geo, col, line);
+            let (start, end) = (geo.line(col, line) + more, geo.line(col, line + 1) + more);
+            let to_ = if start - at < from { start - from } else if end - at > to { (end - to).min(start - from) } else { at };
+            to_.max(self.reach_of(&geo, col).0)
         };
+        let (mut x, mut y) = self.at.get();
         if c >= geo.held.1 {
-            x = fit(geo.x(c), geo.x(c + 1), held.0, room.0, x);
+            x = fit(true, c, x);
         }
         if r >= geo.held.0 {
-            y = fit(geo.y(r), geo.y(r + 1), held.1, room.1, y);
+            y = fit(false, r, y);
         }
-        self.at.set((x.max(0.), y.max(0.)));
+        self.at.set((x, y));
     }
 
     /// The view gone to a place jumped to: a match, a comment, a cell named (`sight.rs`). Rows and columns that stay in view are in sight wherever the rest is.
     fn look_at(&self, (r, c): (u32, u32)) {
         let geo = self.geo();
-        let (room, held, at) = (self.room(&geo), geo.held_px(), self.at.get());
-        if room.0 <= held.0 || room.1 <= held.1 {
+        let (across, down, at) = (self.span(&geo, true), self.span(&geo, false), self.at.get());
+        if across.1 <= across.0 || down.1 <= down.0 {
             return;
         }
-        let y = (r >= geo.held.0).then(|| crate::sight::jump(geo.y(r) - held.1, geo.y(r + 1) - held.1, at.1, room.1 - held.1)).flatten();
+        let (mx, my) = (at.0 - self.off_of(&geo, true, c) - across.0, at.1 - self.off_of(&geo, false, r) - down.0);
+        let y = (r >= geo.held.0).then(|| crate::sight::jump(geo.y(r) + my, geo.y(r + 1) + my, at.1, down.1 - down.0)).flatten();
         // Across, what is in sight at all is well in sight.
-        let (left, right) = (geo.x(c) - held.0, geo.x(c + 1) - held.0);
-        let x = (c >= geo.held.1 && (left < at.0 || right > at.0 + room.0 - held.0)).then(|| crate::sight::jump(left, right, at.0, room.0 - held.0)).flatten();
+        let (left, right) = (geo.x(c) + mx, geo.x(c + 1) + mx);
+        let x = (c >= geo.held.1 && (left < at.0 || right > at.0 + across.1 - across.0)).then(|| crate::sight::jump(left, right, at.0, across.1 - across.0)).flatten();
         self.scroll_to(x.unwrap_or(at.0), y.unwrap_or(at.1));
         self.reveal((r, c));
     }
@@ -1540,11 +1641,12 @@ impl SheetPane {
     /// Whether any of what is chosen is in sight.
     fn chosen_seen(&self) -> bool {
         let geo = self.geo();
-        let (room, held, at) = (self.room(&geo), geo.held_px(), self.at.get());
-        self.sel.ranges.iter().filter_map(|g| g.within(geo.n)).any(|g| {
-            let down = g.r0 < geo.held.0 || crate::sight::seen(geo.y(g.r0) - held.1, geo.y(g.r1 + 1) - held.1, at.1, room.1 - held.1);
-            down && (g.c0 < geo.held.1 || crate::sight::seen(geo.x(g.c0) - held.0, geo.x(g.c1 + 1) - held.0, at.0, room.0 - held.0))
-        })
+        let at = self.at.get();
+        let seen = |col: bool, a: u32, z: u32, held: u32| {
+            let ((from, to), at) = (self.span(&geo, col), if col { at.0 } else { at.1 });
+            a < held || crate::sight::seen(geo.line(col, a) + at - self.off_of(&geo, col, a) - from, geo.line(col, z + 1) + at - self.off_of(&geo, col, z) - from, at, to - from)
+        };
+        self.sel.ranges.iter().filter_map(|g| g.within(geo.n)).any(|g| seen(false, g.r0, g.r1, geo.held.0) && seen(true, g.c0, g.c1, geo.held.1))
     }
 
     // -- the pointer
@@ -1553,7 +1655,10 @@ impl SheetPane {
         // The field keeps the keyboard.
         window.prevent_default();
         self.close_pop(cx);
+        self.equation_shut(window, cx);
         self.link_down = None;
+        self.end_done(false, window, cx);
+        self.take_pane(e.position);
         let hit = self.hit_at(e.position);
         let add = e.modifiers.secondary(cx);
         // Without a key held, and once: with one, or twice, it is the cell under it that is meant.
@@ -1590,7 +1695,30 @@ impl SheetPane {
         if let Hit::Object(_) | Hit::Hand(_) = hit {
             let hand = if let Hit::Hand(h) = hit { Some(h) } else { None };
             let Some(it) = (if let Hit::Object(o) = hit { Some(o) } else { self.object }) else { return };
-            self.choose_object(Some(it), cx);
+            // With ⇧ or ⌘ one is chosen beside those that are, or let go of.
+            if let (Hit::Object(it), true) = (hit, self.object.is_some() && (e.modifiers.shift || add)) {
+                if it.what != objects::What::Slicer {
+                    return self.choose_beside(it, cx);
+                }
+            }
+            if !self.chosen_objects().contains(&it) {
+                self.choose_object(Some(it), cx);
+            } else if self.object != Some(it) {
+                // Pressed among several it is the one the others go with.
+                self.also.retain(|o| *o != it);
+                self.also.extend(self.object.replace(it));
+                self.follow();
+            }
+            if hand == Some(8) {
+                self.turn_from = self.turn_of(it).angle;
+            }
+            if let Some(touch) = self.slicer_touch(it, e.position).filter(|_| hand.is_none()) {
+                self.grab = self.slicer_press(it, touch, e, cx);
+                return;
+            }
+            if hand.is_none() && self.thing_pressed(it, e.position, e.click_count, window, cx) {
+                return;
+            }
             if e.click_count >= 2 && hand.is_none() {
                 return self.write_in(it, window, cx);
             }
@@ -1605,6 +1733,10 @@ impl SheetPane {
                 self.sel = Sel::at(r, c);
                 self.run("cell.toggleCheckbox", serde_json::json!({}), cx);
             }
+            Hit::Fold(r, c) => {
+                self.sel = Sel::at(r, c);
+                self.fold_at((r, c), cx);
+            }
             Hit::List => {
                 let at = gridcraft_core::CellRef::new(self.sel.active.0, self.sel.active.1);
                 let now = self.data.says(at.row, at.col);
@@ -1614,6 +1746,9 @@ impl SheetPane {
                 self.menus.show_under("sheet", Bounds::new(b.origin + self.frame.get().origin, b.size), rows);
             }
             Hit::Cell(r, c) => {
+                if e.click_count >= 2 && self.pivot_twice((r, c), cx) {
+                    return;
+                }
                 if e.click_count >= 2 {
                     self.open(Place::Cell, window, cx);
                     self.caret_to(e.position, window, cx);
@@ -1686,7 +1821,21 @@ impl SheetPane {
                 self.sel = Sel::at(r, c);
                 self.open_pop(c, window, cx);
             }
-            Hit::None | Hit::Object(_) | Hit::Hand(_) => {}
+            Hit::Outline(spot) => self.gutter_press(spot, cx),
+            Hit::Break(it) => self.grab = Some(Grab::Break { it, to: None }),
+            Hit::Bars(x, y) => {
+                if e.click_count >= 2 {
+                    return self.whole_again((x, y), cx);
+                }
+                self.grab = Some(Grab::Bars { x, y });
+            }
+            Hit::End(end) => return self.write_end(end, window, cx),
+            Hit::Margin(m) => self.grab = Some(Grab::Margin(m)),
+            Hit::Knob(id, knob) => {
+                self.pointer = None;
+                self.grab = self.control_press(id, knob, e.position, cx);
+            }
+            Hit::None | Hit::Gutter | Hit::Object(_) | Hit::Hand(_) => {}
         }
         cx.notify();
     }
@@ -1696,6 +1845,13 @@ impl SheetPane {
         if hit != self.hit {
             self.hit = hit;
             cx.notify();
+        }
+        // What of a slicer is under the pointer lights.
+        if let Hit::Object(o) = hit {
+            if o.what == objects::What::Slicer {
+                self.slicers.over = self.slicer_touch(o, e.position).is_some();
+                cx.notify();
+            }
         }
         let over = matches!(hit, Hit::Cell(r, c) if self.on_link_words((r, c), e.position));
         if std::mem::replace(&mut self.link_over, over) != over {
@@ -1715,11 +1871,11 @@ impl SheetPane {
 
     /// The cell nearest a point, wherever it is.
     fn nearest(&self, p: Point<Pixels>) -> (u32, u32) {
-        let (geo, b, at, held) = (self.geo(), self.frame.get(), self.at.get(), self.geo().held_px());
+        let (geo, b) = (self.geo(), self.frame.get());
         let room = self.room(&geo);
         let x = ((f32::from(p.x - b.left()) - geo.num_w) as f64).clamp(0., room.0);
         let y = ((f32::from(p.y - b.top()) - geo.head_h) as f64).clamp(0., room.1);
-        (geo.row_at(if y < held.1 { y } else { y + at.1 }), geo.col_at(if x < held.0 { x } else { x + at.0 }))
+        (geo.row_at(self.place_under(&geo, false, y).0), geo.col_at(self.place_under(&geo, true, x).0))
     }
 
     fn drag_to(&mut self, grab: Grab, p: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
@@ -1794,6 +1950,32 @@ impl SheetPane {
             Grab::Point(r0, c0) => {
                 self.point_at((r0, c0), (r, c), window, cx);
             }
+            Grab::Break { it, .. } => {
+                // Before the line whose beginning is nearest.
+                let geo = self.geo();
+                let b = self.frame.get();
+
+                let (x, y) = ((f32::from(p.x - b.left()) - geo.num_w) as f64, (f32::from(p.y - b.top()) - geo.head_h) as f64);
+                let (gx, gy) = (self.place_under(&geo, true, x).0, self.place_under(&geo, false, y).0);
+                let to = if it.col {
+                    let c = geo.col_at(gx.max(0.));
+                    if gx - geo.x(c) > geo.x(c + 1) - gx { c + 1 } else { c }
+                } else {
+                    let r = geo.row_at(gy.max(0.));
+                    if gy - geo.y(r) > geo.y(r + 1) - gy { r + 1 } else { r }
+                };
+                self.grab = Some(Grab::Break { it, to: Some(to) });
+                cx.notify();
+            }
+            Grab::Span { it } => {
+                if let (Some(n), Some(s)) = (self.span_near(it.id, p.x), self.slicers.spanning.as_mut()) {
+                    s.2 = n;
+                    cx.notify();
+                }
+            }
+            Grab::Knob { id, from } => self.control_drag(id, from, p, cx),
+            Grab::Bars { x, y } => self.bar_to(&self.geo(), (x, y), p),
+            Grab::Margin(m) => self.margin_to(m, p),
             Grab::Object { it, from, was, hand } => {
                 let (x, y) = (f32::from(p.x) - from.0, f32::from(p.y) - from.1);
                 // A press that only shook carries nothing.
@@ -1808,11 +1990,10 @@ impl SheetPane {
     /// Held past an edge, the grid goes on that way, faster the farther out.
     fn drag_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(grab), Some(p)) = (self.grab, self.pointer) else { return };
-        if matches!(grab, Grab::Size { .. } | Grab::Object { .. }) {
+        if matches!(grab, Grab::Size { .. } | Grab::Object { .. } | Grab::Span { .. } | Grab::Knob { .. } | Grab::Bars { .. } | Grab::Margin(_)) {
             return;
         }
         let (geo, b) = (self.geo(), self.frame.get());
-        let held = geo.held_px();
         let past = |at: f32, from: f32, to: f32| if at < from { (at - from).max(-200.) } else if at > to { (at - to).min(200.) } else { 0. };
         let mut dx = past(p.x.into(), f32::from(b.left()) + geo.num_w, f32::from(b.right())) as f64;
         let mut dy = past(p.y.into(), f32::from(b.top()) + geo.head_h, f32::from(b.bottom())) as f64;
@@ -1821,7 +2002,6 @@ impl SheetPane {
             Grab::Rows | Grab::Move { col: false, .. } => dx = 0.,
             _ => {}
         }
-        let _ = held;
         if dx == 0. && dy == 0. {
             return;
         }
@@ -1862,6 +2042,11 @@ impl SheetPane {
                 }
             }
             Grab::Object { .. } => self.put_down(cx),
+            Grab::Span { .. } => self.span_done(cx),
+            Grab::Knob { .. } => self.control_done(),
+            Grab::Bars { x, y } => self.bar_done((x, y), cx),
+            Grab::Margin(_) => self.margin_done(cx),
+            Grab::Break { it, to: Some(to) } => self.break_done(it, to, cx),
             Grab::Cells | Grab::Cols | Grab::Rows => self.paint_on(cx),
             _ => {}
         }
@@ -1879,12 +2064,21 @@ impl SheetPane {
         if e.modifiers.shift && dx == 0. {
             dx = dy;
         }
+        if self.control_wheel(e.position, dy, cx) {
+            return;
+        }
+        if let Hit::Object(o) = self.hit_at(e.position) {
+            if self.slicer_wheel(o, (dx, dy), cx) {
+                return;
+            }
+        }
         // A scroll down the rows that leans a little stays down them.
         let dx = if dx.abs() < dy.abs() * 0.35 { 0. } else { dx };
         let dy = if e.modifiers.shift && dx == dy { 0. } else { dy };
+        self.take_pane(e.position);
         let was = self.at.get();
-        let most = self.most(&self.geo());
-        self.pull_on(was, most, (dx, dy), e.touch_phase);
+        let (across, down) = (self.reach_of(&self.geo(), true), self.reach_of(&self.geo(), false));
+        self.pull_on((was.0 - across.0, was.1 - down.0), (across.1 - across.0, down.1 - down.0), (dx, dy), e.touch_phase);
         self.scroll_to(was.0 - dx as f64, was.1 - dy as f64);
         if dy < 0. || dx < 0. {
             self.grow();
@@ -1963,13 +2157,17 @@ impl SheetPane {
         if (to - self.zoom).abs() < 1e-4 {
             return;
         }
+        if let Some(p) = about {
+            self.take_pane(p);
+        }
         let (geo, b, at) = (self.geo(), self.frame.get(), self.at.get());
-        let held = geo.held_px();
+        let from = (self.span(&geo, true).0, self.span(&geo, false).0);
         let p = about.unwrap_or(b.origin);
-        let x = ((f32::from(p.x - b.left()) - geo.num_w) as f64).max(held.0);
-        let y = ((f32::from(p.y - b.top()) - geo.head_h) as f64).max(held.1);
+        let x = ((f32::from(p.x - b.left()) - geo.num_w) as f64).max(from.0);
+        let y = ((f32::from(p.y - b.top()) - geo.head_h) as f64).max(from.1);
         let k = (to / self.zoom) as f64;
         self.zoom = to;
+        self.panes_sized(k);
         self.scroll_to((x + at.0) * k - x, (y + at.1) * k - y);
         cx.notify();
     }
@@ -1989,6 +2187,8 @@ impl SheetPane {
         if !pointing && !self.commit(None, window, cx) {
             return;
         }
+        self.end_done(false, window, cx);
+        self.panes_keep();
         let Some(b) = self.data.book_mut() else { return };
         let was = b.ix();
         if was == ix || b.run("sheet.activate", serde_json::json!({ "sheet": ix })).is_err() {
@@ -2013,6 +2213,7 @@ impl SheetPane {
     fn come_home(&mut self, cx: &mut Context<Self>) {
         let Some(on) = self.edit.as_ref().map(|e| e.on).filter(|_| self.away()) else { return };
         let here = self.data.key().2;
+        self.panes_keep();
         self.places.insert(here, (self.sel.clone(), self.at.get()));
         if let Some(b) = self.data.book_mut() {
             let _ = b.run("sheet.activate", serde_json::json!({ "sheet": on }));
@@ -2052,6 +2253,7 @@ impl Render for SheetPane {
         self.fit_on();
         crate::left::keep(self, window, cx);
         let theme = cx.theme().clone();
+        self.panes_sync();
         let geo = self.geo();
         // Held to the grid, which may have got shorter or the window larger.
         if f32::from(self.frame.get().size.height) > 0. {
@@ -2062,18 +2264,28 @@ impl Render for SheetPane {
         if band != (0., 0.) && self.pull_wake(cx) {
             window.request_animation_frame();
         }
-        let room = self.room(&geo);
-        let held = geo.held_px();
         let frame = self.frame.get();
-        let bar = Bar {
-            at: self.at.clone(),
-            view: Bounds::new(point(frame.left() + px(geo.num_w + held.0 as f32), frame.top() + px(geo.head_h + held.1 as f32)), size(px((room.0 - held.0) as f32), px((room.1 - held.1) as f32))),
-            all: {
-                let most = self.most(&geo);
-                size(px((most.0 + room.0 - held.0) as f32), px((most.1 + room.1 - held.1) as f32))
-            },
-        };
+        let bars: Vec<AnyElement> = self
+            .bars(&geo)
+            .into_iter()
+            .enumerate()
+            .map(|(i, (bar, col))| {
+                use gpui_component::scroll::{ScrollbarAxis, ScrollbarHandle as _};
+                let v = bar.viewport_bounds();
+                let axis = match col {
+                    None => ScrollbarAxis::Both,
+                    Some(true) => ScrollbarAxis::Horizontal,
+                    Some(false) => ScrollbarAxis::Vertical,
+                };
+                div().id(("sheet-bar", i)).absolute().left(v.left() - frame.left()).top(v.top() - frame.top()).w(v.size.width).h(v.size.height).child(div().size_full().scrollbar(&bar, axis)).into_any_element()
+            })
+            .collect();
         self.proof_sync(&geo, cx);
+        self.ink_sync(cx);
+        self.things_sync(window, cx);
+        let ink = (self.pages.on == tools::Tab::Draw).then(|| crate::ink::layer(self, window, cx));
+        let over = self.things_over(&geo, cx);
+        let looked = self.access_out(cx).then(|| div().absolute().right(px(12.)).top(px(geo.head_h + 12.)).bottom(px(12.)).flex().flex_col().child(self.things.access.clone()));
         let field = self.render_field(&geo, &theme, window, cx);
         let grid = div()
             .id("sheet-grid")
@@ -2097,11 +2309,15 @@ impl Render for SheetPane {
             .on_scroll(cx.listener(Self::wheeled))
             .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| this.zoom_by(crate::magnet::by_pinch(e.delta), e.position, cx)))
             .child(self.drawing(geo.clone(), band, cx))
+            .children(over)
+            .children(ink)
             .children(self.link_label())
             .children(field)
             .children(self.render_inside(&geo, &theme))
             .children(self.render_note(&geo, &theme))
-            .child(div().absolute().top(px(geo.head_h + held.1 as f32)).left(px(geo.num_w + held.0 as f32)).right_0().bottom_0().scrollbar(&bar, gpui_component::scroll::ScrollbarAxis::Both))
+            .children(self.render_end(&geo, &theme))
+            .children(bars)
+            .children(looked)
             .children(self.render_find(&theme, cx));
         let side = self.render_side(&theme, window, cx);
         v_flex()
@@ -2140,8 +2356,8 @@ impl SheetPane {
         let most = (self.frame.get().right() - self.frame.get().left() - b.left()).max(b.size.width);
         let wide = (hand.width(&words, window) + hand.left * 2. + hand.words).max(b.size.width).min(most);
         let top = hand.top(b.size.height, words.split('\n').count());
-        let held = geo.held_px();
-        let hidden = (c >= geo.held.1 && f32::from(b.right()) < geo.num_w + held.0 as f32) || (r >= geo.held.0 && f32::from(b.bottom()) < geo.head_h + held.1 as f32);
+        let from = (self.span(geo, true).0 as f32, self.span(geo, false).0 as f32);
+        let hidden = (c >= geo.held.1 && f32::from(b.right()) < geo.num_w + from.0) || (r >= geo.held.0 && f32::from(b.bottom()) < geo.head_h + from.1);
         Some(
             div()
                 .id("sheet-field")

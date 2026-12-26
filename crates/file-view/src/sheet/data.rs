@@ -83,14 +83,26 @@ pub struct BookData {
     cf: RefCell<(u64, usize, gridcraft_engine::cf::CfCache)>,
     /// The numbers each small chart in a cell is drawn from.
     sparks: RefCell<(u64, usize, std::collections::HashMap<CellRef, Arc<Vec<Option<f64>>>>)>,
+    /// The runs of words of several looks (`gridcraft_xlsx::runs`), for the count of changes.
+    #[allow(clippy::type_complexity)]
+    rich: RefCell<Option<((u64, u64), std::rc::Rc<std::collections::HashMap<usize, Vec<(usize, Option<gridcraft_model::Font>)>>>)>>,
     /// How far there is something in the sheet, for the count of changes
     /// and the sheet it was looked for in.
     used: std::cell::Cell<Option<((u64, u64, usize), (u32, u32))>>,
     /// How far past the cells with something in them the grid goes.
     pub grown: (u32, u32),
     pub turn: u64,
+    /// The labels of its reports that fold, each with whether it is folded, for the count of changes and the sheet.
+    folds: RefCell<((u64, usize), Reported)>,
     /// The widths `widen` gave, by the sheet and the column: one the person changes since is theirs.
     widened: std::collections::HashMap<(String, u32), f32>,
+}
+
+/// What the reports of a sheet put on their cells: what folds, and their look.
+#[derive(Default)]
+struct Reported {
+    folds: std::collections::HashMap<CellRef, bool>,
+    looks: std::collections::HashMap<CellRef, gridcraft_model::Style>,
 }
 
 /// What is read off the disk, off the main thread.
@@ -139,10 +151,13 @@ pub fn read(path: &Path, password: Option<&str>) -> Result<Read, String> {
     Ok(of_text(text.into(), &ext, coding))
 }
 
-/// Tells the engine, once, how this machine writes a date. A test keeps to the engine's own.
+/// Tells the engine, once, how this machine writes a date, and how a report's words are said. A test keeps to the engine's own.
 fn as_the_region_has_it() {
     static SAID: std::sync::Once = std::sync::Once::new();
     SAID.call_once(|| {
+        if !cfg!(test) {
+            super::pivots::say_reports();
+        }
         if let Some(region) = crate::sys::sheet_region().filter(|_| !cfg!(test)) {
             gridcraft_numfmt::set_region(region);
         }
@@ -344,12 +359,35 @@ pub fn width_of(text: &str) -> usize {
 }
 
 impl BookData {
+    /// Whether a report's label at a cell folds, and is folded.
+    pub fn fold_at(&self, at: CellRef) -> Option<bool> {
+        self.reported(at)?.folds.get(&at).copied()
+    }
+
+    /// What the reports put on their cells, worked out once for each change; none away from them.
+    fn reported(&self, at: CellRef) -> Option<std::cell::Ref<'_, Reported>> {
+        if !self.sheet().pivots.iter().any(|p| p.last_range.is_some_and(|r| r.contains(at))) {
+            return None;
+        }
+        let key = (self.doc().revision, self.ix());
+        if self.folds.borrow().0 != key {
+            let mut all = Reported::default();
+            for p in &self.sheet().pivots {
+                let Some((r, out)) = p.last_range.zip(gridcraft_engine::pivot::compute(self.wb(), p, self.ix()).ok()) else { continue };
+                all.folds.extend(out.folds.iter().map(|f| (CellRef::new(r.start.row + f.row, r.start.col + f.col), f.folded)));
+                all.looks.extend(gridcraft_engine::pivot::dress(self.wb(), self.ix(), p));
+            }
+            *self.folds.borrow_mut() = (key, all);
+        }
+        Some(std::cell::Ref::map(self.folds.borrow(), |f| &f.1))
+    }
+
     pub fn new(mut doc: DocState) -> Self {
         stand(&mut doc);
         let mut session = Session::new();
         session.prefs.user_name = String::new();
         session.add_document(doc);
-        BookData { session, cf: RefCell::new((u64::MAX, 0, Default::default())), sparks: RefCell::new((u64::MAX, 0, Default::default())), used: Default::default(), grown: (0, 0), turn: 0, widened: Default::default() }
+        BookData { session, cf: RefCell::new((u64::MAX, 0, Default::default())), sparks: RefCell::new((u64::MAX, 0, Default::default())), rich: RefCell::default(), used: Default::default(), grown: (0, 0), turn: 0, folds: RefCell::new(((u64::MAX, 0), Default::default())), widened: Default::default() }
     }
 
     pub fn doc(&self) -> &DocState {
@@ -517,7 +555,13 @@ impl BookData {
         let s = self.sheet();
         match s.table_at(at) {
             Some(table) => Cow::Owned(super::table::style(self.wb(), self.ix(), table, at)),
-            None => Cow::Borrowed(self.wb().styles.get(s.style_id(at))),
+            None => {
+                let own = self.wb().styles.get(s.style_id(at));
+                match self.reported(at).and_then(|r| r.looks.get(&at).cloned()) {
+                    Some(look) => Cow::Owned(super::table::under(own, &look)),
+                    None => Cow::Borrowed(own),
+                }
+            }
         }
     }
 
@@ -602,7 +646,7 @@ fn spare(d: &mut DocState, was: &Workbook) {
 }
 
 /// How each thing the engine says of what it does not do begins, and the window's words for it.
-const SAID: [(&str, &str); 50] = [
+const SAID: [(&str, &str); 61] = [
     ("There's a problem with this formula", phrase("There is a mistake in this formula.")),
     ("The cell or chart you're trying to change is on a protected sheet.", phrase("This sheet is protected.")),
     ("The cell you're trying to change is on a protected sheet.", phrase("This sheet is protected.")),
@@ -653,6 +697,17 @@ const SAID: [(&str, &str); 50] = [
     ("A sheet name can't be longer than 31 characters.", phrase("The name of a sheet has at most 31 characters.")),
     ("A sheet name can't contain any of these characters", phrase("The name of a sheet cannot have a slash or any of : ? * [ ] in it.")),
     ("A sheet name can't begin or end with an apostrophe.", phrase("The name of a sheet cannot begin or end with an apostrophe.")),
+    ("To create this stock chart", phrase("A stock chart takes three or four series: opening, high, low and closing prices.")),
+    ("A combo chart needs", phrase("A combo chart takes two or more series.")),
+    ("The password you supplied is not correct.", phrase("The password is not correct.")),
+    ("Input cell reference is not valid.", phrase("Input cell reference is not valid.")),
+    ("Cell must contain a value.", phrase("Cell must contain a value.")),
+    ("Cell must contain a formula.", phrase("Cell must contain a formula.")),
+    ("The objective cell must contain a formula.", phrase("Cell must contain a formula.")),
+    ("Cannot create an outline.", phrase("Cannot create an outline.")),
+    ("The file is empty.", phrase("There is nothing in this file.")),
+    ("The data does not fit on the sheet.", phrase("The copied cells do not fit there.")),
+    ("Input range contains non-numeric data.", phrase("The cells given hold words where numbers are needed.")),
 ];
 
 /// What the engine says, in the window's words and language. A sentence not known here is told as it is to who reads English, and one that is about the command and nothing the person did is not told.
@@ -821,6 +876,7 @@ impl Data {
         match self {
             Data::Text(_) => self.says(r, c),
             Data::Book(b) if display::formula_hidden(b.wb(), b.sheet(), CellRef::new(r, c)) => String::new(),
+            Data::Book(b) if b.sheet().data_tables.iter().any(|t| t.body.contains(CellRef::new(r, c))) => b.sheet().data_tables.iter().find(|t| t.body.contains(CellRef::new(r, c))).map(|t| t.formula()).unwrap_or_default(),
             Data::Book(b) => display::edit_text(b.wb(), b.sheet(), CellRef::new(r, c)),
         }
     }
@@ -938,11 +994,32 @@ impl Data {
 }
 
 impl BookData {
+    /// The runs of a cell's words where they have several looks: how long each is, and its font where that is not the cell's.
+    pub fn runs(&self, at: CellRef) -> Vec<(usize, Option<gridcraft_model::Font>)> {
+        let Some(gridcraft_core::Value::Text(words)) = self.sheet().value_ref(at) else { return vec![] };
+        let key = (self.doc().revision, self.turn);
+        let mut kept = self.rich.borrow_mut();
+        if kept.as_ref().is_none_or(|k| k.0 != key) {
+            *kept = Some((key, std::rc::Rc::new(gridcraft_xlsx::runs(self.wb()))));
+        }
+        let runs = kept.as_ref().and_then(|k| k.1.get(&(words.as_ptr() as usize)).cloned()).unwrap_or_default();
+        if runs.iter().map(|r| r.0).sum::<usize>() == words.len() { runs } else { vec![] }
+    }
+
     /// Where it is left is in the file, and makes no change of its own.
-    pub fn left_at(&mut self, top: CellRef) {
+    pub fn left_at(&mut self, top: CellRef, split: Option<gridcraft_model::Split>) {
         let ix = self.ix();
         if let Some(d) = self.session.active_mut() {
             d.store_view(&[(ix, top)]);
+            if d.wb.sheets.get(ix).is_some_and(|s| s.split != split) {
+                let clean = !d.is_dirty();
+                if let Some(s) = Arc::make_mut(&mut d.wb).sheet_mut(ix) {
+                    s.split = split;
+                }
+                if clean {
+                    d.saved = d.wb.clone();
+                }
+            }
         }
     }
 
@@ -1243,7 +1320,7 @@ mod tests {
         d.put(vec![(40, 3, "x".into())]).unwrap();
         let b = d.book_mut().unwrap();
         b.run("selection.set", json!({"cell": "D41"})).unwrap();
-        b.left_at(gridcraft_core::CellRef::new(30, 1));
+        b.left_at(gridcraft_core::CellRef::new(30, 1), None);
         let bytes = gridcraft_engine::io::save_bytes(b.wb(), "x.xlsx").unwrap();
         let (wb, _) = gridcraft_engine::io::open_bytes("x.xlsx", &bytes).unwrap();
         let s = wb.sheet(0).unwrap();

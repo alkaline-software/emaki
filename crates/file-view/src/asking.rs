@@ -189,6 +189,8 @@ pub fn render<V: Asks>(v: &V, window: &mut Window, cx: &mut Context<V>) -> Optio
     }
     let many = ask.fields.len() > 1;
     let dress = ask.dress;
+    // The names have the room the longest needs, up to some half of the card, and past that go on in a second line: at one width for all, a third of them were cut in one language or another.
+    let said = ask.fields.iter().map(|(words, _)| crate::ribbon::measure(words, 12., FontWeight::NORMAL, cx) + 2.).fold(104., f32::max).min((dress.wide * 0.46).max(104.));
     let rows = ask.fields.iter().map(|(words, field)| {
         let field = Input::new(field).small().focus_bordered(many);
         if !many {
@@ -196,7 +198,7 @@ pub fn render<V: Asks>(v: &V, window: &mut Window, cx: &mut Context<V>) -> Optio
         }
         h_flex()
             .gap(px(8.))
-            .child(div().w(px(104.)).flex_shrink_0().truncate().text_size(px(12.)).text_color(theme.muted_foreground).child(words.clone()))
+            .child(div().w(px(said)).flex_shrink_0().text_size(px(12.)).line_height(px(15.)).text_color(theme.muted_foreground).child(words.clone()))
             .child(div().flex_1().min_w_0().child(field))
             .when(!dress.unit.is_empty(), |d| d.child(div().w(px(20.)).flex_shrink_0().text_size(px(12.)).text_color(theme.muted_foreground).child(dress.unit)))
             .into_any_element()

@@ -6,7 +6,7 @@ use std::fmt::Write as _;
 
 use gridcraft_model::style::Protection;
 use gridcraft_model::{
-    Alignment, BorderLine, BorderStyle, Borders, Color, Fill, Font, HAlign, NumFmt, PatternType, Style, Underline, VAlign, VertAlign, Workbook,
+    Alignment, BorderLine, BorderStyle, Borders, Color, Face, Fill, Font, FontScheme, HAlign, NumFmt, PatternType, Style, Underline, VAlign, VertAlign, Workbook,
 };
 
 use crate::tables::{INDEXED, builtin_format, builtin_id};
@@ -26,6 +26,43 @@ pub struct StylesIn {
     pub named: Vec<(String, Style)>,
     /// Custom number formats (`numFmts`) by id.
     pub num_fmts: HashMap<u32, String>,
+}
+
+/// What a file's styles say beside what the model holds, for the writer: the differential formats as they are and in their order, which what is kept of a table or a chart numbers them by, the numbers of its own number formats, the named styles' own words, its styles of tables, its colors. (Studio addition.)
+#[derive(Default)]
+pub struct Kept {
+    pub dxfs: Vec<(Style, String)>,
+    num_fmts: Vec<(u32, String)>,
+    /// By the name: what else its `cellStyle` and its format say.
+    named: HashMap<String, (String, String)>,
+    order: Vec<String>,
+    table_styles: Option<String>,
+    colors: Option<String>,
+    ext: Option<String>,
+}
+
+impl Kept {
+    pub fn of(wb: &Workbook) -> Kept {
+        let Some(raw) = crate::whole::part(wb.preserved.as_deref(), crate::whole::STYLES) else { return Kept::default() };
+        let Ok(root) = crate::xml::parse(raw.as_bytes()) else { return Kept::default() };
+        let all = read_styles(&root, &[]);
+        let raws = crate::kept::children(raw).unwrap_or_default();
+        let one = |name: &str| raws.iter().find(|(n, _)| n == name).map(|(_, x)| crate::whole::bare(x));
+        let dxfs = one("dxfs").and_then(|x| crate::kept::children(&x)).unwrap_or_default();
+        let mut num_fmts: Vec<(u32, String)> = all.num_fmts.into_iter().filter(|(id, _)| *id >= 164).collect();
+        num_fmts.sort();
+        let xfs: Vec<&El> = root.child("cellStyleXfs").map(|x| x.kids("xf").collect()).unwrap_or_default();
+        let (mut named, mut order) = (HashMap::new(), vec![]);
+        for c in root.child("cellStyles").into_iter().flat_map(|x| x.kids("cellStyle")) {
+            let Some(name) = c.attr("name") else { continue };
+            let xf = c.attr_u32("xfId").and_then(|i| xfs.get(i as usize));
+            let applies = xf.map(|x| crate::whole::but(x, &["numFmtId", "fontId", "fillId", "borderId", "xfId"])).unwrap_or_default();
+            order.push(name.to_string());
+            named.insert(name.to_string(), (crate::whole::but(c, &["name", "xfId", "uid"]), applies));
+        }
+        let dxfs = if dxfs.len() == all.dxfs.len() { all.dxfs.into_iter().zip(dxfs.into_iter().map(|(_, x)| x)).collect() } else { vec![] };
+        Kept { dxfs, num_fmts, named, order, table_styles: one("tableStyles"), colors: one("colors"), ext: one("extLst") }
+    }
 }
 
 pub fn read_color(e: &El, palette: &[u32]) -> Color {
@@ -88,6 +125,26 @@ pub fn read_font(e: &El, palette: &[u32]) -> Font {
     // Text 1 (dk1) is what "automatic" font colour means in practice.
     if f.color == Color::Theme(1, 0) {
         f.color = Color::Auto;
+    }
+    // (Studio addition.)
+    if e.child("name").or_else(|| e.child("rFont")).is_some() {
+        let small = |name: &str| e.child(name).and_then(|x| x.attr_u32("val")).map(|v| v.min(255) as u8);
+        let face = Face {
+            of: f.name.clone(),
+            family: small("family"),
+            charset: small("charset"),
+            scheme: match e.child_val("scheme") {
+                Some("major") => FontScheme::Major,
+                Some("minor") => FontScheme::Minor,
+                _ => FontScheme::None,
+            },
+            outline: bool_prop(e, "outline"),
+            shadow: bool_prop(e, "shadow"),
+        };
+        // What every font here is written with says nothing.
+        if face != (Face { of: f.name.clone(), family: Some(2), ..Default::default() }) {
+            f.face = Some(Box::new(face));
+        }
     }
     f
 }
@@ -251,6 +308,8 @@ fn read_alignment(a: &El) -> Alignment {
         shrink: a.flag("shrinkToFit", false),
         indent: a.attr_u32("indent").unwrap_or(0).min(250) as u8,
         rotation: 0,
+        reading: a.attr_u32("readingOrder").unwrap_or(0).min(2) as u8,
+        justify_last: a.flag("justifyLastLine", false),
     };
     if let Some(r) = a.attr_i64("textRotation") {
         al.rotation = match r {
@@ -298,6 +357,9 @@ fn read_xf(xf: &El, fonts: &[Font], fills: &[Fill], borders: &[Borders], fmts: &
     if let Some(p) = xf.child("protection") {
         s.protection = read_protection(p);
     }
+    if xf.flag("quotePrefix", false) {
+        s.say(|m| m.quoted = true);
+    }
     s
 }
 
@@ -328,8 +390,34 @@ pub fn read_styles(root: &El, checkboxes: &[bool]) -> StylesIn {
     let fonts: Vec<Font> = root.child("fonts").map(|f| f.kids("font").map(|e| read_font(e, &palette)).collect()).unwrap_or_default();
     let fills: Vec<Fill> = root.child("fills").map(|f| f.kids("fill").map(|e| read_fill(e, &palette, false)).collect()).unwrap_or_default();
     let borders: Vec<Borders> = root.child("borders").map(|f| f.kids("border").map(|e| read_border(e, &palette)).collect()).unwrap_or_default();
-    let xfs =
-        root.child("cellXfs").map(|x| x.kids("xf").map(|xf| read_xf(xf, &fonts, &fills, &borders, &fmts, checkboxes)).collect()).unwrap_or_default();
+    // The named style a format is of, and a fill of several colors as it is written. (Studio addition.)
+    let styled: HashMap<u32, &str> = root
+        .child("cellStyles")
+        .into_iter()
+        .flat_map(|c| c.kids("cellStyle"))
+        .filter(|c| c.attr("builtinId") != Some("0") && c.attr("name") != Some("Normal"))
+        .filter_map(|c| Some((c.attr_u32("xfId")?, c.attr("name")?)))
+        .collect();
+    let mut fades: HashMap<u32, String> = HashMap::new();
+    for (i, f) in root.child("fills").into_iter().flat_map(|f| f.kids("fill")).enumerate() {
+        if f.child("gradientFill").is_some() {
+            fades.insert(i as u32, crate::kept::string_xml(f));
+        }
+    }
+    let more = |xf: &El, mut s: Style| {
+        if let Some(raw) = xf.attr_u32("fillId").and_then(|i| fades.get(&i)) {
+            let fill = s.fill;
+            s.say(|m| m.gradient = Some((fill, raw.clone())));
+        }
+        if let Some(name) = xf.attr_u32("xfId").and_then(|i| styled.get(&i)) {
+            s.say(|m| m.named = Some(name.to_string()));
+        }
+        s
+    };
+    let xfs = root
+        .child("cellXfs")
+        .map(|x| x.kids("xf").map(|xf| more(xf, read_xf(xf, &fonts, &fills, &borders, &fmts, checkboxes))).collect())
+        .unwrap_or_default();
     let style_xfs: Vec<Style> =
         root.child("cellStyleXfs").map(|x| x.kids("xf").map(|xf| read_xf(xf, &fonts, &fills, &borders, &fmts, &[])).collect()).unwrap_or_default();
     let mut named = Vec::new();
@@ -351,7 +439,7 @@ pub fn read_styles(root: &El, checkboxes: &[bool]) -> StylesIn {
                     if let Some(f) = x.child("font") {
                         let f = read_font(f, &palette);
                         // Differential fonts rarely name a face; keep the default face and size.
-                        s.font = Font { name: s.font.name.clone(), size: s.font.size, ..f };
+                        s.font = Font { name: s.font.name.clone(), size: s.font.size, face: None, ..f };
                     }
                     if let Some(n) = x.child("numFmt") {
                         if let Some(code) = n.attr("formatCode") {
@@ -407,6 +495,13 @@ fn font_xml(f: &Font, dxf: bool) -> String {
     if f.strike {
         s.push_str("<strike/>");
     }
+    // (Studio addition.)
+    if f.face.as_ref().is_some_and(|x| x.outline) {
+        s.push_str("<outline/>");
+    }
+    if f.face.as_ref().is_some_and(|x| x.shadow) {
+        s.push_str("<shadow/>");
+    }
     match f.underline {
         Underline::None => {}
         Underline::Single => s.push_str("<u/>"),
@@ -428,7 +523,24 @@ fn font_xml(f: &Font, dxf: bool) -> String {
         s.push_str("<color theme=\"1\"/>");
     }
     if !dxf {
-        let _ = write!(s, "<name val=\"{}\"/><family val=\"2\"/>", esc_attr(&f.name));
+        let _ = write!(s, "<name val=\"{}\"/>", esc_attr(&f.name));
+        // What the file says of the face, which goes with its name. (Studio change: upstream's was `family` 2 for all.)
+        match f.face() {
+            Some(face) => {
+                if let Some(n) = face.family {
+                    let _ = write!(s, "<family val=\"{n}\"/>");
+                }
+                if let Some(n) = face.charset {
+                    let _ = write!(s, "<charset val=\"{n}\"/>");
+                }
+                match face.scheme {
+                    FontScheme::None => {}
+                    FontScheme::Major => s.push_str("<scheme val=\"major\"/>"),
+                    FontScheme::Minor => s.push_str("<scheme val=\"minor\"/>"),
+                }
+            }
+            None => s.push_str("<family val=\"2\"/>"),
+        }
     }
     s.push_str("</font>");
     s
@@ -527,8 +639,14 @@ fn alignment_xml(a: &Alignment) -> Option<String> {
     if a.indent > 0 {
         let _ = write!(s, " indent=\"{}\"", a.indent);
     }
+    if a.justify_last {
+        s.push_str(" justifyLastLine=\"1\"");
+    }
     if a.shrink {
         s.push_str(" shrinkToFit=\"1\"");
+    }
+    if a.reading > 0 {
+        let _ = write!(s, " readingOrder=\"{}\"", a.reading);
     }
     s.push_str("/>");
     Some(s)
@@ -566,7 +684,8 @@ impl NumFmts {
         if let Some(&id) = self.map.get(code) {
             return id;
         }
-        let id = 164 + self.custom.len() as u32;
+        // After those the file has already. (Studio change.)
+        let id = self.custom.iter().map(|(id, _)| id + 1).max().unwrap_or(164);
         self.custom.push((id, code.to_string()));
         self.map.insert(code.to_string(), id);
         id
@@ -577,12 +696,24 @@ impl NumFmts {
 /// cell's `s` attribute is its style id), plus the given differential formats.
 /// `extra_fmts` are number formats used outside cell styles (PivotTable value fields); the
 /// returned map gives the id of every custom format written.
-pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String]) -> (String, HashMap<String, u32>) {
-    let mut nf = NumFmts { custom: vec![], map: HashMap::new() };
+///
+/// `kept` is what the file it was read from says beside them. (Studio change.)
+pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], kept: &Kept) -> (String, HashMap<String, u32>) {
+    let mut nf = NumFmts { custom: kept.num_fmts.clone(), map: kept.num_fmts.iter().rev().map(|(id, code)| (code.clone(), *id)).collect() };
     let mut fonts: Vec<Font> = vec![];
     let mut font_map = HashMap::new();
-    let mut fills: Vec<Fill> = vec![Fill::default(), Fill { pattern: PatternType::Gray125, fg: Color::Auto, bg: Color::Auto }];
-    let mut fill_map: HashMap<Fill, u32> = fills.iter().enumerate().map(|(i, f)| (*f, i as u32)).collect();
+    // A fill by itself, or by the words of one of several colors. (Studio change.)
+    type Filled = (Fill, String);
+    let mut fills: Vec<Filled> = vec![(Fill::default(), String::new()), (Fill { pattern: PatternType::Gray125, fg: Color::Auto, bg: Color::Auto }, String::new())];
+    let mut fill_map: HashMap<Filled, u32> = fills.iter().enumerate().map(|(i, f)| (f.clone(), i as u32)).collect();
+    let filled = |st: &Style| -> Filled {
+        let fades = st.more.as_ref().and_then(|m| m.gradient.as_ref()).filter(|(of, _)| *of == st.fill);
+        (st.fill, fades.map(|(_, raw)| raw.clone()).unwrap_or_default())
+    };
+    // The named styles by their place, the file's own order first. (Studio addition.)
+    let mut names: Vec<&(String, Style)> = wb.cell_styles.iter().filter(|(n, _)| !n.is_empty() && n != "Normal").collect();
+    names.sort_by_key(|(n, _)| kept.order.iter().position(|o| o == n).unwrap_or(usize::MAX));
+    let place: HashMap<&str, usize> = names.iter().enumerate().map(|(i, (n, _))| (n.as_str(), i + 1)).collect();
     let mut borders: Vec<Borders> = vec![Borders::default()];
     let mut border_map: HashMap<Borders, u32> = HashMap::from([(Borders::default(), 0)]);
     // The default style's font is font 0.
@@ -592,12 +723,16 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String]) -> (St
     let mut count = 0;
     for (_, st) in wb.styles.iter() {
         let font = intern(&mut fonts, &mut font_map, &st.font);
-        let fill = intern(&mut fills, &mut fill_map, &st.fill);
+        let fill = intern(&mut fills, &mut fill_map, &filled(st));
         let border = intern(&mut borders, &mut border_map, &st.borders);
         // A checkbox is General plus the feature-property-bag complement (see `feature_bags`).
         let checkbox = st.num_fmt.as_str() == "checkbox";
         let fmt = if checkbox { 0 } else { nf.id(st.num_fmt.as_str()) };
-        let _ = write!(xfs, "<xf numFmtId=\"{fmt}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\" xfId=\"0\"");
+        let of = st.named().and_then(|n| place.get(n)).copied().unwrap_or(0);
+        let _ = write!(xfs, "<xf numFmtId=\"{fmt}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\" xfId=\"{of}\"");
+        if st.more.as_ref().is_some_and(|m| m.quoted) {
+            xfs.push_str(" quotePrefix=\"1\"");
+        }
         if fmt != 0 {
             xfs.push_str(" applyNumberFormat=\"1\"");
         }
@@ -636,15 +771,13 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String]) -> (St
     let mut style_xfs = String::from("<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>");
     let mut cell_styles = String::from("<cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/>");
     let mut named = 1;
-    for (name, st) in &wb.cell_styles {
-        if name.is_empty() || name == "Normal" {
-            continue;
-        }
+    for (name, st) in &names {
         let font = intern(&mut fonts, &mut font_map, &st.font);
-        let fill = intern(&mut fills, &mut fill_map, &st.fill);
+        let fill = intern(&mut fills, &mut fill_map, &filled(st));
         let border = intern(&mut borders, &mut border_map, &st.borders);
         let fmt = nf.id(st.num_fmt.as_str());
-        let _ = write!(style_xfs, "<xf numFmtId=\"{fmt}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\"");
+        let had = kept.named.get(name.as_str());
+        let _ = write!(style_xfs, "<xf numFmtId=\"{fmt}\" fontId=\"{font}\" fillId=\"{fill}\" borderId=\"{border}\"{}", had.map_or("", |h| h.1.as_str()));
         let al = alignment_xml(&st.align);
         let pr = protection_xml(&st.protection);
         if al.is_none() && pr.is_none() {
@@ -652,12 +785,18 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String]) -> (St
         } else {
             let _ = write!(style_xfs, ">{}{}</xf>", al.unwrap_or_default(), pr.unwrap_or_default());
         }
-        let _ = write!(cell_styles, "<cellStyle name=\"{}\" xfId=\"{named}\" customBuiltin=\"1\"/>", esc_attr(name));
+        let own = had.map(|h| h.0.clone()).or_else(|| builtin_style(name).map(|n| format!(" builtinId=\"{n}\""))).unwrap_or_default();
+        let _ = write!(cell_styles, "<cellStyle name=\"{}\" xfId=\"{named}\"{own}/>", esc_attr(name));
         named += 1;
     }
 
     let mut dx = String::new();
-    for d in dxfs {
+    for (i, d) in dxfs.iter().enumerate() {
+        // One of the file's own, as it is. (Studio addition.)
+        if let Some((_, raw)) = kept.dxfs.get(i) {
+            dx.push_str(raw);
+            continue;
+        }
         dx.push_str("<dxf>");
         let def = Style::default();
         if d.font.bold
@@ -704,8 +843,8 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String]) -> (St
         s.push_str(&font_xml(f, false));
     }
     let _ = write!(s, "</fonts><fills count=\"{}\">", fills.len());
-    for f in &fills {
-        s.push_str(&fill_xml(f, false));
+    for (f, raw) in &fills {
+        s.push_str(&if raw.is_empty() { fill_xml(f, false) } else { raw.clone() });
     }
     let _ = write!(s, "</fills><borders count=\"{}\">", borders.len());
     for b in &borders {
@@ -715,8 +854,51 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String]) -> (St
     let _ = write!(s, "<cellXfs count=\"{count}\">{xfs}</cellXfs>");
     let _ = write!(s, "<cellStyles count=\"{named}\">{cell_styles}</cellStyles>");
     let _ = write!(s, "<dxfs count=\"{}\">{dx}</dxfs>", dxfs.len());
-    s.push_str("<tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/></styleSheet>");
+    s.push_str(kept.table_styles.as_deref().unwrap_or("<tableStyles count=\"0\" defaultTableStyle=\"TableStyleMedium2\" defaultPivotStyle=\"PivotStyleLight16\"/>"));
+    s.push_str(kept.colors.as_deref().unwrap_or_default());
+    s.push_str(kept.ext.as_deref().unwrap_or_default());
+    s.push_str("</styleSheet>");
     (s, nf.map)
+}
+
+/// The number Excel knows one of its own named styles by. (Studio addition.)
+fn builtin_style(name: &str) -> Option<u32> {
+    const ALL: [(&str, u32); 22] = [
+        ("Comma", 3),
+        ("Currency", 4),
+        ("Percent", 5),
+        ("Comma [0]", 6),
+        ("Currency [0]", 7),
+        ("Hyperlink", 8),
+        ("Followed Hyperlink", 9),
+        ("Note", 10),
+        ("Warning Text", 11),
+        ("Title", 15),
+        ("Heading 1", 16),
+        ("Heading 2", 17),
+        ("Heading 3", 18),
+        ("Heading 4", 19),
+        ("Input", 20),
+        ("Output", 21),
+        ("Calculation", 22),
+        ("Check Cell", 23),
+        ("Linked Cell", 24),
+        ("Total", 25),
+        ("Good", 26),
+        ("Bad", 27),
+    ];
+    if let Some((_, n)) = ALL.iter().find(|(n, _)| *n == name) {
+        return Some(*n);
+    }
+    match name {
+        "Neutral" => return Some(28),
+        "Explanatory Text" => return Some(53),
+        _ => {}
+    }
+    let (part, rest) = name.split_once("% - ").unwrap_or(("", name));
+    let accent: u32 = rest.strip_prefix("Accent")?.parse().ok().filter(|n| (1..=6).contains(n))?;
+    let of = ["", "20", "40", "60"].iter().position(|p| *p == part)? as u32;
+    Some(29 + (accent - 1) * 4 + of)
 }
 
 /// Index of a differential format, adding it when new.

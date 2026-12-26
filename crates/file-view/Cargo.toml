@@ -130,6 +130,9 @@ core-text = "21"
 objc2-app-kit = { version = "0.3", features = ["NSMenu", "NSMenuItem", "NSView", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSRunningApplication", "NSWorkspace", "NSSpellChecker", "NSPasteboard", "NSColor", "NSFontManager", "NSPrintInfo", "NSPrintOperation", "NSPrintPanel", "NSButton", "NSControl", "NSBitmapImageRep", "NSImageRep", "NSGraphicsContext", "NSGraphics", "block2"] }
 objc2-foundation = { version = "0.3", features = ["NSData", "NSString", "NSURL", "NSArray", "NSRange", "NSDictionary", "NSUserDefaults", "NSBundle", "NSNotification", "NSGeometry", "NSError", "NSProcessInfo", "NSLocale", "block2"] }
 raw-window-handle = "0.6"
+# A clip's frame, as the window draws one (`media.rs`): gpui's own, already in the build.
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std"] }
+objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBuffer", "CVImageBuffer", "CVPixelBuffer"] }
 
 # A window of its own for the example (`examples/one_file.rs`).
 [dev-dependencies]

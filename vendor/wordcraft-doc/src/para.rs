@@ -186,6 +186,17 @@ pub struct Float {
     pub h_align: Option<FloatAlign>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub v_align: Option<FloatAlign>,
+    /// How high it lies over the other drawings (`relativeHeight`, a VML shape's `z-index`): a
+    /// higher one covers a lower. 0: none of its own, over those that have one, as it is written.
+    /// (Studio addition.)
+    #[serde(skip_serializing_if = "is_flat")]
+    pub z: i64,
+    /// What it is called (`wp:docPr/@name`), where a file or a person named it, and whether it is
+    /// hidden (`@hidden`): kept and not drawn. (Studio addition.)
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    #[serde(skip_serializing_if = "is_false")]
+    pub hidden: bool,
     /// Distance from surrounding text at the left and right (points).
     pub dist: f32,
     /// Distance from surrounding text above and below (points).
@@ -212,6 +223,16 @@ pub struct Float {
     /// decorative mark). See [`InlineObject::alt_text`].
     #[serde(skip_serializing_if = "AltText::is_empty")]
     pub alt: AltText,
+    /// Its own markup, of a drawing read from a file. (Studio addition.)
+    #[serde(skip)]
+    pub kept: Option<std::sync::Arc<crate::drawn::Kept>>,
+    /// What it is beside the picture shown for it. (Studio addition.)
+    #[serde(skip)]
+    pub other: Option<std::sync::Arc<crate::drawn::Other>>,
+}
+
+fn is_flat(z: &i64) -> bool {
+    *z == 0
 }
 
 /// Longest alternative text kept (characters): hostile files and commands are capped.
@@ -606,6 +627,15 @@ impl InlineObject {
         match self {
             InlineObject::Group { canvas, .. } => canvas.as_ref(),
             _ => None,
+        }
+    }
+    /// A watermark: words or a picture behind a page's text, known by the names Word gives them.
+    /// (Studio addition.)
+    pub fn is_watermark(&self) -> bool {
+        match self {
+            InlineObject::Image { ole: Some(o), .. } => o.xml.contains(crate::WATERMARK_PICTURE),
+            InlineObject::Shape { extra, .. } => extra.vml.as_ref().is_some_and(|v| v.xml.contains(crate::WATERMARK_WORDS)),
+            _ => false,
         }
     }
     /// Whether this is a Drawing Canvas.

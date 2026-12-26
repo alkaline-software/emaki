@@ -460,7 +460,8 @@ impl SheetPane {
                     .on_click(cx.listener(|this, _, window, cx| this.menu_act("sheet-add", window, cx))),
             );
         }
-        row = row.child(div().flex_1().min_w(px(8.))).child(h_flex().id("sheet-figures").min_w_0().overflow_hidden().gap(px(2.)).children(words));
+        row = row.child(div().flex_1().min_w(px(8.)))            // One there is no room for goes under the others, out of sight, whole.
+            .child(h_flex().id("sheet-figures").flex_shrink_0().max_w(gpui::relative(0.45)).h(px(20.)).items_start().content_start().flex_wrap().overflow_hidden().gap(px(2.)).children(words.into_iter().map(|w| h_flex().flex_shrink_0().h(px(20.)).items_center().child(w))));
         if let Some(d) = self.data.text().filter(|d| d.shape.is_none()) {
             let sep = d.table.sep();
             let name = |s: char| match s { '\t' => t("Tab"), ';' => t("Semicolon"), '|' => t("Pipe"), _ => t("Comma") };

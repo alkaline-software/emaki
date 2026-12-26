@@ -104,6 +104,7 @@ pub(crate) fn turn_page(page: &mut Page, turn: TextDirection, phys: &SectionProp
 /// in the section holds).
 fn bounds(it: &Placed) -> Option<Rect> {
     match it {
+        Placed::Layer { items, .. } => items.iter().filter_map(bounds).reduce(|a, b| a.union(&b)),
         Placed::Lines { para, l0, l1, x, y, turn, .. } if !turn.is_turned() => {
             let first = para.lines.get(*l0)?;
             let last = para.lines.get(l1.checked_sub(1)?)?;

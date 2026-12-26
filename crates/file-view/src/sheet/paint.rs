@@ -10,6 +10,7 @@ use file_core::table::query::Kind;
 
 use super::borders::{Edges, Grid};
 use super::letters::Turned;
+use super::panes::Zone;
 use super::*;
 use crate::widgets::mix;
 
@@ -31,6 +32,8 @@ struct Look {
     /// 0 at the top, 1 in the middle, 2 at the bottom.
     stand: u8,
     indent: f32,
+    /// A report's label that folds, and whether it is folded.
+    fold: Option<bool>,
     wrap: bool,
     /// Words that go on over the empty cells beside them, as a
     /// spreadsheet's do; a table's are cut with three dots.
@@ -41,7 +44,7 @@ struct Look {
     plain: Option<f64>,
     /// A letter that fills what room is left, and where in the text: an account's `$` at the left of its cell and its figures at the right.
     spread: Option<(char, usize)>,
-    bar: Option<(f32, Hsla)>,
+    bar: Option<(f32, Hsla, bool)>,
     lines: Option<Box<[BorderLine; 4]>>,
     note: bool,
     link: bool,
@@ -55,6 +58,24 @@ struct Look {
     /// A box to tick, and whether it is.
     tick: Option<bool>,
     icon: Option<(String, usize)>,
+    /// Its words where they have several looks: how long each run is, with its font and its ink.
+    runs: Vec<(usize, Option<(gridcraft_model::Font, Option<Hsla>)>)>,
+}
+
+impl Look {
+    /// The runs of a part of its words, each from where it begins there to where it ends.
+    fn runs_in(&self, part: std::ops::Range<usize>) -> Vec<(std::ops::Range<usize>, Option<&(gridcraft_model::Font, Option<Hsla>)>)> {
+        let mut at = 0;
+        let mut out = Vec::new();
+        for (long, font) in &self.runs {
+            let (from, to) = (at.max(part.start), (at + long).min(part.end));
+            if from < to {
+                out.push((from - part.start..to - part.start, font.as_ref()));
+            }
+            at += long;
+        }
+        out
+    }
 }
 
 /// Letters one under another, as a cell's turn has it.
@@ -75,6 +96,7 @@ impl Default for Look {
             side: 0,
             stand: 1,
             indent: 0.,
+            fold: None,
             wrap: false,
             over: false,
             figure: false,
@@ -89,6 +111,7 @@ impl Default for Look {
             double: false,
             shrink: false,
             tick: None,
+            runs: Vec::new(),
             icon: None,
         }
     }
@@ -241,6 +264,13 @@ impl SheetPane {
                 };
                 let side = if s.show_formulas { 0 } else { side };
                 let b4 = &st.borders;
+                // Words of several looks, each run readable on the cell's ground.
+                let runs = if special.is_none() && !text.is_empty() && !text.contains('\r') {
+                    b.runs(at).into_iter().map(|(n, f)| (n, f.map(|f| { let ink = plain_ink(&f.color, &wb.theme).map(|i| readable(i, ground)); (f, ink) }))).collect()
+                } else {
+                    Vec::new()
+                };
+                let runs: Vec<_> = if runs.iter().map(|r: &(usize, _)| r.0).sum::<usize>() == text.len() { runs } else { Vec::new() };
                 let lined = [&b4.top, &b4.right, &b4.bottom, &b4.left].iter().any(|l| !l.is_none());
                 let link = s.hyperlinks.contains_key(&at);
                 Look {
@@ -259,7 +289,8 @@ impl SheetPane {
                         VAlign::Center | VAlign::Distributed => 1,
                         _ => 2,
                     },
-                    indent: st.align.indent as f32 * 6.75,
+                    indent: st.align.indent as f32 * 6.75 + if b.fold_at(at).is_some() { FOLD } else { 0. },
+                    fold: b.fold_at(at),
                     // A number stands on one line whatever its cell says,
                     // or its last figures would be on one that is not seen.
                     wrap: st.align.wrap && !number,
@@ -270,7 +301,7 @@ impl SheetPane {
                         Some(Value::Number(n)) if gridcraft_engine::display::number_format(st.num_fmt.as_str()).is_general() => Some(*n),
                         _ => None,
                     },
-                    bar: cf.as_ref().and_then(|c| c.bar).map(|(w, c, _)| (w, rgb(c))),
+                    bar: cf.as_ref().and_then(|c| c.bar).map(|(w, c, fades)| (w, rgb(c), fades)),
                     lines: lined.then(|| Box::new([b4.top, b4.right, b4.bottom, b4.left])),
                     note: s.comments.contains_key(&at),
                     link,
@@ -284,6 +315,7 @@ impl SheetPane {
                     shrink: st.align.shrink && !st.align.wrap,
                     tick,
                     icon: cf.as_ref().and_then(|c| c.icon.clone()),
+                    runs,
                 }
             }
         }
@@ -302,6 +334,17 @@ impl SheetPane {
             (Some(Grab::Rows), _) => Cursor::Row,
             (Some(Grab::Cells | Grab::Point(..)), _) => cell,
             (Some(Grab::Object { hand: Some(h), .. }), _) | (None, Hit::Hand(h)) => self.hand_cursor(h),
+            (Some(Grab::Span { .. } | Grab::Knob { .. }), _) | (None, Hit::Fold(..) | Hit::Outline(_) | Hit::Knob(..)) => Cursor::Press,
+            (None, Hit::Gutter) => Cursor::Arrow,
+            (None, Hit::End(_)) => Cursor::Text,
+            (Some(Grab::Bars { x, y }), _) | (None, Hit::Bars(x, y)) => match (x, y) {
+                (true, true) => Cursor::Move,
+                (true, false) => Cursor::ColumnWidth,
+                _ => Cursor::RowHeight,
+            },
+            (Some(Grab::Margin(m)), _) | (None, Hit::Margin(m)) => if m.col { Cursor::ColumnWidth } else { Cursor::RowHeight },
+            (Some(Grab::Break { it, .. }), _) | (None, Hit::Break(it)) => if it.col { Cursor::ColumnWidth } else { Cursor::RowHeight },
+            (None, Hit::Object(o)) if o.what == super::objects::What::Slicer && self.slicers.over => Cursor::Press,
             (Some(Grab::Object { .. }), _) | (None, Hit::Object(_)) => Cursor::Move,
             (None, Hit::ColEdge(_)) => Cursor::ColumnWidth,
             (None, Hit::RowEdge(_)) => Cursor::RowHeight,
@@ -355,14 +398,20 @@ impl SheetPane {
 
     /// The rows and the columns that show, but those that stay at the top and
     /// the left.
-    pub(super) fn in_view(&self, geo: &Geo) -> [std::ops::Range<u32>; 2] {
-        let (room, held, at) = (self.room(geo), geo.held_px(), self.at.get());
-        let lines = |from: f64, to: f64, at: &dyn Fn(f64) -> u32, n: u32| if n == 0 || to <= from { 0..0 } else { at(from)..(at(to) + 1).min(n) };
-        let rows = lines(held.1 + at.1, room.1 + at.1 + BAND_ROOM, &|y| geo.row_at(y), geo.n.0);
-        let cols = lines(held.0 + at.0, room.0 + at.0 + BAND_ROOM, &|x| geo.col_at(x), geo.n.1);
-        let rows = rows.start.max(geo.held.0)..rows.end.max(geo.held.0);
-        let cols = cols.start.max(geo.held.1)..cols.end.max(geo.held.1);
-        [rows, cols]
+    pub(super) fn in_view(&self, geo: &Geo) -> [Vec<std::ops::Range<u32>>; 2] {
+        [false, true].map(|col| {
+            let mut all: Vec<_> = self.zones(geo, col, 0.).into_iter().map(|z| z.lines).collect();
+            all.sort_by_key(|r| r.start);
+            // Two panes may show the same lines.
+            let mut out: Vec<std::ops::Range<u32>> = Vec::new();
+            for r in all {
+                match out.last_mut() {
+                    Some(last) if r.start <= last.end => last.end = last.end.max(r.end),
+                    _ => out.push(r),
+                }
+            }
+            out
+        })
     }
 
     /// The wavy lines under what is marked in a cell, for a line of its words
@@ -386,32 +435,27 @@ impl SheetPane {
     fn paint(&self, b: Bounds<Pixels>, geo: &Geo, band: (f32, f32), theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
         let held = geo.held_px();
         let (x0, y0) = (b.left() + px(geo.num_w), b.top() + px(geo.head_h));
-        let at = self.at.get();
-        // The grid pulled past an edge takes what stays in view with it.
-        let (sx, sy) = (at.0 - band.0 as f64, at.1 - band.1 as f64);
-        let [rows, cols] = self.in_view(geo);
+        let (cols, rows) = (self.zones(geo, true, band.0 as f64), self.zones(geo, false, band.1 as f64));
         self.under.borrow_mut().clear();
+        self.slicers_begin();
+        self.controls_begin();
         let (hx, hy) = (px(held.0 as f32), px(held.1 as f32));
-        let rest = Bounds::from_corners(point(x0 + hx, y0 + hy), b.bottom_right());
-        let origin = |fx: bool, fy: bool| point(x0 + px(if fx { band.0 } else { -sx as f32 }), y0 + px(if fy { band.1 } else { -sy as f32 }));
-        let parts = [
-            (rows.clone(), cols.clone(), rest, (false, false)),
-            (0..geo.held.0, cols.clone(), Bounds::from_corners(point(x0 + hx, y0), point(b.right(), y0 + hy)), (false, true)),
-            (rows.clone(), 0..geo.held.1, Bounds::from_corners(point(x0, y0 + hy), point(x0 + hx, b.bottom())), (true, false)),
-            (0..geo.held.0, 0..geo.held.1, Bounds::from_corners(point(x0, y0), point(x0 + hx, y0 + hy)), (true, true)),
-        ];
-        for (rows, cols, clip, (fx, fy)) in parts {
-            if rows.is_empty() || cols.is_empty() || clip.size.width <= px(0.) || clip.size.height <= px(0.) {
+        self.paint_leaves(b, geo, band, theme, window, cx);
+        for (row, col) in rows.iter().flat_map(|r| cols.iter().map(move |c| (r, c))) {
+            if row.lines.is_empty() || col.lines.is_empty() || col.clip.1 <= col.clip.0 || row.clip.1 <= row.clip.0 {
                 continue;
             }
-            let mut clip = clip;
-            if fx { clip.size.width += px(band.0.max(0.)) }
-            if fy { clip.size.height += px(band.1.max(0.)) }
+            let clip = Bounds::from_corners(point(x0 + px(col.clip.0 as f32), y0 + px(row.clip.0 as f32)), point(x0 + px(col.clip.1 as f32), y0 + px(row.clip.1 as f32)));
+            let o = point(x0 - px(col.off as f32), y0 - px(row.off as f32));
             window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-                self.paint_part(rows, cols, origin(fx, fy), clip, geo, fy, theme, window, cx);
-                self.paint_objects(origin(fx, fy), geo, theme, window, cx);
+                self.paint_part(row.lines.clone(), col.lines.clone(), o, clip, geo, row.still, theme, window, cx);
+                self.paint_objects(o, geo, theme, window, cx);
+                self.paint_controls(o, geo, theme, window, cx);
+                self.paint_breaks(o, clip, geo, theme, window, cx);
+                self.paint_arrows(o, clip, geo, window);
             });
         }
+        self.paint_unprinted(b, geo, band, theme, window);
         // The line under the rows that stay, and after the columns.
         let edge = theme.foreground.opacity(0.18);
         if geo.held.0 > 0 {
@@ -420,7 +464,9 @@ impl SheetPane {
         if geo.held.1 > 0 {
             window.paint_quad(fill(Bounds::new(point(x0 + hx - px(1.) + px(band.0), b.top()), size(px(1.), b.size.height)), edge));
         }
-        self.paint_heads(b, geo, rows, cols, (sx as f32, sy as f32), band, theme, window, cx);
+        self.paint_heads(b, geo, &rows, &cols, theme, window, cx);
+        self.paint_rulers(b, geo, band, theme, window, cx);
+        self.paint_bars(b, geo, theme, window);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -444,6 +490,7 @@ impl SheetPane {
         } else if held {
             window.paint_quad(fill(clip, theme.background));
         }
+        self.paint_ground(o, clip, geo.k as f32, window, cx);
         // The lines between the cells, under everything.
         let (right, bottom) = (x(cols.end).min(clip.right()), y(rows.end).min(clip.bottom()));
         if gridlines {
@@ -520,10 +567,10 @@ impl SheetPane {
                 // Merged cells have no lines across them.
                 window.paint_quad(fill(inner, theme.background));
             }
-            if let Some((w, color)) = look.bar {
+            if let Some((w, color, fades)) = look.bar {
                 let mut bar = inner.dilate(px(-2.));
                 bar.size.width = bar.size.width * w.clamp(0., 1.);
-                window.paint_quad(fill(bar, color.opacity(0.55)).corner_radii(px(2.)));
+                window.paint_quad(fill(bar, bar_ground(color, fades)).corner_radii(px(2.)));
             }
         }
         // What is chosen is washed under the words.
@@ -572,6 +619,17 @@ impl SheetPane {
             }
             if let Some(on) = look.tick {
                 self.paint_tick(on, tick_box(*place, geo.k as f32), look.ink, theme, window);
+            }
+            if let Some(folded) = look.fold {
+                let b = fold_box(*place, look.indent - FOLD, geo.k as f32);
+                let ink = look.ink.unwrap_or(theme.foreground).opacity(0.65);
+                window.paint_quad(outline(b, ink, gpui::BorderStyle::Solid).border_widths(px(1.)).corner_radii(px(2.)));
+                let c = b.center();
+                let half = b.size.width * 0.25;
+                window.paint_quad(fill(Bounds::from_corners(point(c.x - half, c.y - px(0.5)), point(c.x + half, c.y + px(0.5))), ink));
+                if folded {
+                    window.paint_quad(fill(Bounds::from_corners(point(c.x - px(0.5), c.y - half), point(c.x + px(0.5), c.y + half)), ink));
+                }
             }
             if look.note {
                 let t = point(place.right() - px(1.), place.top());
@@ -648,7 +706,7 @@ impl SheetPane {
             }
         }
         // Where a printed page ends by hand, and what of the sheet is printed.
-        if let Some(print) = book.map(|b| &b.sheet().print) {
+        if let Some(print) = book.filter(|_| !self.paging()).map(|b| &b.sheet().print) {
             let ink = theme.muted_foreground.opacity(0.8);
             let mut line = |at: Bounds<Pixels>| dashes(at, px(5.), px(3.), ink, window);
             for r in print.row_breaks.iter().filter(|r| rows.contains(r) && **r > 0) {
@@ -706,6 +764,11 @@ impl SheetPane {
                 if let Some(p) = boxed(*g) {
                     let last = i + 1 == self.sel.ranges.len();
                     let p = Bounds::from_corners(point(p.left() - px(1.), p.top() - px(1.)), p.bottom_right());
+                    // Only its edge would show, at the end of the pane before.
+                    let seen = p.intersect(&clip).size;
+                    if seen.width <= px(1.) || seen.height <= px(1.) {
+                        continue;
+                    }
                     let w = if last { px(2.) } else { px(1.) };
                     // On a dark ground the frame is told by the pale line within it.
                     if !dark && looks.iter().any(|(r, c, _, look)| g.has(*r, *c) && look.fill.is_some_and(|f| light(f) < 0.55)) {
@@ -720,15 +783,16 @@ impl SheetPane {
                 window.paint_quad(outline(p, theme.primary.opacity(0.6), gpui::BorderStyle::Solid));
             }
         }
-        if let Some(h) = self.handle_box(geo) {
-            let base = self.frame.get().origin;
-            let h = Bounds::new(h.origin + base, h.size);
+        // These are told by where the pane in hand has them, and stand here as this one has its cells.
+        let base = self.frame.get().origin + point(px(geo.num_w), px(geo.head_h));
+        let moved = |r: u32, c: u32| point(o.x - base.x + px(self.off_of(geo, true, c) as f32), o.y - base.y + px(self.off_of(geo, false, r) as f32)) + self.frame.get().origin;
+        if let Some((h, end)) = self.handle_box(geo).zip(self.sel.last().within(geo.n)).filter(|(_, g)| rows.contains(&g.r1) && cols.contains(&g.c1)) {
+            let h = Bounds::new(h.origin + moved(end.r1, end.c1), h.size);
             window.paint_quad(fill(h.dilate(px(1.)), theme.background).corner_radii(px(3.)));
             window.paint_quad(fill(h, theme.primary).corner_radii(px(2.)));
         }
         if let Some(p) = self.list_box(geo) {
-            let base = self.frame.get().origin;
-            let p = Bounds::new(p.origin + base, p.size);
+            let p = Bounds::new(p.origin + moved(self.sel.active.0, self.sel.active.1), p.size);
             window.paint_quad(fill(p, mix(theme.background, theme.muted, if self.hit == Hit::List { 1. } else { 0. })).corner_radii(px(4.)).border_widths(px(1.)).border_color(theme.border));
             paint_drop(p.center(), 13., theme.muted_foreground, window, cx);
         }
@@ -762,6 +826,21 @@ impl SheetPane {
             background_color: None,
             underline: (look.under || look.link).then_some(UnderlineStyle { thickness: px(1.), color: Some(ink), wavy: false }),
             strikethrough: look.strike.then_some(StrikethroughStyle { thickness: px(1.), color: Some(ink) }),
+        };
+        // A part of the words, in its runs where they have several looks.
+        let set = |part: std::ops::Range<usize>, window: &Window| -> Vec<TextRun> {
+            if look.runs.is_empty() {
+                return vec![run(part.len())];
+            }
+            let of = |(at, font): (std::ops::Range<usize>, Option<&(gridcraft_model::Font, Option<Hsla>)>)| {
+                let Some((f, own)) = font else { return run(at.len()) };
+                let mut face = gpui::font(crate::office_faces::family(&f.name.clone().into(), window).unwrap_or_else(|| theme.font_family.clone()));
+                face.weight = if f.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
+                face.style = if f.italic { FontStyle::Italic } else { FontStyle::Normal };
+                let ink = own.unwrap_or(ink);
+                TextRun { len: at.len(), font: face, color: ink, background_color: None, underline: (f.underline != Underline::None).then_some(UnderlineStyle { thickness: px(1.), color: Some(ink), wavy: false }), strikethrough: f.strike.then_some(StrikethroughStyle { thickness: px(1.), color: Some(ink) }) }
+            };
+            look.runs_in(part).into_iter().map(of).collect()
         };
         // The words' own box, for a press on a link: the cell until it is known.
         let link_at = |b: Bounds<Pixels>| if look.link { self.link_words.borrow_mut().insert((r, c), b.intersect(&place)); };
@@ -803,7 +882,8 @@ impl SheetPane {
                         let from = part.start;
                         let part: SharedString = text[part].trim_end().to_string().into();
                         let n = part.len();
-                        let set = window.text_system().shape_line(part, words, &[run(n)], None);
+                        let runs = set(from..from + n, window);
+                        let set = window.text_system().shape_line(part, words, &runs, None);
                         let x = match look.side {
                             0 => place.left() + pad + indent,
                             1 => place.left() + (place.size.width - set.width()) / 2.,
@@ -833,7 +913,8 @@ impl SheetPane {
         }
         let text: SharedString = cut(&look.text.replace(['\n', '\r'], " "), ((f32::from(if look.over { room.max(px(3000.)) } else { room }) / f32::from(words).max(1.)) * 4.) as usize + 8).into();
         let n = text.len();
-        let mut line = window.text_system().shape_line(text.clone(), words, &[run(n)], None);
+        let runs = set(0..n, window);
+        let mut line = window.text_system().shape_line(text.clone(), words, &runs, None);
         // How much of the cell's words the line has.
         let mut has = n;
         let mut clip = place;
@@ -841,7 +922,7 @@ impl SheetPane {
         let mut words = words;
         if look.shrink && line.width() > room && room > px(0.) {
             words = (words * (room / line.width()) * 0.99).max(px(1.));
-            line = window.text_system().shape_line(text.clone(), words, &[run(n)], None);
+            line = window.text_system().shape_line(text.clone(), words, &runs, None);
         }
         // The line at its side is part of it.
         let wide = (f32::from(place.size.width - indent) / k).round();
@@ -1015,18 +1096,21 @@ impl SheetPane {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn paint_heads(&self, b: Bounds<Pixels>, geo: &Geo, rows: std::ops::Range<u32>, cols: std::ops::Range<u32>, (sx, sy): (f32, f32), band: (f32, f32), theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
-        if geo.head_h == 0. {
+    fn paint_heads(&self, b: Bounds<Pixels>, geo: &Geo, rows: &[Zone], cols: &[Zone], theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
+        self.paint_gutter(b, geo, rows, cols, theme, window, cx);
+        // The names and the numbers stand after the outline.
+        let b = Bounds::from_corners(b.origin + point(px(geo.gut.0), px(geo.gut.1)), b.bottom_right());
+        let (num_w, head_h) = (geo.num_w - geo.gut.0, geo.head_h - geo.gut.1);
+        if head_h == 0. {
             return;
         }
         let (ground, line, lit, gone) = (theme.sidebar, theme.border, theme.primary.opacity(0.16), theme.muted_foreground.opacity(0.7));
-        let top = Bounds::new(b.origin, size(b.size.width, px(geo.head_h)));
-        let side = Bounds::new(point(b.left(), b.top() + px(geo.head_h)), size(px(geo.num_w), b.size.height - px(geo.head_h)));
+        let top = Bounds::new(b.origin, size(b.size.width, px(head_h)));
+        let side = Bounds::new(point(b.left(), b.top() + px(head_h)), size(px(num_w), b.size.height - px(head_h)));
         window.paint_quad(fill(top, ground));
         window.paint_quad(fill(side, ground));
         let n = geo.n;
         let chosen: Vec<Rg> = self.sel.ranges.iter().filter_map(|g| g.within(n)).collect();
-        let held = geo.held_px();
         let label = |words: String, p: Bounds<Pixels>, here: bool, window: &mut Window, cx: &mut Context<Self>| {
             if here {
                 window.paint_quad(fill(p, lit));
@@ -1039,37 +1123,39 @@ impl SheetPane {
             });
         };
         let typed = self.data.text();
-        let x0 = b.left() + px(geo.num_w);
-        for (cols, off, from) in [(cols, -sx, x0 + px(held.0 as f32)), (0..geo.held.1, band.0, x0)] {
-            window.with_content_mask(Some(ContentMask { bounds: Bounds::from_corners(point(from, b.top()), point(b.right(), b.top() + px(geo.head_h))) }), |window| {
-                for c in cols {
+        let x0 = b.left() + px(num_w);
+        for zone in cols {
+            let off = -zone.off as f32;
+            window.with_content_mask(Some(ContentMask { bounds: Bounds::from_corners(point(x0 + px(zone.clip.0 as f32), b.top()), point(x0 + px(zone.clip.1 as f32), b.top() + px(head_h))) }), |window| {
+                for c in zone.lines.clone() {
                     let (l, r) = (x0 + px(geo.x(c) as f32 + off), x0 + px(geo.x(c + 1) as f32 + off));
                     if r <= l {
                         continue;
                     }
-                    let p = Bounds::from_corners(point(l, b.top()), point(r, b.top() + px(geo.head_h)));
+                    let p = Bounds::from_corners(point(l, b.top()), point(r, b.top() + px(head_h)));
                     let here = chosen.iter().any(|g| (g.c0..=g.c1).contains(&c));
                     let words = typed.and_then(|d| d.holds(c)).map(str::to_string).unwrap_or_else(|| gridcraft_core::col_to_letters(c));
                     label(words, p, here, window, cx);
-                    window.paint_quad(fill(Bounds::new(point(r - px(1.), b.top()), size(px(1.), px(geo.head_h))), line));
+                    window.paint_quad(fill(Bounds::new(point(r - px(1.), b.top()), size(px(1.), px(head_h))), line));
                     // Where columns are hidden two lines stand close.
                     let (before, after) = (c > 0 && geo.x(c) <= 0., c + 1 < n.1 && geo.x(c + 2) <= geo.x(c + 1));
                     for x in [before.then_some(l), after.then_some(r - px(4.))].into_iter().flatten() {
-                        window.paint_quad(fill(Bounds::new(point(x, b.top()), size(px(1.), px(geo.head_h))), gone));
-                        window.paint_quad(fill(Bounds::new(point(x + px(3.), b.top()), size(px(1.), px(geo.head_h))), gone));
+                        window.paint_quad(fill(Bounds::new(point(x, b.top()), size(px(1.), px(head_h))), gone));
+                        window.paint_quad(fill(Bounds::new(point(x + px(3.), b.top()), size(px(1.), px(head_h))), gone));
                     }
                 }
             });
         }
-        let y0 = b.top() + px(geo.head_h);
-        for (rows, off, from) in [(rows, -sy, y0 + px(held.1 as f32)), (0..geo.held.0, band.1, y0)] {
-            window.with_content_mask(Some(ContentMask { bounds: Bounds::from_corners(point(b.left(), from), point(b.left() + px(geo.num_w), b.bottom())) }), |window| {
-                for r in rows {
+        let y0 = b.top() + px(head_h);
+        for zone in rows {
+            let off = -zone.off as f32;
+            window.with_content_mask(Some(ContentMask { bounds: Bounds::from_corners(point(b.left(), y0 + px(zone.clip.0 as f32)), point(b.left() + px(num_w), y0 + px(zone.clip.1 as f32))) }), |window| {
+                for r in zone.lines.clone() {
                     let (t, e) = (y0 + px(geo.y(r) as f32 + off), y0 + px(geo.y(r + 1) as f32 + off));
                     if e <= t {
                         continue;
                     }
-                    let p = Bounds::from_corners(point(b.left(), t), point(b.left() + px(geo.num_w), e));
+                    let p = Bounds::from_corners(point(b.left(), t), point(b.left() + px(num_w), e));
                     let here = chosen.iter().any(|g| (g.r0..=g.r1).contains(&r));
                     let words = match &self.data {
                         Data::Text(d) if r < d.head => String::new(),
@@ -1077,19 +1163,19 @@ impl SheetPane {
                         Data::Book(_) => (r + 1).to_string(),
                     };
                     label(words, p, here, window, cx);
-                    window.paint_quad(fill(Bounds::new(point(b.left(), e - px(1.)), size(px(geo.num_w), px(1.))), line));
+                    window.paint_quad(fill(Bounds::new(point(b.left(), e - px(1.)), size(px(num_w), px(1.))), line));
                     // The numbers say where a filter leaves rows out, and these the ones hidden by hand.
                     let (before, after) = (r > 0 && geo.y(r) <= 0. && !self.kept_out(r - 1), r + 1 < n.0 && geo.y(r + 2) <= geo.y(r + 1) && !self.kept_out(r + 1));
                     for y in [before.then_some(t), after.then_some(e - px(4.))].into_iter().flatten() {
-                        window.paint_quad(fill(Bounds::new(point(b.left(), y), size(px(geo.num_w), px(1.))), gone));
-                        window.paint_quad(fill(Bounds::new(point(b.left(), y + px(3.)), size(px(geo.num_w), px(1.))), gone));
+                        window.paint_quad(fill(Bounds::new(point(b.left(), y), size(px(num_w), px(1.))), gone));
+                        window.paint_quad(fill(Bounds::new(point(b.left(), y + px(3.)), size(px(num_w), px(1.))), gone));
                     }
                 }
             });
         }
-        window.paint_quad(fill(Bounds::new(b.origin, size(px(geo.num_w), px(geo.head_h))), ground));
-        window.paint_quad(fill(Bounds::new(point(b.left(), b.top() + px(geo.head_h - 1.)), size(b.size.width, px(1.))), line));
-        window.paint_quad(fill(Bounds::new(point(b.left() + px(geo.num_w - 1.), b.top()), size(px(1.), b.size.height)), line));
+        window.paint_quad(fill(Bounds::new(b.origin, size(px(num_w), px(head_h))), ground));
+        window.paint_quad(fill(Bounds::new(point(b.left(), b.top() + px(head_h - 1.)), size(b.size.width, px(1.))), line));
+        window.paint_quad(fill(Bounds::new(point(b.left() + px(num_w - 1.), b.top()), size(px(1.), b.size.height)), line));
     }
 }
 
@@ -1102,6 +1188,20 @@ fn paint_drop(at: Point<Pixels>, side: f32, ink: Hsla, window: &mut Window, cx: 
 pub(super) fn tick_box(place: Bounds<Pixels>, k: f32) -> Bounds<Pixels> {
     let s = px(10.5 * k).min(place.size.height - px(4.)).max(px(6.));
     Bounds::centered_at(place.center(), size(s, s))
+}
+
+/// What a bar in a cell is painted with: one color, or one that fades along it.
+pub(super) fn bar_ground(color: Hsla, fades: bool) -> gpui::Background {
+    if fades { gpui::linear_gradient(90., gpui::linear_color_stop(color.opacity(0.8), 0.), gpui::linear_color_stop(color.opacity(0.18), 1.)) } else { color.opacity(0.7).into() }
+}
+
+/// The room of what folds a report's label, before its words.
+const FOLD: f32 = 11.;
+
+/// What folds a label, after what it is set in by.
+pub(super) fn fold_box(place: Bounds<Pixels>, indent: f32, k: f32) -> Bounds<Pixels> {
+    let s = px(8.5 * k).min(place.size.height - px(3.)).max(px(6.));
+    Bounds::new(point(place.left() + px((super::fit::SIDES / 2. + indent) * k), place.center().y - s / 2.), size(s, s))
 }
 
 /// One of a set of small marks: its color goes from the least, red, to the
@@ -1201,9 +1301,6 @@ pub(super) fn paint_icon(set: &str, at: usize, p: Bounds<Pixels>, theme: &gpui_c
         _ => disc(if n == 4 && at == 0 { theme.foreground } else if n == 4 { [red, red, yellow, green][at.min(3)] } else { color }, window),
     }
 }
-
-/// How much past the view is drawn, for a grid pulled past its edge.
-const BAND_ROOM: f64 = 26.;
 
 /// Whether a box is one of the merged blocks'.
 fn merged_box(p: &Bounds<Pixels>, merges: &[RangeRef], x: &dyn Fn(u32) -> Pixels, y: &dyn Fn(u32) -> Pixels) -> bool {

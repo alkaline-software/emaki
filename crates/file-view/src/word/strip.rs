@@ -81,7 +81,7 @@ impl WordPane {
         names.extend(["Calibri", "Cambria"].map(String::from));
         let mut all = wordcraft_fonts::FontDb::global().families();
         all.extend(crate::office_faces::families());
-        all.retain(|f| !f.starts_with('.'));
+        all.retain(|f| !f.starts_with('.') && !crate::office_faces::stands_in(f));
         all.sort_by_key(|f| f.to_lowercase());
         names.extend(all);
         names.retain(|n| seen.insert(n.to_lowercase()));
@@ -180,12 +180,6 @@ impl WordPane {
         self.drop("word-shade", Card::Colors(Colors { theme: office_palette(), standard: Colors::standard(), none: Some(Row::new("none", t("No Color"))), chosen, more: Vec::new() }), window, cx);
     }
 
-    pub(super) fn drop_table_styles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.session.doc.styles.styles.iter().filter(|s| s.kind == wordcraft_doc::styles::StyleKind::Table && !s.hidden).map(|s| Row::new(s.id.clone(), s.name.clone())).collect();
-        let chosen = self.table_here().and_then(|t| t.props.style.clone()).map(Into::into);
-        self.drop("word-table-style", Card::List(List { rows, chosen, width: 250., entry: Entry::Filter }), window, cx);
-    }
-
     pub(super) fn drop_cite_styles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let rows = wordcraft_engine::cmd::citations::STYLES.iter().map(|s| Row::new(s.name, s.name)).collect();
         let chosen = Some(self.session.bib_style.clone().into());
@@ -209,7 +203,8 @@ impl WordPane {
         let theme = cx.theme().clone();
         let layout = self.session.layout();
         let zoom = self.scale(&layout).usual;
-        let all = layout.pages.len();
+        // A long sheet has no pages to be on.
+        let all = if self.as_sheet() { 1 } else { layout.pages.len() };
         self.pages_n.set(all);
         let here = self.page_here.get().clamp(1, all.max(1));
         let inside = |here_too: bool| match &self.page_field {

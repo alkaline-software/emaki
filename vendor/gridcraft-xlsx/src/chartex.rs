@@ -20,7 +20,7 @@ pub const REL_COLORS: &str = "http://schemas.microsoft.com/office/2011/relations
 
 /// Kinds written as chartex parts.
 pub fn is_chartex(k: ChartKind) -> bool {
-    matches!(k, ChartKind::Histogram | ChartKind::BoxWhisker | ChartKind::Waterfall | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst)
+    matches!(k, ChartKind::Histogram | ChartKind::Pareto | ChartKind::BoxWhisker | ChartKind::Waterfall | ChartKind::Funnel | ChartKind::Treemap | ChartKind::Sunburst)
 }
 
 /// The `mc:Choice` requirement for a kind's drawing frame: (prefix, namespace). Funnel charts
@@ -119,8 +119,13 @@ pub fn read_chartex(root: &El) -> Option<Chart> {
             _ => LegendPos::Right,
         },
     };
+    // The columns of each name with the line over them. (Studio addition.)
+    if kind == Some(ChartKind::Histogram) && region.kids("series").any(|s| s.attr("layoutId") == Some("paretoLine")) && series.iter().any(|s| s.categories.is_some()) {
+        kind = Some(ChartKind::Pareto);
+    }
     let axis_title = |id: &str| plot.kids("axis").find(|a| a.attr("id") == Some(id)).and_then(|a| a.path(&["title", "tx"])).and_then(text);
     Some(Chart {
+        more: Default::default(),
         id: 0,
         kind: kind?,
         anchor: Default::default(),
@@ -326,6 +331,11 @@ fn fill_xml(color: &str, line: bool) -> String {
     format!("<cx:spPr><a:solidFill>{color}</a:solidFill>{ln}</cx:spPr>")
 }
 
+/// A line alone. (Studio addition.)
+fn line_xml(color: &str) -> String {
+    format!("<cx:spPr><a:ln w=\"28575\" cap=\"rnd\"><a:solidFill>{color}</a:solidFill><a:round/></a:ln></cx:spPr>")
+}
+
 /// Light grey for gridlines and the chart border: the text colour at a quarter strength.
 const GREY: &str = "<a:schemeClr val=\"tx1\"><a:lumMod val=\"25000\"/><a:lumOff val=\"75000\"/></a:schemeClr>";
 
@@ -392,6 +402,7 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
         let _ = write!(s, "<cx:dataId val=\"{i}\"/>");
         match ch.kind {
             ChartKind::Histogram => s.push_str("<cx:layoutPr><cx:binning intervalClosed=\"r\"/></cx:layoutPr>"),
+            ChartKind::Pareto => s.push_str("<cx:layoutPr><cx:aggregation/></cx:layoutPr><cx:axisId val=\"1\"/>"),
             ChartKind::BoxWhisker => s.push_str(
                 "<cx:layoutPr><cx:visibility meanLine=\"0\" meanMarker=\"1\" nonoutliers=\"0\" outliers=\"1\"/><cx:statistics quartileMethod=\"exclusive\"/></cx:layoutPr>",
             ),
@@ -399,10 +410,13 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
             _ => {}
         }
         s.push_str("</cx:series>");
+        if ch.kind == ChartKind::Pareto {
+            let _ = write!(s, "<cx:series layoutId=\"paretoLine\" ownerIdx=\"{}\" uniqueId=\"{{00000000-0000-0000-0001-{:08X}{i:04X}}}\">{}<cx:axisId val=\"2\"/></cx:series>", 2 * i, ch.id, line_xml(&accent(i + 1)));
+        }
     }
     s.push_str("</cx:plotAreaRegion>");
     let gap = match ch.kind {
-        ChartKind::Histogram => Some("0"),
+        ChartKind::Histogram | ChartKind::Pareto => Some("0"),
         ChartKind::BoxWhisker => Some("1"),
         ChartKind::Waterfall => Some("0.5"),
         ChartKind::Funnel => Some("0.06"),
@@ -428,6 +442,9 @@ pub fn write_chartex(wb: &Workbook, si: usize, ch: &Chart, names: &mut Vec<Strin
                 }
             );
         }
+    }
+    if ch.kind == ChartKind::Pareto {
+        s.push_str("<cx:axis id=\"2\"><cx:valScaling max=\"1\" min=\"0\"/><cx:units unit=\"percentage\"/><cx:tickLabels/></cx:axis>");
     }
     s.push_str("</cx:plotArea>");
     let pos = match ch.legend {

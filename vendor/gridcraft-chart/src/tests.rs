@@ -34,7 +34,7 @@ const ALL_KINDS: [ChartKind; 25] = [
 ];
 
 fn chart(kind: ChartKind) -> Chart {
-    Chart {
+    Chart { more: Default::default(),
         id: 1,
         kind,
         anchor: Anchor::default(),
@@ -219,7 +219,7 @@ fn resolve_from_workbook() {
     }
     let mut c = chart(ChartKind::ColumnClustered);
     c.series = vec![
-        Series {
+        Series { more: Default::default(),
             name: Some("Sales!$B$1".into()),
             categories: Some("Sales!$A$2:$A$4".into()),
             values: "Sales!$B$2:$B$4".into(),
@@ -230,7 +230,7 @@ fn resolve_from_workbook() {
             smooth: false,
             trendlines: Vec::new(),
         },
-        Series {
+        Series { more: Default::default(),
             name: None,
             categories: None,
             values: "=Sales!$C$2:$C$4".into(),
@@ -241,7 +241,7 @@ fn resolve_from_workbook() {
             smooth: false,
             trendlines: Vec::new(),
         },
-        Series {
+        Series { more: Default::default(),
             name: Some("Literal".into()),
             categories: None,
             values: "{1,2,3,4}".into(),
@@ -279,7 +279,7 @@ fn resolve_from_workbook() {
     // Combo kinds and scatter X values.
     let mut c = chart(ChartKind::Combo);
     c.series = vec![
-        Series {
+        Series { more: Default::default(),
             name: None,
             categories: None,
             values: "Sales!B2:B4".into(),
@@ -290,7 +290,7 @@ fn resolve_from_workbook() {
             smooth: false,
             trendlines: Vec::new(),
         },
-        Series {
+        Series { more: Default::default(),
             name: None,
             categories: None,
             values: "Sales!B2:B4".into(),
@@ -306,7 +306,7 @@ fn resolve_from_workbook() {
     assert_eq!(d.series[0].kind, ChartKind::ColumnClustered);
     assert_eq!(d.series[1].kind, ChartKind::Line);
     let mut c = chart(ChartKind::Bubble);
-    c.series = vec![Series {
+    c.series = vec![Series { more: Default::default(),
         name: None,
         categories: Some("Sales!B2:B4".into()),
         values: "Sales!B2:B4".into(),
@@ -323,7 +323,7 @@ fn resolve_from_workbook() {
 
     // Bad formulas never panic.
     let mut c = chart(ChartKind::Line);
-    c.series = vec![Series {
+    c.series = vec![Series { more: Default::default(),
         name: Some("=Nope!A1".into()),
         categories: Some("((".into()),
         values: "Missing!A1:A3".into(),
@@ -880,7 +880,8 @@ fn treemap_and_histogram_shapes() {
     let d = ChartData { categories: vec![], series: vec![series("h", &vals, [10, 20, 30, 255], ChartKind::Histogram)], ..Default::default() };
     let prims = render(&chart(ChartKind::Histogram), &d, 600.0, 400.0, &ApproxMeasure);
     let bins = prims.iter().filter(|p| matches!(p, Prim::Rect { fill: Some([10, 20, 30, 255]), .. })).count();
-    assert_eq!(bins, 10);
+    // As Excel divides them. (Studio change.)
+    assert_eq!(bins, 5);
 }
 
 #[test]

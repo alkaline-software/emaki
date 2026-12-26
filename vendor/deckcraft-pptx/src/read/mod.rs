@@ -117,6 +117,15 @@ pub fn keep_xml(el: &El, ns: &[(String, String)]) -> String {
 /// Namespace prefixes whose `mc:Choice` content we understand.
 const SUPPORTED_MC: [&str; 9] = ["p14", "p15", "p159", "a14", "a16", "p1510", "a15", "c14", "p188"];
 
+/// (Studio addition.) A picture that stands in for a model or for ink is held fast for a program that knows no more than the picture; the thing itself is not.
+fn free(el: &mut El) {
+    for nv in el.elements_mut().filter(|c| c.local().starts_with("nv")) {
+        for locks in nv.elements_mut().flat_map(|c| c.elements_mut()).filter(|c| c.local().ends_with("Locks")) {
+            locks.attrs.retain(|(k, _)| !matches!(k.as_str(), "noMove" | "noResize"));
+        }
+    }
+}
+
 /// Replace every `mc:AlternateContent` by the children of the branch we can read best.
 pub fn resolve_mc(el: &mut El, depth: usize) {
     if depth > crate::xml::MAX_DEPTH {
@@ -133,11 +142,15 @@ pub fn resolve_mc(el: &mut El, depth: usize) {
                         let modelled = !ch.elements().any(|e| e.is("contentPart"));
                         req_ok && modelled
                     });
+                    let stands_in = choice.is_none();
                     let branch = choice.or_else(|| ac.child("Fallback"));
                     if let Some(b) = branch {
                         for n in &b.children {
                             if let Node::El(e) = n {
                                 let mut e = e.clone();
+                                if stands_in {
+                                    free(&mut e);
+                                }
                                 // Carry namespace declarations from the branch onto its content.
                                 for (k, v) in b.attrs.iter().chain(ac.attrs.iter()) {
                                     if k.starts_with("xmlns") && !e.attrs.iter().any(|(a, _)| a == k) {
@@ -356,22 +369,30 @@ pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
     // Show settings.
     if let Some(r) = pres_part.rels.first_of("presProps")
         && let Some(d) = pkg.xml(&r.target)
-        && let Some(sp) = d.root.child("showPr")
     {
-        p.show = read_show(sp, &imp.custom_show_names);
+        if let Some(sp) = d.root.child("showPr") {
+            p.show = read_show(sp, &imp.custom_show_names);
+        }
+        // Two things said in extensions: a clip's controls in the show, and a file to be opened to be read. (Studio addition.)
+        let said = |el: Option<&El>, name: &str| el.and_then(|e| e.child("extLst")).and_then(|l| l.children_named("ext").find_map(|x| x.child(name))).and_then(|e| e.bool("val"));
+        p.show.show_media_controls = said(d.root.child("showPr"), "showMediaCtrls").unwrap_or(true);
+        p.show.read_only = said(Some(&d.root), "readonlyRecommended").unwrap_or(false);
     }
-    // Notes master.
-    if let Some(r) = pres_part.rels.first_of("notesMaster")
-        && let Some(d) = load(&pkg, &r.target)
-    {
+    // Notes master, and the handouts'. (Studio change: the second was not read, nor was the ground of either.)
+    for (kind, name) in [("notesMaster", "Notes Master"), ("handoutMaster", "Handout Master")] {
+        let Some(r) = pres_part.rels.first_of(kind) else { continue };
+        let Some(d) = load(&pkg, &r.target) else { continue };
         let part = Part::new(&pkg, &r.target, &d);
         let mut ctx = shapes::IdCtx::default();
-        let mut m = Master { id: MasterId(imp.alloc()), name: "Notes Master".into(), ..Default::default() };
+        let mut m = Master { id: MasterId(imp.alloc()), name: name.into(), ..Default::default() };
         if let Some(t) = part.rels.first_of("theme")
             && let Some(td) = pkg.xml(&t.target)
         {
             let tp = Part::new(&pkg, &t.target, &td);
             m.theme = theme::read_theme(&mut imp, &tp, &td.root);
+        }
+        if let Some(csld) = d.root.child("cSld") {
+            m.background = background(&mut imp, &part, csld);
         }
         if let Some(tree) = d.root.path(&["cSld", "spTree"]) {
             m.shapes = shapes::sp_tree(&mut imp, &part, &mut ctx, tree, 0);
@@ -379,7 +400,7 @@ pub fn import(bytes: &[u8]) -> Result<Presentation, PptxError> {
         if let Some(cm) = d.root.child("clrMap") {
             m.color_map = color_map(cm);
         }
-        p.notes_master = Some(Arc::new(m));
+        if kind == "notesMaster" { p.notes_master = Some(Arc::new(m)) } else { p.handout_master = Some(Arc::new(m)) }
     }
     // Document properties.
     if let Some(r) = root_rels.first_of("core-properties")
@@ -557,6 +578,7 @@ fn read_slide(imp: &mut Imp, part: &Part, doc: &Doc, id: SlideId, layout: Layout
     }
     if let Some(t) = root.child("timing") {
         s.animations = timing::animations(imp, part, &ctx, t, &s.shapes);
+        timing::clips(&ctx, t, &mut s.shapes);
     }
     if let Some(ext) = root.child("extLst").filter(|e| !has_rel_refs(e)) {
         s.raw_ext = Some(ext.elements().map(|e| part.keep(e)).collect());
@@ -623,7 +645,22 @@ fn read_comments(pkg: &Package, pres: &Part, root: &El) -> Vec<Comment> {
             shape: None,
         }
     }
-    root.children_named("cm").take(10_000).map(|c| one(c, &authors, 0)).collect()
+    // An answer in the old part names the one it answers. (Studio addition: upstream read each as a comment of its own.)
+    let mut out: Vec<Comment> = Vec::new();
+    let mut at: HashMap<(String, String), usize> = HashMap::new();
+    for c in root.children_named("cm").take(10_000) {
+        let key = |e: &El| Some((e.attr("authorId")?.to_string(), e.attr("idx")?.to_string()));
+        let to = c.child("extLst").and_then(|l| l.children_named("ext").find_map(|x| x.path(&["threadingInfo", "parentCm"]))).and_then(key).and_then(|k| at.get(&k).copied());
+        let read = one(c, &authors, 0);
+        match to.and_then(|n| out.get_mut(n)) {
+            Some(first) => first.replies.push(read),
+            None => out.push(read),
+        }
+        if let Some(k) = key(c) {
+            at.insert(k, to.unwrap_or(out.len() - 1));
+        }
+    }
+    out
 }
 
 fn read_show(sp: &El, shows: &HashMap<String, String>) -> ShowSettings {

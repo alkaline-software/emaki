@@ -34,6 +34,13 @@ pub struct ShapeExtra {
     pub arrow_start: bool,
     #[serde(skip_serializing_if = "is_false")]
     pub arrow_end: bool,
+    /// Its outline by name, where that is none of [`ShapeKind`]'s own. (Studio addition.)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<crate::drawn::Preset>,
+    /// The markup of a shape read from a file in the older drawing language, a watermark's
+    /// letters: saving writes it back, as [`InlineObject::Image`]'s `ole` is. (Studio addition.)
+    #[serde(skip)]
+    pub vml: Option<std::sync::Arc<crate::graphic::Embedded>>,
 }
 
 fn is_zero(v: &u32) -> bool {
@@ -141,7 +148,12 @@ pub fn connector_segs(kind: ShapeKind, w: f32, h: f32) -> Option<Vec<PathSeg>> {
     Some(match kind {
         ShapeKind::StraightConnector => vec![PathSeg::Move(0.0, 0.0), PathSeg::Line(w, h)],
         ShapeKind::ElbowConnector => vec![PathSeg::Move(0.0, 0.0), PathSeg::Line(mx, 0.0), PathSeg::Line(mx, h), PathSeg::Line(w, h)],
-        ShapeKind::CurvedConnector => vec![PathSeg::Move(0.0, 0.0), PathSeg::Cubic(mx, 0.0, mx, h, w, h)],
+        // As presetShapeDefinitions has `curvedConnector3`: two curves that meet upright in the middle. (Studio addition.)
+        ShapeKind::CurvedConnector => vec![
+            PathSeg::Move(0.0, 0.0),
+            PathSeg::Cubic(mx / 2.0, 0.0, mx, h / 4.0, mx, h / 2.0),
+            PathSeg::Cubic(mx, h * 0.75, mx * 1.5, h, w, h),
+        ],
         _ => return None,
     })
 }

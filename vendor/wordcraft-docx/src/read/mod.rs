@@ -4,11 +4,13 @@ pub(crate) mod chart;
 pub(crate) mod diagram;
 mod drawing_color;
 mod embed;
+pub(crate) use embed::definitions;
 mod freeform;
 mod math;
 mod props;
 mod sdt;
 mod shape_style;
+pub(crate) use shape_style::{kind_preset, preset_kind};
 mod story;
 mod wordart;
 
@@ -253,6 +255,7 @@ pub(crate) fn read_opened(pkg: &Package) -> Result<Document, DocxError> {
         r.read_vba_related(&v);
     }
     r.keep_custom_xml(&root_rels, &rels);
+    r.keep_others(&root_rels, &rels);
     if !r.embedded.parts.is_empty() {
         let manifest = r.embedded.to_bytes();
         r.doc.passthrough.insert(EMBEDDED_PARTS.into(), Arc::new(manifest));
@@ -787,6 +790,8 @@ impl Reader<'_> {
             t.cell_margins = tp.child("w:tblCellMar").map(props::margins);
             t.band_size = tp.child_val("w:tblStyleRowBandSize").and_then(u32_of).filter(|n| *n > 0).map(|n| n.min(1000));
         }
+        // The ground Word's own dark styles give every cell. (Studio addition.)
+        t.fill = s.child("w:tcPr").and_then(|p| p.child("w:shd")).and_then(|e| self.pc.shd_fill(e)).or(t.fill);
         for c in s.children("w:tblStylePr").take(64) {
             let fill = c.child("w:tcPr").and_then(|p| p.child("w:shd")).and_then(|e| self.pc.shd_fill(e));
             let cell_borders = c.child("w:tcPr").and_then(|p| p.child("w:tcBorders")).map(props::borders);
@@ -954,6 +959,22 @@ impl Reader<'_> {
                         .filter(|t| !t.is_empty() && t.len() <= MAX_TEMPLATE_PATH);
                 }
                 "w:linkStyles" => s.link_styles = on_off(k),
+                // (Studio addition.)
+                "w:mailMerge" => {
+                    let text = |n: &str| k.child_val(n).unwrap_or("").chars().take(4096).collect::<String>();
+                    const OURS: [&str; 7] = ["w:mainDocumentType", "w:dataType", "w:connectString", "w:query", "w:dataSource", "w:viewMergedData", "w:activeRecord"];
+                    let points = |e: &El| e.to_xml().contains("r:id=");
+                    s.mail_merge = Some(Box::new(wordcraft_doc::MailMerge {
+                        kind: text("w:mainDocumentType"),
+                        source: k.child("w:dataSource").and_then(|e| e.attr("r:id")).and_then(|id| rels.by_id(id)).map(|r| r.target.chars().take(4096).collect()).unwrap_or_default(),
+                        data_type: text("w:dataType"),
+                        connect: text("w:connectString"),
+                        query: text("w:query"),
+                        merged: k.child("w:viewMergedData").is_some_and(on_off),
+                        active: k.child_val("w:activeRecord").and_then(u32_of).unwrap_or(1),
+                        extra: k.els().filter(|e| !OURS.contains(&e.name.as_str()) && !points(e)).map(|e| e.to_xml()).take(32).collect(),
+                    }));
+                }
                 "w:compat" => {
                     s.spaces_add_up = k.children("w:doNotUseHTMLParagraphAutoSpacing").next().is_some_and(on_off); // (Studio addition.)
                     // What this reader has no use for goes back into the file as it was. (Studio addition: upstream dropped it.)
@@ -1145,6 +1166,11 @@ impl Reader<'_> {
                     c.resolved = done;
                 }
             }
+        }
+        // (Studio addition.)
+        let paras: String = by_para.iter().filter(|(p, _)| crate::package::manifest_field_ok(p)).map(|(p, id)| format!("{id}\t{p}\n")).collect();
+        if !paras.is_empty() {
+            self.doc.passthrough.insert(crate::package::COMMENT_PARAS.into(), Arc::new(paras.into_bytes()));
         }
         self.doc.comments = entries;
         Ok(())

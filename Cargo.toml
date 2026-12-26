@@ -93,16 +93,19 @@ wordcraft-layout = { path = "vendor/wordcraft-layout" }
 wordcraft-metafile = { path = "vendor/wordcraft-metafile" }
 wordcraft-pdf = { path = "vendor/wordcraft-pdf" }
 
-# Two of the workbook engine's crates: what Excel asks of a file, and how it shows a number and a date (each one's `UPSTREAM.md`).
+# Five of the workbook engine's crates: what a workbook is, what is done to it, how a chart is drawn, how Excel shows a number and a date, and what it asks of a file (each one's `UPSTREAM.md`).
 [patch."https://github.com/storytold/gridcraft"]
 gridcraft-chart = { path = "vendor/gridcraft-chart" }
+gridcraft-engine = { path = "vendor/gridcraft-engine" }
+gridcraft-model = { path = "vendor/gridcraft-model" }
 gridcraft-numfmt = { path = "vendor/gridcraft-numfmt" }
 gridcraft-xlsx = { path = "vendor/gridcraft-xlsx" }
 
-# Six of the slide engine's crates: a font's file mapped, the standard's shapes, PowerPoint's lines and its steps for a text made to fit, charts drawn as the workbook's are, what PowerPoint asks of a file, and the PDF of its slides (each one's `UPSTREAM.md`).
+# Seven of the slide engine's crates: what a clip and a picture say of themselves, a font's file mapped, the standard's shapes, PowerPoint's lines and its steps for a text made to fit, charts drawn as the workbook's are, what PowerPoint asks of a file, and the PDF of its slides (each one's `UPSTREAM.md`).
 [patch."https://github.com/storytold/deckcraft"]
 deckcraft-fonts = { path = "vendor/deckcraft-fonts" }
 deckcraft-geom = { path = "vendor/deckcraft-geom" }
+deckcraft-model = { path = "vendor/deckcraft-model" }
 deckcraft-pdf = { path = "vendor/deckcraft-pdf" }
 deckcraft-pptx = { path = "vendor/deckcraft-pptx" }
 deckcraft-render = { path = "vendor/deckcraft-render" }

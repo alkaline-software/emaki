@@ -26,7 +26,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use gridcraft_model::{Preserved, PreservedPart, PreservedRel, PreservedXml, Sheet, Workbook};
+use gridcraft_model::{Preserved, PreservedPart, PreservedRel, PreservedXml, Workbook};
 use quick_xml::events::attributes::Attribute;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::name::QName;
@@ -83,6 +83,8 @@ const WORKBOOK_ROOTS: &[&str] = &["customXml", "connections"];
 const SHEET_ROOTS: &[&str] = &["queryTable"];
 /// Sheet relationship kinds that mean the sheet XML may hold elements worth keeping.
 const SHEET_ELEMENT_KINDS: &[&str] = &["oleObject", "ctrlProp", "control", "image", "package", "printerSettings"];
+/// What a sheet refers to that is read or written by itself. (Studio addition.)
+const KNOWN_OF_SHEET: &[&str] = &["hyperlink", "oleObject", "ctrlProp", "control", "image", "package", "printerSettings", "customProperty", "externalLinkPath"];
 /// Kept sheet elements, in schema order (all after `<legacyDrawing>`, before `<tableParts>`).
 const SHEET_SLOTS: &[&str] = &["picture", "oleObjects", "controls"];
 
@@ -128,7 +130,6 @@ const REWRITTEN: &[&str] = &[
     "slicercache",
     "timeline",
     "timelinecache",
-    "powerpivotdata",
 ];
 
 /// Part-name prefixes (lower case) GridCraft's writer never produces: kept parts there keep their
@@ -208,7 +209,7 @@ pub struct KeptReader {
 }
 
 /// What an object of a drawing may bring that is written anew when it is not kept. (Studio addition.)
-const DRAWN: &[&str] = &["chart", "chartex", "chartstyle", "chartcolorstyle", "chartusershapes"];
+const DRAWN: &[&str] = &["chart", "chartex", "chartstyle", "chartcolorstyle", "chartusershapes", "vmldrawing"];
 
 impl KeptReader {
     pub fn new(cx: &mut Ctx<'_>) -> KeptReader {
@@ -247,6 +248,11 @@ impl KeptReader {
 
     fn rewritten(&self, r: &PreservedRel) -> bool {
         rewritten(r) && !(self.drawn && is_kind(r, DRAWN))
+    }
+
+    /// What a file has that nothing here knows: kept where it can be. `known` are the kinds read or written by themselves. (Studio addition.)
+    fn unknown(r: &PreservedRel, known: &[&str]) -> bool {
+        !rewritten(r) && !is_kind(r, known)
     }
 
     /// The parts behind what an object of a drawing refers to, all or none. (Studio addition.)
@@ -356,7 +362,7 @@ impl KeptReader {
         let mut seen = HashSet::new();
         // Package root: custom document properties, ribbon customisation, task panes.
         if let Ok(root) = raw_rels(cx, "") {
-            for r in root.iter().filter(|r| is_kind(r, PACKAGE_ROOTS)) {
+            for r in root.iter().filter(|r| is_kind(r, PACKAGE_ROOTS) || Self::unknown(r, &["thumbnail", "origin", "signature", "certificate"])) {
                 let mut q = Preserved::default();
                 match self.keep(cx, &mut q, std::slice::from_ref(r), &mut seen) {
                     Ok(()) => {
@@ -368,7 +374,7 @@ impl KeptReader {
             }
         }
         let wb_rels = raw_rels(cx, wb_part).unwrap_or_default();
-        for r in wb_rels.iter().filter(|r| is_kind(r, WORKBOOK_ROOTS)) {
+        for r in wb_rels.iter().filter(|r| is_kind(r, WORKBOOK_ROOTS) || Self::unknown(r, &["externalLink", "FeaturePropertyBag", "macrosheet", "intlMacrosheet"])) {
             if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
                 cx.lost(format!("{} part {} was dropped: {why}", kind(&r.rel_type), r.target));
             }
@@ -414,7 +420,7 @@ impl KeptReader {
         };
         let mut p = Preserved::default();
         let mut seen = HashSet::new();
-        for r in rels.iter().filter(|r| is_kind(r, SHEET_ROOTS)) {
+        for r in rels.iter().filter(|r| is_kind(r, SHEET_ROOTS) || Self::unknown(r, KNOWN_OF_SHEET)) {
             if let Err(why) = self.keep(cx, &mut p, std::slice::from_ref(r), &mut seen) {
                 cx.lost(format!("sheet \"{name}\": {} was dropped: {why}", kind(&r.rel_type)));
             }
@@ -426,9 +432,9 @@ impl KeptReader {
     }
 
     fn sheet_elements(&mut self, cx: &mut Ctx<'_>, part: &str, name: &str, rels: &[PreservedRel], p: &mut Preserved, seen: &mut HashSet<String>) {
-        let scan = match cx.pkg.read(part) {
-            Ok(Some(bytes)) => scan_sheet(&bytes),
-            _ => None,
+        let scan = match cx.frame.take() {
+            Some(frame) => scan_sheet(frame.as_bytes()),
+            None => cx.pkg.read(part).ok().flatten().and_then(|bytes| scan_sheet(&bytes)),
         };
         let Some(scan) = scan else {
             cx.lost(format!("sheet \"{name}\": controls and embedded objects could not be read and were dropped"));
@@ -475,8 +481,11 @@ impl KeptReader {
                 Err(why) => cx.lost(format!("sheet \"{name}\": {slot} were dropped: {why}")),
             }
         }
+        // (Studio change: form controls are shown.)
         if p.elements.iter().any(|e| e.slot == "oleObjects" || e.slot == "controls") {
-            cx.warn(format!("sheet \"{name}\": embedded objects and form controls are not shown; they are kept for saving"));
+            if !crate::controls::all_known(p) {
+                cx.warn(format!("sheet \"{name}\": embedded objects and form controls are not shown; they are kept for saving"));
+            }
         } else {
             p.vml = None;
         }
@@ -628,7 +637,7 @@ fn with_decls(frag: &str, decls: &[(String, String)]) -> String {
 }
 
 /// Byte ranges of the `<v:shape …>…</v:shape>` (or self-closed) elements in VML text.
-fn shape_spans(vml: &str) -> Vec<(usize, usize)> {
+pub(crate) fn shape_spans(vml: &str) -> Vec<(usize, usize)> {
     let mut spans = vec![];
     let mut from = 0;
     while let Some(i) = vml.get(from..).and_then(|s| s.find("<v:shape")).map(|i| i + from) {
@@ -779,6 +788,8 @@ pub struct KeptOut {
     n: u32,
     /// Package-root relationships (type, target, external), added when `_rels/.rels` is written.
     root: Vec<(String, String, bool)>,
+    /// The names the workbook's own kept parts were given. (Studio addition.)
+    pub book: NameMap,
 }
 
 impl KeptOut {
@@ -875,6 +886,7 @@ pub fn write_workbook(wb: &Workbook, wb_rels: &mut Rels, out: &mut Out) -> Strin
     let Some(p) = wb.preserved.as_deref() else { return String::new() };
     let names = write_parts(out, &p.parts);
     let ids = attach(wb_rels, &p.rels, &names);
+    out.kept.book = names.clone();
     for r in &p.package_rels {
         if let Some(target) = rel_target(r, &names) {
             out.kept.root.push((r.rel_type.clone(), target, r.external));
@@ -899,11 +911,15 @@ pub struct SheetKept<'a> {
 
 impl<'a> SheetKept<'a> {
     /// Writes the sheet's kept parts and adds their relationships to the sheet's.
-    pub fn write(sheet: &'a Sheet, rels: &mut Rels, out: &mut Out) -> SheetKept<'a> {
-        let Some(p) = sheet.preserved.as_deref() else { return SheetKept { p: None, names: NameMap::new(), ids: HashMap::new() } };
+    pub fn write(p: Option<&'a Preserved>, rels: &mut Rels, out: &mut Out) -> SheetKept<'a> {
+        let Some(p) = p else { return SheetKept { p: None, names: NameMap::new(), ids: HashMap::new() } };
         let names = write_parts(out, &p.parts);
         let ids = attach(rels, &p.rels, &names);
         SheetKept { p: Some(p), names, ids }
+    }
+
+    pub fn kept(&self) -> Option<&'a Preserved> {
+        self.p
     }
 
     fn vml(&self) -> Option<&'a PreservedPart> {

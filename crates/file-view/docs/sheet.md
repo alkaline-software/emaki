@@ -17,6 +17,14 @@ A comma- or tab-separated file, a Parquet file and a workbook are all one grid (
 | `src/sheet/tools.rs` | a workbook's pages of tools (Home, Insert, Page, Formulas, Data, Review, View, and one for the table, the PivotTable, the chart, the picture or the shape chosen), what each tool runs and what it asks |
 | `src/sheet/more.rs` | Home's second row, the Page, Review and PivotTable pages, what a row of a menu has under it (`more_of`), and what they ask |
 | `src/sheet/objects.rs` | charts, pictures and shapes over the cells: drawing, choosing, moving, sizing, writing in a shape |
+| `src/sheet/form.rs` | a card of options: lines of fields, choices, switches, things of a list and small buttons |
+| `src/sheet/dialogs.rs` | what each card holds and does (`Topic`, `plan`, `answer_form`): sorting, protection, repeated rows, text to columns, validation, subtotals, pasting, the page, names, links, views |
+| `src/sheet/pivots.rs` `works.rs` `arrange.rs` | the cards of slicers and PivotTables; of what-if, the watch window, steps, errors, Solver, Data Analysis, rules and combined charts; and the turning, cropping, coloring, ordering, lining up and grouping of objects with the Selection Pane |
+| `src/sheet/slicers.rs` `gutter.rs` `pages.rs` | slicers and timelines, drawn and pressed; the outline beside the heads; Page Break Preview and the arrows of a trace |
+| `src/sheet/panes.rs` `leaves.rs` | the parts the grid is drawn in (panes held still, a window parted in panes, the leaves of a page), each a zone of lines with how far they are moved; Page Layout with its leaves, its rulers and the headers written where they stand |
+| `src/sheet/controls.rs` | form controls: made up of pieces the window and the paper both draw, and what a press on one does |
+| `src/sheet/inks.rs` `things.rs` | ink over the cells (`ink.md`); icons, equations, diagrams, 3D models, a background taken out, the thesaurus and the accessibility check (`parts.md`) |
+| `src/sheet/art.rs` `steps.rs` | a picture made as its look says and a shape's outlines; a formula's steps and what is doubtful |
 | `src/sheet/keeps.rs` | the test of what a workbook has that is not shown |
 | `src/sheet/letters.rs` | words drawn at a turn |
 | `src/sheet/names.rs` | the cells a formula names, for the frames round them and the `$` |
@@ -42,6 +50,10 @@ A comma- or tab-separated file, a Parquet file and a workbook are all one grid (
 | ⌥⌘C, ⇧⌘V | copy with the columns' names, paste values |
 | ⌘F, ⌘G, ⌘E, ⌃G | find, the next, what the cell says, go to a place |
 | ⌘B ⌘I ⌘U, ⌥=, ⌃` | in a workbook: marks, a sum, formulas shown |
+| ⌘K, ⌃T, ⌃⇧L | a link, a table, the filter |
+| ⇧⌘K, ⇧⌘J | rows or columns grouped, ungrouped |
+| ⌃F3, ⌃⇧F3 | the names, names from the chosen cells |
+| F9, ⇧F9 | calculate all, the sheet |
 
 ## The pages of tools
 
@@ -50,6 +62,7 @@ Each page holds what Excel for Mac's tab of the same name holds, as far as the e
 - **Home** is icons alone, as Excel has it. Its first row is what a sheet is opened for: the font, the looks, the three alignments with wrapping and merging, the sum and the sort, the number formats. Its second is the clipboard, the letters' size and effects, the vertical alignments, indents and direction, the styles, the cells, and what fills, clears, replaces and selects.
 - **Every other page** has names, since each tool there is a thing of its own to do. View, Review, a picture and a shape are one row and the rest two, whatever the width (`Ribbon::breaks`), and in less room the names go before any tool does.
 - **A tool with kinds has them behind the arrow after it** (`Tool::kinds`), and the press alone does the usual one: the underline, the wrapping, the merge, the sum, the paste, the filter, a table's total row, a report's refresh, Calculate Now.
+- **What Excel asks in a dialog is a card under the tool** (`card:` and its topic). It is as wide as its words need in the language, holds as many whole lines as there is room for under it, scrolls past that by whole lines with a line at the edge, and keeps ⇥ to itself. A thing in a list is words that are pressed; it is a field only while its name is written (`WRITING`).
 - **A row of a menu that ends in `…` and begins with `more:`** opens its own list, or a card of drawings, in the menu's place: the rules of conditional formatting, a chart's legend and trendline, the outline's levels, the kinds of chart used less.
 - **The find stands beside the zoom**, as in Word. A table that is a text has it at the end of its row.
 - **Nothing is on two pages that Excel has on one.** The header and footer are on Insert, the comments' older notes on Review, the zoom's own sizes in the zoom's menu.
@@ -66,16 +79,25 @@ Each page holds what Excel for Mac's tab of the same name holds, as far as the e
 - **What stands beside a table goes back with it.** The names' rows, the widths and the filters are not in `Table`; a change that moves columns or takes the names out goes through `TextData::shift`, or an undo leaves them on the wrong ones.
 - **A workbook's steps are gathered from a `Mark`** taken before them, never by counting the undo list: the engine keeps a hundred steps, and the count stands still from then on.
 - **An object is taken where its own part of the grid shows it** (`object_in`): with rows or columns that stay in view, one object is drawn once in each part.
+- **Where a line stands is asked of the zones** (`sheet/panes.rs`), never worked out from the grid's place alone: `off_of` for a line, `place_under` for a point, `span` for the pane in hand. The grid's own place (`at`) is that of the pane in hand, and a press or a wheel takes the pane under it in hand (`take_pane`). A line that shows in two panes has its field and its cards in that one.
+- **How a window is parted is no change of the workbook** (`panes_keep`): it is said there as a sheet is left and as the file is saved. Parted or made whole by a tool it is a step to undo.
+- **Page Layout is parted by the widths the window has** (`ruled`), as the print is, and Page Break Preview with it: by the file's own the leaves ended where the print does not.
+- **What a control says is in its cell** (`control_says` in `gridcraft-model`): the control's own value is only for one with no cell, and is written from the cell at a save. A press held or a bar dragged is one step to undo.
+- **A diagram goes into the file without the studio's definitions** (`thin` in `sheet/things.rs`): Excel lays every diagram out by the definition in the file and never by the drawing beside it, and with none there it has its own by the name in the data, and writes it in as it saves. With the studio's short ones every layout came out in Excel as a row of boxes (December 2026).
+- **A pair of kinds of chart is told by its axes**: the first axis in the file is the first pair's, whichever kind stands before the other. Excel writes the columns first, though they are on the second.
 - **What a workbook has that is not shown is written back** (`kept.rs` in `vendor/gridcraft-xlsx`): groups, diagrams, linked pictures, a sheet that is a chart, the newer looks of rules and small charts, words of several looks in a cell. What cannot be is a warning that begins with `not kept: `, and then the workbook is saved under another name and says so as it opens (`told`). A warning of the reader is never dropped unread. An object that is not shown is a shape of a kind nothing is read as (`is_stranger`): it has a place, so it goes with its rows and columns, and is neither drawn nor chosen.
 - **Words of several looks are known by the words a cell shares, never by what they say** (`rich` in `kept.rs`): two cells that say the same keep each its own. A command that gives a font gives it to every run (`font_of` in `sheet/data.rs`, `restyle`); a new one is added there.
 - **A copied sheet is given what the first keeps** (`copy_to`), since the engine copies none of it. What belongs to one sheet alone (controls, embedded objects, a query's table) stays, and the save says so.
+- **The theme is the file's own to the byte while nobody changed it** (`whole.rs`), since it names a face for each script, and Excel in Chinese or Japanese sets its cells in those. A face or a color changed goes into it and leaves the rest.
+- **A changed object is patched** (`patch.rs`): what is changed goes into its own XML. New looks of an object are added there and in the reading both, or the next save loses them.
+- **A report's style is drawn and never written in its cells** (`dress` in the engine), or Excel would have it twice.
 - **What went is said as `SheetEvent::Done`** (`tell`), and what did not as `Said` (`say`), which the window shows as a warning.
 - **A figure is not always a number.** Twenty of them are more than a float holds: a fill counts in whole figures, a sort that finds two alike compares their words, and a table saved as a workbook writes a column of codes as words (`as_book`).
 - **Only the cells in view are looked up.** Nothing in `paint` may go over all rows. What has to (a sort, a filter, figures, a find) works on a copy off the main thread (`off`), which costs a list of places, and its answer is dropped if the table has changed since.
 - **The grid keeps its own place**, as a double. A scroller's offset is a float, which is off by two points 26 million down.
 - **A filter's rows are numbered twice.** `TextData::row` gives the table's row under a row of the grid; everything that asks the table goes through it.
 - **A workbook's changes are in the drafts as a file of its own** (`SheetPane::draft`; `docs/files.md`). One that opened with a password has none.
-- **The work of every tool is in the file.** Each tool of a workbook has a line in `the_work_of_every_tool_is_in_the_file` (`sheet/tools.rs`), which runs it, saves, reads the file back and fails if nothing of it is there. A chart of columns and a line together came back as columns, so it is not among the charts.
+- **The work of every tool is in the file.** Each tool of a workbook has a line in `the_work_of_every_tool_is_in_the_file` (`sheet/tools.rs`), which runs it, saves, reads the file back and fails if nothing of it is there. What the comparison there does not look at (views, the picture behind a sheet, connections) has its test in the engine.
 - **Choices typed for a cell are written in quotes** (`Asked::Offers`): the engine takes them bare and writes them bare, and a list with no quotes is a broken formula to Excel. Choices kept in cells go in as the cells.
 - **A chosen object takes the keys and the clipboard** (`object_key`, `object_act`), and no cell is framed while it is chosen.
 - **On a dark page a table's pale bands are the window's ground tinted**; a ground a person gave a cell is drawn as it is.
@@ -124,4 +146,12 @@ Of 230 formulas run in both, these differ: the names of dates by region, the sig
 
 ## What it does not do
 
-Rows and columns grouped are folded from the Data page, with no gutter beside their numbers. Slicers and timelines are neither drawn nor written, so a workbook with one is saved under another name. The Page page writes how Excel is to print the sheet (paper, margins, breaks, repeated rows); nothing here prints. Scenarios and the watch window are left out: the engine keeps them where Excel does not look. So are Excel's sheet background, its page views and ruler, custom views, WordArt, SmartArt, icons, equations, the picture's corrections and crop, and the turning and grouping of objects: the model has no room for them, or the file does not get them. A data bar in one flat color is saved as one that fades, so only those that fade are offered. Sorting by several columns at once, grouping a report's dates and folding its fields are in the engine with no card here yet. A combined chart is not made new, since it is saved as a plain one.
+- **New Window** is left to the window: a file is open once.
+- **Charts**: maps, and columns that stand one behind the other in three dimensions, are kept, shown as the flat kind nearest them where there is one, and not made. A chart in three dimensions is drawn from one side, whatever its file turns it by; a pie is tilted as its file says. A chart whose kind or figures change is written anew, without what the model does not hold.
+- **Page Layout** shows the leaves as they are printed, a sheet fitted to so many pages among them, where Excel for Mac shows that one at its full size. A picture in a header is kept and not shown.
+- **Data** comes from files of text, which are read again, and from workbooks, which are not. Power Query, the web, databases, the data model and its relationships need Microsoft's service or its engine; a file that has them keeps them.
+- **Form controls** are worked and not made, moved or deleted, but for the check box in a cell. A button runs no macro. Embedded objects and ActiveX controls are kept and not shown.
+- **Letters with an outline or a shadow** (WordArt of Excel's own) are kept and drawn plain. In the window the words of several looks in a cell are all as large as the cell's; on paper each has its own size.
+- **The slanted sides of a cell whose words are turned**, which Excel draws with its borders, are drawn upright.
+- **Solver's evolutionary method.** Its other two are here.
+- **A custom view** keeps how each sheet stands (its size, lines, heads, frozen panes, chosen cell, hidden rows and columns). It does not keep how the sheet is printed.

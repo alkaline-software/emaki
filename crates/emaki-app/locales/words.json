@@ -1295,15 +1295,6 @@
     "de": "{n} Sitzungen löschen?",
     "es": "¿Eliminar {n} sesiones?"
   },
-  "Deleted": {
-    "zh-Hans": "已删除",
-    "zh-Hant": "已刪除",
-    "ja": "削除",
-    "ko": "삭제됨",
-    "fr": "Supprimé",
-    "de": "Gelöscht",
-    "es": "Eliminado"
-  },
   "Deleting…": {
     "zh-Hans": "正在删除…",
     "zh-Hant": "正在刪除…",
@@ -1636,15 +1627,6 @@
     "fr": "Éditeur rendu",
     "de": "Gerenderter Editor",
     "es": "Editor renderizado"
-  },
-  "Files": {
-    "zh-Hans": "文件",
-    "zh-Hant": "檔案",
-    "ja": "ファイル",
-    "ko": "파일",
-    "fr": "Fichiers",
-    "de": "Dateien",
-    "es": "Archivos"
   },
   "Files (⌘⇧F)": {
     "zh-Hans": "文件 (⌘⇧F)",
@@ -9466,15 +9448,6 @@
     "fr": "Un contrôle avant de finir",
     "de": "Eine Prüfung vor dem Abschluss",
     "es": "Una comprobación antes de terminar"
-  },
-  "Tools": {
-    "zh-Hans": "工具",
-    "zh-Hant": "工具",
-    "ja": "ツール",
-    "ko": "도구",
-    "fr": "Outils",
-    "de": "Werkzeuge",
-    "es": "Herramientas"
   },
   "Pull All Repos": {
     "zh-Hans": "拉取所有仓库",

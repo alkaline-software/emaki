@@ -54,14 +54,8 @@ fn drawn(bytes: &[u8], svg: &SvgRenderer) -> Option<Vec<u8>> {
     let shot = svg.render_single_frame(bytes, by).ok()?;
     let size = shot.size(0);
     let mut pixels = shot.as_bytes(0)?.to_vec();
-    // Blue first and with its clearness in it, as the window draws it.
-    for p in pixels.chunks_exact_mut(4) {
-        p.swap(0, 2);
-        let a = p[3] as u32;
-        if a > 0 && a < 255 {
-            p[..3].iter_mut().for_each(|c| *c = (*c as u32 * 255 / a).min(255) as u8);
-        }
-    }
+    // Blue first, as the window draws it, and its colors whole however clear they are.
+    pixels.chunks_exact_mut(4).for_each(|p| p.swap(0, 2));
     written(&image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(size.width.0 as u32, size.height.0 as u32, pixels)?), false)
 }
 
@@ -117,7 +111,7 @@ mod tests {
     fn what_powerpoint_does_not_open_is_made_a_png() {
         let mut webp = std::io::Cursor::new(Vec::new());
         image::RgbaImage::from_pixel(6, 4, image::Rgba([1, 2, 3, 255])).write_to(&mut webp, F::WebP).unwrap();
-        let drawing = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20"><rect width="10" height="10" fill="#f00" fill-opacity="0.5"/></svg>"##;
+        let drawing = br##"<svg xmlns="http://www.w3.org/2000/svg" width="10" height="20"><rect width="10" height="10" fill="#804020" fill-opacity="0.5"/></svg>"##;
         for bytes in [webp.into_inner(), drawing.to_vec()] {
             let made = ready(bytes, None, &svg()).unwrap();
             assert_eq!(image::guess_format(&made).unwrap(), F::Png);
@@ -125,7 +119,7 @@ mod tests {
         let made = image::load_from_memory(&ready(drawing.to_vec(), None, &svg()).unwrap()).unwrap().to_rgba8();
         assert_eq!((made.width(), made.height()), (1000, 2000));
         let p = made.get_pixel(500, 500).0;
-        assert!(p[0] > 250 && p[1] < 5 && (120..=135).contains(&p[3]) && made.get_pixel(500, 1500).0[3] == 0, "{p:?}");
+        assert!(p[0].abs_diff(0x80) < 4 && p[1].abs_diff(0x40) < 4 && p[2].abs_diff(0x20) < 4 && (120..=135).contains(&p[3]) && made.get_pixel(500, 1500).0[3] == 0, "{p:?}");
         assert!(ready(b"no picture".to_vec(), None, &svg()).is_none());
     }
 }

@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use gridcraft_core::Value;
 use gridcraft_formula::{Expr, SheetSel};
-use gridcraft_model::{Chart, ChartKind, Color, LegendPos, LineDash, Series, Trendline, TrendlineKind, Workbook};
+use gridcraft_model::{Chart, ChartKind, ChartLabels, ChartMore, Color, LegendPos, LineDash, PieSecond, Series, SeriesMore, Trendline, TrendlineKind, Workbook};
 
 use crate::drawing::{dml_color, srgb};
 use crate::xml::{El, esc, num};
@@ -16,6 +16,7 @@ fn group_kind(g: &El) -> Option<ChartKind> {
     let grouping = g.child_val("grouping").unwrap_or("standard");
     let stacked = grouping == "stacked";
     let pct = grouping == "percentStacked";
+    let unmarked = || g.kids("ser").all(|s| s.path(&["marker", "symbol"]).and_then(|m| m.attr("val")) == Some("none"));
     Some(match g.name.as_str() {
         "barChart" | "bar3DChart" => {
             let bar = g.child_val("barDir") == Some("bar");
@@ -29,7 +30,9 @@ fn group_kind(g: &El) -> Option<ChartKind> {
             }
         }
         "lineChart" | "line3DChart" => {
-            if stacked || pct {
+            if pct {
+                ChartKind::LineStacked100
+            } else if stacked {
                 ChartKind::LineStacked
             } else {
                 let group_markers = g.child_val("marker").is_none_or(|v| v == "1" || v == "true");
@@ -40,7 +43,9 @@ fn group_kind(g: &El) -> Option<ChartKind> {
         "pieChart" | "pie3DChart" | "ofPieChart" => ChartKind::Pie,
         "doughnutChart" => ChartKind::Doughnut,
         "areaChart" | "area3DChart" => {
-            if stacked || pct {
+            if pct {
+                ChartKind::AreaStacked100
+            } else if stacked {
                 ChartKind::AreaStacked
             } else {
                 ChartKind::Area
@@ -50,13 +55,20 @@ fn group_kind(g: &El) -> Option<ChartKind> {
             let no_lines = g.kids("ser").all(|s| s.path(&["spPr", "ln"]).is_some_and(|l| l.child("noFill").is_some()));
             if g.child_val("scatterStyle") == Some("marker") || (no_lines && g.kids("ser").next().is_some()) {
                 ChartKind::Scatter
-            } else {
+            } else if unmarked() {
                 ChartKind::ScatterLines
+            } else {
+                ChartKind::ScatterLinesMarkers
             }
         }
         "bubbleChart" => ChartKind::Bubble,
+        "radarChart" if g.child_val("radarStyle") == Some("filled") => ChartKind::RadarFilled,
+        "radarChart" if g.child_val("radarStyle") == Some("marker") && !unmarked() => ChartKind::RadarMarkers,
         "radarChart" => ChartKind::Radar,
         "stockChart" => ChartKind::Stock,
+        // Seen from above it is told by its turn (`read_chart`). (Studio addition.)
+        "surfaceChart" => if bool_val(g, "wireframe") { ChartKind::ContourWire } else { ChartKind::Contour },
+        "surface3DChart" => if bool_val(g, "wireframe") { ChartKind::SurfaceWire } else { ChartKind::Surface },
         _ => return None,
     })
 }
@@ -109,7 +121,25 @@ fn read_series(s: &El, lines: bool) -> Series {
         kind: None,
         smooth: s.child("smooth").and_then(|e| e.attr("val")).and_then(|v| v.parse::<u8>().ok()).is_some_and(|v| v != 0),
         trendlines: s.kids("trendline").filter_map(read_trendline).collect(),
+        more: SeriesMore {
+            place: s.child_val("idx").and_then(|v| v.parse().ok()),
+            points: s
+                .kids("dPt")
+                .filter_map(|p| Some((p.child_val("idx")?.parse().ok()?, p.path(&["spPr", "solidFill"]).and_then(dml_color), p.child_val("explosion").or_else(|| s.child_val("explosion")).and_then(|v| v.parse().ok()).unwrap_or(0))))
+                .filter(|p: &(u32, Option<Color>, u16)| p.1.is_some() || p.2 > 0)
+                .take(1_000)
+                .collect(),
+            labels: s.child("dLbls").and_then(read_labels),
+        },
     }
+}
+
+/// What labels say, where they say anything. (Studio addition.)
+fn read_labels(d: &El) -> Option<ChartLabels> {
+    let on = |k: &str| d.child_val(k).is_some_and(|v| v == "1" || v == "true");
+    let format = d.child("numFmt").filter(|n| !n.flag("sourceLinked", false)).and_then(|n| n.attr("formatCode")).unwrap_or("").to_string();
+    let l = ChartLabels { series: on("showSerName"), category: on("showCatName"), value: on("showVal"), percent: on("showPercent"), format, between: d.child("separator").map(|s| s.text.clone()).unwrap_or_default() };
+    (l.series || l.category || l.value || l.percent).then_some(l)
 }
 
 const DASHES: [(LineDash, &str); 11] = [
@@ -189,28 +219,44 @@ pub fn read_chart(root: &El) -> Option<Chart> {
     let plot = chart.child("plotArea")?;
     let groups: Vec<(&El, ChartKind)> = plot.children.iter().filter_map(|g| group_kind(g).map(|k| (g, k))).collect();
     let (first, first_kind) = *groups.first()?;
-    let first_axes = axis_ids(first);
+    // The first axis there is belongs to the first pair, whichever kind of series the file has before the others. (Studio change: upstream took the first kind's.)
+    let _ = first;
+    let first_axis = plot.children.iter().find(|a| matches!(a.name.as_str(), "catAx" | "dateAx" | "valAx" | "serAx")).and_then(|a| a.child_val("axId")).map(str::to_string);
+    let on_first = |g: &El| first_axis.as_ref().is_none_or(|a| axis_ids(g).contains(a)) || groups.iter().all(|(g, _)| !axis_ids(g).iter().any(|x| Some(x) == first_axis.as_ref()));
     let mut series = vec![];
     for (gi, (g, k)) in groups.iter().enumerate() {
         for s in g.kids("ser") {
             let mut ser = read_series(s, matches!(g.name.as_str(), "lineChart" | "line3DChart" | "scatterChart" | "radarChart" | "stockChart"));
             // The theme's own color for its place is what one with none is given. (Studio addition.)
-            if ser.color == own_accent(series.len()) {
+            if ser.color == own_accent(ser.more.place.map_or(series.len(), |p| p as usize)) {
                 ser.color = None;
             }
-            if gi > 0 {
+            if groups.len() > 1 {
                 ser.kind = Some(*k);
-                ser.secondary = axis_ids(g) != first_axes;
+                ser.secondary = !on_first(g);
             }
+            let _ = gi;
             series.push(ser);
         }
     }
     let kind = if groups.len() > 1 { ChartKind::Combo } else { first_kind };
-    let show_val = |e: &El| e.child("dLbls").and_then(|d| d.child_val("showVal")).is_some_and(|v| v == "1" || v == "true");
-    let data_labels = groups.iter().any(|(g, _)| show_val(g) || g.kids("ser").any(show_val));
+    let labels = groups.iter().find_map(|(g, _)| read_labels(g.child("dLbls")?)).or_else(|| series.iter().find_map(|s: &Series| s.more.labels.clone()));
+    let data_labels = labels.is_some();
+    let deep = groups[0].0.name.contains("3D") && !groups[0].0.name.starts_with("surface");
+    let turn = |k: &str| chart.path(&["view3D", k]).and_then(|e| e.attr_i64("val"));
+    let more = ChartMore {
+        deep: deep.then(|| (turn("rotX").unwrap_or(15).clamp(-90, 90) as i16, turn("rotY").unwrap_or(20).clamp(0, 360) as u16)),
+        second: groups.iter().find(|(g, _)| g.name == "ofPieChart").map(|(g, _)| PieSecond {
+            bar: g.child_val("ofPieType") == Some("bar"),
+            size: g.child_val("secondPieSize").and_then(|v| v.trim_end_matches('%').parse().ok()).unwrap_or(75).clamp(5, 200),
+            last: g.child_val("splitPos").and_then(|v| v.parse::<f64>().ok()).filter(|_| matches!(g.child_val("splitType"), None | Some("pos" | "auto"))).map_or(3, |n| n.clamp(1., 1000.) as u32),
+        }),
+        // One value alone is what a label says anyway.
+        labels: labels.filter(|l| *l != ChartLabels { value: true, ..Default::default() }),
+    };
     let val_axes: Vec<&El> = plot.kids("valAx").collect();
     let cat_ax = plot.child("catAx").or_else(|| plot.child("dateAx"));
-    let scatter = matches!(first_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
+    let scatter = matches!(first_kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::ScatterLinesMarkers | ChartKind::Bubble);
     let (x_ax, y_ax) = if scatter {
         let x = val_axes.iter().find(|a| matches!(a.child_val("axPos"), Some("b") | Some("t"))).copied();
         let y = val_axes.iter().find(|a| matches!(a.child_val("axPos"), Some("l") | Some("r"))).copied();
@@ -242,6 +288,7 @@ pub fn read_chart(root: &El) -> Option<Chart> {
         source: None,
         by_rows: false,
         pivot: root.path(&["pivotSource", "name"]).map(|n| n.text.trim().to_string()).filter(|n| !n.is_empty()),
+        more,
     })
 }
 
@@ -271,7 +318,7 @@ pub(crate) fn keep(cx: &mut crate::read::Ctx<'_>, part: &str, id: u32, sheet: &m
 }
 
 /// A chart's own file where nothing but its cells' places has changed since it was read: with rows put in above them, its formulas say the new ones. (Studio addition.)
-pub(crate) fn kept(sheet: &gridcraft_model::Sheet, ch: &Chart) -> Option<String> {
+pub(crate) fn kept(sheet: &gridcraft_model::Sheet, ch: &Chart, theme: &gridcraft_model::Theme) -> Option<String> {
     let name = slot(ch.id);
     let raw = &sheet.preserved.as_ref()?.elements.iter().find(|e| e.slot == name)?.xml;
     let mut was = read_chart(&crate::xml::parse(raw.as_bytes()).ok()?)?;
@@ -298,11 +345,10 @@ pub(crate) fn kept(sheet: &gridcraft_model::Sheet, ch: &Chart) -> Option<String>
         }
         (a.name, a.categories, a.values, a.bubble_sizes) = (b.name.clone(), b.categories.clone(), b.values.clone(), b.bubble_sizes.clone());
     }
-    if was != *ch {
-        return None;
-    }
+    // What else is changed of it goes into it, where it is one of the things a chart is asked for by itself.
+    let change = |xml: String| if was == *ch { Some(xml) } else { patched(&xml, &was, ch, theme) };
     if moved.iter().all(|(old, new)| old == new) {
-        return Some(raw.clone());
+        return change(raw.clone());
     }
     let mut out = String::with_capacity(raw.len());
     let mut rest = raw.as_str();
@@ -320,7 +366,99 @@ pub(crate) fn kept(sheet: &gridcraft_model::Sheet, ch: &Chart) -> Option<String>
         rest = &rest[to..];
     }
     out.push_str(rest);
-    Some(out)
+    change(out)
+}
+
+/// A chart's own file with its title, its legend, its labels, its lines or the color of a series changed, and all else as it was. None where more than that is. (Studio addition.)
+fn patched(raw: &str, was: &Chart, now: &Chart, theme: &gridcraft_model::Theme) -> Option<String> {
+    use crate::patch::put;
+    let mut near = was.clone();
+    (near.title, near.legend, near.data_labels, near.gridlines, near.x_title, near.y_title) = (now.title.clone(), now.legend, now.data_labels, now.gridlines, now.x_title.clone(), now.y_title.clone());
+    near.series.iter_mut().zip(&now.series).for_each(|(a, b)| a.color = b.color);
+    if near != *now || crate::chartex::is_chartex(now.kind) {
+        return None;
+    }
+    // Its own words are after what the file begins with.
+    let root = raw.find("<c:chartSpace")?;
+    let (front, mut xml) = (raw[..root].to_string(), raw[root..].to_string());
+    let words = |t: &Option<String>, size: u32| t.as_ref().filter(|t| !t.is_empty()).map(|t| title_xml(t, size)).unwrap_or_default();
+    if was.title != now.title {
+        put(&mut xml, &["chart"], &["title"], &[], &words(&now.title, 1400))?;
+        put(&mut xml, &["chart"], &["autoTitleDeleted"], &["title"], &format!("<c:autoTitleDeleted val=\"{}\"/>", u8::from(now.title.is_none())))?;
+    }
+    if was.legend != now.legend {
+        let at = match now.legend {
+            LegendPos::None => None,
+            LegendPos::Bottom => Some("b"),
+            LegendPos::Top => Some("t"),
+            LegendPos::Left => Some("l"),
+            LegendPos::Right => Some("r"),
+        };
+        match (at, crate::patch::at(&xml, &["chart", "legend"])) {
+            (Some(at), Some(_)) => put(&mut xml, &["chart", "legend"], &["legendPos"], &[], &format!("<c:legendPos val=\"{at}\"/>"))?,
+            (Some(at), None) => put(&mut xml, &["chart"], &["legend"], &["title", "autoTitleDeleted", "pivotFmts", "view3D", "floor", "sideWall", "backWall", "plotArea"], &format!("<c:legend><c:legendPos val=\"{at}\"/><c:overlay val=\"0\"/></c:legend>"))?,
+            (None, _) => put(&mut xml, &["chart"], &["legend"], &[], "")?,
+        }
+    }
+    let groups: Vec<String> = {
+        let (a, z) = crate::patch::at(&xml, &["chart", "plotArea"])?;
+        crate::kept::spans(&xml[a..z])?.into_iter().map(|s| s.0).filter(|n| n.ends_with("Chart")).collect()
+    };
+    let scatter = groups.iter().any(|g| matches!(g.as_str(), "scatterChart" | "bubbleChart"));
+    // Two of a kind cannot be told apart by their names.
+    let once = |n: &String| groups.iter().filter(|g| *g == n).count() == 1;
+    if (was.x_title != now.x_title || was.y_title != now.y_title || was.gridlines != now.gridlines) && scatter {
+        return None;
+    }
+    const BEFORE: [&str; 7] = ["axId", "scaling", "delete", "axPos", "majorGridlines", "minorGridlines", "title"];
+    for (axis, a, b) in [("catAx", &was.x_title, &now.x_title), ("valAx", &was.y_title, &now.y_title)] {
+        if a != b {
+            put(&mut xml, &["chart", "plotArea", axis], &["title"], &BEFORE[..6], &words(b, 1000))?;
+        }
+    }
+    if was.gridlines != now.gridlines {
+        put(&mut xml, &["chart", "plotArea", "valAx"], &["majorGridlines"], &BEFORE[..4], &if now.gridlines { format!("<c:majorGridlines>{HAIRLINE}</c:majorGridlines>") } else { String::new() })?;
+    }
+    if was.data_labels != now.data_labels {
+        if xml.matches("<c:dLbls>").count() > groups.len() || !groups.iter().all(once) {
+            return None;
+        }
+        for g in &groups {
+            put(&mut xml, &["chart", "plotArea", g], &["dLbls"], &["barDir", "grouping", "varyColors", "scatterStyle", "radarStyle", "wireframe", "ofPieType", "ser"], &dlbls(now.data_labels, now.more.labels.as_ref()))?;
+        }
+    }
+    let mut nth = 0;
+    for g in &groups {
+        let (a, z) = crate::patch::at(&xml, &["chart", "plotArea", g]).filter(|_| once(g))?;
+        let mut group = xml[a..z].to_string();
+        let sers: Vec<(usize, usize)> = crate::kept::spans(&group)?.into_iter().filter(|s| s.0 == "ser").map(|s| (s.1, s.2)).collect();
+        let first = nth;
+        nth += sers.len();
+        for (i, (x, y)) in sers.into_iter().enumerate().rev() {
+            let (Some(old), Some(new)) = (was.series.get(first + i), now.series.get(first + i)) else { return None };
+            if old.color == new.color {
+                continue;
+            }
+            let ink = new.color.as_ref().and_then(|c| srgb(c, theme)).or_else(|| (first + i < 6).then(|| format!("<a:schemeClr val=\"accent{}\"/>", first + i + 1)))?;
+            let fill = format!("<a:solidFill>{ink}</a:solidFill>");
+            let mut ser = format!("<x>{}</x>", &group[x..y]);
+            const FILLS: [&str; 5] = ["noFill", "solidFill", "gradFill", "blipFill", "pattFill"];
+            if crate::patch::at(&ser, &["ser", "spPr"]).is_none() {
+                put(&mut ser, &["ser"], &["spPr"], &["idx", "order", "tx"], "<c:spPr></c:spPr>")?;
+            }
+            if matches!(g.as_str(), "lineChart" | "scatterChart" | "radarChart" | "stockChart") {
+                if crate::patch::at(&ser, &["ser", "spPr", "ln"]).is_none() {
+                    put(&mut ser, &["ser", "spPr"], &["ln"], &[], "<a:ln w=\"28575\"></a:ln>")?;
+                }
+                put(&mut ser, &["ser", "spPr", "ln"], &FILLS, &[], &fill)?;
+            } else {
+                put(&mut ser, &["ser", "spPr"], &FILLS, &["xfrm", "custGeom", "prstGeom"], &fill)?;
+            }
+            group.replace_range(x..y, &ser[3..ser.len() - 4]);
+        }
+        xml.replace_range(a..z, &group);
+    }
+    Some(front + &xml)
 }
 
 // ---------------------------------------------------------------- writing
@@ -328,34 +466,45 @@ pub(crate) fn kept(sheet: &gridcraft_model::Sheet, ch: &Chart) -> Option<String>
 #[derive(Clone, Copy, PartialEq)]
 enum G {
     Bar { bar: bool, grouping: &'static str },
-    Line { stacked: bool, markers: bool },
+    /// How they are put together, by the file's word. (Studio change: upstream knew two ways.)
+    Line { stacked: &'static str, markers: bool },
     Pie,
     Doughnut,
-    Area { stacked: bool },
-    Scatter { lines: bool },
+    Area { stacked: &'static str },
+    Scatter { lines: bool, marked: bool },
     Bubble,
-    Radar,
+    Radar { filled: bool, marked: bool },
     Stock,
+    Surface { above: bool, wire: bool },
 }
 
 fn group_for(k: ChartKind) -> G {
     match k {
+        ChartKind::Surface => G::Surface { above: false, wire: false },
+        ChartKind::SurfaceWire => G::Surface { above: false, wire: true },
+        ChartKind::Contour => G::Surface { above: true, wire: false },
+        ChartKind::ContourWire => G::Surface { above: true, wire: true },
         ChartKind::ColumnStacked => G::Bar { bar: false, grouping: "stacked" },
         ChartKind::ColumnStacked100 => G::Bar { bar: false, grouping: "percentStacked" },
         ChartKind::BarClustered => G::Bar { bar: true, grouping: "clustered" },
         ChartKind::BarStacked => G::Bar { bar: true, grouping: "stacked" },
         ChartKind::BarStacked100 => G::Bar { bar: true, grouping: "percentStacked" },
-        ChartKind::Line => G::Line { stacked: false, markers: false },
-        ChartKind::LineMarkers => G::Line { stacked: false, markers: true },
-        ChartKind::LineStacked => G::Line { stacked: true, markers: false },
+        ChartKind::Line => G::Line { stacked: "standard", markers: false },
+        ChartKind::LineMarkers => G::Line { stacked: "standard", markers: true },
+        ChartKind::LineStacked => G::Line { stacked: "stacked", markers: false },
+        ChartKind::LineStacked100 => G::Line { stacked: "percentStacked", markers: false },
+        ChartKind::AreaStacked100 => G::Area { stacked: "percentStacked" },
+        ChartKind::RadarFilled => G::Radar { filled: true, marked: false },
+        ChartKind::RadarMarkers => G::Radar { filled: false, marked: true },
+        ChartKind::ScatterLinesMarkers => G::Scatter { lines: true, marked: true },
         ChartKind::Pie => G::Pie,
         ChartKind::Doughnut => G::Doughnut,
-        ChartKind::Area => G::Area { stacked: false },
-        ChartKind::AreaStacked => G::Area { stacked: true },
-        ChartKind::Scatter => G::Scatter { lines: false },
-        ChartKind::ScatterLines => G::Scatter { lines: true },
+        ChartKind::Area => G::Area { stacked: "standard" },
+        ChartKind::AreaStacked => G::Area { stacked: "stacked" },
+        ChartKind::Scatter => G::Scatter { lines: false, marked: true },
+        ChartKind::ScatterLines => G::Scatter { lines: true, marked: false },
         ChartKind::Bubble => G::Bubble,
-        ChartKind::Radar => G::Radar,
+        ChartKind::Radar => G::Radar { filled: false, marked: false },
         ChartKind::Stock => G::Stock,
         // Combo charts start from clustered columns; chartex kinds have their own part.
         _ => G::Bar { bar: false, grouping: "clustered" },
@@ -455,7 +604,9 @@ const HAIRLINE: &str = "<c:spPr><a:ln w=\"9525\" cap=\"flat\"><a:solidFill><a:sc
 const NO_LINE: &str = "<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>";
 
 fn series_xml(s: &Series, idx: usize, g: G, wb: &Workbook, si: usize) -> String {
-    let mut x = format!("<c:ser><c:idx val=\"{idx}\"/><c:order val=\"{idx}\"/>");
+    let own = s.more.place.map_or(idx, |p| p as usize);
+    let mut x = format!("<c:ser><c:idx val=\"{own}\"/><c:order val=\"{idx}\"/>");
+    let idx = own;
     if let Some(n) = &s.name {
         if is_ref(n) {
             x.push_str(&str_data("tx", n, wb, si));
@@ -466,12 +617,14 @@ fn series_xml(s: &Series, idx: usize, g: G, wb: &Workbook, si: usize) -> String 
     }
     // One with no color of its own is given the theme's: with none Excel falls back on a style of 2007, in grays. (Studio addition.)
     let color = s.color.as_ref().and_then(|c: &Color| srgb(c, &wb.theme)).or_else(|| (idx < 6).then(|| format!("<a:schemeClr val=\"accent{}\"/>", idx + 1)));
-    let line_like = matches!(g, G::Line { .. } | G::Radar | G::Scatter { lines: true });
+    let line_like = matches!(g, G::Line { .. } | G::Radar { filled: false, .. } | G::Scatter { lines: true, .. });
     match (&color, line_like) {
+        // A surface's color goes by its heights (`bandFmts`). (Studio addition.)
+        _ if matches!(g, G::Surface { .. }) => {}
         (Some(c), true) => {
             let _ = write!(x, "<c:spPr><a:ln w=\"28575\" cap=\"rnd\"><a:solidFill>{c}</a:solidFill><a:round/></a:ln></c:spPr>");
         }
-        (Some(c), false) if g == (G::Scatter { lines: false }) => {
+        (Some(c), false) if matches!(g, G::Scatter { lines: false, .. }) => {
             let _ = write!(
                 x,
                 "<c:spPr><a:ln w=\"19050\"><a:noFill/></a:ln></c:spPr><c:marker><c:symbol val=\"circle\"/><c:size val=\"5\"/><c:spPr><a:solidFill>{c}</a:solidFill></c:spPr></c:marker>"
@@ -483,23 +636,34 @@ fn series_xml(s: &Series, idx: usize, g: G, wb: &Workbook, si: usize) -> String 
         (Some(c), false) => {
             let _ = write!(x, "<c:spPr><a:solidFill>{c}</a:solidFill></c:spPr>");
         }
-        (None, _) if g == (G::Scatter { lines: false }) || g == G::Stock => x.push_str("<c:spPr><a:ln w=\"19050\"><a:noFill/></a:ln></c:spPr>"),
+        (None, _) if matches!(g, G::Scatter { lines: false, .. }) || g == G::Stock => x.push_str("<c:spPr><a:ln w=\"19050\"><a:noFill/></a:ln></c:spPr>"),
         _ => {}
     }
     match g {
         G::Bar { .. } => x.push_str("<c:invertIfNegative val=\"0\"/>"),
-        G::Line { markers: false, .. } | G::Scatter { lines: true } | G::Stock => x.push_str("<c:marker><c:symbol val=\"none\"/></c:marker>"),
+        G::Line { markers: false, .. } | G::Scatter { lines: true, marked: false } | G::Radar { filled: false, marked: false } | G::Stock => x.push_str("<c:marker><c:symbol val=\"none\"/></c:marker>"),
         G::Bubble => x.push_str("<c:invertIfNegative val=\"0\"/>"),
-        G::Line { markers: true, .. } => {
+        G::Line { markers: true, .. } | G::Radar { filled: false, marked: true } | G::Scatter { lines: true, marked: true } => {
             if let Some(c) = &color {
                 let _ = write!(x, "<c:marker><c:symbol val=\"circle\"/><c:size val=\"5\"/><c:spPr><a:solidFill>{c}</a:solidFill><a:ln w=\"9525\"><a:solidFill>{c}</a:solidFill></a:ln></c:spPr></c:marker>");
             }
         }
         _ => {}
     }
+    // Points with a look of their own, before the labels. (Studio addition.)
+    if !matches!(g, G::Stock | G::Surface { .. } | G::Area { .. }) {
+        for (n, color, apart) in &s.more.points {
+            let fill = color.as_ref().and_then(|c| srgb(c, &wb.theme)).map(|c| format!("<c:spPr><a:solidFill>{c}</a:solidFill></c:spPr>")).unwrap_or_default();
+            let apart = if *apart > 0 && matches!(g, G::Pie | G::Doughnut) { format!("<c:explosion val=\"{apart}\"/>") } else { String::new() };
+            let _ = write!(x, "<c:dPt><c:idx val=\"{n}\"/>{}<c:bubble3D val=\"0\"/>{apart}{fill}</c:dPt>", if matches!(g, G::Bar { .. } | G::Bubble) { "<c:invertIfNegative val=\"0\"/>" } else { "" });
+        }
+    }
+    if let Some(l) = &s.more.labels {
+        x.push_str(&dlbls(true, Some(l)));
+    }
     // Trendlines sit between dLbls and the data in CT_LineSer, CT_BarSer, CT_AreaSer,
     // CT_ScatterSer and CT_BubbleSer; pie and radar series have none.
-    if !matches!(g, G::Pie | G::Doughnut | G::Radar) {
+    if !matches!(g, G::Pie | G::Doughnut | G::Radar { .. } | G::Surface { .. }) {
         for t in &s.trendlines {
             x.push_str(&trendline_xml(t, wb));
         }
@@ -588,18 +752,47 @@ fn trendline_xml(t: &Trendline, wb: &Workbook) -> String {
     x
 }
 
-fn dlbls(show: bool) -> String {
+fn dlbls(show: bool, says: Option<&ChartLabels>) -> String {
+    let usual = ChartLabels { value: true, ..Default::default() };
+    let l = if show { says.unwrap_or(&usual).clone() } else { ChartLabels::default() };
+    let format = if l.format.is_empty() { String::new() } else { format!("<c:numFmt formatCode=\"{}\" sourceLinked=\"0\"/>", crate::xml::esc_attr(&l.format)) };
+    let between = if l.between.is_empty() { String::new() } else { format!("<c:separator>{}</c:separator>", esc(&l.between)) };
+    let on = |b: bool| u8::from(b);
     format!(
-        "<c:dLbls><c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"0\"/><c:showSerName val=\"0\"/><c:showPercent val=\"0\"/><c:showBubbleSize val=\"0\"/></c:dLbls>",
-        show as u8
+        "<c:dLbls>{format}<c:showLegendKey val=\"0\"/><c:showVal val=\"{}\"/><c:showCatName val=\"{}\"/><c:showSerName val=\"{}\"/><c:showPercent val=\"{}\"/><c:showBubbleSize val=\"0\"/>{between}</c:dLbls>",
+        on(l.value), on(l.category), on(l.series), on(l.percent)
     )
 }
 
 fn group_xml(g: G, series: &[(usize, &Series)], ch: &Chart, axes: (u32, u32), wb: &Workbook, si: usize) -> String {
     let sers: String = series.iter().map(|(i, s)| series_xml(s, *i, g, wb, si)).collect();
-    let dl = dlbls(ch.data_labels);
+    let dl = dlbls(ch.data_labels, ch.more.labels.as_ref());
     let ax = format!("<c:axId val=\"{}\"/><c:axId val=\"{}\"/>", axes.0, axes.1);
+    // In three dimensions, and a pie with a second one beside it. (Studio addition.)
+    if ch.more.deep.is_some() {
+        match g {
+            G::Bar { bar, grouping } => return format!("<c:bar3DChart><c:barDir val=\"{}\"/><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"150\"/><c:shape val=\"box\"/>{ax}<c:axId val=\"0\"/></c:bar3DChart>", if bar { "bar" } else { "col" }),
+            G::Line { stacked, .. } => return format!("<c:line3DChart><c:grouping val=\"{stacked}\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}<c:axId val=\"5\"/></c:line3DChart>"),
+            G::Area { stacked } => return format!("<c:area3DChart><c:grouping val=\"{stacked}\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}<c:axId val=\"{}\"/></c:area3DChart>", if stacked == "standard" { 5 } else { 0 }),
+            G::Pie => return format!("<c:pie3DChart><c:varyColors val=\"1\"/>{sers}{dl}</c:pie3DChart>"),
+            _ => {}
+        }
+    }
+    if let (G::Pie, Some(p)) = (g, ch.more.second) {
+        return format!("<c:ofPieChart><c:ofPieType val=\"{}\"/><c:varyColors val=\"1\"/>{sers}{dl}<c:gapWidth val=\"100\"/><c:splitType val=\"pos\"/><c:splitPos val=\"{}\"/><c:secondPieSize val=\"{}\"/><c:serLines><c:spPr><a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"tx1\"><a:lumMod val=\"35000\"/><a:lumOff val=\"65000\"/></a:schemeClr></a:solidFill></a:ln></c:spPr></c:serLines></c:ofPieChart>", if p.bar { "bar" } else { "pie" }, p.last, p.size);
+    }
     match g {
+        G::Surface { above, wire } => {
+            let name = if above { "surfaceChart" } else { "surface3DChart" };
+            // Each height in the theme's colors, darker or lighter past the sixth.
+            let parts: String = (0..15)
+                .map(|i| {
+                    let ink = format!("<a:solidFill><a:schemeClr val=\"accent{}\">{}</a:schemeClr></a:solidFill>", i % 6 + 1, ["", "<a:lumMod val=\"60000\"/><a:lumOff val=\"40000\"/>", "<a:lumMod val=\"75000\"/>"][i / 6]);
+                    format!("<c:bandFmt><c:idx val=\"{i}\"/><c:spPr>{}</c:spPr></c:bandFmt>", if wire { format!("<a:ln w=\"9525\" cap=\"rnd\">{ink}<a:round/></a:ln>") } else { ink })
+                })
+                .collect();
+            format!("<c:{name}><c:wireframe val=\"{}\"/>{sers}<c:bandFmts>{parts}</c:bandFmts>{ax}<c:axId val=\"5\"/></c:{name}>", u8::from(wire))
+        }
         G::Bar { bar, grouping } => {
             let overlap = if grouping == "clustered" { String::new() } else { "<c:overlap val=\"100\"/>".into() };
             format!(
@@ -608,23 +801,32 @@ fn group_xml(g: G, series: &[(usize, &Series)], ch: &Chart, axes: (u32, u32), wb
             )
         }
         G::Line { stacked, .. } => format!(
-            "<c:lineChart><c:grouping val=\"{}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:marker val=\"1\"/>{ax}</c:lineChart>",
-            if stacked { "stacked" } else { "standard" }
+            "<c:lineChart><c:grouping val=\"{stacked}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:marker val=\"1\"/>{ax}</c:lineChart>"
         ),
         G::Pie => format!("<c:pieChart><c:varyColors val=\"1\"/>{sers}{dl}<c:firstSliceAng val=\"0\"/></c:pieChart>"),
         G::Doughnut => {
             format!("<c:doughnutChart><c:varyColors val=\"1\"/>{sers}{dl}<c:firstSliceAng val=\"0\"/><c:holeSize val=\"50\"/></c:doughnutChart>")
         }
         G::Area { stacked } => format!(
-            "<c:areaChart><c:grouping val=\"{}\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}</c:areaChart>",
-            if stacked { "stacked" } else { "standard" }
+            "<c:areaChart><c:grouping val=\"{stacked}\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}</c:areaChart>"
         ),
         G::Scatter { .. } => format!("<c:scatterChart><c:scatterStyle val=\"lineMarker\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}</c:scatterChart>"),
         G::Bubble => {
             format!("<c:bubbleChart><c:varyColors val=\"0\"/>{sers}{dl}<c:bubbleScale val=\"100\"/><c:showNegBubbles val=\"0\"/>{ax}</c:bubbleChart>")
         }
-        G::Radar => format!("<c:radarChart><c:radarStyle val=\"marker\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}</c:radarChart>"),
-        G::Stock => format!("<c:stockChart>{sers}{dl}<c:hiLowLines/>{ax}</c:stockChart>"),
+        G::Radar { filled, .. } => format!("<c:radarChart><c:radarStyle val=\"{}\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}</c:radarChart>", if filled { "filled" } else { "marker" }),
+        // The line from high to low, and what tells opening from closing: a bar with both, a dash with the closing alone. (Studio addition: upstream wrote the line.)
+        G::Stock => {
+            let dark = "<a:schemeClr val=\"tx1\"><a:lumMod val=\"75000\"/><a:lumOff val=\"25000\"/></a:schemeClr>";
+            let line = format!("<a:ln w=\"12700\"><a:solidFill>{dark}</a:solidFill></a:ln>");
+            const NONE: &str = "<c:marker><c:symbol val=\"none\"/></c:marker>";
+            let mut sers = sers;
+            if let Some(at) = sers.rfind(NONE).filter(|_| series.len() == 3) {
+                sers.replace_range(at..at + NONE.len(), &format!("<c:marker><c:symbol val=\"dash\"/><c:size val=\"8\"/><c:spPr><a:solidFill>{dark}</a:solidFill><a:ln><a:noFill/></a:ln></c:spPr></c:marker>"));
+            }
+            let bars = if series.len() > 3 { format!("<c:upDownBars><c:gapWidth val=\"100\"/><c:upBars><c:spPr><a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill>{line}</c:spPr></c:upBars><c:downBars><c:spPr><a:solidFill>{dark}</a:solidFill>{line}</c:spPr></c:downBars></c:upDownBars>") } else { String::new() };
+            format!("<c:stockChart>{sers}{dl}<c:hiLowLines><c:spPr>{line}</c:spPr></c:hiLowLines>{bars}{ax}</c:stockChart>")
+        }
     }
 }
 
@@ -698,6 +900,18 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart) -> String {
         }
         _ => s.push_str("<c:autoTitleDeleted val=\"1\"/>"),
     }
+    let g = group_for(ch.kind);
+    let turned = match (g, ch.more.deep) {
+        (G::Surface { above: true, .. }, _) => Some((90, 0)),
+        (G::Surface { .. }, _) => Some((15, 20)),
+        (_, Some((x, y))) => Some((i32::from(x), i32::from(y))),
+        _ => None,
+    };
+    if let Some((x, y)) = turned {
+        let flat = matches!(g, G::Bar { .. } | G::Area { .. } | G::Line { .. });
+        let _ = write!(s, "<c:view3D><c:rotX val=\"{x}\"/><c:rotY val=\"{y}\"/><c:rAngAx val=\"{}\"/>{}</c:view3D>", u8::from(flat), if matches!(g, G::Surface { above: true, .. }) { "<c:perspective val=\"0\"/>" } else { "" });
+        s.push_str("<c:floor><c:thickness val=\"0\"/></c:floor><c:sideWall><c:thickness val=\"0\"/></c:sideWall><c:backWall><c:thickness val=\"0\"/></c:backWall>");
+    }
     s.push_str("<c:plotArea><c:layout/>");
     let all: Vec<(usize, &Series)> = ch.series.iter().enumerate().collect();
     let primary_g;
@@ -705,29 +919,34 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart) -> String {
     if ch.kind == ChartKind::Combo {
         // Series without a kind of their own: the first is a column, the others lines (as drawn).
         let kind = |i: usize, x: &Series| x.kind.filter(|k| *k != ChartKind::Combo).or((i > 0).then_some(ChartKind::Line));
-        let is_line = |k: Option<ChartKind>| matches!(k.map(group_for), Some(G::Line { .. } | G::Area { .. } | G::Radar | G::Scatter { .. }));
-        let bars: Vec<(usize, &Series)> = all.iter().filter(|(i, x)| !x.secondary && !is_line(kind(*i, x))).copied().collect();
-        let lines: Vec<(usize, &Series)> = all.iter().filter(|(i, x)| !x.secondary && is_line(kind(*i, x))).copied().collect();
-        let sec: Vec<(usize, &Series)> = all.iter().filter(|(_, x)| x.secondary).copied().collect();
         primary_g = G::Bar { bar: false, grouping: "clustered" };
-        if !bars.is_empty() || (lines.is_empty() && sec.is_empty()) {
-            s.push_str(&group_xml(primary_g, &bars, ch, (1, 2), wb, si));
-        }
-        if !lines.is_empty() {
-            s.push_str(&group_xml(G::Line { stacked: false, markers: false }, &lines, ch, (1, 2), wb, si));
-        }
-        if !sec.is_empty() {
-            let g = match sec.first().and_then(|(_, x)| x.kind).map(group_for) {
-                Some(b @ G::Bar { .. }) => b,
-                _ => G::Line { stacked: false, markers: false },
+        // A group for each kind on each axis: the areas under the columns, and the lines over them. (Studio change: upstream had one of columns and one of lines.)
+        let mut groups: Vec<(G, bool, Vec<(usize, &Series)>)> = vec![];
+        for (i, x) in &all {
+            let g = match kind(*i, x).map(group_for) {
+                Some(g @ (G::Line { .. } | G::Area { .. } | G::Bar { bar: false, .. })) => g,
+                Some(G::Radar { .. } | G::Scatter { .. }) => G::Line { stacked: "standard", markers: false },
+                _ => primary_g,
             };
-            s.push_str(&group_xml(g, &sec, ch, (3, 4), wb, si));
-            secondary = Some(g);
+            match groups.iter_mut().find(|(h, sec, _)| *h == g && *sec == x.secondary) {
+                Some(e) => e.2.push((*i, x)),
+                None => groups.push((g, x.secondary, vec![(*i, x)])),
+            }
+        }
+        if groups.iter().all(|g| g.1) {
+            groups.iter_mut().for_each(|g| g.1 = false);
+        }
+        groups.sort_by_key(|(g, sec, _)| (*sec, match g { G::Area { .. } => 0, G::Bar { .. } => 1, _ => 2 }));
+        for (g, sec, some) in &groups {
+            s.push_str(&group_xml(*g, some, ch, if *sec { (3, 4) } else { (1, 2) }, wb, si));
+            if *sec {
+                secondary = Some(*g);
+            }
         }
     } else {
         primary_g = match group_for(ch.kind) {
             // A stock chart has 3 or 4 series (high-low-close, open-high-low-close).
-            G::Stock if !(3..=4).contains(&ch.series.len()) => G::Line { stacked: false, markers: false },
+            G::Stock if !(3..=4).contains(&ch.series.len()) => G::Line { stacked: "standard", markers: false },
             g => g,
         };
         s.push_str(&group_xml(primary_g, &all, ch, (1, 2), wb, si));
@@ -794,12 +1013,16 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart) -> String {
                 id: 2,
                 cross: 1,
                 pos: "l",
-                delete: false,
+                delete: matches!(primary_g, G::Surface { above: true, .. }),
                 grid: ch.gridlines,
                 title: ch.y_title.as_deref(),
                 crosses_max: false,
             }));
         }
+    }
+    // The axis the series stand along, one behind the other. (Studio addition.)
+    if matches!(primary_g, G::Surface { .. }) || ch.more.deep.is_some() && matches!(primary_g, G::Line { .. } | G::Area { stacked: "standard" }) {
+        s.push_str(&format!("<c:serAx><c:axId val=\"5\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"b\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/>{HAIRLINE}<c:crossAx val=\"1\"/><c:crosses val=\"autoZero\"/></c:serAx>"));
     }
     if secondary.is_some() {
         s.push_str(&axis_xml(&Ax { cat: true, id: 3, cross: 4, pos: "b", delete: true, grid: false, title: None, crosses_max: false }));

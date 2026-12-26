@@ -15,6 +15,7 @@ pub mod chart;
 mod cjk_numbers;
 pub mod cluster;
 pub mod connector;
+pub mod drawn;
 pub mod control;
 pub mod edit;
 pub mod effects;
@@ -279,6 +280,13 @@ pub struct TextBody {
     /// continues in when it doesn't fit this one. The linked box shows the rest of this box's
     /// story; its own blocks are unused. See [`Document::text_box_chains`].
     pub next: Option<u32>,
+    /// The room between the box's edges and its text (left, top, right, bottom, thousandths of a
+    /// point); `None` = Word's own. (Studio addition.)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inset: Option<[i32; 4]>,
+    /// The words stand upright however the box is turned (`bodyPr/@upright`). (Studio addition.)
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub upright: bool,
 }
 
 impl TextBody {
@@ -414,6 +422,9 @@ pub struct Settings {
     pub consecutive_hyphen_limit: u32,
     pub page_color: Option<Rgb>,
     pub watermark: Option<Watermark>,
+    /// (Studio addition.)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mail_merge: Option<Box<MailMerge>>,
     /// Theme fonts (major = headings, minor = body).
     pub major_font: String,
     pub minor_font: String,
@@ -498,6 +509,34 @@ impl Default for Watermark {
     }
 }
 
+/// A mail merge the document is the letter of (`w:mailMerge`): what it makes, whom it goes to, and
+/// how that list is asked for. (Studio addition.)
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, Default)]
+#[serde(default, rename_all = "camelCase")]
+pub struct MailMerge {
+    /// `formLetters`, `mailingLabels`, `envelopes`, `catalog` or `email`.
+    pub kind: String,
+    /// The file the recipients are in, a path or an address.
+    pub source: String,
+    /// `textFile`, `spreadsheet`, `database`, `native`.
+    pub data_type: String,
+    pub connect: String,
+    /// The question the list is asked by, in SQL: its table, its filter and its order.
+    pub query: String,
+    /// Shown with a recipient's own words in the places of the fields.
+    pub merged: bool,
+    /// The recipient shown, from 1.
+    pub active: u32,
+    /// The rest of it, as it was, but for what points at other parts.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub extra: Vec<String>,
+}
+
+/// What Word calls the shape of a watermark, of words and of a picture: its Remove Watermark looks
+/// for the names. (Studio addition.)
+pub const WATERMARK_WORDS: &str = "PowerPlusWaterMarkObject";
+pub const WATERMARK_PICTURE: &str = "WordPictureWatermark";
+
 /// Our default theme colours.
 pub const THEME_COLORS: [Rgb; 12] = [
     Rgb(0x00, 0x00, 0x00),
@@ -527,6 +566,7 @@ impl Default for Settings {
             consecutive_hyphen_limit: 0,
             page_color: None,
             watermark: None,
+            mail_merge: None,
             major_font: styles::HEADING_FONT.into(),
             minor_font: styles::BODY_FONT.into(),
             theme_colors: THEME_COLORS.to_vec(),

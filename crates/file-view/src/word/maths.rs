@@ -63,7 +63,7 @@ impl WordPane {
             let face = self.math_face(template.id.into(), || template.nodes(), (52., 40.), 11., window, cx);
             cells.push(PickCell { key: template.id.into(), words: template.linear.into(), face });
         }
-        self.drop(tool, Card::Cells(Cells { cells, across: 5, size: (60., 48.), named: false, chosen: None, more: Vec::new() }), window, cx);
+        self.drop(tool, Card::Cells(Cells { cells, across: side_by_side(5, 60., window), size: (60., 48.), named: false, chosen: None, more: Vec::new() }), window, cx);
     }
 
     pub(super) fn drop_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -80,7 +80,7 @@ impl WordPane {
         let sets: Vec<&str> = if self.session.math.is_some() { SYMBOL_SETS.iter().map(|(_, s)| *s).collect() } else { vec![EXTRA, SYMBOL_SETS[0].1, SYMBOL_SETS[1].1] };
         let cells = sets.iter().flat_map(|s| s.chars()).filter(|c| !c.is_whitespace() && seen.insert(*c)).map(|c| PickCell { key: c.to_string().into(), words: c.to_string().into(), face: CellFace::Letter(c.to_string().into()) }).collect();
         let tool = if self.session.math.is_some() { "word-eq-symbol" } else { "word-symbol" };
-        self.drop(tool, Card::Cells(Cells { cells, across: 12, size: (28., 28.), named: false, chosen: None, more: Vec::new() }), window, cx);
+        self.drop(tool, Card::Cells(Cells { cells, across: side_by_side(12, 28., window), size: (28., 28.), named: false, chosen: None, more: Vec::new() }), window, cx);
     }
 }
 

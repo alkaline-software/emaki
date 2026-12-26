@@ -50,14 +50,6 @@ impl Xf {
     }
 }
 
-/// A shape's outline in its own box: points and whether it's closed (a fill needs closed).
-type Poly = (Vec<(f64, f64)>, bool);
-
-enum Geo {
-    Kind(ShapeKind),
-    Poly(Vec<(f64, f64)>, bool),
-}
-
 /// Points, clamped into the range layout accepts (NaN, from a degenerate transform, is 0).
 fn pt(v: f64) -> f32 {
     if v.is_nan() { 0.0 } else { v.clamp(-MAX_LEN_PT as f64, MAX_LEN_PT as f64) as f32 }
@@ -153,40 +145,63 @@ fn shape(sp: &El, xf: Xf, b: [f64; 4], theme: &[Rgb], fit: f32, image: &mut dyn 
         filled = false;
     } else {
         let fill = fill_of(sp, sppr, theme);
+        let fade = fade_of(sp, sppr);
         let (stroke, stroke_width) = line_of(sp, sppr, theme);
         let prst = sppr.and_then(|p| p.child("a:prstGeom")).and_then(|g| g.attr("prst")).unwrap_or("rect");
         let geom = sppr.and_then(|p| p.child("a:prstGeom"));
-        let geo = match kind_of(prst) {
-            Some(k) if !turned || prst == "ellipse" => Geo::Kind(k),
-            _ => match outline(prst, w, h, geom) {
-                Some((pts, closed)) => Geo::Poly(pts, closed),
-                None => Geo::Kind(kind_of(prst).unwrap_or(ShapeKind::Rectangle)),
-            },
-        };
-        match geo {
-            Geo::Kind(kind) => out.push(GraphicItem::Shape { rect, kind, fill, stroke, stroke_width }),
-            Geo::Poly(pts, closed) if !pts.is_empty() => {
+        // Every outline by its own name, with its guides, as the deck engine has them. (Studio addition: upstream had some thirty of them, as polygons, and the rest as boxes.)
+        let guides: Vec<(String, i64)> = geom.and_then(|g| g.child("a:avLst")).map(|l| l.children("a:gd").take(16).filter_map(|g| Some((g.attr("name")?.to_string(), g.attr("fmla")?.strip_prefix("val ")?.trim().parse().ok()?))).collect()).unwrap_or_default();
+        let plain = kind_of(prst).filter(|k| fade <= 0.0 && (matches!(k, ShapeKind::Ellipse) || (!turned && matches!(k, ShapeKind::Rectangle) && matches!(prst, "rect" | "textBox"))));
+        let whole = wordcraft_doc::drawn::Preset { name: prst.into(), guides };
+        let built = if plain.is_some() { None } else { deckcraft_geom::preset::build(prst, w.max(0.0), h.max(0.0), &whole.values(deckcraft_geom::preset::adjust_defaults(prst))) };
+        match (plain, built) {
+            (_, Some(g)) => {
                 // Flip in the box, then turn about its centre (clockwise, y down).
                 let (s, c) = rot.to_radians().sin_cos();
                 let (cx, cy) = (w / 2.0, h / 2.0);
-                let map = |(px, py): (f64, f64)| {
-                    let px = if flip_h { w - px } else { px };
-                    let py = if flip_v { h - py } else { py };
+                let map = |p: kurbo::Point| {
+                    let px = if flip_h { w - p.x } else { p.x };
+                    let py = if flip_v { h - p.y } else { p.y };
                     let (dx, dy) = (px - cx, py - cy);
-                    (x0 + cx + dx * c - dy * s, y0 + cy + dx * s + dy * c)
+                    (pt(x0 + cx + dx * c - dy * s), pt(y0 + cy + dx * s + dy * c))
                 };
-                let mut segs = Vec::with_capacity(pts.len() + 1);
-                for (i, p) in pts.into_iter().enumerate() {
-                    let (x, y) = map(p);
-                    segs.push(if i == 0 { PathSeg::Move(pt(x), pt(y)) } else { PathSeg::Line(pt(x), pt(y)) });
+                use deckcraft_geom::preset::FillMode;
+                let line_like = deckcraft_geom::preset::is_line_like(prst);
+                for p in &g.paths {
+                    let (mut segs, mut last) = (Vec::new(), kurbo::Point::ZERO);
+                    for el in p.path.elements() {
+                        match *el {
+                            kurbo::PathEl::MoveTo(p) => { let (x, y) = map(p); segs.push(PathSeg::Move(x, y)); last = p; }
+                            kurbo::PathEl::LineTo(p) => { let (x, y) = map(p); segs.push(PathSeg::Line(x, y)); last = p; }
+                            kurbo::PathEl::QuadTo(q, p) => {
+                                let (a, b, (x, y)) = (map(last + (q - last) * (2.0 / 3.0)), map(p + (q - p) * (2.0 / 3.0)), map(p));
+                                segs.push(PathSeg::Cubic(a.0, a.1, b.0, b.1, x, y));
+                                last = p;
+                            }
+                            kurbo::PathEl::CurveTo(a, b, p) => {
+                                let (a, b, (x, y)) = (map(a), map(b), map(p));
+                                segs.push(PathSeg::Cubic(a.0, a.1, b.0, b.1, x, y));
+                                last = p;
+                            }
+                            kurbo::PathEl::ClosePath => segs.push(PathSeg::Close),
+                        }
+                    }
+                    let mix = |c: Rgb, to: f32, by: f32| { let m = |v: u8| (f32::from(v) + (to - f32::from(v)) * by).round().clamp(0.0, 255.0) as u8; Rgb(m(c.0), m(c.1), m(c.2)) };
+                    let fill = fill.filter(|_| !line_like).and_then(|c| match p.fill {
+                        FillMode::None => None,
+                        FillMode::Norm => Some(c),
+                        FillMode::Lighten => Some(mix(c, 255.0, 0.4)),
+                        FillMode::LightenLess => Some(mix(c, 255.0, 0.2)),
+                        FillMode::Darken => Some(mix(c, 0.0, 0.4)),
+                        FillMode::DarkenLess => Some(mix(c, 0.0, 0.2)),
+                    });
+                    let stroke = stroke.filter(|_| p.stroke);
+                    if !segs.is_empty() && (fill.is_some() || stroke.is_some()) {
+                        out.push(GraphicItem::Path { segs, fill, stroke, stroke_width, fade });
+                    }
                 }
-                if closed {
-                    segs.push(PathSeg::Close);
-                }
-                let fill = if closed { fill } else { None };
-                out.push(GraphicItem::Path { segs, fill, stroke, stroke_width });
             }
-            Geo::Poly(..) => {}
+            (kind, None) => out.push(GraphicItem::Shape { rect, kind: kind.unwrap_or(ShapeKind::Rectangle), fill, stroke, stroke_width }),
         }
         filled = fill.is_some();
     }
@@ -213,6 +228,12 @@ fn fill_of(sp: &El, sppr: Option<&El>, theme: &[Rgb]) -> Option<Rgb> {
         Some(e) => paint(e, theme),
         None => style_colour(sp, "a:fillRef", theme),
     }
+}
+
+/// (Studio addition.) How much shows through that fill.
+fn fade_of(sp: &El, sppr: Option<&El>) -> f32 {
+    let own = sppr.and_then(|p| p.els().find(|e| matches!(e.name.as_str(), "a:solidFill" | "a:noFill" | "a:gradFill" | "a:pattFill")));
+    own.or_else(|| sp.child("dsp:style")?.child("a:fillRef")).map_or(0.0, super::drawing_color::see_through)
 }
 
 /// A shape's outline colour and width in points (`a:ln`, else the style's line at 0.75 pt).
@@ -244,154 +265,6 @@ fn kind_of(prst: &str) -> Option<ShapeKind> {
         | "parallelogram" | "rtTriangle" | "pie" | "blockArc" => return None,
         _ => ShapeKind::Rectangle,
     })
-}
-
-/// A preset's adjust value (`a:avLst` `a:gd name`, `fmla="val N"`) in its raw units, `def` when absent.
-fn raw_adj(geom: Option<&El>, name: &str, def: f64) -> f64 {
-    geom.and_then(|g| g.child("a:avLst"))
-        .and_then(|l| l.children("a:gd").find(|d| d.attr("name") == Some(name)))
-        .and_then(|d| d.attr("fmla"))
-        .and_then(|f| f.strip_prefix("val "))
-        .and_then(|v| v.trim().parse::<f64>().ok())
-        .filter(|v| v.is_finite())
-        .map_or(def, |v| v.clamp(-1.0e9, 1.0e9))
-}
-
-/// A preset's adjust value as a fraction of the box (raw / 100000), `def` (a fraction) when absent.
-fn adj(geom: Option<&El>, name: &str, def: f64) -> f64 {
-    raw_adj(geom, name, def * 100_000.0) / 100_000.0
-}
-
-/// A pie slice (`pie`) or block arc (`blockArc`) from `adj1` to `adj2` (60000ths of a degree,
-/// clockwise from 3 o'clock); the block arc's band is `adj3` of the short side thick.
-fn sector(block: bool, w: f64, h: f64, geom: Option<&El>) -> Poly {
-    let deg = |n: &str, def: f64| raw_adj(geom, n, def) / 60_000.0;
-    let (st, en) = if block { (deg("adj1", 10_800_000.0), deg("adj2", 0.0)) } else { (deg("adj1", 0.0), deg("adj2", 16_200_000.0)) };
-    let sweep = (en - st).rem_euclid(360.0);
-    let (hw, hh) = (w / 2.0, h / 2.0);
-    let arc = move |rx: f64, ry: f64| {
-        (0..=36).map(move |k| {
-            let t = (st + sweep * k as f64 / 36.0).to_radians();
-            (hw + rx * t.cos(), hh + ry * t.sin())
-        })
-    };
-    if block {
-        let band = lim(w.min(h) * adj(geom, "adj3", 0.25), w.min(h) / 2.0);
-        let pts = arc(hw, hh).chain(arc(hw - band, hh - band).rev()).collect();
-        (pts, true)
-    } else {
-        let mut pts = vec![(hw, hh)];
-        pts.extend(arc(hw, hh));
-        (pts, true)
-    }
-}
-
-/// `v` limited to `[0, hi]` (never panics, unlike `clamp` with `hi < 0`).
-fn lim(v: f64, hi: f64) -> f64 {
-    v.max(0.0).min(hi.max(0.0))
-}
-
-/// The outline of a polygon preset in a `w` × `h` box (points), or `None` for presets with no
-/// polygon (ellipse, heart, stars). Unknown presets are rectangles.
-fn outline(prst: &str, w: f64, h: f64, geom: Option<&El>) -> Option<Poly> {
-    let ss = w.min(h);
-    let a = |n: &str, d: f64| adj(geom, n, d);
-    let (hw, hh) = (w / 2.0, h / 2.0);
-    let pts = match prst {
-        "line" | "straightConnector1" => return Some((vec![(0.0, 0.0), (w, h)], false)),
-        "pie" | "blockArc" => return Some(sector(prst == "blockArc", w, h, geom)),
-        "ellipse" | "heart" | "star5" | "star4" | "star6" => return None,
-        "roundRect" => return Some((rounded(w, h, lim(ss * a("adj", 0.16667), ss / 2.0)), true)),
-        "triangle" => {
-            let apex = lim(w * a("adj", 0.5), w);
-            vec![(apex, 0.0), (w, h), (0.0, h)]
-        }
-        "rtTriangle" => vec![(0.0, 0.0), (0.0, h), (w, h)],
-        "diamond" => vec![(hw, 0.0), (w, hh), (hw, h), (0.0, hh)],
-        "rightArrow" | "leftArrow" | "upArrow" | "downArrow" => {
-            let (len, thick) = if prst == "upArrow" || prst == "downArrow" { (h, w) } else { (w, h) };
-            arrow(len, thick, a("adj1", 0.5), a("adj2", 0.5), false)
-                .into_iter()
-                .map(|(u, v)| match prst {
-                    "leftArrow" => (w - u, v),
-                    "upArrow" => (v, h - u),
-                    "downArrow" => (v, u),
-                    _ => (u, v),
-                })
-                .collect()
-        }
-        "leftRightArrow" | "upDownArrow" => {
-            let (len, thick) = if prst == "upDownArrow" { (h, w) } else { (w, h) };
-            arrow(len, thick, a("adj1", 0.5), a("adj2", 0.5), true)
-                .into_iter()
-                .map(|(u, v)| if prst == "upDownArrow" { (v, u) } else { (u, v) })
-                .collect()
-        }
-        "chevron" => {
-            let x1 = lim(ss * a("adj", 0.5), w);
-            vec![(0.0, 0.0), (w - x1, 0.0), (w, hh), (w - x1, h), (0.0, h), (x1, hh)]
-        }
-        "homePlate" => {
-            let x1 = w - lim(ss * a("adj", 0.5), w);
-            vec![(0.0, 0.0), (x1, 0.0), (w, hh), (x1, h), (0.0, h)]
-        }
-        "hexagon" => {
-            let x1 = lim(ss * a("adj", 0.25), w / 2.0);
-            vec![(0.0, hh), (x1, 0.0), (w - x1, 0.0), (w, hh), (w - x1, h), (x1, h)]
-        }
-        "pentagon" => (0..5)
-            .map(|k| {
-                let t = (-90.0 + 72.0 * k as f64).to_radians();
-                (hw + hw * t.cos(), hh + hh * t.sin())
-            })
-            .collect(),
-        "trapezoid" => {
-            let x2 = lim(ss * a("adj", 0.25), w / 2.0);
-            vec![(0.0, h), (x2, 0.0), (w - x2, 0.0), (w, h)]
-        }
-        "parallelogram" => {
-            let x2 = lim(ss * a("adj", 0.25), w);
-            vec![(0.0, h), (x2, 0.0), (w, 0.0), (w - x2, h)]
-        }
-        _ => vec![(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)],
-    };
-    Some((pts, true))
-}
-
-/// A block arrow along `len` (tip at `len`) across `thick`. `a1` is the shaft thickness and `a2`
-/// the head length, as fractions of the box; `double` puts a head on both ends.
-fn arrow(len: f64, thick: f64, a1: f64, a2: f64, double: bool) -> Vec<(f64, f64)> {
-    let head = lim(len.min(thick) * a2, len / 2.0);
-    let half = lim(thick * a1 / 2.0, thick / 2.0);
-    let c = thick / 2.0;
-    if double {
-        vec![
-            (0.0, c),
-            (head, 0.0),
-            (head, c - half),
-            (len - head, c - half),
-            (len - head, 0.0),
-            (len, c),
-            (len - head, thick),
-            (len - head, c + half),
-            (head, c + half),
-            (head, thick),
-        ]
-    } else {
-        vec![(0.0, c - half), (len - head, c - half), (len - head, 0.0), (len, c), (len - head, thick), (len - head, c + half), (0.0, c + half)]
-    }
-}
-
-/// A `w` × `h` rectangle with corners of radius `r`, each corner in six steps.
-fn rounded(w: f64, h: f64, r: f64) -> Vec<(f64, f64)> {
-    let mut pts = Vec::with_capacity(28);
-    for (cx, cy, start) in [(w - r, r, -90.0), (w - r, h - r, 0.0), (r, h - r, 90.0), (r, r, 180.0)] {
-        for k in 0..=6 {
-            let t = (start + 15.0 * k as f64).to_radians();
-            pts.push((cx + r * t.cos(), cy + r * t.sin()));
-        }
-    }
-    pts
 }
 
 /// One line of a text item before it's placed.
@@ -528,14 +401,6 @@ impl Reader<'_> {
         rels.by_id(&id).is_some_and(|r| !r.external && rel_is(&r.kind, rt::DIAGRAM_DRAWING)).then_some(id)
     }
 
-    /// The SmartArt model of a diagram WordCraft wrote (its data part exactly as WordCraft writes
-    /// it); `None` for any other.
-    pub(super) fn smart_art_spec(&mut self, gd: &El, rels: &Rels) -> Option<wordcraft_doc::smart_art::SmartArtSpec> {
-        let dm = gd.child("dgm:relIds")?.attr("r:dm")?;
-        let data = super::part_of(rels, dm, rt::DIAGRAM_DATA)?;
-        crate::smart_art::spec_of(self.graphic_part(&data)?.as_ref())
-    }
-
     /// The items of the SmartArt drawing part at `path`, fitted to `w` × `h` points.
     pub(super) fn diagram_drawing(&mut self, path: &str, w: f32, h: f32) -> Vec<GraphicItem> {
         let Some(root) = self.graphic_part(path) else { return Vec::new() };
@@ -574,19 +439,23 @@ mod tests {
     fn round_rect_takes_theme_colour_and_text() {
         let body = r#"<dsp:sp><dsp:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="1270000" cy="635000"/></a:xfrm><a:prstGeom prst="roundRect"><a:avLst/></a:prstGeom><a:solidFill><a:schemeClr val="accent1"/></a:solidFill><a:ln><a:noFill/></a:ln></dsp:spPr><dsp:style><a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef></dsp:style><dsp:txBody><a:bodyPr/><a:p><a:pPr algn="ctr"/><a:r><a:rPr sz="2000" b="1"/><a:t>Foo</a:t></a:r></a:p></dsp:txBody></dsp:sp>"#;
         let out = items(body, 100.0, 50.0);
-        let GraphicItem::Shape { kind, fill, stroke, rect, .. } = &out[0] else { panic!("shape first: {out:?}") };
-        assert_eq!(*kind, ShapeKind::RoundedRectangle);
-        assert_eq!(*fill, Some(Rgb(0x15, 0x60, 0x82)));
-        assert_eq!(*stroke, None);
-        assert_eq!(*rect, [0.0, 0.0, 100.0, 50.0]);
+        let GraphicItem::Path { segs, fill, stroke, fade, .. } = &out[0] else { panic!("its outline first: {out:?}") };
+        assert!(segs.iter().filter(|s| matches!(s, PathSeg::Cubic(..))).count() >= 4, "round at its corners: {segs:?}");
+        assert_eq!((*fill, *stroke, *fade), (Some(Rgb(0x15, 0x60, 0x82)), None, 0.0));
         let GraphicItem::Text { text, size, color, bold, align, .. } = &out[1] else { panic!("text second: {out:?}") };
         assert_eq!(text, "Foo");
         assert_eq!((*size, *color, *bold, *align), (20.0, Rgb::WHITE, true, TextAlign::Center));
     }
 
     #[test]
+    fn a_fill_is_seen_through() {
+        let out = items(&sp("", "ellipse", r#"<a:solidFill><a:schemeClr val="accent1"><a:alpha val="50000"/></a:schemeClr></a:solidFill>"#), 100.0, 100.0);
+        assert!(matches!(&out[0], GraphicItem::Path { fade, fill: Some(_), .. } if *fade == 0.5), "{out:?}");
+    }
+
+    #[test]
     fn chevron_is_a_path() {
-        let out = items(&sp("", "chevron", ""), 100.0, 100.0);
+        let out = items(&sp("", "chevron", r#"<a:solidFill><a:srgbClr val="FF0000"/></a:solidFill>"#), 100.0, 100.0);
         let GraphicItem::Path { segs, .. } = &out[0] else { panic!("path: {out:?}") };
         assert_eq!(segs.len(), 7);
         assert_eq!(segs.last(), Some(&PathSeg::Close));

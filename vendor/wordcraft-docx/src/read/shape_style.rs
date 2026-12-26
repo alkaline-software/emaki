@@ -44,6 +44,34 @@ pub(crate) fn preset_kind(prst: &str) -> ShapeKind {
     }
 }
 
+/// The one name a kind is written by.
+pub(crate) fn kind_preset(kind: ShapeKind) -> &'static str {
+    match kind {
+        ShapeKind::Rectangle | ShapeKind::TextBox | ShapeKind::Freeform => "rect",
+        ShapeKind::RoundedRectangle => "roundRect",
+        ShapeKind::Ellipse => "ellipse",
+        ShapeKind::Triangle => "triangle",
+        ShapeKind::Diamond => "diamond",
+        ShapeKind::Line => "line",
+        ShapeKind::StraightConnector => "straightConnector1",
+        ShapeKind::ElbowConnector => "bentConnector3",
+        ShapeKind::CurvedConnector => "curvedConnector3",
+        ShapeKind::Arrow => "rightArrow",
+        ShapeKind::Star => "star5",
+        ShapeKind::Heart => "heart",
+    }
+}
+
+/// The outline of `sppr` by name, where the kind drawn for it has another or it has guides of its own. (Studio addition.)
+pub(crate) fn preset_of(sppr: Option<&El>) -> Option<wordcraft_doc::drawn::Preset> {
+    let geom = sppr?.child("a:prstGeom")?;
+    let name = geom.attr("prst")?;
+    let guide = |g: &El| Some((g.attr("name")?.chars().take(16).collect::<String>(), g.attr("fmla")?.strip_prefix("val ")?.trim().parse::<i64>().ok()?));
+    let guides: Vec<(String, i64)> = geom.child("a:avLst").map(|l| l.children("a:gd").take(16).filter_map(guide).collect()).unwrap_or_default();
+    let known = name.len() <= 40 && name.chars().all(|c| c.is_ascii_alphanumeric());
+    (known && (kind_preset(preset_kind(name)) != name || !guides.is_empty())).then(|| wordcraft_doc::drawn::Preset { name: name.into(), guides })
+}
+
 /// A shape's fill and outline.
 #[derive(Debug, Default, PartialEq)]
 pub(crate) struct ShapePaint {

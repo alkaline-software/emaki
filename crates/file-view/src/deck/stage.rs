@@ -81,6 +81,12 @@ impl Mark {
     }
 }
 
+/// A straight line as a box as thick as this.
+fn line_box(ends: &[At2], wide: f64) -> Vec<At2> {
+    let (a, b, w) = (ends[0], ends[1], wide / 2.);
+    if a.y == b.y { vec![At2::new(a.x, a.y - w), At2::new(b.x, a.y - w), At2::new(b.x, a.y + w), At2::new(a.x, a.y + w)] } else { vec![At2::new(a.x - w, a.y), At2::new(a.x + w, a.y), At2::new(a.x + w, b.y), At2::new(a.x - w, b.y)] }
+}
+
 /// How far a view that is `room` long and scrolled to `at`, of all there is `most` past it, goes to have a stretch in sight: no farther than it must, and by nothing where the stretch is longer than the room and some of it shows.
 fn step(from: f32, to: f32, at: f32, room: f32, most: f32) -> f32 {
     let pad = 18f32.min(room / 4.);
@@ -115,16 +121,32 @@ fn middle(s: &mut Session) {
     }
 }
 
+/// The gallery's Arrow is a straight connector, as in PowerPoint, and its head
+/// is put on as it is drawn, in one step with it.
+fn headed(s: &mut Session) {
+    let steps = s.active().map_or(0, |d| d.history.undo.len());
+    let _ = s.execute("shape.line", &json!({"tail": "triangle"}));
+    if let Some(st) = s.active_mut() {
+        st.history.undo.truncate(steps);
+    }
+}
+
 impl DeckPane {
     /// How large the slide is drawn in a room, and how large the room it
     /// scrolls in is.
     pub(super) fn notes_tall(&self) -> f32 {
-        self.notes_h.min((self.room.1 * 0.5).max(NOTES.0)) * more::notes_shown()
+        // A layout has no notes.
+        if self.mastering() { 0. } else { self.notes_h.min((self.room.1 * 0.5).max(NOTES.0)) * more::notes_shown() }
     }
 
     /// The slide's room: the sheet's, less the panel's and the notes'.
     pub(super) fn stage_room(&self) -> (f32, f32) {
-        (self.room.0 - self.beside.takes(), (self.room.1 - self.notes_tall()).max(60.))
+        (self.room.0 - self.beside.takes() - self.moves_take(), (self.room.1 - self.notes_tall()).max(60.))
+    }
+
+    /// How large the slide would be in a room so wide.
+    pub(super) fn percent_of(&self, wide: f32) -> f32 {
+        self.fitted((wide, (self.room.1 - self.notes_tall()).max(60.))).0 / FULL
     }
 
     /// How large the slide is, 1 at 100%. By sum: read off the slide as it
@@ -133,7 +155,7 @@ impl DeckPane {
         self.fitted(self.stage_room()).0 / FULL
     }
 
-    fn slide_size(&self) -> (f32, f32) {
+    pub(super) fn slide_size(&self) -> (f32, f32) {
         self.deck().map(|d| (d.slide_size.width as f32, d.slide_size.height as f32)).unwrap_or((960., 540.))
     }
 
@@ -157,7 +179,7 @@ impl DeckPane {
     }
 
     /// Where the slide stands in what its room scrolls, by sum: its left, its top, and how many of the window's points one of its is. What was last drawn may be another slide at another size.
-    fn stands(&self) -> (f32, f32, f32) {
+    pub(super) fn stands(&self) -> (f32, f32, f32) {
         let room = self.stage_room();
         let (scale, (_, tall)) = self.fitted(room);
         let (w, h) = self.slide_size();
@@ -450,6 +472,10 @@ impl DeckPane {
                 };
                 crop::put(&mut self.session, *id, now);
             }
+            Some(Held::Guide { n }) => {
+                let n = *n;
+                self.guide_carry(n, p);
+            }
             None => {}
         }
         cx.notify();
@@ -457,6 +483,9 @@ impl DeckPane {
 
     /// What was held is let go: a step to undo, or a press in one place.
     fn let_own_go(&mut self, own: Held, at: Point<Pixels>, cx: &mut Context<Self>) {
+        if let Held::Guide { n } = own {
+            self.guide_let_go(n);
+        }
         let Held::Member { id, was, .. } = own else {
             self.end();
             return self.after(cx);
@@ -607,8 +636,30 @@ impl DeckPane {
             self.run("slide.new", json!({"layout": "title"}), cx);
             return;
         }
+        if self.preview.take().is_some() {
+            return cx.notify();
+        }
+        if self.drawing_path.is_some() {
+            self.path_draw(self.on_slide(e.position));
+            return cx.notify();
+        }
+        if self.picking {
+            return self.pick_color(self.on_slide(e.position), cx);
+        }
+        if self.pen.hand.is_some() {
+            return self.pen_down(self.on_slide(e.position), cx);
+        }
         let tool = self.session.tool.kind != ToolKind::Select;
         let (p, tol) = (self.on_slide(e.position), NEAR / self.slide_at.get().1 as f64);
+        if !tool && self.thing_pressed(p, e.click_count, window, cx) {
+            return;
+        }
+        if let Some(n) = self.guide_under(p, tol).filter(|_| !tool && e.click_count == 1) {
+            self.run("edit.deselect", json!({}), cx);
+            self.begin("Guides");
+            self.own = Some(Held::Guide { n });
+            return cx.notify();
+        }
         if !tool && self.cropping.is_some() {
             if let (Some(mark), Some((id, x, crop))) = (self.crop_under(p, tol), self.cropped()) {
                 self.begin("Crop");
@@ -840,6 +891,13 @@ impl DeckPane {
     }
 
     fn drag_to(&mut self, at: Point<Pixels>, m: Modifiers, cx: &mut Context<Self>) {
+        if self.drawing_path.is_some() {
+            self.path_draw(self.on_slide(at));
+            return cx.notify();
+        }
+        if self.pen.way.is_some() {
+            return self.pen_to(self.on_slide(at), cx);
+        }
         if self.own.is_some() {
             return self.carry(self.on_slide(at), &m, cx);
         }
@@ -857,12 +915,20 @@ impl DeckPane {
         }
         self.blink.moved();
         self.pointer(self.event(PointerKind::Drag, at, &m), cx);
+        self.guide_snap(6. / self.slide_at.get().1 as f64);
         self.size_others();
     }
 
     fn lift(&mut self, at: Point<Pixels>, m: &Modifiers, cx: &mut Context<Self>) {
         self.cells_from = None;
         self.edge.stop();
+        if self.drawing_path.as_ref().is_some_and(|w| !w.is_empty()) {
+            return self.path_end(cx);
+        }
+        if self.pen.way.is_some() {
+            self.pen_to(self.on_slide(at), cx);
+            return self.pen_up(cx);
+        }
         if let Some((action, _)) = self.link_down.take() {
             return self.follow_link(&action, cx);
         }
@@ -878,9 +944,13 @@ impl DeckPane {
         if fitted.is_some_and(|(id, was)| self.state().is_some_and(|st| st.shape(id).is_some_and(|s| s.xfrm == was))) && !matches!(self.session.tool.hover, Some(Hit::Adjust { .. })) {
             self.undone();
         }
+        let arrow = matches!(&self.session.tool.kind, ToolKind::Shape { preset } if preset == "straightConnector1");
         self.pointer(self.event(PointerKind::Up, at, m), cx);
         if made {
             middle(&mut self.session);
+        }
+        if arrow {
+            headed(&mut self.session);
         }
         if let Some((id, _)) = fitted {
             self.fit_groups(id);
@@ -919,6 +989,7 @@ impl DeckPane {
             let on = self.member_handle(p, tol).or_else(|| Some(Hit::Shape { id: within::under(self.state()?, group, p, tol)?, text: false }));
             self.session.tool.hover = on.or(self.session.tool.hover.take().filter(|h| matches!(h, Hit::Shape { .. })));
         }
+        self.guide_over = self.guide_under(p, tol).and_then(|n| Some(super::view::guides(self.deck()?).get(n)?.across));
         self.crop_over = self.cropping.as_ref().and_then(|_| self.crop_under(p, tol));
         let spot = if self.session.tool.kind == ToolKind::Select { self.link_spot(self.on_slide(e.position), &e.modifiers) } else { None };
         let over = spot.map(|(at, l)| (at, self.link_said(&l.action).unwrap_or_default()));
@@ -944,6 +1015,12 @@ impl DeckPane {
         }
         if self.link_over.is_some() && !matches!(self.session.tool.hover, Some(Hit::Resize { .. } | Hit::Rotate { .. } | Hit::Adjust { .. } | Hit::LineEnd { .. })) {
             return Cursor::Press;
+        }
+        if self.drawing_path.is_some() || self.picking || self.pen.hand.is_some() {
+            return Cursor::Draw;
+        }
+        if let Some(across) = self.guide_over.filter(|_| self.session.tool.kind == ToolKind::Select) {
+            return if across { Cursor::Height } else { Cursor::Width };
         }
         match (&self.session.tool.kind, &self.session.tool.hover) {
             (ToolKind::Select, Some(hit)) => match hit {
@@ -1079,6 +1156,28 @@ impl DeckPane {
         let mut out = Vec::new();
         let Some(st) = self.state() else { return out };
         let scale = self.slide_at.get().1.max(0.01) as f64;
+        let (h, size) = (super::view::helps(), st.doc.slide_size);
+        if h.grid {
+            // As fine as can be told apart, from the slide's middle.
+            let mut step = h.step;
+            while step * scale < 14. {
+                step *= 2.;
+            }
+            for (long, across) in [(size.width, false), (size.height, true)] {
+                let half = (long / 2. / step).floor() as i32;
+                for k in -half..=half {
+                    let at = long / 2. + k as f64 * step;
+                    let points = if across { vec![At2::new(0., at), At2::new(size.width, at)] } else { vec![At2::new(at, 0.), At2::new(at, size.height)] };
+                    out.push(Mark::Fill { points: line_box(&points, 0.5 / scale), ink: 0x7F7F7F48 });
+                }
+            }
+        }
+        if h.guides {
+            for g in super::view::guides(&st.doc) {
+                let points = if g.across { vec![At2::new(0., g.at), At2::new(size.width, g.at)] } else { vec![At2::new(g.at, 0.), At2::new(g.at, size.height)] };
+                out.push(Mark::Line { points, closed: false, dashed: true, wide: 1., ink: GUIDE });
+            }
+        }
         let writing = self.writing();
         for id in &st.selection.shapes {
             let Some(shape) = st.shape(*id) else { continue };
@@ -1164,6 +1263,20 @@ impl DeckPane {
                 out.push(Mark::Caret { top: by * At2::new(x, top), bottom: by * At2::new(x, bottom), blink: blink.clone() });
             }
         }
+        for (way, on) in self.path_marks() {
+            let (Some(from), Some(to)) = (way.first().copied(), way.last().copied()) else { continue };
+            out.push(Mark::Line { points: way, closed: false, dashed: true, wide: if on { 1.75 } else { 1.25 }, ink: if on { INK } else { 0x7F8794 } });
+            out.push(Mark::Dot { at: from, r: 4., ink: 0x3F9142, ground: 0x3F9142 });
+            out.push(Mark::Dot { at: to, r: 4., ink: 0xC8372D, ground: 0xC8372D });
+        }
+        if let Some(way) = self.drawing_path.as_ref().filter(|w| w.len() > 1) {
+            out.push(Mark::Line { points: way.clone(), closed: false, dashed: false, wide: 1.75, ink: INK });
+        }
+        if let Some((a, b)) = self.pen.way {
+            let bare = self.pen.hand == Some(pen::Hand::Pen) && !self.pen_on_table(a);
+            let points = if bare { vec![a, At2::new(b.x, a.y), b, At2::new(a.x, b.y)] } else { vec![a, b] };
+            out.push(Mark::Line { points, closed: bare, dashed: self.pen.hand == Some(pen::Hand::Eraser), wide: 1.5, ink: INK });
+        }
         let tool = &self.session.tool;
         for g in &tool.guides {
             let points = if g.vertical { vec![At2::new(g.pos, g.from), At2::new(g.pos, g.to)] } else { vec![At2::new(g.from, g.pos), At2::new(g.to, g.pos)] };
@@ -1243,7 +1356,8 @@ impl DeckPane {
         self.gray_viewed([f32::from(off.x), f32::from(off.y)], self.percent());
         // As it is seen: with the words nobody took on it.
         let seen = self.seen();
-        let Some(deck) = seen.as_ref().map(|s| s.deck.clone()).or(self.deck().cloned()) else { return div().into_any_element() };
+        let bare = self.bare_deck(cx);
+        let Some(deck) = seen.as_ref().map(|s| s.deck.clone()).or(bare).or(self.deck().cloned()) else { return div().into_any_element() };
         let at = self.slide();
         let (left, top, scale) = self.stands();
         let (sw, sh) = (deck.slide_size.width as f32 * scale, deck.slide_size.height as f32 * scale);
@@ -1315,7 +1429,11 @@ impl DeckPane {
             Some((At2::new(x.x, x.y), At2::new(x.x, x.y + x.h.min(40.))))
         });
         let (entity, focus, slide_at) = (cx.entity(), self.focus.clone(), self.slide_at.clone());
-        let dragging = self.session.tool.dragging() || self.words_drag || self.own.is_some();
+        let dragging = self.session.tool.dragging() || self.words_drag || self.own.is_some() || self.pen.way.is_some() || self.drawing_path.as_ref().is_some_and(|w| !w.is_empty());
+        let preview = self.preview_over((sw, sh), dense, cx);
+        if preview.is_some() {
+            marks.clear();
+        }
         let over = canvas(
             move |b, _, _| slide_at.set((b.origin, scale)),
             move |b, _, window, cx| {
@@ -1339,12 +1457,18 @@ impl DeckPane {
             },
         );
         let stage_at = self.stage_at.clone();
-        let said: Vec<AnyElement> = slide.map(|s| &s.comments[..]).unwrap_or_default().iter().enumerate().map(|(i, c)| self.said_mark(i, (c.x as f32 * scale).clamp(0., sw - 24.), (c.y as f32 * scale).clamp(0., sh - 24.), &theme, cx)).collect();
-        let paper = div().absolute().left(px(left)).top(px(top)).w(px(sw)).h(px(sh)).bg(white()).shadow_sm().children(picture.map(|p| img(ImageSource::Render(p)).absolute().inset_0().size_full())).children(near).children(self.crop_pale(scale)).child(div().absolute().inset_0().border_1().border_color(theme.border)).child(over.absolute().inset_0().size_full())
+        let said: Vec<AnyElement> = slide.map(|s| &s.comments[..]).unwrap_or_default().iter().enumerate().map(|(i, c)| {
+            // One that is of the whole slide has no place of its own, and they stand beside each other.
+            let beside = if c.x == 0. && c.y == 0. { i as f32 * 26. } else { 0. };
+            self.said_mark(i, (c.x as f32 * scale + beside).clamp(0., sw - 24.), (c.y as f32 * scale).clamp(0., sh - 24.), &theme, cx)
+        }).collect();
+        let paper = div().absolute().left(px(left)).top(px(top)).w(px(sw)).h(px(sh)).bg(white()).shadow_sm().children(picture.map(|p| img(ImageSource::Render(p)).absolute().inset_0().size_full())).children(near).children(self.crop_pale(scale)).children(preview).child(div().absolute().inset_0().border_1().border_color(theme.border)).child(over.absolute().inset_0().size_full())
             .children(self.link_over.as_ref().filter(|(_, words)| !words.is_empty()).map(|(r, words)| {
                 let at = |v: f64| px(v as f32 * scale);
                 crate::links::label(SharedString::from(format!("deck-link-{}-{}", r.x0, r.y0)), Bounds::from_corners(point(at(r.x0), at(r.y0)), point(at(r.x1), at(r.y1))), words.clone())
             }))
+            .children(self.clip_over(scale, (sw, sh), &theme, cx))
+            .children(self.things_over(scale, cx))
             .children(said);
         div()
             .id("deck-stage")
@@ -1373,8 +1497,11 @@ impl DeckPane {
                     .size_full()
                     .overflow_scroll()
                     .track_scroll(&self.stage_scroll)
-                    .child(div().relative().w(px(inner_w)).h(px(inner_h)).when(slide.is_some(), |d| d.child(paper))),
+                    .child(div().relative().w(px(inner_w)).h(px(inner_h)).when(slide.is_some(), |d| d.child(paper))))
+            .when(self.inking(), |d| d.child(crate::ink::layer(self, window, cx)))
+            .children(self.diagram_beside(cx),
             )
+            .children(self.ruler(&theme))
             .when(inner_h > h + 1., |d| d.vertical_scrollbar(&self.stage_scroll))
             .when(inner_w > w + 1., |d| d.horizontal_scrollbar(&self.stage_scroll))
             .into_any_element()

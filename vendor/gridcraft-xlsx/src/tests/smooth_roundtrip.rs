@@ -9,7 +9,7 @@ use crate::{read_xlsx, write_xlsx};
 fn smooth_line_setting_round_trips() {
     let mut wb = Workbook::default();
     let mut s = Sheet::new("Data");
-    let base_series = Series {
+    let base_series = Series { more: Default::default(),
         name: Some("Data!$A$1".into()),
         categories: Some("Data!$A$2:$A$5".into()),
         values: "Data!$B$2:$B$5".into(),
@@ -20,7 +20,7 @@ fn smooth_line_setting_round_trips() {
         smooth: false,
         trendlines: Vec::new(),
     };
-    s.charts.push(Chart {
+    s.charts.push(Chart { more: Default::default(),
         id: 1,
         kind: ChartKind::Line,
         anchor: Anchor { cell: gridcraft_core::CellRef::new(0, 3), width: 480.0, height: 300.0, ..Anchor::default() },
@@ -38,7 +38,7 @@ fn smooth_line_setting_round_trips() {
     });
     let mut smooth_series = base_series.clone();
     smooth_series.smooth = true;
-    s.charts.push(Chart {
+    s.charts.push(Chart { more: Default::default(),
         id: 2,
         kind: ChartKind::ScatterLines,
         anchor: Anchor { cell: gridcraft_core::CellRef::new(15, 3), width: 480.0, height: 300.0, ..Anchor::default() },

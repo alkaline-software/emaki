@@ -32,6 +32,8 @@ struct RowState {
     /// Dynamic-array spill ranges and legacy array ranges: cached values inside them (other than
     /// the anchor) are not stored, so the formula can fill them again.
     dynamic: Vec<RangeRef>,
+    /// What-if tables. (Studio addition.)
+    tables: Vec<gridcraft_model::DataTable>,
     dropped: u64,
     rows: u64,
 }
@@ -57,24 +59,28 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<Sheet, IoE
     if st.dropped > 0 {
         cx.warn(format!("sheet \"{name}\": {} cells or rows outside the 1,048,576 × 16,384 grid were dropped", st.dropped));
     }
+    let frame = crate::whole::frame(&bytes).unwrap_or_default();
     drop(bytes);
     cx.rules.clear();
-    // Neither is written here: a sheet with one is saved under another name. (Studio addition.)
-    if rels.iter().any(|r| matches!(r.kind.as_str(), "slicer" | "timeline")) {
-        cx.lost(format!("the slicers of \"{name}\""));
-    }
-    if root.child("legacyDrawingHF").is_some() {
-        cx.lost(format!("the picture in the header or footer of \"{name}\""));
-    }
 
+
+    sheet.data_tables = std::mem::take(&mut st.tables);
     let mut fit_to_page = false;
     for e in &root.children {
         match e.name.as_str() {
+            // (Studio addition.)
+            "scenarios" => {
+                sheet.scenarios = scenarios(e);
+            }
             "sheetPr" => {
                 if let Some(t) = e.child("tabColor") {
                     sheet.tab_color = Some(read_color(t, &cx.palette));
                 }
                 fit_to_page = e.child("pageSetUpPr").is_some_and(|p| p.flag("fitToPage", false));
+                // (Studio addition.)
+                if let Some(o) = e.child("outlinePr") {
+                    (sheet.summary_below, sheet.summary_right) = (o.flag("summaryBelow", true), o.flag("summaryRight", true));
+                }
             }
             "sheetViews" => read_views(e, &mut sheet),
             "sheetFormatPr" => {
@@ -138,6 +144,22 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<Sheet, IoE
                 if let Some(s) = e.attr_u32("scale") {
                     sheet.print.scale = s.clamp(10, 400) as u16;
                 }
+                // (Studio addition.)
+                let pr = &mut sheet.print;
+                pr.first_page = e.attr_u32("firstPageNumber").filter(|_| e.flag("useFirstPageNumber", false));
+                pr.over_then_down = e.attr("pageOrder") == Some("overThenDown");
+                (pr.black_and_white, pr.draft) = (e.flag("blackAndWhite", false), e.flag("draft", false));
+                pr.comments = match e.attr("cellComments") {
+                    Some("atEnd") => gridcraft_model::PrintComments::AtEnd,
+                    Some("asDisplayed") => gridcraft_model::PrintComments::AsDisplayed,
+                    _ => gridcraft_model::PrintComments::None,
+                };
+                pr.errors = match e.attr("errors") {
+                    Some("blank") => gridcraft_model::PrintErrors::Blank,
+                    Some("dash") => gridcraft_model::PrintErrors::Dash,
+                    Some("NA") => gridcraft_model::PrintErrors::NotAvailable,
+                    _ => gridcraft_model::PrintErrors::Displayed,
+                };
                 if fit_to_page || root.child("sheetPr").and_then(|p| p.child("pageSetUpPr")).is_some_and(|p| p.flag("fitToPage", false)) {
                     let w = e.attr_u32("fitToWidth").unwrap_or(1).min(32767) as u16;
                     let h = e.attr_u32("fitToHeight").unwrap_or(1).min(32767) as u16;
@@ -179,6 +201,10 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<Sheet, IoE
                     delete_rows: !e.flag("deleteRows", true),
                     sort: !e.flag("sort", true),
                     autofilter: !e.flag("autoFilter", true),
+                    insert_hyperlinks: !e.flag("insertHyperlinks", true),
+                    pivot_tables: !e.flag("pivotTables", true),
+                    objects: !e.flag("objects", false),
+                    scenarios: !e.flag("scenarios", false),
                 });
             }
             "drawing" => {
@@ -195,6 +221,9 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<Sheet, IoE
                             && let Some(mut t) = read_table(cx, &x)
                         {
                             t.id = cx.next_object_id();
+                            crate::whole::keep_table(cx, &target, &t, &mut sheet);
+                            let columns = x.child("tableColumns").into_iter().flat_map(|c| c.kids("tableColumn")).filter_map(|c| Some((c.attr_u32("id")?, xml::decode_xstring(c.attr("name")?)))).collect();
+                            cx.tables.push((x.attr_u32("id").unwrap_or(0), t.name.clone(), columns));
                             sheet.tables.push(t);
                         }
                     }
@@ -204,7 +233,7 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<Sheet, IoE
                 read_ext(cx, e, &mut sheet);
                 if e.kids("ext").flat_map(|x| &x.children).any(|c| matches!(c.name.as_str(), "sparklineGroups" | "conditionalFormattings")) {
                     let rules = std::mem::take(&mut cx.rules);
-                    crate::kept::extras(cx, part, &mut sheet, &rules);
+                    crate::kept::extras(cx, &frame, &mut sheet, &rules);
                 }
             }
             "protectedRanges" => read_protected_ranges(e, &mut sheet),
@@ -215,11 +244,18 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<Sheet, IoE
     for rel in rels.iter().filter(|r| r.kind == "comments") {
         if let Some(x) = cx.optional_xml(&rel.target)? {
             read_comments(&x, &mut sheet);
+            // (Studio addition.)
+            if let Some(raw) = raw_text(cx, &rel.target) {
+                crate::whole::keep_notes(&raw, &x, &mut sheet);
+            }
         }
     }
     for rel in rels.iter().filter(|r| r.kind == "threadedComment") {
         if let Some(x) = cx.optional_xml(&rel.target)? {
             read_threaded(cx, &x, &mut sheet);
+            if let Some(raw) = raw_text(cx, &rel.target) {
+                crate::whole::keep_threads(&raw, &mut sheet);
+            }
         }
     }
     // Which notes are displayed lives in the VML shapes (`<x:Visible/>`). Best effort: the VML is
@@ -228,10 +264,20 @@ pub fn read_sheet(cx: &mut Ctx<'_>, part: &str, name: &str) -> Result<Sheet, IoE
         for rel in rels.iter().filter(|r| r.kind == "vmlDrawing") {
             if let Ok(Some(x)) = cx.pkg.read_xml(&rel.target) {
                 read_note_visibility(&x, &mut sheet, 0);
+                if let Some(raw) = raw_text(cx, &rel.target) {
+                    crate::whole::keep_boxes(&raw, &mut sheet);
+                }
             }
         }
     }
+    crate::whole::keep_sheet(cx, part, &frame, &mut sheet);
+    cx.frame = Some(frame);
     Ok(sheet)
+}
+
+/// A part's own words. (Studio addition.)
+fn raw_text(cx: &mut Ctx<'_>, part: &str) -> Option<String> {
+    String::from_utf8(xml::to_utf8(&cx.pkg.read(part).ok()??).into_owned()).ok()
 }
 
 /// A protection password hash: the iterated attributes (`algorithmName`, `hashValue`,
@@ -284,6 +330,7 @@ fn read_views(e: &El, sheet: &mut Sheet) {
     sheet.show_formulas = v.flag("showFormulas", false);
     sheet.show_zeros = v.flag("showZeros", true);
     sheet.right_to_left = v.flag("rightToLeft", false);
+    sheet.show_ruler = v.flag("showRuler", true);
     sheet.view = v.attr("view").and_then(gridcraft_model::SheetViewMode::parse).unwrap_or_default();
     if let Some(z) = v.attr_u32("zoomScale") {
         sheet.zoom = z.clamp(10, 400) as u16;
@@ -302,6 +349,14 @@ fn read_views(e: &El, sheet: &mut Sheet) {
                 if let Some(c) = p.attr("topLeftCell").and_then(CellRef::parse) {
                     sheet.view_top_left = c;
                 }
+            }
+        } else {
+            // Panes that each scroll. (Studio addition.)
+            let far = |k: &str| p.attr_f64(k).unwrap_or(0.).clamp(0., 1e6) as f32;
+            let hand = p.attr("activePane").unwrap_or("topLeft");
+            let split = gridcraft_model::Split { x: far("xSplit"), y: far("ySplit"), cell: p.attr("topLeftCell").and_then(CellRef::parse).unwrap_or(sheet.view_top_left), hand: (hand.ends_with("Right"), hand.starts_with("bottom")) };
+            if split.x > 0. || split.y > 0. {
+                sheet.split = Some(split);
             }
         }
         active_pane = p.attr("activePane");
@@ -467,6 +522,20 @@ fn read_cell(cx: &mut Ctx<'_>, sheet: &mut Sheet, st: &mut RowState, c: &El, pos
     sheet.cells.set(pos, Cell { value, formula: formula.map(Arc::new), style });
 }
 
+/// (Studio addition.)
+pub fn scenarios(e: &El) -> Vec<gridcraft_model::Scenario> {
+    let words = |x: &El, k: &str| xml::decode_xstring(x.attr(k).unwrap_or(""));
+    let one = |x: &El| gridcraft_model::Scenario {
+        name: words(x, "name"),
+        cells: x.kids("inputCells").filter(|c| !c.flag("deleted", false)).filter_map(|c| Some((CellRef::parse(c.attr("r")?)?, words(c, "val")))).collect(),
+        comment: words(x, "comment"),
+        user: words(x, "user"),
+        locked: x.flag("locked", false),
+        hidden: x.flag("hidden", false),
+    };
+    e.kids("scenario").map(one).collect()
+}
+
 fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynamic: bool) -> Option<Formula> {
     let model = from_file(f.text.trim());
     let text = model.as_str();
@@ -476,7 +545,7 @@ fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynam
             if !text.is_empty() {
                 let expr = gridcraft_formula::parse(text).ok();
                 st.shared.insert(si, Shared { anchor: pos, expr, text: text.to_string() });
-                Some(Formula::new(text))
+                Some(plain(Formula::new(text)))
             } else {
                 let Some(sh) = st.shared.get(&si) else {
                     cx.warn("a shared formula refers to a missing master cell; kept the cached value");
@@ -486,7 +555,7 @@ fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynam
                     Some(e) => {
                         let dr = pos.row as i64 - sh.anchor.row as i64;
                         let dc = pos.col as i64 - sh.anchor.col as i64;
-                        Formula::from_expr(gridcraft_formula::adjust::shift_relative(e.clone(), dr, dc))
+                        plain(Formula::from_expr(gridcraft_formula::adjust::shift_relative(e.clone(), dr, dc)))
                     }
                     None => Formula::new(&sh.text),
                 })
@@ -507,17 +576,33 @@ fn read_formula(cx: &mut Ctx<'_>, st: &mut RowState, f: &El, pos: CellRef, dynam
             Some(fm)
         }
         "dataTable" => {
-            cx.lost("what-if data tables are not supported; kept their values");
+            // (Studio change: upstream kept the values alone.)
+            let cell = |k: &str, gone: &str| f.attr(k).filter(|_| !f.flag(gone, false)).and_then(CellRef::parse);
+            let (first, second) = (cell("r1", "del1"), cell("r2", "del2"));
+            let (row_input, col_input) = match (f.flag("dt2D", false), f.flag("dtr", false)) {
+                (true, _) => (first, second),
+                (_, true) => (first, None),
+                _ => (None, first),
+            };
+            match f.attr("ref").and_then(RangeRef::parse) {
+                Some(body) if row_input.is_some() || col_input.is_some() => st.tables.push(gridcraft_model::DataTable { body, row_input, col_input }),
+                _ => cx.lost("a what-if data table"),
+            }
             None
         }
         _ => {
             if text.is_empty() {
                 None
             } else {
-                Some(Formula::new(text))
+                Some(plain(Formula::new(text)))
             }
         }
     }
+}
+
+/// A formula the file has as an ordinary one. (Studio addition.)
+fn plain(f: Formula) -> Formula {
+    Formula { plain: true, ..f }
 }
 
 /// `2024-03-15`, `2024-03-15T10:30:00Z`, `10:30:00` → serial.
@@ -676,7 +761,7 @@ fn read_cf(cx: &mut Ctx<'_>, e: &El, sheet: &mut Sheet) {
 }
 
 /// A `dataValidation` (main namespace, or x14 with `xm:f` formulas and an `xm:sqref` child).
-fn read_validation(v: &El) -> Option<Validation> {
+pub(crate) fn read_validation(v: &El) -> Option<Validation> {
     let sq = v.attr("sqref").map(str::to_string).or_else(|| v.child("sqref").map(|s| s.text.clone()));
     let ranges = parse_sqref(sq.as_deref());
     if ranges.is_empty() {
@@ -769,10 +854,10 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
     for fc in e.kids("filterColumn") {
         let Some(col) = fc.attr_u32("colId") else { continue };
         let crit = if let Some(f) = fc.child("filters") {
-            FilterCriterion::Values {
-                values: f.kids("filter").filter_map(|x| x.attr("val")).map(str::to_string).collect(),
-                blanks: f.flag("blank", false),
-            }
+            let (values, blanks) = (f.kids("filter").filter_map(|x| x.attr("val")).map(str::to_string).collect(), f.flag("blank", false));
+            // Dates by their parts. (Studio addition.)
+            let parts: Vec<Vec<u32>> = f.kids("dateGroupItem").map(|d| ["year", "month", "day", "hour", "minute", "second"].iter().map_while(|k| d.attr_u32(k)).collect()).collect();
+            if parts.is_empty() { FilterCriterion::Values { values, blanks } } else { FilterCriterion::Dates { parts, values, blanks } }
         } else if let Some(cf) = fc.child("customFilters") {
             let mut it = cf.kids("customFilter").map(|c| (filter_op(c.attr("operator")).to_string(), c.attr("val").unwrap_or("").to_string()));
             let Some(a) = it.next() else { continue };
@@ -787,10 +872,8 @@ pub fn read_autofilter(cx: &mut Ctx<'_>, e: &El) -> Option<AutoFilter> {
             match d.attr("type") {
                 Some("aboveAverage") => FilterCriterion::AboveAverage(true),
                 Some("belowAverage") => FilterCriterion::AboveAverage(false),
-                _ => {
-                    cx.lost("date filters in AutoFilters are not supported");
-                    continue;
-                }
+                Some(kind) if kind != "null" => FilterCriterion::Dynamic(kind.to_string()),
+                _ => continue,
             }
         } else if let Some(c) = fc.child("colorFilter") {
             let Some(dxf) = c.attr_u32("dxfId").and_then(|i| cx.dxfs.get(i as usize)) else { continue };

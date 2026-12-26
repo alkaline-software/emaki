@@ -30,6 +30,9 @@ pub(super) struct Look {
     pub(super) changes: bool,
     /// The marks of what is between the words: spaces, tabs, paragraphs.
     pub(super) marks: bool,
+    /// The ink over the words left to the window (`ink.rs`), and the box written in, whose words stand upright meanwhile.
+    pub(super) apart: bool,
+    pub(super) upright: Option<u32>,
 }
 
 impl Look {
@@ -40,6 +43,7 @@ impl Look {
         how.display.markup = self.changes;
         how.display.marks = self.marks;
         how.display.placeholders = true;
+        how.display.ink_apart = self.apart;
         how
     }
 }
@@ -52,7 +56,7 @@ struct Small {
 }
 
 /// How the small pages are drawn: as the document reads.
-const SMALL: Look = Look { body_pale: false, margins_pale: false, changes: true, marks: false };
+const SMALL: Look = Look { body_pale: false, margins_pale: false, changes: true, marks: false, apart: false, upright: None };
 
 pub(super) struct Side {
     pub(super) panel: Panel,
@@ -78,6 +82,11 @@ impl Side {
         Side { panel: Panel::new(Some(filter)), heads: Vec::new(), of: None, reading: false, spots: Vec::new(), laid: Default::default(), thumbs: HashMap::new(), drawing: false, changed: (0, Instant::now()), glide: None }
     }
 
+    /// The small pages are to be drawn again, though the document says it is the same.
+    pub(super) fn stale(&mut self) {
+        self.thumbs.values_mut().for_each(|t| t.rev = !t.rev);
+    }
+
     /// The pictures, let go with the pane.
     pub(super) fn pictures(&mut self) -> impl Iterator<Item = Arc<RenderImage>> + '_ {
         self.thumbs.drain().map(|(_, d)| d.image)
@@ -86,7 +95,7 @@ impl Side {
 
 /// The headings of a document, in its order: each one's level, words and
 /// place. A table of contents' own lines are none of them.
-fn headings(doc: &wordcraft_doc::Document) -> Vec<(usize, String, Pos)> {
+pub(super) fn headings(doc: &wordcraft_doc::Document) -> Vec<(usize, String, Pos)> {
     let mut out = Vec::new();
     for path in doc.para_paths(StoryRef::Body) {
         let Some(p) = doc.para(StoryRef::Body, &path) else { continue };
@@ -335,7 +344,7 @@ impl WordPane {
     fn draw_lists(&mut self, layout: &Arc<DocLayout>, scale: &Scale, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Until the headings are read the panel kept on them stays on them.
         let has = self.side.panel.has_heads() || self.side.of.is_none() && self.side.panel.what() == Beside::Contents;
-        let what = self.side.panel.shows(has, true);
+        let what = self.side.panel.shows(has, !self.as_sheet());
         let mut list = |this: &mut Self, what| {
             if what == Beside::Contents {
                 let here = this.head_here(layout, scale);

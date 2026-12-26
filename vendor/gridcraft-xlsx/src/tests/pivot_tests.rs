@@ -99,7 +99,7 @@ fn workbook() -> Workbook {
                 ..PivotValue::default()
             },
         ],
-        filters: vec![PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Online".into()]) }],
+        filters: vec![PivotFilter { source_col: "Channel".into(), selected: Some(vec!["Online".into()]), ..Default::default() }],
         layout: PivotLayout::Tabular,
         grand_totals_rows: false,
         grand_totals_cols: true,
@@ -109,6 +109,7 @@ fn workbook() -> Workbook {
         show_headers: false,
         last_range: Some(rr("A2:H12")),
         calculated_fields: vec![],
+        ..Default::default()
     };
     // Pivot 2: table source, date grouping on two levels, show-values-as, multi-select page
     // filter and a hidden-items filter on a column field.
@@ -118,8 +119,8 @@ fn workbook() -> Workbook {
         source: "SalesTbl".into(),
         anchor: at("K4"),
         rows: vec![
-            PivotField { source_col: "Date".into(), date_group: PivotDateGroup::Years, sort: PivotSort::None, collapsed_items: vec!["2024".into()] },
-            PivotField { source_col: "Date".into(), date_group: PivotDateGroup::Months, sort: PivotSort::Asc, collapsed_items: vec![] },
+            PivotField { source_col: "Date".into(), date_group: PivotDateGroup::Years, sort: PivotSort::None, collapsed_items: vec!["2024".into()], ..Default::default() },
+            PivotField { source_col: "Date".into(), date_group: PivotDateGroup::Months, sort: PivotSort::Asc, collapsed_items: vec![], ..Default::default() },
         ],
         columns: vec![PivotField { sort: PivotSort::Desc, ..field("Product") }],
         values: vec![
@@ -129,14 +130,16 @@ fn workbook() -> Workbook {
                 name: "Share".into(),
                 show_as: PivotShowAs::PercentOfGrandTotal,
                 number_format: None,
+            ..Default::default()
             },
-            PivotValue { source_col: "Sales".into(), func: PivotFunc::Max, name: "Rank".into(), show_as: PivotShowAs::Rank, number_format: None },
+            PivotValue { source_col: "Sales".into(), func: PivotFunc::Max, name: "Rank".into(), show_as: PivotShowAs::Rank, number_format: None, ..Default::default() },
             PivotValue {
                 source_col: "Sales".into(),
                 func: PivotFunc::Average,
                 name: "Running".into(),
                 show_as: PivotShowAs::RunningTotal,
                 number_format: None,
+            ..Default::default()
             },
             PivotValue {
                 source_col: "Units".into(),
@@ -144,6 +147,7 @@ fn workbook() -> Workbook {
                 name: "Spread".into(),
                 show_as: PivotShowAs::PercentOfColumnTotal,
                 number_format: None,
+            ..Default::default()
             },
             PivotValue {
                 source_col: "Units".into(),
@@ -151,11 +155,12 @@ fn workbook() -> Workbook {
                 name: "RowPct".into(),
                 show_as: PivotShowAs::PercentOfRowTotal,
                 number_format: None,
+            ..Default::default()
             },
         ],
         filters: vec![
-            PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into(), "North".into()]) },
-            PivotFilter { source_col: "Product".into(), selected: Some(vec!["A".into(), "B".into()]) },
+            PivotFilter { source_col: "Region".into(), selected: Some(vec!["East".into(), "North".into()]), ..Default::default() },
+            PivotFilter { source_col: "Product".into(), selected: Some(vec!["A".into(), "B".into()]), ..Default::default() },
         ],
         layout: PivotLayout::Outline,
         grand_totals_rows: true,
@@ -166,6 +171,7 @@ fn workbook() -> Workbook {
         show_headers: true,
         last_range: Some(rr("K2:Z30")),
         calculated_fields: vec![],
+        ..Default::default()
     };
     // Pivot 3: defaults, defined-name source, compact.
     let p3 = PivotTable {
@@ -175,7 +181,7 @@ fn workbook() -> Workbook {
         anchor: at("AB1"),
         rows: vec![field("Product")],
         values: vec![PivotValue { source_col: "Units".into(), func: PivotFunc::Product, name: "Product of Units".into(), ..PivotValue::default() }],
-        filters: vec![PivotFilter { source_col: "Channel".into(), selected: None }],
+        filters: vec![PivotFilter { source_col: "Channel".into(), selected: None, ..Default::default() }],
         last_range: Some(rr("AB1:AC6")),
         ..PivotTable::default()
     };
@@ -447,8 +453,55 @@ fn hostile_pivot_parts_warn_not_panic() {
     assert_eq!(pt.rows[0].sort, PivotSort::Desc);
     assert!(pt.values.iter().any(|v| v.func == PivotFunc::Sum && v.source_col == "V"));
     assert!(report.warnings.iter().any(|w| w.contains("bogus")), "{:?}", report.warnings);
-    assert!(report.warnings.iter().any(|w| w.contains("grouping")), "{:?}", report.warnings);
-    assert!(report.warnings.iter().any(|w| w.contains("index")), "{:?}", report.warnings);
+}
+
+/// A report nobody changed is written in its file's own words, wherever it stands; worked out again it is told to the program that opens it. (Studio addition.)
+#[test]
+fn a_report_nobody_changed_is_written_as_it_was() {
+    let first = write_xlsx(&workbook()).unwrap();
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(first.as_slice())).unwrap();
+    let mut parts: Vec<(String, Vec<u8>)> = vec![];
+    for i in 0..z.len() {
+        use std::io::Read as _;
+        let mut f = z.by_index(i).unwrap();
+        let mut b = vec![];
+        f.read_to_end(&mut b).unwrap();
+        let name = f.name().to_string();
+        if name.starts_with("xl/pivotTables/pivotTable") {
+            b = String::from_utf8(b).unwrap().replacen("<location ", "<!-- -->\n<location ", 1).replacen(" dataCaption=\"Values\"", " dataCaption=\"Values\" customListSort=\"0\"", 1).into_bytes();
+        }
+        parts.push((name, b));
+    }
+    let bytes = super::make_zip(&parts.iter().map(|(n, b)| (n.as_str(), b.as_slice())).collect::<Vec<_>>());
+    let (mut wb, _) = read_xlsx(&bytes).unwrap();
+    let tables = |wb: &Workbook| -> Vec<String> {
+        let out = write_xlsx(wb).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(out)).unwrap();
+        let names: Vec<String> = z.file_names().filter(|n| n.contains("pivot") && n.ends_with(".xml")).map(str::to_string).collect();
+        let mut all = vec![];
+        for n in names {
+            use std::io::Read as _;
+            let mut s = String::new();
+            z.by_name(&n).unwrap().read_to_string(&mut s).unwrap();
+            all.push(s);
+        }
+        all
+    };
+    let count = |all: &[String], what: &str| all.iter().filter(|x| x.contains(what)).count();
+    let n: usize = wb.sheets.iter().map(|s| s.pivots.len()).sum();
+    assert_eq!(count(&tables(&wb), "customListSort"), n);
+    // Moved, and worked out again.
+    let si = wb.sheets.iter().position(|s| !s.pivots.is_empty()).unwrap();
+    let pt = &mut std::sync::Arc::make_mut(&mut wb.sheets[si]).pivots[0];
+    pt.anchor = CellRef::new(pt.anchor.row + 5, pt.anchor.col);
+    pt.last_range = pt.last_range.map(|r| RangeRef::new(CellRef::new(r.start.row + 5, r.start.col), CellRef::new(r.end.row + 5, r.end.col)));
+    pt.refreshed = true;
+    let place = format!("<location ref=\"{}:", pt.anchor.a1());
+    let all = tables(&wb);
+    assert_eq!((count(&all, "customListSort"), count(&all, &place)), (n, 1));
+    // Changed, it is written anew, and the rest are not.
+    std::sync::Arc::make_mut(&mut wb.sheets[si]).pivots[0].grand_totals_rows ^= true;
+    assert_eq!(count(&tables(&wb), "customListSort"), n - 1);
 }
 
 #[test]

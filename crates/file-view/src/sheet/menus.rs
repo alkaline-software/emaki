@@ -69,7 +69,7 @@ impl SheetPane {
                 self.object_menu()
             }
             Hit::Hand(_) => self.object_menu(),
-            Hit::Cell(r, c) | Hit::Edge(r, c) | Hit::Filter(r, c) | Hit::Tick(r, c) => {
+            Hit::Cell(r, c) | Hit::Edge(r, c) | Hit::Filter(r, c) | Hit::Tick(r, c) | Hit::Fold(r, c) => {
                 self.choose_object(None, cx);
                 // A press on what is chosen is about all of it; elsewhere
                 // it chooses.
@@ -82,6 +82,7 @@ impl SheetPane {
                 if !rows.is_empty() {
                     rows.push(Entry::Rule);
                 }
+                rows.extend(self.pivot_rows());
                 rows.extend(self.cell_menu());
                 rows
             }
@@ -219,6 +220,9 @@ impl SheetPane {
                 let ix = id.strip_prefix("rule-").and_then(|i| i.parse().ok()).unwrap_or(0);
                 return this.pop_rule_pick(ix, window, cx);
             }
+            if what == "sheet-form" {
+                return this.form_picked(&id, window, cx);
+            }
             if !this.tool_menu(what, &id, window, cx) {
                 this.menu_act(&id, window, cx);
             }
@@ -229,7 +233,10 @@ impl SheetPane {
         });
         let mut out: Vec<AnyElement> = self.render_pop(window, cx).into_iter().collect();
         out.extend(self.render_ask(window, cx));
+        out.extend(self.render_form(window, cx));
         out.push(self.picker.clone().into_any_element());
+        out.extend(crate::ink::card(self, cx).0);
+        out.extend(self.thing_cards());
         // Over what else stands over the window (a filter's card, a comment's),
         // which is drawn after all that is not deferred.
         out.extend(self.menus.render(pick, close, cx).map(|m| deferred(m).with_priority(2).into_any_element()));
@@ -244,19 +251,21 @@ impl SheetPane {
         }
         self.menus.name(scrollers);
         self.picker.read(cx).name(scrollers);
-        if let Some(values) = self.pop_scroller() {
-            scrollers.name_over(&values);
+        self.things_name(scrollers, cx);
+        for list in [self.pop_scroller(), self.form_scroller()].into_iter().flatten() {
+            scrollers.name_over(&list);
         }
     }
 
     /// Whether anything of its own is open over the window.
     pub fn is_over(&self, cx: &App) -> bool {
-        self.menus.open.is_some() || self.pop.is_some() || self.ask.is_some() || self.asked.is_some() || self.picker.read(cx).out().is_some()
+        self.menus.open.is_some() || self.pop.is_some() || self.ask.is_some() || self.asked.is_some() || self.form.is_some() || self.picker.read(cx).out().is_some() || crate::ink::card(self, cx).1 || self.thing_card_out(cx)
     }
 
     pub(super) fn close_pop(&mut self, cx: &mut Context<Self>) {
         self.pop = None;
         self.ask = None;
+        self.form = None;
         cx.notify();
     }
 

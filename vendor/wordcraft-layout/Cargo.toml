@@ -13,6 +13,7 @@ wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6
 wordcraft-fonts = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
 wordcraft-proof = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
 skrifa = "0.47"
+deckcraft-geom = { path = "../deckcraft-geom" }
 kurbo = { version = "0.13", features = ["serde"] }
 unicode-bidi = "0.3"
 unicode-linebreak = "0.1"

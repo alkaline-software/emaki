@@ -391,10 +391,17 @@ impl SheetPane {
             }
             return false;
         }
+        // A card of options has its own keys.
+        if self.form.is_some() {
+            return false;
+        }
         if k.key == "escape" && (self.pop.is_some() || self.ask.is_some()) {
             self.close_pop(cx);
             window.focus(&self.focus_handle(cx), cx);
             return true;
+        }
+        if self.leaf.writing.is_some() {
+            return self.end_key(k, window, cx);
         }
         if self.inside.is_some() {
             // They are the shape's words.
@@ -413,6 +420,13 @@ impl SheetPane {
                 return true;
             }
             return false;
+        }
+        // Ink the lasso holds, and a pen put down.
+        if self.pages.on == super::tools::Tab::Draw && self.edit.is_none() {
+            let e = KeyDownEvent { keystroke: k.clone(), is_held: false, prefer_character_input: false };
+            if crate::ink::key(self, &e, window, cx) {
+                return true;
+            }
         }
         if self.edit.is_none() && self.object_key(k, window, cx) {
             return true;
@@ -537,11 +551,16 @@ impl SheetPane {
                 self.step(if m.shift { -1 } else { 1 }, 0, false, false, cx);
             }
             "f2" => self.open(Place::Cell, window, cx),
+            // To the cells a formula reads, and to those that read the cell.
+            "[" | "]" if cmd && book && !m.alt => {
+                self.told(if key == "[" { "formulas.tracePrecedents" } else { "formulas.traceDependents" }, cx);
+            }
             // The first cell that scrolls, with the sheet at its beginning.
             "home" if cmd || ctrl => {
                 let (n, held) = (self.geo().n, self.geo().held);
                 self.go((held.0.min(n.0.saturating_sub(1)), held.1.min(n.1.saturating_sub(1))), m.shift, cx);
-                self.at.set((0., 0.));
+                self.scroll_to(f64::MIN, f64::MIN);
+                self.reveal(self.sel.active);
             }
             "home" => {
                 let held = self.geo().held.1;
@@ -555,7 +574,8 @@ impl SheetPane {
             "pageup" | "pagedown" if ctrl || cmd => return self.turn_sheet(if key == "pageup" { -1 } else { 1 }, window, cx),
             "pageup" | "pagedown" => {
                 let geo = self.geo();
-                let page = (self.room(&geo).1 - geo.held_px().1).max(40.);
+                let (from, to) = self.span(&geo, false);
+                let page = (to - from).max(40.);
                 let by = if key == "pageup" { -page } else { page };
                 let at = self.at.get();
                 let from = if m.shift { self.sel.head } else { self.sel.active };
@@ -622,6 +642,20 @@ impl SheetPane {
             "g" if ctrl && !cmd => self.name_open(window, cx),
             "`" if ctrl && book => self.menu_act("show-formulas", window, cx),
             "=" if m.alt && book => self.menu_act("sum", window, cx),
+            // Excel's own for the rest of the tools.
+            "k" if cmd && !m.shift && !m.alt && book => self.card_here("link", window, cx),
+            "k" | "j" if cmd && m.shift && book => {
+                let by = if self.sel.last().cols() && !self.sel.last().rows() { "cols" } else { "rows" };
+                self.run(if key == "k" { "data.group" } else { "data.ungroup" }, json!({ "by": by }), cx);
+            }
+            "t" if ctrl && !cmd && book => {
+                self.run("insert.table", json!({}), cx);
+            }
+            "l" if m.control && m.shift && book => self.filter_tool(window, cx),
+            "f9" if book => {
+                self.run(if m.shift { "formulas.calculateSheet" } else { "formulas.calculateNow" }, json!({}), cx);
+            }
+            "f3" if (m.control || cmd) && book => self.card_here(if m.shift { "names-from" } else { "names" }, window, cx),
             "1" | "!" if m.control && m.shift && book => self.menu_act("as-number", window, cx),
             "3" | "#" if m.control && m.shift && book => self.menu_act("as-date", window, cx),
             "4" | "$" if m.control && m.shift && book => self.menu_act("as-currency", window, cx),

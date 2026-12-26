@@ -121,6 +121,32 @@ const PACE: (f64, f64) = (60., 1500.);
 /// How far apart the points of a stroke's way are.
 const STEP: f64 = 0.8;
 
+/// Which places of a hand's way are the points of a sharp turn.
+pub fn turns(put: &[Spot]) -> Vec<bool> {
+    let turn = |n: usize| {
+        let away = |to: Option<&Spot>| to.map(|p| [p[0] - put[n][0], p[1] - put[n][1]]);
+        let past = |p: &&Spot| far(**p, put[n]) >= 4.;
+        match (away(put[..n].iter().rev().find(past)), away(put[n..].iter().find(past))) {
+            (Some(a), Some(b)) => std::f64::consts::PI - (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]).abs(),
+            _ => 0.,
+        }
+    };
+    let turns: Vec<f64> = (0..put.len()).map(turn).collect();
+    let sharp = |n: usize| turns[n] > 1.4 && (n.saturating_sub(3)..(n + 4).min(turns.len())).all(|k| if k < n { turns[k] < turns[n] } else { turns[k] <= turns[n] });
+    (0..put.len()).map(sharp).collect()
+}
+
+/// The way of a hand with its tremble and the pointer's whole steps evened out. The ends stay where they were, and so do the places that are held.
+pub fn evened_out(mut put: Vec<Spot>, held: &[bool]) -> Vec<Spot> {
+    for _ in 0..3 {
+        let was = put.clone();
+        for n in (1..put.len().saturating_sub(1)).filter(|n| !held[*n]) {
+            put[n] = [0, 1].map(|k| (was[n - 1][k] + 2. * was[n][k] + was[n + 1][k]) / 4.);
+        }
+    }
+    put
+}
+
 /// The outline of one stroke of a pen that draws a thinner line the faster it goes. `up` is a pen that has left the paper: its line runs out as it goes.
 pub fn stroke(dots: &[Dot], up: bool) -> Vec<Spot> {
     let mut all: Vec<Dot> = Vec::with_capacity(dots.len());
@@ -133,25 +159,11 @@ pub fn stroke(dots: &[Dot], up: bool) -> Vec<Spot> {
     if all.len() == 1 {
         return round(first.at, NIB.0 * 0.62);
     }
-    // A hand's tremble and the pointer's whole steps are evened out. The ends stay where they were, and so does the point of a sharp turn, which would else be a round one.
+    // The point of a sharp turn stays where it is, or it would be a round one.
     let put: Vec<Spot> = all.iter().map(|d| d.at).collect();
-    let turn = |n: usize| {
-        let away = |to: Option<&Spot>| to.map(|p| [p[0] - put[n][0], p[1] - put[n][1]]);
-        let past = |p: &&Spot| far(**p, put[n]) >= 4.;
-        match (away(put[..n].iter().rev().find(past)), away(put[n..].iter().find(past))) {
-            (Some(a), Some(b)) => std::f64::consts::PI - (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]).abs(),
-            _ => 0.,
-        }
-    };
-    let turns: Vec<f64> = (0..put.len()).map(turn).collect();
-    let sharp = |n: usize| turns[n] > 1.4 && (n.saturating_sub(3)..(n + 4).min(turns.len())).all(|k| if k < n { turns[k] < turns[n] } else { turns[k] <= turns[n] });
-    let holds: Vec<bool> = (0..put.len()).map(sharp).collect();
-    for _ in 0..3 {
-        let was: Vec<Spot> = all.iter().map(|d| d.at).collect();
-        for n in (1..all.len() - 1).filter(|n| !holds[*n]) {
-            all[n].at = [0, 1].map(|k| (was[n - 1][k] + 2. * was[n][k] + was[n + 1][k]) / 4.);
-        }
-    }
+    let held = turns(&put);
+    let put = evened_out(put, &held);
+    all.iter_mut().zip(put).for_each(|(d, at)| d.at = at);
     // How fast it goes at each, told over a few of them.
     let pace: Vec<f64> = (0..all.len())
         .map(|n| {
@@ -211,8 +223,8 @@ fn round([x, y]: Spot, r: f64) -> Vec<Spot> {
     (0..16).map(|n| (n as f64 / 16. * std::f64::consts::TAU).sin_cos()).map(|(s, c)| [x + r * c, y + r * s]).collect()
 }
 
-/// Down one side of a way and back up the other, round at its ends and wherever it turns hard.
-fn outline(way: &[(Spot, f64)]) -> Vec<Spot> {
+/// Down one side of a way and back up the other, round at its ends and wherever it turns hard: each place of the way with how wide it is there.
+pub fn outline(way: &[(Spot, f64)]) -> Vec<Spot> {
     let turns: Vec<f64> = way.windows(2).map(|w| (w[1].0[1] - w[0].0[1]).atan2(w[1].0[0] - w[0].0[0])).collect();
     let (Some(first), Some(last)) = (turns.first(), turns.last()) else { return Vec::new() };
     let mut out = Vec::with_capacity(way.len() * 2 + 16);

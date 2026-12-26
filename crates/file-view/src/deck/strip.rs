@@ -304,42 +304,6 @@ pub(super) fn outline(name: &str, w: f64, h: f64) -> Vec<Vec<At2>> {
     out
 }
 
-/// The shapes offered, those used most first.
-const SHAPES: &[(&str, &str)] = &[
-    ("rect", phrase("Rectangle")),
-    ("roundRect", phrase("Rounded Rectangle")),
-    ("ellipse", phrase("Oval")),
-    ("triangle", phrase("Triangle")),
-    ("rtTriangle", phrase("Right Triangle")),
-    ("diamond", phrase("Diamond")),
-    ("parallelogram", phrase("Parallelogram")),
-    ("trapezoid", phrase("Trapezoid")),
-    ("pentagon", phrase("Pentagon")),
-    ("hexagon", phrase("Hexagon")),
-    ("line", phrase("Line|shape")),
-    ("straightConnector1", phrase("Straight Connector")),
-    ("bentConnector3", phrase("Elbow Connector")),
-    ("curvedConnector3", phrase("Curved Connector")),
-    ("rightArrow", phrase("Right Arrow")),
-    ("leftArrow", phrase("Left Arrow")),
-    ("upArrow", phrase("Up Arrow")),
-    ("downArrow", phrase("Down Arrow")),
-    ("leftRightArrow", phrase("Left-Right Arrow")),
-    ("chevron", phrase("Chevron")),
-    ("star5", phrase("Star")),
-    ("wedgeRectCallout", phrase("Rectangular Callout")),
-    ("wedgeRoundRectCallout", phrase("Rounded Rectangular Callout")),
-    ("cloudCallout", phrase("Cloud Callout")),
-    ("plus", phrase("Cross")),
-    ("donut", phrase("Donut")),
-    ("can", phrase("Cylinder")),
-    ("cube", phrase("Cube")),
-    ("heart", phrase("Heart")),
-    ("leftBrace", phrase("Left Brace")),
-    ("rightBrace", phrase("Right Brace")),
-    ("flowChartDecision", phrase("Decision")),
-];
-
 const WIDTHS: [f64; 6] = [0.5, 1., 1.5, 2.25, 3., 6.];
 
 impl DeckPane {
@@ -541,32 +505,7 @@ impl DeckPane {
             ToolKind::Shape { preset } => Some(preset.clone().into()),
             _ => None,
         };
-        let cells = SHAPES
-            .iter()
-            .filter(|(name, _)| what == "deck-shape" || !geom::preset::is_line_like(name))
-            .map(|(name, words)| {
-                let name = *name;
-                let line = geom::preset::is_line_like(name);
-                let face = Face::Draw(Rc::new(move |b: Bounds<Pixels>, ink: Hsla, window: &mut Window| {
-                    let pad = 2.;
-                    let (w, h) = (f64::from(b.size.width) - pad * 2., f64::from(b.size.height) - pad * 2.);
-                    for points in outline(name, w, h) {
-                        let mut p = PathBuilder::stroke(px(1.25));
-                        let at = |q: &At2| b.origin + point(px((q.x + pad) as f32), px((q.y + pad) as f32));
-                        p.move_to(at(&points[0]));
-                        points[1..].iter().for_each(|q| p.line_to(at(q)));
-                        if !line && !name.ends_with("Brace") {
-                            p.close();
-                        }
-                        if let Ok(p) = p.build() {
-                            window.paint_path(p, ink);
-                        }
-                    }
-                }));
-                Cell2 { key: name.into(), words: t(words).into(), face }
-            })
-            .collect();
-        self.drop(what, Card::Cells(Cells { cells, across: 8, size: (32., 30.), named: false, chosen: now, more: Vec::new() }), window, cx);
+        self.drop(what, crate::shapes::gallery(now, what == "deck-shape", window), window, cx);
     }
 
     pub(super) fn drop_layouts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -619,7 +558,7 @@ impl DeckPane {
             (now.map(|id| id.0.to_string().into()), vec![Row::new("reset", t("Reset Slide"))])
         } else {
             let twice = now.map(|_| Row::new("twice", t("Duplicate Slide")));
-            (None, twice.into_iter().chain([Row::new("outline", t("Slides from Outline…"))]).collect())
+            (None, twice.into_iter().chain([Row::new("outline", t("Slides from Outline…")), Row::new("reuse", t("Reuse Slides…"))]).collect())
         };
         self.drop(what, Card::Cells(Cells { cells, across: 3, size: (wide, tall), named: true, chosen, more }), window, cx);
     }
@@ -684,6 +623,13 @@ impl DeckPane {
                 self.run("table.cellFill", with, cx);
             }
             "deck-scheme" => self.take_scheme(key, cx),
+            "deck-pen-color" => self.pen_color(key, cx),
+            "deck-reuse" => self.reuse(key, window, cx),
+            "deck-zoom-to" => {
+                if let Ok(n) = key.parse::<usize>() {
+                    self.as_one("Zoom", |s| puts::put_zoom(s, n), cx);
+                }
+            }
             "deck-symbol" => {
                 self.run("insert.symbol", json!({"text": key}), cx);
             }
@@ -699,6 +645,7 @@ impl DeckPane {
             "deck-new-kinds" => match key.parse::<u32>() {
                 Ok(id) => crate::ribbon::Ribbon::command(self, "slide.new", json!({"layout": id}), cx),
                 Err(_) if key == "twice" => crate::ribbon::Ribbon::command(self, "slide.duplicate", json!({}), cx),
+                Err(_) if key == "reuse" => self.ask_reuse(window, cx),
                 Err(_) => self.ask_outline(window, cx),
             },
             "deck-layout" => {
@@ -714,7 +661,7 @@ impl DeckPane {
 
 #[cfg(test)]
 mod tests {
-    use super::{geom, outline, theme_colors, Align, Ctx, Lit, Look, SHAPES};
+    use super::{geom, outline, theme_colors, Align, Ctx, Lit, Look};
     use deckcraft_engine::Session;
     use serde_json::json;
 
@@ -757,7 +704,7 @@ mod tests {
 
     #[test]
     fn every_shape_offered_is_one_the_engine_draws() {
-        for (name, _) in SHAPES {
+        for (name, _) in crate::shapes::ALL.iter().flat_map(|(_, all)| all.iter()) {
             assert!(geom::preset::info(name).is_some(), "{name}");
             assert!(!outline(name, 40., 30.).is_empty(), "{name}");
         }

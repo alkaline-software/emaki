@@ -206,7 +206,9 @@ pub fn draw(ctx: &mut RenderContext, pres: &Presentation, rctx: &Ctx, t: &Table,
         }
     }
     // Borders. A line is one line, whichever of the two cells beside it says so: a cell's own over the style's, and the one under or after over the one before.
+    // A line of dashes is drawn so, and a cell's slanting lines are too. (Studio addition.)
     let mut lines: Vec<([f64; 4], bool, Option<(Rgba, f64, bool)>)> = vec![];
+    let mut dashed: Vec<([f64; 4], Vec<f64>)> = vec![];
     for (r, c, rect) in &rects {
         let Some(cell) = t.cell(*r, *c) else { continue };
         let lk = look(rctx, t, *r, *c);
@@ -225,6 +227,13 @@ pub fn draw(ctx: &mut RenderContext, pres: &Presentation, rctx: &Ctx, t: &Table,
                 },
                 None => lk.sides.get(i).copied().flatten(),
             };
+            if let Some(l) = own {
+                dashed.retain(|(at, _)| at.iter().zip(&e).any(|(a, b)| (a - b).abs() >= 0.01));
+                let pattern: Vec<f64> = l.dash.as_ref().map(|d| d.pattern()).unwrap_or_default().iter().map(|v| v * l.width.unwrap_or(1.0).max(0.75)).collect();
+                if !pattern.is_empty() && pattern.iter().all(|v| *v > 0.0) {
+                    dashed.push((e, pattern));
+                }
+            }
             if own.is_none() && line.is_none() {
                 continue;
             }
@@ -250,8 +259,23 @@ pub fn draw(ctx: &mut RenderContext, pres: &Presentation, rctx: &Ctx, t: &Table,
             let mut p = BezPath::new();
             p.move_to((e[0] + dx, e[1] + dy));
             p.line_to((e[2] + dx, e[3] + dy));
-            ctx.set_stroke(kurbo::Stroke::new(if double { wd / 3.0 } else { wd }.max(0.25)).with_caps(kurbo::Cap::Square));
+            let mut stroke = kurbo::Stroke::new(if double { wd / 3.0 } else { wd }.max(0.25)).with_caps(kurbo::Cap::Square);
+            if let Some((_, pattern)) = dashed.iter().find(|(at, _)| at == e) {
+                stroke = stroke.with_caps(kurbo::Cap::Butt).with_dashes(0.0, pattern.clone());
+            }
+            ctx.set_stroke(stroke);
             ctx.stroke_path(&p);
+        }
+    }
+    for (r, c, rect) in &rects {
+        let Some(cell) = t.cell(*r, *c) else { continue };
+        for (line, a, b) in [(&cell.diag_down, (rect.x0, rect.y0), (rect.x1, rect.y1)), (&cell.diag_up, (rect.x0, rect.y1), (rect.x1, rect.y0))] {
+            if let Some(l) = line.as_ref().filter(|l| l.fill.as_ref().is_some_and(|f| !f.is_none())) {
+                let mut p = BezPath::new();
+                p.move_to(a);
+                p.line_to(b);
+                crate::stroke(ctx, rctx, l, None, &p, m, l.width.unwrap_or(1.0), 1.0);
+            }
         }
     }
     // Text.

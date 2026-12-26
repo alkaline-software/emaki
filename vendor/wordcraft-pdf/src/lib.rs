@@ -736,8 +736,10 @@ impl Exporter<'_> {
 
     /// Display items for one placed item.
     fn draws(&self, page: &Page, it: &Placed, dopts: &DisplayOptions) -> Vec<Draw> {
+        // One item by itself does not say which boxes are turned. (Studio addition.)
+        let turns = page.turns.clone().unwrap_or_else(|| [&page.items, &page.header, &page.footer].into_iter().flat_map(|i| wordcraft_layout::display::turned_boxes(self.doc, i)).collect());
         let one =
-            Page { w: page.w, h: page.h, section: page.section, number: page.number, items: vec![it.clone()], body: page.body, ..Default::default() };
+            Page { turns: Some(turns), w: page.w, h: page.h, section: page.section, number: page.number, items: vec![it.clone()], body: page.body, ..Default::default() };
         page_display(self.doc, &one, dopts)
     }
 

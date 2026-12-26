@@ -14,7 +14,7 @@ use wordcraft_doc::para::Float;
 
 use super::PartRels;
 use crate::package::{
-    CUSTOM_XML_ROOTS, EMBEDDED_PARTS, EmbeddedManifest, MAX_EMBEDDED_PARTS, MAX_EMBEDDED_RELS, VBA_PROJECT_PART, VBA_RELATED, rel_is, relative, rt,
+    CUSTOM_XML_ROOTS, OTHER_ROOTS, EMBEDDED_PARTS, EmbeddedManifest, MAX_EMBEDDED_PARTS, MAX_EMBEDDED_RELS, VBA_PROJECT_PART, VBA_RELATED, rel_is, relative, rt,
 };
 use crate::units::emu;
 use crate::xml::{self, El, MAX_DEPTH};
@@ -100,7 +100,8 @@ impl<'d> EmbedWriter<'d> {
     /// Names this writer may give its own parts later (headers, footers, package parts).
     fn reserved(lower: &str) -> bool {
         lower.ends_with(".rels")
-            || lower.starts_with("docprops/")
+            // A thumbnail keeps its place. (Studio addition.)
+            || matches!(lower, "docprops/core.xml" | "docprops/app.xml" | "docprops/custom.xml")
             || lower.starts_with("_rels/")
             || ((lower.starts_with("word/header") || lower.starts_with("word/footer")) && lower.ends_with(".xml"))
     }
@@ -168,13 +169,18 @@ impl<'d> EmbedWriter<'d> {
 
     /// Reattach implicit custom XML roots, sharing their kept parts across both owners.
     pub fn custom_xml_rels(&mut self, owner: &str, rels: &mut PartRels) {
-        let Some(roots) = self.passthrough.get(CUSTOM_XML_ROOTS).cloned() else { return };
+        self.kept_rels(CUSTOM_XML_ROOTS, owner, rels, |kind| rel_is(kind, rt::CUSTOM_XML));
+        self.kept_rels(OTHER_ROOTS, owner, rels, |_| true);
+    }
+
+    fn kept_rels(&mut self, roots: &str, owner: &str, rels: &mut PartRels, wants: impl Fn(&str) -> bool) {
+        let Some(roots) = self.passthrough.get(roots).cloned() else { return };
         let mut memo = std::mem::take(&mut self.first);
         let mut written = Vec::new();
         for line in String::from_utf8_lossy(&roots).lines().take(MAX_EMBEDDED_RELS * 2) {
             let fields: Vec<&str> = line.split('\t').collect();
             let [source, kind, target] = fields.as_slice() else { continue };
-            if *source != owner || !rel_is(kind, rt::CUSTOM_XML) {
+            if *source != owner || !wants(kind) {
                 continue;
             }
             if let Some(name) = self.copy_tree(target, &mut memo, &mut written) {
@@ -261,7 +267,9 @@ impl super::Writer<'_> {
         rel_attr_values(&root, &mut used, 0);
         // Every relationship the markup uses must be writable, or the object would be broken.
         let writable = |id: &String| src.refs.iter().any(|r| r.id == *id && (r.external || self.embeds.available(&r.target)));
-        if !used.iter().all(writable) {
+        let lent = crate::read::definitions(&root, 0);
+        let left_to_word = |id: &String| !src.refs.iter().any(|r| r.id == *id) && lent.iter().any(|(_, i)| i == id);
+        if !used.iter().all(|id| writable(id) || left_to_word(id)) {
             log::warn!("docx: an embedded object's parts are missing; it is left out");
             return None;
         }
@@ -275,7 +283,8 @@ impl super::Writer<'_> {
         }
         let mut memo = if fresh { HashMap::new() } else { std::mem::take(&mut self.embeds.first) };
         let mut written = Vec::new();
-        let mut ids: HashMap<String, String> = HashMap::new();
+        // (Studio addition.) A name no relationship is ever given, so it is nothing else's.
+        let mut ids: HashMap<String, String> = lent.iter().filter(|(_, id)| left_to_word(id)).map(|(what, id)| (id.clone(), format!("rIdOwn-{what}"))).collect();
         for r in &src.refs {
             let new_id = if r.external {
                 Some(rels.add(&r.kind, &r.target, true))

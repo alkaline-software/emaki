@@ -10,9 +10,10 @@ use gridcraft_model::{ChartKind, Color, HAlign, Shape, ShapeTextAlign, ShapeText
 use serde_json::{json, Value};
 
 use super::data::a1;
+use super::dialogs::Topic;
 use super::letters::Turned;
-use super::more::{act, one, MONEY, STUDIES, TOTALS};
-use super::objects::{Object, What};
+use super::more::{one, MONEY, STUDIES, TOTALS};
+use super::objects::What;
 use super::paint::rgb;
 use super::side::Which;
 use super::strip::neat;
@@ -27,6 +28,7 @@ use crate::ribbon::{call, does, menu, row, row_on, set, named, Do, Face, Hue, Ke
 pub enum Tab {
     Home,
     Insert,
+    Draw,
     Page,
     Formulas,
     Data,
@@ -43,8 +45,16 @@ pub(super) enum Here {
     Chart,
     Picture,
     Shape,
+    Slicer,
     Pivot,
     Table,
+    Graphic,
+    Equation,
+    Diagram,
+    Model,
+    Ink,
+    /// What stands at the top or the foot of a leaf, being written.
+    Ends,
 }
 
 /// What a card asks for.
@@ -82,9 +92,7 @@ pub enum Asked {
     Ends,
     Margins,
     Terms,
-    Gather,
     Forecast,
-    Solver,
     /// The cells a report is made from, and a column of it worked out.
     PivotSource,
     PivotField,
@@ -105,7 +113,7 @@ pub(super) const FORMATS: [(&str, &str, &str); 11] = [
 ];
 
 /// Each by its words, the engine's type and its kind of that type.
-pub(super) const CHARTS: [(&str, &str, &str, &str); 22] = [
+pub(super) const CHARTS: [(&str, &str, &str, &str); 50] = [
     (phrase("Column"), "column", "clustered", "icons/chart-bar.svg"),
     (phrase("Stacked Column"), "column", "stacked", "icons/chart-column-stacked.svg"),
     (phrase("Bar"), "bar", "clustered", "icons/chart-bar-horizontal.svg"),
@@ -128,9 +136,38 @@ pub(super) const CHARTS: [(&str, &str, &str, &str); 22] = [
     (phrase("Funnel"), "funnel", "", "icons/chart-funnel.svg"),
     (phrase("Treemap"), "treemap", "", "icons/treemap.svg"),
     (phrase("Sunburst"), "sunburst", "", "icons/target.svg"),
+    (phrase("100% Stacked Line"), "line", "stacked100", "icons/chart-line.svg"),
+    (phrase("100% Stacked Area"), "area", "stacked100", "icons/chart-area.svg"),
+    (phrase("Filled Radar"), "radar", "filled", "icons/chart-radar.svg"),
+    (phrase("Scatter with Straight Lines"), "scatter", "lines", "icons/chart-dots.svg"),
+    (phrase("Scatter with Straight Lines and Markers"), "scatter", "linesMarkers", "icons/chart-dots.svg"),
+    (phrase("Scatter with Smooth Lines"), "scatter", "smooth", "icons/chart-dots.svg"),
+    (phrase("Scatter with Smooth Lines and Markers"), "scatter", "smoothMarkers", "icons/chart-dots.svg"),
+    (phrase("Radar with Markers"), "radar", "markers", "icons/chart-radar.svg"),
+    (phrase("Stock"), "stock", "", "icons/chart-bar.svg"),
+    (phrase("Pareto"), "pareto", "", "icons/chart-histogram.svg"),
+    (phrase("Clustered Column - Line"), "combo", "", "icons/chart-column-stacked.svg"),
+    (phrase("Clustered Column - Line on Secondary Axis"), "combo", "secondary", "icons/chart-column-stacked.svg"),
+    (phrase("Pie of Pie"), "pie", "ofPie", "icons/chart-pie.svg"),
+    (phrase("Bar of Pie"), "pie", "barOfPie", "icons/chart-pie.svg"),
+    (phrase("3-D Clustered Column"), "column", "clustered3d", "icons/chart-bar.svg"),
+    (phrase("3-D Stacked Column"), "column", "stacked3d", "icons/chart-column-stacked.svg"),
+    (phrase("3-D 100% Stacked Column"), "column", "stacked1003d", "icons/chart-column-stacked.svg"),
+    (phrase("3-D Clustered Bar"), "bar", "clustered3d", "icons/chart-bar-horizontal.svg"),
+    (phrase("3-D Stacked Bar"), "bar", "stacked3d", "icons/chart-bar-stacked.svg"),
+    (phrase("3-D 100% Stacked Bar"), "bar", "stacked1003d", "icons/chart-bar-stacked.svg"),
+    (phrase("3-D Line"), "line", "3d", "icons/chart-line.svg"),
+    (phrase("3-D Stacked Area"), "area", "stacked3d", "icons/chart-area.svg"),
+    (phrase("3-D 100% Stacked Area"), "area", "stacked1003d", "icons/chart-area.svg"),
+    (phrase("3-D Pie"), "pie", "3d", "icons/chart-pie.svg"),
+    (phrase("3-D Surface"), "surface", "", "icons/chart-area.svg"),
+    (phrase("Wireframe 3-D Surface"), "surface", "wire", "icons/chart-area.svg"),
+    (phrase("Contour"), "surface", "contour", "icons/chart-area.svg"),
+    (phrase("Wireframe Contour"), "surface", "contourWire", "icons/chart-area.svg"),
 ];
-/// How many of them a menu has at once, the rest in the one behind it.
+/// How many of them a menu has at once, the rest in the one behind it, and from where those in three dimensions are, which have one of their own.
 pub(super) const USUAL: usize = 10;
+pub(super) const DEEP: usize = 36;
 
 /// In Excel's order, a line between its groups.
 pub(super) const BORDERS: [(&str, &str, &str); 13] = [
@@ -156,14 +193,18 @@ fn borders() -> Vec<Entry> {
     rows
 }
 
-const SHAPES: [(&str, &str, &str); 6] = [
-    (phrase("Rectangle"), "rectangle", "icons/square.svg"),
-    (phrase("Rounded Rectangle"), "roundedRectangle", "icons/squircle.svg"),
-    (phrase("Oval"), "ellipse", "icons/circle.svg"),
-    (phrase("Triangle"), "triangle", "icons/triangle.svg"),
-    (phrase("Line|shape"), "line", "icons/minus.svg"),
-    (phrase("Arrow"), "arrow", "icons/arrow-right.svg"),
-];
+/// What the engine calls one of the first.
+fn engine_shape(name: &str) -> Option<&'static str> {
+    Some(match name {
+        "rect" => "rectangle",
+        "roundRect" => "roundedRectangle",
+        "ellipse" => "ellipse",
+        "triangle" => "triangle",
+        "line" => "line",
+        "straightConnector1" => "arrow",
+        _ => return None,
+    })
+}
 
 /// The functions by what they are for: the tool, its words, and the
 /// engine's names of the kinds in it.
@@ -302,10 +343,17 @@ fn listed(typed: &str) -> Vec<String> {
 
 impl SheetPane {
     pub(super) fn here(&self) -> Option<Here> {
+        if self.leaf.writing.is_some() {
+            return Some(Here::Ends);
+        }
+        if let Some(here) = self.thing_here() {
+            return Some(here);
+        }
         match self.object.map(|o| o.what) {
             Some(What::Chart) => Some(Here::Chart),
             Some(What::Image) => Some(Here::Picture),
             Some(What::Shape) => Some(Here::Shape),
+            Some(What::Slicer) => Some(Here::Slicer),
             None if self.pivot_here().is_some() => Some(Here::Pivot),
             None => self.table_here().map(|_| Here::Table),
         }
@@ -412,7 +460,7 @@ impl SheetPane {
 
     /// What sorts and what filters, as rows of one menu.
     fn sorts(&self) -> Vec<Entry> {
-        let mut rows = vec![one("sort-up", "icons/sort-ascending.svg", phrase("Sort Ascending")), one("sort-down", "icons/sort-descending.svg", phrase("Sort Descending")), Entry::Rule];
+        let mut rows = vec![one("sort-up", "icons/sort-ascending.svg", phrase("Sort Ascending")), one("sort-down", "icons/sort-descending.svg", phrase("Sort Descending")), one("card:sort", "icons/adjustments-horizontal.svg", phrase("Custom Sort…")), Entry::Rule];
         rows.push(Entry::Choice { id: "filter".into(), icon: "icons/filter.svg", label: t("Filter").into(), picture: false, chosen: self.filters() });
         rows.extend(self.refilters());
         rows
@@ -420,7 +468,8 @@ impl SheetPane {
 
     /// Whether the cells have their filters' buttons.
     fn filters(&self) -> bool {
-        self.data.book().is_some_and(|b| b.sheet().autofilter.is_some())
+        // A table's own, where the chosen cell is in one.
+        self.table_here().map_or_else(|| self.data.book().is_some_and(|b| b.sheet().autofilter.is_some()), |t| t.filter_button)
     }
 
     /// What is done to a filter that keeps rows out.
@@ -434,11 +483,15 @@ impl SheetPane {
             named(Hue::Put, vec![
                 call("sheet-table", "icons/insert-table.svg", phrase("Table"), |this: &mut Self, w, cx| this.drop_tables("sheet-table", w, cx)).lit(self.table_here().is_some()),
                 call("sheet-pivot", "icons/table-options.svg", phrase("PivotTable"), Self::drop_pivots),
+                self.slicer_tool("sheet-slicers"),
             ]),
             named(Hue::Put, vec![
                 call("sheet-picture", "icons/photo.svg", phrase("Insert Picture…"), Self::ask_picture).short(phrase("Picture")),
-                menu("sheet-shape", "icons/shapes.svg", phrase("Shapes"), SHAPES.iter().map(|(words, kind, icon)| row("insert.shape", json!({ "kind": kind }), icon, t(words))).collect()),
+                call("sheet-shape", "icons/shapes.svg", phrase("Shapes"), |this: &mut Self, w, cx| this.drop_shapes("sheet-shape", w, cx)),
                 does("sheet-tick", "icons/checkbox.svg", phrase("Checkbox"), "insert.checkbox", json!({})),
+                call("sheet-icons", crate::parts::icons::INSERT.0, crate::parts::icons::INSERT.1, Self::drop_icons),
+                call("sheet-model", crate::parts::model3d::INSERT.0, crate::parts::model3d::INSERT.1, |this: &mut Self, _, cx| this.ask_model(cx)),
+                call("sheet-diagram", crate::parts::diagram::INSERT.0, crate::parts::diagram::INSERT.1, Self::drop_layouts),
             ]),
             named(Hue::Data, vec![
                 menu("sheet-chart", "icons/chart-pie.svg", phrase("Insert Chart"), {
@@ -456,15 +509,82 @@ impl SheetPane {
                 ),
             ]),
             named(Hue::Text, vec![
-                call("sheet-link", "icons/link.svg", phrase("Link"), |this: &mut Self, w, cx| this.ask_for(Asked::Link, "sheet-link", w, cx)).lit(b.sheet().hyperlinks.contains_key(&self.at_now())),
+                call("sheet-link", "icons/link.svg", phrase("Link"), |this: &mut Self, w, cx| this.open_form(Topic::of("link"), "sheet-link", w, cx)).lit(b.sheet().hyperlinks.contains_key(&self.at_now())),
                 call("sheet-comment", "icons/message-plus.svg", phrase("Comment"), |this: &mut Self, w, cx| this.ask_for(if this.noted_here() { Asked::Reply } else { Asked::Comment }, "sheet-comment", w, cx)).lit(self.noted_here()),
             ]),
             named(Hue::Text, vec![
                 does("sheet-words-box", "icons/square-letter-a.svg", phrase("Text Box"), "insert.textBox", json!({"text": ""})),
                 call("sheet-head-foot", "icons/app-window.svg", phrase("Header & Footer…"), |this: &mut Self, w, cx| this.ask_for(Asked::Ends, "sheet-head-foot", w, cx)).lit(!b.sheet().print.header.is_empty() || !b.sheet().print.footer.is_empty()),
                 call("sheet-symbol", "icons/omega.svg", phrase("Symbol"), Self::drop_symbols),
+                call("sheet-word-art", "icons/letter-a.svg", phrase("WordArt"), Self::drop_word_art),
+                call("sheet-equation", crate::parts::equation::INSERT.0, crate::parts::equation::INSERT.1, Self::equation_new),
             ]),
         ]
+    }
+
+    /// Large words in the workbook's own colors, in a box with no ground and no line.
+    fn drop_word_art(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(book) = self.data.book().map(|b| b.wb().theme.clone()) else { return };
+        let cells = (1u8..=10)
+            .filter(|i| !matches!(i, 2 | 3 | 10))
+            .map(|i| {
+                let ink = super::art::ink(&Color::Theme(i, 0), &book);
+                let face = Drawn::Draw(Rc::new(move |b: Bounds<Pixels>, own: Hsla, window: &mut Window| {
+                    // A bold A. The book's black is the window's ink.
+                    let (c, h) = (b.center(), f32::from(b.size.height) * 0.32);
+                    let mut p = gpui::PathBuilder::stroke(px(4.5));
+                    p.move_to(c + point(px(-h * 0.85), px(h)));
+                    p.line_to(c + point(px(0.), px(-h)));
+                    p.line_to(c + point(px(h * 0.85), px(h)));
+                    p.move_to(c + point(px(-h * 0.5), px(h * 0.4)));
+                    p.line_to(c + point(px(h * 0.5), px(h * 0.4)));
+                    if let Ok(p) = p.build() {
+                        window.paint_path(p, ink.filter(|_| i > 1).unwrap_or(own));
+                    }
+                }));
+                let words = match i {
+                    1 => t("Black"),
+                    4 => t("Accent 1"),
+                    5 => t("Accent 2"),
+                    6 => t("Accent 3"),
+                    7 => t("Accent 4"),
+                    8 => t("Accent 5"),
+                    _ => t("Accent 6"),
+                };
+                PickCell { key: i.to_string().into(), words: words.into(), face }
+            })
+            .collect();
+        self.drop("sheet-word-art", Card::Cells(Cells { cells, across: 7, size: (36., 36.), named: false, chosen: None, more: Vec::new() }), window, cx);
+    }
+
+    fn make_word_art(&mut self, ink: u8, cx: &mut Context<Self>) {
+        let mark = self.data.book().map(|b| b.mark());
+        crate::ribbon::Ribbon::command(self, "insert.textBox", json!({"text": t("Your text here"), "width": 420, "height": 78}), cx);
+        if let Some(o) = self.object {
+            self.reshape(
+                o,
+                |s| {
+                    (s.fill, s.line, s.format.no_line) = (Color::default(), Color::default(), true);
+                    (s.format.font_size, s.format.bold, s.format.text_color) = (Some(40.), true, Some(Color::Theme(ink, 0)));
+                    (s.format.align, s.format.anchor) = (Some(ShapeTextAlign::Center), Some(ShapeTextAnchor::Middle));
+                    true
+                },
+                cx,
+            );
+        }
+        if let Some((b, mark)) = self.data.book_mut().zip(mark) {
+            b.gather(mark);
+        }
+    }
+
+    /// Slicers for the table or the report the chosen cell is in, and a report's line of time.
+    fn slicer_tool(&self, id: &'static str) -> Tool<Self> {
+        let (pivot, table) = (self.pivot_here().is_some(), self.table_here().is_some());
+        let mut rows = vec![one("card:slicers", "icons/view-list.svg", phrase("Insert Slicer…"))];
+        if pivot {
+            rows.push(one("card:timelines", "icons/calendar.svg", phrase("Insert Timeline…")));
+        }
+        menu(id, "icons/view-list.svg", phrase("Slicer"), rows).live(pivot || table)
     }
 
     fn formulas_page(&self) -> Vec<Set<Self>> {
@@ -474,12 +594,11 @@ impl SheetPane {
         let free = self.edit.is_none();
         let calc = &b.wb().calc;
         let mode = |key: &str, at: CalcMode, words: &'static str| row_on("formulas.calculationOptions", json!({ "mode": key }), "icons/refresh.svg", t(words), calc.mode == at);
-        let naming = |with: Value, icon: &'static str, words: &'static str| row("formulas.createFromSelection", with, icon, t(words));
         let names: Vec<_> = b.wb().names.iter().filter(|n| !n.hidden && !n.name.starts_with('_')).collect();
         let mut rows = vec![
-            one("ask:name", "icons/plus.svg", phrase("Define Name…")),
-            naming(json!({"top": true}), "icons/box-align-top.svg", phrase("Create from Top Row")),
-            naming(json!({"top": false, "left": true}), "icons/panel-left.svg", phrase("Create from Left Column")),
+            one("card:name", "icons/plus.svg", phrase("Define Name…")),
+            one("card:names", "icons/list-details.svg", phrase("Name Manager…")),
+            one("card:names-from", "icons/box-align-top.svg", phrase("Create from Selection…")),
         ];
         if !names.is_empty() {
             rows.push(Entry::Rule);
@@ -501,14 +620,23 @@ impl SheetPane {
                     mode("manual", CalcMode::Manual, phrase("Manual")),
                     Entry::Rule,
                     row_on("formulas.calculationOptions", json!({"iterative": !calc.iterative}), "icons/repeat.svg", t("Enable Iterative Calculation"), calc.iterative),
+                    one("card:calc", "icons/settings-2.svg", phrase("Iteration Settings…")),
+                    Entry::Rule,
+                    row("formulas.calculateSheet", json!({}), "icons/refresh.svg", t("Calculate Sheet")),
                 ]),
             )]),
             named(Hue::Plain, vec![
                 does("sheet-formulas", "icons/code.svg", phrase("Show Formulas"), "formulas.showFormulas", json!({})).lit(b.sheet().show_formulas).live(free),
-                act("sheet-reads", "icons/arrow-left.svg", phrase("Trace Precedents"), "formulas.tracePrecedents").short(phrase("Trace Precedents|short")).live(free),
-                act("sheet-read-by", "icons/arrow-right.svg", phrase("Trace Dependents"), "formulas.traceDependents").short(phrase("Trace Dependents|short")).live(free),
-                act("sheet-wrong", "icons/alert-triangle.svg", phrase("Error Checking"), "formulas.errorChecking").live(free),
-                call("sheet-steps", "icons/list-numbers.svg", phrase("Evaluate Formula"), Self::drop_steps).live(free),
+                call("sheet-reads", "icons/arrow-left.svg", phrase("Trace Precedents"), |this: &mut Self, _, cx| this.trace(true, cx)).short(phrase("Trace Precedents|short")).live(free),
+                call("sheet-read-by", "icons/arrow-right.svg", phrase("Trace Dependents"), |this: &mut Self, _, cx| this.trace(false, cx)).short(phrase("Trace Dependents|short")).live(free),
+                call("sheet-wrong", "icons/alert-triangle.svg", phrase("Error Checking"), |this: &mut Self, w, cx| this.open_wrongs("sheet-wrong", w, cx)).live(free),
+                call("sheet-steps", "icons/list-numbers.svg", phrase("Evaluate Formula"), |this: &mut Self, w, cx| if this.data.holds(this.sel.active.0, this.sel.active.1).starts_with('=') { this.open_form(Topic::of("steps"), "sheet-steps", w, cx) } else { this.say(t("This cell has no formula."), cx) }).live(free),
+                call("sheet-watch", "icons/eye.svg", phrase("Watch Window"), |this: &mut Self, w, cx| this.open_form(Topic::of("watch"), "sheet-watch", w, cx)).live(free),
+                call("sheet-arrows-out", "icons/eraser.svg", phrase("Remove Arrows"), |this: &mut Self, _, cx| {
+                    this.arrows.clear();
+                    cx.notify();
+                })
+                .live(!self.arrows.is_empty()),
             ]),
         ]
     }
@@ -520,13 +648,13 @@ impl SheetPane {
         filters.push(one("ask:terms", "icons/list-search.svg", phrase("Advanced Filter…")));
         vec![
             named(Hue::Lay, vec![
-                menu("sheet-sort", "icons/sort-ascending.svg", phrase("Sort"), vec![one("sort-up", "icons/sort-ascending.svg", phrase("Sort Ascending")), one("sort-down", "icons/sort-descending.svg", phrase("Sort Descending"))]),
+                menu("sheet-sort", "icons/sort-ascending.svg", phrase("Sort"), vec![one("sort-up", "icons/sort-ascending.svg", phrase("Sort Ascending")), one("sort-down", "icons/sort-descending.svg", phrase("Sort Descending")), Entry::Rule, one("card:sort", "icons/adjustments-horizontal.svg", phrase("Custom Sort…"))]),
                 call("sheet-filter", "icons/filter.svg", phrase("Filter"), |this: &mut Self, w, cx| this.filter_tool(w, cx)).lit(self.filters()).kinds("sheet-filter-kinds", phrase("Filter Options"), Do::Menu(filters)),
             ]),
             named(Hue::Data, vec![
-                menu("sheet-cut", "icons/columns-2.svg", phrase("Text to Columns"), vec![cut(",", phrase("Comma")), cut("\t", phrase("Tab")), cut(";", phrase("Semicolon")), cut(" ", phrase("Space")), one("ask:cut", "icons/ellipsis.svg", phrase("Other…"))]),
+                menu("sheet-cut", "icons/columns-2.svg", phrase("Text to Columns"), vec![cut(",", phrase("Comma")), cut("\t", phrase("Tab")), cut(";", phrase("Semicolon")), cut(" ", phrase("Space")), one("ask:cut", "icons/ellipsis.svg", phrase("Other…")), Entry::Rule, one("card:cut", "icons/settings-2.svg", phrase("More Options…"))]),
                 does("sheet-flash", "icons/sparkles.svg", phrase("Flash Fill"), "edit.flashFill", json!({})),
-                call("sheet-repeated", "icons/copy-minus.svg", phrase("Remove Duplicates"), |this: &mut Self, w, cx| this.menu_act("repeated", w, cx)),
+                call("sheet-repeated", "icons/copy-minus.svg", phrase("Remove Duplicates"), |this: &mut Self, w, cx| this.open_form(Topic::of("repeated"), "sheet-repeated", w, cx)),
                 menu(
                     "sheet-allow",
                     "icons/circle-check.svg",
@@ -540,11 +668,18 @@ impl SheetPane {
                         one("ask:length", "icons/ruler-2.svg", phrase("Text Length…")),
                         one("ask:test", "icons/math-function.svg", phrase("Custom…")),
                         Entry::Rule,
+                        one("card:allow", "icons/settings-2.svg", phrase("More Options…")),
                         row("data.validation", json!({"clear": true}), "icons/eraser.svg", t("Any Value")),
                         row("data.circleInvalid", json!({}), "icons/alert-circle.svg", t("Circle Invalid Data")),
                     ],
                 ),
-                call("sheet-gather", "icons/arrows-join.svg", phrase("Consolidate…"), |this: &mut Self, w, cx| this.ask_for(Asked::Gather, "sheet-gather", w, cx)),
+                call("sheet-gather", "icons/arrows-join.svg", phrase("Consolidate…"), |this: &mut Self, w, cx| this.open_form(Topic::of("gather"), "sheet-gather", w, cx)),
+                menu(
+                    "sheet-bring",
+                    "icons/database.svg",
+                    phrase("Get Data"),
+                    vec![one("text-in", "icons/file-text.svg", phrase("From Text/CSV…")), one("workbook-in", "icons/insert-table.svg", phrase("From Workbook…")), Entry::Rule, one("refresh-all", "icons/refresh-cw.svg", phrase("Refresh All"))],
+                ),
             ]),
             named(Hue::Lay, vec![
                 menu(
@@ -560,15 +695,23 @@ impl SheetPane {
                         row("data.hideDetail", json!({}), "icons/eye-off.svg", t("Hide Detail")),
                         row("data.showDetail", json!({}), "icons/eye.svg", t("Show Detail")),
                         one("more:levels", "icons/list-tree.svg", phrase("Outline Level…")),
+                        Entry::Rule,
+                        row("data.outline", json!({"auto": true}), "icons/sparkles.svg", t("Auto Outline")),
+                        row("data.outline", json!({"clear": true}), "icons/eraser.svg", t("Clear Outline")),
+                        one("card:outline", "icons/settings-2.svg", phrase("Settings…|sheet")),
                     ],
                 ),
-                menu("sheet-totals", "icons/sum.svg", phrase("Subtotal"), vec![total("sum", phrase("Sum"), "icons/sum.svg"), total("average", phrase("Average"), "icons/math-avg.svg"), total("count", phrase("Count"), "icons/hash.svg"), total("max", phrase("Max"), "icons/math-max.svg")]),
+                menu("sheet-totals", "icons/sum.svg", phrase("Subtotal"), vec![total("sum", phrase("Sum"), "icons/sum.svg"), total("average", phrase("Average"), "icons/math-avg.svg"), total("count", phrase("Count"), "icons/hash.svg"), total("max", phrase("Max"), "icons/math-max.svg"), Entry::Rule, one("card:totals", "icons/settings-2.svg", phrase("More Options…"))]),
             ]),
             named(Hue::Data, vec![
-                call("sheet-goal", "icons/gauge.svg", phrase("Goal Seek"), |this: &mut Self, w, cx| this.ask_for(Asked::Goal, "sheet-goal", w, cx)),
+                call("sheet-goal", "icons/gauge.svg", phrase("Goal Seek"), |this: &mut Self, w, cx| this.ask_for(Asked::Goal, "sheet-goal", w, cx)).kinds(
+                    "sheet-what-if",
+                    phrase("What-If Analysis"),
+                    Do::Menu(vec![one("card:scenarios", "icons/stack-2.svg", phrase("Scenario Manager…")), one("ask:goal", "icons/gauge.svg", phrase("Goal Seek…")), one("card:what-if", "icons/table-options.svg", phrase("Data Table…"))]),
+                ),
                 call("sheet-forecast", "icons/trending-up.svg", phrase("Forecast Sheet…"), |this: &mut Self, w, cx| this.ask_for(Asked::Forecast, "sheet-forecast", w, cx)),
-                menu("sheet-study", "icons/chart-dots.svg", phrase("Data Analysis"), STUDIES.iter().map(|(key, words)| row("data.analysisToolPak", json!({ "tool": key }), "icons/chart-dots.svg", t(words))).collect()),
-                call("sheet-solver", "icons/adjustments-horizontal.svg", phrase("Solver…"), |this: &mut Self, w, cx| this.ask_for(Asked::Solver, "sheet-solver", w, cx)),
+                menu("sheet-study", "icons/chart-dots.svg", phrase("Data Analysis"), STUDIES.iter().map(|(key, words)| Entry::choice(format!("card:study {key}"), "icons/chart-dots.svg", t(words))).collect()),
+                call("sheet-solver", "icons/adjustments-horizontal.svg", phrase("Solver…"), |this: &mut Self, w, cx| this.open_form(Topic::of("solver"), "sheet-solver", w, cx)),
             ]),
         ]
     }
@@ -582,6 +725,7 @@ impl SheetPane {
                 shown("sheet-lines", "icons/border-all.svg", phrase("Gridlines|sheet"), "view.gridlines", s.show_gridlines),
                 shown("sheet-heads", "icons/hash.svg", phrase("Headings|sheet"), "view.headings", s.show_headings),
                 shown("sheet-zeros", "icons/number-123.svg", phrase("Zero Values"), "view.showZeros", s.show_zeros),
+                menu("sheet-views", "icons/page-break.svg", phrase("Workbook Views"), self.views()).lit(self.breaks_shown() || self.paging()),
             ]),
             named(Hue::Lay, vec![
                 menu(
@@ -596,6 +740,7 @@ impl SheetPane {
                 )
                 .lit(s.freeze.is_some()),
                 call("sheet-near", "icons/zoom-in-area.svg", phrase("Zoom to Selection"), |this: &mut Self, _, cx| this.zoom_here(cx)),
+                call("sheet-split", "icons/split-window.svg", phrase("Split|window"), |this: &mut Self, _, cx| this.part_here(cx)).lit(self.parted()).live(!self.paging()),
             ]),
             named(Hue::Data, vec![
                 call("sheet-column", "icons/chart-histogram.svg", phrase("Column Statistics"), |this: &mut Self, _, cx| this.side_turn(Which::Column, cx)).lit(self.side.open == Some(Which::Column)),
@@ -622,8 +767,8 @@ impl SheetPane {
         if axes {
             parts.push(one("more:trend", "icons/chart-line.svg", phrase("Trendline…")));
         }
-        let mut kinds = chart_rows(0..USUAL, "chart.changeType", &json!({"chart": o.id}), Some(c.kind));
-        kinds.extend([Entry::Rule, one("more:kinds", "icons/ellipsis.svg", phrase("More…"))]);
+        let mut kinds = chart_rows(0..USUAL, "chart.changeType", &json!({"chart": o.id}), Some(kind_of(c)));
+        kinds.extend([Entry::Rule, one("more:kinds", "icons/ellipsis.svg", phrase("More…")), one("card:combo", "icons/adjustments-horizontal.svg", phrase("Combo…"))]);
         let mut all = vec![
             named(Hue::Look, vec![
                 menu("sheet-chart-part", "icons/plus.svg", phrase("Add Chart Element"), parts),
@@ -689,18 +834,21 @@ impl SheetPane {
             ]),
             named(Hue::Plain, vec![
                 call("sheet-table-pivot", "icons/table-options.svg", phrase("PivotTable"), Self::drop_pivots),
-                does("sheet-table-repeated", "icons/copy-minus.svg", phrase("Remove Duplicates"), "table.removeDuplicates", json!({})),
+                call("sheet-table-repeated", "icons/copy-minus.svg", phrase("Remove Duplicates"), |this: &mut Self, w, cx| this.open_form(Topic::of("repeated"), "sheet-table-repeated", w, cx)),
                 does("sheet-table-plain", "icons/border-none.svg", phrase("Convert to Range"), "table.convertToRange", json!({})),
+                call("sheet-table-slicer", "icons/view-list.svg", phrase("Insert Slicer"), |this: &mut Self, w, cx| this.open_form(Topic::of("slicers"), "sheet-table-slicer", w, cx)),
             ]),
         ]
     }
 
     fn picture_page(&self) -> Vec<Set<Self>> {
         let Some(o) = self.object else { return Vec::new() };
-        let mut all = vec![named(Hue::Put, vec![
+        let mut tools = vec![
             call("sheet-picture-swap", "icons/replace.svg", phrase("Change Picture…"), Self::ask_swap),
             call("sheet-alt", "icons/accessibility.svg", phrase("Alt Text…"), |this: &mut Self, w, cx| this.ask_for(Asked::Alt, "sheet-alt", w, cx)),
-        ])];
+        ];
+        tools.extend(self.picture_tools());
+        let mut all = vec![named(Hue::Put, tools)];
         all.extend(self.arrange(o));
         all
     }
@@ -715,7 +863,8 @@ impl SheetPane {
         let size = f.font_size.unwrap_or(11.);
         let mut all = vec![named(Hue::Look, vec![
             call("sheet-shape-fill", "icons/bucket-droplet.svg", phrase("Shape Fill"), |this: &mut Self, w, cx| this.drop_colors("sheet-shape-fill", w, cx)).short(phrase("Fill")).face(Face::Color(color(&s.fill))).live(!line),
-            call("sheet-shape-line", "icons/pencil.svg", phrase("Shape Outline"), |this: &mut Self, w, cx| this.drop_colors("sheet-shape-line", w, cx)).short(phrase("Outline")).face(Face::Color(color(&s.line).filter(|_| !f.no_line))),
+            call("sheet-shape-line", "icons/pencil.svg", phrase("Shape Outline"), |this: &mut Self, w, cx| this.drop_colors("sheet-shape-line", w, cx)).short(phrase("Outline")).face(Face::Color(color(&s.line).filter(|_| !f.no_line))).kinds("sheet-shape-lines", phrase("Weight"), Do::Menu(self.line_rows(s))),
+            call("sheet-shape-change", "icons/shapes.svg", phrase("Change Shape"), |this: &mut Self, w, cx| this.drop_shapes("sheet-shape-change", w, cx)).live(!line && f.group.is_empty()),
         ])];
         if !line {
             all.push(named(Hue::Text, vec![call("sheet-shape-write", "icons/square-letter-a.svg", phrase("Edit Text"), |this: &mut Self, w, cx| this.object_act("write", w, cx))]));
@@ -744,15 +893,6 @@ impl SheetPane {
         all
     }
 
-    /// What every object has: its size, its place among the others, and
-    /// its end.
-    fn arrange(&self, o: Object) -> Vec<Set<Self>> {
-        vec![named(Hue::Lay, vec![
-            call("sheet-object-size", "icons/dimensions.svg", phrase("Size…"), |this: &mut Self, w, cx| this.ask_for(Asked::Size, "sheet-object-size", w, cx)),
-            menu("sheet-object-order", "icons/bring-front.svg", phrase("Order"), vec![row("arrange.bringForward", o.with(json!({"toFront": true})), "icons/bring-front.svg", t("Bring to Front")), row("arrange.sendBackward", o.with(json!({"toBack": true})), "icons/send-back.svg", t("Send to Back"))]),
-            call("sheet-object-out", "icons/trash.svg", phrase("Delete"), |this: &mut Self, w, cx| this.object_act("out", w, cx)),
-        ])]
-    }
 
     pub(super) fn noted_here(&self) -> bool {
         self.data.book().is_some_and(|b| b.sheet().comments.contains_key(&self.at_now()))
@@ -783,7 +923,7 @@ impl SheetPane {
         let none = match what {
             "sheet-ink" | "sheet-shape-ink" | "sheet-chart-ink" => Row::new("auto", t("Automatic")),
             "sheet-tab-ink" => Row::new("none", t("None")),
-            "sheet-shape-line" => Row::new("none", t("No Outline")),
+            "sheet-shape-line" | "sheet-picture-line" => Row::new("none", t("No Outline")),
             _ => Row::new("none", t("No Fill")),
         };
         self.drop(what, Card::Colors(Colors { theme, standard: Colors::standard(), none: Some(none), chosen: None, more: Vec::new() }), window, cx);
@@ -860,6 +1000,39 @@ impl SheetPane {
         self.drop("sheet-styles", Card::Cells(Cells { cells, across: 6, size: (76., 30.), named: false, chosen: None, more: Vec::new() }), window, cx);
     }
 
+    /// The shapes, to be put in or to be the outline of the one chosen.
+    fn drop_shapes(&mut self, what: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        // Excel's Arrow is a straight connector in the file, and a kind of its own in the engine.
+        let now = self.object.and_then(|o| self.shape_of(o)).filter(|_| what != "sheet-shape").map(|s| match super::art::outline_of(s).to_string() {
+            arrow if arrow == "arrow" => "straightConnector1".into(),
+            name => name.into(),
+        });
+        self.drop(what, crate::shapes::gallery(now, what == "sheet-shape", window), window, cx);
+    }
+
+    pub(super) fn make_shape(&mut self, name: &str, cx: &mut Context<Self>) {
+        let kind = engine_shape(name).unwrap_or("rectangle");
+        let mark = self.data.book().map(|b| b.mark());
+        crate::ribbon::Ribbon::command(self, "insert.shape", json!({ "kind": kind }), cx);
+        if engine_shape(name).is_some() {
+            return;
+        }
+        if let Some(o) = self.object {
+            let name = name.to_string();
+            self.reshape(
+                o,
+                |s| {
+                    s.format.geom = Some(name);
+                    true
+                },
+                cx,
+            );
+        }
+        if let Some((b, mark)) = self.data.book_mut().zip(mark) {
+            b.gather(mark);
+        }
+    }
+
     fn drop_symbols(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cells = crate::office_ui::SYMBOLS.chars().map(|c| PickCell { key: c.to_string().into(), words: c.to_string().into(), face: Drawn::Letter(c.to_string().into()) }).collect();
         self.drop("sheet-symbol", Card::Cells(Cells { cells, across: 12, size: (28., 28.), named: false, chosen: None, more: Vec::new() }), window, cx);
@@ -900,7 +1073,7 @@ impl SheetPane {
     /// A choice made in a card.
     pub(super) fn picked(&mut self, what: &'static str, key: &str, window: &mut Window, cx: &mut Context<Self>) {
         let color = || serde_json::from_str::<Value>(key).ok().filter(Value::is_object).unwrap_or_else(|| json!(key));
-        if self.picked_more(what, key, cx) {
+        if self.picked_more(what, key, cx) || self.thing_picked(what, key, cx) {
             return window.focus(&self.focus_handle(cx), cx);
         }
         match what {
@@ -914,12 +1087,25 @@ impl SheetPane {
                     self.run("home.fontSize", json!({ "size": size }), cx);
                 }
             }
+            "sheet-word-art" => {
+                if let Ok(ink) = key.parse() {
+                    self.make_word_art(ink, cx);
+                }
+            }
             "sheet-ink" => {
                 self.run("home.fontColor", json!({ "color": color() }), cx);
             }
             "sheet-fill" => {
                 self.run("home.fillColor", json!({ "color": color() }), cx);
             }
+            "sheet-picture-line" => {
+                let c = color_of(key);
+                self.repicture(|i| i.look.line = c.map(|c| (c, i.look.line.map_or(0.75, |l| l.1))), cx);
+            }
+            "sheet-shape" => {
+                self.make_shape(key, cx);
+            }
+            "sheet-shape-change" => self.arrange_act(&format!("outline={key}"), window, cx),
             "sheet-shape-fill" | "sheet-shape-line" | "sheet-shape-ink" => {
                 let Some(o) = self.object else { return };
                 let c = color_of(key);
@@ -994,6 +1180,57 @@ impl SheetPane {
             this.shots.borrow_mut().clear();
             this.after(cx);
         });
+    }
+
+    /// Data brought in from a file: a text's onto a sheet of its own, and of a workbook the sheets that are chosen.
+    fn bring(&mut self, text: bool, under: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        fn texts(name: &str) -> bool {
+            name.rsplit_once('.').is_some_and(|(_, e)| ["csv", "txt", "tsv", "prn", "tab"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+        }
+        fn books(name: &str) -> bool {
+            name.rsplit_once('.').is_some_and(|(_, e)| ["xlsx", "xlsm", "xltx", "xls", "xlsb", "ods"].iter().any(|x| e.eq_ignore_ascii_case(x)))
+        }
+        let ask = crate::ask::one("data", if text { texts } else { books }, cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(path) = ask.await.and_then(|p| p.to_str().map(str::to_string)) else { return };
+            let _ = this.update_in(cx, |this, window, cx| this.bring_from(text, path, under, window, cx));
+        })
+        .detach();
+    }
+
+    pub(super) fn bring_from(&mut self, text: bool, path: String, under: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        if text {
+            if self.run("data.fromText", json!({ "path": path }), cx).is_some() {
+                self.landed(cx);
+            }
+            return;
+        }
+        let Some(all) = self.run("data.workbookSheets", json!({ "path": path }), cx).and_then(|v| serde_json::from_value::<Vec<String>>(v).ok()) else { return };
+        self.bringing = Some((path, all));
+        self.open_form(Topic::of("sheets-in"), under, window, cx);
+    }
+
+    /// The files of text and the reports read again, and what could not be, said.
+    fn refresh_all(&mut self, cx: &mut Context<Self>) {
+        let Some(out) = self.run("data.refreshAll", json!({}), cx) else { return };
+        match out["errors"].as_array().and_then(|e| e.first()) {
+            Some(e) => {
+                // A file by its name, and a report's own refusal in the window's words.
+                let file = e["file"].as_str().map(|f| f.rsplit(['/', '\\']).next().unwrap_or(f).to_string());
+                self.say(file.map_or_else(|| t("This could not be done.").to_string(), |f| tf("{name} could not be read.", &[("name", &f)])), cx)
+            }
+            None => self.tell(t("Refreshed"), cx),
+        }
+    }
+
+    /// Every sheet as it stood when a view was kept.
+    pub(super) fn show_view(&mut self, name: &str, cx: &mut Context<Self>) {
+        if self.run("view.showView", json!({ "name": name }), cx).is_some() {
+            if let Some(z) = self.data.book().map(|b| b.sheet().zoom) {
+                self.zoom_to((z as f32 / 100.).clamp(ENDS.0, ENDS.1), None, cx);
+            }
+            self.landed(cx);
+        }
     }
 
     fn choose_file(&mut self, cx: &mut Context<Self>, then: impl FnOnce(&mut Self, Vec<u8>, &mut Context<Self>) + 'static) {
@@ -1071,7 +1308,7 @@ impl SheetPane {
         match what {
             Asked::Size | Asked::Margins => dress.unit = "cm",
             Asked::RowSize | Asked::ColumnSize => dress.unit = "pt",
-            Asked::Comment | Asked::Reply | Asked::Note | Asked::Offers | Asked::Ends | Asked::Solver => dress.wide = 300.,
+            Asked::Comment | Asked::Reply | Asked::Note | Asked::Offers | Asked::Ends => dress.wide = 300.,
             _ => {}
         }
         let comment = !self.shut && matches!(what, Asked::Comment | Asked::Reply);
@@ -1090,6 +1327,48 @@ impl SheetPane {
         }
         if let Some(id) = id.strip_prefix("tool:") {
             self.press_folded(what, id, window, cx);
+            return true;
+        }
+        if let Some(card) = id.strip_prefix("card:") {
+            // `kind`, or `kind words`.
+            let (kind, words) = card.split_once(' ').unwrap_or((card, ""));
+            let topic = Topic { kind: super::form::key_of(kind.to_string()), at: words.parse().unwrap_or(0), words: words.to_string() };
+            self.open_form(topic, what, window, cx);
+            return true;
+        }
+        if let Some(with) = id.strip_prefix("filter-by ") {
+            self.filter_by(with, window, cx);
+            return true;
+        }
+        if let Some(act) = id.strip_prefix("arr-") {
+            self.arrange_act(act, window, cx);
+            return true;
+        }
+        if crate::ink::chose(self, id, window, cx) {
+            return true;
+        }
+        if id == "text-in" || id == "workbook-in" {
+            self.bring(id == "text-in", what, window, cx);
+            return true;
+        }
+        if id == "refresh-all" {
+            self.refresh_all(cx);
+            return true;
+        }
+        if id == "ground" {
+            self.choose_file(cx, |this, bytes, cx| {
+                let Some(kind) = image::guess_format(&bytes).ok() else { return this.say(t("This picture could not be read."), cx) };
+                this.shots.borrow_mut().clear();
+                this.run("pageLayout.sheetBackground", json!({"base64": deckcraft_engine::cmd::base64_encode(&bytes), "mime": kind.to_mime_type()}), cx);
+            });
+            return true;
+        }
+        if let Some(name) = id.strip_prefix("view ") {
+            self.show_view(name, cx);
+            return true;
+        }
+        if id == "unprotect" {
+            self.protect_tool(false, what, window, cx);
             return true;
         }
         if let Some(act) = id.strip_prefix("object-") {
@@ -1129,6 +1408,7 @@ impl SheetPane {
         let Some(asked) = id.strip_prefix("ask:") else { return false };
         let asked = match asked {
             "name" => Asked::Name,
+            "goal" => Asked::Goal,
             "format" => Asked::Format,
             "greater" => Asked::Stand("greater"),
             "less" => Asked::Stand("less"),
@@ -1185,7 +1465,8 @@ impl SheetPane {
         if figures.is_empty() {
             return self.say(t("There are no numbers beside this column."), cx);
         }
-        self.run("data.subtotal", json!({"range": r.a1(), "groupBy": gridcraft_core::col_to_letters(at.col), "function": how, "columns": figures}), cx);
+        let with = self.totals_words(json!({"range": r.a1(), "groupBy": gridcraft_core::col_to_letters(at.col), "function": how, "columns": figures, "replace": true}), how);
+        self.run("data.subtotal", with, cx);
     }
 }
 
@@ -1206,15 +1487,28 @@ fn sum_tool(id: &'static str, kinds: &'static str) -> Tool<SheetPane> {
     call(id, "icons/sum.svg", phrase("Sum"), |this: &mut SheetPane, w, cx| this.menu_act("sum", w, cx)).kinds(kinds, phrase("Other Sums"), Do::Menu(sums()))
 }
 
+/// How large an object is, which begins the second row where a kind of it has many tools of its own.
+pub(super) fn size_tool() -> crate::ribbon::Tool<SheetPane> {
+    call("sheet-object-size", "icons/dimensions.svg", phrase("Size…"), |this: &mut SheetPane, w, cx| this.ask_for(Asked::Size, "sheet-object-size", w, cx))
+}
+
+/// A chart's kind, and whether its lines bend, whether it is in three dimensions, and whether it is a pie with another beside it, a pie or a bar.
+pub(super) type Kind = (ChartKind, bool, bool, Option<bool>);
+
+pub(super) fn kind_of(c: &gridcraft_model::Chart) -> Kind {
+    (c.kind, matches!(c.kind, ChartKind::ScatterLines | ChartKind::ScatterLinesMarkers) && c.series.iter().any(|s| s.smooth), c.more.deep.is_some(), c.more.second.map(|s| s.bar))
+}
+
 /// Some of the kinds of chart as rows of a menu, each with what `with` says
 /// of the chart it is for, the one it is now marked.
-pub(super) fn chart_rows(some: std::ops::Range<usize>, cmd: &str, with: &Value, now: Option<ChartKind>) -> Vec<Entry> {
+pub(super) fn chart_rows(some: std::ops::Range<usize>, cmd: &str, with: &Value, now: Option<Kind>) -> Vec<Entry> {
     CHARTS[some]
         .iter()
         .map(|(words, kind, sub, icon)| {
             let mut all = with.clone();
             (all["type"], all["subtype"]) = (json!(kind), json!(sub));
-            row_on(cmd, all, icon, t(words), now == Some(gridcraft_engine::cmd::insert::chart_kind(kind, sub)))
+            let more = gridcraft_engine::cmd::insert::chart_more(kind, sub);
+            row_on(cmd, all, icon, t(words), now == Some((gridcraft_engine::cmd::insert::chart_kind(kind, sub), sub.starts_with("smooth"), more.deep.is_some(), more.second.map(|s| s.bar))))
         })
         .collect()
 }
@@ -1270,10 +1564,7 @@ impl Asks for SheetPane {
         let (cmd, with) = match what {
             Asked::Link if one.is_empty() => ("insert.link", json!({"remove": true})),
             Asked::Link => {
-                // A place in the workbook goes as it is.
-                let inside = one.contains('!') || gridcraft_core::RangeRef::parse(&one).is_some();
-                let to = if inside || one.contains(':') { one } else if one.contains('@') { format!("mailto:{one}") } else { format!("https://{one}") };
-                ("insert.link", json!({ "target": to }))
+                ("insert.link", json!({ "target": address(&one) }))
             }
             Asked::Comment | Asked::Reply if one.is_empty() => return,
             Asked::Comment => ("review.newComment", json!({ "text": one })),
@@ -1374,8 +1665,14 @@ impl Asks for SheetPane {
     }
 }
 
+/// What is typed for a link as it goes in the file: a place in the workbook as it is, an address whole.
+pub(super) fn address(typed: &str) -> String {
+    let inside = typed.contains('!') || gridcraft_core::RangeRef::parse(typed).is_some();
+    if inside || typed.contains(':') { typed.to_string() } else if typed.contains('@') { format!("mailto:{typed}") } else { format!("https://{typed}") }
+}
+
 /// A block of cells held in place, `$A$1:$B$4`, or the words as they are.
-fn pinned(words: &str) -> String {
+pub(super) fn pinned(words: &str) -> String {
     let Some(r) = gridcraft_core::RangeRef::parse(words).filter(|r| !r.is_full_cols() && !r.is_full_rows()) else { return words.into() };
     let cell = |c: CellRef| format!("${}${}", gridcraft_core::col_to_letters(c.col), c.row + 1);
     if r.is_single() { cell(r.start) } else { format!("{}:{}", cell(r.start), cell(r.end)) }
@@ -1417,14 +1714,15 @@ impl Ribbon for SheetPane {
     const PAGES: &'static [(Tab, &'static str, &'static str)] = &[
         (Tab::Home, "icons/pencil.svg", phrase("Home")),
         (Tab::Insert, "icons/insert.svg", phrase("Insert")),
-        (Tab::Page, "icons/file.svg", phrase("Page Layout")),
+        (Tab::Draw, crate::ink::PAGE.0, crate::ink::PAGE.1),
+        (Tab::Page, "icons/page-layout.svg", phrase("Page Layout")),
         (Tab::Formulas, "icons/calculator.svg", phrase("Formulas")),
         (Tab::Data, "icons/database.svg", phrase("Data")),
         (Tab::Review, "icons/message.svg", phrase("Review")),
         (Tab::View, "icons/eye.svg", phrase("View|page")),
     ];
     const OWN: Tab = Tab::Here;
-    const THINGS: &'static [&'static str] = &[phrase("Chart"), phrase("Picture"), phrase("Shape"), phrase("PivotTable"), phrase("Table")];
+    const THINGS: &'static [&'static str] = &[phrase("Chart"), phrase("Picture"), phrase("Shape"), phrase("Slicer"), phrase("PivotTable"), phrase("Table"), crate::parts::icons::PAGE.1, phrase("Equation"), phrase("Diagram"), crate::parts::model3d::PAGE.1, phrase("Ink")];
     const MORE: &'static str = "sheet-more";
 
     fn kept(&self) -> &KeptPages<Tab> {
@@ -1438,14 +1736,22 @@ impl Ribbon for SheetPane {
             Here::Chart => ("icons/chart-pie.svg", phrase("Chart")),
             Here::Picture => ("icons/photo.svg", phrase("Picture")),
             Here::Shape => ("icons/shapes.svg", phrase("Shape")),
+            Here::Slicer => ("icons/view-list.svg", phrase("Slicer")),
             Here::Pivot => ("icons/table-options.svg", phrase("PivotTable")),
             Here::Table => ("icons/insert-table.svg", phrase("Table")),
+            Here::Graphic => crate::parts::icons::PAGE,
+            Here::Equation => ("icons/equation.svg", phrase("Equation")),
+            Here::Diagram => ("icons/sitemap.svg", phrase("Diagram")),
+            Here::Model => crate::parts::model3d::PAGE,
+            Here::Ink => (crate::ink::PAGE.0, phrase("Ink")),
+            Here::Ends => ("icons/app-window.svg", phrase("Header & Footer")),
         })
     }
     fn sets(&self, page: Tab) -> Vec<Set<Self>> {
         match page {
             Tab::Home => and(self.home(), self.home_more()),
             Tab::Insert => self.insert_page(),
+            Tab::Draw => crate::ink::sets(self, crate::ink::For::Excel),
             Tab::Page => self.page_page(),
             Tab::Formulas => self.formulas_page(),
             Tab::Data => self.data_page(),
@@ -1453,10 +1759,13 @@ impl Ribbon for SheetPane {
             Tab::View => self.view_page(),
             Tab::Here => match self.here() {
                 Some(Here::Chart) => self.chart_page(),
-                Some(Here::Picture) => self.picture_page(),
+                Some(Here::Picture) => self.cut_page().unwrap_or_else(|| self.picture_page()),
+                Some(here @ (Here::Graphic | Here::Equation | Here::Diagram | Here::Model | Here::Ink)) => self.thing_page(here),
                 Some(Here::Shape) => self.shape_page(),
+                Some(Here::Slicer) => self.slicer_page(),
                 Some(Here::Pivot) => self.pivot_page(),
                 Some(Here::Table) => self.table_page(),
+                Some(Here::Ends) => self.end_page(),
                 None => Vec::new(),
             },
             Tab::Text => self.text_page(),
@@ -1473,9 +1782,11 @@ impl Ribbon for SheetPane {
                 Some(Here::Chart) => &["sheet-chart-kind"],
                 Some(Here::Pivot) => &["sheet-pivot-fresh"],
                 Some(Here::Table) => &["sheet-table-name"],
+                // What every object has is under what a diagram has of its own.
+                Some(Here::Diagram) => &["sheet-object-size"],
                 _ => &[],
             },
-            Tab::Review | Tab::View | Tab::Text => &[],
+            Tab::Draw | Tab::Review | Tab::View | Tab::Text => &[],
         }
     }
     fn history(&self) -> Set<Self> {
@@ -1501,13 +1812,23 @@ impl Ribbon for SheetPane {
         }
         self.commit(None, window, cx);
         self.words_done(false, window, cx);
-        window.focus(&self.focus_handle(cx), cx);
+        // An equation being written keeps the keyboard: the tools of its page write in it.
+        if self.leaf.writing.is_some() {
+            // So does a header, whose page puts its fields in.
+            if self.pages.on != Tab::Here {
+                self.end_done(true, window, cx);
+            }
+        } else if !self.equation_open_now() {
+            window.focus(&self.focus_handle(cx), cx);
+        }
     }
     fn command(&mut self, cmd: &str, with: Value, cx: &mut Context<Self>) {
-        if self.told(cmd, cx) {
+        if self.told(cmd, cx) || self.thing_command(cmd, &with, cx) {
             return;
         }
         match cmd {
+            "end-turn" => return self.end_turn(with["key"].as_str().unwrap_or_default(), with["on"] == true, cx),
+            "view.pageLayout" | "view.normal" | "view.pageBreakPreview" => return self.seen_as(cmd, cx),
             "totals" => return self.totals(with["function"].as_str().unwrap_or("sum"), cx),
             "shape.words" => {
                 if let Some(o) = self.object {
@@ -1580,6 +1901,31 @@ mod tests {
 
     use super::super::data::{blank, BookData, Data};
     use super::{format_name, functions, pinned, FORMATS, FUNCTIONS};
+
+    /// Every study of Data Analysis has a card, and every kind of combined series a word.
+    #[test]
+    fn every_study_has_a_card() {
+        for (key, _) in super::STUDIES {
+            assert!(super::super::works::studied(key), "{key}");
+        }
+    }
+
+    /// Data brought in from a text is there after a save, says where it is from, and goes in one step.
+    #[test]
+    fn a_text_brought_in_goes_back_whole() {
+        let file = std::env::temp_dir().join(format!("sekai-sheet-{}.csv", std::process::id()));
+        std::fs::write(&file, "Month,Sold\nJan,3\nFeb,4\n").unwrap();
+        let mut d = Data::new(blank("/tmp/x.xlsx".as_ref())).0;
+        let b = d.book_mut().unwrap();
+        b.run("data.fromText", json!({"path": file.to_str().unwrap()})).unwrap();
+        let _ = std::fs::remove_file(&file);
+        let (wb, _) = gridcraft_xlsx::read_xlsx(&gridcraft_xlsx::write_xlsx(b.wb()).unwrap()).unwrap();
+        assert_eq!((wb.sheets.len(), gridcraft_xlsx::asides::queries(&wb).len()), (2, 1));
+        b.run("edit.undo", json!({})).unwrap();
+        assert_eq!((b.wb().sheets.len(), gridcraft_xlsx::asides::queries(b.wb()).len()), (1, 0));
+        b.run("edit.redo", json!({})).unwrap();
+        assert_eq!(b.wb().sheets.len(), 2);
+    }
 
     /// A workbook's macros are kept as they are, whatever is changed beside them.
     #[test]
@@ -1834,6 +2180,40 @@ mod tests {
             (vec![("range.setValues", json!({"range": "F1", "values": [["Mary Shelley", "Mary"], ["Jane Austen", null]]})), ("selection.set", json!({"range": "G2"}))], "edit.flashFill", json!({})),
             (vec![("selection.set", json!({"range": "C2"})), ("review.newNote", json!({"text": "A note"}))], "review.convertToComments", json!({})),
             (vec![], "sheet.move", json!({"sheet": 0, "to": 1, "copy": true})),
+            // What the cards of options ask for.
+            (vec![], "data.sort", json!({"range": "A1:D6", "header": true, "keys": [{"column": "A", "order": "desc"}, {"column": "C", "order": "asc"}]})),
+            (vec![], "data.sort", json!({"range": "A1:D6", "header": true, "keys": [{"column": "B", "order": "asc", "customList": ["Tea", "Rice"]}]})),
+            (vec![("home.fillColor", json!({"range": "C4", "color": "#FFCC00"}))], "data.sort", json!({"range": "A1:D6", "header": true, "keys": [{"column": "C", "by": "cellColor", "only": "#FFCC00", "order": "asc"}]})),
+            (table(), "data.filterBy", json!({"column": "C", "custom": {"op": ">", "value": "3"}})),
+            (table(), "data.filterBy", json!({"column": "C", "top": {"count": 2, "bottom": true}})),
+            (table(), "data.filterBy", json!({"column": "C", "aboveAverage": true})),
+            (vec![], "review.protectSheet", json!({"password": "pa55", "sort": true, "objects": true})),
+            (vec![], "review.protectWorkbook", json!({"on": true, "password": "pa55"})),
+            (vec![], "pageLayout.pageSetup", json!({"firstPage": 3, "overThenDown": true, "blackAndWhite": true, "comments": "atEnd", "errors": "dash", "centerH": true, "margins": {"left": 1.2}, "fitWidth": 1, "fitHeight": 0})),
+            (vec![("range.setValues", json!({"range": "F1", "values": [["a;2/3/2024"]]}))], "data.textToColumns", json!({"range": "F1", "delimiters": [";"], "formats": ["text", "DMY"]})),
+            (vec![], "data.subtotal", json!({"range": "A1:D6", "groupBy": "A", "function": "average", "columns": ["C"], "summaryBelow": false, "pageBreaks": true, "label": "{group} Average", "grandLabel": "Grand Average"})),
+            (vec![], "data.outline", json!({"summaryBelow": false})),
+
+            (vec![("view.saveView", json!({"name": "Near"})), ("home.hideRows", json!({"rows": "3:4"}))], "view.showView", json!({"name": "Near"})),
+
+            (vec![], "review.allowEditRanges", json!({"action": "add", "title": "Open", "range": "C2:C6", "password": "pa55"})),
+
+            (vec![], "data.scenarioAdd", json!({"name": "Best", "changing": "C2:C3", "values": [40, 50], "comment": "A good year"})),
+            (vec![("range.setValues", json!({"range": "F1", "values": [["=C2*2", 1], [5, null], [6, null]]}))], "data.dataTable", json!({"range": "F1:G3", "columnInput": "C2", "rowInput": "C3"})),
+            (cells(), "data.validation", json!({"type": "whole", "operator": "greater", "formula1": "1", "inputTitle": "Units", "inputMessage": "Whole ones", "errorStyle": "warning", "errorTitle": "No", "errorMessage": "Not that", "showInput": true, "showError": true, "ignoreBlank": false})),
+            (cells(), "home.conditionalFormat", rule(json!({"type": "dataBar", "color": "#63C384", "gradient": false}))),
+            (table(), "insert.slicer", json!({"table": "Table1", "column": "Region"})),
+            ([table(), vec![("insert.slicer", json!({"table": "Table1", "column": "Region"}))]].concat(), "slicer.toggle", json!({"value": "North"})),
+            ([table(), vec![("insert.slicer", json!({"table": "Table1", "column": "Region"}))]].concat(), "slicer.set", json!({"caption": "Where", "columns": 2, "style": "SlicerStyleDark2", "header": false, "descending": true, "hideEmpty": true})),
+            (pivot(), "insert.slicer", json!({"pivot": "PivotTable1", "column": "Kind"})),
+            ([pivot(), vec![("insert.slicer", json!({"pivot": "PivotTable1", "column": "Kind"}))]].concat(), "slicer.toggle", json!({"value": "Tea"})),
+            (pivot(), "pivot.collapse", json!({"field": "Region"})),
+            (pivot(), "pivot.filterRule", json!({"field": "Region", "label": {"op": "beginsWith", "a": "N"}})),
+            (pivot(), "pivot.filterRule", json!({"field": "Region", "top": {"n": 1, "how": "items", "value": "Sum of Sales"}})),
+            (pivot(), "pivot.valueSettings", json!({"index": 0, "showAs": "percentOf", "baseField": "Region", "baseItem": "(previous)"})),
+            (pivot(), "pivot.layout", json!({"repeatLabels": true, "blankRows": true, "rowStripes": true, "emptyText": "-", "layout": "tabular"})),
+            (pivot(), "pivot.showDetails", json!({"cell": "I4"})),
+            (vec![], "view.pageBreakPreview", json!({})),
         ];
         // What a paste can put in alone, from a cell with a formula, a look
         // and a width of its own.
@@ -1852,13 +2232,15 @@ mod tests {
         for (_, _, name) in &FORMATS[1..] {
             cases.push((cells(), "home.numberFormat", json!({ "format": name })));
         }
-        for (_, kind, _) in super::SHAPES {
+        for kind in crate::shapes::ALL.iter().flat_map(|(_, all)| all.iter()).filter_map(|s| super::engine_shape(s.0)) {
             cases.push((vec![], "insert.shape", json!({ "kind": kind })));
         }
         for (_, name) in &super::STYLES[1..] {
             cases.push((cells(), "home.cellStyle", json!({ "name": name })));
         }
         for (_, kind, sub, _) in &super::CHARTS[1..] {
+            let four = json!({"range": "H1", "values": [["Day", "Open", "High", "Low", "Close"], ["Mon", 10, 14, 9, 12], ["Tue", 12, 15, 11, 14], ["Wed", 14, 16, 10, 11]]});
+            let chart = || vec![("range.setValues", four.clone()), ("insert.chart", json!({"type": "column", "subtype": "clustered", "range": "H1:L4"}))];
             cases.push((chart(), "chart.changeType", json!({"type": kind, "subtype": sub})));
         }
         let mut lost = Vec::new();
@@ -1956,8 +2338,8 @@ mod tests {
         for (words, kind, sub, _) in super::CHARTS {
             let mut d = sample();
             let b = d.book_mut().unwrap();
-            b.run("selection.set", json!({"range": "B1:C5"})).unwrap();
-            b.run("insert.chart", json!({"type": kind, "subtype": sub})).unwrap();
+            b.run("range.setValues", json!({"range": "H1", "values": [["Day", "Open", "High", "Low", "Close"], ["Mon", 10, 14, 9, 12], ["Tue", 12, 15, 11, 14], ["Wed", 14, 16, 10, 11]]})).unwrap();
+            b.run("insert.chart", json!({"type": kind, "subtype": sub, "range": "H1:L4"})).unwrap();
             let now = b.sheet().charts[0].kind;
             let bytes = gridcraft_engine::io::save_bytes(b.wb(), "x.xlsx").unwrap();
             let (wb, _) = gridcraft_engine::io::open_bytes("x.xlsx", &bytes).unwrap();
@@ -1967,5 +2349,13 @@ mod tests {
             }
         }
         assert!(lost.is_empty(), "{}", lost.join("\n"));
+    }
+
+    /// Each shape the gallery has is drawn on a sheet by its own outline.
+    #[test]
+    fn every_shape_offered_is_drawn() {
+        let b = gpui::Bounds::new(gpui::point(gpui::px(0.), gpui::px(0.)), gpui::size(gpui::px(90.), gpui::px(60.)));
+        let none: Vec<_> = crate::shapes::ALL.iter().flat_map(|(_, all)| all.iter()).map(|s| s.0).filter(|name| crate::sheet::art::parts(name, &[], Default::default(), b, 1.).iter().all(|p| p.runs.is_empty())).collect();
+        assert!(none.is_empty(), "{none:?}");
     }
 }

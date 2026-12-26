@@ -32,6 +32,12 @@ pub struct Ctx<'a> {
     pub kept: Option<crate::passthrough::KeptReader>,
     /// The rules of the sheet being read by the ids its extensions know them by. (Studio addition.)
     pub rules: std::collections::HashMap<String, gridcraft_model::CfRule>,
+    /// The part of the sheet read last without its rows. (Studio addition.)
+    pub frame: Option<String>,
+    /// The tables read, by the number the file gives each, with their columns by theirs. (Studio addition.)
+    pub tables: Vec<(u32, String, Vec<(u32, String)>)>,
+    /// Where the slicers of the sheet being read stand. (Studio addition.)
+    pub slicers: Vec<(String, gridcraft_model::Anchor)>,
 }
 
 impl Ctx<'_> {
@@ -96,6 +102,9 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
         cell_pictures: vec![],
         kept: None,
         rules: Default::default(),
+        frame: None,
+        tables: vec![],
+        slicers: vec![],
     };
     let root_rels = cx.pkg.rels("")?;
     let wb_part = find_rel(&root_rels, "officeDocument").map(|r| r.target.clone()).unwrap_or_else(|| "xl/workbook.xml".into());
@@ -137,11 +146,16 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
         if let Some(x) = cx.optional_xml(&r.target)? {
             let StylesIn { xfs, dxfs, palette, named, num_fmts } = read_styles(&x, &checkboxes);
             cx.num_fmts = num_fmts;
+            // The first is what a cell nobody dressed looks like. (Studio change: upstream's own stood for it.)
+            if let Some(first) = xfs.first() {
+                cx.styles.set_default(first.clone());
+            }
             cx.xf_map = xfs.into_iter().enumerate().map(|(i, s)| if i == 0 { StyleId::DEFAULT } else { cx.styles.intern(s) }).collect();
             cx.dxfs = dxfs;
             cx.palette = palette;
             wb.cell_styles = named;
         }
+        crate::whole::keep_part(&mut cx, &mut wb, &r.target, crate::whole::STYLES);
     } else {
         cx.warn("no styles part");
     }
@@ -149,6 +163,7 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
         && let Some(x) = cx.optional_xml(&r.target)?
     {
         wb.theme = crate::theme::read_theme(&x);
+        crate::whole::keep_part(&mut cx, &mut wb, &r.target, crate::whole::THEME);
     }
     // Shared strings, streamed item by item.
     if let Some(r) = find_rel(&wb_rels, "sharedStrings").cloned() {
@@ -182,6 +197,7 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
                 cx.persons.insert(id.to_string(), n.to_string());
             }
         }
+        crate::whole::keep_persons(&x, &mut wb);
     }
 
     // Workbook properties.
@@ -215,6 +231,7 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     // Sheets. `file_to_model[i]` maps the i-th <sheet> to a model sheet index.
     let mut file_to_model: Vec<Option<usize>> = vec![];
     let mut pivot_caches = crate::pivot::CachesIn::new(&wb_xml, &wb_rels);
+    let mut slicer_places = vec![];
     let sheet_els: Vec<El> = wb_xml.child("sheets").map(|s| s.kids("sheet").cloned().collect()).unwrap_or_default();
     for (i, se) in sheet_els.iter().enumerate() {
         let name = se.attr("name").unwrap_or("").to_string();
@@ -250,8 +267,12 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
                 Sheet::new(name.clone())
             }
         };
+        let mut pivots_kept = vec![];
         match crate::pivot::read_pivots(&mut cx, &mut pivot_caches, &rel.target, &name) {
-            Ok(p) => sheet.pivots = p,
+            Ok((p, kept)) => {
+                sheet.pivots = p;
+                pivots_kept = kept;
+            }
             Err(IoError::TooLarge(m)) => return Err(IoError::TooLarge(m)),
             Err(e) => cx.warn(format!("PivotTables on sheet \"{name}\" could not be read: {e}")),
         }
@@ -266,10 +287,22 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
             all.elements.extend(drawn.elements.iter().cloned());
             all.parts.extend(drawn.parts.iter().cloned());
             all.package_rels.extend(drawn.package_rels.iter().cloned());
+            all.rels.extend(drawn.rels.iter().cloned());
         }
+        if !pivots_kept.is_empty() {
+            std::sync::Arc::make_mut(sheet.preserved.get_or_insert_default()).elements.extend(pivots_kept);
+        }
+        sheet.controls = crate::controls::read(&sheet);
         sheet.visibility = visibility(se);
         file_to_model.push(Some(wb.sheets.len()));
+        slicer_places.push((wb.sheets.len(), rel.target.clone(), std::mem::take(&mut cx.slicers)));
         wb.sheets.push(Arc::new(sheet));
+    }
+    crate::slicers::read(&mut cx, &mut wb, &wb_xml, &wb_rels, &slicer_places);
+    if !pivot_caches.kept.is_empty() {
+        let all = std::sync::Arc::make_mut(wb.preserved.get_or_insert_default());
+        all.parts.append(&mut pivot_caches.kept.parts);
+        all.elements.append(&mut pivot_caches.kept.elements);
     }
     if wb.sheets.is_empty() {
         cx.warn("the workbook has no worksheets; added an empty sheet");
@@ -294,6 +327,10 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
             if lname == "_xlnm._filterdatabase" {
                 continue;
             }
+            // What a slicer's cache is known by, which the writer names anew. (Studio addition.)
+            if text == "#N/A" && (lname.starts_with("slicer_") || lname.starts_with("nativetimeline_")) {
+                continue;
+            }
             if lname.starts_with("_xlchart.") {
                 chart_names.push((lname, crate::fmla::from_file(text)));
                 continue;
@@ -304,6 +341,11 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
                 {
                     if lname == "_xlnm.print_area" {
                         sheet.print.print_area = parse_print_area(text);
+                        // The model has room for one of several areas. (Studio addition.)
+                        if let Some(first) = sheet.print.print_area.filter(|_| text.contains(',')) {
+                            let rest: Vec<String> = text.split(',').skip(1).filter_map(|r| RangeRef::parse(&strip_sheet(r.trim()).replace('$', ""))).map(|r| crate::write::abs_range(&r)).collect();
+                            std::sync::Arc::make_mut(sheet.preserved.get_or_insert_default()).elements.push(gridcraft_model::PreservedXml { slot: format!("areas:{first:?}@"), xml: rest.join(",") });
+                        }
                     } else {
                         let (rows, cols) = parse_print_titles(text);
                         sheet.print.title_rows = rows;
@@ -370,12 +412,31 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
             Err(e) => cx.warn(format!("macros (VBA project) could not be read and were dropped: {e}")),
         }
     }
-    let strings = wb.preserved.take();
+    let ours = wb.preserved.take();
     if let Some(mut kept) = cx.kept.take() {
         wb.preserved = kept.workbook(&mut cx, &wb_part, &wb_xml);
+        cx.kept = Some(kept);
     }
-    if let Some(strings) = strings {
-        std::sync::Arc::make_mut(wb.preserved.get_or_insert_default()).parts.extend(strings.parts.iter().cloned());
+    if let Some(ours) = ours {
+        let all = std::sync::Arc::make_mut(wb.preserved.get_or_insert_default());
+        all.parts.extend(ours.parts.iter().cloned());
+        all.elements.extend(ours.elements.iter().cloned());
+    }
+    crate::whole::keep_part(&mut cx, &mut wb, &wb_part, crate::whole::BOOK);
+    for (kind, slot) in [("core-properties", crate::whole::CORE), ("extended-properties", crate::whole::APP)] {
+        if let Some(r) = find_rel(&root_rels, kind).cloned() {
+            crate::whole::keep_part(&mut cx, &mut wb, &r.target, slot);
+        }
+    }
+    // What else a name says, by all the model says of it.
+    for d in wb_xml.child("definedNames").into_iter().flat_map(|n| n.kids("definedName")) {
+        let more = crate::whole::but(d, &["name", "localSheetId", "hidden", "comment"]);
+        if !more.is_empty()
+            && let Some(n) = wb.names.iter().find(|n| d.attr("name") == Some(n.name.as_str()) && d.attr_u32("localSheetId").map(|i| i as usize) == n.scope)
+        {
+            let slot = format!("name:{n:?}@");
+            std::sync::Arc::make_mut(wb.preserved.get_or_insert_default()).elements.push(gridcraft_model::PreservedXml { slot, xml: more });
+        }
     }
     // Calls of LAMBDA names are spelled like the names (the parser upper-cases them).
     wb.apply_name_call_case();

@@ -20,10 +20,12 @@ use crate::ribbon::{call, does, menu, named, row, row_on, set, Do, Face, Hue, Ke
 pub enum Tab {
     Home,
     Insert,
+    Draw,
     Design,
     Transitions,
     Animations,
     Show,
+    Record,
     Review,
     View,
     Here,
@@ -36,6 +38,16 @@ pub(super) enum Here {
     Picture,
     Table,
     Chart,
+    Graphic,
+    Equation,
+    Diagram,
+    Model,
+    /// Ink, a file of another program, a zoom.
+    Object,
+    /// Video or sound.
+    Clip,
+    /// Nothing, in a layout of a master.
+    Master,
 }
 
 /// What a card of fields asks for.
@@ -48,6 +60,8 @@ pub enum Asked {
     Footer,
     Crop,
     ChartTitle,
+    /// The words along the chart's axes.
+    ChartAxes,
     /// The chart's names and numbers, with this many rows of them.
     ChartData(usize),
     /// The room between a shape's edge and its words.
@@ -60,6 +74,15 @@ pub enum Asked {
     Reply(usize),
     Angle,
     Cell,
+    /// Where a clip begins and ends, and how long it comes and goes.
+    Trim,
+    Fade,
+    /// The slides a show is of, by their numbers, and one of the deck's own shows, or a new one.
+    Range,
+    Show(Option<usize>),
+    /// The name of a section, or of a new one.
+    Section(Option<usize>),
+    LayoutName,
 }
 
 /// The cards another animation is chosen from, and what each has.
@@ -70,26 +93,26 @@ const CM: f64 = 28.346_457;
 /// Office's sets of colors, by its own names for them: the two darks and
 /// lights, the six accents, a link and one followed.
 const COLORS: [(&str, [&str; 12]); 20] = [
-    ("Office", ["000000", "FFFFFF", "0E2841", "E8E8E8", "156082", "E97132", "196B24", "0F9ED5", "A02B93", "4EA72E", "467886", "96607D"]),
-    ("Office 2013 - 2022", ["000000", "FFFFFF", "44546A", "E7E6E6", "4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47", "0563C1", "954F72"]),
-    ("Grayscale", ["000000", "FFFFFF", "000000", "F8F8F8", "DDDDDD", "B2B2B2", "969696", "808080", "5F5F5F", "4D4D4D", "5F5F5F", "919191"]),
-    ("Blue Warm", ["000000", "FFFFFF", "242852", "ACCBF9", "4A66AC", "629DD1", "297FD5", "7F8FA9", "5AA2AE", "9D90A0", "9454C3", "3EBBF0"]),
-    ("Blue", ["000000", "FFFFFF", "17406D", "DBEFF9", "0F6FC6", "009DD9", "0BD0D9", "10CF9B", "7CCA62", "A5C249", "F49100", "85DFD0"]),
-    ("Blue II", ["000000", "FFFFFF", "335B74", "DFE3E5", "1CADE4", "2683C6", "27CED7", "42BA97", "3E8853", "62A39F", "6EAC1C", "B26B02"]),
-    ("Blue Green", ["000000", "FFFFFF", "373545", "CEDBE6", "3494BA", "58B6C0", "75BDA7", "7A8C8E", "84ACB6", "2683C6", "6B9F25", "9F6715"]),
-    ("Green", ["000000", "FFFFFF", "455F51", "E3DED1", "549E39", "8AB833", "C0CF3A", "029676", "4AB5C4", "0989B1", "6B9F25", "BA6906"]),
-    ("Green Yellow", ["000000", "FFFFFF", "455F51", "E2DFCC", "99CB38", "63A537", "37A76F", "44C1A3", "4EB3CF", "51C3F9", "EE7B08", "977B2D"]),
-    ("Yellow", ["000000", "FFFFFF", "39302A", "E5DEDB", "FFCA08", "F8931D", "CE8D3E", "EC7016", "E64823", "9C6A6A", "2998E3", "7F723D"]),
-    ("Orange", ["000000", "FFFFFF", "637052", "CCDDEA", "E48312", "BD582C", "865640", "9B8357", "C2BC80", "94A088", "2998E3", "8C8C8C"]),
-    ("Orange Red", ["000000", "FFFFFF", "696464", "E9E5DC", "D34817", "9B2D1F", "A28E6A", "956251", "918485", "855D5D", "CC9900", "96A9A9"]),
-    ("Red", ["000000", "FFFFFF", "323232", "E5C243", "A5300F", "D55816", "E19825", "B19C7D", "7F5F52", "B27D49", "6B9F25", "B26B02"]),
-    ("Red Violet", ["000000", "FFFFFF", "454551", "D8D9DC", "E32D91", "C830CC", "4EA6DC", "4775E7", "8971E1", "D54773", "6B9F25", "8C8C8C"]),
-    ("Violet", ["000000", "FFFFFF", "373545", "DCD8DC", "AD84C6", "8784C7", "5D739A", "6997AF", "84ACB6", "6F8183", "69A020", "8C8C8C"]),
-    ("Violet II", ["000000", "FFFFFF", "632E62", "EAE5EB", "92278F", "9B57D3", "755DD9", "665EB8", "45A5ED", "5982DB", "0066FF", "666699"]),
-    ("Median", ["000000", "FFFFFF", "775F55", "EBDDC3", "94B6D2", "DD8047", "A5AB81", "D8B25C", "7BA79D", "968C8C", "F7B615", "704404"]),
-    ("Paper", ["000000", "FFFFFF", "444D26", "FEFAC9", "A5B592", "F3A447", "E7BC29", "D092A7", "9C85C0", "809EC2", "8E58B6", "7F6F6F"]),
-    ("Slipstream", ["000000", "FFFFFF", "212745", "B4DCFA", "4E67C8", "5ECCF3", "A7EA52", "5DCEAF", "FF8021", "F14124", "56C7AA", "59A8D1"]),
-    ("Aspect", ["000000", "FFFFFF", "323232", "E3DED1", "F07F09", "9F2936", "1B587C", "4E8542", "604878", "C19859", "6B9F25", "B26B02"]),
+    (phrase("Office|colors"), ["000000", "FFFFFF", "0E2841", "E8E8E8", "156082", "E97132", "196B24", "0F9ED5", "A02B93", "4EA72E", "467886", "96607D"]),
+    (phrase("Office 2013 - 2022|colors"), ["000000", "FFFFFF", "44546A", "E7E6E6", "4472C4", "ED7D31", "A5A5A5", "FFC000", "5B9BD5", "70AD47", "0563C1", "954F72"]),
+    (phrase("Grayscale|colors"), ["000000", "FFFFFF", "000000", "F8F8F8", "DDDDDD", "B2B2B2", "969696", "808080", "5F5F5F", "4D4D4D", "5F5F5F", "919191"]),
+    (phrase("Blue Warm|colors"), ["000000", "FFFFFF", "242852", "ACCBF9", "4A66AC", "629DD1", "297FD5", "7F8FA9", "5AA2AE", "9D90A0", "9454C3", "3EBBF0"]),
+    (phrase("Blue|colors"), ["000000", "FFFFFF", "17406D", "DBEFF9", "0F6FC6", "009DD9", "0BD0D9", "10CF9B", "7CCA62", "A5C249", "F49100", "85DFD0"]),
+    (phrase("Blue II|colors"), ["000000", "FFFFFF", "335B74", "DFE3E5", "1CADE4", "2683C6", "27CED7", "42BA97", "3E8853", "62A39F", "6EAC1C", "B26B02"]),
+    (phrase("Blue Green|colors"), ["000000", "FFFFFF", "373545", "CEDBE6", "3494BA", "58B6C0", "75BDA7", "7A8C8E", "84ACB6", "2683C6", "6B9F25", "9F6715"]),
+    (phrase("Green|colors"), ["000000", "FFFFFF", "455F51", "E3DED1", "549E39", "8AB833", "C0CF3A", "029676", "4AB5C4", "0989B1", "6B9F25", "BA6906"]),
+    (phrase("Green Yellow|colors"), ["000000", "FFFFFF", "455F51", "E2DFCC", "99CB38", "63A537", "37A76F", "44C1A3", "4EB3CF", "51C3F9", "EE7B08", "977B2D"]),
+    (phrase("Yellow|colors"), ["000000", "FFFFFF", "39302A", "E5DEDB", "FFCA08", "F8931D", "CE8D3E", "EC7016", "E64823", "9C6A6A", "2998E3", "7F723D"]),
+    (phrase("Orange|colors"), ["000000", "FFFFFF", "637052", "CCDDEA", "E48312", "BD582C", "865640", "9B8357", "C2BC80", "94A088", "2998E3", "8C8C8C"]),
+    (phrase("Orange Red|colors"), ["000000", "FFFFFF", "696464", "E9E5DC", "D34817", "9B2D1F", "A28E6A", "956251", "918485", "855D5D", "CC9900", "96A9A9"]),
+    (phrase("Red|colors"), ["000000", "FFFFFF", "323232", "E5C243", "A5300F", "D55816", "E19825", "B19C7D", "7F5F52", "B27D49", "6B9F25", "B26B02"]),
+    (phrase("Red Violet|colors"), ["000000", "FFFFFF", "454551", "D8D9DC", "E32D91", "C830CC", "4EA6DC", "4775E7", "8971E1", "D54773", "6B9F25", "8C8C8C"]),
+    (phrase("Violet|colors"), ["000000", "FFFFFF", "373545", "DCD8DC", "AD84C6", "8784C7", "5D739A", "6997AF", "84ACB6", "6F8183", "69A020", "8C8C8C"]),
+    (phrase("Violet II|colors"), ["000000", "FFFFFF", "632E62", "EAE5EB", "92278F", "9B57D3", "755DD9", "665EB8", "45A5ED", "5982DB", "0066FF", "666699"]),
+    (phrase("Median|colors"), ["000000", "FFFFFF", "775F55", "EBDDC3", "94B6D2", "DD8047", "A5AB81", "D8B25C", "7BA79D", "968C8C", "F7B615", "704404"]),
+    (phrase("Paper|colors"), ["000000", "FFFFFF", "444D26", "FEFAC9", "A5B592", "F3A447", "E7BC29", "D092A7", "9C85C0", "809EC2", "8E58B6", "7F6F6F"]),
+    (phrase("Slipstream|colors"), ["000000", "FFFFFF", "212745", "B4DCFA", "4E67C8", "5ECCF3", "A7EA52", "5DCEAF", "FF8021", "F14124", "56C7AA", "59A8D1"]),
+    (phrase("Aspect|colors"), ["000000", "FFFFFF", "323232", "E3DED1", "F07F09", "9F2936", "1B587C", "4E8542", "604878", "C19859", "6B9F25", "B26B02"]),
 ];
 const SLOTS: [&str; 12] = ["dk1", "lt1", "dk2", "lt2", "accent1", "accent2", "accent3", "accent4", "accent5", "accent6", "hlink", "folHlink"];
 
@@ -174,7 +197,7 @@ pub(super) const MOVES: [(&str, &str); 48] = [
     ("flythrough", phrase("Fly Through")),
 ];
 
-pub(super) const COMES: [(&str, &str); 13] = [
+pub(super) const COMES: [(&str, &str); 23] = [
     ("appear", phrase("Appear")),
     ("fade", phrase("Fade")),
     ("fly", phrase("Fly In")),
@@ -188,10 +211,35 @@ pub(super) const COMES: [(&str, &str); 13] = [
     ("zoom", phrase("Zoom")),
     ("swivel", phrase("Swivel")),
     ("bounce", phrase("Bounce")),
+    ("blinds", phrase("Blinds")),
+    ("box", phrase("Box")),
+    ("checkerboard", phrase("Checkerboard")),
+    ("diamond", phrase("Diamond")),
+    ("dissolve", phrase("Dissolve In")),
+    ("peek", phrase("Peek In")),
+    ("strips", phrase("Strips")),
+    ("expand", phrase("Expand|effect")),
+    ("rise", phrase("Rise Up")),
+    ("spinner", phrase("Spinner")),
 ];
-pub(super) const STRESSES: [(&str, &str); 6] =
-    [("pulse", phrase("Pulse")), ("spin", phrase("Spin")), ("growShrink", phrase("Grow/Shrink")), ("teeter", phrase("Teeter")), ("transparency", phrase("Transparency")), ("colorPulse", phrase("Color Pulse"))];
-pub(super) const GOES: [(&str, &str); 13] = [
+pub(super) const STRESSES: [(&str, &str); 13] = [
+    ("pulse", phrase("Pulse")),
+    ("spin", phrase("Spin")),
+    ("growShrink", phrase("Grow/Shrink")),
+    ("teeter", phrase("Teeter")),
+    ("transparency", phrase("Transparency")),
+    ("colorPulse", phrase("Color Pulse")),
+    ("darken", phrase("Darken")),
+    ("lighten", phrase("Lighten")),
+    ("objectColor", phrase("Object Color")),
+    ("complementaryColor", phrase("Complementary Color")),
+    ("lineColor", phrase("Line Color")),
+    ("fillColor", phrase("Fill Color")),
+    ("fontColor", phrase("Font Color")),
+];
+/// Those of them that go to a color of the person's.
+pub(super) const INKED: [&str; 4] = ["objectColor", "lineColor", "fillColor", "fontColor"];
+pub(super) const GOES: [(&str, &str); 14] = [
     ("disappear", phrase("Disappear")),
     ("fadeOut", phrase("Fade")),
     ("flyOut", phrase("Fly Out")),
@@ -205,6 +253,7 @@ pub(super) const GOES: [(&str, &str); 13] = [
     ("zoomOut", phrase("Zoom")),
     ("swivelOut", phrase("Swivel")),
     ("bounceOut", phrase("Bounce")),
+    ("dissolveOut", phrase("Dissolve Out")),
 ];
 pub(super) const PATHS: [(&str, &str); 5] = [("lines", phrase("Lines|path")), ("arcs", phrase("Arcs")), ("turns", phrase("Turns")), ("shapes", phrase("Shapes")), ("loops", phrase("Loops"))];
 
@@ -226,7 +275,11 @@ fn way(option: &str, slide: bool) -> Option<&'static str> {
         (true, "r") => "l",
         (true, "u") => "b",
         (true, "d") => "t",
-        (true, o) if ["lu", "ru", "ld", "rd"].contains(&o) => return None,
+        // The way it goes, as the file has it: from the other corner.
+        (true, "lu") => "rb",
+        (true, "ru") => "lb",
+        (true, "ld") => "rt",
+        (true, "rd") => "lt",
         (_, o) => o,
     };
     Some(match option {
@@ -260,6 +313,43 @@ fn way(option: &str, slide: bool) -> Option<&'static str> {
         "down" => t("Downward"),
         "left" => t("Left"),
         "right" => t("Right"),
+        "circle" | "circleIn" if !slide || option == "circle" => t("Circle"),
+        "diamond" => t("Diamond"),
+        "plus" => t("Plus"),
+        "circleOut" => t("Circle, Out"),
+        "boxIn" => t("Box"),
+        "boxOut" => t("Box, Out"),
+        "diamondIn" => t("Diamond"),
+        "diamondOut" => t("Diamond, Out"),
+        "plusIn" => t("Plus"),
+        "plusOut" => t("Plus, Out"),
+        "hexagon" => t("Hexagon"),
+        "triangle" => t("Triangle"),
+        "square" => t("Square|shape"),
+        "trapezoid" => t("Trapezoid"),
+        "octagon" => t("Octagon"),
+        "parallelogram" => t("Parallelogram"),
+        "pentagon" => t("Pentagon"),
+        "smoothlyLeft" => t("Smoothly From Left"),
+        "smoothlyRight" => t("Smoothly From Right"),
+        "blackLeft" => t("Through Black From Left"),
+        "blackRight" => t("Through Black From Right"),
+        "center" => t("From Center"),
+        "wedge" => t("Wedge"),
+        "strips" => t("Strips"),
+        "particles" => t("Particles"),
+        "inBounce" => t("In with Bounce"),
+        "outBounce" => t("Out with Bounce"),
+        "1" => t("1 Spoke"),
+        "2" => t("2 Spokes"),
+        "3" => t("3 Spokes"),
+        "4" => t("4 Spokes"),
+        "8" => t("8 Spokes"),
+        "across" => t("Across"),
+        "lu" => t("Left Up"),
+        "ru" => t("Right Up"),
+        "ld" => t("Left Down"),
+        "rd" => t("Right Down"),
         _ => return None,
     })
 }
@@ -272,7 +362,7 @@ pub(super) fn ways(id: &str, class: Option<AnimClass>) -> Vec<(&'static str, &'s
         None => TRANSITIONS.iter().find(|i| i.0 == id).map_or(&[], |i| i.4),
     };
     // Said of these, the file has another transition, or is read back without it.
-    let kept = |o: &str| !matches!((id, o), ("shape", "in" | "out") if class.is_none()) && !matches!((id, o), ("growShrink", "horz" | "vert"));
+    let kept = |o: &str| !matches!((id, o), ("shape", "in" | "out") if class.is_none()) && !matches!((id, o), ("growShrink", "horz" | "vert")) && !(class.is_none() && id == "wipe" && o.len() == 2);
     all.iter().filter(|o| kept(o)).filter_map(|o| Some((*o, way(o, class.is_none())?))).collect()
 }
 
@@ -315,10 +405,19 @@ impl DeckPane {
     }
 
     pub(super) fn here(&self) -> Option<Here> {
-        Some(match &self.thing_shape()?.kind {
+        let Some(shape) = self.thing_shape() else { return self.mastering().then_some(Here::Master) };
+        if let Some(here) = self.thing_here() {
+            return Some(here);
+        }
+        if self.is_ink(shape) {
+            return Some(Here::Object);
+        }
+        Some(match &shape.kind {
             ShapeKind::Table(_) => Here::Table,
             ShapeKind::Chart(_) => Here::Chart,
             ShapeKind::Picture { .. } => Here::Picture,
+            ShapeKind::Media(_) => Here::Clip,
+            ShapeKind::Opaque { .. } => Here::Object,
             _ => Here::Shape,
         })
     }
@@ -331,7 +430,7 @@ impl DeckPane {
         if here != self.was_here {
             self.was_here = here;
             let stays = self.pages.on == Tab::Animations;
-            let turns = here.map(|h| !stays && matches!(h, Here::Picture | Here::Chart));
+            let turns = here.map(|h| !stays && matches!(h, Here::Picture | Here::Chart | Here::Clip | Here::Master | Here::Graphic | Here::Equation | Here::Diagram | Here::Model | Here::Object));
             self.pages.follow(Tab::Here, turns);
         }
     }
@@ -356,6 +455,7 @@ impl DeckPane {
             set(Hue::Put, vec![
                 does("deck-new", "icons/slide-plus.svg", phrase("New Slide"), "slide.new", json!({})).kinds("deck-new-kinds", phrase("Slide Layout"), Do::Call(Self::drop_new)),
                 call("deck-layout", "icons/layout-dashboard.svg", phrase("Layout"), Self::drop_layouts).live(any),
+                self.section_tool(),
             ]),
             set(Hue::Text, vec![
                 call("deck-font", "icons/typography.svg", phrase("Font"), Self::drop_fonts).face(Face::Words(font, 104.)).live(words),
@@ -409,42 +509,54 @@ impl DeckPane {
         let any = self.slide_now().is_some();
         let words = self.writing().is_some();
         let held = &self.session.tool.kind;
-        let smart = |kind: &str, icon: &'static str, words: &'static str| row("insert.smartArt", json!({"kind": kind, "items": [t("One"), t("Two"), t("Three")]}), icon, t(words));
         vec![
             named(Hue::Put, vec![
                 call("deck-table", "icons/insert-table.svg", phrase("Insert Table"), |this: &mut Self, w, cx| this.drop("deck-table", Card::Table(7, 9), w, cx)).short(phrase("Table")).live(any),
-                call("deck-picture", "icons/photo.svg", phrase("Insert Picture…"), |this: &mut Self, _, cx| this.ask_picture(cx)).short(phrase("Picture")).live(any),
+                call("deck-picture", "icons/photo.svg", phrase("Insert Picture…"), |this: &mut Self, _, cx| this.ask_picture(cx)).short(phrase("Picture")).live(any).kinds("deck-picture-kinds", phrase("Insert Picture From"), Do::Menu(Self::picture_rows())),
                 call("deck-shape", "icons/shapes.svg", phrase("Shapes"), Self::drop_shapes).lit(matches!(held, ToolKind::Shape { .. })).live(any),
-                menu(
-                    "deck-smart",
-                    "icons/sitemap.svg",
-                    phrase("Diagram"),
-                    vec![
-                        smart("list", "icons/list-details.svg", phrase("List")),
-                        smart("process", "icons/arrow-right.svg", phrase("Process")),
-                        smart("cycle", "icons/refresh.svg", phrase("Cycle")),
-                        smart("hierarchy", "icons/sitemap.svg", phrase("Hierarchy")),
-                        smart("pyramid", "icons/pyramid.svg", phrase("Pyramid")),
-                        smart("matrix", "icons/layout-grid.svg", phrase("Matrix")),
-                    ],
-                )
+                    call(
+                    "deck-smart", crate::parts::diagram::INSERT.0, crate::parts::diagram::INSERT.1, |this: &mut Self, w, cx| this.drop_layouts_of("deck-smart", false, w, cx))
                 .live(any),
                 menu("deck-chart", "icons/chart-pie.svg", phrase("Insert Chart"), CHARTS.iter().map(|(kind, icon, words)| row("insert.chart", json!({"type": kind}), icon, t(words))).collect()).short(phrase("Chart")).live(any),
+                    call("deck-icons", crate::parts::icons::INSERT.0, crate::parts::icons::INSERT.1, Self::drop_icons).live(any),
+                    call("deck-model", crate::parts::model3d::INSERT.0, crate::parts::model3d::INSERT.1, |this: &mut Self, _, cx| this.ask_model(cx)).live(any),
             ]),
             named(Hue::Text, vec![
                 call("deck-text", "icons/square-letter-a.svg", phrase("Text Box"), Self::hold_text).lit(*held == ToolKind::TextBox).live(any),
                 call("deck-word-art", "icons/letter-a.svg", phrase("WordArt"), Self::drop_art).live(any),
                 call("deck-symbol", "icons/omega.svg", phrase("Symbol"), Self::drop_symbols).live(words),
+                    call("deck-equation", crate::parts::equation::INSERT.0, crate::parts::equation::INSERT.1, Self::equation_new).live(any),
             ]),
             named(Hue::Plain, vec![
                 call("deck-link", "icons/link.svg", phrase("Link (⌘K)"), |this: &mut Self, w, cx| this.ask(Asked::Link, "deck-link", w, cx)).short(phrase("Link")).live(self.thing_shape().is_some()).kinds("deck-link-slide", phrase("Link to a Slide"), Do::Call(Self::drop_slides)),
-                menu("deck-action", "icons/hand-finger.svg", phrase("Action Button"), more::ACTIONS.iter().map(|(kind, icon, words)| row("insert.actionButton", json!({ "kind": kind }), icon, t(words))).collect()).live(any),
-                call("deck-insert-comment", "icons/message-plus.svg", phrase("New Comment"), |this: &mut Self, w, cx| this.ask(Asked::Comment, "deck-insert-comment", w, cx)).short(phrase("Comment")).live(any && self.kept.takes_comments()),
+                menu("deck-action", "icons/hand-finger.svg", phrase("Action Button"), {
+                    let mut rows: Vec<Entry> = more::ACTIONS.iter().map(|(kind, icon, words)| row("insert.actionButton", json!({ "kind": kind }), icon, t(words))).collect();
+                    if self.thing_shape().is_some() && !self.mastering() {
+                        rows.extend([Entry::Rule, Entry::choice("go:act-click", "icons/hand-finger.svg", t("On Mouse Click…")), Entry::choice("go:act-over", "icons/crosshair.svg", t("On Mouse Over…"))]);
+                    }
+                    rows
+                }).live(any),
+                call("deck-insert-comment", "icons/message-plus.svg", phrase("New Comment"), |this: &mut Self, w, cx| this.ask(Asked::Comment, "deck-insert-comment", w, cx)).short(phrase("Comment")).live(any),
+                call("deck-zoom-to", "icons/zoom-in-area.svg", phrase("Slide Zoom"), Self::drop_zooms).short(phrase("Zoom|slide")).live(any && !self.mastering()),
             ]),
             named(Hue::Data, vec![
                 call("deck-foot", "icons/panel-bottom.svg", phrase("Footer"), |this: &mut Self, w, cx| this.ask(Asked::Footer, "deck-foot", w, cx)).lit(self.has_foot(PhType::Footer)).live(any),
-                does("deck-date", "icons/calendar.svg", phrase("Date & Time"), "design.headerFooter", json!({"date": !self.has_foot(PhType::Date)})).lit(self.has_foot(PhType::Date)).live(any),
-                does("deck-number", "icons/number-123.svg", phrase("Slide Number"), "design.headerFooter", json!({"slideNumber": !self.has_foot(PhType::SlideNum)})).lit(self.has_foot(PhType::SlideNum)).live(any),
+                // Among words it is put where the caret is, and else at the foot of the slides, as PowerPoint asks.
+                if words {
+                    menu("deck-date", "icons/calendar.svg", phrase("Date & Time"), Self::day_rows())
+                } else {
+                    does("deck-date", "icons/calendar.svg", phrase("Date & Time"), "design.headerFooter", json!({"date": !self.has_foot(PhType::Date)})).lit(self.has_foot(PhType::Date)).live(any)
+                },
+                if words {
+                    does("deck-number", "icons/number-123.svg", phrase("Slide Number"), "insert.slideNumber", json!({}))
+                } else {
+                    does("deck-number", "icons/number-123.svg", phrase("Slide Number"), "design.headerFooter", json!({"slideNumber": !self.has_foot(PhType::SlideNum)})).lit(self.has_foot(PhType::SlideNum)).live(any)
+                },
+                call("deck-object", "icons/app-window.svg", phrase("Object"), |this: &mut Self, _, cx| this.ask_object(cx)).live(any),
+            ]),
+            named(Hue::Look, vec![
+                call("deck-video", "icons/video.svg", phrase("Video from File…"), |this: &mut Self, _, cx| this.ask_clip(true, cx)).short(phrase("Video")).live(any),
+                call("deck-audio", "icons/music.svg", phrase("Audio from File…"), |this: &mut Self, _, cx| this.ask_clip(false, cx)).short(phrase("Audio")).live(any),
             ]),
         ]
     }
@@ -505,7 +617,10 @@ impl DeckPane {
     /// order of them.
     pub(super) fn moving(&self) -> Option<(usize, &deckcraft_model::anim::Animation)> {
         let id = self.thing_shape()?.id;
-        self.slide_now()?.animations.iter().enumerate().rfind(|(_, a)| a.shape == id)
+        let all = &self.slide_now()?.animations;
+        // The one chosen in the pane, of several one thing has.
+        let own = self.move_at.and_then(|n| Some((n, all.get(n)?))).filter(|(_, a)| a.shape == id);
+        own.or_else(|| all.iter().enumerate().rfind(|(_, a)| a.shape == id))
     }
 
     fn transitions_page(&self) -> Vec<Set<Self>> {
@@ -527,10 +642,12 @@ impl DeckPane {
                 call("deck-turn", "icons/movie.svg", phrase("Transition"), Self::drop_moves).face(Face::Words(name, 124.)),
                 menu("deck-turn-way", "icons/arrow-right.svg", phrase("Effect Options"), ways.clone()).live(!ways.is_empty()),
                 menu("deck-turn-time", "icons/stopwatch.svg", phrase("Duration"), [300, 500, 700, 1000, 1500, 2000, 3000].map(|ms| row_on("transition.timing", json!({ "duration": ms }), "icons/stopwatch.svg", secs(ms), lasts == ms)).into()).live(turn.is_some()),
+                menu("deck-turn-sound", "icons/volume.svg", phrase("Sound"), self.sound_rows()).lit(slide.transition.as_ref().is_some_and(|t| t.sound.is_some() || t.sound_stop)),
             ]),
             named(Hue::Lay, vec![
                 menu("deck-turn-on", "icons/hand-finger.svg", phrase("Advance Slide"), goes_on),
                 does("deck-turn-all", "icons/copy-plus.svg", phrase("Apply to All"), "transition.applyAll", json!({})),
+                call("deck-turn-see", "icons/play-circle.svg", phrase("Preview"), |this: &mut Self, _, cx| this.preview(true, cx)).lit(self.preview.is_some()).live(turn.is_some()),
             ]),
         ]
     }
@@ -541,9 +658,9 @@ impl DeckPane {
         let has = self.moving();
         let is = |class: AnimClass| has.is_some_and(|(_, a)| a.class == class);
         let own: Vec<Entry> = has.map(|(at, a)| self::ways(&a.effect, Some(a.class)).into_iter().enumerate().map(|(n, (o, words))| row_on("animation.options", json!({"option": o, "index": at}), "icons/arrow-right.svg", words, a.option == o || (n == 0 && a.option.is_empty()))).collect()).unwrap_or_default();
-        let start = |key: &str, icon: &'static str, words: &'static str, is: AnimStart| row_on("animation.timing", json!({ "start": key }), icon, t(words), has.is_some_and(|(_, a)| a.start == is));
         let last = slide.animations.len().saturating_sub(1);
         let at = has.map(|(at, _)| at);
+        let start = |key: &str, icon: &'static str, words: &'static str, is: AnimStart| row_on("animation.timing", json!({"start": key, "index": at}), icon, t(words), has.is_some_and(|(_, a)| a.start == is));
         let mut ways = own;
         if let Some((at, a)) = has.filter(|_| self.thing_shape().is_some_and(|s| s.text.as_ref().is_some_and(|t| !t.is_empty()))) {
             use deckcraft_model::anim::TextBuild;
@@ -551,6 +668,9 @@ impl DeckPane {
                 ways.push(Entry::Rule);
             }
             ways.extend([("asOne", phrase("As One Object"), TextBuild::AsOne), ("byParagraph", phrase("By Paragraph"), TextBuild::ByParagraph)].map(|(key, words, is)| row_on("animation.options", json!({"textBuild": key, "index": at}), "icons/list-details.svg", t(words), a.text_build == is)));
+        }
+        if has.is_some_and(|(_, a)| INKED.contains(&a.effect.as_str())) {
+            ways.push(Entry::choice("go:move-ink", "icons/palette.svg", t("Color")));
         }
         let id = self.thing_shape().map_or(0, |s| s.id.0);
         let mut gone = Vec::new();
@@ -578,6 +698,7 @@ impl DeckPane {
                     ],
                 )
                 .live(chosen),
+                does("deck-anim-paint", "icons/brush.svg", phrase("Animation Painter"), "animation.painter", json!({})).lit(self.session.anim_painter.is_some()).live(has.is_some() || self.session.anim_painter.is_some()),
             ]),
             named(Hue::Lay, vec![
                 menu(
@@ -591,26 +712,20 @@ impl DeckPane {
                     ],
                 )
                 .live(has.is_some()),
-                menu("deck-anim-time", "icons/stopwatch.svg", phrase("Duration"), [250, 500, 750, 1000, 1500, 2000, 3000].map(|ms| row_on("animation.timing", json!({ "duration": ms }), "icons/stopwatch.svg", secs(ms), has.is_some_and(|(_, a)| a.duration_ms == ms))).into()).live(has.is_some()),
-                menu("deck-anim-wait", "icons/hourglass.svg", phrase("Delay"), [0, 250, 500, 1000, 2000, 3000, 5000].map(|ms| row_on("animation.timing", json!({ "delay": ms }), "icons/hourglass.svg", secs(ms), has.is_some_and(|(_, a)| a.delay_ms == ms))).into()).live(has.is_some()),
+                menu("deck-anim-time", "icons/stopwatch.svg", phrase("Duration"), [250, 500, 750, 1000, 1500, 2000, 3000].map(|ms| row_on("animation.timing", json!({"duration": ms, "index": at}), "icons/stopwatch.svg", secs(ms), has.is_some_and(|(_, a)| a.duration_ms == ms))).into()).live(has.is_some()),
+                menu("deck-anim-wait", "icons/hourglass.svg", phrase("Delay"), [0, 250, 500, 1000, 2000, 3000, 5000].map(|ms| row_on("animation.timing", json!({"delay": ms, "index": at}), "icons/hourglass.svg", secs(ms), has.is_some_and(|(_, a)| a.delay_ms == ms))).into()).live(has.is_some()),
+                menu("deck-anim-trigger", "icons/zap.svg", phrase("Trigger"), self.move_rows("move-trigger")).lit(has.is_some_and(|(_, a)| a.trigger.is_some())).live(has.is_some()),
             ]),
             named(Hue::Plain, vec![
                 does("deck-anim-up", "icons/arrow-up.svg", phrase("Move Earlier"), "animation.move", json!({"index": at, "to": at.unwrap_or(0).saturating_sub(1)})).live(at.is_some_and(|a| a > 0)),
                 does("deck-anim-down", "icons/arrow-down.svg", phrase("Move Later"), "animation.move", json!({"index": at, "to": at.unwrap_or(0) + 1})).live(at.is_some_and(|a| a < last)),
                 menu("deck-anim-gone", "icons/trash.svg", phrase("Remove"), gone).live(!slide.animations.is_empty()),
+                call("deck-anim-see", "icons/play-circle.svg", phrase("Preview"), |this: &mut Self, _, cx| this.preview(false, cx)).lit(self.preview.is_some()).live(!slide.animations.is_empty()),
+                call("deck-anim-pane", "icons/timeline.svg", phrase("Animation Pane"), |this: &mut Self, _, cx| {
+                    this.moves_out = !this.moves_out;
+                    cx.notify()
+                }).lit(self.moves_out),
             ]),
-        ]
-    }
-
-    fn show_page(&self) -> Vec<Set<Self>> {
-        let Some(slide) = self.slide_now() else { return Vec::new() };
-        vec![
-            named(Hue::Put, vec![
-                call("deck-present", "icons/play.svg", phrase("From Beginning (F5)"), |this: &mut Self, w, cx| this.present(false, false, w, cx)).short(phrase("From Beginning")),
-                call("deck-present-here", "icons/player-skip-forward.svg", phrase("From Current Slide"), |this: &mut Self, w, cx| this.present(true, false, w, cx)),
-                call("deck-present-both", "icons/device-desktop.svg", phrase("Presenter View"), |this: &mut Self, w, cx| this.present(true, true, w, cx)),
-            ]),
-            named(Hue::Plain, vec![does("deck-hide", "icons/eye-off.svg", phrase("Hide Slide"), "slide.hide", json!({"hidden": !slide.hidden})).lit(slide.hidden)]),
         ]
     }
 
@@ -671,7 +786,7 @@ impl DeckPane {
 
     /// Whether the thing chosen can be turned: a table and a chart cannot.
     fn turns(&self) -> bool {
-        !matches!(self.here(), None | Some(Here::Table | Here::Chart))
+        !matches!(self.here(), None | Some(Here::Table | Here::Chart | Here::Clip | Here::Master))
     }
 
     /// PowerPoint's Arrange on Home: all of `arrange` in one menu.
@@ -693,11 +808,11 @@ impl DeckPane {
     }
 
     /// How a thing stands among the others: every kind of thing has these.
-    fn arrange(&self) -> Set<Self> {
+    pub(super) fn arrange(&self) -> Set<Self> {
         let groups = self.group_rows();
         let mut tools = vec![menu("deck-stack", "icons/bring-front.svg", phrase("Order"), Self::order_rows()), menu("deck-place", "icons/layout-align-center.svg", phrase("Align"), self.align_rows())];
         let kind = self.here();
-        if matches!(kind, Some(Here::Shape | Here::Picture)) {
+        if matches!(kind, Some(Here::Shape | Here::Picture | Here::Graphic | Here::Equation | Here::Object)) {
             let apart = self.grouped().0;
             tools.push(menu("deck-group", if apart { "icons/ungroup.svg" } else { "icons/group.svg" }, phrase("Group"), groups.clone()).live(!groups.is_empty()));
             tools.push(menu("deck-spin", "icons/rotate-clockwise.svg", phrase("Rotate"), Self::turn_rows()));
@@ -707,7 +822,7 @@ impl DeckPane {
 
     /// The size, where a table has its cells', and what it is for one who
     /// does not see it.
-    fn measures(&self) -> Vec<Tool<Self>> {
+    pub(super) fn measures(&self) -> Vec<Tool<Self>> {
         vec![
             call("deck-measure", "icons/dimensions.svg", phrase("Size"), |this: &mut Self, w, cx| this.ask(Asked::Size, "deck-measure", w, cx)),
             self.said_of(),
@@ -800,22 +915,28 @@ impl DeckPane {
         let mut looks: Vec<Entry> = steps("brightness", now.0, "icons/sun.svg", phrase("Brightness: {n}")).into();
         looks.push(Entry::Rule);
         looks.extend(steps("contrast", now.1, "icons/contrast-2.svg", phrase("Contrast: {n}")));
+        looks.push(Entry::Rule);
+        looks.extend(self.sharp_rows());
         let clear = [0, 15, 30, 50, 65, 80, 95].map(|n| row_on("picture.adjust", json!({"transparency": n as f64 / 100.}), "icons/droplet-half.svg", format!("{n}%"), near(now.3, n as f64 / 100.)));
         let (_, line) = self.shape_colors();
         vec![
             named(Hue::Look, vec![
-                call("deck-crop", "icons/crop.svg", phrase("Crop"), Self::crop_turn).lit(self.cropping.is_some()).kinds("deck-crop-by", phrase("Crop Options"), Do::Menu(vec![Entry::choice("go:shape", "icons/transform.svg", t("Crop to Shape")), Entry::choice("ask:crop", "icons/percentage.svg", t("Crop by Numbers…"))])),
+                call("deck-crop", "icons/crop.svg", phrase("Crop"), Self::crop_turn).lit(self.cropping.is_some()).kinds("deck-crop-by", phrase("Crop Options"), Do::Menu(vec![Entry::choice("go:shape", "icons/transform.svg", t("Crop to Shape")), Entry::choice("go:ratio", "icons/rectangle.svg", t("Aspect Ratio")), Entry::choice("ask:crop", "icons/percentage.svg", t("Crop by Numbers…"))])),
                 menu("deck-adjust", "icons/brightness-up.svg", phrase("Corrections"), looks),
                 does("deck-gray", "icons/circle-half.svg", phrase("Grayscale"), "picture.adjust", json!({"grayscale": !now.2})).lit(now.2),
                 menu("deck-clear-picture", "icons/droplet-half.svg", phrase("Transparency"), clear.into()),
                 call("deck-line", "icons/pencil.svg", phrase("Picture Border"), |this: &mut Self, w, cx| this.drop_colors("deck-line", w, cx)).short(phrase("Border")).face(Face::Color(line)),
                 menu("deck-effects", "icons/blend-mode.svg", phrase("Picture Effects"), self.effect_rows()).short(phrase("Effects")),
+                menu("deck-tint", "icons/palette.svg", phrase("Color|picture"), self.color_rows()),
+                call("deck-arts", "icons/wand.svg", phrase("Artistic Effects"), Self::drop_arts).lit(self.art_tool_lit()),
+                    does("part-cut", "icons/background.svg", phrase("Remove Background"), "cutout.open", json!({})).lit(self.is_cut()),
             ]),
             self.arrange(),
             named(Hue::Put, self.measures()),
             named(Hue::Plain, vec![
                 call("deck-swap", "icons/replace.svg", phrase("Change Picture…"), |this: &mut Self, _, cx| this.ask_swap(cx)),
                 does("deck-picture-reset", "icons/refresh.svg", phrase("Reset Picture"), "picture.reset", json!({})),
+                menu("deck-shrink", "icons/shrink.svg", phrase("Compress Pictures"), Self::shrink_rows()),
             ]),
         ]
     }
@@ -861,8 +982,16 @@ impl DeckPane {
                         border("bottom", "icons/border-bottom.svg", phrase("Bottom Border")),
                         border("left", "icons/border-left.svg", phrase("Left Border")),
                         border("right", "icons/border-right.svg", phrase("Right Border")),
+                        Entry::Rule,
+                        border("down", "icons/border-down.svg", phrase("Diagonal Down Border")),
+                        border("up", "icons/border-up.svg", phrase("Diagonal Up Border")),
                     ],
                 ),
+                menu("deck-pen", "icons/pencil.svg", phrase("Draw Borders"), self.pen_rows()).lit(self.pen.hand.is_some()),
+                {
+                    let has = self.thing_shape().and_then(|s| s.effects.as_ref()).is_some_and(|e| e.outer_shadow.is_some());
+                    does("deck-table-shadow", "icons/shadow.svg", phrase("Shadow"), "shape.effects", json!({"shadow": if has { "none" } else { "outer" }})).lit(has)
+                },
             ]),
             set(Hue::Put, vec![
                 at("deck-row-over", "icons/row-insert-top.svg", phrase("Insert Row Above"), "table.insertRowAbove").live(cell.is_some()),
@@ -935,6 +1064,9 @@ impl DeckPane {
                 ),
                 does("deck-chart-labels", "icons/tag.svg", phrase("Data Labels"), "chart.options", json!({"dataLabels": !chart.data_labels})).lit(chart.data_labels),
                 does("deck-chart-lines", "icons/border-all.svg", phrase("Gridlines"), "chart.options", json!({"gridlines": !chart.gridlines})).lit(chart.gridlines),
+                call("deck-chart-axes", "icons/arrow-ramp-right-2.svg", phrase("Axis Titles…"), |this: &mut Self, w, cx| this.ask(Asked::ChartAxes, "deck-chart-axes", w, cx)).lit(chart.axis_titles != (None, None)).live(!ready::round(chart.kind)),
+                menu("deck-chart-ready", "icons/layout-dashboard.svg", phrase("Quick Layout"), self.layout_rows()),
+                menu("deck-chart-colors", "icons/palette.svg", phrase("Change Colors"), Self::palette_rows()),
             ]),
             self.arrange(),
             named(Hue::Put, self.measures()),
@@ -964,7 +1096,7 @@ impl DeckPane {
                         window.paint_quad(gpui::fill(Bounds::new(at, size(px(w), b.size.height - px(12.))), rgb(color)).corner_radii(px(2.)));
                     }
                 }));
-                Cell2 { key: (*name).into(), words: (*name).into(), face }
+                Cell2 { key: (*name).into(), words: t(name).into(), face }
             })
             .collect();
         let chosen = now.and_then(|now| COLORS.iter().find(|(_, all)| all[2..10].iter().zip(&now[2..10]).all(|(a, b)| a == b))).map(|(n, _)| (*n).into());
@@ -983,6 +1115,10 @@ impl DeckPane {
             let bytes = cx.background_executor().spawn(async move { crate::bring::ready(std::fs::read(&file).ok()?, Some(&file), &svg) }).await;
             let _ = this.update(cx, |this, cx| {
                 let done = bytes.is_some_and(|b| this.run("picture.change", json!({"data": deckcraft_engine::cmd::base64_encode(&b)}), cx));
+                if done {
+                    // What was done to the one before is done to this one.
+                    this.photo_adjust(json!({}), cx);
+                }
                 if !done {
                     cx.emit(DeckEvent::Said(t("This picture could not be read.").into()));
                 }
@@ -996,6 +1132,15 @@ impl DeckPane {
     pub(super) fn ask(&mut self, what: Asked, under: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(spot) = self.anchors.borrow().get(under).copied() else { return };
         self.ask_at(what, spot, window, cx);
+    }
+
+    /// Asked where the menu it was chosen in stood, on the slide, in a list or under a tool.
+    pub(super) fn ask_near(&mut self, asked: Asked, what: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let menu = self.menus.gone.as_ref().filter(|(m, at)| m.what == what && at.elapsed() < Duration::from_millis(400)).map(|(m, _)| Bounds::new(m.at, Size::default()));
+        let tool = self.anchors.borrow().get(what).copied();
+        if let Some(under) = menu.or(tool) {
+            self.ask_at(asked, under, window, cx);
+        }
     }
 
     /// ⌘K: a link's address, asked for by what it is for.
@@ -1034,6 +1179,19 @@ impl DeckPane {
             Asked::From => one(t("Start At"), Look::of(self).start.unwrap_or(1).to_string()),
             Asked::Comment => one(t("Comment"), String::new()),
             Asked::Reply(_) => one(t("Reply"), String::new()),
+            Asked::Range | Asked::Show(_) => self.show_fields(&what),
+            Asked::LayoutName => one(t("Layout Name"), self.slide_now().map(|s| s.name.clone()).unwrap_or_default()),
+            Asked::Section(which) => one(t("Section Name"), self.section_name(*which)),
+            Asked::Trim => {
+                let Some((_, m)) = self.clip_here() else { return };
+                let at = |ms: u32| crate::media::said(ms as u64, true);
+                vec![(t("Start Time").into(), at(m.trim_start_ms)), (t("End Time").into(), at(m.duration_ms.saturating_sub(m.trim_end_ms)))]
+            }
+            Asked::Fade => {
+                let Some((_, m)) = self.clip_here() else { return };
+                let at = |ms: u32| neat(ms as f64 / 1000.);
+                vec![(t("Fade In").into(), at(m.fade_in_ms)), (t("Fade Out").into(), at(m.fade_out_ms))]
+            }
             Asked::Angle => one(t("Rotation"), self.turned().map(neat).unwrap_or_default()),
             Asked::Paper => {
                 let size = self.deck().map(|d| d.slide_size).unwrap_or_default();
@@ -1044,6 +1202,12 @@ impl DeckPane {
                 vec![(t("Column Width").into(), table.cols.get(column).map(|w| neat(w / CM)).unwrap_or_default()), (t("Row Height").into(), table.rows.get(row).map(|r| neat(r.height / CM)).unwrap_or_default())]
             }
             Asked::ChartTitle => one(t("Chart Title"), self.chart_here().and_then(|c| c.title.clone()).unwrap_or_default()),
+            Asked::ChartAxes => {
+                let (across, up) = self.chart_here().map(|c| c.axis_titles.clone()).unwrap_or_default();
+                // In a chart of bars lying down the names go up and the numbers across.
+                let (across, up) = if self.chart_here().is_some_and(|c| c.kind.horizontal()) { (up, across) } else { (across, up) };
+                vec![(t("Horizontal Axis").into(), across.unwrap_or_default()), (t("Vertical Axis").into(), up.unwrap_or_default())]
+            }
             Asked::ChartData(rows) => {
                 let Some(c) = self.chart_here() else { return };
                 let mut all = vec![(SharedString::from(t("Categories")), c.categories.iter().map(|c| asking::quoted(c)).collect::<Vec<_>>().join(", "))];
@@ -1057,6 +1221,7 @@ impl DeckPane {
             Asked::Size | Asked::Air | Asked::Paper | Asked::Cell => dress.unit = "cm",
             Asked::Comment | Asked::Reply(_) => dress.wide = 340.,
             Asked::Paragraph => dress.unit = "pt",
+            Asked::Fade => dress.unit = "s",
             Asked::Crop => dress.unit = "%",
             Asked::ChartData(_) => dress.wide = 420.,
             _ => {}
@@ -1126,6 +1291,9 @@ impl DeckPane {
     /// A row of one of the tools' menus chosen.
     fn menu_act(&mut self, what: &'static str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.take_side(Side::Stage, window, cx);
+        if crate::ink::chose(self, id, window, cx) {
+            return;
+        }
         if let Some((cmd, with)) = crate::ribbon::command(id) {
             return self.command(cmd, with, cx);
         }
@@ -1141,12 +1309,16 @@ impl DeckPane {
             return self.drop_effects(card, class, window, cx);
         }
         if let Some(n) = id.strip_prefix("ask:reply:").and_then(|n| n.parse().ok()) {
-            // Asked under the menu it was chosen in, on the slide or in a row.
-            let under = self.anchors.borrow().get(what).copied().or_else(|| Some(Bounds::new(self.menus.gone.as_ref()?.0.at, Size::default())));
-            if let Some(under) = under {
-                self.ask_at(Asked::Reply(n), under, window, cx);
-            }
+            return self.ask_near(Asked::Reply(n), what, window, cx);
+        }
+        if self.section_act(what, id, window, cx) || self.put_act(what, id, cx) || self.photo_act(what, id, window, cx) || self.pen_act(what, id, window, cx) {
             return;
+        }
+        if let Some(n) = id.strip_prefix("ask:show:").and_then(|n| n.parse().ok()) {
+            return self.ask(Asked::Show(Some(n)), what, window, cx);
+        }
+        if let Some(name) = id.strip_prefix("play-show:").and_then(|n| Some(self.deck()?.custom_shows.get(n.parse::<usize>().ok()?)?.name.clone())) {
+            return self.present_as(false, false, false, show::For::Seeing, Some(&name), window, cx);
         }
         if let Some((slide, shape)) = id.strip_prefix("see:").and_then(|id| id.split_once(':')) {
             if let Ok(n) = slide.parse::<usize>() {
@@ -1163,9 +1335,18 @@ impl DeckPane {
             "ask:paragraph" => self.ask(Asked::Paragraph, what, window, cx),
             "ask:air" => self.ask(Asked::Air, what, window, cx),
             "ask:angle" => self.ask(Asked::Angle, what, window, cx),
+            "ask:range" => self.ask(Asked::Range, what, window, cx),
+            "ask:show" => self.ask(Asked::Show(None), what, window, cx),
+            "ask:sound" => self.ask_sound(cx),
+            "go:move-ink" => {
+                self.stand_in("deck-move-ink", what);
+                self.drop_colors("deck-move-ink", window, cx);
+            }
+            "ask:poster" => self.ask_poster(cx),
             "ask:crop" => self.ask(Asked::Crop, what, window, cx),
             "paste" => self.paste(false, cx),
             "paste-plain" => self.paste(true, cx),
+            "paste-theirs" => self.paste_as(false, true, cx),
             "go:align" => self.drop_rows("deck-home-align", what, self.align_rows(), cx),
             "go:turn" => self.drop_rows("deck-home-turn", what, Self::turn_rows(), cx),
             "go:shape" => {
@@ -1204,6 +1385,8 @@ impl DeckPane {
         });
         let mut out = vec![self.picker.clone().into_any_element()];
         out.extend(self.menus.render(pick, close, cx));
+        out.extend(crate::ink::card(self, cx).0);
+        out.extend(self.thing_cards());
         out.extend(asking::render(self, window, cx));
         out
     }
@@ -1214,11 +1397,12 @@ impl DeckPane {
             scrollers.over();
         }
         self.menus.name(scrollers);
+        self.things_name(scrollers, cx);
         self.picker.read(cx).name(scrollers);
     }
 
     pub fn is_over(&self, cx: &App) -> bool {
-        self.menus.open.is_some() || self.asked.is_some() || self.picker.read(cx).out().is_some()
+        self.menus.open.is_some() || self.asked.is_some() || self.picker.read(cx).out().is_some() || crate::ink::card(self, cx).1 || self.thing_card_out(cx)
     }
 
     /// A change of the deck's fonts, with the faces its Chinese, Japanese
@@ -1283,14 +1467,20 @@ impl DeckPane {
     }
 }
 
-/// The lines of a block of a table's cells, a point wide in the words' ink,
-/// or none. A line is of both cells beside it, and is written in both.
-pub(super) fn edged(table: &mut deckcraft_model::Table, from: (usize, usize), to: (usize, usize), kind: &str) {
-    use deckcraft_color::SchemeSlot;
-    use deckcraft_model::Line;
-    let line = if kind == "none" { Line::none() } else { Line::solid(deckcraft_model::ColorRef::scheme(SchemeSlot::Tx1), 1.) };
+/// The lines of a block of a table's cells, the pen's, or none. A line is of both cells beside it, and is written in both.
+pub(super) fn edged(table: &mut deckcraft_model::Table, from: (usize, usize), to: (usize, usize), kind: &str, pen: &deckcraft_model::Line) {
+    let line = if kind == "none" { deckcraft_model::Line::none() } else { pen.clone() };
     let (rows, cols) = (table.n_rows(), table.n_cols());
     for (r, c) in super::cells::within(table, from, to) {
+        // The slanting lines are a cell's own, and a second press takes one away.
+        if let Some(cell) = table.cell_mut(r, c).filter(|_| matches!(kind, "down" | "up" | "none")) {
+            let toggled = |was: &Option<deckcraft_model::Line>| was.as_ref().is_none_or(|l| l.fill.as_ref().is_none_or(|f| f.is_none())).then(|| line.clone());
+            match kind {
+                "down" => cell.diag_down = toggled(&cell.diag_down),
+                "up" => cell.diag_up = toggled(&cell.diag_up),
+                _ => (cell.diag_down, cell.diag_up) = (None, None),
+            }
+        }
         let (down, over) = table.cell(r, c).map_or((1, 1), |c| (c.row_span.max(1) as usize, c.grid_span.max(1) as usize));
         let (last, right) = (r + down - 1, c + over - 1);
         // Whether each side is the block's own: left, right, top, bottom.
@@ -1408,6 +1598,10 @@ impl Asks for DeckPane {
                     self.format("format.numbering", json!({"on": true, "scheme": scheme, "start": n.max(1.) as u64}), cx);
                 }
             }
+            Asked::LayoutName => self.layout_named(one, cx),
+            Asked::Section(which) => self.section_answered(which, one, cx),
+            Asked::Range | Asked::Show(_) => self.show_answered(&what, &typed, cx),
+            Asked::Trim | Asked::Fade => self.clip_answered(&what, &typed, cx),
             Asked::Comment | Asked::Reply(_) if one.is_empty() => {}
             Asked::Reply(n) => {
                 self.run("comment.reply", json!({"index": n, "text": one}), cx);
@@ -1439,6 +1633,13 @@ impl Asks for DeckPane {
             Asked::ChartTitle => {
                 self.run("chart.options", json!({"title": if one.is_empty() { Value::Null } else { json!(one) }}), cx);
             }
+            Asked::ChartAxes => {
+                let mut typed = typed;
+                if self.chart_here().is_some_and(|c| c.kind.horizontal()) {
+                    typed.reverse();
+                }
+                self.chart_command("axes.said", &json!({ "titles": typed }), cx);
+            }
             Asked::ChartData(_) => {
                 let names = if one.is_empty() { Vec::new() } else { asking::named(&one) };
                 let rows: Vec<Value> = typed[1..].iter().filter_map(|t| asking::series(t)).collect();
@@ -1457,15 +1658,17 @@ impl Ribbon for DeckPane {
     const PAGES: &'static [(Tab, &'static str, &'static str)] = &[
         (Tab::Home, "icons/pencil.svg", phrase("Home")),
         (Tab::Insert, "icons/insert.svg", phrase("Insert")),
+        (Tab::Draw, crate::ink::PAGE.0, crate::ink::PAGE.1),
         (Tab::Design, "icons/palette.svg", phrase("Design")),
         (Tab::Transitions, "icons/gallery-horizontal-end.svg", phrase("Transitions")),
         (Tab::Animations, "icons/sparkles.svg", phrase("Animations")),
         (Tab::Show, "icons/play.svg", phrase("Slide Show")),
+        (Tab::Record, "icons/record.svg", phrase("Record")),
         (Tab::Review, "icons/message.svg", phrase("Review")),
         (Tab::View, "icons/eye.svg", phrase("View|page")),
     ];
     const OWN: Tab = Tab::Here;
-    const THINGS: &'static [&'static str] = &[phrase("Shape"), phrase("Picture"), phrase("Table"), phrase("Chart")];
+    const THINGS: &'static [&'static str] = &[phrase("Shape"), phrase("Picture"), phrase("Table"), phrase("Chart"), crate::parts::icons::PAGE.1, phrase("Equation"), phrase("Diagram"), crate::parts::model3d::PAGE.1, phrase("Ink"), phrase("Object"), phrase("Video"), phrase("Audio"), phrase("Slide Master"), phrase("Notes Master"), phrase("Handout Master")];
     const MORE: &'static str = "deck-more";
 
     fn kept(&self) -> &KeptPages<Tab> {
@@ -1480,23 +1683,37 @@ impl Ribbon for DeckPane {
             Here::Picture => ("icons/photo.svg", phrase("Picture")),
             Here::Table => ("icons/insert-table.svg", phrase("Table")),
             Here::Chart => ("icons/chart-pie.svg", phrase("Chart")),
+            Here::Graphic => crate::parts::icons::PAGE,
+            Here::Equation => ("icons/equation.svg", phrase("Equation")),
+            Here::Diagram => ("icons/sitemap.svg", phrase("Diagram")),
+            Here::Model => crate::parts::model3d::PAGE,
+            Here::Object if self.thing_shape().is_some_and(|s| self.is_ink(s)) => (crate::ink::PAGE.0, phrase("Ink")),
+            Here::Object => ("icons/app-window.svg", phrase("Object")),
+            Here::Clip if self.clip_here().is_some_and(|(_, m)| m.video) => ("icons/video.svg", phrase("Video")),
+            Here::Clip => ("icons/music.svg", phrase("Audio")),
+            Here::Master => ("icons/layout-template.svg", self.master_said()),
         })
     }
     fn sets(&self, page: Tab) -> Vec<Set<Self>> {
         match page {
             Tab::Home => and(self.home(), self.home_more()),
             Tab::Insert => self.insert_page(),
+            Tab::Draw => crate::ink::sets(self, crate::ink::For::PowerPoint),
             Tab::Design => self.design_page(),
             Tab::Transitions => self.transitions_page(),
             Tab::Animations => self.animations_page(),
             Tab::Show => self.show_page(),
+            Tab::Record => self.record_page(),
             Tab::Review => self.review_page(),
             Tab::View => self.view_page(),
             Tab::Here => match self.here() {
                 Some(Here::Shape) => self.shape_page(),
-                Some(Here::Picture) => self.picture_page(),
+                Some(Here::Picture) => self.cut_page().unwrap_or_else(|| self.picture_page()),
+                Some(here @ (Here::Graphic | Here::Equation | Here::Diagram | Here::Model | Here::Object)) => self.thing_page(here),
                 Some(Here::Table) => self.table_page(),
                 Some(Here::Chart) => self.chart_page(),
+                Some(Here::Clip) => self.clip_page(),
+                Some(Here::Master) => self.master_page(),
                 None => Vec::new(),
             },
         }
@@ -1509,11 +1726,16 @@ impl Ribbon for DeckPane {
             Tab::Here => match self.here() {
                 Some(Here::Shape) => &["deck-measure"],
                 Some(Here::Picture) => &["deck-stack"],
+                Some(Here::Diagram | Here::Equation) => &["deck-stack"],
+                Some(Here::Graphic | Here::Model | Here::Object) => &[],
                 Some(Here::Table) => &["deck-cell-left"],
                 Some(Here::Chart) => &["deck-chart-labels"],
+                Some(Here::Clip) => &["deck-stack"],
+                Some(Here::Master) => &[],
                 None => &[],
             },
-            Tab::Design | Tab::Transitions | Tab::Show | Tab::Review | Tab::View => &[],
+            Tab::View => &["deck-outline"],
+            Tab::Draw | Tab::Design | Tab::Transitions | Tab::Show | Tab::Record | Tab::Review => &[],
         }
     }
     fn history(&self) -> Set<Self> {
@@ -1541,7 +1763,8 @@ impl Ribbon for DeckPane {
             "ground.all" => self.ground_all(cx),
             "borders" => {
                 let kind = with["kind"].as_str().unwrap_or("none").to_string();
-                self.of_table("Borders", |table, from, to| edged(table, from, to, &kind), cx);
+                let line = self.pen.line.clone();
+                self.of_table("Borders", |table, from, to| edged(table, from, to, &kind, &line), cx);
             }
             "format.anchor" if self.here() == Some(Here::Table) => {
                 let at = match with["anchor"].as_str() {
@@ -1555,6 +1778,9 @@ impl Ribbon for DeckPane {
                 let way = strip::text_way(with["dir"].as_str().unwrap_or_default());
                 self.each_cell("Text Direction", |cell| cell.vertical = Some(way), cx);
             }
+            _ if self.master_command(cmd, &with, cx) || self.clip_command(cmd, &with, cx) || self.show_command(cmd, &with, cx) || self.view_command(cmd, &with, cx) || self.sound_command(cmd, &with, cx) || self.move_command(cmd, &with, cx) || self.put_command(cmd, &with, cx) || self.photo_command(cmd, &with, cx) || self.chart_command(cmd, &with, cx) || self.pen_command(cmd, &with, cx)
+                || self.thing_command(cmd, &with, cx) => {}
+            "animation.painter" if self.session.anim_painter.take().is_some() => cx.notify(),
             _ => {
                 if let Some(done) = self.on_cells(cmd, cx) {
                     if !done {
@@ -1637,11 +1863,11 @@ mod tests {
             _ => unreachable!(),
         };
         let said = |t: &deckcraft_model::Table, r: usize, c: usize| t.cell(r, c).unwrap().borders.clone().map(|b| b.map(|l| !l.fill.unwrap().is_none()));
-        super::edged(&mut table, (0, 0), (1, 0), "right");
+        super::edged(&mut table, (0, 0), (1, 0), "right", &deckcraft_model::Line::solid(deckcraft_model::ColorRef::scheme(deckcraft_color::SchemeSlot::Tx1), 1.));
         assert_eq!(said(&table, 0, 0), [None, Some(true), None, None]);
         assert_eq!((said(&table, 0, 1)[0], said(&table, 1, 1)[0], said(&table, 2, 1)[0]), (Some(true), Some(true), None));
-        super::edged(&mut table, (0, 0), (2, 2), "none");
-        super::edged(&mut table, (1, 1), (2, 2), "inside");
+        super::edged(&mut table, (0, 0), (2, 2), "none", &deckcraft_model::Line::solid(deckcraft_model::ColorRef::scheme(deckcraft_color::SchemeSlot::Tx1), 1.));
+        super::edged(&mut table, (1, 1), (2, 2), "inside", &deckcraft_model::Line::solid(deckcraft_model::ColorRef::scheme(deckcraft_color::SchemeSlot::Tx1), 1.));
         assert_eq!(said(&table, 1, 1), [Some(false), Some(true), Some(false), Some(true)]);
         assert_eq!(said(&table, 2, 2), [Some(true), Some(false), Some(true), Some(false)]);
     }
@@ -1652,7 +1878,8 @@ mod tests {
         assert_eq!(way("l", true), way("r", false));
         assert_eq!(way("nothing", true), None);
         assert_eq!(super::ways("push", None).len(), 4);
-        assert!(super::ways("shape", None).is_empty());
+        assert_eq!(super::ways("shape", None).len(), 3);
+        assert_eq!(way("lu", true), way("rb", false));
     }
 
     #[test]
@@ -1670,7 +1897,7 @@ mod tests {
             for word in src.split("#[cfg(test)]").next().unwrap().split('"') {
                 let Some((of, name)) = word.split_once('.') else { continue };
                 let one = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphabetic());
-                if one(of) && one(name) && !["svg", "pptx"].contains(&name) && word != "ground.all" {
+                if one(of) && one(name) && !["svg", "pptx"].contains(&name) && !["ground.all", "axes.said", "show.readonly", "cutout.open"].contains(&word) {
                     let said = s.execute(word, &serde_json::json!({})).err().map(|e| e.to_string()).unwrap_or_default();
                     assert!(!said.to_lowercase().contains("unknown command"), "{word}: {said}");
                     seen += 1;

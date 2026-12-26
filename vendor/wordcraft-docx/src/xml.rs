@@ -33,6 +33,8 @@ pub const NAMESPACES: &[(&str, &str)] = &[
     ("wpc", "http://schemas.microsoft.com/office/word/2010/wordprocessingCanvas"),
     ("dgm", "http://schemas.openxmlformats.org/drawingml/2006/diagram"),
     ("dsp", "http://schemas.microsoft.com/office/drawing/2008/diagram"),
+    // The SVG beside a picture. (Studio addition.)
+    ("asvg", "http://schemas.microsoft.com/office/drawing/2016/SVG/main"),
     ("m", "http://schemas.openxmlformats.org/officeDocument/2006/math"),
     ("v", "urn:schemas-microsoft-com:vml"),
     ("o", "urn:schemas-microsoft-com:office:office"),
@@ -85,6 +87,19 @@ fn prefix_for(uri: &[u8], extra: &[(&'static str, &str)]) -> &'static str {
 pub enum Node {
     El(El),
     Text(String),
+}
+
+/// The prefix of a namespace this crate has no name for, as the file has it, and the address it stands for; one of ours, or none, is given another. (Studio addition: upstream left out all that is in one, so what a program newer than it wrote was lost.)
+fn own_prefix(raw: &[u8], uri: &[u8], extra: &[(&'static str, &str)]) -> (String, String) {
+    let uri_said = String::from_utf8_lossy(uri).into_owned();
+    let raw = String::from_utf8_lossy(raw).into_owned();
+    let ours = |p: &str| NAMESPACES.iter().chain(OTHER_NAMESPACES).any(|(o, _)| *o == p) || extra.iter().any(|(o, _)| *o == p);
+    if raw.is_empty() || ours(&raw) {
+        // One for each address, so two of them in an element are apart.
+        let n = uri.iter().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(u32::from(*b))) % 100_000;
+        return (format!("ns{n}"), uri_said);
+    }
+    (raw, uri_said)
 }
 
 /// An element with canonical-prefixed name and attributes.
@@ -170,8 +185,7 @@ impl El {
         }
         go(self, name, 0)
     }
-    /// The element as XML with canonical prefixes (for re-emitting kept content). Elements and
-    /// attributes in unknown namespaces are dropped.
+    /// The element as XML with canonical prefixes (for re-emitting kept content).
     pub fn to_xml(&self) -> String {
         fn go(e: &El, s: &mut String, depth: usize) {
             if depth > MAX_DEPTH || e.name.starts_with("?:") {
@@ -255,8 +269,8 @@ pub fn parse_ns(bytes: &[u8], extra: &[(&'static str, &str)]) -> Result<El, Docx
     loop {
         buf.clear();
         let (res, ev) = r.read_resolved_event_into(&mut buf).map_err(|e| DocxError::Xml(e.to_string()))?;
-        let el_prefix = match &res {
-            ResolveResult::Bound(ns) => Some(prefix_for(ns.as_ref(), extra)),
+        let el_ns = match &res {
+            ResolveResult::Bound(ns) => Some(ns.as_ref().to_vec()),
             _ => None,
         };
         match ev {
@@ -266,8 +280,17 @@ pub fn parse_ns(bytes: &[u8], extra: &[(&'static str, &str)]) -> Result<El, Docx
                     return Err(DocxError::Limit("too many XML elements".into()));
                 }
                 let local = String::from_utf8_lossy(e.local_name().as_ref()).into_owned();
-                let name = match el_prefix {
-                    Some(p) => format!("{p}:{local}"),
+                let mut told: Vec<(String, String)> = Vec::new();
+                let own = |told: &mut Vec<(String, String)>, raw: Option<&[u8]>, uri: &[u8]| {
+                    let (p, u) = own_prefix(raw.unwrap_or_default(), uri, extra);
+                    if !told.iter().any(|t| t.0 == p) {
+                        told.push((p.clone(), u));
+                    }
+                    p
+                };
+                let name = match el_ns.as_deref().map(|ns| (prefix_for(ns, extra), ns)) {
+                    Some(("?", ns)) => format!("{}:{local}", own(&mut told, e.name().prefix().as_ref().map(|p| p.as_ref()), ns)),
+                    Some((p, _)) => format!("{p}:{local}"),
                     None => local,
                 };
                 let mut el = El { name, attrs: Vec::new(), kids: Vec::new() };
@@ -281,15 +304,31 @@ pub fn parse_ns(bytes: &[u8], extra: &[(&'static str, &str)]) -> Result<El, Docx
                     let (ares, alocal) = r.resolver_mut().resolve_attribute(key);
                     let alocal = String::from_utf8_lossy(alocal.as_ref()).into_owned();
                     let aname = match ares {
-                        ResolveResult::Bound(ns) => format!("{}:{alocal}", prefix_for(ns.as_ref(), extra)),
+                        ResolveResult::Bound(ns) => match prefix_for(ns.as_ref(), extra) {
+                            "?" => format!("{}:{alocal}", own(&mut told, key.prefix().as_ref().map(|p| p.as_ref()), ns.as_ref())),
+                            p => format!("{p}:{alocal}"),
+                        },
                         _ => alocal,
                     };
                     let val = match a.normalized_value(XmlVersion::Explicit1_0) {
                         Ok(v) => v.into_owned(),
                         Err(_) => String::from_utf8_lossy(&a.value).into_owned(),
                     };
+                    // What a choice asks for is asked by prefix. (Studio addition.)
+                    if el.name == "mc:Choice" && aname == "Requires" {
+                        for p in val.split_whitespace() {
+                            let (res, _) = r.resolver_mut().resolve_attribute(quick_xml::name::QName(format!("{p}:x").as_bytes()));
+                            if let ResolveResult::Bound(ns) = res
+                                && prefix_for(ns.as_ref(), extra) == "?"
+                                && !told.iter().any(|t| t.0 == p)
+                            {
+                                told.push((p.to_string(), String::from_utf8_lossy(ns.as_ref()).into_owned()));
+                            }
+                        }
+                    }
                     el.attrs.push((aname, val));
                 }
+                el.attrs.extend(told.into_iter().map(|(p, u)| (format!("xmlns:{p}"), u)));
                 if matches!(ev, Event::Start(_)) {
                     if stack.len() >= MAX_DEPTH {
                         return Err(DocxError::Limit("XML nesting too deep".into()));

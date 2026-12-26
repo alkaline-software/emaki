@@ -22,7 +22,7 @@ use std::sync::Arc;
 
 use deckcraft_model::resolve::{self, Ctx};
 use deckcraft_model::text::AutoFit;
-use deckcraft_model::{Layout, LayoutId, Master, MediaId, MediaItem, Presentation, Section, Shape, ShapeId, ShapeKind, Slide, SlideId};
+use deckcraft_model::{CustomShow, Layout, LayoutId, Master, MediaId, MediaItem, Presentation, Section, Shape, ShapeId, ShapeKind, ShowSettings, Slide, SlideId};
 use deckcraft_engine::geom::Size;
 
 use super::chart;
@@ -208,18 +208,88 @@ pub struct Base {
     /// The masters as the deck has them, and their parts.
     pub masters: Vec<Arc<Master>>,
     master_parts: Vec<String>,
+    /// The master of the notes and the one of the handouts, and how large their sheet is.
+    papers: [Option<Arc<Master>>; 2],
+    paper: Size,
     size: Size,
     layouts: HashMap<LayoutId, String>,
     media: HashMap<MediaId, String>,
     slides: HashMap<SlideId, SlideBase>,
     order: Vec<SlideId>,
     sections: Vec<Section>,
+    shows: Vec<CustomShow>,
+    show: ShowSettings,
+    /// What the deck's own part says beyond the standard's words: its guides.
+    more: Option<String>,
     /// The slides are spoken of in PowerPoint's later way, which is read
     /// and not written.
-    pub modern_comments: bool,
+    pub old_comments: bool,
     /// Shapes the engine draws as a group and the file has as SmartArt:
     /// words written in one would make it plain shapes.
     pub smart: HashSet<(SlideId, ShapeId)>,
+}
+
+/// A drawing of the file's: its object's markup and its ink part.
+pub struct Inked {
+    pub xml: String,
+    pub ink: String,
+}
+
+/// A thing on a slide as the file has it, and what it names.
+pub struct Own {
+    pub xml: String,
+    base: Base,
+    rels: Rels,
+}
+
+impl Own {
+    /// The thing as the shared parts make one, with every file it names: what a copy of it is made from. None where one of them is of a kind nobody here knows.
+    pub fn piece(&self) -> Option<crate::parts::Piece> {
+        let mut parts = Vec::new();
+        let mut take = |r: &Rel| -> Option<()> {
+            let bytes = Arc::new(self.base.package.get(&r.target)?);
+            let part = if r.kind == crate::ink::part::INK_REL {
+                crate::parts::Part { id: r.id.clone(), rel: crate::ink::part::INK_REL, kind: crate::ink::part::INK_TYPE, folder: "ink", stem: "ink", ext: "xml", bytes, own: Vec::new() }
+            } else if let Some(model) = crate::parts::model3d::part_of(&r.id, &r.kind) {
+                crate::parts::Part { bytes, ..model }
+            } else {
+                self.part(&r.id)?
+            };
+            parts.push(part);
+            Some(())
+        };
+        let named = |text: &str, r: &Rel| text.contains(&format!("\"{}\"", r.id));
+        let all = self.rels.list();
+        for r in all.iter().filter(|r| named(&self.xml, r)) {
+            if r.outside {
+                return None;
+            }
+            take(r)?;
+            // A diagram's drawing is named in its data.
+            if r.kind.ends_with("/diagramData") {
+                let text = String::from_utf8_lossy(&self.base.package.get(&r.target)?).into_owned();
+                for d in all.iter().filter(|d| d.kind.ends_with("/diagramDrawing") && named(&text, d)) {
+                    take(d)?;
+                }
+            }
+        }
+        Some(crate::parts::Piece { xml: self.xml.clone(), parts, picture: Default::default(), size: (0., 0.), fallback: None })
+    }
+
+    /// The bytes of a part it names.
+    pub fn bytes(&self, id: &str) -> Option<Vec<u8>> {
+        self.base.package.get(&self.rels.by_id(id)?.target)
+    }
+
+    /// A part it names, with those that part names itself, as the shared parts read one.
+    pub fn part(&self, id: &str) -> Option<crate::parts::Part> {
+        fn of(base: &Base, r: &Rel, deep: usize) -> Option<crate::parts::Part> {
+            let its = base.package_rels(&r.target);
+            let own = if deep > 3 { Vec::new() } else { its.list().iter().filter(|r| !r.outside).filter_map(|r| of(base, r, deep + 1)).collect() };
+            crate::parts::diagram::part_of(&r.id, &r.kind, r.target.rsplit('.').next().unwrap_or_default(), base.package.get(&r.target)?, own)
+        }
+        of(&self.base, &self.rels.by_id(id)?, 0)
+    }
 }
 
 /// Slides made in this session as copies of others: where each comes from.
@@ -286,12 +356,74 @@ impl Base {
             let file = item.name.to_lowercase();
             let same: Vec<&String> = package.names.keys().filter(|n| n.rsplit('/').next() == Some(file.as_str())).collect();
             let part = if let [one] = same.as_slice() { Some(*one) } else { same.into_iter().find(|n| package.get(n).is_some_and(|b| b == *item.data)) };
-            if let Some(name) = part.and_then(|p| package.names.get(p)) {
+            // One kept under what was made of it is no picture to be shown (`first_part`).
+            let original = |p: &String| package.get(p).is_some_and(|b| deckcraft_pptx::original::unmarked(&b).is_some());
+            if let Some(name) = part.filter(|p| !original(p)).and_then(|p| package.names.get(p)) {
                 media.insert(item.id, name.trim_start_matches('/').to_string());
             }
         }
-        let modern_comments = package.get("[Content_Types].xml").is_some_and(|b| String::from_utf8_lossy(&b).contains("application/vnd.ms-powerpoint.comments+xml"));
-        Some(Base { presentation, masters: deck.masters.clone(), master_parts: masters, size: deck.slide_size, layouts, media, slides, order: deck.slides.iter().map(|s| s.id).collect(), sections: deck.sections.clone(), modern_comments, smart, package })
+        let old_comments = package.get("[Content_Types].xml").is_some_and(|b| String::from_utf8_lossy(&b).contains("presentationml.comments+xml"));
+        Some(Base { presentation, masters: deck.masters.clone(), master_parts: masters, papers: [deck.notes_master.clone(), deck.handout_master.clone()], paper: deck.notes_size, size: deck.slide_size, layouts, media, slides, order: deck.slides.iter().map(|s| s.id).collect(), sections: deck.sections.clone(), shows: deck.custom_shows.clone(), show: deck.show.clone(), more: deck.raw_ext.clone(), old_comments, smart, package })
+    }
+
+    /// A shape as the file has it: the whole element it stands in, saying itself what its names are, and the slide's relations.
+    fn element(&self, born: &Born, slide: SlideId, shape: ShapeId) -> Option<(El, Rels)> {
+        let from = self.slides.get(&slide).or_else(|| born.get(&slide))?;
+        let root = xml::parse(&self.package.get(&from.part)?)?.root;
+        let id = from.ids.get(&shape).copied().unwrap_or(shape).0.to_string();
+        let mut el = root.child("cSld")?.child("spTree")?.els().find(|e| shape_in(e).is_some_and(|e| shape_id(e) == Some(id.as_str())))?.clone();
+        for (name, value) in root.attrs.iter().filter(|(n, _)| n.starts_with("xmlns")) {
+            if el.attr(name).is_none() {
+                el.attrs.push((name.clone(), value.clone()));
+            }
+        }
+        Some((el, self.package_rels(&from.part)))
+    }
+
+    fn package_rels(&self, part: &str) -> Rels {
+        self.package.get(&rels_of(part)).and_then(|b| xml::parse(&b)).map_or_else(|| Rels::none(part), |doc| Rels { part: part.into(), doc, changed: false })
+    }
+
+    /// The same as text, with the files it names.
+    pub fn own(&self, born: &Born, slide: SlideId, shape: ShapeId) -> Option<Own> {
+        let (el, rels) = self.element(born, slide, shape)?;
+        let mut xml = String::new();
+        el.write(&mut xml);
+        Some(Own { xml, base: self.clone(), rels })
+    }
+
+    /// A slide of it seen another way than the engine read it, with nothing changed by that (`things::equations`).
+    pub fn restand(&mut self, slide: &Arc<Slide>) {
+        if let Some(b) = self.slides.get_mut(&slide.id) {
+            (b.model, b.written) = (slide.clone(), slide.clone());
+        }
+    }
+
+    /// Whether a slide's part has an equation in it.
+    pub fn has_math(&self, slide: SlideId) -> bool {
+        self.slides.get(&slide).and_then(|b| self.package.get(&b.part)).is_some_and(|b| String::from_utf8_lossy(&b).contains("oMath"))
+    }
+
+    /// The ink on a slide, by the shapes it is in the deck.
+    pub fn inks(&self, born: &Born, slide: SlideId) -> HashMap<ShapeId, Inked> {
+        let mut out = HashMap::new();
+        let Some(from) = self.slides.get(&slide).or_else(|| born.get(&slide)) else {
+            return out;
+        };
+        let Some(text) = self.package.get(&from.part).and_then(|b| String::from_utf8(b).ok()).filter(|t| t.contains("contentPart")) else {
+            return out;
+        };
+        let rels = self.package_rels(&from.part);
+        for held in crate::ink::part::held(&text) {
+            let ink = rels.by_id(&held.ink).and_then(|r| String::from_utf8(self.package.get(&r.target)?).ok());
+            let (Some(id), Some(ink)) = (held.id.map(ShapeId), ink) else {
+                continue;
+            };
+            let here = from.ids.iter().find(|(_, was)| **was == id).map_or(id, |(now, _)| *now);
+            let xml = self.own(born, slide, here).map_or_else(|| text[held.range.clone()].to_string(), |o| o.xml);
+            out.insert(here, Inked { xml, ink });
+        }
+        out
     }
 
     /// What a slide just made from another is to be written from. `old`
@@ -343,8 +475,14 @@ fn same_words(a: &Slide, b: &Slide) -> bool {
         });
     }
     let (mut x, mut y) = (Vec::new(), Vec::new());
-    all(&a.shapes, &mut x);
-    all(&b.shapes, &mut y);
+    // What was made here of another program's is read back as what the engine has for it: a diagram as a group, an equation as its words.
+    let made = |n: usize| a.shapes.len() == b.shapes.len() && matches!(&a.shapes[n].kind, ShapeKind::Opaque { xml, .. } if xml.contains("\"studio:"));
+    for (shapes, out) in [(&a.shapes, &mut x), (&b.shapes, &mut y)] {
+        for (n, s) in shapes.iter().enumerate().filter(|(n, _)| !made(*n)) {
+            out.push(n.to_string());
+            all(std::slice::from_ref(s), out);
+        }
+    }
     x == y && a.hidden == b.hidden && a.notes.text().trim_end() == b.notes.text().trim_end()
 }
 
@@ -367,14 +505,17 @@ struct Writer<'a> {
     types: Doc,
     media: HashMap<MediaId, String>,
     made: HashMap<String, Made>,
-    /// Where each slide of the deck is in the file.
+    /// Where each slide of the deck is in the file, and each layout.
     slide_parts: HashMap<SlideId, String>,
+    layouts: HashMap<LayoutId, String>,
+    /// The parts of the masters it has now, in their order.
+    master_parts: Vec<String>,
 }
 
 impl<'a> Writer<'a> {
     fn new(base: &'a Base, deck: &'a Presentation, born: &'a Born) -> Result<Self, String> {
         let types = base.package.get("[Content_Types].xml").and_then(|b| xml::parse(&b)).ok_or_else(unread)?;
-        Ok(Writer { base, deck, born, parts: BTreeMap::new(), listed: types.clone(), types, media: base.media.clone(), made: HashMap::new(), slide_parts: HashMap::new() })
+        Ok(Writer { base, deck, born, parts: BTreeMap::new(), listed: types.clone(), types, media: base.media.clone(), made: HashMap::new(), slide_parts: HashMap::new(), layouts: base.layouts.clone(), master_parts: base.master_parts.clone() })
     }
 
     fn part(&self, name: &str) -> Option<Vec<u8>> {
@@ -430,6 +571,9 @@ impl<'a> Writer<'a> {
             self.slide_parts.insert(s.id, part);
         }
 
+        // A slide may have a layout made since.
+        self.masters()?;
+        self.papers()?;
         let engine = Engine::write(self.deck, &changed, &bases)?;
         let mut slides = base.slides.clone();
         for (k, (slide, was)) in changed.iter().zip(&bases).enumerate() {
@@ -442,14 +586,13 @@ impl<'a> Writer<'a> {
             slides.insert(slide.id, SlideBase { part, model: slide.clone(), written: Arc::new(fitted(self.deck, slide, was.as_ref())), ids: was.as_ref().map(|w| w.ids.clone()).unwrap_or_default() });
         }
         slides.retain(|id, _| self.deck.slide_index(*id).is_some());
-        self.masters()?;
         self.presentation()?;
         self.kind(ext)?;
 
         let bytes = self.zip()?;
         let package = Package::open(Arc::new(bytes.clone())).ok_or_else(unread)?;
         let smart = base.smart.iter().filter(|(slide, _)| slides.contains_key(slide)).copied().collect();
-        let next = Base { package, presentation: base.presentation.clone(), masters: self.deck.masters.clone(), master_parts: base.master_parts.clone(), size: self.deck.slide_size, layouts: base.layouts.clone(), media: self.media, slides, order: self.deck.slides.iter().map(|s| s.id).collect(), sections: self.deck.sections.clone(), modern_comments: base.modern_comments, smart };
+        let next = Base { package, presentation: base.presentation.clone(), masters: self.deck.masters.clone(), master_parts: self.master_parts, papers: [self.deck.notes_master.clone(), self.deck.handout_master.clone()], paper: self.deck.notes_size, size: self.deck.slide_size, layouts: self.layouts.into_iter().filter(|(id, _)| self.deck.layout(*id).is_some()).collect(), media: self.media, slides, order: self.deck.slides.iter().map(|s| s.id).collect(), sections: self.deck.sections.clone(), shows: self.deck.custom_shows.clone(), show: self.deck.show.clone(), more: self.deck.raw_ext.clone(), old_comments: base.old_comments, smart };
         Ok((bytes, next))
     }
 
@@ -490,7 +633,7 @@ impl<'a> Writer<'a> {
     fn slide(&mut self, engine: &Engine, k: usize, slide: &Slide, was: Option<&SlideBase>, part: &str, plain: bool) -> Result<(), String> {
         let mut now = engine.slide(2 * k + 1, &mut self.made).ok_or_else(unread)?;
         let mut rels = self.rels(part);
-        let layout = self.base.layouts.get(&slide.layout).cloned();
+        let layout = self.layouts.get(&slide.layout).cloned();
         let mut same = false;
         let doc = match was {
             Some(was) => {
@@ -520,8 +663,13 @@ impl<'a> Writer<'a> {
         if was.is_none_or(|w| w.model.notes != slide.notes) {
             self.notes(engine, k, was, part, &mut rels)?;
         }
-        if was.map_or(&[][..], |w| &w.model.comments) != &slide.comments[..] && !self.base.modern_comments {
-            self.said(slide, &mut rels)?;
+        if was.map_or(&[][..], |w| &w.model.comments) != &slide.comments[..] {
+            // A deck keeps the kind of comments it has, and one with none has what PowerPoint writes now.
+            if self.base.old_comments {
+                self.said(slide, &mut rels)?;
+            } else {
+                self.threads(slide, was.filter(|_| self.base.slides.contains_key(&slide.id)), part, &mut rels)?;
+            }
         }
         self.put_rels(&rels);
         Ok(())
@@ -622,7 +770,34 @@ impl<'a> Writer<'a> {
             // by nothing, it is a file PowerPoint asks to repair.
             e.attrs.retain(|(n, v)| !(v.is_empty() && matches!(n.as_str(), "r:embed" | "r:link")));
         });
+        doc.root.each_mut(&mut |e| {
+            // A slide seen small on another names it by the number the deck has it by, which the picture beside it names by its part.
+            if e.is("AlternateContent") {
+                let to = e.find("hlinkClick").and_then(|l| l.spaced("id").map(str::to_string)).and_then(|id| rels.by_id(&id)).and_then(|r| self.slide_number(&r.target));
+                if let Some(n) = to {
+                    e.each_mut(&mut |z| {
+                        if z.is("sldZmObj") {
+                            z.set("sldId", n.clone());
+                        }
+                    });
+                }
+            }
+        });
         doc
+    }
+
+    /// The number a slide is known by in the deck, by its part: the one it has, or the one it will be given.
+    fn slide_number(&self, part: &str) -> Option<String> {
+        let name = &self.base.presentation;
+        let doc = self.part(name).and_then(|b| xml::parse(&b))?;
+        let rels = self.rels(name);
+        let old: Vec<(u64, String)> = doc.root.child("sldIdLst").map(|l| l.els().filter_map(|e| Some((e.attr("id")?.parse().ok()?, rels.by_id(e.spaced("id")?)?.target))).collect()).unwrap_or_default();
+        if let Some((n, _)) = old.iter().find(|(_, t)| t.eq_ignore_ascii_case(part)) {
+            return Some(n.to_string());
+        }
+        let most = old.iter().map(|o| o.0).max().unwrap_or(255).max(255);
+        let new = self.deck.slides.iter().filter_map(|s| self.slide_parts.get(&s.id)).filter(|p| !old.iter().any(|(_, t)| t.eq_ignore_ascii_case(p))).position(|p| p.eq_ignore_ascii_case(part))?;
+        Some((most + 1 + new as u64).to_string())
     }
 
     fn relation(&mut self, mark: &str, rels: &mut Rels) -> String {
@@ -632,7 +807,8 @@ impl<'a> Writer<'a> {
             return rels.to(&kind, &what, true);
         }
         let target = match what.split_at(what.len().min(2)) {
-            ("m:", id) => id.parse().ok().and_then(|id| self.media_part(MediaId(id))),
+            ("m:", id) if kind.ends_with("/hdphoto") => id.parse().ok().and_then(|id| self.first_part(MediaId(id), rels)),
+            ("m:", id) => id.parse().ok().and_then(|id| self.naming_part(MediaId(id), rels).or_else(|| self.media_part(MediaId(id)))),
             ("s:", id) => id.parse().ok().and_then(|id| self.slide_parts.get(&SlideId(id)).cloned()),
             _ => self.made.get(&what).map(|m| (m.kind.clone(), m.name.clone(), m.bytes.clone())).map(|(kind, name, bytes)| {
                 let (dir, file) = name.rsplit_once('/').unwrap_or(("ppt", &name));
@@ -667,6 +843,12 @@ impl<'a> Writer<'a> {
             return Some(part.clone());
         }
         let item = self.deck.media(id).filter(|m| !m.data.is_empty())?;
+        // The same picture under another number has a part already.
+        let like = self.deck.media.iter().filter(|m| m.id != id && m.data.len() == item.data.len() && m.data == item.data).find_map(|m| self.media.get(&m.id).cloned());
+        if let Some(part) = like {
+            self.media.insert(id, part.clone());
+            return Some(part);
+        }
         let ext = item.name.rsplit_once('.').map(|(_, e)| e.to_lowercase()).filter(|e| (2..=5).contains(&e.len()) && e.chars().all(|c| c.is_ascii_alphanumeric()));
         let ext = match item.content_type.as_str() {
             "image/png" => "png".to_string(),
@@ -675,11 +857,54 @@ impl<'a> Writer<'a> {
             "image/svg+xml" => "svg".into(),
             kind => ext.unwrap_or_else(|| kind.rsplit('/').next().unwrap_or("bin").into()),
         };
-        let part = self.free("ppt/media", if item.content_type.starts_with("image/") { "image" } else { "media" }, &ext);
+        // A file kept whole within the deck stands where Office keeps one.
+        let part = match item.content_type.as_str() {
+            k if k.starts_with("application/") => self.free("ppt/embeddings", if k.ends_with(".oleObject") { "oleObject" } else { "Microsoft_Office_File" }, &ext),
+            k => self.free("ppt/media", if k.starts_with("image/") { "image" } else { "media" }, &ext),
+        };
         let kind = if item.content_type.contains('/') { item.content_type.clone() } else { "application/octet-stream".into() };
         self.say_type(&part, &kind);
         self.parts.insert(part.clone(), item.data.as_ref().clone());
         self.media.insert(id, part.clone());
+        Some(part)
+    }
+
+    /// A picture as it came, beside what was made of it. It is a part of its own: PowerPoint takes one that is named as both for broken, and gives two alike one part as it saves, so it has a mark (`original.rs` of the engine's).
+    fn first_part(&mut self, id: MediaId, rels: &Rels) -> Option<String> {
+        let item = self.deck.media(id).filter(|m| !m.data.is_empty())?;
+        let marked = deckcraft_pptx::original::marked(&item.data);
+        let had = rels.list().into_iter().filter(|r| r.kind.ends_with("/hdphoto")).map(|r| r.target).find(|t| self.part(t).is_some_and(|b| b == marked));
+        if had.is_some() {
+            return had;
+        }
+        let ext = if item.content_type == "image/jpeg" { "jpeg" } else { "png" };
+        let part = self.free("ppt/media", "hdphoto", ext);
+        self.say_type(&part, &item.content_type);
+        self.parts.insert(part.clone(), marked);
+        Some(part)
+    }
+
+    /// A part made here that names others: a diagram's data its drawing, by the slide's relation to it (`studio:<number>:<kind>`), and a diagram's pictures by its own (`studio-own:`).
+    fn naming_part(&mut self, id: MediaId, rels: &mut Rels) -> Option<String> {
+        let item = self.deck.media(id).filter(|m| m.content_type.ends_with("+xml") && m.content_type.starts_with("application/"))?;
+        let (stem, kind) = (item.name.split_once('.').map_or("data", |n| n.0).trim_end_matches(|c: char| c.is_ascii_digit()).to_string(), item.content_type.clone());
+        let mut text = String::from_utf8(item.data.as_ref().clone()).ok()?;
+        let part = self.free(if kind == crate::ink::part::INK_TYPE { "ppt/ink" } else { "ppt/diagrams" }, &stem, "xml");
+        self.say_type(&part, &kind);
+        // Its name is taken before the next is looked for.
+        self.parts.insert(part.clone(), Vec::new());
+        let mut its = Rels::none(&part);
+        let named: HashSet<String> = text.split('"').filter(|v| v.starts_with("studio:") || v.starts_with("studio-own:")).map(str::to_string).collect();
+        let mut named: Vec<String> = named.into_iter().collect();
+        named.sort();
+        for name in named {
+            let Some((file, kind)) = name.split_once(':').and_then(|(_, f)| f.split_once(':')) else { continue };
+            let mark = format!("{MARK}{kind}{MARK}0{MARK}m:{file}");
+            let to = if name.starts_with("studio-own:") { self.relation(&mark, &mut its) } else { self.relation(&mark, rels) };
+            text = text.replace(&format!("\"{name}\""), &format!("\"{to}\""));
+        }
+        self.put_rels(&its);
+        self.parts.insert(part.clone(), text.into_bytes());
         Some(part)
     }
 
@@ -804,6 +1029,136 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
+    /// What is said about a slide as PowerPoint writes it now, each with its answers in it and whether it is settled. What the part has of those that stay is left as it is: who is named in them, the shape they are of.
+    fn threads(&mut self, slide: &Slide, was: Option<&SlideBase>, part: &str, rels: &mut Rels) -> Result<(), String> {
+        const KIND: &str = "application/vnd.ms-powerpoint.";
+        const TO: &str = "http://schemas.microsoft.com/office/2018/10/relationships";
+        const P188: &str = "http://schemas.microsoft.com/office/powerpoint/2018/8/main";
+        let had = rels.of("comments");
+        if slide.comments.is_empty() || was.is_none() {
+            if let Some(r) = &had {
+                rels.drop_id(&r.id);
+            }
+            if slide.comments.is_empty() {
+                return Ok(());
+            }
+        }
+        let had = had.filter(|_| was.is_some());
+        let blank = |tag: &str| {
+            let mut root = El::new(tag).with("xmlns:p188", P188);
+            for (prefix, uri) in PREFIXES.iter().filter(|x| ["a", "r"].contains(&x.0)) {
+                root.set(&format!("xmlns:{prefix}"), *uri);
+            }
+            Doc { root, before: "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n".into() }
+        };
+        let mut own = self.rels(&self.base.presentation.clone());
+        let (people, mut who) = match own.of("authors").and_then(|r| Some((r.target.clone(), xml::parse(&self.part(&r.target)?)?))) {
+            Some(has) => has,
+            None => {
+                let part = if self.base.package.has("ppt/authors.xml") { self.free("ppt", "authors", "xml") } else { "ppt/authors.xml".to_string() };
+                self.say_type(&part, &format!("{KIND}authors+xml"));
+                own.to(&format!("{TO}/authors"), &part, false);
+                self.put_rels(&own);
+                (part, blank("p188:authorLst"))
+            }
+        };
+        // Parts written by others may name them with another prefix, or none.
+        let named = |root: &El, tag: &str| format!("{}{tag}", prefix_of(root));
+        let mut made = 0;
+        let mut author = |c: &deckcraft_model::Comment| -> String {
+            let name = if c.author.is_empty() { t("Author").to_string() } else { c.author.clone() };
+            if let Some(id) = who.root.els().find(|e| e.attr("name").map(xml::unescape).as_deref() == Some(name.as_str())).and_then(|e| e.attr("id")) {
+                return id.to_string();
+            }
+            made += 1;
+            let id = number(made);
+            let short: String = if c.initials.is_empty() { name.chars().take(1).collect() } else { c.initials.clone() };
+            let tag = named(&who.root, "author");
+            who.root.children.push(Node::El(El::new(&tag).with("id", id.clone()).with("name", xml::escape(&name)).with("initials", xml::escape(&short)).with("userId", xml::escape(&name)).with("providerId", "None")));
+            id
+        };
+        let old = had.as_ref().and_then(|r| xml::parse(&self.part(&r.target)?));
+        let before: &[deckcraft_model::Comment] = was.map_or(&[], |w| &w.model.comments);
+        let mut doc = old.filter(|d| d.root.els().filter(|e| e.is("cm")).count() == before.len()).unwrap_or_else(|| blank("p188:cmLst"));
+        let has: Vec<El> = doc.root.els().filter(|e| e.is("cm")).cloned().collect();
+        let p = prefix_of(&doc.root);
+        let mut n = 100;
+        let mut words = |tag: &str, c: &deckcraft_model::Comment, id: String| {
+            n += 1;
+            let mut el = El::new(&format!("{p}{tag}")).with("id", number(n)).with("authorId", id);
+            el.set("created", xml::escape(if c.date.is_empty() { "2000-01-01T00:00:00.000" } else { c.date.trim_end_matches('Z') }));
+            let lines: String = c.text.split('\n').map(|l| format!("<a:p><a:r><a:rPr lang=\"en-US\"/><a:t>{}</a:t></a:r></a:p>", xml::escape(l))).collect();
+            el.children.push(Node::Raw(format!("<{p}txBody xmlns:a=\"{}\"><a:bodyPr/><a:lstStyle/>{lines}</{p}txBody>", PREFIXES.iter().find(|x| x.0 == "a").map_or("", |x| x.1))));
+            el
+        };
+        let same = |a: &deckcraft_model::Comment, b: &deckcraft_model::Comment| (&a.author, &a.date, &a.text) == (&b.author, &b.date, &b.text);
+        // The slide it is of, by its number and by the one it was made with.
+        let (id, first) = (self.slide_number(part).unwrap_or_else(|| "0".into()), self.part(part).and_then(|b| xml::parse(&b)).and_then(|d| Some(d.root.find("creationId")?.attr("val")?.to_string())).unwrap_or_else(|| "0".into()));
+        let place = format!("<pc:sldMkLst xmlns:pc=\"http://schemas.microsoft.com/office/powerpoint/2013/main/command\"><pc:docMk/><pc:sldMk cId=\"{first}\" sldId=\"{id}\"/></pc:sldMkLst>");
+        let mut left: Vec<usize> = (0..before.len().min(has.len())).collect();
+        let mut now = Vec::new();
+        for c in &slide.comments {
+            let at = left.iter().position(|i| same(&before[*i], c)).map(|k| left.remove(k));
+            let mut el = match at {
+                Some(i) => has[i].clone(),
+                None => {
+                    let mut el = words("cm", c, author(c));
+                    el.children.insert(0, Node::Raw(place.clone()));
+                    el
+                }
+            };
+            if at.map_or(false, |i| before[i].resolved) != c.resolved {
+                if c.resolved {
+                    el.set("status", "resolved");
+                } else {
+                    el.attrs.retain(|(n, _)| n != "status");
+                }
+            }
+            let answers: &[deckcraft_model::Comment] = at.map_or(&[], |i| &before[i].replies);
+            if answers != &c.replies[..] {
+                let own: Vec<El> = el.child("replyLst").map(|l| l.els().filter(|e| e.is("reply")).cloned().collect()).unwrap_or_default();
+                let mut list = El::new(&format!("{p}replyLst"));
+                for r in &c.replies {
+                    list.children.push(Node::El(match answers.iter().position(|a| same(a, r)).and_then(|i| own.get(i)) {
+                        Some(kept) => kept.clone(),
+                        None => words("reply", r, author(r)),
+                    }));
+                }
+                el.children.retain(|k| !matches!(k, Node::El(e) if e.is("replyLst")));
+                if !c.replies.is_empty() {
+                    // Before its words, which come after what it is of and the answers.
+                    let words_at = format!("<{p}txBody");
+                    let at = el.children.iter().position(|k| match k {
+                        Node::El(e) => e.is("txBody"),
+                        Node::Raw(s) => s.starts_with(&words_at),
+                    });
+                    el.children.insert(at.unwrap_or(el.children.len()), Node::El(list));
+                }
+            }
+            now.push(Node::El(el));
+        }
+        doc.root.children.retain(|k| !matches!(k, Node::El(e) if e.is("cm")));
+        let mut children = now;
+        children.append(&mut doc.root.children);
+        doc.root.children = children;
+        let name = match had {
+            Some(r) => r.target,
+            None => {
+                let hex = |s: &str| s.parse::<u64>().map_or_else(|_| "0".into(), |n| format!("{n:X}"));
+                let mut name = format!("ppt/comments/modernComment_{}_{}.xml", hex(&id), hex(&first));
+                if self.base.package.has(&name) || self.parts.contains_key(&name) {
+                    name = self.free("ppt/comments", "modernComment_", "xml");
+                }
+                self.say_type(&name, &format!("{KIND}comments+xml"));
+                rels.to(&format!("{TO}/comments"), &name, false);
+                name
+            }
+        };
+        self.parts.insert(people, who.text().into_bytes());
+        self.parts.insert(name, doc.text().into_bytes());
+        Ok(())
+    }
+
     /// The master notes are made from, taken from the engine where the
     /// file has none.
     fn notes_master(&mut self, engine: &Engine) -> Result<String, String> {
@@ -840,29 +1195,239 @@ impl<'a> Writer<'a> {
         if was == now {
             return Ok(());
         }
-        let whole = was.len() == now.len() && self.base.master_parts.len() == now.len() && was.iter().zip(now).all(|(a, b)| a.layouts.iter().map(|l| l.id).eq(b.layouts.iter().map(|l| l.id)) && b.layouts.iter().all(|l| self.base.layouts.contains_key(&l.id)));
-        if !whole {
+        if was.len() != self.base.master_parts.len() || was.iter().any(|m| m.layouts.iter().any(|l| !self.base.layouts.contains_key(&l.id))) {
             return Err(unread());
         }
-        for (ix, (was, now)) in was.iter().zip(now).enumerate().filter(|(_, (a, b))| a != b) {
+        self.master_parts.clear();
+        for now in now {
+            let part = match was.iter().position(|m| m.id == now.id) {
+                Some(ix) => self.base.master_parts[ix].clone(),
+                None => self.new_master(now)?,
+            };
+            self.master_parts.push(part);
+        }
+        if !was.iter().map(|m| m.id).eq(now.iter().map(|m| m.id)) {
+            self.list_masters()?;
+        }
+        for (ix, was, now) in was.iter().enumerate().filter_map(|(ix, was)| Some((ix, was, now.iter().find(|m| m.id == was.id)?))).filter(|(_, a, b)| a != b) {
             let before = Engine::master(self.deck, was)?;
             let after = Engine::master(self.deck, now)?;
-            let part = self.base.master_parts[ix].clone();
-            let theme = self.rels(&part).of("theme").map(|r| r.target);
-            let mut parts = vec![(part, "ppt/slideMasters/slideMaster1.xml".to_string()), (theme.ok_or_else(unread)?, "ppt/theme/theme1.xml".to_string())];
-            parts.extend(now.layouts.iter().enumerate().map(|(n, l)| (self.base.layouts[&l.id].clone(), format!("ppt/slideLayouts/slideLayout{}.xml", n + 1))));
-            for (part, engines) in parts {
-                let (a, b) = (before.read(&engines, &mut self.made).ok_or_else(unread)?, after.read(&engines, &mut self.made).ok_or_else(unread)?);
-                if a.text() == b.text() {
-                    continue;
-                }
-                let own = self.part(&part).and_then(|b| xml::parse(&b)).ok_or_else(unread)?;
+            let own = self.base.master_parts[ix].clone();
+            let theme = self.rels(&own).of("theme").map(|r| r.target).ok_or_else(unread)?;
+            let mut parts = vec![(own.clone(), "ppt/slideMasters/slideMaster1.xml".to_string(), Some("ppt/slideMasters/slideMaster1.xml".to_string())), (theme, "ppt/theme/theme1.xml".to_string(), Some("ppt/theme/theme1.xml".to_string()))];
+            let numbered = |n: usize| format!("ppt/slideLayouts/slideLayout{}.xml", n + 1);
+            let mut listed = Vec::new();
+            for (n, l) in now.layouts.iter().enumerate() {
+                let had = was.layouts.iter().position(|x| x.id == l.id);
+                let part = match self.layouts.get(&l.id).filter(|_| had.is_some()) {
+                    Some(part) => part.clone(),
+                    None => {
+                        let part = self.free("ppt/slideLayouts", "slideLayout", "xml");
+                        // Its place is taken, so the next one has another.
+                        self.parts.insert(part.clone(), Vec::new());
+                        self.layouts.insert(l.id, part.clone());
+                        part
+                    }
+                };
+                listed.push(part.clone());
+                parts.push((part, numbered(n), had.map(numbered)));
+            }
+            for (part, now, was) in parts {
+                let mut b = after.read(&now, &mut self.made).ok_or_else(unread)?;
+                let doc = match was {
+                    Some(was) => {
+                        let mut a = before.read(&was, &mut self.made).ok_or_else(unread)?;
+                        // Which layouts there are is written apart, by the parts the file has.
+                        for d in [&mut a, &mut b] {
+                            d.root.children.retain(|c| !matches!(c, Node::El(e) if e.is("sldLayoutIdLst")));
+                        }
+                        if a.text() == b.text() {
+                            continue;
+                        }
+                        let own = self.part(&part).and_then(|b| xml::parse(&b)).ok_or_else(unread)?;
+                        Doc { root: patch(&own.root, &a.root, &b.root), before: own.before }
+                    }
+                    None => {
+                        self.say_type(&part, "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml");
+                        b
+                    }
+                };
                 let mut rels = self.rels(&part);
-                let doc = self.settle(Doc { root: patch(&own.root, &a.root, &b.root), before: own.before }, &mut rels);
+                if part.contains("slideLayout") {
+                    rels.to(&format!("{REL}/slideMaster"), &own, false);
+                }
+                let doc = self.settle(doc, &mut rels);
                 self.put_rels(&rels);
                 self.parts.insert(part, doc.text().into_bytes());
             }
+            if !was.layouts.iter().map(|l| l.id).eq(now.layouts.iter().map(|l| l.id)) {
+                self.list_layouts(&own, &listed)?;
+            }
         }
+        Ok(())
+    }
+
+    /// The masters of the notes and of the handouts that changed: what is on each, put into its own part, and into a new one where the file has none.
+    fn papers(&mut self) -> Result<(), String> {
+        let now = [self.deck.notes_master.clone(), self.deck.handout_master.clone()];
+        for (n, (stem, list)) in [("notesMaster", "notesMasterIdLst"), ("handoutMaster", "handoutMasterIdLst")].into_iter().enumerate() {
+            let Some(now) = now[n].as_ref().filter(|m| self.base.papers[n].as_ref() != Some(*m)) else { continue };
+            // Written as a slide's master is, whose slide and what is on it are said alike.
+            let written = |m: &Master, made: &mut HashMap<String, Made>| -> Result<(Doc, Engine), String> {
+                let engine = Engine::master(self.deck, &Arc::new(Master { layouts: vec![Layout { id: LayoutId(u32::MAX - 7), name: "L".into(), ..Default::default() }], ..m.clone() }))?;
+                let doc = engine.read("ppt/slideMasters/slideMaster1.xml", made).ok_or_else(unread)?;
+                Ok((doc, engine))
+            };
+            let (b, engine) = written(now, &mut self.made)?;
+            let name = self.base.presentation.clone();
+            let mut whole = self.rels(&name);
+            let had = whole.of(stem).map(|r| r.target);
+            let (part, doc) = match (had, self.base.papers[n].clone()) {
+                (Some(part), Some(was)) => {
+                    let (a, _) = written(&was, &mut self.made)?;
+                    let mut own = self.part(&part).and_then(|b| xml::parse(&b)).ok_or_else(unread)?;
+                    let (Some(a), Some(b), Some(at)) = (a.root.child("cSld"), b.root.child("cSld"), own.root.child_mut("cSld")) else { return Err(unread()) };
+                    *at = patch(at, a, b);
+                    (part, own)
+                }
+                (Some(_), None) => return Err(unread()),
+                (None, _) => {
+                    let (part, look) = (self.free(&format!("ppt/{stem}s"), stem, "xml"), self.free("ppt/theme", "theme", "xml"));
+                    let theme = engine.rels("ppt/slideMasters/slideMaster1.xml").of("theme").and_then(|t| engine.package.get(&t.target)).ok_or_else(unread)?;
+                    self.parts.insert(look.clone(), theme);
+                    self.say_type(&part, &format!("application/vnd.openxmlformats-officedocument.presentationml.{stem}+xml"));
+                    self.say_type(&look, "application/vnd.openxmlformats-officedocument.theme+xml");
+                    let mut doc = b;
+                    let p = prefix_of(&doc.root);
+                    doc.root.name = format!("{p}{stem}");
+                    doc.root.children.retain(|c| matches!(c, Node::El(e) if e.is("cSld") || e.is("clrMap")));
+                    if n == 0 {
+                        // Notes are set at 12 points, each level in from the last.
+                        let level = |l: usize| format!("<a:lvl{}pPr marL=\"{}\" algn=\"l\"><a:defRPr sz=\"1200\"><a:solidFill><a:schemeClr val=\"tx1\"/></a:solidFill><a:latin typeface=\"+mn-lt\"/><a:ea typeface=\"+mn-ea\"/><a:cs typeface=\"+mn-cs\"/></a:defRPr></a:lvl{}pPr>", l + 1, l * 457_200, l + 1);
+                        let style = format!("<{p}notesStyle>{}</{p}notesStyle>", (0..9).map(level).collect::<String>());
+                        doc.root.children.push(Node::El(xml::parse(style.as_bytes()).ok_or_else(unread)?.root));
+                    }
+                    let mut its = Rels::none(&part);
+                    its.to(&format!("{REL}/theme"), &look, false);
+                    self.put_rels(&its);
+                    // Its place is taken, for what is settled in it.
+                    self.parts.insert(part.clone(), Vec::new());
+                    let id = whole.to(&format!("{REL}/{stem}"), &part, false);
+                    self.put_rels(&whole);
+                    let mut top = self.part(&name).and_then(|b| xml::parse(&b)).ok_or_else(unread)?;
+                    let (p, r) = (prefix_of(&top.root), relation_prefix(&top.root));
+                    let el = El { name: format!("{p}{list}"), attrs: vec![], children: vec![Node::El(El::new(&format!("{p}{stem}Id")).with(&format!("{r}id"), id))] };
+                    let after = top.root.children.iter().rposition(|c| matches!(c, Node::El(e) if e.is("sldMasterIdLst") || e.is("notesMasterIdLst"))).map_or(0, |i| i + 1);
+                    top.root.children.insert(after, Node::El(el));
+                    self.parts.insert(name, top.text().into_bytes());
+                    (part, doc)
+                }
+            };
+            let mut rels = self.rels(&part);
+            let doc = self.settle(doc, &mut rels);
+            self.put_rels(&rels);
+            self.parts.insert(part, doc.text().into_bytes());
+        }
+        Ok(())
+    }
+
+    /// A master the file has not, with its theme and its layouts in parts of their own.
+    fn new_master(&mut self, master: &Arc<Master>) -> Result<String, String> {
+        const KIND: &str = "application/vnd.openxmlformats-officedocument.presentationml.";
+        let engine = Engine::master(self.deck, &Arc::new(super::design::bare(master)))?;
+        // A place is taken as it is found, so the next one has another.
+        let mut place = |dir: &str, stem: &str, kind: &str| {
+            let part = self.free(dir, stem, "xml");
+            self.say_type(&part, kind);
+            self.parts.insert(part.clone(), Vec::new());
+            part
+        };
+        let own = place("ppt/slideMasters", "slideMaster", &format!("{KIND}slideMaster+xml"));
+        let theme = place("ppt/theme", "theme", "application/vnd.openxmlformats-officedocument.theme+xml");
+        let layouts: Vec<String> = master.layouts.iter().map(|_| place("ppt/slideLayouts", "slideLayout", &format!("{KIND}slideLayout+xml"))).collect();
+        self.layouts.extend(master.layouts.iter().zip(&layouts).map(|(l, part)| (l.id, part.clone())));
+        let all = [(own.clone(), "ppt/slideMasters/slideMaster1.xml".to_string()), (theme.clone(), "ppt/theme/theme1.xml".to_string())];
+        let numbered = layouts.iter().enumerate().map(|(n, part)| (part.clone(), format!("ppt/slideLayouts/slideLayout{}.xml", n + 1)));
+        for (part, made) in all.into_iter().chain(numbered) {
+            let mut doc = engine.read(&made, &mut self.made).ok_or_else(unread)?;
+            doc.root.children.retain(|c| !matches!(c, Node::El(e) if e.is("sldLayoutIdLst")));
+            let mut rels = Rels::none(&part);
+            if part == own {
+                rels.to(&format!("{REL}/theme"), &theme, false);
+            } else if part != theme {
+                rels.to(&format!("{REL}/slideMaster"), &own, false);
+            }
+            let doc = self.settle(doc, &mut rels);
+            self.put_rels(&rels);
+            self.parts.insert(part, doc.text().into_bytes());
+        }
+        self.list_layouts(&own, &layouts)?;
+        Ok(own)
+    }
+
+    /// The masters the deck has, in their order.
+    fn list_masters(&mut self) -> Result<(), String> {
+        let name = self.base.presentation.clone();
+        let mut most = self.most_layouts();
+        let mut doc = self.part(&name).and_then(|b| xml::parse(&b)).ok_or_else(unread)?;
+        let mut rels = self.rels(&name);
+        let (p, r) = (prefix_of(&doc.root), relation_prefix(&doc.root));
+        let old: Vec<El> = doc.root.child("sldMasterIdLst").map(|l| l.els().cloned().collect()).unwrap_or_default();
+        let mut children = Vec::new();
+        for part in self.master_parts.clone() {
+            let id = rels.to(&format!("{REL}/slideMaster"), &part, false);
+            children.push(Node::El(old.iter().find(|e| e.spaced("id") == Some(id.as_str())).cloned().unwrap_or_else(|| {
+                most += 1;
+                El::new(&format!("{p}sldMasterId")).with("id", most.to_string()).with(&format!("{r}id"), id)
+            })));
+        }
+        for gone in rels.list().into_iter().filter(|r| r.kind.ends_with("/slideMaster") && !self.master_parts.iter().any(|p| p.eq_ignore_ascii_case(&r.target))) {
+            rels.drop_id(&gone.id);
+        }
+        doc.root.children.retain(|c| !matches!(c, Node::El(e) if e.is("sldMasterIdLst")));
+        doc.root.children.insert(0, Node::El(El { name: format!("{p}sldMasterIdLst"), attrs: vec![], children }));
+        self.put_rels(&rels);
+        self.parts.insert(name, doc.text().into_bytes());
+        Ok(())
+    }
+
+    /// The largest number a master or a layout has: they are numbered together, each as no other is.
+    fn most_layouts(&self) -> u64 {
+        let mut most: u64 = 2_147_483_648;
+        for part in self.base.master_parts.iter().chain(&self.master_parts).chain([&self.base.presentation]) {
+            if let Some(d) = self.part(part).and_then(|b| xml::parse(&b)) {
+                d.root.each(&mut |e| {
+                    if e.is("sldLayoutId") || e.is("sldMasterId") {
+                        most = most.max(e.attr("id").and_then(|n| n.parse().ok()).unwrap_or(0));
+                    }
+                });
+            }
+        }
+        most
+    }
+
+    /// The layouts a master has, in their order.
+    fn list_layouts(&mut self, master: &str, parts: &[String]) -> Result<(), String> {
+        let mut most = self.most_layouts();
+        let mut doc = self.part(master).and_then(|b| xml::parse(&b)).ok_or_else(unread)?;
+        let mut rels = self.rels(master);
+        let (p, r) = (prefix_of(&doc.root), relation_prefix(&doc.root));
+        let old: Vec<El> = doc.root.child("sldLayoutIdLst").map(|l| l.els().cloned().collect()).unwrap_or_default();
+        let mut children = Vec::new();
+        for part in parts {
+            let id = rels.to(&format!("{REL}/slideLayout"), part, false);
+            children.push(Node::El(old.iter().find(|e| e.spaced("id") == Some(id.as_str())).cloned().unwrap_or_else(|| {
+                most += 1;
+                El::new(&format!("{p}sldLayoutId")).with("id", most.to_string()).with(&format!("{r}id"), id)
+            })));
+        }
+        for gone in rels.list().into_iter().filter(|r| r.kind.ends_with("/slideLayout") && !parts.iter().any(|p| p.eq_ignore_ascii_case(&r.target))) {
+            rels.drop_id(&gone.id);
+        }
+        doc.root.children.retain(|c| !matches!(c, Node::El(e) if e.is("sldLayoutIdLst")));
+        stand(&mut doc.root, El { name: format!("{p}sldLayoutIdLst"), attrs: vec![], children }, &["transition", "timing", "hf", "txStyles", "extLst"]);
+        self.put_rels(&rels);
+        self.parts.insert(master.to_string(), doc.text().into_bytes());
         Ok(())
     }
 
@@ -872,7 +1437,12 @@ impl<'a> Writer<'a> {
     fn presentation(&mut self) -> Result<(), String> {
         let order: Vec<SlideId> = self.deck.slides.iter().map(|s| s.id).collect();
         let sized = self.deck.slide_size != self.base.size;
-        if order == self.base.order && self.deck.sections == self.base.sections && !sized {
+        let paper = self.deck.notes_size != self.base.paper;
+        let shown = self.deck.custom_shows != self.base.shows;
+        if self.deck.show != self.base.show || shown {
+            self.show()?;
+        }
+        if order == self.base.order && self.deck.sections == self.base.sections && !sized && !paper && !shown && self.deck.raw_ext == self.base.more {
             return Ok(());
         }
         let name = self.base.presentation.clone();
@@ -884,6 +1454,11 @@ impl<'a> Writer<'a> {
             el.attrs.retain(|(n, _)| n != "type");
             el.set("cx", &of(size.width));
             el.set("cy", &of(size.height));
+        }
+        if let Some(el) = doc.root.child_mut("notesSz").filter(|_| paper) {
+            let of = |v: f64| format!("{}", (v * 12700.).round() as i64);
+            el.set("cx", &of(self.deck.notes_size.width));
+            el.set("cy", &of(self.deck.notes_size.height));
         }
         let mut rels = self.rels(&name);
         let (p, r) = (prefix_of(&doc.root), relation_prefix(&doc.root));
@@ -924,7 +1499,21 @@ impl<'a> Writer<'a> {
                 }
             }
         }
-        self.sections(&mut doc.root, &numbers)?;
+        if shown {
+            let parts = &self.slide_parts;
+            let one = |(n, show): (usize, &CustomShow)| {
+                let slides = show.slides.iter().filter_map(|id| Some(Node::El(El::new(&format!("{p}sld")).with(&format!("{r}id"), rels.to(&format!("{REL}/slide"), parts.get(id)?, false))))).collect();
+                let list = El { name: format!("{p}sldLst"), attrs: vec![], children: slides };
+                Node::El(El { name: format!("{p}custShow"), attrs: vec![("name".into(), xml::escape(&show.name)), ("id".into(), n.to_string())], children: vec![Node::El(list)] })
+            };
+            let children: Vec<Node> = self.deck.custom_shows.iter().enumerate().map(one).collect();
+            doc.root.children.retain(|c| !matches!(c, Node::El(e) if e.is("custShowLst")));
+            if !children.is_empty() {
+                stand(&mut doc.root, El { name: format!("{p}custShowLst"), attrs: vec![], children }, &AFTER_SHOWS);
+            }
+        }
+        self.sections(&mut doc.root, &numbers);
+        self.further(&mut doc.root);
         self.put_rels(&rels);
         self.parts.insert(name, doc.text().into_bytes());
         Ok(())
@@ -956,13 +1545,20 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// Every slide in one section, in the order of the deck.
-    fn sections(&self, root: &mut El, numbers: &HashMap<SlideId, String>) -> Result<(), String> {
-        let Some(list) = root.child_mut("extLst").and_then(|x| x.els_mut().find_map(|e| e.child_mut("sectionLst"))) else { return Ok(()) };
+    /// Every slide in one section, in the order of the deck: a section there was keeps its number, one that is new is given one, and with none left the list goes.
+    fn sections(&self, root: &mut El, numbers: &HashMap<SlideId, String>) {
         let sections = &self.deck.sections;
-        if list.els().count() != sections.len() {
-            return Err(unread());
+        let p = prefix_of(root);
+        if sections.is_empty() {
+            drop_ext(root, SECTIONS);
+            return;
         }
+        let had = root.child_mut("extLst").and_then(|x| x.els_mut().find_map(|e| e.child_mut("sectionLst"))).is_some();
+        if !had {
+            let list = El { name: "p14:sectionLst".into(), attrs: vec![("xmlns:p14".into(), P14.into())], children: vec![] };
+            put_ext(root, El { name: format!("{p}ext"), attrs: vec![("uri".into(), SECTIONS.into())], children: vec![Node::El(list)] });
+        }
+        let Some(list) = root.child_mut("extLst").and_then(|x| x.els_mut().find_map(|e| e.child_mut("sectionLst"))) else { return };
         let mut within: Vec<Vec<&String>> = vec![Vec::new(); sections.len()];
         let mut at = 0;
         for s in &self.deck.slides {
@@ -971,14 +1567,99 @@ impl<'a> Writer<'a> {
                 to.push(n);
             }
         }
-        for (el, ids) in list.els_mut().zip(within) {
-            let p = prefix_of(el);
-            let children: Vec<Node> = ids.into_iter().map(|id| Node::El(El::new(&format!("{p}sldId")).with("id", id))).collect();
-            match el.child_mut("sldIdLst") {
-                Some(l) => l.children = children,
-                None => el.children.insert(0, Node::El(El { name: format!("{p}sldIdLst"), attrs: vec![], children })),
+        let p = prefix_of(list);
+        let mut old: Vec<Option<El>> = list.els().cloned().map(Some).collect();
+        let mut take = |is: &dyn Fn(&El) -> bool| old.iter_mut().find(|e| e.as_ref().is_some_and(is))?.take();
+        // By their names first, and one of another name is the one that has a slide of it.
+        let mut found: Vec<Option<El>> = sections.iter().map(|s| take(&|e| e.attr("name").map(xml::unescape).as_deref() == Some(s.name.as_str()))).collect();
+        for (own, ids) in found.iter_mut().zip(&within).filter(|(own, _)| own.is_none()) {
+            *own = take(&|e| e.child("sldIdLst").is_some_and(|l| l.els().any(|s| s.attr("id").is_some_and(|id| ids.iter().any(|x| *x == id)))));
+        }
+        list.children = sections
+            .iter()
+            .zip(found)
+            .zip(within)
+            .enumerate()
+            .map(|(n, ((s, own), ids))| {
+                let mut el = own.unwrap_or_else(|| El::new(&format!("{p}section")).with("name", "").with("id", number(n)));
+                el.set("name", xml::escape(&s.name));
+                let children: Vec<Node> = ids.into_iter().map(|id| Node::El(El::new(&format!("{p}sldId")).with("id", id))).collect();
+                match el.child_mut("sldIdLst") {
+                    Some(l) => l.children = children,
+                    None => el.children.insert(0, Node::El(El { name: format!("{p}sldIdLst"), attrs: vec![], children })),
+                }
+                Node::El(el)
+            })
+            .collect();
+    }
+
+    /// What is said of the deck beyond the standard's words, where it is another than it was.
+    fn further(&self, root: &mut El) {
+        if self.deck.raw_ext == self.base.more {
+            return;
+        }
+        let of = |raw: &Option<String>| -> Vec<El> { raw.as_ref().and_then(|t| xml::parse(format!("<x>{t}</x>").as_bytes())).map(|d| d.root.els().cloned().collect()).unwrap_or_default() };
+        let (was, now) = (of(&self.base.more), of(&self.deck.raw_ext));
+        for e in was.iter().filter(|e| now.iter().all(|n| n.attr("uri") != e.attr("uri"))) {
+            drop_ext(root, e.attr("uri").unwrap_or_default());
+        }
+        for e in now.into_iter().filter(|e| !was.contains(e)) {
+            put_ext(root, e);
+        }
+    }
+
+    /// How the show is set up, in the part a deck has for it.
+    fn show(&mut self) -> Result<(), String> {
+        let name = self.base.presentation.clone();
+        let mut own = self.rels(&name);
+        let part = match own.of("presProps") {
+            Some(r) => r.target,
+            None => {
+                let part = self.free("ppt", "presProps", "xml");
+                self.say_type(&part, "application/vnd.openxmlformats-officedocument.presentationml.presProps+xml");
+                own.to(&format!("{REL}/presProps"), &part, false);
+                self.put_rels(&own);
+                let spaces: String = PREFIXES.iter().map(|(n, uri)| format!(" xmlns:{n}=\"{uri}\"")).collect();
+                self.parts.insert(part.clone(), format!("<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<p:presentationPr{spaces}/>").into_bytes());
+                part
+            }
+        };
+        let mut doc = self.part(&part).and_then(|b| xml::parse(&b)).ok_or_else(unread)?;
+        let (p, show) = (prefix_of(&doc.root), &self.deck.show);
+        let mut el = doc.root.child("showPr").cloned().unwrap_or_else(|| El::new(&format!("{p}showPr")));
+        let bit = |on: bool| if on { "1" } else { "0" };
+        el.set("showNarration", bit(!show.without_narration));
+        for (key, on, plain) in [("loop", show.loop_until_esc, false), ("showAnimation", !show.without_animation, true), ("useTimings", show.use_timings, true)] {
+            el.attrs.retain(|(n, _)| n != key);
+            if on != plain {
+                el.set(key, bit(on));
             }
         }
+        el.children.retain(|c| !matches!(c, Node::El(e) if ["present", "browse", "kiosk", "sldAll", "sldRg", "custShow"].contains(&local(&e.name))));
+        let kind = El::new(&format!("{p}{}", match show.show_type.as_str() { "browsed" => "browse", "kiosk" => "kiosk", _ => "present" }));
+        let custom = show.custom_show.as_ref().and_then(|name| self.deck.custom_shows.iter().position(|c| c.name == *name));
+        let which = match (custom, show.range) {
+            (Some(n), _) => El::new(&format!("{p}custShow")).with("id", n.to_string()),
+            (None, Some((a, b))) => El::new(&format!("{p}sldRg")).with("st", a.to_string()).with("end", b.to_string()),
+            _ => El::new(&format!("{p}sldAll")),
+        };
+        el.children.splice(0..0, [Node::El(kind), Node::El(which)]);
+        let media = El { name: "p14:showMediaCtrls".into(), attrs: vec![("xmlns:p14".into(), P14.into()), ("val".into(), bit(show.show_media_controls).into())], children: vec![] };
+        if self.base.show.show_media_controls != show.show_media_controls {
+            put_ext(&mut el, El { name: format!("{p}ext"), attrs: vec![("uri".into(), MEDIA_CONTROLS.into())], children: vec![Node::El(media)] });
+        }
+        doc.root.children.retain(|c| !matches!(c, Node::El(e) if e.is("showPr")));
+        stand(&mut doc.root, el, &["clrMru", "extLst"]);
+        if self.base.show.read_only != show.read_only {
+            const READ: &str = "{1BD7E111-0CB8-44D6-8891-C1BB2F81B7CC}";
+            if show.read_only {
+                let said = El::new("p1710:readonlyRecommended").with("xmlns:p1710", "http://schemas.microsoft.com/office/powerpoint/2017/10/main").with("val", "1");
+                put_ext(&mut doc.root, El { name: format!("{p}ext"), attrs: vec![("uri".into(), READ.into())], children: vec![Node::El(said)] });
+            } else {
+                drop_ext(&mut doc.root, READ);
+            }
+        }
+        self.parts.insert(part, doc.text().into_bytes());
         Ok(())
     }
 
@@ -1036,6 +1717,55 @@ impl<'a> Writer<'a> {
         }
         Ok(to.finish().map_err(failed)?.into_inner())
     }
+}
+
+const P14: &str = "http://schemas.microsoft.com/office/powerpoint/2010/main";
+/// What PowerPoint knows a deck's sections, and whether a show has its clips' controls, by.
+const SECTIONS: &str = "{521415D9-36F7-43E2-AB2F-B90AF26B5E84}";
+const MEDIA_CONTROLS: &str = "{2FDB2607-1784-4EEB-B798-7EB5836EED8A}";
+/// What stands after the custom shows in a deck's own part.
+const AFTER_SHOWS: [&str; 7] = ["photoAlbum", "custDataLst", "kinsoku", "defaultTextStyle", "modifyVerifier", "smartTags", "extLst"];
+
+/// An element put in before the first of those that stand after it.
+fn stand(root: &mut El, el: El, after: &[&str]) {
+    let at = root.children.iter().position(|c| matches!(c, Node::El(e) if after.contains(&local(&e.name)))).unwrap_or(root.children.len());
+    root.children.insert(at, Node::El(el));
+}
+
+/// An extension of an element put in, or in the stead of the one of its kind.
+fn put_ext(root: &mut El, ext: El) {
+    let p = prefix_of(root);
+    if root.child("extLst").is_none() {
+        root.children.push(Node::El(El::new(&format!("{p}extLst"))));
+    }
+    let Some(list) = root.child_mut("extLst") else { return };
+    let uri = ext.attr("uri").map(str::to_string);
+    let at = list.children.iter().position(|c| matches!(c, Node::El(e) if e.attr("uri") == uri.as_deref()));
+    match at {
+        Some(at) => list.children[at] = Node::El(ext),
+        None => list.children.push(Node::El(ext)),
+    }
+}
+
+fn drop_ext(root: &mut El, uri: &str) {
+    if let Some(list) = root.child_mut("extLst") {
+        list.children.retain(|c| !matches!(c, Node::El(e) if e.attr("uri") == Some(uri)));
+        if list.els().next().is_none() {
+            root.children.retain(|c| !matches!(c, Node::El(e) if e.is("extLst")));
+        }
+    }
+}
+
+/// A number no other thing has, as Office writes one.
+pub(super) fn number(n: usize) -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let of = |k: usize| {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_usize(n * 2 + k);
+        h.finish()
+    };
+    let (a, b) = (of(0), of(1));
+    format!("{{{:08X}-{:04X}-4{:03X}-{:04X}-{:012X}}}", a >> 32, (a >> 16) & 0xFFFF, a & 0xFFF, 0x8000 | ((b >> 48) & 0x3FFF), b & 0xFFFF_FFFF_FFFF)
 }
 
 /// `p:` of a `p:presentation`.
@@ -1421,7 +2151,16 @@ fn children(own: &El, before: &El, now: &El) -> Option<Vec<Node>> {
             None => out.push(Node::El((*e).clone())),
         }
     }
-    out.extend(o.iter().enumerate().filter(|(k, e)| e.is("extLst") && !known.contains(k)).map(|(_, e)| Node::El((*e).clone())));
+    for (_, e) in o.iter().enumerate().filter(|(k, e)| e.is("extLst") && !known.contains(k)) {
+        // One list there: the file's own beside what is put in now, each kind once.
+        match out.iter_mut().find_map(|n| if let Node::El(x) = n { x.is("extLst").then_some(x) } else { None }) {
+            Some(list) => {
+                let new: Vec<Option<String>> = list.els().map(|e| e.attr("uri").map(str::to_string)).collect();
+                list.children.extend(e.els().filter(|e| !new.contains(&e.attr("uri").map(str::to_string))).cloned().map(Node::El));
+            }
+            None => out.push(Node::El((*e).clone())),
+        }
+    }
     Some(out)
 }
 
@@ -1504,9 +2243,100 @@ fn tree(own: &El, before: &El, now: &El) -> Vec<Node> {
     out
 }
 
+/// Where a shape went, if that is all that was done to it.
+fn moved_alone(before: &El, now: &El) -> Option<El> {
+    let still = |e: &El| {
+        let mut e = e.clone();
+        if let Some(x) = place_of(&mut e) {
+            x.children.clear();
+            x.attrs.retain(|(n, _)| n != "rot");
+        }
+        e
+    };
+    (still(before) == still(now)).then(|| place_of(&mut now.clone()).cloned()).flatten()
+}
+
+fn place_of(e: &mut El) -> Option<&mut El> {
+    if e.is("graphicFrame") {
+        return e.child_mut("xfrm");
+    }
+    e.els_mut().find(|c| c.name.ends_with("spPr") || c.is("grpSpPr"))?.child_mut("xfrm")
+}
+
+/// The place `to` said wherever a shape says its own, a picture within it too.
+fn stand_at(e: &mut El, to: &El) {
+    // What a zoom shows is framed for itself.
+    if e.is("zmPr") {
+        return;
+    }
+    // A model's own box is as large as the one it is in and stands at that one's corner, whatever the slide has it at; what is seen of it grows with it.
+    if e.is("model3d") {
+        let long = |x: &El, n: &str| x.child("ext").and_then(|c| c.attr(n)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.);
+        let mut by = 1.;
+        if let Some(x) = e.child_mut("spPr").and_then(|p| p.child_mut("xfrm")) {
+            by = if long(x, "cy") > 0. { long(to, "cy") / long(x, "cy") } else { 1. };
+            if let (Some(a), Some(b)) = (x.child_mut("ext"), to.child("ext")) {
+                a.attrs = b.attrs.clone();
+            }
+        }
+        if let Some(v) = e.child_mut("objViewport") {
+            if let Some(size) = v.attr("viewportSz").and_then(|s| s.parse::<f64>().ok()).filter(|_| (by - 1.).abs() > 1e-4) {
+                v.set("viewportSz", format!("{}", (size * by).round() as i64));
+            }
+        }
+        return;
+    }
+    // Ink stands within its picture, which is as large as what the pen left and not as its points.
+    if let Some(was) = e.find("Fallback").and_then(|f| f.find("spPr")).and_then(|p| p.find("xfrm")).cloned() {
+        let mut own = None;
+        e.each_mut(&mut |c| {
+            if c.is("contentPart") {
+                own = c.child_mut("xfrm").map(|x| set_within(x, &was, to)).or(own);
+            }
+        });
+        if own.is_some() {
+            if let Some(f) = e.child_mut("Fallback") {
+                f.els_mut().for_each(|c| stand_at(c, to));
+            }
+            return;
+        }
+    }
+    if e.is("xfrm") {
+        for part in ["off", "ext"] {
+            if let (Some(a), Some(b)) = (e.child_mut(part), to.child(part)) {
+                a.attrs = b.attrs.clone();
+            }
+        }
+        return;
+    }
+    e.els_mut().for_each(|c| stand_at(c, to));
+}
+
+/// The box `x` moved and sized as the one round it was, from `was` to `to`.
+fn set_within(x: &mut El, was: &El, to: &El) {
+    let of = |e: &El, part: &str, name: &str| e.child(part).and_then(|c| c.attr(name)).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.);
+    for (at, long) in [("x", "cx"), ("y", "cy")] {
+        let (a, b) = (of(was, "ext", long), of(to, "ext", long));
+        let by = if a.abs() < 1. { 1. } else { b / a };
+        let (place, size) = (of(to, "off", at) + (of(x, "off", at) - of(was, "off", at)) * by, of(x, "ext", long) * by);
+        if let Some(e) = x.child_mut("off") {
+            e.set(at, format!("{}", place.round() as i64));
+        }
+        if let Some(e) = x.child_mut("ext") {
+            e.set(long, format!("{}", size.round() as i64));
+        }
+    }
+}
+
 fn shape(own: &El, before: &El, now: &El) -> El {
     if before == now {
         return own.clone();
+    }
+    if let Some(to) = moved_alone(before, now).filter(|_| own.is("AlternateContent") || (own.is("graphicFrame") && !before.is("graphicFrame"))) {
+        // Moved and sized it is still what it was, in each of the ways of drawing it.
+        let mut out = own.clone();
+        stand_at(&mut out, &to);
+        return out;
     }
     if let Some(inner) = branch(own).and_then(|b| b.els().find(|e| SHAPES.contains(&local(&e.name)))) {
         // One way of drawing it changed, so the others are no longer it.
@@ -1660,6 +2490,25 @@ mod tests {
         assert!(long.contains("fontScale=") && long.contains("lnSpcReduction=\"20000\""), "{long}");
         // And let go of when it fits again.
         assert_eq!(size(&mut s, "few").as_deref(), Some("/"));
+    }
+
+    /// A face that is not on this machine keeps its name through a change, and what is typed in it is in it too.
+    #[test]
+    fn a_face_that_is_not_here_keeps_its_name() {
+        let absent = "Alkaline Absent";
+        let (mut s, base) = opened(&foreign());
+        let id = title(&deck(&s), 0);
+        s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+        s.execute("format.font", &json!({"family": absent})).unwrap();
+        let (first, _) = base.write(&deck(&s), &Born::new(), "pptm").unwrap();
+        let (mut s, base) = opened(&first);
+        let id = title(&deck(&s), 0);
+        s.execute("text.edit", &json!({"id": id, "end": true})).unwrap();
+        s.execute("text.insert", &json!({"text": "more"})).unwrap();
+        let (out, _) = base.write(&deck(&s), &Born::new(), "pptm").unwrap();
+        let xml = String::from_utf8(parts(&out)["ppt/slides/slide1.xml"].clone()).unwrap();
+        assert!(xml.contains(&format!("<a:latin typeface=\"{absent}\"")) && xml.contains("more"), "{xml}");
+        assert_eq!(differ(&first, &out), ["ppt/slides/slide1.xml"]);
     }
 
     #[test]
@@ -1821,12 +2670,72 @@ mod tests {
         assert_eq!(cell(&parts(&out)[BOOK], "E1"), "new");
         assert_eq!(chart_of(&deckcraft_pptx::import(&out).unwrap()).1.series.len(), 4);
 
+        // The ready layouts and the colors.
+        let dressed = |f: &dyn Fn(&mut deckcraft_model::Chart)| {
+            let (mut s, base) = opened(&bytes);
+            s.execute("slide.go", &json!({"index": 1})).unwrap();
+            let (id, mut chart) = chart_of(&deck(&s));
+            s.execute("edit.select", &json!({"ids": [id]})).unwrap();
+            f(&mut chart);
+            assert!(super::super::ready::put(&mut s, deckcraft_model::ShapeId(id), chart.clone()));
+            let (out, _) = base.write(&deck(&s), &Born::new(), "pptm").unwrap();
+            assert!(differ(&bytes, &out).iter().all(|p| p == PART));
+            let back = chart_of(&deckcraft_pptx::import(&out).unwrap()).1;
+            (text(&out), chart, back)
+        };
+        for n in 1..=6 {
+            let (own, asked, back) = dressed(&|c| super::super::ready::laid(c, n, ("Title".into(), "轴 & axis".into())));
+            assert_eq!((&back.title, &back.legend, back.gridlines, back.data_labels, &back.axis_titles), (&asked.title, &asked.legend, asked.gridlines, asked.data_labels, &asked.axis_titles), "{n}");
+            assert!(own.contains("sz=\"1800\"") && own.contains("externalData"));
+        }
+        for set in ["colorful", "accent1", "accent4"] {
+            let (own, asked, back) = dressed(&|c| super::super::ready::colored(c, set));
+            for (a, b) in asked.series.iter().zip(&back.series) {
+                assert_eq!((&a.fill, a.line.as_ref().map(|l| &l.fill), &a.point_fills), (&b.fill, b.line.as_ref().map(|l| &l.fill), &b.point_fills), "{set}");
+            }
+            assert!(own.contains("sz=\"1800\""));
+        }
+
         // Another kind stands on the same axes.
         for (kind, ty) in [("line", "lineChart"), ("bar", "barChart"), ("pie", "pieChart"), ("scatter", "scatterChart")] {
             let (out, _) = changed("chart.type", json!({"type": kind}));
             assert_eq!(differ(&bytes, &out), [PART], "{kind}");
             assert!(text(&out).contains(ty) && text(&out).contains("sz=\"1800\""), "{kind}");
         }
+    }
+
+    /// What is said about a slide, its answers and whether it is settled, in a new deck and in one that has some.
+    #[test]
+    fn what_is_said_is_kept_with_its_answers() {
+        let mut s = Session::with_new();
+        s.execute("slide.new", &json!({"layout": "title"})).unwrap();
+        s.execute("comment.add", &json!({"text": "Why & how?\nTell."})).unwrap();
+        s.execute("comment.add", &json!({"text": "Two"})).unwrap();
+        s.execute("comment.reply", &json!({"index": 0, "text": "So."})).unwrap();
+        assert!(super::super::puts::put_zoom(&mut s, 0));
+        let masters = deck(&s).masters.clone();
+        let (out, base) = super::super::file_of(deck(&s), None, &Born::new(), &masters, "pptx").unwrap();
+        let read = |out: &[u8]| {
+            let deck = deckcraft_pptx::import(out).unwrap();
+            let said = |c: &deckcraft_model::Comment| (c.text.clone(), c.resolved, c.replies.iter().map(|r| r.text.clone()).collect::<Vec<_>>());
+            deck.slides.iter().flat_map(|s| s.comments.iter().map(said).collect::<Vec<_>>()).collect::<Vec<_>>()
+        };
+        assert_eq!(read(&out), [("Why & how?\nTell.".to_string(), false, vec!["So.".to_string()]), ("Two".to_string(), false, vec![])]);
+        let at = parts(&out).keys().find(|k| k.starts_with("ppt/comments/")).unwrap().clone();
+        assert!(at.contains("modernComment_") && parts(&out).contains_key("ppt/authors.xml"));
+        assert!(!String::from_utf8(parts(&out)[&at].clone()).unwrap().contains("sldId=\"0\""));
+        assert!(!parts(&out).iter().any(|(k, b)| k.starts_with("ppt/slides/slide") && String::from_utf8_lossy(b).contains("sldId=\"0\"")));
+        // Settled, answered again, one gone: what stays is as it was written.
+        let whole = String::from_utf8(parts(&out)[&at].clone()).unwrap();
+        let first = whole.split("id=\"").nth(1).unwrap().split('"').next().unwrap().to_string();
+        s.execute("comment.resolve", &json!({"index": 0, "resolved": true})).unwrap();
+        s.execute("comment.reply", &json!({"index": 0, "text": "And so."})).unwrap();
+        s.execute("comment.delete", &json!({"index": 1})).unwrap();
+        let (again, _) = base.unwrap().write(&deck(&s), &Born::new(), "pptx").unwrap();
+        assert_eq!(differ(&out, &again), [at.as_str()]);
+        assert_eq!(read(&again), [("Why & how?\nTell.".to_string(), true, vec!["So.".to_string(), "And so.".to_string()])]);
+        let now = String::from_utf8(parts(&again)[&at].clone()).unwrap();
+        assert!(now.contains(&first) && now.matches("<p188:cm ").count() == 1);
     }
 
     /// A slide with two transitions, or a theme's color that is two, is a
@@ -2083,9 +2992,16 @@ mod tests {
             }
             // What the engine itself keeps through a file of its own.
             let own = deckcraft_pptx::import(&deckcraft_pptx::export(&deck(&s)).unwrap()).unwrap();
-            if let Some(what) = unlike(&own, &back, 1) {
+            let bare = |d: &Presentation| {
+                let mut d = d.clone();
+                Arc::make_mut(&mut d.slides[1]).comments.clear();
+                d
+            };
+            if let Some(what) = unlike(&bare(&own), &bare(&back), 1) {
                 lost.push(format!("{name}: {what}"));
             }
+            let said = |d: &Presentation| d.slides[1].comments.iter().map(|c| (c.text.clone(), c.author.clone(), c.replies.iter().map(|r| (r.text.clone(), r.author.clone())).collect::<Vec<_>>())).collect::<Vec<_>>();
+            assert_eq!(said(&now), said(&back), "{name}");
             // And whether the engine keeps it at all.
             if let Some(what) = unlike(&deck(&s), &back, 1) {
                 eprintln!("{name}, by the engine: {what}");
@@ -2104,8 +3020,8 @@ mod tests {
         let id = ShapeId(s.execute("insert.table", &json!({"rows": 3, "cols": 3})).unwrap()["id"].as_u64().unwrap() as u32);
         s.edit(|deck, sel| {
             let Some(ShapeKind::Table(table)) = deckcraft_engine::shapes_mut(deck, sel).and_then(|l| deckcraft_model::find_shape_mut(l, id)).map(|s| &mut s.kind) else { unreachable!() };
-            super::super::tools::edged(table, (0, 0), (1, 1), "all");
-            super::super::tools::edged(table, (2, 2), (2, 2), "none");
+            super::super::tools::edged(table, (0, 0), (1, 1), "all", &deckcraft_model::Line::solid(deckcraft_model::ColorRef::scheme(deckcraft_color::SchemeSlot::Tx1), 1.));
+            super::super::tools::edged(table, (2, 2), (2, 2), "none", &deckcraft_model::Line::solid(deckcraft_model::ColorRef::scheme(deckcraft_color::SchemeSlot::Tx1), 1.));
             let cell = table.cell_mut(1, 1).unwrap();
             (cell.anchor, cell.vertical, cell.margins) = (Some(Anchor::Bottom), Some(TextDir::Vertical270), Some([3., 4., 5., 6.]));
             Ok(())
@@ -2212,6 +3128,96 @@ mod tests {
         assert_eq!(back.masters[0].layouts[1].shapes[0].xfrm.map(|x| x.w.round()), now.masters[0].layouts[1].shapes[0].xfrm.map(|x| x.w.round()));
     }
 
+    /// Saved, read again, and saved once more from that with nothing done.
+    fn through(s: &Session, base: &Base) -> (Vec<u8>, Presentation) {
+        let (out, next) = base.write(&deck(s), &Born::new(), "pptm").unwrap();
+        assert_eq!(twice(&out), None);
+        let (again, _) = next.write(&deck(s), &Born::new(), "pptm").unwrap();
+        assert_eq!(differ(&out, &again), Vec::<String>::new());
+        let back = deckcraft_pptx::import(&out).unwrap();
+        (out, back)
+    }
+
+    #[test]
+    fn sections_are_made_named_moved_and_taken_away() {
+        let of = |d: &Presentation| d.sections.iter().map(|s| (s.name.clone(), s.slides.len())).collect::<Vec<_>>();
+        let (mut s, base) = opened(&foreign());
+        let first = String::from_utf8(parts(&foreign())["ppt/presentation.xml"].clone()).unwrap();
+        let number = |t: &str| t.split("<p14:section ").nth(1).and_then(|t| t.split("id=\"").nth(1)).and_then(|t| t.split('"').next()).unwrap().to_string();
+        s.execute("section.add", &json!({"name": "A & B", "at": 2})).unwrap();
+        s.execute("section.rename", &json!({"index": 0, "name": "起"})).unwrap();
+        let (out, back) = through(&s, &base);
+        assert_eq!(of(&back), of(&deck(&s)));
+        assert_eq!(back.sections.last().unwrap().name, "A & B");
+        assert!(!number(&first).is_empty() && String::from_utf8(parts(&out)["ppt/presentation.xml"].clone()).unwrap().contains(&number(&first)) , "a section that was there keeps its number");
+        s.execute("section.move", &json!({"index": 2, "to": 0})).unwrap();
+        assert_eq!(of(&through(&s, &base).1), of(&deck(&s)));
+        s.execute("section.removeAll", &json!({})).unwrap();
+        let (out, back) = through(&s, &base);
+        assert!(back.sections.is_empty() && !String::from_utf8(parts(&out)["ppt/presentation.xml"].clone()).unwrap().contains("sectionLst"));
+        // And the first of a file that had none.
+        let (mut s, base) = opened(&out);
+        s.execute("section.add", &json!({"name": "New", "at": 1})).unwrap();
+        assert_eq!(of(&through(&s, &base).1), of(&deck(&s)));
+    }
+
+    #[test]
+    fn a_show_is_set_up_in_the_file() {
+        let (mut s, base) = opened(&foreign());
+        s.execute("show.setup", &json!({"type": "kiosk", "noNarration": true, "noAnimation": true, "useTimings": false, "from": 1, "to": 2})).unwrap();
+        s.execute("show.customShow", &json!({"name": "短 & short", "slides": [2, 0]})).unwrap();
+        s.edit(|d, _| {
+            d.show.show_media_controls = false;
+            d.show.read_only = true;
+            d.raw_ext = Some("<p:ext xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" uri=\"{EFAFB233-063F-42B5-8137-9DF3F51BA10A}\"><p15:sldGuideLst xmlns:p15=\"http://schemas.microsoft.com/office/powerpoint/2012/main\"><p15:guide id=\"1\" pos=\"3840\"/></p15:sldGuideLst></p:ext>".into());
+            Ok(())
+        })
+        .unwrap();
+        let (out, back) = through(&s, &base);
+        let now = deck(&s);
+        assert_eq!((&back.show.show_type, back.show.loop_until_esc, back.show.without_narration, back.show.without_animation, back.show.use_timings, back.show.range), (&now.show.show_type, true, true, true, false, Some((1, 2))));
+        assert_eq!(back.custom_shows.iter().map(|c| (c.name.clone(), c.slides.iter().map(|id| back.slide_index(*id)).collect::<Vec<_>>())).collect::<Vec<_>>(), [("短 & short".to_string(), vec![Some(2), Some(0)])]);
+        assert!(back.show.read_only && !back.show.show_media_controls);
+        assert!(back.raw_ext.unwrap().contains("sldGuideLst"));
+        assert!(String::from_utf8(parts(&out)["ppt/presProps.xml"].clone()).unwrap().contains("showMediaCtrls"));
+        // One of its shows alone, by its name.
+        s.edit(|d, _| {
+            d.show.custom_show = Some("短 & short".into());
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(through(&s, &base).1.show.custom_show.as_deref(), Some("短 & short"));
+        s.execute("show.customShow", &json!({"name": "短 & short", "delete": true})).unwrap();
+        assert!(through(&s, &base).1.custom_shows.is_empty());
+    }
+
+    #[test]
+    fn layouts_come_and_go_with_their_master() {
+        let (mut s, base) = opened(&foreign());
+        s.execute("view.slideMaster", &json!({"layout": 1})).unwrap();
+        s.execute("master.insertLayout", &json!({"name": "我的版式"})).unwrap();
+        s.execute("master.insertPlaceholder", &json!({"kind": "picture", "rect": [100, 100, 200, 120]})).unwrap();
+        let (out, back) = through(&s, &base);
+        let names = |d: &Presentation| d.masters[0].layouts.iter().map(|l| (l.name.clone(), l.shapes.len())).collect::<Vec<_>>();
+        assert_eq!(names(&back), names(&deck(&s)));
+        assert!(names(&back).iter().any(|n| n.0 == "我的版式"));
+        // A slide of it, and then another taken away.
+        s.execute("view.closeMaster", &json!({})).unwrap();
+        s.execute("slide.new", &json!({"layout": "我的版式"})).unwrap();
+        let spare = deck(&s).masters[0].layouts.iter().position(|l| deck(&s).slides.iter().all(|x| x.layout != l.id)).unwrap();
+        s.execute("view.slideMaster", &json!({"layout": spare})).unwrap();
+        s.execute("master.deleteLayout", &json!({})).unwrap();
+        let (less, back) = through(&s, &base);
+        assert_eq!(names(&back), names(&deck(&s)));
+        assert_eq!(back.slides.iter().map(|x| back.layout(x.layout).unwrap().1.name.clone()).collect::<Vec<_>>(), deck(&s).slides.iter().map(|x| deck(&s).layout(x.layout).unwrap().1.name.clone()).collect::<Vec<_>>());
+        let count = |b: &[u8]| parts(b).keys().filter(|k| k.starts_with("ppt/slideLayouts/slideLayout")).count();
+        assert_eq!(count(&less), count(&out) - 1);
+        // A size given to all of them makes no more of them.
+        let (mut s, base) = opened(&foreign());
+        s.execute("design.slideSize", &json!({"preset": "standard"})).unwrap();
+        assert_eq!(count(&through(&s, &base).0), count(&foreign()));
+    }
+
     /// Any deck named in `FILE_VIEW_DECKS` (`:` between), opened, one word put
     /// in each slide that has words, saved, and compared: for files of
     /// other programs, which are not kept here.
@@ -2237,5 +3243,43 @@ mod tests {
                 std::fs::write(std::path::Path::new(&dir).join(std::path::Path::new(path).file_name().unwrap()), &out).unwrap();
             }
         }
+    }
+
+    /// What `parts` makes goes into the slide's own XML with its parts, is not written twice, and is itself when it is moved.
+    #[test]
+    fn a_diagram_an_equation_and_an_icon_are_the_slides_own() {
+        use crate::parts::{diagram, equation, icons, sample, take, Frame, Home, Theme};
+        let (mut s, base) = opened(&foreign());
+        let theme = Theme::default();
+        let frame = |id| Frame { home: Home::Slide, id, name: "Thing".into(), alt: String::new(), at: (40., 40.), size: (300., 200.) };
+        let mut d = diagram::Diagram::new(diagram::Layout::of("process1").unwrap());
+        d.set_text(0, "First");
+        let mut deck_ = deck(&s);
+        for piece in [d.piece(&frame(90), &theme).unwrap(), equation::Equation::linear("a/b").piece(&frame(91), &theme).unwrap(), icons::named("heart").unwrap().piece(Default::default(), &Default::default(), &theme, &frame(92)).unwrap()] {
+            let deck = Arc::make_mut(&mut deck_);
+            let xml = take::slide(&piece, &mut |name, kind, bytes| deck.add_media(name, kind, bytes).0);
+            let preview = deck.add_media("preview.png", "image/png", piece.picture.to_vec());
+            let id = ShapeId(deck.alloc_id());
+            let kind = ShapeKind::Opaque { xml, preview: Some(preview), label: "Thing".into() };
+            Arc::make_mut(&mut deck.slides[0]).shapes.push(Shape { id, xfrm: Some(deckcraft_engine::geom::Xfrm::new(40., 40., 300., 200.)), kind, ..Default::default() });
+        }
+        let (out, base) = base.write(&deck_, &Born::new(), "pptm").unwrap();
+        let read = |out: &[u8]| {
+            let files = sample::read(out);
+            let part = files.keys().filter(|k| k.starts_with("ppt/slides/slide")).find(|k| String::from_utf8_lossy(&files[*k]).contains("relIds")).unwrap().clone();
+            let xml = String::from_utf8_lossy(&files[&part]).into_owned();
+            assert!(xml.contains("a14:m") && xml.contains("svgBlip") && !files.values().any(|b| String::from_utf8_lossy(b).contains("\"studio")), "{xml}");
+            let source = diagram::Source::of(&xml, &|id| sample::related(&files, &part, id)).unwrap();
+            assert!(source.drawing.is_some());
+            let got = diagram::Diagram::read(source).unwrap();
+            assert_eq!((got.items()[0].text.as_str(), got.is_changed()), ("First", false));
+            files.keys().filter(|k| k.contains("diagrams/")).count()
+        };
+        assert_eq!(read(&out), 5);
+        let slide = Arc::make_mut(&mut Arc::make_mut(&mut deck_).slides[0]);
+        slide.shapes.iter_mut().filter(|s| matches!(s.kind, ShapeKind::Opaque { .. })).for_each(|s| s.xfrm.as_mut().unwrap().x += 60.);
+        let (out, _) = base.write(&deck_, &Born::new(), "pptm").unwrap();
+        assert_eq!(read(&out), 5);
+        s.execute("slide.go", &json!({"index": 0})).unwrap();
     }
 }

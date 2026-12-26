@@ -128,11 +128,17 @@ pub fn fill(w: &mut W, x: &mut Exp, o: &mut Out, f: &Fill) {
 
 /// `a:blipFill` / `p:blipFill`.
 pub fn blip_fill(w: &mut W, x: &mut Exp, o: &mut Out, tag: &str, pf: &PictureFill) {
-    let rid = x.media_rel(o, pf.media, "image").unwrap_or_else(|| x.placeholder_rel(o));
+    // With an outcome beside it, the picture as it came is the layer under it. (Studio change.)
+    let layer = pf.baked.and_then(|b| Some((x.media_rel(o, b, "image")?, x.media_rel(o, pf.media, RT_HDPHOTO)?)));
+    let rid = layer.as_ref().map(|(b, _)| b.clone()).or_else(|| x.media_rel(o, pf.media, "image")).unwrap_or_else(|| x.placeholder_rel(o));
     w.open(tag, A::new().a("rotWithShape", "1"));
-    let adj = &pf.adjust;
+    let mut said = pf.adjust.clone();
+    if layer.is_some() {
+        (said.brightness, said.contrast) = (0.0, 0.0);
+    }
+    let adj = &said;
     let has_kids =
-        pf.alpha.is_some() || adj.brightness != 0.0 || adj.contrast != 0.0 || adj.grayscale || adj.duotone.is_some() || adj.clear_color.is_some();
+        layer.is_some() || pf.alpha.is_some() || adj.brightness != 0.0 || adj.contrast != 0.0 || adj.grayscale || adj.duotone.is_some() || adj.clear_color.is_some();
     let a = A::new().a("r:embed", &rid);
     if has_kids {
         w.open("a:blip", a);
@@ -160,6 +166,9 @@ pub fn blip_fill(w: &mut W, x: &mut Exp, o: &mut Out, tag: &str, pf: &PictureFil
         }
         if adj.brightness != 0.0 || adj.contrast != 0.0 {
             w.empty("a:lum", A::new().a("bright", pct(adj.brightness.clamp(-1.0, 1.0))).a("contrast", pct(adj.contrast.clamp(-1.0, 1.0))));
+        }
+        if let Some((_, first)) = &layer {
+            done_to(w, first, &pf.adjust);
         }
         w.close("a:blip");
     } else {
@@ -192,6 +201,43 @@ pub fn blip_fill(w: &mut W, x: &mut Exp, o: &mut Out, tag: &str, pf: &PictureFil
         }
     }
     w.close(tag);
+}
+
+/// The relation of a picture as it came. (Studio addition.)
+const RT_HDPHOTO: &str = "http://schemas.microsoft.com/office/2007/relationships/hdphoto";
+
+/// What was done to a picture that `a:blip` has no word for, over the picture as it came. (Studio addition.)
+fn done_to(w: &mut W, first: &str, adj: &deckcraft_model::style::PictureAdjust) {
+    w.open0("a:extLst");
+    w.open("a:ext", A::new().a("uri", "{BEBA8EAE-BF5A-486C-A8C5-ECC9F3942E4B}"));
+    w.open("a14:imgProps", A::new().a("xmlns:a14", "http://schemas.microsoft.com/office/drawing/2010/main"));
+    w.open("a14:imgLayer", A::new().a("r:embed", first));
+    let one = |w: &mut W, name: &str, a: A| {
+        w.open0("a14:imgEffect");
+        w.empty(name, a);
+        w.close("a14:imgEffect");
+    };
+    if let Some((name, strength)) = &adj.artistic
+        && name.chars().all(|c| c.is_ascii_alphanumeric())
+    {
+        one(w, &format!("a14:{name}"), if name == "artisticBlur" { A::new().a("radius", (strength.clamp(0.0, 1.0) * 100.0).round() as i64) } else { A::new() });
+    }
+    if adj.sharpen != 0.0 {
+        one(w, "a14:sharpenSoften", A::new().a("amount", pct(adj.sharpen.clamp(-1.0, 1.0))));
+    }
+    if let Some(t) = adj.temperature {
+        one(w, "a14:colorTemperature", A::new().a("colorTemp", t.round() as i64));
+    }
+    if let Some(s) = adj.saturation {
+        one(w, "a14:saturation", A::new().a("sat", pct(s.clamp(0.0, 4.0))));
+    }
+    if adj.brightness != 0.0 || adj.contrast != 0.0 {
+        one(w, "a14:brightnessContrast", A::new().a("bright", pct(adj.brightness.clamp(-1.0, 1.0))).a("contrast", pct(adj.contrast.clamp(-1.0, 1.0))));
+    }
+    w.close("a14:imgLayer");
+    w.close("a14:imgProps");
+    w.close("a:ext");
+    w.close("a:extLst");
 }
 
 pub fn line(w: &mut W, x: &mut Exp, o: &mut Out, tag: &str, l: &Line) {

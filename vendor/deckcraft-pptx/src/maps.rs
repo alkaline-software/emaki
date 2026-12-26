@@ -286,8 +286,43 @@ pub fn subtype_from_option(effect: &str, option: &str) -> Option<u32> {
     SUBTYPES.iter().find(|(e, _)| *e == effect).and_then(|(_, m)| m.iter().find(|(o, _)| *o == option)).map(|(_, s)| *s)
 }
 
+/// PowerPoint's numbers for the ways a thing goes along, by our name and which way. (Studio addition.)
+const PATHS: &[(&str, &str, u32)] = &[
+    ("lines", "down", 42),
+    ("lines", "up", 64),
+    ("lines", "right", 63),
+    ("lines", "left", 35),
+    ("arcs", "down", 37),
+    ("arcs", "up", 44),
+    ("arcs", "right", 58),
+    ("arcs", "left", 51),
+    ("turns", "down", 50),
+    ("turns", "up", 43),
+    ("turns", "right", 36),
+    ("turns", "left", 57),
+    ("shapes", "circle", 1),
+    ("shapes", "diamond", 3),
+    ("shapes", "hexagon", 4),
+    ("shapes", "triangle", 13),
+    ("shapes", "square", 7),
+    ("shapes", "trapezoid", 8),
+    ("shapes", "octagon", 10),
+    ("shapes", "parallelogram", 14),
+    ("shapes", "pentagon", 15),
+];
+
+/// Our name and way for one of those numbers. (Studio addition.)
+pub fn path_for_preset(preset: u32) -> Option<(&'static str, &'static str)> {
+    PATHS.iter().find(|p| p.2 == preset).map(|p| (p.0, p.1))
+}
+
 /// Our effect id for a preset (first match in [`ANIMATIONS`]).
 pub fn effect_for_preset(class: AnimClass, preset: u32) -> Option<&'static str> {
+    if class == AnimClass::Path
+        && let Some((effect, _)) = path_for_preset(preset)
+    {
+        return Some(effect);
+    }
     ANIMATIONS.iter().find(|a| a.2 == class && a.3 == preset && a.0 != "customPath").map(|a| a.0)
 }
 
@@ -304,6 +339,11 @@ pub fn fallback_effect(class: AnimClass) -> &'static str {
 
 /// The preset id to write for an animation.
 pub fn preset_for(a: &deckcraft_model::Animation) -> u32 {
+    if a.class == AnimClass::Path
+        && let Some(p) = PATHS.iter().find(|p| p.0 == a.effect && (p.1 == a.option || a.option.is_empty()))
+    {
+        return p.2;
+    }
     if let Some(p) = a.preset_id {
         let consistent = match effect_for_preset(a.class, p) {
             Some(e) => e == a.effect,

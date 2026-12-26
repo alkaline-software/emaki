@@ -7,7 +7,7 @@ use wordcraft_doc::para::WrapText;
 use wordcraft_doc::props::{Align, Rgb, TextVert, VAlign};
 use wordcraft_doc::section::NumFormat;
 use wordcraft_doc::{para::OBJ, InlineObject, StoryRef};
-use wordcraft_engine::cmd::{chart, design, format, lists, objects, smart_art};
+use wordcraft_engine::cmd::{chart, design, format, lists, objects};
 
 use super::*;
 use crate::menu::Entry;
@@ -166,8 +166,10 @@ fn place_in(at: usize, page: bool) -> crate::office_ui::Draw {
 }
 
 /// Tables with something in them, and words made one.
-pub(super) fn ready_tables() -> Vec<Entry> {
+pub(super) fn ready_tables(drawing: bool) -> Vec<Entry> {
     vec![
+        Entry::Choice { id: "table-pen".into(), icon: "icons/pencil.svg", label: t("Draw Table").into(), picture: false, chosen: drawing },
+        Entry::Rule,
         row("table.quick", json!({"kind": "calendar"}), "icons/calendar.svg", t("Calendar")),
         row("table.quick", json!({"kind": "tabular"}), "icons/list-details.svg", t("List")),
         row("table.quick", json!({"kind": "matrix"}), "icons/border-all.svg", t("Matrix")),
@@ -399,6 +401,7 @@ impl WordPane {
             named(Hue::Put, vec![
                 call("word-paper-ink", "icons/paint-bucket.svg", phrase("Page Color"), Self::drop_paper_color).face(Face::Color(doc.settings.page_color.map(ink))),
                 call("word-frame", "icons/border-outer.svg", phrase("Page Borders"), |this: &mut Self, w, cx| this.drop_lines("word-frame", w, cx)),
+                self.watermark_tool(),
             ]),
         ]
     }
@@ -417,8 +420,10 @@ impl WordPane {
                 call("word-navigate", "icons/layout-sidebar.svg", phrase("Navigation"), |this: &mut Self, _, cx| this.toggle_side(cx)).lit(self.side_out()).reads(),
                 call("word-ruler", "icons/ruler-2.svg", phrase("Ruler"), |_: &mut Self, _, cx| ruler::turn(cx)).lit(ruler::out()).reads(),
                 self.marks_tool("word-view-marks").short(phrase("Marks")),
+                self.grid_tool(),
             ]),
-            named(Hue::Data, vec![zoom("word-view-fit", "icons/focus-2.svg", phrase("Fit Page"), Fit::Page), zoom("word-view-wide", "icons/width-wide.svg", phrase("Fit Width"), Fit::Width), zoom("word-view-page", "icons/file.svg", phrase("Whole Page"), Fit::Whole), zoom("word-view-whole", "icons/zoom-reset.svg", phrase("Actual Size"), Fit::At(1.))]),
+            named(Hue::Data, vec![zoom("word-view-fit", "icons/focus-2.svg", phrase("Fit Page"), Fit::Page), zoom("word-view-wide", "icons/width-wide.svg", phrase("Fit Width"), Fit::Width), zoom("word-view-page", "icons/file.svg", phrase("Whole Page"), Fit::Whole), zoom("word-view-whole", "icons/zoom-reset.svg", phrase("Actual Size"), Fit::At(1.)), call("word-view-many", "icons/book-open.svg", phrase("Multiple Pages"), Self::turn_many).lit(self.session.view.multi_page).reads(), call("word-view-split", "icons/split-window.svg", phrase("Split|window"), |this: &mut Self, _, cx| this.turn_split(cx)).lit(self.split.is_some()).reads()]),
+            self.view_ways(),
         ]
     }
 
@@ -486,7 +491,7 @@ impl WordPane {
             ]),
             set(Hue::Put, vec![
                 menu("word-pic-clear", "icons/droplet-half.svg", phrase("Transparency"), [0, 20, 40, 60, 80].into_iter().map(|p| row("picture.transparency", json!({ "percent": p }), "icons/droplet-half.svg", format!("{p}%"))).collect()),
-                does("word-pic-ground", "icons/background.svg", phrase("Remove Background"), "picture.removeBackground", json!({})),
+                does("word-pic-ground", "icons/background.svg", phrase("Remove Background"), "cutout.open", json!({})),
                 call("word-pic-change", "icons/replace.svg", phrase("Change Picture…"), Self::ask_other_picture),
                 does("word-pic-reset", "icons/refresh.svg", phrase("Reset Picture"), "picture.reset", json!({})),
             ]),
@@ -496,15 +501,10 @@ impl WordPane {
     }
 
     /// Where a thing stands and how large, the same for every kind of them.
-    /// A chart and a diagram stand in the text, where the engine keeps them.
-    fn arrange(&self, moves: bool) -> Vec<Set<Self>> {
+    /// A chart and a diagram are not turned: the file has no angle for one.
+    pub(super) fn arrange(&self, turns: bool) -> Vec<Set<Self>> {
         let wrap = self.wrap_here();
         let way = |value: &'static str, icon: &'static str, words: &'static str| row_on("arrange.wrap", json!({"wrap": value}), icon, t(words), wrap == Some(value));
-        let align = |value: &'static str, icon: &'static str, words: &'static str| {
-            // In the text a picture stands as its paragraph does.
-            let (cmd, with) = if wrap == Some("inline") { ("para.align", json!({"value": value})) } else { ("arrange.align", json!({"value": value})) };
-            row(cmd, with, icon, t(words))
-        };
         let float = objects::object_selection(&self.session).and_then(|(_, o)| o.frame()).map(|(_, _, f)| f);
         let sides = float.map(|f| f.wrap_text).unwrap_or_default();
         let side = |of: &str, icon: &'static str, words: &'static str, on: WrapText| row_on("arrange.wrapText", json!({ "side": of }), icon, t(words), sides == on);
@@ -531,14 +531,9 @@ impl WordPane {
             ways.extend([Entry::Rule, row_on("arrange.moveWithText", json!({ "value": !with }), "icons/link.svg", t("Move with Text"), with)]);
         }
         let turn = |to: &str, icon: &'static str, words: &'static str| row("arrange.rotate", json!({ "direction": to }), icon, t(words));
-        let mut lay = Vec::new();
-        if moves {
-            lay.extend([menu("word-wrap", "icons/text-wrap.svg", phrase("Wrap Text|picture"), ways), call("word-pic-spot", "icons/layout-grid.svg", phrase("Position"), Self::drop_spots)]);
-        }
-        lay.push(
-            menu("word-pic-align", "icons/layout-align-center.svg", phrase("Align"), vec![align("left", "icons/layout-align-left.svg", phrase("Align Left|objects")), align("center", "icons/layout-align-center.svg", phrase("Align Center|objects")), align("right", "icons/layout-align-right.svg", phrase("Align Right|objects"))]),
-        );
-        if moves {
+        let mut lay = vec![menu("word-wrap", "icons/text-wrap.svg", phrase("Wrap Text|picture"), ways), call("word-pic-spot", "icons/layout-grid.svg", phrase("Position"), Self::drop_spots)];
+        lay.push(self.align_tool(wrap));
+        if turns {
             lay.push(menu(
                 "word-pic-turn",
                 "icons/rotate-clockwise.svg",
@@ -554,6 +549,7 @@ impl WordPane {
             ));
         }
         lay.push(call("word-pic-size", "icons/dimensions.svg", phrase("Size…"), |this: &mut Self, w, cx| this.ask(ask::Asked::Size, Some("word-pic-size"), w, cx)).live(self.sizes()));
+        lay.extend(self.stack_tools());
         vec![
             set(Hue::Lay, lay),
             set(Hue::Text, vec![
@@ -575,7 +571,7 @@ impl WordPane {
     }
 
     fn shape_sets(&self, fill: Option<Rgb>, stroke: Option<Rgb>, story: Option<u32>) -> Vec<Set<Self>> {
-        let become_ = |kind: &str, icon: &'static str, words: &'static str| row("shape.change", json!({ "kind": kind }), icon, t(words));
+        let change = || call("word-shape-change", "icons/shapes.svg", phrase("Change Shape"), |this: &mut Self, w, cx| this.drop_shapes("word-shape-change", w, cx));
         let look = |with: Value, icon: &'static str, words: &'static str| row("shape.effects", with, icon, t(words));
         let mut own = vec![
             call("word-shape-fill", "icons/paint-bucket.svg", phrase("Shape Fill"), |this: &mut Self, w, cx| this.drop_plain_colors("word-shape-fill", w, cx)).face(Face::Color(fill.map(ink))).short(phrase("Fill")),
@@ -594,21 +590,9 @@ impl WordPane {
             )
             .short(phrase("Effects")),
         ];
+        own.push(change());
         let Some(body) = story.and_then(|id| self.session.doc.parts.get(&id)).map(|p| p.body) else {
-            own.push(menu(
-                "word-shape-change",
-                "icons/shapes.svg",
-                phrase("Change Shape"),
-                vec![
-                    become_("rectangle", "icons/square.svg", phrase("Rectangle")),
-                    become_("roundedRectangle", "icons/squircle.svg", phrase("Rounded Rectangle")),
-                    become_("ellipse", "icons/circle.svg", phrase("Oval")),
-                    become_("triangle", "icons/triangle.svg", phrase("Triangle")),
-                    become_("diamond", "icons/square-rotated.svg", phrase("Diamond")),
-                    become_("star", "icons/star.svg", phrase("Star")),
-                    become_("heart", "icons/heart.svg", phrase("Heart")),
-                ],
-            ));
+            own.push(does("word-shape-words", "icons/text-plus.svg", phrase("Add Text"), "shape.words", json!({})));
             return vec![named(Hue::Look, own)];
         };
         // One with words in it has theirs too.
@@ -693,30 +677,15 @@ impl WordPane {
     }
 
     pub(super) fn diagram_page(&self) -> Vec<Set<Self>> {
-        let own = smart_art::selected_smart_art(&self.session).map(|now| {
-            let colors = |variant: &str, icon: &'static str, words: String| row("smartArt.colors", json!({ "variant": variant }), icon, words);
-            let layout = serde_json::to_value(&now.layout).unwrap_or_default();
-            named(Hue::Put, vec![
-                call("word-diagram-text", "icons/list-details.svg", phrase("Edit Items…"), |this: &mut Self, w, cx| this.ask(ask::Asked::Items, Some("word-diagram-text"), w, cx)),
-                does("word-diagram-more", "icons/plus.svg", phrase("Add Shape"), "smartArt.addShape", json!({"text": t("New Item")})),
-                menu("word-diagram-kind", "icons/sitemap.svg", phrase("Diagram Layout"), diagrams().map(|(kind, icon, words)| row_on("smartArt.layout", json!({ "layout": kind }), icon, t(words), layout.as_str() == Some(kind))).collect()).short(phrase("Layout")),
-                menu("word-diagram-ink", "icons/palette.svg", phrase("Change Colors"), std::iter::once(colors("colorful", "icons/palette.svg", t("Colorful").into())).chain((1..=6).map(|n| colors(&format!("accent{n}"), "icons/droplet.svg", tf("Accent {n}", &[("n", &n.to_string())])))).collect()).short(phrase("Colors")),
-            ])
-        });
-        own.into_iter().chain(self.arrange(false)).collect()
+        self.diagram_sets().into_iter().chain(self.arrange(false)).collect()
+    }
+
+    /// A picture of lines: its two colors, then what any picture has.
+    pub(super) fn graphic_page(&self) -> Vec<Set<Self>> {
+        std::iter::once(named(Hue::Look, self.icon_tools())).chain(self.arrange(true)).collect()
     }
 
     // -- what a table's tools say and do
-
-    /// How wide the table's lines are, and in what color: what the next one
-    /// drawn is.
-    pub(super) fn line_here(&self) -> (f32, Option<Rgb>) {
-        let cell = self.session.sel.focus.path.cell().and_then(|(_, r, c)| self.table_here()?.rows.get(r)?.cells.get(c)?.props.borders);
-        let of = cell.or_else(|| self.table_here()?.props.borders);
-        let sides = |b: wordcraft_doc::props::Borders| [b.top, b.between, b.inside_v, b.bottom, b.left, b.right];
-        let line = of.and_then(|b| sides(b).into_iter().flatten().find(|l| l.width > 0. && l.style != wordcraft_doc::props::BorderStyle::None));
-        line.map_or((0.5, None), |l| (l.width, l.color))
-    }
 
     /// Which lines the table has, by the name the engine has for the whole of
     /// them.
@@ -839,7 +808,7 @@ impl WordPane {
         let now = self.list_now().filter(|(f, _)| f == "bullet").map(|(_, text)| text.into());
         let mut cells = vec![PickCell { key: "off".into(), words: t("None").into(), face: Look::Letter(t("None").into()) }];
         cells.extend(BULLETS.iter().map(|b| PickCell { key: (*b).into(), words: (*b).into(), face: Look::Letter((*b).into()) }));
-        let card = Cells { cells, across: 6, size: (44., 38.), named: false, chosen: now, more: Vec::new() };
+        let card = Cells { cells, across: side_by_side(6, 44., window), size: (44., 38.), named: false, chosen: now, more: Vec::new() };
         self.drop("word-bullet-kinds", Card::Cells(card), window, cx);
     }
 
@@ -848,7 +817,7 @@ impl WordPane {
         let mut cells = vec![PickCell { key: "off".into(), words: t("None").into(), face: Look::Letter(t("None").into()) }];
         cells.extend(NUMBERS.iter().map(|(key, format, text)| PickCell { key: (*key).into(), words: (1..=3).map(|n| counted(format, text, n)).collect::<Vec<_>>().join(" ").into(), face: Look::Lines((1..=3).map(|n| (0., counted(format, text, n).into())).collect()) }));
         let more = if now.is_some() || self.list_now().is_some() { vec![Row::new("restart", t("Restart at 1")), Row::new("continue", t("Continue Numbering")), Row::new("from", t("Set Numbering Value…"))] } else { Vec::new() };
-        let card = Cells { cells, across: 5, size: (76., 66.), named: false, chosen: now, more };
+        let card = Cells { cells, across: side_by_side(5, 76., window), size: (76., 66.), named: false, chosen: now, more };
         self.drop("word-number-kinds", Card::Cells(card), window, cx);
     }
 
@@ -860,7 +829,7 @@ impl WordPane {
                 PickCell { key: (*key).into(), words: if *heads { t("Numbers the Headings") } else { t("Numbers the Paragraphs") }.into(), face: Look::Lines(lines) }
             })
             .collect();
-        self.drop("word-multilevel", Card::Cells(Cells { cells, across: 4, size: (112., 70.), named: false, chosen: None, more: Vec::new() }), window, cx);
+        self.drop("word-multilevel", Card::Cells(Cells { cells, across: side_by_side(4, 112., window), size: (112., 70.), named: false, chosen: None, more: Vec::new() }), window, cx);
     }
 
     pub(super) fn drop_lines(&mut self, what: &'static str, window: &mut Window, cx: &mut Context<Self>) {
@@ -870,8 +839,8 @@ impl WordPane {
         self.drop(what, Card::Cells(Cells { cells, across: 2, size: (112., 26.), named: false, chosen: None, more: Vec::new() }), window, cx);
     }
 
-    fn drop_plain_colors(&mut self, what: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let more = if matches!(what, "word-shape-edge" | "word-pic-edge" | "word-table-line" | "word-art-edge") { [0.5, 1., 2., 4.].into_iter().map(|w| Row::new(format!("w{w}"), format!("{w} pt"))).collect() } else { Vec::new() };
+    pub(super) fn drop_plain_colors(&mut self, what: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        let more = if matches!(what, "word-shape-edge" | "word-pic-edge" | "word-table-line" | "word-art-edge") { [0.25, 0.5, 0.75, 1., 1.5, 2.25, 3., 4.5, 6.].into_iter().map(|w| Row::new(format!("w{w}"), format!("{w} pt"))).collect() } else { Vec::new() };
         self.drop(what, Card::Colors(Colors { theme: strip::office_palette(), standard: Colors::standard(), none: Some(Row::new("none", t("No Color"))), chosen: None, more }), window, cx);
     }
 
@@ -915,6 +884,10 @@ impl WordPane {
     pub(super) fn chose_more(&mut self, what: &'static str, key: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<(&'static str, Value)> {
         let hex = || json!(key.strip_prefix('#'));
         let points = key.strip_prefix('w').and_then(|w| w.parse::<f64>().ok());
+        if matches!(what, "part-icon-fill" | "part-icon-line") {
+            self.icon_colored(what, key, cx);
+            return None;
+        }
         Some(match what {
             "word-bullet-kinds" => ("para.bullets", if key == "off" { json!({"off": true}) } else { json!({ "kind": key }) }),
             "word-number-kinds" => match key {
@@ -940,14 +913,31 @@ impl WordPane {
             },
             "word-underline-kinds" => ("format.underline", if key == "off" { json!({"value": false}) } else { json!({ "style": key }) }),
             "word-frame" => ("design.pageBorders", if key == "off" { json!({"kind": "none", "applyTo": "document"}) } else { json!({"kind": "box", "width": if key == "thick" { 2.25 } else { 0.75 }, "style": key, "applyTo": "document"}) }),
+            "word-watermark" => match key {
+                "words" => {
+                    self.ask(ask::Asked::Watermark, Some("word-watermark"), window, cx);
+                    return None;
+                }
+                "picture" => {
+                    self.ask_watermark_picture(window, cx);
+                    return None;
+                }
+                "gone" => ("design.watermark", json!({"remove": true})),
+                words => ("design.watermark", json!({ "text": words })),
+            },
+            "word-watermark-how" => ("design.watermark", json!({ "color": hex() })),
             "word-char-shade" => ("format.shading", json!({ "color": hex() })),
             "word-ground" => ("para.shading", json!({ "color": hex() })),
             "word-cell-align" => ("table.cellAlign", json!({ "value": in_cell(key) })),
             "word-pic-spot" => ("arrange.position", json!({ "preset": key })),
+            "word-borders" => {
+                let now = self.table_line();
+                ("table.borders", json!({"kind": self.lines_here(), "width": now.width, "color": now.color.map(|c| c.hex()), "style": key}))
+            }
             "word-table-line" => {
-                let (width, color) = self.line_here();
-                let color = if points.is_some() { json!(color.map(|c| c.hex())) } else { hex() };
-                ("table.borders", json!({"kind": self.lines_here(), "width": points.unwrap_or(f64::from(width)), "color": color}))
+                let now = self.table_line();
+                let color = if points.is_some() { json!(now.color.map(|c| c.hex())) } else { hex() };
+                ("table.borders", json!({"kind": self.lines_here(), "width": points.unwrap_or(f64::from(now.width)), "color": color, "style": now.style.ooxml()}))
             }
             "word-art-ink" => ("wordArt.textFill", json!({ "fill": key.strip_prefix('#').unwrap_or("none") })),
             "word-art-edge" => ("wordArt.textOutline", match points {
@@ -955,6 +945,10 @@ impl WordPane {
                 None if key == "none" => json!({"outline": "none"}),
                 None => json!({ "color": hex() }),
             }),
+            "word-cover" => self.covered(key),
+            "word-header-kinds" | "word-footer-kinds" => return self.headed(what == "word-header-kinds", key, cx),
+            "word-shape" => ("insert.shape", json!({ "kind": key })),
+            "word-shape-change" => ("shape.change", json!({ "kind": key })),
             "word-shape-fill" => ("shape.fill", json!({ "color": hex() })),
             "word-shape-edge" => ("shape.outline", points.map_or_else(|| json!({ "color": hex() }), |w| json!({"color": self.stroke_now().unwrap_or_else(|| "000000".into()), "width": w}))),
             "word-pic-edge" => ("picture.border", points.map_or_else(|| json!({"color": hex(), "width": if key == "none" { 0 } else { 2 }}), |w| json!({"color": "000000", "width": w * 4. / 3.}))),
@@ -989,7 +983,7 @@ impl WordPane {
 
     // -- files
 
-    fn ask_file(&mut self, done: impl FnOnce(&mut Self, &Path, &mut Window, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_file(&mut self, done: impl FnOnce(&mut Self, &Path, &mut Window, &mut Context<Self>) + 'static, window: &mut Window, cx: &mut Context<Self>) {
         let ask = crate::ask::one("word-file", is_document, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Some(file) = ask.await else { return };
@@ -1003,18 +997,6 @@ impl WordPane {
             |this, file, _, cx| {
                 if !this.run("insert.textFromFile", json!({ "path": file }), cx) {
                     cx.emit(WordEvent::Said(t("The words of that file could not be put in.").into()));
-                }
-            },
-            window,
-            cx,
-        );
-    }
-
-    pub(super) fn ask_compare(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.ask_file(
-            |this, file, _, cx| {
-                if !this.run("review.compare", json!({ "path": file }), cx) {
-                    cx.emit(WordEvent::Said(t("The two could not be compared.").into()));
                 }
             },
             window,
@@ -1078,20 +1060,6 @@ pub(super) fn charts() -> impl Iterator<Item = (&'static str, &'static str, &'st
         ("pie", "icons/chart-pie.svg", phrase("Pie")),
         ("doughnut", "icons/chart-donut.svg", phrase("Doughnut")),
         ("scatter", "icons/chart-dots.svg", phrase("Scatter")),
-    ]
-    .into_iter()
-}
-
-pub(super) fn diagrams() -> impl Iterator<Item = (&'static str, &'static str, &'static str)> {
-    [
-        ("basicList", "icons/list-details.svg", phrase("List")),
-        ("process", "icons/arrow-right.svg", phrase("Process")),
-        ("cycle", "icons/refresh.svg", phrase("Cycle")),
-        ("hierarchy", "icons/sitemap.svg", phrase("Hierarchy")),
-        ("pyramid", "icons/pyramid.svg", phrase("Pyramid")),
-        ("radial", "icons/sun.svg", phrase("Radial")),
-        ("matrix", "icons/layout-grid.svg", phrase("Matrix")),
-        ("venn", "icons/blend-mode.svg", phrase("Venn Diagram")),
     ]
     .into_iter()
 }

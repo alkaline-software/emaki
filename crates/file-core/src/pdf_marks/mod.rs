@@ -19,7 +19,7 @@ mod tests;
 
 pub use base::{Base, May, Why};
 pub use form::{Field, FieldKind, Filled};
-pub use look::{closed_curves, curves, line_on, shaft, text_box, thinned, upright};
+pub use look::{closed_curves, curves, line_on, shaft, text_box, thinly, thinned, upright};
 pub use mark::{Dash, Family, Kind, Mark, Rgb, Spot, Type};
 pub use typeset::{FaceFile, Faces, NoFaces, LINE};
 pub use write::{Edits, From, How, Leaf};

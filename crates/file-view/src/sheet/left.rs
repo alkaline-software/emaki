@@ -14,9 +14,9 @@ impl Leaves for SheetPane {
     }
 
     fn standing(&self, _: &App) -> Option<serde_json::Value> {
-        let (geo, at) = (self.geo(), self.at.get());
-        let held = geo.held_px();
-        let top = (geo.row_at(at.1 + held.1 + 1.), geo.col_at(at.0 + held.0 + 1.));
+        let geo = self.geo();
+        let first = |col: bool| geo.line_at(col, self.place_under(&geo, col, self.span(&geo, col).0 + 1.).0);
+        let top = (first(false), first(true));
         Some(serde_json::json!({"sheet": self.data.book().map(|b| b.ix()), "cell": self.sel.active, "top": top}))
     }
 
@@ -42,8 +42,9 @@ impl Leaves for SheetPane {
         self.sel = Sel::at(cell.0, cell.1);
         self.keep_inside();
         let geo = self.geo();
-        let held = geo.held_px();
-        self.scroll_to(geo.x(top.1) - held.0, geo.y(top.0) - held.1);
+        let at = self.at.get();
+        let place = |col: bool, line: u32, at: f64| geo.line(col, line) - self.span(&geo, col).0 + at - self.off_of(&geo, col, line);
+        self.scroll_to(place(true, top.1, at.0), place(false, top.0, at.1));
         self.follow();
         cx.notify();
         true

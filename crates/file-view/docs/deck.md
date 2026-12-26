@@ -13,8 +13,21 @@ DeckCraft (`deckcraft-engine` and the crates under it) holds the deck, the selec
 | `deck/stage.rs` | the slide in the middle: what is drawn over it, the pointer, the input method |
 | `deck/slides.rs` | the slides at the left |
 | `deck/ghost.rs` | what comes next, in gray after the caret, and what the notes and a comment send (`editor.md`, What comes next): `Seen::deck` is the deck the slide is drawn from while there is any, and a point of the slide goes through `under_gray` and `over_gray` |
-| `deck/tools.rs` | the pages of tools (Home, Insert, Design, Transitions, Animations, Slide Show, Review, View, and one for a shape, a picture, a table or a chart that is chosen), what each tool runs and what it asks |
+| `deck/tools.rs` | the pages of tools (Home, Insert, Design, Transitions, Animations, Slide Show, Record, Review, View, and one for a shape, a picture, a table, a chart or a clip that is chosen, and for a master), what each tool runs and what it asks |
 | `deck/more.rs` | the rest of Home, the Review and View pages, and the galleries: bullets, numbers, themes, gradients, a shape's and a table's styles, transitions, animations |
+| `media.rs` | clips played, heard, measured and recorded, by AVFoundation; it knows no deck. A picture of a moment, and the frames as they play |
+| `deck/clips.rs` | video and sound on a slide: put there, trimmed, faded, begun, looped, hidden, and their page of tools |
+| `deck/inks.rs` | the Draw page and the ink of a slide, a host of `ink.rs` (`ink.md`); ink is an object of its own in the file |
+| `deck/things.rs` | the shared parts on a slide (`parts.md`): icons, equations, diagrams, 3D models, a picture's background taken out, the thesaurus and the accessibility check |
+| `deck/show/hand.rs` | the hand in the show: pens, highlighter, eraser, laser pointer, and what is kept of it at the end |
+| `deck/setup.rs` | the Slide Show and Record pages: how the show is set up, custom shows, timings and narrations |
+| `deck/sections.rs` | sections, in the list and on Home |
+| `deck/masters.rs`, `deck/design.rs` | the slide master and its layouts, the notes' master and the handouts', edited as slides are; a design brought from another deck |
+| `deck/view.rs` | ruler, gridlines, guides, the sorter, the notes page, the outline |
+| `deck/moves.rs` | the animation pane, a slide's moves seen before the show, transitions' sounds, a path drawn by hand |
+| `deck/puts.rs` | objects, slide zooms, screenshots, slides of another deck, and what a press or the pointer does |
+| `deck/photo.rs` | a picture's color, artistic effects, compressing and cropping to a shape |
+| `deck/ready.rs`, `deck/pen.rs` | a chart's ready layouts and colors; a table's lines by hand |
 | `deck/strip.rs` | what the tools say of the selection (`Look`), the cards they drop, and the slide and zoom at the first row's right end |
 | `deck/cells.rs` | cells of a table chosen together, Tab among cells, and rows and columns put in and taken out round joined ones |
 | `deck/within.rs` | one shape of a group: chosen, carried, sized, ordered, copied and taken out |
@@ -31,7 +44,7 @@ DeckCraft (`deckcraft-engine` and the crates under it) holds the deck, the selec
 
 ## The keys
 
-In a table: a drag from a cell to another, or ⇧ and a press, chooses the cells between; ⌫ empties them, Tab goes to the next cell and past the last makes a row. An arrow at the edge of a cell's words goes into the cell beside it, and with ⇧ chooses both. ⌘A chooses the cell's words and then every cell. Words with tabs in them, as a sheet copies its cells, are pasted a cell each. On the slide: arrows move what is chosen by 6 points and with ⌥ by 1, ⇧ and an arrow size it about its middle by a tenth and with ⌥ by a hundredth, ⌘K links it, Tab goes to the next shape, ↩ or typing writes in it, Escape goes out of the words, then out of the shape, from a shape of a group to the group first, and puts back what is held with the pointer. With nothing chosen, typing goes into the slide's first empty place for words. A second press on a group chooses the shape of it that is there, and a third writes in it. A picture's Crop puts marks on it, and Return, Escape or a press beside it ends that. ⌃↩ goes to the next of those places, and past the last makes a slide. ⌘D copies it beside itself, ⌘] and ⌘[ bring it forward and send it back, with ⌥ all the way, ⌥⌘G groups and ⌥⇧⌘G takes a group apart. Among the slides: arrows, ⇧ and ⌘ to choose several, ⌘↑ and ⌘↓ to move them, ↩ for a new one, ⌘D, ⌫. The show: F5 or ⇧⌘↩ from the first slide, ⇧F5, ⌘↩ or ⌥⌘P from this one, ⌥F5 the speaker's window alone on one screen; in it → ↓ Space N ↩ PgDn and a click go on, ← ↑ P ⌫ PgUp and a right click go back, Home, End, a number and ↩, B or `.` black, W or `,` white, Escape ends it.
+In a table: a drag from a cell to another, or ⇧ and a press, chooses the cells between; ⌫ empties them, Tab goes to the next cell and past the last makes a row. An arrow at the edge of a cell's words goes into the cell beside it, and with ⇧ chooses both. ⌘A chooses the cell's words and then every cell. Words with tabs in them, as a sheet copies its cells, are pasted a cell each. On the slide: arrows move what is chosen by 6 points and with ⌥ by 1, ⇧ and an arrow size it about its middle by a tenth and with ⌥ by a hundredth, ⌘K links it, Tab goes to the next shape, ↩ or typing writes in it, Escape goes out of the words, then out of the shape, from a shape of a group to the group first, and puts back what is held with the pointer. With nothing chosen, typing goes into the slide's first empty place for words. A second press on a group chooses the shape of it that is there, and a third writes in it. A picture's Crop puts marks on it, and Return, Escape or a press beside it ends that. ⌃↩ goes to the next of those places, and past the last makes a slide. ⌘D copies it beside itself, ⌘] and ⌘[ bring it forward and send it back, with ⌥ all the way, ⌥⌘G groups and ⌥⇧⌘G takes a group apart. Among the slides: arrows, ⇧ and ⌘ to choose several, ⌘↑ and ⌘↓ to move them, ↩ for a new one, ⌘D, ⌫. The show: F5 or ⇧⌘↩ from the first slide, ⇧F5, ⌘↩ or ⌥⌘P from this one, ⌥F5 the speaker's window alone on one screen; in it → ↓ Space N ↩ PgDn and a click go on, ← ↑ P ⌫ PgUp and a right click go back, Home, End, a number and ↩, B or `.` black, W or `,` white, Escape ends it. ⌘P takes a pen, ⌘I a highlighter, ⌘E the eraser, ⌘L the laser pointer and ⌘A the arrow; ⌘Z takes back the last stroke and E all of the slide's. Escape puts a tool down first, and at the end the person is asked whether what was drawn is kept.
 
 ## The pages of tools
 
@@ -44,13 +57,13 @@ Each has what the tab of its name has in PowerPoint, in its groups; what is reac
 - **A table's cell is not a shape.** Where its words stand, which way they run, its margins and its lines are the cell's own, which the engine's `format.` commands do not reach: `each_cell` and `edged` write them. A line between two cells is written in both.
 - **Copy, Cut and Paste act on the side the keyboard was in** (`from`): a slide chosen in the list is what they copy, though a press on a tool brings the keyboard to the slide.
 
-What PowerPoint has there and this does not, for nothing would be in the file or on the slide: sections, a sound with a transition, the slide show's setup and its custom shows, recording, the master's own view, rulers and guides, a table's drawn lines and effects, a picture's artistic effects and its background taken out, a chart's colors and ready layouts, equations, icons, 3D models, zooms, video and sound.
+What PowerPoint has there and this does not: a table's bevel and reflection, a sound recorded onto a slide, subtitles, Ink to Math, and Cameo.
 
 ## Rules
 
 - **The engine's own file is never saved over one there.** It writes a package from what it knows, and macros, SmartArt, a chart's workbook, threaded comments and every extension would be gone. `keep.rs` has the engine write a changed slide twice, as it was and as it is, and puts the difference into the slide's own XML. Parts nobody changed are copied byte for byte. Only a new deck, and one whose slides could not be told apart in its file, are written by the engine, the second under another name alone.
 - **A design goes into the masters' own parts** (`Work::masters` in `keep.rs`): of the theme, the master and its layouts, only what the change made different is written. A deck whose masters or layouts are not the ones it was opened with is refused.
-- **The work of every tool is in the file.** The engine draws things it does not write (a picture's saturation), so there is no tool for them. A new tool gets a line in `what_the_tools_do_is_saved_and_read_again` (`keep.rs`); `every_command_named_is_one_of_the_engines` finds an id misspelled.
+- **The work of every tool is in the file.** A new tool gets a line in `what_the_tools_do_is_saved_and_read_again` (`keep.rs`); `every_command_named_is_one_of_the_engines` finds an id misspelled.
 - **What a save made is read back before it is written** (`same_words`): a slide that did not come through is written whole by the engine, and if that does not either, nothing is written.
 - **The masters in the window have faces the file does not.** `faces::dress` names a family for each script in the theme as it is held, so bold Chinese is bold. Where Office is installed that is Microsoft YaHei, as in PowerPoint, and its Light beside a Light. A theme's own East Asian face is left empty, for the engine to tell that nothing was named. A new deck is written with `DeckPane::masters`, the ones it had before.
 - **A text made to fit is saved at the size it is drawn in** (`fitted` in `keep.rs`). PowerPoint draws it at the size the file says and fits it again only when it is edited there. A shape nobody changed keeps what the file says.
@@ -82,7 +95,16 @@ What PowerPoint has there and this does not, for nothing would be in the file or
 - **An input method's letters are in the deck until they are decided on**, and the deck, the selection and the history from before them are put back first (`take_back_composing`).
 - **`<NAME>_SHOW_WINDOW=1` for a script that begins a show**, or it covers the person's screen. `drag=x,y,x,y` drags (a fifth word, `hold`, keeps the button down), `compose=` gives an input method's letters, `saveas=` saves with no panel. ⌘C in a probe writes over the person's clipboard.
 - **Files of other programs are tested where they are**: `FILE_VIEW_DECKS=<path>:<path> cargo test -p file-view decks_of_other -- --nocapture` changes a word in every slide of each and prints the parts that differ. `FILE_VIEW_DECK=<path> cargo test -p file-view a_deck_to_look_at` writes a deck with a shape, a picture, a table and a chart, to look at the tools' own pages.
-- **Comments are written as PowerPoint wrote them before its threads** (`said` in `keep.rs`): `ppt/comments/commentN.xml` and `ppt/commentAuthors.xml`. A deck that has the new kind is not given a second one: `Kept::takes_comments` is false and the tools for them are pale.
+- **A deck keeps the kind of comments it has** (`threads` and `said` in `keep.rs`). One with PowerPoint's earlier kind goes on with it, which has no place for a settled one, so Resolve is not offered there. Every other is given today's (`ppt/comments/modernComment_*.xml`, `ppt/authors.xml`), and a comment that stays is left as it was written.
+- **A picture's outcome is beside the picture as it came** (`photo.rs`), each in a part of its own. A change is made from the one that came, off the main thread, and the last one asked for is the one put in.
+- **A clip that says a press plays it is no link** (`under` in `show.rs`): its own timing has what the press does.
+- **While a master is edited the session holds two decks** (`Mastering`). `whole()` is the person's, which is what is saved, kept as a draft and exported.
+- **The masters of notes and handouts are a deck of one sheet** (`Which` and `paper_opened` in `masters.rs`), as large as the file's notes. One that was only looked at is not put into a file that has none.
+- **A thing the engine knows none of is `ShapeKind::Opaque`** with its own XML and its picture (`things.rs`, `inks.rs`): what a file has is told apart as it is opened, and what is not touched is saved letter for letter.
+- **A diagram goes into the file without the studio's layout, style and colors** (`thin` in `things.rs`). PowerPoint lays a diagram out by the definition in the file and never by the drawing beside it, and with a short one of ours all 88 layouts came out as six kinds of plain box. With none it takes its own by the id the data gives, and writes that in when it saves. `every_layout_to_look_at` writes a deck of all of them (`FILE_VIEW_PIECES=<a folder>`).
+- **A transition in perspective is drawn in strips** (`slanted` in `show.rs`): the renderer draws boxes alone, and strips 3 points wide make the slant.
+- **A new deck is written plain and then written over** (`plain_of` in `deck.rs`): comments and things of other programs go into the engine's file by `keep.rs`, as into any.
+- **A probe never records.** `media::ask` puts up the system's question; the Record page's tools are not pressed by a script.
 
 ## As PowerPoint has it
 
@@ -98,4 +120,4 @@ Apart still: the pictures on action buttons, the size of an arrow's head on a ha
 
 ## What it does not do
 
-Video and sound are shown as their pictures, and do not play in the show. A transition in perspective (Cube, Flip) is drawn flat. The slide master itself is not opened for editing.
+A transition whose pieces turn in the plane (a few of the shattering ones) has them upright. A diagram whose layout is none of the 88 is shown and carried, and its words are changed in PowerPoint.

@@ -63,10 +63,8 @@ impl WordPane {
         list.push(choice("paste", "icons/clipboard.svg", phrase("Paste")));
         if here.is_some_and(Here::drawn) {
             list.push(Entry::Rule);
-            // A chart and a diagram stand in the text.
-            if !matches!(here, Some(Here::Chart | Here::Diagram)) {
-                list.push(tool("word-wrap", "icons/text-wrap.svg", phrase("Wrap Text|picture")));
-            }
+            list.push(tool("word-wrap", "icons/text-wrap.svg", phrase("Wrap Text|picture")));
+            list.extend([tool("word-pic-up", "icons/bring-front.svg", phrase("Bring Forward|tool")), tool("word-pic-down", "icons/send-back.svg", phrase("Send Backward|tool")), tool("word-group", "icons/group.svg", phrase("Group"))]);
             if self.sizes() {
                 list.push(Entry::choice("ask:size", "icons/dimensions.svg", t("Size…")));
             }
@@ -139,6 +137,13 @@ impl WordPane {
             "cell-air" => Asked::CellAir,
             "table-alt" => Asked::TableAlt,
             "edges" => Asked::Edges,
+            "watermark" => Asked::Watermark,
+            "split" => Asked::Split,
+            "name" => Asked::Name,
+            "mail-range" => Asked::Records,
+            "citation" => Asked::Citation(of.parse().unwrap_or(1)),
+            "number" => Asked::Number(of.into()),
+            "keep-words" => Asked::KeepWords,
             _ => return None,
         })
     }
@@ -152,6 +157,24 @@ impl WordPane {
         // One of the engine's commands and what it is given.
         if let Some((cmd, with)) = command(id) {
             return self.act(cmd, with, cx);
+        }
+        if crate::ink::chose(self, id, window, cx) {
+            return;
+        }
+        if let Some(how) = id.strip_prefix("both:") {
+            return self.ask_both(how == "combine", window, cx);
+        }
+        if self.kept_words_act(id, cx) || self.mail_act(what, id, window, cx) {
+            return;
+        }
+        if let Some(by) = id.strip_prefix("line-by:") {
+            return self.line_by(by, cx);
+        }
+        if let Some(at) = id.strip_prefix("hyphen:") {
+            return self.hyphen_act(at, cx);
+        }
+        if let Some(pace) = id.strip_prefix("pace:").and_then(|p| p.parse().ok()) {
+            return self.pace_aloud(pace, cx);
         }
         if let Some(asked) = id.strip_prefix("ask:").and_then(|id| self.asked_by(id)) {
             return self.ask(asked, Some(what), window, cx);
@@ -178,6 +201,11 @@ impl WordPane {
                     self.follow_link(&link, cx);
                 }
             }
+            "hyphens" => self.hyphen_next(None, cx),
+            "table-pen" => self.take_pen(pens::Pen::Table, cx),
+            "border-painter" => self.take_pen(pens::Pen::Painter, cx),
+            "border-style" => self.drop_border_styles(window, cx),
+            "watermark-ink" => self.drop_watermark_ink(window, cx),
             "continue-numbers" => self.continue_numbers(cx),
             "table-column" => self.take_column(cx),
             "header-gone" => self.remove_header(window, cx),
@@ -230,8 +258,15 @@ impl WordPane {
 
     /// What of it stands over the window, said to the window's router.
     pub(crate) fn name_over(&self, scrollers: &crate::scroll::Scrollers, cx: &App) {
+        if crate::ink::card(self, cx).1 {
+            scrollers.over();
+        }
         if self.is_over(cx) {
             scrollers.over();
+        }
+        self.name_things(scrollers, cx);
+        if let Some(list) = self.tray.scroller() {
+            scrollers.name(&list);
         }
         self.menus.name(scrollers);
         self.picker.read(cx).name(scrollers);
@@ -243,6 +278,9 @@ impl WordPane {
 
     /// Escape lets go of one thing. Whether there was anything.
     pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if crate::ink::escape(self, cx) {
+            return true;
+        }
         // What a tool dropped goes before what is chosen under it: a card with no field in it has not the keyboard.
         if self.close_menu(cx) {
             return true;
@@ -263,6 +301,9 @@ impl WordPane {
         let open = self.find.open;
         if open {
             self.find_close(window, cx);
+        } else if self.alone {
+            self.turn_alone(cx);
+            return true;
         }
         open
     }

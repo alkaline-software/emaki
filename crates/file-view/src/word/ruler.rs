@@ -133,7 +133,7 @@ fn stepped(at: f32, zero: f32, free: bool) -> f32 {
 impl WordPane {
     /// How far the rulers are out, from none to all.
     pub(super) fn ruled(&self) -> f32 {
-        chosen("word-rulers", out())
+        chosen("word-rulers", out() && !self.as_sheet() && !self.alone)
     }
 
     pub(super) fn measured(&self, layout: &DocLayout) -> Option<Measured> {

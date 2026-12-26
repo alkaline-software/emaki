@@ -10,6 +10,8 @@ description = "WordCraft DOCX (OOXML WordprocessingML) reader and writer"
 [dependencies]
 wordcraft-doc = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
 wordcraft-geom = { git = "https://github.com/storytold/wordcraft", rev = "325e5a6157930d076816f41425d89fa37022cdf3" }
+deckcraft-geom = { path = "../deckcraft-geom" }
+kurbo = "0.13"
 quick-xml = "0.41"
 zip = { version = "3", default-features = false, features = ["deflate"] }
 thiserror = "2"

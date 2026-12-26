@@ -102,7 +102,7 @@ fn paths(m: &Mark, to: Affine, zoom: f32, night: bool, out: &mut Vec<Drawn>) {
                 put(path.build().ok(), ink);
             }
         }
-        Kind::Sign => put(super::sign::ink_path(&m.strokes, at), ink),
+        Kind::Sign => put(crate::ink::paint::path(&m.strokes, true, at), ink),
         Kind::Box | Kind::Oval | Kind::Polygon => {
             let [x0, y0, x1, y1] = m.rect;
             let half = (m.wide as f64 / 2.).min((x1 - x0) / 2.).min((y1 - y0) / 2.).max(0.);

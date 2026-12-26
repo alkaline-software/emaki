@@ -169,8 +169,19 @@ fn series(w: &mut W, c: &Chart, s: &Series, i: usize, kind: ChartType, g: Group)
     w.close("c:tx");
     // A series that says neither its fill nor its line has the theme's color, by its kind.
     let own = s.fill.is_some() || s.line.is_some();
-    let hue = accent(c, i);
-    if own {
+    // Its dots are in the color it says. (Studio addition.)
+    let hue = match s.fill.as_ref().or(s.line.as_ref().and_then(|l| l.fill.as_ref())) {
+        Some(f @ Fill::Solid { .. }) => {
+            let mut own = W::frag();
+            simple_fill(&mut own, f);
+            own.s
+        }
+        _ => accent(c, i),
+    };
+    if g == Group::Scatter && s.line.is_none() && s.fill.is_some() {
+        // Dots with no line between them. (Studio addition.)
+        w.raw(&format!("<c:spPr>{hue}<a:ln w=\"25400\" cap=\"rnd\"><a:noFill/><a:round/></a:ln></c:spPr>"));
+    } else if own {
         sp_pr(w, s.fill.as_ref(), s.line.as_ref());
     } else {
         match g {
@@ -195,7 +206,7 @@ fn series(w: &mut W, c: &Chart, s: &Series, i: usize, kind: ChartType, g: Group)
             w.val("c:symbol", sym);
             if sym != "none" {
                 w.val("c:size", 5);
-                if !own {
+                if !own || hue.starts_with("<a:solidFill") {
                     w.raw(&format!("<c:spPr>{hue}<a:ln w=\"9525\">{hue}</a:ln></c:spPr>"));
                 }
             }

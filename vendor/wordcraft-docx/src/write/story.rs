@@ -130,7 +130,7 @@ impl Writer<'_> {
                 head.props.drop_cap = Some(lines);
                 head.section = None;
                 self.para_inner(w, &head, rels, false, depth, true);
-                tail.props.drop_cap = None;
+                (tail.props.drop_cap, tail.props.frame) = (None, None);
                 tail.section = p.section.clone();
                 self.inline_controls = inline.iter().filter_map(|o| o.checked_sub(first.len_utf8())).collect();
                 self.para_inner(w, &tail, rels, top, depth, false);
@@ -551,7 +551,7 @@ impl Writer<'_> {
                     wordcraft_doc::graphic::GraphicKind::Chart => format!("Chart {docpr}"),
                     wordcraft_doc::graphic::GraphicKind::Diagram => format!("Diagram {docpr}"),
                 };
-                self.drawing_open(w, float, *gw, *gh, &docpr, &name, alt);
+                self.drawing_open(w, float, *gw, *gh, &docpr, &name, alt, rels);
                 w.empty("wp:cNvGraphicFramePr", &[]);
                 w.raw(&inner);
                 w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
@@ -572,6 +572,64 @@ impl Writer<'_> {
                     self.rev_close(w, props);
                     return;
                 }
+                // Ink, a 3D model: as it was read, or its two ways of being drawn, the second a picture. (Studio addition.)
+                if let Some(other) = float.other.clone() {
+                    let as_read = other.whole.as_ref().filter(|(_, like)| {
+                        let bare = InlineObject::Image { media: media.clone(), w: *iw, h: *ih, alt: alt.clone(), float: Float { other: None, ..float.clone() }, crop: Default::default(), ole: None };
+                        bare == **like
+                    });
+                    if let Some(xml) = as_read.and_then(|(src, _)| self.embedded_xml(src, rels, None)) {
+                        self.rev_open(w, props);
+                        w.open("w:r", &[]);
+                        self.rpr(w, props);
+                        w.raw(&xml);
+                        w.close("w:r");
+                        self.rev_close(w, props);
+                        return;
+                    }
+                    if let Some(graphic) = self.embedded_xml(&other.graphic, rels, None).and_then(|x| own_element(&x)) {
+                        self.rev_open(w, props);
+                        w.open("w:r", &[]);
+                        self.rpr(w, props);
+                        w.open("mc:AlternateContent", &[]);
+                        w.open("mc:Choice", &[(&format!("xmlns:{}", other.requires), &other.space), ("Requires", &other.requires)]);
+                        let docpr = self.next_docpr();
+                        let name = format!("{} {docpr}", if other.is_ink() { "Ink" } else { "3D Model" });
+                        w.open("w:drawing", &[]);
+                        self.drawing_open(w, float, *iw, *ih, &docpr, &name, alt, rels);
+                        w.empty("wp:cNvGraphicFramePr", &[]);
+                        let mut graphic = graphic;
+                        sized(&mut graphic, *iw, *ih, 0);
+                        w.raw(&graphic.to_xml());
+                        w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
+                        w.close("w:drawing");
+                        w.close("mc:Choice");
+                        if let Some(file) = self.media_files.get(media).cloned() {
+                            // The picture, as far past the frame as its ink goes.
+                            let [l, t, r, b] = other.over;
+                            let mut around = Float { x: float.x - l, y: float.y - t, other: None, ..float.clone() };
+                            around.effect = Default::default();
+                            let (pw, ph) = (iw + l + r, ih + t + b);
+                            let shown = InlineObject::Image { media: media.clone(), w: pw, h: ph, alt: alt.clone(), float: around.clone(), crop: Default::default(), ole: None };
+                            w.open("mc:Fallback", &[]);
+                            w.open("w:drawing", &[]);
+                            self.drawing_open(w, &around, pw, ph, &docpr, &name, alt, rels);
+                            w.empty("wp:cNvGraphicFramePr", &[]);
+                            w.open("a:graphic", &[]);
+                            w.open("a:graphicData", &[("uri", "http://schemas.openxmlformats.org/drawingml/2006/picture")]);
+                            self.pic(w, &shown, &file, (0.0, 0.0), rels);
+                            w.close("a:graphicData");
+                            w.close("a:graphic");
+                            w.close(if float.wrap == Wrap::Inline { "wp:inline" } else { "wp:anchor" });
+                            w.close("w:drawing");
+                            w.close("mc:Fallback");
+                        }
+                        w.close("mc:AlternateContent");
+                        w.close("w:r");
+                        self.rev_close(w, props);
+                        return;
+                    }
+                }
                 let Some(file) = self.media_files.get(media).cloned() else { return };
                 self.rev_open(w, props);
                 w.open("w:r", &[]);
@@ -579,7 +637,7 @@ impl Writer<'_> {
                 w.open("w:drawing", &[]);
                 let docpr = self.next_docpr();
                 let name = format!("Picture {docpr}");
-                self.drawing_open(w, float, *iw, *ih, &docpr, &name, alt);
+                self.drawing_open(w, float, *iw, *ih, &docpr, &name, alt, rels);
                 w.empty("wp:cNvGraphicFramePr", &[]);
                 w.open("a:graphic", &[]);
                 w.open("a:graphicData", &[("uri", "http://schemas.openxmlformats.org/drawingml/2006/picture")]);
@@ -591,7 +649,21 @@ impl Writer<'_> {
                 w.close("w:r");
                 self.rev_close(w, props);
             }
-            InlineObject::Shape { kind, w: sw, h: sh, float, effects, freeform, extra, .. } => {
+            InlineObject::Shape { kind, w: sw, h: sh, float, effects, freeform, extra, story, .. } => {
+                // Letters read in the older drawing language: their own markup, saying what they say now. (Studio addition.)
+                if let Some(src) = extra.vml.as_deref() {
+                    let words = (*story).and_then(|id| self.doc.parts.get(&id)).map(|p| p.blocks.iter().filter_map(|b| b.as_para()).map(|p| p.plain_text()).collect::<Vec<_>>().join(" "));
+                    let src = crate::watermark::saying(src, words.as_deref());
+                    if let Some(xml) = self.embedded_xml(&src, rels, Some((*sw, *sh, float, o.alt_text()))) {
+                        self.rev_open(w, props);
+                        w.open("w:r", &[]);
+                        self.rpr(w, props);
+                        w.raw(&xml);
+                        w.close("w:r");
+                        self.rev_close(w, props);
+                        return;
+                    }
+                }
                 self.rev_open(w, props);
                 w.open("w:r", &[]);
                 self.rpr(w, props);
@@ -611,7 +683,7 @@ impl Writer<'_> {
                         .map(std::sync::Arc::new);
                 }
                 let float = &float;
-                self.drawing_open(w, float, *sw, *sh, &docpr, &name, o.alt_text());
+                self.drawing_open(w, float, *sw, *sh, &docpr, &name, o.alt_text(), rels);
                 w.empty("wp:cNvGraphicFramePr", &[]);
                 w.open("a:graphic", &[]);
                 w.open("a:graphicData", &[("uri", "http://schemas.microsoft.com/office/word/2010/wordprocessingShape")]);
@@ -630,7 +702,7 @@ impl Writer<'_> {
                 w.open("w:drawing", &[]);
                 let docpr = self.next_docpr();
                 let name = format!("{} {docpr}", if canvas.is_some() { "Canvas" } else { "Group" });
-                self.drawing_open(w, float, *gw, *gh, &docpr, &name, o.alt_text());
+                self.drawing_open(w, float, *gw, *gh, &docpr, &name, o.alt_text(), rels);
                 w.empty("wp:cNvGraphicFramePr", &[]);
                 w.open("a:graphic", &[]);
                 let outer = match canvas {
@@ -862,8 +934,25 @@ impl Writer<'_> {
                 w.empty("w:fldChar", &[("w:fldCharType", "begin")])
             }
         });
-        let instr_text = format!(" {} ", instr.trim());
-        run(w, &|w| w.leaf(if del { "w:delInstrText" } else { "w:instrText" }, &[("xml:space", "preserve")], &instr_text));
+        // Fields in its code are fields. (Studio addition.)
+        let tag = if del { "w:delInstrText" } else { "w:instrText" };
+        fn code(w: &mut W, text: &str, tag: &str, run: &dyn Fn(&mut W, &dyn Fn(&mut W)), depth: usize) {
+            let mut rest = text;
+            while !rest.is_empty() {
+                let Some((from, to)) = nested(rest).filter(|_| depth < 8) else {
+                    run(w, &|w| w.leaf(tag, &[("xml:space", "preserve")], rest));
+                    return;
+                };
+                if from > 0 {
+                    run(w, &|w| w.leaf(tag, &[("xml:space", "preserve")], &rest[..from]));
+                }
+                run(w, &|w| w.empty("w:fldChar", &[("w:fldCharType", "begin")]));
+                code(w, &rest[from + 1..to], tag, run, depth + 1);
+                run(w, &|w| w.empty("w:fldChar", &[("w:fldCharType", "end")]));
+                rest = &rest[to + 1..];
+            }
+        }
+        code(w, &format!(" {} ", instr.trim()), tag, &|w, f| run(w, f), 0);
         run(w, &|w| w.empty("w:fldChar", &[("w:fldCharType", "separate")]));
     }
 
@@ -879,6 +968,8 @@ impl Writer<'_> {
         w.empty("a:picLocks", &[("noChangeAspect", "1"), ("noChangeArrowheads", "1")]);
         w.close("pic:cNvPicPr");
         w.close("pic:nvPicPr");
+        let filled = self.kept_fill(w, o, rels);
+        if !filled {
         w.open("pic:blipFill", &[]);
         w.empty("a:blip", &[("r:embed", &rid)]);
         if crop.iter().any(|c| *c > 0.0) {
@@ -889,6 +980,11 @@ impl Writer<'_> {
         w.empty("a:fillRect", &[]);
         w.close("a:stretch");
         w.close("pic:blipFill");
+        }
+        if self.kept_props(w, o, off, rels) {
+            w.close("pic:pic");
+            return;
+        }
         w.open("pic:spPr", &[("bwMode", "auto")]);
         xfrm(w, off, *iw, *ih, float.spin());
         w.open("a:prstGeom", &[("prst", "rect")]);
@@ -896,6 +992,101 @@ impl Writer<'_> {
         w.close("a:prstGeom");
         w.close("pic:spPr");
         w.close("pic:pic");
+    }
+
+    /// A picture's filling as it was read, while it is that picture. (Studio addition.)
+    fn kept_fill(&mut self, w: &mut W, o: &InlineObject, rels: &mut PartRels) -> bool {
+        let InlineObject::Image { media, crop, float, .. } = o else { return false };
+        let Some(kept) = float.kept.clone() else { return false };
+        let (Some(fill), InlineObject::Image { media: was, crop: cut, .. }) = (&kept.fill, &*kept.like) else { return false };
+        if was != media {
+            return false;
+        }
+        let Some(xml) = self.embedded_xml(fill, rels, None) else { return false };
+        if crop == cut {
+            w.raw(&xml);
+            return true;
+        }
+        let Some(mut e) = own_element(&xml) else { return false };
+        e.kids.retain(|k| !matches!(k, crate::xml::Node::El(e) if e.name == "a:srcRect"));
+        if crop.iter().any(|c| *c > 0.0) {
+            let c = |v: f32| n((wordcraft_geom::finite(v).clamp(0.0, 1.0) * 100_000.0).round() as i64);
+            let at = e.kids.iter().position(|k| matches!(k, crate::xml::Node::El(e) if e.name == "a:blip")).map_or(0, |i| i + 1);
+            let attrs = ["l", "t", "r", "b"].iter().zip(crop).map(|(k, v)| (k.to_string(), c(*v))).collect();
+            e.kids.insert(at, crate::xml::Node::El(crate::xml::El { name: "a:srcRect".into(), attrs, kids: Vec::new() }));
+        }
+        w.raw(&e.to_xml());
+        true
+    }
+
+    /// A drawing's properties as they were read, each that is another now put in its place. False
+    /// where it has none kept. (Studio addition.)
+    fn kept_props(&mut self, w: &mut W, o: &InlineObject, off: (f32, f32), rels: &mut PartRels) -> bool {
+        use crate::xml::{El, Node};
+        let Some((ow, oh, float)) = o.frame() else { return false };
+        let Some(kept) = float.kept.clone() else { return false };
+        let Some(props) = &kept.props else { return false };
+        let Some(mut e) = self.embedded_xml(props, rels, None).and_then(|x| own_element(&x)) else { return false };
+        const FILLS: [&str; 6] = ["a:noFill", "a:solidFill", "a:gradFill", "a:blipFill", "a:pattFill", "a:grpFill"];
+        let rank = |name: &str| match name {
+            "a:xfrm" => 0,
+            "a:custGeom" | "a:prstGeom" => 1,
+            n if FILLS.contains(&n) => 2,
+            "a:ln" => 3,
+            "a:effectLst" | "a:effectDag" => 4,
+            "a:scene3d" => 5,
+            "a:sp3d" => 6,
+            _ => 7,
+        };
+        let old = e.kids.iter().find_map(|k| match k { Node::El(e) if e.name == "a:ln" => Some(e.clone()), _ => None }).unwrap_or_default();
+        let mut put = |at: usize, new: &dyn Fn(&mut W)| {
+            e.kids.retain(|k| !matches!(k, Node::El(e) if rank(&e.name) == at));
+            let mut own = W { s: String::new() };
+            new(&mut own);
+            let made = own_markup(&String::from_utf8(own.into_bytes()).unwrap_or_default());
+            let to = e.kids.iter().position(|k| matches!(k, Node::El(e) if rank(&e.name) > at)).unwrap_or(e.kids.len());
+            for (i, k) in made.into_iter().enumerate() {
+                e.kids.insert(to + i, k);
+            }
+        };
+        put(0, &|w| xfrm(w, off, ow, oh, float.spin()));
+        if let (
+            InlineObject::Shape { kind, fill, stroke, stroke_width, effects, freeform, extra, .. },
+            InlineObject::Shape { kind: k0, fill: f0, stroke: s0, stroke_width: w0, effects: e0, freeform: g0, extra: x0, .. },
+        ) = (o, &*kept.like)
+        {
+            if (kind, freeform, &extra.preset) != (k0, g0, &x0.preset) {
+                match freeform.as_deref().filter(|_| *kind == ShapeKind::Freeform) {
+                    Some(f) => put(1, &|w| cust_geom(w, f, ow, oh)),
+                    None => put(1, &|w| preset(w, *kind, extra)),
+                }
+            }
+            if fill != f0 {
+                put(2, &|w| solid_fill(w, *fill));
+            }
+            if (stroke, stroke_width, extra.arrow_start, extra.arrow_end) != (s0, w0, x0.arrow_start, x0.arrow_end) {
+                // Its dashes and its corners stay.
+                let keep: Vec<El> = old.els().filter(|e| ["a:prstDash", "a:custDash", "a:round", "a:bevel", "a:miter"].contains(&e.name.as_str())).cloned().collect();
+                let width = emu(stroke_width.clamp(0.0, 100.0));
+                let mut attrs: Vec<(&str, &str)> = vec![("w", width.as_str())];
+                attrs.extend(old.attrs.iter().filter(|a| a.0 != "w").map(|(k, v)| (k.as_str(), v.as_str())));
+                let mut own = W { s: String::new() };
+                own.open("a:ln", if stroke.is_some() { &attrs } else { &[] });
+                solid_fill(&mut own, *stroke);
+                if stroke.is_some() {
+                    keep.iter().for_each(|e| own.raw(&e.to_xml()));
+                    arrow_ends(&mut own, extra);
+                }
+                own.close("a:ln");
+                let made = String::from_utf8(own.into_bytes()).unwrap_or_default();
+                put(3, &|w| w.raw(&made));
+            }
+            if effects != e0 {
+                put(4, &|w| effect_list(w, effects));
+            }
+        }
+        w.raw(&e.to_xml());
+        true
     }
 
     /// A shape's or text box's `wps:wsp`, at `off` in its group (or 0, 0). In a group it carries
@@ -927,29 +1118,13 @@ impl Writer<'_> {
         } else {
             w.empty("wps:cNvSpPr", &[]);
         }
+        let text = (*story).and_then(|id| self.doc.parts.get(&id)).map(|p| p.body).unwrap_or_default();
+        if !self.kept_props(w, o, off, rels) {
         w.open("wps:spPr", &[]);
         xfrm(w, off, *sw, *sh, float.spin());
-        let prst = match kind {
-            ShapeKind::Rectangle | ShapeKind::TextBox | ShapeKind::Freeform => "rect",
-            ShapeKind::RoundedRectangle => "roundRect",
-            ShapeKind::Ellipse => "ellipse",
-            ShapeKind::Triangle => "triangle",
-            ShapeKind::Diamond => "diamond",
-            ShapeKind::Line => "line",
-            ShapeKind::StraightConnector => "straightConnector1",
-            ShapeKind::ElbowConnector => "bentConnector3",
-            ShapeKind::CurvedConnector => "curvedConnector3",
-            ShapeKind::Arrow => "rightArrow",
-            ShapeKind::Star => "star5",
-            ShapeKind::Heart => "heart",
-        };
         match geom {
             Some(f) => cust_geom(w, f, *sw, *sh),
-            None => {
-                w.open("a:prstGeom", &[("prst", prst)]);
-                w.empty("a:avLst", &[]);
-                w.close("a:prstGeom");
-            }
+            None => preset(w, *kind, extra),
         }
         let alpha = geom.map_or(1.0, |f| f.alpha);
         let ink = geom.is_some_and(|f| f.is_ink());
@@ -989,6 +1164,10 @@ impl Writer<'_> {
         }
         effect_list(w, effects);
         w.close("wps:spPr");
+        }
+        if let Some(style) = float.kept.as_ref().and_then(|k| k.style.as_deref()) {
+            w.raw(style);
+        }
         // Its text, within the same bounds layout shows boxes inside boxes with. A box linked
         // from another (Create Link) shows the rest of that box's text: it names the chain and
         // its place in it instead.
@@ -1010,6 +1189,16 @@ impl Writer<'_> {
             w.close("wps:txbx");
             self.boxes.leave();
         }
+        // As it was read, where nothing of it is another now. (Studio addition.)
+        if let Some(k) = float.kept.as_ref()
+            && let (Some(own), InlineObject::Shape { extra: was, .. }) = (&k.body, &*k.like)
+            && was.warp == extra.warp
+            && (wordcraft_doc::TextBody { next: k.text.next, ..text }) == k.text
+        {
+            w.raw(own);
+            w.close("wps:wsp");
+            return;
+        }
         // Text direction and alignment, when not the defaults.
         let body = part.map(|(_, p)| p.body).unwrap_or_default();
         let mut attrs: Vec<(&str, &str)> = Vec::new();
@@ -1018,6 +1207,13 @@ impl Writer<'_> {
         }
         if body.anchor != wordcraft_doc::props::VAlign::Top {
             attrs.push(("anchor", wordcraft_doc::props::anchor_ooxml(body.anchor)));
+        }
+        if body.upright {
+            attrs.push(("upright", "1"));
+        }
+        let sides = body.inset.map(|i| i.map(|v| emu(v as f32 / 1000.0)));
+        if let Some(sides) = &sides {
+            attrs.extend(["lIns", "tIns", "rIns", "bIns"].into_iter().zip(sides.iter().map(String::as_str)));
         }
         match extra.warp.as_ref().and_then(|t| t.sanitized()) {
             Some(warp) => {
@@ -1031,14 +1227,20 @@ impl Writer<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn drawing_open(&mut self, w: &mut W, float: &Float, iw: f32, ih: f32, docpr: &str, name: &str, alt: &str) {
+    fn drawing_open(&mut self, w: &mut W, float: &Float, iw: f32, ih: f32, docpr: &str, name: &str, alt: &str, rels: &mut PartRels) {
         let (cx, cy) = (emu(iw.max(0.0)), emu(ih.max(0.0)));
         if float.wrap == Wrap::Inline {
             w.open("wp:inline", &[("distT", "0"), ("distB", "0"), ("distL", "0"), ("distR", "0")]);
         } else {
             let d = emu(float.dist.clamp(0.0, 1584.0));
             let (dt, db) = (emu(float.dist_top.clamp(0.0, 1584.0)), emu(float.dist_bottom.clamp(0.0, 1584.0)));
-            self.z += 1;
+            // Its own height, or over every other's. (Studio addition.)
+            let z = if float.z > 0 {
+                float.z.min(i64::from(u32::MAX))
+            } else {
+                self.z += 1;
+                i64::from(self.z)
+            };
             let behind = if float.wrap == Wrap::BehindText { "1" } else { "0" };
             w.open(
                 "wp:anchor",
@@ -1048,7 +1250,7 @@ impl Writer<'_> {
                     ("distL", &d),
                     ("distR", &d),
                     ("simplePos", "0"),
-                    ("relativeHeight", &self.z.to_string()),
+                    ("relativeHeight", &z.to_string()),
                     ("behindDoc", behind),
                     ("locked", "0"),
                     ("layoutInCell", "1"),
@@ -1110,7 +1312,10 @@ impl Writer<'_> {
             Wrap::TopAndBottom => w.empty("wp:wrapTopAndBottom", &[]),
             Wrap::BehindText | Wrap::InFrontOfText => w.empty("wp:wrapNone", &[]),
         }
-        nv_props(w, "wp:docPr", docpr, name, alt, &float.alt);
+        // (Studio addition.)
+        let name = if float.name.is_empty() || name.starts_with("Ink ") { name } else { float.name.as_str() };
+        let click = float.kept.clone().and_then(|k| k.click.clone()).and_then(|c| self.embedded_xml(&c, rels, None));
+        nv_props_of(w, "wp:docPr", docpr, name, alt, &float.alt, float.hidden, click.as_deref());
     }
 
     fn table(&mut self, w: &mut W, t: &Table, rels: &mut PartRels, depth: usize) {
@@ -1321,6 +1526,28 @@ fn shape_name(kind: ShapeKind, freeform: Option<&wordcraft_doc::freeform::Freefo
     }
 }
 
+/// The first field in a field's code: where its braces are. (Studio addition.)
+fn nested(code: &str) -> Option<(usize, usize)> {
+    let mut at = 0;
+    while let Some(from) = code[at..].find('{').map(|i| i + at) {
+        let mut deep = 0usize;
+        let end = code[from..].char_indices().find_map(|(i, c)| {
+            match c {
+                '{' => deep += 1,
+                '}' => deep -= 1,
+                _ => {}
+            }
+            (deep == 0).then_some(from + i)
+        })?;
+        let word = code[from + 1..end].trim_start().split_whitespace().next().unwrap_or("");
+        if word.starts_with('=') || (word.len() > 1 && word.chars().all(|c| c.is_ascii_uppercase())) {
+            return Some((from, end));
+        }
+        at = from + 1;
+    }
+    None
+}
+
 fn ink_name(tool: wordcraft_doc::freeform::InkTool) -> &'static str {
     match tool {
         wordcraft_doc::freeform::InkTool::Pen => "Pen",
@@ -1514,24 +1741,93 @@ fn toc_span(bl: &Blocks) -> Option<(usize, usize)> {
 /// the `adec:decorative` extension ([MS-ODRAWXML]). A description that is only the title (read
 /// from a file with no description) is not written twice.
 pub(super) fn nv_props(w: &mut W, tag: &str, id: &str, name: &str, descr: &str, alt: &AltText) {
+    nv_props_of(w, tag, id, name, descr, alt, false, None);
+}
+
+fn nv_props_of(w: &mut W, tag: &str, id: &str, name: &str, descr: &str, alt: &AltText, hidden: bool, click: Option<&str>) {
     let mut attrs = vec![("id", id), ("name", name)];
+    if hidden {
+        attrs.push(("hidden", "1"));
+    }
     if descr != alt.title || descr.is_empty() {
         attrs.push(("descr", descr));
     }
     if !alt.title.is_empty() {
         attrs.push(("title", alt.title.as_str()));
     }
-    if !alt.decorative {
+    if !alt.decorative && click.is_none() {
         w.empty(tag, &attrs);
         return;
     }
     w.open(tag, &attrs);
+    if let Some(click) = click {
+        w.raw(click);
+    }
+    if !alt.decorative {
+        w.close(tag);
+        return;
+    }
     w.open("a:extLst", &[]);
     w.open("a:ext", &[("uri", crate::xml::DECORATIVE_EXT)]);
     w.empty("adec:decorative", &[("xmlns:adec", crate::xml::DECORATIVE_NS), ("val", "1")]);
     w.close("a:ext");
     w.close("a:extLst");
     w.close(tag);
+}
+
+/// The size of what a drawing holds, in its own markup, where that says one: the frame's. (Studio addition.)
+fn sized(e: &mut crate::xml::El, w: f32, h: f32, depth: usize) {
+    if depth > 6 {
+        return;
+    }
+    let own = e.name == "w14:xfrm" || e.name.ends_with(":spPr");
+    for k in &mut e.kids {
+        let crate::xml::Node::El(k) = k else { continue };
+        if own && k.name == "a:ext" && k.attr("cx").is_some() {
+            k.attrs = vec![("cx".into(), emu(w)), ("cy".into(), emu(h))];
+        } else {
+            sized(k, w, h, depth + if own && k.name == "a:xfrm" { 0 } else { 1 });
+        }
+        if own && k.name == "a:xfrm" {
+            for k in &mut k.kids {
+                if let crate::xml::Node::El(k) = k
+                    && k.name == "a:ext"
+                {
+                    k.attrs = vec![("cx".into(), emu(w)), ("cy".into(), emu(h))];
+                }
+            }
+        }
+    }
+}
+
+/// Markup of a story read again: its names are declared round it, not on it. (Studio addition.)
+fn own_markup(xml: &str) -> Vec<crate::xml::Node> {
+    let names: String = crate::xml::NAMESPACES.iter().map(|(p, u)| format!(" xmlns:{p}=\"{}\"", crate::xml::esc(u))).collect();
+    crate::xml::parse(format!("<r{names}>{xml}</r>").as_bytes()).map(|r| r.kids).unwrap_or_default()
+}
+
+fn own_element(xml: &str) -> Option<crate::xml::El> {
+    own_markup(xml).into_iter().find_map(|k| match k {
+        crate::xml::Node::El(e) => Some(e),
+        _ => None,
+    })
+}
+
+/// A shape's outline by name, with its guides.
+fn preset(w: &mut W, kind: ShapeKind, extra: &wordcraft_doc::connector::ShapeExtra) {
+    let own = extra.preset.as_ref();
+    w.open("a:prstGeom", &[("prst", own.map_or(crate::read::kind_preset(kind), |p| p.name.as_str()))]);
+    match own.filter(|p| !p.guides.is_empty()) {
+        Some(p) => {
+            w.open("a:avLst", &[]);
+            for (name, v) in &p.guides {
+                w.empty("a:gd", &[("name", name), ("fmla", &format!("val {v}"))]);
+            }
+            w.close("a:avLst");
+        }
+        None => w.empty("a:avLst", &[]),
+    }
+    w.close("a:prstGeom");
 }
 
 /// A DrawingML `a:solidFill` in `c`, or `a:noFill`.

@@ -3650,7 +3650,6 @@ dependencies = [
 [[package]]
 name = "deckcraft-model"
 version = "0.6.0"
-source = "git+https://github.com/storytold/deckcraft?rev=0ec0cc5e815caea982a7deec51bc437f3ba187ad#0ec0cc5e815caea982a7deec51bc437f3ba187ad"
 dependencies = [
  "deckcraft-color",
  "deckcraft-geom",
@@ -4880,6 +4879,8 @@ dependencies = [
  "memmap2",
  "objc2 0.6.4",
  "objc2-app-kit 0.3.2",
+ "objc2-core-foundation",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
  "opener",
  "pulldown-cmark",
@@ -6549,7 +6550,6 @@ dependencies = [
 [[package]]
 name = "gridcraft-engine"
 version = "0.6.0"
-source = "git+https://github.com/storytold/gridcraft?rev=b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b#b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b"
 dependencies = [
  "gridcraft-calc",
  "gridcraft-chart",
@@ -6589,7 +6589,6 @@ dependencies = [
 [[package]]
 name = "gridcraft-model"
 version = "0.6.0"
-source = "git+https://github.com/storytold/gridcraft?rev=b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b#b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b"
 dependencies = [
  "gridcraft-core",
  "gridcraft-formula",
@@ -17347,8 +17346,10 @@ dependencies = [
  "aes",
  "base64 0.22.1",
  "cfb",
+ "deckcraft-geom",
  "getrandom 0.3.4",
  "hmac",
+ "kurbo",
  "log",
  "quick-xml 0.41.0",
  "sha1",
@@ -17424,6 +17425,7 @@ dependencies = [
 name = "wordcraft-layout"
 version = "0.6.0"
 dependencies = [
+ "deckcraft-geom",
  "image",
  "js-sys",
  "kurbo",

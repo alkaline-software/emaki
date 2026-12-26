@@ -180,6 +180,8 @@ struct Sheets<'a> {
     filed: LineIndex,
     rows: LineIndex,
     shots: RefCell<std::collections::HashMap<u32, Option<paper::Shot>>>,
+    /// The same for what the parts draw, with where in its box each stands.
+    things: RefCell<std::collections::HashMap<u32, Option<(paper::Shot, [f32; 4])>>>,
 }
 
 /// A run of rows and columns on a page: where its corner is, and how many
@@ -241,6 +243,7 @@ pub(crate) fn pdf(wb: &Workbook, how: &How, chosen: Option<RangeRef>, title: &st
             filed: LineIndex::new(&filed.cols, filed.default_col_width, MAX_COLS),
             rows: LineIndex::new(&sheet.rows, sheet.default_row_height, MAX_ROWS),
             shots: Default::default(),
+            things: Default::default(),
         }
     };
     if how.which != "chosen" {
@@ -258,23 +261,36 @@ pub(crate) fn pdf(wb: &Workbook, how: &How, chosen: Option<RangeRef>, title: &st
     }
     let options = PrintOptions { all_sheets: how.which == "all", range: chosen.filter(|_| how.which == "chosen"), fit_to_page: None };
     let layouts = print::layouts(&ruled, &options);
-    let all: usize = layouts.iter().map(|l| l.pages.len()).sum();
+    let notes: Vec<Vec<Vec<String>>> = layouts.iter().map(|l| ruled.sheet(l.sheet).filter(|s| s.print.comments == gridcraft_model::PrintComments::AtEnd).map_or_else(Vec::new, |s| notes_of(s, l))).collect();
+    let all: usize = layouts.iter().map(|l| l.pages.len()).sum::<usize>() + notes.iter().map(Vec::len).sum::<usize>();
     let mut out = Paper::new(title);
     // The day and the hour here: the engine's own are Greenwich's.
     let now = gridcraft_core::Value::Number(gridcraft_core::date::serial_from_unix_ms(chrono::Local::now().naive_local().and_utc().timestamp_millis() as _));
     let short = crate::sys::sheet_region().map_or_else(|| "m/d/yyyy".to_string(), |r| r.short);
     let [date, time] = [short.as_str(), "h:mm AM/PM"].map(|code| gridcraft_engine::display::format(&now, code, wb).text);
     let mut n = 0;
-    for lay in &layouts {
+    // The number on a page: the sheet's own first, or one more than the last sheet's.
+    let mut said = 0;
+    for (lay, notes) in layouts.iter().zip(&notes) {
         let Some(sheet) = ruled.sheet(lay.sheet) else { continue };
         let on = laid(&ruled, lay.sheet);
-        for (first, page) in lay.pages.iter().enumerate() {
+        if let Some(first) = sheet.print.first_page {
+            said = (first as usize).saturating_sub(1);
+        }
+        for (first, page) in lay.pages.iter().map(Some).chain(notes.iter().map(|_| None)).enumerate() {
             if !go_on(n, all) {
                 return Err(String::new());
             }
             n += 1;
-            let context = HfContext { page: n, pages: all, sheet: sheet.name.clone(), file: title.into(), path: path.to_string_lossy().into(), date: date.clone(), time: time.clone() };
-            out.page((lay.page_w, lay.page_h), |leaf| on.page(leaf, lay, *page, first == 0, &context));
+            said += 1;
+            let context = HfContext { page: said, pages: all, sheet: sheet.name.clone(), file: title.into(), path: path.parent().map(|p| format!("{}/", p.display())).unwrap_or_default(), date: date.clone(), time: time.clone() };
+            out.page((lay.page_w, lay.page_h), |leaf| {
+                match page {
+                    Some(page) => on.page(leaf, lay, *page),
+                    None => on.notes(leaf, lay, &notes[first - lay.pages.len()]),
+                }
+                on.ends(leaf, lay, first == 0, &context);
+            });
         }
     }
     if n == 0 {
@@ -319,7 +335,17 @@ impl Sheets<'_> {
         last
     }
 
-    fn page(&self, leaf: &mut Leaf, lay: &SheetLayout, (ri, ci): (usize, usize), first: bool, context: &HfContext) {
+    /// A page of the sheet's comments.
+    fn notes(&self, leaf: &mut Leaf, lay: &SheetLayout, lines: &[String]) {
+        let style = Letters::new(&self.book().wb().theme.minor_font, NOTE, false, false);
+        for (i, line) in lines.iter().enumerate() {
+            let set = self.faces.borrow_mut().line(line, &style);
+            let stand = self.faces.borrow_mut().stand(&style, NOTE * 1.3);
+            leaf.words(lay.margins[0], lay.margins[2] + NOTE * 1.3 * i as f32 + stand, &set, [0; 3]);
+        }
+    }
+
+    fn page(&self, leaf: &mut Leaf, lay: &SheetLayout, (ri, ci): (usize, usize)) {
         let (Some(rows), Some(cols)) = (lay.row_bands.get(ri).copied(), lay.col_bands.get(ci).copied()) else { return };
         // The rows and columns said again on every page, then the page's own.
         let runs = |again: Option<(u32, u32)>, own: (u32, u32)| again.filter(|t| t.0 < own.0).map(|t| (t.0, t.1.min(own.0 - 1))).into_iter().chain([own]).collect::<Vec<_>>();
@@ -328,7 +354,7 @@ impl Sheets<'_> {
         let wide = |s: &(u32, u32)| (self.x(s.1 + 1) - self.x(s.0)) * k;
         let tall = |s: &(u32, u32)| (self.y(s.1 + 1) - self.y(s.0)) * k;
         let (head_w, head_h) = (lay.heading_w * DOT * k, lay.heading_h * DOT * k);
-        let [left, right, top, foot, over, under] = lay.margins;
+        let [left, right, top, foot, ..] = lay.margins;
         let (room_w, room_h) = (lay.page_w - left - right, lay.page_h - top - foot);
         let (whole_w, whole_h) = (head_w + across.iter().map(wide).sum::<f32>(), head_h + down.iter().map(tall).sum::<f32>());
         let x0 = left + if lay.settings.center_h { ((room_w - whole_w) / 2.).max(0.) } else { 0. };
@@ -340,9 +366,10 @@ impl Sheets<'_> {
                 let block = Block { rows: r.0..=r.1, cols: c.0..=c.1, at: (x, y), k };
                 let place = [x, y, wide(c), tall(r)];
                 leaf.cut([place[0] - 1., place[1] - 1., place[2] + 2., place[3] + 2.], |leaf| {
-                    self.cells(leaf, &block, lay.settings.gridlines);
-                    if i + 1 == down.len() && j + 1 == across.len() {
+                    self.cells(leaf, &block, &lay.settings);
+                    if i + 1 == down.len() && j + 1 == across.len() && !lay.settings.draft {
                         self.objects(leaf, &block);
+                        self.controls(leaf, &block);
                     }
                 });
                 if lay.settings.headings {
@@ -364,10 +391,17 @@ impl Sheets<'_> {
         if lay.settings.headings {
             self.head(leaf, [x0, y0, head_w, head_h], "", k);
         }
+    }
+
+    /// What stands at the top and the foot of a page.
+    fn ends(&self, leaf: &mut Leaf, lay: &SheetLayout, first: bool, context: &HfContext) {
+        let [left, right, _, _, over, under] = lay.margins;
         let which = lay.settings.hf_page(first, context.page);
         for (said, foot) in [(lay.settings.hf(which, false), false), (lay.settings.hf(which, true), true)] {
             for (i, part) in print::expand_header_footer(said, context).iter().enumerate().filter(|(_, p)| !p.text.trim().is_empty()) {
-                let style = Letters::new(&self.book().wb().theme.minor_font, part.size.unwrap_or(10.).clamp(4., 72.), part.bold, part.italic);
+                // With the sheet's own size, unless that is turned off.
+                let by = if lay.settings.hf_scale_with_doc { lay.scale } else { 1. };
+                let style = Letters::new(&self.book().wb().theme.minor_font, part.size.unwrap_or(10.).clamp(4., 72.) * by, part.bold, part.italic);
                 let lines: Vec<&str> = part.text.split('\n').collect();
                 let each = style.size() * 1.25;
                 for (j, line) in lines.iter().enumerate() {
@@ -393,7 +427,28 @@ impl Sheets<'_> {
         leaf.cut(place, |leaf| leaf.words(place[0] + (place[2] - set.wide) / 2., place[1] + stand, &set, [0x50; 3]));
     }
 
-    fn cells(&self, leaf: &mut Leaf, b: &Block, lines: bool) {
+    /// How a cell looks on this paper: without its colors, and with its error said as the sheet asks.
+    fn printed(&self, r: u32, c: u32, how: &PrintSettings) -> Look {
+        let mut look = SheetPane::look_of(&self.data, r, c, self.theme);
+        if how.errors != gridcraft_model::PrintErrors::Displayed && self.book().sheet().value(CellRef::new(r, c)).as_error().is_some() {
+            look.text = match how.errors {
+                gridcraft_model::PrintErrors::Blank => "",
+                gridcraft_model::PrintErrors::Dash => "--",
+                _ => "#N/A",
+            }
+            .into();
+        }
+        if how.black_and_white {
+            (look.fill, look.ink, look.bar) = (None, Some(gpui::black()), None);
+            if let Some(lines) = look.lines.as_mut() {
+                lines.iter_mut().for_each(|l| l.color = Color::rgb(0, 0, 0));
+            }
+        }
+        look
+    }
+
+    fn cells(&self, leaf: &mut Leaf, b: &Block, how: &PrintSettings) {
+        let lines = how.gridlines && !how.draft;
         let (book, k) = (self.book(), b.k);
         let sheet = book.sheet();
         let (r0, c0) = (*b.rows.start(), *b.cols.start());
@@ -411,11 +466,11 @@ impl Sheets<'_> {
                 let merged = merges.iter().find(|m| m.contains(CellRef::new(r, c)));
                 if let Some(m) = merged {
                     if (r, c) == (m.start.row.max(r0), m.start.col.max(c0)) {
-                        looks.push((m.start.row, m.start.col, place(m.start.row, m.start.col, m.end.row, m.end.col), SheetPane::look_of(&self.data, m.start.row, m.start.col, self.theme)));
+                        looks.push((m.start.row, m.start.col, place(m.start.row, m.start.col, m.end.row, m.end.col), self.printed(m.start.row, m.start.col, how)));
                     }
                     continue;
                 }
-                let look = SheetPane::look_of(&self.data, r, c, self.theme);
+                let look = self.printed(r, c, how);
                 if c < c0 {
                     if look.over && !look.wrap {
                         looks.push((r, c, place(r, c, r, c), Look { fill: None, lines: None, ..look }));
@@ -459,9 +514,16 @@ impl Sheets<'_> {
             if let Some(f) = look.fill {
                 leaf.fill(*place, ink_of(f), 1., 0.);
             }
-            if let Some((share, color)) = look.bar {
+            if let Some((share, color, fades)) = look.bar {
                 let [x, y, w, h] = *place;
-                leaf.fill([x + 1.5 * k, y + 1.5 * k, (w - 3. * k) * share.clamp(0., 1.), h - 3. * k], ink_of(color), 0.55, 1.5 * k);
+                let long = (w - 3. * k) * share.clamp(0., 1.);
+                // One that fades is a run of thin parts, each paler than the one before.
+                let n = if fades { 24 } else { 1 };
+                for i in 0..n {
+                    let part = long / n as f32;
+                    let deep = if fades { 0.8 - 0.62 * i as f32 / n as f32 } else { 0.7 };
+                    leaf.fill([x + 1.5 * k + part * i as f32, y + 1.5 * k, part, h - 3. * k], ink_of(color), deep, 0.);
+                }
             }
         }
         for (r, c, place, look) in &looks {
@@ -563,6 +625,9 @@ impl Sheets<'_> {
         let link = self.book().sheet().hyperlinks.get(&CellRef::new(r, c)).map(|h| h.target.clone()).filter(|t| t.contains("://") || t.starts_with("mailto:"));
         if let Some(url) = link {
             leaf.link(place, &url);
+        }
+        if !look.runs.is_empty() && look.turn == 0 && !look.shrink {
+            return self.rich(leaf, r, c, place, look, &own, ink, k);
         }
         let stands = |h: f32| match look.stand {
             0 => top + 0.75 * k,
@@ -680,6 +745,73 @@ impl Sheets<'_> {
         });
     }
 
+    /// Words of several looks: each run in its own letters, one after the other along its line.
+    #[allow(clippy::too_many_arguments)]
+    fn rich(&self, leaf: &mut Leaf, r: u32, c: u32, place: paper::Place, look: &Look, own: &fit::Face, ink: Ink, k: f32) {
+        let [left, top, wide, tall] = place;
+        let (pad, indent) = (fit::SIDES / 2. * k, look.indent * k);
+        let wraps = look.wrap || look.text.contains('\n');
+        let parts = if wraps { own.broken(&look.text, if look.wrap { ((wide - indent) / k).round() } else { f32::MAX }) } else { std::iter::once(0..look.text.len()).collect() };
+        let each = own.line() * k;
+        let high = each * parts.len() as f32;
+        let mut y = match look.stand {
+            0 => top + 0.75 * k,
+            1 => top + (tall - high) / 2.,
+            _ => top + tall - 0.75 * k - high,
+        };
+        let mut cut = place;
+        for part in parts {
+            let from = part.start;
+            let words = look.text[part].trim_end();
+            let set: Vec<_> = look
+                .runs_in(from..from + words.len())
+                .into_iter()
+                .map(|(at, font)| {
+                    let small = |f: &gridcraft_model::Font| if f.vert == gridcraft_model::VertAlign::Baseline { 1. } else { 0.66 };
+                    let style = font.map_or_else(|| self.style(look, k), |(f, _)| Letters::new(&f.name, f.size * small(f) * k, f.bold, f.italic));
+                    let line = self.faces.borrow_mut().line(&words[at].replace('\n', " "), &style);
+                    (line, style, font)
+                })
+                .collect();
+            let long: f32 = set.iter().map(|s| s.0.wide).sum();
+            let room = wide - pad * 2. - indent;
+            if !wraps && look.over && long > room {
+                let (a, z) = self.beside(r, c, (long - room) / k, look.side);
+                let (more_left, more_right) = ((self.x(c) - self.x(a)) * k, (self.x(z + 1) - self.x(c + 1)) * k);
+                cut = [left - more_left, top, wide + more_left + more_right, tall];
+            }
+            let mut x = match look.side {
+                0 => left + pad + indent,
+                1 => left + (wide - long) / 2.,
+                _ => left + wide - pad - indent - long,
+            };
+            let foot = y + self.faces.borrow_mut().stand(&self.style(look, k), each);
+            leaf.cut(cut, |leaf| {
+                for (line, style, font) in &set {
+                    let own = font.and_then(|f| f.1).map_or(ink, ink_of);
+                    let (under, strike, lift) = font.map_or((look.under, look.strike, 0.), |(f, _)| {
+                        let lift = match f.vert {
+                            gridcraft_model::VertAlign::Superscript => f.size * 0.34 * k,
+                            gridcraft_model::VertAlign::Subscript => -f.size * 0.12 * k,
+                            _ => 0.,
+                        };
+                        (f.underline != gridcraft_model::Underline::None, f.strike, lift)
+                    });
+                    let thick = (style.size() * 0.06).max(0.3);
+                    leaf.words(x, foot - lift, line, own);
+                    if under {
+                        leaf.fill([x, foot + style.size() * 0.12, line.wide, thick], own, 1., 0.);
+                    }
+                    if strike {
+                        leaf.fill([x, foot - lift - style.size() * 0.28, line.wide, thick], own, 1., 0.);
+                    }
+                    x += line.wide;
+                }
+            });
+            y += each;
+        }
+    }
+
     /// Where something that stands over the cells is, in points of the page.
     fn stands(&self, b: &Block, a: &gridcraft_model::Anchor) -> paper::Place {
         // A place across the file's own columns, as far along the same one as
@@ -701,20 +833,176 @@ impl Sheets<'_> {
         let sheet = book.sheet();
         let (w, h) = ((self.x(b.cols.end() + 1) - self.x(*b.cols.start())) * k, (self.y(b.rows.end() + 1) - self.y(*b.rows.start())) * k);
         let seen = |p: &paper::Place| p[0] < b.at.0 + w && p[0] + p[2] > b.at.0 && p[1] < b.at.1 + h && p[1] + p[3] > b.at.1;
-        for image in &sheet.images {
-            let p = self.stands(b, &image.anchor);
-            if seen(&p) {
-                let mut shots = self.shots.borrow_mut();
-                if let Some(shot) = shots.entry(image.id).or_insert_with(|| paper::shot(&image.data)) {
-                    leaf.picture(p, shot);
+        for id in sheet.stack() {
+            if sheet.tags.get(&id).is_some_and(|t| t.hidden) {
+                continue;
+            }
+            // What the parts know, and ink, is drawn by them.
+            let own = sheet.images.iter().find(|x| x.id == id).map(|x| &x.anchor).or_else(|| sheet.shapes.iter().find(|x| x.id == id).map(|x| &x.anchor));
+            if let Some(p) = own.map(|a| self.stands(b, a)) {
+                let make = || {
+                    let (png, place) = super::super::things::printed(sheet, book.wb(), id, (p[2] / k, p[3] / k))?;
+                    Some((paper::shot(&png)?, place))
+                };
+                if let Some((shot, [x, y, w, h])) = self.things.borrow_mut().entry(id).or_insert_with(make) {
+                    if seen(&p) {
+                        leaf.picture([p[0] + *x * k, p[1] + *y * k, *w * k, *h * k], shot);
+                    }
+                    continue;
+                }
+            }
+            if let Some(image) = sheet.images.iter().find(|x| x.id == id) {
+                let p = self.stands(b, &image.anchor);
+                if seen(&around(p, image.look.place.angle)) {
+                    self.picture(leaf, image, id, image.look.place, p, k);
+                }
+            } else if let Some(chart) = sheet.charts.iter().find(|x| x.id == id) {
+                let p = self.stands(b, &chart.anchor);
+                if seen(&p) {
+                    self.chart(leaf, chart, p, k);
+                }
+            } else if let Some(shape) = sheet.shapes.iter().find(|x| x.id == id) {
+                let p = self.stands(b, &shape.anchor);
+                let [x, y, w, h] = around(p, shape.format.place.angle);
+                if seen(&[x - 2., y - 2., w + 4., h + 4.]) {
+                    self.shape(leaf, shape, shape.format.place, p, k);
+                }
+            } else if let Some(slicer) = sheet.slicers.iter().find(|x| x.id == id) {
+                let p = self.stands(b, &slicer.anchor);
+                if seen(&p) {
+                    self.slicer(leaf, slicer, p, k);
                 }
             }
         }
-        for chart in &sheet.charts {
-            let p = self.stands(b, &chart.anchor);
-            if !seen(&p) {
-                continue;
+    }
+
+    /// The form controls, as they stand.
+    fn controls(&self, leaf: &mut Leaf, b: &Block) {
+        use super::super::controls::{pieces, rows_of, Piece, Tone};
+        let (book, k) = (self.book(), b.k);
+        let ink = |t: Tone| match t {
+            Tone::Ground | Tone::OnAccent => ([255; 3], 1.),
+            Tone::Ink => ([0x22; 3], 1.),
+            Tone::Line => ([0x99; 3], 1.),
+            Tone::Soft => ([0xEE; 3], 1.),
+            Tone::Face => ([0xF4; 3], 1.),
+            Tone::Accent => ([0x33; 3], 1.),
+        };
+        let family = &book.wb().theme.minor_font;
+        for c in &book.sheet().controls {
+            let [x, y, w, h] = self.stands(b, &c.anchor);
+            let rows = rows_of(book.wb(), book.ix(), c);
+            let (drawn, _) = pieces(c, book.wb().control_says(book.ix(), c), &rows, 0, (w / k, h / k));
+            for piece in drawn {
+                match piece {
+                    Piece::Block { at, round, ground, edge } => {
+                        let at = [x + at[0] * k, y + at[1] * k, at[2] * k, at[3] * k];
+                        if let Some((c, a)) = ground.map(ink) {
+                            leaf.fill(at, c, a, round * k);
+                        }
+                        if let Some((c, a)) = edge.map(ink) {
+                            leaf.edge(at, c, a, 0.75 * k, round * k);
+                        }
+                    }
+                    Piece::Words { at, text, middle, tone } => {
+                        let at = [x + at[0] * k, y + at[1] * k, at[2] * k, at[3] * k];
+                        let style = Letters::new(family, 11. * k, false, false);
+                        let lines: Vec<&str> = text.lines().collect();
+                        let tall = 11. * k * 1.3;
+                        for (i, line) in lines.iter().enumerate() {
+                            let set = self.faces.borrow_mut().line(line, &style);
+                            let stand = self.faces.borrow_mut().stand(&style, tall);
+                            let top = at[1] + at[3] / 2. - tall * lines.len() as f32 / 2. + tall * i as f32;
+                            let left = if middle { at[0] + ((at[2] - set.wide) / 2.).max(0.) } else { at[0] };
+                            leaf.cut(at, |leaf| {
+                                if c.kind == gridcraft_model::ControlKind::Group && set.wide > 0. {
+                                    leaf.fill([left - 3. * k, at[1], set.wide + 6. * k, at[3]], [255; 3], 1., 0.);
+                                }
+                                leaf.words(left, top + stand, &set, ink(tone).0);
+                            });
+                        }
+                    }
+                    Piece::Drawn { points, wide, tone } => {
+                        let points: Vec<_> = points.into_iter().map(|(a, b)| (x + a * k, y + b * k)).collect();
+                        leaf.shape(&points, wide.is_none(), wide.map(|w| (w * k, false)), ink(tone).0, 1.);
+                    }
+                }
             }
+        }
+    }
+
+    fn picture(&self, leaf: &mut Leaf, image: &gridcraft_model::Image, key: u32, turn: gridcraft_model::Turned, p: paper::Place, k: f32) {
+        let [x, y, w, h] = p;
+        if turn.angle != 0. {
+            return leaf.turned((x + w / 2., y + h / 2.), turn.angle.to_radians(), |leaf| self.picture(leaf, image, key, gridcraft_model::Turned { angle: 0., ..turn }, [-w / 2., -h / 2., w, h], k));
+        }
+        let look = gridcraft_model::PictureLook { place: turn, ..image.look.clone() };
+        let theme = &self.book().wb().theme;
+        let make = || {
+            if super::super::art::plain(&look) {
+                return paper::shot(&image.data);
+            }
+            let mut png = std::io::Cursor::new(Vec::new());
+            super::super::art::made(&image.data, &look, theme, (w, h))?.write_to(&mut png, image::ImageFormat::Png).ok()?;
+            paper::shot(&png.into_inner())
+        };
+        if let Some(shot) = self.shots.borrow_mut().entry(key).or_insert_with(make) {
+            leaf.picture(p, shot);
+        }
+        if let Some((c, wide)) = look.line.and_then(|(c, w)| Some((c.resolve(theme)?, w))) {
+            leaf.edge(p, c, 1., wide * k, 0.);
+        }
+    }
+
+    /// A slicer or a timeline as it stands: its name and its buttons.
+    fn slicer(&self, leaf: &mut Leaf, s: &gridcraft_model::Slicer, p: paper::Place, k: f32) {
+        let book = self.book();
+        let theme = &book.wb().theme;
+        let n: u8 = s.look.style.chars().rev().take_while(char::is_ascii_digit).last().and_then(|c| c.to_digit(10)).map_or(1, |n| n.clamp(1, 6) as u8);
+        let accent = Color::Theme(3 + n, 0).resolve(theme).unwrap_or([0x44, 0x72, 0xC4]);
+        let dark = s.look.style.contains("Dark");
+        let [x, y, w, h] = p;
+        leaf.fill(p, [255; 3], 1., 3. * k);
+        leaf.edge(p, accent, 1., 0.75 * k, 3. * k);
+        let put = |leaf: &mut Leaf, words: &str, at: paper::Place, size: f32, bold: bool, ink: Ink| {
+            let style = Letters::new(&theme.minor_font, size * k, bold, false);
+            let set = self.faces.borrow_mut().line(&words.replace('\n', " "), &style);
+            let stand = self.faces.borrow_mut().stand(&style, at[3]);
+            leaf.cut(at, |leaf| leaf.words(at[0], at[1] + stand, &set, ink));
+        };
+        let head = if s.look.header { 22. * k } else { 0. };
+        if head > 0. {
+            put(leaf, &s.caption, [x + 6. * k, y, w - 12. * k, head], 11., true, [0x22; 3]);
+            leaf.fill([x + 5. * k, y + head, w - 10. * k, 0.75 * k], accent, 1., 0.);
+        }
+        if s.timeline.is_some() {
+            return;
+        }
+        leaf.cut([x, y + head, w, h - head], |leaf| {
+            let across = s.columns.max(1) as usize;
+            let (tall, gap) = (s.look.row * DOT * k, 2. * k);
+            let wide = (w - 10. * k - gap * (across - 1) as f32) / across as f32;
+            for (i, tile) in gridcraft_engine::cmd::slicer::slicer_items(book.wb(), s).iter().enumerate() {
+                let at = [x + 5. * k + (i % across) as f32 * (wide + gap), y + head + 4. * k + (i / across) as f32 * (tall + gap), wide, tall];
+                if at[1] > y + h {
+                    break;
+                }
+                let deep = if tile.live { 1. } else { 0.45 };
+                match (tile.on, dark) {
+                    (true, true) => leaf.fill(at, accent, deep, 2. * k),
+                    (true, false) => leaf.fill(at, accent, 0.42 * deep, 2. * k),
+                    (_, true) => leaf.fill(at, [0; 3], 0.16 * deep, 2. * k),
+                    _ => {}
+                }
+                leaf.edge(at, if tile.on { accent } else { [0xCC; 3] }, 1., 0.6 * k, 2. * k);
+                let ink = if tile.on && dark { [255; 3] } else if tile.live { [0x22; 3] } else { [0x99; 3] };
+                put(leaf, &tile.value, [at[0] + 5. * k, at[1], at[2] - 7. * k, at[3]], 10., false, ink);
+            }
+        });
+    }
+
+    fn chart(&self, leaf: &mut Leaf, chart: &gridcraft_model::Chart, p: paper::Place, k: f32) {
+            let book = self.book();
             leaf.fill(p, [255; 3], 1., 4.5 * k);
             leaf.edge(p, [0xDF, 0xDF, 0xDC], 1., 0.6 * k, 4.5 * k);
             struct Measured<'a>(&'a RefCell<Faces>, String);
@@ -728,53 +1016,60 @@ impl Sheets<'_> {
             let (wide, tall) = (p[2] / k, p[3] / k);
             let prims: Vec<_> = gridcraft_chart::render(chart, &data, wide, tall, &Measured(self.faces, family.clone())).into_iter().filter(|p| !matches!(p, gridcraft_chart::Prim::Rect { w, h, .. } if *w >= wide - 1. && *h >= tall - 1.)).collect();
             self.prims(leaf, &prims, p, k, &family);
-        }
-        for shape in &sheet.shapes {
-            let p = self.stands(b, &shape.anchor);
-            if seen(&[p[0] - 2., p[1] - 2., p[2] + 4., p[3] + 4.]) {
-                self.shape(leaf, shape, p, k);
-            }
-        }
     }
 
-    fn shape(&self, leaf: &mut Leaf, shape: &gridcraft_model::Shape, p: paper::Place, k: f32) {
+    fn shape(&self, leaf: &mut Leaf, shape: &gridcraft_model::Shape, turn: gridcraft_model::Turned, p: paper::Place, k: f32) {
         use gridcraft_model::{ShapeKind, ShapeTextAlign, ShapeTextAnchor};
+        let [x, y, w, h] = p;
+        let frame = Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        if !shape.format.group.is_empty() {
+            let whole = gridcraft_model::Shape { format: gridcraft_model::ShapeFormat { place: turn, ..shape.format.clone() }, ..shape.clone() };
+            for (n, (b, turn, what)) in super::super::art::members(&whole, frame).enumerate() {
+                let p = [b.left().into(), b.top().into(), b.size.width.into(), b.size.height.into()];
+                match what {
+                    gridcraft_model::Member::Picture(i) => self.picture(leaf, i, (shape.id << 12) ^ (n as u32 + 1) ^ 0x8000_0000, turn, p, k),
+                    gridcraft_model::Member::Shape(s) => self.shape(leaf, s, turn, p, k),
+                }
+            }
+            return;
+        }
+        if turn.angle != 0. {
+            return leaf.turned((x + w / 2., y + h / 2.), turn.angle.to_radians(), |leaf| self.shape(leaf, shape, gridcraft_model::Turned { angle: 0., ..turn }, [-w / 2., -h / 2., w, h], k));
+        }
         let book = &self.book().wb().theme;
         let color = |c: &Color| c.resolve(book);
         let ground = color(&shape.fill);
         let line = color(&shape.line).filter(|_| !shape.format.no_line);
-        let [x, y, w, h] = p;
-        let pen = 0.75 * k;
-        let whole = |leaf: &mut Leaf, points: &[(f32, f32)]| {
-            if let Some(g) = ground {
-                leaf.shape(points, true, None, g, 1.);
-            }
-            if let Some(l) = line {
-                leaf.shape(points, true, Some((pen, false)), l, 1.);
-            }
-        };
+        let pen = shape.format.line_width.unwrap_or(0.75) * k;
+        let dashed = shape.format.dash.is_some();
         match shape.kind {
-            ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::TextBox => {
-                let round = if shape.kind == ShapeKind::RoundedRectangle { w.min(h) / 6. } else { 0. };
-                if let Some(g) = ground {
-                    leaf.fill(p, g, 1., round);
-                }
-                if let Some(l) = line {
-                    leaf.edge(p, l, 1., pen, round);
-                }
-            }
-            ShapeKind::Ellipse => whole(leaf, &(0..96).map(|i| (i as f32 / 96. * std::f32::consts::TAU).sin_cos()).map(|(sin, cos)| (x + w / 2. * (1. + cos), y + h / 2. * (1. + sin))).collect::<Vec<_>>()),
-            ShapeKind::Triangle => whole(leaf, &[(x + w / 2., y), (x + w, y + h), (x, y + h)]),
             ShapeKind::Line | ShapeKind::Arrow => {
                 let ink = line.or(ground).unwrap_or([0; 3]);
                 let long = w.hypot(h).max(0.1);
-                let (ux, uy) = (w / long, h / long);
-                let head = if shape.kind == ShapeKind::Arrow { (6. * k).min(long) } else { 0. };
-                let neck = (x + w - ux * head, y + h - uy * head);
-                leaf.shape(&[(x, y), neck], false, Some((1.1 * k, false)), ink, 1.);
+                let (sx, sy) = (if turn.flip_h { -1. } else { 1. }, if turn.flip_v { -1. } else { 1. });
+                let (ux, uy) = (w / long * sx, h / long * sy);
+                let head = if shape.kind == ShapeKind::Arrow { (6. * k).max(pen * 4.).min(long) } else { 0. };
+                let from = (if turn.flip_h { x + w } else { x }, if turn.flip_v { y + h } else { y });
+                let to = (from.0 + w * sx, from.1 + h * sy);
+                let neck = (to.0 - ux * head, to.1 - uy * head);
+                leaf.shape(&[from, neck], false, Some((shape.format.line_width.map_or(1.1 * k, |_| pen), dashed)), ink, 1.);
                 if head > 0. {
                     let half = head * 0.45;
-                    leaf.shape(&[(x + w, y + h), (neck.0 - uy * half, neck.1 + ux * half), (neck.0 + uy * half, neck.1 - ux * half)], true, None, ink, 1.);
+                    leaf.shape(&[to, (neck.0 - uy * half, neck.1 + ux * half), (neck.0 + uy * half, neck.1 - ux * half)], true, None, ink, 1.);
+                }
+            }
+            ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::TextBox | ShapeKind::Ellipse | ShapeKind::Triangle => {
+                let flat = |pts: &[Point<Pixels>]| pts.iter().map(|q| (f32::from(q.x), f32::from(q.y))).collect::<Vec<_>>();
+                for part in super::super::art::parts(super::super::art::outline_of(shape), &shape.format.adjust, turn, frame, k) {
+                    if let Some((g, by)) = ground.zip(part.fill) {
+                        let g = if by == 0. { g } else { ink_of(super::super::art::toward(rgb(g), by)) };
+                        leaf.shape(&joined(&part.runs.iter().map(|r| flat(&r.0)).collect::<Vec<_>>()), true, None, g, 1.);
+                    }
+                    if let Some(l) = line.filter(|_| part.stroke) {
+                        for (pts, shut) in &part.runs {
+                            leaf.shape(&flat(pts), *shut, Some((pen, dashed)), l, 1.);
+                        }
+                    }
                 }
             }
             ShapeKind::Ink => {
@@ -893,6 +1188,58 @@ impl Sheets<'_> {
     }
 }
 
+/// How large the words of the comments are.
+const NOTE: f32 = 10.;
+
+/// A sheet's comments as pages of lines, each with the cell it is of.
+fn notes_of(sheet: &gridcraft_model::Sheet, lay: &SheetLayout) -> Vec<Vec<String>> {
+    let [left, right, top, foot, ..] = lay.margins;
+    let face = fit::Face::new("Helvetica", NOTE, false, false);
+    let room = lay.page_w - left - right;
+    let mut lines: Vec<String> = Vec::new();
+    for (at, c) in sheet.comments.iter().filter(|(at, _)| lay.area.contains(**at)) {
+        if !lines.is_empty() {
+            lines.push(String::new());
+        }
+        lines.push(format!("{}: {}", crate::i18n::t("Cell"), at.a1()));
+        let mut said = vec![(c.author.clone(), c.text.clone())];
+        said.extend(c.replies.iter().cloned());
+        for (who, words) in said {
+            let whole = if who.is_empty() || words.starts_with(&format!("{who}:")) { words } else { format!("{who}: {words}") };
+            lines.extend(face.broken(&whole, room).into_iter().map(|r| whole[r].trim_end().to_string()));
+        }
+    }
+    let each = (((lay.page_h - top - foot) / (NOTE * 1.3)) as usize).max(1);
+    lines.chunks(each).map(<[String]>::to_vec).collect()
+}
+
+/// The upright frame around one that is turned.
+fn around(p: paper::Place, degrees: f32) -> paper::Place {
+    let b = super::super::art::round(Bounds::new(point(px(p[0]), px(p[1])), size(px(p[2]), px(p[3]))), degrees);
+    [b.left().into(), b.top().into(), b.size.width.into(), b.size.height.into()]
+}
+
+/// The rings of an outline as one, each reached from the first and gone round the other way, so that what is in it stays open.
+fn joined(rings: &[Vec<(f32, f32)>]) -> Vec<(f32, f32)> {
+    let way = |r: &[(f32, f32)]| (0..r.len()).map(|i| (r[i], r[(i + 1) % r.len()])).map(|(a, b)| a.0 * b.1 - b.0 * a.1).sum::<f32>() > 0.;
+    let Some((first, rest)) = rings.split_first() else { return Vec::new() };
+    let mut out = first.clone();
+    for r in rest {
+        // One beside the first is no hole in it.
+        let inside = |p: (f32, f32)| (0..first.len()).filter(|i| { let (a, b) = (first[*i], first[(i + 1) % first.len()]); (a.1 > p.1) != (b.1 > p.1) && p.0 < (b.0 - a.0) * (p.1 - a.1) / (b.1 - a.1) + a.0 }).count() % 2 == 1;
+        let mut r = r.clone();
+        if inside(r[0]) == (way(&r) == way(first)) {
+            r.reverse();
+        }
+        out.push(first[0]);
+        out.push(r[0]);
+        out.extend(r[1..].iter().copied());
+        out.push(r[0]);
+        out.push(first[0]);
+    }
+    out
+}
+
 /// One of a set of small marks, as the grid draws it (`paint_icon`).
 fn mark(leaf: &mut Leaf, set: &str, at: usize, p: paper::Place) {
     const RED: Ink = [0xD1, 0x3B, 0x2F];
@@ -996,6 +1343,39 @@ mod tests {
         assert!(w > h);
     }
 
+    /// What a chart of Excel's says of its points, its labels and its axes is read: the line of a pair of kinds is on the first axis though its columns stand before it in the file, and a pie's parts have their own colors and say their names and their parts. And the words of a cell keep their several looks.
+    #[test]
+    fn a_file_of_excels_is_shown_as_it_says() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/sheet/charts.xlsx");
+        let (wb, _) = gridcraft_engine::io::open_bytes("charts.xlsx", &std::fs::read(path).unwrap()).unwrap();
+        let sheet = &wb.sheets[0];
+        let chart = |title: &str| sheet.charts.iter().find(|c| c.title.as_deref().is_some_and(|t| t.starts_with(title))).unwrap();
+        let pair = chart("Monthly");
+        assert_eq!(pair.series.iter().map(|s| (s.name.clone().unwrap(), s.secondary)).collect::<Vec<_>>(), [("Orders".to_string(), true), ("Revenue".to_string(), false)]);
+        let pie = chart("Revenue by category");
+        let says = pie.more.labels.as_ref().unwrap();
+        assert!(says.category && says.percent && !says.value);
+        let data = gridcraft_chart::resolve(&wb, 0, pie);
+        assert_eq!(data.ways.points[1], [0xF4, 0xB1, 0x83, 255]);
+        let drawn = gridcraft_chart::render(pie, &data, 400., 300., &gridcraft_chart::ApproxMeasure);
+        assert!(drawn.iter().any(|p| matches!(p, gridcraft_chart::Prim::Text { text, .. } if text == "49%")));
+        let book = BookData::new(gridcraft_engine::DocState::new(wb.clone(), None, String::new()));
+        let at = sheet.cells.iter().find(|(_, c)| matches!(&c.value, Value::Text(t) if t.starts_with("Rich text"))).unwrap().0;
+        let runs = book.runs(at);
+        assert!(runs.len() > 4 && runs.iter().any(|r| r.1.as_ref().is_some_and(|f| f.bold)) && runs.iter().any(|r| r.1.as_ref().is_some_and(|f| f.strike)));
+    }
+
+    /// The sheet left showing in each workbook of `FILE_VIEW_PRINT` (by `:`) as it is printed, in a PDF beside it, to be laid against Excel's own: `cargo test -p file-view what_a_workbook_prints -- --ignored`.
+    #[test]
+    #[ignore]
+    fn what_a_workbook_prints() {
+        for path in std::env::var("FILE_VIEW_PRINT").unwrap_or_default().split(':').filter(|p| !p.is_empty()) {
+            let (wb, _) = gridcraft_engine::io::open_bytes(path, &std::fs::read(path).unwrap()).unwrap();
+            let how = How::of(&wb.sheets[wb.active_sheet].print, file_core::export::paper_of_locale(&crate::sys::locale()));
+            std::fs::write(Path::new(path).with_extension("ours.pdf"), pdf(&wb, &how, None, "t", Path::new(path), &go).unwrap()).unwrap();
+        }
+    }
+
     /// Words that go on past the last column are on paper whole.
     #[test]
     fn words_past_the_last_column_are_on_paper() {
@@ -1005,7 +1385,7 @@ mod tests {
         let theme = on_white();
         let faces = RefCell::new(Faces::default());
         let own = print::print_range(&wb.sheets[0]).unwrap();
-        let on = Sheets { data: Data::Book(Box::new(BookData::new(gridcraft_engine::DocState::new(wb.clone(), None, String::new())))), theme: &theme, faces: &faces, shown: LineIndex::new(&wb.sheets[0].cols, 60., MAX_COLS), filed: LineIndex::new(&wb.sheets[0].cols, 60., MAX_COLS), rows: LineIndex::new(&wb.sheets[0].rows, 20., MAX_ROWS), shots: Default::default() };
+        let on = Sheets { data: Data::Book(Box::new(BookData::new(gridcraft_engine::DocState::new(wb.clone(), None, String::new())))), theme: &theme, faces: &faces, shown: LineIndex::new(&wb.sheets[0].cols, 60., MAX_COLS), filed: LineIndex::new(&wb.sheets[0].cols, 60., MAX_COLS), rows: LineIndex::new(&wb.sheets[0].rows, 20., MAX_ROWS), shots: Default::default(), things: Default::default() };
         assert_eq!(own.end.col, 0);
         assert!(on.reach(own) > 3);
     }

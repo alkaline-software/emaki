@@ -30,7 +30,7 @@ use crate::widgets::Motion;
 pub(crate) use layout::step as size_step;
 
 mod area;
-mod drops;
+pub(crate) mod drops;
 mod faces;
 mod file;
 mod find;

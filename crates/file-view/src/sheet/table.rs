@@ -42,6 +42,25 @@ impl Dress {
     }
 }
 
+/// A cell's own style with a look under it: what the cell has of its own stays.
+pub fn under(own: &gridcraft_model::Style, look: &gridcraft_model::Style) -> gridcraft_model::Style {
+    let mut s = own.clone();
+    if s.fill.pattern == gridcraft_model::style::PatternType::None {
+        s.fill = look.fill;
+    }
+    if matches!(s.font.color, Color::Auto | Color::Theme(1, 0)) {
+        s.font.color = look.font.color;
+    }
+    s.font.bold |= look.font.bold;
+    s.font.italic |= look.font.italic;
+    for (mine, its) in [(&mut s.borders.top, look.borders.top), (&mut s.borders.bottom, look.borders.bottom), (&mut s.borders.left, look.borders.left), (&mut s.borders.right, look.borders.right)] {
+        if mine.is_none() {
+            *mine = its;
+        }
+    }
+    s
+}
+
 /// The style of a name: its family, and its place in it from nought.
 fn named(name: &str) -> (char, u32) {
     let rest = name.strip_prefix("TableStyle").unwrap_or(name);

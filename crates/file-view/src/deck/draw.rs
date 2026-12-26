@@ -45,6 +45,11 @@ impl Of {
         Some(Of { slide: deck.slides.get(at)?.clone(), masters: deck.masters.clone(), at, wide: wide.max(8), edit, quiet: None, part: None })
     }
 
+    /// A shape of the slide as it is drawn.
+    pub fn shape(&self, id: ShapeId) -> Option<&deckcraft_model::Shape> {
+        self.slide.shape(id)
+    }
+
     pub fn hushed(self, quiet: Option<ShapeId>) -> Of {
         Of { quiet, ..self }
     }

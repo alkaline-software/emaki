@@ -17,9 +17,11 @@ const NUMBER: f32 = 20.;
 /// Slides being dragged: which, from where, and where they would go.
 pub struct Pull {
     from: Point<Pixels>,
-    moved: bool,
-    /// Before which slide they would be.
-    to: usize,
+    pub moved: bool,
+    /// Before which slide they would be, in which section, and where the line that says so is.
+    pub to: usize,
+    pub into: Option<usize>,
+    line: f32,
 }
 
 impl Paneled for DeckPane {
@@ -41,6 +43,7 @@ impl Paneled for DeckPane {
     fn panel_page(&mut self, _: usize, _: &mut Window, _: &mut Context<Self>) {}
 
     fn panel_turned(&mut self, cx: &mut Context<Self>) {
+        self.outlined = false;
         self.list_in_view();
         self.keep_side(cx);
     }
@@ -53,6 +56,7 @@ impl DeckPane {
 
     /// The panel out or away, as it was when it was last out.
     pub(crate) fn toggle_side(&mut self, cx: &mut Context<Self>) {
+        self.outlined = false;
         let to = if self.beside.is_out() { Beside::None } else { self.beside.shows(true, true) };
         self.beside.turn(to);
         self.keep_side(cx);
@@ -92,6 +96,9 @@ impl DeckPane {
 
     /// The slides small, or their titles.
     fn beside_list(&mut self, what: Beside, h: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if what == Beside::Contents && self.outlined {
+            return self.render_outline(cx);
+        }
         if what == Beside::Contents {
             let deck = self.deck().cloned();
             let same = match (&self.titled, &deck) {
@@ -132,15 +139,18 @@ impl DeckPane {
 
     /// The slide showing brought into view in the list.
     pub(super) fn list_in_view(&mut self) {
+        self.sorter_in_view();
         if self.beside.shows(true, true) == Beside::Contents {
             return;
         }
+        self.unfold_here();
         let row = self.thumb(self.list_w()).1 + GAP;
         let tall = f32::from(self.list_scroll.bounds().size.height);
         if tall <= row {
             return;
         }
-        let (top, seen) = (PAD + self.slide() as f32 * row, -f32::from(self.list_scroll.offset().y));
+        let top = self.list_rows(PAD, row, GAP).slides.get(self.slide()).copied().flatten().unwrap_or(PAD);
+        let seen = -f32::from(self.list_scroll.offset().y);
         let to = if top - GAP < seen { top - GAP } else if top + row > seen + tall { top + row - tall } else { return };
         self.list_scroll.set_offset(point(px(0.), px(-to.max(0.))));
     }
@@ -150,19 +160,21 @@ impl DeckPane {
         if self.slide() == from {
             return;
         }
+        self.unfold_here();
         let row = (self.thumb(self.list_w()).1 + GAP) as f64;
         let tall = f32::from(self.list_scroll.bounds().size.height) as f64;
         if self.beside.shows(true, true) == Beside::Contents || tall <= row {
             return;
         }
-        let top = PAD as f64 + self.slide() as f64 * row;
+        let rows = self.list_rows(PAD, row as f32, GAP);
+        let top = rows.slides.get(self.slide()).copied().flatten().unwrap_or(PAD) as f64;
         if let Some(to) = crate::sight::jump(top, top + row - GAP as f64, -f32::from(self.list_scroll.offset().y) as f64, tall) {
-            let all = self.deck().map_or(0, |d| d.slides.len()) as f64 * row + (PAD * 2. - GAP) as f64;
+            let all = rows.tall as f64;
             self.list_scroll.set_offset(point(px(0.), px(-to.min((all - tall).max(0.)) as f32)));
         }
     }
 
-    fn press_slide(&mut self, n: usize, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn press_slide(&mut self, n: usize, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         window.prevent_default();
         self.close_picker(window, cx);
@@ -194,9 +206,11 @@ impl DeckPane {
                 self.run("slide.go", json!({"index": n}), cx);
             }
             self.from_slide = Some(id);
-            self.pull = Some(Pull { from: e.position, moved: false, to: n });
+            self.pull = Some(Pull { from: e.position, moved: false, to: n, into: None, line: 0. });
         }
-        self.list_scroll.set_offset(off);
+        if self.way != super::view::Way::Sorter {
+            self.list_scroll.set_offset(off);
+        }
         self.take_side(Side::List, window, cx);
     }
 
@@ -212,6 +226,10 @@ impl DeckPane {
             return;
         }
         pull.moved = true;
+        if self.way == super::view::Way::Sorter {
+            self.sorter_pull(at);
+            return cx.notify();
+        }
         self.pull_to(at);
         // Held near an end the list comes along for as long as it is.
         self.edge.last_drag_position = Some(at);
@@ -228,10 +246,11 @@ impl DeckPane {
 
     /// Before which slide the ones held would be, let go here.
     fn pull_to(&mut self, at: Point<Pixels>) {
-        let (n, row) = (self.deck().map_or(0, |d| d.slides.len()), self.thumb(self.list_w()).1 + GAP);
-        let y = f32::from(at.y - self.list_scroll.bounds().top() - self.list_scroll.offset().y) - PAD;
+        let row = self.thumb(self.list_w()).1 + GAP;
+        let y = f32::from(at.y - self.list_scroll.bounds().top() - self.list_scroll.offset().y);
+        let Some(place) = self.deck().map(|d| self.list_rows(PAD, row, GAP).gap(d, y, row, GAP)) else { return };
         if let Some(pull) = self.pull.as_mut() {
-            pull.to = ((y + GAP / 2.) / row).round().clamp(0., n as f32) as usize;
+            (pull.to, pull.into, pull.line) = place;
         }
     }
 
@@ -246,19 +265,22 @@ impl DeckPane {
             cx.notify();
             return;
         }
-        self.move_chosen(pull.to, cx);
+        self.move_chosen(pull.to, pull.into, cx);
     }
 
-    /// The slides chosen put before the one at `to`, in their order.
-    fn move_chosen(&mut self, to: usize, cx: &mut Context<Self>) {
+    /// The slides chosen put before the one at `to`, in their order, in the section said.
+    pub(super) fn move_chosen(&mut self, to: usize, into: Option<usize>, cx: &mut Context<Self>) {
         let Some(st) = self.state() else { return };
         let chosen: Vec<SlideId> = st.doc.slides.iter().map(|s| s.id).filter(|id| st.selection.slides.contains(id)).collect();
         let order: Vec<SlideId> = st.doc.slides.iter().map(|s| s.id).collect();
         let next = moved(&order, &chosen, to);
-        if next == order {
+        let of = self.deck().map(|d| super::sections::of_slides(d)).unwrap_or_default();
+        let stays = into.is_none_or(|s| chosen.iter().filter_map(|id| order.iter().position(|o| o == id)).all(|n| of.get(n) == Some(&s)));
+        if next == order && stays {
             cx.notify();
             return;
         }
+        let steps = self.state().map_or(0, |st| st.history.undo.len());
         self.as_one(
             "Move Slide",
             |s| {
@@ -268,13 +290,18 @@ impl DeckPane {
                         let _ = s.execute("slide.move", &json!({"from": from, "to": at}));
                     }
                 }
+                let _ = s.edit(|_, _| Ok(()));
                 s.execute("slide.selectSlides", &json!({"ids": chosen.iter().map(|i| i.0).collect::<Vec<_>>()})).is_ok()
             },
             cx,
         );
+        if self.state().is_some_and(|st| st.history.undo.len() > steps) {
+            self.moved_into(&chosen, into);
+            self.after(cx);
+        }
     }
 
-    fn list_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn list_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let (key, m) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
         let cmd = m.secondary(cx);
         let (at, n) = (self.slide(), self.deck().map_or(0, |d| d.slides.len()));
@@ -283,6 +310,12 @@ impl DeckPane {
         }
         let step = |to: usize| to.min(n.saturating_sub(1));
         let to = match key {
+            "up" | "down" if !cmd && self.way == super::view::Way::Sorter => self.sorter_step(key == "down").unwrap_or(at),
+            "enter" if self.way == super::view::Way::Sorter => {
+                self.way_turn(super::view::Way::Sorter, cx);
+                self.take_side(Side::Stage, window, cx);
+                return cx.stop_propagation();
+            }
             "up" | "left" if !cmd => at.saturating_sub(1),
             "down" | "right" if !cmd => step(at + 1),
             "home" => 0,
@@ -355,18 +388,18 @@ impl DeckPane {
         let at: Vec<usize> = st.doc.slides.iter().enumerate().filter(|(_, s)| st.selection.slides.contains(&s.id)).map(|(n, _)| n).collect();
         let (Some(first), Some(last)) = (at.first(), at.last()) else { return };
         let to = if up { first.saturating_sub(1) } else { last + 2 };
-        self.move_chosen(to, cx);
+        self.move_chosen(to, None, cx);
         self.list_in_view();
     }
 
-    fn slide_menu(&mut self, n: Option<usize>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn slide_menu(&mut self, n: Option<usize>, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         let Some(st) = self.state() else { return };
         if let Some(n) = n.filter(|n| st.doc.slides.get(*n).is_some_and(|s| !st.selection.slides.contains(&s.id))) {
             self.run("slide.go", json!({"index": n}), cx);
         }
         self.take_side(Side::List, window, cx);
-        let items = if n.is_some() { menu_of(&["cut", "copy", "paste", "", "slide.new", "slide.duplicate", "slide.hide", "slide.reset", "", "present", "", "slide.delete"]) } else { menu_of(&["paste", "", "slide.new"]) };
+        let items = if self.mastering() { menu_of(&["slide.new", "slide.duplicate", "", "slide.delete"]) } else if n.is_some() { menu_of(&["cut", "copy", "paste", "", "slide.new", "slide.duplicate", "slide.hide", "slide.reset", "", "present", "", "slide.delete"]) } else { menu_of(&["paste", "", "slide.new"]) };
         cx.emit(DeckEvent::Menu(at, items));
     }
 
@@ -378,13 +411,14 @@ impl DeckPane {
         let row = th + GAP;
         let n = deck.slides.len();
         let seen = -f32::from(self.list_scroll.offset().y);
-        let first = ((seen - PAD) / row).floor().max(0.) as usize;
-        let last = (((seen + h - PAD) / row).ceil().max(0.) as usize).min(n);
-        let first = first.min(last);
+        let all = self.list_rows(PAD, row, GAP);
+        let shows = |n: usize| all.slides[n].is_some_and(|top| top + row > seen && top < seen + h);
+        let first = (0..n).find(|n| shows(*n)).unwrap_or(0);
+        let last = (first..n).rfind(|n| shows(*n)).map_or(first, |n| n + 1);
         // Those in view first, then a page on each side.
         let wide = (tw * window.scale_factor()).round() as u32;
         let page = (last - first).max(4);
-        let of = |n: usize| draw::Of::new(&deck, n, wide, false);
+        let of = |n: usize| draw::Of::new(&deck, n, wide, self.mastering());
         if !self.session.tool.dragging() {
             let wants = (first..last).chain(last..(last + page).min(n)).chain(first.saturating_sub(page)..first).filter_map(of).collect();
             draw::want_small(self, &deck, wants, cx);
@@ -392,8 +426,10 @@ impl DeckPane {
         let Some(st) = self.state() else { return div().into_any_element() };
         let (now, chosen) = (st.selection.slide, st.selection.slides.clone());
         let held = self.side == Side::List && self.list_focus.is_focused(window);
+        let heads: Vec<AnyElement> = all.heads.iter().enumerate().filter(|(_, top)| **top + super::sections::HEAD > seen && **top < seen + h).map(|(s, top)| self.section_head(s, *top, w, &theme, cx)).collect();
         let rows: Vec<AnyElement> = (first..last)
-            .map(|n| {
+            .filter_map(|n| Some((n, all.slides[n]?)))
+            .map(|(n, top)| {
                 let slide = &deck.slides[n];
                 let on = n == now || chosen.contains(&slide.id);
                 let ring = if !on { theme.border } else if held { theme.primary } else { theme.primary.opacity(0.55) };
@@ -401,7 +437,7 @@ impl DeckPane {
                 div()
                     .id(("deck-slide", n))
                     .absolute()
-                    .top(px(PAD + n as f32 * row))
+                    .top(px(top))
                     .left_0()
                     .w(px(w))
                     .h(px(th))
@@ -427,10 +463,16 @@ impl DeckPane {
                     .into_any_element()
             })
             .collect();
-        let pulled = self.pull.as_ref().filter(|p| p.moved).map(|p| div().absolute().left(px(PAD + NUMBER)).w(px(tw)).h(px(2.)).rounded(px(1.)).bg(theme.primary).top(px(PAD + p.to as f32 * row - GAP / 2. - 1.)));
+        let pulled = self.pull.as_ref().filter(|p| p.moved).map(|p| div().absolute().left(px(PAD + NUMBER)).w(px(tw)).h(px(2.)).rounded(px(1.)).bg(theme.primary).top(px(p.line - 1.)));
+        let list = div().id("deck-slides").size_full().overflow_y_scroll().track_scroll(&self.list_scroll).child(div().relative().w_full().h(px(all.tall)).children(heads).children(rows).children(pulled));
+        self.list_room("deck-list", list, cx).vertical_scrollbar(&self.list_scroll).into_any_element()
+    }
+
+    /// The room slides are chosen and carried in: its keys, its menu, and a drag to its end wherever the pointer goes.
+    pub(super) fn list_room(&self, id: &'static str, inside: impl IntoElement, cx: &mut Context<Self>) -> Stateful<Div> {
         let (pulling, this) = (self.pull.is_some(), cx.entity());
         div()
-            .id("deck-list")
+            .id(id)
             .key_context(LIST_CONTEXT)
             .relative()
             .size_full()
@@ -445,8 +487,7 @@ impl DeckPane {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.let_go(cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.let_go(cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, window, cx| this.slide_menu(None, e.position, window, cx)))
-            .child(div().id("deck-slides").size_full().overflow_y_scroll().track_scroll(&self.list_scroll).child(div().relative().w_full().h(px(PAD * 2. - GAP + row * n as f32)).children(rows).children(pulled)))
-            .vertical_scrollbar(&self.list_scroll)
+            .child(inside)
             .child(
                 canvas(
                     |_, _, _| (),
@@ -470,7 +511,6 @@ impl DeckPane {
                 .absolute()
                 .size_0(),
             )
-            .into_any_element()
     }
 }
 

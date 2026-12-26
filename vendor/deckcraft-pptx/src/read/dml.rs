@@ -139,6 +139,7 @@ pub fn blip_fill(imp: &mut Imp, part: &Part, bf: &El) -> Option<PictureFill> {
                         pf.adjust.clear_color = Some(rgb);
                     }
                 }
+                "extLst" => layer(imp, part, e, &mut pf),
                 _ => {}
             }
         }
@@ -162,6 +163,36 @@ pub fn blip_fill(imp: &mut Imp, part: &Part, bf: &El) -> Option<PictureFill> {
         pf.mode = PictureMode::Stretch { fill_rect: [g("l"), g("t"), g("r"), g("b")] };
     }
     Some(pf)
+}
+
+/// The picture as it came, and what was done to it beyond what `a:blip` has a word for: the blip is the outcome. An original of a kind nothing here reads leaves the outcome as the picture. (Studio addition.)
+fn layer(imp: &mut Imp, part: &Part, ext: &El, pf: &mut PictureFill) {
+    let Some(l) = ext.find("imgLayer") else { return };
+    let Some(first) = media_ref(imp, part, l) else { return };
+    let read = imp.media.iter().find(|m| m.id == first).is_some_and(|m| {
+        let b = m.data.as_slice();
+        b.starts_with(&[0x89, b'P', b'N', b'G']) || b.starts_with(&[0xFF, 0xD8])
+    });
+    if !read {
+        return;
+    }
+    if let Some(m) = imp.media.iter_mut().find(|m| m.id == first)
+        && let Some(plain) = crate::original::unmarked(&m.data)
+    {
+        m.data = std::sync::Arc::new(plain);
+    }
+    (pf.baked, pf.media) = (Some(pf.media), first);
+    let of = |e: &El, n: &str| e.f64(n).unwrap_or(0.0) / 100_000.0;
+    for e in l.children_named("imgEffect").flat_map(|e| e.elements()) {
+        match e.local() {
+            "saturation" => pf.adjust.saturation = Some(e.f64("sat").map_or(1.0, |v| v / 100_000.0).clamp(0.0, 4.0)),
+            "colorTemperature" => pf.adjust.temperature = e.f64("colorTemp"),
+            "sharpenSoften" => pf.adjust.sharpen = of(e, "amount").clamp(-1.0, 1.0),
+            "brightnessContrast" => (pf.adjust.brightness, pf.adjust.contrast) = (of(e, "bright").clamp(-1.0, 1.0), of(e, "contrast").clamp(-1.0, 1.0)),
+            n if n.starts_with("artistic") => pf.adjust.artistic = Some((n.to_string(), e.f64("radius").map_or(0.1, |r| r / 100.0))),
+            _ => {}
+        }
+    }
 }
 
 /// Media for an element with `r:embed` (or `r:link`).

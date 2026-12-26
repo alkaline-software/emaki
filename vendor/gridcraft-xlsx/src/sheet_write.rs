@@ -21,7 +21,8 @@ use crate::xml::{encode_xstring, esc, esc_attr, num};
 /// The drawing of a sheet's pictures, charts and shapes, with what is kept of it; the id it is related by. `still`: the sheet is a chart. (Studio change: upstream's stood in `write_sheet`.)
 fn write_objects(wb: &Workbook, si: usize, kept: &crate::passthrough::SheetKept<'_>, rels: &mut Rels, out: &mut Out, still: bool) -> Option<String> {
     let sheet = wb.sheet(si)?;
-    if sheet.images.is_empty() && sheet.charts.is_empty() && sheet.shapes.is_empty() {
+    let slicers = crate::slicers::on_sheet(wb, si, &out.slicers);
+    if sheet.images.is_empty() && sheet.charts.is_empty() && sheet.shapes.is_empty() && slicers.is_empty() && !crate::controls::any_drawn(sheet) {
         return None;
     }
     out.drawings += 1;
@@ -72,7 +73,7 @@ fn write_objects(wb: &Workbook, si: usize, kept: &crate::passthrough::SheetKept<
             drels.add_uri(crate::chartex::REL_CHARTEX, &format!("../charts/chartEx{n}.xml"))
         } else {
             let name = format!("xl/charts/chart{}.xml", out.charts);
-            let as_read = crate::chart::kept(sheet, ch);
+            let as_read = crate::chart::kept(sheet, ch, &wb.theme);
             if let Some(own) = crate::kept::rels_of(sheet, &crate::chart::slot(ch.id)).filter(|_| as_read.is_some()) {
                 out.part(&crate::passthrough::rels_part_name(&name), None, crate::passthrough::part_rels_xml(own, &kept.names).into_bytes());
             }
@@ -84,7 +85,10 @@ fn write_objects(wb: &Workbook, si: usize, kept: &crate::passthrough::SheetKept<
     for sh in &sheet.shapes {
         objs.push(Obj::Shape(sh));
     }
-    out.part(&format!("xl/drawings/drawing{dn}.xml"), Some(CT_DRAWING), crate::drawing::write_drawing(sheet, &wb.theme, &objs, still).into_bytes());
+    objs.extend(slicers.iter().map(|(kind, sl, _)| Obj::Slicer(*kind, sl)));
+    let stack = sheet.stack();
+    objs.sort_by_key(|o| stack.iter().position(|id| *id == o.id()));
+    out.part(&format!("xl/drawings/drawing{dn}.xml"), Some(CT_DRAWING), crate::drawing::write_with(sheet, &wb.theme, &objs, still, &crate::controls::drawn(sheet, kept.kept())).into_bytes());
     if !drels.is_empty() {
         out.part(&format!("xl/drawings/_rels/drawing{dn}.xml.rels"), None, drels.xml().into_bytes());
     }
@@ -97,7 +101,9 @@ pub fn write_chartsheet(wb: &Workbook, si: usize, out: &mut Out) -> Option<(Stri
     let sheet = wb.sheet(si)?;
     let (raw, drawing) = crate::kept::as_chartsheet(sheet)?;
     let mut rels = Rels::default();
-    let kept = crate::passthrough::SheetKept::write(sheet, &mut rels, out);
+    // (Studio change: form controls as they are now.)
+    let settled = crate::controls::settled(wb, si);
+    let kept = crate::passthrough::SheetKept::write(settled.as_ref().or(sheet.preserved.as_deref()), &mut rels, out);
     let rid = write_objects(wb, si, &kept, &mut rels, out, true)?;
     let xml = crate::passthrough::map_rel_ids(raw, &mut |id| if id == drawing { Some(rid.clone()) } else { kept.ids.get(id).cloned() })?;
     Some((format!("{XML_DECL}{xml}"), rels))
@@ -196,16 +202,34 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         }
     }
 
+    // What the file says of the sheet beside what the model holds. (Studio addition.)
+    let said = crate::whole::Said::sheet(sheet);
+    let were = crate::whole::Were::of(sheet);
+    let more = |way: &[&str], known: &[&str]| -> String {
+        let at = said.as_ref().and_then(|x| x.child(way.first()?)).and_then(|e| e.path(way.get(1..)?));
+        at.map(|e| crate::whole::but(e, known)).unwrap_or_default()
+    };
     let mut s = format!("{XML_DECL}<worksheet xmlns=\"{NS_MAIN}\" xmlns:r=\"{NS_REL}\">");
     // sheetPr
     let fit = sheet.print.fit_to.is_some();
-    if sheet.tab_color.is_some() || fit {
-        s.push_str("<sheetPr>");
+    let filtered = sheet.autofilter.as_ref().is_some_and(|f| !f.criteria.is_empty());
+    let (pr, setup) = (more(&["sheetPr"], &["filterMode"]), more(&["sheetPr", "pageSetUpPr"], &["fitToPage"]));
+    let mut outline = more(&["sheetPr", "outlinePr"], &["summaryBelow", "summaryRight"]);
+    for (key, on) in [("summaryBelow", sheet.summary_below), ("summaryRight", sheet.summary_right)] {
+        if !on {
+            let _ = write!(outline, " {key}=\"0\"");
+        }
+    }
+    if sheet.tab_color.is_some() || fit || filtered || !(pr.is_empty() && setup.is_empty() && outline.is_empty()) {
+        let _ = write!(s, "<sheetPr{pr}{}>", if filtered { " filterMode=\"1\"" } else { "" });
         if let Some(c) = &sheet.tab_color {
             let _ = write!(s, "<tabColor {}/>", color_attrs(c));
         }
-        if fit {
-            s.push_str("<pageSetUpPr fitToPage=\"1\"/>");
+        if !outline.is_empty() {
+            let _ = write!(s, "<outlinePr{outline}/>");
+        }
+        if fit || !setup.is_empty() {
+            let _ = write!(s, "<pageSetUpPr{setup}{}/>", if fit { " fitToPage=\"1\"" } else { "" });
         }
         s.push_str("</sheetPr>");
     }
@@ -236,6 +260,9 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     if sheet.right_to_left {
         s.push_str(" rightToLeft=\"1\"");
     }
+    if !sheet.show_ruler {
+        s.push_str(" showRuler=\"0\"");
+    }
     if sheet.view != gridcraft_model::SheetViewMode::Normal {
         let _ = write!(s, " view=\"{}\"", sheet.view.as_str());
     }
@@ -245,6 +272,10 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     if sheet.view_top_left != CellRef::default() && sheet.freeze.is_none() {
         let _ = write!(s, " topLeftCell=\"{}\"", sheet.view_top_left.a1());
     }
+    s.push_str(&more(
+        &["sheetViews", "sheetView"],
+        &["tabSelected", "showGridLines", "showRowColHeaders", "showFormulas", "showZeros", "rightToLeft", "showRuler", "view", "zoomScale", "zoomScaleNormal", "topLeftCell", "workbookViewId"],
+    ));
     s.push_str(" workbookViewId=\"0\">");
     let active = sheet.view_active.a1();
     match sheet.freeze {
@@ -273,7 +304,37 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             let _ = write!(s, "<selection pane=\"{pane}\" activeCell=\"{active}\" sqref=\"{active}\"/>");
         }
         _ => {
-            let _ = write!(s, "<selection activeCell=\"{active}\" sqref=\"{active}\"/>");
+            // Panes that each scroll, with what is chosen in those not in hand as the file had it. (Studio addition.)
+            match &sheet.split {
+                Some(p) => {
+                    let hand = match (p.hand.0 && p.x > 0., p.hand.1 && p.y > 0.) {
+                        (true, true) => "bottomRight",
+                        (true, false) => "topRight",
+                        (false, true) => "bottomLeft",
+                        (false, false) => "topLeft",
+                    };
+                    s.push_str("<pane");
+                    if p.x > 0. {
+                        let _ = write!(s, " xSplit=\"{}\"", num(f64::from(p.x)));
+                    }
+                    if p.y > 0. {
+                        let _ = write!(s, " ySplit=\"{}\"", num(f64::from(p.y)));
+                    }
+                    let _ = write!(s, " topLeftCell=\"{}\"{}/>", p.cell.a1(), if hand == "topLeft" { String::new() } else { format!(" activePane=\"{hand}\"") });
+                    let was = said.as_ref().and_then(|x| x.child("sheetViews")?.child("sheetView")).map(|v| v.kids("selection").collect::<Vec<_>>()).unwrap_or_default();
+                    for pane in ["topLeft", "topRight", "bottomLeft", "bottomRight"] {
+                        let named = if pane == "topLeft" { String::new() } else { format!(" pane=\"{pane}\"") };
+                        if pane == hand {
+                            let _ = write!(s, "<selection{named} activeCell=\"{active}\" sqref=\"{active}\"/>");
+                        } else if let Some((cell, all)) = was.iter().find(|x| x.attr("pane").unwrap_or("topLeft") == pane).and_then(|x| Some((x.attr("activeCell")?, x.attr("sqref")?))) {
+                            let _ = write!(s, "<selection{named} activeCell=\"{}\" sqref=\"{}\"/>", esc_attr(cell), esc_attr(all));
+                        }
+                    }
+                }
+                None => {
+                    let _ = write!(s, "<selection activeCell=\"{active}\" sqref=\"{active}\"/>");
+                }
+            }
         }
     }
     s.push_str("</sheetView></sheetViews>");
@@ -295,6 +356,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     if max_col_outline > 0 {
         let _ = write!(s, " outlineLevelCol=\"{max_col_outline}\"");
     }
+    s.push_str(&more(&["sheetFormatPr"], &["defaultColWidth", "defaultRowHeight", "customHeight", "outlineLevelRow", "outlineLevelCol"]));
     s.push_str("/>");
 
     // cols: runs of identical settings.
@@ -353,6 +415,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     for r in sheet.rows.keys() {
         rows.entry(*r).or_default();
     }
+    out.what_if = what_if(sheet);
     s.push_str("<sheetData>");
     for (r, cells) in &rows {
         let info = sheet.rows.get(r).copied().unwrap_or_default();
@@ -393,10 +456,17 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         s.push_str("</row>");
     }
     s.push_str("</sheetData>");
+    let as_it_was = |name: &str| said.as_ref().and_then(|x| x.raw(name)).unwrap_or_default();
+    s.push_str(&as_it_was("sheetCalcPr"));
 
     // sheetProtection
     if let Some(p) = &sheet.protection {
-        s.push_str("<sheetProtection sheet=\"1\" objects=\"1\" scenarios=\"1\"");
+        s.push_str("<sheetProtection sheet=\"1\"");
+        for (attr, allowed) in [("objects", p.objects), ("scenarios", p.scenarios)] {
+            if !allowed {
+                let _ = write!(s, " {attr}=\"1\"");
+            }
+        }
         for (attr, allowed) in [
             ("formatCells", p.format_cells),
             ("formatColumns", p.format_columns),
@@ -407,6 +477,8 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             ("deleteRows", p.delete_rows),
             ("sort", p.sort),
             ("autoFilter", p.autofilter),
+            ("insertHyperlinks", p.insert_hyperlinks),
+            ("pivotTables", p.pivot_tables),
         ] {
             if allowed {
                 let _ = write!(s, " {attr}=\"0\"");
@@ -424,12 +496,23 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         s.push_str("/>");
     }
     s.push_str(&protected_ranges_xml(sheet));
+    s.push_str(&if sheet.scenarios == said.as_ref().and_then(|x| x.scenarios()).unwrap_or_default() { as_it_was("scenarios") } else { scenarios_xml(sheet) });
     // autoFilter (a sheet filter overlapping a table would be invalid).
     if let Some(af) = &sheet.autofilter
         && !sheet.tables.iter().any(|t| t.range.intersects(&af.range))
     {
-        s.push_str(&autofilter_xml(af.range, &af.criteria, out));
+        match were.same("filter", af, None) {
+            Some(raw) => s.push_str(raw),
+            None => s.push_str(&autofilter_xml(af.range, &af.criteria, out)),
+        }
     }
+    for name in ["sortState", "dataConsolidate"] {
+        s.push_str(&as_it_was(name));
+    }
+    // (Studio change: form controls as they are now.)
+    let settled = crate::controls::settled(wb, si);
+    let kept = crate::passthrough::SheetKept::write(settled.as_ref().or(sheet.preserved.as_deref()), &mut rels, out);
+    s.push_str(&said.as_ref().and_then(|x| x.raw("customSheetViews")).and_then(|x| crate::passthrough::map_rel_ids(&x, &mut |id| kept.ids.get(id).cloned())).unwrap_or_default());
     if !sheet.merges.is_empty() {
         let merges: Vec<&RangeRef> = sheet.merges.iter().filter(|m| !m.is_single()).collect();
         let _ = write!(s, "<mergeCells count=\"{}\">", merges.len());
@@ -438,6 +521,7 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         }
         s.push_str("</mergeCells>");
     }
+    s.push_str(&as_it_was("phoneticPr"));
     // Conditional formats, priorities renumbered 1..n in priority order.
     let mut order: Vec<usize> = (0..sheet.cond_formats.len()).collect();
     order.sort_by_key(|&i| sheet.cond_formats.get(i).map(|c| c.priority).unwrap_or(0));
@@ -465,7 +549,10 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     if !vals.is_empty() {
         let _ = write!(s, "<dataValidations count=\"{}\">", vals.len());
         for v in vals {
-            s.push_str(&validation_xml(v));
+            match were.same("rule-of-entry", v, None) {
+                Some(raw) => s.push_str(raw),
+                None => s.push_str(&validation_xml(v)),
+            }
         }
         s.push_str("</dataValidations>");
     }
@@ -492,10 +579,16 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
                     let _ = write!(s, " location=\"{}\"", esc_attr(l));
                 }
             } else {
-                let _ = write!(s, " location=\"{}\" display=\"{}\"", esc_attr(t.trim_start_matches('#')), esc_attr(t.trim_start_matches('#')));
+                let _ = write!(s, " location=\"{}\"", esc_attr(t.trim_start_matches('#')));
+                if were.same("link", h, Some(*c)).is_none() {
+                    let _ = write!(s, " display=\"{}\"", esc_attr(t.trim_start_matches('#')));
+                }
             }
             if let Some(tt) = &h.tooltip {
                 let _ = write!(s, " tooltip=\"{}\"", esc_attr(tt));
+            }
+            if let Some(display) = were.same("link", h, Some(*c)) {
+                s.push_str(display);
             }
             s.push_str("/>");
         }
@@ -513,8 +606,8 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         s.push_str("/>");
     }
     // Unmodelled content kept from the source file (printer settings, controls, OLE objects…).
-    let kept = crate::passthrough::SheetKept::write(sheet, &mut rels, out);
-    let m = |i: usize| num(p.margins.get(i).copied().unwrap_or(0.75) as f64);
+    // As short as the number itself is. (Studio change: upstream's went through a double, and 0.7 came out as 0.699999988079071.)
+    let m = |i: usize| p.margins.get(i).copied().unwrap_or(0.75).to_string();
     let _ =
         write!(s, "<pageMargins left=\"{}\" right=\"{}\" top=\"{}\" bottom=\"{}\" header=\"{}\" footer=\"{}\"/>", m(0), m(1), m(2), m(3), m(4), m(5));
     s.push_str("<pageSetup");
@@ -530,6 +623,30 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         let _ = write!(s, " fitToWidth=\"{w}\" fitToHeight=\"{h}\"");
     }
     let _ = write!(s, " orientation=\"{}\"", if p.orientation == Orientation::Landscape { "landscape" } else { "portrait" });
+    // (Studio addition.)
+    if let Some(n) = p.first_page {
+        let _ = write!(s, " firstPageNumber=\"{n}\" useFirstPageNumber=\"1\"");
+    }
+    for (attr, on) in [("pageOrder=\"overThenDown\"", p.over_then_down), ("blackAndWhite=\"1\"", p.black_and_white), ("draft=\"1\"", p.draft)] {
+        if on {
+            let _ = write!(s, " {attr}");
+        }
+    }
+    match p.comments {
+        gridcraft_model::PrintComments::None => {}
+        gridcraft_model::PrintComments::AtEnd => s.push_str(" cellComments=\"atEnd\""),
+        gridcraft_model::PrintComments::AsDisplayed => s.push_str(" cellComments=\"asDisplayed\""),
+    }
+    match p.errors {
+        gridcraft_model::PrintErrors::Displayed => {}
+        gridcraft_model::PrintErrors::Blank => s.push_str(" errors=\"blank\""),
+        gridcraft_model::PrintErrors::Dash => s.push_str(" errors=\"dash\""),
+        gridcraft_model::PrintErrors::NotAvailable => s.push_str(" errors=\"NA\""),
+    }
+    s.push_str(&more(
+        &["pageSetup"],
+        &["paperSize", "scale", "fitToWidth", "fitToHeight", "orientation", "firstPageNumber", "useFirstPageNumber", "pageOrder", "blackAndWhite", "draft", "cellComments", "errors", "id"],
+    ));
     if let Some(id) = kept.page_setup_id() {
         let _ = write!(s, " r:id=\"{id}\"");
     }
@@ -572,6 +689,12 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             let _ = write!(s, "</{tag}>");
         }
     }
+    if let Some(x) = said.as_ref().and_then(|x| x.raw("customProperties")).and_then(|x| crate::passthrough::map_rel_ids(&x, &mut |id| kept.ids.get(id).cloned())) {
+        s.push_str(&x);
+    }
+    for name in ["cellWatches", "ignoredErrors"] {
+        s.push_str(&as_it_was(name));
+    }
 
     // Drawing: pictures, charts, shapes.
     if let Some(rid) = write_objects(wb, si, &kept, &mut rels, out, false) {
@@ -582,16 +705,16 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     if !sheet.comments.is_empty() {
         out.comments += 1;
         let n = out.comments;
-        let ids = thread_ids(sheet, si);
-        out.part(&format!("xl/comments{n}.xml"), Some(CT_COMMENTS), comments_xml(sheet, &ids).into_bytes());
+        let ids = thread_ids(sheet, si, &were);
+        out.part(&format!("xl/comments{n}.xml"), Some(CT_COMMENTS), comments_xml(sheet, &ids, &were).into_bytes());
         if !ids.is_empty() {
-            let x = threaded_xml(sheet, &ids, &mut out.persons);
+            let x = threaded_xml(sheet, &ids, &mut out.persons, &were);
             out.part(&format!("xl/threadedComments/threadedComment{n}.xml"), Some(CT_THREADED_COMMENTS), x.into_bytes());
             rels.add_uri(REL_THREADED_COMMENT, &format!("../threadedComments/threadedComment{n}.xml"));
         }
         out.default_type("vml", "application/vnd.openxmlformats-officedocument.vmlDrawing");
         let vml_name = format!("xl/drawings/vmlDrawing{n}.vml");
-        let vml = kept.notes_vml(vml_xml(sheet, n), &vml_name, out);
+        let vml = kept.notes_vml(vml_xml(sheet, n, &were), &vml_name, out);
         out.part(&vml_name, None, vml.into_bytes());
         rels.add("comments", &format!("../comments{n}.xml"));
         let rid = rels.add("vmlDrawing", &format!("../drawings/vmlDrawing{n}.vml"));
@@ -599,7 +722,13 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
     } else if let Some(rid) = kept.lone_vml(&mut rels, out) {
         let _ = write!(s, "<legacyDrawing r:id=\"{rid}\"/>");
     }
+    // The pictures of the headers and the footers. (Studio addition.)
+    let pictures = sheet.preserved.iter().flat_map(|p| &p.elements).find(|e| e.slot == "legacyDrawingHF");
+    if let Some(x) = pictures.and_then(|e| crate::passthrough::map_rel_ids(&e.xml, &mut |id| kept.ids.get(id).cloned())) {
+        s.push_str(&crate::whole::bare(&x));
+    }
     s.push_str(&kept.elements());
+    s.push_str(&as_it_was("webPublishItems"));
     // Tables.
     if !tables.is_empty() {
         let mut parts = String::new();
@@ -609,8 +738,14 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
             out.table_id += 1;
             let n = out.tables;
             let name = table_name(&t.name, &mut used_names, out.table_id);
-            let xml = table_xml(t, cols, &name, out.table_id, out);
-            out.part(&format!("xl/tables/table{n}.xml"), Some(CT_TABLE), xml.into_bytes());
+            out.table_ids.insert(t.name.to_lowercase(), out.table_id);
+            let as_read = crate::whole::table(sheet, t, out.table_id, &name).map(|x| format!("{XML_DECL}{x}"));
+            let xml = as_read.unwrap_or_else(|| table_xml(t, cols, &name, out.table_id, out, &crate::whole::TableSaid::of(sheet, t)));
+            let part = format!("xl/tables/table{n}.xml");
+            if let Some(own) = crate::kept::rels_of(sheet, &format!("table:{}", t.name)) {
+                out.part(&crate::passthrough::rels_part_name(&part), None, crate::passthrough::part_rels_xml(own, &kept.names).into_bytes());
+            }
+            out.part(&part, Some(CT_TABLE), xml.into_bytes());
             let rid = rels.add("table", &format!("../tables/table{n}.xml"));
             let _ = write!(parts, "<tablePart r:id=\"{rid}\"/>");
         }
@@ -655,11 +790,54 @@ pub fn write_sheet(wb: &Workbook, si: usize, selected: bool, out: &mut Out) -> (
         }
         ext.push_str("</x14:sparklineGroups></ext>");
     }
+    ext.push_str(&crate::slicers::write_sheet(wb, si, &mut rels, out));
+    ext.push_str(&crate::whole::sheet_exts(said.as_ref()));
     if !ext.is_empty() {
         let _ = write!(s, "<extLst>{ext}</extLst>");
     }
     s.push_str("</worksheet>");
     (s, rels)
+}
+
+/// The first cell of a what-if table says what it is. (Studio addition.)
+fn what_if(sheet: &Sheet) -> std::collections::HashMap<CellRef, String> {
+    let one = |t: &gridcraft_model::DataTable| {
+        let how = match (t.row_input, t.col_input) {
+            (Some(r), Some(c)) => format!("dt2D=\"1\" dtr=\"1\" r1=\"{}\" r2=\"{}\"", r.a1(), c.a1()),
+            (Some(r), None) => format!("dt2D=\"0\" dtr=\"1\" r1=\"{}\"", r.a1()),
+            (None, c) => format!("dt2D=\"0\" dtr=\"0\" r1=\"{}\"", c.map(|c| c.a1()).unwrap_or_default()),
+        };
+        (t.body.start, format!("<f t=\"dataTable\" ref=\"{}\" {how}/>", t.body.a1()))
+    };
+    sheet.data_tables.iter().map(one).collect()
+}
+
+/// (Studio addition.)
+fn scenarios_xml(sheet: &Sheet) -> String {
+    if sheet.scenarios.is_empty() {
+        return String::new();
+    }
+    let mut s = String::from("<scenarios current=\"0\" show=\"0\">");
+    for x in &sheet.scenarios {
+        let _ = write!(s, "<scenario name=\"{}\"", esc_attr(&encode_xstring(&x.name)));
+        for (key, on) in [("locked", x.locked), ("hidden", x.hidden)] {
+            if on {
+                let _ = write!(s, " {key}=\"1\"");
+            }
+        }
+        let _ = write!(s, " count=\"{}\"", x.cells.len());
+        for (key, words) in [("user", &x.user), ("comment", &x.comment)] {
+            if !words.is_empty() {
+                let _ = write!(s, " {key}=\"{}\"", esc_attr(&encode_xstring(words)));
+            }
+        }
+        s.push('>');
+        for (c, v) in &x.cells {
+            let _ = write!(s, "<inputCells r=\"{}\" val=\"{}\"/>", c.a1(), esc_attr(&encode_xstring(v)));
+        }
+        s.push_str("</scenario>");
+    }
+    s + "</scenarios>"
 }
 
 fn write_cell(
@@ -705,7 +883,8 @@ fn write_cell(
         s.push_str(" cm=\"1\"");
         out.dynamic_arrays = true;
     }
-    if let Some(f) = formula {
+    let table = if formula.is_none() { out.what_if.get(&c).cloned() } else { None };
+    if formula.is_some() || table.is_some() {
         let t = match &value {
             Value::Text(_) => " t=\"str\"",
             Value::Bool(_) => " t=\"b\"",
@@ -714,8 +893,12 @@ fn write_cell(
         };
         s.push_str(t);
         s.push('>');
-        let text = esc(&crate::fmla::to_file(f));
-        match (f.array, dynamic) {
+        let text = formula.map(|f| esc(&crate::fmla::to_file(f))).unwrap_or_default();
+        if let Some(t) = &table {
+            s.push_str(t);
+        }
+        match (formula.and_then(|f| f.array), dynamic) {
+            _ if table.is_some() => {}
             (Some(r), _) => {
                 let _ = write!(s, "<f t=\"array\" ref=\"{}\">{text}</f>", r.a1());
             }
@@ -748,6 +931,10 @@ fn write_cell(
         Value::Empty | Value::Array(_) => s.push_str("/>"),
         Value::Number(n) => {
             let _ = write!(s, "><v>{}</v></c>", num(*n));
+        }
+        // What a formula spills is its own words: as a shared string Excel read it as #VALUE!, and showed that until it worked the sheet out again. (Studio change.)
+        Value::Text(t) if ov.is_none() && extra.is_some() => {
+            let _ = write!(s, " t=\"str\"><v>{}</v></c>", esc(&encode_xstring(t)));
         }
         Value::Text(t) => {
             // Words with looks of their own are a string of their own. (Studio addition.)
@@ -1023,6 +1210,25 @@ fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)], out: &mu
                 }
                 s.push_str("/>");
             }
+            // (Studio addition: these two.)
+            FilterCriterion::Dynamic(kind) => {
+                let _ = write!(s, "<dynamicFilter type=\"{}\"/>", esc_attr(kind));
+            }
+            FilterCriterion::Dates { parts, values, blanks } => {
+                let _ = write!(s, "<filters{}>", if *blanks { " blank=\"1\"" } else { "" });
+                for v in values {
+                    let _ = write!(s, "<filter val=\"{}\"/>", esc_attr(v));
+                }
+                const NAMES: [&str; 6] = ["year", "month", "day", "hour", "minute", "second"];
+                for p in parts.iter().filter(|p| !p.is_empty()) {
+                    s.push_str("<dateGroupItem");
+                    for (k, v) in NAMES.iter().zip(p) {
+                        let _ = write!(s, " {k}=\"{v}\"");
+                    }
+                    let _ = write!(s, " dateTimeGrouping=\"{}\"/>", NAMES[p.len().min(6) - 1]);
+                }
+                s.push_str("</filters>");
+            }
         }
         s.push_str("</filterColumn>");
     }
@@ -1030,7 +1236,7 @@ fn autofilter_xml(range: RangeRef, criteria: &[(u32, FilterCriterion)], out: &mu
     s
 }
 
-fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, out: &mut Out) -> String {
+fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, out: &mut Out, said: &crate::whole::TableSaid) -> String {
     let mut s =
         format!("{XML_DECL}<table xmlns=\"{NS_MAIN}\" id=\"{id}\" name=\"{0}\" displayName=\"{0}\" ref=\"{1}\"", esc_attr(name), t.range.a1());
     if !t.header_row {
@@ -1041,8 +1247,9 @@ fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, out: &mut Out) -> 
     } else {
         s.push_str(" totalsRowShown=\"0\"");
     }
+    s.push_str(&said.attrs());
     s.push('>');
-    if t.header_row && t.filter_button {
+    if t.header_row && (t.filter_button || !t.filter.is_empty()) {
         let end_row = if t.totals_row { t.range.end.row.saturating_sub(1).max(t.range.start.row) } else { t.range.end.row };
         let r = RangeRef::new(t.range.start, CellRef::new(end_row, t.range.end.col));
         s.push_str(&autofilter_xml(r, &t.filter, out));
@@ -1050,7 +1257,7 @@ fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, out: &mut Out) -> 
     let _ = write!(s, "<tableColumns count=\"{}\">", cols.len());
     for (i, name) in cols.iter().enumerate() {
         let col = t.columns.get(i);
-        let _ = write!(s, "<tableColumn id=\"{}\" name=\"{}\"", i + 1, esc_attr(&encode_xstring(name)));
+        let _ = write!(s, "<tableColumn id=\"{}\" name=\"{}\"{}", i + 1, esc_attr(&encode_xstring(name)), said.column(name));
         let totals = col.map(|c| c.totals).unwrap_or_default();
         if t.totals_row {
             let f = match totals {
@@ -1090,22 +1297,28 @@ fn table_xml(t: &Table, cols: &[String], name: &str, id: u32, out: &mut Out) -> 
     let style = if t.style.is_empty() { "TableStyleMedium2" } else { &t.style };
     let _ = write!(
         s,
-        "<tableStyleInfo name=\"{}\" showFirstColumn=\"{}\" showLastColumn=\"{}\" showRowStripes=\"{}\" showColumnStripes=\"{}\"/></table>",
+        "<tableStyleInfo name=\"{}\" showFirstColumn=\"{}\" showLastColumn=\"{}\" showRowStripes=\"{}\" showColumnStripes=\"{}\"/>{}</table>",
         esc_attr(style),
         t.first_col as u8,
         t.last_col as u8,
         t.banded_rows as u8,
-        t.banded_cols as u8
+        t.banded_cols as u8,
+        said.ext()
     );
     s
 }
 
 /// Ids of the threaded comments of sheet `si`: the thread's id, then one per reply. GUID-shaped
 /// and deterministic; they only need to be unique within the file.
-fn thread_ids(sheet: &Sheet, si: usize) -> BTreeMap<CellRef, Vec<String>> {
+fn thread_ids(sheet: &Sheet, si: usize, were: &crate::whole::Were<'_>) -> BTreeMap<CellRef, Vec<String>> {
     let mut seq: u64 = 0;
-    let mut ids = BTreeMap::new();
+    let mut ids: BTreeMap<CellRef, Vec<String>> = BTreeMap::new();
     for (cell, c) in sheet.comments.iter().filter(|(_, c)| c.threaded) {
+        // One nobody touched has the ids it had. (Studio addition.)
+        if let Some((_, own)) = crate::whole::thread(were, *cell, c).filter(|(_, own)| !ids.values().any(|v| v.first() == own.first())) {
+            ids.insert(*cell, own);
+            continue;
+        }
         let v: Vec<String> = (0..=c.replies.len())
             .map(|_| {
                 seq += 1;
@@ -1117,7 +1330,7 @@ fn thread_ids(sheet: &Sheet, si: usize) -> BTreeMap<CellRef, Vec<String>> {
     ids
 }
 
-fn comments_xml(sheet: &Sheet, ids: &BTreeMap<CellRef, Vec<String>>) -> String {
+fn comments_xml(sheet: &Sheet, ids: &BTreeMap<CellRef, Vec<String>>, were: &crate::whole::Were<'_>) -> String {
     // A threaded comment's legacy note is authored by `tc={thread id}`.
     let author_of = |cell: &CellRef, c: &gridcraft_model::Comment| match ids.get(cell).and_then(|v| v.first()) {
         Some(id) => format!("tc={id}"),
@@ -1153,7 +1366,13 @@ fn comments_xml(sheet: &Sheet, ids: &BTreeMap<CellRef, Vec<String>>) -> String {
             Some(id) => format!(" shapeId=\"0\" xr:uid=\"{id}\""),
             None => String::new(),
         };
-        let _ = write!(s, "<comment ref=\"{}\" authorId=\"{aid}\"{link}><text><r>{}</r></text></comment>", cell.a1(), crate::xml::t_el(&text));
+        // A note nobody changed keeps its runs, and one written here is in the face Excel gives a note. (Studio change.)
+        let words = match crate::whole::note(were, *cell, c).filter(|_| link.is_empty()) {
+            Some(raw) => raw.to_string(),
+            None if link.is_empty() => format!("<text><r><rPr><sz val=\"9\"/><color indexed=\"81\"/><rFont val=\"Tahoma\"/><family val=\"2\"/></rPr>{}</r></text>", crate::xml::t_el(&text)),
+            None => format!("<text><r>{}</r></text>", crate::xml::t_el(&text)),
+        };
+        let _ = write!(s, "<comment ref=\"{}\" authorId=\"{aid}\"{link}>{words}</comment>", cell.a1());
     }
     s.push_str("</commentList></comments>");
     s
@@ -1180,17 +1399,23 @@ fn iso_datetime(d: &str) -> bool {
 }
 
 /// `xl/threadedComments/threadedCommentN.xml`: each thread, then its replies (`parentId`).
-fn threaded_xml(sheet: &Sheet, ids: &BTreeMap<CellRef, Vec<String>>, persons: &mut Vec<String>) -> String {
-    let mut person = |name: &str| {
-        let i = persons.iter().position(|p| p == name).unwrap_or_else(|| {
-            persons.push(name.to_string());
-            persons.len() - 1
-        });
-        crate::write::person_guid(i)
+fn threaded_xml(sheet: &Sheet, ids: &BTreeMap<CellRef, Vec<String>>, persons: &mut Vec<(String, String, String)>, were: &crate::whole::Were<'_>) -> String {
+    let mut person = |name: &str| match persons.iter().find(|p| p.0 == name) {
+        Some(p) => p.1.clone(),
+        None => {
+            let id = crate::write::person_guid(persons.len());
+            let n = esc_attr(name);
+            persons.push((name.to_string(), id.clone(), format!(" id=\"{id}\" userId=\"{n}\" providerId=\"None\"")));
+            id
+        }
     };
     let mut s = format!("{XML_DECL}<ThreadedComments xmlns=\"{NS_THREADED}\" xmlns:x=\"{NS_MAIN}\">");
     for (cell, id) in ids {
         let Some(c) = sheet.comments.get(cell) else { continue };
+        if let Some((raw, _)) = crate::whole::thread(were, *cell, c).filter(|(_, own)| own == id) {
+            s.push_str(&raw);
+            continue;
+        }
         let entries = std::iter::once((&c.author, &c.text)).chain(c.replies.iter().map(|(a, t)| (a, t)));
         for (k, ((author, text), own)) in entries.zip(id).enumerate() {
             let date = match c.dates.get(k).filter(|d| iso_datetime(d)) {
@@ -1252,12 +1477,16 @@ fn protected_ranges_xml(sheet: &Sheet) -> String {
 }
 
 /// Legacy VML shapes Excel uses to display notes.
-fn vml_xml(sheet: &Sheet, n: u32) -> String {
+fn vml_xml(sheet: &Sheet, n: u32, were: &crate::whole::Were<'_>) -> String {
     let mut s = format!(
         "<xml xmlns:v=\"urn:schemas-microsoft-com:vml\" xmlns:o=\"urn:schemas-microsoft-com:office:office\" xmlns:x=\"urn:schemas-microsoft-com:office:excel\"><o:shapelayout v:ext=\"edit\"><o:idmap v:ext=\"edit\" data=\"{n}\"/></o:shapelayout><v:shapetype id=\"_x0000_t202\" coordsize=\"21600,21600\" o:spt=\"202\" path=\"m,l,21600r21600,l21600,xe\"><v:stroke joinstyle=\"miter\"/><v:path gradientshapeok=\"t\" o:connecttype=\"rect\"/></v:shapetype>"
     );
     for (i, (cell, c)) in sheet.comments.iter().enumerate() {
         let id = n as u64 * 1024 + 1 + i as u64;
+        if let Some(raw) = crate::whole::note_box(were, *cell, c, id) {
+            s.push_str(&raw);
+            continue;
+        }
         let vis = if c.visible { "visible" } else { "hidden" };
         let _ = write!(
             s,

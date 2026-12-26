@@ -41,8 +41,10 @@ pub fn transition(imp: &mut Imp, part: &Part, t: &El) -> Option<Transition> {
     });
     if let Some(snd) = t.path(&["sndAc", "stSnd", "snd"]) {
         tr.sound = dml::media_ref(imp, part, snd);
+        tr.sound_loop = t.path(&["sndAc", "stSnd"]).is_some_and(|s| s.bool("loop") == Some(true));
     }
-    if tr.kind == "none" && tr.advance_on_click && tr.advance_after_ms.is_none() && tr.sound.is_none() {
+    tr.sound_stop = t.path(&["sndAc", "endSnd"]).is_some();
+    if tr.kind == "none" && tr.advance_on_click && tr.advance_after_ms.is_none() && tr.sound.is_none() && !tr.sound_stop {
         return None;
     }
     Some(tr)
@@ -118,7 +120,15 @@ pub fn animations(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El, _shapes:
         let Some(file_id) = tgt.u32("spid") else { continue };
         let Some(shape) = ctx.lookup(file_id) else { continue };
         let paragraph = tgt.path(&["txEl", "pRg"]).and_then(|p| p.u32("st"));
-        let effect = maps::effect_for_preset(class, preset).unwrap_or_else(|| maps::fallback_effect(class));
+        let mut effect = maps::effect_for_preset(class, preset).unwrap_or_else(|| maps::fallback_effect(class));
+        // A clip is told what to do by its command. (Studio change.)
+        if class == AnimClass::Media {
+            effect = match c.find("cmd").and_then(|c| c.attr("cmd")).unwrap_or_default() {
+                "togglePause" | "pause" => "pause",
+                "stop" => "stop",
+                _ => "play",
+            };
+        }
         let start = match c.attr("nodeType") {
             Some("clickEffect") => AnimStart::OnClick,
             Some("afterEffect") => AnimStart::AfterPrevious,
@@ -128,7 +138,7 @@ pub fn animations(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El, _shapes:
             shape,
             class,
             effect: effect.to_string(),
-            option: maps::option_from_subtype(effect, sub),
+            option: maps::path_for_preset(preset).filter(|_| class == AnimClass::Path).map_or_else(|| maps::option_from_subtype(effect, sub), |(_, o)| o.to_string()),
             start,
             duration_ms: max_dur(c, 0).unwrap_or(0),
             delay_ms: c.path(&["stCondLst", "cond"]).and_then(|d| ms_attr(d, "delay")).unwrap_or(0),
@@ -146,6 +156,13 @@ pub fn animations(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El, _shapes:
             Some(v) => v.parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| (v / 1000.0).round().clamp(1.0, 10_000.0) as u32).unwrap_or(1),
             None => 1,
         };
+        // Which shape it opens in is said by its filter alone. (Studio addition.)
+        if matches!(effect, "shape" | "shapeOut")
+            && let Some((shape, way)) = c.find("animEffect").and_then(|e| e.attr("filter")).and_then(|f| f.trim_end_matches(')').split_once('('))
+            && matches!(shape, "circle" | "box" | "diamond" | "plus")
+        {
+            a.option = format!("{shape}{}", if way == "out" { "Out" } else { "In" });
+        }
         if let Some(m) = c.find("animMotion") {
             a.path = m.attr("path").map(String::from);
         }
@@ -172,4 +189,27 @@ pub fn animations(imp: &mut Imp, part: &Part, ctx: &IdCtx, timing: &El, _shapes:
         out.push((a, file_id, grp));
     }
     out.into_iter().map(|(a, _, _)| a).collect()
+}
+
+/// What each clip's own node says of it: how loud, over and over, hidden while it is still. (Studio addition.)
+pub fn clips(ctx: &IdCtx, timing: &El, shapes: &mut [Shape]) {
+    for tag in ["video", "audio"] {
+        let mut nodes = vec![];
+        timing.find_all(tag, &mut nodes);
+        for n in nodes {
+            let Some(c) = n.child("cMediaNode") else { continue };
+            let Some(id) = c.path(&["tgtEl", "spTgt"]).and_then(|t| t.u32("spid")).and_then(|id| ctx.lookup(id)) else { continue };
+            let Some(deckcraft_model::ShapeKind::Media(m)) = deckcraft_model::find_shape_mut(shapes, id).map(|s| &mut s.kind) else { continue };
+            m.volume = (c.f64("vol").unwrap_or(50_000.0) / 100_000.0).clamp(0.0, 1.0);
+            m.mute = c.bool("mute") == Some(true);
+            m.hide_while_not_playing = c.bool("showWhenStopped") == Some(false);
+            m.play_across_slides = c.u32("numSld").unwrap_or(1) > 1;
+            m.full_screen = n.bool("fullScrn") == Some(true);
+            m.narration = n.bool("isNarration") == Some(true);
+            if let Some(t) = c.child("cTn") {
+                m.loop_play = t.attr("repeatCount") == Some("indefinite");
+                m.rewind = t.attr("fill") == Some("remove");
+            }
+        }
+    }
 }

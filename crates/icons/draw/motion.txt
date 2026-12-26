@@ -72,11 +72,13 @@ insert-table
 key
 keyboard
 layout-dashboard
+layout-template
 link
 list-bullets
 list-details
 log-in
 logout
+mail
 maximize
 message
 message-plus
@@ -85,7 +87,10 @@ microphone
 minimize
 minus
 moon
+music
 network
+page-layout
+paintbrush
 palette
 panel-bottom
 panel-left
@@ -100,6 +105,7 @@ plus
 printer
 quote
 radar
+record
 redo-2
 refresh
 rewind
@@ -120,6 +126,7 @@ square-activity
 square-terminal
 star
 stash
+stop
 sun
 symlink
 table-options
@@ -132,6 +139,7 @@ typography
 undo-2
 unfold
 unlink
+video
 view-columns
 view-icons
 view-list

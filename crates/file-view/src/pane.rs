@@ -874,6 +874,7 @@ impl Pane {
                 crate::word::WordEvent::Done(words) => cx.emit(PaneEvent::Done(words.clone())),
                 // As every other kind says it, or its draft was written only
                 // when something else in the window changed.
+                crate::word::WordEvent::Open(path) => cx.emit(PaneEvent::Open(path.clone())),
                 crate::word::WordEvent::Dirty => cx.emit(PaneEvent::Changed),
             }
             cx.notify();

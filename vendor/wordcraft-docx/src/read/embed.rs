@@ -8,13 +8,14 @@
 //! `Document::passthrough`, with their content types and relationships in an
 //! [`EmbeddedManifest`](crate::package::EmbeddedManifest).
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use wordcraft_doc::graphic::{Embedded, EmbeddedRef};
 
 use super::Reader;
 use crate::package::{
-    CUSTOM_XML_ROOTS, ContentTypes, MAX_EMBEDDED_PARTS, MAX_EMBEDDED_RELS, MAX_EMBEDDED_XML, Rel, Rels, manifest_field_ok, rel_is, rt,
+    CUSTOM_XML_ROOTS, ContentTypes, MAX_EMBEDDED_PARTS, MAX_EMBEDDED_RELS, MAX_EMBEDDED_XML, OTHER_ROOTS, Rel, Rels, manifest_field_ok, rel_is, rt,
 };
 use crate::xml::{El, MAX_DEPTH, NAMESPACES, esc};
 
@@ -44,6 +45,36 @@ impl Reader<'_> {
         }
     }
 
+    /// The parts of the package and of the document this crate has no name for, kept whole with
+    /// what they point at. One a relationship is named by in the document's own text belongs to
+    /// what names it, and one of this crate's own is written by it. (Studio addition.)
+    pub(super) fn keep_others(&mut self, package: &Rels, document: &Rels) {
+        // By the last word of their type, as `rel_is` tells them.
+        const OURS: [&str; 34] = [
+            "officeDocument", "core-properties", "extended-properties", "custom-properties", "styles", "numbering", "settings", "theme", "footnotes", "endnotes",
+            "comments", "commentsExtended", "header", "footer", "image", "hyperlink", "vbaProject", "chart", "chartEx", "diagramData", "diagramDrawing", "diagramLayout",
+            "diagramQuickStyle", "diagramColors", "customXml", "fontTable", "webSettings", "attachedTemplate", "oleObject", "package", "control", "aFChunk", "subDocument",
+            // Signed is what the file was before it was changed.
+            "origin",
+        ];
+        let named: HashSet<String> = match self.pkg.get(&self.main).map(String::from_utf8_lossy) {
+            Some(text) => document.list.iter().filter(|r| text.contains(&format!("\"{}\"", r.id))).map(|r| r.id.clone()).collect(),
+            None => HashSet::new(),
+        };
+        let mut roots = String::new();
+        for (owner, rels) in [("P", package), ("D", document)] {
+            for rel in rels.list.iter().filter(|r| !r.external).take(MAX_EMBEDDED_RELS) {
+                let ours = OURS.iter().any(|k| rel.kind.rsplit('/').next() == Some(k)) || (owner == "D" && named.contains(&rel.id));
+                if !ours && [&rel.kind, &rel.target].iter().all(|s| manifest_field_ok(s)) && self.keep_part_tree(&rel.target) {
+                    roots.push_str(&format!("{owner}\t{}\t{}\n", rel.kind, rel.target));
+                }
+            }
+        }
+        if !roots.is_empty() {
+            self.doc.passthrough.insert(OTHER_ROOTS.into(), Arc::new(roots.into_bytes()));
+        }
+    }
+
     /// Keep `el` (an object's `a:graphic` or `w:object`, read with `rels`) and the parts it refers
     /// to, so the object can be written back. `extra` names relationships the object's parts use
     /// by id although its markup doesn't (a SmartArt drawing, named in the diagram's data part).
@@ -53,7 +84,11 @@ impl Reader<'_> {
         let mut ids = Vec::new();
         rel_ids(el, &mut ids, 0)?;
         let mut refs = Vec::new();
+        let lent = definitions(el, 0);
         for id in &ids {
+            if rels.by_id(id).is_none() && lent.iter().any(|(_, i)| i == id) {
+                continue;
+            }
             let rel = rels.by_id(id)?;
             if !rel.external && !self.keep_part_tree(&rel.target) {
                 return None;
@@ -161,4 +196,19 @@ fn standalone_xml(e: &El) -> Option<String> {
     }
     s.push_str(rest);
     (s.len() <= MAX_EMBEDDED_XML).then_some(s)
+}
+
+/// (Studio addition.) The ids a diagram names the definitions of its layout, its style and its
+/// colors by. A file may be without them: Word has its own of each by the name in the data part,
+/// and writes them in when it saves.
+pub(crate) fn definitions(el: &El, depth: usize) -> Vec<(&'static str, String)> {
+    if depth > crate::xml::MAX_DEPTH {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if el.name == "dgm:relIds" {
+        out.extend(["lo", "qs", "cs"].into_iter().filter_map(|a| Some((a, el.attr(&format!("r:{a}"))?.to_string()))));
+    }
+    out.extend(el.els().flat_map(|e| definitions(e, depth + 1)));
+    out
 }

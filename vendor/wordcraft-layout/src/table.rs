@@ -836,6 +836,8 @@ pub fn split_row(row: &RowLayout, cut: f32) -> Option<(RowLayout, RowLayout)> {
             continue;
         }
         match it {
+            // A cell's own are settled before it is cut.
+            Placed::Layer { .. } => {}
             Placed::Lines { story, path, para, l0, l1, x, y, turn } => {
                 let base = para.lines.get(*l0).map(|l| l.top).unwrap_or(0.0);
                 let mut split = *l1;

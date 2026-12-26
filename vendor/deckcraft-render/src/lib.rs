@@ -9,6 +9,7 @@
 
 pub mod canvas;
 mod chart;
+mod artistic;
 mod images;
 mod morph_path;
 mod morph_text;
@@ -33,6 +34,7 @@ use kurbo::{Affine, BezPath, PathEl, Point, Rect, Shape as _, Vec2};
 use canvas::{Blur, RenderContext};
 use vello_cpu::{Resources, peniko};
 
+pub use artistic::{EFFECTS, bake, look_of};
 pub use images::{decode as decode_image, gif_frame};
 pub use morph_path::PathMorph;
 pub use morph_text::TextMorph;
@@ -649,7 +651,28 @@ impl Renderer {
                     self.shape(ctx, f, rctx, c, gm, depth + 1);
                 }
             }
-            ShapeKind::Table(t) => table::draw(ctx, f.pres, rctx, t, m, x.w, x.h, &f.fields),
+            ShapeKind::Table(t) => {
+                // The shadow of a table is that of the cells with something in them. (Studio addition.)
+                if let Some(e) = s.effects.as_ref().filter(|e| e.outer_shadow.is_some()) {
+                    let mut geo = shape_geometry(&Shape::default(), x.w, x.h);
+                    geo.paths.truncate(1);
+                    if let Some(path) = geo.paths.first_mut() {
+                        let mut cells = BezPath::new();
+                        for (r, c, rect) in table::cell_rects(t, &table::row_heights(rctx, t, &f.fields)) {
+                            let own = t.cell(r, c).and_then(|k| k.fill.as_ref());
+                            if own.map_or(table::look(rctx, t, r, c).fill.is_some(), |f| !f.is_none()) {
+                                cells.extend(rect.to_path(0.1).iter());
+                            }
+                        }
+                        path.path = cells;
+                        let fx = Effects { outer_shadow: e.outer_shadow.clone(), ..Default::default() };
+                        if !path.path.elements().is_empty() {
+                            self.effects_below(ctx, rctx, &fx, None, &geo, &Some(Fill::solid(deckcraft_model::ColorRef::rgb(Rgba::BLACK))), None, m, x.w, x.h, None);
+                        }
+                    }
+                }
+                table::draw(ctx, f.pres, rctx, t, m, x.w, x.h, &f.fields)
+            }
             ShapeKind::Chart(c) => chart::draw(ctx, rctx, c, m, x.w, x.h),
             ShapeKind::Ink { strokes } => {
                 for sk in strokes {
@@ -683,7 +706,7 @@ impl Renderer {
         let (fill, fill_ph) = resolve::fill(rctx, s);
         let (line, line_ph) = resolve::line(rctx, s);
         let (effects, fx_ph) = resolve::effects(rctx, s);
-        let is_pic = matches!(s.kind, ShapeKind::Picture { .. });
+        let is_pic = matches!(s.kind, ShapeKind::Picture { .. } | ShapeKind::Opaque { .. });
         let outline = geo.outline();
         // Placeholders in the editor: dashed outline and prompt, nothing else when empty.
         let empty_ph = s.ph.is_some() && s.text.as_ref().is_none_or(TextBody::is_empty) && !is_pic && !matches!(s.kind, ShapeKind::Media(_));
@@ -713,6 +736,12 @@ impl Renderer {
                 paint::picture(ctx, f.pres, pf, bounds, m, t);
                 ctx.pop_layer();
             }
+            // A thing the engine knows none of is its picture. (Studio addition: upstream drew nothing.)
+            ShapeKind::Opaque { preview: Some(p), .. } => {
+                ctx.set_transform(m);
+                let pf = deckcraft_model::style::PictureFill { media: *p, ..Default::default() };
+                paint::picture(ctx, f.pres, &pf, Rect::new(0.0, 0.0, w, h), m, None);
+            }
             ShapeKind::Media(mc) => {
                 ctx.set_transform(m);
                 let bounds = Rect::new(0.0, 0.0, w, h);
@@ -723,7 +752,8 @@ impl Renderer {
                     ctx.set_paint(peniko::Color::from_rgba8(20, 20, 24, 255));
                     ctx.fill_rect(&bounds);
                 }
-                if !mc.video || mc.poster.is_none() {
+                // A sound with a picture of its own is seen as that. (Studio change.)
+                if mc.poster.is_none() {
                     paint::media_glyph(ctx, mc.video, bounds);
                 }
             }

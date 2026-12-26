@@ -59,6 +59,24 @@ thread_local! {
     static NOTES_OUT: Cell<Option<bool>> = const { Cell::new(None) };
 }
 
+/// The languages words can be read in, a document's too (`word/more.rs`).
+const LANGUAGES: [(&str, &str); 14] = [
+    ("en-US", "English (United States)"),
+    ("en-GB", "English (United Kingdom)"),
+    ("en-AU", "English (Australia)"),
+    ("zh-CN", "简体中文"),
+    ("zh-TW", "繁體中文"),
+    ("ja-JP", "日本語"),
+    ("ko-KR", "한국어"),
+    ("fr-FR", "Français"),
+    ("de-DE", "Deutsch"),
+    ("es-ES", "Español"),
+    ("it-IT", "Italiano"),
+    ("pt-BR", "Português (Brasil)"),
+    ("nl-NL", "Nederlands"),
+    ("ru-RU", "Русский"),
+];
+
 fn notes_out() -> bool {
     NOTES_OUT.with(|n| {
         let out = n.get().unwrap_or_else(|| crate::kept().notes.unwrap_or(true));
@@ -81,6 +99,13 @@ pub(super) fn notes_shown() -> f32 {
 fn mixed(accent: usize) -> [Value; 2] {
     let slot = format!("accent{accent}");
     [json!({"scheme": slot, "lumMod": 40000, "lumOff": 60000}), json!(slot)]
+}
+
+/// Words for a row of a menu: one line, whatever lines they were written in, and no wider than a menu is read.
+fn one_line(words: &str) -> String {
+    const MOST: usize = 64;
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    if words.chars().count() > MOST { words.chars().take(MOST - 1).chain(['…']).collect() } else { words }
 }
 
 impl DeckPane {
@@ -125,7 +150,7 @@ impl DeckPane {
                     this.take_side(this.from, w, cx);
                     this.paste(false, cx)
                 })
-                .kinds("deck-paste-kinds", phrase("Paste Options"), Do::Menu(vec![Entry::choice("paste", "icons/clipboard.svg", t("Paste")), Entry::choice("paste-plain", "icons/clipboard-text.svg", t("Paste as Plain Text"))])),
+                .kinds("deck-paste-kinds", phrase("Paste Options"), Do::Menu(vec![Entry::choice("paste", "icons/clipboard.svg", t("Paste")), Entry::choice("paste-plain", "icons/clipboard-text.svg", t("Paste as Plain Text")), Entry::choice("paste-theirs", "icons/palette.svg", t("Keep Source Formatting"))])),
                 call("deck-cut-out", "icons/scissors.svg", phrase("Cut (⌘X)"), |this: &mut Self, w, cx| {
                     this.take_side(this.from, w, cx);
                     this.copy(true, cx)
@@ -168,6 +193,7 @@ impl DeckPane {
                 menu("deck-columns", "icons/columns-2.svg", phrase("Columns"), vec![columns(1, "icons/file-text.svg", phrase("One Column")), columns(2, "icons/columns-2.svg", phrase("Two Columns")), columns(3, "icons/columns-3.svg", phrase("Three Columns"))]).live(words && shape),
                 menu("deck-text-way", "icons/text-orientation.svg", phrase("Text Direction"), look.way_rows()).live(words),
                 menu("deck-stand", "icons/layout-align-middle.svg", phrase("Align Text"), stands).live(words),
+                    call("deck-to-smart", crate::parts::diagram::INSERT.0, phrase("Convert to SmartArt"), |this: &mut Self, w, cx| this.drop_layouts_of("deck-to-smart", true, w, cx)).live(self.turns_to_diagram()),
             ]),
             set(Hue::Look, vec![
                 self.arrange_menu(),
@@ -200,20 +226,41 @@ impl DeckPane {
 
     pub(super) fn review_page(&self) -> Vec<Set<Self>> {
         let slide = self.slide_now();
-        let writes = self.kept.takes_comments();
         let here = slide.is_some_and(|s| !s.comments.is_empty());
         let at = self.slide();
         let elsewhere = self.deck().is_some_and(|d| d.slides.iter().enumerate().any(|(n, s)| n != at && !s.comments.is_empty()));
         vec![
             named(Hue::Put, vec![
-                call("deck-comment", "icons/message-plus.svg", phrase("New Comment"), |this: &mut Self, w, cx| this.ask(Asked::Comment, "deck-comment", w, cx)).live(slide.is_some() && writes),
+                call("deck-comment", "icons/message-plus.svg", phrase("New Comment"), |this: &mut Self, w, cx| this.ask(Asked::Comment, "deck-comment", w, cx)).live(slide.is_some()),
                 menu("deck-comments", "icons/message.svg", phrase("Comments"), self.comment_rows(None)).live(here),
                 call("deck-comment-back", "icons/arrow-up.svg", phrase("Previous Comment"), |this: &mut Self, _, cx| this.step_comment(false, cx)).short(phrase("Previous|comment")).live(elsewhere),
                 call("deck-comment-on", "icons/arrow-down.svg", phrase("Next Comment"), |this: &mut Self, _, cx| this.step_comment(true, cx)).short(phrase("Next|comment")).live(elsewhere),
-                does("deck-comments-gone", "icons/trash.svg", phrase("Delete All Comments"), "comment.delete", json!({"all": true})).live(writes && (here || elsewhere)),
+                does("deck-comments-gone", "icons/trash.svg", phrase("Delete All Comments"), "comment.delete", json!({"all": true})).live(here || elsewhere),
             ]),
-            named(Hue::Look, vec![call("deck-heard", "icons/accessibility.svg", phrase("Check Accessibility"), Self::drop_heard).live(slide.is_some())]),
+            named(Hue::Look, vec![
+                call("deck-heard", crate::parts::access::REVIEW.0, crate::parts::access::REVIEW.1, Self::turn_access).live(slide.is_some()),
+                call("deck-language", "icons/language.svg", phrase("Language"), Self::drop_languages).live(self.writing().is_some() || self.thing_shape().is_some()),
+                    call("deck-thesaurus", crate::parts::thesaurus::REVIEW.0, crate::parts::thesaurus::REVIEW.1, Self::drop_thesaurus).live(self.has_thesaurus()),
+                does("deck-read-only", "icons/lock.svg", phrase("Always Open Read-Only"), "show.readonly", json!({})).lit(self.deck().is_some_and(|d| d.show.read_only)),
+            ]),
         ]
+    }
+
+    /// The languages the words chosen can be read in, or none of them.
+    fn drop_languages(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let mut rows: Vec<Row> = LANGUAGES.iter().map(|(key, words)| Row::new(*key, *words)).collect();
+        rows.push(Row::new("off", t("Do Not Check Spelling or Grammar")));
+        self.drop("deck-language", Card::List(List { rows, chosen: self.spoken(), width: 230., entry: crate::office_ui::Entry::Filter }), window, cx);
+    }
+
+    fn spoken(&self) -> Option<SharedString> {
+        let st = self.state()?;
+        let (body, at) = match self.writing() {
+            Some(sel) => (place::body(st, sel)?, sel.ordered().0 .0),
+            None => (self.thing_shape()?.text.as_ref()?, 0),
+        };
+        let run = body.paragraphs.get(at)?.runs.first()?;
+        if run.props.no_proof == Some(true) { Some("off".into()) } else { run.props.lang.clone().map(Into::into) }
     }
 
     /// To the next slide with something said of it, or the one before, round
@@ -229,35 +276,6 @@ impl DeckPane {
         }
     }
 
-    /// What one who listens to the slides would miss: each is gone to by a
-    /// press on it.
-    fn drop_heard(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let Ok(Value::Array(all)) = self.session.execute("review.accessibility", &json!({})) else { return };
-        let Some(under) = self.anchors.borrow().get("deck-heard").copied() else { return };
-        let mut rows: Vec<Entry> = Vec::new();
-        for (begins, icon, words) in [("Missing slide title", "icons/heading.svg", phrase("Slides Without a Title")), ("Missing alternative", "icons/accessibility.svg", phrase("Without a Description")), ("Hard-to-read", "icons/contrast-2.svg", phrase("Text Hard to Read"))] {
-            let these: Vec<_> = all.iter().filter(|i| i["issue"].as_str().is_some_and(|w| w.starts_with(begins))).collect();
-            if these.is_empty() {
-                continue;
-            }
-            if !rows.is_empty() {
-                rows.push(Entry::Rule);
-            }
-            rows.push(Entry::Note(t(words).into()));
-            rows.extend(these.into_iter().map(|i| {
-                let slide = i["slide"].as_u64().unwrap_or(0);
-                let place = tf("Slide {n}", &[("n", &(slide + 1))]);
-                let label = i["name"].as_str().map_or(place.clone(), |name| format!("{place}: {name}"));
-                Entry::choice(format!("see:{slide}:{}", i["shape"].as_u64().map(|s| s.to_string()).unwrap_or_default()), icon, label)
-            }));
-        }
-        if rows.is_empty() {
-            rows.push(Entry::Note(t("Nothing to Fix").into()));
-        }
-        self.menus.show_under("deck-heard", under, rows);
-        cx.notify();
-    }
-
     /// What is said about the slide, or the one said at a mark, with a way
     /// to take each away.
     pub(super) fn comment_rows(&self, one: Option<usize>) -> Vec<Entry> {
@@ -267,16 +285,24 @@ impl DeckPane {
             if !rows.is_empty() {
                 rows.push(Entry::Rule);
             }
-            rows.extend(std::iter::once(c).chain(&c.replies).map(|c| Entry::Note(if c.author.is_empty() { c.text.clone() } else { format!("{}: {}", c.author, c.text) }.into())));
-            if self.kept.takes_comments() {
-                rows.push(Entry::choice(format!("ask:reply:{i}"), "icons/message-reply.svg", t("Reply")));
-                rows.push(row("comment.delete", json!({ "index": i }), "icons/trash.svg", t("Delete Comment")));
+            let said = |c: &deckcraft_model::Comment| if c.author.is_empty() { c.text.clone() } else { format!("{}: {}", c.author, c.text) };
+            rows.extend(std::iter::once(c).chain(&c.replies).map(|c| Entry::Note(one_line(&said(c)).into())));
+            rows.push(Entry::choice(format!("ask:reply:{i}"), "icons/message-reply.svg", t("Reply")));
+            if self.kept.settles_comments() {
+                rows.push(row_on("comment.resolve", json!({ "index": i, "resolved": !c.resolved }), "icons/message-check.svg", t("Resolve"), c.resolved));
             }
+            rows.push(row("comment.delete", json!({ "index": i }), "icons/trash.svg", t("Delete Comment")));
         }
         rows
     }
 
-    pub(super) fn view_page(&self) -> Vec<Set<Self>> {
+    /// What the second row of that page begins with.
+    pub(super) fn outline_tool(&self, any: bool) -> crate::ribbon::Tool<Self> {
+        call("deck-outline", "icons/list-tree.svg", phrase("Outline View"), |this: &mut Self, _, cx| this.outline_turn(cx)).lit(self.outlined && self.side_out()).live(any)
+    }
+
+    /// The first row of the page of looking: where in the deck, and how large.
+    pub(super) fn view_first(&self) -> Vec<Set<Self>> {
         vec![
             named(Hue::Lay, vec![
                 call("deck-navigate", "icons/layout-sidebar.svg", phrase("Navigation"), |this: &mut Self, _, cx| this.toggle_side(cx)).lit(self.side_out()).kinds(
@@ -476,7 +502,8 @@ impl DeckPane {
     /// The animations of a kind, by their names.
     pub(super) fn drop_effects(&mut self, what: &'static str, class: AnimClass, window: &mut Window, cx: &mut Context<Self>) {
         let now = self.moving().filter(|(_, a)| a.class == class && !super::tools::ADDS.iter().any(|(c, _)| *c == what)).map(|(_, a)| a.effect.clone().into());
-        let rows = super::tools::effects_of(class).iter().map(|(id, words)| Row::new(*id, t(words))).collect();
+        let own = (class == AnimClass::Path).then(|| Row::new("customPath", t("Custom Path")));
+        let rows = super::tools::effects_of(class).iter().map(|(id, words)| Row::new(*id, t(words))).chain(own).collect();
         self.drop(what, Card::List(List { rows, chosen: now, width: 190., entry: crate::office_ui::Entry::None }), window, cx);
     }
 
@@ -535,6 +562,9 @@ impl DeckPane {
 
     /// What was chosen in one of them, where it is one of these.
     pub(super) fn picked_more(&mut self, what: &'static str, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.photo_picked(what, key, cx) || self.thing_picked(what, key, cx) {
+            return true;
+        }
         match what {
             "deck-bullet-kinds" if key == "go:ink" => {
                 self.stand_in("deck-bullet-ink", what);
@@ -546,7 +576,10 @@ impl DeckPane {
             }
             "deck-turn" => {
                 self.run("transition.set", json!({ "kind": key }), cx);
+                self.preview(true, cx);
             }
+            "deck-path" | "deck-add-path" if key == "customPath" => self.path_begin(cx),
+            "deck-move-ink" => self.move_ink(key, cx),
             "deck-comes" | "deck-stress" | "deck-goes" | "deck-path" => {
                 let class = match what {
                     "deck-stress" => AnimClass::Emphasis,
@@ -555,10 +588,12 @@ impl DeckPane {
                     _ => AnimClass::Entrance,
                 };
                 self.run("animation.set", json!({"effect": key, "class": class.xml()}), cx);
+                self.preview(false, cx);
             }
             card if super::tools::ADDS.iter().any(|(c, _)| *c == card) => {
                 let class = super::tools::ADDS.iter().find(|(c, _)| *c == card).map_or("entr", |(_, class)| class.xml());
                 self.run("animation.add", json!({"effect": key, "class": class}), cx);
+                self.preview(false, cx);
             }
             "deck-word-art" => {
                 self.run("insert.wordArt", json!({"text": t("Your Text Here"), "style": key.parse::<u32>().unwrap_or(1)}), cx);
@@ -572,6 +607,14 @@ impl DeckPane {
                 self.run("table.style", json!({ "style": key }), cx);
             }
             "deck-bullet-kinds" => self.format("format.bullets", if key == "off" { json!({"on": false}) } else { json!({"on": true, "char": key}) }, cx),
+            "deck-language" => {
+                let key = key.to_string();
+                let set = move |s: &mut Session| place::format_letters(s, &|r| if key == "off" { r.no_proof = Some(true) } else { (r.lang, r.no_proof) = (Some(key.clone()), None) });
+                match self.cells_chosen() {
+                    Some(block) => self.as_one("Language", |s| cells::each(s, block, &mut |s| set(s)), cx),
+                    None => self.as_one("Language", set, cx),
+                };
+            }
             "deck-number-kinds" if key == "from" => self.ask(Asked::From, "deck-number-kinds", window, cx),
             "deck-number-kinds" => self.format("format.numbering", if key == "off" { json!({"on": false}) } else { json!({"on": true, "scheme": key}) }, cx),
             "deck-bullet-ink" => {

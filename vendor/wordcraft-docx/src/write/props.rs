@@ -208,7 +208,13 @@ pub fn ppr_inner(w: &mut W, p: &ParaProps, framed: bool, num_change: Option<&Cha
     toggle(w, "w:keepNext", p.keep_next);
     toggle(w, "w:keepLines", p.keep_lines);
     toggle(w, "w:pageBreakBefore", p.page_break_before);
-    if framed && let Some(lines) = p.drop_cap.filter(|l| *l > 0) {
+    // (Studio addition.) The frame the file has, where it is still the same: a drop cap is one too.
+    let lines = p.drop_cap.filter(|l| *l > 0);
+    let own = p.frame.as_deref().filter(|_| p.framed("dropCap").filter(|d| *d != "none").map(|_| p.framed("lines").and_then(|l| l.parse().ok()).unwrap_or(3)) == lines);
+    if let Some(own) = own {
+        let attrs: Vec<(&str, &str)> = own.lines().filter_map(|l| l.split_once('=')).collect();
+        w.empty("w:framePr", &attrs);
+    } else if framed && let Some(lines) = lines {
         w.empty(
             "w:framePr",
             &[("w:dropCap", "drop"), ("w:lines", &n(lines.min(10) as i64)), ("w:wrap", "around"), ("w:vAnchor", "text"), ("w:hAnchor", "text")],

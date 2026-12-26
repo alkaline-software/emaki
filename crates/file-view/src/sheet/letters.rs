@@ -33,6 +33,11 @@ struct Line {
 }
 
 impl Turned<'_> {
+    /// How long other words would be, set as these are.
+    pub(super) fn of(&self, text: &str) -> f32 {
+        Turned { text, ..*self }.long()
+    }
+
     fn set(&self) -> Line {
         let db = FontDb::global();
         let style = match (self.bold, self.italic) {

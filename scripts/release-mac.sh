@@ -54,7 +54,7 @@ APP=dist/Emaki.app
 if [[ "$IDENTITY" == "-" ]]; then
   codesign --force --deep --sign - "$APP"
 else
-  codesign --force --deep --sign "$IDENTITY" --options runtime --timestamp "$APP"
+  codesign --force --deep --sign "$IDENTITY" --options runtime --timestamp --entitlements crates/emaki-app/macos/Emaki.entitlements "$APP"
 fi
 codesign --verify --deep --strict --verbose=2 "$APP"
 

@@ -13,6 +13,15 @@ Each is marked `(Studio addition.)` where it is made.
 5. **The document's compatibility switches** (`Settings::compat_on`, `compat_set`), kept as they were read.
 6. **A paragraph deleted whole leaves the next as it was** (`delete_range` in `edit.rs`): upstream gave what followed the deleted one's form, so the text under a heading taken out became a heading.
 7. **A paragraph pasted keeps its looks and leaves the others theirs** (`insert_fragment` in `edit.rs`): upstream gave what is pasted at a paragraph's start that paragraph's form, and what follows it the form of the last one pasted, so a line pasted over a heading became a heading and the heading plain text.
+8. **An outline by its name, and a drawing's own markup** (`drawn.rs`, `ShapeExtra::preset`, `Float::kept`, `TextBody::inset`): upstream has nine shapes and read every other as the nearest of them, and saved that in its place.
+9. **What lies over what, a drawing's name, and one that is hidden** (`Float::z`, `name`, `hidden`).
+10. **A watermark is told from other drawings** (`InlineObject::is_watermark`, `ShapeExtra::vml`).
+11. **The merge a document is set up for** (`MailMerge`, `Settings::mail_merge`).
+12. **A curved connector** (`connector_segs`) is the two curves of the standard's `curvedConnector3`.
+13. **A drawing of a kind there is no model of** (`Other` in `drawn.rs`, `Float::other`): ink and a 3D model are a picture here with their own markup beside it, `InlineObject::is_ink` for the first.
+14. **How much shows through a diagram's fill** (`fade` of `GraphicItem::Path`).
+15. **Words that stand upright in a shape that is turned** (`TextBody::upright`, `bodyPr/@upright`).
+16. **The frame a paragraph stands in** (`ParaProps::frame`, `framed`): its attributes as the file has them.
 
 ## Taking a newer one
 

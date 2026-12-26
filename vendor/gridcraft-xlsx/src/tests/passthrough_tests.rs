@@ -274,7 +274,7 @@ fn unmodelled_parts_survive_a_round_trip() {
     let vml_part = u.target(&sheet, &vml_id).1;
     let vml = u.text(&vml_part);
     assert!(vml.contains("_x0000_s1025") && vml.contains("_x0000_s1026"));
-    assert!(!vml.contains("old note") && !vml.contains("_x0000_s1027"), "the source's note shape is replaced");
+    assert!(!vml.contains("_x0000_s1027"), "the source's note shape is given a number of its own");
     assert_eq!(vml.matches("ObjectType=\"Note\"").count(), 1);
     assert!(vml.contains("_x0000_s2049") && vml.contains("data=\"1,2\""), "{vml}");
     let img = u.rels(&vml_part);
@@ -291,8 +291,10 @@ fn unmodelled_parts_survive_a_round_trip() {
     da.sort();
     db.sort();
     assert_eq!(da, db);
-    assert_eq!(a.elements.len(), b.elements.len());
-    assert_eq!(wb.preserved.as_deref().unwrap().parts.len(), wb2.preserved.as_deref().unwrap().parts.len());
+    let slots = |p: &gridcraft_model::Preserved| p.elements.iter().map(|e| e.slot.clone()).filter(|s| ["picture", "oleObjects", "controls", "pageSetup"].contains(&s.as_str())).collect::<Vec<_>>();
+    assert_eq!(slots(a), slots(b));
+    let of_package = |wb: &gridcraft_model::Workbook| wb.preserved.as_deref().unwrap().parts.iter().filter(|p| !p.content_type.is_empty()).count();
+    assert_eq!(of_package(&wb), of_package(&wb2));
     u.assert_valid();
 }
 
@@ -413,7 +415,8 @@ fn damaged_kept_content_is_dropped_without_failing_the_read() {
     names.sort();
     assert_eq!(names, ["customXml/item1.xml", "customXml/itemProps1.xml"]);
     assert!(p.elements.is_empty());
-    assert!(wb.sheet(0).unwrap().preserved.is_none());
+    // (Studio change: the page's own words are kept, and nothing they would name.)
+    assert!(wb.sheet(0).unwrap().preserved.as_ref().is_none_or(|p| p.parts.is_empty() && p.rels.is_empty() && p.vml.is_none()));
     let u = Unpacked::new(&write_xlsx(&wb).unwrap());
     u.assert_valid();
     assert!(!u.text("xl/workbook.xml").contains("externalReferences"));

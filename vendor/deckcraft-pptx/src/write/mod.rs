@@ -40,6 +40,8 @@ pub struct Exp<'a> {
     pub p: &'a Presentation,
     pub pkg: PackageOut,
     media_parts: HashMap<MediaId, String>,
+    /// The parts of pictures as they came. (Studio addition.)
+    first_parts: HashMap<MediaId, String>,
     n_image: u32,
     n_media: u32,
     n_chart: u32,
@@ -132,6 +134,20 @@ impl Exp<'_> {
         if m.data.is_empty() {
             let link = m.link.clone()?;
             return Some(o.rels.add(kind, &link, true));
+        }
+        // The picture as it came is a part of its own: PowerPoint takes one that is named as both for broken, and makes one of two alike (`original.rs`). (Studio addition.)
+        if kind.ends_with("/hdphoto") {
+            let (ext, ct, data) = (ext_for(&m.content_type, &m.name, &m.data), m.content_type.clone(), crate::original::marked(&m.data));
+            let name = match self.first_parts.get(&id) {
+                Some(name) => name.clone(),
+                None => {
+                    let name = format!("ppt/media/hdphoto{}.{ext}", self.first_parts.len() + 1);
+                    self.pkg.binary(&name, &ct, data);
+                    self.first_parts.insert(id, name.clone());
+                    name
+                }
+            };
+            return Some(o.rels.add(kind, &opc::relative(&o.name, &name), false));
         }
         let part = self.media_part(id)?;
         Some(o.rels.add(kind, &opc::relative(&o.name, &part), false))
@@ -367,6 +383,7 @@ pub fn export(p: &Presentation) -> Result<Vec<u8>, PptxError> {
         p,
         pkg: PackageOut::default(),
         media_parts: HashMap::new(),
+        first_parts: HashMap::new(),
         n_image: 0,
         n_media: 0,
         n_chart: 0,
@@ -562,9 +579,8 @@ fn slide_xml(x: &mut Exp, o: &mut Out, s: &Slide) -> Vec<u8> {
     if let Some(t) = &s.transition {
         timing::transition(&mut w, x, o, t);
     }
-    if !s.animations.is_empty() {
-        timing::timing(&mut w, x, &s.animations, &s.shapes, &ids);
-    }
+    // A clip has a node there with nothing that moves. (Studio change.)
+    timing::timing(&mut w, x, &s.animations, &s.shapes, &ids);
     ext_list(&mut w, s.raw_ext.as_deref());
     w.close("p:sld");
     w.finish()

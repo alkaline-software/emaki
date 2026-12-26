@@ -10,31 +10,31 @@ use crate::i18n::phrase;
 use crate::widgets::{float_shadow, run, swallow_click, tip, Lights as _, MENU_IN, MENU_OUT};
 
 /// The key context of a card that is out: the window has Escape for itself, and a key that is bound reaches no listener.
-pub(super) const CONTEXT: &str = "PdfCard";
+pub(crate) const CONTEXT: &str = "PdfCard";
 
 /// A card under the tool that dropped it, and since when.
-pub(super) struct Out {
+pub(crate) struct Out {
     under: Bounds<Pixels>,
     at: Instant,
-    pub(super) going: bool,
+    pub(crate) going: bool,
 }
 
 impl Out {
-    pub(super) fn new(under: Bounds<Pixels>) -> Self {
+    pub(crate) fn new(under: Bounds<Pixels>) -> Self {
         Out { under, at: Instant::now(), going: false }
     }
 
     /// On its way out, which is over after `MENU_OUT`.
-    pub(super) fn go(&mut self) {
+    pub(crate) fn go(&mut self) {
         (self.going, self.at) = (true, Instant::now());
     }
 
-    pub(super) fn gone(&self) -> bool {
+    pub(crate) fn gone(&self) -> bool {
         self.going && self.at.elapsed() >= MENU_OUT
     }
 
     /// It with what is in it, and the ground round it, where a press puts it away.
-    pub(super) fn draw(&self, body: Stateful<Div>, theme: &Theme, off: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> AnyElement {
+    pub(crate) fn draw(&self, body: Stateful<Div>, theme: &Theme, off: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> AnyElement {
         let (t, moving) = run(self.at, if self.going { MENU_OUT } else { MENU_IN });
         let t = if self.going { 1. - t } else { t };
         let at = point(self.under.left(), self.under.bottom() + px(4. - 4. * (1. - t)));

@@ -40,7 +40,7 @@ fn sample() -> Workbook {
         s.fill = Fill::solid(Color::Rgb(0xFFEE00));
         s.borders.bottom = BorderLine { style: BorderStyle::Double, color: Color::Rgb(0xFF0000) };
         s.borders.diag_down = BorderLine::thin();
-        s.align = Alignment { h: HAlign::Center, v: VAlign::Top, wrap: true, shrink: false, indent: 1, rotation: -30 };
+        s.align = Alignment { h: HAlign::Center, v: VAlign::Top, wrap: true, shrink: false, indent: 1, rotation: -30, ..Default::default() };
         s.protection.locked = false;
     });
     let money = wb.styles.derive(StyleId::DEFAULT, |s| s.num_fmt = NumFmt::new("#,##0.00 \"€\""));
@@ -281,6 +281,12 @@ fn sample() -> Workbook {
         even_footer: "&R&A".into(),
         hf_scale_with_doc: false,
         hf_align_with_margins: true,
+        first_page: Some(5),
+        over_then_down: true,
+        black_and_white: true,
+        draft: true,
+        comments: gridcraft_model::PrintComments::AtEnd,
+        errors: gridcraft_model::PrintErrors::Dash,
     };
     s.sparklines.push(Sparkline { cell: at("J2"), source: "B2:B3".into(), kind: SparklineKind::WinLoss, color: Color::Rgb(0x112233), markers: true });
     s.tables.push(Table {
@@ -307,6 +313,7 @@ fn sample() -> Workbook {
     });
     let png = b"\x89PNG\r\n\x1a\n0000IHDRfake".to_vec();
     s.images.push(Image {
+        look: Default::default(),
         id: 10,
         // A non-default anchor mode, to prove it survives an xlsx round-trip.
         anchor: Anchor { cell: at("C10"), dx: 5.0, dy: 4.0, width: 120.0, height: 80.0, mode: AnchorMode::MoveOnly },
@@ -349,14 +356,15 @@ fn sample() -> Workbook {
             text_outline: Some((Color::Rgb(0xFF0000), 1.5)),
             align: Some(ShapeTextAlign::Right),
             anchor: Some(ShapeTextAnchor::Bottom),
+            ..Default::default()
         },
     });
-    let base_chart = Chart {
+    let base_chart = Chart { more: Default::default(),
         id: 20,
         kind: ChartKind::ColumnClustered,
         anchor: Anchor { cell: at("J5"), dx: 0.0, dy: 0.0, width: 480.0, height: 288.0, ..Default::default() },
         title: Some("Sales".into()),
-        series: vec![Series {
+        series: vec![Series { more: Default::default(),
             name: Some("'Data & Stuff'!$B$1".into()),
             categories: Some("'Data & Stuff'!$A$2:$A$3".into()),
             values: "'Data & Stuff'!$B$2:$B$3".into(),

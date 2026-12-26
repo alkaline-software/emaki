@@ -16,6 +16,7 @@ mod package;
 mod read;
 mod smart_art;
 mod units;
+pub mod watermark;
 mod wordml2003;
 mod write;
 mod xml;
@@ -142,4 +143,13 @@ pub enum DocxError {
     /// (or encrypting failed).
     #[error("encrypted document: {0}")]
     Encryption(String),
+}
+
+#[cfg(test)]
+mod drawn;
+
+/// The kind of the model's nearest to an outline by its name in the file, and whether it is that very one. (Studio addition.)
+pub fn nearest_kind(preset: &str) -> (wordcraft_doc::para::ShapeKind, bool) {
+    let kind = read::preset_kind(preset);
+    (kind, read::kind_preset(kind) == preset)
 }

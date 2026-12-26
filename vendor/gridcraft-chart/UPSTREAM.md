@@ -9,7 +9,10 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 1. **`Ways` in `ChartData`**: what a deck's chart says and a workbook's model does not (each point's color, the gaps, an axis's ends, a doughnut's hole, whether a radar is filled).
 2. **A doughnut has a ring for each series**, the first inside.
 3. **A pie's parts are in the workbook's own colors**, where upstream took the default theme's.
-4. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
+4. **Lines and areas whose parts make a whole, a radar's markers, scattered points with lines alone, and Pareto** (`render.rs`).
+5. **A histogram's bins are as wide as Excel's** (Scott's rule), and the closing price of a stock stands across its line.
+6. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
+7. **Three dimensions, surfaces and pies with a second beside them** (`deep.rs`, `pies`), points with colors of their own, parts drawn out, and labels that say what the chart asks (`said`).
 
 ## Taking a newer one
 

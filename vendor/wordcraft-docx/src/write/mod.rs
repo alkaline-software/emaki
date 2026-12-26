@@ -108,6 +108,20 @@ pub(crate) struct Writer<'d> {
     txbx_links: HashMap<u32, (u32, u32)>,
 }
 
+/// Over every drawing that has a height of its own. (Studio addition.)
+fn highest(doc: &Document) -> u32 {
+    let mut top = 251_658_240i64;
+    let stories = std::iter::once(wordcraft_doc::StoryRef::Body).chain(doc.parts.keys().map(|id| wordcraft_doc::StoryRef::Part(*id)));
+    for story in stories {
+        for path in doc.para_paths(story) {
+            for o in doc.para(story, &path).into_iter().flat_map(|p| &p.objects) {
+                top = top.max(o.frame().map_or(0, |(_, _, f)| f.z));
+            }
+        }
+    }
+    u32::try_from(top).unwrap_or(251_658_240).min(u32::MAX - 100_000)
+}
+
 const CT_WML: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.";
 
 /// Write a `.docx` package.
@@ -143,7 +157,7 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor) -> Result<Vec<(String,
         // Fresh drawing ids start past the shapes' own (connectors refer to those).
         docpr: doc.next_shape_id().saturating_sub(1),
         shape_ids: std::collections::HashSet::new(),
-        z: 251_658_240,
+        z: highest(doc),
         footnotes: Vec::new(),
         endnotes: Vec::new(),
         hf: Vec::new(),
@@ -174,11 +188,18 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor) -> Result<Vec<(String,
 
     // Comments get paragraph ids before any story is written.
     let mut comment_paras: Vec<(u32, String)> = Vec::new();
+    let read_paras: HashMap<u32, String> = doc
+        .passthrough
+        .get(crate::package::COMMENT_PARAS)
+        .map(|b| String::from_utf8_lossy(b).lines().filter_map(|l| l.split_once('\t').and_then(|(id, p)| Some((id.parse().ok()?, p.to_string())))).collect())
+        .unwrap_or_default();
     for (i, (cid, c)) in doc.comments.iter().enumerate() {
         if let Some(part) = doc.parts.get(&c.part)
             && let Some(last) = part.blocks.iter().rev().find_map(|b| b.as_para())
         {
-            let pid = format!("{:08X}", 0x1000_0000u32 + i as u32 + 1);
+            // The one it was read with: other parts name it so. (Studio addition.)
+            let taken = |p: &String| read_paras.values().any(|q| q == p) || comment_paras.iter().any(|(_, q)| q == p);
+            let pid = read_paras.get(cid).cloned().unwrap_or_else(|| (i as u32..).map(|n| format!("{:08X}", 0x1000_0000u32 + n + 1)).find(|p| !taken(p)).unwrap_or_default());
             wr.para_ids.insert(last as *const _ as usize, pid.clone());
             comment_paras.push((*cid, pid));
         }
@@ -350,6 +371,10 @@ pub(crate) fn write_parts(doc: &Document, flavor: Flavor) -> Result<Vec<(String,
     let mut settings_rels = PartRels::default();
     let template = doc.settings.attached_template.as_deref().map(str::trim).filter(|t| !t.is_empty());
     let template_rel = template.map(|t| settings_rels.add(rt::ATTACHED_TEMPLATE, t, true));
+    // (Studio addition.)
+    if let Some(m) = doc.settings.mail_merge.as_deref().filter(|m| !m.source.is_empty()) {
+        settings_rels.add_with_id("rIdMail", rt::MAIL_SOURCE, &m.source, true);
+    }
     push_part(
         &mut entries,
         &mut overrides,
@@ -729,10 +754,16 @@ fn style_xml(w: &mut W, st: &Style) {
         w.close("w:rPr");
     }
     if let Some(t) = &st.table {
-        if t.borders.is_some() || t.cell_margins.is_some() || t.band_size.is_some() {
+        // Word shows no band of a style that does not say how many rows or columns one is. (Studio addition.)
+        let banded = t.band_fill.is_some() || t.band_borders.is_some() || props::has_rpr(&t.band_chr);
+        let striped = t.col_band_fill.is_some() || t.col_band_borders.is_some() || props::has_rpr(&t.col_band_chr);
+        if t.borders.is_some() || t.cell_margins.is_some() || t.band_size.is_some() || banded || striped {
             w.open("w:tblPr", &[]);
-            if let Some(n) = t.band_size {
-                w.val("w:tblStyleRowBandSize", &n.clamp(1, 1000).to_string());
+            if t.band_size.is_some() || banded {
+                w.val("w:tblStyleRowBandSize", &t.band_size.unwrap_or(1).clamp(1, 1000).to_string());
+            }
+            if striped {
+                w.val("w:tblStyleColBandSize", "1");
             }
             if let Some(b) = &t.borders {
                 props::borders(w, "w:tblBorders", b, Some("w:insideH"), &[]);
@@ -741,6 +772,12 @@ fn style_xml(w: &mut W, st: &Style) {
                 props::margins(w, "w:tblCellMar", m);
             }
             w.close("w:tblPr");
+        }
+        // The ground of every cell: said of a region of the whole table, Word shows none. (Studio addition.)
+        if let Some(f) = t.fill {
+            w.open("w:tcPr", &[]);
+            w.empty("w:shd", &[("w:val", "clear"), ("w:color", "auto"), ("w:fill", &f.hex())]);
+            w.close("w:tcPr");
         }
         // One conditional formatting region (ECMA-376 §17.7.6): run properties, then cell borders
         // and shading.
@@ -770,7 +807,6 @@ fn style_xml(w: &mut W, st: &Style) {
             }
             w.close("w:tblStylePr");
         };
-        cond(w, "wholeTable", &wordcraft_doc::CharProps::default(), t.fill, None);
         cond(w, "firstRow", &t.header_chr, t.header_fill, t.header_borders);
         // The total row's borders, its top edge falling back to the built-in top rule.
         let total_borders = match (t.total_borders, t.total_border_top) {
@@ -904,6 +940,32 @@ pub(crate) fn settings_xml(doc: &Document, footnotes: bool, endnotes: bool, temp
     }
     if s.link_styles {
         w.empty("w:linkStyles", &[]);
+    }
+    // (Studio addition.)
+    if let Some(m) = s.mail_merge.as_deref() {
+        w.open("w:mailMerge", &[]);
+        w.val("w:mainDocumentType", if m.kind.is_empty() { "formLetters" } else { &m.kind });
+        let own = |w: &mut W, names: &[&str]| m.extra.iter().filter(|x| names.iter().any(|n| x.starts_with(&format!("<{n}")))).for_each(|x| w.raw(x));
+        own(&mut w, &["w:linkToQuery"]);
+        w.val("w:dataType", if m.data_type.is_empty() { "textFile" } else { &m.data_type });
+        if !m.connect.is_empty() {
+            w.val("w:connectString", &m.connect);
+        }
+        if !m.query.is_empty() {
+            w.val("w:query", &m.query);
+        }
+        if !m.source.is_empty() {
+            w.empty("w:dataSource", &[("r:id", "rIdMail")]);
+        }
+        own(&mut w, &["w:doNotSuppressBlankLines", "w:destination", "w:addressFieldName", "w:mailSubject", "w:mailAsAttachment"]);
+        if m.merged {
+            w.empty("w:viewMergedData", &[]);
+        }
+        if m.active > 1 {
+            w.val("w:activeRecord", &m.active.to_string());
+        }
+        own(&mut w, &["w:checkErrors", "w:odso"]);
+        w.close("w:mailMerge");
     }
     if s.track_changes {
         w.empty("w:trackRevisions", &[]);

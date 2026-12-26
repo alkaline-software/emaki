@@ -979,13 +979,13 @@ fn text_at(out: &mut Vec<GraphicItem>, cx: f32, y: f32, s: &str, size: f32) {
 
 fn fill(out: &mut Vec<GraphicItem>, segs: Vec<PathSeg>, color: Rgb) {
     if !segs.is_empty() {
-        out.push(GraphicItem::Path { segs, fill: Some(color), stroke: None, stroke_width: 0.0 });
+        out.push(GraphicItem::Path { segs, fill: Some(color), stroke: None, stroke_width: 0.0 , fade: 0.0});
     }
 }
 
 fn stroke(out: &mut Vec<GraphicItem>, segs: Vec<PathSeg>, color: Rgb, width: f32) {
     if !segs.is_empty() {
-        out.push(GraphicItem::Path { segs, fill: None, stroke: Some(color), stroke_width: width });
+        out.push(GraphicItem::Path { segs, fill: None, stroke: Some(color), stroke_width: width , fade: 0.0});
     }
 }
 

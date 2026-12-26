@@ -99,6 +99,9 @@ pub enum GraphicItem {
         stroke: Option<Rgb>,
         #[serde(default)]
         stroke_width: f32,
+        /// (Studio addition.) How much of what is behind shows through the fill, 0 to 1.
+        #[serde(default)]
+        fade: f32,
     },
     /// One line of text in `rect`, aligned horizontally by `align`, centred vertically.
     Text {

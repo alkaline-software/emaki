@@ -94,6 +94,10 @@ pub struct Kept {
     /// rulers do.
     pub all_tools: Option<bool>,
     pub ruler: Option<bool>,
+    /// A deck's rulers, its gridlines and its guides show.
+    pub deck_ruler: Option<bool>,
+    pub deck_grid: Option<bool>,
+    pub deck_guides: Option<bool>,
     /// A deck's notes show under its slide.
     pub notes: Option<bool>,
     /// A long line of a file as it is written goes on past the window's edge
@@ -181,6 +185,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-r" } else { "alt-r" }, FindRegex, Some(FIND_CONTEXT)),
         KeyBinding::new("secondary-shift-g", FindPreviousHere, Some(PANE_CONTEXT)),
     ];
+    keys.extend(crate::parts::key_bindings());
     keys.extend(crate::live::key_bindings());
     keys.extend(crate::sublime::bindings());
     keys

@@ -15,7 +15,7 @@ use file_core::check::Issue;
 /// A cell, by its sheet, its row and its column.
 type Key = (usize, u32, u32);
 
-type Of = ((u64, u64, usize), [std::ops::Range<u32>; 2], (u32, u32), u64);
+type Of = ((u64, u64, usize), [Vec<std::ops::Range<u32>>; 2], (u32, u32), u64);
 
 #[derive(Default)]
 pub(super) struct Proofed {
@@ -75,8 +75,8 @@ impl SheetPane {
         }
         let ix = of.0 .2;
         let mut blocks = Vec::new();
-        for r in (0..geo.held.0).chain(rows) {
-            for c in (0..geo.held.1).chain(cols.clone()) {
+        for r in rows.into_iter().flatten() {
+            for c in cols.iter().cloned().flatten() {
                 let Some(text) = read_in(&self.data, r, c).filter(|t| t.chars().filter(|c| c.is_alphabetic()).nth(1).is_some()) else { continue };
                 blocks.push(((ix, r, c), Block::of(text, own)));
             }

@@ -189,6 +189,17 @@ fn mixed(stops: &[(f32, peniko::Color)]) -> Vec<(f32, peniko::Color)> {
 /// Draw a picture fill into `bounds` (shape-local) honouring crop and stretch/tile modes; an animated
 /// GIF shows its frame at `gif_time` seconds.
 pub fn picture(ctx: &mut RenderContext, pres: &Presentation, pf: &PictureFill, bounds: Rect, m: Affine, gif_time: Option<f64>) {
+    // What has its outcome beside it is drawn from that, as PowerPoint draws it; a recoloring has its two colors by their numbers. (Studio addition.)
+    let mut own = pf.clone();
+    if let Some(b) = own.baked.take().filter(|b| pres.media(*b).is_some()) {
+        own.media = b;
+        own.adjust = deckcraft_model::style::PictureAdjust { grayscale: pf.adjust.grayscale, duotone: pf.adjust.duotone.clone(), clear_color: pf.adjust.clear_color, ..Default::default() };
+    }
+    if let (Some((a, b)), Some(scheme)) = (own.adjust.duotone.take(), pres.masters.first().map(|m| m.scheme())) {
+        let rgb = |c: &deckcraft_model::ColorRef| deckcraft_model::ColorRef::rgb(c.resolve(&scheme, None));
+        own.adjust.duotone = Some((rgb(&a), rgb(&b)));
+    }
+    let pf = &own;
     let Some(item) = pres.media(pf.media) else {
         missing(ctx, bounds);
         return;

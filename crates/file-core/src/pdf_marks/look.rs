@@ -132,8 +132,13 @@ pub(super) fn outlines(form: &Stream<'_>) -> Option<([f64; 4], Vec<Vec<Spot>>, R
 
 /// Points of a stroke that say nothing the rest do not, taken out: those within `off` of the line between their neighbors.
 pub fn thinned(stroke: &[Spot], off: f64) -> Vec<Spot> {
+    stroke.iter().zip(thinly(stroke, off)).filter(|(_, k)| *k).map(|(p, _)| *p).collect()
+}
+
+/// Which of a stroke's points those are.
+pub fn thinly(stroke: &[Spot], off: f64) -> Vec<bool> {
     if stroke.len() < 3 {
-        return stroke.to_vec();
+        return vec![true; stroke.len()];
     }
     let mut keep = vec![false; stroke.len()];
     (keep[0], keep[stroke.len() - 1]) = (true, true);
@@ -149,7 +154,7 @@ pub fn thinned(stroke: &[Spot], off: f64) -> Vec<Spot> {
             due.extend([(a, n), (n, b)]);
         }
     }
-    stroke.iter().zip(keep).filter(|(_, k)| *k).map(|(p, _)| *p).collect()
+    keep
 }
 
 /// What turns a box standing upright on a page the file turns into the page's own units: words run by it.

@@ -17,12 +17,17 @@ pub fn transition(w: &mut W, x: &mut Exp, o: &mut Out, t: &Transition) {
         _ => "slow",
     };
     let sound = t.sound.and_then(|m| x.media_rel(o, m, "audio"));
+    let named = t.sound.and_then(|m| x.p.media(m)).map_or("sound.wav".to_string(), |m| m.name.clone());
     let snd = |w: &mut W| {
         if let Some(r) = &sound {
             w.open0("p:sndAc");
-            w.open0("p:stSnd");
-            w.empty("p:snd", A::new().a("r:embed", r).a("name", "sound.wav"));
+            w.open("p:stSnd", A::new().o("loop", t.sound_loop.then_some("1")));
+            w.empty("p:snd", A::new().a("r:embed", r).a("name", &named));
             w.close("p:stSnd");
+            w.close("p:sndAc");
+        } else if t.sound_stop {
+            w.open0("p:sndAc");
+            w.empty0("p:endSnd");
             w.close("p:sndAc");
         }
     };
@@ -409,7 +414,7 @@ fn behaviors(w: &mut W, x: &mut Exp, ids: &mut Ids, e: &Eff) {
                 _ => "playFrom(0.0)",
             };
             w.open("p:cmd", A::new().a("type", "call").a("cmd", cmd));
-            cbhvr(w, ids, e, 1, None, &[], None);
+            cbhvr(w, ids, e, if a.effect == "play" { dur } else { 1 }, None, &[], None);
             w.close("p:cmd");
         }
     }
@@ -446,7 +451,7 @@ fn effect_par(w: &mut W, x: &mut Exp, ids: &mut Ids, e: &Eff, first_in_click: bo
             .o("decel", decel)
             .t("autoRev", a.auto_reverse)
             .a("fill", "hold")
-            .a("grpId", e.grp)
+            .o("grpId", (a.class != AnimClass::Media).then_some(e.grp))
             .a("nodeType", node),
     );
     w.open0("p:stCondLst");
@@ -528,6 +533,44 @@ fn click_pars(w: &mut W, x: &mut Exp, ids: &mut Ids, clicks: &Groups, interactiv
     }
 }
 
+/// A clip's own node, as PowerPoint writes one: without it a clip has nothing to play it. (Studio addition.)
+fn clip(w: &mut W, ids: &mut Ids, spid: u32, m: &deckcraft_model::MediaClip) {
+    let tag = if m.video { "p:video" } else { "p:audio" };
+    w.open(tag, A::new().o("fullScrn", (m.video && m.full_screen).then_some("1")).o("isNarration", (!m.video && m.narration).then_some("1")));
+    w.open(
+        "p:cMediaNode",
+        A::new()
+            .a("vol", (m.volume.clamp(0.0, 1.0) * 100_000.0).round() as i64)
+            .o("mute", m.mute.then_some("1"))
+            .o("numSld", m.play_across_slides.then_some("999"))
+            .o("showWhenStopped", m.hide_while_not_playing.then_some("0")),
+    );
+    w.open(
+        "p:cTn",
+        A::new()
+            .a("id", ids.next())
+            .o("repeatCount", m.loop_play.then_some("indefinite"))
+            .a("fill", if m.rewind { "remove" } else { "hold" })
+            .a("display", 0),
+    );
+    w.open0("p:stCondLst");
+    w.empty("p:cond", A::new().a("delay", "indefinite"));
+    w.close("p:stCondLst");
+    if !m.video {
+        w.open0("p:endCondLst");
+        w.open("p:cond", A::new().a("evt", "onStopAudio").a("delay", 0));
+        w.open0("p:tgtEl");
+        w.empty0("p:sldTgt");
+        w.close("p:tgtEl");
+        w.close("p:cond");
+        w.close("p:endCondLst");
+    }
+    w.close("p:cTn");
+    tgt(w, spid, None);
+    w.close("p:cMediaNode");
+    w.close(tag);
+}
+
 fn para_count(s: &Shape) -> u32 {
     s.text.as_ref().map(|t| t.paragraphs.iter().filter(|p| !p.is_empty()).count()).unwrap_or(0).min(10_000) as u32
 }
@@ -584,7 +627,13 @@ pub fn timing(w: &mut W, x: &mut Exp, anims: &[Animation], shapes: &[Shape], idm
             None => main.extend(effs),
         }
     }
-    if main.is_empty() && triggered.is_empty() {
+    let mut clips = vec![];
+    deckcraft_model::walk(shapes, &mut |s, _| {
+        if let (ShapeKind::Media(m), Some(spid)) = (&s.kind, idmap.get(s.id)) {
+            clips.push((spid, m));
+        }
+    });
+    if main.is_empty() && triggered.is_empty() && clips.is_empty() {
         return;
     }
     let mut ids = Ids(0);
@@ -616,6 +665,9 @@ pub fn timing(w: &mut W, x: &mut Exp, anims: &[Animation], shapes: &[Shape], idm
         w.close("p:cond");
         w.close("p:nextCondLst");
         w.close("p:seq");
+    }
+    for (spid, m) in clips {
+        clip(w, &mut ids, spid, m);
     }
     for (trig, effs) in triggered {
         // Everything a trigger starts plays from its click.

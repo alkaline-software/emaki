@@ -192,14 +192,14 @@ pub fn series_plot_kind(chart: &Chart, i: usize) -> ChartKind {
 /// values (scatter/bubble), bubble sizes, number formats and colours (explicit, else the
 /// default palette derived from the workbook theme accents).
 pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
-    let numeric_x = matches!(chart.kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble);
+    let numeric_x = matches!(chart.kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::ScatterLinesMarkers | ChartKind::Bubble);
     let mut series = Vec::new();
     let mut categories: Option<Vec<String>> = None;
     for (i, s) in chart.series.iter().take(MAX_SERIES).enumerate() {
         let values = nums(wb, sheet, &s.values);
         let name = s.name.as_deref().map(|n| series_name(wb, sheet, n)).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Series{}", i + 1));
         let color =
-            s.color.as_ref().and_then(|c| c.resolve(&wb.theme)).map(|[r, g, b]| [r, g, b, 0xFF]).unwrap_or_else(|| series_color(&wb.theme, i));
+            s.color.as_ref().and_then(|c| c.resolve(&wb.theme)).map(|[r, g, b]| [r, g, b, 0xFF]).unwrap_or_else(|| series_color(&wb.theme, s.more.place.map_or(i, |p| p as usize)));
         let kind = effective_kind(chart.kind, s.kind, i);
         let x = match (&s.categories, numeric_x || matches!(kind, ChartKind::Scatter | ChartKind::ScatterLines | ChartKind::Bubble)) {
             // X values with text in them (labels) are ignored: the points are numbered 1..n.
@@ -241,5 +241,16 @@ pub fn resolve(wb: &Workbook, sheet: usize, chart: &Chart) -> ChartData {
     let categories = categories.unwrap_or_else(|| (1..=n).map(|i| i.to_string()).collect());
     // A pie's parts are in the workbook's own colors. (Studio addition: upstream took the default theme's.)
     let points = (0..n.min(MAX_POINTS).min(1_000)).map(|j| if j == 0 { series.first().map(|s| s.color).unwrap_or_else(|| series_color(&wb.theme, 0)) } else { series_color(&wb.theme, j) }).collect();
-    ChartData { categories, series, ways: crate::Ways { points, ..Default::default() } }
+    let ink = |c: &gridcraft_model::Color| c.resolve(&wb.theme).map(|[r, g, b]| [r, g, b, 0xFF]);
+    let own: Vec<Vec<(usize, Rgba)>> = chart.series.iter().take(MAX_SERIES).map(|s| s.more.points.iter().filter_map(|(n, c, _)| Some((*n as usize, ink(c.as_ref()?)?))).collect()).collect();
+    // The first of a pie is the theme's own unless the series is given one.
+    let mut points: Vec<Rgba> = points;
+    // A surface's heights go by the same colors, however few its categories are.
+    points.extend((points.len()..24).map(|j| series_color(&wb.theme, j)));
+    for (n, c) in own.first().into_iter().flatten() {
+        if let Some(p) = points.get_mut(*n) {
+            *p = *c;
+        }
+    }
+    ChartData { categories, series, ways: crate::Ways { points, own, filled: chart.kind == ChartKind::RadarFilled, marked: chart.kind == ChartKind::RadarMarkers, ..Default::default() } }
 }

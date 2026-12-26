@@ -270,3 +270,20 @@ fn picture_metadata_limits_and_relationship_read_errors_do_not_block_workbooks()
         assert!(report.warnings.iter().any(|w| w.contains("cell-picture data could not be read")), "{:?}", report.warnings);
     }
 }
+
+/// What a formula spills is written as its own words: Excel shows a shared string there as #VALUE!. (Studio addition.)
+#[test]
+fn spilled_words_are_the_formulas_own() {
+    let mut wb = Workbook::new();
+    let sheet = wb.sheet_mut(0).unwrap();
+    sheet.set_value(at("A1"), Value::text("North"));
+    sheet.cells.set(at("C1"), gridcraft_model::Cell { value: Value::text("North"), formula: Some(std::sync::Arc::new(gridcraft_model::Formula::new("UNIQUE(A1:A2)"))), style: Default::default() });
+    sheet.spill_ranges.insert(at("C1"), RangeRef::parse("C1:C2").unwrap());
+    sheet.spill.insert(at("C2"), Value::text("South"));
+    let bytes = crate::write_xlsx(&wb).unwrap();
+    let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    std::io::Read::read_to_string(&mut zip.by_name("xl/worksheets/sheet1.xml").unwrap(), &mut xml).unwrap();
+    assert!(xml.contains("<c r=\"C2\" t=\"str\"><v>South</v></c>"), "{xml}");
+    assert!(xml.contains("<c r=\"A1\" t=\"s\">"), "{xml}");
+}

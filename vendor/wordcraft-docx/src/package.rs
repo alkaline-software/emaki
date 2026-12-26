@@ -24,6 +24,7 @@ pub mod rt {
     pub const NUMBERING: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering";
     pub const SETTINGS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings";
     pub const ATTACHED_TEMPLATE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/attachedTemplate";
+    pub const MAIL_SOURCE: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/mailMergeSource"; // (Studio addition.)
     pub const THEME: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme";
     pub const FOOTNOTES: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/footnotes";
     pub const ENDNOTES: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/endnotes";
@@ -60,6 +61,11 @@ pub const EMBEDDED_PARTS: &str = "wordcraft:embedded.parts";
 /// Custom XML roots kept by the package (P) or main document (D): `owner\ttype\tpart`.
 /// Their opaque bytes and related parts use the same bounded manifest as embedded objects.
 pub const CUSTOM_XML_ROOTS: &str = "wordcraft:customXml.roots";
+/// The parts this crate has no name for (a glossary of building blocks, the people who commented,
+/// an older program's style sheet, a thumbnail), as [`CUSTOM_XML_ROOTS`] keeps its own. (Studio addition.)
+pub const OTHER_ROOTS: &str = "wordcraft:other.roots";
+/// The paragraph ids comments were read with, `comment\tparaId`: other parts name comments by them. (Studio addition.)
+pub const COMMENT_PARAS: &str = "wordcraft:comments.paras";
 /// Most parts we carry along for a file's embedded objects.
 pub const MAX_EMBEDDED_PARTS: usize = 4096;
 /// Most relationships we keep for one such part.

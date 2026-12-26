@@ -39,6 +39,15 @@ Each is marked `(Studio addition.)` where it is made.
 31. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
 32. **A missing East Asian face** (`line_as_named`, `primary_ea`): what stands in for it is used where it is of its kind, and its line is as tall as Word makes the line of the one named.
 33. **A cell over several columns asks for its width of them together** (`autofit`, `ColumnContent` in `table.rs`): upstream shared what it needs out evenly and held every column to its part, so a border between two of them that a hand had moved went back. `measure_table_content` gives what each column needs apart from what such a cell does, for the pane to know how far a border can go.
+34. **A long sheet is laid out in strips** (`strips.rs`), so Web Layout, Outline and Draft draw what is in view.
+35. **Floating drawings lie as high as they are said to** (`layers.rs`, `Placed::Layer`), a hidden one is not laid out.
+36. **A watermark's letters fill its box** by their ink (`Warp::whole` in `wordart.rs`), turned with it.
+37. **Every outline is drawn** (`preset_draws` in `display.rs`), by `deckcraft-geom`, which has them all: this crate depends on it. A shape's words stand in the part of it the standard gives them, with the box's own room round them (`insets` in `textbox.rs`).
+38. **Words turn with the shape they are in** (`turned_boxes` in `display.rs`, `Page::turns`), in a group too, and are never mirrored; a box that says so has them upright.
+39. **Ink can be left out of the page** (`DisplayOptions::ink_apart`), for a window that draws it itself, and an ink's picture goes past its frame as far as its strokes do.
+40. **A fill seen through** in a diagram is painted as WordArt's are (`Draw::Art`).
+41. **A section's last page is closed by its own section** (`closed`): its notes stood by the next section's margins, and its text by the next one's alignment.
+42. **A paragraph in a frame** in a header, a footer or a box stands at the frame's side, and what comes after it begins on its line (`framed_para`): Word's own page number is one.
 
 ## Taking a newer one
 

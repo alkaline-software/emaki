@@ -343,7 +343,7 @@ pub fn shape(w: &mut W, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, depth
             let id = cx.id_for(s);
             frame_open(w, x, o, id, s);
             w.open("a:graphicData", A::new().a("uri", "http://schemas.openxmlformats.org/drawingml/2006/table"));
-            table(w, x, o, t);
+            table(w, x, o, t, s.effects.as_ref());
             w.close("a:graphicData");
             frame_close(w);
         }
@@ -483,7 +483,7 @@ fn frame_close(w: &mut W) {
     w.close("p:graphicFrame");
 }
 
-fn table(w: &mut W, x: &mut Exp, o: &mut Out, t: &Table) {
+fn table(w: &mut W, x: &mut Exp, o: &mut Out, t: &Table, fx: Option<&deckcraft_model::Effects>) {
     let mut t = t.clone();
     t.normalize();
     w.open0("a:tbl");
@@ -501,6 +501,10 @@ fn table(w: &mut W, x: &mut Exp, o: &mut Out, t: &Table) {
             .t("bandRow", t.band_row)
             .t("bandCol", t.band_col),
     );
+    // (Studio addition.)
+    if let Some(fx) = fx.filter(|fx| **fx != Default::default()) {
+        dml::effects(w, fx);
+    }
     w.elt("a:tableStyleId", &guid);
     w.close("a:tblPr");
     w.open0("a:tblGrid");
@@ -620,6 +624,27 @@ fn media(w: &mut W, x: &mut Exp, o: &mut Out, id: u32, s: &Shape, m: &deckcraft_
 
 #[allow(clippy::too_many_arguments)]
 fn opaque(w: &mut W, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, xml: &str, preview: Option<deckcraft_model::MediaId>, label: &str) {
+    // What was made here names its files by their numbers in the deck (`studio:<number>:<kind>`), and a slide by its own. (Studio addition.)
+    if xml.contains("\"studio:")
+        && let Ok(doc) = crate::xml::parse(xml.as_bytes())
+    {
+        let mut root = doc.root;
+        let id = cx.id_for(s);
+        name_files(&mut root, x, o, 0);
+        if let Some(at) = s.xfrm {
+            stand_at(&mut root, &at, 0);
+        }
+        if !s.descr.is_empty() {
+            describe(&mut root, &s.descr, 0);
+        }
+        if root.is("AlternateContent") {
+            root.elements_mut().for_each(|c| set_cnvpr_id(c, id));
+        } else {
+            set_cnvpr_id(&mut root, id);
+        }
+        w.raw(&root.to_xml());
+        return;
+    }
     // Kept XML that references no relationships can be written back as it was.
     if let Ok(doc) = crate::xml::parse(xml.as_bytes())
         && !crate::read::has_rel_refs(&doc.root)
@@ -654,6 +679,70 @@ fn opaque(w: &mut W, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, xml: &st
     }
 }
 
+/// Each file and each slide named in what was made here given its relation. (Studio addition.)
+fn name_files(el: &mut crate::xml::El, x: &mut Exp, o: &mut Out, depth: usize) {
+    if depth > 64 {
+        return;
+    }
+    for (_, v) in el.attrs.iter_mut() {
+        let Some((n, kind)) = v.strip_prefix("studio:").and_then(|t| t.split_once(':')) else { continue };
+        let Ok(n) = n.parse::<u32>() else { continue };
+        let made = if kind == "slide" {
+            x.slide_parts.get(&deckcraft_model::SlideId(n)).cloned().map(|part| o.rels.add("slide", &crate::opc::relative(&o.name, &part), false))
+        } else {
+            x.media_rel(o, deckcraft_model::MediaId(n), kind)
+        };
+        *v = made.unwrap_or_default();
+    }
+    el.elements_mut().for_each(|c| name_files(c, x, o, depth + 1));
+}
+
+/// Its place said wherever it says its place: by each of the ways of drawing it. (Studio addition.)
+fn stand_at(el: &mut crate::xml::El, at: &deckcraft_geom::Xfrm, depth: usize) {
+    if depth > 64 || el.is("zmPr") {
+        return;
+    }
+    // A model's own box is as large as the one it is in and stands at that one's corner; what is seen of it grows with it.
+    if el.is("model3d") {
+        let mut by = 1.0;
+        if let Some(x) = el.elements_mut().find(|c| c.is("spPr")).and_then(|p| p.elements_mut().find(|c| c.is("xfrm"))) {
+            let was = crate::read::dml::xfrm(x).0;
+            by = if was.h > 0.0 { at.h / was.h } else { 1.0 };
+            stand_at(x, &deckcraft_geom::Xfrm { x: 0.0, y: 0.0, ..*at }, depth + 1);
+        }
+        if let Some(v) = el.elements_mut().find(|c| c.is("objViewport"))
+            && let Some(size) = v.f64("viewportSz").filter(|_| (by - 1.0f64).abs() > 1e-4)
+        {
+            v.set_attr("viewportSz", &((size * by).round() as i64).to_string());
+        }
+        return;
+    }
+    // Ink stands within its picture, which is as large as what the pen left and not as its points.
+    if el.is("AlternateContent") {
+        let was = el.find("Fallback").and_then(|f| f.find("spPr")).and_then(|p| p.find("xfrm")).map(|x| crate::read::dml::xfrm(x).0);
+        let ink = el.elements_mut().find(|c| c.is("Choice")).and_then(|c| c.elements_mut().find(|c| c.is("contentPart"))).and_then(|c| c.elements_mut().find(|c| c.is("xfrm")));
+        if let (Some(was), Some(x)) = (was, ink) {
+            let own = crate::read::dml::xfrm(x).0;
+            let by = |a: f64, b: f64| if a.abs() < 0.01 { 1.0 } else { b / a };
+            let (kx, ky) = (by(was.w, at.w), by(was.h, at.h));
+            let to = deckcraft_geom::Xfrm { x: at.x + (own.x - was.x) * kx, y: at.y + (own.y - was.y) * ky, w: own.w * kx, h: own.h * ky, ..own };
+            stand_at(x, &to, depth + 1);
+            el.elements_mut().filter(|c| c.is("Fallback")).for_each(|c| stand_at(c, at, depth + 1));
+            return;
+        }
+    }
+    if el.is("xfrm") {
+        for c in el.elements_mut() {
+            let (a, b) = if c.is("off") { (("x", at.x), ("y", at.y)) } else { (("cx", at.w), ("cy", at.h)) };
+            for (k, v) in [a, b] {
+                c.set_attr(k, &deckcraft_geom::pt_to_emu(v).to_string());
+            }
+        }
+        return;
+    }
+    el.elements_mut().for_each(|c| stand_at(c, at, depth + 1));
+}
+
 fn shape_with_id(w: &mut W, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, id: u32) {
     // Pictures only: reuse the given id.
     if let ShapeKind::Picture { fill } = &s.kind {
@@ -672,6 +761,17 @@ fn shape_with_id(w: &mut W, x: &mut Exp, o: &mut Out, cx: &mut Ctx, s: &Shape, i
         w.close("p:pic");
     } else {
         shape(w, x, o, cx, s, 0);
+    }
+}
+
+/// Its words for who cannot see it, in each of its ways of being drawn. (Studio addition.)
+fn describe(el: &mut crate::xml::El, words: &str, depth: usize) {
+    if el.is("cNvPr") {
+        return el.set_attr("descr", words);
+    }
+    // What it holds within itself has words of its own.
+    if depth < 5 && !["grpSp", "graphic", "blipFill", "txBody"].iter().any(|n| el.is(n)) {
+        el.elements_mut().for_each(|c| describe(c, words, depth + 1));
     }
 }
 

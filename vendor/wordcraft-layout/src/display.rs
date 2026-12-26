@@ -195,6 +195,8 @@ pub struct DisplayOptions {
     pub placeholders: bool,
     /// Review › Hide Ink: leave ink strokes out (they stay in the document).
     pub hide_ink: bool,
+    /// Ink over the words is left out: what shows the page draws it itself. (Studio addition.)
+    pub ink_apart: bool,
     /// How tracked changes and comments are marked when `markup` is on (Track Changes Options).
     pub revisions: MarkupOptions,
 }
@@ -209,6 +211,7 @@ impl Default for DisplayOptions {
             markup: true,
             placeholders: false,
             hide_ink: false,
+            ink_apart: false,
             revisions: MarkupOptions::default(),
         }
     }
@@ -355,6 +358,7 @@ pub fn page_display(doc: &Document, page: &Page, opts: &DisplayOptions) -> Vec<D
     let ba = if opts.dim_body { 0.45 } else { 1.0 };
     for (items, a) in [(&page.header, ha), (&page.footer, ha), (&page.items, ba)] {
         let warps = warped_boxes(doc, items);
+        let turns = page.turns.clone().unwrap_or_else(|| turned_boxes(doc, items));
         let mut done: Vec<u32> = Vec::new();
         for it in items.iter() {
             match it {
@@ -364,10 +368,25 @@ pub fn page_display(doc: &Document, page: &Page, opts: &DisplayOptions) -> Vec<D
                         continue;
                     }
                     done.push(*id);
-                    if let Some((_, rect, warp)) = warps.iter().find(|(w, ..)| w == id) {
+                    if let Some((_, rect, warp, whole, spin)) = warps.iter().find(|(w, ..)| w == id) {
+                        // A watermark is as pale as it says, whatever is written in. (Studio addition.)
+                        let a = if *whole { 1.0 } else { a };
                         let lines: Vec<&Placed> =
                             items.iter().filter(|i| matches!(i, Placed::Lines { story: StoryRef::Part(s), .. } if s == id)).collect();
-                        warped_text(doc, &lines, *rect, warp, opts, a, &mut out);
+                        let mut bent = Vec::new();
+                        warped_text(doc, &lines, *rect, (warp, *whole), opts, a, &mut bent);
+                        // Its letters turn with it. (Studio addition.)
+                        spun(*spin, *rect, bent, &mut out);
+                    }
+                }
+                Placed::Image { story, path, off, .. } if a < 1.0 && doc.para(*story, path).and_then(|p| p.object_at(*off)).is_some_and(InlineObject::is_watermark) => item(doc, it, opts, 1.0, &mut out),
+                // Words in a box that is turned turn with it. (Studio addition.)
+                Placed::Lines { story: StoryRef::Part(id), .. } | Placed::Image { story: StoryRef::Part(id), .. } if turns.iter().any(|t| t.0 == *id) => {
+                    let mut own = Vec::new();
+                    item(doc, it, opts, a, &mut own);
+                    match turns.iter().find(|t| t.0 == *id) {
+                        Some((_, spin, rect)) => spun(*spin, *rect, own, &mut out),
+                        None => out.extend(own),
                     }
                 }
                 _ => item(doc, it, opts, a, &mut out),
@@ -380,15 +399,46 @@ pub fn page_display(doc: &Document, page: &Page, opts: &DisplayOptions) -> Vec<D
     out
 }
 
+/// The boxes among `items` whose words are turned with them: their story, how far, and their frame. A box that says its words stand upright (`bodyPr/@upright`) is none, and words are never mirrored: one turned over has them on their head, as in Word. (Studio addition.)
+pub fn turned_boxes(doc: &Document, items: &[Placed]) -> Vec<(u32, Spin, Rect)> {
+    let of = |id: u32, spin: Spin, rect: Rect| {
+        let spin = Spin::new(spin.deg + if spin.flip_v { 180.0 } else { 0.0 }, false, false);
+        (!spin.is_identity() && doc.parts.get(&id).is_some_and(|p| !p.body.upright)).then_some((id, spin, rect))
+    };
+    items
+        .iter()
+        .flat_map(|it| {
+            let Placed::Object { rect, spin, story, path, off, text_box, .. } = it else { return Vec::new() };
+            if let Some(id) = text_box {
+                return of(*id, *spin, *rect).into_iter().collect();
+            }
+            match doc.para(*story, path).and_then(|p| p.object_at(*off)) {
+                Some(o @ InlineObject::Group { float, .. }) => {
+                    let centre = wordcraft_geom::Point::new(rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                    crate::group_members(o, *rect)
+                        .into_iter()
+                        .filter_map(|(r, c)| {
+                            let own = c.frame().map(|(_, _, f)| f.spin()).unwrap_or_default();
+                            of(c.text_box()?, own.within(float.spin()), crate::carried(r, float.spin(), centre))
+                        })
+                        .collect()
+                }
+                _ => Vec::new(),
+            }
+        })
+        .collect()
+}
+
 /// The text boxes among `items` whose text is warped (Text Effects › Transform, drawn bent): their
-/// story, frame and warp. Empty, without a walk of the document, when none is.
-fn warped_boxes(doc: &Document, items: &[Placed]) -> Vec<(u32, Rect, wordcraft_doc::wordart::TextWarp)> {
+/// story, frame and warp, and whether it is letters stretched over the whole of their box, as the
+/// older drawing language has them. Empty, without a walk of the document, when none is.
+fn warped_boxes(doc: &Document, items: &[Placed]) -> Vec<(u32, Rect, wordcraft_doc::wordart::TextWarp, bool, Spin)> {
     items
         .iter()
         .filter_map(|it| {
-            let Placed::Object { rect, story, path, off, text_box: Some(id), .. } = it else { return None };
+            let Placed::Object { rect, spin, story, path, off, text_box: Some(id), .. } = it else { return None };
             match doc.para(*story, path)?.object_at(*off)? {
-                InlineObject::Shape { extra, .. } => extra.warp.clone().filter(|w| !w.is_plain()).map(|w| (*id, *rect, w)),
+                InlineObject::Shape { extra, .. } => extra.warp.clone().filter(|w| !w.is_plain() || extra.vml.is_some()).map(|w| (*id, *rect, w, extra.vml.is_some(), *spin)),
                 _ => None,
             }
         })
@@ -402,7 +452,7 @@ fn warped_text(
     doc: &Document,
     lines: &[&Placed],
     rect: Rect,
-    warp: &wordcraft_doc::wordart::TextWarp,
+    (warp, whole): (&wordcraft_doc::wordart::TextWarp, bool),
     opts: &DisplayOptions,
     alpha: f32,
     out: &mut Vec<Draw>,
@@ -431,8 +481,13 @@ fn warped_text(
         }
     }
     let src = arts.iter().filter_map(|(p, ..)| crate::wordart::path_box(p)).reduce(|a, b| a.union(b));
-    let inset = Rect::new(rect.x + 7.2, rect.y + 3.6, (rect.w - 14.4).max(1.0), (rect.h - 7.2).max(1.0));
-    let fitted = src.and_then(|b| crate::wordart::Warp::new(warp, inset, (b.height() / b.width().max(1e-3)) as f32).map(|w| (b, w)));
+    let mut inset = Rect::new(rect.x + 7.2, rect.y + 3.6, (rect.w - 14.4).max(1.0), (rect.h - 7.2).max(1.0));
+    let mut fitted = src.and_then(|b| crate::wordart::Warp::new(warp, inset, (b.height() / b.width().max(1e-3)) as f32).map(|w| (b, w)));
+    if whole {
+        // Its ink goes from edge to edge of the box, as Word draws them. (Studio addition.)
+        inset = rect;
+        fitted = src.map(|b| (b, crate::wordart::Warp::whole(inset)));
+    }
     let Some((src, w)) = fitted else {
         out.extend(raw);
         return;
@@ -526,10 +581,14 @@ fn item(doc: &Document, it: &Placed, opts: &DisplayOptions, alpha: f32, out: &mu
 /// effects follow all the turns it is drawn inside.
 fn item_in(doc: &Document, it: &Placed, opts: &DisplayOptions, alpha: f32, outer: Spin, out: &mut Vec<Draw>) {
     match it {
+        Placed::Layer { items, .. } => items.iter().for_each(|it| item_in(doc, it, opts, alpha, outer, out)),
         Placed::Fill { rect, color } => out.push(Draw::Fill { rect: *rect, color: *color, alpha }),
         // (A balloon's leader is the one that slants.)
         Placed::Rule { x0, y0, x1, y1, border } if (x1 - x0).abs() > 0.01 && (y1 - y0).abs() > 0.01 => out.push(rule(*x0, *y0, *x1, *y1, border, alpha)),
         Placed::Rule { x0, y0, x1, y1, border } => crate::borders::draw(*x0, *y0, *x1, *y1, border, alpha, out),
+        Placed::Image { story, path, off, .. }
+            if (opts.hide_ink || opts.ink_apart)
+                && doc.para(*story, path).and_then(|p| p.object_at(*off)).is_some_and(|o| o.is_ink() && (opts.hide_ink || o.frame().is_some_and(|f| f.2.wrap != wordcraft_doc::para::Wrap::BehindText && f.2.spin().is_identity()))) => {}
         Placed::Image { rect, media, crop, spin, .. } => {
             spun(*spin, *rect, vec![Draw::Image { rect: *rect, media: media.clone(), crop: *crop, alpha }], out)
         }
@@ -1208,8 +1267,15 @@ fn graphic_draws(doc: &Document, g: &Graphic, rect: Rect, alpha: f32) -> Vec<Dra
                 stroke_width: stroke_width * k,
                 effects: Default::default(),
             }),
-            GraphicItem::Path { segs, fill, stroke, stroke_width } => {
+            GraphicItem::Path { segs, fill, stroke, stroke_width, fade } => {
                 let segs = page_segs(segs, |x, y| (rect.x + x * sx, rect.y + y * sy));
+                // (Studio addition.) A fill seen through is painted as WordArt's are, its edge over it.
+                let faded = fill.filter(|_| *fade > 0.0);
+                if let Some(color) = faded {
+                    let solid = wordcraft_doc::wordart::TextFill::Solid { color, transparency: fade.clamp(0.0, 1.0) * 100.0 };
+                    out.push(Draw::Art { path: seg_path(&segs), fx: Box::new(wordcraft_doc::wordart::TextEffects { fill: Some(solid), ..Default::default() }), color, alpha });
+                }
+                let fill = &fill.filter(|_| faded.is_none());
                 out.push(Draw::Path { segs, fill: *fill, stroke: *stroke, stroke_width: stroke_width * k })
             }
             GraphicItem::Text { rect: r, .. } => out.extend(text_glyphs(doc, inside(r), it, alpha, k)),
@@ -1279,6 +1345,10 @@ fn shape_draws(
     opts: &DisplayOptions,
     out: &mut Vec<Draw>,
 ) {
+    if let Some(g) = extra.preset.as_ref().and_then(|p| preset_geometry(p, rect.w, rect.h)).filter(|_| kind != ShapeKind::Freeform) {
+        preset_draws(rect, &g, kind, fill, stroke, stroke_width, effects, extra, out);
+        return;
+    }
     if kind.is_open() {
         line_draws(rect, kind, stroke, stroke_width, effects, extra, out);
         return;
@@ -1310,6 +1380,120 @@ fn shape_draws(
             segs.push(PathSeg::Close);
         }
         out.push(Draw::Path { segs, fill: if closed { fill } else { None }, stroke, stroke_width: width });
+    }
+}
+
+/// The geometry of an outline by name, `w` × `h`: the deck engine has every one of them. (Studio addition.)
+pub fn preset_geometry(p: &wordcraft_doc::drawn::Preset, w: f32, h: f32) -> Option<deckcraft_geom::preset::Geometry> {
+    let values = p.values(deckcraft_geom::preset::adjust_defaults(&p.name));
+    deckcraft_geom::preset::build(&p.name, f64::from(wordcraft_geom::finite(w)), f64::from(wordcraft_geom::finite(h)), &values)
+}
+
+/// A path whose holes are filled as holes are by a rule that counts turns: what lies in its first
+/// outline goes the other way round.
+fn holed(path: &BezPath) -> BezPath {
+    use kurbo::Shape as _;
+    let mut parts: Vec<BezPath> = Vec::new();
+    for el in path.elements() {
+        if matches!(el, kurbo::PathEl::MoveTo(_)) || parts.is_empty() {
+            parts.push(BezPath::new());
+        }
+        if let Some(last) = parts.last_mut() {
+            last.push(*el);
+        }
+    }
+    let way = parts.first().map_or(0.0, |p| p.area());
+    parts.iter().enumerate().flat_map(|(i, p)| if i > 0 && p.area() * way > 0.0 { p.reverse_subpaths() } else { p.clone() }.elements().to_vec()).collect()
+}
+
+/// Its paths in the shape's paint, faces turned from the light darker. A shadow is the outline moved,
+/// in what the page would show through it.
+#[allow(clippy::too_many_arguments)]
+fn preset_draws(rect: Rect, g: &deckcraft_geom::preset::Geometry, kind: ShapeKind, fill: Option<Rgb>, stroke: Option<Rgb>, stroke_width: f32, effects: wordcraft_doc::effects::ShapeEffects, extra: &wordcraft_doc::connector::ShapeExtra, out: &mut Vec<Draw>) {
+    use deckcraft_geom::preset::FillMode;
+    let width = if stroke_width.is_finite() { stroke_width.clamp(0.0, 200.0) } else { 0.75 };
+    let segs = |path: &BezPath, dx: f32, dy: f32| {
+        let at = |p: kurbo::Point| (rect.x + dx + p.x as f32, rect.y + dy + p.y as f32);
+        let (mut v, mut last) = (Vec::new(), kurbo::Point::ZERO);
+        for el in path.elements() {
+            match *el {
+                kurbo::PathEl::MoveTo(p) => { let (x, y) = at(p); v.push(PathSeg::Move(x, y)); last = p; }
+                kurbo::PathEl::LineTo(p) => { let (x, y) = at(p); v.push(PathSeg::Line(x, y)); last = p; }
+                kurbo::PathEl::QuadTo(c, p) => {
+                    let (a, b) = (at(last + (c - last) * (2.0 / 3.0)), at(p + (c - p) * (2.0 / 3.0)));
+                    let (x, y) = at(p);
+                    v.push(PathSeg::Cubic(a.0, a.1, b.0, b.1, x, y));
+                    last = p;
+                }
+                kurbo::PathEl::CurveTo(a, b, p) => {
+                    let (a, b, (x, y)) = (at(a), at(b), at(p));
+                    v.push(PathSeg::Cubic(a.0, a.1, b.0, b.1, x, y));
+                    last = p;
+                }
+                kurbo::PathEl::ClosePath => v.push(PathSeg::Close),
+            }
+        }
+        v
+    };
+    if let (Some(sh), Some(_)) = (effects.sanitized().shadow, fill.or(stroke)) {
+        let (dx, dy) = sh.offset();
+        for p in g.paths.iter().filter(|p| p.fill != FillMode::None && fill.is_some()) {
+            // From its edge inward, as it fades.
+            for (grow, a) in wordcraft_doc::effects::bands(-sh.blur / 2.0, sh.blur / 2.0, sh.opacity()) {
+                let k = (f64::from(rect.w.max(1.0)) + 2.0 * f64::from(grow)) / f64::from(rect.w.max(1.0));
+                let l = (f64::from(rect.h.max(1.0)) + 2.0 * f64::from(grow)) / f64::from(rect.h.max(1.0));
+                let mid = kurbo::Vec2::new(f64::from(rect.w) / 2.0, f64::from(rect.h) / 2.0);
+                let grown = kurbo::Affine::translate(mid) * kurbo::Affine::scale_non_uniform(k.max(0.0), l.max(0.0)) * kurbo::Affine::translate(-mid) * p.path.clone();
+                let grown = kurbo::Affine::translate((f64::from(rect.x + dx), f64::from(rect.y + dy))) * grown;
+                out.push(Draw::Art { path: grown, fx: Box::default(), color: sh.color, alpha: a });
+            }
+        }
+    }
+    let shade = |c: Rgb, by: f32| Rgb((f32::from(c.0) * by) as u8, (f32::from(c.1) * by) as u8, (f32::from(c.2) * by) as u8);
+    let light = |c: Rgb, by: f32| { let up = |v: u8| (f32::from(v) + (255.0 - f32::from(v)) * by) as u8; Rgb(up(c.0), up(c.1), up(c.2)) };
+    for p in &g.paths {
+        let own = fill.filter(|_| !kind.is_open()).and_then(|c| match p.fill {
+            FillMode::None => None,
+            FillMode::Norm => Some(c),
+            FillMode::Lighten => Some(light(c, 0.4)),
+            FillMode::LightenLess => Some(light(c, 0.2)),
+            FillMode::Darken => Some(shade(c, 0.6)),
+            FillMode::DarkenLess => Some(shade(c, 0.8)),
+        });
+        let line = stroke.filter(|_| p.stroke && width > 0.0);
+        if own.is_some() || line.is_some() {
+            let path = if p.even_odd { holed(&p.path) } else { p.path.clone() };
+            out.push(Draw::Path { segs: segs(&path, 0.0, 0.0), fill: own, stroke: line, stroke_width: width.max(0.25) });
+        }
+    }
+    // The heads at a line's two ends, along the way it goes there.
+    let Some(color) = stroke.filter(|_| kind.is_open()) else { return };
+    let ends: Vec<kurbo::Point> = g.paths.first().map(|p| {
+        let mut v = Vec::new();
+        p.path.elements().iter().for_each(|e| match *e {
+            kurbo::PathEl::MoveTo(p) | kurbo::PathEl::LineTo(p) => v.push(p),
+            kurbo::PathEl::QuadTo(a, p) => v.extend([a, p]),
+            kurbo::PathEl::CurveTo(a, b, p) => v.extend([a, b, p]),
+            _ => {}
+        });
+        v
+    }).unwrap_or_default();
+    let len = f64::from((width * 3.5).max(7.0));
+    for (on, tip, from) in [(extra.arrow_start, ends.first(), ends.get(1)), (extra.arrow_end, ends.last(), ends.len().checked_sub(2).and_then(|i| ends.get(i)))] {
+        let (true, Some(tip), Some(from)) = (on, tip, from) else { continue };
+        let way = *tip - *from;
+        if way.hypot() < 1e-6 {
+            continue;
+        }
+        let d = way / way.hypot();
+        let base = *tip - d * len;
+        let side = kurbo::Vec2::new(-d.y, d.x) * (len * 0.45);
+        let mut head = BezPath::new();
+        head.move_to(*tip);
+        head.line_to(base + side);
+        head.line_to(base - side);
+        head.close_path();
+        out.push(Draw::Path { segs: segs(&head, 0.0, 0.0), fill: Some(color), stroke: None, stroke_width: 0.0 });
     }
 }
 

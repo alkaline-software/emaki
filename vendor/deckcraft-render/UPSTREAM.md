@@ -14,6 +14,10 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 6. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
 7. `src/placed.rs` (`PlacedLink::words`): whether a link is on words or on a whole shape. Marked `(Studio.)`.
 8. **What a slide asks of its canvas can be kept** (`src/canvas.rs`, `record_slide` in `lib.rs`): everything draws through a `RenderContext` of its own, which paints pixels as before or keeps each call on a tape, which `deckcraft-pdf` writes as shapes and text. `chart.rs`, `table.rs`, `paint.rs` and `morph_text.rs` name that one where they named the renderer's.
+9. **What a file has no word for is done once to a picture** (`src/artistic.rs`): `bake` gives the outcome as a PNG, with the 22 artistic effects by the file's names (`EFFECTS`), sharper or softer, warmer or cooler, and more or less colored; `look_of` is the same small, for a gallery. `paint.rs` draws the outcome where there is one, and two colors by their numbers (`images.rs`).
+10. **A table's lines in dashes, a cell's slanting lines** (`table.rs`), and a table's shadow, which is that of the cells with something in them.
+11. **A sound with a picture of its own is drawn as that**, with no mark over it.
+12. **A thing the engine knows none of is drawn as its picture** (`ShapeKind::Opaque`): upstream drew nothing in its place.
 
 ## Taking a newer one
 

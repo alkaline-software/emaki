@@ -148,8 +148,31 @@ pub(crate) fn lum(c: Rgb, f: impl Fn(f64) -> f64) -> Rgb {
 
 /// `tint` (towards `to` = 255) and `shade` (towards 0): `v` is the share of the original colour kept.
 fn mix(c: Rgb, to: f64, v: f64) -> Rgb {
-    let f = |x: u8| (x as f64 * v + to * (1.0 - v)).round().clamp(0.0, 255.0) as u8;
+    // (Studio addition.) In linear light, as Office mixes them.
+    let light = |x: f64| if x <= 0.040_45 { x / 12.92 } else { ((x + 0.055) / 1.055).powf(2.4) };
+    let shown = |l: f64| if l <= 0.003_130_8 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+    let f = |x: u8| (shown((light(x as f64 / 255.0) * v + to / 255.0 * (1.0 - v)).clamp(0.0, 1.0)) * 255.0).round() as u8;
     Rgb(f(c.0), f(c.1), f(c.2))
+}
+
+/// (Studio addition.) How much of what is behind a fill shows through it, 0 to 1: the `a:alpha` of its color.
+pub(crate) fn see_through(e: &El) -> f32 {
+    let of = match e.name.as_str() {
+        "a:gradFill" => e.child("a:gsLst").and_then(|l| l.child("a:gs")),
+        _ => Some(e),
+    };
+    let Some(c) = of.and_then(|e| if is_color(e) { Some(e) } else { e.els().find(|c| is_color(c)) }) else { return 0.0 };
+    let mut alpha = 1.0f64;
+    for m in c.els() {
+        let v = m.attr("val").and_then(int).map_or(1.0, |v| v as f64 / 100_000.0);
+        match m.name.as_str() {
+            "a:alpha" => alpha = v,
+            "a:alphaMod" => alpha *= v,
+            "a:alphaOff" if m.attr("val").is_some() => alpha += v,
+            _ => {}
+        }
+    }
+    (1.0 - alpha.clamp(0.0, 1.0)) as f32
 }
 
 /// `c` with its HSL luminance changed by `f`.
@@ -229,9 +252,12 @@ mod tests {
     #[test]
     fn tint_and_shade_move_towards_white_and_black() {
         let theme = THEME_COLORS.to_vec();
-        let near = |c: Option<Rgb>| c.is_some_and(|Rgb(r, g, b)| [r, g, b].iter().all(|x| x.abs_diff(128) <= 1));
+        let near = |c: Option<Rgb>| c.is_some_and(|Rgb(r, g, b)| [r, g, b].iter().all(|x| x.abs_diff(188) <= 1));
         assert!(near(color(&el("a:srgbClr", r#"val="000000""#, r#"<a:tint val="50000"/>"#), &theme)));
         assert!(near(color(&el("a:srgbClr", r#"val="FFFFFF""#, r#"<a:shade val="50000"/>"#), &theme)));
+        // As Word shows them: a shape's edge, and an arrow between two of a diagram.
+        assert_eq!(color(&el("a:srgbClr", r#"val="156082""#, r#"<a:shade val="15000"/>"#), &theme), Some(Rgb(0x04, 0x24, 0x33)));
+        assert_eq!(color(&el("a:srgbClr", r#"val="156082""#, r#"<a:tint val="60000"/>"#), &theme), Some(Rgb(0xAA, 0xB6, 0xC1)));
     }
 
     #[test]

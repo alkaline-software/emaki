@@ -184,6 +184,7 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, w: f64, h
             })
             .collect(),
         ways: gridcraft_chart::Ways {
+            own: Vec::new(),
             points,
             gap: Some(c.gap_width as f32),
             overlap: c.overlap as f32,
@@ -196,6 +197,7 @@ pub fn draw(ctx: &mut RenderContext, rctx: &Ctx, c: &Chart, m: Affine, w: f64, h
         },
     };
     let chart = gridcraft_chart::Chart {
+        more: Default::default(),
         id: 0,
         kind,
         anchor: Default::default(),

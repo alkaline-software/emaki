@@ -85,7 +85,7 @@ fn enclosure(f: &FieldState) -> Option<wordcraft_doc::eq::Enclosure> {
 /// Fields kept as ranges: those whose result another program writes, with formatting and often
 /// several paragraphs (TOCs and citation managers' `ADDIN` fields).
 fn is_range_instr(instr: &str) -> bool {
-    super::is_toc(instr) || instr.trim_start().get(..5).is_some_and(|k| k.eq_ignore_ascii_case("ADDIN"))
+    super::is_toc(instr) || instr.trim_start().get(..5).is_some_and(|k| k.eq_ignore_ascii_case("ADDIN")) || instr.trim_start().get(..4).is_some_and(|k| k.eq_ignore_ascii_case("TOA "))
 }
 
 /// The last paragraph of a block list: its last block, or inside a final table the last
@@ -161,11 +161,37 @@ fn clean_text(s: &str) -> String {
         .collect()
 }
 
+/// Whether all a choice asks for is known here.
+fn understood(c: &El) -> bool {
+    const KNOWN: &[&str] = &["wps", "wpg", "wpc", "w14", "w15", "wp14", "a14", "w16se", "w16cid", "w16", "w16cex", "w16sdtdh", "v"];
+    c.attr("Requires").unwrap_or("").split_whitespace().all(|r| KNOWN.contains(&r))
+}
+
 fn children_of_choice(ac: &El) -> Option<&El> {
     // Prefer a Choice whose requirements we understand; else the Fallback; else any Choice.
-    const KNOWN: &[&str] = &["wps", "wpg", "wpc", "w14", "w15", "wp14", "a14", "w16se", "w16cid", "w16", "w16cex", "w16sdtdh", "v"];
-    let ok = |c: &El| c.attr("Requires").unwrap_or("").split_whitespace().all(|r| KNOWN.contains(&r));
+    let ok = understood;
     ac.children("mc:Choice").find(|c| ok(c)).or_else(|| ac.child("mc:Fallback")).or_else(|| ac.child("mc:Choice"))
+}
+
+/// The size, the words for who cannot see it and the place of a `wp:inline` or a `wp:anchor`.
+fn drawing_frame(c: &El, anchored: bool) -> (f32, f32, String, Float) {
+    let ext = c.child("wp:extent");
+    let dim = |n: &str| ext.and_then(|e| e.attr(n)).and_then(|v| measure(v, 12_700.0)).unwrap_or(0.0).clamp(0.0, crate::units::MAX_LEN_PT);
+    let (w, h) = (dim("cx"), dim("cy"));
+    let (alt, meta) = nv_alt(c.child("wp:docPr"));
+    let mut float = if anchored { anchor_float(c) } else { Float::default() };
+    float.alt = meta;
+    // (Studio addition.)
+    if let Some(p) = c.child("wp:docPr") {
+        (float.name, float.hidden) = (own_name(p), anchored && on_off_attr(p, "hidden"));
+    }
+    if let Some(e) = c.child("wp:effectExtent") {
+        for (slot, n) in float.effect.iter_mut().zip(["l", "t", "r", "b"]) {
+        // Negative for a rotated object narrower than its frame; settled below.
+            *slot = e.attr(n).and_then(|v| measure(v, 12_700.0)).unwrap_or(0.0).clamp(-1584.0, 1584.0);
+    }
+    }
+    (w, h, alt, float)
 }
 
 impl Reader<'_> {
@@ -618,6 +644,8 @@ impl Reader<'_> {
             "w:pict" => {
                 if let Some(o) = self.read_vml(sc, k, rels) {
                     self.emit_obj(sc, pb, o, props);
+                } else if let Some(o) = kept_pict(k) {
+                    self.emit_obj(sc, pb, o, props);
                 }
             }
             "w:object" => {
@@ -661,6 +689,10 @@ impl Reader<'_> {
             }
             "w:ruby" => self.read_ruby(sc, pb, k, props),
             "mc:AlternateContent" => {
+                // (Studio addition.)
+                if let Some(o) = self.read_other(k, rels) {
+                    return self.emit_obj(sc, pb, o, props);
+                }
                 if let Some(c) = children_of_choice(k) {
                     for x in c.els() {
                         self.read_run_child(sc, pb, x, props, rels, note, depth + 1);
@@ -813,7 +845,15 @@ impl Reader<'_> {
             && !parent.spilled
             && parent.phase == Phase::Instr
         {
-            parent.instr.push_str(obj.plain_text());
+            // A field in another's code, told from words by its braces: the writer makes a field of
+            // it again. Upstream put in what it had come to, and the field was gone. (Studio addition.)
+            if let InlineObject::Field { instr, .. } = &obj
+                && instr.starts_with(|c: char| c.is_ascii_alphabetic() || c == '=')
+            {
+                parent.instr.push_str(&format!("{{ {} }}", instr.trim()));
+            } else {
+                parent.instr.push_str(obj.plain_text());
+            }
             return;
         }
         self.emit_obj(sc, pb, obj, &f.props);
@@ -824,6 +864,21 @@ impl Reader<'_> {
     fn spill_fields(&mut self, sc: &mut StoryCtx, pb: &mut PB) {
         for f in sc.fields.iter_mut() {
             if f.spilled || f.range {
+                continue;
+            }
+            // What it came to goes over several paragraphs: it is a range, or they were left as words
+            // of their own beside a field with none. The engine makes an index and a bibliography of its
+            // own form. (Studio addition.)
+            let word = f.instr.trim_start().split_whitespace().next().unwrap_or("").to_ascii_uppercase();
+            if f.phase == Phase::Result && !matches!(word.as_str(), "INDEX" | "BIBLIOGRAPHY" | "") {
+                f.range = true;
+                pb.push_obj(InlineObject::FieldStart { instr: f.instr.trim().to_string(), locked: f.locked }, &f.props);
+                for (it, p) in f.buf.drain(..) {
+                    match it {
+                        Item::Text(t) => pb.push_text(&t, &p),
+                        Item::Obj(o) => pb.push_obj(*o, &p),
+                    }
+                }
                 continue;
             }
             f.spilled = true;
@@ -866,18 +921,7 @@ impl Reader<'_> {
             Some(c) => (c, false),
             None => (d.child("wp:anchor")?, true),
         };
-        let ext = c.child("wp:extent");
-        let dim = |n: &str| ext.and_then(|e| e.attr(n)).and_then(|v| measure(v, 12_700.0)).unwrap_or(0.0).clamp(0.0, crate::units::MAX_LEN_PT);
-        let (w, h) = (dim("cx"), dim("cy"));
-        let (alt, meta) = nv_alt(c.child("wp:docPr"));
-        let mut float = if anchored { anchor_float(c) } else { Float::default() };
-        float.alt = meta;
-        if let Some(e) = c.child("wp:effectExtent") {
-            for (slot, n) in float.effect.iter_mut().zip(["l", "t", "r", "b"]) {
-                // Negative for a rotated object narrower than its frame; settled below.
-                *slot = e.attr(n).and_then(|v| measure(v, 12_700.0)).unwrap_or(0.0).clamp(-1584.0, 1584.0);
-            }
-        }
+        let (w, h, alt, mut float) = drawing_frame(c, anchored);
         let gd = c.child("a:graphic").and_then(|g| g.child("a:graphicData"))?;
         // Checked by URI before the blip search: a diagram's data can hold a blip further down.
         let uri = gd.attr("uri").unwrap_or("");
@@ -904,7 +948,7 @@ impl Reader<'_> {
             self.read_canvas(sc, c, rels, w, h, float)
         } else if let Some(g) = gd.child("wpg:wgp") {
             self.read_group(sc, g, rels, w, h, float)?
-        } else if gd.find("a:blip").is_some() {
+        } else if gd.find("a:blip").is_some() && gd.find("wps:wsp").is_none() {
             self.read_pic(gd, rels, w, h, alt.clone(), float)?
         } else {
             let wsp = gd.find("wps:wsp")?;
@@ -935,6 +979,75 @@ impl Reader<'_> {
                 *e = (*e - p).clamp(0.0, 1584.0);
             }
         }
+        // (Studio addition.)
+        let inner = gd.find("wps:wsp").or_else(|| gd.find("pic:pic")).filter(|_| matches!(obj, InlineObject::Shape { .. } | InlineObject::Image { .. }));
+        self.keep_drawn(&mut obj, inner, c.child("wp:docPr"), rels);
+        Some(obj)
+    }
+
+    /// Keep what a drawing's own markup says beyond the model's fields: `e` a `wps:wsp` or a
+    /// `pic:pic`, `named` its `wp:docPr`. (Studio addition.)
+    fn keep_drawn(&mut self, obj: &mut InlineObject, e: Option<&El>, named: Option<&El>, rels: &Rels) {
+        let part = |e: Option<&El>, name: &str| e.and_then(|e| e.child(name)).cloned();
+        let props = part(e, "wps:spPr").or_else(|| part(e, "pic:spPr"));
+        let props = props.and_then(|p| self.keep_embedded(&p, rels, &[]));
+        let fill = part(e, "pic:blipFill").filter(|f| f.child("a:blip").is_some_and(|b| !b.kids.is_empty() || b.attrs.iter().any(|a| a.0 != "r:embed" && a.0 != "cstate")) || f.child("a:tile").is_some());
+        let fill = fill.and_then(|f| self.keep_embedded(&f, rels, &[]));
+        let click = part(named, "a:hlinkClick").and_then(|l| self.keep_embedded(&l, rels, &[]));
+        if props.is_none() && click.is_none() {
+            return;
+        }
+        let own = |name: &str| part(e, name).map(|e| e.to_xml());
+        let (style, body) = (own("wps:style"), own("wps:bodyPr"));
+        let text = match obj {
+            InlineObject::Shape { story: Some(id), .. } => self.doc.parts.get(id).map(|p| p.body).unwrap_or_default(),
+            _ => Default::default(),
+        };
+        let kept = wordcraft_doc::drawn::Kept { props, fill, style, body, click, like: Box::new(obj.clone()), text };
+        if let Some(f) = obj.float_mut() {
+            f.kept = Some(Arc::new(kept));
+        }
+    }
+
+    /// A drawing a file has two of: one for a program that knows its kind (ink, a 3D model), which this crate does not, and a picture for all others. It is the picture, with the other kept beside it. (Studio addition.)
+    fn read_other(&mut self, ac: &El, rels: &Rels) -> Option<InlineObject> {
+        let choice = ac.child("mc:Choice")?;
+        if ac.children("mc:Choice").any(understood) {
+            return None;
+        }
+        // Word has a second choice within the first at times.
+        let drawing = choice.child("w:drawing").or_else(|| choice.find("w:drawing"))?;
+        let anchored = drawing.child("wp:anchor").is_some();
+        let c = drawing.child("wp:inline").or_else(|| drawing.child("wp:anchor"))?;
+        let (w, h, alt, mut float) = drawing_frame(c, anchored);
+        let requires = choice.attr("Requires")?.split_whitespace().next()?.to_string();
+        let space = choice.attr(&format!("xmlns:{requires}")).or_else(|| (requires == "wpi").then_some("http://schemas.microsoft.com/office/word/2010/wordprocessingInk")).unwrap_or_default().to_string();
+        let graphic = self.keep_embedded(c.child("a:graphic")?, rels, &[])?;
+        let fallback = ac.child("mc:Fallback");
+        let blip = fallback.and_then(|f| f.find("a:blip")).and_then(|b| b.attr("r:embed"));
+        let old = fallback.and_then(|f| f.find("v:imagedata")).and_then(|b| b.attr("r:id"));
+        let media = blip.or(old).and_then(|id| self.media_for(rels, id)).unwrap_or_default();
+        // How much larger the picture is than the frame.
+        let (fw, fh) = match fallback.and_then(|f| f.find("wp:extent")) {
+            Some(e) => {
+                let of = |n: &str| e.attr(n).and_then(|v| measure(v, 12_700.0)).unwrap_or(0.0);
+                (of("cx"), of("cy"))
+            }
+            None => {
+                let style = fallback.and_then(|f| f.find("v:shape")).and_then(|s| s.attr("style")).unwrap_or("");
+                let of = |n: &str| style.split(';').filter_map(|p| p.split_once(':')).find(|(k, _)| k.trim() == n).and_then(|(_, v)| measure(v.trim(), 1.0)).unwrap_or(0.0);
+                (of("width"), of("height"))
+            }
+        };
+        let more = |f: f32, own: f32| if requires == "wpi" && f > own { ((f - own) / 2.0).min(100.0) } else { 0.0 };
+        let (x, y) = (more(fw, w), more(fh, h));
+        float.effect = float.effect.map(|e| e.max(0.0));
+        let whole = self.keep_embedded(ac, rels, &[]);
+        let mut obj = InlineObject::Image { media, w, h, alt, float, crop: [0.0; 4], ole: None };
+        let like = Box::new(obj.clone());
+        if let Some(f) = obj.float_mut() {
+            f.other = Some(Arc::new(wordcraft_doc::drawn::Other { requires, space, graphic, over: [x, y, x, y], whole: whole.map(|w| (w, like)) }));
+        }
         Some(obj)
     }
 
@@ -960,11 +1073,9 @@ impl Reader<'_> {
             GraphicKind::Chart if !items.is_empty() => self.graphic_part(&key.1).and_then(|space| crate::chart_spec::spec_of(&space)).map(Arc::new),
             _ => None,
         };
-        let smart_art = match kind {
-            GraphicKind::Diagram if !items.is_empty() => self.smart_art_spec(gd, rels).map(Arc::new),
-            _ => None,
-        };
-        let source = if chart.is_some() || smart_art.is_some() { None } else { source };
+        // A diagram is changed by what is outside this crate, from its own parts, whatever wrote it. (Studio addition: upstream took one like its own for its own, and let its parts go.)
+        let smart_art = None;
+        let source = if chart.is_some() { None } else { source };
         let g = Arc::new(Graphic { kind, items, w, h, source, chart, smart_art });
         self.graphics.insert(key, g.clone());
         g
@@ -1098,6 +1209,7 @@ impl Reader<'_> {
             };
             let obj = obj.map(|mut o| {
                 o.set_alt_text(&alt);
+                self.keep_drawn(&mut o, Some(e), None, rels);
                 o
             });
             if let Some(obj) = obj {
@@ -1160,8 +1272,14 @@ impl Reader<'_> {
             if let Some(a) = bp.attr("anchor") {
                 part.body.anchor = wordcraft_doc::props::valign_from_anchor(a);
             }
+            // (Studio addition.)
+            part.body.upright = bp.attr("upright").is_some_and(|v| v == "1" || v == "true");
+            let side = |name: &str, usual: f32| bp.attr(name).and_then(|v| measure(v, 12_700.0)).unwrap_or(usual).clamp(0.0, 1584.0);
+            if ["lIns", "tIns", "rIns", "bIns"].iter().any(|n| bp.attr(n).is_some()) {
+                part.body.inset = Some([side("lIns", 7.2), side("tIns", 3.6), side("rIns", 7.2), side("bIns", 3.6)].map(|v| (v * 1000.0).round() as i32));
+            }
         }
-        let mut extra = ShapeExtra::default();
+        let mut extra = ShapeExtra { preset: super::shape_style::preset_of(sppr), ..Default::default() };
         // Arrowheads: any end type but `none` (ECMA-376 §20.1.10.33) is drawn as a triangle.
         let arrow = |tag: &str| ln.and_then(|l| l.child(tag)).and_then(|e| e.attr("type")).is_some_and(|t| t != "none");
         extra.arrow_start = arrow("a:headEnd");
@@ -1211,7 +1329,16 @@ impl Reader<'_> {
             let id = img.attr("r:id").or_else(|| img.attr("r:pict"))?;
             let media = self.media_for(rels, id)?;
             let alt = shape.attr("alt").or_else(|| img.attr("o:title")).unwrap_or("").to_string();
-            return Some(InlineObject::Image { media, w, h, alt, float, crop: [0.0; 4], ole: None });
+            // A watermark is known by its markup, and is washed out by it. (Studio addition.)
+            let mark = pict.name == "w:pict" && shape.attr("id").is_some_and(|id| id.contains(wordcraft_doc::WATERMARK_PICTURE));
+            let ole = if mark { self.keep_embedded(pict, rels, &[]) } else { None };
+            return Some(InlineObject::Image { media, w, h, alt, float, crop: [0.0; 4], ole });
+        }
+        // Letters stretched over a box, a watermark's among them. (Studio addition.)
+        if pict.name == "w:pict"
+            && let Some(o) = self.vml_letters(pict, shape, rels, w, h, &float)
+        {
+            return Some(o);
         }
         let on = |name: &str| shape.attr(name).is_none_or(|v| !matches!(v, "f" | "false" | "0"));
         let stroke = on("stroked").then(|| shape.attr("strokecolor").map_or(Some(Rgb::BLACK), vml_color)).flatten();
@@ -1279,6 +1406,33 @@ impl Reader<'_> {
             freeform: None,
             effects: Default::default(),
             extra,
+        })
+    }
+
+    /// A shape of letters (`v:textpath`), its text a paragraph in a box, drawn over the whole of it;
+    /// saving writes the markup back. (Studio addition.)
+    fn vml_letters(&mut self, pict: &El, shape: &El, rels: &Rels, w: f32, h: f32, float: &Float) -> Option<InlineObject> {
+        let path = shape.child("v:textpath")?;
+        let text: String = path.attr("string").filter(|t| !t.trim().is_empty())?.chars().take(1000).collect();
+        let vml = self.keep_embedded(pict, rels, &[])?;
+        let look = path.attr("style").unwrap_or("");
+        let font = vml_style(look, "font-family").map(|f| f.trim().trim_matches(['"', '\'']).trim_start_matches('@').to_string()).filter(|f| !f.is_empty());
+        let on = |key: &str, of: &[&str]| vml_style(look, key).is_some_and(|v| of.iter().any(|x| v.trim().eq_ignore_ascii_case(x)));
+        let color = shape.attr("fillcolor").map_or(Some(Rgb::BLACK), vml_color).unwrap_or(Rgb::BLACK);
+        let opacity = shape.child("v:fill").and_then(|f| f.attr("opacity")).and_then(crate::watermark::share).unwrap_or(1.0);
+        let story = crate::watermark::letters(&mut self.doc, &text, font, color, opacity, (on("font-weight", &["bold", "700"]), on("font-style", &["italic"])), (w, h));
+        Some(InlineObject::Shape {
+            kind: ShapeKind::TextBox,
+            w,
+            h,
+            fill: None,
+            stroke: None,
+            stroke_width: 0.0,
+            float: float.clone(),
+            story: Some(story),
+            freeform: None,
+            effects: Default::default(),
+            extra: ShapeExtra { warp: TextWarp::new("textPlain"), vml: Some(vml), ..Default::default() },
         })
     }
 
@@ -1418,7 +1572,8 @@ fn nv_alt(p: Option<&El>) -> (String, AltText) {
 }
 
 fn anchor_float(c: &El) -> Float {
-    let mut f = Float { wrap: Wrap::Square, ..Float::default() };
+    let z = c.attr("relativeHeight").and_then(int).filter(|z| *z > 0).unwrap_or(0);
+    let mut f = Float { wrap: Wrap::Square, z, ..Float::default() };
     let behind = on_off_attr(c, "behindDoc");
     for k in c.els() {
         match k.name.as_str() {
@@ -1549,6 +1704,7 @@ fn vml_float(shape: &El, style: &str) -> Float {
     let dist = |k: &str| get(k).and_then(|v| measure(v, 1.0)).unwrap_or(0.0).clamp(0.0, 1584.0);
     let mut f = Float {
         wrap,
+        z: get("z-index").and_then(int).map_or(0, i64::abs),
         h_rel,
         v_rel,
         x: (off("left") + off("margin-left")).clamp(-max, max),
@@ -1562,6 +1718,24 @@ fn vml_float(shape: &El, style: &str) -> Float {
     };
     f.set_spin(vml_spin(style));
     f
+}
+
+/// A drawing of the older language that is not drawn here, kept as it was. One that points at other
+/// parts would point at nothing. (Studio addition.)
+fn kept_pict(k: &El) -> Option<InlineObject> {
+    fn points(e: &El) -> bool {
+        e.attrs.iter().any(|(n, _)| n.starts_with("r:") || n == "o:relid") || e.els().any(points)
+    }
+    let shapes = k.els().any(|e| e.name.starts_with("v:") && e.local() != "shapetype");
+    (shapes && !points(k)).then(|| InlineObject::Opaque { format: "docx".into(), xml: format!("<w:r>{}</w:r>", k.to_xml()), text: String::new() })
+}
+
+/// What a drawing is called, none where it is what this writer calls one of its kind by its number,
+/// or an ink's, which says its pen. (Studio addition.)
+fn own_name(p: &El) -> String {
+    let (name, id) = (p.attr("name").unwrap_or("").trim(), p.attr("id").unwrap_or(""));
+    let made = ["Picture", "Shape", "Group", "Chart", "Diagram", "Canvas"].iter().any(|kind| name.strip_prefix(kind).is_some_and(|n| n.trim() == id));
+    if made || name.starts_with("Ink ") { String::new() } else { name.chars().take(255).collect() }
 }
 
 /// A VML shape's turn: `rotation` in degrees, or 65536ths of one with an `fd` suffix; `flip`: `x`

@@ -671,11 +671,57 @@ pub struct Cells {
     pub more: Vec<Row>,
 }
 
+/// Cells under headings: every shape there is.
+pub struct Groups {
+    pub groups: Vec<(SharedString, Vec<Cell>)>,
+    pub across: usize,
+    pub size: (f32, f32),
+    pub chosen: Option<SharedString>,
+}
+
+/// How tall a heading over a group of cells is.
+const HEADING: f32 = 26.;
+/// The room round the cells of a card, and between two.
+const AIR: f32 = 5.;
+const BETWEEN: f32 = 2.;
+/// What a card that scrolls keeps free at its right for the bar.
+const BAR: f32 = 8.;
+/// How tall a cell's name is on one line, and on two.
+const NAME: f32 = 16.;
+const NAMES: f32 = 27.;
+
+/// How much of a card of cells shows at once: all of it where that is no more
+/// than `most`, or as many whole rows as go into it, `ends` being where each
+/// ends. A row cut in two at the foot read as a fault.
+fn whole_rows(ends: &[f32], most: f32) -> f32 {
+    let whole = ends.last().copied().unwrap_or(0.);
+    if whole <= most { whole } else { ends.iter().copied().take_while(|end| *end <= most).last().unwrap_or(most) }
+}
+
+impl Cells {
+    /// A cell is as wide as the longest of the names, where they are the program's own and no picture of a page is stretched by it, and no more stand side by side than the window has room for.
+    fn fit(&mut self, room: f32, cx: &App) {
+        let own = self.named && !self.cells.iter().any(|c| matches!(c.face, Face::Picture(_)));
+        if own {
+            let widest = self.cells.iter().map(|c| crate::ribbon::measure(&c.words, 10.5, FontWeight::NORMAL, cx)).fold(0., f32::max);
+            self.size.0 = self.size.0.max(widest + 10.).min(self.size.0 * 1.8);
+        }
+        let most = ((room - 36.) / (self.size.0 + BETWEEN)).floor().max(1.) as usize;
+        self.across = self.across.min(most);
+    }
+
+    /// A name too long for one line has two, and so have the others beside it.
+    fn line(&self, cx: &App) -> f32 {
+        if self.named && self.cells.iter().any(|c| crate::ribbon::measure(&c.words, 10.5, FontWeight::NORMAL, cx) > self.size.0 - 8.) { NAMES } else { NAME }
+    }
+}
+
 /// What a `Picker` shows.
 pub enum Card {
     List(List),
     Colors(Colors),
     Cells(Cells),
+    Groups(Groups),
     /// A table's size, as many rows and columns at most. Its key is
     /// `rows,columns`.
     Table(usize, usize),
@@ -705,6 +751,14 @@ pub struct Picker {
     cell: (usize, usize),
     list: UniformListScrollHandle,
     rows: ScrollHandle,
+    /// The choice of a palette or a gallery the arrows are on, by its key.
+    spot: Option<SharedString>,
+    /// How tall the names under a gallery's cells are.
+    name_line: f32,
+    /// The keys were used in this card, so where they are shows.
+    keyed: bool,
+    /// What takes the keys while a card is out.
+    keys: Option<Subscription>,
     /// What has the keyboard again once a choice is made.
     back: Option<FocusHandle>,
     _subs: [Subscription; 1],
@@ -728,7 +782,7 @@ impl Picker {
             InputEvent::PressEnter { .. } => this.enter(window, cx),
             _ => {}
         });
-        Picker { open: None, entry, lit: 0, cell: (0, 0), list: UniformListScrollHandle::new(), rows: ScrollHandle::new(), back: None, _subs: [sub] }
+        Picker { open: None, entry, lit: 0, cell: (0, 0), list: UniformListScrollHandle::new(), rows: ScrollHandle::new(), spot: None, name_line: NAME, keyed: false, keys: None, back: None, _subs: [sub] }
     }
 
     /// Which card is out, if one is.
@@ -742,27 +796,34 @@ impl Picker {
         match self.open.as_ref().filter(|o| !o.going).map(|o| &o.card) {
             None => {}
             Some(Card::List(_)) => scrollers.name_over(&self.list.0.borrow().base_handle),
-            Some(Card::Cells(_)) => scrollers.name_over(&self.rows),
+            Some(Card::Cells(_) | Card::Groups(_)) => scrollers.name_over(&self.rows),
             Some(_) => scrollers.over(),
         }
     }
 
     /// Drops `card` from under a control, or puts it away when it is the
     /// one already out, so a second press on the control closes it.
-    pub fn open(&mut self, what: &'static str, under: Bounds<Pixels>, card: Card, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open(&mut self, what: &'static str, under: Bounds<Pixels>, mut card: Card, window: &mut Window, cx: &mut Context<Self>) {
         if self.out() == Some(what) {
             return self.close(window, cx);
+        }
+        if let Card::Cells(cells) = &mut card {
+            cells.fit(f32::from(window.viewport_size().width), cx);
+            self.name_line = cells.line(cx);
         }
         if self.out().is_none() {
             self.back = window.focused(cx);
         }
         self.cell = (0, 0);
         self.lit = 0;
+        self.spot = None;
+        self.keyed = false;
         self.rows.set_offset(Point::default());
         if let Card::List(list) = &card {
             let at = list.rows.iter().position(|r| Some(&r.key) == list.chosen.as_ref());
             self.lit = at.unwrap_or(0);
-            self.list.scroll_to_item(self.lit, ScrollStrategy::Center);
+            // About its middle, and from a whole row.
+            self.list.scroll_to_item(self.lit.saturating_sub(ROWS / 2), ScrollStrategy::Top);
         }
         let typed = match &card {
             Card::List(l) if l.entry == Entry::Value => l.chosen.clone().unwrap_or_default(),
@@ -777,19 +838,22 @@ impl Picker {
             s.set_placeholder(words, window, cx);
             s.set_value(typed, window, cx);
         });
-        if matches!(&card, Card::List(l) if l.entry != Entry::None) {
+        // A palette's field has the keyboard too: what is typed there is a color.
+        if matches!(&card, Card::List(l) if l.entry != Entry::None) || matches!(&card, Card::Colors(_)) {
             self.entry.update(cx, |s, cx| {
                 s.focus(window, cx);
                 s.select_all(window, cx);
             });
         }
         self.open = Some(Open { what, under, card, at: Instant::now(), going: false });
+        self.keys = Some(self.take_keys(window, cx));
         cx.notify();
     }
 
     pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(open) = self.open.as_mut().filter(|o| !o.going) else { return };
         (open.going, open.at) = (true, Instant::now());
+        self.keys = None;
         if let Some(back) = self.back.take() {
             window.focus(&back, cx);
         }
@@ -855,6 +919,110 @@ impl Picker {
         cx.notify();
     }
 
+    /// While a card is out no key goes to the page under it: Return went into
+    /// the document, and an arrow moved its caret (December 2026). A field in
+    /// the card has what is typed in it.
+    fn take_keys(&self, window: &mut Window, cx: &mut Context<Self>) -> Subscription {
+        let (this, home) = (cx.weak_entity(), window.window_handle());
+        cx.intercept_keystrokes(move |e, window, cx| {
+            if window.window_handle() != home {
+                return;
+            }
+            let took = this.update(cx, |this, cx| this.struck(&e.keystroke, window, cx)).unwrap_or(false);
+            if took {
+                cx.stop_propagation();
+            }
+        })
+    }
+
+    /// What a key does in the card, and whether it was the card's to have.
+    fn struck(&mut self, key: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(open) = self.open.as_ref().filter(|o| !o.going) else { return false };
+        let writes = self.entry.focus_handle(cx).is_focused(window);
+        let m = &key.modifiers;
+        if m.platform || m.control || m.function {
+            if !writes {
+                self.close(window, cx);
+            }
+            return false;
+        }
+        let name = key.key.as_str();
+        if name == "escape" {
+            self.close(window, cx);
+            return true;
+        }
+        let arrow = matches!(name, "up" | "down" | "left" | "right");
+        match &open.card {
+            Card::List(l) if l.entry != Entry::None => return false,
+            Card::List(l) => {
+                let n = l.rows.len();
+                let typed = key.key_char.as_deref().unwrap_or(name).to_lowercase();
+                let to = match name {
+                    "down" => Some((self.lit + 1) % n.max(1)),
+                    "up" => Some((self.lit + n.max(1) - 1) % n.max(1)),
+                    "home" => Some(0),
+                    "end" => n.checked_sub(1),
+                    "enter" | "space" => {
+                        self.enter(window, cx);
+                        None
+                    }
+                    _ => (1..=n).map(|by| (self.lit + by) % n).find(|ix| typed.chars().count() == 1 && l.rows[*ix].words.to_lowercase().starts_with(&typed)),
+                };
+                if let Some(to) = to {
+                    (self.lit, self.keyed) = (to, true);
+                    self.list.scroll_to_item(to, ScrollStrategy::Nearest);
+                }
+            }
+            Card::Table(rows, columns) => {
+                let (r, c) = self.cell;
+                self.cell = match name {
+                    "down" => ((r + 1).min(*rows), c.max(1)),
+                    "up" => (r.saturating_sub(1).max(1), c.max(1)),
+                    "right" => (r.max(1), (c + 1).min(*columns)),
+                    "left" => (r.max(1), c.saturating_sub(1).max(1)),
+                    _ => (r, c),
+                };
+                if name == "enter" && r > 0 {
+                    self.pick(format!("{r},{c}").into(), window, cx);
+                }
+            }
+            card => {
+                // In a palette's field the arrows are the field's once there is something in it.
+                if writes && !self.entry.read(cx).value().is_empty() {
+                    return false;
+                }
+                let (spots, tall) = spots(card, self.name_line);
+                let on = self.spot.clone().or_else(|| match card {
+                    Card::Colors(c) => c.chosen.clone(),
+                    Card::Cells(c) => c.chosen.clone(),
+                    Card::Groups(c) => c.chosen.clone(),
+                    _ => None,
+                });
+                let at = spots.iter().position(|s| Some(&s.2) == on.as_ref());
+                if name == "enter" || (name == "space" && !writes) {
+                    if let Some(key) = self.spot.clone() {
+                        self.pick(key, window, cx);
+                    }
+                    return true;
+                }
+                if !arrow {
+                    return !writes;
+                }
+                if let Some((_, y, key)) = beside(&spots, at, name).map(|ix| spots[ix].clone()) {
+                    self.spot = Some(key);
+                    if tall > 0. && y < 100_000 {
+                        let (top, seen) = (y as f32, f32::from(self.rows.bounds().size.height) - 2. * AIR);
+                        let from = -f32::from(self.rows.offset().y);
+                        let to = if top < from { top } else if top + tall > from + seen { top + tall - seen } else { from };
+                        self.rows.set_offset(point(px(0.), px(-to)));
+                    }
+                }
+            }
+        }
+        cx.notify();
+        true
+    }
+
     fn field(&self, theme: &Theme) -> Div {
         div()
             .h(px(28.))
@@ -895,7 +1063,7 @@ impl Picker {
             cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
                 let theme = cx.theme().clone();
                 let Some(Open { card: Card::List(list), .. }) = this.open.as_ref() else { return Vec::new() };
-                range.filter_map(|at| left.get(at).and_then(|i| list.rows.get(*i)).map(|r| this.row(at, r, Some(&r.key) == list.chosen.as_ref(), typed && at == lit, &theme, cx))).collect()
+                range.filter_map(|at| left.get(at).and_then(|i| list.rows.get(*i)).map(|r| this.row(at, r, Some(&r.key) == list.chosen.as_ref(), (typed || this.keyed) && at == lit, &theme, cx))).collect()
             }),
         )
         .track_scroll(&self.list)
@@ -909,7 +1077,7 @@ impl Picker {
         let edge = theme.foreground.opacity(0.14);
         let ring = theme.primary;
         let swatch = |id: usize, s: &Swatch, cx: &mut Context<Self>| {
-            let (key, here) = (s.key.clone(), colors.chosen.as_ref() == Some(&s.key));
+            let (key, here) = (s.key.clone(), self.spot.as_ref().or(colors.chosen.as_ref()) == Some(&s.key));
             let light = format!("swatch-{id}");
             div()
                 .id(("swatch", id))
@@ -938,28 +1106,30 @@ impl Picker {
             .w(px(wide + 18.))
             .p(px(8.))
             .gap(px(8.))
-            .children(colors.none.as_ref().map(|r| self.row(0, r, colors.chosen.as_ref() == Some(&r.key), false, theme, cx).mx(px(-3.)).w(px(wide + 6.))))
+            .children(colors.none.as_ref().map(|r| self.row(0, r, colors.chosen.as_ref() == Some(&r.key), self.spot.as_ref() == Some(&r.key), theme, cx).mx(px(-3.)).w(px(wide + 6.))))
             .when(!colors.theme.is_empty(), |d| d.child(columns))
             .child(standard)
             .child(self.field(theme))
-            .when(!colors.more.is_empty(), |d| d.child(rule()).child(v_flex().mx(px(-3.)).children(colors.more.iter().enumerate().map(|(i, r)| self.row(i + 1, r, colors.chosen.as_ref() == Some(&r.key), false, theme, cx)))))
+            .when(!colors.more.is_empty(), |d| d.child(rule()).child(v_flex().mx(px(-3.)).children(colors.more.iter().enumerate().map(|(i, r)| self.row(i + 1, r, colors.chosen.as_ref() == Some(&r.key), self.spot.as_ref() == Some(&r.key), theme, cx)))))
     }
 
-    fn cells(&self, cells: &Cells, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        const GAP: f32 = 2.;
-        let (w, h) = cells.size;
+    /// Cells side by side, `from` being the number of the first in the card.
+    #[allow(clippy::too_many_arguments)]
+    fn cells_of(&self, cells: &[Cell], from: usize, across: usize, (w, tall): (f32, f32), named: bool, chosen: Option<&SharedString>, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let wash = theme.foreground.opacity(0.07);
         let on = theme.primary.opacity(if theme.mode.is_dark() { 0.24 } else { 0.14 });
-        let tall = h + if cells.named { 20. } else { 0. };
-        let body = h_flex().flex_wrap().gap(px(GAP)).w(px(cells.across as f32 * (w + GAP) - GAP)).children(cells.cells.iter().enumerate().map(|(i, c)| {
-            let (key, words, here) = (c.key.clone(), c.words.clone(), cells.chosen.as_ref() == Some(&c.key));
+        let line = self.name_line;
+        h_flex().flex_wrap().gap(px(BETWEEN)).w(px(across as f32 * (w + BETWEEN) - BETWEEN)).children(cells.iter().enumerate().map(|(i, c)| {
+            let i = from + i;
+            let (key, words, here) = (c.key.clone(), c.words.clone(), self.spot.as_ref().or(chosen) == Some(&c.key));
             let face: AnyElement = match &c.face {
                 Face::Draw(draw) => {
                     let (draw, ink) = (draw.clone(), if here { theme.link } else { theme.muted_foreground });
                     canvas(|_, _, _| (), move |b, _, window, _| draw(b, ink, window)).size_full().into_any_element()
                 }
                 Face::Picture(picture) => div().size_full().rounded(px(4.)).border_1().border_color(theme.border).bg(gpui::white()).overflow_hidden().children(picture.clone().map(|p| img(ImageSource::Render(p)).size_full())).into_any_element(),
-                Face::Plain(picture) => div().size_full().children(picture.clone().map(|p| img(ImageSource::Render(p)).size_full())).into_any_element(),
+                // Out of the way of the sum, or it is as tall as its width asks and stands over its name.
+                Face::Plain(picture) => div().size_full().relative().children(picture.clone().map(|p| img(ImageSource::Render(p)).absolute().inset_0().size_full().object_fit(gpui::ObjectFit::Contain))).into_any_element(),
                 Face::Letter(letter) => div().size_full().flex().items_center().justify_center().text_size(px(if letter.chars().count() > 2 { 11.5 } else { 15. })).child(letter.clone()).into_any_element(),
                 Face::Lines(lines) => v_flex()
                     .size_full()
@@ -981,14 +1151,51 @@ impl Picker {
                 .cursor_pointer()
                 .lights_or(format!("pick-cell-{i}"), here, wash, on)
                 .child(div().w_full().flex_1().min_h_0().child(face))
-                .map(|d| if cells.named { d.child(div().h(px(16.)).w_full().truncate().text_center().text_size(px(10.5)).text_color(theme.muted_foreground).child(words)) } else { d.managed_tooltip(move |window, cx| tip(words.clone(), window, cx)) })
+                .map(|d| if named { d.child(div().h(px(line)).w_full().map(|d| if line > NAME { d.line_height(px(13.5)).line_clamp(2).text_ellipsis() } else { d.truncate() }).text_center().text_size(px(10.5)).text_color(theme.muted_foreground).child(words)) } else { d.managed_tooltip(move |window, cx| tip(words.clone(), window, cx)) })
                 .on_click(cx.listener(move |this, _, window, cx| {
                     swallow_click(window, cx);
                     this.pick(key.clone(), window, cx);
                 }))
-        }));
-        let more = (!cells.more.is_empty()).then(|| v_flex().p(px(5.)).border_t_1().border_color(theme.border).children(cells.more.iter().enumerate().map(|(i, r)| self.row(i, r, false, false, theme, cx))));
-        div().child(div().id("pick-cells").max_h(px(380.)).overflow_y_scroll().track_scroll(&self.rows).p(px(5.)).child(body)).children(more)
+        }))
+    }
+
+    /// What scrolls in a card: `ends` is where each of its rows does.
+    fn scrolled(&self, body: Div, ends: Vec<f32>, under: Bounds<Pixels>, more: f32, window: &Window) -> Div {
+        use gpui_component::scroll::ScrollableElement as _;
+        let room = f32::from(window.viewport_size().height - under.bottom()) - 16. - more;
+        let ends: Vec<f32> = ends.into_iter().map(|end| end + AIR).collect();
+        let tall = whole_rows(&ends, 440f32.min(room.max(160.))) + if ends.len() == 1 { AIR } else { 0. };
+        let whole = ends.last().is_none_or(|end| *end <= tall);
+        let tall = if whole { ends.last().map_or(0., |end| end - BETWEEN + AIR) } else { tall };
+        div().relative().child(div().id("pick-cells").h(px(tall)).overflow_y_scroll().track_scroll(&self.rows).p(px(AIR)).when(!whole, |d| d.pr(px(AIR + BAR))).child(body)).vertical_scrollbar(&self.rows)
+    }
+
+    fn cells(&self, cells: &Cells, under: Bounds<Pixels>, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+        let tall = cell_tall(cells, self.name_line);
+        let rows = cells.cells.len().div_ceil(cells.across.max(1));
+        let body = self.cells_of(&cells.cells, 0, cells.across, (cells.size.0, tall), cells.named, cells.chosen.as_ref(), theme, cx);
+        let ends = (1..=rows).map(|n| n as f32 * (tall + BETWEEN)).collect();
+        let more = (!cells.more.is_empty()).then(|| v_flex().p(px(5.)).border_t_1().border_color(theme.border).children(cells.more.iter().enumerate().map(|(i, r)| self.row(i, r, false, self.spot.as_ref() == Some(&r.key), theme, cx))));
+        div().child(self.scrolled(body, ends, under, if cells.more.is_empty() { 0. } else { cells.more.len() as f32 * ROW + 11. }, window)).children(more)
+    }
+
+    fn groups(&self, of: &Groups, under: Bounds<Pixels>, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+        let (across, tall) = (of.across.max(1), of.size.1);
+        let (mut from, mut down, mut ends) = (0, 0., Vec::new());
+        let body = v_flex().children(of.groups.iter().map(|(words, cells)| {
+            let first = from;
+            from += cells.len();
+            down += HEADING;
+            for _ in 0..cells.len().div_ceil(across) {
+                down += tall + BETWEEN;
+                ends.push(down);
+            }
+            v_flex()
+                .pb(px(BETWEEN))
+                .child(div().h(px(HEADING)).px(px(5.)).flex().items_center().text_size(px(11.5)).text_color(theme.muted_foreground).child(words.clone()))
+                .child(self.cells_of(cells, first, across, (of.size.0, tall), false, of.chosen.as_ref(), theme, cx))
+        }).collect::<Vec<_>>());
+        self.scrolled(body, ends, under, 0., window)
     }
 
     fn table(&self, rows: usize, columns: usize, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -1017,11 +1224,71 @@ impl Picker {
                             swallow_click(window, cx);
                             this.pick(format!("{y},{x}").into(), window, cx);
                         }))
-                        .child(div().size_full().rounded(px(3.)).border_1().border_color(if lit { theme.primary } else { theme.border }).when(lit, |d| d.bg(on)))
+                        .child(div().size_full().rounded(px(3.)).border_1().border_color(if lit { theme.primary } else { theme.foreground.opacity(0.24) }).when(lit, |d| d.bg(on)))
                 }))
             })))
             .child(div().h(px(16.)).text_center().text_size(px(11.5)).text_color(theme.muted_foreground).child(if r > 0 { format!("{r} × {c}") } else { String::new() }))
     }
+}
+
+/// Where each choice of a palette or a gallery stands, by its column and its
+/// row, with its key; and how tall a row is where the card scrolls: there a
+/// row is said by how many points down it begins.
+fn spots(card: &Card, line: f32) -> (Vec<(i32, i32, SharedString)>, f32) {
+    let rows = |list: &[Row], from: i32| list.iter().enumerate().map(|(i, r)| (0, from + i as i32, r.key.clone())).collect::<Vec<_>>();
+    match card {
+        Card::Colors(c) => {
+            let mut all: Vec<_> = c.none.iter().map(|r| (0, -1, r.key.clone())).collect();
+            all.extend(c.theme.iter().enumerate().flat_map(|(x, column)| column.iter().enumerate().map(move |(y, s)| (x as i32, y as i32, s.key.clone()))));
+            all.extend(c.standard.iter().enumerate().map(|(x, s)| (x as i32, 100, s.key.clone())));
+            all.extend(rows(&c.more, 200));
+            (all, 0.)
+        }
+        Card::Cells(c) => {
+            let (across, tall) = (c.across.max(1), cell_tall(c, line) + BETWEEN);
+            let mut all: Vec<_> = c.cells.iter().enumerate().map(|(i, s)| ((i % across) as i32, (i as f32 / across as f32).floor() as i32 * tall as i32, s.key.clone())).collect();
+            all.extend(rows(&c.more, 100_000));
+            (all, tall)
+        }
+        Card::Groups(g) => {
+            let (across, tall) = (g.across.max(1), g.size.1 + BETWEEN);
+            let (mut all, mut down) = (Vec::new(), 0.);
+            for (_, cells) in &g.groups {
+                down += HEADING;
+                all.extend(cells.iter().enumerate().map(|(i, s)| ((i % across) as i32, (down + (i / across) as f32 * tall) as i32, s.key.clone())));
+                down += cells.len().div_ceil(across) as f32 * tall;
+            }
+            (all, tall)
+        }
+        _ => (Vec::new(), 0.),
+    }
+}
+
+/// How tall a cell stands, its words with it, which have `line` of it.
+fn cell_tall(cells: &Cells, line: f32) -> f32 {
+    cells.size.1 + if cells.named { line + 4. } else { 0. }
+}
+
+/// The choice an arrow goes to from the one it is on: along its own row, or to
+/// the nearest of the row over or under it. With none it goes to the first.
+pub(crate) fn beside(spots: &[(i32, i32, SharedString)], at: Option<usize>, arrow: &str) -> Option<usize> {
+    let Some(at) = at else { return (!spots.is_empty()).then_some(0) };
+    let (x, y, _) = spots[at];
+    let near = |ix: &usize| (spots[*ix].0 - x).abs();
+    let all = 0..spots.len();
+    match arrow {
+        "left" => all.filter(|ix| spots[*ix].1 == y && spots[*ix].0 < x).min_by_key(near),
+        "right" => all.filter(|ix| spots[*ix].1 == y && spots[*ix].0 > x).min_by_key(near),
+        "up" => all.clone().map(|ix| spots[ix].1).filter(|to| *to < y).max().and_then(|to| all.filter(|ix| spots[*ix].1 == to).min_by_key(near)),
+        _ => all.clone().map(|ix| spots[ix].1).filter(|to| *to > y).min().and_then(|to| all.filter(|ix| spots[*ix].1 == to).min_by_key(near)),
+    }
+    .or(Some(at))
+}
+
+/// How many of a gallery's things, each this wide, stand beside each other: as many as it has across, or as the window has room for.
+pub fn side_by_side(most: usize, wide: f32, window: &Window) -> usize {
+    let room = f32::from(window.viewport_size().width) - 28.;
+    (((room + 4.) / (wide + 4.)) as usize).clamp(1, most)
 }
 
 /// `#RRGGBB` of what was typed: six digits or three, with the sign or
@@ -1039,13 +1306,14 @@ fn hex(typed: &str) -> Option<String> {
 }
 
 impl Render for Picker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let Some(open) = self.open.as_ref() else { return div().into_any_element() };
         let body = match &open.card {
             Card::List(l) => self.list(l, &theme, cx),
             Card::Colors(c) => self.colors(c, &theme, cx),
-            Card::Cells(c) => self.cells(c, &theme, cx),
+            Card::Cells(c) => self.cells(c, open.under, &theme, window, cx),
+            Card::Groups(g) => self.groups(g, open.under, &theme, window, cx),
             Card::Table(r, c) => self.table(*r, *c, &theme, cx),
         };
         let (t, moving) = run(open.at, if open.going { MENU_OUT } else { MENU_IN });
@@ -1079,7 +1347,27 @@ impl Render for Picker {
 
 #[cfg(test)]
 mod tests {
-    use super::{hex, Lit};
+    use super::{beside, hex, spots, Card, Colors, Lit, Row, Swatch, whole_rows, NAME};
+
+    #[test]
+    fn a_gallery_ends_at_a_whole_row() {
+        assert_eq!(whole_rows(&[30., 60., 90.], 100.), 90.);
+        assert_eq!(whole_rows(&[30., 60., 90.], 75.), 60.);
+        assert_eq!(whole_rows(&[30., 60., 90.], 10.), 10.);
+        assert_eq!(whole_rows(&[], 10.), 0.);
+    }
+
+    #[test]
+    fn the_arrows_go_from_choice_to_choice() {
+        let row = |key: &'static str| Row::new(key, key);
+        let one = |key: &'static str| Swatch { key: key.into(), color: gpui::black() };
+        let card = Card::Colors(Colors { theme: vec![vec![one("a0"), one("a1")], vec![one("b0"), one("b1")]], standard: vec![one("s0"), one("s1"), one("s2")], none: Some(row("none")), chosen: None, more: vec![row("thin"), row("thick")] });
+        let (all, _) = spots(&card, NAME);
+        let go = |from: &str, arrow: &str| all[beside(&all, all.iter().position(|s| s.2 == from), arrow).unwrap()].2.to_string();
+        assert_eq!((go("", "down"), go("none", "down"), go("a0", "right"), go("b0", "right")), ("none".into(), "a0".into(), "b0".into(), "b0".into()));
+        assert_eq!((go("b1", "down"), go("s2", "up"), go("s2", "down"), go("thin", "down"), go("thick", "down")), ("s1".into(), "b1".into(), "thin".into(), "thick".into(), "thick".into()));
+        assert_eq!(go("a0", "up"), "none");
+    }
 
     #[test]
     fn many_answers_come_to_one() {

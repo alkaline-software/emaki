@@ -110,9 +110,18 @@ pub fn set_in(name: &str) -> Option<String> {
     Some(crate::i18n::tf("{name} is shown in {face}.", &[("name", &name), ("face", &face)]))
 }
 
-/// The families Office has, for the lists of faces.
+/// The families a list of faces offers past this machine's own: those Office has, and those of Office's that an open face stands in for here. Each by Office's name, which is what a file is to say.
 pub fn families() -> Vec<String> {
-    offices().map(|db| db.families()).unwrap_or_default()
+    let mut all = offices().map(|db| db.families()).unwrap_or_default();
+    if let Some(db) = look_alikes() {
+        all.extend(wordcraft_fonts::word::STAND_INS.iter().filter(|(_, open)| db.has_family(open)).map(|(name, _)| name.to_string()));
+    }
+    all
+}
+
+/// Whether a family is only here to stand in for one of Office's, and is offered in no list: written in a file, its name would be a face the next computer does not have.
+pub fn stands_in(name: &str) -> bool {
+    ["Carlito", "Caladea"].contains(&name) || wordcraft_fonts::word::STAND_INS.iter().any(|(_, open)| *open == name)
 }
 
 /// The face of a family for measuring with: this machine's, or Office's own. None where neither has it.
@@ -404,6 +413,80 @@ pub fn leave(name: &str, ext: &str, bytes: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// How often each face is named in a file's parts, by the attributes that name one.
+    fn named(bytes: &[u8]) -> std::collections::BTreeMap<String, usize> {
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut found = std::collections::BTreeMap::new();
+        for at in 0..zip.len() {
+            let mut file = zip.by_index(at).unwrap();
+            let (part, mut text) = (file.name().to_string(), String::new());
+            if !part.ends_with(".xml") || part.contains("fontTable") || std::io::Read::read_to_string(&mut file, &mut text).is_err() {
+                continue;
+            }
+            for key in ["w:ascii=\"", "w:hAnsi=\"", "w:eastAsia=\"", "w:asciiTheme=\"", "typeface=\"", "<name val=\"", "<rFont val=\""] {
+                for rest in text.split(key).skip(1) {
+                    *found.entry(rest.split('"').next().unwrap().to_string()).or_insert(0) += 1;
+                }
+            }
+        }
+        found
+    }
+
+    /// A face that is not on this machine is shown in another, and its own name stays in the file: what is typed in it is in it too, and no file ever says what stood in.
+    #[test]
+    fn a_file_keeps_the_names_of_faces_that_are_not_here() {
+        use serde_json::json;
+        let absent = "Alkaline Absent";
+        let check = |kind: &str, bytes: &[u8], least: usize| {
+            let found = named(bytes);
+            assert!(found.get(absent).is_some_and(|n| *n >= least), "{kind}: {found:?}");
+            assert!(found.keys().all(|name| !stands_in(name)), "{kind}: {found:?}");
+        };
+        let mut s = wordcraft_engine::Session::new(wordcraft_doc::Document::from_text("One two"));
+        let mut run = |id: &str, with: serde_json::Value| s.run(id, &with).unwrap_or_else(|e| panic!("{id}: {e}"));
+        run("select.all", json!({}));
+        run("format.font", json!({ "name": absent }));
+        let first = wordcraft_docx::write(&s.doc).unwrap();
+        // Opened anew, typed in and made bold, and saved.
+        let mut s = wordcraft_engine::Session::new(wordcraft_docx::read(&first).unwrap());
+        s.run("caret.docEnd", &json!({})).unwrap();
+        s.run("text.insert", &json!({"text": " three"})).unwrap();
+        s.run("select.text", &json!({"text": "two"})).unwrap();
+        s.run("format.bold", &json!({})).unwrap();
+        check("Word", &wordcraft_docx::write(&s.doc).unwrap(), 3);
+
+        let mut book = crate::sheet::data::Data::new(crate::sheet::data::blank("/tmp/x.xlsx".as_ref())).0;
+        book.put(vec![(0, 0, "one".into())]).unwrap();
+        let b = book.book_mut().unwrap();
+        b.run("home.fontName", json!({"range": "A1", "name": absent})).unwrap();
+        let first = gridcraft_engine::io::save_bytes(b.wb(), "x.xlsx").unwrap();
+        let mut b = crate::sheet::data::BookData::new(gridcraft_engine::DocState::new(gridcraft_engine::io::open_bytes("x.xlsx", &first).unwrap().0, None, String::new()));
+        b.run("home.bold", json!({"range": "A1"})).unwrap();
+        check("Excel", &gridcraft_engine::io::save_bytes(b.wb(), "x.xlsx").unwrap(), 1);
+    }
+
+    /// What a save makes of the faces in a file of one's own: `FILE_VIEW_FACES=<a .docx or an .xlsx>`.
+    #[test]
+    #[ignore = "wants a file"]
+    fn the_faces_of_a_file_before_and_after() {
+        for path in std::env::var("FILE_VIEW_FACES").unwrap().split(':') {
+            let bytes = std::fs::read(path).unwrap();
+            let after = if path.ends_with("docx") {
+                let mut s = wordcraft_engine::Session::new(wordcraft_docx::read(&bytes).unwrap());
+                s.run("caret.docEnd", &serde_json::json!({})).unwrap();
+                s.run("text.insert", &serde_json::json!({"text": "x"})).unwrap();
+                wordcraft_docx::write(&s.doc).unwrap()
+            } else {
+                gridcraft_engine::io::save_bytes(&gridcraft_engine::io::open_bytes(path, &bytes).unwrap().0, path).unwrap()
+            };
+            let (was, now) = (named(&bytes), named(&after));
+            println!("{path}");
+            for name in was.keys().chain(now.keys()).collect::<std::collections::BTreeSet<_>>() {
+                println!("  {name}: {} -> {}", was.get(name).unwrap_or(&0), now.get(name).unwrap_or(&0));
+            }
+        }
+    }
 
     #[test]
     fn a_face_of_code_is_known_by_its_name_and_its_letters() {

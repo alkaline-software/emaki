@@ -774,6 +774,11 @@ pub struct ParaProps {
     /// Drop cap: lines to drop (0 = none) — applies to the first character(s).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drop_cap: Option<u8>,
+    /// (Studio addition.) The frame a paragraph stands in (`w:framePr`), its attributes as the
+    /// file has them, `name=value` a line: Word puts the page's number of a header or a footer in
+    /// one. See [`ParaProps::framed`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub frame: Option<String>,
     /// Asian typography (`w:kinsoku`): East Asian line-breaking rules — no line starts with
     /// closing punctuation such as 、。」 or ends with opening punctuation such as 「（.
     /// Unset = on.
@@ -810,7 +815,7 @@ impl ParaProps {
     pub fn overlay(&mut self, patch: &ParaProps) {
         overlay_fields!(self, patch; style, align, indent_left, indent_right, indent_first, indent_left_chars, indent_right_chars, indent_first_chars, space_before, space_after, line_spacing,
             contextual_spacing, mirror_indents, keep_next, keep_lines, page_break_before, widow_control, outline_level, numbering, tabs, shading, borders,
-            suppress_hyphens, suppress_line_numbers, bidi, drop_cap, kinsoku, word_wrap, overflow_punct, top_line_punct, auto_space_de, auto_space_dn,
+            suppress_hyphens, suppress_line_numbers, bidi, drop_cap, frame, kinsoku, word_wrap, overflow_punct, top_line_punct, auto_space_de, auto_space_dn,
             snap_to_grid);
     }
     pub fn overlaid(mut self, patch: &ParaProps) -> ParaProps {
@@ -819,6 +824,10 @@ impl ParaProps {
     }
     pub fn is_empty(&self) -> bool {
         *self == ParaProps::default()
+    }
+    /// (Studio addition.) What the paragraph's frame says of `name`, without its prefix.
+    pub fn framed(&self, name: &str) -> Option<&str> {
+        self.frame.as_deref()?.lines().find_map(|l| l.strip_prefix("w:")?.split_once('=').filter(|(k, _)| *k == name).map(|(_, v)| v))
     }
     /// After setting indents in points: keep the indents in characters (left, right, first line)
     /// an inherited style may set from winning over them, as Word does (`w:firstLineChars="0"`).

@@ -229,6 +229,11 @@ impl Warp {
         Some(Warp { frame, bend, k, thick })
     }
 
+    /// Text stretched over a frame and not bent. (Studio addition.)
+    pub fn whole(frame: Rect) -> Warp {
+        Warp { frame, bend: Bend::Edges(|_, _| (0.0, 1.0)), k: 0.0, thick: 0.0 }
+    }
+
     /// The page point for text box point (`u`, `v`).
     pub fn map(&self, u: f32, v: f32) -> (f32, f32) {
         let (u, v) = (if u.is_finite() { u } else { 0.0 }, if v.is_finite() { v } else { 0.0 });

@@ -18,6 +18,7 @@ pub(super) enum What {
     Chart,
     Image,
     Shape,
+    Slicer,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -32,6 +33,7 @@ impl Object {
             What::Chart => "chart",
             What::Image => "image",
             What::Shape => "shape",
+            What::Slicer => "slicer",
         }
     }
 
@@ -50,6 +52,7 @@ impl Object {
             What::Chart => s.charts.iter().find(|x| x.id == self.id).map(|x| &x.anchor),
             What::Image => s.images.iter().find(|x| x.id == self.id).map(|x| &x.anchor),
             What::Shape => s.shapes.iter().find(|x| x.id == self.id).map(|x| &x.anchor),
+            What::Slicer => s.slicers.iter().find(|x| x.id == self.id).map(|x| &x.anchor),
         }
     }
 }
@@ -60,6 +63,8 @@ pub(super) enum Taken {
     Chart(Box<Chart>),
     Image(Box<gridcraft_model::Image>),
     Shape(Box<Shape>),
+    /// One of the parts', or ink, by the sheet it was on and its number there.
+    Thing(Box<gridcraft_model::Sheet>, u32),
 }
 
 /// The one copied last, whichever workbook it is of, with the number the
@@ -79,6 +84,9 @@ pub(super) type Place4 = [f32; 4];
 const COPIED: &str = "studio-sheet-object";
 /// How large a corner that is dragged is.
 const HAND: f32 = 8.;
+/// How far over a frame the hand that turns it stands, and its number among the hands.
+const TURN: f32 = 20.;
+const TURNS: u8 = 8;
 
 /// The corners and sides of a frame, from its top left around with the
 /// clock, as parts of its width and height. A line has its two ends.
@@ -104,9 +112,36 @@ fn resized(was: Place4, hand: (f32, f32), by: (f32, f32), least: f32, keep: bool
 impl SheetPane {
     pub(super) fn objects(&self) -> Vec<Object> {
         let Some(b) = self.data.book() else { return Vec::new() };
+        self.all_objects().into_iter().filter(|o| !b.sheet().tags.get(&o.id).is_some_and(|t| t.hidden)).collect()
+    }
+
+    /// The same with those that are hidden.
+    pub(super) fn all_objects(&self) -> Vec<Object> {
+        let Some(b) = self.data.book() else { return Vec::new() };
         let s = b.sheet();
         let of = |what| move |id| Object { what, id };
-        s.images.iter().map(|x| x.id).map(of(What::Image)).chain(s.charts.iter().map(|x| x.id).map(of(What::Chart))).chain(s.shapes.iter().filter(|x| !gridcraft_xlsx::is_stranger(x)).map(|x| x.id).map(of(What::Shape))).collect()
+        let mut all: Vec<Object> = s.images.iter().map(|x| x.id).map(of(What::Image)).chain(s.charts.iter().map(|x| x.id).map(of(What::Chart))).chain(s.shapes.iter().filter(|x| !gridcraft_xlsx::is_stranger(x) || self.is_drawn(Object { what: What::Shape, id: x.id })).map(|x| x.id).map(of(What::Shape))).chain(s.slicers.iter().map(|x| x.id).map(of(What::Slicer))).collect();
+        let stack = s.stack();
+        all.sort_by_key(|o| stack.iter().position(|id| *id == o.id));
+        all
+    }
+
+    /// How it is turned, as it is being turned.
+    pub(super) fn turn_of(&self, o: Object) -> gridcraft_model::Turned {
+        let mut place = match o.what {
+            What::Shape => self.shape_of(o).map(|s| s.format.place),
+            What::Image => self.data.book().and_then(|b| b.sheet().images.iter().find(|i| i.id == o.id)).map(|i| i.look.place),
+            _ => None,
+        }
+        .unwrap_or_default();
+        if let Some((_, angle)) = self.turning.filter(|t| t.0 == o) {
+            place.angle = angle;
+        }
+        place
+    }
+
+    fn turns(&self, o: Object) -> bool {
+        matches!(o.what, What::Shape | What::Image) && !self.is_line(o) && !self.is_drawn(o)
     }
 
     pub(super) fn shape_of(&self, o: Object) -> Option<&Shape> {
@@ -123,33 +158,50 @@ impl SheetPane {
 
     /// Where it stands: where it is being carried to, while it is.
     pub(super) fn place_of(&self, geo: &Geo, o: Object) -> Option<Place4> {
-        if let Some((_, place)) = self.carried.filter(|(at, _)| *at == o) {
-            return Some(place);
+        if let Some((at, place)) = self.carried {
+            if at == o {
+                return Some(place);
+            }
+            // Those chosen with it go along.
+            if self.also.contains(&o) {
+                let (mine, its) = (self.stands(geo, o)?, self.stands(geo, at)?);
+                if (its[2] - place[2]).abs() < 0.1 && (its[3] - place[3]).abs() < 0.1 {
+                    return Some([mine[0] + place[0] - its[0], mine[1] + place[1] - its[1], mine[2], mine[3]]);
+                }
+            }
         }
+        self.stands(geo, o)
+    }
+
+    /// Where it stands in the sheet.
+    pub(super) fn stands(&self, geo: &Geo, o: Object) -> Option<Place4> {
         let b = self.data.book()?;
         let a = o.anchor(b.wb(), b.ix())?;
+        Some(self.anchored_at(geo, &a, a.mode == AnchorMode::MoveAndSize || self.ink_object(o)))
+    }
+
+    /// The same of an anchor. `cells`: what moves with its cells ends in the same cell as in its file.
+    pub(super) fn anchored_at(&self, geo: &Geo, a: &gridcraft_model::Anchor, cells: bool) -> Place4 {
         let dot = super::fit::DOT;
         let at = geo.filed.as_ref().map_or(0., |f| f.start(a.cell.col) as f32) + a.dx;
         let x = geo.shown(at);
-        // What moves with its cells ends in the same cell as in its file.
-        let w = if a.mode == AnchorMode::MoveAndSize { geo.shown(at + a.width) - x } else { a.width * dot };
-        Some([x, (geo.y(a.cell.row) / geo.k) as f32 + a.dy * dot, w, a.height * dot])
+        let w = if cells { geo.shown(at + a.width) - x } else { a.width * dot };
+        [x, (geo.y(a.cell.row) / geo.k) as f32 + a.dy * dot, w, a.height * dot]
     }
 
     /// The same in the drawing, from its top left.
     pub(super) fn object_box(&self, geo: &Geo, o: Object) -> Option<Bounds<Pixels>> {
         let b = self.data.book()?;
         let a = o.anchor(b.wb(), b.ix())?;
-        self.object_in(geo, o, (a.cell.col < geo.held.1, a.cell.row < geo.held.0))
+        self.object_in(geo, o, (self.off_of(geo, true, a.cell.col), self.off_of(geo, false, a.cell.row)))
     }
 
-    /// Where it is drawn in one of the grid's four parts: with the columns
-    /// that stay in view or those that scroll, and the rows.
-    fn object_in(&self, geo: &Geo, o: Object, (left, top): (bool, bool)) -> Option<Bounds<Pixels>> {
+    /// Where it is drawn in one of the grid's parts, by how far the columns and the rows of that are moved.
+    fn object_in(&self, geo: &Geo, o: Object, off: (f64, f64)) -> Option<Bounds<Pixels>> {
         let [x, y, w, h] = self.place_of(geo, o)?;
-        let (at, k) = (self.at.get(), geo.k as f32);
-        let x = geo.num_w + x * k - if left { 0. } else { at.0 as f32 };
-        let y = geo.head_h + y * k - if top { 0. } else { at.1 as f32 };
+        let k = geo.k as f32;
+        let x = geo.num_w + x * k - off.0 as f32;
+        let y = geo.head_h + y * k - off.1 as f32;
         Some(Bounds::new(point(px(x), px(y)), size(px(w * k), px(h * k))))
     }
 
@@ -159,9 +211,18 @@ impl SheetPane {
         let near = px(HAND / 2. + 3.);
         // An object is drawn in each part of the grid, cut to it: what is
         // under the pointer is what its own part shows there.
-        let held = geo.held_px();
-        let part = ((f32::from(p.x) - geo.num_w) < held.0 as f32, (f32::from(p.y) - geo.head_h) < held.1 as f32);
+        // It comes here as the pane in hand has it.
+        let (x, y) = ((f32::from(p.x) - geo.num_w) as f64, (f32::from(p.y) - geo.head_h) as f64);
+        let part = if self.parted() { self.at.get() } else { (self.place_under(geo, true, x).1, self.place_under(geo, false, y).1) };
         if let Some((o, b)) = self.object.and_then(|o| Some((o, self.object_in(geo, o, part)?))) {
+            // The hands are turned with it.
+            let p = super::art::about(p, b.center(), -self.turn_of(o).angle);
+            if self.turns(o) && self.cutting != Some(o) {
+                let at = point(b.center().x, b.top() - px(TURN));
+                if (p.x - at.x).abs() <= near && (p.y - at.y).abs() <= near {
+                    return Some(Hit::Hand(TURNS));
+                }
+            }
             for (i, (fx, fy)) in hands(self.is_line(o)).iter().enumerate() {
                 let at = point(b.left() + b.size.width * *fx, b.top() + b.size.height * *fy);
                 if (p.x - at.x).abs() <= near && (p.y - at.y).abs() <= near {
@@ -171,11 +232,19 @@ impl SheetPane {
         }
         let under = |o: &Object| {
             let Some(b) = self.object_in(geo, *o, part) else { return false };
+            let place = self.turn_of(*o);
+            let p = super::art::about(p, b.center(), -place.angle);
             if !self.is_line(*o) {
                 return b.contains(&p);
             }
             let (w, h) = (f32::from(b.size.width), f32::from(b.size.height));
-            let (x, y) = (f32::from(p.x - b.left()), f32::from(p.y - b.top()));
+            let (mut x, mut y) = (f32::from(p.x - b.left()), f32::from(p.y - b.top()));
+            if place.flip_h {
+                x = w - x;
+            }
+            if place.flip_v {
+                y = h - y;
+            }
             let along = ((x * w + y * h) / (w * w + h * h).max(1.)).clamp(0., 1.);
             (x - w * along).hypot(y - h * along) <= 6.
         };
@@ -184,6 +253,9 @@ impl SheetPane {
 
     pub(super) fn hand_cursor(&self, hand: u8) -> Cursor {
         let line = self.object.is_some_and(|o| self.is_line(o));
+        if hand == TURNS {
+            return Cursor::Grab;
+        }
         match hands(line).get(hand as usize) {
             Some((x, _)) if *x == 0.5 => Cursor::Height,
             Some((_, y)) if *y == 0.5 => Cursor::Width,
@@ -193,8 +265,10 @@ impl SheetPane {
     }
 
     pub(super) fn choose_object(&mut self, o: Option<Object>, cx: &mut Context<Self>) {
-        if self.object != o {
+        if self.object != o || !self.also.is_empty() {
             self.object = o;
+            self.also.clear();
+            self.cutting = self.cutting.filter(|c| Some(*c) == o);
             self.follow();
             cx.notify();
         }
@@ -205,8 +279,30 @@ impl SheetPane {
     /// way round.
     pub(super) fn carry(&mut self, o: Object, was: Place4, by: (f32, f32), hand: Option<u8>, shift: bool, cx: &mut Context<Self>) {
         let line = self.is_line(o);
+        let angle = self.turn_of(o).angle;
+        let middle = (was[0] + was[2] / 2., was[1] + was[3] / 2.);
+        if hand == Some(TURNS) {
+            // From where the hand stood over its middle to where the pointer is.
+            let (sin, cos) = self.turn_from.to_radians().sin_cos();
+            let far = was[3] / 2. + TURN;
+            let (x, y) = (by.0 + far * sin, by.1 - far * cos);
+            let mut now = x.atan2(-y).to_degrees().rem_euclid(360.).round();
+            if shift {
+                now = (now / 15.).round() * 15. % 360.;
+            }
+            self.turning = Some((o, now));
+            return cx.notify();
+        }
         let place = match hand.and_then(|h| hands(line).get(h as usize)) {
-            Some(at) => resized(was, *at, by, if line { 0. } else { 8. }, shift != (o.what == What::Image)),
+            Some(at) => {
+                // Along its own sides, with the corner across from the hand left where it is.
+                let (sin, cos) = angle.to_radians().sin_cos();
+                let own = (by.0 * cos + by.1 * sin, -by.0 * sin + by.1 * cos);
+                let [x, y, w, h] = resized(was, *at, own, if line { 0. } else { 8. }, shift != (o.what == What::Image && self.cutting != Some(o)));
+                let (dx, dy) = (x + w / 2. - middle.0, y + h / 2. - middle.1);
+                let c = (middle.0 + dx * cos - dy * sin, middle.1 + dx * sin + dy * cos);
+                [c.0 - w / 2., c.1 - h / 2., w, h]
+            }
             None => [(was[0] + by.0).max(0.), (was[1] + by.1).max(0.), was[2], was[3]],
         };
         self.carried = Some((o, place));
@@ -215,8 +311,28 @@ impl SheetPane {
 
     /// Let go where it was carried.
     pub(super) fn put_down(&mut self, cx: &mut Context<Self>) {
-        if let Some((o, place)) = self.carried.take() {
-            self.set_place(o, place, cx);
+        if let Some((o, angle)) = self.turning.take() {
+            return self.set_turn(|p| p.angle = angle, Some(o), cx);
+        }
+        let Some((o, place)) = self.carried.take() else { return };
+        if self.cutting == Some(o) {
+            return self.cut_to(o, place, cx);
+        }
+        let geo = self.geo();
+        let was = self.stands(&geo, o);
+        let others: Vec<Object> = self.also.clone();
+        let mark = self.data.book().map(|b| b.mark());
+        self.set_place(o, place, cx);
+        // Those chosen with it go as far as it went.
+        if let Some(was) = was.filter(|w| !others.is_empty() && (w[2] - place[2]).abs() < 0.1 && (w[3] - place[3]).abs() < 0.1) {
+            for o in others {
+                if let Some([x, y, w, h]) = self.stands(&geo, o) {
+                    self.set_place(o, [x + place[0] - was[0], y + place[1] - was[1], w, h], cx);
+                }
+            }
+            if let Some((b, mark)) = self.data.book_mut().zip(mark) {
+                b.gather(mark);
+            }
         }
     }
 
@@ -225,11 +341,19 @@ impl SheetPane {
         let geo = self.geo();
         let (col, row) = (geo.col_at(x as f64 * geo.k), geo.row_at(y as f64 * geo.k));
         let dot = super::fit::DOT;
-        let moves = self.data.book().and_then(|b| o.anchor(b.wb(), b.ix())).is_none_or(|a| a.mode == AnchorMode::MoveAndSize);
+        let moves = self.ink_object(o) || self.data.book().and_then(|b| o.anchor(b.wb(), b.ix())).is_none_or(|a| a.mode == AnchorMode::MoveAndSize);
+        let sized = self.stands(&geo, o).is_some_and(|[.., was_w, was_h]| (was_w - w).abs() > 0.5 || (was_h - h).abs() > 0.5);
+        let mark = self.data.book().map(|b| b.mark());
         let at = geo.kept(x);
         let (dx, dy) = (at - geo.filed.as_ref().map_or(0., |f| f.start(col) as f32), (y - (geo.y(row) / geo.k) as f32) / dot);
         let (w, h) = (if moves { geo.kept(x + w) - at } else { w / dot }, h / dot);
         self.run("object.move", o.with(json!({"at": CellRef::new(row, col).a1(), "dx": dx, "dy": dy, "width": w, "height": h})), cx);
+        if sized && self.thing_of(o).is_some() {
+            self.refit(o, cx);
+            if let Some((b, mark)) = self.data.book_mut().zip(mark) {
+                b.gather(mark);
+            }
+        }
     }
 
     /// A key while one is chosen. Whether it was for it.
@@ -252,6 +376,9 @@ impl SheetPane {
                     self.set_place(o, [x + dx, y + dy, w, h], cx);
                 }
             }
+            "enter" if !m.modified() && self.thing_of(o).is_some() => {
+                self.equation_open(window, cx);
+            }
             "enter" if !m.modified() => self.write_in(o, window, cx),
             "d" if m.secondary(cx) && !m.shift => self.object_act("twice", window, cx),
             "c" if m.secondary(cx) && !m.shift => self.object_act("copy", window, cx),
@@ -271,8 +398,24 @@ impl SheetPane {
     pub(super) fn object_act(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(o) = self.object else { return };
         match what {
+            "out" if !self.also.is_empty() => {
+                let (known, own): (Vec<Object>, Vec<Object>) = self.chosen_objects().into_iter().partition(|o| !self.is_drawn(*o));
+                let mark = self.data.book().map(|b| b.mark());
+                own.into_iter().for_each(|o| self.object_gone(o, "Delete", cx));
+                let all: Vec<_> = known.into_iter().map(|o| if o.what == What::Slicer { ("slicer.delete", json!({"slicer": o.id})) } else { ("object.delete", o.with(json!({}))) }).collect();
+                self.run_all(all, cx);
+                if let Some((b, mark)) = self.data.book_mut().zip(mark) {
+                    b.gather(mark);
+                }
+                self.choose_object(None, cx);
+            }
+            "out" if self.is_drawn(o) => self.object_gone(o, "Delete", cx),
             "out" => {
-                self.run("object.delete", o.with(json!({})), cx);
+                if o.what == What::Slicer {
+                    self.run("slicer.delete", json!({"slicer": o.id}), cx);
+                } else {
+                    self.run("object.delete", o.with(json!({})), cx);
+                }
                 self.choose_object(None, cx);
             }
             "copy" | "cut" => {
@@ -297,11 +440,16 @@ impl SheetPane {
     }
 
     fn take_up(&self, o: Object) -> Option<Taken> {
+        if let Some((leaf, id)) = self.thing_taken(o) {
+            return Some(Taken::Thing(Box::new(leaf), id));
+        }
         let s = self.data.book()?.sheet();
         match o.what {
             What::Chart => s.charts.iter().find(|x| x.id == o.id).map(|x| Taken::Chart(Box::new(x.clone()))),
             What::Image => s.images.iter().find(|x| x.id == o.id).map(|x| Taken::Image(Box::new(x.clone()))),
             What::Shape => s.shapes.iter().find(|x| x.id == o.id).map(|x| Taken::Shape(Box::new(x.clone()))),
+            // One column has one filter: another slicer of it is made by its tool.
+            What::Slicer => None,
         }
     }
 
@@ -326,11 +474,14 @@ impl SheetPane {
         if b.sheet().is_protected() {
             return self.say(t("This sheet is protected."), cx);
         }
+        if let Taken::Thing(leaf, id) = &taken {
+            return self.thing_again(leaf, *id, cx);
+        }
         let (id, ix) = (b.wb().next_object_id(), b.ix());
         let what = match &taken {
             Taken::Chart(_) => What::Chart,
             Taken::Image(_) => What::Image,
-            Taken::Shape(_) => What::Shape,
+            Taken::Shape(_) | Taken::Thing(..) => What::Shape,
         };
         fn off(a: &mut Anchor) {
             a.dx += 12.;
@@ -354,6 +505,7 @@ impl SheetPane {
                     off(&mut x.anchor);
                     s.shapes.push(*x);
                 }
+                Taken::Thing(..) => return false,
             }
             true
         });
@@ -447,14 +599,22 @@ impl SheetPane {
     pub(super) fn object_menu(&self) -> Vec<Entry> {
         let Some(o) = self.object else { return Vec::new() };
         let one = |id: &'static str, icon: &'static str, words: &'static str| Entry::choice(id, icon, t(words));
+        if o.what == What::Slicer {
+            return vec![row("slicer.clear", json!({"slicer": o.id}), "icons/filter-off.svg", t("Clear Filter")), Entry::Rule, one("object-out", "icons/trash.svg", phrase("Delete"))];
+        }
         let mut out = vec![one("object-cut", "icons/scissors.svg", phrase("Cut")), one("object-copy", "icons/copy.svg", phrase("Copy")), one("object-twice", "icons/copy-plus.svg", phrase("Duplicate")), Entry::Rule];
-        if o.what == What::Shape && !self.is_line(o) {
+        if o.what == What::Shape && !self.is_line(o) && !self.is_drawn(o) {
             out.push(one("object-write", "icons/square-letter-a.svg", phrase("Edit Text")));
             out.push(Entry::Rule);
         }
-        out.push(row("arrange.bringForward", o.with(json!({"toFront": true})), "icons/bring-front.svg", t("Bring to Front")));
-        out.push(row("arrange.sendBackward", o.with(json!({"toBack": true})), "icons/send-back.svg", t("Send to Back")));
+        out.extend([one("arr-top", "icons/bring-front.svg", phrase("Bring to Front")), one("arr-under", "icons/send-back.svg", phrase("Send to Back")), one("arr-up", "icons/arrow-up.svg", phrase("Bring Forward")), one("arr-down", "icons/arrow-down.svg", phrase("Send Backward"))]);
         out.push(Entry::Rule);
+        if self.groups() {
+            out.extend([one("arr-group", "icons/group.svg", phrase("Group|objects")), Entry::Rule]);
+        }
+        if self.shape_of(o).is_some_and(|s| !s.format.group.is_empty()) {
+            out.extend([one("arr-apart", "icons/ungroup.svg", phrase("Ungroup")), Entry::Rule]);
+        }
         out.push(one("object-out", "icons/trash.svg", phrase("Delete")));
         out
     }
@@ -470,49 +630,163 @@ impl SheetPane {
             let [x, y, w, h] = self.place_of(geo, of).unwrap_or_default();
             Bounds::new(point(o.x + px(x * k), o.y + px(y * k)), size(px(w * k), px(h * k)))
         };
-        for image in &s.images {
-            let p = place(Object { what: What::Image, id: image.id });
-            if !p.intersects(&seen) {
+        for of in self.objects() {
+            let p = place(of);
+            let turn = self.turn_of(of);
+            if !super::art::round(p, turn.angle).dilate(px(12.)).intersects(&seen) {
                 continue;
             }
-            if let Some(shot) = self.shot(image.id, 0, || decoded(&image.data), window, cx) {
-                let _ = window.paint_image(p, p, Corners::default(), shot, 0, false);
+            if matches!(of.what, What::Image | What::Shape) && self.paint_thing(of, p, k, theme, window, cx) {
+                continue;
+            }
+            match of.what {
+                What::Image if self.cutting == Some(of) => {
+                    if let Some(image) = s.images.iter().find(|x| x.id == of.id) {
+                        // All of it pale, and what is left of it over that.
+                        let mut image = image.clone();
+                        image.look.crop = self.cut_look(of).unwrap_or(image.look.crop);
+                        let [l, t, r, b_] = image.look.crop;
+                        let (w, h) = (p.size.width / (1. - l - r).max(0.01), p.size.height / (1. - t - b_).max(0.01));
+                        let (l, t) = (if turn.flip_h { r } else { l }, if turn.flip_v { b_ } else { t });
+                        let middle = point(p.left() - w * l + w / 2., p.top() - h * t + h / 2.);
+                        let whole = Bounds::centered_at(super::art::about(middle, p.center(), turn.angle), size(w, h));
+                        let mut pale = image.clone();
+                        (pale.look.crop, pale.look.clear, pale.look.line) = ([0.; 4], 70, None);
+                        self.paint_picture(&pale, image.id | 0x4000_0000, turn, whole, k, &b.wb().theme, window, cx);
+                        self.paint_picture(&image, image.id, turn, p, k, &b.wb().theme, window, cx);
+                    }
+                }
+                What::Image => {
+                    if let Some(image) = s.images.iter().find(|x| x.id == of.id) {
+                        self.paint_picture(image, image.id, turn, p, k, &b.wb().theme, window, cx);
+                    }
+                }
+                What::Chart => {
+                    if let Some(chart) = s.charts.iter().find(|x| x.id == of.id) {
+                        window.paint_quad(fill(p, theme.background).corner_radii(px(6.)).border_widths(px(1.)).border_color(theme.border));
+                        self.paint_chart(b, chart, p, k, theme, window, cx);
+                    }
+                }
+                What::Shape => {
+                    if let Some(shape) = s.shapes.iter().find(|x| x.id == of.id) {
+                        self.paint_shape(shape, turn, p, k, &b.wb().theme, self.inside.as_ref().is_some_and(|i| i.0 == of), theme, window, cx);
+                    }
+                }
+                What::Slicer => {
+                    if let Some(slicer) = s.slicers.iter().find(|x| x.id == of.id) {
+                        self.paint_slicer(slicer, p, k, theme, window, cx);
+                    }
+                }
             }
         }
-        for chart in &s.charts {
-            let p = place(Object { what: What::Chart, id: chart.id });
-            if p.intersects(&seen) {
-                window.paint_quad(fill(p, theme.background).corner_radii(px(6.)).border_widths(px(1.)).border_color(theme.border));
-                self.paint_chart(b, chart, p, k, theme, window, cx);
+        let frame = |p: Bounds<Pixels>, angle: f32, window: &mut Window| {
+            let corners = [p.origin, p.top_right(), p.bottom_right(), p.bottom_left()].map(|q| super::art::about(q, p.center(), angle));
+            let mut path = PathBuilder::stroke(px(1.));
+            path.move_to(corners[0]);
+            corners[1..].iter().for_each(|q| path.line_to(*q));
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, theme.primary);
             }
-        }
-        for shape in &s.shapes {
-            let of = Object { what: What::Shape, id: shape.id };
-            let p = place(of);
-            if p.dilate(px(12.)).intersects(&seen) {
-                self.paint_shape(shape, p, k, &b.wb().theme, self.inside.as_ref().is_some_and(|i| i.0 == of), theme, window, cx);
-            }
+        };
+        for of in self.also.iter().filter(|of| of.anchor(b.wb(), b.ix()).is_some()) {
+            frame(place(*of), self.turn_of(*of).angle, window);
         }
         if let Some(of) = self.object.filter(|of| of.anchor(b.wb(), b.ix()).is_some()) {
             let p = place(of);
             let line = self.is_line(of);
+            let turn = self.turn_of(of);
+            let at = |x: f32, y: f32| super::art::about(point(p.left() + p.size.width * x, p.top() + p.size.height * y), p.center(), turn.angle);
             if !line {
-                window.paint_quad(outline(p, theme.primary, gpui::BorderStyle::Solid).border_widths(px(1.)));
+                frame(p, turn.angle, window);
+            }
+            let hand = |at: Point<Pixels>, square: bool, window: &mut Window| window.paint_quad(fill(Bounds::centered_at(at, size(px(HAND), px(HAND))), if square { theme.foreground } else { theme.background }).corner_radii(px(if square { 1. } else { HAND / 2. })).border_widths(px(1.5)).border_color(if square { theme.background } else { theme.primary }));
+            let cutting = self.cutting == Some(of);
+            if self.turns(of) && !cutting && self.also.is_empty() {
+                let top = super::art::about(point(p.center().x, p.top() - px(TURN)), p.center(), turn.angle);
+                let mut path = PathBuilder::stroke(px(1.));
+                path.move_to(at(0.5, 0.));
+                path.line_to(top);
+                if let Ok(path) = path.build() {
+                    window.paint_path(path, theme.primary);
+                }
+                hand(top, false, window);
             }
             for (fx, fy) in hands(line) {
-                let at = point(p.left() + p.size.width * *fx, p.top() + p.size.height * *fy);
-                let hand = Bounds::centered_at(at, size(px(HAND), px(HAND)));
-                window.paint_quad(fill(hand, theme.background).corner_radii(px(HAND / 2.)).border_widths(px(1.5)).border_color(theme.primary));
+                let (fx, fy) = if line { (if turn.flip_h { 1. - fx } else { *fx }, if turn.flip_v { 1. - fy } else { *fy }) } else { (*fx, *fy) };
+                hand(at(fx, fy), cutting, window);
+            }
+        }
+    }
+
+    pub(super) fn choose_beside(&mut self, o: Object, cx: &mut Context<Self>) {
+        if self.object == Some(o) {
+            self.object = if self.also.is_empty() { None } else { Some(self.also.remove(0)) };
+        } else if let Some(i) = self.also.iter().position(|x| *x == o) {
+            self.also.remove(i);
+        } else {
+            self.also.push(o);
+        }
+        self.cutting = None;
+        self.follow();
+        cx.notify();
+    }
+
+    /// Whether those chosen can be one group: pictures and shapes, and no thing of the parts, which the file has in its own way.
+    pub(super) fn groups(&self) -> bool {
+        let all = self.chosen_objects();
+        all.len() > 1 && all.iter().all(|o| matches!(o.what, What::Image | What::Shape) && !self.is_drawn(*o))
+    }
+
+    /// The object chosen with those chosen beside it.
+    pub(super) fn chosen_objects(&self) -> Vec<Object> {
+        self.object.into_iter().chain(self.also.iter().copied()).collect()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_picture(&self, image: &gridcraft_model::Image, key: u32, turn: gridcraft_model::Turned, p: Bounds<Pixels>, k: f32, book: &gridcraft_model::Theme, window: &mut Window, cx: &mut Context<Self>) {
+        let look = gridcraft_model::PictureLook { place: turn, ..image.look.clone() };
+        let frame = (f32::from(p.size.width) / k, f32::from(p.size.height) / k);
+        let shot = if super::art::plain(&look) {
+            self.shot(key, 0, || decoded(&image.data), window, cx)
+        } else {
+            self.shot(key, super::art::mark(&look, &image.data, frame), || super::art::made(&image.data, &look, book, frame).map(shown), window, cx)
+        };
+        let whole = if turn.angle == 0. { p } else { super::art::round(p, turn.angle).dilate(px(super::art::MARGIN * k)) };
+        if let Some(shot) = shot {
+            let _ = window.paint_image(whole, whole, Corners::default(), shot, 0, false);
+        }
+        if let Some((c, w)) = look.line.and_then(|(c, w)| Some((super::art::ink(&c, book)?, w))) {
+            let corners = [p.origin, p.top_right(), p.bottom_right(), p.bottom_left()].map(|q| super::art::about(q, p.center(), turn.angle));
+            let mut path = PathBuilder::stroke(px((w * k).max(0.75)));
+            path.move_to(corners[0]);
+            corners[1..].iter().for_each(|q| path.line_to(*q));
+            path.close();
+            if let Ok(path) = path.build() {
+                window.paint_path(path, c);
             }
         }
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn paint_shape(&self, shape: &Shape, p: Bounds<Pixels>, k: f32, book: &gridcraft_model::Theme, written: bool, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
+    fn paint_shape(&self, shape: &Shape, turn: gridcraft_model::Turned, p: Bounds<Pixels>, k: f32, book: &gridcraft_model::Theme, written: bool, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
+        if !shape.format.group.is_empty() {
+            let whole = Shape { format: gridcraft_model::ShapeFormat { place: turn, ..shape.format.clone() }, ..shape.clone() };
+            for (n, (p, turn, what)) in super::art::members(&whole, p).enumerate() {
+                match what {
+                    // A picture in a group is kept under a number of its own.
+                    gridcraft_model::Member::Picture(i) => self.paint_picture(i, (shape.id << 12) ^ (n as u32 + 1) ^ 0x8000_0000, turn, p, k, book, window, cx),
+                    gridcraft_model::Member::Shape(s) => self.paint_shape(s, turn, p, k, book, false, theme, window, cx),
+                }
+            }
+            return;
+        }
         let color = |c: &Color| c.resolve(book).map(rgb);
         let ground = color(&shape.fill);
         let line = color(&shape.line).filter(|_| !shape.format.no_line);
-        let wide = px(k.max(1.));
+        let pen = shape.format.line_width.map_or(k.max(1.), |w| (w * k).max(0.75));
+        let wide = px(pen);
+        let dashed: Option<Vec<Pixels>> = super::art::dashes(shape.format.dash.as_deref()).map(|d| d.iter().map(|x| px(x * pen)).collect());
         let draw = |pts: &[Point<Pixels>], closed: bool, stroke: Option<Pixels>, ink: Hsla, window: &mut Window| {
             let Some(first) = pts.first() else { return };
             let mut path = stroke.map_or_else(PathBuilder::fill, PathBuilder::stroke);
@@ -525,38 +799,45 @@ impl SheetPane {
                 window.paint_path(path, ink);
             }
         };
-        let closed = |pts: &[Point<Pixels>], window: &mut Window| {
-            if let Some(g) = ground {
-                draw(pts, true, None, g, window);
-            }
-            if let Some(l) = line {
-                draw(pts, true, Some(wide), l, window);
-            }
-        };
+        let lines = matches!(shape.kind, ShapeKind::Line | ShapeKind::Arrow) && !matches!(shape.format.geom.as_deref(), Some("rightArrow"));
         match shape.kind {
-            ShapeKind::Rectangle | ShapeKind::RoundedRectangle | ShapeKind::TextBox => {
-                let round = if shape.kind == ShapeKind::RoundedRectangle { p.size.width.min(p.size.height) / 6. } else { px(0.) };
-                let mut q = fill(p, ground.unwrap_or(gpui::transparent_black())).corner_radii(round);
+            ShapeKind::Rectangle | ShapeKind::TextBox if turn == Default::default() && shape.format.geom.is_none() && dashed.is_none() => {
+                let mut q = fill(p, ground.unwrap_or(gpui::transparent_black()));
                 if let Some(l) = line {
                     q = q.border_widths(wide).border_color(l);
                 }
                 window.paint_quad(q);
             }
-            ShapeKind::Ellipse => {
-                let c = p.center();
-                let pts: Vec<_> = (0..72).map(|i| (i as f32 / 72. * std::f32::consts::TAU).sin_cos()).map(|(sin, cos)| point(c.x + p.size.width / 2. * cos, c.y + p.size.height / 2. * sin)).collect();
-                closed(&pts, window);
-            }
-            ShapeKind::Triangle => closed(&[point(p.center().x, p.top()), p.bottom_right(), p.bottom_left()], window),
-            ShapeKind::Line | ShapeKind::Arrow => {
+            ShapeKind::Line | ShapeKind::Arrow if lines => {
                 let ink = readable(line.or(ground).unwrap_or(theme.foreground), theme.background);
-                let (from, to) = (p.origin, p.bottom_right());
+                let mut ends = [p.origin, p.bottom_right()];
+                for q in &mut ends {
+                    if turn.flip_h {
+                        q.x = p.left() + p.right() - q.x;
+                    }
+                    if turn.flip_v {
+                        q.y = p.top() + p.bottom() - q.y;
+                    }
+                    *q = super::art::about(*q, p.center(), turn.angle);
+                }
+                let [from, to] = ends;
                 let (dx, dy) = (f32::from(to.x - from.x), f32::from(to.y - from.y));
                 let long = dx.hypot(dy).max(1.);
                 let (ux, uy) = (dx / long, dy / long);
-                let head = if shape.kind == ShapeKind::Arrow { (8. * k).min(long) } else { 0. };
+                let head = if shape.kind == ShapeKind::Arrow { (8. * k).max(pen * 4.).min(long) } else { 0. };
                 let neck = point(to.x - px(ux * head), to.y - px(uy * head));
-                draw(&[from, neck], false, Some(px((1.5 * k).max(1.))), ink, window);
+                let pen = shape.format.line_width.map_or(px((1.5 * k).max(1.)), |_| wide);
+                match &dashed {
+                    Some(d) => {
+                        let mut path = PathBuilder::stroke(pen).dash_array(d);
+                        path.move_to(from);
+                        path.line_to(neck);
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, ink);
+                        }
+                    }
+                    None => draw(&[from, neck], false, Some(pen), ink, window),
+                }
                 if head > 0. {
                     let half = head * 0.45;
                     draw(&[to, point(neck.x - px(uy * half), neck.y + px(ux * half)), point(neck.x + px(uy * half), neck.y - px(ux * half))], true, None, ink, window);
@@ -569,8 +850,40 @@ impl SheetPane {
             }
             // The engine's own pictures, which only its program puts in.
             ShapeKind::Icon => return,
+            _ => {
+                let name = super::art::outline_of(shape);
+                for part in super::art::parts(name, &shape.format.adjust, turn, p, k) {
+                    if let Some((g, by)) = ground.zip(part.fill) {
+                        let mut path = PathBuilder::fill();
+                        for (pts, _) in &part.runs {
+                            path.move_to(pts[0]);
+                            pts[1..].iter().for_each(|q| path.line_to(*q));
+                            path.close();
+                        }
+                        if let Ok(path) = path.build() {
+                            window.paint_path(path, if by == 0. { g } else { super::art::toward(g, by) });
+                        }
+                    }
+                    if let Some(l) = line.filter(|_| part.stroke) {
+                        for (pts, shut) in &part.runs {
+                            let mut path = PathBuilder::stroke(wide);
+                            if let Some(d) = &dashed {
+                                path = path.dash_array(d);
+                            }
+                            path.move_to(pts[0]);
+                            pts[1..].iter().for_each(|q| path.line_to(*q));
+                            if *shut {
+                                path.close();
+                            }
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, l);
+                            }
+                        }
+                    }
+                }
+            }
         }
-        if written || shape.text.is_empty() || matches!(shape.kind, ShapeKind::Line | ShapeKind::Arrow | ShapeKind::Ink) {
+        if written || shape.text.is_empty() || lines || shape.kind == ShapeKind::Ink {
             return;
         }
         let (f, boxed) = (&shape.format, shape.kind == ShapeKind::TextBox);
@@ -586,6 +899,15 @@ impl SheetPane {
             None if boxed => if light(under) > 0.5 { gpui::black() } else { gpui::white() },
             None => gpui::white(),
         };
+        let middle = p.center();
+        // Where the outline has its words.
+        let p = shape.format.geom.as_deref().and_then(|name| deckcraft_engine::geom::preset::build(name, (f32::from(p.size.width) / k) as f64, (f32::from(p.size.height) / k) as f64, &shape.format.adjust)).map_or(p, |g| {
+            let r = g.text_rect;
+            Bounds::new(p.origin + point(px(r.x0 as f32 * k), px(r.y0 as f32 * k)), size(px((r.x1 - r.x0) as f32 * k), px((r.y1 - r.y0) as f32 * k)))
+        });
+        if turn.angle != 0. {
+            return self.paint_turned_words(shape, turn.angle, (p, middle), k, ink, &face.family, window);
+        }
         let pad = px(5. * k);
         let room = (p.size.width - pad * 2.).max(px(4.));
         let text = SharedString::from(shape.text.replace('\r', ""));
@@ -613,8 +935,87 @@ impl SheetPane {
         });
     }
 
+    /// The words of a shape that is turned, a line at a time.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_turned_words(&self, shape: &Shape, angle: f32, (p, middle): (Bounds<Pixels>, Point<Pixels>), k: f32, ink: Hsla, family: &SharedString, window: &mut Window) {
+        let f = &shape.format;
+        let size = f.font_size.unwrap_or(11.) * k;
+        let set = |text: &str| Turned { text: "", family, size, bold: f.bold, italic: f.italic, ink, turn: angle.to_radians() }.of(text);
+        let (pad, room) = (5. * k, f32::from(p.size.width) - 10. * k);
+        // Broken at the spaces, as wide as there is room for.
+        let mut lines: Vec<String> = vec![];
+        for part in shape.text.split('\n') {
+            let mut line = String::new();
+            for word in part.split_inclusive(' ') {
+                let longer = format!("{line}{word}");
+                if !line.is_empty() && set(longer.trim_end()) > room {
+                    lines.push(std::mem::take(&mut line));
+                    line = word.to_string();
+                } else {
+                    line = longer;
+                }
+            }
+            lines.push(line);
+        }
+        let boxed = shape.kind == ShapeKind::TextBox;
+        let (tall, whole) = (size * 1.25, size * 1.25 * lines.len() as f32);
+        let top = match f.anchor.unwrap_or(if boxed { ShapeTextAnchor::Top } else { ShapeTextAnchor::Middle }) {
+            ShapeTextAnchor::Top => f32::from(p.top()) + pad,
+            ShapeTextAnchor::Middle => f32::from(p.center().y) - whole / 2.,
+            ShapeTextAnchor::Bottom => f32::from(p.bottom()) - pad - whole,
+        };
+        for (i, line) in lines.iter().enumerate() {
+            let line = line.trim_end();
+            let long = set(line);
+            let x = match f.align.unwrap_or(if boxed { ShapeTextAlign::Left } else { ShapeTextAlign::Center }) {
+                ShapeTextAlign::Left => f32::from(p.left()) + pad + long / 2.,
+                ShapeTextAlign::Center => p.center().x.into(),
+                ShapeTextAlign::Right => f32::from(p.right()) - pad - long / 2.,
+            };
+            let at = super::art::about(point(px(x), px(top + tall * (i as f32 + 0.5))), middle, angle);
+            Turned { text: line, family, size, bold: f.bold, italic: f.italic, ink, turn: angle.to_radians() }.paint(at, window);
+        }
+    }
+
+    /// The picture behind a sheet, over and over from its corner.
+    pub(super) fn paint_ground(&self, o: Point<Pixels>, clip: Bounds<Pixels>, k: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(b) = self.data.book() else { return };
+        let Some(data) = gridcraft_xlsx::asides::background(b.sheet()) else { return };
+        // No object is called by this; the sheet and the picture say which it is.
+        let Some(shot) = self.shot(u32::MAX, b.ix() as u64 ^ (data.as_ptr() as u64), || decoded(&data), window, cx) else { return };
+        let one = shot.size(0);
+        let one = size(px(i32::from(one.width) as f32 * k), px(i32::from(one.height) as f32 * k));
+        if one.width < px(4.) || one.height < px(4.) {
+            return;
+        }
+        let first = |clip: Pixels, o: Pixels, one: Pixels| o + one * ((clip - o) / one).floor();
+        let mut y = first(clip.top(), o.y, one.height);
+        while y < clip.bottom() {
+            let mut x = first(clip.left(), o.x, one.width);
+            while x < clip.right() {
+                let at = Bounds::new(point(x, y), one);
+                let _ = window.paint_image(at, at, Corners::default(), shot.clone(), 0, false);
+                x += one.width;
+            }
+            y += one.height;
+        }
+        // The words over it are light in the dark, and it is dimmed for them.
+        if cx.theme().mode.is_dark() {
+            window.paint_quad(fill(clip, cx.theme().background.opacity(0.7)));
+        }
+    }
+
+    /// The picture an object has now, whatever it was made from, and how large it stands.
+    pub(super) fn shot_had(&self, id: u32) -> Option<Arc<RenderImage>> {
+        self.shots.borrow().get(&id).map(|s| s.1.clone())
+    }
+
+    pub(super) fn shot_size(&self, id: u32) -> Option<(f32, f32)> {
+        self.shot_sizes.borrow().get(&id).copied()
+    }
+
     /// A picture kept for as long as what it was made from is the same.
-    fn shot(&self, id: u32, rev: u64, make: impl FnOnce() -> Option<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
+    pub(super) fn shot(&self, id: u32, rev: u64, make: impl FnOnce() -> Option<Arc<RenderImage>>, window: &mut Window, cx: &mut Context<Self>) -> Option<Arc<RenderImage>> {
         if let Some((r, shot)) = self.shots.borrow().get(&id) {
             if *r == rev {
                 return Some(shot.clone());
@@ -754,9 +1155,12 @@ impl SheetPane {
 
 /// A picture of the workbook's, as the window draws one.
 fn decoded(bytes: &[u8]) -> Option<Arc<RenderImage>> {
-    let mut picture = std::panic::catch_unwind(|| image::load_from_memory(bytes).ok()).ok().flatten()?.into_rgba8();
+    Some(shown(std::panic::catch_unwind(|| image::load_from_memory(bytes).ok()).ok().flatten()?.into_rgba8()))
+}
+
+pub(super) fn shown(mut picture: image::RgbaImage) -> Arc<RenderImage> {
     crate::widgets::blue_first(&mut picture);
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(picture)])))
+    Arc::new(RenderImage::new(vec![image::Frame::new(picture)]))
 }
 
 #[cfg(test)]

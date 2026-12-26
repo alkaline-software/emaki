@@ -10,8 +10,12 @@
 
 pub mod balloons;
 mod borders;
+mod layers;
 mod contour;
 pub mod display;
+pub use deckcraft_geom::{preset, preset_flatten};
+pub use kurbo;
+mod strips;
 mod strokes;
 pub mod fields;
 pub mod hit;
@@ -261,6 +265,15 @@ pub enum Placed {
         spin: Spin,
         items: Vec<Placed>,
     },
+    /// A drawing let out of the words, held together till the page is whole (`layers.rs`); none is
+    /// in a finished layout. (Studio addition.)
+    Layer {
+        z: i64,
+        behind: bool,
+        path: Path,
+        off: usize,
+        items: Vec<Placed>,
+    },
     /// A table cell's area (for hit testing and cell selection). A vertically merged cell is
     /// one `Cell` as tall as all its rows; its continuation rows get a `covered` `Cell` (their
     /// own row's height) so the rows keep a box each, but it isn't a cell of its own on screen.
@@ -311,6 +324,7 @@ impl Placed {
                 origin.x += dx;
                 origin.y += dy;
             }
+            Placed::Layer { items, .. } => items.iter_mut().for_each(|it| it.translate(dx, dy)),
             Placed::Clip { rect, items, .. } => {
                 rect.x += dx;
                 rect.y += dy;
@@ -347,6 +361,7 @@ impl Placed {
             return;
         }
         match self {
+            Placed::Layer { items, .. } => items.iter_mut().for_each(|it| it.turn(turn, x, y)),
             Placed::Lines { x: lx, y: ly, turn: t, .. } => {
                 (*lx, *ly) = turn_point(turn, x, y, *lx, *ly);
                 // Turned text inside turned text keeps its own direction (no 180° text).
@@ -429,6 +444,8 @@ pub struct Page {
     /// Width of the markup area on the right of `w` that holds comment balloons (Print Markup,
     /// [`LayoutOptions::comment_balloons`]); 0 without one. The document page is `w - markup` wide.
     pub markup: f32,
+    /// The boxes whose words are turned with them, each by its story, its turn and its frame; `None`: as its items say ([`display::turned_boxes`]). (Studio addition.)
+    pub turns: Option<Vec<(u32, Spin, Rect)>>,
 }
 
 /// The whole layout.
@@ -874,12 +891,18 @@ fn layout_box(
     let mut float_tables: Vec<Rect> = Vec::new();
     let mut y = 0.0f32;
     let mut prev_after = 0.0f32;
+    let mut frames_bottom = 0.0f32;
     let mut prev_style: Option<(String, bool, f32)> = None;
     for (i, b) in blocks.iter().enumerate() {
         let mut path = prefix.to_vec();
         path.push(i as u32);
         match &**b {
             Block::Para(p) => {
+                // (Studio addition.) One in a frame stands where the frame does across the page, and
+                // what comes after it begins on its line: a page's number beside the header's words.
+                let in_frame = p.props.frame.is_some() && p.props.drop_cap.is_none() && matches!(story, StoryRef::Part(_)) && table.is_none();
+                let framed = in_frame.then(|| framed_para(p));
+                let p = framed.as_ref().unwrap_or(p);
                 let label = ctx.next_label(p);
                 let mut pl = ctx.para_labelled(p, width, table, &[], label.clone());
                 let ctxl = pl.rp.contextual_spacing;
@@ -924,6 +947,11 @@ fn layout_box(
                     items.splice(at..at, back);
                     items.extend(front);
                 }
+                if in_frame {
+                    frames_bottom = frames_bottom.max(y + pl.height);
+                    y -= before + bx.top;
+                    continue;
+                }
                 let after = if pl.rp.auto_space.1 && i + 1 == blocks.len() { 0.0 } else { pl.rp.space_after };
                 y += pl.height + bx.foot + after;
                 prev_after = after;
@@ -966,7 +994,21 @@ fn layout_box(
     }
     let floats_bottom = float_tables.iter().map(|r| r.bottom()).fold(0.0, f32::max);
     ctx.hide_deleted = outer_hide;
-    BoxLayout { items, height: y.max(0.0), floats_bottom }
+    layers::settle(&mut items);
+    BoxLayout { items, height: y.max(frames_bottom).max(0.0), floats_bottom }
+}
+
+/// (Studio addition.) A paragraph as it stands in its frame: at the frame's side of the text, or
+/// as far from it as the frame says.
+fn framed_para(p: &Paragraph) -> Paragraph {
+    let mut p = p.clone();
+    match p.props.framed("xAlign") {
+        Some("center") => p.props.align = Some(wordcraft_doc::props::Align::Center),
+        Some("right" | "outside") => p.props.align = Some(wordcraft_doc::props::Align::Right),
+        _ => p.props.indent_left = Some(p.props.framed("x").and_then(|x| x.parse::<f32>().ok()).map_or(0.0, |x| (x / 20.0).clamp(0.0, 1584.0)) + p.props.indent_left.unwrap_or(0.0)),
+    }
+    p.touch();
+    p
 }
 
 /// A laid-out box: items relative to its top-left, the height of its text flow, and where its
@@ -1190,6 +1232,8 @@ struct PageBuilder<'a> {
     /// Footnotes waiting for the bottom of the current page (first the rest of notes continued
     /// from the page before).
     notes: Vec<NoteBox>,
+    /// The page's end was seen to already, by the section it is of. (Studio addition.)
+    closed: bool,
     /// The parts of footnotes that didn't fit on their page, continued on the next one.
     carry: Vec<NoteBox>,
     /// Page bottom before footnotes took space.
@@ -1321,6 +1365,7 @@ fn v_span(it: &Placed) -> (f32, f32) {
         return (r.y, r.y + r.h);
     }
     match it {
+        Placed::Layer { items, .. } => items.iter().map(v_span).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1))).unwrap_or((0.0, 0.0)),
         Placed::Lines { para, l0, l1, y, .. } => (*y, item_bottom(*y, para, *l0, *l1).unwrap_or(*y)),
         Placed::Fill { rect, .. }
         | Placed::Image { rect, .. }
@@ -1586,8 +1631,10 @@ impl PageBuilder<'_> {
     }
     fn new_page(&mut self, first_block: usize, body_top: f32) {
         self.column_lines();
-        self.apply_valign();
-        self.flush_notes();
+        if !std::mem::take(&mut self.closed) {
+            self.apply_valign();
+            self.flush_notes();
+        }
         self.beneath = self.sect_beneath;
         self.excl.clear();
         self.float_tables.clear();
@@ -1796,6 +1843,7 @@ fn layout_pass(
         number: 0,
         web,
         notes: Vec::new(),
+        closed: false,
         carry: Vec::new(),
         orig_bottom: 0.0,
         prev: None,
@@ -1851,6 +1899,13 @@ fn layout_pass(
         if si > 0 && !web {
             pb.column_lines();
             pb.col = 0;
+            // (Studio addition.) So does its last page, where this one starts another: its notes stand
+            // by its own margins and its text by its own alignment, and not by those of the next.
+            if sect.start != SectionStart::Continuous || turn != prev_turn {
+                pb.apply_valign();
+                pb.flush_notes();
+                pb.closed = true;
+            }
         }
         pb.sect = sect;
         pb.sect_idx = si;
@@ -1962,6 +2017,7 @@ fn layout_pass(
     }
     pb.carry.clear();
     let mut pages = pb.pages;
+    pages.iter_mut().for_each(|p| layers::settle(&mut p.items));
     for p in &mut pages {
         if let Some((_, s)) = sections.get(p.section)
             && !web
@@ -1969,13 +2025,9 @@ fn layout_pass(
             vertical::turn_page(p, s.text_direction, s);
         }
     }
-    if web && let Some(p) = pages.first_mut() {
-        let bottom = p
-            .items
-            .iter()
-            .filter_map(|it| if let Placed::Lines { y, para, l0, l1, .. } = it { item_bottom(*y, para, *l0, *l1) } else { None })
-            .fold(0.0f32, f32::max);
-        p.h = bottom + 36.0;
+    // One long sheet, in strips that can each be drawn. (Studio addition.)
+    if web && !pages.is_empty() {
+        pages = strips::cut(pages.remove(0));
     }
     ctx.grid = para::Grid::default();
     if !reflow && ctx.uses_totals && may_repeat {
@@ -2284,7 +2336,7 @@ struct PageFrame<'a> {
 
 /// A floating (not inline) picture, chart or shape: its size and placement.
 fn floating(o: &InlineObject) -> Option<(f32, f32, &Float)> {
-    o.frame().filter(|(_, _, float)| float.wrap != Wrap::Inline)
+    o.frame().filter(|(_, _, float)| float.wrap != Wrap::Inline && !float.hidden)
 }
 
 /// Where a floating object goes, in the coordinates of the box `frame` places on the page.
@@ -2376,6 +2428,9 @@ fn float_items(o: &InlineObject, rect: Rect, outer: (Spin, Point), story: StoryR
     let spin = own.within(ospin);
     match o {
         InlineObject::Image { media, crop, .. } => {
+            // Ink's picture goes past its frame. (Studio addition.)
+            let [l, t, r, b] = o.other().map(|o| o.over).unwrap_or_default();
+            let rect = Rect::new(rect.x - l, rect.y - t, rect.w + l + r, rect.h + t + b);
             vec![Placed::Image { rect, media: media.clone(), crop: *crop, story, path: Path(path.to_vec()), off, spin }]
         }
         InlineObject::Shape { kind, fill, stroke, stroke_width, effects, freeform, extra, .. } => {
@@ -2525,17 +2580,20 @@ fn place_objects(
             let Some(obj) = p.objects.get(oi) else { continue };
             let Some((w, h, float)) = obj.frame() else { continue };
             let floating = float.wrap != Wrap::Inline;
+            // One hidden is kept and not shown. (Studio addition.)
+            if floating && float.hidden {
+                continue;
+            }
             let rect = if floating {
                 floats.get(&oi).copied().unwrap_or_else(|| float_rect(at.page, at.col, at.para_y, w, h, float))
             } else {
                 let cx = x + line.cl_left(k).unwrap_or(0.0);
                 display::inline_rect(Some(obj), cx, y + (line.baseline - fl.top), c.adv, c.obj_h)
             };
-            let layer = if float.wrap == Wrap::BehindText { &mut behind } else { &mut front };
-            // Floating ones are drawn here; inline ones with their line.
-            if floating {
-                layer.extend(float_items(obj, rect, (Spin::default(), Point::default()), story, path, c.start));
-            }
+            // Floating ones are drawn here; inline ones with their line. Those before the words are held
+            // together with what is in them, those behind apart from their place. (Studio addition.)
+            let mut lies = if floating { float_items(obj, rect, (Spin::default(), Point::default()), story, path, c.start) } else { Vec::new() };
+            let under = float.wrap == Wrap::BehindText;
             let text_box = match obj {
                 InlineObject::Shape { story: Some(id), .. } if ctx.doc.parts.get(id).is_some_and(|p| p.kind == wordcraft_doc::PartKind::TextBox) => {
                     Some(*id)
@@ -2544,7 +2602,7 @@ fn place_objects(
             };
             // A box linked from another shows (and edits) that box's story.
             let shown = text_box.map(|id| textbox::shown_story(ctx, id));
-            front.push(Placed::Object {
+            let place = Placed::Object {
                 rect,
                 spin: float.spin(),
                 story,
@@ -2553,7 +2611,8 @@ fn place_objects(
                 text_box: shown,
                 wrap: float.wrap,
                 origin: Point::new(at.col.0, at.para_y),
-            });
+            };
+            if floating && !under { lies.push(place) } else { front.push(place) }
             // Its text (a group: its text boxes', each where the group's turn carries it; the
             // text itself stays upright), unless the box budget says no (a box inside itself,
             // too deep, too many).
@@ -2567,12 +2626,21 @@ fn place_objects(
                             .map(|id| (id, carried(r, float.spin(), centre)))
                     })
                     .collect(),
+                // In the part of a callout, an arrow or a flowchart's box that has its text. (Studio addition.)
+                InlineObject::Shape { extra, .. } if extra.preset.is_some() => {
+                    let room = extra.preset.as_ref().and_then(|p| display::preset_geometry(p, rect.w, rect.h)).map(|g| g.text_rect);
+                    let own = room.map_or(rect, |r| Rect::new(rect.x + r.x0 as f32, rect.y + r.y0 as f32, r.width() as f32, r.height() as f32));
+                    text_box.map(|id| (id, own)).into_iter().collect()
+                }
                 _ => text_box.map(|id| (id, rect)).into_iter().collect(),
             };
             for (id, rect) in boxes {
                 let items = textbox::box_items(ctx, id, rect, depth);
-                let layer = if float.wrap == Wrap::BehindText { &mut behind } else { &mut front };
-                layer.extend(items);
+                if floating { &mut lies } else { &mut front }.extend(items);
+            }
+            if !lies.is_empty() {
+                let layer = Placed::Layer { z: float.z, behind: under, path: Path(path.to_vec()), off: c.start, items: lies };
+                if under { &mut behind } else { &mut front }.push(layer);
             }
         }
     }

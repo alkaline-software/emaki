@@ -40,22 +40,35 @@ use crate::suggest::Grays as _;
 
 mod cells;
 mod chart;
+mod clips;
 mod crop;
+mod design;
 mod draw;
 mod faces;
 mod find;
 mod ghost;
+mod inks;
 mod keep;
 mod left;
+mod masters;
 mod more;
+mod moves;
 mod old;
+mod pen;
+mod photo;
 mod place;
+mod ready;
 mod proof;
+mod puts;
+mod sections;
+mod setup;
 mod show;
 mod slides;
 mod stage;
 mod strip;
+mod things;
 mod tools;
+mod view;
 mod within;
 mod xml;
 
@@ -152,8 +165,12 @@ pub fn read(path: &Path) -> Result<Opened, String> {
         let (name, bytes) = if crate::ole::is(&bytes) { ("a.pptx".into(), old::to_pptx(&bytes)?) } else { (path.to_string_lossy(), bytes) };
         crate::office_faces::lend(crate::embedded::faces(&bytes), crate::office_faces::For::Deck);
         crate::office_faces::bring(crate::office_faces::named_in(&bytes), crate::office_faces::For::Deck);
-        let deck = deckcraft_engine::cmd::file::open_presentation(&name, &bytes).map_err(|e| e.to_string())?;
-        let base = keep::Base::of(Arc::new(bytes), &deck);
+        let mut deck = deckcraft_engine::cmd::file::open_presentation(&name, &bytes).map_err(|e| e.to_string())?;
+        clips::known(&mut deck);
+        let mut base = keep::Base::of(Arc::new(bytes), &deck);
+        if let Some(base) = base.as_mut() {
+            things::equations(&mut deck, base);
+        }
         Ok(Opened::new(deck, base))
     })
     .unwrap_or_else(|_| Err(t("This document could not be read.").into()))
@@ -208,10 +225,9 @@ enum Kept {
 }
 
 impl Kept {
-    /// Whether what is said about the slides can be written: PowerPoint's
-    /// later kind of it is read and left as it is.
-    fn takes_comments(&self) -> bool {
-        !matches!(self, Kept::File(base) if base.modern_comments)
+    /// Whether what is said about the slides can be settled: PowerPoint's earlier kind of it has no place for that.
+    fn settles_comments(&self) -> bool {
+        !matches!(self, Kept::File(base) if base.old_comments)
     }
 }
 
@@ -242,6 +258,10 @@ struct Copied {
     clip: Clipboard,
     /// The kind of layout each of its slides has there.
     layouts: Vec<LayoutType>,
+    /// That deck as it was, for slides that keep its looks.
+    from: Arc<Presentation>,
+    /// Whether what was copied has files of its own, which the deck has not under the numbers it says.
+    adopted: bool,
 }
 
 type Written = Result<Option<keep::Base>, String>;
@@ -276,6 +296,8 @@ enum Held {
     Member { id: ShapeId, from: deckcraft_engine::geom::Point, was: deckcraft_engine::geom::Xfrm },
     /// A mark of a picture being cropped, or the picture behind its frame.
     Crop { id: ShapeId, mark: Option<u8>, from: deckcraft_engine::geom::Point, was: (deckcraft_engine::geom::Xfrm, [f64; 4]) },
+    /// One of the slide's guides.
+    Guide { n: usize },
 }
 
 /// The arrows' last press on what is chosen: which, when, and how many steps there were to undo with it.
@@ -348,6 +370,8 @@ pub struct DeckPane {
     /// How far the wheel has been turned toward another slide.
     turned: (f32, Option<Instant>),
     pull: Option<slides::Pull>,
+    /// The sections folded away in the list, by their names and first slides.
+    folded: std::collections::HashSet<(String, Option<SlideId>)>,
     /// ⌥ held over the slide: a drag leaves the first where it was.
     alt: bool,
     /// The slide a run of chosen slides is counted from.
@@ -393,6 +417,40 @@ pub struct DeckPane {
     carried: Option<Point<Pixels>>,
     motion: crate::widgets::Motion,
     show: Option<Entity<show::Show>>,
+    /// The clip chosen, as it is played on its slide, and whether it is being drawn as it goes (`clips.rs`).
+    played: Option<clips::Played>,
+    clip_runs: bool,
+    /// What moves on the slide, looked at where it is (`moves.rs`), and the sound last chosen for it, heard.
+    preview: Option<moves::Preview>,
+    heard: Option<crate::media::Clip>,
+    /// A path being drawn for what is chosen to go along.
+    drawing_path: Option<Vec<deckcraft_engine::geom::Point>>,
+    /// The pane of animations: whether it is out, and the one chosen in it.
+    moves_out: bool,
+    moves_scroll: ScrollHandle,
+    move_at: Option<usize>,
+    /// The way the slides are looked at (`view.rs`), where the sorter is scrolled to, and the line in it that says where slides carried would go; whether the list has the slides' words.
+    way: view::Way,
+    sorter_scroll: ScrollHandle,
+    sorter_line: Option<(f32, f32)>,
+    outlined: bool,
+    /// The guide under the pointer: whether it goes across.
+    guide_over: Option<bool>,
+    /// The master and its layouts being edited (`masters.rs`).
+    mastering: Option<masters::Mastering>,
+    /// The deck slides are being taken from (`puts.rs`).
+    reused: Option<(Arc<Presentation>, Vec<Option<Arc<RenderImage>>>)>,
+    /// Whether slides from there keep the looks they had.
+    reuse_theirs: bool,
+    /// The pointer picks the color of a picture that is to be clear, and how many times a picture's looks were asked to be made (`photo.rs`).
+    picking: bool,
+    /// The pen a table's lines are drawn with (`pen.rs`).
+    pen: pen::Pen,
+    /// The Draw page and the ink of the slides (`inks.rs`).
+    inks: inks::Inks,
+    /// The parts Word and Excel have too (`things.rs`).
+    things: things::Things,
+    photos: usize,
     /// What comes next, in gray after the caret (`ghost.rs`).
     ghost: ghost::Ghost,
     blink: crate::ambient::Blink,
@@ -449,6 +507,7 @@ impl DeckPane {
             let fonts = cx.background_executor().spawn(async {
                 let mut all = deckcraft_fonts::FontDb::global().families();
                 all.extend(crate::office_faces::families());
+                all.retain(|f| !crate::office_faces::stands_in(f));
                 all.sort_by_key(|f| f.to_lowercase());
                 all.dedup_by_key(|f| f.to_lowercase());
                 all
@@ -470,6 +529,7 @@ impl DeckPane {
             cx.observe(&picker, |_, _, cx| cx.notify()),
             cx.on_release(|this, cx| this.shots.let_go(cx)),
         ];
+        let things = things::Things::new(window, cx, &mut subs);
         let find = find::Finder::new(window, cx, &mut subs);
         let mut session = Session::new();
         // What is typed is what is there: no dash, quote or word is put in
@@ -519,6 +579,7 @@ impl DeckPane {
             faces: crate::office_faces::arrivals(),
             turned: (0., None),
             pull: None,
+            folded: Default::default(),
             from_slide: None,
             notes,
             notes_are: None,
@@ -548,6 +609,27 @@ impl DeckPane {
             carried: None,
             motion: Default::default(),
             show: None,
+            played: None,
+            clip_runs: false,
+            preview: None,
+            heard: None,
+            drawing_path: None,
+            moves_out: false,
+            moves_scroll: ScrollHandle::new(),
+            move_at: None,
+            way: Default::default(),
+            sorter_scroll: ScrollHandle::new(),
+            sorter_line: None,
+            outlined: false,
+            guide_over: None,
+            mastering: None,
+            reused: None,
+            reuse_theirs: false,
+            picking: false,
+            pen: Default::default(),
+            inks: Default::default(),
+            things,
+            photos: 0,
             ghost: Default::default(),
             blink: Default::default(),
             was_dirty: false,
@@ -572,13 +654,16 @@ impl DeckPane {
     }
 
     fn put(&mut self, opened: Opened) {
-        let at = self.session.active().map_or(0, |d| d.selection.slide);
-        if self.session.active_index().is_some() {
+        let at = self.whole().map_or(0, |d| d.selection.slide);
+        self.mastering = None;
+        while self.session.active_index().is_some() {
             self.session.close_document(0);
         }
         self.kept = opened.base.map_or(Kept::Apart, |b| Kept::File(Box::new(b)));
         self.born.clear();
         self.masters = opened.masters;
+        self.inks.forget();
+        self.things.forget();
         self.session.add_document(DocState::new(opened.deck, Some(self.path.to_string_lossy().to_string()), String::new()));
         let _ = self.session.execute("slide.go", &json!({"index": at}));
         (self.composing, self.typing, self.notes_are) = (None, None, None);
@@ -604,13 +689,13 @@ impl DeckPane {
     }
 
     pub fn dirty(&self) -> bool {
-        self.state().is_some_and(|d| d.is_dirty())
+        self.whole().is_some_and(|d| d.is_dirty())
     }
 
     /// The deck as it stands, for the drafts: its slides are shared with this
     /// one, and it is one thing until the next change.
     pub(crate) fn draft(&self) -> Option<Arc<crate::pane::Office>> {
-        let deck = self.deck()?;
+        let deck = &self.whole()?.doc;
         if let Some((of, kept)) = &*self.drafted.borrow() {
             if Arc::ptr_eq(of, deck) {
                 return Some(kept.clone());
@@ -630,7 +715,7 @@ impl DeckPane {
 
     /// The deck as it stands, for its export.
     pub(crate) fn for_export(&self) -> Option<crate::export::Source> {
-        Some(crate::export::Source::Deck { deck: self.deck()?.clone(), whole: self.draft()? })
+        Some(crate::export::Source::Deck { deck: self.whole()?.doc.clone(), whole: self.draft()? })
     }
 
     /// What is here was read from a draft: it is still to be saved, over the
@@ -695,7 +780,7 @@ impl DeckPane {
                 self.write(&own, true, cx)?;
             }
         }
-        let Some(deck) = self.deck().cloned() else { return Ok(()) };
+        let Some(deck) = self.whole().map(|d| d.doc.clone()) else { return Ok(()) };
         let here = to == self.path;
         let base = match &self.kept {
             Kept::File(base) => Some((**base).clone()),
@@ -767,11 +852,16 @@ impl DeckPane {
             b.masters = deck.masters.clone();
             Kept::File(Box::new(b))
         });
+        self.inks.forget();
+        self.things.forget();
         // Copies made since are still to be written.
         self.born.retain(|id, _| deck.slide(*id).is_none());
+        let on = self.session.active_index().unwrap_or(0);
+        self.session.set_active(0);
         if let Ok(st) = self.session.doc_mut() {
             st.saved_doc = deck;
         }
+        self.session.set_active(on);
         self.mtime = mtime(&self.path);
         self.after(cx);
     }
@@ -873,11 +963,15 @@ impl DeckPane {
     fn after(&mut self, cx: &mut Context<Self>) {
         self.blink.moved();
         self.gray_settle();
+        self.access_again(cx);
+        self.preview = None;
         self.leave_box();
+        self.mirror();
         // Each change is told, for the drafts to follow.
-        let same = matches!((&self.said, self.deck()), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
+        let own = self.whole().map(|d| d.doc.clone());
+        let same = matches!((&self.said, &own), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
         if self.dirty() != self.was_dirty || (self.dirty() && !same) {
-            (self.was_dirty, self.said) = (self.dirty(), self.deck().cloned());
+            (self.was_dirty, self.said) = (self.dirty(), own);
             cx.emit(DeckEvent::Dirty);
         }
         if let Some(deck) = self.deck().cloned() {
@@ -889,6 +983,7 @@ impl DeckPane {
             }
         }
         self.follow();
+        self.clips_settle();
         // A picture is cropped for as long as it is the one chosen.
         if self.cropping.as_ref().is_some_and(|c| self.writing().is_some() || self.state().is_none_or(|st| st.selection.shapes != [c.id])) {
             self.cropping = None;
@@ -1177,11 +1272,30 @@ impl DeckPane {
                 }
             }
         }
+        // What the file has as more than a picture or a group is copied as that.
+        let mut adopted = false;
+        let mut next = self.deck().map_or(0, |d| d.next_id) + 1_000_000;
+        for at in 0..self.session.clipboard.shapes.len() {
+            let mut media: Vec<deckcraft_model::MediaItem> = Vec::new();
+            let shape = self.session.clipboard.shapes[at].clone();
+            let own = self.state().and_then(|st| st.shape(shape.id).cloned()).unwrap_or(shape);
+            let kind = self.adopted(&own, &mut |name, kind, bytes| {
+                next += 1;
+                media.push(deckcraft_model::MediaItem { id: deckcraft_model::MediaId(next), name: name.into(), content_type: kind.into(), data: Arc::new(bytes), link: None });
+                next
+            });
+            if let Some(kind) = kind {
+                adopted = true;
+                self.session.clipboard.shapes[at].kind = kind;
+                self.session.clipboard.media.extend(media);
+            }
+        }
         static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let n = COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let uid = self.state().map_or(0, |d| d.uid);
+        let Some(from) = self.deck().map(|d| Arc::new(undressed(d, &self.masters))) else { return };
         let layouts = self.session.clipboard.slides.iter().map(|s| self.deck().and_then(|d| d.layout(s.layout)).map_or(LayoutType::TitleAndContent, |(_, l)| l.kind)).collect();
-        *COPIED.lock().unwrap_or_else(|p| p.into_inner()) = Some(Copied { number: n, deck: uid, clip: self.session.clipboard.clone(), layouts });
+        *COPIED.lock().unwrap_or_else(|p| p.into_inner()) = Some(Copied { number: n, deck: uid, clip: self.session.clipboard.clone(), layouts, from, adopted });
         cx.write_to_clipboard(ClipboardItem::new_string_with_json_metadata(self.session.clipboard.plain.clone(), json!({"studio-deck": n, "pid": std::process::id()})));
         if cut {
             match self.side {
@@ -1192,10 +1306,77 @@ impl DeckPane {
         }
     }
 
+    /// The shapes chosen copied beside themselves, what the file has as more than a picture or a group among them.
+    fn duplicate_now(&mut self, cx: &mut Context<Self>) {
+        let Some(st) = self.state() else { return };
+        let mut own: Vec<Option<(ShapeKind, Vec<deckcraft_model::MediaItem>)>> = Vec::new();
+        for s in st.shapes().iter().filter(|x| st.selection.shapes.contains(&x.id)) {
+            let mut media = Vec::new();
+            let mut n = st.doc.next_id + 1_000_000;
+            let kind = self.adopted(s, &mut |name, kind, bytes| {
+                n += 1;
+                media.push(deckcraft_model::MediaItem { id: deckcraft_model::MediaId(n), name: name.into(), content_type: kind.into(), data: Arc::new(bytes), link: None });
+                n
+            });
+            own.push(kind.map(|k| (k, media)));
+        }
+        self.as_one(
+            "Duplicate",
+            |s| {
+                if !duplicate(s) {
+                    return false;
+                }
+                if own.iter().all(Option::is_none) {
+                    return true;
+                }
+                s.edit(|deck, sel| {
+                    let ids = sel.shapes.clone();
+                    for (id, own) in ids.into_iter().zip(own) {
+                        let Some((kind, media)) = own else { continue };
+                        let to: HashMap<deckcraft_model::MediaId, deckcraft_model::MediaId> = media.into_iter().map(|m| (m.id, deck.add_media(&m.name, &m.content_type, m.data.as_ref().clone()))).collect();
+                        if let Some(shape) = deckcraft_engine::shapes_mut(deck, sel).and_then(|l| l.iter_mut().find(|x| x.id == id)) {
+                            shape.kind = kind;
+                            each_media(std::slice::from_mut(shape), &mut |m| *m = to.get(m).copied().unwrap_or(*m));
+                        }
+                    }
+                    Ok(())
+                })
+                .is_ok()
+            },
+            cx,
+        );
+    }
+
+    /// Slides of another deck after the one showing, with the design they had there.
+    fn bring_slides(&mut self, clip: Clipboard, from: &Presentation, cx: &mut Context<Self>) {
+        self.as_one("Paste", |s| {
+            let was = s.clipboard.clone();
+            let mut to = Clipboard::default();
+            if s.edit(|deck, _| {
+                to = design::keeping(deck, clip, from);
+                Ok(())
+            })
+            .is_err()
+            {
+                return false;
+            }
+            s.clipboard = to;
+            let done = s.execute("edit.paste", &json!({})).is_ok();
+            s.clipboard = was;
+            done
+        }, cx);
+        self.list_in_view();
+    }
+
     /// What the system holds is pasted: what was copied in a deck as it
     /// was, a picture as one, and words where the caret is or in a box of
     /// their own.
     fn paste(&mut self, plain: bool, cx: &mut Context<Self>) {
+        self.paste_as(plain, false, cx)
+    }
+
+    /// Slides of another deck in this one's design, or with their own.
+    fn paste_as(&mut self, plain: bool, theirs: bool, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
         let block = self.cells_chosen().is_some();
         if block {
@@ -1206,13 +1387,17 @@ impl DeckPane {
             _ => None,
         });
         let number = mark.filter(|m| m["pid"] == json!(std::process::id())).and_then(|m| m["studio-deck"].as_u64());
-        let ours = COPIED.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|c| Some(c.number) == number).map(|c| (c.deck, c.clip.clone(), c.layouts.clone()));
-        if let Some((uid, clip, layouts)) = ours.filter(|_| !plain) {
+        let ours = COPIED.lock().unwrap_or_else(|p| p.into_inner()).as_ref().filter(|c| Some(c.number) == number).map(|c| (c.deck, c.clip.clone(), c.layouts.clone(), c.from.clone(), c.adopted));
+        if let Some((uid, clip, layouts, from, adopted)) = ours.filter(|_| !plain) {
             // Shapes and slides are put beside the words being written.
             if clip.text.is_none() && (!clip.shapes.is_empty() || !clip.slides.is_empty()) && self.writing().is_some() {
                 self.leave_words(cx);
             }
-            if self.state().is_some_and(|d| d.uid != uid) {
+            if theirs && !clip.slides.is_empty() && !self.mastering() && self.state().is_some_and(|d| d.uid != uid) {
+                self.bring_slides(clip, &from, cx);
+                return;
+            }
+            if adopted || self.state().is_some_and(|d| d.uid != uid) {
                 if let Ok(st) = self.session.doc_mut() {
                     self.session.clipboard = moved_in(Arc::make_mut(&mut st.doc), clip, &layouts);
                 }
@@ -1330,6 +1515,10 @@ impl DeckPane {
     /// is here is what a Mac has its own way and what a press of a key
     /// would do to a slide nobody chose.
     fn stage_key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if crate::ink::key(self, e, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let (key, m) = (e.keystroke.key.as_str(), e.keystroke.modifiers);
         // What is held with the pointer is not done anything else to.
         if (self.session.tool.dragging() && !self.session.tool.drawing_freeform()) || self.own.is_some() {
@@ -1429,7 +1618,7 @@ impl DeckPane {
             ("backspace" | "delete" | "enter", false) if !chosen => None,
             ("backspace" | "delete", false) if !cmd => Some(("edit.delete", json!({}))),
             ("d", false) if cmd && chosen => {
-                self.as_one("Duplicate", duplicate, cx);
+                self.duplicate_now(cx);
                 cx.stop_propagation();
                 return;
             }
@@ -1597,11 +1786,16 @@ impl DeckPane {
     /// Escape: out of the words, then of the shape, then of the find.
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use deckcraft_engine::ToolKind;
+        if crate::ink::escape(self, cx) || self.thing_put_away(window, cx) {
+            return;
+        }
         let typing = self.find_held(window, cx);
         if !typing && self.focus.is_focused(window) && self.drop_gray(cx) {
             return;
         }
-        if self.pull.take().is_some() {
+        if self.preview.take().is_some() || self.drawing_path.take().is_some() || std::mem::take(&mut self.picking) || self.pen.hand.take().is_some() {
+            self.pen.way = None;
+        } else if self.pull.take().is_some() {
             self.edge.stop();
         } else if self.picker.read(cx).out().is_some() {
             self.close_picker(window, cx);
@@ -1628,6 +1822,15 @@ impl DeckPane {
         } else if self.find.open {
             self.find_close(window, cx);
         }
+        // What had the keyboard may have gone with what was put away, as the frame after this one says.
+        cx.on_next_frame(window, |_, window, cx| {
+            cx.on_next_frame(window, |this, window, cx| {
+                if window.focused(cx).is_none_or(|f| !this.focus.contains(&f, window)) {
+                    window.focus(&this.focus, cx);
+                }
+            });
+            cx.notify();
+        });
         cx.notify();
     }
 
@@ -1768,6 +1971,9 @@ impl DeckPane {
 
     /// The slides by their titles, for the contents.
     pub fn titles(&self) -> Vec<String> {
+        if self.mastering() {
+            return self.deck().map(|d| d.slides.iter().map(|s| s.name.clone()).collect()).unwrap_or_default();
+        }
         self.deck().map(|d| d.slides.iter().enumerate().map(|(n, s)| match s.title().trim() {
             "" => tf("Slide {n}", &[("n", &(n + 1))]),
             words => words.split_whitespace().collect::<Vec<_>>().join(" "),
@@ -1796,6 +2002,12 @@ impl DeckPane {
         if let Some(list) = self.beside.scroller() {
             scrollers.name(&list);
         }
+        if self.way == view::Way::Sorter {
+            return scrollers.name(&self.sorter_scroll);
+        }
+        if self.moves_out {
+            scrollers.name(&self.moves_scroll);
+        }
         scrollers.name_own_zoom(self.stage_at.clone(), nothing.clone());
         scrollers.name_own(self.notes_at.clone(), nothing);
     }
@@ -1808,7 +2020,7 @@ impl DeckPane {
             "paste" => self.paste(false, cx),
             "present" => self.present(true, false, window, cx),
             "edit.duplicate" => {
-                self.as_one("Duplicate", duplicate, cx);
+                self.duplicate_now(cx);
             }
             "go-page" => self.ask_slide(self.state().map_or(1, |d| d.selection.slide + 1), window, cx),
             "zoom-in" => self.zoom(Some(true), cx),
@@ -1822,7 +2034,9 @@ impl DeckPane {
                 }
             }
             "slide.hide" | "slide.duplicate" | "slide.delete" | "slide.new" | "slide.reset" => {
-                self.run(what, json!({}), cx);
+                if !self.master_command(what, &json!({}), cx) {
+                    self.run(what, json!({}), cx);
+                }
                 self.list_in_view();
             }
             id if id.starts_with("table.") => crate::ribbon::Ribbon::command(self, id, json!({}), cx),
@@ -2154,10 +2368,42 @@ fn back_to_saved(st: &DocState, id: SlideId) -> bool {
 }
 
 /// Every picture, video and sound shapes name.
+/// The parts a thing of another program is made of, named in its own words as `studio:<id>:<what>` until it is in a file, given other numbers.
+fn turned(xml: &str, f: &mut dyn FnMut(&mut deckcraft_model::MediaId)) -> String {
+    const NAME: &str = "\"studio:";
+    let mut pieces = xml.split(NAME);
+    let mut out = pieces.next().unwrap_or_default().to_string();
+    for piece in pieces {
+        out.push_str(NAME);
+        let (id, rest) = piece.split_once(':').unwrap_or((piece, ""));
+        match id.parse::<u32>() {
+            // A slide is no part of its own.
+            Ok(n) if !rest.starts_with("slide\"") => {
+                let mut id = deckcraft_model::MediaId(n);
+                f(&mut id);
+                out.push_str(&format!("{}:{rest}", id.0));
+            }
+            _ => out.push_str(piece),
+        }
+    }
+    out
+}
+
 fn each_media(shapes: &mut [Shape], f: &mut dyn FnMut(&mut deckcraft_model::MediaId)) {
     for s in shapes {
         match &mut s.kind {
-            ShapeKind::Picture { fill } => f(&mut fill.media),
+            ShapeKind::Picture { fill } => {
+                f(&mut fill.media);
+                if let Some(p) = fill.baked.as_mut() {
+                    f(p);
+                }
+            }
+            ShapeKind::Opaque { xml, preview, .. } => {
+                if let Some(p) = preview.as_mut() {
+                    f(p);
+                }
+                *xml = turned(xml, f);
+            }
             ShapeKind::Media(m) => {
                 f(&mut m.media);
                 if let Some(p) = m.poster.as_mut() {
@@ -2249,9 +2495,39 @@ fn file_of(mut deck: Arc<Presentation>, base: Option<&keep::Base>, born: &keep::
     let slides = deck.slides.iter().map(|s| Arc::new(keep::fitted(&deck, s, None))).collect();
     Arc::make_mut(&mut deck).slides = slides;
     let deck = undressed(&deck, masters);
-    let bytes = deckcraft_pptx::export(&deck).map_err(|e| e.to_string())?;
-    let base = keep::Base::of(Arc::new(bytes.clone()), &deck);
+    // What the engine has no hand for is written into its file after, as into any.
+    let plain = plain_of(&deck);
+    let bytes = deckcraft_pptx::export(plain.as_ref().unwrap_or(&deck)).map_err(|e| e.to_string())?;
+    let base = keep::Base::of(Arc::new(bytes.clone()), plain.as_ref().unwrap_or(&deck));
+    if let (Some(_), Some(base)) = (&plain, &base) {
+        return base.write(&deck, born, ext).map(|(bytes, base)| (bytes, Some(base)));
+    }
     Ok((bytes, base))
+}
+
+/// A deck without what is said about its slides and without the things of other programs on them. None where it has neither.
+fn plain_of(deck: &Presentation) -> Option<Presentation> {
+    fn apart(shapes: &mut Vec<Shape>) -> bool {
+        let n = shapes.len();
+        shapes.retain(|s| !matches!(s.kind, ShapeKind::Opaque { .. }));
+        let mut any = shapes.len() < n;
+        for s in shapes {
+            if let ShapeKind::Group { children, .. } = &mut s.kind {
+                any |= apart(children);
+            }
+        }
+        any
+    }
+    let mut out = deck.clone();
+    let mut any = false;
+    for slide in &mut out.slides {
+        let mut own = (**slide).clone();
+        let said = !std::mem::take(&mut own.comments).is_empty();
+        if apart(&mut own.shapes) || said {
+            (*slide, any) = (Arc::new(own), true);
+        }
+    }
+    any.then_some(out)
 }
 
 /// The deck with the scripts' faces its themes have in the file: the ones
@@ -2304,6 +2580,8 @@ impl Render for DeckPane {
         self.sync_notes(window, cx);
         self.find_sync(cx);
         self.proof_sync(cx);
+        self.ink_sync(cx);
+        self.things_sync(window, cx);
         crate::left::keep(self, window, cx);
         if self.focus.is_focused(window) {
             self.side = Side::Stage;
@@ -2314,6 +2592,24 @@ impl Render for DeckPane {
         self.beside.step(w);
         let notes_h = self.notes_tall();
         let stage = self.stage_room();
+        if self.way != view::Way::Slide && self.slide_now().is_some() {
+            let inside = if self.way == view::Way::Sorter { self.render_sorter((w, h), window, cx) } else { self.render_page((w, h), window, cx) };
+            return h_flex()
+                .id("deck-pane")
+                .key_context(DECK_CONTEXT)
+                .size_full()
+                .on_action(cx.listener(|this, _: &Leave, window, cx| {
+                    if this.way == view::Way::Page && this.notes.read(cx).focus_handle(cx).is_focused(window) {
+                        return this.take_side(Side::List, window, cx);
+                    }
+                    let way = this.way;
+                    this.way_turn(way, cx);
+                    this.take_side(Side::Stage, window, cx);
+                }))
+                .on_action(cx.listener(|this, _: &Present, window, cx| this.present(false, false, window, cx)))
+                .on_action(cx.listener(|this, _: &PresentHere, window, cx| this.present(true, false, window, cx)))
+                .child(inside);
+        }
         let list = self.render_beside(h, window, cx);
         let slide = self.render_stage(stage, window, cx);
         let find = self.render_find(cx);
@@ -2321,10 +2617,12 @@ impl Render for DeckPane {
         if shown > 0. && shown < 1. {
             window.request_animation_frame();
         }
-        let notes = (shown > 0. && self.slide_now().is_some()).then(|| self.render_notes(notes_h, cx));
+        let notes = (shown > 0. && !self.mastering() && self.slide_now().is_some()).then(|| self.render_notes(notes_h, cx));
+        let moves = self.render_moves(h, cx);
         h_flex()
             .id("deck-pane")
             .key_context(DECK_CONTEXT)
+            .relative()
             .size_full()
             .items_start()
             .on_action(cx.listener(|this, _: &Bold, _, cx| this.toggle("format.bold", cx)))
@@ -2347,6 +2645,8 @@ impl Render for DeckPane {
                     .child(div().relative().w_full().h(px(stage.1)).child(slide).children(find))
                     .children(notes),
             )
+            .children(moves)
+            .children(self.access_out(cx).then(|| div().absolute().right(px(12.)).top(px(12.)).bottom(px(12.)).flex().flex_col().child(self.things.access.clone())))
     }
 }
 

@@ -193,6 +193,7 @@ layout-grid	layout-grid	outline
 layout-rows	rows	outline
 layout-sidebar	sidebar	outline
 layout-sidebar-right	panel-right	outline
+layout-template	layout-template	outline
 letter-case	case-sensitive	outline
 letter-case-lower	case-lower	outline
 letter-case-upper	case-upper	outline
@@ -209,6 +210,7 @@ lock	lock	outline
 lock-open	lock-open	outline
 log-in	log-in	outline
 logout	log-out	outline
+mail	mail	outline
 map	map	outline
 map-pin	map-pin	outline
 math-function	function	outline
@@ -223,7 +225,9 @@ microphone	mic	outline
 minimize	minimize	outline
 minus	minus	outline
 moon	moon	outline
+music	music	outline
 network	network	outline
+paintbrush	paintbrush	outline
 panel-bottom	panel-bottom	outline
 panel-bottom-open	panel-bottom-open	outline
 panel-left	sidebar	outline
@@ -251,6 +255,7 @@ puzzle	puzzle	outline
 pyramid	pyramid	outline
 quote	quote	outline
 radar	radar	outline
+record	record	outline
 rectangle	rectangle-horizontal	outline
 rectangle-vertical	rectangle-vertical	outline
 redo	redo	outline
@@ -296,6 +301,7 @@ stack-2	layers	outline
 star	star	outline
 star-fill	star	fill
 star-off	star-off	outline
+stop	stop	outline
 stopwatch	stopwatch	outline
 strikethrough	strikethrough	outline
 subscript	subscript	outline

@@ -999,6 +999,7 @@ pub fn quick_style_xml() -> String {
 
 /// The graphic a data part holds, when the part is exactly what [`data_xml`] writes for it (so
 /// editing and saving it loses nothing). `None` for any other diagram.
+#[allow(dead_code)]
 pub(crate) fn spec_of(data: &El) -> Option<SmartArtSpec> {
     let pts = data.child("dgm:ptLst")?;
     let doc = pts.children("dgm:pt").find(|p| p.attr("type") == Some("doc"))?;
@@ -1043,6 +1044,7 @@ pub(crate) fn spec_of(data: &El) -> Option<SmartArtSpec> {
 
 /// Whether two elements are the same markup: names, attributes (in any order), child elements in
 /// order and text (whitespace-only text between elements ignored).
+#[allow(dead_code)]
 fn same(a: &El, b: &El, depth: usize) -> bool {
     if depth > MAX_DEPTH || a.name != b.name || a.attrs.len() != b.attrs.len() {
         return false;

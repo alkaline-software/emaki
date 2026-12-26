@@ -26,7 +26,7 @@ pub(super) struct Pop {
 }
 
 /// The rules, each with whether something is typed beside it.
-const RULES: [(&str, bool); 12] = [
+pub(super) const RULES: [(&str, bool); 12] = [
     (phrase("Contains"), true),
     (phrase("Does Not Contain"), true),
     (phrase("Equals"), true),
@@ -83,7 +83,7 @@ fn read_rule(r: &Rule, comma: bool) -> Option<(usize, String)> {
 }
 
 /// The same of a workbook's own comparison, where it is one of these.
-fn read_custom(op: &str, value: &str) -> (usize, String) {
+pub(super) fn read_custom(op: &str, value: &str) -> (usize, String) {
     let (from, to) = (value.starts_with('*'), value.len() > 1 && value.ends_with('*'));
     let bare = value.trim_matches('*').to_string();
     match (op, from, to) {
@@ -102,7 +102,61 @@ fn read_custom(op: &str, value: &str) -> (usize, String) {
     }
 }
 
+/// A rule as a workbook has it: its comparison and what it is held against.
+pub(super) fn written(ix: usize, words: &str) -> Option<(&'static str, String)> {
+    let w = words.to_string();
+    Some(match rule(ix, words, false)? {
+        Rule::Contains(w) => ("=", format!("*{w}*")),
+        Rule::Lacks(w) => ("<>", format!("*{w}*")),
+        Rule::Is(w) => ("=", w),
+        Rule::IsNot(w) => ("<>", w),
+        Rule::Begins(w) => ("=", format!("{w}*")),
+        Rule::Ends(w) => ("=", format!("*{w}")),
+        Rule::Over(_) => (">", w),
+        Rule::AtLeast(_) => (">=", w),
+        Rule::Under(_) => ("<", w),
+        Rule::AtMost(_) => ("<=", w),
+        Rule::Empty => ("=", String::new()),
+        _ => ("<>", String::new()),
+    })
+}
+
+/// Days by the calendar, as the file names them.
+const DAYS: [&[(&str, &str)]; 5] = [
+    &[("tomorrow", phrase("Tomorrow")), ("today", phrase("Today")), ("yesterday", phrase("Yesterday"))],
+    &[("nextWeek", phrase("Next Week")), ("thisWeek", phrase("This Week")), ("lastWeek", phrase("Last Week"))],
+    &[("nextMonth", phrase("Next Month")), ("thisMonth", phrase("This Month")), ("lastMonth", phrase("Last Month"))],
+    &[("nextQuarter", phrase("Next Quarter")), ("thisQuarter", phrase("This Quarter")), ("lastQuarter", phrase("Last Quarter"))],
+    &[("nextYear", phrase("Next Year")), ("thisYear", phrase("This Year")), ("lastYear", phrase("Last Year")), ("yearToDate", phrase("Year to Date"))],
+];
+
+/// A small round of a color, or the ring of none.
+fn dot(c: Option<u32>) -> Arc<gpui::RenderImage> {
+    const N: u32 = 32;
+    let mut b = image::RgbaImage::new(N, N);
+    let [_, r, g, bl] = c.unwrap_or(0xFFFFFF).to_be_bytes();
+    for (x, y, p) in b.enumerate_pixels_mut() {
+        let d = (x as f32 - 15.5).hypot(y as f32 - 15.5);
+        let edge = (13. - d).clamp(0., 1.);
+        let rim = if d > 11.5 { 0.72 } else { 1. };
+        let c = |v: u8| (v as f32 * rim) as u8;
+        // The window's pictures have blue first.
+        *p = image::Rgba([c(bl), c(g), c(r), (edge * 255.) as u8]);
+    }
+    Arc::new(gpui::RenderImage::new(vec![image::Frame::new(b)]))
+}
+
 impl SheetPane {
+    /// The filter of a workbook's column, a table's or the sheet's, where the chosen cell is.
+    pub(super) fn filter_at(&self, col: u32) -> Option<gridcraft_model::FilterCriterion> {
+        let s = self.data.book()?.sheet();
+        let of = |from: u32, all: &[(u32, gridcraft_model::FilterCriterion)]| all.iter().find(|(o, _)| from + *o == col).map(|(_, c)| c.clone());
+        if let Some(t) = s.table_at(gridcraft_core::CellRef::new(self.sel.active.0, col)) {
+            return of(t.range.start.col, &t.filter);
+        }
+        s.autofilter.as_ref().and_then(|a| of(a.range.start.col, &a.criteria))
+    }
+
     /// Whether a column's filter keeps any row out, by its name's cell.
     pub(super) fn filtered(&self, c: u32, r: u32) -> bool {
         match &self.data {
@@ -118,7 +172,7 @@ impl SheetPane {
     pub(super) fn any_filter(&self) -> bool {
         match &self.data {
             Data::Text(d) => d.filters.iter().any(|f| f.on),
-            Data::Book(b) => b.sheet().autofilter.as_ref().is_some_and(|a| !a.criteria.is_empty()),
+            Data::Book(b) => b.sheet().autofilter.as_ref().is_some_and(|a| !a.criteria.is_empty()) || b.sheet().tables.iter().any(|t| !t.filter.is_empty()),
         }
     }
 
@@ -197,20 +251,17 @@ impl SheetPane {
                 }
             }
         } else if let Some(b) = self.data.book() {
-            let s = b.sheet();
-            if let Some(a) = s.autofilter.as_ref() {
-                for (_, f) in a.criteria.iter().filter(|(o, _)| *o + a.range.start.col == col) {
-                    if let gridcraft_model::FilterCriterion::Custom { a, .. } = f {
-                        (kind, words) = read_custom(&a.0, &a.1);
+            let _ = b;
+            match self.filter_at(col) {
+                Some(gridcraft_model::FilterCriterion::Custom { a, .. }) => (kind, words) = read_custom(&a.0, &a.1),
+                Some(gridcraft_model::FilterCriterion::Values { values, blanks }) => {
+                    let mut set: BTreeSet<String> = values.into_iter().collect();
+                    if blanks {
+                        set.insert(String::new());
                     }
-                    if let gridcraft_model::FilterCriterion::Values { values, blanks } = f {
-                        let mut set: BTreeSet<String> = values.iter().cloned().collect();
-                        if *blanks {
-                            set.insert(String::new());
-                        }
-                        only = Some(set);
-                    }
+                    only = Some(set);
                 }
+                _ => {}
             }
         }
         self.pop = Some(Pop { col, at, born: Instant::now(), values: None, off: std::mem::take(&mut off), rule: kind, list: UniformListScrollHandle::new() });
@@ -280,20 +331,8 @@ impl SheetPane {
                     let blanks = set.contains("");
                     json!({"column": name, "values": set.into_iter().filter(|v| !v.is_empty()).collect::<Vec<_>>(), "blanks": blanks})
                 } else if let Some(r) = typed {
-                    let (op, value) = match r {
-                        Rule::Contains(w) => ("=", format!("*{w}*")),
-                        Rule::Lacks(w) => ("<>", format!("*{w}*")),
-                        Rule::Is(w) => ("=", w),
-                        Rule::IsNot(w) => ("<>", w),
-                        Rule::Begins(w) => ("=", format!("{w}*")),
-                        Rule::Ends(w) => ("=", format!("*{w}")),
-                        Rule::Over(_) => (">", words),
-                        Rule::AtLeast(_) => (">=", words),
-                        Rule::Under(_) => ("<", words),
-                        Rule::AtMost(_) => ("<=", words),
-                        Rule::Empty => ("=", String::new()),
-                        _ => ("<>", String::new()),
-                    };
+                    let _ = r;
+                    let Some((op, value)) = written(kind, &words) else { return };
                     json!({"column": name, "custom": {"op": op, "value": value}})
                 } else {
                     json!({"column": name, "clear": true})
@@ -426,6 +465,12 @@ impl SheetPane {
             .text_color(theme.foreground)
             .child(line("pop-up", "icons/sort-ascending.svg", phrase("Sort Ascending")).on_click(cx.listener(|this, _, window, cx| this.pop_sort(false, window, cx))))
             .child(line("pop-down", "icons/sort-descending.svg", phrase("Sort Descending")).on_click(cx.listener(|this, _, window, cx| this.pop_sort(true, window, cx))))
+            .when(self.data.book().is_some(), |d| {
+                d.child(line("pop-more", "icons/filter.svg", phrase("More Filters…")).relative().child(crate::widgets::anchor(&self.anchors, "pop-more")).on_click(cx.listener(|this, _, window, cx| {
+                    crate::widgets::swallow_click(window, cx);
+                    this.pop_more(cx);
+                })))
+            })
             .child(div().h(px(1.)).mx(px(6.)).my(px(4.)).bg(rest))
             .child(
                 h_flex()
@@ -498,6 +543,81 @@ impl SheetPane {
             })));
         let at = p.at;
         Some(self.floating("sheet-pop", at, card.into_any_element(), cx))
+    }
+
+    /// What else a workbook's column is filtered by: its colors and marks, its days by the calendar, and how its figures stand among the others.
+    fn pop_more(&mut self, cx: &mut Context<Self>) {
+        let (Some(col), Some(b)) = (self.pop.as_ref().map(|p| p.col), self.data.book()) else { return };
+        let Some(under) = self.anchors.borrow().get("pop-more").copied() else { return };
+        let s = b.sheet();
+        let at = gridcraft_core::CellRef::new(self.sel.active.0, col);
+        let Some(range) = s.table_at(at).map(|t| t.range).or_else(|| s.autofilter.as_ref().map(|a| a.range)) else { return };
+        let now = self.filter_at(col);
+        let cells = || (range.start.row + 1..=range.end.row.min(range.start.row + 50_000)).map(move |r| gridcraft_core::CellRef::new(r, col));
+        let (grounds, inks, marks) = gridcraft_engine::cmd::data::seen_in(b.wb(), b.ix(), cells());
+        let theme = &b.wb().theme;
+        let hex = |c: &gridcraft_model::Color| c.resolve(theme).map(|[r, g, b]| u32::from_be_bytes([0, r, g, b]));
+        let by = |with: serde_json::Value| SharedString::from(format!("filter-by {with}"));
+        let mut rows: Vec<Entry> = Vec::new();
+        let swatch = |c: Option<u32>| Some(dot(c));
+        use gridcraft_model::FilterCriterion as F;
+        if grounds.len() > 1 {
+            rows.push(Entry::Note(t("Filter by Cell Color").into()));
+            rows.extend(grounds.iter().take(12).map(|c| Entry::App { id: by(json!({"fillColor": c.map_or(String::new(), |c| format!("#{c:06X}"))})), icon: swatch(*c), label: c.map_or_else(|| t("No Fill").to_string(), |c| format!("#{c:06X}")).into(), chosen: matches!(&now, Some(F::FillColor(x)) if hex(x) == *c) }));
+        }
+        if inks.len() > 1 {
+            rows.push(Entry::Note(t("Filter by Font Color").into()));
+            rows.extend(inks.iter().take(12).map(|c| Entry::App { id: by(json!({"fontColor": c.map_or(String::new(), |c| format!("#{c:06X}"))})), icon: swatch(*c), label: c.map_or_else(|| t("Automatic").to_string(), |c| format!("#{c:06X}")).into(), chosen: matches!(&now, Some(F::FontColor(x)) if hex(x) == *c) }));
+        }
+        if marks.iter().any(Option::is_some) {
+            rows.push(Entry::Note(t("Filter by Cell Icon").into()));
+            rows.extend(marks.iter().flatten().take(12).map(|(set, i)| {
+                let n = gridcraft_engine::cf::icon_count(set);
+                let name = super::more::MARKS.iter().find(|m| m.0 == set).map_or(t("Icons"), |m| t(m.1));
+                Entry::Choice { id: by(json!({"icon": {"set": set, "id": i}})), icon: "icons/flag.svg", label: format!("{name} {}/{n}", i + 1).into(), picture: false, chosen: matches!(&now, Some(F::Icon { set: s, id }) if s == set && *id == Some(*i as u32)) }
+            }));
+        }
+        if !rows.is_empty() {
+            rows.push(Entry::Rule);
+        }
+        // By what most of the column is.
+        let (mut days, mut figures, mut words) = (0, 0, 0);
+        for c in cells().take(400) {
+            match s.value(c) {
+                gridcraft_core::Value::Number(_) if gridcraft_numfmt::NumberFormat::parse(&b.style_of(c).num_fmt.0).is_date() => days += 1,
+                gridcraft_core::Value::Number(_) => figures += 1,
+                gridcraft_core::Value::Text(_) => words += 1,
+                _ => {}
+            }
+        }
+        if days > 0 && days >= figures && days >= words {
+            let when = |key: &str, words: &'static str| Entry::Choice { id: by(json!({ "when": key })), icon: "icons/calendar.svg", label: t(words).into(), picture: false, chosen: matches!(&now, Some(F::Dynamic(k)) if k == key) };
+            for (i, set) in DAYS.iter().enumerate() {
+                if i > 0 {
+                    rows.push(Entry::Rule);
+                }
+                rows.extend(set.iter().map(|(key, words)| when(key, words)));
+            }
+        } else if figures > 0 && figures >= words {
+            rows.push(Entry::Choice { id: format!("card:top {col}").into(), icon: "icons/arrows-vertical.svg", label: t("Top 10…").into(), picture: false, chosen: matches!(now, Some(F::Top10 { .. })) });
+            for (below, words, icon) in [(false, phrase("Above Average"), "icons/trending-up.svg"), (true, phrase("Below Average"), "icons/trending-down.svg")] {
+                rows.push(Entry::Choice { id: by(json!({ "aboveAverage": !below })), icon, label: t(words).into(), picture: false, chosen: now == Some(F::AboveAverage(!below)) });
+            }
+        }
+        rows.push(Entry::Rule);
+        rows.push(Entry::choice(format!("card:terms-two {col}"), "icons/adjustments-horizontal.svg", t("Custom Filter…")));
+        self.menus.show_under("pop-more", under, rows);
+        cx.notify();
+    }
+
+    /// One of them chosen. The filter's card has done its work.
+    pub(super) fn filter_by(&mut self, with: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(col) = self.pop.as_ref().map(|p| p.col) else { return };
+        let Ok(mut with) = serde_json::from_str::<serde_json::Value>(with) else { return };
+        with["column"] = json!(gridcraft_core::col_to_letters(col));
+        self.close_pop(cx);
+        window.focus(&self.focus_handle(cx), cx);
+        self.run("data.filterBy", with, cx);
     }
 
     fn pop_sort(&mut self, down: bool, window: &mut Window, cx: &mut Context<Self>) {

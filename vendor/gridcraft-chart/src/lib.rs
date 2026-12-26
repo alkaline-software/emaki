@@ -11,6 +11,7 @@
 #![forbid(unsafe_code)]
 
 mod axis;
+mod deep;
 mod raster;
 mod render;
 mod resolve;
@@ -146,6 +147,8 @@ pub struct Ways {
     /// Whether a radar's rounds are filled, and whether they have markers.
     pub filled: bool,
     pub marked: bool,
+    /// Points of each series with a color of their own.
+    pub own: Vec<Vec<(usize, Rgba)>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
