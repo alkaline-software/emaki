@@ -2021,17 +2021,37 @@ mod tests {
             ("turned a little", &[("shape.insert", json!({"preset": "rect", "rect": [10, 10, 90, 50]})), ("shape.rotate", json!({"deg": 20}))]),
             ("theme gradient", &[("shape.insert", json!({"preset": "rect", "rect": [10, 10, 90, 50]})), ("shape.fill", json!({"gradient": {"stops": [[0, {"scheme": "accent2", "lumMod": 40000, "lumOff": 60000}], [1, "accent2"]], "angle": 45}}))]),
             ("on every slide", &[("transition.set", json!({"kind": "push"})), ("transition.applyAll", json!({}))]),
+            ("a time alone", &[("transition.set", json!({"kind": "fade"})), ("transition.timing", json!({"after": 2000})), ("transition.timing", json!({"onClick": false}))]),
+            ("turned upright", &[("design.slideSize", json!({"w": 540, "h": 960}))]),
+            ("effects gone", &[("shape.insert", json!({"preset": "rect", "rect": [10, 10, 90, 50]})), ("shape.effects", json!({"shadow": "inner", "glow": {"color": "#FF0000", "radius": 8}})), ("shape.effects", json!({"shadow": "none"})), ("shape.effects", json!({"glow": null}))]),
         ];
+        // Every one the galleries offer.
+        use super::super::{more::TABLES, tools};
+        use deckcraft_model::anim::AnimClass;
+        let mut offered: Vec<(&str, Vec<(&str, serde_json::Value)>)> = tools::MOVES.iter().map(|(id, _)| (*id, vec![("transition.set", json!({ "kind": id }))])).collect();
+        for (id, _) in tools::MOVES {
+            offered.extend(tools::ways(id, None).into_iter().map(|(o, _)| (id, vec![("transition.set", json!({"kind": id})), ("transition.options", json!({ "option": o }))])));
+        }
+        for class in [AnimClass::Entrance, AnimClass::Emphasis, AnimClass::Exit, AnimClass::Path] {
+            for (id, _) in tools::effects_of(class) {
+                let one = vec![("shape.insert", json!({"preset": "rect", "rect": [10, 10, 90, 50]})), ("animation.add", json!({"effect": id, "class": class.xml()}))];
+                offered.extend(tools::ways(id, Some(class)).into_iter().map(|(o, _)| (*id, [one.clone(), vec![("animation.options", json!({ "option": o }))]].concat())));
+                offered.push((*id, one));
+            }
+        }
+        offered.extend(TABLES.iter().map(|(key, _)| (*key, vec![("insert.table", json!({"rows": 3, "cols": 3})), ("table.style", json!({"style": format!("{key}-accent6")}))])));
+        offered.extend((0..4).map(|n| ("word art", vec![("insert.wordArt", json!({"text": "Art", "style": n}))])));
+        let all = all.iter().map(|(name, steps)| (*name, *steps)).chain(offered.iter().map(|(name, steps)| (*name, &steps[..])));
         // The same said as another program says it: a color by its name, a
         // transition by itself.
         let other = with(&bytes, &|name, text| if name == "ppt/slides/slide2.xml" { named_color(&text.replace("</p:sld>", "<p:transition><p:fade/></p:transition></p:sld>")) } else { text }, &[]);
         assert!(String::from_utf8(parts(&other)["ppt/slides/slide2.xml"].clone()).unwrap().contains("prstClr"));
         let mut lost = Vec::new();
-        for ((name, steps), bytes) in all.iter().flat_map(|a| [(a, &bytes), (a, &other)]) {
+        for ((name, steps), bytes) in all.flat_map(|a| [(a, &bytes), (a, &other)]) {
             let (mut s, base) = opened(bytes);
             s.execute("slide.go", &json!({"index": 1})).unwrap();
             let mut bad = None;
-            for (id, p) in *steps {
+            for (id, p) in steps {
                 let done = if *id == "title" {
                     let t = title(&deck(&s), 1);
                     s.execute("text.edit", &json!({"id": t})).and_then(|_| s.execute("text.selectAll", &json!({})))
@@ -2053,6 +2073,14 @@ mod tests {
             }
             crate::office_faces::leave(&format!("p {name}"), "pptm", &out);
             let back = deckcraft_pptx::import(&out).unwrap();
+            // What moves is by the name it was given. A way the file says
+            // nothing of is the first there is.
+            let first = |a: &deckcraft_model::anim::Animation| if a.option.is_empty() { deckcraft_model::anim::animation_info(&a.effect, a.class).and_then(|i| i.5.first()).map_or(String::new(), |o| o.to_string()) } else { a.option.clone() };
+            let now = deck(&s);
+            let moves = |d: &Presentation| (d.slides[1].transition.as_ref().map(|t| (t.kind.clone(), t.option.clone(), t.advance_on_click, t.advance_after_ms)), d.slides[1].animations.iter().map(|a| (a.effect.clone(), a.class, first(a), a.path.clone())).collect::<Vec<_>>());
+            if moves(&now) != moves(&back) {
+                lost.push(format!("{name}: {:?} came back as {:?}", moves(&now), moves(&back)));
+            }
             // What the engine itself keeps through a file of its own.
             let own = deckcraft_pptx::import(&deckcraft_pptx::export(&deck(&s)).unwrap()).unwrap();
             if let Some(what) = unlike(&own, &back, 1) {
@@ -2064,6 +2092,35 @@ mod tests {
             }
         }
         assert!(lost.is_empty(), "{lost:#?}");
+    }
+
+    /// What is a cell's own is no command of the engine's: its lines, where
+    /// its words stand and which way they run, and the room round them.
+    #[test]
+    fn what_is_done_to_cells_is_saved() {
+        use deckcraft_model::text::{Anchor, TextDir};
+        let (mut s, base) = opened(&foreign());
+        s.execute("slide.go", &json!({"index": 1})).unwrap();
+        let id = ShapeId(s.execute("insert.table", &json!({"rows": 3, "cols": 3})).unwrap()["id"].as_u64().unwrap() as u32);
+        s.edit(|deck, sel| {
+            let Some(ShapeKind::Table(table)) = deckcraft_engine::shapes_mut(deck, sel).and_then(|l| deckcraft_model::find_shape_mut(l, id)).map(|s| &mut s.kind) else { unreachable!() };
+            super::super::tools::edged(table, (0, 0), (1, 1), "all");
+            super::super::tools::edged(table, (2, 2), (2, 2), "none");
+            let cell = table.cell_mut(1, 1).unwrap();
+            (cell.anchor, cell.vertical, cell.margins) = (Some(Anchor::Bottom), Some(TextDir::Vertical270), Some([3., 4., 5., 6.]));
+            Ok(())
+        })
+        .unwrap();
+        let (out, _) = base.write(&deck(&s), &Born::new(), "pptm").unwrap();
+        let back = deckcraft_pptx::import(&out).unwrap();
+        let table = |d: &Presentation| match &d.slides[1].shapes.last().unwrap().kind {
+            ShapeKind::Table(t) => t.clone(),
+            _ => unreachable!(),
+        };
+        let (now, was) = (table(&back), table(&deck(&s)));
+        let own = |t: &deckcraft_model::Table| t.rows.iter().flat_map(|r| &r.cells).map(|c| (c.borders.clone().map(|b| b.map(|l| (l.fill, l.width.filter(|w| *w > 0.)))), c.anchor, c.vertical, c.margins)).collect::<Vec<_>>();
+        assert_eq!(own(&now), own(&was));
+        assert_eq!(twice(&out), None);
     }
 
     /// The first run's color of a slide said by a name.

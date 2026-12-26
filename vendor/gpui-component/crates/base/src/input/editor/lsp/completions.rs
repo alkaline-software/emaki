@@ -9,7 +9,7 @@ use lsp_types::{
 use ropey::Rope;
 use std::{cell::RefCell, ops::Range, rc::Rc, time::Duration};
 
-use crate::input::{InputBaseState, ShowCompletions};
+use crate::input::{InputBaseState, InputModeKind, ShowCompletions, TextareaExtras};
 
 /// Default debounce duration for inline completions.
 const DEFAULT_INLINE_COMPLETION_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -208,7 +208,7 @@ pub trait CompletionProvider {
     fn is_completion_trigger(&self, offset: usize, new_text: &str, cx: &mut App) -> bool;
 }
 
-pub(crate) struct InlineCompletion {
+pub struct InlineCompletion {
     /// Completion item to display as an inline completion suggestion
     pub(crate) item: Option<InlineCompletionItem>,
     /// Task for debouncing inline completion requests
@@ -226,6 +226,13 @@ impl Default for InlineCompletion {
             at: 0,
             shown: Default::default(),
         }
+    }
+}
+
+impl InlineCompletion {
+    /// Its words for a caret at `cursor`; none where it was made for another place. (Studio addition.)
+    pub(crate) fn words_at(&self, cursor: usize) -> Option<&str> {
+        self.item.as_ref().filter(|_| self.at == cursor).map(|item| item.insert_text.as_str())
     }
 }
 
@@ -247,13 +254,7 @@ impl InputBaseState<EditorMode> {
 
         // Always schedule inline completion (debounced).
         // It will check if menu is open before showing the suggestion.
-        // Studio: letters that are the suggestion's own go into it, and what
-        // is left stands; an erasure puts it away and asks for none.
-        if new_text.is_empty() {
-            self.clear_inline_completion(cx);
-        } else if !self.cursor().checked_sub(new_text.len()).is_some_and(|start| self.type_along(start, new_text, cx)) {
-            self.schedule_inline_completion(window, cx);
-        }
+        self.go_on_inline(new_text, window, cx);
 
         let new_offset = self.cursor();
         // Measure the inserted text in the current document. The replaced range
@@ -467,6 +468,22 @@ impl InputBaseState<EditorMode> {
         handled
     }
 
+}
+
+// The inline completion, for every kind of field that has somebody to ask. (Studio change: upstream has it for the editor alone.)
+impl<M: InputModeKind> InputBaseState<M> {
+    /// After a change by hand: letters that are the suggestion's own go into it, and what is left stands; others ask for another, and an erasure puts it away and asks for none. (Studio addition.)
+    pub(crate) fn go_on_inline(&mut self, typed: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if M::inline_provider(self).is_none() {
+            return;
+        }
+        if typed.is_empty() {
+            self.clear_inline_completion(cx);
+        } else if !self.cursor().checked_sub(typed.len()).is_some_and(|start| self.type_along(start, typed, cx)) {
+            self.schedule_inline_completion(window, cx);
+        }
+    }
+
     /// Schedule an inline completion request after debouncing.
     pub(crate) fn schedule_inline_completion(
         &mut self,
@@ -476,7 +493,7 @@ impl InputBaseState<EditorMode> {
         // Clear any existing inline completion on text change
         self.clear_inline_completion(cx);
 
-        let Some(provider) = self.extras.lsp.completion_provider.clone() else {
+        let Some(provider) = M::inline_provider(self) else {
             return;
         };
         if !self.takes_inline_completion() {
@@ -488,7 +505,7 @@ impl InputBaseState<EditorMode> {
         let debounce = provider.inline_completion_debounce();
         let background_executor = cx.background_executor().clone();
 
-        self.extras.inline_completion.task = cx.spawn_in(window, async move |editor, cx| {
+        let task = cx.spawn_in(window, async move |editor, cx| {
             // Debounce: wait before fetching to avoid unnecessary requests while typing
             background_executor.timer(debounce).await;
 
@@ -500,7 +517,7 @@ impl InputBaseState<EditorMode> {
                 }
 
                 // Don't fetch if completion menu is open
-                if editor.is_context_menu_open(cx) {
+                if M::is_context_menu_open(editor, cx) {
                     return None;
                 }
 
@@ -525,7 +542,7 @@ impl InputBaseState<EditorMode> {
                 }
 
                 // Don't show if completion menu opened while we were fetching
-                if editor.is_context_menu_open(cx) {
+                if M::is_context_menu_open(editor, cx) {
                     return;
                 }
 
@@ -533,26 +550,32 @@ impl InputBaseState<EditorMode> {
                     InlineCompletionResponse::Array(items) => items.into_iter().next(),
                     InlineCompletionResponse::List(comp_list) => comp_list.items.into_iter().next(),
                 } {
-                    editor.extras.inline_completion.item = Some(item);
-                    editor.extras.inline_completion.at = offset;
+                    if let Some(ghost) = M::inline_mut(editor) {
+                        (ghost.item, ghost.at) = (Some(item), offset);
+                    }
                     cx.notify();
                 }
             })?;
 
             Ok(response)
         });
+        if let Some(ghost) = M::inline_mut(self) {
+            ghost.task = task;
+        }
     }
 
     /// Check if an inline completion suggestion is currently displayed.
     #[inline]
     pub(crate) fn has_inline_completion(&self) -> bool {
-        self.extras.inline_completion.item.is_some()
+        M::inline(self).is_some_and(|ghost| ghost.item.is_some())
     }
 
     /// Clear the inline completion suggestion.
     pub(crate) fn clear_inline_completion(&mut self, cx: &mut Context<Self>) {
-        self.extras.inline_completion = InlineCompletion::default();
-        cx.notify();
+        if let Some(ghost) = M::inline_mut(self) {
+            *ghost = InlineCompletion::default();
+            cx.notify();
+        }
     }
 
     /// Whether the caret is where one may stand: no selection, nothing an input method composes, a text that can be written in. (Studio addition.)
@@ -563,7 +586,7 @@ impl InputBaseState<EditorMode> {
     /// Letters just typed at `from` that the suggestion begins with: they are taken from its head and the rest stands where the caret is now. (Studio addition.)
     fn type_along(&mut self, from: usize, typed: &str, cx: &mut Context<Self>) -> bool {
         let cursor = self.cursor();
-        let ghost = &mut self.extras.inline_completion;
+        let Some(ghost) = M::inline_mut(self) else { return false };
         if ghost.at != from || cursor != from + typed.len() {
             return false;
         }
@@ -580,8 +603,8 @@ impl InputBaseState<EditorMode> {
     }
 
     /// Whether there is one at the caret and in sight, for a key to take. (Studio addition.)
-    fn inline_completion_here(&self) -> bool {
-        let ghost = &self.extras.inline_completion;
+    pub(crate) fn inline_completion_here(&self) -> bool {
+        let Some(ghost) = M::inline(self) else { return false };
         ghost.item.is_some() && ghost.at == self.cursor() && ghost.shown.get() && self.takes_inline_completion()
     }
 
@@ -597,7 +620,7 @@ impl InputBaseState<EditorMode> {
 
     /// The next word of it alone, the rest left standing. (Studio addition.)
     pub(crate) fn accept_inline_word(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let most = self.extras.inline_completion.item.as_ref().map_or(0, |item| crate::input::next_word(&item.insert_text));
+        let most = M::inline(self).and_then(|ghost| ghost.item.as_ref()).map_or(0, |item| crate::input::next_word(&item.insert_text));
         self.take_inline_completion(most, window, cx)
     }
 
@@ -607,19 +630,46 @@ impl InputBaseState<EditorMode> {
             self.clear_inline_completion(cx);
             return false;
         }
-        let Some(mut item) = self.extras.inline_completion.item.take() else { return false };
+        let Some(mut item) = M::inline_mut(self).and_then(|ghost| ghost.item.take()) else { return false };
         let rest = item.insert_text.split_off(most.min(item.insert_text.len()));
         let words = self.with_line_breaks(&item.insert_text);
         self.put_in_apart(&words, window, cx);
         self.scroll_to(self.cursor(), None, cx);
         if !rest.is_empty() {
             item.insert_text = rest;
-            self.extras.inline_completion.item = Some(item);
-            self.extras.inline_completion.at = self.cursor();
-            // Drawn before the next key comes, or taken by it unseen.
-            self.extras.inline_completion.shown.set(true);
+            let at = self.cursor();
+            if let Some(ghost) = M::inline_mut(self) {
+                (ghost.item, ghost.at) = (Some(item), at);
+                // Drawn before the next key comes, or taken by it unseen.
+                ghost.shown.set(true);
+            }
         }
         true
+    }
+}
+
+/// The fields with no language: their owner gives them somebody to ask, and has the keys it hears before they do. (Studio addition.)
+impl<M: InputModeKind<Extras = TextareaExtras>> InputBaseState<M> {
+    /// Who says what comes next in it (`CompletionProvider::inline_completion`); none turns it off.
+    pub fn set_suggester(&mut self, who: Option<Rc<dyn CompletionProvider>>) {
+        self.extras.next = who.map(|who| Box::new((who, InlineCompletion::default())));
+    }
+
+    /// The words that stand in gray after the caret, in sight.
+    pub fn suggestion(&self) -> Option<&str> {
+        M::inline(self).filter(|_| self.inline_completion_here())?.words_at(self.cursor())
+    }
+
+    /// Those words put in, all of them or the next one alone. False with none in sight.
+    pub fn take_suggestion(&mut self, whole: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if whole { self.accept_inline_completion(window, cx) } else { self.accept_inline_word(window, cx) }
+    }
+
+    /// Those words, and any on their way, put away. Whether any stood there.
+    pub fn drop_suggestion(&mut self, cx: &mut Context<Self>) -> bool {
+        let was = self.suggestion().is_some();
+        self.clear_inline_completion(cx);
+        was
     }
 }
 

@@ -51,6 +51,7 @@ folder
 folder-off
 folder-open
 folder-plus
+gallery-horizontal-end
 gallery-vertical-end
 gauge
 git-branch
@@ -123,6 +124,7 @@ sun
 symlink
 table-options
 terminal
+trackpad
 trash
 tree-view
 triangle-alert

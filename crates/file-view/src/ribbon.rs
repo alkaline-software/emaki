@@ -4,18 +4,19 @@
 //! What the tools are is each view's own (`Ribbon::sets`), said once and
 //! drawn as a button or as a row of a menu.
 //!
-//! What a row holds is the page's and never the window's: the tools are
-//! dealt out in their order into as many rows as they need, each about as
-//! long as the others (`rows_of`), and the rows of a page begin and end
-//! under one another. In a window too narrow for a row the names beside its
-//! icons go first, one at a time from the right (`named_of`), and only
-//! when every icon stands alone and there is still no room are its last
-//! tools in the menu of a button at its end (`shown_of`), each with its name.
+//! The tools are dealt out in their order into as few rows as hold them,
+//! each about as long as the others, and the rows of a page begin and end
+//! under one another. A window too narrow for a page's rows has more of them,
+//! as far as `ROWS`; past that the names beside the icons go, one at a time
+//! from the right (`named_of`), and with every icon alone and still no room
+//! the last tools are in the menu of a button at the last row's end
+//! (`shown_of`), each with its name (`deal`).
 //!
-//! A tool whose icon anyone reads (`KNOWN`: bold, the alignments, a list)
-//! stands as its icon. Every other has its name beside it. The groups are
-//! told apart by a hairline and by their icons' ink, which is by what they
-//! are for (`Hue`) and the same in the three.
+//! A tool stands as its icon, its name in its tooltip, where Office has it
+//! so: the words' looks, how they lie, a table's lines (`set`). One of a page
+//! of a few, each a thing of its own to do, has its name beside it (`named`).
+//! The groups are told apart by a hairline and by their icons' ink, which is
+//! by what they are for (`Hue`) and the same in the three.
 //!
 //! The names are a level over the tools and read as one: words with no
 //! ground of their own, the one showing in the full ink over a line that
@@ -65,27 +66,24 @@ fn page_words() -> f32 {
 
 const NAME_GAP: f32 = 6.;
 /// How long a page's rows are dealt out to be, and how long where that
-/// would make more than `ROWS` of them.
+/// would make more than two of them, as Office has.
 pub const ROW: f32 = 800.;
 pub const LONG: f32 = 980.;
 /// The same of a file with one page, whose row has its two ends as well.
 pub const BAR: f32 = 780.;
 const ROWS: usize = 3;
+/// How many there are at most in a window too narrow for those.
+const MOST: usize = 4;
 /// What a row's own menu is called, a row each.
 const REST: [&str; 8] = ["tools-rest-1", "tools-rest-2", "tools-rest-3", "tools-rest-4", "tools-rest-5", "tools-rest-6", "tools-rest-7", "tools-rest-8"];
-/// The pages as a menu, in a window too narrow for their names.
+/// The pages as a menu, in a window too narrow for more than one, and those
+/// alone that have no room beside the others.
 const PAGES_MENU: &str = "tools-pages";
+const PAGES_REST: &str = "tools-pages-rest";
 
 /// How much more room than it takes a name needs to come back: at the edge
 /// of its going, a window drawn a point to and fro would turn it on and off.
 const BACK: f32 = 12.;
-
-/// The icons that need no name beside them.
-const KNOWN: &[&str] = &[
-    "h-1", "h-2", "h-3", "code", "link", "checkbox", "blockquote",
-    "bold", "italic", "underline", "strikethrough", "superscript", "subscript", "text-color", "highlight", "align-left", "align-center", "align-right", "align-justified", "list-bullets", "list-numbers", "list-tree", "indent-decrease", "indent-increase", "line-height", "arrow-back-up",
-    "arrow-forward-up", "percentage", "comma", "decimal-more", "decimal-less", "a-large-small", "sum",
-];
 
 thread_local! {
     /// Whether every row of tools shows, in every file.
@@ -129,8 +127,8 @@ pub struct Tool<V: 'static> {
     pub live: bool,
     pub what: Do<V>,
     pub face: Face,
-    /// Its name beside the icon, where `words` says more than there is
-    /// room for.
+    /// Its name beside the icon, for one that has it there: `words`, or
+    /// what is shorter.
     pub short: Option<&'static str>,
     /// The kinds there are of what it does, dropped from a narrow part of
     /// its own after it.
@@ -229,10 +227,10 @@ impl<V> Tool<V> {
         self
     }
 
-    /// Its name beside its icon, where the icon does not say it alone.
+    /// Its name beside its icon, for one that has it there.
     fn said(&self) -> Option<SharedString> {
-        let known = self.short.is_none() && KNOWN.iter().any(|k| self.icon.strip_prefix("icons/").and_then(|i| i.strip_suffix(".svg")) == Some(*k));
-        (!known && !matches!(self.face, Face::Words(..))).then(|| self.short.map_or_else(|| plain(self.words), |s| t(s).to_string()).trim_end_matches('…').to_string().into())
+        let said = self.short.filter(|_| !matches!(self.face, Face::Words(..)))?;
+        Some(if said == self.words { plain(said) } else { t(said).to_string() }.trim_end_matches('…').to_string().into())
     }
 
     /// How much of a row it takes, with the gap after it, and how much of
@@ -252,13 +250,13 @@ impl<V> Tool<V> {
     }
 }
 
+/// Tools that each stand as an icon.
 pub fn set<V>(hue: Hue, tools: Vec<Tool<V>>) -> Set<V> {
     Set { hue, tools }
 }
 
-/// Tools that each have their name beside them, whatever their icon: those
-/// that come after a page's first.
-pub fn under<V>(hue: Hue, mut tools: Vec<Tool<V>>) -> Set<V> {
+/// Tools that each have their name beside them.
+pub fn named<V>(hue: Hue, mut tools: Vec<Tool<V>>) -> Set<V> {
     for tool in &mut tools {
         tool.short.get_or_insert(tool.words);
     }
@@ -286,9 +284,6 @@ pub struct Kept<P> {
     /// The page showing, and the one before a thing's own was turned to.
     pub on: P,
     back: P,
-    /// The places in `PAGES` of those with a tool of the product's list, once
-    /// looked for.
-    listed: std::cell::OnceCell<Vec<usize>>,
     /// How far each page's tools have come in, those on their way out too.
     come: RefCell<Vec<(P, Glide)>>,
     /// Where the line under the name showing is among them.
@@ -310,7 +305,7 @@ pub struct Kept<P> {
 
 impl<P: Copy + PartialEq> Kept<P> {
     pub fn new(on: P) -> Self {
-        Kept { on, back: on, listed: Default::default(), come: Default::default(), at: Cell::new(Glide::rest(0., HOVER)), named: Cell::new(("icons/shapes.svg", "")), tall: Cell::new(Glide::rest(0., FOLD_ANIM)), was_out: Cell::new(None), turned: Cell::new(false), beside: Default::default(), stood: Cell::new(0.) }
+        Kept { on, back: on, come: Default::default(), at: Cell::new(Glide::rest(0., HOVER)), named: Cell::new(("icons/shapes.svg", "")), tall: Cell::new(Glide::rest(0., FOLD_ANIM)), was_out: Cell::new(None), turned: Cell::new(false), beside: Default::default(), stood: Cell::new(0.) }
     }
 
     /// The rows under the first put out or away, in every file: this one's
@@ -407,7 +402,9 @@ impl<P: Copy + PartialEq> Kept<P> {
 pub enum Dress {
     Roomy,
     Tight,
-    /// Each its icon, and its name as far as there is room (`pages_named`).
+    /// Each its icon, and its name as far as there is room (`pages_named`);
+    /// with no room for every icon, the last in a menu after them
+    /// (`pages_shown`).
     Icons,
     /// The one showing alone, over a menu of them all.
     One,
@@ -465,45 +462,28 @@ pub trait Ribbon: Sized + 'static {
     fn command(&mut self, cmd: &str, with: Value, cx: &mut Context<Self>);
     fn drop_menu(&mut self, id: &'static str, under: Bounds<Pixels>, rows: Vec<Entry>, cx: &mut Context<Self>);
 
-    /// Every page and the tools in it, by id and name, listed or not: what a
-    /// product chooses from.
+    /// Every page and the tools in it, by id and name, for a script.
     fn there_are(&self) -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
         let own = self.thing().map(|(icon, words)| (Self::OWN, icon, words));
         let pages = Self::PAGES.iter().copied().chain(own);
-        pages.map(|(page, _, words)| (words, self.sets(page).into_iter().flat_map(|s| s.tools).map(|tool| (tool.id, tool.words)).collect())).collect()
+        pages.map(|(page, _, words)| (words, self.shown_sets(page).into_iter().flat_map(|s| s.tools).map(|tool| (tool.id, tool.words)).collect())).collect()
     }
 
-    /// A page's tools, those of the product's list (`Host::tools`).
-    fn listed_sets(&self, page: Self::Page) -> Vec<Set<Self>> {
+    /// A page's tools, without those that stand somewhere else in the
+    /// product's window (`host::stands`).
+    fn shown_sets(&self, page: Self::Page) -> Vec<Set<Self>> {
         let mut sets = self.sets(page);
         for set in &mut sets {
-            set.tools.retain(|tool| crate::host::lists(tool.id));
+            set.tools.retain(|tool| crate::host::stands(tool.id));
         }
         sets.retain(|s| !s.tools.is_empty());
         sets
     }
 
-    /// The pages that are always there, those with a tool to show.
-    fn listed_pages(&self) -> Vec<(Self::Page, &'static str, &'static str)> {
-        let listed = self.kept().listed.get_or_init(|| (0..Self::PAGES.len()).filter(|ix| crate::host::lists_all() || !self.listed_sets(Self::PAGES[*ix].0).is_empty()).collect());
-        listed.iter().map(|ix| Self::PAGES[*ix]).collect()
-    }
-
-    /// The thing, where the product lists a tool of its page.
-    fn listed_thing(&self) -> Option<(&'static str, &'static str)> {
-        self.thing().filter(|_| crate::host::lists_all() || !self.listed_sets(Self::OWN).is_empty())
-    }
-
-    /// Whether the page of a thing gone into is turned to (`Kept::follow`):
-    /// never one with no tool to show.
-    fn turns_to_own(&self, turns: Option<bool>) -> Option<bool> {
-        turns.map(|turns| turns && (crate::host::lists_all() || !self.listed_sets(Self::OWN).is_empty()))
-    }
-
     /// What a tool does, found again as it is pressed: what it was drawn
     /// from may have changed since.
     fn press_tool(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let sets = std::iter::once(self.history()).chain(std::iter::once(set(Hue::Plain, self.lone_tools()))).chain(self.listed_sets(self.kept().on));
+        let sets = std::iter::once(self.history()).chain(std::iter::once(set(Hue::Plain, self.lone_tools()))).chain(self.shown_sets(self.kept().on));
         let known = |tool: &Tool<Self>| tool.live && (tool.id == id || tool.kinds.as_ref().is_some_and(|k| k.0 == id));
         let Some(tool) = sets.flat_map(|s| s.tools).find(known) else { return };
         self.ready(window, cx);
@@ -528,12 +508,12 @@ pub trait Ribbon: Sized + 'static {
     /// the menu of them.
     fn press_folded(&mut self, what: &'static str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(ix) = id.strip_prefix("page:").and_then(|ix| ix.parse::<usize>().ok()) {
-            let to = self.listed_pages().get(ix).map_or(Self::OWN, |(page, ..)| *page);
+            let to = Self::PAGES.get(ix).map_or(Self::OWN, |(page, ..)| *page);
             self.kept_mut().turn(to);
             cx.notify();
             return;
         }
-        let known = self.listed_sets(self.kept().on).into_iter().chain(std::iter::once(self.history())).flat_map(|s| s.tools).flat_map(|tool| std::iter::once(tool.id).chain(tool.kinds.map(|k| k.0))).find(|tool| *tool == id);
+        let known = self.shown_sets(self.kept().on).into_iter().chain(std::iter::once(self.history())).flat_map(|s| s.tools).flat_map(|tool| std::iter::once(tool.id).chain(tool.kinds.map(|k| k.0))).find(|tool| *tool == id);
         let Some(tool) = known else { return };
         if self.anchors().borrow().contains_key(what) {
             crate::office_ui::under_more(self.anchors(), tool, what);
@@ -641,7 +621,7 @@ const GAP: f32 = 2.;
 
 /// A page's tools dealt out into rows, by their own widths and nothing of
 /// the window's: as few as hold them at `row`, or at `most` where that
-/// spares a row past the third, each as near as can be to as long as the
+/// spares a row past the second, each as near as can be to as long as the
 /// others, and broken between groups where that costs little.
 fn rows_of(units: &[Unit], (row, most_long): (f32, f32)) -> Vec<std::ops::Range<usize>> {
     let n = units.len();
@@ -658,7 +638,7 @@ fn rows_of(units: &[Unit], (row, most_long): (f32, f32)) -> Vec<std::ops::Range<
         rows
     };
     let (mut most, mut rows) = (row, needed(row));
-    if rows > ROWS && needed(most_long) < rows {
+    if rows > 2 && needed(most_long) < rows {
         (most, rows) = (most_long, needed(most_long));
     }
     let even = long(units) / rows as f32;
@@ -669,7 +649,9 @@ fn rows_of(units: &[Unit], (row, most_long): (f32, f32)) -> Vec<std::ops::Range<
         let split = to < n && units[to - 1].set == units[to].set;
         let lone = split && (to - 1 == 0 || units[to.max(2) - 2].set != units[to].set || units.get(to + 1).is_none_or(|u| u.set != units[to].set));
         let over = if w > most && to - from > 1 { 1e9 } else { 0. };
-        (even - w).powi(2) + if lone { 260f32.powi(2) } else if split { 150f32.powi(2) } else { 0. } + over
+        // Nor does one stand in a row by itself where another can go with it.
+        let single = to - from == 1;
+        (even - w).powi(2) + if lone { 260f32.powi(2) } else if split { 150f32.powi(2) } else { 0. } + if single { 600f32.powi(2) } else { 0. } + over
     };
     // The best way to end a row at each tool, a row more at a time.
     let mut best: Vec<f32> = (0..=n).map(|to| if to == 0 { f32::INFINITY } else { cost(0, to) }).collect();
@@ -697,6 +679,61 @@ fn rows_of(units: &[Unit], (row, most_long): (f32, f32)) -> Vec<std::ops::Range<
     out.push(0..to);
     out.reverse();
     out
+}
+
+/// Tools in rows of at most `room`, the first as full as it can be, since it
+/// is all there is while the rest is folded, and the others alike.
+fn filled(units: &[Unit], room: f32) -> Vec<std::ops::Range<usize>> {
+    let Some(first) = (1..=units.len()).rev().find(|n| *n == 1 || long(&units[..*n]) <= room) else { return Vec::new() };
+    // A group is not parted where the ones before it fill most of the row and
+    // one tool of it alone would stand on either side: two of it in the first
+    // row are two more to reach while the rest is folded.
+    let whole = (1..first).rev().find(|n| units[*n - 1].set != units[*n].set);
+    let parted = first < units.len() && units[first - 1].set == units[first].set;
+    let first = whole.filter(|n| {
+        let group = units[*n..].iter().take_while(|u| u.set == units[*n].set).count();
+        parted && long(&units[..*n]) >= room * 0.72 && (first - n < 2 || group - (first - n) < 2)
+    }).unwrap_or(first);
+    // The last tool alone in the row after it takes one more down with it.
+    let first = if units.len() - first == 1 && first > 2 { first - 1 } else { first };
+    // Little left for one more row is shared out with the first.
+    if first < units.len() && long(&units[first..]) < long(&units[..first]) * 0.4 {
+        return rows_of(units, (room, room));
+    }
+    std::iter::once(0..first).chain(rows_of(&units[first..], (room, room)).into_iter().map(|r| r.start + first..r.end + first)).collect()
+}
+
+/// A page's rows in so much `room`: dealt out as
+/// they are at their best where they fit; in less room, more rows, up to
+/// `ROWS`; then `ROWS` with the names giving way; then `MOST` of icons alone,
+/// the last of them longer than the room, and what it has no room for in its
+/// menu. A press moves nothing: the first row is the first tools of the page
+/// whether the rest are out or not.
+fn deal(units: &[Unit], (row, most): (f32, f32), room: f32) -> Vec<std::ops::Range<usize>> {
+    let best = rows_of(units, (row, most));
+    let holds = |rows: &[std::ops::Range<usize>], units: &[Unit]| rows.iter().all(|r| long(&units[r.clone()]) <= room);
+    if holds(&best, units) {
+        return best;
+    }
+    let named = filled(units, most.min(room));
+    // Names so long that one tool stands in a row by itself give way too.
+    let company = units.len() < 3 || named.iter().all(|r| r.len() > 1);
+    if named.len() <= ROWS && holds(&named, units) && company {
+        return named;
+    }
+    let icons = bare(units);
+    // As long as the names had been, so the fewest go.
+    if best.len() <= ROWS && holds(&best, &icons) {
+        let more = rows_of(units, (long(units) / ROWS as f32 + 40., f32::MAX));
+        return if more.len() > best.len() && more.len() <= ROWS && holds(&more, &icons) { more } else { best };
+    }
+    let mut rows = filled(&icons, room);
+    if rows.len() > MOST {
+        let from = rows[MOST - 1].start;
+        rows.truncate(MOST - 1);
+        rows.push(from..units.len());
+    }
+    rows
 }
 
 /// How many of a row's tools stand in so much room: all, or as many as
@@ -733,35 +770,69 @@ struct Page {
     under: Vec<Div>,
 }
 
+/// A page's rows in a window `whole` wide, and how much of the first is taken
+/// at its two ends: the button at its right has its room at both, so the
+/// tools are in the window's middle with it and without. Among pages it is
+/// there on a page of one row too while the rows are out, and its room is kept
+/// on every page and either way: a press of it moves no tool.
+fn dealt<V: Ribbon>(v: &V, units: &[Unit], whole: f32, ends: Option<(f32, f32, f32)>) -> (Vec<std::ops::Range<usize>>, (f32, f32, f32)) {
+    let rows = |ends: (f32, f32, f32)| deal(units, v.long_rows(), (whole - ends.0 - ends.1).max(0.));
+    let Some((left, right, spare)) = ends else {
+        let ends = (step() + APART, step() + APART, 0.);
+        return (rows(ends), ends);
+    };
+    let with = |more: f32| (left + APART, right + more + APART, spare);
+    let alone = with(0.);
+    let one = rows(alone);
+    if one.len() < 2 {
+        return (one, alone);
+    }
+    let beside = with(step());
+    (rows(beside), beside)
+}
+
 /// The rows of a page `whole` wide, the under ones only where they show.
 /// Their middle is `aside` of the window's, as far as `ends` leave room for
 /// it: how much of the first row is taken at its left and its right, and how
 /// much of the room between no name comes back for (`bar`).
 fn page_rows<V: Ribbon>(v: &V, page: V::Page, whole: f32, aside: f32, ends: Option<(f32, f32, f32)>, theme: &Theme, cx: &mut Context<V>) -> (Page, usize) {
-    let sets = v.listed_sets(page);
+    let sets = v.shown_sets(page);
     let units = units_of(&sets, cx);
-    let rows = rows_of(&units, v.long_rows());
-    // The button at the first row's right end has its room at both, so the
-    // tools are in the window's middle with it and without.
-    let more = if rows.len() > 1 { step() } else { 0. };
-    let ends = match ends {
-        None if more > 0. => (more + APART, more + APART, 0.),
-        None => (0., 0., 0.),
-        Some((left, right, spare)) => (left + APART, right + more + APART, spare),
-    };
+    let shared = ends.is_some();
+    let (mut rows, ends) = dealt(v, &units, whole, ends);
+    let between = (whole - ends.0 - ends.1).max(0.);
+    // A first row between two ends too close for it has what it has room for,
+    // and the rows under it, which have none beside them, the whole window.
+    let parted = shared && rows.len() > 1 && rows_of(&units, v.long_rows()).iter().any(|r| long(&units[r.clone()]) > between);
+    let edge = button() - icon_w();
+    if parted {
+        // With no room for one tool there is the button to the rows alone.
+        let icons = bare(&units);
+        let first = Some(filled(&icons, between)[0].end).filter(|n| long(&icons[..*n]) <= between).unwrap_or(0);
+        let under = deal(&units[first..], v.long_rows(), whole - 2. * edge);
+        rows = std::iter::once(0..first).chain(under.into_iter().map(|r| r.start + first..r.end + first)).collect();
+    }
     // Every row is as long as the longest, or as the room.
-    let longest = rows.iter().map(|r| long(&units[r.clone()])).fold(0., f32::max);
-    let wide = longest.min(whole - ends.0 - ends.1).max(0.);
-    let names = longest.min(whole - ends.0 - ends.1 - ends.2);
-    let at = ((whole - wide) / 2. + aside).min(whole - ends.1 - wide).max(ends.0).round();
+    let place = |rows: &[std::ops::Range<usize>], ends: (f32, f32, f32)| {
+        let longest = rows.iter().map(|r| long(&units[r.clone()])).fold(0., f32::max);
+        let wide = longest.min(whole - ends.0 - ends.1).max(0.);
+        // All the room there is and not the row's own length, which a name gone
+    // would never have `BACK` to spare in: it stayed away in the widest window.
+    let names = whole - ends.0 - ends.1 - ends.2;
+        (((whole - wide) / 2. + aside).min(whole - ends.1 - wide).max(ends.0).round(), wide, names)
+    };
+    let (first, under) = if parted { (place(&rows[..1], ends), place(&rows[1..], (edge, edge, 0.))) } else { (place(&rows, ends), place(&rows, ends)) };
     let shown = all_out() || v.kept().tall.get().now() > 0.;
-    let mut drawn = rows.iter().enumerate().take(if shown { rows.len() } else { 1 }).map(|(ix, r)| line(v, &sets, &units[r.clone()], (page, ix), (at, wide, names), theme, cx)).collect::<Vec<_>>().into_iter();
+    let mut drawn = rows.iter().enumerate().take(if shown { rows.len() } else { 1 }).map(|(ix, r)| line(v, &sets, &units[r.clone()], (page, ix), if ix == 0 { first } else { under }, theme, cx)).collect::<Vec<_>>().into_iter();
     (Page { first: drawn.next().unwrap_or_else(div), under: drawn.collect() }, rows.len().saturating_sub(1))
 }
 
 /// One row, `wide` from its first tool's edge to its last one's and `from`
 /// the window's: what room is over goes between the tools, most of it between the groups.
 fn line<V: Ribbon>(v: &V, sets: &[Set<V>], units: &[Unit], (page, ix): (V::Page, usize), (from, wide, names): (f32, f32, f32), theme: &Theme, cx: &mut Context<V>) -> Div {
+    if units.is_empty() {
+        return div();
+    }
     let icons = bare(units);
     let n = shown_of(&icons, wide);
     let tool = |u: &Unit| &sets[u.set].tools[u.at];
@@ -851,7 +922,7 @@ fn units_of<V>(sets: &[Set<V>], cx: &App) -> Vec<Unit> {
 /// Whether every tool of the first row has room between two ends, its icon
 /// alone.
 pub fn icons_fit<V: Ribbon>(v: &V, whole: f32, ends: (f32, f32), cx: &App) -> bool {
-    let units = units_of(&v.listed_sets(v.kept().on), cx);
+    let units = units_of(&v.shown_sets(v.kept().on), cx);
     let rows = rows_of(&units, v.long_rows());
     let more = if rows.len() > 1 { step() } else { 0. };
     rows.first().is_none_or(|r| long(&bare(&units[r.clone()])) <= whole - ends.0 - ends.1 - more - 2. * APART)
@@ -869,6 +940,9 @@ fn rows<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: Option<(f32, f32, f32)>,
     let theme = cx.theme().clone();
     let kept = v.kept();
     let (page, under) = page_rows(v, kept.on, whole, aside, ends, &theme, cx);
+    // Out, a page of one row keeps the second one's room, so turning to it, or
+    // choosing a thing with a page of its own, does not move the file.
+    let under = if all_out() && ends.is_none() { under.max(1) } else { under };
     let glide = kept.tall(under);
     kept.stood.set(glide.now());
     let (come, coming) = kept.come(kept.on);
@@ -955,14 +1029,34 @@ fn pages_named(names: &[f32], whole: f32, ends: (f32, f32)) -> usize {
     }).count()
 }
 
+/// Which of `count` pages stand in so much `room`, an `icon` each and the
+/// button to the others as wide: all, or the first ones, the one showing
+/// (`on`) in the last one's place where it is none of them. The ones before it
+/// stand where they did, whichever is turned to.
+fn pages_shown(count: usize, on: usize, room: f32, icon: f32) -> Vec<bool> {
+    let fit = (room / icon).max(0.) as usize;
+    if fit >= count {
+        return vec![true; count];
+    }
+    let n = fit.saturating_sub(1).max(1);
+    (0..count).map(|ix| if on < n { ix < n } else { ix < n - 1 || ix == on }).collect()
+}
+
+/// How few of the pages stand beside the button to the others: with less room
+/// one stands for them all (`Dress::One`).
+const LEAST_PAGES: f32 = 2.;
+
 /// Whether the pages have room between the two ends, dressed so, and with
 /// `middle` in the middle of the row as well.
-pub fn fits<V: Ribbon>(v: &V, whole: f32, ends: (f32, f32), dress: Dress, middle: bool, cx: &App) -> bool {
+pub fn fits<V: Ribbon>(whole: f32, ends: (f32, f32), dress: Dress, middle: bool, cx: &App) -> bool {
     if dress.alone() {
-        return ends.0 + one_wide(v, if dress == Dress::One { 1. } else { 0. }, cx) + APART + ends.1 <= whole;
+        return ends.0 + one_wide::<V>(if dress == Dress::One { 1. } else { 0. }, cx) + APART + ends.1 <= whole;
     }
-    let pages = v.listed_pages();
-    let w = |words: f32| icon_w() + 2. * dress.pad() + if dress == Dress::Icons { 0. } else { words };
+    if dress == Dress::Icons {
+        return ends.0 + (LEAST_PAGES + 1.) * (icon_w() + 2. * dress.pad()) + 2. * APART + ends.1 <= whole;
+    }
+    let pages = V::PAGES;
+    let w = |words: f32| icon_w() + 2. * dress.pad() + words;
     let fixed = pages.iter().map(|(.., words)| w(said(words, cx))).sum::<f32>();
     let own = w(said_own::<V>(cx));
     if middle {
@@ -981,7 +1075,9 @@ pub fn fits<V: Ribbon>(v: &V, whole: f32, ends: (f32, f32), dress: Dress, middle
 /// in them gone, which is what the names' room is counted by: what an end gives
 /// up brings none of them back.
 pub fn names<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), least: f32, dress: Dress, cx: &mut Context<V>) -> AnyElement {
-    // The one over its menu and the row of them all come in over each other.
+    // The one over its menu and the row of them all come in for each other,
+    // the one nearly gone as the other comes: the same name stands in both, a
+    // little apart, and was seen twice.
     let one = chosen(&format!("{}-pages:one", V::MORE), dress.alone());
     let row = (one < 1.).then(|| each_name(v, whole, aside, ends, least, dress, cx));
     let alone = (one > 0.).then(|| one_name(v, whole, aside, ends, dress, cx));
@@ -989,7 +1085,8 @@ pub fn names<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), least: 
         return row.or(alone).unwrap();
     }
     let part = |share: f32, d: Option<AnyElement>| div().absolute().inset_0().opacity(share).children(d);
-    let (row, alone) = (part(1. - one, row), part(one, alone));
+    let there = |share: f32| (1.6 * share - 0.6).max(0.);
+    let (row, alone) = (part(there(1. - one), row), part(there(one), alone));
     // What is going is under what comes.
     let both = if dress.alone() { [row, alone] } else { [alone, row] };
     div().relative().w(px(whole)).h_full().children(both).child(next_frame()).into_any_element()
@@ -997,9 +1094,9 @@ pub fn names<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), least: 
 
 fn each_name<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), least: f32, dress: Dress, cx: &mut Context<V>) -> AnyElement {
     let theme = cx.theme().clone();
-    let all = v.listed_pages();
+    let all = V::PAGES;
     let kept = v.kept();
-    let thing = v.listed_thing();
+    let thing = v.thing();
     if let Some(named) = thing {
         kept.named.set(named);
     }
@@ -1021,25 +1118,51 @@ fn each_name<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), least: 
     let shares: Vec<f32> = (0..says.len()).map(|ix| chosen(&format!("{}:named", id(ix)), ix < named)).collect();
     let tight = icon_w() + 2. * Dress::Tight.pad();
     let more = 2. * (Dress::Roomy.pad() - Dress::Tight.pad());
+    // Those with no room are in a menu after the rest, counted by the room
+    // there is with what gives way at the ends gone.
+    let there = all.len() + usize::from(thing.is_some());
+    let shown = pages_shown(there, to.min(there - 1), whole - from - APART - least, tight);
+    let rest = shown.contains(&false);
+    let mut stands: Vec<f32> = (0..says.len()).map(|ix| chosen(&format!("{}:there", id(ix)), shown.get(ix).copied().unwrap_or(!rest))).collect();
+    let menu = chosen(&format!("{}-pages:rest", V::MORE), rest) * tight;
+    let on_its_way = stands.iter().any(|s| *s > 0. && *s < 1.) || (menu > 0. && menu < tight);
+    // One on its way out has what room the others leave.
+    let going = |stands: &[f32], out: bool| stands.iter().enumerate().filter(|(ix, _)| shown.get(*ix).copied().unwrap_or(!rest) != out).map(|(_, s)| s * tight).sum::<f32>();
+    let (stay, leave) = (going(&stands, false) + menu, going(&stands, true));
+    if rest && leave > 0. {
+        let fit = ((room - stay) / leave).clamp(0., 1.);
+        stands.iter_mut().enumerate().filter(|(ix, _)| !shown.get(*ix).copied().unwrap_or(false)).for_each(|(_, s)| *s *= fit);
+    }
     let count = says.len() as f32;
-    let grown = says.iter().zip(&shares).map(|(w, s)| w * s).sum::<f32>() + count * more * roomy;
-    let give = if count * tight + grown > room { ((room - count * tight) / grown).clamp(0., 1.) } else { 1. };
-    let moving = (roomy > 0. && roomy < 1.) || shares.iter().any(|s| *s > 0. && *s < 1.);
-    let pad = Dress::Tight.pad() + more / 2. * roomy * give;
-    let share = |ix: usize| if shares[ix] * give < 0.02 { 0. } else { shares[ix] * give };
+    // A name on its way out has what room those that stay leave it, and so
+    // has the wider pad: a name that stays is never cut for one that goes.
+    let pads = count * more * roomy;
+    let taken = |on: bool| says.iter().zip(&shares).enumerate().filter(|(ix, _)| (*ix < named) == on).map(|(_, (w, s))| w * s).sum::<f32>() + if (dress == Dress::Roomy) == on { pads } else { 0. };
+    let (left, keep, gone) = ((room - count * tight).max(0.), taken(true), taken(false));
+    let fit = |all: f32, room: f32| if all > room { (room / all).max(0.) } else { 1. };
+    let (keeps, goes) = (fit(keep, left), fit(gone, (left - keep).max(0.)));
+    let moving = on_its_way || (roomy > 0. && roomy < 1.) || shares.iter().any(|s| *s > 0. && *s < 1.);
+    let pad = Dress::Tight.pad() + more / 2. * roomy * if dress == Dress::Roomy { keeps } else { goes };
+    let share = |ix: usize| {
+        let s = shares[ix] * if ix < named { keeps } else { goes };
+        if s < 0.02 { 0. } else { s }
+    };
     let mut each = Vec::with_capacity(says.len());
     let mut long = 0.;
     for (ix, says) in says.iter().enumerate() {
-        let wide = icon_w() + 2. * pad + says * share(ix);
+        let wide = (icon_w() + 2. * pad + says * share(ix)) * stands[ix];
         each.push((long, wide));
         long += wide;
     }
     // The thing's name is as wide as it is, not as the widest there is.
     let own_says = said(own.1, cx);
-    each[all.len()].1 = icon_w() + 2. * pad + own_says * share(all.len());
-    let fixed = each[all.len()].0;
+    each[all.len()].1 = (icon_w() + 2. * pad + own_says * share(all.len())) * stands[all.len()];
+    // The button to the others comes after the last there is.
+    let menu_at = each[all.len()].0 + if thing.is_some() { each[all.len()].1 } else { 0. };
+    long = long.max(menu_at + menu);
+    let fixed = each[all.len()].0 + (menu_at + menu - each[all.len()].0) * (menu / tight);
     let x = ((whole - fixed) / 2. + aside).min(from + room - long).max(from).round();
-    let span = |ix: usize| (each[ix].0 + pad, each[ix].1 - 2. * pad);
+    let span = |ix: usize| (each[ix].0 + pad, (each[ix].1 - 2. * pad).max(0.));
     let (a, b) = (span(at.floor() as usize), span((at.ceil() as usize).min(all.len())));
     let way = at.fract();
     let (line_x, line_w) = (a.0 + (b.0 - a.0) * way, a.1 + (b.1 - a.1) * way);
@@ -1048,7 +1171,7 @@ fn each_name<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), least: 
         .enumerate()
         .map(|(ix, (page, icon, words))| {
             let id = id(ix);
-            let live = page != V::OWN || thing.is_some();
+            let live = (page != V::OWN || thing.is_some()) && (!rest || shown.get(ix).copied().unwrap_or(false));
             let alive = chosen(&format!("{id}:live"), live);
             let near = (1. - (at - ix as f32).abs()).clamp(0., 1.);
             let ink = mix(theme.muted_foreground, theme.foreground, lit(&id).max(near));
@@ -1070,7 +1193,9 @@ fn each_name<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), least: 
                 .whitespace_nowrap()
                 .text_size(px(page_words()))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(ink.opacity(alive))
+                // Gone before its icon is cut by the room it still has.
+                .text_color(ink.opacity(alive * (2. * stands[ix] - 1.).max(0.)))
+                .when(stands[ix] < 1., |d| d.overflow_hidden())
                 .when(alive > 0. && alive < 1., |d| d.child(next_frame()))
                 .child(hover_layer(id))
                 .when(live, |d| {
@@ -1088,6 +1213,18 @@ fn each_name<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), least: 
                 })
         })
         .collect();
+    let button = (menu > 0.).then(|| {
+        let list: Vec<Entry> = all.iter().copied().chain(thing.map(|(icon, words)| (V::OWN, icon, words))).enumerate().filter(|(ix, _)| !shown[*ix]).map(|(ix, (_, icon, words))| Entry::choice(format!("tool:page:{ix}"), icon, t(words))).collect();
+        fold_button(PAGES_REST, "icons/ellipsis.svg", t("More"), Lit::Off, rest, v.anchors(), &theme).when(rest, |d| {
+            d.on_click(cx.listener(move |this, _, window, cx| {
+                swallow_click(window, cx);
+                let under = this.anchors().borrow().get(PAGES_REST).copied();
+                if let Some(under) = under {
+                    this.drop_menu(PAGES_REST, under, list.clone(), cx);
+                }
+            }))
+        })
+    });
     div()
         .absolute()
         .top_0()
@@ -1099,6 +1236,7 @@ fn each_name<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), least: 
             cx.stop_propagation()
         })
         .children(words)
+        .children(button.map(|b| div().absolute().top_0().left(px(menu_at)).w(px(menu)).h_full().flex().items_center().justify_center().overflow_hidden().opacity(menu / tight).child(b)))
         .child(div().absolute().bottom_0().left(px(line_x)).w(px(line_w)).h(px(LINE_H)).rounded(px(LINE_H / 2.)).bg(theme.primary))
         .when(moving || !glide.done(), |d| d.child(next_frame()))
         .into_any_element()
@@ -1106,8 +1244,8 @@ fn each_name<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), least: 
 
 /// How wide the one that stands for them all is, `share` of its name there:
 /// room for the longest, so another page's name moves nothing.
-fn one_wide<V: Ribbon>(v: &V, share: f32, cx: &App) -> f32 {
-    let name = v.listed_pages().iter().map(|(.., words)| said(words, cx)).fold(said_own::<V>(cx), f32::max);
+fn one_wide<V: Ribbon>(share: f32, cx: &App) -> f32 {
+    let name = V::PAGES.iter().map(|(.., words)| said(words, cx)).fold(said_own::<V>(cx), f32::max);
     name * share + icon_w() + 2. * Dress::One.pad() + icon_w()
 }
 
@@ -1115,11 +1253,11 @@ fn one_wide<V: Ribbon>(v: &V, share: f32, cx: &App) -> f32 {
 fn one_name<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), dress: Dress, cx: &mut Context<V>) -> AnyElement {
     let theme = cx.theme().clone();
     let share = 1. - chosen(&format!("{}-pages:mark", V::MORE), dress == Dress::Mark);
-    let wide = one_wide(v, share, cx);
+    let wide = one_wide::<V>(share, cx);
     let least = ends.0 + APART;
     let x = ((whole - wide) / 2. + aside).min(whole - ends.1 - APART - wide).max(least).round();
-    let (on, thing) = (v.kept().on, v.listed_thing());
-    let pages: Vec<_> = v.listed_pages().into_iter().chain(thing.map(|(icon, words)| (V::OWN, icon, words))).collect();
+    let (on, thing) = (v.kept().on, v.thing());
+    let pages: Vec<_> = V::PAGES.iter().copied().chain(thing.map(|(icon, words)| (V::OWN, icon, words))).collect();
     let (icon, words) = pages.iter().find(|(page, ..)| *page == on).map_or(("icons/pencil.svg", ""), |(_, icon, words)| (*icon, t(words)));
     let list: Vec<Entry> = pages.iter().enumerate().map(|(ix, (page, icon, words))| Entry::Choice { id: format!("tool:page:{ix}").into(), icon, label: t(words).into(), picture: false, chosen: *page == on }).collect();
     h_flex()
@@ -1159,7 +1297,7 @@ fn one_name<V: Ribbon>(v: &V, whole: f32, aside: f32, ends: (f32, f32), dress: D
 
 #[cfg(test)]
 mod tests {
-    use super::{bare, long, named_of, pages_named, rows_of, shown_of, Kept, Unit, button, BACK, GAP, LONG, ROW};
+    use super::{bare, long, named_of, pages_named, pages_shown, deal, rows_of, shown_of, Kept, Unit, button, BACK, GAP, LONG, MOST, ROW};
 
     fn page(sets: &[&[f32]]) -> Vec<Unit> {
         sets.iter().enumerate().flat_map(|(set, each)| each.iter().enumerate().map(move |(at, wide)| Unit { set, at, wide: *wide, name: 0. })).collect()
@@ -1217,6 +1355,41 @@ mod tests {
         assert_eq!((of(1200), of(0)), (4, 0));
         let each: Vec<usize> = (0..1200).map(of).collect();
         assert!(each.windows(2).all(|w| w[1] == w[0] || w[1] == w[0] + 1), "{each:?}");
+    }
+
+    /// In any room the rows hold every tool in order, all but the last of the
+    /// most there are fit, and the first has what there is room for.
+    #[test]
+    fn a_narrow_window_has_more_rows() {
+        let named = |n: usize, wide: f32| -> Vec<Unit> { (0..n).map(|ix| Unit { set: ix / 5, at: ix % 5, wide, name: wide - 30. }).collect() };
+        for units in [page(&[&[104., 110., 62.], &[30., 30., 44., 30., 30.], &[30.; 5], &[44., 44., 30., 30., 30.], &[30.; 24]]), named(16, 110.)] {
+            for room in (120..1400).step_by(7) {
+                let room = room as f32;
+                let rows = deal(&units, (ROW, LONG), room);
+                assert!(rows.len() <= MOST && rows[0].start == 0 && rows[rows.len() - 1].end == units.len() && rows.windows(2).all(|w| w[0].end == w[1].start), "{room}: {rows:?}");
+                let icons = bare(&units);
+                assert!(rows[..rows.len() - 1].iter().all(|r| r.len() == 1 || long(&icons[r.clone()]) <= room), "{room}: {rows:?}");
+                assert!(room < 330. || rows.iter().all(|r| r.len() > 1), "one alone in {room}: {rows:?}");
+            }
+        }
+        // Bold is in the first row while there is room for it.
+        let home = page(&[&[104., 110., 62.], &[30., 30., 44., 30., 30.], &[30.; 30]]);
+        assert!(deal(&home, (ROW, LONG), 400.)[0].end > 5);
+        assert_eq!(deal(&home, (ROW, LONG), long(&home[..5]))[0].end, 5);
+    }
+
+    /// The pages go into the menu one at a time from the right, never the one
+    /// showing, and none before it moves for being turned to.
+    #[test]
+    fn the_pages_go_one_at_a_time() {
+        let of = |room: f32, on: usize| pages_shown(7, on, room, 33.);
+        assert!(of(7. * 33., 0).iter().all(|s| *s));
+        for on in 0..7 {
+            let counts: Vec<usize> = (66..240).map(|room| of(room as f32, on)).map(|s| { assert!(s[on]); s.iter().filter(|s| **s).count() }).collect();
+            assert!(counts.windows(2).all(|w| w[1] == w[0] || w[1] == w[0] + 1 || (w[0], w[1]) == (5, 7)), "{counts:?}");
+        }
+        let (a, b) = (of(140., 0), of(140., 5));
+        assert_eq!((a, b), (vec![true, true, true, false, false, false, false], vec![true, true, false, false, false, true, false]));
     }
 
     /// Short of room a row keeps its first tools, with the button's room.

@@ -142,6 +142,14 @@ impl Base {
         (id.obj_number, id.gen_number)
     }
 
+    /// The whole of a page's paper, what a crop leaves out included.
+    pub fn whole_paper(&self, page: usize) -> [f64; 4] {
+        self.pdf.pages().get(page).map_or([0., 0., 612., 792.], |p| {
+            let b = p.media_box();
+            [b.x0, b.y0, b.x1, b.y1]
+        })
+    }
+
     /// A page's place on the paper and how far the file turns it, in quarters.
     pub(super) fn paper(&self, page: usize) -> Option<([f64; 4], u8)> {
         let p = self.pdf.pages().get(page)?;

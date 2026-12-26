@@ -117,7 +117,7 @@ impl Reader {
         // foot.
         let now = self.page_now();
         let down = self.roll.at().1 + self.view_room().1 as f64 * 0.3 - self.layout.page(now)[1];
-        let down = (down / self.layout.zoom as f64) as f32;
+        let down = (down / self.layout.zoom(now) as f64) as f32;
         let past = |h: &file::Heading| h.to.is_some_and(|(page, at)| page < now || page == now && at.unwrap_or(0.) <= down.max(1.));
         self.went = self.went.filter(|(ix, at)| *ix < heads.len() && (self.heading_for() - at).abs() < 1.);
         let under = self.went.map(|(ix, _)| ix).or_else(|| heads.iter().rposition(past)).or_else(|| heads.iter().position(|h| h.to.is_some_and(|(p, _)| p == now)));

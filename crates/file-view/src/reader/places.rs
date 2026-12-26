@@ -32,6 +32,8 @@ pub(crate) struct Place {
     pub(crate) turn: u8,
     pub(crate) two: bool,
     pub(crate) beside: Beside,
+    /// The pages marked to be found again, in their order.
+    pub(crate) marks: Vec<usize>,
     /// Counted on at each change, the last changed the highest.
     pub(super) at: u64,
 }

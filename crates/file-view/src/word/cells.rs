@@ -5,6 +5,7 @@
 //! cell, in one step of undo.
 
 use wordcraft_doc::edit::Fragment;
+use wordcraft_doc::props::{Border, BorderStyle};
 use wordcraft_doc::{Block, Path as At, StoryRef, Table};
 use wordcraft_engine::{ColumnBlock, Selection};
 use wordcraft_geom::Rect;
@@ -241,6 +242,8 @@ impl WordPane {
             }
             "text.delete" | "text.backspace" | "text.deleteWordBack" | "text.deleteWordForward" => self.each_cell(&cells, "text.delete", &json!({}), false),
             _ if id.starts_with("para.") => self.each_cell(&cells, id, params, true),
+            // The engine has these for a table whole.
+            "table.borders" => Some(line_cells(&mut self.session, &cells, params)),
             _ => None,
         }
     }
@@ -306,6 +309,54 @@ pub(super) fn one_table(piece: &Fragment) -> Option<&Table> {
         (Some(Block::Table(t)), None) => Some(t),
         _ => None,
     }
+}
+
+/// Lines on some cells of a table, as Word puts them on what is chosen: all round each, round the block, between its cells, or at one side of it. A line between two cells is the edge of both, so the cell beside the block has it too.
+fn line_cells(s: &mut Session, cells: &Cells, with: &Value) -> bool {
+    let kind = with["kind"].as_str().unwrap_or("all");
+    let color = with["color"].as_str().and_then(wordcraft_doc::props::Rgb::parse);
+    let line = if kind == "none" { Border { style: BorderStyle::None, width: 0., color: None, space: 0. } } else { Border { style: BorderStyle::Single, width: with["width"].as_f64().unwrap_or(0.5).clamp(0.25, 6.) as f32, color, space: 0. } };
+    let within = |outer: bool, side: &str| match kind {
+        "all" | "none" => true,
+        "outside" => outer,
+        "inside" => !outer,
+        kind => outer && kind == side,
+    };
+    s.close_typing();
+    s.checkpoint("Borders");
+    let Ok(t) = s.doc.table_mut(cells.story, &cells.table) else { return false };
+    let ((top, foot), (left, right)) = (cells.rows, cells.grid);
+    for r in top.saturating_sub(1)..=(foot + 1).min(t.rows.len().saturating_sub(1)) {
+        for c in 0..t.rows[r].cells.len() {
+            let (from, to) = over(t, r, c);
+            let (down, across) = ((top..=foot).contains(&r), from < right && to > left);
+            // Its four edges, and whether each is the block's own edge or between two of its cells.
+            let edges = match (down, across) {
+                (true, true) => [within(r == top, "top"), within(r == foot, "bottom"), within(from <= left, "left"), within(to >= right, "right")],
+                (false, true) => [r > foot && within(true, "bottom"), r < top && within(true, "top"), false, false],
+                (true, false) => [false, false, from == right && within(true, "right"), to == left && within(true, "left")],
+                _ => continue,
+            };
+            if !edges.contains(&true) {
+                continue;
+            }
+            let cell = &mut t.rows[r].cells[c];
+            let mut now = cell.props.borders.unwrap_or_default();
+            for (edge, on) in [&mut now.top, &mut now.bottom, &mut now.left, &mut now.right].into_iter().zip(edges) {
+                if on {
+                    *edge = Some(line);
+                }
+            }
+            cell.props.borders = Some(now);
+            for block in &mut cell.blocks {
+                if let Block::Para(p) = Arc::make_mut(block) {
+                    p.touch();
+                }
+            }
+        }
+    }
+    s.touch();
+    true
 }
 
 fn over_cells(s: &mut Session, piece: &Fragment) -> bool {
@@ -376,6 +427,27 @@ mod tests {
     fn at(s: &Session, row: u32, cell: u32, off: usize) -> Pos {
         let table = s.doc.para_paths(StoryRef::Body).into_iter().find_map(|p| p.cell()).unwrap().0;
         Pos { story: StoryRef::Body, path: At([&table.0[..], &[row, cell, 0]].concat()), off }
+    }
+
+    /// Lines on two cells of nine are theirs, with the edges they share with the cells round them, and are in the file.
+    #[test]
+    fn lines_go_on_the_cells_chosen() {
+        let mut s = grid();
+        let table = s.sel.focus.path.cell().unwrap().0;
+        let block = Cells::new(StoryRef::Body, table.clone(), (1, 1), (0, 2));
+        let sides = |s: &Session, r: usize, c: usize| {
+            let doc = wordcraft_docx::read(&wordcraft_docx::write(&s.doc).unwrap()).unwrap();
+            let b = doc.table(StoryRef::Body, &table).unwrap().rows[r].cells[c].props.borders.unwrap_or_default();
+            [b.top, b.bottom, b.left, b.right].map(|l| l.map(|l| l.width))
+        };
+        assert!(super::line_cells(&mut s, &block, &json!({"kind": "outside", "width": 2.0, "color": "AA2200"})));
+        let on = Some(2.0);
+        assert_eq!((sides(&s, 1, 0), sides(&s, 1, 1)), ([on, on, on, None], [on, on, None, on]));
+        assert_eq!((sides(&s, 0, 0), sides(&s, 2, 1), sides(&s, 1, 2), sides(&s, 0, 2)), ([None, on, None, None], [on, None, None, None], [None, None, on, None], [None; 4]));
+        s.undo();
+        assert_eq!(sides(&s, 1, 0), [None; 4]);
+        super::line_cells(&mut s, &block, &json!({"kind": "inside"}));
+        assert_eq!((sides(&s, 1, 0), sides(&s, 1, 1), sides(&s, 0, 0)), ([None, None, None, Some(0.5)], [None, None, Some(0.5), None], [None; 4]));
     }
 
     /// From the line over a table to a cell of its second row, both rows are taken whole, and their cells lit.

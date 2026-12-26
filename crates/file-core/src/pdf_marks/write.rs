@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
-use hayro_syntax::object::{Array, Dict, MaybeRef};
+use hayro_syntax::object::{Array, Dict, MaybeRef, Rect};
 
 use super::base::{Base, Why};
 use super::form::Filled;
@@ -18,6 +18,19 @@ pub enum From {
     Page(usize),
     Blank(f64, f64),
     Other(Arc<Base>, usize),
+    /// The page of that number drawn anew, by the one page of a file made for it, with what was in those boxes of it gone for good. What is laid over it stays its own.
+    Redrawn(Arc<Base>, usize, Arc<Vec<[f64; 4]>>),
+}
+
+impl From {
+    /// Another file whose page it is, and which.
+    fn other(&self) -> Option<(&Arc<Base>, usize)> {
+        match self {
+            From::Other(base, n) => Some((base, *n)),
+            From::Redrawn(base, ..) => Some((base, 0)),
+            _ => None,
+        }
+    }
 }
 
 impl PartialEq for From {
@@ -25,7 +38,7 @@ impl PartialEq for From {
         match (self, other) {
             (From::Page(a), From::Page(b)) => a == b,
             (From::Blank(a, b), From::Blank(c, d)) => (a, b) == (c, d),
-            (From::Other(a, n), From::Other(b, m)) => Arc::ptr_eq(a, b) && n == m,
+            (From::Other(a, n), From::Other(b, m)) | (From::Redrawn(a, n, _), From::Redrawn(b, m, _)) => Arc::ptr_eq(a, b) && n == m,
             _ => false,
         }
     }
@@ -41,6 +54,14 @@ pub struct Leaf {
     pub turn: u8,
     /// Its marks, none while they are as the file has them.
     pub marks: Option<Arc<Vec<Mark>>>,
+    /// The part of it that shows, where that is another than its file's.
+    pub crop: Option<[f64; 4]>,
+}
+
+impl Leaf {
+    pub fn new(key: u32, from: From) -> Self {
+        Leaf { key, from, turn: 0, marks: None, crop: None }
+    }
 }
 
 /// Everything done to a file: what it is now, less what it was. Two are told apart cheaply, so each step back is one of these.
@@ -52,7 +73,7 @@ pub struct Edits {
 
 impl Edits {
     pub fn none(pages: usize) -> Self {
-        Edits { leaves: Arc::new((0..pages).map(|n| Leaf { key: n as u32, from: From::Page(n), turn: 0, marks: None }).collect()), fields: Default::default() }
+        Edits { leaves: Arc::new((0..pages).map(|n| Leaf::new(n as u32, From::Page(n))).collect()), fields: Default::default() }
     }
 
     /// Whether the pages stand as the file has them, whatever is on them.
@@ -70,6 +91,8 @@ pub struct How {
     pub hide: Option<(u32, u64)>,
     /// A page with nothing on it but this one mark, for its picture.
     pub only: Option<(u32, u64)>,
+    /// A page with nothing laid over it, no mark and no field: what is its own alone.
+    pub bare: Option<u32>,
     /// What stands between the file's own end and this, where that is more than nothing.
     pub after: usize,
 }
@@ -171,7 +194,8 @@ impl Out<'_> {
                 Kind::Line => "Line",
                 Kind::Box => "Square",
                 Kind::Oval => "Circle",
-                Kind::Other => "Stamp",
+                Kind::Polygon => "Polygon",
+                Kind::Sign | Kind::Other => "Stamp",
             };
             dic = Dic::new([("Type", name("Annot")), ("Subtype", name(kind)), ("F", Val::Int(4))]);
             dic.set("P", page.map(Val::Ref));
@@ -180,6 +204,9 @@ impl Out<'_> {
             dic.put("CreationDate", words(&m.when));
             if m.kind == Kind::Note {
                 dic.put("Name", name("Comment"));
+            }
+            if m.kind == Kind::Sign {
+                dic.put("Name", name(look::SIGNED));
             }
         }
         if new || was.as_ref().is_some_and(|w| w.rect != m.rect) {
@@ -201,6 +228,9 @@ impl Out<'_> {
         }
         if m.kind == Kind::Ink && other(&|a, b| a.strokes != b.strokes) {
             dic.put("InkList", Val::Arr(m.strokes.iter().map(spots).collect()));
+        }
+        if m.kind == Kind::Polygon && other(&|a, b| a.strokes != b.strokes) {
+            dic.put("Vertices", spots(m.strokes.iter().flatten()));
         }
         if m.kind == Kind::Line && other(&|a, b| a.strokes != b.strokes || a.heads != b.heads) {
             dic.put("L", spots(m.strokes.first().iter().flat_map(|s| s.first().into_iter().chain(s.last()))));
@@ -232,9 +262,18 @@ impl Out<'_> {
             if other(&|a, b| a.fill != b.fill) {
                 dic.set("IC", color(m.fill));
             }
-            if matches!(m.kind, Kind::Ink | Kind::Line | Kind::Box | Kind::Oval) && other(&|a, b| a.wide != b.wide) {
-                dic.put("BS", Val::Dict(Dic::new([("W", Val::Real(m.wide as f64)), ("S", name("S"))])));
-                dic.cut("Border");
+            if matches!(m.kind, Kind::Ink | Kind::Line | Kind::Box | Kind::Oval | Kind::Polygon) && other(&|a, b| (a.wide, a.dash, a.round) != (b.wide, b.dash, b.round)) {
+                let steps = m.dash.steps(m.wide as f64).map(nums);
+                if m.round > 0. {
+                    // The one place the format has for round corners.
+                    dic.put("Border", Val::Arr([m.round, m.round, m.wide].map(|v| Val::Real(v as f64)).into_iter().chain(steps).collect()));
+                    dic.cut("BS");
+                } else {
+                    let mut bs = Dic::new([("W", Val::Real(m.wide as f64)), ("S", name(if steps.is_some() { "D" } else { "S" }))]);
+                    bs.set("D", steps);
+                    dic.put("BS", Val::Dict(bs));
+                    dic.cut("Border");
+                }
             }
         }
         if other(&|a, b| a.alpha != b.alpha) {
@@ -267,8 +306,9 @@ impl Out<'_> {
         dic
     }
 
-    /// A page's list of things with its marks as they are now.
-    fn annots(&mut self, base: &Base, other: Option<usize>, page: usize, own: Option<Id>, marks: &[Mark], dress: bool, only: Option<u64>) -> Vec<Val> {
+    /// A page's list of things with its marks as they are now, and nothing of what stood in the boxes `over`.
+    #[allow(clippy::too_many_arguments)]
+    fn annots(&mut self, base: &Base, other: Option<usize>, page: usize, own: Option<Id>, marks: &[Mark], dress: bool, only: Option<u64>, over: &[[f64; 4]]) -> Vec<Val> {
         let raw = base.pdf.pages().get(page).and_then(|p| p.raw().get::<Array<'_>>("Annots"));
         let was = base.marks(page);
         let now: HashMap<usize, &Mark> = marks.iter().filter_map(|m| Some((m.from?, m))).collect();
@@ -289,6 +329,19 @@ impl Out<'_> {
                 continue;
             }
             let before = was.iter().find(|m| m.from == Some(ix));
+            // Under what was drawn over nothing is left, what a field held included.
+            if before.is_none() && !over.is_empty() && base.annot(&entry).is_some_and(|d| d.get::<Rect>("Rect").is_none_or(|r| over.iter().any(|b| r.x1 > b[0] && r.x0 < b[2] && r.y1 > b[1] && r.y0 < b[3]))) {
+                self.made.extend(id.map(|id| (id, Val::Null)));
+                let mut up = base.annot(&entry).and_then(|d| d.get_ref("Parent"));
+                for _ in 0..16 {
+                    let Some((id, dict)) = up.and_then(|r| Some(((r.obj_number, r.gen_number), base.dict((r.obj_number, r.gen_number))?))) else { break };
+                    let mut field = Dic::of(&dict);
+                    ["V", "DV", "RV"].into_iter().for_each(|key| field.cut(key));
+                    self.made.insert(id, Val::Dict(field));
+                    up = dict.get_ref("Parent");
+                }
+                continue;
+            }
             let changed = mark.zip(before).filter(|(m, w)| !m.same(w) || dress && !w.drawn && w.is_ours());
             let Some(dict) = base.annot(&entry) else { continue };
             if !left.is_empty() && ["IRT", "Parent"].iter().any(|key| dict.get_ref(key).is_some_and(|r| left.contains(&(r.obj_number, r.gen_number)))) && mark.is_none() {
@@ -332,23 +385,23 @@ impl Base {
     /// The objects that are other than the file's.
     fn changes<'a>(&'a self, edits: &Edits, faces: &'a dyn Faces, how: &How) -> Result<Out<'a>, Why> {
         let mut out = Out { faces, next: self.end.as_ref().map_or_else(|| self.most() + 1, |e| e.next), made: BTreeMap::new(), others: Vec::new(), due: Vec::new() };
-        let touched = |l: &Leaf| l.turn != 0 || l.marks.is_some() || how.dress.contains(&l.key) || how.hide.is_some_and(|h| h.0 == l.key) || how.only.is_some_and(|o| o.0 == l.key);
+        let touched = |l: &Leaf| l.turn != 0 || l.crop.is_some() || l.marks.is_some() || matches!(l.from, From::Redrawn(..)) || how.dress.contains(&l.key) || how.hide.is_some_and(|h| h.0 == l.key) || how.only.is_some_and(|o| o.0 == l.key) || how.bare == Some(l.key);
         // Pages that stand as they did stay in the lists they are in.
         let plain = edits.in_order(self.len()) && edits.leaves.iter().zip(&self.ids).all(|(l, id)| id.is_some() || !touched(l));
         let mut own = Vec::with_capacity(edits.leaves.len());
         for leaf in edits.leaves.iter() {
             let id = match leaf.from {
-                From::Page(n) => self.ids.get(n).copied().flatten(),
+                From::Page(n) | From::Redrawn(_, n, _) => self.ids.get(n).copied().flatten(),
                 _ => None,
             };
             let id = id.unwrap_or_else(|| out.id());
-            if let From::Other(other, n) = &leaf.from {
+            if let Some((other, n)) = leaf.from.other() {
                 let at = out.others.iter().position(|(o, _)| Arc::ptr_eq(o, other)).unwrap_or_else(|| {
                     // A page of the other file not brought along is nowhere to go to.
                     out.others.push((other.clone(), other.ids.iter().flatten().map(|id| (*id, None)).collect()));
                     out.others.len() - 1
                 });
-                if let Some(was) = other.ids.get(*n).copied().flatten() {
+                if let Some(was) = other.ids.get(n).copied().flatten() {
                     out.others[at].1.insert(was, Some(id));
                 }
             }
@@ -360,6 +413,7 @@ impl Base {
             let (base, other, page) = match &leaf.from {
                 From::Page(n) => (self, None, *n),
                 From::Other(other, n) => (&**other, out.others.iter().position(|(o, _)| Arc::ptr_eq(o, other)), *n),
+                From::Redrawn(other, ..) => (&**other, out.others.iter().position(|(o, _)| Arc::ptr_eq(o, other)), 0),
                 From::Blank(..) => (self, None, usize::MAX),
             };
             if plain && !touched(leaf) {
@@ -380,10 +434,17 @@ impl Base {
                 };
                 dic.put("Rotate", Val::Int((was + 90 * leaf.turn as i64) % 360));
             }
+            if let Some(crop) = leaf.crop {
+                dic.put("CropBox", nums(crop));
+                // What a printer cuts by stands inside what shows.
+                for key in ["TrimBox", "BleedBox", "ArtBox"] {
+                    dic.cut(key);
+                }
+            }
             let mut marks = leaf.marks.clone();
             let (dress, hide, only) = (how.dress.contains(&leaf.key), how.hide.filter(|h| h.0 == leaf.key), how.only.filter(|o| o.0 == leaf.key));
-            if marks.is_none() && (dress || hide.is_some() || only.is_some()) {
-                marks = Some(Arc::new(base.marks(page)));
+            if marks.is_none() && (matches!(leaf.from, From::Redrawn(..)) || dress || hide.is_some() || only.is_some()) {
+                marks = Some(Arc::new(if let From::Redrawn(_, n, _) = leaf.from { self.marks(n) } else { base.marks(page) }));
             }
             if let Some((_, id)) = hide {
                 marks = marks.map(|m| Arc::new(m.iter().filter(|m| m.id != id).cloned().collect()));
@@ -403,10 +464,22 @@ impl Base {
                 out.carry(other, &mut all);
                 let Val::Dict(back) = all else { continue };
                 dic = back;
-                dic.put("Parent", Val::Ref(pages));
+                // One drawn anew stands in the list it was in.
+                let list = if let (true, From::Redrawn(_, n, _)) = (plain, &leaf.from) { self.pdf.pages().get(*n).and_then(|p| p.raw().get_ref("Parent")).map(|r| (r.obj_number, r.gen_number)) } else { None };
+                dic.put("Parent", Val::Ref(list.unwrap_or(pages)));
+            }
+            if how.bare == Some(leaf.key) {
+                dic.cut("Annots");
+                marks = None;
             }
             if let (Some(marks), false) = (&marks, leaf.from == blank) {
-                let all = if matches!(leaf.from, From::Blank(..)) { out.annots(self, None, usize::MAX, Some(*id), marks, dress, only.map(|o| o.1)) } else { out.annots(base, other, page, Some(*id), marks, dress, only.map(|o| o.1)) };
+                let only = only.map(|o| o.1);
+                let all = match &leaf.from {
+                    From::Blank(..) => out.annots(self, None, usize::MAX, Some(*id), marks, dress, only, &[]),
+                    // What is laid over it is its own as before.
+                    From::Redrawn(_, n, over) => out.annots(self, None, *n, Some(*id), marks, dress, only, over),
+                    _ => out.annots(base, other, page, Some(*id), marks, dress, only, &[]),
+                };
                 if !all.is_empty() || list == Some(true) {
                     dic.put("Annots", Val::Arr(all));
                 }
@@ -436,6 +509,15 @@ impl Base {
         }
         if !edits.fields.is_empty() {
             self.plain_form(&mut out.made);
+        }
+        // What the file tells of its own pages' words for those who hear it has the words that were drawn over.
+        if edits.leaves.iter().any(|l| matches!(l.from, From::Redrawn(..))) {
+            let mut root = match out.made.remove(&self.root()) {
+                Some(Val::Dict(root)) => root,
+                _ => self.dict(self.root()).map(|r| Dic::of(&r)).unwrap_or_default(),
+            };
+            ["StructTreeRoot", "MarkInfo"].into_iter().for_each(|key| root.cut(key));
+            out.made.insert(self.root(), Val::Dict(root));
         }
         while let Some((other, from, to)) = out.due.pop() {
             let mut val = out.others[other].0.object(from).map_or(Val::Null, |o| Val::of(&o));
@@ -531,11 +613,11 @@ impl Base {
 
     /// Whether the file is written anew whole, and not after itself.
     pub fn anew(&self, edits: &Edits) -> bool {
-        self.end.is_none() || self.gone(edits).next().is_some()
+        self.end.is_none() || edits.leaves.iter().any(|l| matches!(l.from, From::Redrawn(..))) || self.gone(edits).next().is_some()
     }
 
     fn gone<'a>(&'a self, edits: &Edits) -> impl Iterator<Item = usize> + 'a {
-        let stay: BTreeSet<usize> = edits.leaves.iter().filter_map(|l| if let From::Page(n) = l.from { Some(n) } else { None }).collect();
+        let stay: BTreeSet<usize> = edits.leaves.iter().filter_map(|l| if let From::Page(n) | From::Redrawn(_, n, _) = l.from { Some(n) } else { None }).collect();
         (0..self.len()).filter(move |n| !stay.contains(n))
     }
 
@@ -593,9 +675,50 @@ impl Base {
 
     /// The file written anew with only what there is a way to: a page taken out is not in it. Off the main thread.
     pub fn whole(&self, edits: &Edits, faces: &dyn Faces) -> Result<Vec<u8>, Why> {
+        self.anew_of(edits, faces, &[])
+    }
+
+    /// The same of a page or a few, a file of their own: what the file says of all its pages together, its headings, its names and what is pinned to it, stays behind with them.
+    pub fn alone(&self, edits: &Edits, faces: &dyn Faces) -> Result<Vec<u8>, Why> {
+        self.anew_of(edits, faces, &["Outlines", "StructTreeRoot", "MarkInfo", "Names", "Dests", "PageLabels", "OpenAction", "AA", "Threads", "AF", "PieceInfo", "Metadata"])
+    }
+
+    /// The fields that stand on pages taken out and nowhere else, which hold what was filled in there.
+    fn fields_gone(&self, edits: &Edits) -> BTreeSet<Id> {
+        let number = |r: hayro_syntax::object::ObjRef| (r.obj_number, r.gen_number);
+        let on = |n: usize| -> Vec<Id> {
+            let all = self.pdf.pages().get(n).and_then(|p| p.raw().get::<Array<'_>>("Annots"));
+            all.iter().flat_map(|a| a.raw_iter()).filter_map(|v| if let MaybeRef::Ref(r) = v { Some(number(r)) } else { None }).collect()
+        };
+        let out: BTreeSet<usize> = self.gone(edits).collect();
+        let stay: BTreeSet<Id> = (0..self.len()).filter(|n| !out.contains(n)).flat_map(on).collect();
+        let mut gone: BTreeSet<Id> = out.into_iter().flat_map(on).filter(|id| !stay.contains(id)).collect();
+        // One over them goes once all that is under it has.
+        let mut due: Vec<Id> = gone.iter().copied().collect();
+        while let Some(id) = due.pop() {
+            let Some(up) = self.dict(id).and_then(|d| d.get_ref("Parent")).map(number).filter(|up| !gone.contains(up)) else { continue };
+            let kids = self.dict(up).and_then(|d| d.get::<Array<'_>>("Kids"));
+            if kids.is_some_and(|k| k.raw_iter().all(|v| matches!(v, MaybeRef::Ref(r) if gone.contains(&number(r))))) {
+                gone.insert(up);
+                due.push(up);
+            }
+        }
+        gone
+    }
+
+    fn anew_of(&self, edits: &Edits, faces: &dyn Faces, less: &[&str]) -> Result<Vec<u8>, Why> {
         guarded(|| {
-            let made = self.changes(edits, faces, &How::default())?;
-            let gone: BTreeSet<Id> = self.gone(edits).filter_map(|n| self.ids[n]).collect();
+            let mut made = self.changes(edits, faces, &How::default())?;
+            let mut gone: BTreeSet<Id> = self.gone(edits).filter_map(|n| self.ids[n]).collect();
+            gone.extend(self.fields_gone(edits));
+            if !less.is_empty() {
+                let mut root = match made.made.remove(&self.root()) {
+                    Some(Val::Dict(root)) => root,
+                    _ => self.dict(self.root()).map(|r| Dic::of(&r)).unwrap_or_default(),
+                };
+                less.iter().for_each(|key| root.cut(key));
+                made.made.insert(self.root(), Val::Dict(root));
+            }
             let all = self.reached(&made.made, &gone);
             let bytes = self.bytes();
             let head = memchr::memmem::find(&bytes[..bytes.len().min(1024)], b"%PDF-").and_then(|at| bytes.get(at + 5..at + 8)).filter(|v| v[0].is_ascii_digit() && v[1] == b'.' && v[2].is_ascii_digit()).unwrap_or(b"1.7");

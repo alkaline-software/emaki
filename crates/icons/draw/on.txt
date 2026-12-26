@@ -23,6 +23,7 @@ file-table
 file-text
 files
 folder-open
+gallery-horizontal-end
 gallery-vertical-end
 globe
 hourglass
@@ -59,6 +60,7 @@ star
 sun
 table-options
 terminal
+trackpad
 view-columns
 view-icons
 view-list

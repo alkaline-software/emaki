@@ -38,6 +38,7 @@ Each is marked `(Studio addition.)` where it is made.
 30. **An even page with no header of its own has an empty one** (`headers_footers`), where the document has two kinds: upstream showed the odd pages'.
 31. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
 32. **A missing East Asian face** (`line_as_named`, `primary_ea`): what stands in for it is used where it is of its kind, and its line is as tall as Word makes the line of the one named.
+33. **A cell over several columns asks for its width of them together** (`autofit`, `ColumnContent` in `table.rs`): upstream shared what it needs out evenly and held every column to its part, so a border between two of them that a hand had moved went back. `measure_table_content` gives what each column needs apart from what such a cell does, for the pane to know how far a border can go.
 
 ## Taking a newer one
 

@@ -13,6 +13,10 @@
 //! the two have room side by side. Where they do not, the page gives way by
 //! as much as it has to, and the tools over it go with it (`aside`).
 
+use std::time::{Duration, Instant};
+
+use gpui::{Pixels, Point};
+
 use crate::i18n::t;
 
 /// The widest a page is by itself, in the window's points.
@@ -39,6 +43,11 @@ pub enum Fit {
 }
 
 impl Fit {
+    /// Chosen by hand, and nothing to do with the room.
+    pub fn by_hand(self) -> bool {
+        matches!(self, Fit::At(_))
+    }
+
     /// The three that go with the window, by name; a size of its own by its
     /// percent. `whole` is what the file calls itself whole.
     pub fn words(self, percent: f32, whole: &'static str) -> String {
@@ -64,6 +73,88 @@ pub fn page(room: f32) -> f32 {
 /// And one as wide as the room.
 pub fn wide(room: f32) -> f32 {
     (room - 2. * SIDE).max(80.)
+}
+
+/// How large each page of a file with pages is drawn, in one place for every
+/// kind: whatever turns a point of the window into a place on a page, or back,
+/// asks for the page's own (`of`).
+///
+/// At a fit every page is whole in the room: one with no room at the size the
+/// rest have is drawn just small enough, and the rest are as large as in a
+/// file without it. At a size chosen by hand every page has that size.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Scales {
+    /// How many points of the window a unit of a page of the common size is.
+    pub(crate) usual: f32,
+    /// The widest and the tallest a page stands at a fit.
+    most: (f32, f32),
+    /// How far the pages are let go of that (`Loose`).
+    free: f32,
+}
+
+impl Scales {
+    /// The pages of `sizes`, each with `room` for itself, `full` points a unit at 100%.
+    pub(crate) fn new(fit: Fit, free: f32, sizes: impl Iterator<Item = (f32, f32)>, room: (f32, f32), full: f32) -> Self {
+        let (mut w, mut h): (Vec<f32>, Vec<f32>) = sizes.unzip();
+        // The size most pages have.
+        let common = |v: &mut Vec<f32>| if v.is_empty() { 1. } else { let half = v.len() / 2; v.select_nth_unstable_by(half, f32::total_cmp).1.max(1.) };
+        let (w, h) = (common(&mut w), common(&mut h));
+        let usual = match fit {
+            Fit::Page => room.0.min(PAGE) / w,
+            Fit::Width => room.0 / w,
+            Fit::Whole => (room.0 / w).min(room.1 / h),
+            Fit::At(z) => z * full,
+        };
+        Scales { usual, most: (room.0, if fit == Fit::Whole { room.1 } else { f32::INFINITY }), free }
+    }
+
+    /// How many points of the window a unit of a page this large is.
+    pub(crate) fn of(&self, (w, h): (f32, f32)) -> f32 {
+        if self.free >= 1. {
+            return self.usual;
+        }
+        let whole = self.usual.min(self.most.0 / w.max(1.)).min(self.most.1 / h.max(1.));
+        whole + (self.usual - whole) * self.free
+    }
+}
+
+/// How long the wide pages take from the room to the size the others have, or back, under a gesture: they are there before any is drawn again.
+const LOOSE: Duration = Duration::from_millis(160);
+
+/// How far the pages are let go of the room: 0 at a fit, 1 at a size chosen
+/// by hand. A gesture takes them from one to the other over a moment, about
+/// the pointer, and a press at once with the rest.
+#[derive(Default)]
+pub(crate) struct Loose {
+    pub(crate) free: f32,
+    /// From where, since when, and about which place of the window.
+    way: Option<(f32, Instant, Point<Pixels>)>,
+}
+
+impl Loose {
+    /// The size turned from one to another, `about` a place where a gesture turns it.
+    pub(crate) fn turn(&mut self, was: Fit, to: Fit, about: Option<Point<Pixels>>) {
+        let goal = f32::from(to.by_hand());
+        self.way = about.and_then(|at| {
+            let running = self.way.filter(|_| was.by_hand() == to.by_hand()).map(|(from, since, _)| (from, since, at));
+            running.or_else(|| (self.free != goal).then(|| (self.free, Instant::now(), at)))
+        });
+        if self.way.is_none() {
+            self.free = goal;
+        }
+    }
+
+    /// A frame further on the way to a size: the place it goes about and whether it goes on, none where nothing is on its way.
+    pub(crate) fn step(&mut self, fit: Fit) -> Option<(Point<Pixels>, bool)> {
+        let (from, since, about) = self.way?;
+        let (t, on) = crate::widgets::run(since, LOOSE);
+        let goal = f32::from(fit.by_hand());
+        self.free = if on { from + (goal - from) * t } else { goal };
+        if !on {
+            self.way = None;
+        }
+        Some((about, on))
+    }
 }
 
 /// Where a page begins in its room, of which `beside` more of the window is

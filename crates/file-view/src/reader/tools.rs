@@ -2,7 +2,8 @@
 
 use file_core::pdf_marks::{Kind, Mark, Rgb};
 
-use super::hand::{family_of, Hand, Kit, MARKERS};
+use super::drops::{Dropped, Lined, Ruled};
+use super::hand::{dash_of, family_of, heads_of, Hand, Kit, DASHES, MARKERS};
 use super::*;
 use crate::i18n::phrase;
 use crate::office_ui::{Card, Colors, Entry as Typed, List, Row, Swatch};
@@ -17,21 +18,35 @@ pub(crate) struct Marked {
     hand: Option<Hand>,
     pub(crate) undo: bool,
     pub(crate) redo: bool,
+    /// A part of a page is chosen, and the signatures are out.
+    area: bool,
+    signs: bool,
     /// The kind of what is chosen or in the hand, by which some tools do nothing.
     kind: Option<Kind>,
     kit: Kit,
 }
 
 const SIZES: [f32; 16] = [8., 9., 10., 11., 12., 14., 16., 18., 20., 24., 28., 36., 48., 64., 72., 96.];
-const WIDTHS: [f32; 7] = [0.5, 1., 1.5, 2., 3., 5., 8.];
 /// The names of the faces every PDF reader has.
 const FACES: [&str; 3] = ["Helvetica", "Times", "Courier"];
 
 /// The shapes, each with its icon and its name, by the place the kit has it in.
-const SHAPES: [(Hand, &str, &str); 4] = [(Hand::Line, "icons/minus.svg", phrase("Straight Line")), (Hand::Arrow, "icons/arrow-right.svg", phrase("Arrow")), (Hand::Box, "icons/square.svg", phrase("Rectangle")), (Hand::Oval, "icons/circle.svg", phrase("Oval"))];
+const SHAPES: [(Hand, &str, &str); 8] = [
+    (Hand::Line, "icons/minus.svg", phrase("Straight Line")),
+    (Hand::Arrow, "icons/arrow-right.svg", phrase("Arrow")),
+    (Hand::Box, "icons/square.svg", phrase("Rectangle")),
+    (Hand::Round, "icons/squircle.svg", phrase("Rounded Rectangle")),
+    (Hand::Oval, "icons/circle.svg", phrase("Oval")),
+    (Hand::Bubble, "icons/speech-bubble.svg", phrase("Speech Bubble")),
+    (Hand::Star, "icons/star.svg", phrase("Star")),
+    (Hand::Hexagon, "icons/hexagon.svg", phrase("Hexagon")),
+];
+
+/// How a text box's lines stand, by the place the kit has it in.
+const ALIGNS: [(&str, &str); 3] = [("icons/align-left.svg", phrase("Align Left")), ("icons/align-center.svg", phrase("Align Center")), ("icons/align-right.svg", phrase("Align Right"))];
 
 fn shape_of(n: u8) -> Hand {
-    SHAPES[(n as usize).min(3)].0
+    SHAPES[(n as usize).min(SHAPES.len() - 1)].0
 }
 
 fn hue(c: Rgb) -> Hsla {
@@ -91,6 +106,7 @@ pub(crate) fn sets(n: &Marked, live: bool) -> Vec<Set<Pane>> {
         Some(Kind::Underline | Kind::Strike) => n.kit.under,
         Some(Kind::Note) => n.kit.note,
         Some(Kind::Text) => n.kit.words,
+        Some(Kind::Sign) => n.kit.sign,
         _ => n.kit.line,
     };
     let shape = n.hand.filter(|h| SHAPES.iter().any(|s| s.0 == *h)).unwrap_or_else(|| shape_of(n.kit.shape));
@@ -103,28 +119,32 @@ pub(crate) fn sets(n: &Marked, live: bool) -> Vec<Set<Pane>> {
             held(tool("pdf-underline", "icons/underline.svg", phrase("Underline"), on!(|r, w, cx| r.take(Hand::Underline, w, cx))), Hand::Underline).keys(crate::shortcuts::signs("pdf-underline")),
             held(tool("pdf-strike", "icons/strikethrough.svg", phrase("Strikethrough"), on!(|r, w, cx| r.take(Hand::Strike, w, cx))), Hand::Strike).keys(crate::shortcuts::signs("pdf-strike")),
         ]),
+        // Preview's order from here on.
         set(Hue::Put, vec![
-            held(tool("pdf-note", "icons/message-plus.svg", phrase("Note"), on!(|r, w, cx| r.take(Hand::Note, w, cx))), Hand::Note),
-            held(tool("pdf-text", "icons/square-letter-a.svg", phrase("Text Box"), on!(|r, w, cx| r.take(Hand::Text, w, cx))), Hand::Text),
-            held(tool("pdf-draw", "icons/brush.svg", phrase("Draw"), on!(|r, w, cx| r.take(Hand::Ink, w, cx))), Hand::Ink),
-            tool("pdf-shape", SHAPES.iter().find(|s| s.0 == shape).map_or("icons/square.svg", |s| s.1), phrase("Shape"), on!(|r, w, cx| r.take(shape_of(Kit::now().shape), w, cx)))
+            held(tool("pdf-draw", "icons/paintbrush.svg", phrase("Draw"), on!(|r, w, cx| r.take(Hand::Ink, w, cx))), Hand::Ink),
+            tool("pdf-shape", SHAPES.iter().find(|s| s.0 == shape).map_or("icons/shapes.svg", |s| s.1), phrase("Shape"), on!(|r, w, cx| r.take(shape_of(Kit::now().shape), w, cx)))
                 .lit(n.hand == Some(shape))
                 .kinds("pdf-shapes", phrase("Shapes"), crate::ribbon::Do::Call(drops!("pdf-shapes"))),
+            held(tool("pdf-text", "icons/square-letter-a.svg", phrase("Text Box"), on!(|r, w, cx| r.take(Hand::Text, w, cx))), Hand::Text),
+            tool("pdf-sign", "icons/signature.svg", phrase("Sign"), drops!("pdf-sign")).lit(n.signs),
+            held(tool("pdf-note", "icons/message-plus.svg", phrase("Note"), on!(|r, w, cx| r.take(Hand::Note, w, cx))), Hand::Note),
         ]),
+        set(Hue::Data, vec![tool("pdf-area", "icons/square-dashed.svg", phrase("Select Area"), on!(|r, w, cx| r.area_turn(w, cx))).lit(n.area || n.hand == Some(Hand::Area))]),
         // What does nothing to what is chosen is pale in its place.
         set(Hue::Look, vec![
+            tool("pdf-width", "icons/stroke-width.svg", phrase("Line"), drops!("pdf-width")).live(is(&[Kind::Ink, Kind::Line, Kind::Box, Kind::Oval, Kind::Polygon])),
             tool("pdf-ink", "icons/palette.svg", phrase("Color"), drops!("pdf-ink")).face(Face::Color(Some(hue(color)))).live(n.kind != Some(Kind::Other)),
-            tool("pdf-fill", "icons/bucket-droplet.svg", phrase("Fill"), drops!("pdf-fill")).face(Face::Color(n.kit.fill.map(hue))).live(is(&[Kind::Box, Kind::Oval, Kind::Text])),
-            tool("pdf-width", "icons/line-height.svg", phrase("Line Width"), drops!("pdf-width")).live(is(&[Kind::Ink, Kind::Line, Kind::Box, Kind::Oval])),
+            tool("pdf-fill", "icons/bucket-droplet.svg", phrase("Fill"), drops!("pdf-fill")).face(Face::Color(n.kit.fill.map(hue))).live(is(&[Kind::Box, Kind::Oval, Kind::Polygon, Kind::Text])),
         ]),
         set(Hue::Text, vec![
             tool("pdf-face", "icons/typography.svg", phrase("Font"), drops!("pdf-face")),
             tool("pdf-size", "icons/a-large-small.svg", phrase("Font Size"), drops!("pdf-size")).face(Face::Words(neat(n.kit.size), 58.)),
             tool("pdf-bold", "icons/bold.svg", phrase("Bold"), on!(|r, _, cx| r.dress(|k| k.bold = !k.bold, cx))).lit(n.kit.bold),
             tool("pdf-italic", "icons/italic.svg", phrase("Italic"), on!(|r, _, cx| r.dress(|k| k.italic = !k.italic, cx))).lit(n.kit.italic),
+            tool("pdf-align", ALIGNS[n.kit.align.min(2) as usize].0, phrase("Align"), drops!("pdf-align")),
         ]),
     ];
-    for tool in &mut all[3].tools {
+    for tool in &mut all[4].tools {
         tool.live = is(&[Kind::Text]);
     }
     for tool in all.iter_mut().flat_map(|s| &mut s.tools) {
@@ -149,16 +169,16 @@ impl Reader {
         }
         self.put_down(window, cx);
         self.marking.out = !self.marking.out;
-        self.marking.hand = None;
+        (self.marking.hand, self.marking.area) = (None, None);
         window.focus(&self.focus, cx);
         cx.notify();
     }
 
     /// What the tools are drawn from.
-    pub(crate) fn marked(&self) -> Marked {
+    pub(crate) fn marked(&self, cx: &App) -> Marked {
         let mark = self.marking.chosen.and_then(|c| self.marking.mark(c));
         let (undo, redo) = self.can_step();
-        Marked { out: self.marking.out, hand: self.marking.hand, undo, redo, kind: mark.as_ref().map(|m| m.kind).or(self.marking.hand.map(Hand::kind)), kit: self.kit_here(mark.as_ref()) }
+        Marked { area: self.marking.area.is_some(), signs: self.signer.read(cx).is_out(), out: self.marking.out, hand: self.marking.hand, undo, redo, kind: mark.as_ref().map(|m| m.kind).or(self.marking.hand.map(Hand::kind)), kit: self.kit_here(mark.as_ref()) }
     }
 
     /// The kit as the mark chosen has it, where one is.
@@ -172,10 +192,17 @@ impl Reader {
             Kind::Note => kit.note = ink,
             Kind::Text => {
                 kit.fill = m.fill;
-                (kit.words, kit.size, kit.bold, kit.italic) = (m.face.ink, m.face.size, m.face.bold, m.face.italic);
+                (kit.words, kit.size, kit.bold, kit.italic, kit.align) = (m.face.ink, m.face.size, m.face.bold, m.face.italic, m.face.align);
                 kit.family = (0..3).find(|n| family_of(*n) == m.face.family).unwrap_or(0);
             }
-            _ => (kit.line, kit.fill, kit.wide) = (ink, m.fill, m.wide),
+            Kind::Sign => kit.sign = ink,
+            _ => {
+                (kit.line, kit.fill, kit.wide) = (ink, m.fill, m.wide);
+                kit.dash = DASHES.iter().position(|d| *d == m.dash).unwrap_or(0) as u8;
+                if m.kind == Kind::Line {
+                    kit.heads = u8::from(m.heads.1) | u8::from(m.heads.0) << 1;
+                }
+            }
         }
         kit
     }
@@ -194,12 +221,16 @@ impl Reader {
                 Kind::Note => now.ink = Some(kit.note),
                 Kind::Text => {
                     now.fill = kit.fill;
-                    now.face = file_core::pdf_marks::Type { align: was.face.align, ..kit.face() };
+                    now.face = kit.face();
                     self.fit_words(&mut now, named.0, true);
                 }
+                Kind::Sign => now.ink = Some(kit.sign),
                 _ => {
-                    (now.ink, now.fill, now.wide) = (Some(kit.line), kit.fill.filter(|_| matches!(was.kind, Kind::Box | Kind::Oval)), kit.wide);
-                    if matches!(was.kind, Kind::Ink | Kind::Line) {
+                    (now.ink, now.fill, now.wide, now.dash) = (Some(kit.line), kit.fill.filter(|_| matches!(was.kind, Kind::Box | Kind::Oval | Kind::Polygon)), kit.wide, dash_of(kit.dash));
+                    if was.kind == Kind::Line {
+                        now.heads = heads_of(kit.heads);
+                    }
+                    if matches!(was.kind, Kind::Ink | Kind::Line | Kind::Polygon) {
                         now.bound();
                     }
                 }
@@ -224,6 +255,7 @@ impl Reader {
                 Some(Kind::Underline | Kind::Strike) => self.dress(|k| k.under = c, cx),
                 Some(Kind::Note) => self.dress(|k| k.note = c, cx),
                 Some(Kind::Text) => self.dress(|k| k.words = c, cx),
+                Some(Kind::Sign) => self.dress(|k| k.sign = c, cx),
                 _ => self.dress(|k| k.line = c, cx),
             },
         }
@@ -232,11 +264,24 @@ impl Reader {
 
     /// A tool's card dropped from under it, or put away where it is out.
     pub(crate) fn drop_card(&mut self, what: &'static str, under: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let n = self.marked();
+        let n = self.marked(cx);
         if what == "pdf-shapes" {
             let now = shape_of(n.kit.shape);
             let items = SHAPES.iter().map(|(hand, _, name)| (t(name), MenuDo::Read(ReadDo::Take(*hand), *hand == now))).collect();
             return cx.emit(ReaderEvent::Menu(point(under.left(), under.bottom() + px(4.)), items));
+        }
+        match what {
+            "pdf-sign" => return self.sign_card(under, window, cx),
+            "pdf-align" => {
+                let items = ALIGNS.iter().enumerate().map(|(ix, (_, name))| (t(name), MenuDo::Read(ReadDo::Align(ix as u8), ix as u8 == n.kit.align))).collect();
+                return cx.emit(ReaderEvent::Menu(point(under.left(), under.bottom() + px(4.)), items));
+            }
+            "pdf-width" => {
+                let ends = self.marking.chosen.and_then(|c| self.marking.mark(c)).is_some_and(|m| m.kind == Kind::Line);
+                let now = Lined { wide: n.kit.wide, dash: n.kit.dash, heads: ends.then_some(n.kit.heads) };
+                return self.drops.update(cx, |d, cx| d.turn(Dropped::Line(now), under, window, cx));
+            }
+            _ => {}
         }
         let palette = || [0x4472C4, 0xED7D31, 0xFFC000, 0x70AD47, 0x5B9BD5, 0x7030A0, 0xE64980, 0x808080u32].into_iter().map(shades).collect();
         let marker = what == "pdf-marker" || what == "pdf-ink" && matches!(n.kind, Some(Kind::Highlight | Kind::Note));
@@ -250,13 +295,13 @@ impl Reader {
                 let now = match n.kind {
                     Some(Kind::Underline | Kind::Strike) => n.kit.under,
                     Some(Kind::Text) => n.kit.words,
+                    Some(Kind::Sign) => n.kit.sign,
                     _ => n.kit.line,
                 };
                 let mut standard = vec![Swatch { key: "#000000".into(), color: black() }];
                 standard.extend(Colors::standard().into_iter().take(9));
                 Card::Colors(Colors { theme: palette(), standard, none: None, chosen: Some(key_of(now)), more: Vec::new() })
             }
-            "pdf-width" => Card::List(List { rows: WIDTHS.iter().map(|w| Row::new(w.to_string(), format!("{} pt", neat(*w)))).collect(), chosen: Some(n.kit.wide.to_string().into()), width: 110., entry: Typed::None }),
             "pdf-size" => Card::List(List { rows: SIZES.iter().map(|s| Row::new(neat(*s), neat(*s))).collect(), chosen: Some(neat(n.kit.size).into()), width: 96., entry: Typed::Value }),
             "pdf-face" => Card::List(List { rows: FACES.iter().enumerate().map(|(ix, f)| Row { face: Some(if ix == 1 { "Times New Roman".into() } else { SharedString::from(*f) }), ..Row::new(ix.to_string(), *f) }).collect(), chosen: Some(n.kit.family.to_string().into()), width: 170., entry: Typed::None }),
             _ => return,
@@ -264,14 +309,18 @@ impl Reader {
         self.picker.update(cx, |p, cx| p.open(what, under, card, window, cx));
     }
 
+    /// Something of how lines are drawn chosen in their card.
+    pub(super) fn rule(&mut self, what: &Ruled, cx: &mut Context<Self>) {
+        match *what {
+            Ruled::Wide(wide) => self.dress(|k| k.wide = wide, cx),
+            Ruled::Dash(dash) => self.dress(|k| k.dash = dash, cx),
+            Ruled::Heads(heads) => self.dress(|k| k.heads = heads, cx),
+        }
+    }
+
     /// A choice made in one of them.
     pub(super) fn card_chose(&mut self, what: &'static str, key: &str, cx: &mut Context<Self>) {
         match what {
-            "pdf-width" => {
-                if let Ok(wide) = key.parse::<f32>() {
-                    self.dress(|k| k.wide = wide, cx);
-                }
-            }
             "pdf-size" => {
                 if let Some(size) = key.trim().replace(',', ".").parse::<f32>().ok().filter(|s| s.is_finite()) {
                     self.dress(|k| k.size = size.clamp(4., 400.), cx);
@@ -341,6 +390,7 @@ impl Reader {
                     self.take(hand, window, cx);
                 }
             }
+            (ReadDo::Align(n), _) => self.dress(|k| k.align = n, cx),
             (ReadDo::Color(key), Some(_)) => {
                 if let Some(c) = rgb_of(&key) {
                     self.dress(|k| k.marker = c, cx);
@@ -366,11 +416,15 @@ impl Reader {
 
     /// What stands over the window for the tools: the card one dropped.
     pub(crate) fn over(&self) -> AnyElement {
-        self.picker.clone().into_any_element()
+        div().absolute().inset_0().child(self.picker.clone()).child(self.signer.clone()).child(self.drops.clone()).into_any_element()
     }
 
     pub(crate) fn name_over(&self, scrollers: &crate::scroll::Scrollers, cx: &App) {
         self.picker.read(cx).name(scrollers);
+        self.signer.read(cx).name(scrollers);
+        if self.drops.read(cx).is_out() {
+            scrollers.over();
+        }
     }
 }
 
@@ -407,6 +461,11 @@ impl ReadDo {
             ReadDo::PageTurn(..) => "icons/rotate-clockwise.svg",
             ReadDo::PageBlank(_) => "icons/file-plus.svg",
             ReadDo::PageFile(_) => "icons/file-import.svg",
+            ReadDo::PageOut(_) => "icons/device-floppy.svg",
+            ReadDo::PageWhole(_) => "icons/crop.svg",
+            ReadDo::Align(n) => ALIGNS[(*n).min(2) as usize].0,
+            ReadDo::Speak(true) => "icons/volume.svg",
+            ReadDo::Speak(false) => "icons/volume-x.svg",
         }
     }
 

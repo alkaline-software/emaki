@@ -75,6 +75,7 @@ pub const PAGES: Group = (
         Command { id: "pdf-left", name: phrase("Rotate Left"), keys: "secondary-l", aliases: &[], editor: false, action: || Box::new(reader::TurnLeft) },
         Command { id: "pdf-right", name: phrase("Rotate Right"), keys: "secondary-r", aliases: &[], editor: false, action: || Box::new(reader::TurnRight) },
         Command { id: "pdf-two", name: phrase("Two Pages"), keys: "secondary-alt-2", aliases: &[], editor: false, action: || Box::new(reader::TwoPages) },
+        Command { id: "pdf-bookmark", name: phrase("Bookmark This Page"), keys: "secondary-d", aliases: &[], editor: false, action: || Box::new(reader::MarkPage) },
         Command { id: "pdf-mark", name: phrase("Mark Up"), keys: "secondary-shift-a", aliases: &[], editor: false, action: || Box::new(reader::MarkUp) },
         Command { id: "pdf-highlight", name: phrase("Highlight"), keys: "secondary-shift-h", aliases: &[], editor: false, action: || Box::new(reader::HighlightWords) },
         Command { id: "pdf-underline", name: phrase("Underline"), keys: "secondary-shift-u", aliases: &[], editor: false, action: || Box::new(reader::UnderlineWords) },

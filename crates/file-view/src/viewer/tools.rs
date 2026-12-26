@@ -52,7 +52,7 @@ impl Viewer {
             // Read and not written in: how large a page of HTML is, and what
             // its page of tools has (`Bar::Read`).
             FileBody::Html(_) => true,
-            _ if crate::host::acts_apart() => (shows_two_ways(v) && crate::host::lists("tool-elsewhere")) || (self.beside(cx).is_some() && !crate::panel::is_apart()),
+            _ if crate::host::acts_apart() => shows_two_ways(v) || (self.beside(cx).is_some() && !crate::panel::is_apart()),
             // Any file can be exported, and its button is in the row.
             _ => self.exports(cx) || shows_two_ways(v) || self.beside(cx).is_some(),
         }
@@ -116,7 +116,7 @@ impl Viewer {
         let export = (!apart).then(|| self.export_button(cx));
         let step = crate::office_ui::step();
         let left = if beside.is_some() { step + crate::office_ui::hairline_w() } else { 0. } + if apart { 0. } else { step * 2. + ribbon::history_w(of.read(cx)) };
-        let fits = |&(place, zoom, dress, middle): &(Place, Zoom, Dress, bool)| ribbon::fits(of.read(cx), whole, (left, wide(of.read(cx), place, zoom.share(), cx)), dress, middle, cx);
+        let fits = |&(place, zoom, dress, middle): &(Place, Zoom, Dress, bool)| ribbon::fits::<V>(whole, (left, wide(of.read(cx), place, zoom.share(), cx)), dress, middle, cx);
         let (place, zoom, dress, _) = GIVING.into_iter().find(fits).unwrap_or(GIVING[8]);
         let share = crate::office_ui::zoom_share(id, zoom);
         let (right, least, aside) = (wide(of.read(cx), place, share, cx), wide(of.read(cx), place.min(Place::Said), 0., cx), self.aside);

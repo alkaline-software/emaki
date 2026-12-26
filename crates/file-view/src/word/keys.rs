@@ -82,14 +82,15 @@ impl WordPane {
     pub(super) fn page_key(&mut self, down: bool, extend: bool, cx: &mut Context<Self>) -> bool {
         let layout = self.session.layout();
         let Some(caret) = layout.caret_on(&self.session.sel.focus, self.session.page_hint) else { return false };
-        let (zoom, tops) = (self.zoom(&layout), Self::tops(&layout, self.zoom(&layout)));
+        let scale = self.scale(&layout);
+        let tops = scale.tops(&layout.pages);
         let view = f32::from(self.scroll.bounds().size.height);
         let step = (view - STAYS).max(STAYS) * if down { 1. } else { -1. };
         let x = self.session.goal_x.unwrap_or(caret.x);
-        let to = tops[caret.page] + (caret.top + caret.height / 2.) * zoom + step;
+        let to = tops[caret.page] + (caret.top + caret.height / 2.) * scale.of(&layout.pages[caret.page]) + step;
         let page = tops.iter().rposition(|top| *top <= to).unwrap_or(0);
         let story = self.session.sel.focus.story;
-        let Some(pos) = layout.hit(page, x, ((to - tops[page]) / zoom).clamp(0., layout.pages[page].h), story) else { return false };
+        let Some(pos) = layout.hit(page, x, ((to - tops[page]) / scale.of(&layout.pages[page])).clamp(0., layout.pages[page].h), story) else { return false };
         // The caret goes on, or to the end there is no more past. Where a page is blank down to its foot there is no line a screen on, and it goes to the next there is: the document's end was gone to from its first page.
         let here = self.session.sel.focus.clone();
         let on = |pos: &Pos| if down { *pos > here } else { *pos < here };

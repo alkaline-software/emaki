@@ -1106,7 +1106,7 @@ pub(super) fn tick_box(place: Bounds<Pixels>, k: f32) -> Bounds<Pixels> {
 
 /// One of a set of small marks: its color goes from the least, red, to the
 /// most, green, and its drawing is the set's.
-fn paint_icon(set: &str, at: usize, p: Bounds<Pixels>, theme: &gpui_component::Theme, window: &mut Window) {
+pub(super) fn paint_icon(set: &str, at: usize, p: Bounds<Pixels>, theme: &gpui_component::Theme, window: &mut Window) {
     let n = gridcraft_engine::cf::icon_count(set).max(2);
     let at = at.min(n - 1);
     let part = at as f32 / (n - 1) as f32;

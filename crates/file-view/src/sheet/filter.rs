@@ -29,14 +29,14 @@ pub(super) struct Pop {
 const RULES: [(&str, bool); 12] = [
     (phrase("Contains"), true),
     (phrase("Does Not Contain"), true),
-    (phrase("Is"), true),
-    (phrase("Is Not"), true),
+    (phrase("Equals"), true),
+    (phrase("Does Not Equal"), true),
     (phrase("Begins With"), true),
     (phrase("Ends With"), true),
     (phrase("Greater Than"), true),
-    (phrase("At Least"), true),
+    (phrase("Greater Than or Equal To"), true),
     (phrase("Less Than"), true),
-    (phrase("At Most"), true),
+    (phrase("Less Than or Equal To"), true),
     (phrase("Is Empty"), false),
     (phrase("Is Not Empty"), false),
 ];

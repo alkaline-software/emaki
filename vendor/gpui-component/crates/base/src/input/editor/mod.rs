@@ -185,34 +185,6 @@ impl InputModeKind for EditorMode {
         state.extras.lsp.update(&text, window, cx);
     }
 
-    fn accept_inline_completion(
-        state: &mut InputBaseState<Self>,
-        window: &mut Window,
-        cx: &mut gpui::Context<InputBaseState<Self>>,
-    ) -> bool {
-        state.accept_inline_completion(window, cx)
-    }
-
-    fn accept_inline_word(
-        state: &mut InputBaseState<Self>,
-        window: &mut Window,
-        cx: &mut gpui::Context<InputBaseState<Self>>,
-    ) -> bool {
-        state.accept_inline_word(window, cx)
-    }
-
-    fn ask_inline_completion(
-        state: &mut InputBaseState<Self>,
-        window: &mut Window,
-        cx: &mut gpui::Context<InputBaseState<Self>>,
-    ) {
-        state.schedule_inline_completion(window, cx);
-    }
-
-    fn has_inline_completion(state: &InputBaseState<Self>) -> bool {
-        state.has_inline_completion()
-    }
-
     fn on_click(
         state: &mut InputBaseState<Self>,
         event: &gpui::MouseDownEvent,
@@ -238,13 +210,6 @@ impl InputModeKind for EditorMode {
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
         state.handle_completion_trigger(range, text, window, cx);
-    }
-
-    fn clear_inline_completion(
-        state: &mut InputBaseState<Self>,
-        cx: &mut gpui::Context<InputBaseState<Self>>,
-    ) {
-        state.clear_inline_completion(cx);
     }
 
     fn hide_context_menu(
@@ -343,6 +308,18 @@ impl crate::input::kind::sealed::Sealed for EditorMode {
         cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
         state.sync_inlay_hint_widths(window, cx);
+    }
+
+    fn inline(state: &InputBaseState<Self>) -> Option<&super::lsp::InlineCompletion> {
+        Some(&state.extras.inline_completion)
+    }
+
+    fn inline_mut(state: &mut InputBaseState<Self>) -> Option<&mut super::lsp::InlineCompletion> {
+        Some(&mut state.extras.inline_completion)
+    }
+
+    fn inline_provider(state: &InputBaseState<Self>) -> Option<std::rc::Rc<dyn super::lsp::CompletionProvider>> {
+        state.extras.lsp.completion_provider.clone()
     }
 }
 
@@ -491,8 +468,7 @@ impl crate::input::InputExtras for super::EditorExtras {
     }
 
     fn inline_completion_words(&self, cursor: usize) -> Option<&str> {
-        let ghost = &self.inline_completion;
-        ghost.item.as_ref().filter(|_| ghost.at == cursor).map(|item| item.insert_text.as_str())
+        self.inline_completion.words_at(cursor)
     }
 
     fn inline_completion_shown(&self, shown: bool) {

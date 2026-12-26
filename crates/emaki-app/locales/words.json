@@ -4481,15 +4481,6 @@
     "de": "Ab drei hintereinander stehen sie in einer Zeile, die sich öffnen lässt.",
     "es": "Tres o más seguidos se muestran en una fila que se abre."
   },
-  "Today": {
-    "zh-Hans": "今天",
-    "zh-Hant": "今天",
-    "ja": "今日",
-    "ko": "오늘",
-    "fr": "Aujourd’hui",
-    "de": "Heute",
-    "es": "Hoy"
-  },
   "Toggle Files": {
     "zh-Hans": "显示或隐藏文件面板",
     "zh-Hant": "顯示或隱藏檔案面板",
@@ -4876,15 +4867,6 @@
     "fr": "Oui, mettre en œuvre",
     "de": "Ja, umsetzen",
     "es": "Sí, llevarlo a cabo"
-  },
-  "Yesterday": {
-    "zh-Hans": "昨天",
-    "zh-Hant": "昨天",
-    "ja": "昨日",
-    "ko": "어제",
-    "fr": "Hier",
-    "de": "Gestern",
-    "es": "Ayer"
   },
   "You": {
     "zh-Hans": "个人",
@@ -9602,103 +9584,121 @@
     "de": "Benötigt {program}",
     "es": "Necesita {program}"
   },
- "Suggestions": {
-  "zh-Hans": "建议",
-  "zh-Hant": "建議",
-  "ja": "候補",
-  "ko": "제안",
-  "fr": "Suggestions",
-  "de": "Vorschläge",
-  "es": "Sugerencias"
- },
- "Suggest what comes next in a file": {
-  "zh-Hans": "在文件中建议接下来的内容",
-  "zh-Hant": "在檔案中建議接下來的內容",
-  "ja": "ファイルで続きを提案する",
-  "ko": "파일에서 이어질 내용 제안",
-  "fr": "Suggérer la suite dans un fichier",
-  "de": "In einer Datei vorschlagen, was als Nächstes kommt",
-  "es": "Sugerir lo que sigue en un archivo"
- },
- "The words around the caret are sent to {maker}.": {
-  "zh-Hans": "光标附近的文字会发送给 {maker}。",
-  "zh-Hant": "游標附近的文字會傳送給 {maker}。",
-  "ja": "カーソル付近の文章は {maker} に送信されます。",
-  "ko": "커서 주변의 글이 {maker}에 전송됩니다.",
-  "fr": "Les mots autour du curseur sont envoyés à {maker}.",
-  "de": "Die Wörter um die Einfügemarke werden an {maker} gesendet.",
-  "es": "Las palabras alrededor del cursor se envían a {maker}."
- },
- "Written by": {
-  "zh-Hans": "由谁撰写",
-  "zh-Hant": "由誰撰寫",
-  "ja": "書き手",
-  "ko": "작성",
-  "fr": "Écrites par",
-  "de": "Geschrieben von",
-  "es": "Escritas por"
- },
- "{name} is not installed.": {
-  "zh-Hans": "未安装 {name}。",
-  "zh-Hant": "未安裝 {name}。",
-  "ja": "{name} がインストールされていません。",
-  "ko": "{name}이(가) 설치되어 있지 않습니다.",
-  "fr": "{name} n’est pas installé.",
-  "de": "{name} ist nicht installiert.",
-  "es": "{name} no está instalado."
- },
- "Not signed in. Run {command} in a terminal.": {
-  "zh-Hans": "未登录。请在终端中运行 {command}。",
-  "zh-Hant": "未登入。請在終端機中執行 {command}。",
-  "ja": "サインインしていません。ターミナルで {command} を実行してください。",
-  "ko": "로그인되어 있지 않습니다. 터미널에서 {command}을(를) 실행하세요.",
-  "fr": "Non connecté. Exécutez {command} dans un terminal.",
-  "de": "Nicht angemeldet. Führe {command} in einem Terminal aus.",
-  "es": "Sin iniciar sesión. Ejecuta {command} en un terminal."
- },
- "Update {name} to use it here.": {
-  "zh-Hans": "请更新 {name} 后再在这里使用。",
-  "zh-Hant": "請更新 {name} 後再在這裡使用。",
-  "ja": "ここで使うには {name} を更新してください。",
-  "ko": "여기에서 사용하려면 {name}을(를) 업데이트하세요.",
-  "fr": "Mettez {name} à jour pour l’utiliser ici.",
-  "de": "Aktualisiere {name}, um es hier zu nutzen.",
-  "es": "Actualiza {name} para usarlo aquí."
- },
- "{name} did not answer.": {
-  "zh-Hans": "{name} 没有回应。",
-  "zh-Hant": "{name} 沒有回應。",
-  "ja": "{name} から応答がありません。",
-  "ko": "{name}이(가) 응답하지 않습니다.",
-  "fr": "{name} n’a pas répondu.",
-  "de": "{name} hat nicht geantwortet.",
-  "es": "{name} no respondió."
- },
- "no matches": {
-  "zh-Hans": "无匹配",
-  "zh-Hant": "無相符項目",
-  "ja": "一致なし",
-  "ko": "일치 항목 없음",
-  "fr": "aucun résultat",
-  "de": "keine Treffer",
-  "es": "sin coincidencias"
- },
- "Close (esc)": {
-  "zh-Hans": "关闭 (esc)",
-  "zh-Hant": "關閉 (esc)",
-  "ja": "閉じる (esc)",
-  "ko": "닫기 (esc)",
-  "fr": "Fermer (esc)",
-  "de": "Schließen (esc)",
-  "es": "Cerrar (esc)"
- },
- "{n} of {total}": {
-  "zh-Hans": "{n}/{total}",
-  "zh-Hant": "{n}/{total}",
-  "ja": "{n}/{total}",
-  "ko": "{n}/{total}",
-  "fr": "{n} sur {total}",
-  "de": "{n} von {total}",
-  "es": "{n} de {total}"
- }
+  "Suggestions": {
+    "zh-Hans": "建议",
+    "zh-Hant": "建議",
+    "ja": "候補",
+    "ko": "제안",
+    "fr": "Suggestions",
+    "de": "Vorschläge",
+    "es": "Sugerencias"
+  },
+  "Suggest what comes next in a file": {
+    "zh-Hans": "在文件中建议接下来的内容",
+    "zh-Hant": "在檔案中建議接下來的內容",
+    "ja": "ファイルで続きを提案する",
+    "ko": "파일에서 이어질 내용 제안",
+    "fr": "Suggérer la suite dans un fichier",
+    "de": "In einer Datei vorschlagen, was als Nächstes kommt",
+    "es": "Sugerir lo que sigue en un archivo"
+  },
+  "The words around the caret are sent to {maker}.": {
+    "zh-Hans": "光标附近的文字会发送给 {maker}。",
+    "zh-Hant": "游標附近的文字會傳送給 {maker}。",
+    "ja": "カーソル付近の文章は {maker} に送信されます。",
+    "ko": "커서 주변의 글이 {maker}에 전송됩니다.",
+    "fr": "Les mots autour du curseur sont envoyés à {maker}.",
+    "de": "Die Wörter um die Einfügemarke werden an {maker} gesendet.",
+    "es": "Las palabras alrededor del cursor se envían a {maker}."
+  },
+  "Written by": {
+    "zh-Hans": "由谁撰写",
+    "zh-Hant": "由誰撰寫",
+    "ja": "書き手",
+    "ko": "작성",
+    "fr": "Écrites par",
+    "de": "Geschrieben von",
+    "es": "Escritas por"
+  },
+  "{name} is not installed.": {
+    "zh-Hans": "未安装 {name}。",
+    "zh-Hant": "未安裝 {name}。",
+    "ja": "{name} がインストールされていません。",
+    "ko": "{name}이(가) 설치되어 있지 않습니다.",
+    "fr": "{name} n’est pas installé.",
+    "de": "{name} ist nicht installiert.",
+    "es": "{name} no está instalado."
+  },
+  "Not signed in. Run {command} in a terminal.": {
+    "zh-Hans": "未登录。请在终端中运行 {command}。",
+    "zh-Hant": "未登入。請在終端機中執行 {command}。",
+    "ja": "サインインしていません。ターミナルで {command} を実行してください。",
+    "ko": "로그인되어 있지 않습니다. 터미널에서 {command}을(를) 실행하세요.",
+    "fr": "Non connecté. Exécutez {command} dans un terminal.",
+    "de": "Nicht angemeldet. Führe {command} in einem Terminal aus.",
+    "es": "Sin iniciar sesión. Ejecuta {command} en un terminal."
+  },
+  "Update {name} to use it here.": {
+    "zh-Hans": "请更新 {name} 后再在这里使用。",
+    "zh-Hant": "請更新 {name} 後再在這裡使用。",
+    "ja": "ここで使うには {name} を更新してください。",
+    "ko": "여기에서 사용하려면 {name}을(를) 업데이트하세요.",
+    "fr": "Mettez {name} à jour pour l’utiliser ici.",
+    "de": "Aktualisiere {name}, um es hier zu nutzen.",
+    "es": "Actualiza {name} para usarlo aquí."
+  },
+  "{name} did not answer.": {
+    "zh-Hans": "{name} 没有回应。",
+    "zh-Hant": "{name} 沒有回應。",
+    "ja": "{name} から応答がありません。",
+    "ko": "{name}이(가) 응답하지 않습니다.",
+    "fr": "{name} n’a pas répondu.",
+    "de": "{name} hat nicht geantwortet.",
+    "es": "{name} no respondió."
+  },
+  "no matches": {
+    "zh-Hans": "无匹配",
+    "zh-Hant": "無相符項目",
+    "ja": "一致なし",
+    "ko": "일치 항목 없음",
+    "fr": "aucun résultat",
+    "de": "keine Treffer",
+    "es": "sin coincidencias"
+  },
+  "Close (esc)": {
+    "zh-Hans": "关闭 (esc)",
+    "zh-Hant": "關閉 (esc)",
+    "ja": "閉じる (esc)",
+    "ko": "닫기 (esc)",
+    "fr": "Fermer (esc)",
+    "de": "Schließen (esc)",
+    "es": "Cerrar (esc)"
+  },
+  "{n} of {total}": {
+    "zh-Hans": "{n}/{total}",
+    "zh-Hant": "{n}/{total}",
+    "ja": "{n}/{total}",
+    "ko": "{n}/{total}",
+    "fr": "{n} sur {total}",
+    "de": "{n} von {total}",
+    "es": "{n} de {total}"
+  },
+  "Fonts": {
+    "zh-Hans": "字体",
+    "zh-Hant": "字體",
+    "ja": "フォント",
+    "ko": "서체",
+    "fr": "Polices",
+    "de": "Schriften",
+    "es": "Tipos de letra"
+  },
+  "Description": {
+    "zh-Hans": "描述",
+    "zh-Hant": "描述",
+    "ja": "説明",
+    "ko": "설명",
+    "fr": "Description",
+    "de": "Beschreibung",
+    "es": "Descripción"
+  }
 }

@@ -258,7 +258,8 @@ pub(crate) struct Plan {
 /// is false while the zoom is on its way, when no square is asked for.
 /// `block` says how many squares of a page are drawn at a time: a page that
 /// takes long to read is read once for all of them. `name` is what a page is
-/// drawn as: its leaf, and the change it last had (`Doc::leaves`).
+/// drawn as: its leaf, and the change it last had (`Doc::leaves`). Each
+/// page's squares are of its own size, whatever `look` has.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan(look: Look, name: &dyn Fn(usize) -> (u32, u64), sizes: &[(f32, f32)], l: &Layout, at: (f64, f64), room: (f32, f32), scale: f32, still: bool, has: &dyn Fn(&Key) -> bool, block: &dyn Fn(usize) -> u16) -> Plan {
     let (x, y, w, h) = (at.0, at.1, room.0 as f64, room.1 as f64);
@@ -266,7 +267,7 @@ pub(crate) fn plan(look: Look, name: &dyn Fn(usize) -> (u32, u64), sizes: &[(f32
     let seen = l.between(y, y + h);
     let page = |ix: usize| {
         let (page, doc) = name(ix);
-        Look { page, doc, ..look }
+        Look { page, doc, scale: steps(l.zoom(ix) * scale), ..look }
     };
     let whole = |ix: usize| Look { scale: whole_scale(sizes[ix]), ..page(ix) };
     // The squares of a page between two heights.
@@ -334,7 +335,7 @@ mod tests {
     fn only_what_is_in_view_is_asked_for_and_the_middle_first() {
         let sizes = vec![(600., 800.); 1000];
         let l = Layout::new(&sizes, Fit::At(2.), 0, false, (900., 700.), 0., 2.);
-        let look = Look { scale: steps(l.zoom * 2.), ..LOOK };
+        let look = Look { scale: steps(l.usual * 2.), ..LOOK };
         let at = (0., l.page(500)[1]);
         let plan = plan(look, &|ix| (ix as u32, 1), &sizes, &l, at, (900., 700.), 2., true, &|_| false, &|_| 1);
         assert_eq!(plan.tasks[0], Task::Whole(Look { page: 500, scale: whole_scale(sizes[500]), ..LOOK }));

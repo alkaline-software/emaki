@@ -1,6 +1,6 @@
 //! What stands over a PDF's pages for its marks: one in the hand or on its way to its page, the frame and the handles of the one chosen, the words being typed where they will stand, a form's fields, and the card with what a mark says.
 
-use file_core::pdf_marks::{self as pdf, Family, FieldKind, Kind, Mark, Rgb, Type};
+use file_core::pdf_marks::{self as pdf, Dash, Family, FieldKind, Kind, Mark, Rgb, Type};
 use gpui_component::input::{Input, Textarea};
 use gpui_component::{h_flex, v_flex, Sizable as _};
 use hayro::kurbo::{Affine, Point as Place};
@@ -25,11 +25,13 @@ pub(super) enum Drawn {
     Handle(Point<Pixels>),
     /// A field that can be filled in.
     Field(Bounds<Pixels>),
+    /// The part of a page chosen.
+    Area(Bounds<Pixels>),
 }
 
 /// Whether the window draws such a mark itself while it is in the hand: the rest are carried as the picture their page has of them.
 pub(super) fn draws(kind: Kind) -> bool {
-    matches!(kind, Kind::Ink | Kind::Line | Kind::Box | Kind::Oval | Kind::Highlight | Kind::Underline | Kind::Strike)
+    matches!(kind, Kind::Ink | Kind::Line | Kind::Box | Kind::Oval | Kind::Polygon | Kind::Sign | Kind::Highlight | Kind::Underline | Kind::Strike)
 }
 
 /// A color of a mark as it shows: on a dark page as light as it was dark, as the engine draws it there.
@@ -48,6 +50,15 @@ fn paths(m: &Mark, to: Affine, zoom: f32, night: bool, out: &mut Vec<Drawn>) {
         point(px(p.x as f32), px(p.y as f32))
     };
     let wide = px((m.wide * zoom).max(0.5));
+    let pen = || {
+        let mut path = PathBuilder::stroke(wide);
+        let cap = if m.dash == Dash::Dashed { LineCap::Butt } else { LineCap::Round };
+        path.style = PathStyle::Stroke(StrokeOptions { line_width: wide.into(), line_cap: cap, line_join: LineJoin::Round, ..Default::default() });
+        match m.dash.steps(m.wide as f64) {
+            Some([on, off]) => path.dash_array(&[px(on as f32 * zoom), px(off as f32 * zoom)]),
+            None => path,
+        }
+    };
     let ink = shown(m.ink.unwrap_or([0.; 3]), m.alpha, night);
     let mut put = |made: Option<gpui::Path>, ink: Hsla| out.extend(made.map(|path| Drawn::Line(path, ink)));
     match m.kind {
@@ -69,7 +80,7 @@ fn paths(m: &Mark, to: Affine, zoom: f32, night: bool, out: &mut Vec<Drawn>) {
         }
         Kind::Ink => {
             for stroke in m.strokes.iter().filter(|s| s.len() > 1) {
-                let mut path = PathBuilder::stroke(wide);
+                let mut path = pen();
                 path.move_to(at(stroke[0]));
                 for [a, b, c] in pdf::curves(stroke) {
                     path.cubic_bezier_to(at(c), at(a), at(b));
@@ -80,7 +91,7 @@ fn paths(m: &Mark, to: Affine, zoom: f32, night: bool, out: &mut Vec<Drawn>) {
         Kind::Line => {
             if let Some([a, .., b]) = m.strokes.first().map(|s| &s[..]) {
                 let (a, b) = pdf::shaft(m, *a, *b);
-                let mut path = PathBuilder::stroke(wide);
+                let mut path = pen();
                 path.move_to(at(a));
                 path.line_to(at(b));
                 put(path.build().ok(), ink);
@@ -91,11 +102,27 @@ fn paths(m: &Mark, to: Affine, zoom: f32, night: bool, out: &mut Vec<Drawn>) {
                 put(path.build().ok(), ink);
             }
         }
-        Kind::Box | Kind::Oval => {
+        Kind::Sign => put(super::sign::ink_path(&m.strokes, at), ink),
+        Kind::Box | Kind::Oval | Kind::Polygon => {
             let [x0, y0, x1, y1] = m.rect;
             let half = (m.wide as f64 / 2.).min((x1 - x0) / 2.).min((y1 - y0) / 2.).max(0.);
             let [x0, y0, x1, y1] = [x0 + half, y0 + half, x1 - half, y1 - half];
             let go = |path: &mut PathBuilder| {
+                if m.kind == Kind::Polygon {
+                    path.add_polygon(&m.strokes.iter().flatten().map(|p| at(*p)).collect::<Vec<_>>(), true);
+                    return;
+                }
+                let r = (m.round as f64 - half).min((x1 - x0) / 2.).min((y1 - y0) / 2.);
+                if m.kind == Kind::Box && r > 0. {
+                    let k = r * 0.4477;
+                    path.move_to(at([x0 + r, y0]));
+                    for [line, a, b, c] in [[[x1 - r, y0], [x1 - k, y0], [x1, y0 + k], [x1, y0 + r]], [[x1, y1 - r], [x1, y1 - k], [x1 - k, y1], [x1 - r, y1]], [[x0 + r, y1], [x0 + k, y1], [x0, y1 - k], [x0, y1 - r]], [[x0, y0 + r], [x0, y0 + k], [x0 + k, y0], [x0 + r, y0]]] {
+                        path.line_to(at(line));
+                        path.cubic_bezier_to(at(c), at(a), at(b));
+                    }
+                    path.close();
+                    return;
+                }
                 if m.kind == Kind::Box {
                     path.add_polygon(&[at([x0, y0]), at([x1, y0]), at([x1, y1]), at([x0, y1])], true);
                     return;
@@ -114,7 +141,7 @@ fn paths(m: &Mark, to: Affine, zoom: f32, night: bool, out: &mut Vec<Drawn>) {
                 put(path.build().ok(), shown(fill, m.alpha, night));
             }
             if m.ink.is_some() && m.wide > 0. {
-                let mut path = PathBuilder::stroke(wide);
+                let mut path = pen();
                 go(&mut path);
                 put(path.build().ok(), ink);
             }
@@ -155,7 +182,7 @@ impl Reader {
             let Some(to) = self.onto(page) else { continue };
             if draws(mark.kind) {
                 let corner = self.roll.0.view.get().origin;
-                paths(mark, Affine::translate((f32::from(corner.x) as f64, f32::from(corner.y) as f64)) * to, self.layout.zoom, self.night, &mut out);
+                paths(mark, Affine::translate((f32::from(corner.x) as f64, f32::from(corner.y) as f64)) * to, self.layout.zoom(page), self.night, &mut out);
             } else if let (Some((image, _)), Some(b), false) = (self.marking.pictures.get(&(*leaf, mark.id)), self.box_in(page, mark.rect), writing == Some((*leaf, mark.id))) {
                 out.push(Drawn::Picture(bounds(b), image.clone()));
             }
@@ -181,6 +208,14 @@ impl Reader {
                 }
             }
         }
+        if let Some((leaf, rect)) = self.marking.area {
+            if let Some(page) = doc.place_of(leaf).filter(|p| pages.contains(p)) {
+                out.extend(self.box_in(page, rect).map(|b| Drawn::Area(bounds(b))));
+                if self.marking.grip.is_none() {
+                    out.extend(self.handles().into_iter().map(|(_, p)| Drawn::Handle(p)));
+                }
+            }
+        }
         out
     }
 
@@ -188,7 +223,6 @@ impl Reader {
     pub(super) fn draw_writing(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let w = self.marking.writing.as_ref()?;
         let doc = self.doc()?;
-        let zoom = self.layout.zoom;
         let paper = if self.night { view::color(hayro::NIGHT_PAPER) } else { view::color([255; 4]) };
         let (leaf, rect, face, ground, lines) = match w.what {
             What::Mark(named) => {
@@ -204,7 +238,9 @@ impl Reader {
                 (leaf, f.rect, face, Some(paper.into()), w.lines)
             }
         };
-        let mut b = self.box_in(doc.place_of(leaf)?, rect)?;
+        let page = doc.place_of(leaf)?;
+        let zoom = self.layout.zoom(page);
+        let mut b = self.box_in(page, rect)?;
         let field = matches!(w.what, What::Field(..));
         if field {
             // Inside the line round it, which stays.
@@ -325,7 +361,7 @@ impl Reader {
 
     /// What is on a check box or a list of the form is said by the page itself; a press on one is the pages'. The hover of a field a person fills in lights it.
     pub(super) fn draw_fields(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(doc) = self.doc().filter(|_| self.marking.may().fill && self.marking.hand.is_none()) else { return Vec::new() };
+        let Some(doc) = self.doc().filter(|_| self.marking.may().fill && self.marking.hand.is_none() && self.marking.area.is_none()) else { return Vec::new() };
         let (y, h) = (self.roll.at().1, self.view_room().1 as f64);
         let theme = cx.theme().clone();
         let mut out = Vec::new();
@@ -380,6 +416,9 @@ pub(super) fn paint(drawn: Drawn, origin: Point<Pixels>, accent: Hsla, window: &
             let _ = window.paint_image(at(b), at(b), Corners::default(), image, 0, false);
         }
         Drawn::Field(b) => window.paint_quad(fill(at(b), accent.opacity(0.06))),
+        Drawn::Area(b) => {
+            window.paint_quad(quad(at(b), px(1.), accent.opacity(0.07), px(1.5), accent, BorderStyle::Dashed));
+        }
         Drawn::Frame(b) => window.paint_quad(quad(at(b), px(2.), transparent_black(), px(1.), accent.opacity(0.7), BorderStyle::default())),
         Drawn::Handle(p) => {
             let side = px(HANDLE);

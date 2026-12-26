@@ -32,7 +32,7 @@ impl Reader {
     /// What moves by itself: a glide, and a drag carried past the edge,
     /// which pulls the pages along. Whether either does.
     fn move_on(&mut self, cx: &mut Context<Self>) -> bool {
-        let mut moves = false;
+        let mut moves = self.loosen(cx);
         if let Some((from, to, at)) = self.glide {
             let (t, on) = crate::widgets::run(at, GLIDE);
             self.roll.set((self.roll.at().0, from + (to - from) * t as f64));
@@ -66,12 +66,12 @@ impl Reader {
             return Vec::new();
         }
         self.shelf.begin();
-        let (scale, zoom) = (self.scale, self.layout.zoom);
+        let scale = self.scale;
         let still = self.moving.is_none_or(|at| at.elapsed() >= STILL);
         if still {
             self.moving = None;
         }
-        let look = Look { doc: 0, page: 0, turn: self.turn, night: self.night, scale: tiles::steps(zoom * scale) };
+        let look = Look { doc: 0, page: 0, turn: self.turn, night: self.night, scale: tiles::steps(self.layout.usual * scale) };
         let room = self.view_room();
         let at = self.roll.at();
         let plan = {
@@ -90,7 +90,8 @@ impl Reader {
         for (page, squares) in &plan.seen {
             let page = *page;
             let (leaf, drawn) = doc.leaves[page];
-            let look = Look { page: leaf, doc: drawn, ..look };
+            let zoom = self.layout.zoom(page);
+            let look = Look { page: leaf, doc: drawn, scale: tiles::steps(zoom * scale), ..look };
             let before = self.before.get(&leaf).copied();
             let size_of = doc.sizes[page];
             let [left, top, w, h] = self.layout.page(page);
@@ -194,7 +195,7 @@ impl Reader {
             let Some(links) = self.links.get(&page) else { continue };
             let [left, top, ..] = self.layout.page(page);
             for (ix, link) in links.iter().enumerate() {
-                let b = layout::turn_box(link.at, doc.sizes[page], self.turn).map(|v| v * self.layout.zoom);
+                let b = layout::turn_box(link.at, doc.sizes[page], self.turn).map(|v| v * self.layout.zoom(page));
                 let at = ((left - x) as f32 + b[0], (top - y) as f32 + b[1]);
                 if at.1 > room.1 || at.1 + b[3] - b[1] < 0. || out.len() >= LINKS {
                     continue;
@@ -243,6 +244,7 @@ impl Reader {
         let fields = self.draw_fields(cx);
         let writing = self.draw_writing(cx);
         let card = self.draw_card(cx);
+        let area = self.draw_area(cx);
         let pages: Vec<usize> = self.layout.between(self.roll.at().1, self.roll.at().1 + self.view_room().1 as f64).collect();
         let drawn = self.marks_over(&pages);
         let accent = theme.primary;
@@ -357,6 +359,7 @@ impl Reader {
             .children(fields)
             .children(writing)
             .children(card)
+            .children(area)
             .when(held, |d| d.child(div().absolute().inset_0().pointer(over)))
             .when(moves, |d| d.child(crate::widgets::next_frame()))
             .vertical_scrollbar(&self.roll)
@@ -466,6 +469,7 @@ impl Render for Reader {
             .on_action(cx.listener(|this, _: &TurnLeft, _, cx| this.turn_by(3, cx)))
             .on_action(cx.listener(|this, _: &TurnRight, _, cx| this.turn_by(1, cx)))
             .on_action(cx.listener(|this, _: &TwoPages, _, cx| this.set_two(!this.two, cx)))
+            .on_action(cx.listener(|this, _: &MarkPage, _, cx| this.bookmark(this.page_now(), cx)))
             .on_action(cx.listener(|this, _: &DarkPages, _, cx| this.toggle_night(cx)))
             .on_action(cx.listener(|this, _: &MarkUp, window, cx| this.marks_turn(window, cx)))
             .on_action(cx.listener(|this, _: &HighlightWords, window, cx| this.take(hand::Hand::Highlight, window, cx)))

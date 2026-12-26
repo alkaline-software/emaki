@@ -8,13 +8,15 @@ use super::*;
 use crate::i18n::phrase;
 use crate::live::{Block, Dialect, Here, Listed, Make};
 use crate::menu::Entry;
-use crate::ribbon::{call, menu, row, set, under, Hue, Kept, Ribbon, Set, Tool as Button, BAR};
+use crate::ribbon::{call, menu, row, set, named, Hue, Kept, Ribbon, Set, Tool as Button, BAR};
 use crate::size::Fit;
 use crate::sublime;
 use crate::widgets::Anchors;
 
 /// The narrowest row in which the button to the marking tools has its name.
 const NAMED: f32 = 980.;
+/// How long a row of a text's tools or of code's is at most, where shorter ones would be three.
+const MOST: f32 = 920.;
 
 /// Which tools a file has.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -84,7 +86,7 @@ impl Pane {
         let to = match self.tool_set() {
             ToolSet::Prose => Bar::Prose,
             ToolSet::Code => Bar::Code,
-            ToolSet::Pages if self.reader.as_ref().is_some_and(|r| r.read(cx).now().marks.out) => Bar::Marks,
+            ToolSet::Pages if self.reader.as_ref().is_some_and(|r| r.read(cx).now(cx).marks.out) => Bar::Marks,
             ToolSet::Pages => Bar::Pdf,
             ToolSet::None if self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Markdown(_) | FileBody::Notebook(_) | FileBody::Html(_))) => Bar::Read,
             _ => Bar::None,
@@ -109,7 +111,7 @@ impl Pane {
             },
             forms: written && self.form_key().is_some(),
             page: html.then_some(self.page_size),
-            pdf: self.reader.as_ref().map(|r| r.read(cx).now()).unwrap_or_default(),
+            pdf: self.reader.as_ref().map(|r| r.read(cx).now(cx)).unwrap_or_default(),
         };
     }
 
@@ -192,8 +194,8 @@ impl Pane {
         let mut puts = Vec::new();
         if md {
             puts.extend([
-                word("tool-table", "icons/insert-table.svg", phrase("Insert Table"), |p, w, cx| p.tool(Tool::Table, w, cx)).short(phrase("Table")).live(line),
-                word("tool-picture", "icons/photo.svg", phrase("Insert Picture…"), |p, w, cx| p.tool(Tool::Picture, w, cx)).short(phrase("Picture")),
+                word("tool-table", "icons/insert-table.svg", phrase("Insert Table"), |p, w, cx| p.tool(Tool::Table, w, cx)).live(line),
+                word("tool-picture", "icons/photo.svg", phrase("Insert Picture…"), |p, w, cx| p.tool(Tool::Picture, w, cx)),
             ]);
         }
         let mut marks = vec![
@@ -201,6 +203,7 @@ impl Pane {
             word("tool-italic", "icons/italic.svg", phrase("Italic (⌘I)"), |p, w, cx| p.tool(Tool::Italic, w, cx)).lit(h.italic),
             word("tool-underline", "icons/underline.svg", phrase("Underline (⌘U)"), |p, w, cx| p.tool(Tool::Underline, w, cx)).lit(h.underline),
             word("tool-strike", "icons/strikethrough.svg", phrase("Strikethrough"), |p, w, cx| p.tool(Tool::Strike, w, cx)).lit(h.strike).keys("⌘⇧X"),
+            word("tool-link", "icons/link.svg", phrase("Link"), |p, w, cx| p.tool(Tool::Link, w, cx)).lit(h.link),
             word("tool-code", "icons/code.svg", phrase("Code"), |p, w, cx| p.tool(Tool::Code, w, cx)).lit(h.code).keys("⌘⇧C"),
         ];
         if md {
@@ -210,7 +213,6 @@ impl Pane {
                 word("tool-sup", "icons/superscript.svg", phrase("Superscript"), |p, w, cx| p.make(Make::Superscript, w, cx)).lit(h.sup),
             ]);
         }
-        marks.push(word("tool-link", "icons/link.svg", phrase("Link"), |p, w, cx| p.tool(Tool::Link, w, cx)).lit(h.link));
         let mut more = vec![
             word("tool-code-block", "icons/braces.svg", phrase("Code Block"), |p, w, cx| p.make(Make::Block(Block::Code), w, cx)),
             word("tool-equation", "icons/equation.svg", phrase("Equation"), |p, w, cx| p.make(Make::Block(Block::Equation), w, cx)),
@@ -243,11 +245,11 @@ impl Pane {
             set(Hue::Text, marks),
             set(Hue::Lay, lists),
             set(Hue::Put, puts),
-            under(Hue::Put, more),
+            named(Hue::Put, more),
         ];
-        sets.push(under(Hue::Plain, self.find_tools(true)));
+        sets.push(named(Hue::Plain, self.find_tools(true)));
         if n.forms {
-            sets.push(under(Hue::Look, vec![word("tool-form", "icons/wand.svg", phrase("Tidy Up"), |p, w, cx| p.form(w, cx))]));
+            sets.push(named(Hue::Look, vec![word("tool-form", "icons/wand.svg", phrase("Tidy Up"), |p, w, cx| p.form(w, cx))]));
         }
         sets.retain(|s| !s.tools.is_empty());
         sets
@@ -265,13 +267,13 @@ impl Pane {
         let n = &self.bar_now;
         let mut words = Vec::new();
         if n.comments {
-            words.push(keyed("tool-comment", "icons/hash.svg", phrase("Toggle Comment"), "comment", |p, w, cx| p.tool(Tool::Comment, w, cx)));
+            words.push(keyed("tool-comment", "icons/hash.svg", phrase("Toggle Comment"), "comment", |p, w, cx| p.tool(Tool::Comment, w, cx)).short(phrase("Comment Out")));
         }
         if n.forms {
             words.push(word("tool-form", "icons/wand.svg", phrase("Tidy Up"), |p, w, cx| p.form(w, cx)));
         }
         let mut sets = vec![
-            set(Hue::Text, words),
+            named(Hue::Text, words),
             set(Hue::Lay, vec![
                 word("tool-outdent", "icons/indent-decrease.svg", phrase("Outdent"), |p, w, cx| p.tool(Tool::Outdent, w, cx)),
                 word("tool-indent", "icons/indent-increase.svg", phrase("Indent"), |p, w, cx| p.tool(Tool::Indent, w, cx)),
@@ -280,22 +282,22 @@ impl Pane {
                 keyed("tool-duplicate", "icons/copy-plus.svg", phrase("Duplicate Line"), "duplicate-line", |p, w, cx| p.tool(Tool::Duplicate, w, cx)),
                 edit!("tool-line-gone", "icons/row-remove.svg", phrase("Delete Line"), "delete-line", sublime::DeleteLine),
             ]),
-            under(Hue::Plain, self.find_tools(true)),
-            under(Hue::Lay, vec![
-                edit!("tool-join", "icons/arrows-join.svg", phrase("Join Lines"), "join-lines", sublime::JoinLines),
-                edit!("tool-sort", "icons/sort-ascending.svg", phrase("Sort Lines"), "sort-lines", sublime::SortLines),
+            named(Hue::Plain, self.find_tools(true)),
+            named(Hue::Plain, vec![
+                edit!("tool-next-match", "icons/list-search.svg", phrase("Select Next Match"), "next-match", sublime::FindUnderExpand).short(phrase("Next Match")),
+                edit!("tool-bracket", "icons/target.svg", phrase("Jump to Bracket"), "jump-to-bracket", sublime::JumpToBracket).short(phrase("Bracket")),
             ]),
-            under(Hue::Text, vec![
-                edit!("tool-upper", "icons/letter-case-upper.svg", phrase("UPPERCASE"), "upper-case", sublime::UpperCase),
-                edit!("tool-lower", "icons/letter-case-lower.svg", phrase("lowercase"), "lower-case", sublime::LowerCase),
-            ]),
-            under(Hue::Look, vec![
+            named(Hue::Look, vec![
                 edit!("tool-fold", "icons/fold.svg", phrase("Fold"), "fold", sublime::Fold),
                 edit!("tool-unfold", "icons/unfold.svg", phrase("Unfold"), "unfold", sublime::Unfold),
             ]),
-            under(Hue::Plain, vec![
-                edit!("tool-next-match", "icons/list-search.svg", phrase("Select Next Match"), "next-match", sublime::FindUnderExpand).short(phrase("Next Match")),
-                edit!("tool-bracket", "icons/target.svg", phrase("Jump to Bracket"), "jump-to-bracket", sublime::JumpToBracket).short(phrase("Bracket")),
+            named(Hue::Lay, vec![
+                edit!("tool-join", "icons/arrows-join.svg", phrase("Join Lines"), "join-lines", sublime::JoinLines),
+                edit!("tool-sort", "icons/sort-ascending.svg", phrase("Sort Lines"), "sort-lines", sublime::SortLines),
+            ]),
+            set(Hue::Text, vec![
+                edit!("tool-upper", "icons/letter-case-upper.svg", phrase("UPPERCASE"), "upper-case", sublime::UpperCase),
+                edit!("tool-lower", "icons/letter-case-lower.svg", phrase("lowercase"), "lower-case", sublime::LowerCase),
             ]),
         ];
         sets.retain(|s| !s.tools.is_empty());
@@ -321,23 +323,28 @@ impl Pane {
             .keys("⌘F")
             .lit(n.find)
             .reads()]),
-            under(Hue::Data, vec![
+            // The size chosen by hand is at the row's end, with these among it.
+            set(Hue::Data, vec![
                 size(word("pdf-page-fit", "icons/focus-2.svg", phrase("Fit Page"), |p, _, cx| p.pdf_size(Fit::Page, cx)).reads().keys(crate::shortcuts::signs("zoom-reset")), Fit::Page),
                 size(word("pdf-page-wide", "icons/width-wide.svg", phrase("Fit Width"), |p, _, cx| p.pdf_size(Fit::Width, cx)).reads(), Fit::Width),
                 size(word("pdf-page-whole", "icons/file.svg", phrase("Whole Page"), |p, _, cx| p.pdf_size(Fit::Whole, cx)).reads().keys(crate::shortcuts::signs("pdf-fit")), Fit::Whole),
-                size(word("pdf-page-actual", "icons/zoom-reset.svg", phrase("Actual Size"), |p, _, cx| p.pdf_size(Fit::At(1.), cx)).reads(), Fit::At(1.)),
             ]),
-            under(Hue::Lay, vec![
+            set(Hue::Plain, vec![
+                read!("pdf-back", "icons/arrow-left.svg", phrase("Back"), "pdf-back", |r, _, cx| r.history(true, cx)).live(n.back),
+                read!("pdf-forward", "icons/arrow-right.svg", phrase("Forward"), "pdf-forward", |r, _, cx| r.history(false, cx)).live(n.forward),
                 read!("pdf-first", "icons/arrow-bar-to-left.svg", phrase("First Page"), "", |r, _, cx| r.go_page(0, true, cx)),
                 read!("pdf-last", "icons/arrow-bar-to-right.svg", phrase("Last Page"), "", |r, _, cx| r.go_page(i64::MAX, true, cx)),
             ]),
-            under(Hue::Plain, vec![
-                read!("pdf-back", "icons/arrow-left.svg", phrase("Back"), "pdf-back", |r, _, cx| r.history(true, cx)).live(n.back),
-                read!("pdf-forward", "icons/arrow-right.svg", phrase("Forward"), "pdf-forward", |r, _, cx| r.history(false, cx)).live(n.forward),
-            ]),
-            under(Hue::Text, vec![
-                read!("pdf-all", "icons/select-all.svg", phrase("Select All"), "", |r, _, cx| r.select_all(cx)).keys("⌘A"),
-                read!("pdf-copy", "icons/copy.svg", phrase("Copy"), "", |r, _, cx| r.copy(cx)).keys("⌘C").live(n.sel),
+            set(Hue::Put, vec![
+                read!("pdf-bookmark", "icons/bookmark.svg", phrase("Bookmark This Page"), "pdf-bookmark", |r, _, cx| r.bookmark(r.page_now(), cx)).lit(n.marked),
+                word("pdf-about", "icons/info-circle.svg", phrase("Document Information"), |p, w, cx| {
+                    let under = p.anchors.borrow().get("pdf-about").copied();
+                    if let (Some(reader), Some(under)) = (p.reader.clone(), under) {
+                        reader.update(cx, |r, cx| r.about(under, w, cx));
+                    }
+                })
+                .reads()
+                .lit(n.about),
             ]),
         ];
         // Where a product has a head of its own there is no other place for it.
@@ -352,7 +359,7 @@ impl Pane {
 
     /// The button to a PDF's marking tools, which stands at the row's left end: in the row it would move as the tools change under it.
     pub(crate) fn mark_up(&self, whole: f32, cx: &mut Context<Self>) -> Option<(AnyElement, f32)> {
-        let now = self.reader.as_ref()?.read(cx).now();
+        let now = self.reader.as_ref()?.read(cx).now(cx);
         Some(crate::ribbon::lone(self, &crate::reader::tools::mark_up(now.marks.out, now.live), Hue::Put, whole >= NAMED, cx))
     }
 
@@ -365,7 +372,7 @@ impl Pane {
     fn read_tools(&self) -> Vec<Set<Self>> {
         vec![
             set(Hue::Plain, self.find_tools(false).into_iter().map(|t| t.short(phrase("Find"))).collect()),
-            set(Hue::Lay, vec![word("tool-elsewhere", "icons/external-link.svg", phrase("Open with default app"), |p, _, _| {
+            named(Hue::Lay, vec![word("tool-elsewhere", "icons/external-link.svg", phrase("Open with default app"), |p, _, _| {
                 if let Some(host) = crate::host() {
                     host.open_elsewhere(&p.path);
                 }
@@ -418,8 +425,13 @@ impl Ribbon for Pane {
         if matches!(self.bar.on, Bar::Pdf | Bar::Marks) { vec![crate::reader::tools::mark_up(self.bar.on == Bar::Marks, true)] } else { Vec::new() }
     }
     fn long_rows(&self) -> (f32, f32) {
-        // Marking is all in one row: a color is as near as what it is for.
-        if self.bar.on == Bar::Marks { (crate::ribbon::LONG + 60., crate::ribbon::LONG + 60.) } else { (BAR, BAR) }
+        match self.bar.on {
+            // Marking is all in one row: a color is as near as what it is for.
+            Bar::Marks => (crate::ribbon::LONG + 60., crate::ribbon::LONG + 60.),
+            // The words of some languages are long, and there are two rows in them too.
+            Bar::Prose | Bar::Code => (BAR, MOST),
+            _ => (BAR, BAR),
+        }
     }
     fn anchors(&self) -> &Anchors {
         &self.anchors

@@ -52,9 +52,11 @@ pub fn has(en: &str) -> bool {
 }
 
 /// A phrase in the language in use: a literal in the code, or a phrase
-/// the core hands the window (each such list is named in the test).
+/// the core hands the window (each such list is named in the test). One that
+/// says two things is two phrases, the second with what it is of after a bar,
+/// which is never shown: a chart's `Line`, a drawn `Line|shape`.
 pub fn t(en: &str) -> &str {
-    WORDS.read().ok().and_then(|w| w.as_ref().and_then(|(_, words)| words.get(en).copied())).unwrap_or(en)
+    WORDS.read().ok().and_then(|w| w.as_ref().and_then(|(_, words)| words.get(en).copied())).unwrap_or_else(|| en.split_once('|').map_or(en, |(said, _)| said))
 }
 
 /// A phrase with its blanks filled: `{name}` in it, in either language,
@@ -204,6 +206,15 @@ mod tests {
                 assert_eq!(blanks(w), blanks(en), "{en:?} in {lang}: {w:?}");
             }
             assert_eq!(all.len(), LANGS.len(), "{en:?} has a language not in LANGS");
+        }
+    }
+
+    /// What tells two phrases apart is never shown.
+    #[test]
+    fn what_a_phrase_is_of_is_not_shown() {
+        assert_eq!(t("Line|shape"), "Line");
+        for (en, all) in table() {
+            assert!(en.matches('|').count() < 2 && !all.values().any(|w| w.contains('|')), "{en:?}");
         }
     }
 

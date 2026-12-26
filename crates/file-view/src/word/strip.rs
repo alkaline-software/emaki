@@ -99,7 +99,7 @@ impl WordPane {
         let key = |c: &str| SharedString::from(format!("#{}", c.trim_start_matches('#').to_uppercase()));
         let card = if marker {
             let standard = MARKERS.iter().map(|(name, c)| Swatch { key: (*name).into(), color: rgb(*c).into() }).collect();
-            Colors { theme: Vec::new(), standard, none: Some(Row::new("none", t("No Highlight"))), chosen: None, more: Vec::new() }
+            Colors { theme: Vec::new(), standard, none: Some(Row::new("none", t("No Color"))), chosen: None, more: Vec::new() }
         } else {
             Colors { theme: office_palette(), standard: Colors::standard(), none: Some(Row::new("auto", t("Automatic"))), chosen: self.state("color").map(|c| key(&c)), more: Vec::new() }
         };
@@ -113,9 +113,9 @@ impl WordPane {
             _ => None,
         };
         let mut rows: Vec<Row> = SPACINGS.iter().map(|s| Row::new(neat((*s as f64 * 100.).round() / 100.), neat((*s as f64 * 100.).round() / 100.))).collect();
-        rows.push(Row::new("before", t("Space Before Paragraph")));
-        rows.push(Row::new("after", t("Space After Paragraph")));
-        rows.push(Row::new("tight", t("No Space Around Paragraph")));
+        rows.push(Row::new("before", t("Add Space Before Paragraph")));
+        rows.push(Row::new("after", t("Add Space After Paragraph")));
+        rows.push(Row::new("tight", t("Remove Space Before and After")));
         self.drop("word-spacing", Card::List(List { rows, chosen, width: 220., entry: Entry::None }), window, cx);
     }
 
@@ -135,6 +135,7 @@ impl WordPane {
             "word-eq-symbol" => ("equation.insertSymbol", json!({ "char": key })),
             "word-eq-ready" => ("equation.insertStructure", json!({ "linear": key })),
             what if what.starts_with("word-eq-") => ("equation.insertStructure", json!({ "id": key })),
+            "word-cross" if key.starts_with("bookmark:") => ("insert.crossReference", json!({"to": "bookmark", "target": &key[9..]})),
             "word-cross" => {
                 let Some((kind, ix)) = key.split_once(':').and_then(|(k, i)| Some((k, i.parse::<usize>().ok()?))) else { return };
                 let Some((_, target)) = self.marks().1.get(ix).cloned() else { return };
@@ -174,7 +175,9 @@ impl WordPane {
     }
 
     pub(super) fn drop_shading(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.drop("word-shade", Card::Colors(Colors { theme: office_palette(), standard: Colors::standard(), none: Some(Row::new("none", t("No Color"))), chosen: None, more: Vec::new() }), window, cx);
+        let cell = self.session.sel.focus.path.cell().and_then(|(_, r, c)| self.table_here()?.rows.get(r)?.cells.get(c));
+        let chosen = cell.and_then(|c| c.props.shading).map(|c| format!("#{}", c.hex()).into());
+        self.drop("word-shade", Card::Colors(Colors { theme: office_palette(), standard: Colors::standard(), none: Some(Row::new("none", t("No Color"))), chosen, more: Vec::new() }), window, cx);
     }
 
     pub(super) fn drop_table_styles(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -189,9 +192,12 @@ impl WordPane {
         self.drop("word-cite-style", Card::List(List { rows, chosen, width: 230., entry: Entry::None }), window, cx);
     }
 
-    /// What can be pointed at: the headings, and what has a caption.
+    /// What can be pointed at: the headings, what has a caption, and the
+    /// bookmarks.
     pub(super) fn drop_targets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.marks().1.iter().enumerate().map(|(ix, (kind, words))| Row::new(format!("{kind}:{ix}"), words.clone())).collect();
+        let mut rows: Vec<Row> = self.marks().1.iter().enumerate().map(|(ix, (kind, words))| Row::new(format!("{kind}:{ix}"), words.clone())).collect();
+        // Those a program puts there for itself begin with a line.
+        rows.extend(self.session.doc.bookmarks().into_iter().filter(|(name, _)| !name.starts_with('_')).map(|(name, _)| Row::new(format!("bookmark:{name}"), name)));
         self.drop("word-cross", Card::List(List { rows, chosen: None, width: 300., entry: Entry::Filter }), window, cx);
     }
 
@@ -201,7 +207,7 @@ impl WordPane {
     pub fn view_strip(&mut self, place: Place, share: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let layout = self.session.layout();
-        let zoom = self.zoom(&layout);
+        let zoom = self.scale(&layout).usual;
         let all = layout.pages.len();
         let here = self.page_here.get().clamp(1, all.max(1));
         let inside = match &self.page_field {
@@ -227,7 +233,6 @@ impl WordPane {
             }));
         let [out, how, closer] = zoom_parts(["word-zoom-out", "word-zoom", "word-zoom-in"], (self.fit, zoom / FULL, phrase("Whole Page")), true, &self.anchors, cx);
         let mut parts = Vec::new();
-        self.counted.set(place == Place::Counted);
         if place == Place::Counted {
             parts.push(div().flex_shrink_0().pr(px(10.)).text_size(px(words_size())).text_color(theme.muted_foreground).child(self.words_said()).into_any_element());
         }

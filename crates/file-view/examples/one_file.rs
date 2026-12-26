@@ -15,7 +15,7 @@ use std::time::Duration;
 use file_view::menu::MenuDo;
 use file_view::pane::{Pane, PaneEvent};
 use file_view::scroll::{router, Scrollers};
-use file_view::{Host, Kept, Settings, Tools, Viewer, ViewerEvent};
+use file_view::{Host, Kept, Settings, Viewer, ViewerEvent};
 use gpui::*;
 use gpui_component::{ActiveTheme as _, Root};
 
@@ -23,7 +23,6 @@ use gpui_component::{ActiveTheme as _, Root};
 /// one run to another.
 struct Here {
     kept: RefCell<Kept>,
-    tools: Tools,
 }
 
 impl Host for Here {
@@ -33,10 +32,6 @@ impl Host for Here {
 
     fn keep(&self, kept: Kept) {
         *self.kept.borrow_mut() = kept;
-    }
-
-    fn tools(&self) -> Tools {
-        self.tools
     }
 }
 
@@ -179,17 +174,16 @@ impl Render for Window1 {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(file) = args.next().map(PathBuf::from).and_then(|p| std::path::absolute(p).ok()) else {
-        eprintln!("usage: one_file <file> [all]");
+        eprintln!("usage: one_file <file>");
         std::process::exit(2);
     };
-    let tools = if args.next().as_deref() == Some("all") { Tools::All } else { file_view::BASIC };
     // Who this is, before anything is read; the cursors, before the app runs.
     file_core::install(file_core::Product { name: "One File", version: "0", root: home });
     cursors::install();
     gpui_platform::application().with_assets(Assets).run(move |cx| {
         gpui_component::init(cx);
         file_view::i18n::set(&std::env::var("ONE_FILE_LANG").unwrap_or_default());
-        let here = Rc::new(Here { kept: Default::default(), tools });
+        let here = Rc::new(Here { kept: Default::default() });
         file_browser::install(here.clone(), cx);
         cx.bind_keys(file_browser::key_bindings());
         file_view::install(here, cx);

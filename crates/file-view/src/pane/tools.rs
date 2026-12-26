@@ -365,7 +365,7 @@ impl Pane {
             return deck.read(cx).finding();
         }
         if let Some(reader) = &self.reader {
-            return reader.read(cx).now().find;
+            return reader.read(cx).now(cx).find;
         }
         self.finder.open
     }

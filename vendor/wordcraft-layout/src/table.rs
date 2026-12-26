@@ -143,6 +143,12 @@ fn measure_para(p: &wordcraft_doc::Paragraph, env: &crate::para::ParaEnv) -> (f3
 /// what its columns lack over them. Paragraphs are laid out with the table style's formatting;
 /// after [`MEASURE_BUDGET`] paragraphs the remaining rows are skipped.
 pub fn measure_table_columns(doc: &wordcraft_doc::Document, t: &Table) -> Vec<(f32, f32)> {
+    measure_table_content(doc, t).shared()
+}
+
+/// The same with what a cell over several columns needs told apart, which no one column of them
+/// has to have. (Studio addition.)
+pub fn measure_table_content(doc: &wordcraft_doc::Document, t: &Table) -> ColumnContent {
     use wordcraft_doc::Block;
     let style = t.props.style.as_deref().and_then(|id| doc.styles.table_style(id));
     let margins_def = default_margins(t, style.as_ref());
@@ -211,26 +217,40 @@ pub fn measure_table_columns(doc: &wordcraft_doc::Document, t: &Table) -> Vec<(f
             g += span;
         }
     }
-    for (g, span, min, max) in spanned {
-        let Some(cs) = cols.get_mut(g..(g + span).min(ncols)) else { continue };
-        if cs.is_empty() {
-            continue;
-        }
-        let n = cs.len() as f32;
-        let (have_min, have_max) = cs.iter().fold((0.0, 0.0), |(a, b), c| (a + c.0, b + c.1));
-        for c in cs.iter_mut() {
-            c.0 += ((min - have_min) / n).max(0.0);
-            c.1 += ((max - have_max) / n).max(0.0);
-            c.1 = c.1.max(c.0);
-        }
-    }
     // A column no cell starts in still needs room for its margins.
     let floor = margins_def[1].max(0.0) + margins_def[3].max(0.0) + EMPTY_TEXT;
     cols.iter_mut().for_each(|c| {
         c.0 = c.0.max(floor);
         c.1 = c.1.max(c.0);
     });
-    cols
+    ColumnContent { cols, spans: spanned }
+}
+
+/// What a table's cells need, as (narrowest, widest) in points with their margins: each column's
+/// own, and that of the cells over several, by the first column and how many. (Studio addition.)
+#[derive(Clone, Debug, Default)]
+pub struct ColumnContent {
+    pub cols: Vec<(f32, f32)>,
+    pub spans: Vec<(usize, usize, f32, f32)>,
+}
+
+impl ColumnContent {
+    /// Each column's, with what a cell over several lacks spread over them.
+    fn shared(&self) -> Vec<(f32, f32)> {
+        let mut cols = self.cols.clone();
+        for &(g, span, min, max) in &self.spans {
+            let end = g.saturating_add(span).min(cols.len());
+            let Some(cs) = cols.get_mut(g..end) else { continue };
+            let n = cs.len().max(1) as f32;
+            let (have_min, have_max) = cs.iter().fold((0.0, 0.0), |(a, b), c| (a + c.0, b + c.1));
+            for c in cs {
+                c.0 += ((min - have_min) / n).max(0.0);
+                c.1 += ((max - have_max) / n).max(0.0);
+                c.1 = c.1.max(c.0);
+            }
+        }
+        cols
+    }
 }
 
 /// Column widths for AutoFit to Contents, the way Word shares the room: every column gets its
@@ -955,9 +975,9 @@ fn region_text(st: &TableStyleProps, (header, total, first_col, last_col, band, 
 }
 
 /// Each column's narrowest and widest content, cell margins included: its longest word and its
-/// longest line. A cell spanning columns shares what they lack between them; nested tables count
-/// with their own. `None` when every cell is empty.
-fn column_content(ctx: &mut Ctx, t: &Table, style: Option<&TableStyleProps>, depth: usize) -> Option<Vec<(f32, f32)>> {
+/// longest line. A cell spanning columns is told apart; nested tables count with their own.
+/// `None` when every cell is empty.
+fn column_content(ctx: &mut Ctx, t: &Table, style: Option<&TableStyleProps>, depth: usize) -> Option<ColumnContent> {
     let margins_def = default_margins(t, style);
     let mut cols = vec![(0.0f32, 0.0f32); t.cols().max(1)];
     let mut spanning = Vec::new();
@@ -974,22 +994,13 @@ fn column_content(ctx: &mut Ctx, t: &Table, style: Option<&TableStyleProps>, dep
                 let need = (lo + m[1] + m[3], hi + m[1] + m[3]);
                 match cols.get_mut(g) {
                     Some(col) if span == 1 => *col = (col.0.max(need.0), col.1.max(need.1)),
-                    _ => spanning.push((g, span, need)),
+                    _ => spanning.push((g, span, need.0, need.1)),
                 }
             }
             g += span;
         }
     }
-    for (g, span, need) in spanning {
-        let Some(cs) = cols.get_mut(g..(g + span).min(t.cols())) else { continue };
-        let n = cs.len().max(1) as f32;
-        let (have_lo, have_hi) = cs.iter().fold((0.0, 0.0), |(l, h), c| (l + c.0, h + c.1));
-        for c in cs {
-            c.0 += (need.0 - have_lo).max(0.0) / n;
-            c.1 += (need.1 - have_hi).max(0.0) / n;
-        }
-    }
-    any.then_some(cols)
+    any.then_some(ColumnContent { cols, spans: spanning })
 }
 
 /// The narrowest and widest a block list can be laid out.
@@ -1010,7 +1021,7 @@ fn blocks_content(ctx: &mut Ctx, blocks: &Blocks, text: Option<&CellText>, depth
                     (width, width)
                 } else {
                     let style = table_style(ctx, nt);
-                    let cols = column_content(ctx, nt, style.as_ref(), depth + 1).unwrap_or_default();
+                    let cols = column_content(ctx, nt, style.as_ref(), depth + 1).unwrap_or_default().shared();
                     let (l, h) = cols.iter().fold((0.0, 0.0), |(l, h), c| (l + c.0, h + c.1));
                     (width.max(l), width.max(h))
                 }
@@ -1075,9 +1086,13 @@ fn is_automatic(t: &Table) -> bool {
 ///   from their content alone: each its widest line if they all fit in `avail`, else shared out
 ///   between narrowest and widest in proportion to how much each can give.
 /// - Otherwise the grid stands, but no column is narrower than its longest word: the columns with
-///   room to spare give up the difference.
+///   room to spare give up the difference. A cell over several columns asks for its width of all
+///   of them together, and where they have it already each stands as the grid has it. (Studio
+///   change: upstream shared what such a cell needs out evenly and held every column to its part,
+///   so a border between two of them, dragged, went back as it was let go.)
 /// - With only the table's own width given (`target`) the columns come from their content too, shared out over that width: Word gives a column of figures what it needs and the text the rest. (Studio addition.)
-fn autofit(grid: &mut [f32], content: &[(f32, f32)], t: &Table, avail: f32, target: Option<f32>) {
+fn autofit(grid: &mut [f32], needs: &ColumnContent, t: &Table, avail: f32, target: Option<f32>) {
+    let content = if is_automatic(t) { needs.shared() } else { needs.cols.clone() };
     if grid.len() != content.len() || !avail.is_finite() {
         return;
     }
@@ -1092,18 +1107,31 @@ fn autofit(grid: &mut [f32], content: &[(f32, f32)], t: &Table, avail: f32, targ
         } else {
             (avail - lo) / (hi - lo)
         };
-        for (w, c) in grid.iter_mut().zip(content) {
+        for (w, c) in grid.iter_mut().zip(&content) {
             *w = ((c.0 + (c.1.max(c.0) - c.0) * k) * wide).max(4.0);
         }
         return;
     }
-    let short: f32 = grid.iter().zip(content).map(|(w, c)| (c.0 - *w).max(0.0)).sum();
-    if short < 0.01 {
-        return;
+    let short: f32 = grid.iter().zip(&content).map(|(w, c)| (c.0 - *w).max(0.0)).sum();
+    if short >= 0.01 {
+        let spare: f32 = grid.iter().zip(&content).map(|(w, c)| (*w - c.0).max(0.0)).sum();
+        let give = (short / spare.max(0.01)).min(1.0);
+        for (w, c) in grid.iter_mut().zip(&content) {
+            *w = if *w < c.0 { c.0 } else { *w - (*w - c.0) * give };
+        }
     }
-    let spare: f32 = grid.iter().zip(content).map(|(w, c)| (*w - c.0).max(0.0)).sum();
-    let give = (short / spare.max(0.01)).min(1.0);
-    for (w, c) in grid.iter_mut().zip(content) {
-        *w = if *w < c.0 { c.0 } else { *w - (*w - c.0) * give };
+    for &(g, span, least, _) in &needs.spans {
+        let its = g..g.saturating_add(span).min(grid.len());
+        let have: f32 = grid.get(its.clone()).unwrap_or_default().iter().sum();
+        let lack = least - have;
+        if lack < 0.01 || have <= 0.0 {
+            continue;
+        }
+        let spare: f32 = grid.iter().zip(&content).enumerate().filter(|(i, _)| !its.contains(i)).map(|(_, (w, c))| (*w - c.0).max(0.0)).sum();
+        let give = (lack / spare.max(0.01)).min(1.0);
+        for (i, (w, c)) in grid.iter_mut().zip(&content).enumerate() {
+            // The table grows by what the rest cannot give, each column by its own part of it.
+            *w += if its.contains(&i) { *w / have * lack } else { -(*w - c.0).max(0.0) * give };
+        }
     }
 }

@@ -57,7 +57,7 @@ impl Reader {
                 }
             }),
         );
-        let [out, how, closer] = zoom_parts(["pdf-out", "pdf-percent", "pdf-in"], (self.fit, self.layout.zoom, crate::i18n::phrase("Whole Page")), live, &self.anchors, cx);
+        let [out, how, closer] = zoom_parts(["pdf-out", "pdf-percent", "pdf-in"], (self.fit, self.layout.usual, crate::i18n::phrase("Whole Page")), live, &self.anchors, cx);
         let anchors = self.anchors.clone();
         let parts = vec![
             page.into_any_element(),

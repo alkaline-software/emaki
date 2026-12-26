@@ -2,9 +2,10 @@
 
 use std::sync::Arc;
 
-use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, Rect, String as PdfString};
+use hayro_syntax::object::{Array, Dict, MaybeRef, Name, Object, Rect, Stream, String as PdfString};
 
 use super::base::{text, Base};
+use super::{look, shapes};
 
 pub type Rgb = [f32; 3];
 pub type Spot = [f64; 2];
@@ -26,7 +27,11 @@ pub enum Kind {
     Line,
     Box,
     Oval,
-    /// A stamp, a polygon, a file pinned to the page: shown, moved and taken out as it is.
+    /// A closed shape by its corners: a star, a bubble.
+    Polygon,
+    /// Ink as its outline, filled: a name signed.
+    Sign,
+    /// A stamp, a file pinned to the page: shown, moved and taken out as it is.
     Other,
 }
 
@@ -34,6 +39,26 @@ impl Kind {
     /// Laid over words, and held to them.
     pub fn on_words(self) -> bool {
         matches!(self, Kind::Highlight | Kind::Underline | Kind::Strike)
+    }
+}
+
+/// How a line is drawn along its way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Dash {
+    #[default]
+    None,
+    Dashed,
+    Dotted,
+}
+
+impl Dash {
+    /// What is drawn and what is left of a line this wide, over and over; dots are round ends with nothing between them.
+    pub fn steps(self, wide: f64) -> Option<[f64; 2]> {
+        match self {
+            Dash::None => None,
+            Dash::Dashed => Some([(wide * 3.).max(3.), (wide * 2.).max(2.5)]),
+            Dash::Dotted => Some([0.01, (wide * 2.).max(2.)]),
+        }
     }
 }
 
@@ -74,13 +99,16 @@ pub struct Mark {
     pub rect: [f64; 4],
     /// The words it is laid on, a box a line: its two top corners, then its two at the foot.
     pub quads: Vec<[Spot; 4]>,
-    /// A drawing's strokes, or a line's two ends.
+    /// A drawing's strokes, a line's two ends, a polygon's corners, or the outlines of ink.
     pub strokes: Arc<Vec<Vec<Spot>>>,
     /// Whether the line's first and last ends are arrows.
     pub heads: (bool, bool),
     pub ink: Option<Rgb>,
     pub fill: Option<Rgb>,
     pub wide: f32,
+    pub dash: Dash,
+    /// How round a box's corners are.
+    pub round: f32,
     pub alpha: f32,
     pub words: String,
     pub face: Type,
@@ -109,6 +137,8 @@ impl Mark {
             ink: None,
             fill: None,
             wide: 2.,
+            dash: Dash::None,
+            round: 0.,
             alpha: 1.,
             words: String::new(),
             face: Type::default(),
@@ -143,7 +173,9 @@ impl Mark {
         still(self.rect[2] - self.rect[0], was.rect[2] - was.rect[0])
             && still(self.rect[3] - self.rect[1], was.rect[3] - was.rect[1])
             && (self.kind != Kind::Text || self.words == was.words)
-            && (&self.ink, &self.fill, self.wide, self.alpha, &self.face, self.heads) == (&was.ink, &was.fill, was.wide, was.alpha, &was.face, was.heads)
+            && (&self.ink, &self.fill, self.wide, self.alpha, &self.face, self.heads, self.dash, self.round) == (&was.ink, &was.fill, was.wide, was.alpha, &was.face, was.heads, was.dash, was.round)
+            // A bubble's point goes anywhere in the same box.
+            && (self.kind != Kind::Polygon || self.strokes.iter().flatten().zip(was.strokes.iter().flatten()).all(|(a, b)| still(a[0] - b[0], self.rect[0] - was.rect[0]) && still(a[1] - b[1], self.rect[1] - was.rect[1])))
     }
 
     /// Whether how it looks is known well enough to draw it here.
@@ -166,7 +198,13 @@ impl Mark {
         let was = self.rect;
         let part = |v: f64, a: f64, b: f64, c: f64, d: f64| if (b - a).abs() < 1e-6 { c + v - a } else { c + (v - a) / (b - a) * (d - c) };
         let go = |p: &mut Spot| *p = [part(p[0], was[0], was[2], to[0], to[2]), part(p[1], was[1], was[3], to[1], to[3])];
-        if !self.strokes.is_empty() {
+        // A bubble keeps its corners as round as they were.
+        if let Some((mut body, mut tip)) = shapes::bubble_of(self) {
+            let (mut a, mut b) = ([body[0], body[1]], [body[2], body[3]]);
+            [&mut a, &mut b, &mut tip].into_iter().for_each(go);
+            body = [a[0], a[1], b[0], b[1]];
+            self.strokes = Arc::new(vec![shapes::bubble(body, tip)]);
+        } else if !self.strokes.is_empty() {
             Arc::make_mut(&mut self.strokes).iter_mut().flatten().for_each(go);
         }
         self.rect = to;
@@ -179,7 +217,7 @@ impl Mark {
             self.rect = of(&mut self.quads.iter().flatten().copied());
         } else if self.strokes.iter().any(|s| !s.is_empty()) {
             let [x0, y0, x1, y1] = of(&mut self.strokes.iter().flatten().copied());
-            let out = self.wide as f64 / 2. + 1. + if self.heads == (false, false) { 0. } else { self.head() * 0.6 };
+            let out = if self.kind == Kind::Sign { 1. } else { self.wide as f64 / 2. + 1. } + if self.heads == (false, false) { 0. } else { self.head() * 0.6 };
             self.rect = [x0 - out, y0 - out, x1 + out, y1 + out];
         }
     }
@@ -298,6 +336,9 @@ impl Base {
             "Line" => Kind::Line,
             "Square" => Kind::Box,
             "Circle" => Kind::Oval,
+            // One drawn as a cloud is drawn by whoever made it.
+            "Polygon" if !a.contains_key("BE") => Kind::Polygon,
+            "Stamp" if a.get::<Name<'_>>("Name").is_some_and(|n| n.as_str() == look::SIGNED) => Kind::Sign,
             "Link" | "Widget" | "Popup" | "PrinterMark" | "TrapNet" | "Watermark" | "Screen" | "Movie" | "Sound" | "RichMedia" | "3D" => return None,
             _ => Kind::Other,
         };
@@ -314,6 +355,15 @@ impl Base {
         m.by = text(a, "T").unwrap_or_default();
         m.when = text(a, "M").or_else(|| text(a, "CreationDate")).unwrap_or_default();
         m.wide = a.get::<Dict<'_>>("BS").and_then(|bs| bs.get::<f32>("W")).or_else(|| a.get::<Array<'_>>("Border")?.iter::<f32>().nth(2)).filter(|w| w.is_finite()).unwrap_or(1.).clamp(0., 200.);
+        let edge: Vec<f32> = a.get::<Array<'_>>("Border").map(|b| b.iter::<f32>().take(3).filter(|v| v.is_finite()).collect()).unwrap_or_default();
+        let steps = a.get::<Dict<'_>>("BS").and_then(|bs| (bs.get::<Name<'_>>("S")?.as_str() == "D").then(|| bs.get::<Array<'_>>("D"))).or_else(|| a.get::<Array<'_>>("Border").and_then(|b| b.raw_iter().find_map(|v| if let MaybeRef::NotRef(Object::Array(a)) = v { Some(a) } else { None })).map(Some));
+        if let Some(steps) = steps {
+            let on = steps.and_then(|s| s.iter::<f32>().next()).unwrap_or(3.);
+            m.dash = if on < m.wide * 1.5 { Dash::Dotted } else { Dash::Dashed };
+        }
+        if let (Kind::Box, [x, y, ..]) = (kind, &edge[..]) {
+            m.round = x.min(*y).clamp(0., 500.);
+        }
         match kind {
             _ if kind.on_words() => {
                 m.quads = spots(&a.get::<Array<'_>>("QuadPoints").unwrap_or_default()).chunks_exact(4).take(MOST).map(quad).collect();
@@ -331,6 +381,20 @@ impl Base {
                 let heads: Vec<bool> = a.get::<Array<'_>>("LE").unwrap_or_default().iter::<Name<'_>>().take(2).map(|n| n.as_str().contains("Arrow")).collect();
                 m.heads = (heads.first() == Some(&true), heads.get(1) == Some(&true));
             }
+            Kind::Polygon => {
+                let all = spots(&a.get::<Array<'_>>("Vertices").unwrap_or_default());
+                if all.len() < 3 { m.kind = Kind::Other } else { m.strokes = Arc::new(vec![all]) }
+            }
+            // Its outlines are in its drawing and nowhere else, and it stands wherever that was carried.
+            Kind::Sign => match a.get::<Dict<'_>>("AP").and_then(|ap| look::outlines(&ap.get::<Stream<'_>>("N")?)) {
+                Some((bounds, all, ink)) => {
+                    m.strokes = Arc::new(all);
+                    m.ink = Some(ink);
+                    m.rect = bounds;
+                    m.fit(rect);
+                }
+                None => m.kind = Kind::Other,
+            },
             Kind::Text => {
                 m.face = type_of(&a.get::<PdfString<'_>>("DA").map(|s| super::val::said(s.as_bytes())).unwrap_or_default());
                 m.face.align = a.get::<u8>("Q").unwrap_or(0).min(2);

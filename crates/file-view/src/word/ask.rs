@@ -30,6 +30,10 @@ pub enum Asked {
     Entry,
     Cell,
     CellAir,
+    /// What a table is, for who cannot see it.
+    TableAlt,
+    /// How far the header and the footer stand from the paper's edges.
+    Edges,
     Crop,
     Angle,
     ChartTitle,
@@ -69,7 +73,7 @@ impl WordPane {
             Asked::Reply(_) => blank(&[phrase("Reply")]),
             Asked::EditComment(id) => vec![(phrase("Comment"), self.comment_text(*id))],
             Asked::Caption(_) => blank(&[phrase("Caption")]),
-            Asked::Alt => vec![(phrase("Description"), self.alt_here())],
+            Asked::Alt => vec![(phrase("Alt Text"), self.alt_here())],
             Asked::Source(at) => {
                 let s = at.and_then(|i| self.session.doc.sources.get(i)).cloned().unwrap_or_default();
                 vec![
@@ -81,7 +85,7 @@ impl WordPane {
                     (phrase("Issue"), s.issue),
                     (phrase("Pages"), s.pages),
                     (phrase("Publisher"), s.publisher),
-                    (phrase("Address"), s.url),
+                    (phrase("URL"), s.url),
                     ("DOI", s.doi),
                 ]
             }
@@ -109,6 +113,11 @@ impl WordPane {
                 let m = self.table_here().and_then(|t| t.props.cell_margins).unwrap_or([0., 5.4, 0., 5.4]);
                 [phrase("Top"), phrase("Left"), phrase("Bottom"), phrase("Right")].into_iter().zip(m).map(|(w, v)| (w, points(v / CM))).collect()
             }
+            Asked::TableAlt => vec![(phrase("Alt Text"), self.table_here().and_then(|t| t.props.description.clone()).unwrap_or_default())],
+            Asked::Edges => {
+                let of = self.section().map_or([36.; 2], |s| [s.header, s.footer]);
+                [phrase("Header"), phrase("Footer")].into_iter().zip(of).map(|(w, v)| (w, points(v / CM))).collect()
+            }
             Asked::Crop => [phrase("Left"), phrase("Top"), phrase("Right"), phrase("Bottom")].into_iter().zip(self.crop_here()).map(|(w, v)| (w, points(v * 100.))).collect(),
             Asked::ChartTitle => vec![(phrase("Chart Title"), wordcraft_engine::cmd::chart::selected_chart(&self.session).and_then(|c| c.title.clone()).unwrap_or_default())],
             Asked::ChartData(_) | Asked::Items => Vec::new(),
@@ -127,7 +136,7 @@ impl WordPane {
         let fields = self.numbered_fields(&what).unwrap_or(fields);
         let mut dress = Dress::plain(fields.len() > 1);
         match what {
-            Asked::Margins | Asked::Size | Asked::Cell | Asked::CellAir => dress.unit = "cm",
+            Asked::Margins | Asked::Size | Asked::Cell | Asked::CellAir | Asked::Edges => dress.unit = "cm",
             Asked::Crop => dress.unit = "%",
             Asked::ChartData(_) => dress.wide = 420.,
             Asked::Items => dress.wide = 340.,
@@ -140,7 +149,11 @@ impl WordPane {
             }
             _ => {}
         }
+        let comment = matches!(what, Asked::Comment | Asked::Reply(_) | Asked::EditComment(_));
         asking::open(self, what, fields, dress, spot, window, cx);
+        if let Some(card) = self.asked.as_ref().filter(|_| comment) {
+            card.suggests(crate::suggest::Field::new(cx.weak_entity(), Self::near_comment), cx);
+        }
     }
 }
 
@@ -240,7 +253,7 @@ impl Asks for WordPane {
                         (true, false) => json!({"width": h * was.0 / was.1.max(1.), "height": h}),
                         _ => json!({"width": w, "height": h}),
                     };
-                    self.run("arrange.bounds", with, cx);
+                    self.run("picture.size", with, cx);
                 }
             }
             Asked::Ruby => {
@@ -291,6 +304,18 @@ impl Asks for WordPane {
                 if let (Some(top), Some(left), Some(bottom), Some(right)) = (at(0), at(1), at(2), at(3)) {
                     let pt = |v: f64| v.max(0.) * CM as f64;
                     self.run("table.cellMargins", json!({"top": pt(top), "left": pt(left), "bottom": pt(bottom), "right": pt(right)}), cx);
+                }
+            }
+            Asked::TableAlt => {
+                self.run("table.altText", json!({ "text": one }), cx);
+            }
+            Asked::Edges => {
+                let (Some(header), Some(footer), Some(was)) = (at(0), at(1), self.section()) else { return cx.notify() };
+                let pt = |v: f64| (v.max(0.) as f32 * CM).min(300.);
+                let to = wordcraft_doc::SectionProps { header: pt(header), footer: pt(footer), ..was.clone() };
+                if (to.header - was.header).abs() > 0.2 || (to.footer - was.footer).abs() > 0.2 {
+                    // `act` runs it from the page's body: in a header the engine has no section.
+                    self.act("layout.pageSetup", json!({ "section": to }), cx);
                 }
             }
             Asked::Crop => {

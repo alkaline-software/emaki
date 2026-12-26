@@ -36,6 +36,7 @@ use crate::reader::places;
 use crate::size::{self, Fit};
 use crate::menu::MenuDo;
 use crate::office_ui::{Picked, Picker};
+use crate::suggest::Grays as _;
 
 mod cells;
 mod chart;
@@ -43,6 +44,7 @@ mod crop;
 mod draw;
 mod faces;
 mod find;
+mod ghost;
 mod keep;
 mod left;
 mod more;
@@ -304,6 +306,9 @@ pub struct DeckPane {
     focus: FocusHandle,
     list_focus: FocusHandle,
     side: Side,
+    /// The side it was in as a tool was pressed: a slide chosen in the list
+    /// is what Copy copies.
+    from: Side,
     /// The sheet's room, as the pane was last given it.
     pub room: (f32, f32),
     /// Over the slide as large as the room has it.
@@ -388,6 +393,8 @@ pub struct DeckPane {
     carried: Option<Point<Pixels>>,
     motion: crate::widgets::Motion,
     show: Option<Entity<show::Show>>,
+    /// What comes next, in gray after the caret (`ghost.rs`).
+    ghost: ghost::Ghost,
     blink: crate::ambient::Blink,
     was_dirty: bool,
     /// The deck as last told of, and as last handed to the drafts.
@@ -450,6 +457,8 @@ impl DeckPane {
         })
         .detach();
         let notes = cx.new(|cx| TextareaState::new(window, cx).placeholder(t("Notes")));
+        let me = cx.weak_entity();
+        notes.update(cx, |s, _| s.set_suggester(crate::suggest::Field::new(me, Self::near_notes)));
         let picker = cx.new(|cx| Picker::new(window, cx));
         let mut subs = vec![
             cx.subscribe(&notes, |this, _, e: &InputEvent, cx| {
@@ -488,6 +497,7 @@ impl DeckPane {
             focus: cx.focus_handle(),
             list_focus: cx.focus_handle(),
             side: Side::Stage,
+            from: Side::Stage,
             alt: false,
             room: (0., 0.),
             fit: Fit::Page,
@@ -538,6 +548,7 @@ impl DeckPane {
             carried: None,
             motion: Default::default(),
             show: None,
+            ghost: Default::default(),
             blink: Default::default(),
             was_dirty: false,
             said: None,
@@ -861,6 +872,7 @@ impl DeckPane {
     /// After anything that may have moved the caret or changed the deck.
     fn after(&mut self, cx: &mut Context<Self>) {
         self.blink.moved();
+        self.gray_settle();
         self.leave_box();
         // Each change is told, for the drafts to follow.
         let same = matches!((&self.said, self.deck()), (Some(a), Some(b)) if Arc::ptr_eq(a, b));
@@ -1004,6 +1016,7 @@ impl DeckPane {
             }
         }
         let pending = self.pending.clone();
+        let rest = self.gray_rest(text).filter(|_| !composing);
         if self.writing().is_none() && !self.write_over() && !self.write_first() {
             self.composing = None;
             return;
@@ -1015,6 +1028,9 @@ impl DeckPane {
             self.typing = None;
         }
         self.after(cx);
+        if !composing {
+            self.gray_after(rest, cx);
+        }
     }
 
     /// The one shape chosen given a caret with its words selected.
@@ -1128,7 +1144,10 @@ impl DeckPane {
         if self.notes_are.as_ref() != Some(&now) {
             let text = now.1.clone();
             self.notes_are = Some(now);
-            self.notes.update(cx, |s, cx| s.set_value(text, window, cx));
+            // A copy of a slide says the same: put in again, the marks under its words were drawn out to all of them.
+            if self.notes.read(cx).value() != text {
+                self.notes.update(cx, |s, cx| s.set_value(text, window, cx));
+            }
         }
     }
 
@@ -1330,6 +1349,12 @@ impl DeckPane {
         if (!named && !cmd) || (self.composing.is_some() && !cmd) {
             return;
         }
+        let word = key == "right" && !m.shift && !m.alt && (if mac { m.platform } else { m.control });
+        if word && self.take_gray(false, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
+        self.drop_gray(cx);
         if self.cells_key(key, cmd, m.shift, cx) {
             self.caret_in_view();
             cx.stop_propagation();
@@ -1389,6 +1414,7 @@ impl DeckPane {
             ("enter", true) if !cmd => {
                 self.put_words(if m.shift { "\u{b}" } else { "\n" });
                 self.after(cx);
+                self.ask_next(cx);
                 self.caret_in_view();
                 cx.stop_propagation();
                 return;
@@ -1572,6 +1598,9 @@ impl DeckPane {
     fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         use deckcraft_engine::ToolKind;
         let typing = self.find_held(window, cx);
+        if !typing && self.focus.is_focused(window) && self.drop_gray(cx) {
+            return;
+        }
         if self.pull.take().is_some() {
             self.edge.stop();
         } else if self.picker.read(cx).out().is_some() {
@@ -1604,6 +1633,9 @@ impl DeckPane {
 
     /// Tab, which the window would take to the next of its controls.
     fn tab(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !back && self.take_gray(true, window, cx) {
+            return;
+        }
         if self.side == Side::List {
             return self.take_side(Side::Stage, window, cx);
         }
@@ -2410,7 +2442,7 @@ pub(crate) const MENU_WORDS: &[(&str, &str, &str)] = &[
     ("slide.hide", "icons/eye-off.svg", phrase("Hide or Show Slide")),
     ("slide.reset", "icons/refresh.svg", phrase("Reset Slide")),
     ("slide.delete", "icons/trash.svg", phrase("Delete Slide")),
-    ("present", "icons/player-skip-forward.svg", phrase("Present from This Slide")),
+    ("present", "icons/player-skip-forward.svg", phrase("Present from Current Slide")),
     ("edit.duplicate", "icons/copy-plus.svg", phrase("Duplicate")),
     ("arrange.bringToFront", "icons/bring-front.svg", phrase("Bring to Front")),
     ("arrange.bringForward", "icons/arrow-up.svg", phrase("Bring Forward")),

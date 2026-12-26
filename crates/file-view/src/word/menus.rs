@@ -48,9 +48,9 @@ impl WordPane {
         if here == Some(Here::Equation) {
             let display = self.equation_display();
             return vec![
-                row("equation.display", json!({"value": !display}), if display { "icons/align-left.svg" } else { "icons/align-center.svg" }, if display { t("In the Text") } else { t("On Its Own Line") }),
-                row("equation.convert", json!({"to": "professional"}), "icons/math-function.svg", t("As It Reads")),
-                row("equation.convert", json!({"to": "linear"}), "icons/code.svg", t("On One Line")),
+                row("equation.display", json!({"value": !display}), if display { "icons/align-left.svg" } else { "icons/align-center.svg" }, if display { t("Change to Inline") } else { t("Change to Display") }),
+                row("equation.convert", json!({"to": "professional"}), "icons/math-function.svg", t("Professional")),
+                row("equation.convert", json!({"to": "linear"}), "icons/code.svg", t("Linear|equation")),
                 row("equation.number", json!({}), "icons/number-123.svg", t("Equation Number")),
                 Entry::Rule,
                 choice("equation-gone", "icons/trash.svg", phrase("Delete Equation")),
@@ -63,10 +63,15 @@ impl WordPane {
         list.push(choice("paste", "icons/clipboard.svg", phrase("Paste")));
         if here.is_some_and(Here::drawn) {
             list.push(Entry::Rule);
+            // A chart and a diagram stand in the text.
+            if !matches!(here, Some(Here::Chart | Here::Diagram)) {
+                list.push(tool("word-wrap", "icons/text-wrap.svg", phrase("Wrap Text|picture")));
+            }
+            if self.sizes() {
+                list.push(Entry::choice("ask:size", "icons/dimensions.svg", t("Size…")));
+            }
             list.extend([
-                tool("word-wrap", "icons/text-wrap.svg", phrase("Wrap Text")),
-                Entry::choice("ask:size", "icons/dimensions.svg", t("Size…")),
-                Entry::choice("ask:alt", "icons/accessibility.svg", t("Description…")),
+                Entry::choice("ask:alt", "icons/accessibility.svg", t("Alt Text…")),
                 Entry::choice("ask:caption:Figure", "icons/text-caption.svg", t("Caption")),
                 Entry::Rule,
                 row("text.delete", json!({}), "icons/trash.svg", t("Delete")),
@@ -79,7 +84,7 @@ impl WordPane {
             if self.link_here().is_some() {
                 list.push(choice("follow", "icons/arrow-right.svg", phrase("Go to Heading")));
             }
-            list.extend([row("references.updateToc", json!({}), "icons/refresh.svg", t("Update Contents")), row("references.removeToc", json!({}), "icons/trash.svg", t("Remove Contents"))]);
+            list.extend([row("references.updateToc", json!({}), "icons/refresh.svg", t("Update Table of Contents")), row("references.removeToc", json!({}), "icons/trash.svg", t("Remove Table of Contents"))]);
         }
         if self.in_numbers() {
             list.extend([Entry::Rule, choice("para.restartNumbering", "icons/number-123.svg", phrase("Restart at 1")), choice("continue-numbers", "icons/list-numbers.svg", phrase("Continue Numbering"))]);
@@ -110,7 +115,7 @@ impl WordPane {
             if self.session.sel.focus.story == wordcraft_doc::StoryRef::Body {
                 list.push(Entry::choice("ask:comment", "icons/message-plus.svg", t("New Comment")));
             }
-            list.push(choice("format.clear", "icons/eraser.svg", phrase("Clear Formatting")));
+            list.push(choice("format.clear", "icons/text-clear.svg", phrase("Clear Formatting")));
         }
         list.push(choice("all", "icons/select-all.svg", phrase("Select All")));
         list
@@ -127,6 +132,13 @@ impl WordPane {
             "size" => Asked::Size,
             "alt" => Asked::Alt,
             "comment" => Asked::Comment,
+            "style" => Asked::Style,
+            "paragraph" => Asked::Paragraph,
+            "tab" => Asked::Tab,
+            "angle" => Asked::Angle,
+            "cell-air" => Asked::CellAir,
+            "table-alt" => Asked::TableAlt,
+            "edges" => Asked::Edges,
             _ => return None,
         })
     }
@@ -167,6 +179,8 @@ impl WordPane {
                 }
             }
             "continue-numbers" => self.continue_numbers(cx),
+            "table-column" => self.take_column(cx),
+            "header-gone" => self.remove_header(window, cx),
             "equation-gone" => {
                 if self.run("equation.exit", json!({}), cx) {
                     self.run("text.backspace", json!({}), cx);
@@ -226,9 +240,20 @@ impl WordPane {
 
     /// Escape lets go of one thing. Whether there was anything.
     pub(super) fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        // What a tool dropped goes before what is chosen under it: a card with no field in it has not the keyboard.
+        if self.close_menu(cx) {
+            return true;
+        }
+        if self.picker.read(cx).out().is_some() {
+            self.picker.update(cx, |p, cx| p.close(window, cx));
+            return true;
+        }
         // The find's fields are in the pane, and the key is bound for all of
         // it: typed in them, it puts the find away before what it found.
         let finding = self.find.open && !self.focus.is_focused(window);
+        if !finding && self.drop_gray(cx) {
+            return true;
+        }
         if !finding && self.let_go(cx) {
             return true;
         }
@@ -303,7 +328,7 @@ impl WordPane {
     pub(super) fn caret_spot(&mut self) -> Option<Bounds<Pixels>> {
         let layout = self.session.layout();
         let caret = layout.caret_on(&self.session.sel.ordered().0, self.session.page_hint)?;
-        let zoom = self.zoom(&layout);
+        let zoom = self.zoom_on(&layout, caret.page);
         let page = *self.places.borrow().get(caret.page)?;
         Some(Bounds::new(page.origin + point(px(caret.x * zoom), px(caret.top * zoom)), size(px(1.), px(caret.height * zoom))))
     }

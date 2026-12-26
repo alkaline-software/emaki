@@ -7,7 +7,7 @@ use std::sync::Arc;
 use wordcraft_doc::numbering::{AbstractNum, Level, ListKind, Num, levels_for};
 use wordcraft_doc::para::{InlineObject, NoteKind, OBJ, PAGE_BREAK, Run};
 use wordcraft_doc::props::{
-    Border, BorderStyle, Borders, CellProps, CharProps, NumRef, ParaProps, RowProps, TextColor, Underline, VMerge, VertAlign,
+    Border, BorderStyle, Borders, CellProps, CharProps, HeightRule, NumRef, ParaProps, RowProps, TextColor, Underline, VMerge, VertAlign,
 };
 use wordcraft_doc::section::NumFormat;
 use wordcraft_doc::styles::{Style, StyleKind};
@@ -204,6 +204,8 @@ pub struct FTable {
     pub rows: Vec<Vec<Cell>>,
     /// Grid column widths in points (empty = equal widths).
     pub widths: Vec<f32>,
+    /// Each row's height in points where it asks for one, and whether that is exact. (Studio addition.)
+    pub heights: Vec<Option<(f32, bool)>>,
     /// The source table had no borders (HTML default); the document table gets no grid style.
     pub borderless: bool,
 }
@@ -531,7 +533,7 @@ impl Builder<'_> {
     }
 
     fn table(&mut self, t: &FTable, depth: usize) -> Option<Table> {
-        let rows: Vec<&Vec<Cell>> = t.rows.iter().filter(|r| !r.is_empty()).take(wordcraft_doc::table::MAX_ROWS).collect();
+        let rows: Vec<(usize, &Vec<Cell>)> = t.rows.iter().enumerate().filter(|r| !r.1.is_empty()).take(wordcraft_doc::table::MAX_ROWS).collect();
         if rows.is_empty() {
             return None;
         }
@@ -545,9 +547,13 @@ impl Builder<'_> {
             tb.grid = t.widths.iter().map(|w| w.clamp(6.0, 1584.0)).collect();
         }
         tb.rows.clear();
-        for r in rows {
+        for (ri, r) in rows {
             let mut row = wordcraft_doc::Row { props: RowProps::default(), cells: Vec::new(), controls: Default::default() };
             row.props.header = !r.is_empty() && r.iter().all(|c| c.header);
+            if let Some((h, exact)) = t.heights.get(ri).copied().flatten().filter(|h| h.0.is_finite() && h.0 > 0.0) {
+                row.props.height = Some(h.min(1584.0));
+                row.props.height_rule = if exact { HeightRule::Exact } else { HeightRule::AtLeast };
+            }
             let mut g = 0usize;
             for c in r.iter().take(wordcraft_doc::table::MAX_COLS) {
                 let span = (c.colspan.clamp(1, 63) as usize).min(cols.saturating_sub(g).max(1));
@@ -868,7 +874,8 @@ fn flow_table(doc: &Document, t: &Table, depth: usize) -> FTable {
     let visible = |b: &Option<wordcraft_doc::props::Borders>| b.as_ref().is_some_and(|b| b.any_visible());
     let borderless =
         t.props.style.is_none() && !visible(&t.props.borders) && t.rows.iter().flat_map(|r| &r.cells).all(|c| !visible(&c.props.borders));
-    FTable { rows, widths: t.grid.clone(), borderless }
+    let heights = t.rows.iter().map(|r| r.props.height.map(|h| (h, r.props.height_rule == HeightRule::Exact))).collect();
+    FTable { rows, widths: t.grid.clone(), heights, borderless }
 }
 
 /// The document body as a flow.
@@ -1148,6 +1155,7 @@ mod tests {
         let mut t = FTable {
             rows: vec![vec![Cell { rowspan: 2, ..Default::default() }, Cell::default()], vec![Cell::default()]],
             widths: vec![],
+            heights: vec![],
             borderless: false,
         };
         t.insert_covered();

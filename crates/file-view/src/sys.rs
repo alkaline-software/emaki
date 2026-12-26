@@ -599,3 +599,174 @@ pub fn print_pdf(_window: &gpui::Window, bytes: &[u8], title: &str, _page: Optio
     open(&file.to_string_lossy());
     true
 }
+
+/// Where a finger is on the trackpad, each way from its upper left corner in parts of its height, and whether it still is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Finger {
+    pub at: (f32, f32),
+    pub down: bool,
+}
+
+/// What a trackpad drawn on says.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fingers {
+    Finger(Finger),
+    /// A key was pressed: the drawing is over.
+    Key,
+}
+
+/// The trackpad taken as a sheet to draw on, for as long as this is kept: where the finger is on it is said to who asked, and the pointer stands still, out of sight. Let go of, all is as it was.
+#[cfg(target_os = "macos")]
+pub struct Trackpad {
+    monitor: Option<objc2::rc::Retained<objc2::runtime::AnyObject>>,
+    view: objc2::rc::Retained<objc2_app_kit::NSView>,
+    was: usize,
+}
+
+#[cfg(target_os = "macos")]
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGAssociateMouseAndMouseCursorPosition(connected: u32) -> i32;
+}
+
+/// `says` is called on the main thread, in the middle of an event: it is to hand on what it is told and no more.
+#[cfg(target_os = "macos")]
+pub fn trackpad(window: &gpui::Window, says: impl Fn(Fingers) + 'static) -> Option<Trackpad> {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send, Message as _};
+    use objc2_foundation::{NSPoint, NSSize};
+    // `NSTouchTypeMaskIndirect`: a finger on a trackpad.
+    const INDIRECT: usize = 1 << 1;
+    // `NSTouchPhase`: ended or taken away, and every one there is.
+    const OVER: usize = 1 << 3 | 1 << 4;
+    const ANY: usize = usize::MAX;
+    // `NSEventType`, each a bit of the mask: the keys and what is held with them; the buttons, the moves, the drags and the wheel; and what fingers do.
+    const KEYS: u64 = 1 << 10 | 1 << 12;
+    const POINTER: u64 = 1 << 1 | 1 << 2 | 1 << 3 | 1 << 4 | 1 << 5 | 1 << 6 | 1 << 7 | 1 << 22;
+    const TOUCHES: u64 = 1 << 18 | 1 << 19 | 1 << 20 | 1 << 29 | 1 << 30 | 1 << 31;
+    // ⇧, ⌃, ⌥ and ⌘ in an event's flags: a key held with others says so at its coming up too, and that is no press.
+    const HELD: usize = 0b1111 << 17;
+    let view = ns_view(window)?;
+    // The first finger down draws; a palm or a second one does not.
+    let first = std::cell::Cell::new(None::<usize>);
+    let heard = block2::RcBlock::new(move |event: std::ptr::NonNull<AnyObject>| -> *mut AnyObject {
+        // SAFETY: the monitor hands a live `NSEvent` on the main thread, and each message is one that kind of event answers.
+        unsafe {
+            let event = event.as_ref();
+            let kind: usize = msg_send![event, type];
+            if 1u64 << kind & KEYS != 0 {
+                let held: usize = msg_send![event, modifierFlags];
+                if kind == 10 || held & HELD != 0 {
+                    says(Fingers::Key);
+                }
+                return std::ptr::null_mut();
+            }
+            if 1u64 << kind & TOUCHES == 0 {
+                return std::ptr::null_mut();
+            }
+            let touches: Option<Retained<AnyObject>> = msg_send![event, touchesMatchingPhase: ANY, inView: std::ptr::null::<AnyObject>()];
+            let all: Option<Retained<AnyObject>> = touches.and_then(|t| msg_send![&*t, allObjects]);
+            let Some(all) = all else { return std::ptr::null_mut() };
+            let count: usize = msg_send![&*all, count];
+            for n in 0..count {
+                let touch: Retained<AnyObject> = msg_send![&*all, objectAtIndex: n];
+                let who: Retained<AnyObject> = msg_send![&*touch, identity];
+                let who: usize = msg_send![&*who, hash];
+                let phase: usize = msg_send![&*touch, phase];
+                let resting: bool = msg_send![&*touch, isResting];
+                let over = phase & OVER != 0;
+                if first.get().is_none() && !over && !resting {
+                    first.set(Some(who));
+                }
+                if first.get() != Some(who) {
+                    continue;
+                }
+                let at: NSPoint = msg_send![&*touch, normalizedPosition];
+                let size: NSSize = msg_send![&*touch, deviceSize];
+                let shape = if size.height > 1. { size.width / size.height } else { 1.6 };
+                says(Fingers::Finger(Finger { at: ((at.x * shape) as f32, (1. - at.y) as f32), down: !over }));
+                if over {
+                    first.set(None);
+                }
+            }
+        }
+        std::ptr::null_mut()
+    });
+    // SAFETY: AppKit's own monitor with the block it asks for, and what the view and the pointer are told is undone as this is let go of. On the main thread, where a window is drawn.
+    unsafe {
+        let monitor: Option<Retained<AnyObject>> = msg_send![class!(NSEvent), addLocalMonitorForEventsMatchingMask: KEYS | POINTER | TOUCHES, handler: &*heard];
+        let monitor = Some(monitor?);
+        let was: usize = msg_send![view, allowedTouchTypes];
+        let _: () = msg_send![view, setAllowedTouchTypes: was | INDIRECT];
+        CGAssociateMouseAndMouseCursorPosition(0);
+        let _: () = msg_send![class!(NSCursor), hide];
+        Some(Trackpad { monitor, view: view.retain(), was })
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for Trackpad {
+    fn drop(&mut self) {
+        // SAFETY: the monitor is the one that was put up, taken down once.
+        unsafe {
+            if let Some(monitor) = self.monitor.take() {
+                let _: () = objc2::msg_send![objc2::class!(NSEvent), removeMonitor: &*monitor];
+            }
+            let _: () = objc2::msg_send![&*self.view, setAllowedTouchTypes: self.was];
+            CGAssociateMouseAndMouseCursorPosition(1);
+            let _: () = objc2::msg_send![objc2::class!(NSCursor), unhide];
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub struct Trackpad;
+
+/// No other system says where a finger is on its trackpad.
+#[cfg(not(target_os = "macos"))]
+pub fn trackpad(_window: &gpui::Window, _says: impl Fn(Fingers) + 'static) -> Option<Trackpad> {
+    None
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    /// The voice that reads aloud, made as it is first asked for.
+    static VOICE: std::cell::RefCell<Option<objc2::rc::Retained<objc2::runtime::AnyObject>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Words read aloud by the voice the person has the system speak with; what was being read stops, and with no words that is all. On the main thread.
+#[cfg(target_os = "macos")]
+pub fn speak(words: &str) {
+    use objc2::{class, msg_send};
+    VOICE.with(|v| {
+        let mut v = v.borrow_mut();
+        if v.is_none() && !words.is_empty() {
+            // SAFETY: AppKit's own class, there on every Mac.
+            *v = unsafe { msg_send![class!(NSSpeechSynthesizer), new] };
+        }
+        let Some(voice) = &*v else { return };
+        // SAFETY: the synthesizer made above, used on the thread it was made on.
+        unsafe {
+            let _: () = msg_send![&**voice, stopSpeaking];
+            if !words.is_empty() {
+                let _: bool = msg_send![&**voice, startSpeakingString: &*objc2_foundation::NSString::from_str(words)];
+            }
+        }
+    });
+}
+
+/// Whether something is being read aloud.
+#[cfg(target_os = "macos")]
+pub fn speaking() -> bool {
+    // SAFETY: as above.
+    VOICE.with(|v| v.borrow().as_ref().is_some_and(|voice| unsafe { objc2::msg_send![&**voice, isSpeaking] }))
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn speak(_words: &str) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn speaking() -> bool {
+    false
+}

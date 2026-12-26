@@ -28,7 +28,7 @@ use ropey::Rope;
 
 use super::decorations::DecorationCollections;
 use super::line_decorations::LineDecorationProviders;
-use super::lsp::{ContextMenuContent, HoverDefinition, Inlay, InlineCompletion};
+use super::lsp::{CompletionProvider, ContextMenuContent, HoverDefinition, Inlay, InlineCompletion};
 use super::spacers::SpacerProvider;
 use crate::input::{
     GutterDecoration, HighlightStyleResolver, InputEdit, InputHighlighter, LineDecoration,
@@ -49,7 +49,7 @@ pub struct TextareaMode;
 pub struct EditorMode;
 
 pub(crate) mod sealed {
-    use super::{Inlay, InputBaseState, InputModeKind, Window};
+    use super::{CompletionProvider, Inlay, InlineCompletion, InputBaseState, InputModeKind, Rc, Window};
 
     /// Also holds the hooks the shared element calls that are not public API,
     /// since code outside the crate cannot name this trait.
@@ -71,11 +71,54 @@ pub(crate) mod sealed {
             Self: InputModeKind,
         {
         }
+
+        /// The inline completion a field holds, none where nobody gives it any. (Studio addition.)
+        fn inline(_state: &InputBaseState<Self>) -> Option<&InlineCompletion>
+        where
+            Self: InputModeKind,
+        {
+            None
+        }
+
+        /// The same, to change. (Studio addition.)
+        fn inline_mut(_state: &mut InputBaseState<Self>) -> Option<&mut InlineCompletion>
+        where
+            Self: InputModeKind,
+        {
+            None
+        }
+
+        /// Who gives it. (Studio addition.)
+        fn inline_provider(_state: &InputBaseState<Self>) -> Option<Rc<dyn CompletionProvider>>
+        where
+            Self: InputModeKind,
+        {
+            None
+        }
     }
 }
 
-impl sealed::Sealed for InputMode {}
-impl sealed::Sealed for TextareaMode {}
+// A plain field has an inline completion where its owner gives it somebody to ask (`set_suggester`). (Studio addition.)
+macro_rules! plain_field {
+    ($mode:ty) => {
+        impl sealed::Sealed for $mode {
+            fn inline(state: &InputBaseState<Self>) -> Option<&InlineCompletion> {
+                state.extras.next.as_ref().map(|next| &next.1)
+            }
+
+            fn inline_mut(state: &mut InputBaseState<Self>) -> Option<&mut InlineCompletion> {
+                state.extras.next.as_mut().map(|next| &mut next.1)
+            }
+
+            fn inline_provider(state: &InputBaseState<Self>) -> Option<Rc<dyn CompletionProvider>> {
+                state.extras.next.as_ref().map(|next| next.0.clone())
+            }
+        }
+    };
+}
+
+plain_field!(InputMode);
+plain_field!(TextareaMode);
 
 /// The modes whose layout spans more than one line: [`TextareaMode`] and
 /// [`EditorMode`].
@@ -317,33 +360,34 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
 
     /// Takes the pending inline completion, when Tab should accept it.
     fn accept_inline_completion(
-        _state: &mut InputBaseState<Self>,
-        _window: &mut Window,
-        _cx: &mut gpui::Context<InputBaseState<Self>>,
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
     ) -> bool {
-        false
+        state.accept_inline_completion(window, cx)
     }
 
     /// Takes the next word of it alone. (Studio addition.)
     fn accept_inline_word(
-        _state: &mut InputBaseState<Self>,
-        _window: &mut Window,
-        _cx: &mut gpui::Context<InputBaseState<Self>>,
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
     ) -> bool {
-        false
+        state.accept_inline_word(window, cx)
     }
 
     /// Asks for one after an edit that is not a letter typed: a new line. (Studio addition.)
     fn ask_inline_completion(
-        _state: &mut InputBaseState<Self>,
-        _window: &mut Window,
-        _cx: &mut gpui::Context<InputBaseState<Self>>,
+        state: &mut InputBaseState<Self>,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
+        state.schedule_inline_completion(window, cx);
     }
 
     /// Whether an inline completion is waiting to be accepted.
-    fn has_inline_completion(_state: &InputBaseState<Self>) -> bool {
-        false
+    fn has_inline_completion(state: &InputBaseState<Self>) -> bool {
+        state.has_inline_completion()
     }
 
     /// Reacts to a click, for Cmd-click go-to-definition.
@@ -364,21 +408,23 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
     ) {
     }
 
-    /// Offers freshly typed text to the completion engine.
+    /// Offers freshly typed text to the completion engine. A plain field has the inline completion alone. (Studio change.)
     fn on_text_typed(
-        _state: &mut InputBaseState<Self>,
+        state: &mut InputBaseState<Self>,
         _range: &std::ops::Range<usize>,
-        _text: &str,
-        _window: &mut Window,
-        _cx: &mut gpui::Context<InputBaseState<Self>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
+        state.go_on_inline(text, window, cx);
     }
 
     /// Drops any inline completion after the text or cursor moved.
     fn clear_inline_completion(
-        _state: &mut InputBaseState<Self>,
-        _cx: &mut gpui::Context<InputBaseState<Self>>,
+        state: &mut InputBaseState<Self>,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
     ) {
+        state.clear_inline_completion(cx);
     }
 
     /// Closes any open completion or code-action menu.
@@ -498,6 +544,8 @@ impl InputModeKind for TextareaMode {
 pub struct TextareaExtras {
     pub(crate) decorations: Vec<TextDecoration>,
     pub(crate) revision: u64,
+    /// Who says what comes next in it, and what they said. (Studio addition.)
+    pub(crate) next: Option<Box<(Rc<dyn CompletionProvider>, InlineCompletion)>>,
 }
 
 impl InputExtras for TextareaExtras {
@@ -511,6 +559,16 @@ impl InputExtras for TextareaExtras {
 
     fn decorations_revision(&self) -> u64 {
         self.revision
+    }
+
+    fn inline_completion_words(&self, cursor: usize) -> Option<&str> {
+        self.next.as_ref()?.1.words_at(cursor)
+    }
+
+    fn inline_completion_shown(&self, shown: bool) {
+        if let Some(next) = &self.next {
+            next.1.shown.set(shown);
+        }
     }
 }
 // `EditorMode`'s implementation lives with the editor code, next to the

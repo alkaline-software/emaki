@@ -149,6 +149,18 @@ mod tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 
+    /// One drawn here says how it moves, whether or not it stands where icons
+    /// move today: a row or a button that takes it later finds it ready.
+    #[test]
+    fn every_drawn_icon_says_how_it_moves() {
+        let here = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        for table in ["draw/own.tsv", "../file-view/draw/own.tsv"] {
+            let Ok(rows) = std::fs::read_to_string(here.join(table)) else { continue };
+            let still: Vec<&str> = rows.lines().skip(1).filter(|r| r.split('\t').nth(4).is_none_or(str::is_empty)).filter_map(|r| r.split('\t').next()).collect();
+            assert!(still.is_empty(), "{table}: {still:?}");
+        }
+    }
+
     /// Every frame of every motion fills all its blanks, is drawn by what
     /// draws the window's icons, and ends at the icon at rest.
     #[test]

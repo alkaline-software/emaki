@@ -3,11 +3,11 @@
 //! table's rows, columns and borders, and what is chosen, carried elsewhere.
 
 use wordcraft_doc::{Block, Path as At, StoryRef};
-use wordcraft_engine::cmd::table_resize::{self, ResizeTarget};
 use wordcraft_engine::Selection;
 use wordcraft_geom::Rect;
 use wordcraft_layout::Placed;
 
+use super::borders::{self, Border};
 use super::cells::{over, Cells, WHOLE};
 use super::*;
 
@@ -73,16 +73,27 @@ struct Carry {
 
 /// A table's border, taken on a page at a point and carried to another.
 struct Held {
-    target: ResizeTarget,
+    border: Border,
+    /// How far it can go each way, and with ⇧.
+    room: [(f32, f32); 2],
     page: usize,
     from: (f32, f32),
     at: (f32, f32),
-    keys: Modifiers,
+    along: bool,
+}
+
+impl Held {
+    /// How far it has gone: no farther than it can stand.
+    fn by(&self) -> f32 {
+        let by = if matches!(self.border.edge, borders::Edge::Row(_)) { self.at.1 - self.from.1 } else { self.at.0 - self.from.0 };
+        let (back, on) = self.room[usize::from(self.along)];
+        by.clamp(back.min(0.), on.max(0.))
+    }
 }
 
 /// What stands under the pointer beside words.
 enum Under {
-    Edge(ResizeTarget),
+    Edge(Border),
     Row(At, usize),
     Column(At, usize),
     Lines,
@@ -116,14 +127,12 @@ impl WordPane {
         }
         let story = self.story_here();
         let layout = self.session.layout();
-        let zoom = self.zoom(&layout);
+        let zoom = self.zoom_on(&layout, page);
         if layout.object_at_in(page, x, y, 0., story).is_some() {
             return None;
         }
-        let doc = &self.session.doc;
-        let target = table_resize::resize_target(&layout, doc, page, x, y, NEAR / zoom);
-        if let Some(target) = target.filter(|t| t.story == story && t.edge != table_resize::Edge::Corner) {
-            return Some(Under::Edge(target));
+        if let Some(border) = Border::under(&layout, &self.session.doc, page, story, (x, y), NEAR / zoom) {
+            return Some(Under::Edge(border));
         }
         // Of a table in another, the one within.
         let deepest = |a: &(&At, usize), b: &(&At, usize)| a.0.0.len().cmp(&b.0.0.len());
@@ -144,9 +153,9 @@ impl WordPane {
         if let Some(carry) = &self.hand.carry {
             return Some(if carry.copies { Cursor::Copy } else { Cursor::Grabbing });
         }
-        let of = |t: &ResizeTarget| if matches!(t.edge, table_resize::Edge::Row(_)) { Cursor::RowHeight } else { Cursor::ColumnWidth };
+        let of = |b: &Border| if matches!(b.edge, borders::Edge::Row(_)) { Cursor::RowHeight } else { Cursor::ColumnWidth };
         if let Some(held) = &self.hand.edge {
-            return Some(of(&held.target));
+            return Some(of(&held.border));
         }
         match self.under(page, x, y) {
             Some(Under::Edge(t)) => Some(of(&t)),
@@ -177,12 +186,14 @@ impl WordPane {
             return false;
         }
         match self.under(page, x, y) {
-            Some(Under::Edge(target)) => {
+            Some(Under::Edge(border)) => {
                 if e.click_count == 2 {
                     self.hand.edge = None;
-                    self.fit_column(&target, page, x, y, cx);
+                    self.fit_column(&border, page, cx);
                 } else if e.click_count == 1 {
-                    self.hand.edge = Some(Held { target, page, from: (x, y), at: (x, y), keys: e.modifiers });
+                    let layout = self.session.layout();
+                    let room = [false, true].map(|along| border.room(&layout, &self.session.doc, page, along));
+                    self.hand.edge = Some(Held { border, room, page, from: (x, y), at: (x, y), along: e.modifiers.shift });
                 }
                 return true;
             }
@@ -214,15 +225,22 @@ impl WordPane {
     }
 
     /// The column left of a border as wide as the widest of its words asks, as far as the page's own margin. Those after it keep their widths.
-    fn fit_column(&mut self, target: &ResizeTarget, page: usize, x: f32, y: f32, cx: &mut Context<Self>) {
-        let table_resize::Edge::Column(line) = target.edge else { return };
-        let Some(column) = line.checked_sub(1) else { return };
+    fn fit_column(&mut self, border: &Border, page: usize, cx: &mut Context<Self>) {
         let layout = self.session.layout();
-        let Some(by) = fitted(&self.session.doc, target, column, layout.pages.get(page).map(|p| p.body.x + p.body.w)) else { return };
+        let Some(body) = layout.pages.get(page).map(|p| p.body) else { return };
+        let Some(by) = border.fitted(&self.session.doc, body) else { return };
+        let (back, on) = border.room(&layout, &self.session.doc, page, true);
         if by.abs() > 0.5 {
-            let zoom = self.zoom(&layout);
-            self.run_to("table.resizeDrag", json!({"page": page, "x": x, "y": y, "toX": x + by, "toY": y, "shift": true, "reach": NEAR / zoom}), Some(View::Stays), cx);
+            self.move_border(border, page, by.clamp(back.min(0.), on.max(0.)), true, cx);
         }
+    }
+
+    fn move_border(&mut self, border: &Border, page: usize, by: f32, along: bool, cx: &mut Context<Self>) {
+        self.settle_composing();
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| borders::moved(&mut self.session, border, page, by, along))).unwrap_or(false) {
+            self.after_with(View::Stays, cx);
+        }
+        cx.notify();
     }
 
     /// An inline picture pressed is chosen, and goes where it is carried.
@@ -314,7 +332,7 @@ impl WordPane {
             let at = self.page_at(e.position);
             if let (true, Some((page, x, y)), Some(edge)) = (held, at, self.hand.edge.as_mut()) {
                 if page == edge.page {
-                    (edge.at, edge.keys) = ((x, y), e.modifiers);
+                    (edge.at, edge.along) = ((x, y), e.modifiers.shift);
                 }
             } else if !held {
                 self.hand.edge = None;
@@ -365,19 +383,14 @@ impl WordPane {
     /// The border held, as a line down or across its page.
     pub(super) fn edge_line(&self) -> Option<(usize, f32, bool)> {
         let held = self.hand.edge.as_ref().filter(|h| h.from != h.at)?;
-        let across = matches!(held.target.edge, table_resize::Edge::Row(_));
-        Some((held.page, if across { held.at.1 } else { held.at.0 }, !across))
+        Some((held.page, held.border.place()? + held.by(), matches!(held.border.edge, borders::Edge::Column(_))))
     }
 
     /// Let go of. Whether something was held.
     pub(super) fn hand_lift(&mut self, cx: &mut Context<Self>) -> bool {
         (self.hand.by, self.hand.began) = (None, None);
-        if let Some(Held { page, from, at, keys, .. }) = self.hand.edge.take() {
-            if from != at {
-                let zoom = { let l = self.session.layout(); self.zoom(&l) };
-                let with = json!({"page": page, "x": from.0, "y": from.1, "toX": at.0, "toY": at.1, "shift": keys.shift, "reach": NEAR / zoom});
-                self.run_to("table.resizeDrag", with, Some(View::Stays), cx);
-            }
+        if let Some(held) = self.hand.edge.take() {
+            self.move_border(&held.border, held.page, held.by(), held.along, cx);
             cx.notify();
             return true;
         }
@@ -405,14 +418,6 @@ impl WordPane {
         }
         held
     }
-}
-
-/// How much wider a column is to be for its words, or narrower. A table in another's cell has that cell for its room and grows no wider.
-fn fitted(doc: &wordcraft_doc::Document, target: &ResizeTarget, column: usize, margin: Option<f32>) -> Option<f32> {
-    let (least, most) = *wordcraft_layout::measure_table_columns(doc, doc.table(target.story, &target.table)?).get(column)?;
-    let now = *target.widths().get(column)?;
-    let more = if target.table.0.len() > 1 { 0. } else { (margin? - target.right()).max(0.) };
-    Some(most.min((now + more).max(least)) - now)
 }
 
 /// A place counted from its story's end, which stays the same whatever is

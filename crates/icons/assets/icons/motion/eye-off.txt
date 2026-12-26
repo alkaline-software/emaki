@@ -1,41 +1,41 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none"><defs><mask id="i-m0" maskUnits="userSpaceOnUse" x="-6" y="-6" width="36" height="36"><rect x="-6" y="-6" width="36" height="36" fill="#fff"></rect><g transform="translate(12 12) rotate(0) scale(1 1) translate(-12 -12)" stroke-opacity="1"><path d="M4.119 2.881L21.119 19.881" fill="none" stroke="#000" stroke-width="3.75" stroke-linecap="round" stroke-dasharray="{0}"></path></g></mask><mask id="i-m1" maskUnits="userSpaceOnUse" x="-6" y="-6" width="36" height="36"><rect x="-6" y="-6" width="36" height="36" fill="#fff"></rect><g transform="translate(12 12) rotate(0) scale(1 1) translate(-12 -12)" stroke-opacity="1"><path d="M4.119 2.881L21.119 19.881" fill="none" stroke="#000" stroke-width="3.75" stroke-linecap="round" stroke-dasharray="{1}"></path></g></mask></defs><g><g mask="url(#i-m0)"><g transform="{2}"><path d="M2 12A10.522 10.522 0 0 1 22 12A10.522 10.522 0 0 1 2 12Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"></path></g></g><g mask="url(#i-m1)"><g transform="{3}"><path d="M13.591 13.591A2.25 2.25 0 0 1 10.409 10.409" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"></path></g></g><g transform="translate(12 12) rotate(0) scale(1 1) translate(-12 -12)" stroke-opacity="1"><path d="M4.207 4.207L19.793 19.793" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="{4}"></path></g></g></svg>
-3.03 33.04	3.03 33.04	translate(12 12) rotate(0) scale(1 0.856) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.856) translate(-12 -12)	2.78 31.04
-5.79 33.04	5.79 33.04	translate(12 12) rotate(0) scale(1 0.73) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.73) translate(-12 -12)	5.31 31.04
-8.29 33.04	8.29 33.04	translate(12 12) rotate(0) scale(1 0.622) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.622) translate(-12 -12)	7.60 31.04
-10.55 33.04	10.55 33.04	translate(12 12) rotate(0) scale(1 0.529) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.529) translate(-12 -12)	9.68 31.04
-12.60 33.04	12.60 33.04	translate(12 12) rotate(0) scale(1 0.451) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.451) translate(-12 -12)	11.55 31.04
-14.42 33.04	14.42 33.04	translate(12 12) rotate(0) scale(1 0.386) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.386) translate(-12 -12)	13.23 31.04
-16.04 33.04	16.04 33.04	translate(12 12) rotate(0) scale(1 0.334) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.334) translate(-12 -12)	14.70 31.04
-17.45 33.04	17.45 33.04	translate(12 12) rotate(0) scale(1 0.293) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.293) translate(-12 -12)	16.00 31.04
-18.70 33.04	18.70 33.04	translate(12 12) rotate(0) scale(1 0.261) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.261) translate(-12 -12)	17.15 31.04
-19.79 33.04	19.79 33.04	translate(12 12) rotate(0) scale(1 0.237) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.237) translate(-12 -12)	18.14 31.04
-20.70 33.04	20.70 33.04	translate(12 12) rotate(0) scale(1 0.221) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.221) translate(-12 -12)	18.98 31.04
-21.49 33.04	21.49 33.04	translate(12 12) rotate(0) scale(1 0.21) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.21) translate(-12 -12)	19.71 31.04
-22.14 33.04	22.14 33.04	translate(12 12) rotate(0) scale(1 0.204) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.204) translate(-12 -12)	20.30 31.04
-22.67 33.04	22.67 33.04	translate(12 12) rotate(0) scale(1 0.201) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.201) translate(-12 -12)	20.79 31.04
-23.08 33.04	23.08 33.04	translate(12 12) rotate(0) scale(1 0.2) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.2) translate(-12 -12)	21.16 31.04
-23.39 33.04	23.39 33.04	translate(12 12) rotate(0) scale(1 0.203) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.203) translate(-12 -12)	21.45 31.04
-23.66 33.04	23.66 33.04	translate(12 12) rotate(0) scale(1 0.237) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.237) translate(-12 -12)	21.69 31.04
-23.83 33.04	23.83 33.04	translate(12 12) rotate(0) scale(1 0.298) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.298) translate(-12 -12)	21.84 31.04
-23.92 33.04	23.92 33.04	translate(12 12) rotate(0) scale(1 0.379) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.379) translate(-12 -12)	21.93 31.04
-23.99 33.04	23.99 33.04	translate(12 12) rotate(0) scale(1 0.471) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.471) translate(-12 -12)	22.00 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 0.566) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.566) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 0.661) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.661) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 0.75) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.75) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 0.831) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.831) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 0.902) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.902) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 0.961) translate(-12 -12)	translate(12 12) rotate(0) scale(1 0.961) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 1.009) translate(-12 -12)	translate(12 12) rotate(0) scale(1 1.009) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 1.046) translate(-12 -12)	translate(12 12) rotate(0) scale(1 1.046) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 1.072) translate(-12 -12)	translate(12 12) rotate(0) scale(1 1.072) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 1.089) translate(-12 -12)	translate(12 12) rotate(0) scale(1 1.089) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 1.099) translate(-12 -12)	translate(12 12) rotate(0) scale(1 1.099) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 1.101) translate(-12 -12)	translate(12 12) rotate(0) scale(1 1.101) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 1.098) translate(-12 -12)	translate(12 12) rotate(0) scale(1 1.098) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 1.091) translate(-12 -12)	translate(12 12) rotate(0) scale(1 1.091) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 1.082) translate(-12 -12)	translate(12 12) rotate(0) scale(1 1.082) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 1.071) translate(-12 -12)	translate(12 12) rotate(0) scale(1 1.071) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 1.059) translate(-12 -12)	translate(12 12) rotate(0) scale(1 1.059) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 1.047) translate(-12 -12)	translate(12 12) rotate(0) scale(1 1.047) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 1.035) translate(-12 -12)	translate(12 12) rotate(0) scale(1 1.035) translate(-12 -12)	22.04 31.04
-24.04 33.04	24.04 33.04	translate(12 12) rotate(0) scale(1 1.025) translate(-12 -12)	translate(12 12) rotate(0) scale(1 1.025) translate(-12 -12)	22.04 31.04
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none"><defs><mask id="i-m0" maskUnits="userSpaceOnUse" x="-6" y="-6" width="36" height="36"><rect x="-6" y="-6" width="36" height="36" fill="#fff"></rect><g transform="translate(12 12) rotate(0) scale(1 1) translate(-12 -12)" stroke-opacity="1"><path d="M4.119 2.881L21.119 19.881" fill="none" stroke="#000" stroke-width="3.3" stroke-linecap="round" stroke-dasharray="{0}"></path></g></mask></defs><g><g mask="url(#i-m0)"><g transform="{1}"><path d="M2 12A10.522 10.522 0 0 1 22 12A10.522 10.522 0 0 1 2 12Z" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"></path></g></g><g transform="translate(12 12) rotate(0) scale(1 1) translate(-12 -12)" stroke-opacity="1"><path d="M4.207 4.207L19.793 19.793" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="{2}"></path></g></g></svg>
+3.03 33.04	translate(12 12) rotate(0) scale(1 0.856) translate(-12 -12)	2.78 31.04
+5.79 33.04	translate(12 12) rotate(0) scale(1 0.73) translate(-12 -12)	5.31 31.04
+8.29 33.04	translate(12 12) rotate(0) scale(1 0.622) translate(-12 -12)	7.60 31.04
+10.55 33.04	translate(12 12) rotate(0) scale(1 0.529) translate(-12 -12)	9.68 31.04
+12.60 33.04	translate(12 12) rotate(0) scale(1 0.451) translate(-12 -12)	11.55 31.04
+14.42 33.04	translate(12 12) rotate(0) scale(1 0.386) translate(-12 -12)	13.23 31.04
+16.04 33.04	translate(12 12) rotate(0) scale(1 0.334) translate(-12 -12)	14.70 31.04
+17.45 33.04	translate(12 12) rotate(0) scale(1 0.293) translate(-12 -12)	16.00 31.04
+18.70 33.04	translate(12 12) rotate(0) scale(1 0.261) translate(-12 -12)	17.15 31.04
+19.79 33.04	translate(12 12) rotate(0) scale(1 0.237) translate(-12 -12)	18.14 31.04
+20.70 33.04	translate(12 12) rotate(0) scale(1 0.221) translate(-12 -12)	18.98 31.04
+21.49 33.04	translate(12 12) rotate(0) scale(1 0.21) translate(-12 -12)	19.71 31.04
+22.14 33.04	translate(12 12) rotate(0) scale(1 0.204) translate(-12 -12)	20.30 31.04
+22.67 33.04	translate(12 12) rotate(0) scale(1 0.201) translate(-12 -12)	20.79 31.04
+23.08 33.04	translate(12 12) rotate(0) scale(1 0.2) translate(-12 -12)	21.16 31.04
+23.39 33.04	translate(12 12) rotate(0) scale(1 0.203) translate(-12 -12)	21.45 31.04
+23.66 33.04	translate(12 12) rotate(0) scale(1 0.237) translate(-12 -12)	21.69 31.04
+23.83 33.04	translate(12 12) rotate(0) scale(1 0.298) translate(-12 -12)	21.84 31.04
+23.92 33.04	translate(12 12) rotate(0) scale(1 0.379) translate(-12 -12)	21.93 31.04
+23.99 33.04	translate(12 12) rotate(0) scale(1 0.471) translate(-12 -12)	22.00 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 0.566) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 0.661) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 0.75) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 0.831) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 0.902) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 0.961) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 1.009) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 1.046) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 1.072) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 1.089) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 1.099) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 1.101) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 1.098) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 1.091) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 1.082) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 1.071) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 1.059) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 1.047) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 1.035) translate(-12 -12)	22.04 31.04
+24.04 33.04	translate(12 12) rotate(0) scale(1 1.025) translate(-12 -12)	22.04 31.04

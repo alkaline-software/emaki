@@ -1,6 +1,6 @@
 //! The pointer on a PDF's marks: what is under it, a tool in the hand, a mark chosen, moved and drawn to another size, a new one drawn, and the keys that do the same.
 
-use file_core::pdf_marks::{self as pdf, Family, FieldKind, Filled, Kind, Mark, Rgb, Spot, Type};
+use file_core::pdf_marks::{self as pdf, Dash, Family, FieldKind, Filled, Kind, Mark, Rgb, Spot, Type};
 use hayro::hayro_interpret::util::TransformExt as _;
 use hayro::kurbo::{Affine, Point as Place};
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,13 @@ pub enum Hand {
     Line,
     Arrow,
     Box,
+    Round,
     Oval,
+    Bubble,
+    Star,
+    Hexagon,
+    /// A part of a page, to be copied, cropped to or drawn over (`area.rs`).
+    Area,
 }
 
 impl Hand {
@@ -34,8 +40,10 @@ impl Hand {
             Hand::Text => Kind::Text,
             Hand::Ink => Kind::Ink,
             Hand::Line | Hand::Arrow => Kind::Line,
-            Hand::Box => Kind::Box,
+            Hand::Box | Hand::Round => Kind::Box,
             Hand::Oval => Kind::Oval,
+            Hand::Bubble | Hand::Star | Hand::Hexagon => Kind::Polygon,
+            Hand::Area => Kind::Other,
         }
     }
 }
@@ -57,6 +65,14 @@ pub(crate) struct Kit {
     pub(crate) family: u8,
     pub(crate) bold: bool,
     pub(crate) italic: bool,
+    /// 0 left, 1 in the middle, 2 right.
+    pub(crate) align: u8,
+    /// 0 whole, 1 dashed, 2 dotted.
+    pub(crate) dash: u8,
+    /// Which of a line's ends are arrows: 1 its last, 2 its first, 3 both.
+    pub(crate) heads: u8,
+    /// A signature's ink.
+    pub(crate) sign: Rgb,
     /// The shape last drawn, by its place among them (`tools::SHAPES`).
     pub(crate) shape: u8,
 }
@@ -64,7 +80,7 @@ pub(crate) struct Kit {
 impl Default for Kit {
     fn default() -> Self {
         let red = [0.878, 0.192, 0.192];
-        Kit { marker: MARKERS[0].1, under: red, line: red, fill: None, note: MARKERS[0].1, wide: 2., words: [0.; 3], size: 14., family: 0, bold: false, italic: false, shape: 2 }
+        Kit { marker: MARKERS[0].1, under: red, line: red, fill: None, note: MARKERS[0].1, wide: 2., words: [0.; 3], size: 14., family: 0, bold: false, italic: false, align: 0, dash: 0, heads: 1, sign: [0.; 3], shape: 2 }
     }
 }
 
@@ -82,7 +98,30 @@ impl Kit {
     }
 
     pub(super) fn face(&self) -> Type {
-        Type { family: family_of(self.family), bold: self.bold, italic: self.italic, size: self.size, ink: self.words, align: 0 }
+        Type { family: family_of(self.family), bold: self.bold, italic: self.italic, size: self.size, ink: self.words, align: self.align }
+    }
+}
+
+pub(super) const DASHES: [Dash; 3] = [Dash::None, Dash::Dashed, Dash::Dotted];
+
+pub(super) fn dash_of(n: u8) -> Dash {
+    DASHES[n.min(2) as usize]
+}
+
+/// How round the corners of a round box are.
+const ROUND: f64 = 12.;
+
+/// A shape in the box drawn for it, standing upright on a page that stands turned.
+fn shape_in(hand: Hand, rect: [f64; 4], turn: u8) -> Vec<Spot> {
+    let ([a, b, c, d, e, f], (w, h)) = pdf::upright(rect, turn);
+    let to = |[x, y]: Spot| [a * x + c * y + e, b * x + d * y + f];
+    match hand {
+        Hand::Bubble => {
+            let (p, q) = (to([0., h * 0.26]), to([w, h]));
+            pdf::shapes::bubble([p[0].min(q[0]), p[1].min(q[1]), p[0].max(q[0]), p[1].max(q[1])], to([w * 0.2, 0.]))
+        }
+        Hand::Star => pdf::shapes::star([0., 0., w, h]).into_iter().map(to).collect(),
+        _ => pdf::shapes::hexagon([0., 0., w, h]).into_iter().map(to).collect(),
     }
 }
 
@@ -100,13 +139,20 @@ pub(super) enum Grip {
     Draw(u32, Spot, Mark),
     /// A press on a mark over words, which chooses it if the pointer stays.
     Tap(Named, Point<Pixels>),
+    /// A part of a page being drawn out, from where.
+    Area(u32, Spot),
 }
+
+/// The name the part of a page chosen goes by where a mark's would stand: no mark has it.
+pub(super) const AREA: u64 = 0;
 
 /// How far from a line a press is still on it, on the screen.
 const NEAR: f64 = 5.;
 /// How large a handle is, and how much more of it answers.
 pub(super) const HANDLE: f32 = 7.;
 const REACH: f32 = 4.;
+/// The handle of a bubble's point, after the eight of its box.
+const TIP: usize = 8;
 /// The least a new shape is drawn: under it a press was only a press.
 const LEAST: f64 = 4.;
 /// How large a note's sign is.
@@ -134,6 +180,12 @@ fn is_on(m: &Mark, p: Spot, near: f64) -> bool {
             p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1]
         }),
         Kind::Ink | Kind::Line => m.strokes.iter().any(|s| s.windows(2).any(|w| off_line(p, w[0], w[1]) <= edge) || s.len() == 1 && off_line(p, s[0], s[0]) <= edge),
+        Kind::Polygon => {
+            let line = m.strokes.first().map_or(&[][..], |s| s);
+            let sides = || (0..line.len()).map(|n| (line[n], line[(n + 1) % line.len()]));
+            let inside = || sides().filter(|(a, b)| (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0]).count() % 2 == 1;
+            sides().any(|(a, b)| off_line(p, a, b) <= edge) || m.fill.is_some() && inside()
+        }
         Kind::Box if m.fill.is_none() => within(near) && !(p[0] > x0 + edge && p[0] < x1 - edge && p[1] > y0 + edge && p[1] < y1 - edge),
         Kind::Oval => {
             let (rx, ry) = (((x1 - x0) / 2.).max(0.1), ((y1 - y0) / 2.).max(0.1));
@@ -148,6 +200,11 @@ fn is_on(m: &Mark, p: Spot, near: f64) -> bool {
 impl Reader {
     // -- where things are ---------------------------------------------------------
 
+    /// How many points of the window a unit of a leaf's page is.
+    pub(super) fn zoom_of(&self, leaf: u32) -> f64 {
+        self.doc().and_then(|d| d.place_of(leaf)).map_or(self.layout.usual, |page| self.layout.zoom(page)) as f64
+    }
+
     /// What takes a page's own units to the view as it stands: past its corner, turned and as large as it is read.
     pub(super) fn onto(&self, page: usize) -> Option<Affine> {
         let doc = self.doc()?;
@@ -156,7 +213,7 @@ impl Reader {
         }
         let [left, top, ..] = self.layout.page(page);
         let (x, y) = self.roll.at();
-        Some(Affine::translate((left - x, top - y)) * Affine::scale(self.layout.zoom as f64) * work::turn_of(self.turn, doc.sizes[page]) * doc.pdf.pages().get(page)?.initial_transform(true).to_kurbo())
+        Some(Affine::translate((left - x, top - y)) * Affine::scale(self.layout.zoom(page) as f64) * work::turn_of(self.turn, doc.sizes[page]) * doc.pdf.pages().get(page)?.initial_transform(true).to_kurbo())
     }
 
     /// The page under a point of the window, its leaf, and the point in the page's own units.
@@ -186,7 +243,7 @@ impl Reader {
     /// The mark a point of the window is on, the last drawn first.
     pub(super) fn mark_at(&self, at: Point<Pixels>) -> Option<(Named, Mark)> {
         let (_, leaf, p) = self.spot(at)?;
-        let near = NEAR / self.layout.zoom as f64;
+        let near = NEAR / self.zoom_of(leaf);
         self.marking.marks(leaf).iter().rev().find(|m| is_on(m, p, near)).map(|m| ((leaf, m.id), m.clone()))
     }
 
@@ -202,6 +259,11 @@ impl Reader {
 
     /// The handles of the mark chosen, in the view: a line's two ends, or eight round its box.
     pub(super) fn handles(&self) -> Vec<(usize, Point<Pixels>)> {
+        if let Some((leaf, rect)) = self.marking.area {
+            let Some([x0, y0, x1, y1]) = self.doc().and_then(|d| d.place_of(leaf)).and_then(|page| self.box_in(page, rect)) else { return Vec::new() };
+            let (mx, my) = ((x0 + x1) / 2., (y0 + y1) / 2.);
+            return [(x0, y0), (mx, y0), (x1, y0), (x1, my), (x1, y1), (mx, y1), (x0, y1), (x0, my)].into_iter().enumerate().map(|(n, (x, y))| (n, point(px(x), px(y)))).collect();
+        }
         let Some((named, mark)) = self.marking.chosen.and_then(|c| Some((c, self.marking.mark(c)?))) else { return Vec::new() };
         let Some(page) = self.doc().and_then(|d| d.place_of(named.0)) else { return Vec::new() };
         if mark.held || !self.marking.may().mark || mark.kind.on_words() || mark.kind == Kind::Note || self.marking.writing.is_some() {
@@ -216,11 +278,17 @@ impl Reader {
         let (mx, my) = ((x0 + x1) / 2., (y0 + y1) / 2.);
         let all = [(x0, y0), (mx, y0), (x1, y0), (x1, my), (x1, y1), (mx, y1), (x0, y1), (x0, my)];
         // A small one has its corners alone, and words their two sides: they are as tall as they are.
-        let shows = |n: usize| if mark.kind == Kind::Text { n == 3 || n == 7 } else { n % 2 == 0 || if n % 4 == 1 { x1 - x0 > 40. } else { y1 - y0 > 40. } };
-        all.into_iter().enumerate().filter(|(n, _)| shows(*n)).map(|(n, (x, y))| (n, point(px(x), px(y)))).collect()
+        let shows = |n: usize| if mark.kind == Kind::Text { n == 3 || n == 7 } else if mark.kind == Kind::Sign { n % 2 == 0 } else { n % 2 == 0 || if n % 4 == 1 { x1 - x0 > 40. } else { y1 - y0 > 40. } };
+        let mut out: Vec<_> = all.into_iter().enumerate().filter(|(n, _)| shows(*n)).map(|(n, (x, y))| (n, point(px(x), px(y)))).collect();
+        // A bubble's point is taken by itself.
+        if let (Some((_, tip)), Some(to)) = (pdf::shapes::bubble_of(&mark), self.onto(page)) {
+            let p = to * Place::new(tip[0], tip[1]);
+            out.insert(0, (TIP, point(px(p.x as f32), px(p.y as f32))));
+        }
+        out
     }
 
-    fn handle_at(&self, at: Point<Pixels>) -> Option<usize> {
+    pub(super) fn handle_at(&self, at: Point<Pixels>) -> Option<usize> {
         let at = at - self.roll.0.view.get().origin;
         self.handles().into_iter().find(|(_, p)| (at.x - p.x).abs() <= px(HANDLE / 2. + REACH) && (at.y - p.y).abs() <= px(HANDLE / 2. + REACH)).map(|h| h.0)
     }
@@ -231,9 +299,17 @@ impl Reader {
             return Some(match grip {
                 Grip::Move(_, _, _, true) => Cursor::Move,
                 Grip::Handle(named, n, ..) => self.handle_cursor(*named, *n),
-                Grip::Draw(..) => Cursor::Draw,
+                Grip::Draw(..) | Grip::Area(..) => Cursor::Draw,
                 _ => return None,
             });
+        }
+        if let Some((leaf, _)) = self.marking.area {
+            if let Some(n) = self.handle_at(at) {
+                return Some(self.handle_cursor((leaf, AREA), n));
+            }
+            if self.on_area(at) {
+                return Some(Cursor::Move);
+            }
         }
         if let Some(hand) = self.marking.hand {
             return Some(match hand {
@@ -266,6 +342,7 @@ impl Reader {
             return Cursor::Adjust;
         }
         match n {
+            TIP => Cursor::Adjust,
             0 | 4 => Cursor::CornerDown,
             2 | 6 => Cursor::CornerUp,
             1 | 5 => Cursor::Height,
@@ -280,6 +357,9 @@ impl Reader {
         let writing = self.marking.writing.is_some();
         self.put_down(window, cx);
         window.focus(&self.focus, cx);
+        if self.area_press(e.position, cx) {
+            return true;
+        }
         let Some((_, leaf, at)) = self.spot(e.position) else { return false };
         if let Some(hand) = self.marking.hand {
             if hand.kind().on_words() {
@@ -345,17 +425,26 @@ impl Reader {
                 }
                 return false;
             }
-            Some(Grip::Move((leaf, _), ..) | Grip::Handle((leaf, _), ..) | Grip::Draw(leaf, ..)) => *leaf,
+            Some(Grip::Move((leaf, _), ..) | Grip::Handle((leaf, _), ..) | Grip::Draw(leaf, ..) | Grip::Area(leaf, _)) => *leaf,
         };
         let Some(page) = self.doc().and_then(|d| d.place_of(on)) else { return true };
         let (Some(to), view) = (self.onto(page), self.roll.0.view.get()) else { return true };
         let p = to.inverse() * Place::new(f32::from(at.x - view.origin.x) as f64, f32::from(at.y - view.origin.y) as f64);
         let p = [p.x, p.y];
-        let zoom = self.layout.zoom as f64;
+        let zoom = self.layout.zoom(page) as f64;
         let turn = self.upright(page);
         let mut grip = self.marking.grip.take();
         let mut lift = None;
+        let (hand, paper) = (self.marking.hand, self.paper(page));
         match &mut grip {
+            Some(Grip::Area(leaf, from)) => self.marking.area = Some((*leaf, within([from[0].min(p[0]), from[1].min(p[1]), from[0].max(p[0]), from[1].max(p[1])], paper))),
+            Some(Grip::Move((leaf, AREA), from, was, _)) => {
+                let mut now = was.clone();
+                now.move_by(p[0] - from[0], p[1] - from[1]);
+                onto_paper(&mut now, paper);
+                self.marking.area = Some((*leaf, now.rect));
+            }
+            Some(Grip::Handle((leaf, AREA), n, was, _)) => self.marking.area = Some((*leaf, within(sized(was, *n, p, turn, self.shift).rect, paper))),
             Some(Grip::Move(named, from, was, gone)) => {
                 let by = (p[0] - from[0], p[1] - from[1]);
                 if !*gone && by.0.hypot(by.1) * zoom > 3. {
@@ -397,6 +486,10 @@ impl Reader {
                             to = [from[0] + long.copysign(p[0] - from[0]), from[1] + long.copysign(p[1] - from[1])];
                         }
                         mark.rect = [from[0].min(to[0]), from[1].min(to[1]), from[0].max(to[0]), from[1].max(to[1])];
+                        if let (Kind::Polygon, Some(hand)) = (mark.kind, hand) {
+                            mark.strokes = Arc::new(vec![shape_in(hand, mark.rect, turn)]);
+                            mark.bound();
+                        }
                     }
                 }
                 let (leaf, mark) = (*leaf, mark.clone());
@@ -429,16 +522,16 @@ impl Reader {
     fn picture_of(&mut self, named: Named, mark: &Mark, cx: &mut Context<Self>) {
         let (Some(doc), Some((own, base))) = (self.doc().cloned(), self.marking.base.clone()) else { return };
         let Some(page) = doc.place_of(named.0) else { return };
-        if super::over::draws(mark.kind) || self.marking.pictures.get(&named).is_some_and(|(_, at)| *at == self.picture_key()) {
+        if super::over::draws(mark.kind) || self.marking.pictures.get(&named).is_some_and(|(_, at)| *at == self.picture_key(page)) {
             return;
         }
-        let key = self.picture_key();
+        let key = self.picture_key(page);
         let up = doc.pdf.pages().get(page).map(|p| p.initial_transform(true).to_kurbo());
         let Some(up) = up else { return };
         let (a, b) = (up * Place::new(mark.rect[0], mark.rect[1]), up * Place::new(mark.rect[2], mark.rect[3]));
         let flat = [a.x.min(b.x) as f32, a.y.min(b.y) as f32, a.x.max(b.x) as f32, a.y.max(b.y) as f32];
         let at = layout::turn_box(flat, doc.sizes[page], self.turn);
-        let (edits, turn, night, pixels) = (self.marking.now.clone(), self.turn, self.night, self.layout.zoom * self.scale);
+        let (edits, turn, night, pixels) = (self.marking.now.clone(), self.turn, self.night, self.layout.zoom(page) * self.scale);
         cx.spawn(async move |this, cx| {
             let made = cx
                 .background_executor()
@@ -462,8 +555,8 @@ impl Reader {
     }
 
     /// What a mark's picture was made for.
-    fn picture_key(&self) -> u32 {
-        tiles::steps(self.layout.zoom * self.scale) * 8 + self.turn as u32 * 2 + u32::from(self.night)
+    fn picture_key(&self, page: usize) -> u32 {
+        tiles::steps(self.layout.zoom(page) * self.scale) * 8 + self.turn as u32 * 2 + u32::from(self.night)
     }
 
     /// The button let go. Whether the marks had it.
@@ -477,6 +570,7 @@ impl Reader {
         };
         let step = Some(self.marking.name());
         match grip {
+            Grip::Area(..) => self.area_drawn(),
             Grip::Tap(named, _) => {
                 if self.sel.is_none() {
                     self.marking.chosen = Some(named);
@@ -485,7 +579,7 @@ impl Reader {
                     }
                 }
             }
-            Grip::Move(named, _, _, true) | Grip::Handle(named, _, _, true) => {
+            Grip::Move(named, _, _, true) | Grip::Handle(named, _, _, true) if named.1 != AREA => {
                 self.marking.lifted = None;
                 let now = self.marking.over.iter().find(|(_, m)| m.id == named.1).map(|(_, m)| m.clone());
                 if let Some(mut now) = now {
@@ -498,7 +592,7 @@ impl Reader {
                 self.show_anew(cx);
             }
             Grip::Draw(leaf, from, mut mark) => {
-                let zoom = self.layout.zoom as f64;
+                let zoom = self.zoom_of(leaf);
                 let small = |m: &Mark| (m.rect[2] - m.rect[0]).max(m.rect[3] - m.rect[1]) * zoom < LEAST;
                 match mark.kind {
                     Kind::Ink => {
@@ -543,8 +637,12 @@ impl Reader {
         self.sel = None;
         self.marking.chosen = None;
         let mut mark = Mark::new(self.marking.name(), hand.kind());
-        (mark.ink, mark.wide) = (Some(kit.line), kit.wide);
+        (mark.ink, mark.wide, mark.dash) = (Some(kit.line), kit.wide, dash_of(kit.dash));
         match hand {
+            Hand::Area => {
+                self.marking.grip = Some(Grip::Area(leaf, at));
+                return cx.notify();
+            }
             Hand::Note => {
                 let half = NOTE / 2.;
                 mark.rect = [at[0] - half, at[1] - half, at[0] + half, at[1] + half];
@@ -557,9 +655,14 @@ impl Reader {
             Hand::Ink => mark.strokes = Arc::new(vec![vec![at]]),
             Hand::Line | Hand::Arrow => {
                 mark.strokes = Arc::new(vec![vec![at, at]]);
-                mark.heads = (false, hand == Hand::Arrow);
+                mark.heads = if hand == Hand::Arrow { heads_of(if kit.heads == 0 { 1 } else { kit.heads }) } else { (false, false) };
             }
-            Hand::Box | Hand::Oval => mark.fill = kit.fill,
+            Hand::Box | Hand::Round | Hand::Oval | Hand::Bubble | Hand::Star | Hand::Hexagon => {
+                mark.fill = kit.fill;
+                if hand == Hand::Round {
+                    mark.round = ROUND as f32;
+                }
+            }
             Hand::Text => mark.ink = None,
             _ => return,
         }
@@ -647,6 +750,11 @@ impl Reader {
         }
         self.marking.chosen = None;
         self.marking.card = None;
+        // The part of a page chosen is its tool's: a second press puts it away.
+        if self.marking.area.take().is_some() && hand == Hand::Area {
+            self.marking.hand = None;
+            return cx.notify();
+        }
         self.marking.hand = (self.marking.hand != Some(hand)).then_some(hand);
         self.sel = None;
         cx.notify();
@@ -906,6 +1014,7 @@ impl Reader {
                 self.copy_mark(named, cx);
                 self.cut_mark(named, cx);
             }
+            ("c", _) if cmd && !m.shift && self.marking.area.is_some() => self.area_copy(cx),
             ("v", _) if cmd && !m.shift => return self.paste_mark(None, cx),
             ("enter", Some(named)) if !m.modified() && may => match self.marking.mark(named).map(|m| m.kind) {
                 Some(Kind::Text) => self.write_in(named, window, cx),
@@ -951,6 +1060,13 @@ impl Reader {
         Some(under(doc, page, mark, &doc.words(page)))
     }
 
+    /// A mark that would stand over one like it, moved a little beside it.
+    pub(super) fn beside_others(&self, leaf: u32, mark: &mut Mark) {
+        while self.marking.marks(leaf).iter().any(|m| m.kind == mark.kind && (m.rect[0] - mark.rect[0]).abs() < 1. && (m.rect[1] - mark.rect[1]).abs() < 1.) {
+            mark.move_by(12., -12.);
+        }
+    }
+
     /// A mark on the clipboard put on the page read now, or where a menu was asked for. Whether there was one.
     pub(super) fn paste_mark(&mut self, at: Option<Point<Pixels>>, cx: &mut Context<Self>) -> bool {
         let Some(mark) = copied(cx) else { return false };
@@ -968,19 +1084,29 @@ impl Reader {
         match at.and_then(|at| self.spot(at)) {
             Some((_, _, p)) => mark.move_by(p[0] - mid(x0, x1), p[1] - mid(y0, y1)),
             // Over one like it, a little beside it.
-            None => {
-                while self.marking.marks(leaf).iter().any(|m| m.kind == mark.kind && (m.rect[0] - mark.rect[0]).abs() < 1. && (m.rect[1] - mark.rect[1]).abs() < 1.) {
-                    mark.move_by(12., -12.);
-                }
-            }
+            None => self.beside_others(leaf, &mut mark),
         }
-        // All of it on the paper.
-        let [x0, y0, x1, y1] = mark.rect;
-        let into = |a: f64, b: f64, lo: f64, hi: f64| if a < lo { lo - a } else if b > hi { (hi - b).max(lo - a) } else { 0. };
-        mark.move_by(into(x0, x1, paper[0], paper[2]), into(y0, y1, paper[1], paper[3]));
+        onto_paper(&mut mark, paper);
         self.put_mark(leaf, mark, true, None, cx);
         true
     }
+}
+
+/// All of a mark on the paper, where it has the room.
+pub(super) fn onto_paper(mark: &mut Mark, paper: [f64; 4]) {
+    let [x0, y0, x1, y1] = mark.rect;
+    let into = |a: f64, b: f64, lo: f64, hi: f64| if a < lo { lo - a } else if b > hi { (hi - b).max(lo - a) } else { 0. };
+    mark.move_by(into(x0, x1, paper[0], paper[2]), into(y0, y1, paper[1], paper[3]));
+}
+
+/// What of a box is on the paper.
+fn within(b: [f64; 4], paper: [f64; 4]) -> [f64; 4] {
+    [b[0].clamp(paper[0], paper[2]), b[1].clamp(paper[1], paper[3]), b[2].clamp(paper[0], paper[2]), b[3].clamp(paper[1], paper[3])]
+}
+
+/// Whether a line's first and last ends are arrows, as the kit has it.
+pub(super) fn heads_of(n: u8) -> (bool, bool) {
+    (n & 2 != 0, n & 1 != 0)
 }
 
 const MINE: &str = "pdf-mark";
@@ -1031,6 +1157,13 @@ fn square_line(from: Spot, to: Spot) -> Spot {
 /// A mark drawn to another size by its handle `n`, which is where the pointer is now: `turn` is how its page stands on the screen. With ⇧ held its shape stays.
 fn sized(was: &Mark, n: usize, p: Spot, turn: u8, shape: bool) -> Mark {
     let mut now = was.clone();
+    // A signature is never drawn out of its shape.
+    let shape = shape || was.kind == Kind::Sign;
+    if let (TIP, Some((body, _))) = (n, pdf::shapes::bubble_of(was)) {
+        now.strokes = Arc::new(vec![pdf::shapes::bubble(body, p)]);
+        now.bound();
+        return now;
+    }
     if was.kind == Kind::Line {
         let mut ends = was.strokes.first().cloned().unwrap_or_default();
         if ends.len() >= 2 {

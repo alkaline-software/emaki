@@ -15,11 +15,11 @@ impl Leaves for WordPane {
 
     fn standing(&self, _: &App) -> Option<Value> {
         let layout = self.laid.borrow().clone()?;
-        let zoom = self.zoom(&layout);
+        let scale = self.scale(&layout);
         let at = -f32::from(self.scroll.offset().y);
-        let tops = Self::tops(&layout, zoom);
+        let tops = scale.tops(&layout.pages);
         let page = tops.iter().rposition(|top| *top <= at.max(PAD)).unwrap_or(0);
-        let tall = (layout.pages.get(page)?.h * zoom).max(1.);
+        let tall = scale.size(layout.pages.get(page)?).1.max(1.);
         let mut place = json!({"page": page, "down": ((at - tops[page]) / tall * 1000.).round() / 1000.});
         if self.session.sel.focus.story == wordcraft_doc::StoryRef::Body {
             place["caret"] = serde_json::to_value(&self.session.sel.focus).ok()?;
@@ -36,8 +36,8 @@ impl Leaves for WordPane {
             return true;
         }
         let layout = self.session.layout();
-        let zoom = self.zoom(&layout);
-        let tops = Self::tops(&layout, zoom);
+        let scale = self.scale(&layout);
+        let tops = scale.tops(&layout.pages);
         let page = at["page"].as_u64().unwrap_or(0) as usize;
         let last = tops.len().saturating_sub(1);
         let (page, down) = if page > last { (last, 0.) } else { (page, at["down"].as_f64().unwrap_or(0.) as f32) };
@@ -46,7 +46,7 @@ impl Leaves for WordPane {
             let caret = self.session.doc.clamp(&caret);
             self.session.sel = wordcraft_engine::Selection::caret(caret);
         }
-        let to = (top + down * tall.h * zoom).clamp(0., f32::from(self.scroll.max_offset().y).max(0.));
+        let to = (top + down * scale.size(tall).1).clamp(0., f32::from(self.scroll.max_offset().y).max(0.));
         self.scroll.set_offset(point(self.scroll.offset().x, px(-to)));
         cx.notify();
         true

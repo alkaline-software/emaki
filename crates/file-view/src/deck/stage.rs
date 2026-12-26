@@ -296,7 +296,7 @@ impl DeckPane {
 
     pub(super) fn on_slide(&self, at: Point<Pixels>) -> At2 {
         let (origin, scale) = self.slide_at.get();
-        At2::new((f32::from(at.x - origin.x) / scale) as f64, (f32::from(at.y - origin.y) / scale) as f64)
+        self.under_gray(At2::new((f32::from(at.x - origin.x) / scale) as f64, (f32::from(at.y - origin.y) / scale) as f64))
     }
 
     fn event(&self, kind: PointerKind, at: Point<Pixels>, m: &Modifiers) -> PointerEvent {
@@ -1236,7 +1236,14 @@ impl DeckPane {
         let theme = cx.theme().clone();
         let (_, (inner_w, inner_h)) = self.fitted((w, h));
         let focused = self.focus.is_focused(window);
-        let Some(deck) = self.deck().cloned() else { return div().into_any_element() };
+        if !focused {
+            self.gray_gone();
+        }
+        let off = self.stage_scroll.offset();
+        self.gray_viewed([f32::from(off.x), f32::from(off.y)], self.percent());
+        // As it is seen: with the words nobody took on it.
+        let seen = self.seen();
+        let Some(deck) = seen.as_ref().map(|s| s.deck.clone()).or(self.deck().cloned()) else { return div().into_any_element() };
         let at = self.slide();
         let (left, top, scale) = self.stands();
         let (sw, sh) = (deck.slide_size.width as f32 * scale, deck.slide_size.height as f32 * scale);
@@ -1275,12 +1282,22 @@ impl DeckPane {
         });
 
         let blink = self.blink.caret(focused && self.writing().is_some(), window);
-        let mut marks: Vec<Mark> = self.waves().into_iter().map(|(kind, w)| Mark::Wave { from: w.from, to: w.to, ink: crate::proof::ink(kind, cx) }).collect();
+        let mut marks: Vec<Mark> = self.waves().into_iter().map(|(kind, w)| Mark::Wave { from: self.over_gray(w.from), to: self.over_gray(w.to), ink: crate::proof::ink(kind, cx) }).collect();
         // The words written in, laid out once a draw for all that asks.
         let words = self.state().zip(self.writing()).and_then(|(st, t)| place::words(st, t));
         let here = self.find_here();
-        marks.extend(self.find_lit().iter().map(|(n, q)| Mark::Fill { points: q.to_vec(), ink: if Some(*n) == here { crate::sight::HERE } else { crate::sight::FOUND } }));
-        marks.extend(self.marks(blink.as_ref(), words.as_ref()));
+        marks.extend(self.find_lit().iter().map(|(n, q)| Mark::Fill { points: q.iter().map(|p| self.over_gray(*p)).collect(), ink: if Some(*n) == here { crate::sight::HERE } else { crate::sight::FOUND } }));
+        let mut own = self.marks(blink.as_ref(), words.as_ref());
+        if seen.is_some() {
+            for mark in &mut own {
+                match mark {
+                    Mark::Line { points, .. } => points.iter_mut().for_each(|p| *p = self.frame_gray(*p)),
+                    Mark::Dot { at, .. } => *at = self.frame_gray(*at),
+                    _ => {}
+                }
+            }
+        }
+        marks.extend(own);
         // Where an input method's list goes: the caret, or the shape that
         // typing would write in.
         let spot = self.state().and_then(|st| {

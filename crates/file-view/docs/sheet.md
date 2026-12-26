@@ -15,11 +15,12 @@ A comma- or tab-separated file, a Parquet file and a workbook are all one grid (
 | `src/sheet/edit.rs` | the field, the keys, the clipboard, filling, rows and columns |
 | `src/sheet/menus.rs` | the menus, and `menu_act`, which every choice, tool and key comes to |
 | `src/sheet/tools.rs` | a workbook's pages of tools (Home, Insert, Page, Formulas, Data, Review, View, and one for the table, the PivotTable, the chart, the picture or the shape chosen), what each tool runs and what it asks |
-| `src/sheet/more.rs` | the tools in the rows under the first, the Page, Review and PivotTable pages, and what they ask |
+| `src/sheet/more.rs` | Home's second row, the Page, Review and PivotTable pages, what a row of a menu has under it (`more_of`), and what they ask |
 | `src/sheet/objects.rs` | charts, pictures and shapes over the cells: drawing, choosing, moving, sizing, writing in a shape |
 | `src/sheet/keeps.rs` | the test of what a workbook has that is not shown |
 | `src/sheet/letters.rs` | words drawn at a turn |
 | `src/sheet/names.rs` | the cells a formula names, for the frames round them and the `$` |
+| `src/sheet/ghost.rs` | what comes next in the cell being written in (`editor.md`, What comes next): what is sent of the sheet, and its keys |
 | `src/sheet/filter.rs` `find.rs` `side.rs` `strip.rs` | the filter's card, the find, the list at the side and a comment's card, a text file's tools, the zoom, the bar and the foot |
 | `src/pane/grid.rs` | the grid in a pane: its text to and from the code editor, saving, a workbook's password |
 
@@ -41,6 +42,18 @@ A comma- or tab-separated file, a Parquet file and a workbook are all one grid (
 | ⌥⌘C, ⇧⌘V | copy with the columns' names, paste values |
 | ⌘F, ⌘G, ⌘E, ⌃G | find, the next, what the cell says, go to a place |
 | ⌘B ⌘I ⌘U, ⌥=, ⌃` | in a workbook: marks, a sum, formulas shown |
+
+## The pages of tools
+
+Each page holds what Excel for Mac's tab of the same name holds, as far as the engine can do it and the file can keep it. What Excel has in a dialog or in a menu is in a menu here.
+
+- **Home** is icons alone, as Excel has it. Its first row is what a sheet is opened for: the font, the looks, the three alignments with wrapping and merging, the sum and the sort, the number formats. Its second is the clipboard, the letters' size and effects, the vertical alignments, indents and direction, the styles, the cells, and what fills, clears, replaces and selects.
+- **Every other page** has names, since each tool there is a thing of its own to do. View, Review, a chart, a picture and a shape are one row; none is more than two at 1280 points.
+- **A tool with kinds has them behind the arrow after it** (`Tool::kinds`), and the press alone does the usual one: the underline, the wrapping, the merge, the sum, the paste, the filter, a table's total row, a report's refresh, Calculate Now.
+- **A row of a menu that ends in `…` and begins with `more:`** opens its own list, or a card of drawings, in the menu's place: the rules of conditional formatting, a chart's legend and trendline, the outline's levels, the kinds of chart used less.
+- **The find stands beside the zoom**, as in Word. A table that is a text has it at the end of its row.
+- **Nothing is on two pages that Excel has on one.** The header and footer are on Insert, the comments' older notes on Review, the zoom's own sizes in the zoom's menu.
+- **A table that is a text** has one row of icons, all in sight at 1280 points: sorting and filtering first, then rows and columns, figures, words and the find.
 
 ## Rules
 
@@ -111,4 +124,4 @@ Of 230 formulas run in both, these differ: the names of dates by region, the sig
 
 ## What it does not do
 
-Rows and columns grouped are folded from the Data page, with no gutter beside their numbers. Slicers and timelines are neither drawn nor written, so a workbook with one is saved under another name. The Page page writes how Excel is to print the sheet (paper, margins, breaks, repeated rows); nothing here prints. Scenarios and the watch window are left out: the engine keeps them where Excel does not look. A combined chart is not made new, since it is saved as a plain one.
+Rows and columns grouped are folded from the Data page, with no gutter beside their numbers. Slicers and timelines are neither drawn nor written, so a workbook with one is saved under another name. The Page page writes how Excel is to print the sheet (paper, margins, breaks, repeated rows); nothing here prints. Scenarios and the watch window are left out: the engine keeps them where Excel does not look. So are Excel's sheet background, its page views and ruler, custom views, WordArt, SmartArt, icons, equations, the picture's corrections and crop, and the turning and grouping of objects: the model has no room for them, or the file does not get them. A data bar in one flat color is saved as one that fades, so only those that fade are offered. Sorting by several columns at once, grouping a report's dates and folding its fields are in the engine with no card here yet. A combined chart is not made new, since it is saved as a plain one.

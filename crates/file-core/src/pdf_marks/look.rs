@@ -2,7 +2,9 @@
 
 use std::fmt::Write as _;
 
-use super::mark::{Kind, Mark, Rgb, Spot};
+use hayro_syntax::object::{Rect, Stream};
+
+use super::mark::{Dash, Kind, Mark, Rgb, Spot};
 use super::typeset::{self, Faces};
 use super::val::{name, num, nums, Dic, Id, Val};
 
@@ -24,6 +26,14 @@ impl Pen {
     }
     fn line(&mut self, p: Spot) {
         self.put(&p, "l");
+    }
+    /// The width and the way of a line, with round ends.
+    fn wide(&mut self, m: &Mark) {
+        self.put(&[m.wide as f64], "w");
+        self.0 += if m.dash == Dash::Dashed { "0 J 1 j\n" } else { "1 J 1 j\n" };
+        if let Some([on, off]) = m.dash.steps(m.wide as f64) {
+            _ = writeln!(self.0, "[{} {}] 0 d", num(on), num(off));
+        }
     }
     fn round(&mut self, [x0, y0, x1, y1]: [f64; 4], r: f64) {
         let r = r.min((x1 - x0) / 2.).min((y1 - y0) / 2.).max(0.);
@@ -50,15 +60,74 @@ impl Pen {
     }
 }
 
+/// Which way a curve goes through `b` between the points beside it, a unit of its length: the nearer of the two has the more say, or a short step beside a long one would swing out past it.
+fn way(a: Spot, b: Spot, c: Spot) -> Spot {
+    let (u, v) = ((b[0] - a[0]).hypot(b[1] - a[1]), (c[0] - b[0]).hypot(c[1] - b[1]));
+    let of = |n: usize| match (u > 1e-9, v > 1e-9) {
+        (true, true) => ((b[n] - a[n]) / u * v + (c[n] - b[n]) / v * u) / (u + v),
+        (true, false) => (b[n] - a[n]) / u,
+        (false, true) => (c[n] - b[n]) / v,
+        _ => 0.,
+    };
+    [of(0), of(1)]
+}
+
+fn curve([a, b, c, d]: [Spot; 4]) -> [Spot; 3] {
+    let (from, to, third) = (way(a, b, c), way(b, c, d), (c[0] - b[0]).hypot(c[1] - b[1]) / 3.);
+    [[b[0] + from[0] * third, b[1] + from[1] * third], [c[0] - to[0] * third, c[1] - to[1] * third], c]
+}
+
 /// The curves through the points of a stroke, each its two handles and its end.
 pub fn curves(stroke: &[Spot]) -> Vec<[Spot; 3]> {
     let at = |ix: isize| stroke[ix.clamp(0, stroke.len() as isize - 1) as usize];
-    (0..stroke.len().saturating_sub(1) as isize)
-        .map(|ix| {
-            let (a, b, c, d) = (at(ix - 1), at(ix), at(ix + 1), at(ix + 2));
-            [[b[0] + (c[0] - a[0]) / 6., b[1] + (c[1] - a[1]) / 6.], [c[0] - (d[0] - b[0]) / 6., c[1] - (d[1] - b[1]) / 6.], c]
-        })
-        .collect()
+    (0..stroke.len().saturating_sub(1) as isize).map(|ix| curve([ix - 1, ix, ix + 1, ix + 2].map(at))).collect()
+}
+
+/// The same through the points of a line that comes back to its beginning.
+pub fn closed_curves(line: &[Spot]) -> Vec<[Spot; 3]> {
+    let n = line.len();
+    if n < 3 {
+        return Vec::new();
+    }
+    (0..n).map(|ix| curve([ix + n - 1, ix, ix + 1, ix + 2].map(|ix| line[ix % n]))).collect()
+}
+
+/// What a signature's stamp is called in the file, by which it is known again.
+pub(super) const SIGNED: &str = "Signature";
+/// The most a signature's drawing is read of.
+const INK_BYTES: usize = 8 << 20;
+
+/// The outlines a signature is drawn as, with the bounds they stand in and their ink: read out of its own drawing, and none where that is anything but one ink filled.
+pub(super) fn outlines(form: &Stream<'_>) -> Option<([f64; 4], Vec<Vec<Spot>>, Rgb)> {
+    let bounds = form.dict().get::<Rect>("BBox")?;
+    if form.dict().contains_key("Matrix") {
+        return None;
+    }
+    let drawn = form.decoded().ok()?;
+    let drawn = std::str::from_utf8(drawn.get(..drawn.len().min(INK_BYTES))?).ok()?;
+    let (mut all, mut nums, mut ink) = (Vec::<Vec<Spot>>::new(), Vec::<f64>::new(), [0.; 3]);
+    for word in drawn.split_ascii_whitespace() {
+        if let Ok(v) = word.parse::<f64>() {
+            nums.push(v.is_finite().then_some(v)?);
+            continue;
+        }
+        match (word, &nums[..]) {
+            ("rg", [r, g, b]) => ink = [*r as f32, *g as f32, *b as f32],
+            ("m", [x, y]) => all.push(vec![[*x, *y]]),
+            ("l", [x, y]) | ("c", [_, _, _, _, x, y]) => all.last_mut()?.push([*x, *y]),
+            ("h" | "f" | "q" | "Q" | "/G" | "gs", []) => {}
+            _ => return None,
+        }
+        nums.clear();
+    }
+    // Each comes back to where it began.
+    for line in &mut all {
+        if line.len() > 1 && line.first() == line.last() {
+            line.pop();
+        }
+    }
+    all.retain(|l| l.len() > 2);
+    (!all.is_empty()).then_some(([bounds.x0, bounds.y0, bounds.x1, bounds.y1], all, ink))
 }
 
 /// Points of a stroke that say nothing the rest do not, taken out: those within `off` of the line between their neighbors.
@@ -84,7 +153,7 @@ pub fn thinned(stroke: &[Spot], off: f64) -> Vec<Spot> {
 }
 
 /// What turns a box standing upright on a page the file turns into the page's own units: words run by it.
-pub(super) fn upright([x0, y0, x1, y1]: [f64; 4], turn: u8) -> ([f64; 6], (f64, f64)) {
+pub fn upright([x0, y0, x1, y1]: [f64; 4], turn: u8) -> ([f64; 6], (f64, f64)) {
     let (w, h) = (x1 - x0, y1 - y0);
     match turn % 4 {
         0 => ([1., 0., 0., 1., x0, y0], (w, h)),
@@ -139,8 +208,7 @@ pub(super) fn draw(m: &Mark, faces: &dyn Faces, make: &mut dyn FnMut(Val) -> Id)
         }
         Kind::Ink => {
             pen.ink(ink, "RG");
-            pen.put(&[wide], "w");
-            pen.0 += "1 J 1 j\n";
+            pen.wide(m);
             for stroke in m.strokes.iter().filter(|s| !s.is_empty()) {
                 pen.to(stroke[0]);
                 if stroke.len() == 1 {
@@ -155,8 +223,7 @@ pub(super) fn draw(m: &Mark, faces: &dyn Faces, make: &mut dyn FnMut(Val) -> Id)
         Kind::Line => {
             pen.ink(ink, "RG");
             pen.ink(ink, "rg");
-            pen.put(&[wide], "w");
-            pen.0 += "1 J 1 j\n";
+            pen.wide(m);
             if let Some([a, .., b]) = m.strokes.first().map(|s| &s[..]) {
                 let (a, b) = shaft(m, *a, *b);
                 pen.to(a);
@@ -170,17 +237,41 @@ pub(super) fn draw(m: &Mark, faces: &dyn Faces, make: &mut dyn FnMut(Val) -> Id)
                 pen.0 += "h f\n";
             }
         }
-        Kind::Box | Kind::Oval => {
+        Kind::Sign => {
+            pen.ink(ink, "rg");
+            for line in m.strokes.iter().filter(|l| l.len() > 2) {
+                pen.to(line[0]);
+                for [a, b, c] in closed_curves(line) {
+                    pen.put(&[a[0], a[1], b[0], b[1], c[0], c[1]], "c");
+                }
+                pen.0 += "h\n";
+            }
+            pen.0 += "f\n";
+        }
+        Kind::Box | Kind::Oval | Kind::Polygon => {
             if let Some(fill) = m.fill {
                 pen.ink(fill, "rg");
             }
             if wide > 0. && m.ink.is_some() {
                 pen.ink(ink, "RG");
-                pen.put(&[wide], "w");
+                if m.dash == Dash::None && m.kind != Kind::Polygon { pen.put(&[wide], "w") } else { pen.wide(m) }
             }
             let half = if m.ink.is_some() { wide / 2. } else { 0. }.min((x1 - x0) / 2.).min((y1 - y0) / 2.);
             let b = [x0 + half, y0 + half, x1 - half, y1 - half];
-            if m.kind == Kind::Box { pen.put(&[b[0], b[1], b[2] - b[0], b[3] - b[1]], "re") } else { pen.oval(b) }
+            match m.kind {
+                Kind::Polygon => {
+                    for (n, p) in m.strokes.iter().flatten().enumerate() {
+                        if n == 0 { pen.to(*p) } else { pen.line(*p) }
+                    }
+                    pen.0 += "h\n";
+                }
+                Kind::Oval => pen.oval(b),
+                _ if m.round > 0. => {
+                    pen.round(b, m.round as f64 - half);
+                    pen.0 += "h\n";
+                }
+                _ => pen.put(&[b[0], b[1], b[2] - b[0], b[3] - b[1]], "re"),
+            }
             pen.0 += match (m.fill.is_some(), m.ink.is_some() && wide > 0.) {
                 (true, true) => "B\n",
                 (true, false) => "f\n",

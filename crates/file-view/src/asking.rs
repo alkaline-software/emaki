@@ -61,6 +61,15 @@ pub trait Asks: Sized + 'static {
     fn gone(&mut self, _: Self::What, _: &mut Context<Self>) {}
 }
 
+impl<W> Card<W> {
+    /// What comes next is asked for in its one field, a comment's, of `who`.
+    pub fn suggests(&self, who: Option<std::rc::Rc<dyn gpui_component::input::CompletionProvider>>, cx: &mut App) {
+        if let [(_, field)] = &self.fields[..] {
+            field.update(cx, |s, _| s.set_suggester(who));
+        }
+    }
+}
+
 /// A length or a number as it is typed, with a comma or a point.
 pub fn number(typed: &str) -> Option<f64> {
     typed.trim().replace(',', ".").parse::<f64>().ok().filter(|v| v.is_finite())

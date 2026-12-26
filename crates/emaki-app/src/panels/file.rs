@@ -14,7 +14,7 @@ use crate::look::over;
 use std::cell::RefCell;
 
 use file_view::pane::{Pane as FilePane, PaneEvent};
-use file_view::{Kept as ToolsKept, Tools, Viewer, ViewerEvent};
+use file_view::{Kept as ToolsKept, Viewer, ViewerEvent};
 
 use super::*;
 
@@ -123,12 +123,6 @@ impl file_view::Host for Emaki {
 
     fn rows(&self) -> file_view::Rows {
         file_view::Rows::Slim
-    }
-
-    /// The tools most reached for: a file is beside the work here, and
-    /// Sekai is where one is worked on.
-    fn tools(&self) -> Tools {
-        file_view::BASIC
     }
 
     fn open_elsewhere(&self, path: &Path) {

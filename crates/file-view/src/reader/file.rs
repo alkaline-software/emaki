@@ -210,6 +210,19 @@ pub(crate) fn opens(url: &str) -> bool {
 /// What a page's leaf is now: its name, and whether it looks as it did.
 pub(crate) type Kept = (u32, bool);
 
+/// What a file says of itself, and how its days are written in it.
+#[derive(Default)]
+pub(crate) struct Said {
+    pub(crate) title: Option<String>,
+    pub(crate) author: Option<String>,
+    pub(crate) subject: Option<String>,
+    pub(crate) keywords: Option<String>,
+    pub(crate) made: Option<String>,
+    pub(crate) changed: Option<String>,
+    pub(crate) with: Option<String>,
+    pub(crate) version: String,
+}
+
 impl Doc {
     pub(crate) fn len(&self) -> usize {
         self.sizes.len()
@@ -269,6 +282,22 @@ impl Doc {
     fn root(&self) -> Option<Dict<'_>> {
         let xref = self.pdf.xref();
         xref.get::<Dict<'_>>(xref.root_id())
+    }
+
+    /// What the file says of itself.
+    pub(crate) fn said(&self) -> Said {
+        let read = || {
+            let version = format!("{:?}", self.pdf.version()).trim_start_matches("Pdf").chars().map(String::from).collect::<Vec<_>>().join(".");
+            let meta = self.pdf.metadata();
+            let words = |w: &Option<Vec<u8>>| w.as_ref().map(|w| file_core::pdf_marks::said(w)).filter(|w| !w.trim().is_empty());
+            macro_rules! time {
+                ($d:expr) => {
+                    $d.as_ref().map(|d| format!("D:{:04}{:02}{:02}", d.year, d.month, d.day))
+                };
+            }
+            Said { title: words(&meta.title), author: words(&meta.author), subject: words(&meta.subject), keywords: words(&meta.keywords), made: time!(meta.creation_date), changed: time!(meta.modification_date), with: words(&meta.creator).or_else(|| words(&meta.producer)), version }
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_default()
     }
 
     /// Each page's object, by which a destination names it.

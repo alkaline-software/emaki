@@ -28,6 +28,7 @@ use gpui_component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use serde_json::{json, Value};
 use hand::Unit;
 use patch::Drawn;
+use scale::Scale;
 use wordcraft_doc::Pos;
 use wordcraft_engine::{EditSnapshot, Session};
 use wordcraft_layout::DocLayout;
@@ -37,13 +38,16 @@ use crate::magnet::Magnet;
 use crate::menu::Menus;
 use crate::office_ui::{Picked, Picker};
 use crate::size::{self, Fit};
+use crate::suggest::Grays as _;
 
 mod ask;
+mod borders;
 mod cells;
 mod clip;
 mod comments;
 mod emoji;
 mod find;
+mod ghost;
 mod hand;
 mod keys;
 mod kept;
@@ -56,6 +60,7 @@ mod patch;
 mod proof;
 mod rich;
 mod ruler;
+mod scale;
 mod side;
 mod strip;
 mod tools;
@@ -156,6 +161,8 @@ pub struct WordPane {
     /// What an input method is still composing, and the document as it
     /// was before any of it went in.
     composing: Option<(EditSnapshot, Option<wordcraft_engine::MathEdit>, String)>,
+    /// What comes next, in gray after the caret (`ghost.rs`).
+    ghost: ghost::Ghost,
     blink: crate::ambient::Blink,
     was_dirty: bool,
     left: crate::left::Left,
@@ -169,13 +176,14 @@ pub struct WordPane {
     told: u64,
     drafted: RefCell<Option<(u64, Arc<crate::pane::Office>)>>,
     fit: Fit,
+    loose: size::Loose,
     /// How tall the pages' room is.
     tall: Rc<Cell<f32>>,
     picker: Entity<Picker>,
     menus: Menus,
     find: find::FindBar,
     /// How large the pages were last drawn.
-    zoomed: f32,
+    zoomed: Option<Scale>,
     /// What is being asked for in a card of fields.
     asked: Option<crate::asking::Card<ask::Asked>>,
     /// The comment whose words the caret is in.
@@ -184,8 +192,6 @@ pub struct WordPane {
     /// turned to it.
     pages: crate::ribbon::Kept<tools::Tab>,
     was_here: Option<tools::Here>,
-    /// The strip's right end says how many words there are.
-    counted: Cell<bool>,
     /// How many words there are, for the revision they were counted in.
     words: Cell<Option<(u64, usize)>>,
     tally: RefCell<strip::Tally>,
@@ -226,23 +232,6 @@ impl Focusable for WordPane {
 fn keymap() -> &'static wordcraft_engine::keymap::KeyMap {
     static KEYS: std::sync::LazyLock<wordcraft_engine::keymap::KeyMap> = std::sync::LazyLock::new(Default::default);
     &KEYS
-}
-
-/// Where a place of the column of pages is once they are another size: the same point of the same page. The room between two pages has one size at any zoom, so on a document's last pages a sum that scaled the whole column was off by screens.
-fn held(pages: &[wordcraft_layout::Page], (was, now): (f32, f32), left: impl Fn(f32) -> f32, (x, y): (f32, f32)) -> (f32, f32) {
-    let (mut top, mut to) = (PAD, PAD);
-    let mut on = None;
-    for (i, p) in pages.iter().enumerate() {
-        let (tall, next) = (p.h * was, p.h * now);
-        if y < top + tall + GAP || i + 1 == pages.len() {
-            on = Some((p, tall));
-            break;
-        }
-        (top, to) = (top + tall + GAP, to + next + GAP);
-    }
-    let Some((p, tall)) = on else { return (x, y) };
-    let down = (y - top).clamp(0., tall);
-    (left(p.w * now) + (x - left(p.w * was)) / was * now, to + down / was * now + (y - top - down))
 }
 
 /// Where the view goes after something is done.
@@ -313,16 +302,16 @@ impl WordPane {
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
             fit: Fit::Page,
+            loose: Default::default(),
             tall: Rc::new(Cell::new(0.)),
             picker,
             menus: Menus::default(),
             find,
-            zoomed: 0.,
+            zoomed: None,
             asked: None,
             said: None,
             pages: crate::ribbon::Kept::new(tools::Tab::Home),
             was_here: None,
-            counted: Cell::new(false),
             words: Cell::new(None),
             tally: Default::default(),
             body_at: None,
@@ -354,6 +343,7 @@ impl WordPane {
             cursor: Cursor::Text,
             ruler_cursor: Cursor::Arrow,
             composing: None,
+            ghost: Default::default(),
             blink: Default::default(),
             was_dirty: false,
             left: crate::left::Left::of(path),
@@ -484,6 +474,11 @@ impl WordPane {
     fn run_to(&mut self, id: &str, params: Value, to: Option<View>, cx: &mut Context<Self>) -> bool {
         self.settle_composing();
         let was = self.session.sel.clone();
+        let of_border = match id {
+            "edit.undo" => self.session.undo_label(),
+            "edit.redo" => self.session.redo_label(),
+            _ => None,
+        } == Some(borders::MOVE);
         // The engine runs here, on the main thread, where a panic aborts
         // the app: a command that panics does nothing.
         let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -503,7 +498,7 @@ impl WordPane {
             "edit.goto" | "references.nextFootnote" | "review.nextChange" | "review.previousChange" => View::Place,
             // How what is chosen looks was changed, and the caret is where it was.
             _ if !back && self.session.sel == was => View::Stays,
-            _ if back && self.chosen_in_view() => View::Stays,
+            _ if back && (of_border || self.chosen_in_view()) => View::Stays,
             _ => View::Caret,
         });
         self.after_with(to, cx);
@@ -523,6 +518,7 @@ impl WordPane {
     /// `after`, the view going where `to` says (`sight.rs`).
     fn after_with(&mut self, to: View, cx: &mut Context<Self>) {
         self.blink.moved();
+        self.gray_settle();
         match to {
             View::Stays => {}
             View::Caret => self.bring(&self.session.sel.focus.clone(), Some(24.)),
@@ -544,42 +540,33 @@ impl WordPane {
         cx.notify();
     }
 
-    /// How many window points a point of the page is.
-    fn zoom(&self, layout: &DocLayout) -> f32 {
-        self.zoom_of(self.fit, layout)
+    /// How large each page is drawn, and where it stands.
+    fn scale(&self, layout: &DocLayout) -> Scale {
+        self.scale_at(self.fit, layout)
     }
 
-    fn zoom_of(&self, fit: Fit, layout: &DocLayout) -> f32 {
-        // The width most pages have: a landscape section's few wider pages
-        // move sideways and leave the rest as large as they fit.
-        let mut widths: Vec<f32> = layout.pages.iter().map(|p| p.w).collect();
-        widths.sort_by(f32::total_cmp);
-        let usual = widths.get(widths.len() / 2).copied().unwrap_or(1.).max(1.);
-        let wide = size::wide(self.room.get()) / usual;
-        match fit {
-            Fit::Page => size::page(self.room.get()) / usual,
-            Fit::Width => wide.min(ENDS.1 * FULL),
-            Fit::Whole => {
-                let tallest = layout.pages.iter().map(|p| p.h).fold(1., f32::max);
-                wide.min((self.tall.get() - 2. * PAD).max(120.) / tallest)
-            }
-            Fit::At(by) => by * FULL,
-        }
+    /// How many points of the window a point of one page is.
+    fn zoom_on(&self, layout: &DocLayout, page: usize) -> f32 {
+        let scale = self.scale(layout);
+        layout.pages.get(page).map_or(scale.usual, |p| scale.of(p))
+    }
+
+    fn scale_at(&self, fit: Fit, layout: &DocLayout) -> Scale {
+        Scale::new(fit, self.loose.free, &layout.pages, (self.room.get(), self.tall.get()), self.side.panel.takes())
     }
 
     /// Larger or smaller, the place under the pointer staying where it is,
     /// or the caret where it is in view, or the middle of the view.
     fn zoom_to(&mut self, to: Fit, about: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         let layout = self.session.layout();
-        let was = self.zoom(&layout);
-        self.fit = to;
-        let now = self.zoom(&layout);
+        let was = self.scale(&layout);
         let view = self.scroll.bounds();
-        let p = about.or_else(|| self.caret_spot().map(|c| c.origin).filter(|p| view.contains(p))).unwrap_or(view.center()) - view.origin;
-        let off = self.scroll.offset();
-        let (x, y) = held(&layout.pages, (was, now), |w| self.page_left(w), (f32::from(p.x - off.x), f32::from(p.y - off.y)));
-        self.scroll.set_offset(point((p.x - px(x)).min(px(0.)), (p.y - px(y)).min(px(0.))));
-        self.zoomed = now;
+        let at = about.or_else(|| self.caret_spot().map(|c| c.origin).filter(|p| view.contains(p))).unwrap_or(view.center());
+        self.loose.turn(self.fit, to, about);
+        self.fit = to;
+        let now = self.scale(&layout);
+        self.hold(&layout, (was, now), at);
+        self.zoomed = Some(now);
         self.width_at.1 = Instant::now();
         cx.notify();
         // The pages are drawn anew once it stands still.
@@ -590,19 +577,21 @@ impl WordPane {
         .detach();
     }
 
+    /// The pages from one scale to another, what is at a place of the window staying there.
+    fn hold(&self, layout: &DocLayout, (was, now): (Scale, Scale), at: Point<Pixels>) {
+        let (p, off) = (at - self.scroll.bounds().origin, self.scroll.offset());
+        let (x, y) = was.held(&now, &layout.pages, (f32::from(p.x - off.x), f32::from(p.y - off.y)));
+        self.scroll.set_offset(point((p.x - px(x)).min(px(0.)), (p.y - px(y)).min(px(0.))));
+    }
+
     /// Keeps which page the middle of the view is on, for the strip, and
     /// has it drawn again when that changes.
-    fn note_page(&self, layout: &DocLayout, zoom: f32, cx: &mut Context<Self>) {
+    fn note_page(&self, layout: &DocLayout, scale: &Scale, cx: &mut Context<Self>) {
         let middle = -f32::from(self.scroll.offset().y) + f32::from(self.scroll.bounds().size.height) / 2.;
-        let here = Self::tops(layout, zoom).iter().rposition(|top| *top <= middle).map_or(1, |i| i + 1).min(layout.pages.len().max(1));
+        let here = scale.tops(&layout.pages).iter().rposition(|top| *top <= middle).map_or(1, |i| i + 1).min(layout.pages.len().max(1));
         if self.page_here.replace(here) != here {
             cx.notify();
         }
-    }
-
-    /// Where a page so wide begins in the pages' room (`size.rs`).
-    fn page_left(&self, wide: f32) -> f32 {
-        size::left(self.room.get(), self.side.panel.takes(), wide)
     }
 
     /// How far the pages' middle is from the window's, for the tools.
@@ -611,13 +600,13 @@ impl WordPane {
         self.side.panel.step(wide);
         self.room.set((wide - self.side.panel.takes()).max(80.));
         let layout = self.session.layout();
-        size::aside(self.room.get(), self.side.panel.takes(), layout.pages.first().map_or(0., |p| p.w) * self.zoom(&layout))
+        self.scale(&layout).aside()
     }
 
     /// A step of the zoom keys, or with none as the file opened.
     pub fn zoom_step(&mut self, closer: Option<bool>, cx: &mut Context<Self>) {
         let layout = self.session.layout();
-        let now = self.zoom(&layout) / FULL;
+        let now = self.scale(&layout).usual / FULL;
         let to = closer.map_or(Fit::Page, |closer| Fit::At(size::step(now, closer, ENDS)));
         self.zoom_to(to, None, cx);
     }
@@ -626,8 +615,8 @@ impl WordPane {
     /// itself, at 100% and at the room's width (`magnet.rs`).
     fn zoom_by(&mut self, by: f32, about: Point<Pixels>, cx: &mut Context<Self>) {
         let layout = self.session.layout();
-        let now = self.zoom(&layout) / FULL;
-        let of = |size| self.zoom_of(size, &layout) / FULL;
+        let now = self.scale(&layout).usual / FULL;
+        let of = |size| self.scale_at(size, &layout).usual / FULL;
         let notches = size::notches(of(Fit::Page), None, of(Fit::Width));
         let to = size::turned(self.magnet.turn(now, by, &notches.iter().map(|n| n.1).collect::<Vec<_>>(), ENDS), &notches);
         if to != self.fit {
@@ -641,24 +630,10 @@ impl WordPane {
         self.zoom_by(crate::magnet::by_wheel(e), e.position, cx);
     }
 
-    /// Each page's top in the scrolled column.
-    fn tops(layout: &DocLayout, zoom: f32) -> Vec<f32> {
-        let mut y = PAD;
-        layout
-            .pages
-            .iter()
-            .map(|p| {
-                let top = y;
-                y += p.h * zoom + GAP;
-                top
-            })
-            .collect()
-    }
-
     /// The first and the last page that show.
-    fn in_view(&self, layout: &DocLayout, zoom: f32) -> (usize, usize) {
+    fn in_view(&self, layout: &DocLayout, scale: &Scale) -> (usize, usize) {
         let (at, view) = (-f32::from(self.scroll.offset().y), f32::from(self.scroll.bounds().size.height).max(600.));
-        let tops = Self::tops(layout, zoom);
+        let tops = scale.tops(&layout.pages);
         let first = tops.iter().rposition(|top| *top <= at).unwrap_or(0);
         (first, tops.iter().rposition(|top| *top < at + view).unwrap_or(0).max(first))
     }
@@ -666,8 +641,7 @@ impl WordPane {
     /// A place of the text in the scroller's points: its line's top and foot.
     fn line_at(&self, layout: &DocLayout, pos: &Pos) -> Option<(f64, f64)> {
         let caret = layout.caret_on(pos, self.session.page_hint)?;
-        let zoom = self.zoom(layout);
-        let top = *Self::tops(layout, zoom).get(caret.page)?;
+        let (top, zoom) = (*self.scale(layout).tops(&layout.pages).get(caret.page)?, self.zoom_on(layout, caret.page));
         Some(((top + caret.top * zoom) as f64, (top + (caret.top + caret.height) * zoom) as f64))
     }
 
@@ -694,8 +668,9 @@ impl WordPane {
     fn bring(&mut self, at: &Pos, room: Option<f32>) {
         let layout = self.session.layout();
         let Some(caret) = layout.caret_on(at, self.session.page_hint) else { return };
-        let zoom = self.zoom(&layout);
-        let Some(top) = Self::tops(&layout, zoom).get(caret.page).copied() else { return };
+        let scale = self.scale(&layout);
+        let Some((top, page)) = scale.tops(&layout.pages).get(caret.page).copied().zip(layout.pages.get(caret.page)) else { return };
+        let zoom = scale.of(page);
         let (y0, y1) = (top + caret.top * zoom, top + (caret.top + caret.height) * zoom);
         let view = f32::from(self.scroll.bounds().size.height);
         if view <= 0. {
@@ -712,7 +687,7 @@ impl WordPane {
         }
         // Sideways too, where the page is wider than its room.
         let wide = f32::from(self.scroll.bounds().size.width);
-        let x = self.page_left(layout.pages[caret.page].w * zoom) + caret.x * zoom;
+        let x = scale.left(page) + caret.x * zoom;
         let (left, aside) = (-f32::from(off.x), 48f32.min(wide / 4.));
         if x - aside < left {
             off.x = px(-(x - aside).max(0.));
@@ -728,16 +703,18 @@ impl WordPane {
     /// place in the page's own points.
     fn page_at(&mut self, at: Point<Pixels>) -> Option<(usize, f32, f32)> {
         let layout = self.session.layout();
-        let zoom = self.zoom(&layout);
         let places = self.places.borrow();
         let (ix, b) = places.iter().enumerate().filter(|(_, b)| b.size.height > px(0.)).min_by(|(_, a), (_, b)| {
             let far = |b: &Bounds<Pixels>| if at.y < b.top() { f32::from(b.top() - at.y) } else if at.y > b.bottom() { f32::from(at.y - b.bottom()) } else { 0. };
             far(a).total_cmp(&far(b))
         })?;
-        let page = layout.pages.get(ix)?;
+        // Gray words may have put a page after the document's last.
+        let own = ix.min(layout.pages.len().checked_sub(1)?);
+        let (page, zoom) = (layout.pages.get(own)?, self.zoom_on(&layout, own));
         let x = (f32::from(at.x - b.left()) / zoom).clamp(0., page.w);
         let y = (f32::from(at.y - b.top()) / zoom).clamp(0., page.h);
-        Some((ix, x, y))
+        drop(places);
+        Some(self.under_gray((ix, x, y)))
     }
 
     /// Letters an input method had not decided on stay as they stand when
@@ -941,6 +918,11 @@ impl WordPane {
             cx.stop_propagation();
             return;
         }
+        let word = k.key == "right" && !m.shift && (if cfg!(target_os = "macos") { m.platform } else { m.control }) && !m.alt;
+        if word && self.take_gray(false, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let name = match k.key.as_str() {
             "left" => "Left",
             "right" => "Right",
@@ -963,6 +945,7 @@ impl WordPane {
         if !named && !cmd && !(m.control && !cfg!(target_os = "macos")) {
             return;
         }
+        self.drop_gray(cx);
         // A word of a script with no spaces is not one the engine finds.
         let by_word = if cfg!(target_os = "macos") { m.alt && !cmd } else { cmd && !m.alt };
         let word = match name {
@@ -1044,6 +1027,9 @@ impl WordPane {
                     self.set_out(id);
                 }
                 self.run(id, params, cx);
+                if name == "Enter" && !cmd {
+                    self.ask_next(cx);
+                }
             }
         }
         cx.stop_propagation();
@@ -1065,6 +1051,9 @@ impl WordPane {
         if !self.focus.is_focused(window) {
             return self.find_tab(window, cx);
         }
+        if !back && self.take_gray(true, cx) {
+            return;
+        }
         if self.session.math.is_some() {
             self.run("equation.move", json!({"dir": if back { "prev" } else { "next" }}), cx);
             return;
@@ -1083,6 +1072,7 @@ impl WordPane {
             self.session.restore(before);
             self.session.math = math;
         }
+        let rest = self.gray_rest(text).filter(|_| !composing);
         if !text.is_empty() {
             if composing {
                 self.composing = Some((self.session.edit_snapshot(), self.session.math.clone(), text.to_string()));
@@ -1094,11 +1084,14 @@ impl WordPane {
             let _ = self.session.run(into, &json!({"text": text}));
         }
         self.after(cx);
+        if !composing && !text.is_empty() {
+            self.gray_after(rest, cx);
+        }
     }
 
     /// The pictures of the pages in view, drawn where the document or
     /// the width is no longer what they were drawn for.
-    fn draw_pages(&mut self, layout: &DocLayout, zoom: f32, window: &mut Window, cx: &mut Context<Self>) {
+    fn draw_pages(&mut self, layout: &DocLayout, scale: &Scale, seen: Option<&ghost::Seen>, window: &mut Window, cx: &mut Context<Self>) {
         let room = self.room.get();
         if (room - self.width_at.0).abs() > 0.5 {
             self.width_at = (room, Instant::now());
@@ -1109,24 +1102,25 @@ impl WordPane {
             .detach();
         }
         let still = self.width_at.1.elapsed() >= STILL;
-        let rev = self.session.rev();
+        let rev = seen.map_or(self.session.rev(), |s| s.rev);
         let look = side::Look { body_pale: self.in_header(), margins_pale: !self.in_header(), changes: self.session.view.show_markup, marks: self.session.view.marks };
-        let scale = window.scale_factor();
+        let dots = window.scale_factor();
         let view = f32::from(self.scroll.bounds().size.height).max(600.);
         let at = -f32::from(self.scroll.offset().y);
-        let tops = Self::tops(layout, zoom);
+        let tops = scale.tops(&layout.pages);
         // Those a screen and more away are let go: a page's picture is some
         // ten megabytes, and a long document read through kept every one.
-        let near = |ix: usize, by: f32| tops.get(ix).is_some_and(|top| top + layout.pages[ix].h * zoom >= at - view * by && *top <= at + view * (1. + by));
+        let near = |ix: usize, by: f32| tops.get(ix).is_some_and(|top| top + scale.size(&layout.pages[ix]).1 >= at - view * by && *top <= at + view * (1. + by));
         let gone: Vec<usize> = self.drawn.keys().filter(|ix| !near(**ix, 1.5)).copied().collect();
         for ix in gone {
             for old in self.drawn.remove(&ix).into_iter().flat_map(Drawn::images) {
                 cx.drop_image(old, Some(window));
             }
         }
+        let doc = seen.map_or(&self.session.doc, |s| &s.doc);
         for ix in (0..tops.len()).filter(|ix| near(*ix, 0.5)) {
             let page = &layout.pages[ix];
-            let px_w = ((page.w * zoom * scale).round() as u32).clamp(64, 4096);
+            let px_w = ((scale.size(page).0 * dots).round() as u32).clamp(64, 4096);
             let stale = match self.drawn.get(&ix) {
                 None => true,
                 // One out of sight waits until it is scrolled to: drawn at every key, the page above and the page below took as long as the page itself.
@@ -1137,7 +1131,7 @@ impl WordPane {
             }
             // Seen as it was, what was written is drawn and nothing else.
             if let Some(was) = self.drawn.get_mut(&ix).filter(|was| was.look == look && was.px_w == px_w) {
-                let patch = match was.now(&self.session.doc, page) {
+                let patch = match was.now(doc, page) {
                     patch::Now::Same => Some(None),
                     patch::Now::Patch(patch) => Some(Some(patch)),
                     patch::Now::Whole => None,
@@ -1150,7 +1144,7 @@ impl WordPane {
                     continue;
                 }
             }
-            let Some(drawn) = patch::whole(&self.session.doc, page, px_w, look, rev) else { continue };
+            let Some(drawn) = patch::whole(doc, page, px_w, look, rev) else { continue };
             for old in self.drawn.insert(ix, drawn).into_iter().flat_map(Drawn::images) {
                 cx.drop_image(old, Some(window));
             }
@@ -1185,24 +1179,45 @@ impl Render for WordPane {
         let theme = cx.theme().clone();
         let layout = self.session.layout();
         *self.laid.borrow_mut() = Some(layout.clone());
-        let zoom = self.zoom(&layout);
-        // The window's edge or the panel beside made the pages another size: what is at the view's top stays there.
-        let was = std::mem::replace(&mut self.zoomed, zoom);
-        if was > 0. && (was - zoom).abs() > 1e-4 {
-            let off = self.scroll.offset();
-            let (_, y) = held(&layout.pages, (was, zoom), |_| 0., (0., -f32::from(off.y)));
-            self.scroll.set_offset(point(off.x, px(-y.max(0.))));
+        let gesture = self.loose.step(self.fit);
+        if gesture.is_some_and(|g| g.1) {
+            window.request_animation_frame();
         }
-        self.draw_pages(&layout, zoom, window, cx);
+        let scale = self.scale(&layout);
+        if let Some(was) = self.zoomed.replace(scale).filter(|was| !was.sizes_as(&scale)) {
+            match gesture {
+                Some((at, _)) => self.hold(&layout, (was, scale), at),
+                // The window's edge or the panel beside made the pages another size: what is at the view's top stays there.
+                None => {
+                    let off = self.scroll.offset();
+                    let (_, y) = was.held(&scale, &layout.pages, (0., -f32::from(off.y)));
+                    self.scroll.set_offset(point(off.x, px(-y.max(0.))));
+                }
+            }
+        }
         let focused = self.focus.is_focused(window);
+        if !focused {
+            self.gray_gone();
+        }
+        let off = self.scroll.offset();
+        self.gray_viewed([f32::from(off.x), f32::from(off.y)], scale.usual);
+        // The document's own pages, and those that are seen, which have the words nobody took on them.
+        let (real, seen) = (layout, self.seen());
+        let layout = seen.as_ref().map_or(real.clone(), |s| s.layout.clone());
+        self.draw_pages(&layout, &scale, seen.as_deref(), window, cx);
         let blink = self.blink.caret(focused, window);
         // Every place the find has found, and the one it stands on, which is the one looked for and has no choice's color over its own.
-        let found = self.found_rects(&layout, self.in_view(&layout, zoom), cx);
-        let stood: Rc<Vec<(usize, wordcraft_geom::Rect)>> = Rc::new(self.stands_on(cx).map(|(a, b)| layout.selection_rects(&self.session.doc, &a, &b, self.session.page_hint)).unwrap_or_default());
-        let marks: Rc<Vec<(usize, wordcraft_geom::Rect)>> = Rc::new(if !stood.is_empty() || self.here().is_some_and(tools::Here::drawn) { Vec::new() } else { self.lit_in(&layout, self.in_view(&layout, zoom)) });
-        let (over, caret) = self.over_pages(&layout);
-        let mut wrong = self.proof_lines(&layout, self.in_view(&layout, zoom), cx);
+        let mut found = self.found_rects(&real, self.in_view(&real, &scale), cx);
+        let mut stood: Rc<Vec<(usize, wordcraft_geom::Rect)>> = Rc::new(self.stands_on(cx).map(|(a, b)| real.selection_rects(&self.session.doc, &a, &b, self.session.page_hint)).unwrap_or_default());
+        let marks: Rc<Vec<(usize, wordcraft_geom::Rect)>> = Rc::new(if !stood.is_empty() || self.here().is_some_and(tools::Here::drawn) { Vec::new() } else { self.lit_in(&layout, self.in_view(&layout, &scale)) });
+        let (over, caret) = self.over_pages(&real);
+        let mut wrong = self.proof_lines(&real, self.in_view(&real, &scale), cx);
         wrong.retain(|(page, from, to, _)| !over.composes(*page, *from, *to));
+        if let Some(seen) = &seen {
+            seen.boxes(&real, Rc::make_mut(&mut found).as_mut_slice());
+            seen.boxes(&real, Rc::make_mut(&mut stood).as_mut_slice());
+            wrong.iter_mut().for_each(|(page, from, to, _)| seen.line(&real, page, from, to));
+        }
         let wrong = Rc::new(wrong);
         // Words chosen have no caret beside them, but for where they would go.
         let blink = blink.filter(|_| over.frame.is_none() && self.session.sel.is_collapsed() || self.carrying());
@@ -1212,29 +1227,30 @@ impl Render for WordPane {
         // The pages in view and near it are made and no other, each at its
         // own place down the document; the caret's too, wherever it is,
         // since what is typed is heard through it.
-        let tops = Self::tops(&layout, zoom);
-        let whole = tops.last().zip(layout.pages.last()).map_or(0., |(top, p)| top + p.h * zoom) + PAD;
-        let (first, last) = self.in_view(&layout, zoom);
+        let tops = scale.tops(&layout.pages);
+        // One wider than its room is gone to sideways.
+        let (wide, whole) = scale.whole(&layout.pages);
+        let (first, last) = self.in_view(&layout, &scale);
         let made: Vec<usize> = (0..layout.pages.len()).filter(|ix| (first.saturating_sub(1)..=last + 1).contains(ix) || caret.is_some_and(|c| c.0 == *ix)).collect();
         {
             // Where every page is, made or not, by sum; one that is made
             // says it again as it is laid out.
             let from = self.scroll.bounds().origin + self.scroll.offset();
-            let place = |(top, p): (&f32, &wordcraft_layout::Page)| Bounds::new(from + point(px(self.page_left(p.w * zoom)), px(*top)), size(px(p.w * zoom), px(p.h * zoom)));
+            let place = |(top, p): (&f32, &wordcraft_layout::Page)| {
+                let (w, h) = scale.size(p);
+                Bounds::new(from + point(px(scale.left(p)), px(*top)), size(px(w), px(h)))
+            };
             *self.places.borrow_mut() = tops.iter().zip(&layout.pages).map(place).collect();
         }
         let pages = made.into_iter().map(|ix| (ix, &layout.pages[ix])).map(|(ix, page)| {
-            let (w, h) = (page.w * zoom, page.h * zoom);
+            let (zoom, (w, h)) = (scale.of(page), scale.size(page));
             let (places, marks, found, wrong, over, entity, focus) = (self.places.clone(), marks.clone(), (found.clone(), stood.clone()), wrong.clone(), over.clone(), entity.clone(), focus.clone());
             let caret = caret.filter(|c| c.0 == ix).map(|(_, x, top, tall)| (x, top, tall, blink.clone()));
             div()
                 .id(("word-page", ix))
                 .absolute()
                 .top(px(tops[ix]))
-                // In the middle of the window, or from the room's left edge
-                // where it is wider: a landscape page among portrait ones moves
-                // sideways and the rest stay in view.
-                .left(px(self.page_left(w)))
+                .left(px(scale.left(page)))
                 .w(px(w))
                 .h(px(h))
                 .bg(gpui::white())
@@ -1309,17 +1325,15 @@ impl Render for WordPane {
                 }
             });
         });
-        // Wider than its room, a page moves sideways.
-        let wide = layout.pages.iter().map(|p| p.w).fold(1., f32::max) * zoom + 2. * size::SIDE;
-        self.note_page(&layout, zoom, cx);
+        self.note_page(&layout, &scale, cx);
         let find = self.render_find(&theme, cx);
         let (ask, comment) = (crate::asking::render(self, window, cx), self.render_comment(window, cx));
-        let side = self.draw_side(&layout, zoom, window, cx);
+        let side = self.draw_side(&real, &scale, window, cx);
         let ruled = self.ruled();
         if ruled > 0. && ruled < 1. {
             window.request_animation_frame();
         }
-        let (ruler, side_ruler) = (self.render_ruler(&layout, zoom, ruled, &theme, cx), self.render_side_ruler(&layout, zoom, ruled, &theme, cx));
+        let (ruler, side_ruler) = (self.render_ruler(&layout, ruled, &theme, cx), self.render_side_ruler(&layout, ruled, &theme, cx));
         // The panel is beside what hears the document's keys and not in it:
         // a key typed in its field is the field's.
         h_flex().size_full().items_stretch().children(side).child(v_flex()
@@ -1501,23 +1515,6 @@ mod tests {
         let text = "a\u{1F600}中b";
         assert_eq!([0, 1, 3, 4, 5].map(|u| super::byte_of(text, u)), [0, 1, 5, 8, 9]);
         assert_eq!([0, 1, 5, 8, 9].map(|b| super::unit_of(text, b)), [0, 1, 3, 4, 5]);
-    }
-
-    /// Made larger, the same point of the three hundredth page is under the pointer.
-    #[test]
-    fn a_zoom_holds_a_far_page_where_it_is() {
-        let mut s = wordcraft_engine::Session::new(wordcraft_doc::Document::new());
-        for _ in 0..40 {
-            s.run("insert.pageBreak", &serde_json::json!({})).unwrap();
-        }
-        let layout = s.layout();
-        let tops = |zoom| super::WordPane::tops(&layout, zoom);
-        let y = tops(1.)[30] + 200.;
-        let (x, to) = super::held(&layout.pages, (1., 1.5), |w| (1000. - w).max(0.) / 2., (500., y));
-        assert!((to - (tops(1.5)[30] + 300.)).abs() < 0.1 && (x - 500.).abs() < 0.1, "{x} {to}");
-        // Between two pages, as far from the one over it.
-        let gap = tops(1.)[31] - 4.;
-        assert!((super::held(&layout.pages, (1., 0.5), |_| 0., (0., gap)).1 - (tops(0.5)[31] - 4.)).abs() < 0.1);
     }
 
     /// What nobody touched goes back in the file's own text, and one style

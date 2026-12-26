@@ -332,8 +332,12 @@ impl Writer {
         } else {
             vec![total / cols as f32; cols]
         };
-        for row in &t.rows {
+        for (ri, row) in t.rows.iter().enumerate() {
             out.push_str("\\trowd\\trgaph108\\trleft0");
+            // (Studio addition: upstream wrote no row's height.)
+            if let Some((h, exact)) = t.heights.get(ri).copied().flatten().filter(|h| h.0.is_finite() && h.0 > 0.0) {
+                out.push_str(&format!("\\trrh{}", (h * if exact { -20.0 } else { 20.0 }).round() as i64));
+            }
             if !row.is_empty() && row.iter().all(|c| c.header) {
                 out.push_str("\\trhdr");
             }
@@ -540,6 +544,46 @@ struct CellDef {
     right: i32,
 }
 
+/// A row's left side, its cells' right ones, twips, and its height. (Studio addition.)
+struct RowSides {
+    left: i32,
+    rights: Vec<i32>,
+    height: Option<(f32, bool)>,
+}
+
+/// The columns of a table's rows, which an RTF gives by where each cell ends: how wide each is, in
+/// points, and how many each cell goes over. None where the rows do not say. (Studio addition.)
+fn columns(rows: &mut [Vec<Cell>], sides: &[RowSides]) -> Option<Vec<f32>> {
+    const NEAR: i32 = 20;
+    let left = sides.first()?.left;
+    let sound = |(row, s): (&Vec<Cell>, &RowSides)| {
+        (s.left - left).abs() <= NEAR && s.rights.len() == row.len() && std::iter::once(&s.left).chain(&s.rights).zip(&s.rights).all(|(a, b)| a.checked_add(NEAR).is_some_and(|a| a < *b))
+    };
+    if rows.len() != sides.len() || !rows.iter().zip(sides).all(sound) {
+        return None;
+    }
+    let mut lines: Vec<i32> = std::iter::once(left).chain(sides.iter().flat_map(|s| s.rights.iter().copied())).collect();
+    lines.sort_unstable();
+    lines.dedup_by(|b, a| *b - *a <= NEAR);
+    let at = |x: i32| lines.iter().position(|l| (x - l).abs() <= NEAR);
+    let mut spans = Vec::new();
+    for s in sides {
+        let mut from = 0;
+        for right in &s.rights {
+            let to = at(*right).filter(|to| *to > from)?;
+            spans.push((to - from) as u32);
+            from = to;
+        }
+    }
+    if lines.len() > 64 {
+        return None;
+    }
+    for (cell, span) in rows.iter_mut().flatten().zip(spans) {
+        cell.colspan = span;
+    }
+    Some(lines.windows(2).map(|w| (w[1] - w[0]) as f32 / 20.0).collect())
+}
+
 #[derive(Default)]
 struct Reader {
     st: St,
@@ -580,6 +624,11 @@ struct Reader {
     para: Para,
     para_has: bool,
     table: Vec<Vec<Cell>>,
+    /// Where each of the table's rows begins, where its cells end, and how tall it asks to be, and
+    /// the same of the row being read. (Studio addition: upstream read neither.)
+    sides: Vec<RowSides>,
+    row_left: i32,
+    row_height: Option<(f32, bool)>,
     row: Vec<Cell>,
     cell: Vec<FBlock>,
     defs: Vec<CellDef>,
@@ -600,6 +649,7 @@ struct Around {
     para: Para,
     body: Vec<FBlock>,
     table: Vec<Vec<Cell>>,
+    sides: Vec<RowSides>,
     row: Vec<Cell>,
     cell: Vec<FBlock>,
 }
@@ -612,6 +662,7 @@ impl Reader {
             para: std::mem::take(&mut self.para),
             body: std::mem::take(&mut self.body),
             table: std::mem::take(&mut self.table),
+            sides: std::mem::take(&mut self.sides),
             row: std::mem::take(&mut self.row),
             cell: std::mem::take(&mut self.cell),
         };
@@ -631,7 +682,7 @@ impl Reader {
         if let Some(FBlock::Para(p)) = blocks.first_mut() {
             p.trim_with(&[' ', '\u{A0}'], &[]);
         }
-        (self.para, self.table, self.row, self.cell) = (around.para, around.table, around.row, around.cell);
+        (self.para, self.table, self.sides, self.row, self.cell) = (around.para, around.table, around.sides, around.row, around.cell);
         self.para.inlines.push(Inline::Note { end: around.end, blocks });
         self.para_has = true;
     }
@@ -893,6 +944,7 @@ impl Reader {
         let mut cells = std::mem::take(&mut self.row);
         let defs = self.defs.clone();
         let mut out: Vec<Cell> = Vec::new();
+        let mut rights: Vec<i32> = Vec::new();
         for (i, mut c) in cells.drain(..).enumerate() {
             let d = defs.get(i).cloned().unwrap_or_default();
             c.shading = d.shading;
@@ -906,12 +958,17 @@ impl Reader {
                 && let Some(prev) = out.last_mut()
             {
                 prev.colspan = (prev.colspan + 1).min(63);
+                if let Some(x) = rights.last_mut() {
+                    *x = d.right;
+                }
                 continue;
             }
             out.push(c);
+            rights.push(d.right);
         }
         if !out.is_empty() && self.table.len() < wordcraft_doc::table::MAX_ROWS {
             self.table.push(out);
+            self.sides.push(RowSides { left: self.row_left, rights, height: self.row_height });
         }
     }
 
@@ -924,8 +981,11 @@ impl Reader {
             self.end_row();
         }
         if !self.table.is_empty() {
-            let rows = std::mem::take(&mut self.table);
-            self.body.push(FBlock::Table(FTable { rows, widths: Vec::new(), borderless: false }));
+            let mut rows = std::mem::take(&mut self.table);
+            let sides = std::mem::take(&mut self.sides);
+            let widths = columns(&mut rows, &sides).unwrap_or_default();
+            let heights = sides.iter().map(|s| s.height).collect();
+            self.body.push(FBlock::Table(FTable { rows, widths, heights, borderless: false }));
         }
     }
 
@@ -1217,7 +1277,10 @@ impl Reader {
                 self.defs.clear();
                 self.def_cur = CellDef::default();
                 self.row_header = false;
+                (self.row_left, self.row_height) = (0, None);
             }
+            "trleft" => self.row_left = pv,
+            "trrh" => self.row_height = Some((pv.unsigned_abs() as f32 / 20.0, pv < 0)).filter(|h| h.0 > 0.0),
             "trhdr" => self.row_header = true,
             "clvmgf" => self.def_cur.vmerge = 1,
             "clvmrg" => self.def_cur.vmerge = 2,

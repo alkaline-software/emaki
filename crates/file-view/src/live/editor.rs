@@ -36,6 +36,7 @@ use super::lines::{list_line, next_marker, quote_line, Doc, ListKind, Pos, Sel};
 use super::markdown::{self, Analysis, LineKind, SpanKind};
 use super::rhythm;
 use crate::ambient::BLINK;
+use crate::suggest::Grays as _;
 use crate::sublime;
 
 mod blocks;
@@ -1905,7 +1906,7 @@ impl Editor {
             self.reanalyze();
         }
         self.shifting = false;
-        self.ghost_gone();
+        self.gray_gone();
         if !self.find_query.is_empty() {
             self.refind();
         }
@@ -3422,11 +3423,11 @@ impl EntityInputHandler for Editor {
         let (a, b, before) = self.input_range(range_utf16);
         self.marked = None;
         let text = self.set_apart(a, self.cell_words(text, a, b));
-        let rest = self.ghost_rest(a, b, &text);
+        let rest = self.gray_rest(&text).filter(|_| a == b && a == self.sel.head);
         let end = self.doc.replace(a, b, &text, before);
         self.sel = Sel::caret(end);
         self.after_edit(cx);
-        self.ghost_after(rest, cx);
+        self.gray_after(rest, cx);
     }
 
     fn replace_and_mark_text_in_range(&mut self, range_utf16: Option<Range<usize>>, new_text: &str, new_selected_range: Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) {
@@ -3449,7 +3450,7 @@ impl EntityInputHandler for Editor {
             None => Sel::caret(end),
         };
         self.reanalyze();
-        self.ghost_gone();
+        self.gray_gone();
         if !self.find_query.is_empty() {
             self.refind();
         }

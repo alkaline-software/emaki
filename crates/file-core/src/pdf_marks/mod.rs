@@ -7,6 +7,8 @@ mod form;
 mod lock;
 mod look;
 mod mark;
+pub mod redrawn;
+pub mod shapes;
 mod typeset;
 mod val;
 mod widths;
@@ -17,8 +19,8 @@ mod tests;
 
 pub use base::{Base, May, Why};
 pub use form::{Field, FieldKind, Filled};
-pub use look::{curves, line_on, shaft, text_box, thinned};
-pub use mark::{Family, Kind, Mark, Rgb, Spot, Type};
+pub use look::{closed_curves, curves, line_on, shaft, text_box, thinned, upright};
+pub use mark::{Dash, Family, Kind, Mark, Rgb, Spot, Type};
 pub use typeset::{FaceFile, Faces, NoFaces, LINE};
 pub use write::{Edits, From, How, Leaf};
 
@@ -28,6 +30,11 @@ pub fn now() -> String {
     // Its zone is written `+10'00'`.
     let (day, zone) = now.split_at(now.len() - 5);
     format!("{day}{}'{}'", &zone[..3], &zone[3..])
+}
+
+/// The words of a string as a file has it.
+pub fn said(bytes: &[u8]) -> String {
+    val::said(bytes)
 }
 
 /// The words others open a file with, by its owner's, where its kind of lock gives them back.

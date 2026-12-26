@@ -421,6 +421,10 @@ impl SheetPane {
     }
 
     fn key_writing(&mut self, k: &Keystroke, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.key_gray(k, window, cx) {
+            cx.notify();
+            return true;
+        }
         let m = k.modifiers;
         let over = self.edit.as_ref().is_some_and(|e| e.over);
         match k.key.as_str() {

@@ -1,27 +1,50 @@
-//! What comes next, in gray after the caret of the rendered editor and not in the text yet: asked when typing rests (`crate::suggest`), eaten into by the letters it begins with, taken by ⇥ whole and by ⌘→ a word at a time, put away by Escape and by whatever moves the caret or changes the text. It is laid out by the toolkit's `Ghost`, as the raw editor's is.
+//! What comes next, in gray after the caret of the rendered editor and not in the text yet: asked when typing rests, eaten into by the letters it begins with and put away by whatever moves the caret or changes the text (`crate::suggest::Grays`), taken by ⇥ whole and by ⌘→ a word at a time, put away by Escape. It is laid out by the toolkit's `Ghost`, as the raw editor's is.
 
 use std::path::PathBuf;
 use std::rc::Rc;
 
-use gpui::{point, px, Context, Font, FontFeatures, FontStyle, FontWeight, Point, Task, TextRun, Window};
-use gpui_base::input::{next_word, Ghost, GhostRoom};
+use gpui::{point, px, Context, Font, FontFeatures, FontStyle, FontWeight, Point, TextRun, Window};
+use gpui_base::input::{Ghost, GhostRoom};
 
 use super::super::layout::{Cache, Row, PLATE_X};
 use super::super::lines::{Pos, Sel};
 use super::super::markdown::LineKind;
 use super::{Editor, Mode};
+use crate::suggest::{Gray, Grays, Near};
 
-/// The editor's suggestion, and what it was made for.
+/// The editor's suggestion: the words with the place and the count of changes they were made for, the file asked about (none, and nothing is asked), and the words as they are laid out: the line they stand in, how much taller that is by them, and themselves.
 #[derive(Default)]
 pub(super) struct Suggested {
-    /// The file asked about; none, and nothing is asked.
     path: Option<PathBuf>,
-    words: String,
-    at: Pos,
-    version: u64,
-    task: Option<Task<()>>,
-    /// As it is laid out: the line it stands in, how much taller that is by it, and the words.
+    gray: Gray<(Pos, u64)>,
     drawn: Option<(usize, f32, Rc<Ghost>)>,
+}
+
+impl Grays for Editor {
+    type At = (Pos, u64);
+
+    fn gray(&self) -> &Gray<Self::At> {
+        &self.ghost.gray
+    }
+
+    fn gray_mut(&mut self) -> &mut Gray<Self::At> {
+        &mut self.ghost.gray
+    }
+
+    /// A table's cell has no room for one.
+    fn gray_place(&self) -> Option<Self::At> {
+        (self.focused && self.mode == Mode::Live && !self.locked() && self.marked.is_none() && self.sel.is_caret() && !self.in_cell()).then_some((self.sel.head, self.version))
+    }
+
+    fn gray_file(&self) -> Option<PathBuf> {
+        self.ghost.path.clone()
+    }
+
+    fn gray_near(&self) -> Option<Near> {
+        let text = self.text();
+        let (before, after) = crate::suggest::near(&text, self.caret_byte());
+        Some(Near { lang: None, bytes: text.len(), before, after })
+    }
 }
 
 impl Editor {
@@ -30,85 +53,25 @@ impl Editor {
         self.ghost = Suggested { path, ..Default::default() };
     }
 
-    /// Whether a suggestion may stand where the caret is: no selection, nothing composed, a text written in as it reads. A table's cell has no room for one.
-    fn ghost_fits(&self) -> bool {
-        self.focused && self.mode == Mode::Live && !self.locked() && self.marked.is_none() && self.sel.is_caret() && !self.in_cell()
-    }
-
-    fn ghost_words(&self) -> Option<&str> {
-        let g = &self.ghost;
-        (!g.words.is_empty() && g.at == self.sel.head && g.version == self.version && self.ghost_fits()).then_some(g.words.as_str())
-    }
-
-    /// The suggestion, and any on its way, put away.
-    pub(super) fn ghost_gone(&mut self) {
-        self.ghost.words.clear();
-        self.ghost.task = None;
-    }
-
-    /// What is left of the suggestion once `typed` is in place of `a` to `b`, where it begins with it.
-    pub(super) fn ghost_rest(&self, a: Pos, b: Pos, typed: &str) -> Option<String> {
-        let rest = self.ghost_words().filter(|_| a == b && a == self.ghost.at && !typed.is_empty())?.strip_prefix(typed)?;
-        (!rest.is_empty()).then(|| rest.to_string())
-    }
-
-    /// After words typed: the suggestion's rest where they were its own, else what comes next is asked when typing rests.
-    pub(super) fn ghost_after(&mut self, rest: Option<String>, cx: &mut Context<Self>) {
-        match rest {
-            Some(rest) => (self.ghost.words, self.ghost.at, self.ghost.version) = (rest, self.sel.head, self.version),
-            None => self.ask_next(cx),
-        }
-    }
-
-    pub(super) fn ask_next(&mut self, cx: &mut Context<Self>) {
-        self.ghost_gone();
-        let (Some(who), Some(path)) = (crate::suggest::who(), self.ghost.path.clone()) else { return };
-        if !self.ghost_fits() || !who.takes(&path, 0) {
-            return;
-        }
-        who.ready();
-        let (at, version) = (self.sel.head, self.version);
-        self.ghost.task = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(crate::suggest::REST).await;
-            let asked = this.update(cx, |e, _| {
-                if e.sel.head != at || e.version != version || !e.ghost_fits() {
-                    return None;
-                }
-                let text = e.text();
-                let (before, after) = crate::suggest::near(&text, e.caret_byte());
-                crate::suggest::ask(&path, text.len(), before, after)
-            });
-            let Ok(Some(asked)) = asked else { return };
-            let Some(words) = asked.said().await else { return };
-            let _ = this.update(cx, |e, cx| {
-                if e.sel.head == at && e.version == version && e.ghost_fits() {
-                    (e.ghost.words, e.ghost.at, e.ghost.version) = (words, at, version);
-                    cx.notify();
-                }
-            });
-        }));
-    }
-
     /// The suggestion put in the text, whole or its next word alone, one step of undo. False where none is in sight, and the key is what it is without one.
     pub(super) fn take_ghost(&mut self, whole: bool, cx: &mut Context<Self>) -> bool {
         let seen = self.ghost.drawn.is_some() && self.caret_in_view();
-        let Some(words) = self.ghost_words().filter(|_| seen).map(str::to_string) else { return false };
-        let at = if whole { words.len() } else { next_word(&words) };
+        let Some((words, rest)) = self.gray_taken(whole).filter(|_| seen) else { return false };
         self.doc.end_step();
-        let end = self.doc.replace(self.sel.head, self.sel.head, &words[..at], self.sel);
+        let end = self.doc.replace(self.sel.head, self.sel.head, &words, self.sel);
         self.sel = Sel::caret(end);
         self.after_edit(cx);
         self.doc.end_step();
-        if at < words.len() {
-            self.ghost_after(Some(words[at..].to_string()), cx);
+        if !rest.is_empty() {
+            self.gray_stand(rest);
         }
         true
     }
 
     /// Escape: the suggestion put away, true where there was one.
     pub(super) fn drop_ghost(&mut self, cx: &mut Context<Self>) -> bool {
-        let was = self.ghost_words().is_some();
-        self.ghost_gone();
+        let was = self.gray_words().is_some();
+        self.gray_gone();
         if was {
             cx.notify();
         }
@@ -130,11 +93,9 @@ impl Editor {
 
     /// The suggestion laid out in its line, which grows by its rows, so that what is under it goes down and nothing over it moves.
     pub(super) fn lay_ghost(&mut self, width: f32, window: &Window) {
-        let Some(words) = self.ghost_words() else {
-            // What it was for has gone by some other way: it does not come back.
-            self.ghost.words.clear();
-            return;
-        };
+        // What it was for may have gone by some other way: it does not come back.
+        self.gray_settle();
+        let Some(words) = self.gray_words() else { return };
         let (at, inks) = (self.sel.head, self.look.colors);
         let mut cache = self.cache.borrow_mut();
         let Some(Row::Text(r)) = cache.entries.get(at.line).map(|e| &*e.row) else { return };

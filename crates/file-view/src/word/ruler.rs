@@ -177,7 +177,7 @@ impl WordPane {
     fn mark_under(&mut self, down: bool, at: Point<Pixels>) -> Option<Mark> {
         let layout = self.session.layout();
         let m = self.measured(&layout)?;
-        let zoom = self.zoom(&layout);
+        let zoom = self.zoom_on(&layout, m.page);
         let page = self.places.borrow().get(m.page).copied()?;
         let near = NEAR / zoom;
         if down {
@@ -204,7 +204,7 @@ impl WordPane {
         window.focus(&self.focus, cx);
         let layout = self.session.layout();
         let Some(m) = self.measured(&layout) else { return };
-        let zoom = self.zoom(&layout);
+        let zoom = self.zoom_on(&layout, m.page);
         let Some(page) = self.places.borrow().get(m.page).copied() else { return };
         let mark = if down {
             self.mark_under(true, e.position)
@@ -236,8 +236,8 @@ impl WordPane {
             return self.ruler_drop(cx);
         }
         let layout = self.session.layout();
-        let zoom = self.zoom(&layout);
         let (Some(m), Some(mut taken)) = (self.measured(&layout), self.taken) else { return };
+        let zoom = self.zoom_on(&layout, m.page);
         let Some(page) = self.places.borrow().get(m.page).copied() else { return };
         let free = e.modifiers.alt;
         let (left, wide) = m.column;
@@ -300,11 +300,12 @@ impl WordPane {
     }
 
     /// The ruler over the pages, `amount` of the way out.
-    pub(super) fn render_ruler(&self, layout: &DocLayout, zoom: f32, amount: f32, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_ruler(&self, layout: &DocLayout, amount: f32, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if amount <= 0. {
             return None;
         }
         let m = self.measured(layout);
+        let zoom = m.as_ref().map_or(1., |m| self.zoom_on(layout, m.page));
         let (places, taken, look) = (self.places.clone(), self.taken, Look::of(theme));
         let at = self.ruler_at.clone();
         let kind = TABS[self.tab_kind];
@@ -356,11 +357,12 @@ impl WordPane {
     }
 
     /// The ruler down the pages' left.
-    pub(super) fn render_side_ruler(&self, layout: &DocLayout, zoom: f32, amount: f32, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn render_side_ruler(&self, layout: &DocLayout, amount: f32, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         if amount <= 0. {
             return None;
         }
         let m = self.measured(layout)?;
+        let zoom = self.zoom_on(layout, m.page);
         let (places, taken, look) = (self.places.clone(), self.taken, Look::of(theme));
         Some(
             div()

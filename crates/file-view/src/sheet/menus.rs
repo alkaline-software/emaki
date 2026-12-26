@@ -111,12 +111,12 @@ impl SheetPane {
     fn clip_menu(&self) -> Vec<Entry> {
         let mut out = vec![choice("cut", "icons/scissors.svg", phrase("Cut")), choice("copy", "icons/copy.svg", phrase("Copy"))];
         if self.data.text().is_some_and(|d| d.head > 0) && !self.sel.ranges.iter().all(|g| g.r0 == 0) {
-            out.push(choice("copy-head", "icons/copy-plus.svg", phrase("Copy with Column Names")));
+            out.push(choice("copy-head", "icons/copy-plus.svg", phrase("Copy with Headers")));
         }
         out.push(choice("copy-as", "icons/markdown.svg", phrase("Copy As…")));
         out.push(choice("paste", "icons/clipboard.svg", phrase("Paste")));
         if self.data.book().is_some() {
-            out.push(choice("paste-plain", "icons/clipboard.svg", phrase("Paste Values")));
+            out.push(choice("paste-plain", "icons/clipboard-text.svg", phrase("Paste Values")));
         }
         out
     }
@@ -147,7 +147,7 @@ impl SheetPane {
             out.push(choice("merge", "icons/merge-cells.svg", phrase("Merge Cells")));
             out.push(choice("freeze", "icons/snowflake.svg", if self.data.book().is_some_and(|b| b.sheet().freeze.is_some()) { phrase("Unfreeze Panes") } else { phrase("Freeze Panes") }));
         }
-        out.push(choice("text", "icons/transform.svg", phrase("Change Text…")));
+        out.push(choice("text", "icons/letter-case.svg", phrase("Change Text…")));
         out.push(choice("clear", "icons/eraser.svg", phrase("Clear")));
         out
     }
@@ -170,14 +170,14 @@ impl SheetPane {
                 out.push(Entry::Rule);
                 out.push(choice("split", "icons/arrows-split.svg", phrase("Split Column…")));
                 if self.lines(true).len() > 1 {
-                    out.push(choice("join", "icons/arrows-join.svg", phrase("Join Columns…")));
+                    out.push(choice("join", "icons/arrows-join.svg", phrase("Merge Columns…")));
                 }
             }
             out.push(Entry::Rule);
-            out.push(choice("fit", "icons/arrow-autofit-width.svg", phrase("Fit to Contents")));
-            out.push(choice("cols-hide", "icons/eye-off.svg", phrase("Hide Column")));
+            out.push(choice("fit", "icons/arrow-autofit-width.svg", phrase("AutoFit Column Width")));
+            out.push(choice("cols-hide", "icons/eye-off.svg", phrase("Hide Columns")));
             if self.hidden(true) {
-                out.push(choice("cols-show", "icons/eye.svg", phrase("Show Hidden Columns")));
+                out.push(choice("cols-show", "icons/eye.svg", phrase("Unhide Columns")));
             }
         } else {
             out.extend([
@@ -188,9 +188,9 @@ impl SheetPane {
             ]);
             if self.data.book().is_some() {
                 out.push(Entry::Rule);
-                out.push(choice("rows-hide", "icons/eye-off.svg", phrase("Hide Row")));
+                out.push(choice("rows-hide", "icons/eye-off.svg", phrase("Hide Rows")));
                 if self.hidden(false) {
-                    out.push(choice("rows-show", "icons/eye.svg", phrase("Show Hidden Rows")));
+                    out.push(choice("rows-show", "icons/eye.svg", phrase("Unhide Rows")));
                 }
             }
         }
@@ -625,7 +625,7 @@ impl SheetPane {
                 d.refilter();
             }
             this.keep_inside();
-            this.tell(if n == 0 { t("No row is there twice.").to_string() } else { crate::i18n::count(n, "{n} repeated row removed.", "{n} repeated rows removed.") }, cx);
+            this.tell(if n == 0 { t("No duplicate rows found.").to_string() } else { crate::i18n::count(n, "{n} duplicate row removed.", "{n} duplicate rows removed.") }, cx);
             this.after(cx);
         });
     }

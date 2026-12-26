@@ -28,3 +28,4 @@ js-sys = "0.3"
 # For this crate's own tests; the root's [patch] is the one that counts in the app. (Studio addition.)
 [patch."https://github.com/storytold/wordcraft"]
 wordcraft-doc = { path = "../wordcraft-doc" }
+wordcraft-fonts = { path = "../wordcraft-fonts" }

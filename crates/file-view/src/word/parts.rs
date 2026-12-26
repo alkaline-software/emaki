@@ -259,7 +259,7 @@ impl WordPane {
     pub(super) fn place(&mut self, page: usize, x: f32, y: f32, extend: bool, cx: &mut Context<Self>) -> bool {
         let layout = self.session.layout();
         self.session.page_hint = page;
-        let zoom = self.zoom(&layout);
+        let zoom = self.zoom_on(&layout, page);
         let host = self.host();
         if !extend {
             let from = if matches!(self.kind_of(host), Some(PartKind::Header | PartKind::Footer)) { host } else { StoryRef::Body };
@@ -450,6 +450,12 @@ impl WordPane {
         self.drawing()?.frame().map(|(w, h, _)| (w, h))
     }
 
+    /// Whether what is chosen can be another size. A chart or a diagram
+    /// another program made is a picture the file keeps as it is.
+    pub(super) fn sizes(&self) -> bool {
+        !matches!(self.drawing(), Some(InlineObject::Graphic { graphic, .. }) if graphic.chart.is_none() && graphic.smart_art.is_none())
+    }
+
     pub(super) fn alt_here(&self) -> String {
         self.drawing().map(|o| o.alt_text().to_string()).unwrap_or_default()
     }
@@ -531,7 +537,7 @@ impl WordPane {
     }
 
     /// The place after a note's number, where the text refers to it.
-    fn note_mark(&self, note: u32) -> Option<Pos> {
+    pub(super) fn note_mark(&self, note: u32) -> Option<Pos> {
         let doc = &self.session.doc;
         doc.para_paths(StoryRef::Body).into_iter().find_map(|path| {
             let p = doc.para(StoryRef::Body, &path)?;
@@ -596,7 +602,7 @@ impl WordPane {
         let b = o.bounds();
         // One turned round is framed as it stands and takes its size in
         // its card.
-        let level = (b.w - o.rect.w).abs() < 0.5 && (b.h - o.rect.h).abs() < 0.5;
+        let level = self.sizes() && (b.w - o.rect.w).abs() < 0.5 && (b.h - o.rect.h).abs() < 0.5;
         Some((o.page, b, level))
     }
 
@@ -614,7 +620,7 @@ impl WordPane {
         }
         let Some((page, x, y)) = self.page_at(at) else { return Cursor::Arrow };
         let layout = self.session.layout();
-        let zoom = self.zoom(&layout);
+        let zoom = self.zoom_on(&layout, page);
         if let Some((_, r, true)) = self.chosen_thing(&layout).filter(|c| c.0 == page) {
             let near = CORNER / zoom;
             if let Some((_, _, right, foot)) = corners(&r).into_iter().find(|(cx, cy, ..)| (x - cx).abs() <= near && (y - cy).abs() <= near) {
@@ -655,7 +661,7 @@ impl WordPane {
     /// Whether a point is on a corner of the chosen thing, or on the thing where it stands free of the words.
     pub(super) fn on_corner(&mut self, page: usize, x: f32, y: f32) -> bool {
         let layout = self.session.layout();
-        let near = CORNER / self.zoom(&layout);
+        let near = CORNER / self.zoom_on(&layout, page);
         self.chosen_thing(&layout).is_some_and(|(on, r, _)| on == page && x >= r.x - near && x <= r.x + r.w + near && y >= r.y - near && y <= r.y + r.h + near)
     }
 
@@ -667,7 +673,7 @@ impl WordPane {
         if on != page {
             return false;
         }
-        let near = CORNER / self.zoom(&layout);
+        let near = CORNER / self.zoom_on(&layout, page);
         let keeps = !matches!(self.drawing(), Some(InlineObject::Shape { .. }));
         if let Some((_, _, right, foot)) = corners(&r).into_iter().find(|(cx, cy, ..)| (x - cx).abs() <= near && (y - cy).abs() <= near) {
             self.grab = Some(Grab { page, was: r, now: r, how: Hold::Corner(right, foot, keeps) });
@@ -709,7 +715,11 @@ impl WordPane {
         let moved = (was.x, was.y) != (now.x, now.y);
         let with = match grab.how {
             Hold::Corner(..) if free && moved => json!({"width": now.w, "height": now.h, "x": now.x, "y": now.y, "page": grab.page}),
-            Hold::Corner(..) => json!({"width": now.w, "height": now.h}),
+            // What lays a chart and a diagram out again at their new size.
+            Hold::Corner(..) => {
+                self.run("picture.size", json!({"width": now.w, "height": now.h}), cx);
+                return;
+            }
             Hold::Middle(..) => json!({"x": now.x, "y": now.y, "page": grab.page}),
         };
         self.run("arrange.bounds", with, cx);

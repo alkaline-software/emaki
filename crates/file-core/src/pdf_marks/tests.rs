@@ -86,7 +86,7 @@ fn put(base: &Base, page: usize, change: impl FnOnce(&mut Vec<Mark>)) -> Edits {
 /// One of each kind there is.
 fn one_of_each() -> Vec<Mark> {
     let quad = [[20., 165.], [80., 165.], [20., 145.], [80., 145.]];
-    let kinds = [Kind::Highlight, Kind::Underline, Kind::Strike, Kind::Note, Kind::Text, Kind::Ink, Kind::Line, Kind::Box, Kind::Oval];
+    let kinds = [Kind::Highlight, Kind::Underline, Kind::Strike, Kind::Note, Kind::Text, Kind::Ink, Kind::Line, Kind::Box, Kind::Oval, Kind::Polygon, Kind::Sign];
     kinds
         .into_iter()
         .enumerate()
@@ -96,7 +96,10 @@ fn one_of_each() -> Vec<Mark> {
                 _ if kind.on_words() => m.quads = vec![quad],
                 Kind::Ink => m.strokes = Arc::new(vec![vec![[10., 10.], [20., 30.], [40., 10.]], vec![[5., 5.]]]),
                 Kind::Line => (m.strokes, m.heads) = (Arc::new(vec![vec![[10., 10.], [100., 90.]]]), (false, true)),
-                Kind::Box => m.fill = Some([0., 1., 0.]),
+                Kind::Box => (m.fill, m.round, m.dash) = (Some([0., 1., 0.]), 6., Dash::Dashed),
+                Kind::Oval => m.dash = Dash::Dotted,
+                Kind::Polygon => m.strokes = Arc::new(vec![shapes::bubble([10., 20., 90., 60.], [20., 5.])]),
+                Kind::Sign => (m.strokes, m.words) = (Arc::new(vec![vec![[10., 10.], [40., 12.], [30., 30.]], vec![[50., 10.], [80., 12.], [60., 30.], [52., 20.]]]), String::new()),
                 Kind::Text => (m.ink, m.fill, m.face) = (None, Some([1., 1., 0.]), Type { family: Family::Serif, bold: true, size: 11., ink: [0., 0., 1.], ..Default::default() }),
                 _ => {}
             }
@@ -120,7 +123,8 @@ fn every_kind_is_written_and_read_back() {
                 assert!(m.drawn, "{:?} is drawn", m.kind);
                 let near = |a: &[f64], b: &[f64]| a.iter().zip(b).all(|(a, b)| (a - b).abs() < 0.01);
                 assert!(near(&m.rect, &want.rect), "{:?} {:?}", m, want.rect);
-                assert_eq!((m.kind, &m.words, &m.by, m.ink, m.fill, &m.face, m.heads, m.alpha), (want.kind, &want.words, &want.by, want.ink, want.fill, &want.face, want.heads, want.alpha));
+                assert_eq!((m.kind, &m.words, &m.by, m.ink, m.fill, &m.face, m.heads, m.alpha, m.dash, m.round), (want.kind, &want.words, &want.by, want.ink, want.fill, &want.face, want.heads, want.alpha, want.dash, want.round));
+                assert!(m.strokes.iter().flatten().zip(want.strokes.iter().flatten()).all(|(a, b)| near(a, b)), "{:?}", m.kind);
                 assert_eq!((m.quads.len(), m.strokes.len()), (want.quads.len(), want.strokes.len()));
             }
             // The page's words are still its own, and the rest of the file is what it was.
@@ -196,14 +200,14 @@ fn pages_are_turned_moved_taken_out_and_brought() {
     assert_eq!(sizes(&after(&base, &edits)), [(200., 200., 2), (200., 200., 0), (200., 200., 0)]);
     // The other way round, with a page of another file and a bare one between.
     let own = Edits::none(3).leaves;
-    let leaf = |key, from| Leaf { key, from, turn: 0, marks: None };
+    let leaf = |key, from| Leaf::new(key, from);
     let marks = Some(Arc::new(one_of_each()));
     edits.leaves = Arc::new(vec![own[2].clone(), Leaf { marks: marks.clone(), ..leaf(9, From::Other(other.clone(), 0)) }, Leaf { marks: marks.clone(), ..leaf(10, From::Blank(50., 60.)) }, own[1].clone(), own[0].clone()]);
     assert!(!base.anew(&edits));
     let back = after(&base, &edits);
     assert_eq!(sizes(&back), [(200., 200., 0), (100., 300., 1), (50., 60., 0), (200., 200., 0), (200., 200., 1)]);
     // Only the marks asked for are on the page brought, and its own link.
-    assert_eq!((back.marks(1).len(), back.marks(2).len(), back.marks(4).len()), (9, 9, 2));
+    assert_eq!((back.marks(1).len(), back.marks(2).len(), back.marks(4).len()), (one_of_each().len(), one_of_each().len(), 2));
     assert!(back.pdf.pages()[1].page_stream().is_some_and(|s| s.starts_with(b"BT")) && back.pdf.pages()[1].resources().fonts.contains_key("F"));
     // Brought as it is, it has its own.
     edits.leaves = Arc::new(own.iter().cloned().chain([leaf(9, From::Other(other, 0))]).collect());
@@ -219,6 +223,76 @@ fn pages_are_turned_moved_taken_out_and_brought() {
 }
 
 #[test]
+fn a_page_is_cropped_and_let_out() {
+    let base = read(file_of(&made(), false, ""));
+    let mut edits = Edits::none(3);
+    Arc::make_mut(&mut edits.leaves)[1].crop = Some([20., 30., 120., 90.]);
+    let back = after(&base, &edits);
+    assert_eq!((back.paper(1).unwrap().0, back.whole_paper(1)), ([20., 30., 120., 90.], [0., 0., 200., 200.]));
+    assert_eq!(back.paper(0), base.paper(0));
+}
+
+/// What was drawn over is in no part of the file: not its words, not a link or a field there, not what that field held.
+#[test]
+fn what_is_drawn_over_is_gone() {
+    let mut parts = made();
+    parts[0] = parts[0].replace("/XFA(x)", "").replace("/AcroForm", "/StructTreeRoot 20 0 R/AcroForm");
+    parts[12] = "<</Type/Page/Parent 2 0 R/Contents 7 0 R/Annots[14 0 R 15 0 R 18 0 R 19 0 R 21 0 R 22 0 R]>>".into();
+    parts[13] = parts[13].replace("/T(name)", "/T(name)/V(hidden one)");
+    parts.push("<</Type/StructTreeRoot/K<</S/P/Pg 13 0 R/ActualText(own words)>>>>".into());
+    parts.push("<</Type/Annot/Subtype/Link/Rect[15 15 40 25]/A<</S/URI/URI(mailto:hidden)>>>>".into());
+    parts.push("<</Type/Annot/Subtype/Link/Rect[150 150 190 190]/A<</S/URI/URI(https://stays)>>>>".into());
+    let base = read(file_of(&parts, false, ""));
+    let bare = "0.5 g 0 0 9 9 re f";
+    let one = Arc::new(read(file_of(&["<</Type/Catalog/Pages 2 0 R>>".into(), "<</Type/Pages/Kids[3 0 R]/Count 1>>".into(), "<</Type/Page/Parent 2 0 R/MediaBox[0 0 200 200]/Contents 4 0 R>>".into(), format!("<</Length {}>>stream\n{bare}\nendstream", bare.len())], false, "")));
+    let mut edits = Edits::none(3);
+    Arc::make_mut(&mut edits.leaves)[2].from = From::Redrawn(one, 2, Arc::new(vec![[0., 0., 120., 35.]]));
+    assert!(base.anew(&edits));
+    // Seen before it is saved, and saved.
+    let seen = after(&base, &edits);
+    let bytes = base.whole(&edits, &NoFaces).unwrap();
+    let has = |what: &str| memchr::memmem::find(&bytes, what.as_bytes()).is_some();
+    assert!(!has("hidden") && !has("ActualText") && has("https://stays") && has("0.5 g") && has("Aachen"));
+    for back in [seen, read(bytes.clone())] {
+        assert_eq!(back.len(), 3);
+        assert_eq!(back.fields(2).iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["town", "way", "way"]);
+        assert!(back.pdf.pages()[2].page_stream().unwrap().starts_with(bare.as_bytes()));
+        assert_eq!(back.marks(0).len(), 2);
+    }
+}
+
+/// A page saved by itself has nothing of the rest: no field of theirs, no heading.
+#[test]
+fn a_page_by_itself_leaves_the_rest_behind() {
+    let mut parts = made();
+    parts[0] = parts[0].replace("/XFA(x)", "").replace("/AcroForm", "/Outlines 20 0 R/AcroForm");
+    parts[13] = parts[13].replace("/T(name)", "/T(name)/V(hidden one)");
+    parts.push("<</Type/Outlines/First 21 0 R/Last 21 0 R/Count 1>>".into());
+    parts.push("<</Title(hidden heading)/Parent 20 0 R/Dest[13 0 R/Fit]>>".into());
+    let base = read(file_of(&parts, false, ""));
+    let mut edits = Edits::none(3);
+    Arc::make_mut(&mut edits.leaves).truncate(1);
+    let has = |bytes: &[u8], what: &str| memchr::memmem::find(bytes, what.as_bytes()).is_some();
+    let bytes = base.alone(&edits, &NoFaces).unwrap();
+    assert!(!has(&bytes, "hidden") && !has(&bytes, "Aachen") && has(&bytes, "own words"));
+    assert_eq!((read(bytes.clone()).len(), read(bytes).marks(0).len()), (1, 2));
+    // Taken out of the file, a page takes its fields and the headings stay.
+    let bytes = base.whole(&edits, &NoFaces).unwrap();
+    assert!(has(&bytes, "hidden heading") && !has(&bytes, "hidden one"));
+}
+
+#[test]
+fn a_page_of_a_picture_has_its_letters() {
+    let shot = redrawn::Shot { paper: [10., 20., 110., 220.], turn: 1, size: (4, 2), rgb: [[9u8, 9, 9], [200, 9, 9]].concat().repeat(4), place: [100., 0., 0., 200., 10., 20.] };
+    let letter = |text: &str, x: f64| redrawn::Stays { text: text.into(), place: [8., 0., 0., 12., x, 100.] };
+    let base = read(redrawn::page(&shot, &[letter("a", 20.), letter("\u{4f60}", 28.), letter("a", 36.)]).unwrap());
+    assert_eq!(base.paper(0), Some(([10., 20., 110., 220.], 1)));
+    let drawn = base.pdf.pages()[0].page_stream().unwrap().to_vec();
+    let drawn = String::from_utf8_lossy(&drawn);
+    assert!(drawn.contains("100 0 0 200 10 20 cm") && drawn.matches("<0001> Tj").count() == 2 && drawn.matches("<0002> Tj").count() == 1);
+}
+
+#[test]
 fn a_file_with_broken_tables_is_written_anew() {
     let mut bytes = b"something before it\n".to_vec();
     bytes.extend(file_of(&made(), false, ""));
@@ -226,9 +300,9 @@ fn a_file_with_broken_tables_is_written_anew() {
     let edits = put(&base, 0, |marks| marks.extend(one_of_each()));
     assert!(base.anew(&edits));
     let back = read(base.whole(&edits, &NoFaces).unwrap());
-    assert!(back.end.is_some() && back.marks(0).len() == 11 && back.len() == 3);
+    assert!(back.end.is_some() && back.marks(0).len() == one_of_each().len() + 2 && back.len() == 3);
     // Seen meanwhile, it is written after.
-    assert_eq!(after(&base, &edits).marks(0).len(), 11);
+    assert_eq!(after(&base, &edits).marks(0).len(), one_of_each().len() + 2);
 }
 
 /// Locked files of every kind, made with each kind's own rules by what is written here, and opened by the parser's.
@@ -311,6 +385,16 @@ fn marked_for_others() {
         put(Kind::Line, &|m| (m.strokes, m.heads, m.wide) = (Arc::new(vec![vec![at(260., 120.), at(340., 150.)]]), (false, true), 3.));
         put(Kind::Box, &|m| (m.rect, m.fill, m.alpha) = (boxed(60., 60., 80., 40.), Some([0.7, 0.9, 1.]), 0.6));
         put(Kind::Oval, &|m| m.rect = boxed(160., 60., 80., 40.));
+        put(Kind::Box, &|m| (m.rect, m.round, m.dash) = (boxed(360., 60., 80., 40.), 12., Dash::Dashed));
+        put(Kind::Oval, &|m| (m.rect, m.dash, m.wide) = (boxed(360., 120., 80., 40.), Dash::Dotted, 3.));
+        put(Kind::Polygon, &|m| m.strokes = Arc::new(vec![shapes::star(boxed(460., 60., 50., 50.))]));
+        put(Kind::Polygon, &|m| (m.strokes, m.fill) = (Arc::new(vec![shapes::hexagon(boxed(460., 120., 50., 50.))]), Some([0.7, 0.9, 1.])));
+        put(Kind::Polygon, &|m| m.strokes = Arc::new(vec![shapes::bubble(boxed(360., 200., 120., 50.), at(350., 180.))]));
+        put(Kind::Sign, &|m| {
+            let dots = |of: &dyn Fn(f64) -> [f64; 2]| (0..60).map(|n| n as f64 / 60.).map(|t| crate::signatures::Dot { at: of(t), when: t }).collect::<Vec<_>>();
+            let ink = crate::signatures::drawn(&[dots(&|t| [360. + t * 120. + (t * 30.).cos() * 9., -(300. + (t * 30.).sin() * 18.)]), dots(&|t| [365. + t * 130., -276. - (t * 3.).sin() * 5.])]);
+            (m.strokes, m.ink, m.words) = (Arc::new(ink.into_iter().map(|l| l.into_iter().map(|p| at(p[0], -p[1])).collect()).collect()), Some([0.05, 0.1, 0.45]), String::new());
+        });
         Arc::make_mut(&mut edits.leaves)[page].marks = Some(Arc::new(marks));
         for f in base.fields(page) {
             let with = match &f.kind {

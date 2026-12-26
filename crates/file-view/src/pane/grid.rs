@@ -40,6 +40,9 @@ impl Pane {
                     .detach();
                     cx.observe(&sheet, |_, _, cx| cx.notify()).detach();
                     sheet.update(cx, |s, cx| s.say_cut(cx));
+                    if self.secret {
+                        sheet.update(cx, |s, cx| s.asks_nobody(cx));
+                    }
                     // What was typed and not saved is back.
                     if !self.raw {
                         if let Some(draft) = self.draft.take() {

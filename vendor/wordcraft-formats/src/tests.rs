@@ -698,3 +698,30 @@ fn notes_go_and_come_back() {
         assert_eq!(back.body[0].as_para().unwrap().objects.len(), 2, "{ext}");
     }
 }
+
+/// How wide a table's columns are and how tall its rows is read and written back, with a cell over two columns. (Studio addition.)
+#[test]
+fn a_tables_columns_and_rows_keep_their_sizes() {
+    use wordcraft_doc::props::HeightRule;
+    let mut t = wordcraft_doc::Table::new(3, 3, 400.0);
+    t.grid = vec![60.0, 200.0, 140.0];
+    t.rows[0].props.height = Some(40.0);
+    t.rows[0].props.height_rule = HeightRule::AtLeast;
+    t.rows[2].props.height = Some(25.0);
+    t.rows[2].props.height_rule = HeightRule::Exact;
+    t.rows[1].cells.remove(0);
+    t.rows[1].cells[0].props.span = 2;
+    let mut doc = Document::from_text("After");
+    doc.insert_block(wordcraft_doc::StoryRef::Body, &wordcraft_doc::Path::top(0), Block::Table(t)).unwrap();
+    for ext in ["odt", "rtf"] {
+        let back = import(ext, &export(ext, &doc).unwrap().unwrap()).unwrap().unwrap();
+        let t = back.body.iter().find_map(|b| b.as_table()).unwrap();
+        assert!(t.grid.len() == 3 && t.grid.iter().zip([60.0, 200.0, 140.0]).all(|(a, b)| (a - b).abs() < 0.1), "{ext}: {:?}", t.grid);
+        assert_eq!(t.rows[1].cells.iter().map(|c| c.span()).collect::<Vec<_>>(), [2, 1], "{ext}");
+        let tall: Vec<_> = t.rows.iter().map(|r| (r.props.height, r.props.height_rule)).collect();
+        assert_eq!(tall, [(Some(40.0), HeightRule::AtLeast), (None, HeightRule::Auto), (Some(25.0), HeightRule::Exact)], "{ext}");
+    }
+    // Rows that do not agree on where they begin say nothing of the columns.
+    let odd = import("rtf", br"{\rtf1 \trowd\trleft0\cellx1000\cellx2000 \pard\intbl a\cell b\cell\row \trowd\trleft500\cellx1500 \pard\intbl c\cell\row \pard x\par}").unwrap().unwrap();
+    assert_eq!(odd.body.iter().find_map(|b| b.as_table()).unwrap().rows.len(), 2);
+}

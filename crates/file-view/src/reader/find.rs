@@ -134,7 +134,7 @@ impl Reader {
         let begun = was.begun.filter(|(.., at)| (at - here).abs() < 1.).unwrap_or_else(|| {
             let page = self.layout.nearest(0., here.max(0.)).min(self.layout.len().saturating_sub(1));
             let top = if self.layout.len() == 0 { 0. } else { self.layout.page(page)[1] };
-            (page, ((here - top) / self.layout.zoom.max(0.01) as f64) as f32, here)
+            (page, ((here - top) / self.layout.zoom(page).max(0.01) as f64) as f32, here)
         });
         self.find = Finding { open: was.open, case: was.case, whole: was.whole, from: begun.0, begun: Some(begun), ..Default::default() };
         cx.notify();
@@ -278,7 +278,7 @@ impl Reader {
                 let Some(mark) = mark else { return };
                 // Its own mark, with no selection's color over it.
                 this.sel = None;
-                let z = this.layout.zoom as f64;
+                let z = this.layout.zoom(page) as f64;
                 let b = layout::turn_box(mark, size, this.turn).map(|v| v as f64 * z);
                 let [left, top, ..] = this.layout.page(page);
                 let ((x, y), rw) = (this.roll.at(), this.view_room().0 as f64);

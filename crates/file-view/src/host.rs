@@ -17,13 +17,6 @@ pub trait Host: 'static {
 
     fn keep(&self, kept: Kept);
 
-    /// Which tools the rows of every kind of file have. A page with
-    /// none of its tools listed is not there, and what is in no row is
-    /// still done by its keys and its menus.
-    fn tools(&self) -> Tools {
-        Tools::All
-    }
-
     /// Where a file's pages and headings are listed: beside it, or in a
     /// place of the product's own.
     fn navigation(&self) -> Navigation {
@@ -90,56 +83,6 @@ pub enum Rows {
     Slim,
 }
 
-/// The tools a product shows, by their ids (`Viewer::tools_there_are`).
-#[derive(Debug, Clone, Copy, Default)]
-pub enum Tools {
-    #[default]
-    All,
-    Only(&'static [&'static str]),
-}
-
-/// The tools most reached for, a row a page: what a product shows where a
-/// file is beside its own work and not the work itself.
-pub const BASIC: Tools = Tools::Only(&[
-    // A text, code, a table that is a text, a PDF: what stands in their one
-    // row.
-    "tool-h1", "tool-h2", "tool-h3", "tool-bold", "tool-italic", "tool-underline", "tool-strike", "tool-code", "tool-link", "tool-bullets", "tool-numbers", "tool-tasks", "tool-quote", "tool-outdent", "tool-indent", "tool-table", "tool-picture",
-    "tool-comment", "tool-up", "tool-down", "tool-duplicate", "tool-find",
-    "table-row-above", "table-row-below", "table-col-left", "table-col-right", "table-sort", "table-filter", "table-find",
-    "pdf-mark", "pdf-two", "pdf-turn", "pdf-night", "pdf-search",
-    "pdf-highlight", "pdf-underline", "pdf-strike", "pdf-note", "pdf-text", "pdf-draw", "pdf-shape", "pdf-ink", "pdf-fill", "pdf-width", "pdf-face", "pdf-size", "pdf-bold", "pdf-italic",
-    // Word: words, what is put in, what others said of it.
-    "word-style", "word-font", "word-size", "word-bold", "word-italic", "word-underline", "word-strike", "word-ink", "word-marker", "word-clear", "word-left", "word-center", "word-right", "word-justify", "word-spacing", "word-bullets", "word-numbers", "word-outdent", "word-indent",
-    "word-table", "word-picture", "word-link", "word-equation", "word-symbol", "word-header", "word-footer", "word-number", "word-newpage",
-    "word-comment", "word-comment-back", "word-comment-on", "word-track", "word-markup", "word-accept", "word-reject", "word-all", "word-count",
-    // And the page of a table, a formula, a header, a picture, a shape or a chart.
-    "word-row-above", "word-row-below", "word-col-left", "word-col-right", "word-row-gone", "word-col-gone", "word-merge", "word-split", "word-table-style", "word-table-gone",
-    "word-eq-symbol", "word-eq-ready", "word-eq-number", "word-eq-done",
-    "word-hf-header", "word-hf-footer", "word-hf-date", "word-hf-picture", "word-hf-gone", "word-hf-done",
-    "word-wrap", "word-pic-align", "word-pic-size", "word-pic-turn", "word-pic-caption", "word-pic-alt", "word-pic-gone",
-    "word-shape-fill", "word-shape-edge",
-    "word-chart-kind", "word-chart-data", "word-chart-title",
-    // Excel: cells, what is put in, order and filters.
-    "sheet-font", "sheet-size", "sheet-bold", "sheet-italic", "sheet-underline", "sheet-ink", "sheet-fill", "sheet-borders", "sheet-left", "sheet-center", "sheet-right", "sheet-wrap", "sheet-merge", "sheet-number", "sheet-percent", "sheet-comma", "sheet-decimal-more", "sheet-decimal-less", "sheet-sum",
-    "sheet-chart", "sheet-table", "sheet-picture", "sheet-link", "sheet-comment",
-    "sheet-sort", "sheet-filter", "sheet-filter-off", "sheet-reapply", "sheet-repeated",
-    "sheet-freeze", "sheet-find",
-    // And the page of a table, a chart, a picture or a shape.
-    "sheet-table-look", "sheet-table-head", "sheet-table-total", "sheet-table-rows", "sheet-table-plain",
-    "sheet-chart-kind", "sheet-chart-data", "sheet-chart-turn", "sheet-chart-title", "sheet-chart-labels",
-    "sheet-picture-swap", "sheet-alt",
-    "sheet-shape-fill", "sheet-shape-line", "sheet-shape-write",
-    // PowerPoint: slides and words, what is put in, the show.
-    "deck-new", "deck-layout", "deck-font", "deck-size", "deck-bold", "deck-italic", "deck-underline", "deck-color", "deck-left", "deck-center", "deck-right", "deck-bullets", "deck-numbers", "deck-outdent", "deck-indent", "deck-slide-twice", "deck-slide-gone",
-    "deck-text", "deck-shape", "deck-picture", "deck-table", "deck-chart", "deck-link",
-    "deck-present", "deck-present-here", "deck-hide",
-    // And the page of a shape, a picture, a table or a chart.
-    "deck-fill", "deck-line", "deck-change", "deck-place", "deck-stack", "deck-alt", "deck-thing-gone",
-    "deck-crop",
-    "deck-row-over", "deck-row-under", "deck-col-left", "deck-col-right", "deck-row-gone", "deck-col-gone", "deck-join", "deck-table-style",
-    "deck-chart-kind", "deck-chart-data", "deck-chart-title",
-]);
-
 /// How the panes were left, the same for every file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -183,7 +126,6 @@ impl Default for Settings {
 
 thread_local! {
     static HOST: RefCell<Option<Rc<dyn Host>>> = const { RefCell::new(None) };
-    static TOOLS: std::cell::Cell<Tools> = const { std::cell::Cell::new(Tools::All) };
     static ACTS: std::cell::Cell<Acts> = const { std::cell::Cell::new(Acts::Row) };
 }
 
@@ -210,7 +152,6 @@ pub(crate) fn author() -> String {
 /// page shows, and every key of the panes. `file_core::install` comes before
 /// it.
 pub fn install(host: Rc<dyn Host>, cx: &mut App) {
-    TOOLS.set(host.tools());
     ACTS.set(host.acts());
     crate::office_ui::set_rows(host.rows());
     HOST.with(|h| *h.borrow_mut() = Some(host));
@@ -258,24 +199,11 @@ pub(crate) fn acts_apart() -> bool {
 /// The tools that look through a file, one a kind.
 const FINDS: [&str; 5] = ["tool-find", "table-find", "pdf-search", "sheet-find", "deck-find"];
 
-/// Whether the product shows a tool. The one that puts the pages and headings
+/// Whether a tool stands in its row. The one that puts the pages and headings
 /// beside the file is in no row where they are listed apart, nor is the find
-/// where it is in the product's head.
-pub(crate) fn lists(id: &str) -> bool {
-    if acts_apart() && FINDS.contains(&id) {
-        return false;
-    }
-    if matches!(id, "word-navigate" | "deck-navigate") && crate::panel::is_apart() {
-        return false;
-    }
-    match TOOLS.get() {
-        Tools::All => true,
-        Tools::Only(ids) => ids.contains(&id),
-    }
-}
-
-pub(crate) fn lists_all() -> bool {
-    matches!(TOOLS.get(), Tools::All)
+/// where it is in the product's head. Every product has every other.
+pub(crate) fn stands(id: &str) -> bool {
+    !(acts_apart() && FINDS.contains(&id)) && !(matches!(id, "word-navigate" | "deck-navigate") && crate::panel::is_apart())
 }
 
 pub(crate) fn kept() -> Kept {
@@ -317,16 +245,6 @@ pub fn load(path: &str) -> Option<Cow<'static, [u8]>> {
 
 #[cfg(test)]
 mod tests {
-    /// What the short list names is a tool there is.
-    #[test]
-    fn every_basic_tool_is_one() {
-        let all = [include_str!("word/tools.rs"), include_str!("word/more.rs"), include_str!("sheet/tools.rs"), include_str!("sheet/more.rs"), include_str!("deck/tools.rs"), include_str!("deck/more.rs"), include_str!("pane/bar.rs"), include_str!("sheet/strip.rs"), include_str!("reader/tools.rs"), include_str!("reader/strip.rs")].concat();
-        let super::Tools::Only(ids) = super::BASIC else { panic!() };
-        let none: Vec<_> = ids.iter().filter(|id| !all.contains(&format!("\"{id}\""))).collect();
-        assert!(none.is_empty(), "{none:?}");
-        assert_eq!(ids.iter().collect::<std::collections::HashSet<_>>().len(), ids.len());
-    }
-
     fn carried(path: &str) -> bool {
         super::load(path).or_else(|| icons::load(path)).is_some()
     }

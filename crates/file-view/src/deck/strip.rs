@@ -8,10 +8,12 @@ use deckcraft_engine::geom::{self, Point as At2};
 use deckcraft_engine::ToolKind;
 use deckcraft_model::resolve::{self, Ctx};
 use deckcraft_model::style::ColorRef;
-use deckcraft_model::text::{Align, Anchor, Bullet, Paragraph, RunProps, Spacing, Strike};
+use deckcraft_model::text::{Align, Anchor, AutoFit, Bullet, Caps, Paragraph, RunProps, Spacing, Strike, TextDir};
 
 use super::*;
 use crate::office_ui::{Place, divider, page_box, view_row, zoom_parts, zoom_w, Card, Cell as Cell2, Cells, Colors, Entry, Face, List as Rows, Lit, Row, Swatch, hairline_w, words_size, PAGE_W};
+use crate::menu;
+use crate::ribbon::row_on;
 use crate::widgets::swallow_click;
 use gpui_component::Sizable as _;
 
@@ -53,6 +55,27 @@ pub struct Look {
     pub start: Option<u32>,
     /// The room round the words, in points: left, top, right, bottom.
     pub air: [f64; 4],
+    /// How the letters are shown, and how far apart they are, in points.
+    pub caps: Option<Caps>,
+    pub apart: Option<f64>,
+    pub shadow: Lit,
+    /// Some of them have a line round them.
+    pub edged: bool,
+    /// The way the words run in their box, how they fit it, and whether
+    /// their lines break at its edge.
+    pub way: Option<TextDir>,
+    pub fit: Option<AutoFit>,
+    pub wraps: bool,
+}
+
+/// The way words run, by the engine's word for it.
+pub(super) fn text_way(dir: &str) -> TextDir {
+    match dir {
+        "rotate90" => TextDir::Vertical,
+        "rotate270" => TextDir::Vertical270,
+        "stacked" => TextDir::Stacked,
+        _ => TextDir::Horizontal,
+    }
 }
 
 /// The one answer all give, if they give one.
@@ -167,6 +190,13 @@ impl Look {
             }).collect::<Vec<_>>()).flatten(),
             start: paras.iter().find_map(|p| if let Some(Bullet::AutoNum { start_at, .. }) = &p.bullet { Some(*start_at) } else { None }),
             air: [7.2, 3.6, 7.2, 3.6],
+            caps: same(&runs.iter().map(|r| r.caps.unwrap_or(Caps::None)).collect::<Vec<_>>()),
+            apart: same(&runs.iter().map(|r| r.spacing.unwrap_or(0.)).collect::<Vec<_>>()),
+            shadow: lit(&|r| r.shadow.is_some()),
+            edged: runs.iter().any(|r| r.outline.as_ref().is_some_and(|l| l.fill.as_ref().is_some_and(|f| !f.is_none()))),
+            way: None,
+            fit: None,
+            wraps: true,
         };
         // The box they stand in; a cell has its own.
         let writing = st.selection.text.as_ref().filter(|t| !t.notes);
@@ -174,11 +204,17 @@ impl Look {
         match (shape.map(|s| (&s.kind, s)), writing.and_then(|t| t.cell)) {
             (Some((ShapeKind::Table(t), _)), cell) => {
                 let (r, c) = cell.or(st.selection.cells.map(|c| c.1)).unwrap_or((0, 0));
-                look.anchor = Some(t.cell(r, c).and_then(|c| c.anchor).unwrap_or(Anchor::Top));
+                let cell = t.cell(r, c);
+                look.anchor = Some(cell.and_then(|c| c.anchor).unwrap_or(Anchor::Top));
+                look.way = Some(cell.and_then(|c| c.vertical).unwrap_or(TextDir::Horizontal));
+                if let Some([l, r, t, b]) = cell.and_then(|c| c.margins) {
+                    look.air = [l, t, r, b];
+                }
             }
             (Some((ShapeKind::Shape, shape)), _) => {
                 let body = resolve::body(&ctx, shape);
                 (look.anchor, look.columns) = (Some(body.anchor.unwrap_or(Anchor::Top)), body.columns.unwrap_or(1).max(1));
+                (look.way, look.fit, look.wraps) = (Some(body.vert.unwrap_or(TextDir::Horizontal)), Some(body.autofit.unwrap_or(AutoFit::None)), body.wrap.unwrap_or(true));
                 look.air = [body.inset_l.unwrap_or(7.2), body.inset_t.unwrap_or(3.6), body.inset_r.unwrap_or(7.2), body.inset_b.unwrap_or(3.6)];
             }
             _ => {}
@@ -198,6 +234,12 @@ impl Look {
             }
         }
         look
+    }
+
+    /// The ways words run, for a shape's and a cell's.
+    pub(super) fn way_rows(&self) -> Vec<menu::Entry> {
+        let way = |dir: &str, icon: &'static str, words: &'static str| row_on("format.direction", json!({ "dir": dir }), icon, t(words), self.way == Some(text_way(dir)));
+        vec![way("horizontal", "icons/text-direction-ltr.svg", phrase("Horizontal")), way("rotate90", "icons/arrow-down.svg", phrase("Rotate All Text 90°")), way("rotate270", "icons/arrow-up.svg", phrase("Rotate All Text 270°")), way("stacked", "icons/arrows-vertical.svg", phrase("Stacked|text"))]
     }
 }
 
@@ -274,22 +316,22 @@ const SHAPES: &[(&str, &str)] = &[
     ("trapezoid", phrase("Trapezoid")),
     ("pentagon", phrase("Pentagon")),
     ("hexagon", phrase("Hexagon")),
-    ("line", phrase("Line")),
-    ("straightConnector1", phrase("Connector")),
+    ("line", phrase("Line|shape")),
+    ("straightConnector1", phrase("Straight Connector")),
     ("bentConnector3", phrase("Elbow Connector")),
     ("curvedConnector3", phrase("Curved Connector")),
     ("rightArrow", phrase("Right Arrow")),
     ("leftArrow", phrase("Left Arrow")),
     ("upArrow", phrase("Up Arrow")),
     ("downArrow", phrase("Down Arrow")),
-    ("leftRightArrow", phrase("Double Arrow")),
+    ("leftRightArrow", phrase("Left-Right Arrow")),
     ("chevron", phrase("Chevron")),
     ("star5", phrase("Star")),
-    ("wedgeRectCallout", phrase("Callout")),
-    ("wedgeRoundRectCallout", phrase("Rounded Callout")),
+    ("wedgeRectCallout", phrase("Rectangular Callout")),
+    ("wedgeRoundRectCallout", phrase("Rounded Rectangular Callout")),
     ("cloudCallout", phrase("Cloud Callout")),
     ("plus", phrase("Cross")),
-    ("donut", phrase("Ring")),
+    ("donut", phrase("Donut")),
     ("can", phrase("Cylinder")),
     ("cube", phrase("Cube")),
     ("heart", phrase("Heart")),
@@ -451,16 +493,28 @@ impl DeckPane {
         let Some(theme) = self.state().and_then(|st| Some(theme_colors(&Ctx::for_slide(&st.doc, st.current_slide()?)?))) else { return };
         let none = match what {
             "deck-fill" | "deck-cell" => Some(Row::new("none", t("No Fill"))),
-            "deck-marker" => Some(Row::new("none", t("No Highlight"))),
-            "deck-ground" => Some(Row::new("none", t("As the Theme Has It"))),
-            "deck-line" => Some(Row::new("none", t("No Outline"))),
+            "deck-marker" => Some(Row::new("none", t("No Color"))),
+            "deck-ground" => Some(Row::new("none", t("Reset Background"))),
+            "deck-line" | "deck-text-line" => Some(Row::new("none", t("No Outline"))),
             _ => None,
         };
-        let more = if what == "deck-line" { WIDTHS.iter().map(|w| Row::new(format!("w{w}"), tf("{n} pt", &[("n", w)]))).collect() } else { Vec::new() };
-        let now = (what == "deck-line").then(|| self.state()).flatten().and_then(|st| {
-            let ctx = Ctx::for_slide(&st.doc, st.current_slide()?)?;
-            Some(format!("w{}", resolve::line(&ctx, st.selected_shapes().first()?).0.width?).into())
-        });
+        let widths = WIDTHS.iter().map(|w| Row::new(format!("w{w}"), tf("{n} pt", &[("n", w)])));
+        // What PowerPoint has under the colors of each.
+        let more = match what {
+            "deck-line" => widths.chain([Row::new("go:dash", t("Line Style"))]).collect(),
+            "deck-text-line" => widths.take(4).collect(),
+            "deck-fill" => vec![Row::new("go:mix", t("Gradient")), Row::new("go:picture", t("Picture Fill…")), Row::new("go:clear", t("Transparency"))],
+            "deck-ground" => vec![Row::new("go:mix", t("Gradient")), Row::new("go:picture", t("Background Picture…")), Row::new("go:all", t("Apply to All")), Row::new("go:plain", t("Hide Background Graphics"))],
+            _ => Vec::new(),
+        };
+        let now = match what {
+            "deck-line" => self.state().and_then(|st| {
+                let ctx = Ctx::for_slide(&st.doc, st.current_slide()?)?;
+                Some(format!("w{}", resolve::line(&ctx, st.selected_shapes().first()?).0.width?).into())
+            }),
+            "deck-ground" => self.slide_now().filter(|s| !s.show_master_shapes).map(|_| "go:plain".into()),
+            _ => None,
+        };
         self.drop(what, Card::Colors(Colors { theme, standard: Colors::standard(), none, chosen: now, more }), window, cx);
     }
 
@@ -506,13 +560,23 @@ impl DeckPane {
         self.drop(what, Card::Cells(Cells { cells, across: 8, size: (32., 30.), named: false, chosen: now, more: Vec::new() }), window, cx);
     }
 
+    pub(super) fn drop_layouts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_layouts_from("deck-layout", window, cx);
+    }
+
+    /// PowerPoint's New Slide: a slide of each layout, a copy of this one,
+    /// and the slides an outline makes.
+    pub(super) fn drop_new(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.drop_layouts_from("deck-new-kinds", window, cx);
+    }
+
     /// The layouts as they look, drawn once off the main thread; the list
     /// drops when they are.
-    pub(super) fn drop_layouts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn drop_layouts_from(&mut self, what: &'static str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(deck) = self.deck().cloned() else { return };
-        let Some(now) = deck.slides.get(self.slide()).map(|s| s.layout) else { return };
-        let Some(m) = deck.masters.iter().position(|m| m.layout(now).is_some()) else { return };
-        let names: Vec<_> = deck.masters[m].layouts.iter().map(|l| (l.id, l.name.clone())).collect();
+        let layout = deck.slides.get(self.slide()).map(|s| s.layout);
+        let m = layout.and_then(|now| deck.masters.iter().position(|m| m.layout(now).is_some())).unwrap_or(0);
+        let Some(names) = deck.masters.get(m).map(|m| m.layouts.iter().map(|l| (l.id, l.name.clone())).collect::<Vec<_>>()) else { return };
         let have = names.iter().all(|(id, _)| self.layouts.iter().any(|(x, _)| x == id));
         if !have {
             let task = cx.background_executor().spawn(async move {
@@ -527,23 +591,28 @@ impl DeckPane {
             cx.spawn_in(window, async move |this, cx| {
                 let drawn = task.await;
                 let _ = this.update_in(cx, |this, window, cx| {
-                    let none = drawn.len() < names.len();
                     this.layouts = drawn;
-                    this.open_layouts(&names, now, none, window, cx);
+                    this.open_layouts(what, &names, layout, window, cx);
                 });
             })
             .detach();
             return;
         }
-        self.open_layouts(&names, now, false, window, cx);
+        self.open_layouts(what, &names, layout, window, cx);
     }
 
-    fn open_layouts(&mut self, names: &[(deckcraft_model::LayoutId, String)], now: deckcraft_model::LayoutId, _: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_layouts(&mut self, what: &'static str, names: &[(deckcraft_model::LayoutId, String)], now: Option<deckcraft_model::LayoutId>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(size) = self.deck().map(|d| d.slide_size) else { return };
         let cells = names.iter().map(|(id, name)| Cell2 { key: id.0.to_string().into(), words: name.clone().into(), face: Face::Picture(self.layouts.iter().find(|(x, _)| x == id).map(|(_, p)| p.clone())) }).collect();
         let wide = 118.;
         let tall = ((wide - 8.) * (size.height / size.width.max(1.)) as f32 + 10.).clamp(40., 120.);
-        self.drop("deck-layout", Card::Cells(Cells { cells, across: 3, size: (wide, tall), named: true, chosen: Some(now.0.to_string().into()), more: Vec::new() }), window, cx);
+        let (chosen, more) = if what == "deck-layout" {
+            (now.map(|id| id.0.to_string().into()), vec![Row::new("reset", t("Reset Slide"))])
+        } else {
+            let twice = now.map(|_| Row::new("twice", t("Duplicate Slide")));
+            (None, twice.into_iter().chain([Row::new("outline", t("Slides from Outline…"))]).collect())
+        };
+        self.drop(what, Card::Cells(Cells { cells, across: 3, size: (wide, tall), named: true, chosen, more }), window, cx);
     }
 
     /// A choice of what the strip dropped.
@@ -553,6 +622,26 @@ impl DeckPane {
             return;
         }
         match what {
+            "deck-fill" | "deck-line" | "deck-ground" if key.starts_with("go:") => match (what, &key[3..]) {
+                (_, "dash") => self.drop_rows("deck-dash", what, self.dash_rows(), cx),
+                (_, "clear") => self.drop_rows("deck-clear-fill", what, self.clear_rows(), cx),
+                (_, "mix") => {
+                    let card = if what == "deck-fill" { "deck-mix" } else { "deck-ground-mix" };
+                    self.stand_in(card, what);
+                    self.drop_mixes(card, window, cx);
+                }
+                (_, "picture") => self.ask_fill(if what == "deck-fill" { "shape.fill" } else { "design.background" }, cx),
+                (_, "all") => self.ground_all(cx),
+                _ => {
+                    let hide = self.slide_now().is_some_and(|s| s.show_master_shapes);
+                    self.run("design.hideBackgroundGraphics", json!({ "hide": hide }), cx);
+                }
+            },
+            "deck-text-line" => match key.strip_prefix('w').and_then(|w| w.parse::<f64>().ok()) {
+                Some(width) => self.edge_letters(None, Some(width), cx),
+                None if key == "none" => self.format("format.textOutline", json!({}), cx),
+                None => self.edge_letters(Some(color(key)), None, cx),
+            },
             "deck-font" => {
                 crate::office_faces::bring([key], crate::office_faces::For::Deck);
                 self.format("format.font", json!({"family": key}), cx)
@@ -562,7 +651,7 @@ impl DeckPane {
                     self.format("format.size", json!({"size": size}), cx);
                 }
             }
-            "deck-color" => self.format("format.color", json!({"color": color(key)}), cx),
+            "deck-color" | "deck-text-fill" => self.format("format.color", json!({"color": color(key)}), cx),
             "deck-fill" | "deck-line" => {
                 let id = if what == "deck-fill" { "shape.fill" } else { "shape.line" };
                 let params = match key.strip_prefix('w').and_then(|w| w.parse::<f64>().ok()) {
@@ -598,10 +687,16 @@ impl DeckPane {
                     self.run("insert.table", json!({"rows": rows, "cols": cols}), cx);
                 }
             }
+            "deck-new-kinds" => match key.parse::<u32>() {
+                Ok(id) => crate::ribbon::Ribbon::command(self, "slide.new", json!({"layout": id}), cx),
+                Err(_) if key == "twice" => crate::ribbon::Ribbon::command(self, "slide.duplicate", json!({}), cx),
+                Err(_) => self.ask_outline(window, cx),
+            },
             "deck-layout" => {
-                if let Ok(id) = key.parse::<u32>() {
-                    self.run("slide.layout", json!({"layout": id}), cx);
-                }
+                match key.parse::<u32>() {
+                    Ok(id) => self.run("slide.layout", json!({"layout": id}), cx),
+                    Err(_) => self.run("slide.reset", json!({}), cx),
+                };
             }
             _ => {}
         }

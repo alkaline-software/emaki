@@ -12,8 +12,9 @@ DeckCraft (`deckcraft-engine` and the crates under it) holds the deck, the selec
 | `deck/old.rs`, `deck/old/` | a `.ppt` read as the `.pptx` it would be: its records, words and their styles, and shapes |
 | `deck/stage.rs` | the slide in the middle: what is drawn over it, the pointer, the input method |
 | `deck/slides.rs` | the slides at the left |
-| `deck/tools.rs` | the pages of tools (Home, Insert, Design, Motion, Slide Show, Review, View, and one for a shape, a picture, a table or a chart that is chosen), what each tool runs and what it asks |
-| `deck/more.rs` | the tools in the rows under the first, the Review and View pages, and the galleries: bullets, numbers, themes, gradients, a shape's styles |
+| `deck/ghost.rs` | what comes next, in gray after the caret, and what the notes and a comment send (`editor.md`, What comes next): `Seen::deck` is the deck the slide is drawn from while there is any, and a point of the slide goes through `under_gray` and `over_gray` |
+| `deck/tools.rs` | the pages of tools (Home, Insert, Design, Transitions, Animations, Slide Show, Review, View, and one for a shape, a picture, a table or a chart that is chosen), what each tool runs and what it asks |
+| `deck/more.rs` | the rest of Home, the Review and View pages, and the galleries: bullets, numbers, themes, gradients, a shape's and a table's styles, transitions, animations |
 | `deck/strip.rs` | what the tools say of the selection (`Look`), the cards they drop, and the slide and zoom at the first row's right end |
 | `deck/cells.rs` | cells of a table chosen together, Tab among cells, and rows and columns put in and taken out round joined ones |
 | `deck/within.rs` | one shape of a group: chosen, carried, sized, ordered, copied and taken out |
@@ -31,6 +32,19 @@ DeckCraft (`deckcraft-engine` and the crates under it) holds the deck, the selec
 ## The keys
 
 In a table: a drag from a cell to another, or ⇧ and a press, chooses the cells between; ⌫ empties them, Tab goes to the next cell and past the last makes a row. An arrow at the edge of a cell's words goes into the cell beside it, and with ⇧ chooses both. ⌘A chooses the cell's words and then every cell. Words with tabs in them, as a sheet copies its cells, are pasted a cell each. On the slide: arrows move what is chosen by 6 points and with ⌥ by 1, ⇧ and an arrow size it about its middle by a tenth and with ⌥ by a hundredth, ⌘K links it, Tab goes to the next shape, ↩ or typing writes in it, Escape goes out of the words, then out of the shape, from a shape of a group to the group first, and puts back what is held with the pointer. With nothing chosen, typing goes into the slide's first empty place for words. A second press on a group chooses the shape of it that is there, and a third writes in it. A picture's Crop puts marks on it, and Return, Escape or a press beside it ends that. ⌃↩ goes to the next of those places, and past the last makes a slide. ⌘D copies it beside itself, ⌘] and ⌘[ bring it forward and send it back, with ⌥ all the way, ⌥⌘G groups and ⌥⇧⌘G takes a group apart. Among the slides: arrows, ⇧ and ⌘ to choose several, ⌘↑ and ⌘↓ to move them, ↩ for a new one, ⌘D, ⌫. The show: F5 or ⇧⌘↩ from the first slide, ⇧F5, ⌘↩ or ⌥⌘P from this one, ⌥F5 the speaker's window alone on one screen; in it → ↓ Space N ↩ PgDn and a click go on, ← ↑ P ⌫ PgUp and a right click go back, Home, End, a number and ↩, B or `.` black, W or `,` white, Escape ends it.
+
+## The pages of tools
+
+Each has what the tab of its name has in PowerPoint, in its groups; what is reached for most is first, since the first row is all there is while the rest is folded.
+
+- **Home and a table's page are icons alone**, as PowerPoint has them: thirty tools and more that a person knows by sight. The other pages are a few things to do, and have names.
+- **What asks for more of one thing is under that thing.** A gradient, a picture and how much shows through are rows under the colors of Fill, the dashes and arrows under Outline's, a bullet's color and size under the bullets. A row that begins with `go:` drops the next card or menu where the first one stood (`stand_in`, `drop_rows`), so nothing on the page moves.
+- **A menu ticks what is so**, and a press on what is ticked takes it off: an effect, a brightness, a time after which the show goes on.
+- **One card serves two pages.** Fill on Home and on a shape's page drops the same card. Each tool has an id of its own, for two pages are drawn at once as one goes and the other comes, and `stand_in` says which one the card is under.
+- **A table's cell is not a shape.** Where its words stand, which way they run, its margins and its lines are the cell's own, which the engine's `format.` commands do not reach: `each_cell` and `edged` write them. A line between two cells is written in both.
+- **Copy, Cut and Paste act on the side the keyboard was in** (`from`): a slide chosen in the list is what they copy, though a press on a tool brings the keyboard to the slide.
+
+What PowerPoint has there and this does not, for nothing would be in the file or on the slide: sections, a sound with a transition, the slide show's setup and its custom shows, recording, the master's own view, rulers and guides, a table's drawn lines and effects, a picture's artistic effects and its background taken out, a chart's colors and ready layouts, equations, icons, 3D models, zooms, video and sound.
 
 ## Rules
 

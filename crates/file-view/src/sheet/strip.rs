@@ -11,8 +11,8 @@ use super::*;
 use crate::widgets::Lights as _;
 use crate::i18n::{phrase, thousands};
 use crate::menu::Entry;
-use crate::office_ui::{view_row, zoom_parts, zoom_w};
-use crate::ribbon::{call, menu, set, under, Hue, Set};
+use crate::office_ui::{step, strip_button, view_row, zoom_parts, zoom_w, Lit};
+use crate::ribbon::{call, menu, set, Hue, Set};
 
 /// The figures of what is chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -154,21 +154,15 @@ impl SheetPane {
         let filtered = self.any_filter();
         let open = |which| self.side.open == Some(which);
         let mut rest = vec![
-            call("table-text", "icons/transform.svg", phrase("Change Text…"), |this: &mut Self, w, cx| this.under("table-text", "text", w, cx)),
-            act!("table-repeated", "icons/copy-minus.svg", phrase("Remove Repeated Rows"), "repeated").short(phrase("Repeated Rows")),
-            act!("table-turn", "icons/rotate.svg", phrase("Swap Rows and Columns"), "transpose"),
+            act!("table-turn", "icons/table-transpose.svg", phrase("Transpose"), "transpose"),
+            call("table-text", "icons/letter-case.svg", phrase("Change Text…"), |this: &mut Self, w, cx| this.under("table-text", "text", w, cx)),
+            act!("table-repeated", "icons/copy-minus.svg", phrase("Remove Duplicates"), "repeated"),
         ];
         // A Parquet file's columns have names whatever is in them.
         if let Some(d) = self.data.text().filter(|d| d.shape.is_none()) {
-            rest.push(act!("table-head", "icons/heading.svg", phrase("First Row Is Names"), "head").lit(d.head > 0));
+            rest.insert(0, act!("table-head", "icons/table-row.svg", phrase("First Row as Header"), "head").lit(d.head > 0));
         }
         vec![
-            set(Hue::Put, vec![
-                act!("table-row-above", "icons/row-insert-top.svg", phrase("Insert Row Above (⌥↑)"), "row-above").short(phrase("Row Above")),
-                act!("table-row-below", "icons/row-insert-bottom.svg", phrase("Insert Row Below (⌥↓)"), "row-below").short(phrase("Row Below")),
-                act!("table-col-left", "icons/column-insert-left.svg", phrase("Insert Column Left (⌥←)"), "col-left").short(phrase("Column Left")),
-                act!("table-col-right", "icons/column-insert-right.svg", phrase("Insert Column Right (⌥→)"), "col-right").short(phrase("Column Right")),
-            ]),
             set(Hue::Lay, vec![
                 menu(
                     "table-sort",
@@ -177,25 +171,40 @@ impl SheetPane {
                     vec![Entry::choice("sort-up", "icons/sort-ascending.svg", t("Sort Ascending")), Entry::choice("sort-down", "icons/sort-descending.svg", t("Sort Descending"))],
                 ),
                 act!("table-filter", "icons/filter.svg", phrase("Filter"), "filter").lit(filtered),
+                act!("table-filter-off", "icons/filter-off.svg", phrase("Clear Filters"), "filter-off").live(filtered),
             ]),
-            set(Hue::Plain, vec![call("table-find", "icons/search.svg", phrase("Find (⌘F)"), |this: &mut Self, w, cx| this.find_turn(false, w, cx)).lit(self.finding()).reads()]),
-            under(Hue::Plain, vec![
-                act!("table-rows-out", "icons/row-remove.svg", phrase("Delete Row (⌘⌫)"), "rows-out").short(phrase("Delete Row")),
+            set(Hue::Put, vec![
+                act!("table-row-above", "icons/row-insert-top.svg", phrase("Insert Row Above (⌥↑)"), "row-above"),
+                act!("table-row-below", "icons/row-insert-bottom.svg", phrase("Insert Row Below (⌥↓)"), "row-below"),
+                act!("table-col-left", "icons/column-insert-left.svg", phrase("Insert Column Left (⌥←)"), "col-left"),
+                act!("table-col-right", "icons/column-insert-right.svg", phrase("Insert Column Right (⌥→)"), "col-right"),
+                act!("table-rows-out", "icons/row-remove.svg", phrase("Delete Row (⌘⌫)"), "rows-out"),
                 act!("table-cols-out", "icons/column-remove.svg", phrase("Delete Column"), "cols-out"),
             ]),
-            under(Hue::Lay, vec![act!("table-filter-off", "icons/filter-off.svg", phrase("Clear Filters"), "filter-off").live(filtered)]),
-            under(Hue::Data, vec![
-                call("table-figures", "icons/chart-histogram.svg", phrase("Column in Figures"), |this: &mut Self, _, cx| this.side_turn(Which::Column, cx)).lit(open(Which::Column)).reads(),
-                call("table-record", "icons/list-details.svg", phrase("Row as a List"), |this: &mut Self, _, cx| this.side_turn(Which::Row, cx)).lit(open(Which::Row)).reads(),
+            set(Hue::Data, vec![
+                call("table-figures", "icons/chart-histogram.svg", phrase("Column Statistics"), |this: &mut Self, _, cx| this.side_turn(Which::Column, cx)).lit(open(Which::Column)).reads(),
+                call("table-record", "icons/list-details.svg", phrase("Row Details"), |this: &mut Self, _, cx| this.side_turn(Which::Row, cx)).lit(open(Which::Row)).reads(),
             ]),
-            under(Hue::Text, rest),
+            set(Hue::Text, rest),
+            set(Hue::Plain, vec![call("table-find", "icons/search.svg", phrase("Find (⌘F)"), |this: &mut Self, w, cx| this.find_turn(false, w, cx)).lit(self.finding()).reads()]),
         ]
     }
 
     /// How large: at the strip's right end, as every pane has its zoom.
     pub fn view_strip(&self, share: f32, cx: &mut Context<Self>) -> AnyElement {
         let [out, how, closer] = zoom_parts(["sheet-zoom-out", "sheet-zoom", "sheet-zoom-in"], (self.shown, self.zoom, phrase("Whole Page")), true, &self.anchors, cx);
-        let parts = vec![
+        let mut parts = Vec::new();
+        if self.finds_here() {
+            parts.push(
+                strip_button("sheet-find-tool", "icons/search.svg", t("Find (⌘F)"), if self.finding() { Lit::On } else { Lit::Off }, true, cx.theme())
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        crate::widgets::swallow_click(window, cx);
+                        this.find_turn(false, window, cx)
+                    }))
+                    .into_any_element(),
+            );
+        }
+        parts.extend([
             out.on_click(cx.listener(|this, _, window, cx| {
                 crate::widgets::swallow_click(window, cx);
                 this.zoom_step(-1, cx);
@@ -216,13 +225,19 @@ impl SheetPane {
                     this.zoom_step(1, cx);
                 }))
                 .into_any_element(),
-        ];
+        ]);
         view_row(parts, share).into_any_element()
     }
 
     /// How wide `view_strip` stands.
     pub fn view_wide(&self, share: f32, cx: &App) -> f32 {
-        zoom_w(share, cx)
+        zoom_w(share, cx) + if self.finds_here() { step() } else { 0. }
+    }
+
+    /// Whether the find's button stands beside the zoom, as every Office
+    /// file's does. A text's is among its tools.
+    fn finds_here(&self) -> bool {
+        self.data.book().is_some() && !crate::host::acts_apart()
     }
 
     /// The faces offered: the one here, those the workbook uses, and the
@@ -364,10 +379,10 @@ impl SheetPane {
             if s.numbers > 0 {
                 words.push(figure(phrase("Sum"), s.sum));
                 words.push(figure(phrase("Average"), s.sum / s.numbers as f64));
-                words.push(figure(phrase("Smallest"), s.min));
-                words.push(figure(phrase("Largest"), s.max));
+                words.push(figure(phrase("Min"), s.min));
+                words.push(figure(phrase("Max"), s.max));
             }
-            words.push(figure(phrase("Filled"), s.filled as f64));
+            words.push(figure(phrase("Count"), s.filled as f64));
         } else {
             let all = self.data.text().map_or(n.0, |d| d.table.rows() as u32 - d.head.min(d.table.rows() as u32)) as usize;
             let shown = self.data.text().filter(|d| d.shown.is_some()).map(|d| d.rows().saturating_sub(d.head) as usize);

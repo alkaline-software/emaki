@@ -4365,3 +4365,27 @@ fn a_border_between_rows_takes_room_in_the_lower_one() {
     let more = table(Some(Border::single(3.0))) - table(None);
     assert!((more - 3.0).abs() < 0.01, "{more}");
 }
+
+/// A cell over all the columns asks for its width of them together: each stands as the grid has it, and only where they lack the room are they widened. (Studio addition.)
+#[test]
+fn a_cell_over_several_columns_holds_none_of_them() {
+    let text = |s: &str| wordcraft_doc::para_block(wordcraft_doc::Paragraph::with_text(s, Default::default()));
+    let starts = |grid: [f32; 3], inner: f32| {
+        let mut t = Table::new(2, 3, 450.0);
+        t.grid = grid.to_vec();
+        for c in 0..3 {
+            t.rows[0].cells[c].blocks = vec![text("ab")];
+        }
+        t.rows[1].cells.truncate(1);
+        t.rows[1].cells[0].props.span = 3;
+        t.rows[1].cells[0].blocks = vec![std::sync::Arc::new(wordcraft_doc::Block::Table(Table::new(1, 1, inner))), text("")];
+        let mut d = Document::from_text("After");
+        d.insert_block(StoryRef::Body, &Path::top(0), wordcraft_doc::Block::Table(t)).unwrap();
+        let l = lay(&d);
+        (0..3).map(|c| para_at(&l, &[0, 0, c, 0])[0].0).collect::<Vec<_>>()
+    };
+    let x = starts([60.0, 240.0, 150.0], 435.0);
+    assert!((x[1] - x[0] - 60.0).abs() < 0.1 && (x[2] - x[1] - 240.0).abs() < 0.1, "{x:?}");
+    let x = starts([40.0, 80.0, 40.0], 309.2);
+    assert!((x[1] - x[0] - 80.0).abs() < 0.5 && (x[2] - x[1] - 160.0).abs() < 0.5, "{x:?}");
+}

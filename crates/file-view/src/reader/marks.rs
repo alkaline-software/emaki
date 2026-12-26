@@ -83,6 +83,8 @@ pub(super) struct Marking {
     busy: bool,
     again: bool,
     pub(super) card: Option<Card>,
+    /// The part of a page chosen, by its leaf and in its units.
+    pub(super) area: Option<(u32, [f64; 4])>,
     pub(super) writing: Option<Writing>,
     next: u64,
     /// What is here came from a draft, and is still to be saved.
@@ -120,6 +122,7 @@ impl Default for Marking {
             busy: false,
             again: false,
             card: None,
+            area: None,
             writing: None,
             next: 1 << 32,
             restored: false,
@@ -165,7 +168,7 @@ impl Marking {
 
     /// Whether a page looks in one of two states as it does in the other.
     fn alike(&self, (a, a_lift, a_dress): &(Edits, Option<Named>, BTreeSet<u32>), (b, b_lift, b_dress): &(Edits, Option<Named>, BTreeSet<u32>), leaf: u32) -> bool {
-        let of = |e: &Edits| e.leaves.iter().find(|l| l.key == leaf).map(|l| (l.from.clone(), l.turn));
+        let of = |e: &Edits| e.leaves.iter().find(|l| l.key == leaf).map(|l| (l.from.clone(), l.turn, l.crop));
         let lift = |l: &Option<Named>| l.filter(|l| l.0 == leaf);
         if of(a) != of(b) || lift(a_lift) != lift(b_lift) || a_dress.contains(&leaf) != b_dress.contains(&leaf) {
             return false;
@@ -246,6 +249,14 @@ impl Reader {
                                 let marks = base.marks(n);
                                 let bare = base.undrawn(&marks);
                                 (marks, base.fields(n), bare)
+                            }
+                            // What was drawn over took the fields under it along.
+                            Some(pdf::From::Redrawn(_, n, over)) => {
+                                let marks = base.marks(n);
+                                let bare = base.undrawn(&marks);
+                                let mut fields = base.fields(n);
+                                fields.retain(|f| !super::area::under(f.rect, &over));
+                                (marks, fields, bare)
                             }
                             // Another file's fields are not this form's.
                             Some(pdf::From::Other(other, n)) => {
@@ -421,7 +432,7 @@ impl Reader {
                     if hide.is_none() && dress.is_empty() && edits == Edits::none(base.len()) {
                         return Some(own);
                     }
-                    doc.changed(&own, &kept, |after| base.tail(&edits, &System, &How { dress: dress.clone(), hide, only: None, after }).ok()).map(Arc::new)
+                    doc.changed(&own, &kept, |after| base.tail(&edits, &System, &How { dress: dress.clone(), hide, after, ..Default::default() }).ok()).map(Arc::new)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -469,6 +480,13 @@ impl Reader {
             self.back.retain(|(page, _)| *page < doc.len());
             self.forward.retain(|(page, _)| *page < doc.len());
         }
+        // A page drawn over, or taken back to what it was, has other fields.
+        for leaf in to.0.leaves.iter() {
+            if self.marking.seen.0.leaves.iter().any(|l| l.key == leaf.key && l.from != leaf.from) {
+                self.marking.asked.remove(&leaf.key);
+            }
+        }
+        self.marking.area = self.marking.area.filter(|(leaf, _)| doc.place_of(*leaf).is_some());
         self.asked.clear();
         self.marking.seen = to;
         self.marking.over_in = doc.id;

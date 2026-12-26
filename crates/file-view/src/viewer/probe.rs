@@ -4,8 +4,7 @@
 use super::*;
 
 impl Viewer {
-    /// Every tool of the Office file showing, page by page, by id and name:
-    /// what a product's own list is chosen from (`Host::tools`).
+    /// Every tool of the Office file showing, page by page, by id and name.
     pub fn tools_there_are(&self, cx: &App) -> Vec<(&'static str, Vec<(&'static str, &'static str)>)> {
         use crate::ribbon::Ribbon as _;
         let Some(p) = self.pane.as_ref().map(|p| p.read(cx)) else { return Vec::new() };
@@ -18,6 +17,19 @@ impl Viewer {
         p.grid().map(|g| g.read(cx).there_are()).unwrap_or_default()
     }
 
+    /// A tool of the Office file showing pressed by its id.
+    fn probe_tool(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::ribbon::Ribbon as _;
+        let Some(pane) = self.pane.clone() else { return };
+        if let Some(word) = pane.read(cx).word_here() {
+            word.update(cx, |w, cx| w.press_folded("tools", id, window, cx));
+        } else if let Some(deck) = pane.read(cx).deck().cloned() {
+            deck.update(cx, |d, cx| d.press_folded("tools", id, window, cx));
+        } else if let Some(grid) = pane.read(cx).grid().cloned() {
+            grid.update(cx, |g, cx| g.press_folded("tools", id, window, cx));
+        }
+    }
+
     /// One step of a script's: whether it is one of a file's.
     pub fn step(&mut self, what: &str, with: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         match what {
@@ -25,9 +37,32 @@ impl Viewer {
             "raw" => self.toggle_raw(cx),
             "save" => self.save(window, cx),
             "export" => self.export_step(with, window, cx),
+            // What the engine refuses of all the tools here run.
+            "tools" if with == "try" => {
+                if let Some(word) = self.pane.as_ref().and_then(|p| p.read(cx).word_here()) {
+                    word.read(cx).refused().iter().for_each(|line| eprintln!("refused: {line}"));
+                }
+            }
             "tools" => {
                 for (page, tools) in self.tools_there_are(cx) {
                     println!("{page}: {}", tools.iter().map(|(id, name)| format!("{id} ({name})")).collect::<Vec<_>>().join(", "));
+                }
+            }
+            // A tool pressed by its id, a page of tools by its place
+            // (`tool=page:2`, `tool=word-toc`), and a command of the
+            // engine's with what it is given (`does=insert.table {"rows":3,"cols":3}`).
+            "tool" => self.probe_tool(with, window, cx),
+            "does" => {
+                let (cmd, given) = with.split_once(' ').unwrap_or((with, "{}"));
+                use crate::ribbon::Ribbon as _;
+                let given = serde_json::from_str(given).unwrap_or_default();
+                let Some(pane) = self.pane.clone() else { return true };
+                if let Some(word) = pane.read(cx).word_here() {
+                    word.update(cx, |w, cx| w.command(cmd, given, cx));
+                } else if let Some(deck) = pane.read(cx).deck().cloned() {
+                    deck.update(cx, |d, cx| d.command(cmd, given, cx));
+                } else if let Some(grid) = pane.read(cx).grid().cloned() {
+                    grid.update(cx, |g, cx| g.command(cmd, given, cx));
                 }
             }
             "find" => self.find(with == "replace", window, cx),

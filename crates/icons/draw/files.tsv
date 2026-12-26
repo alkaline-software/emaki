@@ -521,12 +521,12 @@ vala	tile:VA	#8839EF
 vanilla-extract	tile:VE	#EA76CB
 vapi	tile:VP	#209FB5
 vento	m:vento	#2563EB
-vercel	k:triangle-ruler	#8A5FB0
-vercel-ignore	k:triangle-ruler+ignore	#8A5FB0
+vercel	m:vercel	#475569
+vercel-ignore	m:vercel+ignore	#475569
 verilog	tile:VE	#4C6EB5
 vhdl	tile:VH	#2F7FA8
 vhs	tile:VHS	#8A5FB0
-video	k:file-video	#209FB5
+video	m:video	#209FB5
 vim	tile:VI	#199F4B
 visual-studio	tile:VS	#8839EF
 vital	tile:VI	#8839EF

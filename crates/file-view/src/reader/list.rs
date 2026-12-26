@@ -19,6 +19,8 @@ struct Line {
     kind: Kind,
     ink: Option<[f32; 3]>,
     said: SharedString,
+    /// A page marked to be found again, and nothing on it.
+    marked: Option<usize>,
 }
 
 /// The list as it was last gathered.
@@ -38,10 +40,12 @@ pub(super) fn icon_of(kind: Kind) -> &'static str {
         Kind::Strike => "icons/strikethrough.svg",
         Kind::Note => "icons/message.svg",
         Kind::Text => "icons/square-letter-a.svg",
-        Kind::Ink => "icons/brush.svg",
+        Kind::Ink => "icons/paintbrush.svg",
         Kind::Line => "icons/minus.svg",
         Kind::Box => "icons/square.svg",
         Kind::Oval => "icons/circle.svg",
+        Kind::Polygon => "icons/hexagon.svg",
+        Kind::Sign => "icons/signature.svg",
         Kind::Other => "icons/shapes.svg",
     }
 }
@@ -58,6 +62,8 @@ fn name_of(kind: Kind) -> &'static str {
         Kind::Line => t("Straight Line"),
         Kind::Box => t("Rectangle"),
         Kind::Oval => t("Oval"),
+        Kind::Polygon => t("Shape"),
+        Kind::Sign => t("Signature"),
         Kind::Other => t("Stamp"),
     }
 }
@@ -79,7 +85,7 @@ impl Reader {
                     for leaf in edits.leaves.iter() {
                         let marks = leaf.marks.clone().unwrap_or_else(|| {
                             Arc::new(match &leaf.from {
-                                file_core::pdf_marks::From::Page(n) => base.marks(*n),
+                                file_core::pdf_marks::From::Page(n) | file_core::pdf_marks::From::Redrawn(_, n, _) => base.marks(*n),
                                 file_core::pdf_marks::From::Other(other, n) => other.marks(*n),
                                 _ => Vec::new(),
                             })
@@ -100,7 +106,7 @@ impl Reader {
                                 let words = words.get_or_insert_with(|| doc.words(page));
                                 said = super::hand::under(&doc, page, m, words);
                             }
-                            out.push(Line { of: (leaf.key, m.id), kind: m.kind, ink: m.ink, said: said.chars().take(SAID).collect::<String>().into() });
+                            out.push(Line { of: (leaf.key, m.id), kind: m.kind, ink: m.ink, said: said.chars().take(SAID).collect::<String>().into(), marked: None });
                         }
                     }
                     out
@@ -122,7 +128,10 @@ impl Reader {
         self.gather(cx);
         let Some(doc) = self.doc().cloned() else { return div().into_any_element() };
         let theme = cx.theme().clone();
-        let lines = self.list.lines.clone();
+        // The pages marked stand first, as they come in the file.
+        let pages = self.kept.marks.iter().filter(|p| **p < doc.len()).map(|p| Line { of: (u32::MAX, *p as u64), kind: Kind::Other, ink: None, said: crate::i18n::tf("Page {n}", &[("n", &(p + 1))]).into(), marked: Some(*p) });
+        let lines: Vec<Line> = pages.chain(self.list.lines.iter().cloned()).collect();
+        let now = self.page_now();
         let tall = self.side.tall(self.room.1);
         let seen = self.side.rows_seen(ROW, tall, lines.len());
         let owner = cx.entity_id();
@@ -146,7 +155,7 @@ impl Reader {
                     .gap(px(8.))
                     .items_center()
                     .cursor_pointer()
-                    .child(crate::look::row_plate(6., (false, false)).lights_or(light, chosen == Some(of), theme.foreground.opacity(0.06), theme.primary.opacity(0.1)))
+                    .child(crate::look::row_plate(6., (false, false)).lights_or(light, chosen == Some(of) || line.marked == Some(now), theme.foreground.opacity(0.06), theme.primary.opacity(0.1)))
                     .child(
                         div()
                             .size(px(20.))
@@ -156,12 +165,15 @@ impl Reader {
                             .items_center()
                             .justify_center()
                             .when_some(ink, |d, c| d.bg(super::over::shown(c, 0.55, false)))
-                            .child(Icon::default().path(icon_of(line.kind)).with_size(px(13.)).text_color(theme.foreground.opacity(0.75))),
+                            .child(Icon::default().path(if line.marked.is_some() { "icons/bookmark.svg" } else { icon_of(line.kind) }).with_size(px(13.)).text_color(theme.foreground.opacity(0.75))),
                     )
                     .child(div().flex_1().min_w_0().text_size(px(12.)).line_height(px(16.)).line_clamp(2).text_ellipsis().text_color(theme.foreground).child(said))
                     .child(div().flex_shrink_0().text_size(px(10.5)).text_color(theme.muted_foreground).children(page.map(|p| (p + 1).to_string())))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         swallow_click(window, cx);
+                        if let Some(page) = line.marked {
+                            return this.go_page(page as i64, true, cx);
+                        }
                         this.go_listed(of, window, cx);
                     }))
                     .into_any_element()
@@ -189,7 +201,7 @@ impl Reader {
             None => {
                 let base = self.marking.base.clone();
                 let mark = base.and_then(|(_, b)| match self.marking.now.leaves.iter().find(|l| l.key == of.0).map(|l| l.from.clone()) {
-                    Some(file_core::pdf_marks::From::Page(n)) => b.marks(n).into_iter().find(|m| m.id == of.1),
+                    Some(file_core::pdf_marks::From::Page(n) | file_core::pdf_marks::From::Redrawn(_, n, _)) => b.marks(n).into_iter().find(|m| m.id == of.1),
                     _ => None,
                 });
                 if let Some(mark) = mark {
@@ -205,6 +217,6 @@ impl Reader {
         if self.side.is_out() {
             self.gather(cx);
         }
-        !self.list.lines.is_empty() || self.marking.out
+        !self.list.lines.is_empty() || !self.kept.marks.is_empty() || self.marking.out
     }
 }

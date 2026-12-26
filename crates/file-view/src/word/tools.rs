@@ -1,20 +1,26 @@
 //! What a Word document's tools are, page by page: writing, putting things
 //! in, the paper, what is referred to, what is said about it, and what is
-//! done to the thing the caret is in. The first row of each page is here,
-//! what is asked for less is in `more.rs`, and `ribbon.rs` draws both.
+//! done to a table, an equation and a header. The rest of them are in
+//! `more.rs`, and `ribbon.rs` draws them.
+//!
+//! A page holds what Word's page of the same name does, the tools reached
+//! for most before the others. What Word keeps in a box of its own is a menu
+//! here.
 //!
 //! What is left out is left out on purpose: letters made from a list of
 //! addresses, a program's own controls in a page, and what the file cannot
 //! keep.
 
-use wordcraft_doc::props::Align;
+use wordcraft_doc::props::{Align, TextDirection, VAlign};
+use wordcraft_doc::section::{DocGridType, LineNumberRestart, NotePos, NoteRestart};
 use wordcraft_doc::PartKind;
 use wordcraft_engine::cmd::{format, lists, objects};
 
+use super::more::{fields, ready_tables, special};
 use super::*;
 use crate::menu::Entry;
 use crate::office_ui::Card;
-use crate::ribbon::{call, does, menu, row, row_on, set, Face, Hue, Kept, Ribbon, Set};
+use crate::ribbon::{call, does, menu, named, row, row_on, set, Do, Face, Hue, Kept, Ribbon, Set, Tool};
 
 /// A page of the tools. The last is the thing's the caret is in.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -34,10 +40,10 @@ pub(super) const TABS: [(Tab, &str, &str); 7] = [
     (Tab::Home, "icons/pencil.svg", phrase("Home")),
     (Tab::Insert, "icons/insert.svg", phrase("Insert")),
     (Tab::Design, "icons/palette.svg", phrase("Design")),
-    (Tab::Layout, "icons/ruler-2.svg", phrase("Layout")),
+    (Tab::Layout, "icons/ruler-2.svg", phrase("Layout|page")),
     (Tab::References, "icons/quote.svg", phrase("References")),
     (Tab::Review, "icons/message.svg", phrase("Review")),
-    (Tab::View, "icons/eye.svg", phrase("View")),
+    (Tab::View, "icons/eye.svg", phrase("View|page")),
 ];
 
 /// What the caret is in that has tools of its own.
@@ -124,21 +130,21 @@ impl Ribbon for WordPane {
 
     fn sets(&self, tab: Tab) -> Vec<Set<Self>> {
         match tab {
-            Tab::Home => and(self.home(), self.home_more()),
-            Tab::Insert => and(self.insert(), self.insert_more()),
+            Tab::Home => self.home().into_iter().chain(self.home_more()).collect(),
+            Tab::Insert => self.insert(),
             Tab::Design => self.design_page(),
-            Tab::Layout => and(self.layout_page(), self.layout_more()),
-            Tab::References => and(self.references(), self.references_more()),
-            Tab::Review => and(self.review(), self.review_more()),
+            Tab::Layout => self.layout_page(),
+            Tab::References => self.references(),
+            Tab::Review => self.review(),
             Tab::View => self.view_page(),
             Tab::Here => match self.here() {
-                Some(Here::Table) => and(self.table_page(), self.table_more()),
+                Some(Here::Table) => self.table_page(),
                 Some(Here::Equation) => self.equation_page(),
                 Some(Here::Header) => self.header_page(),
-                Some(Here::Picture) => and(self.picture_page(), self.picture_more()),
-                Some(Here::Shape) => and(self.shape_more(), self.picture_page()),
-                Some(Here::Chart) => and(self.chart_more(), self.picture_page()),
-                Some(Here::Diagram) => and(self.diagram_more(), self.picture_page()),
+                Some(Here::Picture) => self.picture_page(),
+                Some(Here::Shape) => self.shape_page(),
+                Some(Here::Chart) => self.chart_page(),
+                Some(Here::Diagram) => self.diagram_page(),
                 None => Vec::new(),
             },
         }
@@ -152,14 +158,47 @@ impl Ribbon for WordPane {
     }
 }
 
-fn and<V>(mut first: Vec<Set<V>>, then: Vec<Set<V>>) -> Vec<Set<V>> {
-    first.extend(then);
-    first
+/// Tools with their names, and after them in the same group a few that are
+/// known by their icons.
+fn beside<V>(mut named: Set<V>, icons: Vec<Tool<V>>) -> Set<V> {
+    named.tools.extend(icons);
+    named
 }
 
 impl WordPane {
+    /// Every command the tools now showing run and every row of their menus,
+    /// tried on a copy of the document: what the engine refuses, for a
+    /// script. Pressed, it does nothing and says nothing.
+    pub(crate) fn refused(&self) -> Vec<String> {
+        let mut said = Vec::new();
+        let pages = TABS.iter().map(|(page, ..)| *page).chain(self.here().map(|_| Tab::Here));
+        for tool in pages.flat_map(|page| self.sets(page)).flat_map(|set| set.tools).filter(|tool| tool.live) {
+            for what in std::iter::once(tool.what).chain(tool.kinds.map(|k| k.2)) {
+                let asked: Vec<(String, Value)> = match what {
+                    Do::Run(cmd, with) => vec![(cmd.into(), with)],
+                    Do::Menu(rows) => rows.iter().filter_map(|row| if let Entry::Choice { id, .. } = row { crate::ribbon::command(id).map(|(cmd, with)| (cmd.into(), with)) } else { None }).collect(),
+                    Do::Call(_) => Vec::new(),
+                };
+                for (cmd, with) in asked {
+                    let mut copy = Session::new(self.session.doc.clone());
+                    (copy.sel, copy.math) = (self.session.sel.clone(), self.session.math.clone());
+                    if let Err(e) = copy.run(&cmd, &with) {
+                        said.push(format!("{}: {cmd} {with}: {e}", tool.id));
+                    }
+                }
+            }
+        }
+        said
+    }
+
     pub(super) fn part_kind(&self) -> Option<PartKind> {
         self.kind_of(self.session.sel.focus.story)
+    }
+
+    /// Whether the caret is in the document's own text, in no table: a
+    /// section and a list the document makes go nowhere else.
+    fn in_text(&self) -> bool {
+        self.session.sel.focus.story == wordcraft_doc::StoryRef::Body && !self.in_table()
     }
 
     pub(super) fn here(&self) -> Option<Here> {
@@ -187,7 +226,7 @@ impl WordPane {
         let here = self.here();
         if here != self.was_here {
             self.was_here = here;
-            let turns = self.turns_to_own(here.map(Here::turns));
+            let turns = here.map(Here::turns);
             self.pages.follow(Tab::Here, turns);
         }
     }
@@ -206,75 +245,99 @@ impl WordPane {
             set(Hue::Text, vec![
                     call("word-style", "icons/heading.svg", phrase("Style"), Self::drop_styles).face(Face::Words(words("styleName"), 98.)),
                     call("word-font", "icons/typography.svg", phrase("Font"), Self::drop_fonts).face(Face::Words(words("font"), 104.)),
-                    call("word-size", "icons/a-large-small.svg", phrase("Size"), Self::drop_sizes).face(Face::Words(size, 56.)),
+                    call("word-size", "icons/a-large-small.svg", phrase("Font Size"), Self::drop_sizes).face(Face::Words(size, 56.)),
                 ]),
             set(Hue::Text, vec![
                     does("word-bold", "icons/bold.svg", phrase("Bold (⌘B)"), "format.bold", json!({})).lit(on("bold")),
                     does("word-italic", "icons/italic.svg", phrase("Italic (⌘I)"), "format.italic", json!({})).lit(on("italic")),
-                    does("word-underline", "icons/underline.svg", phrase("Underline (⌘U)"), "format.underline", json!({})).lit(on("underline")).kinds("word-underline-kinds", phrase("Kinds of Underline"), more::library(|this, w, cx| this.drop_lines("word-underline-kinds", w, cx))),
-                    call("word-ink", "icons/text-color.svg", phrase("Text Color"), |this: &mut Self, w, cx| this.drop_colors(false, w, cx)).face(Face::Color(color("color").or(Some(gpui::black())))),
-                    call("word-marker", "icons/highlight.svg", phrase("Highlight"), |this: &mut Self, w, cx| this.drop_colors(true, w, cx)).face(Face::Color(color("highlight"))),
-                    does("word-strike", "icons/strikethrough.svg", phrase("Strikethrough"), "format.strikethrough", json!({})).lit(on("strike")),
-                    does("word-super", "icons/superscript.svg", phrase("Superscript"), "format.superscript", json!({})).lit(on("superscript")),
-                    does("word-sub", "icons/subscript.svg", phrase("Subscript"), "format.subscript", json!({})).lit(on("subscript")),
-                    call("word-paint", "icons/brush.svg", phrase("Format Painter"), Self::take_brush).lit(self.session.painter.is_some()),
-                    does("word-clear", "icons/eraser.svg", phrase("Clear Formatting"), "format.clear", json!({})),
+                    does("word-underline", "icons/underline.svg", phrase("Underline (⌘U)"), "format.underline", json!({})).lit(on("underline")).kinds("word-underline-kinds", phrase("Underline Style"), more::library(|this, w, cx| this.drop_lines("word-underline-kinds", w, cx))),
+                    call("word-ink", "icons/text-color.svg", phrase("Font Color"), |this: &mut Self, w, cx| this.drop_colors(false, w, cx)).face(Face::Color(color("color").or(Some(gpui::black())))),
+                    call("word-marker", "icons/highlight.svg", phrase("Text Highlight Color"), |this: &mut Self, w, cx| this.drop_colors(true, w, cx)).face(Face::Color(color("highlight"))),
                 ]),
             set(Hue::Lay, vec![
-                    does("word-left", "icons/align-left.svg", phrase("Align left (⌘L)"), "para.align", json!({"value": "left"})).lit(matches!(align, None | Some(Align::Left))),
+                    does("word-left", "icons/align-left.svg", phrase("Align Left (⌘L)"), "para.align", json!({"value": "left"})).lit(matches!(align, None | Some(Align::Left))),
                     does("word-center", "icons/align-center.svg", phrase("Center (⌘E)"), "para.align", json!({"value": "center"})).lit(align == Some(Align::Center)),
-                    does("word-right", "icons/align-right.svg", phrase("Align right (⌘R)"), "para.align", json!({"value": "right"})).lit(align == Some(Align::Right)),
+                    does("word-right", "icons/align-right.svg", phrase("Align Right (⌘R)"), "para.align", json!({"value": "right"})).lit(align == Some(Align::Right)),
                     does("word-justify", "icons/align-justified.svg", phrase("Justify (⌘J)"), "para.align", json!({"value": "justify"})).lit(align == Some(Align::Justify)),
-                    call("word-spacing", "icons/line-height.svg", phrase("Line Spacing"), Self::drop_spacing),
+                    call("word-spacing", "icons/line-height.svg", phrase("Line and Paragraph Spacing"), Self::drop_spacing),
                 ]),
             set(Hue::Lay, vec![
-                    does("word-bullets", "icons/list-bullets.svg", phrase("Bullets"), "para.bullets", json!({})).lit(list == Some(true)).kinds("word-bullet-kinds", phrase("Kinds of Bullet"), more::library(Self::drop_bullets)),
-                    does("word-numbers", "icons/list-numbers.svg", phrase("Numbering"), "para.numbering", json!({})).lit(list == Some(false)).kinds("word-number-kinds", phrase("Kinds of Number"), more::library(Self::drop_numbers)),
+                    does("word-bullets", "icons/list-bullets.svg", phrase("Bullets"), "para.bullets", json!({})).lit(list == Some(true)).kinds("word-bullet-kinds", phrase("Bullet Library"), more::library(Self::drop_bullets)),
+                    does("word-numbers", "icons/list-numbers.svg", phrase("Numbering"), "para.numbering", json!({})).lit(list == Some(false)).kinds("word-number-kinds", phrase("Numbering Library"), more::library(Self::drop_numbers)),
                     call("word-multilevel", "icons/list-tree.svg", phrase("Multilevel List"), Self::drop_levels),
-                    does("word-outdent", "icons/indent-decrease.svg", phrase("Decrease indent"), "para.outdent", json!({})),
-                    does("word-indent", "icons/indent-increase.svg", phrase("Increase indent"), "para.indent", json!({})),
+                    does("word-outdent", "icons/indent-decrease.svg", phrase("Decrease Indent"), "para.outdent", json!({})),
+                    does("word-indent", "icons/indent-increase.svg", phrase("Increase Indent"), "para.indent", json!({})),
                 ]),
         ]
     }
 
     fn insert(&self) -> Vec<Set<Self>> {
         let shape = |kind: &str, icon: &'static str, words: &'static str| row("insert.shape", json!({"kind": kind}), icon, t(words));
+        let art = |style: &str, words: &'static str| row("insert.wordArt", json!({"style": style, "text": t("Your Text Here")}), "icons/letter-a.svg", t(words));
+        let cap = |kind: &str, lines: u8, words: &'static str| row("insert.dropCap", json!({"kind": kind, "lines": lines}), "icons/text-initial.svg", t(words));
         vec![
-            set(Hue::Put, vec![
-                call("word-table", "icons/insert-table.svg", phrase("Insert Table"), |this: &mut Self, w, cx| this.drop("word-table", Card::Table(8, 10), w, cx)).short(phrase("Table")),
+            named(Hue::Put, vec![
+                call("word-table", "icons/insert-table.svg", phrase("Insert Table"), |this: &mut Self, w, cx| this.drop("word-table", Card::Table(8, 10), w, cx)).short(phrase("Table")).kinds("word-tables", phrase("Quick Tables"), Do::Menu(ready_tables())),
                 call("word-picture", "icons/photo.svg", phrase("Insert Picture"), Self::ask_picture).short(phrase("Picture")),
-                does("word-box", "icons/square-letter-a.svg", phrase("Text Box"), "insert.textBox", json!({"text": "", "width": 160, "height": 60})),
                 menu(
                     "word-shape",
                     "icons/shapes.svg",
-                    phrase("Shape"),
+                    phrase("Shapes"),
                     vec![
                         shape("rectangle", "icons/square.svg", phrase("Rectangle")),
                         shape("roundedRectangle", "icons/squircle.svg", phrase("Rounded Rectangle")),
-                        shape("ellipse", "icons/circle.svg", phrase("Ellipse")),
+                        shape("ellipse", "icons/circle.svg", phrase("Oval")),
                         shape("triangle", "icons/triangle.svg", phrase("Triangle")),
                         shape("diamond", "icons/square-rotated.svg", phrase("Diamond")),
                         shape("star", "icons/star.svg", phrase("Star")),
                         shape("heart", "icons/heart.svg", phrase("Heart")),
-                        shape("line", "icons/minus.svg", phrase("Line")),
+                        Entry::Rule,
+                        shape("line", "icons/minus.svg", phrase("Line|shape")),
                         shape("arrow", "icons/arrow-right.svg", phrase("Arrow")),
                     ],
                 ),
-                call("word-link", "icons/link.svg", phrase("Link (⌘K)"), Self::ask_link),
+                menu("word-chart", "icons/chart-pie.svg", phrase("Chart"), more::charts().map(|(kind, icon, words)| row("insert.chart", json!({"type": kind, "legend": "bottom"}), icon, t(words))).collect()),
+                menu("word-diagram", "icons/sitemap.svg", phrase("Diagram"), more::diagrams().map(|(kind, icon, words)| row("insert.smartArt", json!({ "layout": kind }), icon, t(words))).collect()),
             ]),
-            set(Hue::Data, vec![
-                does("word-equation", "icons/equation.svg", phrase("Equation"), "insert.equation", json!({})),
-                call("word-symbol", "icons/omega.svg", phrase("Symbol"), Self::drop_symbols),
-                menu("word-date", "icons/calendar.svg", phrase("Date"), dates()),
+            named(Hue::Look, vec![
+                call("word-link", "icons/link.svg", phrase("Link (⌘K)"), Self::ask_link).short(phrase("Link")),
+                call("word-comment", "icons/message-plus.svg", phrase("New Comment"), |this: &mut Self, w, cx| this.ask(ask::Asked::Comment, None, w, cx)).short(phrase("Comment")),
             ]),
-            set(Hue::Lay, vec![
+            named(Hue::Lay, vec![
                 does("word-header", "icons/app-window.svg", phrase("Header"), "insert.editHeader", json!({})),
                 does("word-footer", "icons/panel-bottom.svg", phrase("Footer"), "insert.editFooter", json!({})),
                 menu("word-number", "icons/number-123.svg", phrase("Page Number"), page_numbers()),
             ]),
+            named(Hue::Text, vec![
+                does("word-box", "icons/square-letter-a.svg", phrase("Text Box"), "insert.textBox", json!({"text": "", "width": 160, "height": 60})),
+                menu(
+                    "word-art",
+                    "icons/letter-a.svg",
+                    phrase("WordArt"),
+                    vec![art("solid", phrase("Solid Fill")), art("outlined", phrase("Outline|text")), art("hollow", phrase("Hollow")), art("gradient", phrase("Gradient Fill")), art("shadowed", phrase("Shadow")), art("glowing", phrase("Glow")), art("reflected", phrase("Reflection"))],
+                ),
+                menu(
+                    "word-drop-cap",
+                    "icons/text-initial.svg",
+                    phrase("Drop Cap"),
+                    vec![cap("dropped", 2, phrase("Two Lines")), cap("dropped", 3, phrase("Three Lines")), cap("dropped", 4, phrase("Four Lines")), cap("margin", 3, phrase("In Margin")), Entry::Rule, row("insert.dropCap", json!({"lines": 0}), "icons/ban.svg", t("None"))],
+                ),
+                menu("word-date", "icons/calendar.svg", phrase("Date & Time"), dates()),
+                menu("word-field", "icons/braces.svg", phrase("Field"), fields()),
+            ]),
+            named(Hue::Data, vec![
+                does("word-equation", "icons/equation.svg", phrase("Equation"), "insert.equation", json!({})),
+                call("word-symbol", "icons/omega.svg", phrase("Symbol"), Self::drop_symbols).kinds("word-special", phrase("Special Characters"), Do::Menu(special())),
+            ]),
             set(Hue::Look, vec![
+                call("word-bookmark", "icons/bookmark.svg", phrase("Bookmark…"), |this: &mut Self, w, cx| this.ask(ask::Asked::Bookmark, Some("word-bookmark"), w, cx)),
+                call("word-cross", "icons/arrow-ramp-right-2.svg", phrase("Cross-reference"), Self::drop_targets),
+                call("word-from-file", "icons/file-import.svg", phrase("Text from File…"), Self::ask_text_file),
+            ]),
+            set(Hue::Lay, vec![
                 does("word-newpage", "icons/page-break.svg", phrase("Page Break"), "insert.pageBreak", json!({})),
-                does("word-rule", "icons/minus.svg", phrase("Horizontal Line"), "insert.horizontalLine", json!({})),
+                does("word-blank", "icons/file-plus.svg", phrase("Blank Page"), "insert.blankPage", json!({})),
+                does("word-cover", "icons/book.svg", phrase("Cover Page"), "insert.coverPage", json!({"title": t("Title"), "subtitle": t("Subtitle")})),
             ]),
         ]
     }
@@ -300,17 +363,35 @@ impl WordPane {
         let wide = s.is_some_and(|s| s.page_w > s.page_h);
         let is = |w: f32, h: f32| s.is_some_and(|s| near(s.page_w.min(s.page_h), w) && near(s.page_w.max(s.page_h), h));
         let columns = s.map_or(1, |s| s.columns.count);
+        let parted = s.is_some_and(|s| s.columns.separator);
+        let lines = s.and_then(|s| s.line_numbers.as_ref()).map(|l| l.restart);
+        let lined = |value: &str, icon: &'static str, words: &'static str, on: Option<LineNumberRestart>| row_on("layout.lineNumbers", json!({ "value": value }), icon, t(words), lines == on);
+        let turned = s.map(|s| s.text_direction).unwrap_or_default();
+        let turn = |value: &str, icon: &'static str, words: &'static str, on: TextDirection| row_on("layout.textDirection", json!({ "value": value }), icon, t(words), turned == on);
+        let stood = s.map(|s| s.valign).unwrap_or_default();
+        let stand = |value: &str, icon: &'static str, words: &'static str, on: VAlign| row_on("layout.verticalAlign", json!({ "value": value }), icon, t(words), stood == on);
+        let ruled = s.and_then(|s| s.doc_grid).map(|g| g.kind).unwrap_or_default();
+        let grid = |kind: &str, icon: &'static str, words: &'static str, on: DocGridType| row_on("layout.documentGrid", json!({ "type": kind }), icon, t(words), ruled == on);
+        let hyphens = self.session.doc.settings.auto_hyphenation;
+        let brk = |kind: &str, icon: &'static str, words: &'static str| row("layout.break", json!({ "kind": kind }), icon, t(words));
+        let mut breaks = vec![brk("page", "icons/page-break.svg", phrase("Page Break")), brk("column", "icons/columns-2.svg", phrase("Column Break"))];
+        if self.in_text() {
+            let section = "icons/section.svg";
+            breaks.extend([Entry::Rule, Entry::Note(t("Section Breaks").into()), brk("nextPage", section, phrase("Next Page|section")), brk("continuous", section, phrase("Continuous")), brk("evenPage", section, phrase("Even Page")), brk("oddPage", section, phrase("Odd Page"))]);
+        }
+        let p = self.para_now();
+        let kept = |cmd: &str, icon: &'static str, words: &'static str, on: fn(&wordcraft_doc::resolve::ResolvedPara) -> bool| row_on(cmd, json!({}), icon, t(words), p.as_ref().is_some_and(on));
         vec![
-            set(Hue::Lay, vec![
+            named(Hue::Lay, vec![
                 menu(
                     "word-margins",
                     "icons/box-margin.svg",
                     phrase("Margins"),
                     vec![
-                        row_on("layout.margins", json!({"preset": "normal"}), "icons/width-middle.svg", t("Normal Margins"), margins("normal")),
-                        row_on("layout.margins", json!({"preset": "narrow"}), "icons/width-wide.svg", t("Narrow Margins"), margins("narrow")),
-                        row_on("layout.margins", json!({"preset": "moderate"}), "icons/width-middle.svg", t("Moderate Margins"), margins("moderate")),
-                        row_on("layout.margins", json!({"preset": "wide"}), "icons/width-narrow.svg", t("Wide Margins"), margins("wide")),
+                        row_on("layout.margins", json!({"preset": "normal"}), "icons/width-middle.svg", t("Normal|margins"), margins("normal")),
+                        row_on("layout.margins", json!({"preset": "narrow"}), "icons/width-wide.svg", t("Narrow|margins"), margins("narrow")),
+                        row_on("layout.margins", json!({"preset": "moderate"}), "icons/width-middle.svg", t("Moderate"), margins("moderate")),
+                        row_on("layout.margins", json!({"preset": "wide"}), "icons/width-narrow.svg", t("Wide|margins"), margins("wide")),
                         Entry::Rule,
                         Entry::choice("ask:margins", "icons/ruler-2.svg", t("Custom Margins…")),
                     ],
@@ -324,7 +405,7 @@ impl WordPane {
                         row_on("layout.orientation", json!({"value": "landscape"}), "icons/rectangle.svg", t("Landscape"), wide),
                     ],
                 ),
-                menu("word-paper", "icons/dimensions.svg", phrase("Paper Size"), PAPERS.iter().map(|(name, w, h)| row_on("layout.size", json!({"name": name}), "icons/file.svg", if *name == "Letter" { t("US Letter").to_string() } else { name.to_string() }, is(*w, *h))).collect()),
+                menu("word-paper", "icons/dimensions.svg", phrase("Paper Size"), PAPERS.iter().map(|(name, w, h)| row_on("layout.size", json!({"width": w, "height": h}), "icons/file.svg", if *name == "Letter" { t("US Letter").to_string() } else { name.to_string() }, is(*w, *h))).collect()),
                 menu(
                     "word-columns",
                     "icons/columns-2.svg",
@@ -334,146 +415,257 @@ impl WordPane {
                         row_on("layout.columns", json!({"count": 2}), "icons/columns-2.svg", t("Two Columns"), columns == 2),
                         row_on("layout.columns", json!({"count": 3}), "icons/columns-3.svg", t("Three Columns"), columns == 3),
                         Entry::Rule,
-                        row("layout.columns", json!({"count": 2, "preset": "left"}), "icons/layout-sidebar.svg", t("Narrow Left")),
-                        row("layout.columns", json!({"count": 2, "preset": "right"}), "icons/layout-sidebar-right.svg", t("Narrow Right")),
-                        row_on("layout.columns", json!({"count": columns.max(2), "separator": !s.is_some_and(|s| s.columns.separator)}), "icons/separator-vertical.svg", t("Line Between"), s.is_some_and(|s| s.columns.separator)),
+                        row("layout.columns", json!({"count": 2, "preset": "left"}), "icons/layout-sidebar.svg", t("Left|columns")),
+                        row("layout.columns", json!({"count": 2, "preset": "right"}), "icons/layout-sidebar-right.svg", t("Right|columns")),
+                        row_on("layout.columns", json!({"count": columns.max(2), "separator": !parted}), "icons/separator-vertical.svg", t("Line Between"), parted),
                     ],
                 ),
-            ]),
-            set(Hue::Text, vec![
                 menu(
                     "word-breaks",
                     "icons/page-break.svg",
                     phrase("Breaks"),
+                    breaks,
+                ),
+                // What Word has in its box of the page's setup.
+                menu(
+                    "word-page-setup",
+                    "icons/file-sliders.svg",
+                    phrase("Page Setup"),
                     vec![
-                        row("layout.break", json!({"kind": "page"}), "icons/page-break.svg", t("Page Break")),
-                        row("layout.break", json!({"kind": "column"}), "icons/columns-2.svg", t("Column Break")),
+                        Entry::Note(t("Vertical Alignment").into()),
+                        stand("top", "icons/layout-align-top.svg", phrase("Top"), VAlign::Top),
+                        stand("center", "icons/layout-align-middle.svg", phrase("Center"), VAlign::Center),
+                        stand("bottom", "icons/layout-align-bottom.svg", phrase("Bottom"), VAlign::Bottom),
                         Entry::Rule,
-                        row("layout.break", json!({"kind": "nextPage"}), "icons/section.svg", t("Section, Next Page")),
-                        row("layout.break", json!({"kind": "continuous"}), "icons/section.svg", t("Section, Same Page")),
-                        row("layout.break", json!({"kind": "evenPage"}), "icons/section.svg", t("Section, Next Even Page")),
-                        row("layout.break", json!({"kind": "oddPage"}), "icons/section.svg", t("Section, Next Odd Page")),
+                        Entry::Note(t("Document Grid").into()),
+                        grid("none", "icons/ban.svg", phrase("None"), DocGridType::Default),
+                        grid("lines", "icons/layout-rows.svg", phrase("Line Grid"), DocGridType::Lines),
+                        grid("linesAndChars", "icons/grid-4x4.svg", phrase("Line and Character Grid"), DocGridType::LinesAndChars),
                     ],
                 ),
-                call("word-para", "icons/line-height.svg", phrase("Paragraph…"), |this: &mut Self, w, cx| this.ask(ask::Asked::Paragraph, Some("word-para"), w, cx)).short(phrase("Paragraph")),
+            ]),
+            named(Hue::Text, vec![
+                call("word-para", "icons/paragraph.svg", phrase("Paragraph…"), |this: &mut Self, w, cx| this.ask(ask::Asked::Paragraph, Some("word-para"), w, cx)).short(phrase("Paragraph")),
+                // What Word has on the second page of its paragraph's box.
+                menu(
+                    "word-para-breaks",
+                    "icons/fold-vertical.svg",
+                    phrase("Pagination"),
+                    vec![
+                        kept("para.widowControl", "icons/shield.svg", phrase("Widow/Orphan Control"), |p| p.widow_control),
+                        kept("para.keepNext", "icons/arrows-join.svg", phrase("Keep with Next"), |p| p.keep_next),
+                        kept("para.keepLines", "icons/list-details.svg", phrase("Keep Lines Together"), |p| p.keep_lines),
+                        kept("para.pageBreakBefore", "icons/page-break.svg", phrase("Page Break Before"), |p| p.page_break_before),
+                    ],
+                ),
+            ]),
+            named(Hue::Data, vec![
                 menu(
                     "word-lines",
                     "icons/list-numbers.svg",
                     phrase("Line Numbers"),
                     vec![
-                        row("layout.lineNumbers", json!({"value": "none"}), "icons/ban.svg", t("None")),
-                        row("layout.lineNumbers", json!({"value": "continuous"}), "icons/list-numbers.svg", t("Continuous")),
-                        row("layout.lineNumbers", json!({"value": "restartPage"}), "icons/file.svg", t("Restart Each Page")),
+                        lined("none", "icons/ban.svg", phrase("None"), None),
+                        lined("continuous", "icons/list-numbers.svg", phrase("Continuous"), Some(LineNumberRestart::Continuous)),
+                        lined("restartPage", "icons/file.svg", phrase("Restart Each Page"), Some(LineNumberRestart::Page)),
+                        lined("restartSection", "icons/section.svg", phrase("Restart Each Section"), Some(LineNumberRestart::Section)),
                     ],
-                )
-                .short(phrase("Line Numbers")),
+                ),
+                menu("word-hyphens", "icons/separator-vertical.svg", phrase("Hyphenation"), vec![row_on("layout.hyphenation", json!({"value": false}), "icons/ban.svg", t("None"), !hyphens), row_on("layout.hyphenation", json!({"value": true}), "icons/separator-vertical.svg", t("Automatic"), hyphens)]),
+                menu(
+                    "word-page-turn",
+                    "icons/text-orientation.svg",
+                    phrase("Text Direction"),
+                    vec![turn("horizontal", "icons/text-direction-ltr.svg", phrase("Horizontal"), TextDirection::Horizontal), turn("down", "icons/arrow-down.svg", phrase("Rotate All Text 90°"), TextDirection::Down), turn("up", "icons/arrow-up.svg", phrase("Rotate All Text 270°"), TextDirection::Up)],
+                ),
             ]),
         ]
     }
 
     fn references(&self) -> Vec<Set<Self>> {
-        let toc = self.has_toc();
-        let levels = |n: u8| row("references.toc", json!({"levels": n, "title": t("Contents")}), "icons/list-tree.svg", tf(if n == 1 { phrase("{n} level") } else { phrase("{n} levels") }, &[("n", &n.to_string())]));
+        let (toc, text) = (self.has_toc(), self.in_text());
+        let levels = |n: u8| row("references.toc", json!({"levels": n, "title": t("Contents")}), "icons/list-contents.svg", tf(if n == 1 { phrase("{n} level") } else { phrase("{n} levels") }, &[("n", &n.to_string())]));
         let mut contents = vec![levels(1), levels(2), levels(3), levels(4)];
         if toc {
-            contents.insert(0, row("references.updateToc", json!({}), "icons/refresh.svg", t("Update Contents")));
-            contents.insert(1, row("references.removeToc", json!({}), "icons/trash.svg", t("Remove Contents")));
+            contents.insert(0, row("references.updateToc", json!({}), "icons/refresh.svg", t("Update Table of Contents")));
+            contents.insert(1, row("references.removeToc", json!({}), "icons/trash.svg", t("Remove Table of Contents")));
             contents.insert(2, Entry::Rule);
         }
+        let level = |n: u8| row("references.addText", json!({ "level": n }), "icons/list-tree.svg", if n == 0 { t("Do Not Show in Table of Contents").to_string() } else { tf("Level {n}", &[("n", &n.to_string())]) });
         let mut cite: Vec<Entry> = self.session.doc.sources.iter().map(|s| row("references.citation", json!({"tag": s.tag}), "icons/quote.svg", ask::source_name(s))).collect();
         if !cite.is_empty() {
             cite.push(Entry::Rule);
         }
-        cite.push(Entry::choice("ask:source", "icons/plus.svg", t("New Source…")));
+        cite.push(Entry::choice("ask:source", "icons/plus.svg", t("Add New Source…")));
         let sources = self.session.doc.sources.iter().enumerate().map(|(i, s)| Entry::choice(format!("ask:source:{i}"), "icons/pencil.svg", ask::source_name(s))).collect::<Vec<_>>();
         let caption = |label: &'static str, words: &'static str, icon: &'static str| Entry::choice(format!("ask:caption:{label}"), icon, t(words));
         let figures = |label: &'static str, words: &'static str, icon: &'static str| row("references.tableOfFigures", json!({"label": label}), icon, t(words));
         vec![
-            set(Hue::Lay, vec![menu("word-toc", "icons/list-tree.svg", phrase("Table of Contents"), contents).short(phrase("Contents"))]),
-            set(Hue::Text, vec![
-                does("word-footnote", "icons/asterisk.svg", phrase("Footnote"), "references.footnote", json!({})),
-                does("word-endnote", "icons/notes.svg", phrase("Endnote"), "references.endnote", json!({})),
+            named(Hue::Lay, vec![
+                menu("word-toc", "icons/list-contents.svg", phrase("Table of Contents"), contents).short(phrase("Contents")),
+                menu("word-add-text", "icons/text-plus.svg", phrase("Add Text"), vec![level(1), level(2), level(3), Entry::Rule, level(0)]),
             ]),
-            set(Hue::Put, vec![
+            named(Hue::Text, vec![
+                does("word-footnote", "icons/asterisk.svg", phrase("Footnote"), "references.footnote", json!({})).kinds("word-notes-how", phrase("Footnote Options"), Do::Menu(self.note_rows(false))),
+                does("word-endnote", "icons/notes.svg", phrase("Endnote"), "references.endnote", json!({})).kinds("word-ends-how", phrase("Endnote Options"), Do::Menu(self.note_rows(true))),
+            ]),
+            named(Hue::Data, vec![
+                menu("word-caption", "icons/text-caption.svg", phrase("Caption"), vec![caption("Figure", phrase("Figure"), "icons/photo.svg"), caption("Table", phrase("Table"), "icons/insert-table.svg"), caption("Equation", phrase("Equation"), "icons/equation.svg")]),
+                menu("word-figures", "icons/list-details.svg", phrase("Table of Figures"), vec![figures("Figure", phrase("Figures"), "icons/photo.svg"), figures("Table", phrase("Tables"), "icons/insert-table.svg"), figures("Equation", phrase("Equations"), "icons/equation.svg")]).short(phrase("Table of Figures|short")).live(text),
+                call("word-cross", "icons/arrow-ramp-right-2.svg", phrase("Cross-reference"), Self::drop_targets),
+            ]),
+            named(Hue::Put, vec![
                 menu("word-cite", "icons/quote.svg", phrase("Citation"), cite),
-                menu("word-sources", "icons/books.svg", phrase("Edit Sources"), sources).live(!self.session.doc.sources.is_empty()),
                 call("word-cite-style", "icons/typography.svg", phrase("Citation Style"), Self::drop_cite_styles).face(Face::Words(self.session.bib_style.clone(), 104.)),
+                menu("word-sources", "icons/books.svg", phrase("Manage Sources"), sources).short(phrase("Sources")).live(!self.session.doc.sources.is_empty()),
                 does("word-bibliography", "icons/book-open.svg", phrase("Bibliography"), "references.bibliography", json!({"title": t("References")})).live(!self.session.doc.sources.is_empty()),
             ]),
-            set(Hue::Data, vec![
-                menu("word-caption", "icons/text-caption.svg", phrase("Caption"), vec![caption("Figure", phrase("Figure"), "icons/photo.svg"), caption("Table", phrase("Table"), "icons/insert-table.svg"), caption("Equation", phrase("Equation"), "icons/equation.svg")]),
-                call("word-cross", "icons/arrow-ramp-right-2.svg", phrase("Cross-reference"), Self::drop_targets),
-                menu("word-figures", "icons/list-details.svg", phrase("Table of Figures"), vec![figures("Figure", phrase("Figures"), "icons/photo.svg"), figures("Table", phrase("Tables"), "icons/insert-table.svg"), figures("Equation", phrase("Equations"), "icons/equation.svg")]),
+            named(Hue::Look, vec![
+                call("word-mark-entry", "icons/tag.svg", phrase("Mark Index Entry…"), |this: &mut Self, w, cx| this.ask(ask::Asked::Entry, Some("word-mark-entry"), w, cx)).short(phrase("Mark Entry")),
+                menu(
+                    "word-index",
+                    "icons/vocabulary.svg",
+                    phrase("Index"),
+                    vec![row("references.index", json!({"columns": 1}), "icons/file-text.svg", t("One Column")), row("references.index", json!({"columns": 2}), "icons/columns-2.svg", t("Two Columns")), row("references.index", json!({"columns": 2, "headings": true}), "icons/letter-a.svg", t("With Letter Headings")), Entry::Rule, row("references.updateIndex", json!({}), "icons/refresh.svg", t("Update Index"))],
+                )
+                .live(text),
             ]),
-            set(Hue::Plain, vec![call("word-refresh", "icons/refresh.svg", phrase("Update All"), Self::update_all)]),
+            named(Hue::Plain, vec![call("word-refresh", "icons/refresh.svg", phrase("Update Fields"), Self::update_all)]),
         ]
+    }
+
+    /// What Word asks of the notes in a box: how they count, where they
+    /// stand, and one kind made the other.
+    fn note_rows(&self, ends: bool) -> Vec<Entry> {
+        let (kind, settings) = (if ends { "endnote" } else { "footnote" }, &self.session.doc.settings);
+        let now = if ends { &settings.endnote_pr } else { &settings.footnote_pr };
+        let format = now.num_fmt.unwrap_or(if ends { settings.endnote_format } else { settings.footnote_format });
+        let numbers = |of: &str, said: &'static str| row_on("references.noteOptions", json!({"kind": kind, "numFmt": of}), "icons/number-123.svg", said, format.ooxml() == of);
+        let again = |to: &str, icon: &'static str, words: &'static str, on: NoteRestart| row_on("references.noteOptions", json!({"kind": kind, "numRestart": to}), icon, t(words), now.num_restart.unwrap_or_default() == on);
+        let at = |pos: &str, icon: &'static str, words: &'static str, on: bool| row_on("references.noteOptions", json!({"kind": kind, "pos": pos}), icon, t(words), on);
+        let turn = |to: &str, words: &'static str| row("references.convertNotes", json!({ "to": to }), "icons/refresh.svg", t(words));
+        let mut rows = vec![numbers("decimal", "1, 2, 3"), numbers("lowerLetter", "a, b, c"), numbers("lowerRoman", "i, ii, iii"), numbers("decimalEnclosedCircle", "①, ②, ③"), Entry::Rule];
+        if ends {
+            rows.extend([
+                at("docEnd", "icons/file-text.svg", phrase("End of Document"), now.pos != Some(NotePos::SectEnd)),
+                at("sectEnd", "icons/section.svg", phrase("End of Section"), now.pos == Some(NotePos::SectEnd)),
+                Entry::Rule,
+                turn("footnote", phrase("Convert All Endnotes to Footnotes")),
+            ]);
+        } else {
+            rows.splice(0..0, [row("references.nextFootnote", json!({}), "icons/arrow-down.svg", t("Next Footnote")), Entry::Rule]);
+            rows.extend([
+                again("continuous", "icons/list-numbers.svg", phrase("Continuous"), NoteRestart::Continuous),
+                again("eachPage", "icons/file.svg", phrase("Restart Each Page"), NoteRestart::EachPage),
+                again("eachSect", "icons/section.svg", phrase("Restart Each Section"), NoteRestart::EachSect),
+                Entry::Rule,
+                at("pageBottom", "icons/box-align-bottom.svg", phrase("Bottom of Page"), now.pos != Some(NotePos::BeneathText)),
+                at("beneathText", "icons/line-height.svg", phrase("Below Text"), now.pos == Some(NotePos::BeneathText)),
+                Entry::Rule,
+                turn("endnote", phrase("Convert All Footnotes to Endnotes")),
+            ]);
+        }
+        rows
     }
 
     fn review(&self) -> Vec<Set<Self>> {
         let said = !self.session.doc.comments.is_empty();
-        let mut out = vec![
-            set(Hue::Put, vec![
-                call("word-comment", "icons/message-plus.svg", phrase("New Comment"), |this: &mut Self, w, cx| this.ask(ask::Asked::Comment, None, w, cx)),
-                call("word-comment-back", "icons/arrow-up.svg", phrase("Previous Comment"), |this: &mut Self, w, cx| this.step_comment(false, w, cx)).live(said),
-                call("word-comment-on", "icons/arrow-down.svg", phrase("Next Comment"), |this: &mut Self, w, cx| this.step_comment(true, w, cx)).live(said),
+        let gone = self.said.is_some().then(|| row("review.deleteComment", json!({}), "icons/trash.svg", t("Delete This Comment"))).into_iter().chain([row("review.deleteComment", json!({"all": true}), "icons/trash.svg", t("Delete All Comments"))]).collect();
+        let kept = self.session.doc.settings.protection.clone().unwrap_or_else(|| "none".into());
+        let only = |mode: &str, icon: &'static str, words: &'static str| row_on("review.restrict", json!({ "mode": mode }), icon, t(words), kept == mode);
+        vec![
+            // On to the next and back are arrows beside what they step through, as Word has them.
+            beside(named(Hue::Put, vec![
+                call("word-comment", "icons/message-plus.svg", phrase("New Comment"), |this: &mut Self, w, cx| this.ask(ask::Asked::Comment, None, w, cx)).short(phrase("Comment")),
+            ]), vec![
+                call("word-comment-back", "icons/arrow-up.svg", phrase("Previous Comment"), |this: &mut Self, w, cx| this.step_comment(false, w, cx)).live(said).reads(),
+                call("word-comment-on", "icons/arrow-down.svg", phrase("Next Comment"), |this: &mut Self, w, cx| this.step_comment(true, w, cx)).live(said).reads(),
+                menu("word-comments-gone", "icons/trash.svg", phrase("Delete Comments"), gone).live(said),
             ]),
-            set(Hue::Look, vec![
-                does("word-track", "icons/git-diff.svg", phrase("Track Changes"), "review.trackChanges", json!({})).lit(self.session.doc.settings.track_changes),
-                does("word-markup", "icons/eye.svg", phrase("Show Changes"), "review.markup", json!({})).lit(self.session.view.show_markup),
-                does("word-change-back", "icons/chevron-up.svg", phrase("Previous Change"), "review.previousChange", json!({})),
-                does("word-change-on", "icons/chevron-down.svg", phrase("Next Change"), "review.nextChange", json!({})),
+            beside(beside(named(Hue::Data, vec![does("word-track", "icons/git-diff.svg", phrase("Track Changes"), "review.trackChanges", json!({})).lit(self.session.doc.settings.track_changes)]), vec![
+                does("word-change-back", "icons/chevron-up.svg", phrase("Previous Change"), "review.previousChange", json!({})).reads(),
+                does("word-change-on", "icons/chevron-down.svg", phrase("Next Change"), "review.nextChange", json!({})).reads(),
+            ]), named(Hue::Data, vec![
+                does("word-accept", "icons/check.svg", phrase("Accept Change"), "review.accept", json!({})).short(phrase("Accept")).kinds("word-accept-all", phrase("Accept All Changes"), Do::Menu(vec![row("review.acceptAll", json!({}), "icons/check.svg", t("Accept All Changes"))])),
+                does("word-reject", "icons/close.svg", phrase("Reject Change"), "review.reject", json!({})).short(phrase("Reject")).kinds("word-reject-all", phrase("Reject All Changes"), Do::Menu(vec![row("review.rejectAll", json!({}), "icons/close.svg", t("Reject All Changes"))])),
+            ]).tools),
+            named(Hue::Look, vec![
+                does("word-markup", "icons/eye.svg", phrase("Show Markup"), "review.markup", json!({})).lit(self.session.view.show_markup).reads(),
+                call("word-compare", "icons/file-diff.svg", phrase("Compare with a File…"), Self::ask_compare).short(phrase("Compare")),
             ]),
-            set(Hue::Data, vec![
-                does("word-accept", "icons/check.svg", phrase("Accept Change"), "review.accept", json!({})),
-                does("word-reject", "icons/close.svg", phrase("Reject Change"), "review.reject", json!({})),
+            named(Hue::Text, vec![
+                call("word-language", "icons/language.svg", phrase("Language"), Self::drop_languages),
+                call("word-count", "icons/hash.svg", phrase("Word Count"), Self::drop_count).reads(),
+            ]),
+            named(Hue::Plain, vec![
                 menu(
-                    "word-all",
-                    "icons/checkbox.svg",
-                    phrase("All Changes"),
-                    vec![row("review.acceptAll", json!({}), "icons/check.svg", t("Accept All Changes")), row("review.rejectAll", json!({}), "icons/close.svg", t("Reject All Changes"))],
-                ),
+                    "word-restrict",
+                    "icons/lock.svg",
+                    phrase("Restrict Editing"),
+                    vec![only("none", "icons/lock-open.svg", phrase("No Restrictions")), only("readOnly", "icons/eye.svg", phrase("No Changes (Read Only)")), only("comments", "icons/message.svg", phrase("Comments")), only("trackedChanges", "icons/git-diff.svg", phrase("Tracked Changes"))],
+                )
+                .short(phrase("Restrict")),
             ]),
-        ];
-        // How many words there are, where the row's end has no room for it.
-        if !self.counted.get() {
-            out.push(set(Hue::Plain, vec![menu("word-count", "icons/hash.svg", phrase("Word Count"), vec![Entry::Note(self.words_said().into())])]));
-        }
-        out
+        ]
     }
 
+    /// Word's two pages of a table's, how it looks and how it is laid, in one.
     fn table_page(&self) -> Vec<Set<Self>> {
-        let look = self.table_here().map(|t| t.props.look.clone()).unwrap_or_default();
-        let border = |kind: &str, icon: &'static str, words: &'static str| row("table.borders", json!({"kind": kind}), icon, t(words));
-        let align = |value: &str, icon: &'static str, words: &'static str| row("table.cellAlign", json!({"value": value}), icon, t(words));
+        let table = self.table_here();
+        let look = table.map(|t| t.props.look.clone()).unwrap_or_default();
+        let (width, color) = self.line_here();
+        let border = |kind: &str, icon: &'static str, words: &'static str| row("table.borders", json!({"kind": kind, "width": width, "color": color.map(|c| c.hex())}), icon, t(words));
+        let has = |key: &str, icon: &'static str, words: &'static str, on: bool| row_on("table.look", json!({ key: !on }), icon, t(words), on);
+        let at = self.session.sel.focus.path.cell();
+        let here = table.zip(at.as_ref()).and_then(|(t, (_, r, _))| t.rows.get(*r)).map(|r| &r.props);
+        let cell = table.zip(at.as_ref()).and_then(|(t, (_, r, c))| t.rows.get(*r)?.cells.get(*c)).map(|c| &c.props);
+        let stood = table.and_then(|t| t.props.align).unwrap_or(Align::Left);
+        let stand = |to: &str, icon: &'static str, words: &'static str, on: Align| row_on("table.properties", json!({ "align": to }), icon, t(words), stood == on);
+        let turned = cell.map(|c| c.text_direction).unwrap_or_default();
+        let turn = |value: &str, icon: &'static str, words: &'static str, on: TextDirection| row_on("table.textDirection", json!({ "value": value }), icon, t(words), turned == on);
+        let sum = |of: &str, icon: &'static str, words: &'static str| row("table.formula", json!({ "formula": of }), icon, t(words));
+        let (header, whole) = (here.is_some_and(|r| r.header), here.is_some_and(|r| r.cant_split));
         vec![
             set(Hue::Put, vec![
-                    does("word-row-above", "icons/row-insert-top.svg", phrase("Insert Row Above"), "table.insertRowAbove", json!({})).short(phrase("Row Above")),
-                    does("word-row-below", "icons/row-insert-bottom.svg", phrase("Insert Row Below"), "table.insertRowBelow", json!({})).short(phrase("Row Below")),
-                    does("word-col-left", "icons/column-insert-left.svg", phrase("Insert Column Left"), "table.insertColumnLeft", json!({})).short(phrase("Column Left")),
-                    does("word-col-right", "icons/column-insert-right.svg", phrase("Insert Column Right"), "table.insertColumnRight", json!({})).short(phrase("Column Right")),
-                    does("word-row-gone", "icons/row-remove.svg", phrase("Delete Row"), "table.deleteRow", json!({})),
-                    does("word-col-gone", "icons/column-remove.svg", phrase("Delete Column"), "table.deleteColumn", json!({})),
-                ]),
+                does("word-row-above", "icons/row-insert-top.svg", phrase("Insert Row Above"), "table.insertRowAbove", json!({})),
+                does("word-row-below", "icons/row-insert-bottom.svg", phrase("Insert Row Below"), "table.insertRowBelow", json!({})),
+                does("word-col-left", "icons/column-insert-left.svg", phrase("Insert Column Left"), "table.insertColumnLeft", json!({})),
+                does("word-col-right", "icons/column-insert-right.svg", phrase("Insert Column Right"), "table.insertColumnRight", json!({})),
+                menu(
+                    "word-table-gone",
+                    "icons/trash.svg",
+                    phrase("Delete"),
+                    vec![
+                        row("table.deleteRow", json!({}), "icons/row-remove.svg", t("Delete Row")),
+                        row("table.deleteColumn", json!({}), "icons/column-remove.svg", t("Delete Column")),
+                        row("table.deleteCells", json!({}), "icons/square.svg", t("Delete Cell")),
+                        Entry::Rule,
+                        row("table.deleteTable", json!({}), "icons/trash.svg", t("Delete Table")),
+                    ],
+                ),
+            ]),
             set(Hue::Lay, vec![
-                does("word-merge", "icons/merge-cells.svg", phrase("Merge Cells"), "table.merge", json!({})),
-                does("word-split", "icons/arrows-split.svg", phrase("Split Cell"), "table.split", json!({"columns": 2})),
+                does("word-merge", "icons/merge-cells.svg", phrase("Merge Cells"), "table.merge", json!({})).live(self.cells().is_some()),
+                menu("word-split", "icons/split-cells.svg", phrase("Split Cells"), [(2, "icons/columns-2.svg"), (3, "icons/columns-3.svg"), (4, "icons/columns-4.svg")].map(|(n, icon)| row("table.split", json!({ "columns": n }), icon, tf("{n} columns", &[("n", &n)]))).into()),
+                does("word-table-part", "icons/separator-horizontal.svg", phrase("Split Table"), "table.splitTable", json!({})).live(at.as_ref().is_some_and(|(_, r, _)| *r > 0)),
             ]),
             set(Hue::Look, vec![
                 call("word-table-style", "icons/palette.svg", phrase("Table Style"), Self::drop_table_styles),
                 menu(
                     "word-look",
                     "icons/table-options.svg",
-                    phrase("Style Options"),
+                    phrase("Table Style Options"),
                     vec![
-                        row_on("table.look", json!({"headerRow": !look.header_row}), "icons/box-align-top.svg", t("Header Row"), look.header_row),
-                        row_on("table.look", json!({"totalRow": !look.total_row}), "icons/box-align-bottom.svg", t("Total Row"), look.total_row),
-                        row_on("table.look", json!({"bandedRows": !look.banded_rows}), "icons/layout-rows.svg", t("Banded Rows"), look.banded_rows),
-                        row_on("table.look", json!({"firstColumn": !look.first_column}), "icons/panel-left.svg", t("First Column"), look.first_column),
+                        has("headerRow", "icons/box-align-top.svg", phrase("Header Row"), look.header_row),
+                        has("totalRow", "icons/box-align-bottom.svg", phrase("Total Row"), look.total_row),
+                        has("bandedRows", "icons/layout-rows.svg", phrase("Banded Rows"), look.banded_rows),
                         Entry::Rule,
-                        row("table.repeatHeader", json!({}), "icons/refresh.svg", t("Repeat Header on Each Page")),
+                        has("firstColumn", "icons/panel-left.svg", phrase("First Column"), look.first_column),
+                        has("lastColumn", "icons/panel-right.svg", phrase("Last Column"), look.last_column),
+                        has("bandedColumns", "icons/layout-columns.svg", phrase("Banded Columns"), look.banded_columns),
                     ],
                 ),
-                call("word-shade", "icons/paint-bucket.svg", phrase("Shading"), Self::drop_shading).face(Face::Color(None)),
+                call("word-shade", "icons/paint-bucket.svg", phrase("Shading"), Self::drop_shading).face(Face::Color(cell.and_then(|c| c.shading).map(more::ink))),
                 menu(
                     "word-borders",
                     "icons/border-all.svg",
@@ -481,41 +673,35 @@ impl WordPane {
                     vec![
                         border("all", "icons/border-all.svg", phrase("All Borders")),
                         border("outside", "icons/border-outer.svg", phrase("Outside Borders")),
+                        border("inside", "icons/border-inner.svg", phrase("Inside Borders")),
+                        border("none", "icons/border-none.svg", phrase("No Borders")),
+                        Entry::Rule,
                         border("top", "icons/border-top.svg", phrase("Top Border")),
                         border("bottom", "icons/border-bottom.svg", phrase("Bottom Border")),
-                        border("none", "icons/border-none.svg", phrase("No Borders")),
+                        border("left", "icons/border-left.svg", phrase("Left Border")),
+                        border("right", "icons/border-right.svg", phrase("Right Border")),
                     ],
-                ),
+                )
+                .kinds("word-table-line", phrase("Border Color and Width"), more::library(Self::drop_table_line)),
             ]),
             set(Hue::Text, vec![
-                menu(
-                    "word-cell-align",
-                    "icons/align-box-center-middle.svg",
-                    phrase("Cell Alignment"),
-                    vec![
-                        align("topLeft", "icons/align-box-left-top.svg", phrase("Top Left")),
-                        align("topCenter", "icons/align-box-center-top.svg", phrase("Top Center")),
-                        align("topRight", "icons/align-box-right-top.svg", phrase("Top Right")),
-                        align("middleLeft", "icons/align-box-left-middle.svg", phrase("Middle Left")),
-                        align("middleCenter", "icons/align-box-center-middle.svg", phrase("Middle Center")),
-                        align("middleRight", "icons/align-box-right-middle.svg", phrase("Middle Right")),
-                        align("bottomLeft", "icons/align-box-left-bottom.svg", phrase("Bottom Left")),
-                        align("bottomCenter", "icons/align-box-center-bottom.svg", phrase("Bottom Center")),
-                        align("bottomRight", "icons/align-box-right-bottom.svg", phrase("Bottom Right")),
-                    ],
-                ),
+                call("word-cell-align", self.cell_stands().map_or("icons/align-box-left-top.svg", |at| more::NINE[at].1), phrase("Cell Alignment"), Self::drop_cell_aligns),
+                menu("word-cell-turn", "icons/text-orientation.svg", phrase("Text Direction"), vec![turn("horizontal", "icons/text-direction-ltr.svg", phrase("Horizontal"), TextDirection::Horizontal), turn("down", "icons/arrow-down.svg", phrase("Rotate All Text 90°"), TextDirection::Down), turn("up", "icons/arrow-up.svg", phrase("Rotate All Text 270°"), TextDirection::Up)]),
+                call("word-cell-size", "icons/dimensions.svg", phrase("Cell Size…"), |this: &mut Self, w, cx| this.ask(ask::Asked::Cell, Some("word-cell-size"), w, cx)),
                 menu(
                     "word-fit",
                     "icons/arrow-autofit-width.svg",
-                    phrase("Fit"),
+                    phrase("AutoFit"),
                     vec![
-                        row("table.autofit", json!({"mode": "contents"}), "icons/arrow-autofit-width.svg", t("Fit to Contents")),
-                        row("table.autofit", json!({"mode": "window"}), "icons/width-wide.svg", t("Fit to Page")),
+                        row("table.autofit", json!({"mode": "contents"}), "icons/arrow-autofit-width.svg", t("AutoFit Contents")),
+                        row("table.autofit", json!({"mode": "window"}), "icons/width-wide.svg", t("AutoFit Window")),
                         Entry::Rule,
-                        row("table.distributeColumns", json!({}), "icons/arrows-horizontal.svg", t("Even Columns")),
-                        row("table.distributeRows", json!({}), "icons/arrows-vertical.svg", t("Even Rows")),
+                        row("table.distributeRows", json!({}), "icons/arrows-vertical.svg", t("Distribute Rows")),
+                        row("table.distributeColumns", json!({}), "icons/arrows-horizontal.svg", t("Distribute Columns")),
                     ],
                 ),
+            ]),
+            set(Hue::Data, vec![
                 menu(
                     "word-sort",
                     "icons/sort-ascending.svg",
@@ -525,7 +711,44 @@ impl WordPane {
                         row("table.sort", json!({"column": self.column_here(), "header": look.header_row, "descending": true}), "icons/sort-descending.svg", t("Sort Descending")),
                     ],
                 ),
-                does("word-table-gone", "icons/trash.svg", phrase("Delete Table"), "table.deleteTable", json!({})),
+                menu(
+                    "word-table-sum",
+                    "icons/math-function.svg",
+                    phrase("Formula"),
+                    vec![
+                        sum("=SUM(ABOVE)", "icons/sum.svg", phrase("Sum of the Cells Above")),
+                        sum("=SUM(LEFT)", "icons/sum.svg", phrase("Sum of the Cells to the Left")),
+                        sum("=AVERAGE(ABOVE)", "icons/math-avg.svg", phrase("Average of the Cells Above")),
+                        sum("=COUNT(ABOVE)", "icons/hash.svg", phrase("Count of the Cells Above")),
+                    ],
+                ),
+                menu("word-table-text", "icons/text-wrap.svg", phrase("Convert to Text"), vec![row("table.toText", json!({"separator": "tab"}), "icons/arrow-bar-to-right.svg", t("Tabs|separator")), row("table.toText", json!({"separator": "comma"}), "icons/comma.svg", t("Commas"))]),
+            ]),
+            set(Hue::Plain, vec![
+                menu(
+                    "word-table-take",
+                    "icons/select-all.svg",
+                    phrase("Select"),
+                    vec![row("table.selectCell", json!({}), "icons/square.svg", t("Select Cell")), row("table.selectRow", json!({}), "icons/table-row.svg", t("Select Row")), Entry::choice("table-column", "icons/rectangle-vertical.svg", t("Select Column")), row("table.selectTable", json!({}), "icons/insert-table.svg", t("Select Table"))],
+                ),
+                // What Word has in its box of the table's properties.
+                menu(
+                    "word-table-props",
+                    "icons/adjustments-horizontal.svg",
+                    phrase("Table Properties"),
+                    vec![
+                        Entry::Note(t("Table Alignment").into()),
+                        stand("left", "icons/align-left.svg", phrase("Left"), Align::Left),
+                        stand("center", "icons/align-center.svg", phrase("Center"), Align::Center),
+                        stand("right", "icons/align-right.svg", phrase("Right"), Align::Right),
+                        Entry::Rule,
+                        row_on("table.repeatHeader", json!({}), "icons/refresh.svg", t("Repeat Header Rows"), header),
+                        row_on("table.properties", json!({ "allowBreak": whole }), "icons/fold-vertical.svg", t("Allow Row to Break Across Pages"), !whole),
+                        Entry::Rule,
+                        Entry::choice("ask:cell-air", "icons/box-padding.svg", t("Cell Margins…")),
+                        Entry::choice("ask:table-alt", "icons/accessibility.svg", t("Alt Text…")),
+                    ],
+                ),
             ]),
         ]
     }
@@ -537,62 +760,64 @@ impl WordPane {
             };
         }
         let display = self.equation_display();
+        let latex = self.session.math_latex;
         vec![
             set(Hue::Put, parts![
-                    ("word-eq-fraction", "math-x-divide-y", phrase("Fraction"), "fraction"),
-                    ("word-eq-script", "superscript", phrase("Superscript and Subscript"), "script"),
+                    ("word-eq-fraction", "math-fraction", phrase("Fraction|equation"), "fraction"),
+                    ("word-eq-script", "superscript", phrase("Script|equation"), "script"),
                     ("word-eq-radical", "square-root-2", phrase("Radical"), "radical"),
-                    ("word-eq-sum", "sum", phrase("Sums and Products"), "largeOperator"),
                     ("word-eq-integral", "math-integral", phrase("Integral"), "integral"),
-                    ("word-eq-bracket", "brackets", phrase("Brackets"), "bracket"),
-                    ("word-eq-matrix", "matrix", phrase("Matrix"), "matrix"),
+                    ("word-eq-sum", "sum", phrase("Large Operator"), "largeOperator"),
+                    ("word-eq-bracket", "brackets", phrase("Bracket|equation"), "bracket"),
                     ("word-eq-function", "math-sin", phrase("Function"), "function"),
-                    ("word-eq-limit", "math-max", phrase("Limits and Logs"), "limitLog"),
-                    ("word-eq-accent", "math-avg", phrase("Accents"), "accent"),
-                    ("word-eq-operator", "math-equal-greater", phrase("Operators"), "operator"),
+                    ("word-eq-accent", "math-accent", phrase("Accent|equation"), "accent"),
+                    ("word-eq-limit", "math-limit", phrase("Limit and Log"), "limitLog"),
+                    ("word-eq-operator", "math-equal-greater", phrase("Operator"), "operator"),
+                    ("word-eq-matrix", "matrix", phrase("Matrix"), "matrix"),
                 ]),
             set(Hue::Text, vec![
                 call("word-eq-symbol", "icons/omega.svg", phrase("Symbol"), Self::drop_symbols),
-                call("word-eq-ready", "icons/book-open.svg", phrase("Ready-made Equations"), Self::drop_ready),
+                call("word-eq-ready", "icons/book-open.svg", phrase("Built-In Equations"), Self::drop_ready),
             ]),
             set(Hue::Data, vec![
-                menu(
-                    "word-eq-display",
-                    "icons/align-center.svg",
-                    phrase("Placement"),
-                    vec![
-                        row_on("equation.display", json!({"value": true}), "icons/align-center.svg", t("On Its Own Line"), display),
-                        row_on("equation.display", json!({"value": false}), "icons/align-left.svg", t("In the Text"), !display),
-                    ],
-                ),
+                does("word-eq-plain", "icons/typography.svg", phrase("Normal Text"), "equation.normalText", json!({})).lit(self.session.math_normal_text),
                 menu(
                     "word-eq-form",
                     "icons/code.svg",
-                    phrase("Form"),
+                    phrase("Convert|equation"),
                     vec![
-                        row("equation.convert", json!({"to": "professional"}), "icons/math-function.svg", t("As It Reads")),
-                        row("equation.convert", json!({"to": "linear"}), "icons/code.svg", t("On One Line")),
+                        row("equation.convert", json!({"to": "professional"}), "icons/math-function.svg", t("Professional")),
+                        row("equation.convert", json!({"to": "linear"}), "icons/code.svg", t("Linear|equation")),
                         Entry::Rule,
-                        row_on("equation.inputFormat", json!({"format": "unicode"}), "icons/keyboard.svg", t("Type in Word’s Way"), !self.session.math_latex),
-                        row_on("equation.inputFormat", json!({"format": "latex"}), "icons/keyboard.svg", t("Type in LaTeX"), self.session.math_latex),
+                        row_on("equation.inputFormat", json!({"format": "unicode"}), "icons/keyboard.svg", t("Unicode"), !latex),
+                        row_on("equation.inputFormat", json!({"format": "latex"}), "icons/keyboard.svg", t("LaTeX"), latex),
                     ],
                 ),
+                does("word-eq-display", if display { "icons/align-left.svg" } else { "icons/align-center.svg" }, if display { phrase("Change to Inline") } else { phrase("Change to Display") }, "equation.display", json!({ "value": !display })),
                 does("word-eq-number", "icons/number-123.svg", phrase("Equation Number"), "equation.number", json!({})),
             ]),
-            set(Hue::Plain, vec![does("word-eq-done", "icons/check.svg", phrase("Done (Esc)"), "equation.exit", json!({}))]),
+            named(Hue::Plain, vec![does("word-eq-done", "icons/check.svg", phrase("Done (Esc)"), "equation.exit", json!({})).short(phrase("Done"))]),
         ]
     }
 
     fn header_page(&self) -> Vec<Set<Self>> {
         let footer = self.part_kind() == Some(PartKind::Footer);
-        let first = self.section().is_some_and(|s| s.title_page);
+        let s = self.section();
         let odd = self.session.doc.settings.even_odd_headers;
+        let first = self.session.doc.sections().len() < 2;
+        // The engine takes a number to start at away with every other choice, so each goes with it.
+        let start = s.and_then(|s| s.page_num_start);
+        let format = s.map(|s| s.page_num_format).unwrap_or_default();
+        let counts = |of: &str, said: &'static str| row_on("layout.pageNumberFormat", json!({"format": of, "start": start}), "icons/number-123.svg", said, format.ooxml() == of);
         vec![
-            set(Hue::Lay, vec![
+            beside(named(Hue::Lay, vec![
                 does("word-hf-header", "icons/app-window.svg", phrase("Header"), "insert.editHeader", json!({})).lit(!footer),
                 does("word-hf-footer", "icons/panel-bottom.svg", phrase("Footer"), "insert.editFooter", json!({})).lit(footer),
+            ]), vec![
+                call("word-hf-back", "icons/arrow-up.svg", phrase("Previous Section"), |this: &mut Self, _, cx| this.step_section(false, cx)).live(!first).reads(),
+                call("word-hf-on", "icons/arrow-down.svg", phrase("Next Section"), |this: &mut Self, _, cx| this.step_section(true, cx)).live(!first).reads(),
             ]),
-            set(Hue::Data, vec![
+            named(Hue::Data, vec![
                 menu(
                     "word-hf-number",
                     "icons/number-123.svg",
@@ -601,71 +826,57 @@ impl WordPane {
                         row("insert.pageNumber", json!({"position": "current"}), "icons/number-123.svg", t("Page Number")),
                         row("insert.pageNumber", json!({"position": if footer { "bottom" } else { "top" }, "align": "center", "format": "x of y"}), "icons/number-123.svg", t("Page X of Y")),
                         Entry::Rule,
-                        row("layout.pageNumberFormat", json!({"format": "decimal"}), "icons/number-123.svg", "1, 2, 3"),
-                        row("layout.pageNumberFormat", json!({"format": "lowerRoman"}), "icons/number-123.svg", "i, ii, iii"),
-                        row("layout.pageNumberFormat", json!({"format": "upperRoman"}), "icons/number-123.svg", "I, II, III"),
+                        counts("decimal", "1, 2, 3"),
+                        counts("lowerLetter", "a, b, c"),
+                        counts("lowerRoman", "i, ii, iii"),
+                        counts("upperRoman", "I, II, III"),
                         Entry::Rule,
-                        row("layout.pageNumberFormat", json!({"start": 1}), "icons/refresh.svg", t("Start at 1")),
+                        row_on("layout.pageNumberFormat", json!({"format": format.ooxml(), "start": if start == Some(1) { None } else { Some(1) }}), "icons/refresh.svg", t("Start at 1"), start == Some(1)),
                     ],
                 ),
-                menu("word-hf-date", "icons/calendar.svg", phrase("Date"), dates()),
+                menu("word-hf-date", "icons/calendar.svg", phrase("Date & Time"), dates()),
+                menu("word-hf-field", "icons/braces.svg", phrase("Field"), fields()),
                 call("word-hf-picture", "icons/photo.svg", phrase("Insert Picture"), Self::ask_picture).short(phrase("Picture")),
             ]),
-            set(Hue::Data, vec![menu(
+            named(Hue::Look, vec![menu(
                 "word-hf-pages",
-                "icons/file.svg",
-                phrase("Pages"),
-                vec![
-                    row_on("layout.differentFirstPage", json!({}), "icons/file.svg", t("Different First Page"), first),
-                    row_on("layout.differentOddEven", json!({}), "icons/book-open.svg", t("Different Odd and Even Pages"), odd),
+                "icons/adjustments-horizontal.svg",
+                phrase("Options"),
+                [
+                    row_on("layout.differentFirstPage", json!({}), "icons/file.svg", t("Different First Page"), s.is_some_and(|s| s.title_page)),
+                    row_on("layout.differentOddEven", json!({}), "icons/book-open.svg", t("Different Odd & Even Pages"), odd),
+                ]
+                .into_iter()
+                .chain((!first).then(|| row("layout.linkToPrevious", json!({"footer": footer}), "icons/link.svg", t("Link to Previous"))))
+                .chain([
+                    Entry::choice("ask:edges", "icons/dimensions.svg", t("Distance from Edge…")),
                     Entry::Rule,
-                    row("layout.linkToPrevious", json!({"footer": footer}), "icons/link.svg", t("Same as Previous Section")),
-                ],
+                    Entry::choice("header-gone", "icons/trash.svg", if footer { t("Remove Footer") } else { t("Remove Header") }),
+                ])
+                .collect(),
             )]),
-            set(Hue::Plain, vec![
-                call("word-hf-gone", "icons/trash.svg", if footer { phrase("Remove Footer") } else { phrase("Remove Header") }, Self::remove_header),
-                call("word-hf-done", "icons/check.svg", phrase("Done (Esc)"), |this, _, cx| this.leave_header(cx)),
-            ]),
+            named(Hue::Plain, vec![call("word-hf-done", "icons/check.svg", phrase("Close Header and Footer (Esc)"), |this: &mut Self, _, cx| this.leave_header(cx)).short(phrase("Close"))]),
         ]
     }
 
-    fn picture_page(&self) -> Vec<Set<Self>> {
-        let wrap = self.wrap_here();
-        let way = |value: &'static str, icon: &'static str, words: &'static str| row_on("arrange.wrap", json!({"wrap": value}), icon, t(words), wrap == Some(value));
-        let align = |value: &'static str, icon: &'static str, words: &'static str| {
-            // In the text a picture stands as its paragraph does.
-            let (cmd, with) = if wrap == Some("inline") { ("para.align", json!({"value": value})) } else { ("arrange.align", json!({"value": value})) };
-            row(cmd, with, icon, t(words))
-        };
-        vec![
-            set(Hue::Lay, vec![
-                menu(
-                    "word-wrap",
-                    "icons/text-wrap.svg",
-                    phrase("Wrap Text"),
-                    vec![
-                        way("inline", "icons/align-left.svg", phrase("In the Text")),
-                        way("square", "icons/text-wrap.svg", phrase("Square")),
-                        way("topAndBottom", "icons/line-height.svg", phrase("Above and Below")),
-                        way("behindText", "icons/send-back.svg", phrase("Behind the Text")),
-                        way("inFrontOfText", "icons/bring-front.svg", phrase("In Front of the Text")),
-                    ],
-                ),
-                menu("word-pic-align", "icons/align-center.svg", phrase("Alignment"), vec![align("left", "icons/align-left.svg", phrase("Align Left")), align("center", "icons/align-center.svg", phrase("Center")), align("right", "icons/align-right.svg", phrase("Align Right"))]),
-                call("word-pic-size", "icons/dimensions.svg", phrase("Size…"), |this: &mut Self, w, cx| this.ask(ask::Asked::Size, Some("word-pic-size"), w, cx)),
-            ]),
-            set(Hue::Look, vec![
-                does("word-pic-turn", "icons/rotate-clockwise.svg", phrase("Rotate Right"), "arrange.rotate", json!({"direction": "right"})),
-                does("word-pic-flip", "icons/flip-horizontal.svg", phrase("Flip Horizontal"), "arrange.rotate", json!({"direction": "flipHorizontal"})),
-                does("word-pic-front", "icons/arrow-up.svg", phrase("Bring Forward"), "arrange.bringForward", json!({})).live(wrap != Some("inline")),
-                does("word-pic-back", "icons/arrow-down.svg", phrase("Send Backward"), "arrange.sendBackward", json!({})).live(wrap != Some("inline")),
-            ]),
-            set(Hue::Text, vec![
-                call("word-pic-caption", "icons/text-caption.svg", phrase("Caption"), |this: &mut Self, w, cx| this.ask(ask::Asked::Caption("Figure"), Some("word-pic-caption"), w, cx)),
-                call("word-pic-alt", "icons/accessibility.svg", phrase("Description…"), |this: &mut Self, w, cx| this.ask(ask::Asked::Alt, Some("word-pic-alt"), w, cx)),
-            ]),
-            set(Hue::Plain, vec![does("word-pic-gone", "icons/trash.svg", phrase("Delete"), "text.delete", json!({}))]),
-        ]
+    /// Into the same header or footer of the section before or after.
+    fn step_section(&mut self, on: bool, cx: &mut Context<Self>) {
+        let header = self.part_kind() != Some(PartKind::Footer);
+        let layout = self.session.layout();
+        let now = self.session.page_hint.min(layout.pages.len().saturating_sub(1));
+        let of = |page: usize| layout.pages.get(page).map(|p| p.section);
+        let here = of(now);
+        let to = if on { (now..layout.pages.len()).find(|p| of(*p) != here) } else { (0..now).rev().find(|p| of(*p) != here).and_then(|p| (0..=p).find(|q| of(*q) == of(p))) };
+        let Some(page) = to else { return };
+        // A header comes with its page's top, all of it in view.
+        self.go_to(
+            header.then_some((page, 0.)),
+            |this, cx| {
+                this.enter_header(page, header, None, cx);
+                true
+            },
+            cx,
+        );
     }
 }
 
@@ -686,7 +897,7 @@ fn page_numbers() -> Vec<Entry> {
         at("top", "center", "icons/align-box-center-top.svg", phrase("Top Center")),
         at("top", "right", "icons/align-box-right-top.svg", phrase("Top Right")),
         Entry::Rule,
-        row("insert.pageNumber", json!({"position": "current"}), "icons/number-123.svg", t("Here")),
+        row("insert.pageNumber", json!({"position": "current"}), "icons/number-123.svg", t("Current Position")),
     ]
 }
 
@@ -814,6 +1025,10 @@ mod tests {
         let table: &[(&str, serde_json::Value)] = &[("caret.docEnd", json!({})), ("insert.table", json!({"rows": 3, "cols": 3})), ("text.insert", json!({"text": "b"}))];
         let picture: &[(&str, serde_json::Value)] = &[("caret.docEnd", json!({})), ("insert.picture", json!({"data": DOT, "width": 90, "alt": "a"}))];
         let floating: &[(&str, serde_json::Value)] = &[("caret.docEnd", json!({})), ("insert.picture", json!({"data": DOT, "width": 90, "alt": "a"})), ("arrange.wrap", json!({"wrap": "square"}))];
+        let tight: &[(&str, serde_json::Value)] = &[("caret.docEnd", json!({})), ("insert.picture", json!({"data": DOT, "width": 90, "alt": "a"})), ("arrange.wrap", json!({"wrap": "tight"}))];
+        let boxed: &[(&str, serde_json::Value)] = &[("caret.docEnd", json!({})), ("insert.textBox", json!({"text": "in it"})), ("caret.docEnd", json!({})), ("caret.left", json!({}))];
+        let bent: &[(&str, serde_json::Value)] = &[("caret.docEnd", json!({})), ("insert.wordArt", json!({"text": "Kilns", "transform": "textArchUp"}))];
+        let marked: &[(&str, serde_json::Value)] = &[("select.text", json!({"text": "hot"})), ("insert.bookmark", json!({"name": "here"})), ("caret.docEnd", json!({}))];
         let equation: &[(&str, serde_json::Value)] = &[("caret.docEnd", json!({})), ("insert.equation", json!({"linear": "a/b"}))];
         let shape: &[(&str, serde_json::Value)] = &[("caret.docEnd", json!({})), ("insert.shape", json!({"kind": "rectangle"}))];
         let chart: &[(&str, serde_json::Value)] = &[("caret.docEnd", json!({})), ("insert.chart", json!({"type": "column"})), ("caret.left", json!({}))];
@@ -880,7 +1095,11 @@ mod tests {
             (table, "table.look", json!({"firstColumn": false})),
             (table, "table.shading", json!({"color": "DDEEFF"})),
             (table, "table.borders", json!({"kind": "none"})),
-            (table, "table.cellAlign", json!({"value": "bottomRight"})),
+            (table, "table.borders", json!({"kind": "inside", "width": 1.0, "color": "AA2200"})),
+            (table, "table.borders", json!({"kind": "left", "width": 2.0, "color": null})),
+            (table, "table.look", json!({"lastColumn": true})),
+            (table, "table.look", json!({"bandedColumns": true})),
+            (table, "table.split", json!({"columns": 4})),
             (table, "table.split", json!({"columns": 2})),
             (table, "table.repeatHeader", json!({})),
             (table, "table.autofit", json!({"mode": "contents"})),
@@ -1008,6 +1227,25 @@ mod tests {
             (table, "table.properties", json!({"align": "right"})),
             (table, "table.properties", json!({"allowBreak": false})),
             (table, "table.altText", json!({"text": "a table"})),
+            (tight, "arrange.moveWithText", json!({"value": false})),
+            (picture, "arrange.wrap", json!({"wrap": "tight"})),
+            (picture, "picture.corrections", json!({"sharpen": -40})),
+            (picture, "picture.change", json!({"data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNQSlsFAAHgATONopnaAAAAAElFTkSuQmCC"})),
+            (boxed, "shape.textDirection", json!({"dir": "wordArtVert"})),
+            (boxed, "shape.alignText", json!({"anchor": "ctr"})),
+            (boxed, "wordArt.style", json!({"style": "gradient"})),
+            (boxed, "wordArt.textFill", json!({"fill": "AA2200"})),
+            (boxed, "wordArt.textFill", json!({"fill": "none"})),
+            (boxed, "wordArt.textOutline", json!({"color": "AA2200", "width": 2})),
+            (boxed, "wordArt.textOutline", json!({"color": "AA2200"})),
+            (bent, "wordArt.transform", json!({"preset": "none"})),
+            (marked, "insert.crossReference", json!({"to": "bookmark", "target": "here"})),
+            (end, "layout.lineNumbers", json!({"value": "restartSection"})),
+            (end, "layout.pageNumberFormat", json!({"format": "lowerRoman", "start": 1})),
+            (end, "design.pageBorders", json!({"kind": "box", "width": 0.75, "style": "double", "applyTo": "document"})),
+            (end, "references.noteOptions", json!({"kind": "footnote", "numRestart": "eachSect"})),
+            (end, "references.noteOptions", json!({"kind": "endnote", "numFmt": "decimal"})),
+            (end, "references.noteOptions", json!({"kind": "endnote", "pos": "sectEnd"})),
             (picture, "picture.crop", json!({"left": 10, "top": 10})),
             (picture, "picture.corrections", json!({"brightness": 20})),
             (picture, "picture.color", json!({"mode": "grayscale"})),
@@ -1024,6 +1262,10 @@ mod tests {
             (shape, "shape.effects", json!({"shadow": "offsetBottom"})),
             (shape, "shape.effects", json!({"glow": 8})),
             (shape, "shape.change", json!({"kind": "ellipse"})),
+            (chart, "picture.size", json!({"width": 200, "height": 120})),
+            (diagram, "picture.size", json!({"width": 200, "height": 120})),
+            (picture, "picture.size", json!({"width": 44, "height": 33})),
+            (end, "layout.size", json!({"width": 498.9, "height": 708.7})),
             (chart, "chart.type", json!({"type": "line"})),
             (chart, "chart.title", json!({"text": "Kilns"})),
             (chart, "chart.legend", json!({})),
@@ -1042,6 +1284,8 @@ mod tests {
             (numbered, "para.setNumberingValue", json!({"value": 4})),
             (noted, "references.convertNotes", json!({"to": "endnote"})),
         ];
+        // Every place of the nine in a cell and on a page, and every bend.
+        let cases = cases.into_iter().chain(more::NINE.iter().flat_map(|(at, ..)| [(table, "table.cellAlign", json!({ "value": more::in_cell(at) })), (floating, "arrange.position", json!({ "preset": at }))])).chain(["textArchUp", "textCircle", "textWave1", "textSlantUp", "textSlantDown", "textInflate"].map(|bend| (boxed, "wordArt.transform", json!({ "preset": bend }))));
         let read = |s: &Session| serde_json::to_value(wordcraft_docx::read(&wordcraft_docx::write(&s.doc).expect("written")).expect("read")).expect("a value");
         let mut lost = Vec::new();
         for (before, id, with) in cases {

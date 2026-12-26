@@ -186,16 +186,16 @@ impl SheetPane {
             h_flex().h(px(22.)).justify_between().gap(px(10.)).child(div().text_color(theme.muted_foreground).child(t(words))).child(div().min_w_0().truncate().child(value))
         };
         let n = crate::i18n::thousands;
-        let mut list = v_flex().pt(px(8.)).child(figure(phrase("Filled"), n(f.cells - f.empty))).child(figure(phrase("Empty"), n(f.empty))).child(figure(phrase("Different"), n(f.values.len())));
+        let mut list = v_flex().pt(px(8.)).child(figure(phrase("Filled"), n(f.cells - f.empty))).child(figure(phrase("Empty"), n(f.empty))).child(figure(phrase("Distinct"), n(f.values.len())));
         if f.numbers > 0 && f.numbers * 2 >= f.cells - f.empty {
             list = list
                 .child(div().h(px(1.)).my(px(6.)).bg(theme.border))
                 .child(figure(phrase("Sum"), strip::neat(f.sum)))
                 .child(figure(phrase("Average"), strip::neat(f.mean)))
                 .child(figure(phrase("Median"), strip::neat(f.median)))
-                .child(figure(phrase("Smallest"), strip::neat(f.min)))
-                .child(figure(phrase("Largest"), strip::neat(f.max)))
-                .child(figure(phrase("Deviation"), strip::neat(f.spread)));
+                .child(figure(phrase("Min"), strip::neat(f.min)))
+                .child(figure(phrase("Max"), strip::neat(f.max)))
+                .child(figure(phrase("Standard Deviation"), strip::neat(f.spread)));
         }
         let most = f.values.first().map_or(1, |v| v.1).max(1);
         let wash = theme.foreground.opacity(0.07);

@@ -75,6 +75,8 @@ struct Writer {
     tables: Vec<Vec<f32>>,
     /// Cell styles by shading.
     cell_styles: Vec<Option<Rgb>>,
+    /// Row styles by height. (Studio addition: upstream wrote none.)
+    row_styles: Vec<(f32, bool)>,
     pictures: Vec<(String, std::sync::Arc<Vec<u8>>, String)>,
     /// How many footnotes and endnotes there are so far. (Studio addition.)
     notes: [usize; 2],
@@ -397,7 +399,16 @@ impl Writer {
             if ri == 0 && header_rows > 0 {
                 out.push_str("<table:table-header-rows>");
             }
-            out.push_str("<table:table-row>");
+            match t.heights.get(ri).copied().flatten().filter(|h| h.0.is_finite() && h.0 > 0.0) {
+                Some(h) => {
+                    let k = self.row_styles.iter().position(|s| *s == h).unwrap_or_else(|| {
+                        self.row_styles.push(h);
+                        self.row_styles.len() - 1
+                    });
+                    out.push_str(&format!("<table:table-row table:style-name=\"Row{}\">", k + 1));
+                }
+                None => out.push_str("<table:table-row>"),
+            }
             let mut g = 0usize;
             for c in row {
                 let span = c.colspan.clamp(1, 63) as usize;
@@ -482,6 +493,14 @@ impl Writer {
                     pt(*w)
                 ));
             }
+        }
+        for (i, (h, exact)) in self.row_styles.iter().enumerate() {
+            let kind = if *exact { "row-height" } else { "min-row-height" };
+            s.push_str(&format!(
+                "<style:style style:name=\"Row{}\" style:family=\"table-row\"><style:table-row-properties style:{kind}=\"{}\"/></style:style>",
+                i + 1,
+                pt(*h)
+            ));
         }
         for (i, sh) in self.cell_styles.iter().enumerate() {
             let bg = sh.map(|c| format!(" fo:background-color=\"#{}\"", c.hex().to_ascii_lowercase())).unwrap_or_default();
@@ -650,6 +669,9 @@ struct StyleInfo {
     border_bottom: bool,
     /// `fo:background-color` of a table-cell style's `style:table-cell-properties`.
     cell_background: Option<Rgb>,
+    /// A column's width, and a row's height and whether it is exact. (Studio addition: upstream read neither.)
+    column_width: Option<f32>,
+    row_height: Option<(f32, bool)>,
 }
 
 /// Length → points.
@@ -805,6 +827,17 @@ impl Styles {
                         }
                     }
                 }
+                "table-column-properties" => {
+                    if let Some((_, s)) = &mut cur {
+                        s.column_width = get(&a, "style:column-width").and_then(length).or(s.column_width);
+                    }
+                }
+                "table-row-properties" => {
+                    if let Some((_, s)) = &mut cur {
+                        let of = |key: &str, exact: bool| get(&a, key).and_then(length).filter(|h| *h > 0.0).map(|h| (h, exact));
+                        s.row_height = of("style:row-height", true).or_else(|| of("style:min-row-height", false)).or(s.row_height);
+                    }
+                }
                 "table-cell-properties" => {
                     if let Some((_, s)) = &mut cur
                         && let Some(c) = get(&a, "fo:background-color").and_then(model::parse_color)
@@ -887,6 +920,15 @@ impl Styles {
         f
     }
 
+    /// A column's width and a row's height, of the styles they are in. (Studio addition.)
+    fn column_width(&self, name: &str) -> Option<f32> {
+        self.chain(name).iter().find_map(|(_, s)| s.column_width)
+    }
+
+    fn row_height(&self, name: &str) -> Option<(f32, bool)> {
+        self.chain(name).iter().find_map(|(_, s)| s.row_height)
+    }
+
     /// Background colour of a table-cell style (whole chain).
     fn cell_background(&self, name: &str) -> Option<Rgb> {
         self.chain(name).iter().find_map(|(_, s)| s.cell_background)
@@ -936,8 +978,13 @@ impl Styles {
     }
 }
 
+#[derive(Default)]
 struct TableB {
     rows: Vec<Vec<Cell>>,
+    /// Each column's width, 0 where it says none, and each row's height. (Studio addition.)
+    widths: Vec<f32>,
+    heights: Vec<Option<(f32, bool)>>,
+    height: Option<(f32, bool)>,
     row: Vec<Cell>,
     /// Covered cells still owed to the previous cell's column span.
     hcover: usize,
@@ -1200,10 +1247,19 @@ impl Body<'_> {
                     self.skip = 1;
                     return;
                 }
-                self.tables.push(TableB { rows: Vec::new(), row: Vec::new(), hcover: 0 });
+                self.tables.push(TableB::default());
+            }
+            "table-column" => {
+                let wide = get(a, "table:style-name").and_then(|s| self.styles.column_width(s)).unwrap_or(0.0);
+                let times = get(a, "table:number-columns-repeated").and_then(|v| v.parse::<usize>().ok()).unwrap_or(1).clamp(1, 63);
+                if let Some(t) = self.tables.last_mut() {
+                    t.widths.extend(std::iter::repeat_n(wide, times.min(63usize.saturating_sub(t.widths.len()))));
+                }
             }
             "table-row" => {
+                let height = get(a, "table:style-name").and_then(|s| self.styles.row_height(s));
                 if let Some(t) = self.tables.last_mut() {
+                    t.height = height;
                     t.row.clear();
                     t.hcover = 0;
                 }
@@ -1306,6 +1362,7 @@ impl Body<'_> {
                     let r = std::mem::take(&mut t.row);
                     if !r.is_empty() && t.rows.len() < wordcraft_doc::table::MAX_ROWS {
                         t.rows.push(r);
+                        t.heights.push(t.height);
                     }
                 }
             }
@@ -1323,7 +1380,7 @@ impl Body<'_> {
                 if let Some(t) = self.tables.pop()
                     && !t.rows.is_empty()
                 {
-                    let mut t = FTable { rows: t.rows, widths: Vec::new(), borderless: false };
+                    let mut t = FTable { rows: t.rows, widths: t.widths, heights: t.heights, borderless: false };
                     // A file may leave out the cells under one merged down. (Studio addition.)
                     if !t.rows.iter().flatten().any(|c| c.covered) {
                         t.insert_covered();
@@ -1452,7 +1509,7 @@ pub fn parse(bytes: &[u8]) -> Result<Flow, String> {
     let mut blocks = body.containers.pop().unwrap_or_default();
     for t in body.tables.drain(..) {
         if !t.rows.is_empty() {
-            blocks.push(FBlock::Table(FTable { rows: t.rows, widths: Vec::new(), borderless: false }));
+            blocks.push(FBlock::Table(FTable { rows: t.rows, widths: t.widths, heights: t.heights, borderless: false }));
         }
     }
     if blocks.is_empty() {

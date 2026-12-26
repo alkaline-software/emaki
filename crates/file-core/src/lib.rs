@@ -36,6 +36,7 @@ pub mod pdf_marks;
 pub mod process;
 pub mod quarto;
 pub mod shelf;
+pub mod signatures;
 pub mod table;
 pub mod typst_doc;
 pub mod watch;

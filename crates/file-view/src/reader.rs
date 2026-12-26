@@ -29,6 +29,8 @@ use crate::widgets::Motion;
 
 pub(crate) use layout::step as size_step;
 
+mod area;
+mod drops;
 mod faces;
 mod file;
 mod find;
@@ -41,6 +43,7 @@ mod over;
 pub(crate) mod places;
 pub(crate) mod search;
 mod side;
+mod sign;
 mod strip;
 mod tiles;
 pub(crate) mod tools;
@@ -59,7 +62,7 @@ use tiles::{Look, Made, Part, Shelf, Task};
 use words::Words;
 use work::{Done, Tell};
 
-actions!(reader, [NextPage, PreviousPage, GoToPage, GoBack, GoForward, FitPage, TurnLeft, TurnRight, TwoPages, DarkPages, MarkUp, HighlightWords, UnderlineWords, StrikeWords, NextField, PreviousField]);
+actions!(reader, [NextPage, PreviousPage, GoToPage, GoBack, GoForward, FitPage, TurnLeft, TurnRight, TwoPages, DarkPages, MarkUp, HighlightWords, UnderlineWords, StrikeWords, NextField, PreviousField, MarkPage]);
 
 /// The key context of a PDF's pages, where the keys of its own are heard.
 pub(crate) const READER_CONTEXT: &str = "Reader";
@@ -124,6 +127,14 @@ pub enum ReadDo {
     PageGone(u32),
     PageBlank(u32),
     PageFile(u32),
+    /// A file of its own made of it.
+    PageOut(u32),
+    /// All of its paper again, where it was cropped.
+    PageWhole(u32),
+    /// How a text box's lines stand: 0 left, 1 in the middle, 2 right.
+    Align(u8),
+    /// The words chosen read aloud, or none any more.
+    Speak(bool),
 }
 
 /// What a reader's tools are drawn from.
@@ -134,9 +145,11 @@ pub(crate) struct Now {
     pub(crate) night: bool,
     pub(crate) find: bool,
     pub(crate) fit: Fit,
-    pub(crate) sel: bool,
     pub(crate) back: bool,
     pub(crate) forward: bool,
+    /// The page read now is one marked to be found again.
+    pub(crate) marked: bool,
+    pub(crate) about: bool,
     pub(crate) marks: tools::Marked,
 }
 
@@ -232,7 +245,8 @@ pub(crate) struct Reader {
     night: bool,
     layout: Layout,
     /// What the layout was made for.
-    made_for: Option<(u64, Fit, u8, bool, (f32, f32), f32, f32)>,
+    made_for: Option<(u64, (Fit, f32), u8, bool, (f32, f32), f32, f32)>,
+    loose: size::Loose,
     /// The sizes it was made of, held so that no others are taken for them.
     laid: Option<Arc<Vec<(f32, f32)>>>,
     roll: Roll,
@@ -280,6 +294,8 @@ pub(crate) struct Reader {
     land: Option<u32>,
     list: list::Listed,
     picker: Entity<crate::office_ui::Picker>,
+    signer: Entity<sign::Signer>,
+    drops: Entity<drops::Drops>,
     page_words: Entity<TextareaState>,
     field_words: Entity<InputState>,
     card_words: Entity<TextareaState>,
@@ -318,7 +334,7 @@ impl Focusable for Reader {
 pub(crate) fn bind_keys(cx: &mut App) {
     // The keys that may change are `shortcuts::PAGES`; those every reader
     // has are in `Reader::key`.
-    cx.bind_keys([KeyBinding::new("escape", crate::pane::FindClose, Some(READER_CONTEXT)), KeyBinding::new("tab", NextField, Some("PdfField > Input")), KeyBinding::new("shift-tab", PreviousField, Some("PdfField > Input")), KeyBinding::new("secondary-g", crate::pane::FindNextHere, Some(READER_CONTEXT)), KeyBinding::new("secondary-shift-g", crate::pane::FindPreviousHere, Some(READER_CONTEXT))]);
+    cx.bind_keys([KeyBinding::new("escape", crate::office_ui::PutAway, Some(drops::CONTEXT)), KeyBinding::new("escape", crate::pane::FindClose, Some(READER_CONTEXT)), KeyBinding::new("tab", NextField, Some("PdfField > Input")), KeyBinding::new("shift-tab", PreviousField, Some("PdfField > Input")), KeyBinding::new("secondary-g", crate::pane::FindNextHere, Some(READER_CONTEXT)), KeyBinding::new("secondary-shift-g", crate::pane::FindPreviousHere, Some(READER_CONTEXT))]);
 }
 
 /// Pictures let go of, once the frame they may still be in is over.
@@ -340,12 +356,18 @@ impl Reader {
         let password_input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t("Password")));
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Filter")));
         let picker = cx.new(|cx| crate::office_ui::Picker::new(window, cx));
+        let signer = cx.new(sign::Signer::new);
+        let drops = cx.new(drops::Drops::new);
         let page_words = cx.new(|cx| TextareaState::new(window, cx));
         let field_words = cx.new(|cx| InputState::new(window, cx));
         let card_words = cx.new(|cx| TextareaState::new(window, cx));
         let subs = vec![
             cx.subscribe_in(&picker, window, |this, _, e: &crate::office_ui::Picked, _, cx| this.card_chose(e.what, &e.key, cx)),
             cx.observe(&picker, |_, _, cx| cx.notify()),
+            cx.subscribe(&signer, |this, _, e: &sign::Signed, cx| this.sign(&e.0, cx)),
+            cx.observe(&signer, |_, _, cx| cx.notify()),
+            cx.subscribe(&drops, |this, _, e: &drops::Ruled, cx| this.rule(e, cx)),
+            cx.observe(&drops, |_, _, cx| cx.notify()),
             cx.subscribe(&page_words, |this, _, ev: &InputEvent, cx| {
                 if let InputEvent::Change = ev {
                     this.words_typed(false, cx);
@@ -398,6 +420,7 @@ impl Reader {
         .detach();
         cx.on_release(|this: &mut Self, cx| {
             this.keep_place(cx);
+            crate::sys::speak("");
             work::forget(this.id);
             drop_images(this.shelf.keep(|_| false), cx);
         })
@@ -422,6 +445,7 @@ impl Reader {
             night: false,
             layout: Layout::default(),
             made_for: None,
+            loose: Default::default(),
             laid: None,
             roll: Roll::default(),
             due: None,
@@ -449,6 +473,8 @@ impl Reader {
             land: None,
             list: Default::default(),
             picker,
+            signer,
+            drops,
             page_words,
             field_words,
             card_words,
@@ -655,20 +681,20 @@ impl Reader {
         let Some(doc) = self.doc().cloned() else { return };
         let room = self.view_room();
         let beside = self.side.takes();
-        let want = (Arc::as_ptr(&doc.sizes) as u64, self.fit, self.turn, self.two, room, beside, self.scale);
+        let want = (Arc::as_ptr(&doc.sizes) as u64, (self.fit, self.loose.free), self.turn, self.two, room, beside, self.scale);
         self.roll.0.view.set(Bounds::new(self.roll.0.view.get().origin, size(px(room.0), px(room.1))));
         if self.made_for == Some(want) && self.due.is_none() {
             return;
         }
         let was = self.made_for;
         let stood = (self.layout.len() > 0).then(|| (self.standing(), self.roll.at().0 + room.0 as f64 / 2., self.layout.width));
-        let zoom = self.layout.zoom;
-        self.layout = Layout::new(&doc.sizes, self.fit, self.turn, self.two, room, beside, self.scale);
+        let zoom = (self.layout.usual, self.layout.row);
+        self.layout = Layout::on_the_way(&doc.sizes, want.1, self.turn, self.two, room, beside, self.scale);
         self.made_for = Some(want);
         self.laid = Some(doc.sizes.clone());
         self.roll.0.size.set((self.layout.width, self.layout.height));
         // The window dragged wider: sharp once it stands still.
-        if was.is_some_and(|w| w.0 == want.0 && w.1 == self.fit && w.4 != room) && zoom != self.layout.zoom {
+        if was.is_some_and(|w| w.0 == want.0 && w.1 == want.1 && w.4 != room) && zoom != (self.layout.usual, self.layout.row) {
             self.on_its_way(cx);
         }
         let (page, down) = match (self.due.take(), &stood) {
@@ -706,8 +732,9 @@ impl Reader {
         let mut best = (0, 0.);
         for ix in self.layout.between(y, y + h) {
             let [_, top, _, tall] = self.layout.page(ix);
-            let shows = (top + tall).min(y + h) - top.max(y);
-            if shows > best.1 + 0.5 {
+            // Of what the room can show of it: a wide page is the lower one, and asked for by its number and whole in view it was the next.
+            let shows = ((top + tall).min(y + h) - top.max(y)) / tall.min(h);
+            if shows > best.1 + 0.001 {
                 best = (ix, shows);
             }
         }
@@ -756,7 +783,7 @@ impl Reader {
         let to = match down {
             Some(down) => {
                 let down = down.clamp(0., h);
-                let b = layout::turn_box([0., down, w, (down + PLACE).min(h)], (w, h), self.turn).map(|v| top + (v * self.layout.zoom) as f64);
+                let b = layout::turn_box([0., down, w, (down + PLACE).min(h)], (w, h), self.turn).map(|v| top + (v * self.layout.zoom(page)) as f64);
                 self.jump_for(b[1], b[3]).map(|to| to.max(first))
             }
             None => Some(first),
@@ -855,24 +882,43 @@ impl Reader {
     /// The pages at another size, with what is under a point of the view
     /// staying under it.
     fn zoom_at(&mut self, to: Fit, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        // Where all are one size nothing wide is to be on its way.
+        let varied = self.doc().is_some_and(|d| d.sizes.iter().any(|s| *s != d.sizes[0]));
+        self.loose.turn(self.fit, to, at.filter(|_| varied));
         if self.layout.len() == 0 {
             self.fit = to;
             return;
         }
+        self.resized(at, |this, cx| {
+            this.fit = to;
+            this.lay_out(cx);
+        }, cx);
+    }
+
+    /// The pages made another size by `make`, and what was under a point of the window, or in the view's middle, there again.
+    fn resized(&mut self, at: Option<Point<Pixels>>, make: impl FnOnce(&mut Self, &mut Context<Self>), cx: &mut Context<Self>) {
         let room = self.view_room();
         let view = self.roll.0.view.get();
         let (vx, vy) = at.map_or((room.0 as f64 / 2., room.1 as f64 / 2.), |p| (f32::from(p.x - view.origin.x) as f64, f32::from(p.y - view.origin.y) as f64));
         let (x, y) = (self.roll.at().0 + vx, self.roll.at().1 + vy);
         let page = self.layout.nearest(x, y);
-        let [left, top, ..] = self.layout.page(page);
-        let unit = ((x - left) / self.layout.zoom as f64, (y - top) / self.layout.zoom as f64);
-        self.fit = to;
-        self.lay_out(cx);
-        let [left, top, ..] = self.layout.page(page);
-        let z = self.layout.zoom as f64;
+        let ([left, top, ..], z) = (self.layout.page(page), self.layout.zoom(page) as f64);
+        let unit = ((x - left) / z, (y - top) / z);
+        make(self, cx);
+        let ([left, top, ..], z) = (self.layout.page(page), self.layout.zoom(page) as f64);
         self.roll.set((left + unit.0 * z - vx, top + unit.1 * z - vy));
         self.glide = None;
         cx.notify();
+    }
+
+    /// The wide pages a frame further on their way, between the room and the size of the rest, about the pointer. Whether they go on.
+    fn loosen(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some((at, on)) = self.loose.step(self.fit) else { return false };
+        if self.layout.len() > 0 {
+            self.resized(Some(at), Self::lay_out, cx);
+        }
+        if on { self.moving = Some(Instant::now()) } else { self.on_its_way(cx) }
+        on
     }
 
     /// How far the pages' middle is from the window's, for the tools.
@@ -887,9 +933,9 @@ impl Reader {
     /// itself, at 100% and at the room's width (`magnet.rs`).
     fn zoom_by(&mut self, by: f32, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(doc) = self.doc() else { return };
-        let of = |how| Layout::new(&doc.sizes, how, self.turn, self.two, self.view_room(), self.side.takes(), self.scale).zoom;
+        let of = |how| Layout::usual_at(&doc.sizes, how, self.turn, self.two, self.view_room(), self.scale);
         let notches = size::notches(of(Fit::Page), None, of(Fit::Width));
-        let to = size::turned(self.magnet.turn(self.layout.zoom, by, &notches.iter().map(|n| n.1).collect::<Vec<_>>(), (layout::LEAST, layout::MOST)), &notches);
+        let to = size::turned(self.magnet.turn(self.layout.usual, by, &notches.iter().map(|n| n.1).collect::<Vec<_>>(), (layout::LEAST, layout::MOST)), &notches);
         if to != self.fit {
             self.on_its_way(cx);
             self.zoom_at(to, Some(at), cx);
@@ -898,7 +944,7 @@ impl Reader {
 
     /// ⌘+ and ⌘-, and with none ⌘0: as the file opened.
     pub(crate) fn zoom_step(&mut self, closer: Option<bool>, cx: &mut Context<Self>) {
-        let to = closer.map_or(Fit::Page, |closer| Fit::At(layout::step(self.layout.zoom, closer)));
+        let to = closer.map_or(Fit::Page, |closer| Fit::At(layout::step(self.layout.usual, closer)));
         self.zoom_at(to, None, cx);
     }
 
@@ -913,8 +959,8 @@ impl Reader {
     }
 
     /// What the tools are drawn from.
-    pub(crate) fn now(&self) -> Now {
-        Now { live: self.is_open(), two: self.two, night: self.night, find: self.find.open, fit: self.fit, sel: self.sel.is_some(), back: !self.back.is_empty(), forward: !self.forward.is_empty(), marks: self.marked() }
+    pub(crate) fn now(&self, cx: &App) -> Now {
+        Now { live: self.is_open(), two: self.two, night: self.night, find: self.find.open, fit: self.fit, back: !self.back.is_empty(), forward: !self.forward.is_empty(), marked: self.kept.marks.contains(&self.page_now()), about: self.drops.read(cx).about(), marks: self.marked(cx) }
     }
 
     fn set_two(&mut self, two: bool, cx: &mut Context<Self>) {
@@ -948,7 +994,7 @@ impl Reader {
         let (x, y) = (self.roll.at().0 + f32::from(at.x - view.origin.x) as f64, self.roll.at().1 + f32::from(at.y - view.origin.y) as f64);
         let page = self.layout.nearest(x, y);
         let [left, top, ..] = self.layout.page(page);
-        let z = self.layout.zoom as f64;
+        let z = self.layout.zoom(page) as f64;
         let (x, y) = layout::turn_back((((x - left) / z) as f32, ((y - top) / z) as f32), doc.sizes[page], self.turn);
         Some((page, x, y))
     }
@@ -1035,6 +1081,15 @@ impl Reader {
     /// What is selected to the clipboard. Pages not read yet are, off the
     /// main thread.
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
+        self.gathered(|text, cx| cx.write_to_clipboard(ClipboardItem::new_string(text)), cx);
+    }
+
+    /// What is selected read aloud.
+    fn speak(&mut self, cx: &mut Context<Self>) {
+        self.gathered(|text, _| crate::sys::speak(&text), cx);
+    }
+
+    fn gathered(&mut self, does: impl FnOnce(String, &mut App) + 'static, cx: &mut Context<Self>) {
         let (Some((from, to)), Some(doc)) = (self.sel, self.doc().cloned()) else { return };
         let gather = move |doc: &Doc| {
             let mut out = String::new();
@@ -1050,12 +1105,11 @@ impl Reader {
             out
         };
         if to.0 - from.0 < 4 {
-            cx.write_to_clipboard(ClipboardItem::new_string(gather(&doc)));
-            return;
+            return does(gather(&doc), cx);
         }
         cx.spawn(async move |_, cx| {
             let text = cx.background_executor().spawn(async move { gather(&doc) }).await;
-            cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text)));
+            cx.update(|cx| does(text, cx));
         })
         .detach();
     }
@@ -1072,7 +1126,7 @@ impl Reader {
             self.put_down(window, cx);
             return true;
         }
-        self.marking.card.take().is_some() || self.marking.hand.take().is_some() || self.marking.chosen.take().is_some() || self.sel.take().is_some()
+        self.marking.card.take().is_some() || self.marking.area.take().is_some() || self.marking.hand.take().is_some() || self.marking.chosen.take().is_some() || self.sel.take().is_some()
     }
 
     /// A right click on a page: a word under it is selected where nothing
@@ -1097,6 +1151,13 @@ impl Reader {
             items.push((t("Copy"), MenuDo::Read(ReadDo::Copy, false)));
         }
         items.push((t("Select All"), MenuDo::Read(ReadDo::SelectAll, false)));
+        if cfg!(target_os = "macos") {
+            if crate::sys::speaking() {
+                items.push((t("Stop Speaking"), MenuDo::Read(ReadDo::Speak(false), false)));
+            } else if self.sel.is_some() {
+                items.push((t("Speak"), MenuDo::Read(ReadDo::Speak(true), false)));
+            }
+        }
         self.marks_menu(at, &mut items, cx);
         cx.emit(ReaderEvent::Menu(at, items));
         cx.notify();
@@ -1122,7 +1183,8 @@ impl Reader {
             ReadDo::Two => self.set_two(!self.two, cx),
             ReadDo::Turn => self.turn_by(1, cx),
             ReadDo::Night => self.toggle_night(cx),
-            what @ (ReadDo::PageTurn(..) | ReadDo::PageGone(_) | ReadDo::PageBlank(_) | ReadDo::PageFile(_)) => self.leaf_do(what, cx),
+            ReadDo::Speak(on) => if on { self.speak(cx) } else { crate::sys::speak("") },
+            what @ (ReadDo::PageTurn(..) | ReadDo::PageGone(_) | ReadDo::PageBlank(_) | ReadDo::PageFile(_) | ReadDo::PageWhole(_) | ReadDo::PageOut(_)) => self.leaf_do(what, cx),
             what => self.marks_do(what, window, cx),
         }
     }
@@ -1137,6 +1199,7 @@ impl Reader {
     /// The whole page in the room, the one read now at its top.
     fn whole_page(&mut self, cx: &mut Context<Self>) {
         let page = self.page_now();
+        self.loose.turn(self.fit, Fit::Whole, None);
         self.fit = Fit::Whole;
         self.due = Some((page, 0.));
         self.lay_out(cx);

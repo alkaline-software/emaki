@@ -20,7 +20,7 @@ const OVER: f64 = 880.;
 const UNDER: f64 = -220.;
 
 /// A letter whose word the file does not say, and nothing here can tell.
-const UNSAID: char = '\u{FFFD}';
+pub(super) const UNSAID: char = '\u{FFFD}';
 
 /// What stands between a letter and the one before it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -219,6 +219,11 @@ fn out_of_order(pieces: &[Piece]) -> bool {
 }
 
 impl Words {
+    /// Each letter: its words, its box and which way its line runs.
+    pub(super) fn each(&self) -> impl Iterator<Item = (&str, [f32; 4], u8)> {
+        self.letters.iter().filter_map(|l| Some((self.text.get(l.text.0 as usize..l.text.1 as usize)?, l.at, l.way)))
+    }
+
     fn from(raw: Vec<Raw>) -> Self {
         // Pieces of lines first: letters on one baseline, each after the last.
         let mut pieces: Vec<Piece> = Vec::new();

@@ -40,6 +40,7 @@ mod edit;
 mod filter;
 mod find;
 mod fit;
+mod ghost;
 #[cfg(test)]
 mod keeps;
 mod left;
@@ -305,6 +306,8 @@ pub struct SheetPane {
     /// What is said of it as it opens.
     said_first: Option<String>,
     field: Entity<TextareaState>,
+    /// It opened with a password: nobody is asked about it.
+    shut: bool,
     /// The window it is in, for what empties the field with no window at hand.
     here: AnyWindowHandle,
     edit: Option<Edit>,
@@ -471,6 +474,7 @@ impl SheetPane {
         let pop_find = cx.new(|cx| InputState::new(window, cx).placeholder(t("Find")));
         let pop_rule = cx.new(|cx| InputState::new(window, cx));
         let me = cx.weak_entity();
+        field.update(cx, |s, _| s.set_suggester(crate::suggest::Field::new(me.clone(), Self::near_cell)));
         let mut subs = vec![
             cx.subscribe_in(&field, window, |this, field, ev: &InputEvent, window, cx| match ev {
                 InputEvent::Change => {
@@ -492,7 +496,13 @@ impl SheetPane {
                 _ => {}
             }),
             // An input method's letters are in the field before they are typed, and said by no change.
-            cx.observe_in(&field, window, |this, _, window, cx| this.composed(window, cx)),
+            cx.observe_in(&field, window, |this, field, window, cx| {
+                this.composed(window, cx);
+                // The cell is as wide as the gray words too, which are no change either.
+                if this.edit.is_some() && field.read(cx).suggestion().is_some() {
+                    cx.notify();
+                }
+            }),
             cx.subscribe_in(&ask_field, window, |this, _, ev: &InputEvent, window, cx| {
                 if let InputEvent::PressEnter { .. } = ev {
                     this.ask_done(window, cx);
@@ -540,6 +550,7 @@ impl SheetPane {
             said_first,
             data,
             field,
+            shut: false,
             here,
             edit: None,
             sel: Sel::at(0, 0),
@@ -2125,7 +2136,7 @@ impl SheetPane {
         // Its words stand where the cell's do, in the cell's own face, and it
         // is as wide as they are, up to the edge of the view.
         let hand = self.hand(r, c, geo, theme, window);
-        let words = self.written(cx);
+        let words = self.written_seen(cx);
         let most = (self.frame.get().right() - self.frame.get().left() - b.left()).max(b.size.width);
         let wide = (hand.width(&words, window) + hand.left * 2. + hand.words).max(b.size.width).min(most);
         let top = hand.top(b.size.height, words.split('\n').count());

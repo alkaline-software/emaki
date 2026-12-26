@@ -162,16 +162,16 @@ impl WordPane {
 
     /// The caret moved by `run`, and the pages brought to a place: gliding
     /// there where it is near, at once where it is far.
-    fn go_to(&mut self, spot: Option<(usize, f32)>, run: impl FnOnce(&mut Self, &mut Context<Self>) -> bool, cx: &mut Context<Self>) {
+    pub(super) fn go_to(&mut self, spot: Option<(usize, f32)>, run: impl FnOnce(&mut Self, &mut Context<Self>) -> bool, cx: &mut Context<Self>) {
         let was = self.scroll.offset();
         run(self, cx);
         let Some((page, down)) = spot else { return };
         let layout = self.session.layout();
-        let zoom = self.zoom(&layout);
-        let Some(top) = Self::tops(&layout, zoom).get(page).copied() else { return };
+        let scale = self.scale(&layout);
+        let Some(top) = scale.tops(&layout.pages).get(page).copied() else { return };
         let view = f32::from(self.scroll.bounds().size.height);
         let above = if down > 0. { 28. } else { GAP.min(PAD) };
-        let to = -(top + down * zoom - above).clamp(0., f32::from(self.scroll.max_offset().y).max(0.));
+        let to = -(top + down * scale.of(&layout.pages[page]) - above).clamp(0., f32::from(self.scroll.max_offset().y).max(0.));
         // The caret's own move brought it into view at once.
         self.scroll.set_offset(point(was.x, was.y));
         let from = f32::from(was.y);
@@ -248,14 +248,14 @@ impl WordPane {
 
     /// The heading the view is under: the last one that has come past the
     /// first third of it, else the first on the page.
-    fn head_here(&mut self, layout: &Arc<DocLayout>, zoom: f32) -> Option<usize> {
+    fn head_here(&mut self, layout: &Arc<DocLayout>, scale: &Scale) -> Option<usize> {
         if self.side.laid.as_ptr() != Arc::as_ptr(layout) {
             self.side.spots = self.side.heads.iter().map(|pos| layout.caret_on(pos, 0).map(|c| (c.page, c.top))).collect();
             self.side.laid = Arc::downgrade(layout);
         }
-        let tops = Self::tops(layout, zoom);
+        let tops = scale.tops(&layout.pages);
         let line = -f32::from(self.scroll.offset().y) + f32::from(self.scroll.bounds().size.height) * 0.3;
-        self.side.spots.iter().rposition(|s| s.is_some_and(|(page, y)| tops.get(page).is_some_and(|top| top + y * zoom <= line)))
+        self.side.spots.iter().rposition(|s| s.is_some_and(|(page, y)| tops.get(page).is_some_and(|top| top + y * scale.of(&layout.pages[page]) <= line)))
     }
 
     /// The small pages in view, one at a time drawn off the main thread, the
@@ -316,11 +316,11 @@ impl WordPane {
         self.side.panel.draw_pages(&tops, pages, now, gpui::white(), cx)
     }
 
-    pub(super) fn draw_side(&mut self, layout: &Arc<DocLayout>, zoom: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    pub(super) fn draw_side(&mut self, layout: &Arc<DocLayout>, scale: &Scale, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if self.side.panel.takes() <= 0. {
             return None;
         }
-        self.draw_lists(layout, zoom, window, cx)
+        self.draw_lists(layout, scale, window, cx)
     }
 
     /// The same in a place of the product's own (`Viewer::navigation`).
@@ -328,17 +328,17 @@ impl WordPane {
         self.side.panel.stand(room);
         room?;
         let layout = self.session.layout();
-        let zoom = self.zoom(&layout);
-        self.draw_lists(&layout, zoom, window, cx)
+        let scale = self.scale(&layout);
+        self.draw_lists(&layout, &scale, window, cx)
     }
 
-    fn draw_lists(&mut self, layout: &Arc<DocLayout>, zoom: f32, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn draw_lists(&mut self, layout: &Arc<DocLayout>, scale: &Scale, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         // Until the headings are read the panel kept on them stays on them.
         let has = self.side.panel.has_heads() || self.side.of.is_none() && self.side.panel.what() == Beside::Contents;
         let what = self.side.panel.shows(has, true);
         let mut list = |this: &mut Self, what| {
             if what == Beside::Contents {
-                let here = this.head_here(layout, zoom);
+                let here = this.head_here(layout, scale);
                 let tall = this.side.panel.tall(this.sheet.1);
                 this.side.panel.draw_heads(here, tall, cx)
             } else {

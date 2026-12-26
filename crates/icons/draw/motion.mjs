@@ -4,8 +4,8 @@
 //   node crates/icons/draw/motion.mjs <the unpacked package> [<tables> <assets/icons>]
 //
 // motion.txt names them, by the names of tools.tsv or own.tsv; one that on.txt
-// has too is taken filled as well. One of own.tsv says in its last column how it
-// moves (`fx`), as Kubai says it of the icon nearest to it (`fx` in its file).
+// has too is taken filled as well. One of own.tsv says in its
+// `fx` how it moves, as Kubai says it of the icon nearest to it (`fx` in its file).
 // A file is the icon with {0}, {1} … where something
 // changes, then a line a frame of what stands there, by tabs. The last frame is
 // followed by the icon at rest.
@@ -14,9 +14,9 @@ import { createServer } from 'node:http';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { STROKE, own, taken } from './own.mjs';
 
-const STROKE = 1.75;
 const from = resolve(process.argv[2] ?? '.');
 const here = dirname(fileURLToPath(import.meta.url));
 const tables = process.argv[3] ? resolve(process.argv[3]) : here;
@@ -24,12 +24,14 @@ const out = join(process.argv[4] ? resolve(process.argv[4]) : join(here, '../ass
 const chrome = process.env.CHROME ?? '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const list = (name) => (existsSync(join(tables, name)) ? readFileSync(join(tables, name), 'utf8').trim().split('\n') : []);
 const table = Object.fromEntries(list('tools.tsv').slice(1).map((l) => l.split('\t')));
-const own = Object.fromEntries(list('own.tsv').slice(1).map((l) => l.split('\t')).filter((r) => r[4]).map(([icon, lines, dots, solid, fx, on]) => {
-  const round = dots.split(' ').filter(Boolean).map((d) => { const [x, y] = d.split(',').map(Number); return `M${x - 1.05} ${y}A1.05 1.05 0 1 1 ${x + 1.05} ${y}A1.05 1.05 0 1 1 ${x - 1.05} ${y}Z`; }).join('');
-  const parts = on ? [{ d: lines, k: 'shell', key: 'lines', part: '#0' }, { d: on, k: 'line', key: 'on', part: '#1', on: 'lines' }] : [lines && { d: lines, k: 'line', key: 'lines', part: '#0' }, (round || solid) && { d: round + solid, k: 'solid', key: 'solid', part: '#1' }].filter(Boolean);
-  const drawn = { o: parts, f: parts, x: [], a: [] };
-  return [icon, `import{line}from'/line.js';export default line(${JSON.stringify(icon)},${JSON.stringify({ name: icon, w: { 2: drawn, 1.5: drawn, 2.5: drawn }, fx: JSON.parse(fx) })})`];
-}));
+const ours = Object.fromEntries(list('own.tsv').slice(1).map((l) => l.split('\t')).filter((row) => row[4]).map((row) => [row[0], own(row)]));
+// The ones of Kubai's that are changed as they are taken.
+for (const [icon, name, , without] of list('tools.tsv').slice(1).map((l) => l.split('\t'))) {
+  const { line } = (await import(pathToFileURL(`${from}/dist/line/icons/${name}.js`))).default;
+  if (!without && !Object.values(line.w).some((w) => w.o.some((part) => part.cut))) continue;
+  ours[icon] = { icon, under: '', drawing: taken(line, without) };
+  table[icon] = icon;
+}
 const filled = new Set(list('on.txt'));
 const wanted = list('motion.txt').flatMap((icon) => [[icon, table[icon] ?? icon, 'outline'], ...(filled.has(icon) ? [[`on-${icon}`, table[icon] ?? icon, 'fill']] : [])]);
 mkdirSync(out, { recursive: true });
@@ -61,8 +63,9 @@ window.take = async (name, variant) => {
 const types = { js: 'text/javascript', html: 'text/html' };
 const server = createServer((q, a) => {
   if (q.url === '/') return a.writeHead(200, { 'content-type': types.html }).end(page);
-  let file = own[q.url.match(/^\/line\/icons\/(.+)\.js$/)?.[1]];
-  if (file) return a.writeHead(200, { 'content-type': types.js }).end(file);
+  const mine = ours[q.url.match(/^\/line\/icons\/(.+)\.js$/)?.[1]];
+  if (mine) return a.writeHead(200, { 'content-type': types.js }).end(`import{line}from'/line.js';export default line(${JSON.stringify(mine.icon)},${JSON.stringify(mine.drawing)})`);
+  let file;
   try { file = readFileSync(join(from, 'dist', new URL(q.url, 'http://x').pathname)); } catch { return a.writeHead(404).end(); }
   a.writeHead(200, { 'content-type': types.js }).end(file);
 }).listen(0, '127.0.0.1');
@@ -88,7 +91,7 @@ try {
     if (split.some((f) => f.length !== split[0].length)) throw new Error(`${name}: its frames are not of one shape`);
     const change = split[0].map((_, i) => i).filter((i) => split.some((f) => f[i] !== split[0][i]));
     const base = split[0].map((part, i) => (change.includes(i) ? `{${change.indexOf(i)}}` : part)).join('"');
-    const text = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">${base}</svg>`, ...split.map((f) => change.map((i) => f[i]).join('\t'))].join('\n') + '\n';
+    const text = [`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" fill="none">${ours[name]?.under ?? ''}${base}</svg>`, ...split.map((f) => change.map((i) => f[i]).join('\t'))].join('\n') + '\n';
     writeFileSync(`${out}/${file}.txt`, text);
     bytes += text.length;
     console.log(file, split.length, 'frames,', change.length, 'changing,', text.length);
