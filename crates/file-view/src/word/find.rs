@@ -272,21 +272,22 @@ impl WordPane {
         let at = hits.iter().position(|(a, _)| *a == here).map_or(0, |i| i + 1);
         let figure = if empty { String::new() } else if n == 0 { "0".into() } else { format!("{at} / {n}") };
         let b = |id: &'static str, icon: &'static str, words: &'static str, on: bool, live: bool| card_button(id, icon, t(words), on, live, theme);
+        let (field, apart) = crate::widgets::find_field(f32::from(self.scroll.bounds().size.width), 4, 2);
+        let mut options = vec![b("word-find-case", "icons/case-sensitive.svg", phrase("Match Case"), self.find.case, true).on_click(cx.listener(|this, _, _, cx| {
+                this.find.case = !this.find.case;
+                this.find_again(cx);
+            })).into_any_element(), b("word-find-whole", "icons/whole-word.svg", phrase("Whole Word"), self.find.whole, true).on_click(cx.listener(|this, _, _, cx| {
+                this.find.whole = !this.find.whole;
+                this.find_again(cx);
+            })).into_any_element()];
         let top = h_flex()
             .gap(px(2.))
             .child(b("word-find-more", if self.find.with_open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, phrase("Replace"), false, true).on_click(cx.listener(|this, _, _, cx| {
                 this.find.with_open = !this.find.with_open;
                 cx.notify();
             })))
-            .child(div().w(px(200.)).child(Input::new(&self.find.words).small().focus_bordered(false).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
-            .child(b("word-find-case", "icons/case-sensitive.svg", phrase("Match Case"), self.find.case, true).on_click(cx.listener(|this, _, _, cx| {
-                this.find.case = !this.find.case;
-                this.find_again(cx);
-            })))
-            .child(b("word-find-whole", "icons/whole-word.svg", phrase("Whole Word"), self.find.whole, true).on_click(cx.listener(|this, _, _, cx| {
-                this.find.whole = !this.find.whole;
-                this.find_again(cx);
-            })))
+            .child(div().w(px(field)).child(Input::new(&self.find.words).small().focus_bordered(false).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
+            .children(if apart { Vec::new() } else { std::mem::take(&mut options) })
             .child(b("word-find-up", "icons/chevron-up.svg", phrase("Previous (⇧⌘G)"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))))
             .child(b("word-find-down", "icons/chevron-down.svg", phrase("Next (⌘G)"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))
             .child(b("word-find-close", "icons/close.svg", phrase("Close"), false, true).on_click(cx.listener(|this, _, window, cx| this.find_close(window, cx))));
@@ -294,7 +295,7 @@ impl WordPane {
             h_flex()
                 .gap(px(2.))
                 .pl(px(26.))
-                .child(div().w(px(200.)).child(Input::new(&self.find.with).small().focus_bordered(false)))
+                .child(div().w(px(field)).child(Input::new(&self.find.with).small().focus_bordered(false)))
                 .child(b("word-replace", "icons/replace.svg", phrase("Replace"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.replace(false, cx))))
                 .child(b("word-replace-all", "icons/replace-all.svg", phrase("Replace All"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.replace(true, cx))))
         });
@@ -311,6 +312,7 @@ impl WordPane {
                     }
                 }))
                 .child(top)
+                .children(crate::widgets::find_options(apart, 26., options))
                 .children(under)
                 .into_any_element(),
         )

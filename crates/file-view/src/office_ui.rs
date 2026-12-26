@@ -273,23 +273,29 @@ pub fn divider(theme: &Theme) -> Div {
     hairline(theme).mx(px((hairline_w() - 3.) / 2.))
 }
 
-/// A control with words in it that drops a list, one width whatever it
-/// says. Where it stands is kept in `anchors` under its id.
-pub fn drop_button(id: &'static str, words: impl Into<SharedString>, hint: impl Into<SharedString>, width: f32, live: bool, anchors: &Anchors, theme: &Theme) -> Stateful<Div> {
-    let (wash, hint) = (theme.foreground.opacity(0.05), hint.into());
+/// A control with words in it that drops a list, as wide as the row it is in
+/// has it whatever it says, and with so much of its words there: with none it
+/// is a button with its icon, whose tooltip says them.
+#[allow(clippy::too_many_arguments)]
+pub fn drop_button(id: &'static str, icon: &'static str, words: impl Into<SharedString>, hint: impl Into<SharedString>, (width, there): (f32, f32), live: bool, anchors: &Anchors, theme: &Theme) -> Stateful<Div> {
+    let (wash, words, hint) = (theme.foreground.opacity(0.05), words.into(), hint.into());
+    let ink = if live { theme.foreground } else { theme.muted_foreground.opacity(0.5) };
+    let hint = if words.is_empty() || words == hint { hint } else { format!("{hint} · {words}").into() };
+    // A narrow one keeps its room for the words.
+    let snug = ((96. - width) / 20.).clamp(0., 1.);
+    let sign = if live { theme.muted_foreground } else { ink };
     h_flex()
         .id(id)
         .relative()
         .flex_shrink_0()
         .h(px(field_h()))
         .w(px(width))
-        .px(px(9.))
-        .gap(px(4.))
+        .justify_center()
         .rounded(px(7.))
         .border_1()
-        .border_color(theme.border)
+        .border_color(theme.border.opacity(there))
         .text_size(px(words_size()))
-        .text_color(if live { theme.foreground } else { theme.muted_foreground.opacity(0.5) })
+        .text_color(ink)
         .when(live, |d| d.cursor_pointer().lights(id, wash))
         .on_mouse_down(MouseButton::Left, |_, window, cx| {
             window.prevent_default();
@@ -297,8 +303,21 @@ pub fn drop_button(id: &'static str, words: impl Into<SharedString>, hint: impl 
         })
         .managed_tooltip(move |window, cx| tip(hint.clone(), window, cx))
         .child(anchor(anchors, id))
-        .child(div().flex_1().min_w_0().truncate().child(words.into()))
-        .child(Icon::default().path("icons/chevron-down.svg").with_size(px(11.)).text_color(theme.muted_foreground))
+        .when(there > 0., |d| {
+            d.child(
+                h_flex()
+                    .size_full()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .pl(px(9. - 2. * snug))
+                    .pr(px(9. - 4. * snug))
+                    .gap(px(4. - 2. * snug))
+                    .opacity((2. * there - 1.).max(0.))
+                    .child(div().flex_1().min_w_0().truncate().child(words))
+                    .child(Icon::default().path("icons/chevron-down.svg").with_size(px(11. - snug)).text_color(theme.muted_foreground)),
+            )
+        })
+        .when(there < 1., |d| d.child(div().absolute().inset_0().flex().items_center().justify_center().opacity((1. - 2. * there).max(0.)).child(Icon::default().path(icon).with_size(px(icon_w())).text_color(sign))))
 }
 
 /// How much of a row a button takes, with the gap after it, and a hairline
@@ -326,20 +345,27 @@ pub fn fold_button(id: &'static str, icon: &'static str, words: impl Into<Shared
     strip_button(id, icon, words, lit, live, theme).child(anchor(anchors, id))
 }
 
-/// How wide the box a page's number is typed in stands, with how many
-/// there are after it.
-pub const PAGE_W: f32 = 44. + 46.;
+/// How wide a number of a file of so many pages is.
+fn number_w(all: usize, cx: &App) -> f32 {
+    crate::ribbon::measure(&"0".repeat(all.max(10).to_string().len()), words_size(), FontWeight::NORMAL, cx)
+}
 
-/// How much wider the box and the count after it stand for a file of a
-/// thousand pages and more, whose numbers were cut in a box for three digits.
-pub fn page_more(all: usize) -> f32 {
-    8. * (all.max(1).ilog10() as f32 - 2.).max(0.)
+/// How wide the box a page's number is typed in stands, how many there are
+/// after it, and the hairline between them and the zoom: as wide as the
+/// longest number of the file is.
+pub fn page_w(all: usize, cx: &App) -> f32 {
+    number_w(all, cx) + 18. + count_w(all, cx) + 2. + hairline_w()
+}
+
+fn count_w(all: usize, cx: &App) -> f32 {
+    5. + crate::ribbon::measure(&format!("/ {all}"), words_size(), FontWeight::NORMAL, cx) + 2.
 }
 
 /// The box a page's number is typed in, with how many there are after it:
 /// the place in a document, the same in every pane. `inside` is the field
 /// while it is typed in, else the number.
-pub fn page_box(id: &'static str, inside: AnyElement, all: usize, live: bool, words: SharedString, theme: &Theme) -> Stateful<Div> {
+pub fn page_box(id: &'static str, inside: AnyElement, all: usize, live: bool, words: SharedString, cx: &App) -> Stateful<Div> {
+    let theme = cx.theme();
     let wash = theme.foreground.opacity(0.05);
     let pale = theme.muted_foreground.opacity(0.4);
     h_flex()
@@ -351,9 +377,9 @@ pub fn page_box(id: &'static str, inside: AnyElement, all: usize, live: bool, wo
             div()
                 .id(ElementId::Name(format!("{id}-box").into()))
                 .flex_shrink_0()
-                .w(px(44. + page_more(all)))
+                .w(px(number_w(all, cx) + 18.))
                 .h(px(field_h()))
-                .px(px(7.))
+                .px(px(8.))
                 .flex()
                 .items_center()
                 .rounded(px(7.))
@@ -364,7 +390,7 @@ pub fn page_box(id: &'static str, inside: AnyElement, all: usize, live: bool, wo
                 .managed_tooltip(move |window, cx| tip(words.clone(), window, cx))
                 .child(inside),
         )
-        .child(div().flex_shrink_0().pl(px(5.)).min_w(px(41. + page_more(all))).text_color(if live { theme.muted_foreground } else { pale }).child(if live { format!("/ {all}") } else { "/ –".into() }))
+        .child(div().flex_shrink_0().pl(px(5.)).w(px(count_w(all, cx))).whitespace_nowrap().text_color(if live { theme.muted_foreground } else { pale }).child(if live { format!("/ {all}") } else { "/ –".into() }))
 }
 
 /// The zoom's three controls: farther, how large (a press drops the sizes
@@ -408,21 +434,23 @@ fn zoom_said_w(cx: &App) -> f32 {
     names.into_iter().map(|w| crate::ribbon::measure(t(w), words_size(), FontWeight::NORMAL, cx) + 14.).fold(54., f32::max)
 }
 
-/// What there is of the zoom: nothing, what it is at, or that between its two
-/// buttons.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// What there is of the place in a file and of the zoom, at the row's right
+/// end. They are not what a file is worked on with, so short of room they give
+/// way before any tool or page's name does: first the zoom's two buttons, and
+/// then all of it is one control, the place, which drops the rest.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Zoom {
-    Gone,
+    One,
     Said,
     Full,
 }
 
 impl Zoom {
     /// Its share, at rest: one with its buttons, none without, and one less
-    /// than none when it is gone.
+    /// than none as one control.
     pub fn share(self) -> f32 {
         match self {
-            Zoom::Gone => -1.,
+            Zoom::One => -1.,
             Zoom::Said => 0.,
             Zoom::Full => 1.,
         }
@@ -432,46 +460,89 @@ impl Zoom {
 /// How much of the zoom is there now: its parts go and come over a moment.
 /// `id` is its first button's.
 pub fn zoom_share(id: &'static str, zoom: Zoom) -> f32 {
-    chosen(&format!("{id}:full"), zoom == Zoom::Full) - chosen(&format!("{id}:gone"), zoom == Zoom::Gone)
+    chosen(&format!("{id}:full"), zoom == Zoom::Full) - chosen(&format!("{id}:one"), zoom == Zoom::One)
 }
 
 /// How wide the zoom stands with so much of its two buttons.
 pub fn zoom_w(share: f32, cx: &App) -> f32 {
-    if share < 0. { zoom_said_w(cx) * (1. + share) } else { zoom_said_w(cx) + zoom_ends() * share }
+    zoom_said_w(cx) + 2. * step() * share.max(0.)
 }
 
-/// How much of that the two buttons are.
-fn zoom_ends() -> f32 {
-    2. * step()
+/// How wide the place and the zoom stand: `all` is how many pages there are,
+/// none in a file that has no pages.
+pub fn view_w(all: Option<usize>, share: f32, cx: &App) -> f32 {
+    let whole = all.map_or(0., |all| page_w(all, cx)) + zoom_w(share, cx);
+    whole + (one_w(all, cx) - whole) * (-share).clamp(0., 1.)
 }
 
-/// How much is said of the place in a file at the strip's right end: the words
-/// there are and the page, the page, or in a pane too narrow for the page's
-/// name beside it, nothing: the panel beside the file has the pages then.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub enum Place {
-    Left,
-    Said,
-    Counted,
+/// How wide the one control is that stands for both.
+fn one_w(all: Option<usize>, cx: &App) -> f32 {
+    all.map_or(button(), |all| number_w(all, cx) + 3. + count_w(all, cx) + 12.)
+}
+
+/// The place and the zoom in one control: the page of how many, or with no
+/// pages the zoom's icon. A press drops what it stands for. `number` is the
+/// page, or the field it is typed in, and `at` the zoom's words, for the
+/// tooltip.
+pub fn view_one(id: &'static str, number: Option<(AnyElement, usize)>, at: impl Into<SharedString>, live: bool, anchors: &Anchors, cx: &App) -> Stateful<Div> {
+    let (theme, at) = (cx.theme(), at.into());
+    let pale = theme.muted_foreground.opacity(0.4);
+    let Some((number, all)) = number else {
+        return strip_button(id, "icons/zoom-in-area.svg", at, Lit::Off, live, theme).child(anchor(anchors, id));
+    };
+    h_flex()
+        .id(id)
+        .relative()
+        .flex_shrink_0()
+        .w(px(one_w(Some(all), cx)))
+        .h(px(field_h()))
+        .px(px(6.))
+        .rounded(px(7.))
+        .whitespace_nowrap()
+        .text_size(px(words_size()))
+        .text_color(if live { theme.foreground } else { pale })
+        .on_mouse_down(MouseButton::Left, |_, window, cx| {
+            window.prevent_default();
+            cx.stop_propagation()
+        })
+        .when(live, |d| d.cursor_pointer().lights(id, theme.foreground.opacity(0.07)))
+        .managed_tooltip(move |window, cx| tip(at.clone(), window, cx))
+        .child(anchor(anchors, id))
+        .child(div().w(px(number_w(all, cx) + 3.)).flex_shrink_0().flex().justify_end().child(number))
+        .child(div().pl(px(5.)).text_color(if live { theme.muted_foreground } else { pale }).child(if live { format!("/ {all}") } else { "/ –".into() }))
 }
 
 /// The place and the zoom, at the strip's right end in every pane that has
-/// them: the last three are the zoom's, whose two buttons are there as far
-/// as `share` says.
-pub fn view_row(mut parts: Vec<AnyElement>, share: f32) -> Div {
+/// them: `parts` is the page's box and its hairline, where there are pages,
+/// and the zoom's three, whose two buttons are there as far as `share` says;
+/// `one` is what stands for them all (`view_one`), and `wide` how wide the
+/// whole is (`view_w`).
+pub fn view_row(mut parts: Vec<AnyElement>, one: Option<AnyElement>, wide: f32, share: f32) -> Div {
+    if share <= -0.98 {
+        return h_flex().flex_shrink_0().w(px(wide)).children(one);
+    }
     let end = |button: Option<AnyElement>| match share {
         s if s <= 0.02 => None,
         s if s >= 1. => button,
         s => button.map(|b| div().flex_shrink_0().w(px((step() * s - 2.).max(0.))).overflow_hidden().opacity(s).child(b).into_any_element()),
     };
     let (closer, how, out) = (end(parts.pop()), parts.pop(), end(parts.pop()));
-    let how = match share {
-        s if s <= -0.98 => None,
-        s if s < 0. => how.map(|h| div().min_w_0().overflow_hidden().opacity(1. + s).child(h).into_any_element()),
-        _ => how,
-    };
     parts.extend([out, how, closer].into_iter().flatten());
-    h_flex().flex_shrink_0().gap(px(2.)).items_center().children(parts).when(share.fract() != 0., |d| d.child(next_frame()))
+    let row = h_flex().flex_shrink_0().gap(px(2.)).items_center().children(parts);
+    if share >= 0. {
+        return row.when(share.fract() != 0., |d| d.child(next_frame()));
+    }
+    // The one comes in at the end they go to.
+    let side = |shown: f32| h_flex().absolute().right_0().top_0().h_full().opacity(shown.max(0.));
+    div().relative().flex_shrink_0().w(px(wide)).h(px(field_h())).overflow_hidden().child(side(1. + 2. * share).child(row)).child(side(-2. * share - 1.).children(one)).child(next_frame())
+}
+
+/// The rows at the head of the menu the one control drops: to a page, and the
+/// zoom's two buttons, which stand nowhere else then.
+pub fn view_rows(pages: Option<&'static str>) -> Vec<crate::menu::Entry> {
+    let mut rows: Vec<_> = pages.map(|words| crate::menu::Entry::choice("go-page", "icons/number-123.svg", t(words))).into_iter().chain(pages.map(|_| crate::menu::Entry::Rule)).collect();
+    rows.extend([crate::menu::Entry::choice("zoom-in", "icons/plus.svg", t("Zoom In")), crate::menu::Entry::choice("zoom-out", "icons/minus.svg", t("Zoom Out")), crate::menu::Entry::Rule]);
+    rows
 }
 
 /// A row of a list.

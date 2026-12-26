@@ -11,7 +11,7 @@ use super::*;
 use crate::widgets::Lights as _;
 use crate::i18n::{phrase, thousands};
 use crate::menu::Entry;
-use crate::office_ui::{step, strip_button, view_row, zoom_parts, zoom_w, Lit};
+use crate::office_ui::{step, strip_button, view_row, zoom_parts, Lit};
 use crate::ribbon::{call, menu, set, Hue, Set};
 
 /// The figures of what is chosen.
@@ -193,17 +193,17 @@ impl SheetPane {
     /// How large: at the strip's right end, as every pane has its zoom.
     pub fn view_strip(&self, share: f32, cx: &mut Context<Self>) -> AnyElement {
         let [out, how, closer] = zoom_parts(["sheet-zoom-out", "sheet-zoom", "sheet-zoom-in"], (self.shown, self.zoom, phrase("Whole Page")), true, &self.anchors, cx);
+        let find = self.finds_here().then(|| {
+            strip_button("sheet-find-tool", "icons/search.svg", t("Find (⌘F)"), if self.finding() { Lit::On } else { Lit::Off }, true, cx.theme()).on_click(cx.listener(|this, _, window, cx| {
+                crate::widgets::swallow_click(window, cx);
+                this.find_turn(false, window, cx)
+            }))
+        });
+        let one = crate::office_ui::view_one("sheet-view", None, self.shown.words(self.zoom, phrase("Whole Page")), true, &self.anchors, cx).on_click(cx.listener(|this, _, window, cx| {
+            crate::widgets::swallow_click(window, cx);
+            this.drop_view("sheet-view", crate::office_ui::view_rows(None), cx);
+        }));
         let mut parts = Vec::new();
-        if self.finds_here() {
-            parts.push(
-                strip_button("sheet-find-tool", "icons/search.svg", t("Find (⌘F)"), if self.finding() { Lit::On } else { Lit::Off }, true, cx.theme())
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        crate::widgets::swallow_click(window, cx);
-                        this.find_turn(false, window, cx)
-                    }))
-                    .into_any_element(),
-            );
-        }
         parts.extend([
             out.on_click(cx.listener(|this, _, window, cx| {
                 crate::widgets::swallow_click(window, cx);
@@ -212,11 +212,7 @@ impl SheetPane {
             .into_any_element(),
             how.on_click(cx.listener(|this, _, window, cx| {
                 crate::widgets::swallow_click(window, cx);
-                let now = (this.zoom * 100.).round() as i32;
-                let fit = this.shown == Fit::Page;
-                let mut list = vec![Entry::Choice { id: "fit-page".into(), icon: "icons/focus-2.svg", label: t("Fit Page").into(), picture: false, chosen: fit }, Entry::Rule];
-                list.extend([50, 75, 90, 100, 125, 150, 200, 300].map(|z| Entry::Choice { id: format!("zoom-{z}").into(), icon: "icons/search.svg", label: format!("{z}%").into(), picture: false, chosen: !fit && z == now }));
-                this.drop_under("sheet-zoom", list, cx);
+                this.drop_view("sheet-zoom", Vec::new(), cx);
             }))
             .into_any_element(),
             closer
@@ -226,12 +222,22 @@ impl SheetPane {
                 }))
                 .into_any_element(),
         ]);
-        view_row(parts, share).into_any_element()
+        h_flex().flex_shrink_0().gap(px(2.)).children(find).child(view_row(parts, Some(one.into_any_element()), crate::office_ui::view_w(None, share, cx), share)).into_any_element()
+    }
+
+    /// The sizes there are, under the control that says which it is, after
+    /// what else that one stands for.
+    fn drop_view(&mut self, at: &'static str, mut list: Vec<Entry>, cx: &mut Context<Self>) {
+        let now = (self.zoom * 100.).round() as i32;
+        let fit = self.shown == Fit::Page;
+        list.extend([Entry::Choice { id: "fit-page".into(), icon: "icons/focus-2.svg", label: t("Fit Page").into(), picture: false, chosen: fit }, Entry::Rule]);
+        list.extend([50, 75, 90, 100, 125, 150, 200, 300].map(|z| Entry::Choice { id: format!("zoom-{z}").into(), icon: "icons/search.svg", label: format!("{z}%").into(), picture: false, chosen: !fit && z == now }));
+        self.drop_under(at, list, cx);
     }
 
     /// How wide `view_strip` stands.
     pub fn view_wide(&self, share: f32, cx: &App) -> f32 {
-        zoom_w(share, cx) + if self.finds_here() { step() } else { 0. }
+        crate::office_ui::view_w(None, share, cx) + if self.finds_here() { step() } else { 0. }
     }
 
     /// Whether the find's button stands beside the zoom, as every Office

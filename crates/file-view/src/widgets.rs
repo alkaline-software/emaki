@@ -1352,6 +1352,20 @@ pub fn card_button(id: &'static str, icon: &'static str, words: impl Into<Shared
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
+/// How wide a find card's field is in a page `w` wide, and whether what it
+/// matches by (`options` of them) stands in a row under it. `others` is how many
+/// more buttons are beside the field. In a narrow page the words looked for keep
+/// their room and the options go down.
+pub fn find_field(w: f32, others: usize, options: usize) -> (f32, bool) {
+    let room = |buttons: usize| w - 32. - 14. - buttons as f32 * 26.;
+    if room(others + options) >= 120. || options == 0 { (room(others + options).clamp(90., 200.), false) } else { (room(others).clamp(90., 200.), true) }
+}
+
+/// That row.
+pub fn find_options(apart: bool, indent: f32, options: Vec<AnyElement>) -> Option<Div> {
+    apart.then(|| gpui_component::h_flex().gap(px(2.)).pl(px(indent)).children(options))
+}
+
 /// The card itself, at the top right of what it is over.
 pub fn find_card(id: &'static str, top: f32, theme: &gpui_component::Theme) -> Stateful<Div> {
     gpui_component::v_flex()

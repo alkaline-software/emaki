@@ -430,6 +430,8 @@ impl SheetPane {
         } else if let Some(sep) = id.strip_prefix("sep-") {
             let sep = match sep { "tab" => '\t', "semicolon" => ';', "bar" => '|', _ => ',' };
             self.reread(sep, cx);
+        } else if id == "zoom-in" || id == "zoom-out" {
+            self.zoom_step(if id == "zoom-in" { 1 } else { -1 }, cx);
         } else if let Some(p) = id.strip_prefix("zoom-").and_then(|s| s.parse::<f32>().ok()) {
             self.zoom_to(p / 100., None, cx);
         } else if id == "fit-page" {

@@ -19,6 +19,7 @@ use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use file_core::watch::Watch;
 
 use crate::i18n::t;
+use acts::FILE_REST;
 use crate::menu::{EditDo, MenuDo, Menus};
 use crate::pane::{FileBody, Pane, PaneEvent};
 use crate::panel::{heads_by_level, Beside, Panel, Paneled};
@@ -69,9 +70,8 @@ pub struct Viewer {
     /// What each line of the file's own menu does, by its place, and whose.
     doing: Vec<(&'static str, MenuDo)>,
     doing_for: Option<WeakEntity<Pane>>,
-    /// Where how the text is written was last drawn (`pane/written.rs`).
-    written_at: crate::widgets::Anchors,
-    /// Where each control that drops a menu was last drawn (`widgets::anchor`).
+    /// Where what the row's left end folds away was last drawn.
+    pub(super) ends_at: crate::widgets::Anchors,
     /// The headings of a text, beside it. A PDF, a Word document and a deck
     /// have a panel of their own, the same one (`panel.rs`).
     heads: Panel,
@@ -144,7 +144,7 @@ impl Viewer {
             making: None,
             doing: Vec::new(),
             doing_for: None,
-            written_at: Default::default(),
+            ends_at: Default::default(),
             heads,
             apart: cx.focus_handle(),
             heads_of: None,
@@ -494,11 +494,12 @@ impl Viewer {
                     }
                 }
                 "written" => {
-                    let under = this.written_at.borrow().get("written").copied();
                     if let Some(pane) = this.doing_for.as_ref().and_then(|p| p.upgrade()) {
+                        let under = pane.read(cx).anchors.borrow().get("tool-written").copied();
                         pane.update(cx, |p, cx| p.written_pick(&id, under, window, cx));
                     }
                 }
+                FILE_REST => this.file_rest(&id, window, cx),
                 what if what.starts_with("export-") => this.pick_export(what, &id, window, cx),
                 // Under a tool of the file's row.
                 what => {

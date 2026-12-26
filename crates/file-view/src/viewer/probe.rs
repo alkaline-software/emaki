@@ -43,6 +43,16 @@ impl Viewer {
                     word.read(cx).refused().iter().for_each(|line| eprintln!("refused: {line}"));
                 }
             }
+            "rows" => {
+                let Some(p) = self.pane.as_ref().map(|p| p.read(cx)) else { return true };
+                let told = match (p.word_here(), p.deck(), p.grid()) {
+                    (Some(word), ..) => crate::ribbon::told(word.read(cx), cx),
+                    (_, Some(deck), _) => crate::ribbon::told(deck.read(cx), cx),
+                    (.., Some(grid)) => crate::ribbon::told(grid.read(cx), cx),
+                    _ => crate::ribbon::told(p, cx),
+                };
+                told.iter().for_each(|line| println!("{line}"));
+            }
             "tools" => {
                 for (page, tools) in self.tools_there_are(cx) {
                     println!("{page}: {}", tools.iter().map(|(id, name)| format!("{id} ({name})")).collect::<Vec<_>>().join(", "));

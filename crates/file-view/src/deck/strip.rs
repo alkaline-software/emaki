@@ -11,7 +11,7 @@ use deckcraft_model::style::ColorRef;
 use deckcraft_model::text::{Align, Anchor, AutoFit, Bullet, Caps, Paragraph, RunProps, Spacing, Strike, TextDir};
 
 use super::*;
-use crate::office_ui::{Place, divider, page_box, view_row, zoom_parts, zoom_w, Card, Cell as Cell2, Cells, Colors, Entry, Face, List as Rows, Lit, Row, Swatch, hairline_w, words_size, PAGE_W};
+use crate::office_ui::{divider, page_box, view_one, view_row, view_w, zoom_parts, Card, Cell as Cell2, Cells, Colors, Entry, Face, List as Rows, Lit, Row, Swatch, words_size};
 use crate::menu;
 use crate::ribbon::row_on;
 use crate::widgets::swallow_click;
@@ -345,15 +345,15 @@ const WIDTHS: [f64; 6] = [0.5, 1., 1.5, 2.25, 3., 6.];
 impl DeckPane {
     /// Which slide of how many, and how large: at the strip's right end, as
     /// every pane has its place and its zoom.
-    pub fn view_strip(&self, place: Place, share: f32, cx: &mut Context<Self>) -> AnyElement {
+    pub fn view_strip(&self, share: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let (n, at) = self.state().map_or((0, 0), |d| (d.doc.slides.len(), d.selection.slide));
         let hidden = self.state().and_then(|d| d.current_slide()).is_some_and(|s| s.hidden);
-        let inside = match &self.slide_field {
-            Some(field) => gpui_component::input::Input::new(field).appearance(false).bordered(false).px(px(0.)).with_size(gpui_component::Size::Size(px(words_size() / 0.875))).into_any_element(),
-            None => div().child(if n == 0 { String::new() } else { (at + 1).to_string() }).into_any_element(),
+        let inside = |here_too: bool| match &self.slide_field {
+            Some(field) if here_too => gpui_component::input::Input::new(field).appearance(false).bordered(false).px(px(0.)).with_size(gpui_component::Size::Size(px(words_size() / 0.875))).into_any_element(),
+            _ => div().child(if n == 0 { String::new() } else { (at + 1).to_string() }).into_any_element(),
         };
-        let page = page_box("deck-slide-box", inside, n, n > 0, t("Go to Slide").into(), &theme)
+        let page = page_box("deck-slide-box", inside(share >= 0.), n, n > 0, t("Go to Slide").into(), cx)
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation()
@@ -368,18 +368,21 @@ impl DeckPane {
         let percent = self.percent();
         let [out, how, closer] = zoom_parts(["deck-zoom-out", "deck-zoom", "deck-zoom-in"], (self.fit, percent, phrase("Whole Slide")), n > 0, &self.anchors, cx);
         let note = |words: &'static str| div().flex_shrink_1().min_w_0().truncate().pr(px(10.)).text_size(px(words_size())).text_color(theme.muted_foreground).child(t(words)).into_any_element();
-        let mut parts = Vec::new();
-        if place == Place::Left {
-            // Nothing but how large it is.
-        } else if matches!(self.kept, Kept::Apart) {
-            parts.push(note(phrase("Saved only under another name")));
+        // What gives way to the names there is room for only with the rest.
+        let mut notes = Vec::new();
+        if share >= 0. {
+            notes.extend(matches!(self.kept, Kept::Apart).then(|| note(phrase("Saved only under another name"))));
+            notes.extend(hidden.then(|| note(phrase("Hidden"))));
         }
-        if hidden && place != Place::Left {
-            parts.push(note(phrase("Hidden")));
-        }
-        if place != Place::Left {
-            parts.extend([page.into_any_element(), divider(&theme).into_any_element()]);
-        }
+        let one = view_one("deck-view", Some((inside(share < 0.), n)), self.fit.words(percent, phrase("Whole Slide")), n > 0, &self.anchors, cx).when(n > 0, |d| {
+            d.on_click(cx.listener(|this, _, window, cx| {
+                swallow_click(window, cx);
+                if this.slide_field.is_none() {
+                    this.drop_view("deck-view", vec![(t("Go to Slide"), MenuDo::Deck("go-page")), ("", MenuDo::Rule), (t("Zoom In"), MenuDo::Deck("zoom-in")), (t("Zoom Out"), MenuDo::Deck("zoom-out")), ("", MenuDo::Rule)], cx);
+                }
+            }))
+        });
+        let mut parts = vec![page.into_any_element(), divider(&theme).into_any_element()];
         parts.extend([
             out.on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
@@ -388,9 +391,7 @@ impl DeckPane {
             .into_any_element(),
             how.on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
-                let Some(under) = this.anchors.borrow().get("deck-zoom").copied() else { return };
-                let items = vec![(t("Fit Page"), MenuDo::Deck("zoom-fit")), (t("Fit Width"), MenuDo::Deck("zoom-width")), (t("Whole Slide"), MenuDo::Deck("zoom-whole")), ("", MenuDo::Rule), ("50%", MenuDo::Deck("zoom-50")), ("75%", MenuDo::Deck("zoom-75")), ("100%", MenuDo::Deck("zoom-100")), ("150%", MenuDo::Deck("zoom-150")), ("200%", MenuDo::Deck("zoom-200"))];
-                cx.emit(DeckEvent::Menu(point(under.left(), under.bottom() + px(4.)), items));
+                this.drop_view("deck-zoom", Vec::new(), cx);
             }))
             .into_any_element(),
             closer
@@ -400,17 +401,25 @@ impl DeckPane {
                 }))
                 .into_any_element(),
         ]);
-        view_row(parts, share).into_any_element()
+        h_flex().flex_shrink_0().gap(px(2.)).children(notes).child(view_row(parts, Some(one.into_any_element()), view_w(Some(n), share, cx), share)).into_any_element()
+    }
+
+    /// The sizes there are, under the control that says which it is, after
+    /// what else that one stands for.
+    fn drop_view(&self, at: &'static str, mut items: Vec<(&'static str, MenuDo)>, cx: &mut Context<Self>) {
+        let Some(under) = self.anchors.borrow().get(at).copied() else { return };
+        items.extend([(t("Fit Page"), MenuDo::Deck("zoom-fit")), (t("Fit Width"), MenuDo::Deck("zoom-width")), (t("Whole Slide"), MenuDo::Deck("zoom-whole")), ("", MenuDo::Rule)]);
+        items.extend([("50%", "zoom-50"), ("75%", "zoom-75"), ("100%", "zoom-100"), ("150%", "zoom-150"), ("200%", "zoom-200")].map(|(words, id)| (words, MenuDo::Deck(id))));
+        cx.emit(DeckEvent::Menu(point(under.left(), under.bottom() + px(4.)), items));
     }
 
     /// How wide `view_strip` stands, its notes left out: they give way.
-    pub fn view_wide(&self, place: Place, share: f32, cx: &App) -> f32 {
-        let page = if place == Place::Left { 0. } else { PAGE_W + hairline_w() };
-        page + zoom_w(share, cx)
+    pub fn view_wide(&self, share: f32, cx: &App) -> f32 {
+        view_w(Some(self.state().map_or(0, |d| d.doc.slides.len())), share, cx)
     }
 
     /// The field a slide's number is typed in, out in the strip.
-    fn ask_slide(&mut self, here: usize, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn ask_slide(&mut self, here: usize, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_component::input::{InputEvent, InputState};
         swallow_click(window, cx);
         let field = cx.new(|cx| InputState::new(window, cx));

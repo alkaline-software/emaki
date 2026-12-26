@@ -8,7 +8,7 @@ use wordcraft_doc::{Block, StoryRef};
 use wordcraft_engine::cmd::format;
 
 use super::*;
-use crate::office_ui::{Place, divider, page_box, strip_button, view_row, zoom_parts, zoom_w, Card, Colors, Entry, List, Lit, Row, Swatch, PAGE_W, hairline_w, step, words_size};
+use crate::office_ui::{divider, page_box, strip_button, view_one, view_row, view_rows, view_w, zoom_parts, Card, Colors, Entry, List, Lit, Row, Swatch, step, words_size};
 use crate::widgets::swallow_click;
 
 const SIZES: [f64; 18] = [8., 9., 10., 10.5, 11., 12., 14., 16., 18., 20., 22., 24., 26., 28., 36., 48., 60., 72.];
@@ -203,18 +203,20 @@ impl WordPane {
 
     /// The words there are, which page of how many, and how large: at the
     /// strip's right end, as every pane has its place and its zoom. Short
-    /// of room the count of words is left out, and then the page (`Place`).
-    pub fn view_strip(&mut self, place: Place, share: f32, cx: &mut Context<Self>) -> AnyElement {
+    /// of room the count of words is left out, and then the rest is one
+    /// control (`office_ui::Zoom`).
+    pub fn view_strip(&mut self, counted: bool, share: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let layout = self.session.layout();
         let zoom = self.scale(&layout).usual;
         let all = layout.pages.len();
+        self.pages_n.set(all);
         let here = self.page_here.get().clamp(1, all.max(1));
-        let inside = match &self.page_field {
-            Some(field) => gpui_component::input::Input::new(field).appearance(false).bordered(false).px(px(0.)).with_size(gpui_component::Size::Size(px(words_size() / 0.875))).into_any_element(),
-            None => div().child(here.to_string()).into_any_element(),
+        let inside = |here_too: bool| match &self.page_field {
+            Some(field) if here_too => gpui_component::input::Input::new(field).appearance(false).bordered(false).px(px(0.)).with_size(gpui_component::Size::Size(px(words_size() / 0.875))).into_any_element(),
+            _ => div().child(here.to_string()).into_any_element(),
         };
-        let page = page_box("word-page", inside, all, true, crate::shortcuts::keyed(t("Go to Page"), "pdf-go").into(), &theme)
+        let page = page_box("word-page", inside(share >= 0.), all, true, crate::shortcuts::keyed(t("Go to Page"), "pdf-go").into(), cx)
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
                 cx.stop_propagation()
@@ -232,11 +234,11 @@ impl WordPane {
                 }
             }));
         let [out, how, closer] = zoom_parts(["word-zoom-out", "word-zoom", "word-zoom-in"], (self.fit, zoom / FULL, phrase("Whole Page")), true, &self.anchors, cx);
-        let mut parts = Vec::new();
-        if place == Place::Counted {
-            parts.push(div().flex_shrink_0().pr(px(10.)).text_size(px(words_size())).text_color(theme.muted_foreground).child(self.words_said()).into_any_element());
+        let mut before = Vec::new();
+        if counted {
+            before.push(div().flex_shrink_0().pr(px(10.)).text_size(px(words_size())).text_color(theme.muted_foreground).child(self.words_said()).into_any_element());
         }
-        parts.extend((!crate::host::acts_apart()).then(|| {
+        before.extend((!crate::host::acts_apart()).then(|| {
             strip_button("word-find-tool", "icons/search.svg", t("Find (⌘F)"), if self.find.open { Lit::On } else { Lit::Off }, true, &theme)
                 .on_click(cx.listener(|this, _, window, cx| {
                     swallow_click(window, cx);
@@ -244,9 +246,19 @@ impl WordPane {
                 }))
                 .into_any_element()
         }));
-        if place != Place::Left {
-            parts.extend([page.ml(px(4.)).into_any_element(), divider(&theme).into_any_element()]);
-        }
+        let one = view_one("word-view", Some((inside(share < 0.), all)), self.fit.words(zoom / FULL, phrase("Whole Page")), true, &self.anchors, cx)
+            .on_action(cx.listener(|this, _: &gpui_component::input::Escape, window, cx| {
+                this.page_field = None;
+                window.focus(&this.focus, cx);
+                cx.notify();
+            }))
+            .on_click(cx.listener(|this, _, window, cx| {
+                swallow_click(window, cx);
+                if this.page_field.is_none() {
+                    this.drop_view("word-view", view_rows(Some(phrase("Go to Page"))), cx);
+                }
+            }));
+        let mut parts = vec![page.into_any_element(), divider(&theme).into_any_element()];
         parts.extend([
             out.on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
@@ -255,17 +267,7 @@ impl WordPane {
             .into_any_element(),
             how.on_click(cx.listener(|this, _, window, cx| {
                 swallow_click(window, cx);
-                let Some(under) = this.anchors.borrow().get("word-zoom").copied() else { return };
-                let on = |z: Fit| this.fit == z;
-                let mut list = vec![
-                    crate::menu::Entry::Choice { id: "fit".into(), icon: "icons/focus-2.svg", label: t("Fit Page").into(), picture: false, chosen: on(Fit::Page) },
-                    crate::menu::Entry::Choice { id: "width".into(), icon: "icons/width-wide.svg", label: t("Fit Width").into(), picture: false, chosen: on(Fit::Width) },
-                    crate::menu::Entry::Choice { id: "page".into(), icon: "icons/file.svg", label: t("Whole Page").into(), picture: false, chosen: on(Fit::Whole) },
-                    crate::menu::Entry::Rule,
-                ];
-                list.extend([50, 75, 100, 125, 150, 200].map(|z| crate::menu::Entry::Choice { id: format!("zoom-{z}").into(), icon: "icons/search.svg", label: format!("{z}%").into(), picture: false, chosen: on(Fit::At(z as f32 / 100.)) }));
-                this.menus.show_under("word", under, list);
-                cx.notify();
+                this.drop_view("word-zoom", Vec::new(), cx);
             }))
             .into_any_element(),
             closer
@@ -275,7 +277,24 @@ impl WordPane {
                 }))
                 .into_any_element(),
         ]);
-        view_row(parts, share).into_any_element()
+        let wide = view_w(Some(all), share, cx);
+        h_flex().flex_shrink_0().gap(px(2.)).children(before).child(view_row(parts, Some(one.into_any_element()), wide, share)).into_any_element()
+    }
+
+    /// The sizes there are, under the control that says which it is, after
+    /// what else that one stands for.
+    fn drop_view(&mut self, at: &'static str, mut list: Vec<crate::menu::Entry>, cx: &mut Context<Self>) {
+        let Some(under) = self.anchors.borrow().get(at).copied() else { return };
+        let on = |z: Fit| self.fit == z;
+        list.extend([
+            crate::menu::Entry::Choice { id: "fit".into(), icon: "icons/focus-2.svg", label: t("Fit Page").into(), picture: false, chosen: on(Fit::Page) },
+            crate::menu::Entry::Choice { id: "width".into(), icon: "icons/width-wide.svg", label: t("Fit Width").into(), picture: false, chosen: on(Fit::Width) },
+            crate::menu::Entry::Choice { id: "page".into(), icon: "icons/file.svg", label: t("Whole Page").into(), picture: false, chosen: on(Fit::Whole) },
+            crate::menu::Entry::Rule,
+        ]);
+        list.extend([50, 75, 100, 125, 150, 200].map(|z| crate::menu::Entry::Choice { id: format!("zoom-{z}").into(), icon: "icons/search.svg", label: format!("{z}%").into(), picture: false, chosen: on(Fit::At(z as f32 / 100.)) }));
+        self.menus.show_under("word", under, list);
+        cx.notify();
     }
 
     /// How many words there are, or are chosen of them.
@@ -291,10 +310,10 @@ impl WordPane {
         }
     }
 
-    /// How wide the strip's right end stands, with so much said of the place.
-    pub fn view_wide(&self, place: Place, share: f32, cx: &App) -> f32 {
-        let said = if place == Place::Counted { self.words_said().chars().count() as f32 * 6.6 + 10. } else { 0. };
-        said + if crate::host::acts_apart() { 0. } else { step() } + if place == Place::Left { 0. } else { 4. + PAGE_W + hairline_w() } + zoom_w(share, cx)
+    /// How wide the strip's right end stands, with the words counted or not.
+    pub fn view_wide(&self, counted: bool, share: f32, cx: &App) -> f32 {
+        let said = if counted { crate::ribbon::measure(&self.words_said(), words_size(), FontWeight::NORMAL, cx) + 12. } else { 0. };
+        said + if crate::host::acts_apart() { 0. } else { step() } + view_w(Some(self.pages_n.get()), share, cx)
     }
 
     pub(super) fn ask_page(&mut self, here: usize, window: &mut Window, cx: &mut Context<Self>) {

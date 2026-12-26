@@ -36,6 +36,9 @@ pub(super) enum Written {
 }
 
 /// The same asked of each, whatever it is.
+/// The menu of what the row's left end folds away.
+pub(super) const FILE_REST: &str = "tool-file-rest";
+
 macro_rules! of {
     ($what:expr, $v:ident => $does:expr) => {
         match $what {
@@ -143,6 +146,65 @@ impl Viewer {
     /// Undo and redo, side by side.
     pub fn undo_buttons(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         Some(of!(self.written(cx)?, v => v.update(cx, |v, cx| ribbon::history(v, cx))))
+    }
+
+    /// What a file is saved, exported, undone and done again with, at the
+    /// row's left end, and how wide that is. `folded`, the last two of them are
+    /// in a menu after the undo: a narrow row is for what the file is worked
+    /// on with, and these have their keys.
+    pub(super) fn file_ends(&self, dirty: bool, folded: bool, cx: &mut Context<Self>) -> (AnyElement, f32) {
+        let step = crate::office_ui::step();
+        let folds = crate::widgets::chosen(&format!("{FILE_REST}:folded"), folded);
+        let (save, export) = (self.save_button(dirty, cx), self.export_button(cx));
+        let Some((undo, redo)) = self.written(cx).map(|on| of!(on, v => v.update(cx, |v, cx| ribbon::undo_and_redo(v, cx)))) else { return (export, step) };
+        let part = |all: f32, there: f32, d: AnyElement| (there > 0.02).then(|| if there >= 1. { d } else { div().flex_shrink_0().w(px((all * there - 2.).max(0.))).overflow_hidden().opacity(there).child(d).into_any_element() });
+        let rows = self.file_rows(cx);
+        let live = !rows.is_empty();
+        let theme = cx.theme().clone();
+        let rest = crate::office_ui::kinds_button(FILE_REST, t("More"), live, &self.ends_at, &theme).when(live, |d| {
+            d.on_click(cx.listener(|this, _, window, cx| {
+                swallow_click(window, cx);
+                let under = this.ends_at.borrow().get(FILE_REST).copied();
+                if let Some(under) = under {
+                    this.menus.show_under(FILE_REST, under, this.file_rows(cx));
+                    cx.notify();
+                }
+            }))
+        });
+        let rest_w = crate::office_ui::kinds_w();
+        let row = h_flex()
+            .gap(px(2.))
+            .child(save)
+            .children(part(step, 1. - folds, export))
+            .child(h_flex().child(undo).children(part(rest_w + 2., folds, rest.into_any_element())))
+            .children(part(step, 1. - folds, redo))
+            .when(folds > 0. && folds < 1., |d| d.child(crate::widgets::next_frame()));
+        (row.into_any_element(), step * (2. + 2. * (1. - folds)) + rest_w * folds)
+    }
+
+    /// The two of them that fold away, those that can be done now.
+    fn file_rows(&self, cx: &App) -> Vec<crate::menu::Entry> {
+        use crate::menu::Entry;
+        let redo = self.written(cx).and_then(|on| of!(on, v => v.read(cx).history().tools.get(1).filter(|tool| tool.live).map(|tool| ribbon::plain(tool.words))));
+        let mut rows = Vec::new();
+        rows.extend(redo.map(|words| Entry::choice("redo", "icons/arrow-forward-up.svg", words)));
+        rows.extend(self.exports(cx).then(|| Entry::choice("export", "icons/file-export.svg", t("Export"))));
+        rows
+    }
+
+    pub(super) fn file_rest(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        match id {
+            "export" => self.export(window, cx),
+            _ => {
+                let Some(on) = self.written(cx) else { return };
+                of!(on, v => v.update(cx, |v, cx| {
+                    let id = v.history().tools.get(1).map(|tool| tool.id);
+                    if let Some(id) = id {
+                        v.press_tool(id, window, cx);
+                    }
+                }))
+            }
+        }
     }
 
     /// The find's, lit while its card is out: a press puts it out and away.

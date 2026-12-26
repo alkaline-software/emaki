@@ -341,18 +341,18 @@ impl Reader {
         };
         let any = total > 0;
         let b = |id: &'static str, icon: &'static str, words: &'static str, on: bool, live: bool| card_button(id, icon, t(words), on, live, &theme);
-        let field = (self.view_room().0 - 32. - 14. - 5. * 26.).clamp(90., 200.);
+        let (field, apart) = crate::widgets::find_field(self.view_room().0, 3, 2);
+        let mut options = vec![b("pdf-find-case", "icons/case-sensitive.svg", phrase("Match Case"), self.find.case, true).on_click(cx.listener(|this, _, _, cx| {
+                this.find.case = !this.find.case;
+                this.find_run(cx);
+            })).into_any_element(), b("pdf-find-whole", "icons/whole-word.svg", phrase("Whole Word"), self.find.whole, true).on_click(cx.listener(|this, _, _, cx| {
+                this.find.whole = !this.find.whole;
+                this.find_run(cx);
+            })).into_any_element()];
         let top = h_flex()
             .gap(px(2.))
             .child(div().w(px(field)).child(gpui_component::input::Input::new(&self.find_input).small().focus_bordered(false).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
-            .child(b("pdf-find-case", "icons/case-sensitive.svg", phrase("Match Case"), self.find.case, true).on_click(cx.listener(|this, _, _, cx| {
-                this.find.case = !this.find.case;
-                this.find_run(cx);
-            })))
-            .child(b("pdf-find-whole", "icons/whole-word.svg", phrase("Whole Word"), self.find.whole, true).on_click(cx.listener(|this, _, _, cx| {
-                this.find.whole = !this.find.whole;
-                this.find_run(cx);
-            })))
+            .children(if apart { Vec::new() } else { std::mem::take(&mut options) })
             .child(b("pdf-find-previous", "icons/chevron-up.svg", phrase("Previous (⇧⌘G)"), false, any).on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))))
             .child(b("pdf-find-next", "icons/chevron-down.svg", phrase("Next (⌘G)"), false, any).on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))
             .child(b("pdf-find-close", "icons/close.svg", phrase("Close"), false, true).on_click(cx.listener(|this, _, window, cx| {
@@ -361,7 +361,8 @@ impl Reader {
         let card = find_card("pdf-find", 10., &theme)
             // The field passes Return on; unheard, it came back as a press of its own and stepped twice.
             .on_action(|_: &gpui_component::input::Enter, _, _| {})
-            .child(top);
+            .child(top)
+            .children(crate::widgets::find_options(apart, 0., options));
         Some(match moving {
             Some(k) => card.opacity(k).child(crate::widgets::next_frame()).into_any_element(),
             None => card.into_any_element(),

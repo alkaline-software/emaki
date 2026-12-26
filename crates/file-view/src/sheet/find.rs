@@ -268,28 +268,28 @@ impl SheetPane {
         let empty = self.find.how.words.is_empty();
         let bad = !empty && self.find.how.ready().is_none();
         let figure = if empty || bad { String::new() } else if n == 0 { "0".into() } else { format!("{} / {}", crate::i18n::thousands(at + 1), crate::i18n::thousands(n)) };
+        let (field, apart) = crate::widgets::find_field(f32::from(self.frame.get().size.width), 4, 3);
+        let mut options = vec![button("sheet-find-case", "icons/case-sensitive.svg", phrase("Match Case"), self.find.how.case, true).on_click(cx.listener(|this, _, _, cx| {
+                this.find.how.case = !this.find.how.case;
+                this.find_again(cx);
+                cx.notify();
+            })).into_any_element(), button("sheet-find-whole", "icons/whole-word.svg", phrase("Whole Cell"), self.find.how.whole, true).on_click(cx.listener(|this, _, _, cx| {
+                this.find.how.whole = !this.find.how.whole;
+                this.find_again(cx);
+                cx.notify();
+            })).into_any_element(), button("sheet-find-regex", "icons/regex.svg", phrase("Regular Expression"), self.find.how.regex, true).on_click(cx.listener(|this, _, _, cx| {
+                this.find.how.regex = !this.find.how.regex;
+                this.find_again(cx);
+                cx.notify();
+            })).into_any_element()];
         let top = h_flex()
             .gap(px(2.))
             .child(button("sheet-find-more", if self.find.with_open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, phrase("Replace"), false, true).on_click(cx.listener(|this, _, _, cx| {
                 this.find.with_open = !this.find.with_open;
                 cx.notify();
             })))
-            .child(div().w(px(190.)).child(Input::new(&self.find.words).small().focus_bordered(false).when(bad, |d| d.text_color(theme.danger)).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
-            .child(button("sheet-find-case", "icons/case-sensitive.svg", phrase("Match Case"), self.find.how.case, true).on_click(cx.listener(|this, _, _, cx| {
-                this.find.how.case = !this.find.how.case;
-                this.find_again(cx);
-                cx.notify();
-            })))
-            .child(button("sheet-find-whole", "icons/whole-word.svg", phrase("Whole Cell"), self.find.how.whole, true).on_click(cx.listener(|this, _, _, cx| {
-                this.find.how.whole = !this.find.how.whole;
-                this.find_again(cx);
-                cx.notify();
-            })))
-            .child(button("sheet-find-regex", "icons/regex.svg", phrase("Regular Expression"), self.find.how.regex, true).on_click(cx.listener(|this, _, _, cx| {
-                this.find.how.regex = !this.find.how.regex;
-                this.find_again(cx);
-                cx.notify();
-            })))
+            .child(div().w(px(field)).child(Input::new(&self.find.words).small().focus_bordered(false).when(bad, |d| d.text_color(theme.danger)).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
+            .children(if apart { Vec::new() } else { std::mem::take(&mut options) })
             .child(button("sheet-find-up", "icons/chevron-up.svg", phrase("Previous (⇧⌘G)"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.find_step(-1, cx))))
             .child(button("sheet-find-down", "icons/chevron-down.svg", phrase("Next (⌘G)"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.find_step(1, cx))))
             .child(button("sheet-find-close", "icons/close.svg", phrase("Close"), false, true).on_click(cx.listener(|this, _, window, cx| this.find_close(window, cx))));
@@ -297,7 +297,7 @@ impl SheetPane {
             h_flex()
                 .gap(px(2.))
                 .pl(px(26.))
-                .child(div().w(px(190.)).child(Input::new(&self.find.with).small().focus_bordered(false)))
+                .child(div().w(px(field)).child(Input::new(&self.find.with).small().focus_bordered(false)))
                 .child(button("sheet-replace", "icons/replace.svg", phrase("Replace"), false, n > 0).on_click(cx.listener(|this, _, _, cx| this.replace(false, cx))))
                 .child(button("sheet-replace-all", "icons/replace-all.svg", phrase("Replace All"), false, n > 0).on_click(cx.listener(|this, _, window, cx| {
                     this.replace(true, cx);
@@ -308,6 +308,7 @@ impl SheetPane {
         Some(
             crate::widgets::find_card("sheet-find", if self.data.book().is_some_and(|b| !b.sheet().show_headings) { 8. } else { HEAD_H + 8. }, theme)
                 .child(top)
+                .children(crate::widgets::find_options(apart, 26., options))
                 .children(under)
                 .into_any_element(),
         )

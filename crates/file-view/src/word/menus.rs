@@ -186,6 +186,9 @@ impl WordPane {
                     self.run("text.backspace", json!({}), cx);
                 }
             }
+            "go-page" => self.ask_page(self.page_here.get(), window, cx),
+            "zoom-in" => self.zoom_step(Some(true), cx),
+            "zoom-out" => self.zoom_step(Some(false), cx),
             "fit" => self.zoom_to(Fit::Page, None, cx),
             "width" => self.zoom_to(Fit::Width, None, cx),
             "page" => self.zoom_to(Fit::Whole, None, cx),

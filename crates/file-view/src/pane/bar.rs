@@ -8,16 +8,13 @@ use super::*;
 use crate::i18n::phrase;
 use crate::live::{Block, Dialect, Here, Listed, Make};
 use crate::menu::Entry;
-use crate::ribbon::{call, menu, row, set, named, Hue, Kept, Ribbon, Set, Tool as Button, BAR};
+use crate::ribbon::{call, menu, row, set, named, Hue, Kept, Ribbon, Set, Tool as Button, Face};
 use crate::size::Fit;
 use crate::sublime;
 use crate::widgets::Anchors;
 
 /// The narrowest row in which the button to the marking tools has its name.
 const NAMED: f32 = 980.;
-/// How long a row of a text's tools or of code's is at most, where shorter ones would be three.
-const MOST: f32 = 920.;
-
 /// Which tools a file has.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Bar {
@@ -251,6 +248,7 @@ impl Pane {
         if n.forms {
             sets.push(named(Hue::Look, vec![word("tool-form", "icons/wand.svg", phrase("Tidy Up"), |p, w, cx| p.form(w, cx))]));
         }
+        sets.extend(self.written_tool());
         sets.retain(|s| !s.tools.is_empty());
         sets
     }
@@ -261,6 +259,21 @@ impl Pane {
             all.push(word("tool-replace", "icons/replace.svg", phrase("Replace"), |p, w, cx| p.find_turn(true, w, cx)).keys("⌥⌘F"));
         }
         all
+    }
+
+    /// How the text is written, by its encoding and its line breaks, for one
+    /// shown so, and the menu that changes them (`pane/written.rs`).
+    fn written_tool(&self) -> Option<Set<Self>> {
+        let (coding, ends) = self.written_how()?;
+        let said = format!("{}  {ends}", coding.choice());
+        let wide = 34. + 6.6 * said.chars().count() as f32;
+        let drop = |p: &mut Self, _: &mut Window, cx: &mut Context<Self>| {
+            let at = p.anchors.borrow().get("tool-written").copied();
+            if let Some(at) = at {
+                p.written_menu(at, cx);
+            }
+        };
+        Some(set(Hue::Plain, vec![word("tool-written", "icons/file-code.svg", phrase("Encoding and Line Breaks"), drop).face(Face::Words(said, wide))]))
     }
 
     fn code_tools(&self) -> Vec<Set<Self>> {
@@ -300,6 +313,7 @@ impl Pane {
                 edit!("tool-lower", "icons/letter-case-lower.svg", phrase("lowercase"), "lower-case", sublime::LowerCase),
             ]),
         ];
+        sets.extend(self.written_tool());
         sets.retain(|s| !s.tools.is_empty());
         sets
     }
@@ -423,15 +437,6 @@ impl Ribbon for Pane {
     }
     fn lone_tools(&self) -> Vec<Button<Self>> {
         if matches!(self.bar.on, Bar::Pdf | Bar::Marks) { vec![crate::reader::tools::mark_up(self.bar.on == Bar::Marks, true)] } else { Vec::new() }
-    }
-    fn long_rows(&self) -> (f32, f32) {
-        match self.bar.on {
-            // Marking is all in one row: a color is as near as what it is for.
-            Bar::Marks => (crate::ribbon::LONG + 60., crate::ribbon::LONG + 60.),
-            // The words of some languages are long, and there are two rows in them too.
-            Bar::Prose | Bar::Code => (BAR, MOST),
-            _ => (BAR, BAR),
-        }
     }
     fn anchors(&self) -> &Anchors {
         &self.anchors

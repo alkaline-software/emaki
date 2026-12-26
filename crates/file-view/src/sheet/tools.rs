@@ -1462,10 +1462,6 @@ impl Ribbon for SheetPane {
             Tab::Text => self.text_page(),
         }
     }
-    fn long_rows(&self) -> (f32, f32) {
-        // A page that is one row at its longest is one row.
-        if self.data.book().is_some() { (crate::ribbon::LONG, crate::ribbon::LONG) } else { (crate::ribbon::BAR, crate::ribbon::BAR) }
-    }
     fn history(&self) -> Set<Self> {
         let (undo, redo) = self.data.can();
         set(Hue::Plain, vec![

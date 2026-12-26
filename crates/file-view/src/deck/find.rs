@@ -308,25 +308,24 @@ impl DeckPane {
         let theme = cx.theme().clone();
         let empty = self.find.words.read(cx).value().is_empty();
         let n = self.find.found.len();
-        // The fields give way in a narrow room, the buttons beside them do not.
-        let wide = px((self.stage_room().0 - 210.).clamp(64., 180.));
+        let (field, apart) = crate::widgets::find_field(self.stage_room().0, 4, 2);
         let figure = if empty { String::new() } else if n == 0 { "0".into() } else { format!("{} / {n}", self.find.at + 1) };
         let b = |id: &'static str, icon: &'static str, words: &'static str, on: bool, live: bool| card_button(id, icon, t(words), on, live, &theme);
+        let mut options = vec![b("deck-find-case", "icons/case-sensitive.svg", phrase("Match Case"), self.find.case, true).on_click(cx.listener(|this, _, window, cx| {
+                this.find.case = !this.find.case;
+                this.find_run(false, window, cx);
+            })).into_any_element(), b("deck-find-whole", "icons/whole-word.svg", phrase("Whole Word"), self.find.whole, true).on_click(cx.listener(|this, _, window, cx| {
+                this.find.whole = !this.find.whole;
+                this.find_run(false, window, cx);
+            })).into_any_element()];
         let top = h_flex()
             .gap(px(2.))
             .child(b("deck-find-more", if self.find.with_open { "icons/chevron-down.svg" } else { "icons/chevron-right.svg" }, phrase("Replace"), false, true).on_click(cx.listener(|this, _, _, cx| {
                 this.find.with_open = !this.find.with_open;
                 cx.notify();
             })))
-            .child(div().w(wide).child(Input::new(&self.find.words).small().focus_bordered(false).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
-            .child(b("deck-find-case", "icons/case-sensitive.svg", phrase("Match Case"), self.find.case, true).on_click(cx.listener(|this, _, window, cx| {
-                this.find.case = !this.find.case;
-                this.find_run(false, window, cx);
-            })))
-            .child(b("deck-find-whole", "icons/whole-word.svg", phrase("Whole Word"), self.find.whole, true).on_click(cx.listener(|this, _, window, cx| {
-                this.find.whole = !this.find.whole;
-                this.find_run(false, window, cx);
-            })))
+            .child(div().w(px(field)).child(Input::new(&self.find.words).small().focus_bordered(false).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
+            .children(if apart { Vec::new() } else { std::mem::take(&mut options) })
             .child(b("deck-find-prev", "icons/chevron-up.svg", phrase("Previous (⇧⌘G)"), false, n > 0).on_click(cx.listener(|this, _, window, cx| this.find_step(-1, window, cx))))
             .child(b("deck-find-next", "icons/chevron-down.svg", phrase("Next (⌘G)"), false, n > 0).on_click(cx.listener(|this, _, window, cx| this.find_step(1, window, cx))))
             .child(b("deck-find-close", "icons/close.svg", phrase("Close"), false, true).on_click(cx.listener(|this, _, window, cx| this.find_close(window, cx))));
@@ -334,7 +333,7 @@ impl DeckPane {
             h_flex()
                 .gap(px(2.))
                 .pl(px(26.))
-                .child(div().w(wide).child(Input::new(&self.find.with).small().focus_bordered(false)))
+                .child(div().w(px(field)).child(Input::new(&self.find.with).small().focus_bordered(false)))
                 .child(b("deck-replace", "icons/replace.svg", phrase("Replace"), false, n > 0).on_click(cx.listener(|this, _, window, cx| this.replace(false, window, cx))))
                 .child(b("deck-replace-all", "icons/replace-all.svg", phrase("Replace All"), false, n > 0).on_click(cx.listener(|this, _, window, cx| this.replace(true, window, cx))))
         });
@@ -349,6 +348,7 @@ impl DeckPane {
                 })
                 .on_action(|_: &gpui_component::input::Enter, _, _| {})
                 .child(top)
+                .children(crate::widgets::find_options(apart, 26., options))
                 .children(under)
                 .when(moving.is_some(), |d| d.child(crate::widgets::next_frame()))
                 .into_any_element(),

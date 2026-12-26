@@ -1810,6 +1810,9 @@ impl DeckPane {
             "edit.duplicate" => {
                 self.as_one("Duplicate", duplicate, cx);
             }
+            "go-page" => self.ask_slide(self.state().map_or(1, |d| d.selection.slide + 1), window, cx),
+            "zoom-in" => self.zoom(Some(true), cx),
+            "zoom-out" => self.zoom(Some(false), cx),
             "zoom-fit" => self.zoom_to(Fit::Page, None, cx),
             "zoom-width" => self.zoom_to(Fit::Width, None, cx),
             "zoom-whole" => self.zoom_to(Fit::Whole, None, cx),
@@ -2461,7 +2464,16 @@ pub(crate) const MENU_WORDS: &[(&str, &str, &str)] = &[
 ];
 
 pub(crate) fn menu_icon(what: &str) -> &'static str {
-    MENU_WORDS.iter().find(|(id, ..)| *id == what).map_or("", |(_, icon, _)| icon)
+    match what {
+        "go-page" => "icons/number-123.svg",
+        "zoom-in" => "icons/plus.svg",
+        "zoom-out" => "icons/minus.svg",
+        "zoom-fit" => "icons/focus-2.svg",
+        "zoom-width" => "icons/width-wide.svg",
+        "zoom-whole" => "icons/file.svg",
+        what if what.starts_with("zoom-") => "icons/search.svg",
+        what => MENU_WORDS.iter().find(|(id, ..)| *id == what).map_or("", |(_, icon, _)| icon),
+    }
 }
 
 /// Lines of a menu by their commands, an empty one a rule.

@@ -104,6 +104,9 @@ pub enum ReadDo {
     Copy,
     SelectAll,
     Size(Fit),
+    /// The zoom a step closer or farther, and the page's number asked for.
+    Closer(bool),
+    Ask,
     Two,
     Turn,
     Night,
@@ -302,6 +305,8 @@ pub(crate) struct Reader {
     find: find::Finding,
     find_input: Entity<InputState>,
     page_input: Entity<InputState>,
+    /// Whether the keyboard is in it, as last drawn.
+    asking: Cell<bool>,
 
     // -- beside the pages
     side: crate::panel::Panel,
@@ -481,6 +486,7 @@ impl Reader {
             find: Default::default(),
             find_input,
             page_input,
+            asking: Cell::new(false),
             side: crate::panel::Panel::new(Some(filter_input)),
             went: None,
             side_of: None,
@@ -1180,6 +1186,8 @@ impl Reader {
             ReadDo::Copy => self.copy(cx),
             ReadDo::SelectAll => self.select_all(cx),
             ReadDo::Size(to) => self.set_size(to, cx),
+            ReadDo::Closer(closer) => self.zoom_step(Some(closer), cx),
+            ReadDo::Ask => self.ask_page(window, cx),
             ReadDo::Two => self.set_two(!self.two, cx),
             ReadDo::Turn => self.turn_by(1, cx),
             ReadDo::Night => self.toggle_night(cx),

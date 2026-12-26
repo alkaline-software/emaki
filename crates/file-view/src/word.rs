@@ -212,6 +212,8 @@ pub struct WordPane {
     maths: HashMap<String, Option<Arc<RenderImage>>>,
     /// The page's number being typed.
     page_field: Option<Entity<gpui_component::input::InputState>>,
+    /// How many pages there are, as last drawn.
+    pages_n: Cell<usize>,
     /// The page the middle of the view is on, from one, for the strip.
     page_here: Cell<usize>,
     pointer: Option<Point<Pixels>>,
@@ -325,6 +327,7 @@ impl WordPane {
             marked: Default::default(),
             maths: HashMap::new(),
             page_field: None,
+            pages_n: Cell::new(1),
             page_here: Cell::new(1),
             pointer: None,
             anchors: Default::default(),

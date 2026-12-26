@@ -14749,5 +14749,14 @@
   "fr": "Quadrillage",
   "de": "Gitternetzlinien",
   "es": "Líneas de cuadrícula"
+ },
+ "Encoding and Line Breaks": {
+  "zh-Hans": "编码与换行符",
+  "zh-Hant": "編碼與換行符號",
+  "ja": "文字コードと改行",
+  "ko": "인코딩 및 줄 바꿈",
+  "fr": "Encodage et sauts de ligne",
+  "de": "Codierung und Zeilenumbrüche",
+  "es": "Codificación y saltos de línea"
  }
 }

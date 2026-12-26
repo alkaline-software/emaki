@@ -398,8 +398,14 @@ impl Pane {
             Side::Read => (true, false),
             Side::Page => (false, false),
         };
-        let buttons = 3 + usize::from(replaces) + usize::from(case) + 2 * usize::from(more);
-        let field = (w - 32. - 14. - buttons as f32 * 26.).clamp(90., 200.);
+        let (field, apart) = crate::widgets::find_field(w, 3 + usize::from(replaces), usize::from(case) + 2 * usize::from(more));
+        let mut options = Vec::new();
+        if case {
+            options.push(b("file-find-case", "icons/case-sensitive.svg", phrase("Match Case"), self.finder.case, true).on_click(cx.listener(|this, _, _, cx| this.find_as(|f| f.case = !f.case, cx))).into_any_element());
+        }
+        if more {
+            options.extend([b("file-find-whole", "icons/whole-word.svg", phrase("Whole Word"), self.finder.whole, true).on_click(cx.listener(|this, _, _, cx| this.find_as(|f| f.whole = !f.whole, cx))).into_any_element(), b("file-find-regex", "icons/regex.svg", phrase("Regular Expression"), self.finder.regex, true).on_click(cx.listener(|this, _, _, cx| this.find_as(|f| f.regex = !f.regex, cx))).into_any_element()]);
+        }
         let indent = if replaces { 26. } else { 0. };
         let top = h_flex()
             .gap(px(2.))
@@ -410,11 +416,7 @@ impl Pane {
                 })))
             })
             .child(div().w(px(field)).child(Input::new(&self.finder.words).small().focus_bordered(false).when(bad, |d| d.text_color(theme.danger)).suffix(div().pl(px(6.)).text_size(px(11.)).text_color(theme.muted_foreground).child(figure))))
-            .when(case, |d| d.child(b("file-find-case", "icons/case-sensitive.svg", phrase("Match Case"), self.finder.case, true).on_click(cx.listener(|this, _, _, cx| this.find_as(|f| f.case = !f.case, cx)))))
-            .when(more, |d| {
-                d.child(b("file-find-whole", "icons/whole-word.svg", phrase("Whole Word"), self.finder.whole, true).on_click(cx.listener(|this, _, _, cx| this.find_as(|f| f.whole = !f.whole, cx))))
-                    .child(b("file-find-regex", "icons/regex.svg", phrase("Regular Expression"), self.finder.regex, true).on_click(cx.listener(|this, _, _, cx| this.find_as(|f| f.regex = !f.regex, cx))))
-            })
+            .children(if apart { Vec::new() } else { std::mem::take(&mut options) })
             .child(b("file-find-prev", "icons/chevron-up.svg", phrase("Previous (⇧⌘G)"), false, count > 0).on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))))
             .child(b("file-find-next", "icons/chevron-down.svg", phrase("Next (⌘G)"), false, count > 0).on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))
             .child(b("file-find-close", "icons/close.svg", phrase("Close"), false, true).on_click(cx.listener(|this, _, window, cx| this.text_find_close(window, cx))));
@@ -439,6 +441,7 @@ impl Pane {
                     .on_action(cx.listener(|this, _: &FindRegex, _, cx| this.find_as(|f| f.regex = !f.regex, cx)))
             })
             .child(top)
+            .children(crate::widgets::find_options(apart, indent, options))
             .children(under);
         Some(match side {
             Side::Page => div().relative().w_full().flex_shrink_0().h(px(46.)).child(card).into_any_element(),
