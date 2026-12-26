@@ -1361,7 +1361,7 @@ struct RewindSeen {
     sid: String,
     message: String,
     ours: bool,
-    rnd: Option<emaki_core::model::Round>,
+    rnd: Option<Arc<emaki_core::model::Round>>,
 }
 
 /// A conversation rewound in its terminal: the session's key, the first
@@ -1478,12 +1478,13 @@ pub struct Detail {
     /// whose the current wheel stroke is; both must outlive the frame or
     /// the bar and the wheel forget them.
     pub body_scrolls: HashMap<(usize, usize), BodyScroll>,
-    /// Everything in the session lowered for the find bar, built the first
-    /// time it is needed and dropped whenever the session is reloaded.
+    /// Everything in the session lowered for the find bar, built as the bar
+    /// opens and dropped at the first reload after it closed.
     pub find: Option<Rc<FindIndex>>,
-    /// The outline's entries, made when the panel first draws them and
-    /// dropped with every reload.
-    pub outline: Option<Rc<Vec<emaki_core::outline::Entry>>>,
+    /// The outline's entries, made when the panel first draws them.
+    pub outline: emaki_core::outline::Outline,
+    /// How tall the pieces of its long rounds are (`stretch`), by round.
+    pub stretches: HashMap<usize, Rc<std::cell::RefCell<crate::stretch::Kept>>>,
     /// How much of the conversation the reader has been at the end of:
     /// how many rounds, and how many items the last of them had. What
     /// comes after is new to them.
@@ -2385,7 +2386,7 @@ pub struct Workbench {
     rewind_driving: Option<(String, String)>,
     rewind_seen: Option<RewindSeen>,
     rewound: Option<Rewound>,
-    rewind_due: Option<emaki_core::model::Round>,
+    rewind_due: Option<Arc<emaki_core::model::Round>>,
     /// The layout was switched, to the CLI's or not: the inputs are made
     /// to agree at the next draw (`sync_inputs`).
     pub(crate) inputs_due: Option<bool>,
@@ -2502,7 +2503,9 @@ pub struct Workbench {
     /// they had scrolled down a second or two later.
     inner_list: std::cell::RefCell<Vec<(ScrollHandle, Inner)>>,
     /// The list's items are being drawn now.
-    in_list: std::cell::Cell<bool>,
+    pub(crate) in_list: std::cell::Cell<bool>,
+    /// How wide the conversation's list is in this frame.
+    pub(crate) list_w: Rc<std::cell::Cell<Pixels>>,
     scroll_inner: Option<(ScrollHandle, Inner, Pixels)>,
     /// What goes sideways in the conversation under the gesture (`side_owns`).
     scroll_side: SideStroke,
@@ -3230,6 +3233,12 @@ pub fn key_of(r: &SessionRef) -> String {
     format!("{}:{}", r.agent.as_str(), r.session_id)
 }
 
+/// Whether that is the session's key. It writes none out: a draw looks for
+/// the session showing some twenty times among all there are.
+pub(crate) fn is_key(r: &SessionRef, key: &str) -> bool {
+    key.strip_suffix(r.session_id.as_str()).and_then(|rest| rest.strip_suffix(':')) == Some(r.agent.as_str())
+}
+
 /// What was attached in the composer, as a round carries it.
 fn as_sent(attached: &[Attachment]) -> Vec<emaki_core::model::Attachment> {
     attached
@@ -3767,7 +3776,7 @@ impl Workbench {
     fn group_tabs(&mut self) {
         let mut groups: Vec<(String, Vec<String>)> = Vec::new();
         for key in &self.tabs {
-            let project = self.refs.iter().find(|r| key_of(r) == *key).map(|r| r.project()).unwrap_or_else(|| format!("\u{0}{key}"));
+            let project = self.refs.iter().find(|r| is_key(r, key)).map(|r| r.project()).unwrap_or_else(|| format!("\u{0}{key}"));
             match groups.iter_mut().find(|(p, _)| *p == project) {
                 Some((_, keys)) => keys.push(key.clone()),
                 None => groups.push((project, vec![key.clone()])),
@@ -4398,6 +4407,7 @@ impl Workbench {
                 app.on_app_quit(move |_| {
                     hub_for_quit.stop_all();
                     hub_for_quit.archive_all();
+                    crate::later::finish();
                     async {}
                 })
                 .detach();
@@ -4440,6 +4450,7 @@ impl Workbench {
         // The window's state outlives it: tabs, page, sidebar, bounds.
         cx.on_app_quit(|this, _| {
             this.save_ui(true);
+            crate::later::finish();
             async {}
         })
         .detach();
@@ -4485,7 +4496,7 @@ impl Workbench {
                     if this.now - this.limits_read >= LIMITS_SECS {
                         this.limits_read = this.now;
                         if this.limits.refresh_from_statusline() {
-                            let _ = this.limits.save();
+                            this.keep_limits();
                         }
                         if let Some(id) = this.shown_session().map(|s| s.id.clone()) {
                             this.refresh_context(&id);
@@ -5290,6 +5301,7 @@ impl Workbench {
             fields_live: Default::default(),
             inner_list: Default::default(),
             in_list: Default::default(),
+            list_w: Default::default(),
             scroll_inner: None,
             scroll_side: SideStroke::None,
             inner_kept: Default::default(),
@@ -5705,7 +5717,7 @@ impl Workbench {
                 self.trashed = trashed;
                 refs.retain(|r| {
                     let keep = !r.blank
-                        || shown.as_deref() == Some(key_of(r).as_str())
+                        || shown.as_deref().is_some_and(|key| is_key(r, key))
                         || self.driven(&r.session_id)
                         || self.hub.terminal_for(&r.session_id).is_some();
                     if !keep {
@@ -5823,7 +5835,7 @@ impl Workbench {
                     }
                 }
                 if let Some(key) = self.pending_select.clone() {
-                    if self.refs.iter().any(|r| key_of(r) == key) {
+                    if self.refs.iter().any(|r| is_key(r, &key)) {
                         self.pending_select = None;
                         self.open_session(&key, cx);
                     }
@@ -5858,7 +5870,7 @@ impl Workbench {
                 // measure: rows the conversation skips come after its
                 // last reply, and every index read it all again.
                 if let Some(d) = &self.detail {
-                    if let Some(r) = self.refs.iter().find(|r| key_of(r) == d.key) {
+                    if let Some(r) = self.refs.iter().find(|r| is_key(r, &d.key)) {
                         let changed = r.path != d.path || self.loaded_as.as_ref().is_none_or(|(k, size, mtime)| *k != d.key || *size != r.size || *mtime != r.mtime);
                         if changed && self.loading.is_none() {
                             self.load_detail(r.clone(), cx);
@@ -6574,6 +6586,12 @@ impl Workbench {
         (open || moving).then(|| FoldDraw { opening: open, moving, at: f.at, h: f.h.clone() })
     }
 
+    /// Whether a fold is shut and at rest: nothing of what it holds is
+    /// drawn.
+    pub(crate) fn fold_shut(&self, what: (u8, usize, usize)) -> bool {
+        self.folds.borrow().get(&what).is_none_or(|f| !f.open && f.at.elapsed() >= FOLD_ANIM)
+    }
+
     /// What a fold holds, in a box whose height runs up from nothing as
     /// it opens and back as it shuts, the content fading with it. The
     /// content keeps its own height and is cut by the box, and says how
@@ -6707,17 +6725,17 @@ impl Workbench {
                     self.codex_capped.remove(&session_id);
                 }
                 if self.limits.absorb_model_usage(&r.model_usage) {
-                    let _ = self.limits.save();
+                    self.keep_limits();
                 }
             }
             driver::Event::RateLimit(info) => {
                 if self.limits.absorb_rate_limit(&info, self.now) {
-                    let _ = self.limits.save();
+                    self.keep_limits();
                 }
             }
             driver::Event::Buckets { buckets, .. } if self.hub.driver_for(&session_id).is_some_and(|d| d.agent() == AgentId::Antigravity) => {
                 if self.limits.absorb_antigravity(&buckets) {
-                    let _ = self.limits.save();
+                    self.keep_limits();
                 }
             }
             driver::Event::Buckets { buckets, ordinary } => {
@@ -6726,7 +6744,7 @@ impl Workbench {
                     self.limits.codex_ordinary = ordinary;
                 }
                 if learned || ordinary.is_some() {
-                    let _ = self.limits.save();
+                    self.keep_limits();
                 }
             }
             driver::Event::Mode(m) => view.mode = m,
@@ -6817,9 +6835,9 @@ impl Workbench {
         let (old, new) = (format!("{}:{from}", agent.as_str()), format!("{}:{to}", agent.as_str()));
         // The index can have the new session's first rows before this is
         // heard: its record is then kept, and lent what it lacks.
-        let have = self.refs.iter().position(|r| key_of(r) == new);
+        let have = self.refs.iter().position(|r| is_key(r, &new));
         let begun = self.begun.iter().any(|d| d.session_id == to);
-        let left = self.refs.iter().find(|r| key_of(r) == old).cloned();
+        let left = self.refs.iter().find(|r| is_key(r, &old)).cloned();
         if have.is_none() && left.is_none() {
             return;
         }
@@ -7131,7 +7149,7 @@ impl Workbench {
         self.last_session = Some(key.to_string());
         self.sidebar_peek = false;
         self.save_ui(true);
-        if let Some(r) = self.refs.iter().find(|r| key_of(r) == key).cloned() {
+        if let Some(r) = self.refs.iter().find(|r| is_key(r, key)).cloned() {
             // The sidebar goes to the computer the session is on, so the
             // session opened is among its rows.
             let place = r.remote_id().map(str::to_string);
@@ -7188,7 +7206,12 @@ impl Workbench {
         for (ix, step) in go.split(';').map(str::to_string).enumerate() {
             cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_secs(5 * ix as u64)).await;
-                let _ = this.update(cx, |this, cx| this.probe_go(&step, cx));
+                let _ = this.update(cx, |this, cx| {
+                    this.probe_go(&step, cx);
+                    // What a step leaves for the next draw is taken at once: a
+                    // window at rest draws nothing by itself.
+                    cx.notify();
+                });
             })
             .detach();
         }
@@ -7282,7 +7305,7 @@ impl Workbench {
                 self.manage_ask_of(what, keys, true, cx);
             }
             Some("sidesel") => {
-                let titles: Vec<String> = self.side_sessions.iter().filter_map(|k| self.refs.iter().find(|r| key_of(r) == *k).map(|r| r.title.chars().take(18).collect())).collect();
+                let titles: Vec<String> = self.side_sessions.iter().filter_map(|k| self.refs.iter().find(|r| is_key(r, k)).map(|r| r.title.chars().take(18).collect())).collect();
                 eprintln!("emaki: side projects {:?} sessions {:?}", self.side_marked, titles);
             }
             Some("projects:open") => self.projects_do(ProjectsDo::Open, self.side_marked.clone(), cx),
@@ -8285,7 +8308,7 @@ impl Workbench {
     /// since, or that has a tab again, is passed over.
     fn reopen_tab(&mut self, cx: &mut Context<Self>) {
         while let Some(key) = self.closed_tabs.pop() {
-            if !self.tabs.contains(&key) && self.refs.iter().any(|r| key_of(r) == key) {
+            if !self.tabs.contains(&key) && self.refs.iter().any(|r| is_key(r, &key)) {
                 self.open_session(&key, cx);
                 return;
             }
@@ -8301,6 +8324,11 @@ impl Workbench {
     pub(crate) fn save_ui_closing(&mut self, window: &Window) {
         self.window_rect = Some(window_rect(window));
         self.save_ui(true);
+        // Where the last window's close ends the app, no quit waits for the
+        // write.
+        if !cfg!(target_os = "macos") {
+            crate::later::finish();
+        }
     }
 
     pub(crate) fn save_ui(&mut self, now: bool) {
@@ -8418,7 +8446,7 @@ impl Workbench {
         if self.indexed || self.launched.elapsed() > BESIDE_WAIT {
             if let Some(folder) = self.beside_due.take() {
                 let cwd = folder.to_string_lossy().to_string();
-                let of = |key: &String| self.refs.iter().any(|r| key_of(r) == *key && r.folder() == cwd);
+                let of = |key: &String| self.refs.iter().any(|r| is_key(r, key) && r.folder() == cwd);
                 let key = self.selected.clone().or_else(|| self.last_session.clone()).filter(|k| self.tabs.contains(k) && of(k)).or_else(|| self.tabs.iter().rev().find(|k| of(k)).cloned());
                 match key {
                     Some(key) => self.open_and_focus(&key, window, cx),
@@ -8514,10 +8542,10 @@ impl Workbench {
         // list took, per open, so a slow session can be measured, not guessed.
         let timing = std::env::var_os("EMAKI_TIMING").is_some();
         let started = std::time::Instant::now();
-        // A Claude Code session's rows are kept from one read to the next
-        // and its file read on from where it stopped (`build::LiveRows`):
-        // the session showing is read again at every write while its agent
-        // works, and a long one took half a second each time.
+        // A Claude Code session is built on from where its file was read to
+        // (`build::LiveRows`): the session showing is read again at every
+        // write while its agent works, and a long one took half a second
+        // each time.
         let rows = (r.agent == AgentId::ClaudeCode).then(|| match self.live_rows.take() {
             Some((k, rows)) if k == key && rows.path() == r.path => rows,
             _ => emaki_core::build::LiveRows::new(&r.path),
@@ -8528,17 +8556,20 @@ impl Workbench {
         // file, so a long session took the window a moment at every read.
         let explainer = self.hub.explainer.clone();
         let task = cx.background_spawn(async move {
-            let (mut session, rows) = match rows {
+            let (session, rows) = match rows {
                 Some(mut rows) => {
-                    let mut session = rows.build(&r.cwd);
+                    let mut session = rows.build_dressed(&r.cwd, explainer.version(), &|round| explainer.attach_to(round));
                     if session.title.is_empty() {
                         session.title = r.title.clone();
                     }
                     (session, Some(rows))
                 }
-                None => (adapters::for_ref(&r).load(&r), None),
+                None => {
+                    let mut session = adapters::for_ref(&r).load(&r);
+                    explainer.attach(&mut session);
+                    (session, None)
+                }
             };
-            explainer.attach(&mut session);
             (session, rows)
         });
         self.load_task = Some(cx.spawn(async move |this, cx| {
@@ -8570,7 +8601,7 @@ impl Workbench {
                 // index has read already.
                 this.settle_stop(cx);
                 if std::mem::take(&mut this.reload_wanted) {
-                    if let Some(r) = this.refs.iter().find(|r| key_of(r) == key).cloned() {
+                    if let Some(r) = this.refs.iter().find(|r| is_key(r, &key)).cloned() {
                         this.load_detail(r, cx);
                     }
                 }
@@ -8596,7 +8627,7 @@ impl Workbench {
         if !rnd.attachments.is_empty() || rnd.prompt.trim() != text.trim() {
             return;
         }
-        rnd.attachments = as_sent(attached);
+        Arc::make_mut(rnd).attachments = as_sent(attached);
     }
 
     /// A message sent from here stands at the conversation's end until
@@ -8625,7 +8656,7 @@ impl Workbench {
                 // Held in the driver's queue behind a running turn.
                 queued: out.queued,
                 ..Default::default()
-            });
+            }.into());
         }
         if !outs.is_empty() {
             self.outgoing.insert(key.to_string(), outs);
@@ -8759,7 +8790,7 @@ impl Workbench {
         }
         self.wear_outgoing(&key, &mut session);
         if self.limits.refresh_from_statusline() | self.limits.absorb_codex(&session.usage_buckets) {
-            let _ = self.limits.save();
+            self.keep_limits();
         }
         self.refresh_context(&session.id);
         let n = session.rounds.len();
@@ -8777,8 +8808,11 @@ impl Workbench {
                 let rejoin = grew && !d.list.is_following_tail() && resting && off <= NEAR_END;
                 d.session = Rc::new(session);
                 d.path = path;
-                d.find = None;
-                d.outline = None;
+                // What the find bar scans is of the rounds as they were, and
+                // is brought up to these when it is next asked.
+                if !self.find_open {
+                    d.find = None;
+                }
                 // A splice that covers the item the reader is scrolled into
                 // moves the scroll anchor to that item's top: for a live
                 // session whose last round is one tall item, that is a jump
@@ -8831,7 +8865,8 @@ impl Workbench {
                     open_explanations: HashSet::new(),
                     body_scrolls: HashMap::new(),
                     find: None,
-                    outline: None,
+                    outline: Default::default(),
+                    stretches: HashMap::new(),
                     seen,
                 });
             }
@@ -8840,7 +8875,7 @@ impl Workbench {
 
     pub fn selected_ref(&self) -> Option<&SessionRef> {
         let key = self.selected.as_deref()?;
-        self.refs.iter().find(|r| key_of(r) == key)
+        self.refs.iter().find(|r| is_key(r, key))
     }
 
     /// The home page: the handscroll, the greeting, the projects worked
@@ -9152,7 +9187,7 @@ impl Workbench {
             let Ok(buckets) = task.await else { return };
             let _ = this.update(cx, |this, cx| {
                 if this.limits.absorb_antigravity(&buckets) {
-                    let _ = this.limits.save();
+                    this.keep_limits();
                     cx.notify();
                 }
             });
@@ -9182,7 +9217,7 @@ impl Workbench {
             let _ = this.update(cx, |this, cx| match size {
                 Ok(Some(size)) => {
                     if this.limits.context_windows.insert(model, size) != Some(size) {
-                        let _ = this.limits.save();
+                        this.keep_limits();
                         cx.notify();
                     }
                 }
@@ -9471,11 +9506,29 @@ impl Workbench {
             return;
         }
         self.find_open = true;
+        self.find_ready(cx);
         self.find_input.update(cx, |s, cx| {
             s.focus(window, cx);
             s.select_all(window, cx);
         });
         self.run_find(cx);
+    }
+
+    /// What the find bar scans, made off the window's thread as the bar
+    /// opens: of a long session it is a tenth of a second's work.
+    fn find_ready(&mut self, cx: &mut Context<Self>) {
+        let Some(d) = self.detail.as_ref().filter(|d| d.find.is_none()) else { return };
+        let (key, rounds) = (d.key.clone(), d.session.rounds.clone());
+        let made = cx.background_spawn(async move { FindIndex::of(&rounds, None) });
+        cx.spawn(async move |this, cx| {
+            let made = made.await;
+            let _ = this.update(cx, |this, _| {
+                if let Some(d) = this.detail.as_mut().filter(|d| d.key == key && d.find.is_none()) {
+                    d.find = Some(Rc::new(made));
+                }
+            });
+        })
+        .detach();
     }
 
     fn close_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -9521,8 +9574,13 @@ impl Workbench {
             self.find_hits.clear();
             return;
         };
-        if d.find.is_none() {
-            d.find = Some(Rc::new(FindIndex::build(&d.session)));
+        if q.trim().is_empty() {
+            self.find_hits.clear();
+            self.find_at = 0;
+            return;
+        }
+        if !d.find.as_ref().is_some_and(|f| f.is_of(&d.session.rounds)) {
+            d.find = Some(Rc::new(FindIndex::of(&d.session.rounds, d.find.as_deref())));
         }
         let idx = d.find.clone().unwrap();
         let was = self.find_hits.get(self.find_at).copied();
@@ -9575,6 +9633,11 @@ impl Workbench {
                 }
             }
             d.list.scroll_to(ListOffset { item_ix: h.round, offset_in_item: px(0.) });
+        }
+        // From the round's head down to the match, where it is further than
+        // the view is tall.
+        if let Some(jx) = h.item {
+            self.reveal_now((crate::transcript::FOUND, h.round, jx));
         }
         cx.notify();
     }
@@ -11095,7 +11158,7 @@ impl Workbench {
             return;
         }
         if self.reply_via_for(&r).0 == "spawn" && (r.agent != AgentId::ClaudeCode || self.hub.hidden_terminals()) {
-            let _ = self.hub.start_terminal(r.agent, &r.session_id, r.folder(), true, "", "", "");
+            self.hub.warm_terminal(r.agent, &r.session_id, r.folder());
         }
     }
 
@@ -11286,7 +11349,7 @@ impl Workbench {
                     return;
                 }
                 let Some(key) = self.selected.clone() else { return };
-                let rnd = seen.rnd.unwrap_or_else(|| emaki_core::model::Round { prompt: words, ..Default::default() });
+                let rnd = seen.rnd.unwrap_or_else(|| emaki_core::model::Round { prompt: words, ..Default::default() }.into());
                 // Gone already: "Summarize from here" wrote its boundary,
                 // and the transcript left the rounds itself. The words
                 // are all there is to give back.
@@ -11309,7 +11372,7 @@ impl Workbench {
     /// The words of a message rewound to, in the composer, as the
     /// terminal has them in its input: with its files, and not over
     /// anything typed there already.
-    fn rewind_words(&mut self, rnd: emaki_core::model::Round, window: &mut Window, cx: &mut Context<Self>) {
+    fn rewind_words(&mut self, rnd: Arc<emaki_core::model::Round>, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_draft(window, cx);
         self.notice = Some(Notice::said(t("rewound; your message is back in the box")));
         if !self.composer.read(cx).value().trim().is_empty() || !self.attachments.is_empty() {
@@ -12565,8 +12628,8 @@ impl Workbench {
     /// ever a prompt, and one that ran to its end read as stopped for a
     /// scan whenever the registry said idle before its rows were in the
     /// file.
-    fn withdrawal(&self) -> Option<emaki_core::model::Round> {
-        let untouched = |r: &&emaki_core::model::Round| !r.items.iter().any(|it| !matches!(it, Item::Notice { .. }));
+    fn withdrawal(&self) -> Option<Arc<emaki_core::model::Round>> {
+        let untouched = |r: &&Arc<emaki_core::model::Round>| !r.items.iter().any(|it| !matches!(it, Item::Notice { .. }));
         let rnd = self.shown_session().and_then(|s| s.withdrawn.as_ref().or_else(|| s.rounds.iter().rev().find(|r| !r.queued && !is_outgoing(&r.uuid)).filter(untouched)))?;
         let alone = rnd.prompt.trim().strip_prefix('/').is_some_and(|rest| acts_alone(rest.split_whitespace().next().unwrap_or("")));
         (matches!(rnd.source, emaki_core::model::Source::User | emaki_core::model::Source::Web) && !alone).then(|| rnd.clone())
@@ -13226,7 +13289,7 @@ impl Workbench {
         }
         if let Some((_, c)) = &next {
             if self.limits.learn_window(c) {
-                let _ = self.limits.save();
+                self.keep_limits();
             }
         }
         self.session_ctx = next;
@@ -13356,9 +13419,11 @@ impl Workbench {
     /// shows them (`cli::model_on_screen`), as the pills' keys: the model
     /// found by its name in the agent's list.
     fn screen_model(&self) -> Option<(String, String)> {
-        let r = self.selected_ref().filter(|_| self.page == Page::Session)?;
+        // Claude Code's says neither, and a screen is not read for nothing at
+        // every draw.
+        let r = self.selected_ref().filter(|r| self.page == Page::Session && r.agent != AgentId::ClaudeCode)?;
         let pty = self.hub.terminal_for(&r.session_id)?;
-        let (name, effort) = emaki_core::cli::model_on_screen(r.agent, &pty.text())?;
+        let (name, effort) = emaki_core::cli::model_on_screen(r.agent, &pty.words())?;
         let options = self.options();
         // Pi names a model by its id, the provider before it only where
         // there are several; the transcript's last says which it is.
@@ -14305,26 +14370,34 @@ impl Workbench {
         // A session's mark is in the muted ink unless it is live, so a
         // column of rows does not read as so many accents; a live one
         // wears its agent's color and turns while it works.
-        let mut folders: Vec<(String, Vec<SessionRef>)> = Vec::new();
+        let mut folders: Vec<(String, Vec<&SessionRef>)> = Vec::new();
         // The computer the tabs over the card show (`side_places`).
         let places = self.side_places();
         let place = self.side_place_now(&places);
         // A remote not connected shows no projects, only that it is not.
         let linked = place.as_deref().is_none_or(|id| self.remote_linked(id));
+        // A folder's project is asked for once, and not of each session in it.
+        let mut row_of: HashMap<(&str, &str), usize> = HashMap::new();
         for r in self.refs.iter().filter(|r| linked && r.remote_id() == place.as_deref()) {
-            let p = r.project();
-            match folders.iter_mut().find(|(name, _)| *name == p) {
-                Some((_, list)) => list.push(r.clone()),
-                None => folders.push((p, vec![r.clone()])),
-            }
+            let folder = r.folder();
+            let at = *row_of.entry((folder, if folder.is_empty() { &r.project_dir } else { "" })).or_insert_with(|| {
+                let p = r.project();
+                folders.iter().position(|(name, _)| *name == p).unwrap_or_else(|| {
+                    folders.push((p, Vec::new()));
+                    folders.len() - 1
+                })
+            });
+            folders[at].1.push(r);
         }
-        self.side_session_order(&mut folders);
+        // Every live session's dot, looked up once for all the rows.
+        let dots: HashMap<&str, Column> = self.refs.iter().filter_map(|r| Some((r.session_id.as_str(), self.dot_of(r)?))).collect();
+        self.side_session_order(&mut folders, &dots);
         // A project whose sessions just went to its folder's new place is
         // drawn from what it held, where it stood, while it closes.
         let leaving: Vec<(String, Vec<SessionRef>, u64, Instant)> = self.leaving.iter().filter(|(p, list, _, _)| !list.is_empty() && list[0].remote_id() == place.as_deref() && !folders.iter().any(|(q, _)| q == entry_base(p))).cloned().collect();
         for (p, list, _, _) in &leaving {
             let at = folders.iter().position(|(_, l)| l[0].active < list[0].active).unwrap_or(folders.len());
-            folders.insert(at, (p.clone(), list.clone()));
+            folders.insert(at, (p.clone(), list.iter().collect()));
         }
         // A project's archived sessions are under "Archived", in a row of
         // the project's own there, and the rest under "Projects": one with
@@ -14343,9 +14416,9 @@ impl Workbench {
         let temp: HashSet<String> = folders.iter().filter(|(p, list)| !is_archived_entry(p) && is_temp_list(list)).map(|(p, _)| p.clone()).collect();
         // A project whose folder is gone, here or on its computer: what
         // nobody goes back to either, put away as the temporary are.
-        let old: HashSet<String> = folders.iter().filter(|(p, list)| !is_archived_entry(p) && !temp.contains(p) && self.is_old_list(list)).map(|(p, _)| p.clone()).collect();
+        let old: HashSet<String> = folders.iter().filter(|(p, list)| !is_archived_entry(p) && !temp.contains(p) && self.is_old_list(list.iter().copied())).map(|(p, _)| p.clone()).collect();
         // A project with a session at work, waiting or just done.
-        let live: HashSet<String> = folders.iter().filter(|(p, list)| !is_archived_entry(p) && list.iter().any(|r| self.dot_of(r).is_some())).map(|(p, _)| p.clone()).collect();
+        let live: HashSet<String> = folders.iter().filter(|(p, list)| !is_archived_entry(p) && list.iter().any(|r| dots.contains_key(r.session_id.as_str()))).map(|(p, _)| p.clone()).collect();
         // The projects a session is begun in and not yet sent to, the
         // last begun first.
         let mut opened: Vec<String> = Vec::new();
@@ -14356,8 +14429,8 @@ impl Workbench {
             }
         }
         let (shown, pinned_n, archived_n, old_n, temp_n, hidden_n) = self.side_order(&names, &live, &temp, &old, &opened);
-        let mut by_name: HashMap<String, Vec<SessionRef>> = folders.into_iter().collect();
-        let folders: Vec<(String, Vec<SessionRef>)> = shown.into_iter().filter_map(|p| by_name.remove(&p).map(|list| (p, list))).collect();
+        let mut by_name: HashMap<String, Vec<&SessionRef>> = folders.into_iter().collect();
+        let folders: Vec<(String, Vec<&SessionRef>)> = shown.into_iter().filter_map(|p| by_name.remove(&p).map(|list| (p, list))).collect();
         // The archived, the old, the temporary and the hidden projects are
         // blocks of their own at the list's foot, in that order, each
         // opened and shut by its button: sections 0 to 3 here.
@@ -14451,8 +14524,8 @@ impl Workbench {
             // color, and the muted ink with none live. It used to be the
             // accent with any session live, with the phase as a dot at
             // the row's right: two marks for one thing.
-            let live: Vec<(&SessionRef, Column)> = list.iter().filter_map(|r| self.dot_of(r).map(|col| (r, col))).collect();
-            let phase = Column::LIVE.iter().find(|c| live.iter().any(|(_, col)| col == *c)).map(|c| self.column_color(*c, cx));
+            let live: Vec<Column> = list.iter().filter_map(|r| dots.get(r.session_id.as_str()).copied()).collect();
+            let phase = Column::LIVE.iter().find(|c| live.contains(c)).map(|c| self.column_color(*c, cx));
             let tint = phase.unwrap_or(theme.muted_foreground);
             let name = p.clone();
             // The folder itself, from the newest session that still has it.
@@ -14645,9 +14718,9 @@ impl Workbench {
             // The newest few, and under them any older one with a tab:
             // a session opened from further back is in the list while
             // its tab is, and leaves with it.
-            let tabbed: Vec<SessionRef> = list.iter().skip(FOLDER_ROWS).filter(|r| self.tabs.contains(&key_of(r))).cloned().collect();
+            let tabbed: Vec<&SessionRef> = list.iter().skip(FOLDER_ROWS).filter(|r| self.tabs.iter().any(|t| is_key(r, t))).copied().collect();
             let total = list.len();
-            let list: Vec<SessionRef> = list.into_iter().take(FOLDER_ROWS).chain(tabbed).collect();
+            let list: Vec<&SessionRef> = list.into_iter().take(FOLDER_ROWS).chain(tabbed).collect();
             let more = total - list.len();
             let mut body = v_flex().overflow_hidden();
             let mut body_h = 0.;
@@ -15739,13 +15812,12 @@ impl Workbench {
     /// is, so two sessions at work never trade places at each row of
     /// either. Those at rest follow, newest first. The projects keep the
     /// same rule (`side_order`).
-    fn side_session_order(&self, folders: &mut [(String, Vec<SessionRef>)]) {
-        let live: HashSet<String> = self.refs.iter().filter(|r| self.dot_of(r).is_some()).map(key_of).collect();
+    fn side_session_order(&self, folders: &mut [(String, Vec<&SessionRef>)], dots: &HashMap<&str, Column>) {
+        let live: Vec<String> = self.refs.iter().filter(|r| dots.contains_key(r.session_id.as_str())).map(key_of).collect();
         let mut order = self.session_live_order.borrow_mut();
         order.retain(|k| live.contains(k));
-        for r in self.refs.iter() {
-            let k = key_of(r);
-            if live.contains(&k) && !order.contains(&k) {
+        for k in live {
+            if !order.contains(&k) {
                 order.push(k);
             }
         }
@@ -15754,10 +15826,7 @@ impl Workbench {
         }
         for (_, list) in folders.iter_mut() {
             // Stable: those at rest keep the index's order.
-            list.sort_by_cached_key(|r| {
-                let k = key_of(r);
-                order.iter().position(|o| *o == k).unwrap_or(usize::MAX)
-            });
+            list.sort_by_cached_key(|r| order.iter().position(|o| is_key(r, o)).unwrap_or(usize::MAX));
         }
     }
 
@@ -15924,7 +15993,7 @@ impl Workbench {
             self.side_sessions.clear();
             self.side_marked.clear();
             let mut items = self.session_menu(key, RenameAt::Side);
-            if let Some(r) = self.refs.iter().find(|r| key_of(r) == key).filter(|r| !r.path.as_os_str().is_empty() && !r.is_remote()) {
+            if let Some(r) = self.refs.iter().find(|r| is_key(r, key)).filter(|r| !r.path.as_os_str().is_empty() && !r.is_remote()) {
                 items.push(("", MenuDo::Rule));
                 if r.archived {
                     // Back to its agent, to be continued.
@@ -16514,14 +16583,14 @@ impl Workbench {
     /// "Projects". A temporary project and a hidden one stay whole, in
     /// their own sections. The order is kept, so each row stands where
     /// its newest session puts it.
-    fn split_archived(&self, folders: Vec<(String, Vec<SessionRef>)>) -> Vec<(String, Vec<SessionRef>)> {
+    fn split_archived<R: std::borrow::Borrow<SessionRef>>(&self, folders: Vec<(String, Vec<R>)>) -> Vec<(String, Vec<R>)> {
         let mut out = Vec::with_capacity(folders.len());
         for (p, list) in folders {
-            if is_archived_entry(&p) || self.hidden.contains(&p) || is_temp_list(&list) || self.is_old_list(&list) {
+            if is_archived_entry(&p) || self.hidden.contains(&p) || is_temp_list(&list) || self.is_old_list(list.iter().map(R::borrow)) {
                 out.push((p, list));
                 continue;
             }
-            let (archived, active): (Vec<SessionRef>, Vec<SessionRef>) = list.into_iter().partition(|r| r.archived);
+            let (archived, active): (Vec<R>, Vec<R>) = list.into_iter().partition(|r| r.borrow().archived);
             if !active.is_empty() {
                 out.push((p.clone(), active));
             }
@@ -16799,7 +16868,7 @@ impl Workbench {
     /// on the sessions page and on its tab: its name, what can be copied
     /// of it, where it is on disk, and its tab when it has one.
     pub(crate) fn session_menu(&self, key: &str, at: RenameAt) -> Vec<(&'static str, MenuDo)> {
-        let Some(r) = self.refs.iter().find(|r| key_of(r) == key) else { return Vec::new() };
+        let Some(r) = self.refs.iter().find(|r| is_key(r, key)) else { return Vec::new() };
         let resume = emaki_core::terminal::resume_argv(r.agent, &r.session_id).iter().map(|a| emaki_core::terminal::shell_quote(a)).collect::<Vec<_>>().join(" ");
         // On a remote, the command a terminal here runs to go on there.
         let resume = match emaki_core::remote::split(r.folder()).and_then(|(id, path)| emaki_core::remote::find(id).map(|d| (d, path))) {
@@ -16911,7 +16980,7 @@ impl Workbench {
                 // it replaces.
                 let now = match self.renames.get(&key) {
                     Some(want) => want.name.clone(),
-                    None => self.refs.iter().find(|r| key_of(r) == key).map(|r| r.title.clone()).unwrap_or_default(),
+                    None => self.refs.iter().find(|r| is_key(r, &key)).map(|r| r.title.clone()).unwrap_or_default(),
                 };
                 self.renaming = Some(key);
                 // The name there is selected whole: a key replaces it,
@@ -17020,7 +17089,7 @@ impl Workbench {
         if name.is_empty() {
             return;
         }
-        let Some(r) = self.refs.iter().find(|r| key_of(r) == key).cloned() else { return };
+        let Some(r) = self.refs.iter().find(|r| is_key(r, key)).cloned() else { return };
         // The name the transcript already says: nothing to ask for, and
         // a name on its way is called off.
         if r.named == name || (r.named.is_empty() && !self.renames.contains_key(key) && r.title == name) {
@@ -17037,7 +17106,7 @@ impl Workbench {
         let typing = self.renames.get(key).is_some_and(|w| w.typing);
         self.renames.insert(key.to_string(), Rename { name: name.clone(), from: Some(r.named.clone()), typing, ..Default::default() });
         if !self.can_ask(&r) {
-            if let Some(r) = self.refs.iter_mut().find(|r| key_of(r) == key) {
+            if let Some(r) = self.refs.iter_mut().find(|r| is_key(r, key)) {
                 r.title = name;
             }
         }
@@ -17047,9 +17116,14 @@ impl Workbench {
     }
 
     fn save_titles(&self) {
-        let _ = emaki_core::paths::ensure_dirs();
         if let Ok(v) = serde_json::to_value(&self.renames) {
-            let _ = emaki_core::paths::write_json(&titles_file(), &v);
+            crate::later::write(titles_file(), v);
+        }
+    }
+
+    fn keep_limits(&self) {
+        if let Ok(v) = serde_json::to_value(&self.limits) {
+            crate::later::write(Limits::file(), v);
         }
     }
 
@@ -17084,7 +17158,7 @@ impl Workbench {
     /// has been the transcript's all along, so nothing shown was wrong.
     fn try_renames(&mut self, cx: &mut Context<Self>) {
         for (key, want) in self.renames.clone() {
-            let Some(r) = self.refs.iter().find(|r| key_of(r) == key).cloned() else { continue };
+            let Some(r) = self.refs.iter().find(|r| is_key(r, &key)).cloned() else { continue };
             if !self.can_ask(&r) || want.typing || (want.asked > 0 && r.size == want.size_asked) {
                 continue;
             }
@@ -17533,7 +17607,7 @@ impl Workbench {
                 pill = pill.child(slot.w(px(width.now())).when(fresh, |d| d.opacity(t)).when(runs, |d| d.child(next_frame())));
                 continue;
             }
-            let r = self.refs.iter().find(|r| key_of(r) == key).cloned();
+            let r = self.refs.iter().find(|r| is_key(r, &key)).cloned();
             let title = r.as_ref().map(|r| r.title.clone()).filter(|t| !t.is_empty()).unwrap_or_else(|| t("untitled").into());
             // A session not found (gone, or its agent turned off) is
             // still its agent's: the key says whose.
@@ -23805,8 +23879,8 @@ fn entry_base(name: &str) -> &str {
 
 /// Whether every session of a list ran in one of the system's temporary
 /// folders: a scratch run's project.
-fn is_temp_list(list: &[SessionRef]) -> bool {
-    list.iter().all(|r| emaki_core::paths::is_temp_dir(r.folder()))
+fn is_temp_list<R: std::borrow::Borrow<SessionRef>>(list: &[R]) -> bool {
+    list.iter().all(|r| emaki_core::paths::is_temp_dir(r.borrow().folder()))
 }
 
 /// A mark of no height under a folder's sessions while they unfold. Where
@@ -24308,7 +24382,7 @@ impl Render for Workbench {
         if std::env::var_os("EMAKI_FOCUS_DEBUG").is_some() {
             eprintln!("focus: tree={} file={} composer={} root={} keys-at-window={} web={}", self.tree_focus.is_focused(window), self.file_focus.is_focused(window), self.composer.read(cx).focus_handle(cx).is_focused(window), self.focus_handle.is_focused(window), crate::sys::keys_at_window(window), self.file_web.is_some());
         }
-        if let Some(key) = self.pending_open.take_if(|key| self.refs.iter().any(|r| key_of(r) == *key)) {
+        if let Some(key) = self.pending_open.take_if(|key| self.refs.iter().any(|r| is_key(r, key))) {
             self.open_and_focus(&key, window, cx);
         }
         if let Some(cwd) = self.pending_new_in.take() {
@@ -24809,7 +24883,7 @@ mod outgoing_tests {
     }
 
     fn session(rounds: Vec<Round>) -> Session {
-        Session { rounds, ..Default::default() }
+        Session { rounds: rounds.into_iter().map(Into::into).collect(), ..Default::default() }
     }
 
     fn out(at: i64, words: &str, session: &Session) -> Outgoing {
@@ -24858,7 +24932,7 @@ mod outgoing_tests {
         let mut shown = whole();
         assert!(rewound.leave(&mut shown) && shown.rounds.len() == 1);
         assert!(rewound.leave(&mut shown));
-        shown.rounds.push(round("outgoing-1", 40, "on its way"));
+        shown.rounds.push(round("outgoing-1", 40, "on its way").into());
         assert!(rewound.leave(&mut shown));
         assert!(rewound.leave(&mut whole()));
         assert!(!rewound.leave(&mut session(vec![round("a", 10, "one"), round("d", 40, "another")])));

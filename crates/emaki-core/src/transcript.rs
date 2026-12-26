@@ -69,25 +69,59 @@ pub fn without_pictures(v: &mut Value) {
 }
 
 pub fn read_all(path: &Path) -> Vec<Value> {
-    let Ok(file) = fs::File::open(path) else {
-        return Vec::new();
-    };
-    let mut rows = Vec::new();
-    let mut reader = BufReader::with_capacity(1 << 20, file);
-    let mut buf = Vec::new();
-    loop {
-        buf.clear();
-        match reader.read_until(b'\n', &mut buf) {
-            Ok(0) | Err(_) => break,
-            Ok(_) => {
-                if let Some(mut row) = parse_row(&buf) {
-                    without_pictures(&mut row);
-                    rows.push(row);
-                }
+    TranscriptTail::new(path.to_path_buf()).read_whole()
+}
+
+/// How much of a file is read and parsed at a time: a transcript of a few
+/// hundred megabytes is several times that as rows.
+const STEP: u64 = 16 << 20;
+
+/// `f` of each, by several threads at once where there are several, in order.
+pub(crate) fn side_by_side<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 6).min(items.len());
+    if threads < 2 {
+        return items.iter().map(f).collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let mut done: Vec<(usize, R)> = std::thread::scope(|scope| {
+        let one = || {
+            let mut mine = Vec::new();
+            loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(item) = items.get(i) else { return mine };
+                mine.push((i, f(item)));
             }
+        };
+        let others: Vec<_> = (0..threads).map(|_| scope.spawn(one)).collect();
+        others.into_iter().flat_map(|t| t.join().unwrap_or_else(|e| std::panic::resume_unwind(e))).collect()
+    });
+    done.sort_by_key(|(i, _)| *i);
+    done.into_iter().map(|(_, r)| r).collect()
+}
+
+/// The rows of whole lines, their pictures dropped. Many are parsed side by
+/// side: a long session's open is mostly this.
+fn rows_of(lines: &[&[u8]]) -> Vec<Value> {
+    const PART: usize = 1 << 20;
+    let mut parts: Vec<&[&[u8]]> = Vec::new();
+    let (mut from, mut held) = (0, 0);
+    for (i, line) in lines.iter().enumerate() {
+        held += line.len();
+        if held >= PART || i + 1 == lines.len() {
+            parts.push(&lines[from..=i]);
+            (from, held) = (i + 1, 0);
         }
     }
-    rows
+    let row = |line: &&[u8]| {
+        let mut row = parse_row(line)?;
+        without_pictures(&mut row);
+        Some(row)
+    };
+    let mut read = side_by_side(&parts, |part| part.iter().filter_map(row).collect::<Vec<Value>>());
+    if read.len() == 1 {
+        return read.remove(0);
+    }
+    read.into_iter().flatten().collect()
 }
 
 /// Incremental line reader that remembers where it stopped. Handles a partial
@@ -108,48 +142,73 @@ impl TranscriptTail {
         Self { path, offset: 0, inode: None, restarted: false, carry: Vec::new() }
     }
 
+    /// From the file's start again.
     pub fn reset(&mut self) {
         self.offset = 0;
-        self.inode = None;
         self.carry.clear();
     }
 
+    /// Everything written since the last read.
     pub fn read_new(&mut self) -> Vec<Value> {
+        let (mut rows, mut more) = self.read_step();
+        let restarted = self.restarted;
+        while more {
+            let (next, still) = self.read_step();
+            rows.extend(next);
+            more = still;
+        }
+        self.restarted |= restarted;
+        rows
+    }
+
+    /// The same, and the last line where nothing ends it.
+    pub fn read_whole(&mut self) -> Vec<Value> {
+        let mut rows = self.read_new();
+        rows.extend(rows_of(&[&std::mem::take(&mut self.carry)]));
+        rows
+    }
+
+    /// The next part of what was written since (`STEP`), and whether there is
+    /// more after it.
+    pub fn read_step(&mut self) -> (Vec<Value>, bool) {
         self.restarted = false;
         let Ok(st) = fs::metadata(&self.path) else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         let ino = file_id(&self.path, &st);
-        if let Some(prev) = self.inode {
-            if prev != ino || st.len() < self.offset {
-                self.reset();
-                self.restarted = true;
-            }
+        if self.inode.is_some_and(|was| was != ino) || st.len() < self.offset {
+            self.reset();
+            self.restarted = true;
         }
         self.inode = Some(ino);
         if st.len() <= self.offset {
-            return Vec::new();
+            return (Vec::new(), false);
         }
         let Ok(mut fh) = fs::File::open(&self.path) else {
-            return Vec::new();
+            return (Vec::new(), false);
         };
         if fh.seek(SeekFrom::Start(self.offset)).is_err() {
-            return Vec::new();
+            return (Vec::new(), false);
         }
-        let mut chunk = Vec::with_capacity((st.len() - self.offset) as usize);
-        if fh.take(st.len() - self.offset).read_to_end(&mut chunk).is_err() {
-            return Vec::new();
-        }
-        let consumed = chunk.len() as u64;
+        let due = (st.len() - self.offset).min(STEP);
         let mut data = std::mem::take(&mut self.carry);
-        data.extend_from_slice(&chunk);
+        let carried = data.len();
+        data.reserve_exact(due as usize);
+        if fh.take(due).read_to_end(&mut data).is_err() {
+            data.truncate(carried);
+            self.carry = data;
+            return (Vec::new(), false);
+        }
+        let read = (data.len() - carried) as u64;
+        self.offset += read;
+        let more = read > 0 && self.offset < st.len();
         let mut lines: Vec<&[u8]> = data.split(|b| *b == b'\n').collect();
         let tail = lines.pop().unwrap_or(&[]);
-        if !tail.is_empty() && tail.len() <= MAX_LINE_BYTES {
+        // A line cut at the step's end goes on in the next.
+        if more || tail.len() <= MAX_LINE_BYTES {
             self.carry = tail.to_vec();
         }
-        self.offset += consumed;
-        lines.into_iter().filter_map(parse_row).collect()
+        (rows_of(&lines), more)
     }
 }
 
@@ -209,55 +268,10 @@ pub fn subagent_dir(transcript_path: &Path) -> PathBuf {
     transcript_path.with_extension("").join("subagents")
 }
 
-#[derive(Debug, Clone, Default)]
-pub struct SubagentRecord {
-    pub rows: Arc<Vec<Value>>,
-    pub agent_id: String,
-    pub agent_type: String,
-    pub description: String,
-    pub path: PathBuf,
-}
+/// A file's size and time, none where there is no file.
+pub(crate) type Stamp = Option<(u64, u128)>;
 
-/// Subagent conversations, keyed by the `toolUseId` that spawned each. Records
-/// with no id are collected under the empty key.
-pub fn load_subagents(transcript_path: &Path) -> HashMap<String, Vec<SubagentRecord>> {
-    Subagents::default().load(transcript_path)
-}
-
-/// Subagents' files as they were last read, each by its size and time and
-/// its `meta.json`'s: a session followed as it grows reads again only one
-/// that was written to.
-#[derive(Default)]
-pub struct Subagents {
-    read: HashMap<PathBuf, (Stamp, Stamp, String, SubagentRecord)>,
-}
-
-type Stamp = Option<(u64, u128)>;
-
-impl Subagents {
-    /// `load_subagents`, of what is there now.
-    pub fn load(&mut self, transcript_path: &Path) -> HashMap<String, Vec<SubagentRecord>> {
-        let mut out: HashMap<String, Vec<SubagentRecord>> = HashMap::new();
-        let mut was = std::mem::take(&mut self.read);
-        let stamp = |p: &Path| fs::metadata(p).ok().map(|st| (st.len(), mtime_ns(&st)));
-        for jsonl in subagent_files(transcript_path) {
-            let meta = jsonl.with_extension("meta.json");
-            let (rows_at, meta_at) = (stamp(&jsonl), stamp(&meta));
-            let kept = was.remove(&jsonl).filter(|(r, m, ..)| rows_at.is_some() && (*r, *m) == (rows_at, meta_at));
-            let entry = kept.unwrap_or_else(|| {
-                let (key, record) = subagent(&jsonl, &meta);
-                (rows_at, meta_at, key, record)
-            });
-            if !entry.3.rows.is_empty() {
-                out.entry(entry.2.clone()).or_default().push(entry.3.clone());
-            }
-            self.read.insert(jsonl, entry);
-        }
-        out
-    }
-}
-
-fn subagent_files(transcript_path: &Path) -> Vec<PathBuf> {
+pub(crate) fn subagent_files(transcript_path: &Path) -> Vec<PathBuf> {
     let folder = subagent_dir(transcript_path);
     let Ok(entries) = fs::read_dir(&folder) else {
         return Vec::new();
@@ -274,24 +288,18 @@ fn subagent_files(transcript_path: &Path) -> Vec<PathBuf> {
     files
 }
 
-/// One subagent's conversation, and the `toolUseId` that spawned it.
-fn subagent(jsonl: &Path, meta: &Path) -> (String, SubagentRecord) {
-    let meta = paths::read_json(meta).unwrap_or(Value::Null);
-    let stem = jsonl.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    let record = SubagentRecord {
-        rows: Arc::new(read_all(jsonl)),
-        agent_id: stem.trim_start_matches("agent-").to_string(),
-        agent_type: str_of(&meta, "agentType").to_string(),
-        description: str_of(&meta, "description").to_string(),
-        path: jsonl.to_path_buf(),
-    };
-    (str_of(&meta, "toolUseId").to_string(), record)
+/// The `toolUseId` that spawned the subagent of this file, and what it is
+/// called: the kind of agent it is, else its task.
+pub(crate) fn subagent_said(file: &Path) -> (String, String) {
+    let meta = paths::read_json(&file.with_extension("meta.json")).unwrap_or(Value::Null);
+    let name = [str_of(&meta, "agentType"), str_of(&meta, "description")].into_iter().find(|n| !n.is_empty()).unwrap_or("");
+    (str_of(&meta, "toolUseId").to_string(), name.to_string())
 }
 
 // ---------------------------------------------------------------- discovery
 
 /// What we know about a session without parsing all of it.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct SessionRef {
     pub agent: AgentId,
     pub session_id: String,
@@ -652,25 +660,45 @@ pub fn naming(named: &str, from: &str, want: &str) -> Naming {
 /// neither a known agent name nor slug-shaped (when a session runs under a
 /// named agent, Claude Code writes the agent's name into that field).
 pub fn pick_title(rows: &[Value]) -> String {
-    let named = custom_title(rows);
-    if !named.is_empty() {
-        return named;
-    }
-    let agent_names: std::collections::HashSet<String> =
-        rows.iter().map(|r| str_of(r, "agentName").trim().to_string()).filter(|s| !s.is_empty()).collect();
-    let titles: Vec<String> = rows
-        .iter()
-        .filter(|r| str_of(r, "type") == "ai-title")
-        .map(|r| str_of(r, "aiTitle").trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    for title in titles.iter().rev() {
-        if agent_names.contains(title) || SLUG_SHAPED.is_match(title) {
-            continue;
+    let mut titles = Titles::default();
+    rows.iter().for_each(|row| titles.row(row));
+    titles.pick()
+}
+
+/// `pick_title`, of rows that come one by one.
+#[derive(Default)]
+pub(crate) struct Titles {
+    named: String,
+    agents: std::collections::HashSet<String>,
+    written: Vec<String>,
+}
+
+impl Titles {
+    pub(crate) fn row(&mut self, row: &Value) {
+        let agent = str_of(row, "agentName").trim();
+        if !agent.is_empty() && !self.agents.contains(agent) {
+            self.agents.insert(agent.to_string());
         }
-        return title.clone();
+        match str_of(row, "type") {
+            "custom-title" if !str_of(row, "customTitle").trim().is_empty() => self.named = str_of(row, "customTitle").trim().to_string(),
+            "ai-title" => {
+                let title = str_of(row, "aiTitle").trim();
+                // Claude Code writes the same one again and again.
+                if !title.is_empty() && self.written.last().map(String::as_str) != Some(title) {
+                    self.written.push(title.to_string());
+                }
+            }
+            _ => {}
+        }
     }
-    titles.first().cloned().unwrap_or_default()
+
+    pub(crate) fn pick(&self) -> String {
+        if !self.named.is_empty() {
+            return self.named.clone();
+        }
+        let plain = self.written.iter().rev().find(|title| !self.agents.contains(*title) && !SLUG_SHAPED.is_match(title));
+        plain.or(self.written.first()).cloned().unwrap_or_default()
+    }
 }
 
 pub fn first_prompt_title(rows: &[Value], limit: usize) -> String {
@@ -697,19 +725,13 @@ pub fn first_prompt_title(rows: &[Value], limit: usize) -> String {
 /// smaller than `min_size` are dropped.
 pub fn index_claude(projects_root: &Path, min_size: u64) -> Vec<SessionRef> {
     let own = paths::root().to_string_lossy().to_string();
-    let mut refs = Vec::new();
-    for jsonl in iter_transcripts(projects_root) {
-        let Ok(st) = fs::metadata(&jsonl) else { continue };
-        if st.len() < min_size {
-            continue;
-        }
-        let r = peek_at(&jsonl, Some(st));
-        if !r.cwd.is_empty() && paths::is_explainer_cwd(&r.cwd, &own) {
-            continue;
-        }
-        refs.push(r);
-    }
-    refs
+    // Side by side: at launch each has its two ends read and parsed, and the
+    // window lists nothing until they are.
+    let read = side_by_side(&iter_transcripts(projects_root), |jsonl| {
+        let st = fs::metadata(jsonl).ok().filter(|st| st.len() >= min_size)?;
+        Some(peek_at(jsonl, Some(st))).filter(|r| r.cwd.is_empty() || !paths::is_explainer_cwd(&r.cwd, &own))
+    });
+    read.into_iter().flatten().collect()
 }
 
 /// The bytes of an image block a user row carries, for a thumbnail. Rows are
@@ -759,29 +781,6 @@ pub fn image_block_bytes(path: &Path, uuid: &str, index: usize) -> Option<(Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_subagents_file_is_read_again_only_once_written_to() {
-        let dir = tempfile::tempdir().unwrap();
-        let main = dir.path().join("s.jsonl");
-        let folder = subagent_dir(&main);
-        fs::create_dir_all(&folder).unwrap();
-        let (one, two) = (folder.join("agent-1.jsonl"), folder.join("agent-2.jsonl"));
-        fs::write(&one, "{\"n\":1}\n").unwrap();
-        fs::write(&two, "{\"n\":1}\n").unwrap();
-        fs::write(one.with_extension("meta.json"), r#"{"toolUseId":"t1","agentType":"Explore"}"#).unwrap();
-        let mut subs = Subagents::default();
-        let first = subs.load(&main);
-        assert_eq!((first["t1"].len(), first[""].len()), (1, 1));
-        fs::write(&two, "{\"n\":1}\n{\"n\":2}\n").unwrap();
-        fs::write(two.with_extension("meta.json"), r#"{"toolUseId":"t2"}"#).unwrap();
-        let then = subs.load(&main);
-        assert!(Arc::ptr_eq(&first["t1"][0].rows, &then["t1"][0].rows), "not written to, and read again");
-        assert_eq!(then["t2"][0].rows.len(), 2);
-        assert!(!then.contains_key(""));
-        fs::remove_file(&one).unwrap();
-        assert_eq!(subs.load(&main).len(), 1);
-    }
 
     #[test]
     fn a_row_with_broken_letters_is_read_all_the_same() {

@@ -6,6 +6,8 @@
 //! pure function of the transcript (see `build`), which is what lets the
 //! markdown be regenerated at any time instead of appended to.
 
+use std::sync::Arc;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -363,7 +365,7 @@ pub struct ToolCall {
     pub explanation: String,
     pub needs_approval: bool,
     /// Nested rounds for Task calls.
-    pub subagent: Vec<Round>,
+    pub subagent: Vec<Arc<Round>>,
     pub agent_name: String,
     /// What the person answered an `AskUserQuestion` with, question by
     /// question, from the result's sidecar; empty until they have, or when
@@ -571,7 +573,9 @@ pub struct Session {
     pub version: String,
     pub git_branch: String,
     pub models: Vec<String>,
-    pub rounds: Vec<Round>,
+    /// Each shared: one that did not change is the same round in the session
+    /// read before and in the one read after (`build::LiveRows`).
+    pub rounds: Vec<Arc<Round>>,
     pub usage: Usage,
     pub usage_by_model: Vec<(String, u64)>,
     /// What the last request carried (input, cache read, cache creation):
@@ -603,7 +607,7 @@ pub struct Session {
     /// it back into its input, and kept here so the window can hand it
     /// back to the composer. Cleared by the next prompt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub withdrawn: Option<Round>,
+    pub withdrawn: Option<Arc<Round>>,
     /// The commands the agent set running in the background, in the
     /// order it started them, each with how it ended once it has.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -702,7 +706,7 @@ pub struct Artifact {
 
 impl Session {
     pub fn tool_count(&self) -> usize {
-        self.rounds.iter().map(Round::tool_count).sum()
+        self.rounds.iter().map(|r| r.tool_count()).sum()
     }
 
     pub(crate) fn add_model_usage(&mut self, model: &str, total: u64) {

@@ -100,8 +100,9 @@ pub(crate) fn drafted<T>(copy: Option<PathBuf>, path: &Path, read: impl Fn(&Path
 
 /// A file read for its pane, a workbook from what the last run left of it.
 /// A Word document, a deck and a PDF are read after, by the pane itself.
-pub(crate) fn read_drafted(path: &Path, copy: Option<PathBuf>) -> (FileView, Option<PathBuf>) {
+pub(crate) fn read_drafted(path: &Path, copy: Option<PathBuf>, shaper: Option<crate::fonts::Shaper>) -> (FileView, Option<PathBuf>) {
     let view = read_file_safe(path);
+    colors_ready(&view.body, shaper);
     let Some(copy) = copy.filter(|_| !matches!(view.body, FileBody::Word | FileBody::Deck | FileBody::Pdf)) else { return (view, None) };
     let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::sheet::read(&copy, None)));
     match read {
@@ -112,6 +113,38 @@ pub(crate) fn read_drafted(path: &Path, copy: Option<PathBuf>) -> (FileView, Opt
         }
         _ => (view, Some(unread(&copy))),
     }
+}
+
+/// The languages of the code a file holds made ready to color it, and the
+/// face it is set in, on this thread, which is not the window's: the first frame that shows the file
+/// colors it, and compiled a language's queries there (R's take 80 ms).
+fn colors_ready(body: &FileBody, shaper: Option<crate::fonts::Shaper>) {
+    let mut names: Vec<String> = Vec::new();
+    match body {
+        FileBody::Code(_, lang, _) => names.push(lang.to_string()),
+        FileBody::Markdown(text) | FileBody::Notebook(text) => {
+            for line in text.lines() {
+                let line = line.trim_start_matches(['>', ' ', '\t']);
+                let Some(said) = line.strip_prefix("```").or_else(|| line.strip_prefix("~~~")) else { continue };
+                let said = said.trim_start_matches(['`', '~', ' ', '{', '.']);
+                let name = said.split(|c: char| c.is_whitespace() || "`,}{:=".contains(c)).next().unwrap_or_default().to_ascii_lowercase();
+                if !name.is_empty() && !names.contains(&name) {
+                    names.push(name);
+                }
+            }
+        }
+        _ => {}
+    }
+    // More kinds than this in one file is a list of them, not code.
+    names.truncate(12);
+    std::thread::scope(|all| {
+        if let (Some(shaper), FileBody::Code(text, ..)) = (&shaper, body) {
+            all.spawn(|| shaper.set(text));
+        }
+        for name in &names {
+            all.spawn(|| gpui_component::highlighter::prepare(name));
+        }
+    });
 }
 
 pub(crate) fn read_file(path: &Path) -> FileView {

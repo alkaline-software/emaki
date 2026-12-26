@@ -10,6 +10,8 @@
 //! The text is lowered once per session, when the bar opens, so typing a
 //! query costs one scan of a `Vec<String>`, not a re-render of the model.
 
+use std::sync::Arc;
+
 use crate::model::{Item, Round, Session, ToolCall};
 
 /// One place a query matches: a round, and the item in it, or the prompt
@@ -21,37 +23,35 @@ pub struct Hit {
 }
 
 struct Doc {
-    round: usize,
     item: Option<usize>,
     /// The searchable text, lower-cased once.
     text: String,
 }
 
-/// Every searchable piece of one session, ready to be scanned.
+/// Every searchable piece of one session, ready to be scanned, each round's
+/// with the round it was made from.
 pub struct FindIndex {
-    docs: Vec<Doc>,
+    rounds: Vec<(Arc<Round>, Arc<Vec<Doc>>)>,
 }
 
 impl FindIndex {
     pub fn build(session: &Session) -> Self {
-        let mut docs = Vec::new();
-        for (ix, rnd) in session.rounds.iter().enumerate() {
-            if !rnd.prompt.trim().is_empty() {
-                docs.push(Doc { round: ix, item: None, text: rnd.prompt.to_lowercase() });
-            }
-            for (jx, item) in rnd.items.iter().enumerate() {
-                let text = match item {
-                    Item::Text { md, .. } | Item::Thinking { md, .. } => md.clone(),
-                    Item::Notice { text, variant, .. } => variant.said(text),
-                    Item::Tool(call) => tool_text(call),
-                };
-                if text.trim().is_empty() {
-                    continue;
-                }
-                docs.push(Doc { round: ix, item: Some(jx), text: text.to_lowercase() });
-            }
-        }
-        Self { docs }
+        Self::of(&session.rounds, None)
+    }
+
+    /// The same of these rounds, those that are in `was` taken from it: a
+    /// session read again after a write is the same rounds but for the last.
+    pub fn of(rounds: &[Arc<Round>], was: Option<&FindIndex>) -> Self {
+        let rounds = crate::transcript::side_by_side(&rounds.iter().enumerate().collect::<Vec<_>>(), |(ix, rnd)| {
+            let kept = was.and_then(|w| w.rounds.get(*ix)).filter(|(r, _)| Arc::ptr_eq(r, rnd));
+            (Arc::clone(rnd), kept.map_or_else(|| Arc::new(docs_of(rnd)), |(_, docs)| Arc::clone(docs)))
+        });
+        Self { rounds }
+    }
+
+    /// Whether it is of these very rounds.
+    pub fn is_of(&self, rounds: &[Arc<Round>]) -> bool {
+        self.rounds.len() == rounds.len() && self.rounds.iter().zip(rounds).all(|((a, _), b)| Arc::ptr_eq(a, b))
     }
 
     /// Every place `query` occurs, in reading order. An empty or blank
@@ -61,12 +61,30 @@ impl FindIndex {
         if q.is_empty() {
             return Vec::new();
         }
-        self.docs.iter().filter(|d| d.text.contains(&q)).map(|d| Hit { round: d.round, item: d.item }).collect()
+        self.rounds.iter().enumerate().flat_map(|(round, (_, docs))| docs.iter().filter(|d| d.text.contains(&q)).map(move |d| Hit { round, item: d.item })).collect()
     }
 
     pub fn is_empty(&self) -> bool {
-        self.docs.is_empty()
+        self.rounds.iter().all(|(_, docs)| docs.is_empty())
     }
+}
+
+fn docs_of(rnd: &Round) -> Vec<Doc> {
+    let mut docs = Vec::new();
+    if !rnd.prompt.trim().is_empty() {
+        docs.push(Doc { item: None, text: rnd.prompt.to_lowercase() });
+    }
+    for (jx, item) in rnd.items.iter().enumerate() {
+        let text = match item {
+            Item::Text { md, .. } | Item::Thinking { md, .. } => md.to_lowercase(),
+            Item::Notice { text, variant, .. } => variant.said(text).to_lowercase(),
+            Item::Tool(call) => tool_text(call).to_lowercase(),
+        };
+        if !text.trim().is_empty() {
+            docs.push(Doc { item: Some(jx), text });
+        }
+    }
+    docs
 }
 
 /// What a tool call is searchable by: its name and subject, the arguments a
@@ -92,7 +110,7 @@ fn tool_text(call: &ToolCall) -> String {
     parts.join("\n")
 }
 
-fn subagent_text(rounds: &[Round], out: &mut Vec<String>) {
+fn subagent_text(rounds: &[Arc<Round>], out: &mut Vec<String>) {
     for rnd in rounds {
         if !rnd.prompt.trim().is_empty() {
             out.push(rnd.prompt.clone());

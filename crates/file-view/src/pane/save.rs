@@ -908,7 +908,7 @@ mod tests {
         // sweep takes, and the file itself is read.
         let copy = kept(&book);
         std::fs::write(&copy, "cut short").unwrap();
-        let (view, left) = read_drafted(&book, Some(copy.clone()));
+        let (view, left) = read_drafted(&book, Some(copy.clone()), None);
         assert!(matches!(view.body, FileBody::Grid(_)));
         assert!(left.as_ref().is_some_and(|l| l.is_file()) && !copy.exists());
         all.clear();

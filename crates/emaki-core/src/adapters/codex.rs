@@ -29,7 +29,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 
 use regex::Regex;
 use serde_json::{Map, Value};
@@ -233,7 +233,7 @@ impl CodexAdapter {
         // Codex writes beside its parent's; its last words are its answer.
         let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
         let mut agents = Vec::new();
-        for round in &mut s.rounds {
+        for round in s.rounds.iter_mut().map(Arc::make_mut) {
             for item in &mut round.items {
                 let Item::Tool(c) = item else { continue };
                 let thread = c.input.get("thread_id").and_then(Value::as_str).unwrap_or("").to_string();
@@ -261,7 +261,7 @@ impl CodexAdapter {
                 });
                 let Some(sub) = sub else { continue };
                 // `spawn_agent`'s own output is only the task's name.
-                let said = sub.rounds.last().map(Round::reply_markdown).unwrap_or_default();
+                let said = sub.rounds.last().map(|r| r.reply_markdown()).unwrap_or_default();
                 if !said.is_empty() {
                     c.result_text = said;
                 }
@@ -1711,7 +1711,7 @@ impl Builder {
         }
         s.updated = self.rounds.last().map(|r| if r.end_ts.is_empty() { r.ts.clone() } else { r.end_ts.clone() }).unwrap_or(self.last_ts);
         s.title = self.rounds.iter().find(|r| !r.prompt.is_empty()).map(|r| one_line(&r.prompt, 72)).unwrap_or_default();
-        s.rounds = self.rounds;
+        s.rounds = self.rounds.into_iter().map(Arc::new).collect();
         s
     }
 }

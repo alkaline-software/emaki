@@ -57,6 +57,11 @@ impl Shell {
     }
 }
 
+/// Whether nothing of it is out, coming or going. Such a card draws nothing, and asks this before it makes what would be in it: the cards stand over every frame of a file, and the layouts of the diagrams and the icons, made for no one, were a fifth of a frame.
+pub fn away<V: Drops>(v: &mut V) -> bool {
+    v.shell().out.is_none()
+}
+
 /// Drops the card from under a control, or puts it away when it is out.
 /// Whether it is out after.
 pub fn drop_card<V: Drops>(v: &mut V, under: Bounds<Pixels>, window: &mut Window, cx: &mut Context<V>) -> bool {

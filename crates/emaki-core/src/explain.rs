@@ -384,7 +384,7 @@ pub fn is_refusal(text: &str) -> bool {
 }
 
 /// Locate a tool call anywhere in a session, subagents included.
-pub fn find_call<'a>(rounds: &'a [Round], call_id: &str) -> Option<&'a crate::model::ToolCall> {
+pub fn find_call<'a>(rounds: &'a [Arc<Round>], call_id: &str) -> Option<&'a crate::model::ToolCall> {
     for rnd in rounds {
         for item in &rnd.items {
             if let Item::Tool(call) = item {
@@ -406,6 +406,7 @@ pub type OnReady = Arc<dyn Fn(&str, &str) + Send + Sync>;
 pub struct Explainer {
     cfg: RwLock<Explain>,
     cache: Mutex<Map<String, Value>>,
+    version: std::sync::atomic::AtomicU64,
     inflight: Mutex<HashSet<String>>,
     on_ready: OnReady,
     /// When the child transcripts were last swept.
@@ -421,7 +422,7 @@ impl Explainer {
             })
             .map(|m| m.into_iter().filter(|(_, v)| v.is_string()).collect())
             .unwrap_or_default();
-        Arc::new(Explainer { cfg: RwLock::new(cfg), cache: Mutex::new(cache), inflight: Mutex::new(HashSet::new()), on_ready, pruned: Mutex::new(None) })
+        Arc::new(Explainer { cfg: RwLock::new(cfg), cache: Mutex::new(cache), version: Default::default(), inflight: Mutex::new(HashSet::new()), on_ready, pruned: Mutex::new(None) })
     }
 
     pub fn cfg(&self) -> Explain {
@@ -500,6 +501,7 @@ impl Explainer {
         let snapshot = {
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             cache.insert(key, Value::String(text.to_string()));
+            self.version.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if cache.len() > CACHE_MAX {
                 let drop = cache.len() - CACHE_KEEP;
                 *cache = cache.iter().skip(drop).map(|(k, v)| (k.clone(), v.clone())).collect();
@@ -529,23 +531,38 @@ impl Explainer {
     /// Cache-only and free, and reaches sessions recorded long before it
     /// was asked for.
     pub fn attach(&self, session: &mut Session) {
-        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
-        fn walk(rounds: &mut [Round], cache: &Map<String, Value>) {
-            for rnd in rounds {
-                for item in &mut rnd.items {
-                    if let Item::Tool(call) = item {
-                        if call.explanation.is_empty() {
-                            if let Some(text) = cache.get(&key_for(&call.name, &call.input)).and_then(Value::as_str) {
-                                call.explanation = text.to_string();
-                            }
-                        }
-                        if !call.subagent.is_empty() {
-                            walk(&mut call.subagent, cache);
-                        }
-                    }
+        session.rounds.iter_mut().for_each(|round| self.attach_to(round));
+    }
+
+    /// The same, of one round, which stays the round it is where none of its
+    /// calls has one.
+    pub fn attach_to(&self, round: &mut Arc<Round>) {
+        fn has(round: &Round, cache: &Map<String, Value>) -> bool {
+            round.tool_calls().any(|call| call.explanation.is_empty() && text(call, cache).is_some() || call.subagent.iter().any(|r| has(r, cache)))
+        }
+        fn text<'a>(call: &crate::model::ToolCall, cache: &'a Map<String, Value>) -> Option<&'a str> {
+            cache.get(&key_for(&call.name, &call.input)).and_then(Value::as_str).filter(|text| !text.is_empty())
+        }
+        fn fill(round: &mut Arc<Round>, cache: &Map<String, Value>) {
+            if !has(round, cache) {
+                return;
+            }
+            for call in Arc::make_mut(round).items.iter_mut().filter_map(Item::as_tool_mut) {
+                if call.explanation.is_empty() {
+                    call.explanation = text(call, cache).unwrap_or_default().to_string();
                 }
+                call.subagent.iter_mut().for_each(|round| fill(round, cache));
             }
         }
-        walk(&mut session.rounds, &cache);
+        let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        if !cache.is_empty() {
+            fill(round, &cache);
+        }
+    }
+
+    /// Another number each time there is an explanation more: a round
+    /// `attach_to` found none for may have one since.
+    pub fn version(&self) -> u64 {
+        self.version.load(std::sync::atomic::Ordering::Relaxed)
     }
 }

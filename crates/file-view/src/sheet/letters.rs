@@ -1,6 +1,10 @@
 //! Words that stand at an angle: a cell's, a chart's axis'. The window
 //! draws its letters upright only, so these are drawn as their outlines.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+
 use gpui::*;
 use hayro::kurbo::{PathEl, Point as At};
 use wordcraft_fonts::FontDb;
@@ -32,13 +36,46 @@ struct Line {
     down: f64,
 }
 
+/// What a line's letters go by: its words, how they are set, and which faces there are.
+#[derive(PartialEq, Eq, Hash)]
+struct Set {
+    text: String,
+    family: String,
+    size: u32,
+    bold: bool,
+    italic: bool,
+    faces: u64,
+}
+
 impl Turned<'_> {
     /// How long other words would be, set as these are.
     pub(super) fn of(&self, text: &str) -> f32 {
         Turned { text, ..*self }.long()
     }
 
-    fn set(&self) -> Line {
+    /// The line as it was set last, or set now. Its face is looked for among every face there is, and what is turned was set four times a frame, for its room, its length and its letters: a quarter of a frame of a workbook with slanted heads.
+    fn set(&self) -> Rc<Line> {
+        thread_local! {
+            static SET: RefCell<HashMap<Set, Rc<Line>>> = RefCell::default();
+        }
+        /// The most lines kept: a sheet's in view many times over.
+        const KEPT: usize = 600;
+        let key = Set { text: self.text.into(), family: self.family.into(), size: self.size.to_bits(), bold: self.bold, italic: self.italic, faces: FontDb::global().generation() };
+        SET.with(|set| {
+            if let Some(line) = set.borrow().get(&key) {
+                return line.clone();
+            }
+            let line = Rc::new(self.set_anew());
+            let mut set = set.borrow_mut();
+            if set.len() >= KEPT {
+                set.clear();
+            }
+            set.insert(key, line.clone());
+            line
+        })
+    }
+
+    fn set_anew(&self) -> Line {
         let db = FontDb::global();
         let style = match (self.bold, self.italic) {
             (true, true) => "Bold Italic",

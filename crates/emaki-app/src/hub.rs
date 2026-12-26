@@ -42,6 +42,10 @@ const WORKING_GRACE_S: f64 = 90.0;
 /// which it does not do to one it is writing, so a copy every few seconds
 /// bought nothing.
 const ARCHIVE_EVERY: Duration = Duration::from_secs(300);
+/// How often the sessions are listed with nothing said of a write: what the
+/// system does not tell of (an agent's first session, a folder on another
+/// machine's disk) is found by then.
+const LIST_EVERY: Duration = Duration::from_secs(20);
 /// How often the copies the agents no longer have are looked over for
 /// packing, after the look at launch.
 const PACK_EVERY: Duration = Duration::from_secs(6 * 3600);
@@ -160,6 +164,10 @@ pub struct Hub {
     /// the events from then on (`attach`).
     tx: Arc<Mutex<UnboundedSender<HubEvent>>>,
     wake: Mutex<mpsc::Sender<()>>,
+    /// What the scanner's next pass is for: a whole listing asked for, and
+    /// the files the watcher says were written.
+    asked: std::sync::atomic::AtomicBool,
+    written: Mutex<HashSet<PathBuf>>,
     /// Look for where gone folders went at the next scan, whether or not
     /// the folders the sessions name changed (`look_for_moves`).
     look_again: std::sync::atomic::AtomicBool,
@@ -266,6 +274,8 @@ impl Hub {
         let hub = Arc::new(Hub {
             tx,
             wake: Mutex::new(wake_tx),
+            asked: std::sync::atomic::AtomicBool::new(true),
+            written: Mutex::new(HashSet::new()),
             look_again: std::sync::atomic::AtomicBool::new(false),
             search_tx: Mutex::new(search_tx),
             starting: Mutex::new(HashSet::new()),
@@ -406,9 +416,22 @@ impl Hub {
     }
 
     pub fn refresh(&self) {
+        self.asked.store(true, std::sync::atomic::Ordering::Release);
+        self.wake_scanner();
+    }
+
+    fn wake_scanner(&self) {
         if let Ok(w) = self.wake.lock() {
             let _ = w.send(());
         }
+    }
+
+    /// The watcher says this was written: a pass for it, which reads the one
+    /// session where it is one's (`claude::written`). An agent at work
+    /// writes several times a second.
+    fn wrote(&self, path: PathBuf) {
+        self.written.lock().unwrap().insert(path);
+        self.wake_scanner();
     }
 
     /// Look for where gone folders went now: a session whose folder is
@@ -435,6 +458,11 @@ impl Hub {
                 let mut taken: HashMap<String, (u64, f64, Instant)> = HashMap::new();
                 let mut packed_at: Option<Instant> = None;
                 let mut purged_at: Option<Instant> = None;
+                // The sessions as last listed, when, and of which agents;
+                // and what the window was last told, with who was behind
+                // them then.
+                let mut listed: Option<(Instant, Vec<String>, Vec<SessionRef>)> = None;
+                let mut told: Option<(Vec<SessionRef>, HashMap<String, Peer>)> = None;
                 // This build's guide to building an agent, where any can
                 // read it.
                 if let Err(e) = emaki_core::workshop::write_guide() {
@@ -452,7 +480,30 @@ impl Hub {
                     if emaki_core::harness::look() {
                         hub.send(HubEvent::Built);
                     }
-                    let mut refs = adapters::index_all(200, &agents);
+                    // With nothing written since, they are as they were, and
+                    // after a write all but that one are: the watcher says
+                    // of each. With a session at work they are all looked at
+                    // each time all the same, for one whose end nothing is
+                    // written of.
+                    let at_rest = |refs: &[SessionRef]| {
+                        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
+                        !refs.iter().any(|r| r.state.phase == emaki_core::build::Phase::Working && (now - r.active < WORKING_GRACE_S || hub.peer_for(&r.session_id).is_some()))
+                    };
+                    let written = std::mem::take(&mut *hub.written.lock().unwrap());
+                    let asked = hub.asked.swap(false, std::sync::atomic::Ordering::AcqRel);
+                    let kept = match &mut listed {
+                        Some((at, of, refs)) if !asked && at.elapsed() < LIST_EVERY && *of == agents => {
+                            let known = if written.is_empty() { at_rest(refs) } else { written.iter().all(|path| adapters::claude::written(refs, path)) };
+                            known.then(|| refs.clone())
+                        }
+                        _ => None,
+                    };
+                    let (same_folders, still) = (kept.is_some(), kept.is_some() && written.is_empty());
+                    let mut refs = kept.unwrap_or_else(|| {
+                        let refs = adapters::index_all(200, &agents);
+                        listed = Some((Instant::now(), agents.clone(), refs.clone()));
+                        refs
+                    });
                     hub.settle_stopped(&mut refs);
                     // Where gone folders went is looked for at launch, when
                     // the folders the sessions name change (a session begun
@@ -463,9 +514,9 @@ impl Hub {
                     let folders_now = |refs: &[SessionRef]| -> std::collections::BTreeSet<String> {
                         refs.iter().filter(|r| !r.is_remote()).map(|r| r.folder().to_string()).filter(|f| !f.is_empty() && !emaki_core::paths::is_temp_dir(f)).collect()
                     };
-                    let mut folders = folders_now(&refs);
                     let asked = hub.look_again.swap(false, std::sync::atomic::Ordering::Relaxed);
-                    if asked || last_folders.as_ref() != Some(&folders) {
+                    let mut folders = if same_folders && !asked { Default::default() } else { folders_now(&refs) };
+                    if asked || !same_folders && last_folders.as_ref() != Some(&folders) {
                         let mut survey = emaki_core::moves::survey(folders.iter().map(String::as_str));
                         for _ in 0..3 {
                             let found: Vec<(String, String)> = survey.to.iter().map(|(a, b)| (a.clone(), b.clone())).collect();
@@ -484,6 +535,7 @@ impl Hub {
                             }
                             refs = adapters::index_all(200, &agents);
                             hub.settle_stopped(&mut refs);
+                            listed = None;
                             hub.send(HubEvent::Relocated(moved));
                             folders = folders_now(&refs);
                             survey = emaki_core::moves::survey(folders.iter().map(String::as_str));
@@ -523,13 +575,16 @@ impl Hub {
                         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0.0, |d| d.as_secs_f64());
                         held.keep(&refs.iter().filter(|r| r.agent == AgentId::Codex && !r.is_remote() && (now - r.mtime < HELD_OPEN_FOR || hub.terminal_for(&r.session_id).is_some())).map(|r| PathBuf::from(&r.path)).collect());
                     }
-                    let sig: Vec<(String, u64, f64)> =
-                        refs.iter().map(|r| (format!("{}:{}", r.agent.as_str(), r.session_id), r.size, r.mtime)).collect();
-                    let changed = sig != last_sig;
-                    // The window redraws the board from this; send it every
-                    // pass so the elapsed clocks tick, cheap because peek is
-                    // cached on (size, mtime).
-                    hub.send(HubEvent::Index(refs.clone()));
+                    // The window draws the board from this: each time they
+                    // were listed, when who is behind them is not as it was
+                    // told, and for the clocks of a turn while one runs.
+                    let peers = hub.peers.lock().unwrap().clone();
+                    let resting = peers.values().all(|p| matches!(p.status.as_str(), "idle" | ""));
+                    let as_told = still && resting && told.as_ref().is_some_and(|(r, p)| *r == refs && *p == peers);
+                    if !as_told {
+                        hub.send(HubEvent::Index(refs.clone()));
+                        told = Some((refs.clone(), peers));
+                    }
                     // Copy first, render second: at launch every session,
                     // after that a session when it has changed and its
                     // turn is over, and one still at work now and then.
@@ -537,7 +592,7 @@ impl Hub {
                     // person looks.
                     let due: Vec<SessionRef> = refs
                         .iter()
-                        .filter(|r| !r.kept && !r.is_remote())
+                        .filter(|r| !as_told && !r.kept && !r.is_remote())
                         .filter(|r| match taken.get(&format!("{}:{}", r.agent.as_str(), r.session_id)) {
                             None => true,
                             Some((size, mtime, _)) if *size == r.size && *mtime == r.mtime => false,
@@ -567,11 +622,14 @@ impl Hub {
                         purged_at = Some(Instant::now());
                         let _ = thread::Builder::new().name("emaki-purge".into()).spawn(emaki_core::trash::purge_due);
                     }
-                    if changed {
-                        if let Ok(s) = hub.search_tx.lock() {
-                            let _ = s.send(refs.clone());
+                    if !as_told {
+                        let sig: Vec<(String, u64, f64)> = refs.iter().map(|r| (format!("{}:{}", r.agent.as_str(), r.session_id), r.size, r.mtime)).collect();
+                        if sig != last_sig {
+                            if let Ok(s) = hub.search_tx.lock() {
+                                let _ = s.send(refs.clone());
+                            }
+                            last_sig = sig;
                         }
-                        last_sig = sig;
                     }
                     hub.reap_drivers();
                     hub.reap_terminals(&refs);
@@ -662,8 +720,8 @@ impl Hub {
                         }
                         continue;
                     }
-                    hub.send(HubEvent::Changed(path));
-                    hub.refresh();
+                    hub.send(HubEvent::Changed(path.clone()));
+                    hub.wrote(path);
                 }
             })
             .ok();
@@ -1221,6 +1279,19 @@ impl Hub {
     /// changing arrives as `HubEvent::Screen`, a moment after it does,
     /// so a burst of drawing is one event.
     pub fn start_terminal(self: &Arc<Self>, agent: AgentId, session_id: &str, cwd: &str, resume: bool, mode: &str, model: &str, effort: &str) -> Result<(), String> {
+        self.begin_terminal(agent, session_id, cwd, resume, mode, model, effort, false)
+    }
+
+    /// The same for a session to be resumed that the person seems about to
+    /// write to, on a thread of its own and with no word where it fails:
+    /// starting a process takes some thirty milliseconds, and this comes
+    /// with the first letter typed.
+    pub fn warm_terminal(self: &Arc<Self>, agent: AgentId, session_id: &str, cwd: &str) {
+        let _ = self.begin_terminal(agent, session_id, cwd, true, "", "", "", true);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn begin_terminal(self: &Arc<Self>, agent: AgentId, session_id: &str, cwd: &str, resume: bool, mode: &str, model: &str, effort: &str, ahead: bool) -> Result<(), String> {
         if self.terminal_for(session_id).is_some() || self.terminal_starting(session_id) {
             return Ok(());
         }
@@ -1231,17 +1302,20 @@ impl Hub {
         // terminal meanwhile waits on it (`type_message_now`).
         // So is another Emaki's between turns: two on one session, the
         // one not used would carry on from an old place when typed in.
-        if let Some(pid) = self.adrift_for(session_id).or_else(|| self.elsewhere_for(session_id).filter(|&(_, idle)| idle).map(|(pid, _)| pid)) {
+        let other = self.adrift_for(session_id).or_else(|| self.elsewhere_for(session_id).filter(|&(_, idle)| idle).map(|(pid, _)| pid));
+        if ahead || other.is_some() {
             self.terminals_starting.lock().unwrap().insert(session_id.to_string());
             let hub = Arc::clone(self);
             let (sid, cwd, mode, model, effort) = (session_id.to_string(), cwd.to_string(), mode.to_string(), model.to_string(), effort.to_string());
             thread::spawn(move || {
-                peer::end(pid);
-                hub.adrift.lock().unwrap().remove(&pid);
-                hub.peers.lock().unwrap().remove(&sid);
+                if let Some(pid) = other {
+                    peer::end(pid);
+                    hub.adrift.lock().unwrap().remove(&pid);
+                    hub.peers.lock().unwrap().remove(&sid);
+                }
                 let started = hub.spawn_terminal(agent, &sid, &cwd, resume, &mode, &model, &effort);
                 hub.terminals_starting.lock().unwrap().remove(&sid);
-                if let Err(e) = started {
+                if let Some(e) = started.err().filter(|_| !ahead) {
                     hub.say(tf("could not start it: {e}", &[("e", &e)]));
                 }
                 hub.send(HubEvent::Screen(sid));

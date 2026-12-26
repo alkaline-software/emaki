@@ -180,6 +180,10 @@ Each is marked `(Studio addition.)`, `(Studio.)` or `Studio:` in the source, so 
 156. `crates/ui/src/input/input.rs`: a field with the keyboard has its border in the ring's color and no ring round it, which a card that scrolls or clips cut off at that side.
 157. `crates/ui/src/text/markdown_ext.rs` (`marked`), `format/markdown.rs` (`push_words`): `==words==` is read as marked, on a ground the application gives. Without one it is plain words, as upstream has it.
 158. `crates/ui/src/text/math.rs` (`room`, handed on as `math_room`): an application that lays out lines of its own gives a formula the same room in them.
+159. `crates/ui/src/highlighter/highlighter.rs` (`Compiled`, `compiled`, `prepare`): a language's queries are compiled once and shared by every text in it. Upstream compiles them anew for each text, on the main thread (80 ms for R). `prepare` does it ahead, on any thread, for an application that reads its file on another.
+160. `crates/ui/src/input/input.rs`: what a right click does (`on_secondary_click`, `context_menu`) is held by the frame drawn and only weakly by the field's state. The state kept it, and nearly every such closure owns that state, so a field or an editor was never let go of with its text and its tree.
+161. `crates/ui/src/input/state.rs` (`WeakInputState`), `root.rs`, `window_ext.rs`, `menu/context_menu.rs`: the window remembers the field with the keyboard weakly. One taken out of the window while it had it was kept until another took it.
+162. `crates/base/src/input/editor/display_map/text_wrapper/monospace.rs` (`prepare`, given out as `prepare_monospace`): how a monospaced face is measured can be found out ahead, on another thread. Upstream does it in the frame that shows the first text in the face (40 ms).
 
 ## Its tests
 

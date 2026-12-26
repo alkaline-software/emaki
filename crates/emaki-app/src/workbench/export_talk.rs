@@ -8,7 +8,7 @@ use file_view::export::Words;
 use file_view::Viewer;
 use gpui::*;
 
-use super::{key_of, Notice, Workbench};
+use super::{is_key, Notice, Workbench};
 use crate::i18n::tf;
 use emaki_core::config::Config;
 use emaki_core::model::Item;
@@ -51,7 +51,7 @@ fn written(r: &SessionRef, cfg: &Config) -> String {
     if !r.title.is_empty() {
         session.title = r.title.clone();
     }
-    for round in &mut session.rounds {
+    for round in session.rounds.iter_mut().map(Arc::make_mut) {
         round.prompt = under_its_round(&round.prompt);
         for item in &mut round.items {
             if let Item::Text { md, .. } = item {
@@ -71,7 +71,7 @@ impl Workbench {
         if self.close_talk_export(window, cx) {
             return;
         }
-        let Some(r) = self.refs.iter().find(|r| key_of(r) == key).filter(|r| !self.is_draft(&r.session_id)).cloned() else { return };
+        let Some(r) = self.refs.iter().find(|r| is_key(r, key)).filter(|r| !self.is_draft(&r.session_id)).cloned() else { return };
         let viewer = match &self.talk_viewer {
             Some(v) => v.clone(),
             None => {

@@ -7,7 +7,7 @@
 //! two never fight over a schema version.
 
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use regex::Regex;
@@ -445,7 +445,7 @@ fn clip_chars(s: &str, n: usize) -> String {
 /// (round_index, ts, kind, body) for everything worth searching.
 fn documents(session: &Session) -> Vec<(usize, String, String, String)> {
     let mut out = Vec::new();
-    fn emit(rounds: &[Round], prefix: &str, out: &mut Vec<(usize, String, String, String)>) {
+    fn emit(rounds: &[Arc<Round>], prefix: &str, out: &mut Vec<(usize, String, String, String)>) {
         for rnd in rounds {
             if !rnd.prompt.is_empty() {
                 out.push((rnd.index, rnd.ts.clone(), format!("{prefix}prompt"), clip_chars(&rnd.prompt, MAX_DOC_CHARS)));
@@ -516,7 +516,7 @@ mod tests {
     fn a_session_indexed_as_it_grows_is_as_one_indexed_whole() {
         let dir = tempfile::tempdir().unwrap();
         let mut ix = SearchIndex::open_at(&dir.path().join("s.db")).unwrap();
-        let said = |words: &[&str]| Session { rounds: words.iter().enumerate().map(|(i, w)| Round { index: i + 1, prompt: w.to_string(), ..Default::default() }).collect(), ..Default::default() };
+        let said = |words: &[&str]| Session { rounds: words.iter().enumerate().map(|(i, w)| Round { index: i + 1, prompt: w.to_string(), ..Default::default() }.into()).collect(), ..Default::default() };
         let of = |id: &str| SessionRef { session_id: id.into(), ..Default::default() };
         let (a, b) = (of("a"), of("b"));
         let (ka, kb) = (SearchIndex::key(&a), SearchIndex::key(&b));

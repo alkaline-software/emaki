@@ -245,7 +245,7 @@ pub struct Pane {
     pub(crate) word: Option<Entity<crate::word::WordPane>>,
     word_scroll: Option<ScrollHandle>,
     /// A document read and not yet given its view.
-    word_due: Option<(PathBuf, wordcraft_doc::Document)>,
+    word_due: Option<(PathBuf, crate::word::Opened)>,
     /// The workbook showing opened with a password.
     secret: bool,
     // -- a deck
@@ -340,7 +340,7 @@ impl Pane {
         let word = path.extension().and_then(|e| e.to_str()).is_some_and(|e| crate::word::opens(&e.to_ascii_lowercase()) == Some(true));
         if word {
             crate::office_faces::bring(["Calibri", "Cambria", "Cambria Math"], crate::office_faces::For::Word);
-            me.take_word(&path, wordcraft_doc::Document::new(), window, cx);
+            me.take_word(&path, crate::word::Opened::of(&path, wordcraft_doc::Document::new()), window, cx);
         }
         if path.extension().and_then(|e| e.to_str()).is_some_and(|e| crate::deck::opens(&e.to_ascii_lowercase()).is_some()) {
             me.new_deck(&path);
@@ -883,14 +883,20 @@ impl Pane {
         let (path, copy) = (path.to_path_buf(), self.draft.as_ref().and_then(Draft::copy));
         cx.spawn(async move |this, cx| {
             let from = path.clone();
-            let (got, lost) = cx.background_executor().spawn(async move { drafted(copy, &from, crate::word::read) }).await;
+            let (got, lost) = cx
+                .background_executor()
+                .spawn(async move {
+                    let (got, lost) = drafted(copy, &from, crate::word::read);
+                    (got.and_then(|doc| crate::word::Opened::laid(&from, doc)), lost)
+                })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.lost(&path, lost, cx);
                 if !this.view.as_ref().is_some_and(|v| v.path == path) {
                     return;
                 }
                 match (got, this.word.clone().filter(|w| w.read(cx).path == path)) {
-                    (Ok(doc), Some(pane)) => pane.update(cx, |pane, cx| pane.reload(doc, cx)),
+                    (Ok(doc), Some(pane)) => pane.update(cx, |pane, cx| pane.reload(doc.into_doc(), cx)),
                     (Ok(doc), None) => {
                         // The view is made where the window is at hand
                         // (`sync`).
@@ -965,7 +971,7 @@ impl Pane {
     }
 
     /// A Word document in a pane of its own, to be written in.
-    fn take_word(&mut self, path: &Path, doc: wordcraft_doc::Document, window: &mut Window, cx: &mut Context<Self>) {
+    fn take_word(&mut self, path: &Path, doc: crate::word::Opened, window: &mut Window, cx: &mut Context<Self>) {
         let pane = cx.new(|cx| crate::word::WordPane::new(path, doc, window, cx));
         cx.subscribe(&pane, |_, _, said: &crate::word::WordEvent, cx| {
             match said {
@@ -996,7 +1002,8 @@ impl Pane {
         let serial = self.reads;
         let (from, copy) = (path.to_path_buf(), self.draft.as_ref().and_then(Draft::copy));
         let looked = self.looked;
-        let task = cx.background_executor().spawn(async move { if looked { (looked::read(&from), None) } else { read_drafted(&from, copy) } });
+        let shaper = crate::fonts::Shaper::of(self.cfg.editor, cx);
+        let task = cx.background_executor().spawn(async move { if looked { (looked::read(&from), None) } else { read_drafted(&from, copy, shaper) } });
         match cx.foreground_executor().block_with_timeout(READ_WAIT, task) {
             Ok((view, lost)) => {
                 self.reading = false;

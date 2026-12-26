@@ -25,6 +25,23 @@ impl ClaudeAdapter {
     }
 }
 
+/// The listing after a write to `path`, that one session read again and no
+/// other. False where the write may be of more than a session listed: they
+/// are all to be listed again.
+pub fn written(refs: &mut [SessionRef], path: &Path) -> bool {
+    let Ok(inside) = path.strip_prefix(paths::projects_dir()) else { return false };
+    // What lies beside the transcripts is in no list.
+    if inside.components().any(|c| matches!(c.as_os_str().to_str(), Some("subagents" | "tool-results"))) {
+        return true;
+    }
+    let Some(r) = refs.iter_mut().find(|r| r.agent == AgentId::ClaudeCode && !r.kept && r.path == path) else { return false };
+    let now = SessionRef { moved: std::mem::take(&mut r.moved), ..peek(path) };
+    let same = now.cwd == r.cwd && now.size >= r.size;
+    *r = now;
+    refs.sort_by(|a, b| b.active.total_cmp(&a.active));
+    same
+}
+
 impl Default for ClaudeAdapter {
     fn default() -> Self {
         Self::new()

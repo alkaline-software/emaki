@@ -378,6 +378,9 @@ impl TranslateCard {
 
 impl Render for TranslateCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if card::away(self) {
+            return div().into_any_element();
+        }
         let theme = cx.theme().clone();
         let wide = card::width(WIDE, window);
         let ring = |on: bool| on.then(|| div().absolute().inset(px(-3.)).rounded(px(9.)).border_2().border_color(theme.primary.opacity(0.55)));

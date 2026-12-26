@@ -6564,7 +6564,7 @@ impl Workbench {
     /// main thread; what comes opens into the outline.
     pub(crate) fn overview_go(&mut self, cx: &mut Context<Self>) {
         let Some(d) = self.detail.as_mut() else { return };
-        let entries = d.outline.get_or_insert_with(|| Rc::new(outline::of(&d.session))).clone();
+        let entries = d.outline.of(&d.session.rounds);
         let (key, agent) = (d.key.clone(), d.session.agent);
         let done = self.outline_done(&entries);
         if self.overview_asking.contains(&key) || self.overviews.get(&key).is_some_and(|o| o.covered >= done) {
@@ -6811,7 +6811,7 @@ impl Workbench {
         let summaries = self.cfg.app.outline_summaries;
         let running = self.outline_running();
         let Some(d) = self.detail.as_mut() else { return div().into_any_element() };
-        let entries = d.outline.get_or_insert_with(|| Rc::new(outline::of(&d.session))).clone();
+        let entries = d.outline.of(&d.session.rounds);
         let key = d.key.clone();
         // The round in view is the one at the top, or the last once the
         // conversation is at its end, where a short last round never

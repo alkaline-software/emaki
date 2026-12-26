@@ -2497,7 +2497,9 @@ impl Workbench {
             if self.hub.agent_screen(&r.session_id).is_none() && self.agent_startable(r) && self.side_term_tried.insert(r.session_id.clone()) {
                 self.start_hidden_terminal(cx);
             }
-            self.hub.agent_screen(&r.session_id).ok_or_else(|| self.render_agent_absent(r, cx))
+            // One on its way is a moment's empty panel, and no word that it
+            // stopped.
+            self.hub.agent_screen(&r.session_id).ok_or_else(|| if self.hub.terminal_starting(&r.session_id) { div().into_any_element() } else { self.render_agent_absent(r, cx) })
         } else {
             // The first tab is made when the side is first looked at.
             if !self.shells.get(&r.session_id).is_some_and(|s| s.begun) {

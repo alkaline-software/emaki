@@ -175,6 +175,11 @@ pub fn index_all(min_size: u64, enabled: &[String]) -> Vec<SessionRef> {
         // (`archive::one_copy_each`), is never what stands for it.
         let mut kept: HashMap<(AgentId, String), (bool, u64, SessionRef)> = HashMap::new();
         for (_project, path) in archive::iter_archived(adapter.id()) {
+            // Claude Code's session is named by its file: the copy of one it
+            // still has is not read to be left out below.
+            if adapter.id() == AgentId::ClaudeCode && path.file_stem().is_some_and(|id| seen.contains(&(AgentId::ClaudeCode, id.to_string_lossy().into_owned()))) {
+                continue;
+            }
             let Ok(st) = std::fs::metadata(&path) else { continue };
             if st.len() < min_size {
                 continue;

@@ -69,7 +69,7 @@ pub fn weave(session: &mut Session, said: &[Said], runs: bool) {
         };
         let call = ToolCall { uuid: id.clone(), ts: ts.clone(), id: id.clone(), name: "Bash".into(), tool_kind: ToolKind::Bash, subject: crate::build::one_line(&s.command, 110), input, status, stdout: s.output.clone(), result_text: s.output.clone(), ..Default::default() };
         let at = session.rounds.iter().position(|r| time(r).is_some_and(|t| t > s.at)).unwrap_or(session.rounds.len());
-        session.rounds.insert(at, Round { index: at + 1, uuid: id, ts: ts.clone(), end_ts: ts, prompt: s.command.clone(), source: Source::Shell, items: vec![Item::Tool(call)], ..Default::default() });
+        session.rounds.insert(at, Round { index: at + 1, uuid: id, ts: ts.clone(), end_ts: ts, prompt: s.command.clone(), source: Source::Shell, items: vec![Item::Tool(call)], ..Default::default() }.into());
     }
 }
 
@@ -80,7 +80,7 @@ mod tests {
     #[test]
     fn a_command_stands_at_its_time_until_the_transcript_has_it() {
         let round = |at: i64, prompt: &str, source: Source| Round { uuid: format!("r{at}"), ts: chrono::DateTime::from_timestamp(at, 0).unwrap().to_rfc3339(), prompt: prompt.into(), source, ..Default::default() };
-        let mut s = Session { rounds: vec![round(100, "hi", Source::User), round(200, "bye", Source::User)], ..Default::default() };
+        let mut s = Session { rounds: vec![round(100, "hi", Source::User).into(), round(200, "bye", Source::User).into()], ..Default::default() };
         let said = [Said { at: 150., command: "ls".into(), output: "a\nexit status 2".into(), done: true }, Said { at: 250., command: "sleep 9".into(), ..Default::default() }];
         let prompts = |s: &Session| s.rounds.iter().map(|r| r.prompt.clone()).collect::<Vec<_>>();
         let status = |s: &Session, i: usize| s.rounds[i].tool_calls().next().unwrap().status;
@@ -90,7 +90,7 @@ mod tests {
         assert_eq!((status(&s, 1), status(&s, 3)), (CallStatus::Error, CallStatus::Pending));
         weave(&mut s, &said, false);
         assert_eq!(status(&s, 3), CallStatus::Interrupted);
-        s.rounds.push(round(251, "sleep 9", Source::Shell));
+        s.rounds.push(round(251, "sleep 9", Source::Shell).into());
         weave(&mut s, &said, true);
         assert_eq!(prompts(&s), ["hi", "ls", "bye", "sleep 9"]);
         assert_eq!(s.rounds[3].uuid, "r251");

@@ -6,6 +6,7 @@ mod wrap_width;
 use char_widths::{CharWidths, LineWidths};
 use gpui::Half;
 use measurements::WidthMeasurements;
+pub use monospace::prepare as prepare_monospace;
 use monospace::{MonospaceWidths, is_printable_ascii};
 use std::borrow::Cow;
 use std::ops::Range;

@@ -27,7 +27,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use regex::Regex;
@@ -131,7 +131,7 @@ impl Adapter for AntigravityAdapter {
         s.transcript_path = path.to_string_lossy().to_string();
         // Each subagent's own rounds in its call, from its conversation's
         // transcript: the CLI's, or the archive's copy beside this one.
-        for round in &mut s.rounds {
+        for round in s.rounds.iter_mut().map(Arc::make_mut) {
             for item in &mut round.items {
                 let Item::Tool(c) = item else { continue };
                 let child = input_str(&c.input, "conversation_id").to_string();
@@ -645,7 +645,7 @@ pub fn build_antigravity(rows: &[Value], cwd: &str) -> Session {
             "USER_INPUT" if source != "MODEL" => {
                 // A call the turn before left without a result never ran.
                 for (r, i) in waiting.drain(..) {
-                    if let Some(Item::Tool(c)) = s.rounds.get_mut(r).and_then(|round| round.items.get_mut(i)) {
+                    if let Some(Item::Tool(c)) = s.rounds.get_mut(r).map(Arc::make_mut).and_then(|round| round.items.get_mut(i)) {
                         c.status = CallStatus::NoResult;
                     }
                 }
@@ -662,7 +662,7 @@ pub fn build_antigravity(rows: &[Value], cwd: &str) -> Session {
                     s.mode.clear();
                 }
                 // A plan the person answers is settled by the answer.
-                if let Some(prev) = s.rounds.last_mut() {
+                if let Some(prev) = s.rounds.last_mut().map(Arc::make_mut) {
                     for item in &mut prev.items {
                         if let Item::Tool(c) = item {
                             if c.tool_kind == ToolKind::Plan && c.status == CallStatus::Pending {
@@ -681,7 +681,7 @@ pub fn build_antigravity(rows: &[Value], cwd: &str) -> Session {
                         notices.push(Item::Notice { ts: ts.clone(), text: to, variant });
                     }
                 }
-                if let Some(prev) = s.rounds.last_mut() {
+                if let Some(prev) = s.rounds.last_mut().map(Arc::make_mut) {
                     prev.items.extend(notices);
                 }
                 let index = s.rounds.len();
@@ -703,12 +703,12 @@ pub fn build_antigravity(rows: &[Value], cwd: &str) -> Session {
                     .collect();
                 attachments.extend(by_path);
                 let images = attachments.iter().filter(|a| a.kind == "image").count() as u32;
-                s.rounds.push(Round { index, uuid: format!("step-{step}"), ts: ts.clone(), end_ts: ts.clone(), prompt, source, images, attachments, ..Default::default() });
+                s.rounds.push(Round { index, uuid: format!("step-{step}"), ts: ts.clone(), end_ts: ts.clone(), prompt, source, images, attachments, ..Default::default() }.into());
             }
             "PLANNER_RESPONSE" => {
                 refused = false;
                 let ri = s.rounds.len().wrapping_sub(1);
-                let Some(round) = s.rounds.last_mut() else { continue };
+                let Some(round) = s.rounds.last_mut().map(Arc::make_mut) else { continue };
                 round.end_ts = ts.clone();
                 let thinking = str_of(row, "thinking").trim();
                 if !thinking.is_empty() {
@@ -726,7 +726,7 @@ pub fn build_antigravity(rows: &[Value], cwd: &str) -> Session {
                 let input = u64_of(row, "input_tokens");
                 let cached = u64_of(row, "cache_read_tokens");
                 let output = u64_of(row, "output_tokens");
-                let round = s.rounds.last_mut().expect("a round");
+                let round = s.rounds.last_mut().map(Arc::make_mut).expect("a round");
                 round.usage.input_tokens += input;
                 round.usage.cache_read += cached;
                 round.usage.output_tokens += output;
@@ -754,7 +754,7 @@ pub fn build_antigravity(rows: &[Value], cwd: &str) -> Session {
                 let Some((r, i)) = waiting.pop_front() else { continue };
                 let (body, ms) = result_body(str_of(row, "content"));
                 let failed = str_of(row, "status") == "ERROR";
-                let Some(round) = s.rounds.get_mut(r) else { continue };
+                let Some(round) = s.rounds.get_mut(r).map(Arc::make_mut) else { continue };
                 round.end_ts = ts.clone();
                 let Some(Item::Tool(c)) = round.items.get_mut(i) else { continue };
                 c.duration_ms = ms;
@@ -834,7 +834,7 @@ pub fn build_antigravity(rows: &[Value], cwd: &str) -> Session {
             // A compaction: the conversation so far summed up, which the
             // model goes on from. The context in use is the summary's.
             "CHECKPOINT" => {
-                let Some(round) = s.rounds.last_mut() else { continue };
+                let Some(round) = s.rounds.last_mut().map(Arc::make_mut) else { continue };
                 round.end_ts = ts.clone();
                 if !matches!(round.items.last(), Some(Item::Notice { variant: NoticeVariant::Compact, .. })) {
                     round.items.push(Item::Notice { ts: ts.clone(), text: crate::model::COMPACTED.into(), variant: NoticeVariant::Compact });
@@ -854,7 +854,7 @@ pub fn build_antigravity(rows: &[Value], cwd: &str) -> Session {
                 // it this way: the round's prompt.
                 if s.rounds.is_empty() {
                     let task = RE_MESSAGE.captures(content).map(|m| m[2].trim().to_string()).unwrap_or_else(|| prompt_text(content));
-                    s.rounds.push(Round { index: 0, uuid: format!("step-{step}"), ts: ts.clone(), end_ts: ts.clone(), prompt: task, source: Source::System, ..Default::default() });
+                    s.rounds.push(Round { index: 0, uuid: format!("step-{step}"), ts: ts.clone(), end_ts: ts.clone(), prompt: task, source: Source::System, ..Default::default() }.into());
                     continue;
                 }
                 for m in RE_MESSAGE.captures_iter(content) {
@@ -869,7 +869,7 @@ pub fn build_antigravity(rows: &[Value], cwd: &str) -> Session {
                         continue;
                     }
                     if let Some(&(r, i)) = subagents.get(&sender) {
-                        if let Some(Item::Tool(c)) = s.rounds.get_mut(r).and_then(|round| round.items.get_mut(i)) {
+                        if let Some(Item::Tool(c)) = s.rounds.get_mut(r).map(Arc::make_mut).and_then(|round| round.items.get_mut(i)) {
                             c.result_text = if c.result_text.is_empty() { said.clone() } else { format!("{}\n\n{said}", c.result_text) };
                         }
                     }
@@ -891,7 +891,7 @@ pub fn build_antigravity(rows: &[Value], cwd: &str) -> Session {
     if let Some(first) = s.rounds.first() {
         s.title = one_line(&first.prompt, 120);
     }
-    for round in &mut s.rounds {
+    for round in s.rounds.iter_mut().map(Arc::make_mut) {
         round.duration_ms = elapsed_ms(&round.ts, &round.end_ts);
     }
     s

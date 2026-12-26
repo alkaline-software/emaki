@@ -79,7 +79,7 @@ fn builder_makes_rounds_and_closes_tool_calls() {
         assistant(vec![json!({"type": "text", "text": "Done."})], "end_turn", "2026-01-01T10:00:06Z"),
         user("thanks", "2026-01-01T10:01:00Z"),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.id, "s1");
     assert_eq!(s.cwd, "/tmp/proj");
     assert_eq!(s.rounds.len(), 2);
@@ -112,7 +112,7 @@ fn a_shell_command_is_a_round_with_its_output() {
         said("<bash-input> git status</bash-input>", "2026-01-01T10:01:00Z"),
         said("<bash-stdout>On branch main\u{1b}[0m\n</bash-stdout><bash-stderr>warning: x</bash-stderr>", "2026-01-01T10:01:01Z"),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.rounds.len(), 2);
     let r = &s.rounds[1];
     assert_eq!((r.source, r.prompt.as_str()), (Source::Shell, " git status"), "as typed after the mark");
@@ -124,7 +124,7 @@ fn a_shell_command_is_a_round_with_its_output() {
     // A session of shell commands alone is named after its first.
     let alone = &rows[2..];
     assert_eq!(first_prompt_title(alone, 72), "! git status");
-    assert_eq!(build(BuildInput { rows: alone, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false }).title, "! git status");
+    assert_eq!(build(BuildInput { rows: alone, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false }).title, "! git status");
 }
 
 #[test]
@@ -169,7 +169,7 @@ fn a_question_keeps_its_answers() {
     let mut result = tool_result("t1", "Your questions have been answered: \"Tea or coffee?\"=\"Tea\".", "2026-01-01T10:00:02Z");
     result["toolUseResult"] = json!({"questions": input["questions"], "answers": {"Tea or coffee?": "Tea"}});
     rows.push(result);
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let call = s.rounds[0].tool_calls().next().unwrap();
     assert_eq!(call.answers, vec![("Tea or coffee?".to_string(), "Tea".to_string())]);
     let md = emaki_core::render_md::render(&s, &emaki_core::config::Config::default(), &Redactor::new(false, &[]));
@@ -183,7 +183,7 @@ fn a_question_keeps_its_answers() {
     let mut result = tool_result("t2", "answered", "2026-01-01T10:00:02Z");
     result["toolUseResult"] = json!({"questions": input["questions"], "answers": {"Commit?": "Yes, commit and push"}});
     rows.push(result);
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let md = emaki_core::render_md::render(&s, &emaki_core::config::Config::default(), &Redactor::new(false, &[]));
     assert!(md.contains("- [x] Yes, commit and push"), "{md}");
     assert!(!md.contains("> Yes, commit"), "{md}");
@@ -211,7 +211,7 @@ fn a_message_sent_mid_turn_is_a_round_in_its_place() {
     rows.push(assistant(vec![json!({"type": "text", "text": "Checked."})], "end_turn", "2026-01-01T10:00:06Z"));
     let st = turn_state(&rows[..4], "");
     assert_eq!(st.phase, Phase::Working, "the turn cut into is still running");
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let prompts: Vec<(&str, Source)> = s.rounds.iter().map(|r| (r.prompt.as_str(), r.source)).collect();
     assert_eq!(prompts, vec![("go", Source::User), ("also check the tests", Source::User), ("and this", Source::Web)], "the pasted-image label is stripped as it is on any prompt");
     assert_eq!(s.rounds[1].uuid, "q1");
@@ -237,7 +237,7 @@ fn compact_summary_is_not_a_prompt() {
     let st = turn_state(&rows, "");
     assert_eq!(st.phase, Phase::YourTurn, "a local command answers its own prompt; the turn before it still stands");
     assert_eq!(st.reply, "Done.");
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.rounds.len(), 2);
     assert_eq!(s.rounds[1].prompt, "/compact");
     let notices: Vec<&str> = s.rounds[1].items.iter().filter_map(|i| if let Item::Notice { text, .. } = i { Some(text.as_str()) } else { None }).collect();
@@ -249,7 +249,7 @@ fn compact_summary_is_not_a_prompt() {
     // A command run later in the same round keeps its output: the model it set.
     rows.push(user("<command-name>/model</command-name>\n<command-message>model</command-message>\n<command-args></command-args>", "2026-01-01T10:01:00Z"));
     rows.push(user("<local-command-stdout>Set model to `Opus 5.5`</local-command-stdout>", "2026-01-01T10:01:00Z"));
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let notices: Vec<&str> = s.rounds[1].items.iter().filter_map(|i| if let Item::Notice { text, .. } = i { Some(text.as_str()) } else { None }).collect();
     assert_eq!(notices, vec!["Context compacted, earlier messages summarized", "Opus 5.5"]);
 
@@ -271,7 +271,7 @@ fn the_effort_is_the_last_turns() {
         r["effort"] = json!(effort);
         r
     };
-    let build_of = |rows: &[Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let build_of = |rows: &[Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let mut rows = vec![user("go", "2026-01-01T10:00:00Z"), assistant(vec![json!({"type": "text", "text": "Done."})], "end_turn", "2026-01-01T10:00:01Z")];
     assert_eq!(build_of(&rows).effort, "", "a transcript that says none");
     rows.push(user("again", "2026-01-01T10:00:02Z"));
@@ -531,6 +531,135 @@ fn a_growing_session_builds_as_a_whole_read_does() {
     let again = live.build("/tmp/proj");
     assert_eq!(serde_json::to_value(&again).unwrap(), whole(&path));
     assert_eq!(again.rounds.len(), 1);
+}
+
+/// Read after every row, a session is what it is read whole, whatever a row
+/// says of those before it: a result of a call some rounds back, a stop that
+/// takes the prompt out, a prompt taken back, a rewind, a message waiting in
+/// the queue, and a subagent's file that comes, grows and goes.
+#[test]
+fn a_session_followed_row_by_row_is_the_one_read_whole() {
+    let (_home, _g) = isolated();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s1.jsonl");
+    let subs = dir.path().join("s1").join("subagents");
+    fs::create_dir_all(&subs).unwrap();
+    let text = |words: &str| json!([{"type": "text", "text": words}]);
+    let mut n = 0;
+    let mut row = |kind: &str, uuid: &str, parent: &str, content: Value, more: Value| {
+        n += 1;
+        let mut r = json!({"type": kind, "uuid": uuid, "parentUuid": parent, "timestamp": format!("2026-01-01T10:{:02}:{:02}Z", n / 60, n % 60), "sessionId": "s1", "cwd": "/tmp/proj",
+            "message": {"role": kind, "model": "claude-opus-5-5", "content": content}});
+        r.as_object_mut().unwrap().extend(more.as_object().cloned().unwrap_or_default());
+        r
+    };
+    let typed = || json!({"promptSource": "typed"});
+    let rows = vec![
+        // A turn whose task's result comes a round later.
+        row("user", "u1", "", text("begin"), typed()),
+        row("assistant", "a1", "u1", json!([{"type": "tool_use", "id": "task", "name": "Task", "input": {"prompt": "look"}}]), json!({})),
+        row("assistant", "a2", "a1", json!([{"type": "tool_use", "id": "late", "name": "Bash", "input": {"command": "sleep 9"}}]), json!({})),
+        row("user", "u2", "a2", text("and another"), typed()),
+        row("user", "r1", "u2", json!([{"type": "tool_result", "tool_use_id": "late", "content": "done"}]), json!({})),
+        row("assistant", "a3", "r1", text("Both."), json!({})),
+        // One stopped before anything was done with it: the round before
+        // is the last again.
+        row("user", "u3", "a3", text("no, wait"), typed()),
+        row("user", "i1", "u3", text("[Request interrupted by user]"), json!({})),
+        // One taken back at once, known by the next beside it.
+        row("user", "u4", "a3", text("a slip"), typed()),
+        row("user", "u5", "a3", text("what was meant"), typed()),
+        row("assistant", "a5", "u5", text("Yes."), json!({})),
+        // A message in the queue, and then taken up.
+        json!({"type": "queue-operation", "operation": "enqueue", "content": "while you work", "timestamp": "2026-01-01T10:05:00Z", "sessionId": "s1"}),
+        json!({"type": "queue-operation", "operation": "dequeue", "timestamp": "2026-01-01T10:05:01Z", "sessionId": "s1"}),
+        row("user", "u6", "a5", text("while you work"), json!({"promptSource": "queued"})),
+        row("assistant", "a6", "u6", text("Seen."), json!({})),
+        json!({"type": "system", "subtype": "turn_duration", "uuid": "d1", "parentUuid": "a6", "durationMs": 61000, "timestamp": "2026-01-01T10:05:09Z", "sessionId": "s1"}),
+        // A rewind to the fifth prompt's place.
+        row("user", "u7", "a3", text("the other way"), typed()),
+        row("assistant", "a7", "u7", text("That way, then."), json!({})),
+    ];
+    let of_task = |k: usize| -> String { (0..k).map(|i| json!({"type": if i % 2 == 0 { "user" } else { "assistant" }, "uuid": format!("t{i}"), "isSidechain": true, "timestamp": format!("2026-01-01T10:00:1{i}Z"), "message": {"role": "user", "content": format!("part {i}")}}).to_string() + "\n").collect() };
+    let mut live = emaki_core::build::LiveRows::new(&path);
+    let mut file = fs::File::create(&path).unwrap();
+    let mut seen: Vec<Vec<String>> = Vec::new();
+    for (i, row) in rows.iter().enumerate() {
+        use std::io::Write as _;
+        writeln!(file, "{row}").unwrap();
+        match i {
+            3 => fs::write(subs.join("agent-x.jsonl"), of_task(2)).unwrap(),
+            4 => fs::write(subs.join("agent-x.meta.json"), r#"{"toolUseId": "task", "agentType": "Explore"}"#).unwrap(),
+            6 => fs::write(subs.join("agent-x.jsonl"), of_task(4)).unwrap(),
+            16 => fs::remove_file(subs.join("agent-x.jsonl")).unwrap(),
+            _ => {}
+        }
+        let grown = live.build("");
+        assert_eq!(serde_json::to_value(&grown).unwrap(), serde_json::to_value(emaki_core::build::build_from_path(&path, "")).unwrap(), "after row {i}");
+        seen.push(grown.rounds.iter().map(|r| r.prompt.clone()).collect());
+        let task = grown.rounds[0].tool_calls().next().map_or(0, |c| c.subagent.iter().map(|r| 1 + r.items.len()).sum());
+        assert_eq!(task, match i { 0..=3 => 0, 4..=5 => 2, 6..=15 => 4, _ => 0 }, "after row {i}");
+    }
+    assert_eq!(seen[6], ["begin", "and another", "no, wait"]);
+    assert_eq!(seen[7], ["begin", "and another"]);
+    assert_eq!(seen[10], ["begin", "and another", "what was meant"]);
+    assert_eq!(seen[11], ["begin", "and another", "what was meant", "while you work"]);
+    assert_eq!(seen[17], ["begin", "and another", "the other way"]);
+}
+
+/// A round nothing was added to is the same round in the session read next,
+/// and what the find bar and the outline made of it is kept.
+#[test]
+fn a_round_that_did_not_change_is_the_same_round() {
+    use emaki_core::{find::FindIndex, outline::Outline};
+    let (_home, _g) = isolated();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s1.jsonl");
+    let mut text = String::new();
+    let mut live = emaki_core::build::LiveRows::new(&path);
+    let mut turn = |ask: &str, reply: &str, at: &str| {
+        text += &format!("{}\n{}\n", user(ask, &format!("2026-01-01T10:{at}:00Z")), assistant(vec![json!({"type": "text", "text": reply})], "end_turn", &format!("2026-01-01T10:{at}:02Z")));
+        fs::write(&path, &text).unwrap();
+        live.build("")
+    };
+    let (first, mut outline) = (turn("One", "Uno", "01"), Outline::default());
+    outline.of(&first.rounds);
+    let index = FindIndex::of(&first.rounds, None);
+    let then = turn("Two", "Dos", "02");
+    assert!(std::sync::Arc::ptr_eq(&first.rounds[0], &then.rounds[0]));
+    assert!(index.is_of(&first.rounds) && !index.is_of(&then.rounds));
+    let hits = |index: &FindIndex, q: &str| index.find(q).iter().map(|h| (h.round, h.item)).collect::<Vec<_>>();
+    let again = FindIndex::of(&then.rounds, Some(&index));
+    assert_eq!((hits(&again, "uno"), hits(&again, "dos"), hits(&again, "o")), (vec![(0, Some(0))], vec![(1, Some(0))], hits(&FindIndex::build(&then), "o")));
+    assert_eq!(*outline.of(&then.rounds), emaki_core::outline::of(&then));
+}
+
+/// A write to a session listed is that one read again; a write to one that
+/// is not, or that puts it in another folder, asks for the whole list.
+#[test]
+fn a_write_to_a_listed_session_reads_that_one() {
+    use emaki_core::adapters::{claude::written, index_all};
+    let (_home, _g) = isolated();
+    let dir = emaki_core::paths::projects_dir().join("-tmp-proj");
+    fs::create_dir_all(&dir).unwrap();
+    let put = |id: &str, rows: &[Value]| {
+        let file = dir.join(format!("{id}.jsonl"));
+        fs::write(&file, rows.iter().map(|r| format!("{r}\n").replace("\"s1\"", &format!("\"{id}\""))).collect::<String>()).unwrap();
+        file
+    };
+    let (ask, more) = (user("Begin", "2026-01-01T10:00:00Z"), assistant(vec![json!({"type": "text", "text": "Done."})], "end_turn", "2026-01-03T10:00:00Z"));
+    let a = put("aaa", std::slice::from_ref(&ask));
+    put("bbb", &[user("Begin", "2026-01-02T10:00:00Z")]);
+    let mut refs = index_all(0, &[]);
+    let ids = |refs: &[SessionRef]| refs.iter().map(|r| r.session_id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&refs), ["bbb", "aaa"]);
+    put("aaa", &[ask, more]);
+    assert!(written(&mut refs, &a));
+    assert_eq!(refs, index_all(0, &[]));
+    assert_eq!(ids(&refs), ["aaa", "bbb"]);
+    assert!(written(&mut refs, &dir.join("aaa").join("subagents").join("agent-1.jsonl")));
+    assert!(!written(&mut refs, &put("ccc", &[user("New", "2026-01-04T10:00:00Z")])));
+    assert!(!written(&mut refs, std::path::Path::new("/elsewhere/aaa.jsonl")));
 }
 
 #[test]
@@ -856,7 +985,7 @@ fn a_setting_command_says_only_what_it_set() {
     rows.extend(said("model", "Kept model as `Fable 5.1`"));
     rows.extend(said("model", "Set model to `Opus 5 (1M context) (default)` for this session only"));
     rows.extend(said("status", "Version 2.1.289"));
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let notices: Vec<(NoticeVariant, &str)> = s.rounds[0]
         .items
         .iter()
@@ -894,7 +1023,7 @@ fn a_setting_command_says_only_what_it_set() {
     ] {
         rows.extend(said(name, out));
     }
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let notices: Vec<String> = s.rounds[0].items.iter().filter_map(|i| if let Item::Notice { text, variant, .. } = i { Some(variant.said(text)) } else { None }).collect();
     assert_eq!(notices, ["Effort High", "Model Opus 5.5", "Effort Low"]);
     // The ones folded away are set aside in order, for the window.
@@ -925,7 +1054,7 @@ fn a_change_of_mode_is_said_where_the_transcript_first_has_it() {
         restated("plan"),
         restated("acceptEdits"),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let modes = |ix: usize| -> Vec<&str> {
         s.rounds[ix]
             .items
@@ -943,7 +1072,7 @@ fn a_change_of_mode_is_said_where_the_transcript_first_has_it() {
     // Stepped through several before the next row: the last one.
     let mut more = rows.clone();
     more.extend([restated("plan"), restated("default")]);
-    let stepped = build(BuildInput { rows: &more, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let stepped = build(BuildInput { rows: &more, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let last: Vec<String> = stepped.rounds[1].items.iter().filter_map(|i| if let Item::Notice { text, variant: NoticeVariant::Mode, .. } = i { Some(text.clone()) } else { None }).collect();
     assert_eq!(last, ["Manual"]);
     assert_eq!(s.mode, "acceptEdits");
@@ -962,7 +1091,7 @@ fn find_index_locates_prompts_items_and_subagents() {
         user("thanks", "2026-01-01T00:00:05Z"),
         assistant(vec![json!({"type": "text", "text": "Any time."})], "end_turn", "2026-01-01T00:00:06Z"),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let idx = FindIndex::build(&s);
     // Case-insensitive, prompt and items alike, in reading order.
     let hits = idx.find("WIDGET");
@@ -988,7 +1117,7 @@ fn builder_records_context_and_effort() {
         "message": {"role": "user", "content": "<command-name>/effort</command-name><command-args>max</command-args>"}}));
     rows.push(json!({"type": "system", "subtype": "local_command", "uuid": "s-cmd", "timestamp": "2026-01-01T10:01:00Z", "sessionId": "s1",
         "content": "<local-command-stdout>Set effort level to max</local-command-stdout>", "commandRun": {"command": "effort", "args": "max"}}));
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     // input 10 + cache read 1000 (the test assistant rows carry no cache creation).
     assert_eq!(s.context_tokens, 1010);
     assert_eq!(s.effort, "max");
@@ -1000,7 +1129,7 @@ fn a_turn_that_wanted_no_answer_says_nothing() {
     let mut own = assistant(vec![json!({"type": "text", "text": "No response requested."})], "end_turn", "2026-01-01T10:00:03Z");
     own["message"]["model"] = json!("<synthetic>");
     let rows = vec![user("go", "2026-01-01T10:00:00Z"), assistant(vec![json!({"type": "text", "text": "Done."})], "end_turn", "2026-01-01T10:00:02Z"), own];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert!(matches!(s.rounds[0].items.as_slice(), [Item::Text { md, .. }] if md == "Done."));
 }
 
@@ -1018,7 +1147,7 @@ fn a_queued_message_shows_before_it_is_absorbed() {
         row(json!({"type": "queue-operation", "operation": "enqueue", "content": envelope, "timestamp": "2026-01-01T10:00:05Z", "sessionId": "s1"})),
         row(json!({"type": "queue-operation", "operation": "enqueue", "content": "typed in the terminal", "timestamp": "2026-01-01T10:00:09Z", "sessionId": "s1"})),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let seen: Vec<(&str, bool)> = s.rounds.iter().map(|r| (r.prompt.as_str(), r.queued)).collect();
     assert_eq!(seen, vec![("first", false), ("and also this", true), ("typed in the terminal", true)]);
     assert_eq!(s.rounds[1].source, emaki_core::model::Source::Web, "the window's own message is the person's");
@@ -1028,7 +1157,7 @@ fn a_queued_message_shows_before_it_is_absorbed() {
     rows.push(row(json!({"type": "queue-operation", "operation": "remove", "reason": "absorbed_mid_turn", "content": envelope, "timestamp": "2026-01-01T10:00:30Z", "sessionId": "s1"})));
     rows.push(row(json!({"type": "queue-operation", "operation": "remove", "reason": "absorbed_mid_turn", "content": "typed in the terminal", "timestamp": "2026-01-01T10:00:30Z", "sessionId": "s1"})));
     rows.push(row(json!({"type": "attachment", "uuid": "a1", "timestamp": "2026-01-01T10:00:05Z", "sessionId": "s1", "attachment": {"type": "queued_command", "commandMode": "prompt", "prompt": envelope, "origin": {"kind": "peer", "name": "emaki", "body": "and also this"}}})));
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let seen: Vec<(&str, bool)> = s.rounds.iter().map(|r| (r.prompt.as_str(), r.queued)).collect();
     assert_eq!(seen, vec![("first", false), ("and also this", false)]);
 }
@@ -1088,14 +1217,14 @@ fn a_prompt_stopped_untouched_is_withdrawn() {
         user("do the thing", "2026-01-01T10:01:00Z"),
         user("[Request interrupted by user]", "2026-01-01T10:01:03Z"),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.rounds.iter().map(|r| r.prompt.as_str()).collect::<Vec<_>>(), vec!["hello"]);
     assert_eq!(s.withdrawn.as_ref().map(|r| r.prompt.as_str()), Some("do the thing"));
     assert_eq!(turn_state(&rows, "/tmp/proj").activity_kind, "stop");
 
     // The next prompt is a round as usual, and nothing is withdrawn any more.
     rows.push(user("do the other thing", "2026-01-01T10:02:00Z"));
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.rounds.len(), 2);
     assert!(s.withdrawn.is_none());
 
@@ -1106,7 +1235,7 @@ fn a_prompt_stopped_untouched_is_withdrawn() {
         assistant(vec![json!({"type": "text", "text": "starting"})], "", "2026-01-01T10:01:02Z"),
         user("[Request interrupted by user]", "2026-01-01T10:01:03Z"),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.rounds.iter().map(|r| r.prompt.as_str()).collect::<Vec<_>>(), vec!["do the thing"]);
     assert!(s.withdrawn.is_none());
     assert!(matches!(s.rounds[0].items.last(), Some(Item::Notice { text, variant: emaki_core::model::NoticeVariant::Interrupted, .. }) if text == "Request interrupted by user"));
@@ -1128,18 +1257,18 @@ fn a_prompt_taken_back_at_once_is_no_round() {
         chained(user("try again, and also this", "2026-01-01T10:01:30Z"), "u3", "a1"),
         chained(assistant(vec![json!({"type": "text", "text": "on it"})], "end_turn", "2026-01-01T10:01:32Z"), "a2", "u3"),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.rounds.iter().map(|r| r.prompt.as_str()).collect::<Vec<_>>(), vec!["hello", "try again, and also this"]);
     // Until the next prompt is written there is nothing to tell it by:
     // it is still the last round, for the window to hand back.
-    let s = build(BuildInput { rows: &rows[..3], transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows[..3], transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.rounds.len(), 2);
     // A prompt written beside one the agent answered is a rewind to it:
     // the conversation is the new prompt's, as the terminal shows it
     // (`a_rewound_branch_is_left_out`).
     let mut rows = rows;
     rows.push(chained(user("another way", "2026-01-01T10:03:00Z"), "u4", "a1"));
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.rounds.iter().map(|r| r.prompt.as_str()).collect::<Vec<_>>(), vec!["hello", "another way"]);
     // A prompt sent with a picture has rows of its own under it, which
     // are not the agent's: it is taken back all the same, and its
@@ -1150,7 +1279,7 @@ fn a_prompt_taken_back_at_once_is_no_round() {
     rows.push(meta);
     rows.push(chained(json!({"type": "attachment", "timestamp": "2026-01-01T10:04:00Z", "attachment": {"type": "date"}}), "t5", "m5"));
     rows.push(chained(user("look here", "2026-01-01T10:04:20Z"), "u6", "a2"));
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     // "another way" had no answer, and the conversation went on from the
     // reply before it: it was taken back too.
     assert_eq!(s.rounds.iter().map(|r| r.prompt.as_str()).collect::<Vec<_>>(), vec!["hello", "try again, and also this", "look here"]);
@@ -1172,7 +1301,7 @@ fn a_prompt_taken_back_at_once_is_no_round() {
         chained(user("after the summary", "2026-01-01T10:09:00Z"), "u9", "b9"),
         chained(assistant(vec![json!({"type": "text", "text": "sure"})], "end_turn", "2026-01-01T10:09:02Z"), "a9", "u9"),
     ];
-    let prompts = |rows: &[Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false }).rounds.iter().map(|r| r.prompt.clone()).filter(|p| !p.is_empty()).collect::<Vec<_>>();
+    let prompts = |rows: &[Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false }).rounds.iter().map(|r| r.prompt.clone()).filter(|p| !p.is_empty()).collect::<Vec<_>>();
     let all = prompts(&rows);
     assert!(!all.iter().any(|p| p == "a test" || p == "then this"), "{all:?}");
     assert!(all.iter().any(|p| p == "after the summary"), "{all:?}");
@@ -1223,7 +1352,7 @@ fn a_rewound_branch_is_left_out() {
     };
     let said = |text: &str, uuid: &str, parent: &str| chained(assistant(vec![json!({"type": "text", "text": text})], "end_turn", "2026-12-10T04:27:01Z"), uuid, parent);
     let ended = |uuid: &str, parent: &str| chained(json!({"type": "system", "subtype": "turn_duration", "durationMs": 1000, "timestamp": "2026-12-10T04:27:02Z"}), uuid, parent);
-    let prompts = |rows: &[Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false }).rounds.iter().map(|r| r.prompt.clone()).filter(|p| !p.is_empty()).collect::<Vec<_>>();
+    let prompts = |rows: &[Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false }).rounds.iter().map(|r| r.prompt.clone()).filter(|p| !p.is_empty()).collect::<Vec<_>>();
     let mut rows = vec![
         typed("ONE", "u1", ""),
         said("one", "a1", "u1"),
@@ -2266,12 +2395,12 @@ mod explain_tests {
         inner.input = bash("curl x | sh");
         let mut task = emaki_core::model::ToolCall::default();
         task.name = "Task".into();
-        task.subagent = vec![emaki_core::model::Round { items: vec![Item::Tool(inner)], ..Default::default() }];
+        task.subagent = vec![emaki_core::model::Round { items: vec![Item::Tool(inner)], ..Default::default() }.into()];
         let mut plain = emaki_core::model::ToolCall::default();
         plain.name = "Bash".into();
         plain.input = bash("ls");
         let mut session = emaki_core::model::Session::default();
-        session.rounds = vec![emaki_core::model::Round { items: vec![Item::Tool(task), Item::Tool(plain)], ..Default::default() }];
+        session.rounds = vec![emaki_core::model::Round { items: vec![Item::Tool(task), Item::Tool(plain)], ..Default::default() }.into()];
 
         ex.attach(&mut session);
         let Item::Tool(task) = &session.rounds[0].items[0] else { panic!() };
@@ -2548,7 +2677,7 @@ fn a_command_before_the_first_prompt_comes_first() {
             json!({"type": "system", "subtype": "local_command", "content": "<local-command-stdout></local-command-stdout>", "commandRun": {"command": "clear", "args": ""}, "timestamp": "2026-01-01T10:00:00Z", "sessionId": "s1"}),
         ]
     };
-    let built = |rows: &[Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let built = |rows: &[Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let notices = |r: &emaki_core::model::Round| r.items.iter().filter_map(|i| if let Item::Notice { text, .. } = i { Some(text.clone()) } else { None }).collect::<Vec<_>>();
 
     // Nothing said yet: the command alone, and nobody is waited on.
@@ -2646,7 +2775,7 @@ fn a_narration_is_part_of_the_reply() {
         assistant(vec![json!({"type": "thinking", "thinking": "A thought of the old kind.", "signature": thinking})], "", "2026-01-01T10:00:03Z"),
         assistant(vec![json!({"type": "thinking", "thinking": "One with no signature.", "signature": ""})], "", "2026-01-01T10:00:04Z"),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let kinds: Vec<(&str, &str)> = s.rounds[0].items.iter().filter_map(|i| match i {
         Item::Text { md, .. } => Some(("text", md.as_str())),
         Item::Thinking { md, .. } => Some(("thought", md.as_str())),
@@ -2662,12 +2791,12 @@ fn a_running_call_says_what_it_is_for() {
     let call = json!({"type": "tool_use", "id": "t1", "name": "Bash", "input": {"command": "grep -n one two", "description": "Finding how the rows are drawn"}});
     let mut rows = vec![user("go", "2026-01-01T10:00:00Z"), assistant(vec![call], "tool_use", "2026-01-01T10:00:01Z")];
     assert_eq!(turn_state(&rows, "").activity, "Finding how the rows are drawn");
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let said = |s: &emaki_core::model::Session| s.rounds[0].items.iter().find_map(|i| i.as_tool()).map(|c| (c.saying(), c.subject.clone())).unwrap();
     assert_eq!(said(&s), (Some("Finding how the rows are drawn".to_string()), "grep -n one two".to_string()));
 
     rows.push(row(json!({"type": "user", "uuid": "r1", "timestamp": "2026-01-01T10:00:02Z", "sessionId": "s1", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}})));
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(said(&s).0, None, "once it has run the card is the command again");
 }
 
@@ -2706,7 +2835,7 @@ fn background_shells_start_and_end() {
         json!({"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-10-06T03:39:15.000Z", "sessionId": "s1",
             "content": "<task-notification>\n<task-id>bg1</task-id>\n<status>completed</status>\n<summary>Background command \"Build the release\" completed (exit code 0)</summary>\n</task-notification>"}),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.shells.len(), 2);
     assert_eq!((s.shells[0].id.as_str(), s.shells[0].status.as_str(), s.shells[0].ended.as_str()), ("bg1", "completed", "2026-10-06T03:39:15.000Z"));
     assert_eq!(s.shells[0].description, "Build the release");
@@ -2813,7 +2942,7 @@ fn background_agents_start_and_end() {
         json!({"type": "queue-operation", "operation": "enqueue", "timestamp": "2026-10-07T02:29:48.000Z", "sessionId": "s1",
             "content": "<task-notification>\n<task-id>ag1</task-id>\n<status>completed</status>\n<summary>Agent \"Trim window doc\" finished</summary>\n</task-notification>"}),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.shells.len(), 2);
     assert!(s.shells.iter().all(|sh| sh.agent && sh.command == "general-purpose"));
     assert_eq!((s.shells[0].description.as_str(), s.shells[0].status.as_str()), ("Trim window doc", "completed"));
@@ -2944,7 +3073,7 @@ fn outline_says_what_was_asked_and_what_came_of_it() {
         user("and the sidebar?", "2026-10-06T03:01:00.000Z"),
         assistant(vec![json!({"type": "tool_use", "id": "t2", "name": "Bash", "input": {"command": "ls"}})], "tool_use", "2026-10-06T03:01:02.000Z"),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     let o = emaki_core::outline::of(&s);
     assert_eq!(o.len(), 2);
     assert_eq!((o[0].round, o[0].title.as_str(), o[0].gist.as_str(), o[0].tools), (0, "fix the tabs please they blink", "Done", 1));
@@ -2957,7 +3086,7 @@ fn outline_says_what_was_asked_and_what_came_of_it() {
     assert!(!o[1].wants_summary() && o[1].key.is_empty());
     let long = "please look at the sidebar again, the two cards scroll together and I would like each to scroll by itself\nAttached file: /x/a.png";
     let rows = vec![user(long, "2026-10-06T03:00:00.000Z"), user("/compact", "2026-10-06T03:01:00.000Z")];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s2.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s2.jsonl", cwd_hint: "", nested: false });
     let o = emaki_core::outline::of(&s);
     assert!(o[0].wants_summary() && !o[0].prompt.contains("Attached file") && o[0].reply.is_empty() && o[0].key == emaki_core::outline::key_for(&o[0].prompt, ""));
     assert!(!o[1].wants_summary());
@@ -3938,7 +4067,7 @@ fn a_session_keeps_the_folder_it_started_in() {
     ];
     std::fs::write(&path, rows.iter().map(|r| r.to_string()).collect::<Vec<_>>().join("\n") + "\n").unwrap();
     assert_eq!(emaki_core::transcript::peek(&path).cwd, "/work/papers");
-    let session = build(BuildInput { rows: &rows, transcript_path: "/x/sess.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let session = build(BuildInput { rows: &rows, transcript_path: "/x/sess.jsonl", cwd_hint: "", nested: false });
     assert_eq!(session.cwd, "/work/papers");
 }
 
@@ -4138,7 +4267,7 @@ fn a_subagents_report_is_no_message_of_the_persons() {
         json!({"type": "user", "uuid": "h1", "parentUuid": "a2", "timestamp": "2026-01-01T10:00:09Z", "sessionId": "s1", "isMeta": true, "message": {"role": "user", "content": "Another Claude session sent a message:\n<agent-message from=\"ag1\">\n[Subagent hand-back] The text below is the final report\n  It printed hi.\n</agent-message>"}, "origin": {"kind": "peer", "from": "ag1", "body": "[Subagent hand-back] The text below is the final report\n  It printed hi.", "handback": true, "handbackReportText": "It printed hi.", "handbackToolUseId": "toolu_1"}}),
         json!({"type": "assistant", "uuid": "a3", "parentUuid": "h1", "timestamp": "2026-01-01T10:00:10Z", "sessionId": "s1", "message": {"role": "assistant", "id": "m3", "content": [{"type": "text", "text": "The subagent printed hi."}]}}),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.rounds.len(), 1);
     assert_eq!(s.rounds[0].tool_calls().next().unwrap().result_text, "It printed hi.");
     assert!(s.rounds[0].reply_markdown().ends_with("The subagent printed hi."));
@@ -4600,7 +4729,7 @@ fn a_prompt_the_context_was_compacted_for_stays() {
             chained(assistant(vec![json!({"type": "text", "text": "looking"})], "end_turn", "2026-12-23T06:33:43Z"), "a2", "s2"),
         ]
     };
-    let rounds = |rows: &[Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false }).rounds;
+    let rounds = |rows: &[Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false }).rounds;
     let kept = rounds(&rows("auto"));
     assert_eq!(kept.iter().map(|r| r.prompt.as_str()).collect::<Vec<_>>(), vec!["commit and push", "is there an easier way"]);
     assert!(kept[1].items.iter().any(|i| matches!(i, Item::Text { md, .. } if md == "looking")), "its answer is under it");
@@ -4946,7 +5075,7 @@ fn a_resumed_agent_runs_again() {
         call("t2", "Check the docs", 3),
         result("t2", json!({"status": "completed", "agentId": "fg"}), 4),
     ];
-    let shells = |rows: &[serde_json::Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false }).shells;
+    let shells = |rows: &[serde_json::Value]| build(BuildInput { rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false }).shells;
     assert_eq!(shells(&rows).len(), 1, "a foreground agent is not a task");
     assert_eq!(shells(&rows)[0].status, "completed");
 
@@ -4986,7 +5115,7 @@ fn published_artifacts_are_the_sessions() {
         call("t3", json!({"action": "publish", "file_path": "/tmp/p/index.html"}), 3),
         result("t3", "https://claude.ai/artifact/AAA", "Icon Options, Round Two", 3),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.artifacts.len(), 1, "{:?}", s.artifacts);
     let a = &s.artifacts[0];
     assert_eq!((a.url.as_str(), a.title.as_str(), a.icon.as_str(), a.times), ("https://claude.ai/artifact/AAA", "Icon Options, Round Two", "palette", 2));
@@ -5014,7 +5143,7 @@ fn published_artifacts_are_the_sessions() {
         mcp("m3", "publish_files", json!({"slug": "abc", "files": []}), 3),
         said("m3", r#"{"slug":"abc","url":"https://claude.ai/artifact/CCC","version":"2"}Once this session's watch connects…"#, 3),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.artifacts.len(), 1, "{:?}", s.artifacts);
     let a = &s.artifacts[0];
     assert_eq!((a.url.as_str(), a.title.as_str(), a.times), ("https://claude.ai/artifact/CCC", "Band Options", 2));
@@ -5355,7 +5484,7 @@ fn a_monitor_runs_through_its_events_and_ends_at_its_status() {
         json!({"type": "queue-operation", "operation": "enqueue", "sessionId": "s1", "timestamp": "2026-01-01T10:01:00Z",
             "content": "<task-notification>\n<task-id>bm1</task-id>\n<summary>Monitor event: \"the build finishing\"</summary>\n<event>step one passed</event>\n</task-notification>"}),
     ];
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.shells.len(), 1);
     let m = &s.shells[0];
     assert!(m.monitor && !m.agent);
@@ -5365,7 +5494,7 @@ fn a_monitor_runs_through_its_events_and_ends_at_its_status() {
 
     rows.push(json!({"type": "queue-operation", "operation": "enqueue", "sessionId": "s1", "timestamp": "2026-01-01T10:02:00Z",
         "content": "<task-notification>\n<task-id>bm1</task-id>\n<output-file>/tmp/bm1.output</output-file>\n<status>completed</status>\n<summary>Monitor \"the build finishing\" stream ended</summary>\n<event>all done</event>\n</task-notification>"}));
-    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", subagents: None, nested: false });
+    let s = build(BuildInput { rows: &rows, transcript_path: "/x/s1.jsonl", cwd_hint: "", nested: false });
     assert_eq!(s.shells[0].status, "completed");
     assert!(!s.shells[0].ended.is_empty());
     assert_eq!(s.shells[0].events.last().map(String::as_str), Some("all done"));
@@ -6042,7 +6171,7 @@ fn a_pi_session_is_read() {
     // Pictures are typed before the words, as their paths.
     let sent = |text: &str| {
         let r = build_pi(&[rows[0].clone(), pi_prompt("a", "", 1, text)], Harness::PI, "").rounds.remove(0);
-        (r.prompt, r.attachments.into_iter().map(|a| a.path).collect::<Vec<_>>(), r.source)
+        (r.prompt.clone(), r.attachments.iter().map(|a| a.path.clone()).collect::<Vec<_>>(), r.source)
     };
     assert_eq!(sent("/tmp/a b.png /tmp/c.JPG what is it"), ("what is it".into(), vec!["/tmp/a b.png".into(), "/tmp/c.JPG".into()], Source::User));
     assert_eq!(sent("/tmp/a.png"), (String::new(), vec!["/tmp/a.png".into()], Source::User));

@@ -289,6 +289,9 @@ fn side_by_side(cells: Vec<AnyElement>, across: usize) -> Div {
 
 impl Render for DiagramCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if card::away(self) {
+            return div().into_any_element();
+        }
         let theme = cx.theme().clone();
         let galleries = self.of == Of::Layouts;
         let wide = card::width(if galleries { 660. } else { 5. * (CELL.0 + GAP) + 18. }, window);

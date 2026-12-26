@@ -145,17 +145,17 @@ pub fn assumed_context_window(model: &str) -> u64 {
 }
 
 impl Limits {
-    fn path() -> std::path::PathBuf {
+    pub fn file() -> std::path::PathBuf {
         paths::state_dir().join("limits.json")
     }
 
     pub fn load() -> Limits {
-        paths::read_json(&Self::path()).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
+        paths::read_json(&Self::file()).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_default()
     }
 
     pub fn save(&self) -> std::io::Result<()> {
         paths::ensure_dirs()?;
-        paths::write_json(&Self::path(), &serde_json::to_value(self)?)
+        paths::write_json(&Self::file(), &serde_json::to_value(self)?)
     }
 
     /// The `rate_limit_info` object of a `rate_limit_event` frame. Returns

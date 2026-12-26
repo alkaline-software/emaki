@@ -8,7 +8,7 @@ crates/emaki-core/        everything without a window
   src/model.rs               Session / Round / Item / ToolCall, plus AgentId
   src/adapters/              one per agent: claude.rs, codex.rs, antigravity.rs, pi.rs; index_all()
   src/transcript.rs          JSONL tail-by-offset, peek(), the cheap index
-  src/build.rs               Claude rows -> model, turn_state()
+  src/build.rs               Claude rows -> model, turn_state(); build/grow.rs, a session built on as its file grows
   src/archive.rs             copy-first mirror; runs before anything renders
   src/moves.rs               where a project's folder went: the moves the person confirmed, and the guesses offered for a folder that is gone
   src/remote.rs              other computers (Settings, Connected Devices) reached over ssh, their sessions copied here as they are written, an agent started there
@@ -76,6 +76,8 @@ crates/emaki-app/         the window
   src/main.rs                menus, key bindings, the window
   src/sys.rs                 open, reveal, the person's name: per OS; a session's hidden terminal by its pid
   src/ui_state.rs            ~/.alkaline/emaki/state/ui.json, what the window remembers
+  src/later.rs               small files of the app's own, written away from the window's thread
+  src/stretch.rs             a long column of which only what is near the view is drawn: a long round's pieces
   src/shortcuts.rs           the commands whose keys Settings, Shortcuts, changes, the window's and the file editor's: their keys, the bindings made from them, the labels that name them
   src/i18n.rs                the window's words in the person's language; locales/words.json holds them
   src/licenses.rs            the notices of what the app is made with (assets/licenses.txt), shown in the file's pane from About

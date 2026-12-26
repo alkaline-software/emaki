@@ -425,7 +425,31 @@ pub fn save_overviews(sessions: &std::collections::BTreeMap<String, Overview>) {
 
 /// One entry for every round, in order.
 pub fn of(session: &Session) -> Vec<Entry> {
-    session.rounds.iter().enumerate().map(|(ix, rnd)| entry(ix, rnd)).collect()
+    Outline::default().of(&session.rounds).to_vec()
+}
+
+/// The entries of a session, kept with the rounds they are of: read again
+/// after a write, only what came is made.
+#[derive(Default)]
+pub struct Outline {
+    rounds: Vec<std::sync::Arc<Round>>,
+    entries: std::rc::Rc<Vec<Entry>>,
+}
+
+impl Outline {
+    pub fn of(&mut self, rounds: &[std::sync::Arc<Round>]) -> std::rc::Rc<Vec<Entry>> {
+        let same = |ix: usize, rnd: &std::sync::Arc<Round>| self.rounds.get(ix).is_some_and(|was| std::sync::Arc::ptr_eq(was, rnd));
+        if self.rounds.len() == rounds.len() && rounds.iter().enumerate().all(|(ix, rnd)| same(ix, rnd)) {
+            return self.entries.clone();
+        }
+        let due: Vec<(usize, &std::sync::Arc<Round>)> = rounds.iter().enumerate().filter(|(ix, rnd)| !same(*ix, rnd)).collect();
+        let mut made = crate::transcript::side_by_side(&due, |(ix, rnd)| entry(*ix, rnd)).into_iter().peekable();
+        let was = std::mem::take(&mut self.entries);
+        let entries = (0..rounds.len()).map(|ix| made.next_if(|e| e.round == ix).unwrap_or_else(|| was[ix].clone())).collect();
+        self.rounds = rounds.to_vec();
+        self.entries = std::rc::Rc::new(entries);
+        self.entries.clone()
+    }
 }
 
 fn entry(ix: usize, rnd: &Round) -> Entry {

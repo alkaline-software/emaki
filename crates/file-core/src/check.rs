@@ -83,8 +83,9 @@ pub fn latin_of(text: &str, wide: impl Fn(char) -> usize) -> String {
 
 struct English {
     dictionary: Arc<FstDictionary>,
-    american: LintGroup,
-    british: LintGroup,
+    /// Each made the first time its spelling is asked for.
+    american: Option<LintGroup>,
+    british: Option<LintGroup>,
 }
 
 /// Harper's rules that are left off: the ones that guess. A mark says
@@ -113,7 +114,7 @@ fn english_checker() -> &'static Mutex<English> {
     static CHECKER: OnceLock<Mutex<English>> = OnceLock::new();
     CHECKER.get_or_init(|| {
         let dictionary = FstDictionary::curated();
-        Mutex::new(English { american: curated(&dictionary, Dialect::American), british: curated(&dictionary, Dialect::British), dictionary })
+        Mutex::new(English { dictionary, american: None, british: None })
     })
 }
 
@@ -134,8 +135,10 @@ pub fn english(text: &str, british: bool) -> Vec<Issue> {
     // Harper is another's, and this runs in a task of gpui's, where a
     // panic aborts the app: a text it panics on is marked nowhere.
     let Ok(by_rule) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let document = Document::new(&latin_of(text, |_| 1), &PlainEnglish, &checker.dictionary);
-        if british { checker.british.organized_lints(&document) } else { checker.american.organized_lints(&document) }
+        let English { dictionary, american, british: of_britain } = &mut *checker;
+        let document = Document::new(&latin_of(text, |_| 1), &PlainEnglish, &*dictionary);
+        let (group, dialect) = if british { (of_britain, Dialect::British) } else { (american, Dialect::American) };
+        group.get_or_insert_with(|| curated(dictionary, dialect)).organized_lints(&document)
     })) else {
         return Vec::new();
     };

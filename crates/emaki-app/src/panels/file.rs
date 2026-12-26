@@ -522,7 +522,7 @@ impl Workbench {
         let roots: HashSet<PathBuf> = self
             .tabs
             .iter()
-            .filter_map(|k| self.refs.iter().find(|r| crate::workbench::key_of(r) == *k))
+            .filter_map(|k| self.refs.iter().find(|r| crate::workbench::is_key(r, k)))
             .filter_map(|r| {
                 let cwd = r.folder();
                 if emaki_core::remote::is_remote(cwd) {
@@ -1201,6 +1201,7 @@ impl Workbench {
             if path.exists() {
                 self.file_probe = Some(path.to_path_buf());
             }
+            cx.notify();
         }
     }
 

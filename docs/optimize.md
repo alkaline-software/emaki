@@ -24,6 +24,8 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 - **A program is started to ask something only where its answer is used.** Whether a CLI runs matters only to a session whose file leaves a turn open, so only such a one asks (`adapters::pi`): asked for every list, it started `pgrep` at every scan of a person whose Pi sessions were all over. What the kernel can say is asked of it and not of a program: a process's parent and name (`peer::parents_of`) come from `proc_pidinfo` on a Mac and `/proc` on Linux.
 - **What is read again is what changed.** A session's subagents were read whole at every write to the session, and the search index took a long session's thousands of rows out and put them back once a minute. What goes with something that grows is kept by its size and time, or by where its rows are, and a write touches what differs.
 - **A folder is followed, not looked at.** Where the system says what is written in a folder (`watcher::Follow`), nothing is asked of git or the disk while nothing is. What a question itself writes is passed over, or each asks for the next.
+- **A thing that grows is built on, and what it was built from is let go.** Built from all its rows at each write, a long session took most of a core while its agent worked, and its rows were most of what the window held. The parts are shared (`Arc`), so what did not change is known by being the same.
+- **An item of a list is long too.** Building the rows in sight does nothing for a row that is a hundred screens tall: its parts are drawn as they come into view (`stretch.rs`).
 - **A string let go is put in place of, not cleared**: `clear` keeps the room, and the pictures' bytes dropped from a kept session's rows stayed held, hundreds of megabytes of them.
 - **One parser reads a markdown file at every key**, the live editor's (pulldown-cmark). The `markdown` crate, which builds a tree, took fifty times as long over the same text.
 - **Work leaves the main thread** (reading files, git, ssh, a model's answer), and a clock runs only while it has something to move (`docs/window.md`, Frames).
@@ -42,6 +44,50 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 ## Log
 
 Newest first. Each entry: the version and date, the commit range covered, what was looked at, what was found and done with numbers, and what was left for later.
+
+### v0.8.3, 2026-12-27
+
+Covers `95fe662..` the commit that adds this entry: gpui 0.3.0 and the toolkit 1.1.0, the notices, the foot's two pills, what is told while away and the Dock's number, a conversation's export, remote files' waiting edits, and the file viewer's tools as the files panel holds them; and the first thing the pass before left, the session showing built whole at each write. The shared file crates were not looked into. Sessions made for it, in a home of their own: 1,515 of them, one of 40,037 rows and 774 rounds (68 MB, thirty subagents), one that is a single turn of 3,370 rows, twelve of 3,000 rows, and a repository with 5,000 changed files. Debug builds, the two in turn, three runs each unless said; a frame is `Window::draw`, an answer coming in is a hundred rows, one every hundred milliseconds, and what the twelve seconds around it took.
+
+| | Before | Now |
+|---|---|---|
+| A frame of one long turn, all of it asked again | 45 ms, the longest 113 to 123 | 3.3 to 3.6 ms, 3.7 to 4.1 |
+| A step of a scroll in it | as a frame: 200 steps were not done in six seconds | 2.3 to 2.6 ms, 7.1 to 7.8 |
+| An answer coming into it, the window's thread | 11.7 s, always behind | 1.1 to 1.3 s |
+| An answer coming into the long session, all threads | 8.7 to 9.5 s | 1.0 to 1.4 s |
+| The session as it is after a write | 200 to 215 ms, and 6 ms of the window's | under 1 ms, and none |
+| A frame of the long session, all of it asked again | 5.6 ms | 3.2 to 3.3 ms |
+| A step of a scroll in it | 3.3 to 3.5 ms | 2.5 to 2.6 ms |
+| A key in the composer, drawn | 1.9 to 2.0 ms | 1.2 ms |
+| The first letter, which starts the agent | 30 to 40 ms | 6 to 9 ms |
+| Opening the long session | 470 to 500 ms | 240 to 260 ms |
+| Opening one of 3,000 rows | 24 to 35 ms | 16 to 19 ms |
+| The start, to a session showing (five each) | 1,620 ms (1,554 to 1,682) | 947 ms (882 to 955) |
+| The find bar's text of the long session, on the window's thread | 210 ms as it opens and at each write | off it as it opens; 0.2 ms at a write |
+| The outline's entries | 24 ms at each write | 6 ms once, 0.8 ms at a write |
+| At rest, the long session showing | 1.15% of a core, 895 MB | 0.2%, 272 to 300 MB |
+| At rest, eight tabs, an agent behind one saying nothing | 0.8% | 0.2% |
+| At rest, the repository's changes showing | 1.0% | 0.3%, no process started, nothing written |
+| Ten more sessions opened, and back on the long one | 819 MB, 655 after half a minute | 518 MB, 405 |
+
+Found and fixed:
+- `build` went over every row at each write, and `LiveRows` held them: a conversation is built on now (`build/grow.rs`; `docs/conversation.md`). The rounds are shared, so what goes by a round knows one that did not change.
+- A round is one item of the list, and all of it was laid out and painted at every frame: only the pieces near the view are now (`stretch.rs`).
+- The file is parsed by several threads, sixteen megabytes at a time, and the subagents' files side by side; so are the sessions' two ends at launch, where the archive's copy of each session its agent still has was read too, to be left out.
+- The scan listed all the sessions at every write and every four seconds: after a write it reads that one, and at rest it lists them every twenty seconds and tells the window nothing when nothing changed.
+- The session showing was looked for some twenty times a draw by writing out every session's key (`is_key`). The hidden terminal's screen was read twice a draw for a model Claude Code's does not name. The sidebar copied every session it groups and asked each for its project.
+- What the window remembers, the limits and the names given were written, and waited for, on the window's thread (`later.rs`). The agent's terminal is started ahead on a thread of its own.
+- Not a matter of speed: the find bar went to a match's round and stopped at its head, so a match well into a long turn was counted and never seen.
+
+Checked: the 59 sets of rows the core's tests build, and 900 files put together at random from them, build to the same bytes as before; those 59, 400 of the files and the thirteen long sessions grown in steps are the same at each step as read whole. Pictures of the window before and after, at the end, in the middle and back, of the long session and the long turn, are the same to the pixel.
+
+Measured and left as they are: `tell_away` and the Dock's number at each second, not to be seen in a sample; the foot's pills; the search, whose code did not change; git's 90 ms at each write in a repository of 5,000 changes, a process of its own; the shaders compiled at a build's first launch, which the system keeps after. The release binary is 252 MB, where v0.8.3 as it was released is 263.
+
+Left for later:
+- A long round is measured whole the first time it is drawn and at a change of width: 100 ms for the turn above, and some 18 ms for a round of forty steps scrolled to. While words are chosen in one, it is drawn whole at each frame, as before.
+- From the last pass, still open: a Quarto file's includes read from disk at every key (`quarto::expand`); the live editor reading the whole text at a key; a change of width laying every line out again; `sync_folders` at every draw, 55 µs for 1,515 sessions; a table in a conversation painting all its cells; the opening panel's rows copied at each draw.
+- Codex's, Pi's and the Antigravity CLI's sessions are still read whole at each write.
+- Not measured: Windows and Linux.
 
 ### v0.8.3, 2026-12-24, second pass
 

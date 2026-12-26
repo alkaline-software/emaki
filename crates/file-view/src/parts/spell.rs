@@ -263,6 +263,9 @@ impl SpellCard {
 
 impl Render for SpellCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if card::away(self) {
+            return div().into_any_element();
+        }
         let theme = cx.theme().clone();
         let ink = if self.of.grammar { theme.info } else { theme.danger };
         // As wide as its widest row of buttons, in whichever language.

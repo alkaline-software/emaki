@@ -887,6 +887,48 @@ mod tests {
         });
     }
 
+    struct OwnMenuHarness {
+        state: Option<Entity<EditorState>>,
+    }
+
+    impl Render for OwnMenuHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().children(self.state.as_ref().map(|state| {
+                let owned = state.clone();
+                Editor::new(state).on_secondary_click(move |_, _, cx| {
+                    let _ = owned.read(cx);
+                })
+            }))
+        }
+    }
+
+    /// Studio: a right click's handler that owns the state it is about does
+    /// not keep it once the editor is gone from the window.
+    #[gpui::test]
+    fn an_editor_gone_lets_its_state_go(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| OwnMenuHarness {
+            state: Some(cx.new(|cx| EditorState::new(window, cx).default_value("hello"))),
+        });
+        let draw = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            });
+            cx.run_until_parked();
+        };
+        draw(cx);
+        let state = view.read_with(cx, |v, _| v.state.as_ref().unwrap().downgrade());
+        assert!(state.upgrade().is_some());
+        view.update(cx, |v, cx| {
+            v.state = None;
+            cx.notify();
+        });
+        draw(cx);
+        draw(cx);
+        assert!(state.upgrade().is_none());
+    }
+
     struct MenuHarness {
         state: Entity<EditorState>,
         opened: Rc<std::cell::RefCell<Vec<Vec<Option<SharedString>>>>>,

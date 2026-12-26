@@ -1840,52 +1840,28 @@ pub(crate) mod tests {
         assert_eq!(input.read_with(cx, |input, _| input.value()), "draft");
     }
 
-    /// The focused input's ring is painted outside its border; the dialog's
-    /// clipped body must leave room for it rather than cut its top and bottom.
+    /// Studio: a focused input has its border in the ring's color and no ring
+    /// round it, which the dialog's clipped body would cut (`UPSTREAM.md`, 156).
     #[gpui::test]
-    fn focus_ring_is_not_clipped_by_the_body(cx: &mut TestAppContext) {
+    fn no_focus_ring_is_drawn_round_an_input_in_the_body(cx: &mut TestAppContext) {
         use crate::input::{Input, InputState};
+        use gpui::Focusable as _;
 
         let cx = window(cx, size(px(1000.), px(800.)));
         let input = cx.update(|window, cx| cx.new(|cx| InputState::new(window, cx)));
+        let field = input.clone();
         open(cx, move |dialog, _, _| {
             dialog
                 .title("Rename")
-                .child(Input::new(&input))
+                .child(Input::new(&field))
                 .footer(Button::new("save").label("Save"))
         });
         // Let the entrance finish so the surface is at its resting size.
         cx.background_executor
             .advance_clock(*ANIMATION_DURATION + Duration::from_millis(1));
         frame(cx);
-        let ring = cx
-            .debug_bounds("focus-ring")
-            .expect("the focused input draws its ring");
-        let scale = cx.update(|window, _| window.scale_factor());
-        let (top, bottom) = (
-            f32::from(ring.top()) * scale,
-            f32::from(ring.bottom()) * scale,
-        );
-        // A rounded border is painted as several slices, each masked to its
-        // band; together they must reach the ring's top and bottom edges.
-        let (mask_top, mask_bottom) = cx.update(|window, _| {
-            window
-                .painted_quads()
-                .into_iter()
-                .filter(|quad| {
-                    (quad.bounds.origin.y.0 - top).abs() < 1.0
-                        && (quad.bounds.bottom().0 - bottom).abs() < 1.0
-                        && quad.border_widths.top.0 > 0.0
-                })
-                .map(|quad| quad.content_mask.bounds)
-                .fold((f32::MAX, f32::MIN), |(lo, hi), mask| {
-                    (lo.min(mask.origin.y.0), hi.max(mask.bottom().0))
-                })
-        });
-        assert!(
-            mask_top <= top + 0.5 && mask_bottom >= bottom - 0.5,
-            "ring {top}..{bottom} is clipped to {mask_top}..{mask_bottom}"
-        );
+        cx.update(|window, cx| assert!(input.focus_handle(cx).is_focused(window)));
+        assert!(cx.debug_bounds("focus-ring").is_none());
     }
 
     /// Without a text field, the first button in the tab order takes focus;

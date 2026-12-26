@@ -1012,7 +1012,14 @@ pub fn measure_in(family: SharedString, words: &str, size: f32, weight: FontWeig
     // long word, whose last one was cut.
     let run = TextRun { len: words.len(), font: Font { weight, ..font(family) }, color: Hsla::default(), background_color: None, underline: None, strikethrough: None };
     let wide = f32::from(WindowTextSystem::new(cx.text_system().clone()).layout_line(words, px(size), &[run], None).width).ceil();
-    WIDE.with(|w| w.borrow_mut().insert(key, wide));
+    WIDE.with(|w| {
+        let mut all = w.borrow_mut();
+        // A count of words is another at every key: what is measured is let go of before it is a list of a day's typing.
+        if all.len() >= 4000 {
+            all.clear();
+        }
+        all.insert(key, wide);
+    });
     wide
 }
 

@@ -1,7 +1,8 @@
 //! What the window remembers between launches: its bounds, whether the
 //! sidebar was open, the page, the open tabs and the open folders.
 //! `~/.alkaline/emaki/state/ui.json`, written when any of that changes and again at
-//! quit. An unreadable file means defaults, never a refusal to start.
+//! quit, away from the window's thread (`later`). An unreadable file means
+//! defaults, never a refusal to start.
 
 use emaki_core::paths;
 use serde::{Deserialize, Serialize};
@@ -142,13 +143,13 @@ fn file() -> std::path::PathBuf {
 
 impl UiState {
     pub fn load() -> Self {
-        paths::read_as(&file())
+        let file = file();
+        crate::later::now(&file).and_then(|v| serde_json::from_value(v).ok()).unwrap_or_else(|| paths::read_as(&file))
     }
 
     pub fn save(&self) {
-        let _ = paths::ensure_dirs();
         if let Ok(v) = serde_json::to_value(self) {
-            let _ = paths::write_json(&file(), &v);
+            crate::later::write(file(), v);
         }
     }
 }

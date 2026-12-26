@@ -363,6 +363,9 @@ impl ThesaurusCard {
 
 impl Render for ThesaurusCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if card::away(self) {
+            return div().into_any_element();
+        }
         let theme = cx.theme().clone();
         let wide = card::width(300., window);
         let tall = card::height(self, 420., 220., window);

@@ -2,7 +2,7 @@
 //! grid's own between two cells and shared by both, double lines that close
 //! round each cell, and dashes that go on from one cell to the next.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use gridcraft_model::{BorderLine, BorderStyle, Color};
 
@@ -11,11 +11,12 @@ pub type Bar = [f32; 4];
 
 /// The borders in view, each by the line of the grid it is on: the lines
 /// across by the row under them and their column, the lines down by the
-/// column after them and their row.
+/// column after them and their row. In order, so that where lines of two
+/// colors cross the same one is over the other at every opening.
 #[derive(Default)]
 pub struct Edges {
-    across: HashMap<(u32, u32), BorderLine>,
-    down: HashMap<(u32, u32), BorderLine>,
+    across: BTreeMap<(u32, u32), BorderLine>,
+    down: BTreeMap<(u32, u32), BorderLine>,
     /// The cells filled with a light color, by row and column.
     light: HashSet<(u32, u32)>,
 }
@@ -53,7 +54,7 @@ impl Edges {
     /// cells merged from (`r`, `c`) to (`r1`, `c1`).
     pub fn cell(&mut self, (r, c): (u32, u32), (r1, c1): (u32, u32), [top, right, bottom, left]: &[BorderLine; 4]) {
         // Between two cells there is one line, the heavier of what they ask for.
-        let put = |map: &mut HashMap<(u32, u32), BorderLine>, at, line: &BorderLine| {
+        let put = |map: &mut BTreeMap<(u32, u32), BorderLine>, at, line: &BorderLine| {
             let heavy = |l: &BorderLine| (l.style.width() as u32, beat(l.style).is_none());
             if !line.is_none() && map.get(&at).is_none_or(|was| heavy(line) >= heavy(was)) {
                 map.insert(at, *line);
@@ -93,9 +94,9 @@ impl Edges {
         self.down.remove(&(line, row));
     }
 
-    /// The bars to fill, each with its line's color and whether it is on a light cell.
+    /// The bars to fill, each with its line's color and whether it is on a light cell, the heavier over the lighter.
     pub fn bars(&self, grid: &Grid) -> Vec<(Color, bool, Bar)> {
-        let mut out = Vec::new();
+        let mut out: Vec<(Color, bool, Bar)> = Vec::new();
         let lit = |r: Option<u32>, c: Option<u32>| r.zip(c).is_some_and(|at| self.light.contains(&at));
         for (&(line, col), l) in &self.across {
             let ends = [(grid.x)(col), (grid.x)(col + 1)];
@@ -110,6 +111,7 @@ impl Edges {
             let ends = [(ends[0], meets(row, row.checked_sub(1))), (ends[1], meets(row + 1, Some(row + 1)))];
             draw(l, (grid.x)(line), ends, (grid.y)(0), false, lit(Some(row), Some(line)) || lit(Some(row), line.checked_sub(1)), grid, &mut out);
         }
+        out.sort_by(|a, b| a.2[2].min(a.2[3]).total_cmp(&b.2[2].min(b.2[3])));
         out
     }
 }
@@ -218,6 +220,21 @@ mod tests {
         assert_eq!(bars(&e), [[98., 19., 3., 21.]]);
         e.clear(1, 2);
         assert!(e.is_empty());
+    }
+
+    #[test]
+    fn where_two_colors_cross_the_same_one_is_over() {
+        let (gray, black) = (BorderLine { style: BorderStyle::Thin, color: Color::Rgb(0xc0c0c0) }, line(BorderStyle::Thin));
+        let of = || {
+            let mut e = Edges::default();
+            for c in 0..30 {
+                e.cell((1, c), (1, c), &[gray, gray, black, gray]);
+            }
+            let (x, y) = (|c: u32| c as f32 * 50., |r: u32| r as f32 * 20.);
+            e.bars(&Grid { x: &x, y: &y, zoom: 1., view: [0., 0., 2000., 1000.] }).into_iter().map(|b| b.2).collect::<Vec<_>>()
+        };
+        let first = of();
+        assert!((0..8).all(|_| of() == first));
     }
 
     #[test]

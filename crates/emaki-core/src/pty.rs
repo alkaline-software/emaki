@@ -114,6 +114,10 @@ pub struct Pty {
     /// noted (`note_paste`): its prompt shows the mark and never again
     /// what was pasted.
     noted: Mutex<std::collections::HashMap<String, String>>,
+    /// How many times the screen changed, and its words as of one of them
+    /// (`words`).
+    drawn: std::sync::atomic::AtomicU64,
+    words: Mutex<Option<(u64, Arc<str>)>>,
 }
 
 /// What one paste held, for `Pty::note_paste`: a picture by its file
@@ -362,6 +366,8 @@ impl Pty {
             copied: Mutex::new(None),
             announced: std::sync::atomic::AtomicI32::new(0),
             noted: Mutex::new(std::collections::HashMap::new()),
+            drawn: std::sync::atomic::AtomicU64::new(0),
+            words: Mutex::new(None),
         });
         held(&LIVE).push(Arc::clone(&pty));
         let log = std::env::var_os("EMAKI_PTY_LOG").and_then(|p| std::fs::File::create(p).ok());
@@ -591,6 +597,7 @@ impl Pty {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| if reflows { parser.screen_mut().set_size_reflowed(rows, cols, keep) } else { parser.screen_mut().set_size(rows, cols) })).is_err() {
             *parser = vt100::Parser::new(rows, cols, SCROLLBACK);
         }
+        self.drawn.fetch_add(1, Ordering::Release);
     }
 
     /// The program's output to the screen. The screen model is another's
@@ -604,6 +611,7 @@ impl Pty {
             let (rows, cols) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parser.screen().size())).unwrap_or((ROWS, COLS));
             *parser = vt100::Parser::new(rows, cols, SCROLLBACK);
         }
+        self.drawn.fetch_add(1, Ordering::Release);
     }
 
     /// The size said to the child again: a step wider and back, since a
@@ -787,6 +795,20 @@ impl Pty {
     /// The screen as plain text, a line a row.
     pub fn text(&self) -> String {
         plain(&self.rows())
+    }
+
+    /// The same, kept until the screen changes, for what asks at every draw.
+    pub fn words(&self) -> Arc<str> {
+        let now = self.drawn.load(Ordering::Acquire);
+        let mut kept = held(&self.words);
+        match &*kept {
+            Some((of, words)) if *of == now => Arc::clone(words),
+            _ => {
+                let words: Arc<str> = self.text().into();
+                *kept = Some((now, Arc::clone(&words)));
+                words
+            }
+        }
     }
 
     /// The screen with its colors written out as a terminal writes them,

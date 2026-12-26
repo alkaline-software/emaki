@@ -26,7 +26,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
@@ -68,7 +68,7 @@ impl PiAdapter {
         let running = (s.turn_open == Some(true)).then(|| runs(self.harness));
         if running == Some(false) {
             s.turn_open = Some(false);
-            for call in s.rounds.last_mut().into_iter().flat_map(|r| r.items.iter_mut()).filter_map(Item::as_tool_mut) {
+            for call in s.rounds.last_mut().map(Arc::make_mut).into_iter().flat_map(|r| r.items.iter_mut()).filter_map(Item::as_tool_mut) {
                 if call.status == CallStatus::Pending {
                     call.status = CallStatus::NoResult;
                 }
@@ -386,7 +386,7 @@ pub fn build_pi(rows: &[Value], harness: Harness, cwd_hint: &str) -> Session {
     let mut calls: HashMap<String, (usize, usize)> = HashMap::new();
     let open = |s: &mut Session, row: &Value, ts: &str, prompt: String, source: Source| {
         let index = s.rounds.len();
-        s.rounds.push(Round { index, uuid: str_of(row, "id").into(), ts: ts.into(), end_ts: ts.into(), prompt, source, ..Default::default() });
+        s.rounds.push(Round { index, uuid: str_of(row, "id").into(), ts: ts.into(), end_ts: ts.into(), prompt, source, ..Default::default() }.into());
     };
     for row in branch(rows) {
         let ts = str_of(row, "timestamp").to_string();
@@ -398,7 +398,7 @@ pub fn build_pi(rows: &[Value], harness: Harness, cwd_hint: &str) -> Session {
                 if s.models.last() != Some(&model) {
                     s.models.retain(|m| *m != model);
                     s.models.push(model.clone());
-                    if let Some(round) = s.rounds.last_mut() {
+                    if let Some(round) = s.rounds.last_mut().map(Arc::make_mut) {
                         // A name of ours for the families it knows; any other
                         // model (a local one, `qwen3-coder:30b`) goes by its id.
                         let id = str_of(row, "modelId");
@@ -412,14 +412,14 @@ pub fn build_pi(rows: &[Value], harness: Harness, cwd_hint: &str) -> Session {
                 let level = str_of(row, "thinkingLevel").to_string();
                 if level != s.effort {
                     s.effort = level.clone();
-                    if let Some(round) = s.rounds.last_mut() {
+                    if let Some(round) = s.rounds.last_mut().map(Arc::make_mut) {
                         say_setting(round, &ts, crate::options::humanize(&level), NoticeVariant::Effort);
                     }
                 }
                 continue;
             }
             "compaction" => {
-                if let Some(round) = s.rounds.last_mut() {
+                if let Some(round) = s.rounds.last_mut().map(Arc::make_mut) {
                     round.items.push(Item::Notice { ts: ts.clone(), text: COMPACTED.into(), variant: NoticeVariant::Compact });
                 }
                 // What is in use now is not said until the next request.
@@ -439,7 +439,7 @@ pub fn build_pi(rows: &[Value], harness: Harness, cwd_hint: &str) -> Session {
             "user" => {
                 let (said, by_path) = attached_by_path(&words(m.get("content")));
                 open(&mut s, row, &ts, said, Source::User);
-                let round = s.rounds.last_mut().expect("a round");
+                let round = s.rounds.last_mut().map(Arc::make_mut).expect("a round");
                 if round.prompt.starts_with('/') && !round.prompt.contains(char::is_whitespace) {
                     round.source = Source::Command;
                 }
@@ -460,7 +460,7 @@ pub fn build_pi(rows: &[Value], harness: Harness, cwd_hint: &str) -> Session {
                     open(&mut s, row, &ts, String::new(), Source::System);
                 }
                 let ri = s.rounds.len() - 1;
-                let round = &mut s.rounds[ri];
+                let round = Arc::make_mut(&mut s.rounds[ri]);
                 round.end_ts = ts.clone();
                 for (n, block) in arr_of(m, "content").iter().enumerate() {
                     let part = format!("{uuid}-{n}");
@@ -488,7 +488,7 @@ pub fn build_pi(rows: &[Value], harness: Harness, cwd_hint: &str) -> Session {
                 if held > 0 {
                     s.context_tokens = held;
                 }
-                let round = &mut s.rounds[ri];
+                let round = Arc::make_mut(&mut s.rounds[ri]);
                 let said = str_of(m, "errorMessage");
                 match str_of(m, "stopReason") {
                     // More to come: its calls run, or the program waits on it.
@@ -507,7 +507,7 @@ pub fn build_pi(rows: &[Value], harness: Harness, cwd_hint: &str) -> Session {
             "toolResult" => {
                 s.turn_open = Some(true);
                 let Some(&(r, i)) = calls.get(str_of(m, "toolCallId")) else { continue };
-                let Some(round) = s.rounds.get_mut(r) else { continue };
+                let Some(round) = s.rounds.get_mut(r).map(Arc::make_mut) else { continue };
                 round.end_ts = ts.clone();
                 let Some(Item::Tool(c)) = round.items.get_mut(i) else { continue };
                 let said = words(m.get("content"));
@@ -544,14 +544,14 @@ pub fn build_pi(rows: &[Value], harness: Harness, cwd_hint: &str) -> Session {
                 let status = if bool_of(m, "cancelled") { CallStatus::Interrupted } else if code.is_some_and(|c| c != 0) { CallStatus::Error } else { CallStatus::Ok };
                 let out = str_of(m, "output").trim_end().to_string();
                 let call = ToolCall { uuid: uuid.clone(), ts: ts.clone(), id: format!("shell-{uuid}"), name: "Bash".into(), tool_kind: ToolKind::Bash, subject: one_line(&command, 110), input, status, stdout: out.clone(), result_text: out, ..Default::default() };
-                s.rounds.last_mut().expect("a round").items.push(Item::Tool(call));
+                s.rounds.last_mut().map(Arc::make_mut).expect("a round").items.push(Item::Tool(call));
                 s.turn_open = Some(false);
             }
             "custom" if bool_of(m, "display") => extension_said(&mut s, m, &ts, &uuid),
             _ => {}
         }
     }
-    for round in &mut s.rounds {
+    for round in s.rounds.iter_mut().map(Arc::make_mut) {
         round.duration_ms = elapsed_ms(&round.ts, &round.end_ts);
     }
     let named = name_of(rows);
@@ -562,7 +562,7 @@ pub fn build_pi(rows: &[Value], harness: Harness, cwd_hint: &str) -> Session {
 /// What an extension put in the conversation (`customType` says which).
 fn extension_said(s: &mut Session, said: &Value, ts: &str, uuid: &str) {
     let text = words(said.get("content"));
-    let Some(round) = s.rounds.last_mut().filter(|_| !text.trim().is_empty()) else { return };
+    let Some(round) = s.rounds.last_mut().map(Arc::make_mut).filter(|_| !text.trim().is_empty()) else { return };
     let subject = one_line(text.lines().find(|l| !l.trim().is_empty()).unwrap_or(""), 110);
     round.items.push(Item::Tool(ToolCall { uuid: uuid.into(), ts: ts.into(), id: format!("custom-{uuid}"), name: str_of(said, "customType").into(), tool_kind: ToolKind::Other, subject, status: CallStatus::Ok, result_text: text, ..Default::default() }));
 }

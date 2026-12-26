@@ -173,6 +173,9 @@ pub struct WordPane {
     drawn: HashMap<usize, Drawn>,
     /// The layout they were last drawn from: seen another way it is another, with no change to the document.
     drawn_of: usize,
+    /// The pages a flick reaches next (`patch::Ahead`), and the thread at one of them.
+    ahead: patch::Ahead,
+    ahead_at: Option<Task<()>>,
     /// Where each page is in the window, as last laid out.
     places: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     /// The sheet's room, as the pane was last given it.
@@ -344,16 +347,52 @@ pub fn read(path: &Path) -> Result<wordcraft_doc::Document, String> {
 
 use crate::office_ui::side_by_side;
 
-impl WordPane {
-    pub fn new(path: &Path, mut doc: wordcraft_doc::Document, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        crate::office_faces::read_in(cx);
+/// A document read, in the session a pane has it in.
+pub struct Opened {
+    session: wordcraft_engine::Session,
+    left_out: bool,
+    /// How many times faces had come when it was laid out.
+    faces: usize,
+}
+
+impl Opened {
+    pub fn of(path: &Path, mut doc: wordcraft_doc::Document) -> Self {
+        let faces = crate::office_faces::arrivals();
         let left_out = doc.passthrough.remove(kept::LEFT_OUT).is_some();
         let mut session = own::session(doc);
         session.path = Some(path.to_path_buf());
         session.dirty = false;
-        session.author = crate::host::author();
         // The check is ours, and its marks are drawn over the page (`word/proof.rs`).
         session.view.proofing = false;
+        Opened { session, left_out, faces }
+    }
+
+    /// The same with its pages laid out, on the thread that read it: three hundred of them held the first frame a tenth of a second. The pane finds them there (`Session::layout`).
+    pub fn laid(path: &Path, doc: wordcraft_doc::Document) -> Result<Self, String> {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            crate::office_faces::engines_ready();
+            let mut it = Self::of(path, doc);
+            it.session.layout();
+            it
+        }))
+        .map_err(|_| t("This document could not be read.").into())
+    }
+
+    /// The document as it was read, with what `read` says of it.
+    pub fn into_doc(self) -> wordcraft_doc::Document {
+        let mut doc = self.session.doc;
+        if self.left_out {
+            doc.passthrough.insert(kept::LEFT_OUT.into(), Default::default());
+        }
+        doc
+    }
+}
+
+impl WordPane {
+    pub fn new(path: &Path, opened: Opened, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::office_faces::read_in(cx);
+        let Opened { mut session, left_out, faces } = opened;
+        session.author = crate::host::author();
         let picker = cx.new(|cx| Picker::new(window, cx));
         let mut subs = vec![cx.subscribe_in(&picker, window, |this, _, e: &Picked, window, cx| this.chose(e.what, &e.key, window, cx)), cx.observe(&picker, |_, _, cx| cx.notify())];
         let find = find::FindBar::new(window, cx, &mut subs);
@@ -432,6 +471,8 @@ impl WordPane {
             _subs: subs,
             drawn: HashMap::new(),
             drawn_of: 0,
+            ahead: Default::default(),
+            ahead_at: None,
             places: Default::default(),
             sheet: (0., 0.),
             side: side::Side::new(filter),
@@ -441,7 +482,7 @@ impl WordPane {
             dragging: false,
             link_down: None,
             link_over: None,
-            faces: crate::office_faces::arrivals(),
+            faces,
             cursor: Cursor::Text,
             ruler_cursor: Cursor::Arrow,
             composing: None,
@@ -1258,7 +1299,8 @@ impl WordPane {
             }
         }
         let doc = seen.map_or(&self.session.doc, |s| &s.doc);
-        for ix in (0..tops.len()).filter(|ix| near(*ix, 0.5)) {
+        // Those in view; the ones above and below are drawn ahead, off the main thread: a page takes as long as a frame has.
+        for ix in (0..tops.len()).filter(|ix| near(*ix, 0.)) {
             let page = &layout.pages[ix];
             let px_w = ((scale.size(page).0 * dots).round() as u32).clamp(64, 4096);
             let stale = match self.drawn.get(&ix) {
@@ -1289,6 +1331,44 @@ impl WordPane {
                 cx.drop_image(old, Some(window));
             }
         }
+        // What nobody took on the pages goes with the next key, and a width on its way with the next frame.
+        let due: Vec<(usize, u32)> = match seen.is_none() && still {
+            true => (0..tops.len()).filter(|ix| near(*ix, 0.5) && !self.drawn.contains_key(ix)).map(|ix| (ix, ((scale.size(&layout.pages[ix]).0 * dots).round() as u32).clamp(64, 4096))).collect(),
+            false => Vec::new(),
+        };
+        self.draw_ahead(due, look, cx);
+    }
+
+    /// Has the pages of `due` drawn off the main thread, one after the other, as the document is now: what is still to do is said again at each frame.
+    fn draw_ahead(&mut self, mut due: Vec<(usize, u32)>, look: side::Look, cx: &mut Context<Self>) {
+        // The nearest to the middle of the view first, and of two the one under it.
+        let (first, last) = (self.drawn.keys().min().copied().unwrap_or(0), self.drawn.keys().max().copied().unwrap_or(0));
+        due.sort_by_key(|(ix, _)| if *ix > last { 2 * (ix - last) - 1 } else { 2 * first.saturating_sub(*ix) });
+        let rev = self.session.rev();
+        let Some(layout) = self.laid.borrow().clone().filter(|_| !due.is_empty()) else {
+            self.ahead.due.clear();
+            return;
+        };
+        self.ahead.of(&layout, &self.session.doc, rev, look);
+        self.ahead.due = due;
+        if self.ahead_at.is_some() {
+            return;
+        }
+        self.ahead_at = Some(cx.spawn(async move |this, cx| {
+            while let Ok(Some((ix, page))) = this.update(cx, |this, _| this.ahead.next()) {
+                let drawn = cx.background_executor().spawn(async move { page.draw() }).await;
+                let taken = this.update(cx, |this, _| {
+                    // One drawn meanwhile, since it came into view, or of a document that has changed.
+                    if let Some(drawn) = drawn.filter(|d| d.rev == this.session.rev() && this.ahead.is_of(this.drawn_of) && !this.drawn.contains_key(&ix)) {
+                        this.drawn.insert(ix, drawn);
+                    }
+                });
+                if taken.is_err() {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |this, _| this.ahead_at = None);
+        }));
     }
 }
 

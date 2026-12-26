@@ -17,7 +17,7 @@ use gpui::{canvas, point, px, size, Bounds, Corners, IntoElement, RenderImage, S
 use wordcraft_doc::props::Rgb;
 use wordcraft_doc::Document;
 use wordcraft_layout::display::{page_display, Draw};
-use wordcraft_layout::Page;
+use wordcraft_layout::{DocLayout, Page};
 
 use super::side::Look;
 
@@ -148,6 +148,52 @@ impl Drawn {
 
     pub(super) fn images(self) -> impl Iterator<Item = Arc<RenderImage>> {
         std::iter::once(self.image).chain(self.patch.map(|p| p.image))
+    }
+}
+
+/// The pages to be drawn before they are scrolled to, and what they are drawn from: the document and its pages as they stood, which another thread may read.
+#[derive(Default)]
+pub(super) struct Ahead {
+    of: Option<(Arc<DocLayout>, Arc<Document>, u64, Look)>,
+    /// Each page still to do, and how wide it is drawn.
+    pub(super) due: Vec<(usize, u32)>,
+}
+
+/// One of them, on its way to its thread.
+pub(super) struct Due {
+    of: (Arc<DocLayout>, Arc<Document>, u64, Look),
+    ix: usize,
+    px_w: u32,
+}
+
+impl Ahead {
+    pub(super) fn of(&mut self, layout: &Arc<DocLayout>, doc: &Document, rev: u64, look: Look) {
+        if !self.of.as_ref().is_some_and(|(l, _, r, k)| Arc::ptr_eq(l, layout) && *r == rev && *k == look) {
+            self.of = Some((layout.clone(), Arc::new(doc.clone()), rev, look));
+        }
+    }
+
+    /// Whether what is drawn is of the pages at this address.
+    pub(super) fn is_of(&self, layout: usize) -> bool {
+        self.of.as_ref().is_some_and(|(l, ..)| Arc::as_ptr(l) as usize == layout)
+    }
+
+    /// The first to do. With none left the document is let go of: it is a whole one.
+    pub(super) fn next(&mut self) -> Option<(usize, Due)> {
+        let of = self.of.clone()?;
+        if self.due.is_empty() {
+            self.of = None;
+            return None;
+        }
+        let (ix, px_w) = self.due.remove(0);
+        Some((ix, Due { of, ix, px_w }))
+    }
+}
+
+impl Due {
+    pub(super) fn draw(self) -> Option<Drawn> {
+        let (layout, doc, rev, look) = self.of;
+        whole(&doc, layout.pages.get(self.ix)?, self.px_w, look, rev)
     }
 }
 

@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use gpui::{App, Context, SharedString, SystemNotification, SystemNotificationResponse};
 
-use super::{key_of, Column, Workbench};
+use super::{is_key, key_of, Column, Workbench};
 use crate::i18n::tf;
 use emaki_core::config::Config;
 
@@ -74,7 +74,7 @@ impl Workbench {
 
     /// One session's news.
     fn tell_of(&mut self, key: &str, dot: Column, cx: &App) {
-        let Some(r) = self.refs.iter().find(|r| key_of(r) == key) else { return };
+        let Some(r) = self.refs.iter().find(|r| is_key(r, key)) else { return };
         let card = self.card_for(r);
         // The person stopped it themself.
         if card.chip_kind == "stop" {
@@ -186,7 +186,7 @@ pub(crate) fn answer_presses(cx: &App) {
     cx.on_system_notification_response(|r: SystemNotificationResponse, cx| {
         let key = r.tag.to_string();
         crate::in_main(cx, move |w, window, cx| {
-            if w.refs.iter().any(|r| key_of(r) == key) {
+            if w.refs.iter().any(|r| is_key(r, &key)) {
                 w.open_and_focus(&key, window, cx);
             } else {
                 // The index of a launch is not read yet.

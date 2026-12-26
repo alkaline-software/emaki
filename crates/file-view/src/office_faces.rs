@@ -338,6 +338,15 @@ pub fn read_in(cx: &App) {
         if let Err(e) = cx.text_system().add_fonts(FACES.iter().map(|f| Cow::Borrowed(*f)).collect()) {
             eprintln!("files: the Office faces did not load: {e}");
         }
+    });
+    engines_ready();
+    lent_to_the_window(cx);
+}
+
+/// The faces the app carries, given to the engines: what a document is laid out in, on whichever thread does it.
+pub fn engines_ready() {
+    static DONE: OnceLock<()> = OnceLock::new();
+    DONE.get_or_init(|| {
         let _ = deckcraft_fonts::STAND_IN.set(wordcraft_fonts::word::stand_in);
         let db = wordcraft_fonts::FontDb::global();
         for face in FACES {
@@ -348,6 +357,10 @@ pub fn read_in(cx: &App) {
             db.face(face, "Regular");
         }
     });
+}
+
+/// The same for the window alone: what a document brought, from the thread it was read on.
+fn lent_to_the_window(cx: &App) {
     let waiting = std::mem::take(&mut *WAITING.lock().unwrap_or_else(|e| e.into_inner()));
     if waiting.is_empty() {
         return;

@@ -61,6 +61,37 @@ pub fn code_px(words_px: f32) -> f32 {
     (words_px * INLINE_SCALE).round()
 }
 
+/// What gets the code's face ready on another thread: how its letters are measured is found out once for a face and a size, 40 ms of the frame that showed the first code file.
+pub(crate) struct Shaper {
+    text: std::sync::Arc<gpui::TextSystem>,
+    font: gpui::Font,
+    size: gpui::Pixels,
+}
+
+/// The face set last by a `Shaper`.
+static SET: std::sync::Mutex<Option<SharedString>> = std::sync::Mutex::new(None);
+
+impl Shaper {
+    /// None where that face has been set already.
+    pub(crate) fn of(size: f32, cx: &App) -> Option<Self> {
+        use gpui_component::ActiveTheme as _;
+        let family = cx.theme().mono_font_family.clone();
+        let set = SET.lock().unwrap_or_else(|e| e.into_inner()).as_ref() == Some(&family);
+        (!set).then(|| Shaper { text: cx.text_system().clone(), font: gpui::font(family), size: gpui::px(size) })
+    }
+
+    /// The face, and the first lines of a text, a screen of them.
+    pub(crate) fn set(&self, words: &str) {
+        *SET.lock().unwrap_or_else(|e| e.into_inner()) = Some(self.font.family.clone());
+        gpui_base::input::prepare_monospace(&self.text, &self.font, self.size);
+        let text = gpui::WindowTextSystem::new(self.text.clone());
+        for line in words.lines().filter(|l| l.len() < 400).take(50) {
+            let run = gpui::TextRun { len: line.len(), font: self.font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+            text.layout_line(line, self.size, &[run], None);
+        }
+    }
+}
+
 /// The monospace family code among words is set in: the smaller cut of the
 /// one in use, or that one where no cut of it could be made.
 pub fn inline_mono_family(cx: &App) -> SharedString {

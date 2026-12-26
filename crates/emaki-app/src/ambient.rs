@@ -231,6 +231,13 @@ impl Within {
     pub fn enter(kept: Option<KeptViews>, marks: Marks) -> Self {
         Self(WITHIN.with(|w| w.borrow_mut().replace((kept, marks))))
     }
+
+    /// The kept view whose content is made now, entered again for a part of
+    /// it that is made later in the frame (`stretch`).
+    pub fn later() -> impl Fn() -> Self {
+        let here = WITHIN.with(|w| w.borrow().as_ref().map(|(k, m)| (k.clone(), m.clone())));
+        move || Self(WITHIN.with(|w| std::mem::replace(&mut *w.borrow_mut(), here.as_ref().map(|(k, m)| (k.clone(), m.clone())))))
+    }
 }
 
 impl Drop for Within {

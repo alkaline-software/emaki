@@ -277,7 +277,9 @@ impl WindowExt for Window {
 
     fn focused_input(&mut self, cx: &mut App) -> Option<AnyInputState> {
         let state = WindowState::read(self, cx).focused_input.clone()?;
-        if state.focus_handle(cx).is_focused(self) {
+        if let Some(state) = state.upgrade()
+            && state.focus_handle(cx).is_focused(self)
+        {
             return Some(state);
         }
 

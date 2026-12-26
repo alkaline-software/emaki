@@ -612,6 +612,7 @@ fn open_menu(trigger: &Rc<Trigger>, position: Point<Pixels>, window: &mut Window
             let selection_input =
                 WindowState::try_update(window, cx, |state, _, _| state.focused_input.clone())
                     .flatten()
+                    .and_then(|input| input.upgrade())
                     .filter(|input| input.focus_handle(cx).is_focused(window))
                     .or(previous_selection_input);
             // An empty menu is never drawn, so nothing would dismiss it and

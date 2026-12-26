@@ -812,9 +812,14 @@ impl RenderOnce for Input {
         state.set_disabled(self.disabled, cx);
         state.set_readonly(self.readonly, cx);
         state.set_text_align(text_align, cx);
-        let custom = self.context_menu_builder.clone();
+        // The state keeps what is installed here, and what an application hands
+        // over nearly always owns that state (it reads the selection), so the
+        // two would keep each other for good. The frame drawn holds them (the
+        // right press's listener below), the state weakly. (Studio.)
+        let menus = (self.context_menu_builder.clone(), self.secondary_click.clone());
+        let custom = menus.0.as_ref().map(Rc::downgrade);
         let misspelling = state.context_menu_misspelling();
-        let secondary_click = self.secondary_click.clone();
+        let secondary_click = menus.1.as_ref().map(Rc::downgrade);
         let menu_focus = presentation.focus_handle().clone();
         state.on_context_menu(
             Rc::new(move |_, capabilities, position, window, cx| {
@@ -823,7 +828,10 @@ impl RenderOnce for Input {
                 // (`FieldMenu`). With neither, no menu of the system's is
                 // shown but one the field builds itself.
                 if let Some(own) = secondary_click.as_ref() {
-                    return own(position, window, cx);
+                    if let Some(own) = own.upgrade() {
+                        own(position, window, cx);
+                    }
+                    return;
                 }
                 if custom.is_none() {
                     if let Some(menu) = cx.try_global::<super::FieldMenu>().map(|m| m.0.clone()) {
@@ -832,7 +840,10 @@ impl RenderOnce for Input {
                     return;
                 }
                 let menu = match custom.as_ref() {
-                    Some(custom) => custom(NativeMenu::new(), window, cx),
+                    Some(custom) => match custom.upgrade() {
+                        Some(custom) => custom(NativeMenu::new(), window, cx),
+                        None => return,
+                    },
                     None => {
                         let misspelling = misspelling(cx);
                         let menu = spelling_context_menu(NativeMenu::new(), misspelling.as_ref());
@@ -983,6 +994,8 @@ impl RenderOnce for Input {
             .on_mouse_down(MouseButton::Right, {
                 let state = state.clone();
                 move |_, window, cx| {
+                    // Held for as long as this frame is. (Studio.)
+                    let _ = &menus;
                     // The text element has already taken focus. Publish its state
                     // before an outer ContextMenu resolves the selection owner;
                     // render-time registration still names the previous input.

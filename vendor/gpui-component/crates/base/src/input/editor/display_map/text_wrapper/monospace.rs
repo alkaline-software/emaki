@@ -6,9 +6,13 @@
 //! shaped run. A lookup must reproduce the shaped widths up to `f32` rounding, or a break could
 //! move, so a font is only used here after its shaped widths have been checked against the table.
 
-use std::{collections::HashMap, rc::Rc};
+use std::{
+    collections::HashMap,
+    rc::Rc,
+    sync::{Arc, Mutex},
+};
 
-use gpui::{App, Font, Global, Pixels, px};
+use gpui::{App, Font, Global, Pixels, TextRun, TextSystem, WindowTextSystem, px};
 
 #[cfg(test)]
 mod tests;
@@ -99,7 +103,16 @@ impl MonospaceWidths {
         cache
             .0
             .entry(key)
-            .or_insert_with(|| Self::detect(glyph_starts, measure).map(Rc::new))
+            .or_insert_with_key(|key| {
+                // (Studio.) Found on another thread, before the text was shown.
+                let mut ahead = AHEAD.lock().unwrap_or_else(|e| e.into_inner());
+                let at = ahead.iter().position(|(of, _)| of == key);
+                let found = at.map(|at| ahead.swap_remove(at).1);
+                drop(ahead);
+                found
+                    .unwrap_or_else(|| Self::detect(glyph_starts, measure))
+                    .map(Rc::new)
+            })
             .clone()
     }
 
@@ -131,6 +144,42 @@ fn same_width(table: Pixels, shaped: Pixels) -> bool {
 struct MonospaceCache(HashMap<(Font, u32), Option<Rc<MonospaceWidths>>>);
 
 impl Global for MonospaceCache {}
+
+/// What [`prepare`] found and no editor has taken yet. (Studio addition.)
+static AHEAD: Mutex<Vec<((Font, u32), Option<MonospaceWidths>)>> = Mutex::new(Vec::new());
+
+/// Finds out on this thread how `font` at `font_size` is measured: some three
+/// hundred lines are shaped for it, 40 ms of the frame that shows the first
+/// text in it. An application calls it as it reads the file. (Studio
+/// addition.)
+pub fn prepare(text_system: &Arc<TextSystem>, font: &Font, font_size: Pixels) {
+    let window = WindowTextSystem::new(text_system.clone());
+    let layout = |text: &str| {
+        let run = TextRun {
+            len: text.len(),
+            font: font.clone(),
+            color: gpui::black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        window.layout_line(text, font_size, &[run], None)
+    };
+    let found = MonospaceWidths::detect(
+        |text| {
+            let layout = layout(text);
+            let glyphs = layout.runs.iter().flat_map(|run| &run.glyphs);
+            let mut starts: Vec<Pixels> = glyphs.map(|glyph| glyph.position.x).collect();
+            starts.push(layout.width);
+            starts
+        },
+        |text| layout(text).width,
+    );
+    let key = (font.clone(), f32::from(font_size).to_bits());
+    let mut ahead = AHEAD.lock().unwrap_or_else(|e| e.into_inner());
+    ahead.retain(|(of, _)| *of != key);
+    ahead.push((key, found));
+}
 
 /// Printable ASCII is one grapheme per byte and is the only text measured by lookup.
 pub(super) fn is_printable_ascii(text: &str) -> bool {

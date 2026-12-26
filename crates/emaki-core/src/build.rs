@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use chrono::{DateTime, FixedOffset};
 use regex::Regex;
@@ -17,7 +17,9 @@ use serde_json::{json, Map, Value};
 
 use crate::json::*;
 use crate::model::*;
-use crate::transcript::{load_subagents, pick_title, read_all, SubagentRecord};
+
+mod grow;
+pub use grow::{build_from_path, LiveRows};
 
 /// Rows that carry no conversational content.
 const IGNORED_TYPES: &[&str] = &[
@@ -739,7 +741,9 @@ pub fn turn_state(rows: &[Value], cwd: &str) -> TurnState {
 /// Each command, monitor or agent left running in the background whose end
 /// is not in the rows, which hold its start and whatever ended it.
 pub fn background_started(rows: &[&Value]) -> Vec<Running> {
-    shells_of(rows).into_iter().filter(|sh| sh.ended.is_empty()).map(|sh| Running { started: sh.started, timeout_ms: sh.timeout_ms }).collect()
+    let mut shells = Shells::default();
+    rows.iter().for_each(|row| shells.row(row));
+    shells.found.into_iter().filter(|sh| sh.ended.is_empty()).map(|sh| Running { started: sh.started, timeout_ms: sh.timeout_ms }).collect()
 }
 
 fn request_id(row: &Value) -> String {
@@ -775,8 +779,20 @@ fn last_text(rows: &[Value], end: usize, limit: usize) -> String {
 
 // ---------------------------------------------------------------- the builder
 
+#[derive(Default, Clone)]
 struct RoundBuilder {
-    rounds: Vec<Round>,
+    rounds: Vec<Arc<Round>>,
+    /// How long each took, where a row says (`turn_duration`), or 0.
+    said_ms: Vec<u64>,
+    /// How many of the first rounds are finished off as no longer the last
+    /// (`settle`), and which of those something was added to since.
+    settled: usize,
+    touched: HashSet<usize>,
+    /// The rounds whose calls were given up on as no longer the last's.
+    given_up: HashSet<usize>,
+    /// One of those is the last again: what was built is not what its rows
+    /// build.
+    undone: bool,
     /// Index of the open round in `rounds`.
     current: Option<usize>,
     /// tool_use id -> (round index, item index).
@@ -787,7 +803,7 @@ struct RoundBuilder {
     /// when it is one, then each command row as it arrives.
     command: String,
     /// The last prompt, stopped before anything was done with it.
-    withdrawn: Option<Round>,
+    withdrawn: Option<Arc<Round>>,
     /// The permission mode as of the rows read so far.
     mode: String,
     /// The effort level the last turn ran at or a command since set.
@@ -797,8 +813,69 @@ struct RoundBuilder {
 }
 
 impl RoundBuilder {
-    fn new() -> Self {
-        Self { rounds: Vec::new(), current: None, calls: HashMap::new(), pending_notices: Vec::new(), last_ts: String::new(), command: String::new(), withdrawn: None, mode: String::new(), effort: None, shell: None }
+    /// A round to change. One a session already handed out holds is changed
+    /// in a copy of it, and the others stay the same rounds.
+    fn round(&mut self, i: usize) -> &mut Round {
+        if i < self.settled {
+            self.touched.insert(i);
+        }
+        Arc::make_mut(&mut self.rounds[i])
+    }
+
+    /// Takes back the last round, as its rows made it.
+    fn withdraw(&mut self) {
+        let Some(mut rnd) = self.rounds.pop() else { return };
+        let said = self.said_ms.pop().unwrap_or(0);
+        let was = Arc::make_mut(&mut rnd);
+        was.end_ts.clear();
+        was.duration_ms = said;
+        self.withdrawn = Some(rnd);
+        self.current = self.rounds.len().checked_sub(1);
+        self.undone |= self.current.is_some_and(|i| self.given_up.contains(&i));
+    }
+
+    /// Finishes off the rounds that are new or changed: when each ended, how
+    /// long it took, and which of its calls will have no result, which is
+    /// every one still waiting in a round that is not the last. Each goes
+    /// through `dress` after, and with `all` the ones as they were do too.
+    fn settle(&mut self, all: bool, dress: &dyn Fn(&mut Arc<Round>)) {
+        let n = self.rounds.len();
+        for i in 0..n {
+            let due = i >= self.settled || self.touched.contains(&i);
+            if due {
+                self.settle_round(i, i + 1 == n);
+            }
+            if due || all {
+                dress(&mut self.rounds[i]);
+            }
+        }
+        self.touched.clear();
+        self.settled = n.saturating_sub(1);
+    }
+
+    fn settle_round(&mut self, i: usize, is_last: bool) {
+        let said = self.said_ms[i];
+        let rnd = &self.rounds[i];
+        let end = rnd.items.iter().map(Item::ts).fold(rnd.ts.as_str(), |end, ts| if ts > end { ts } else { end });
+        let took = if said == 0 { elapsed_ms(&rnd.ts, end) } else { said };
+        let waits = |rnd: &Round| rnd.tool_calls().any(|c| c.status == CallStatus::Pending);
+        let left = !is_last && waits(rnd);
+        let nested = rnd.tool_calls().any(|c| c.subagent.iter().any(|sub| waits(sub)));
+        // One that is as it should be stays the round it is.
+        if rnd.end_ts == end && rnd.duration_ms == took && !left && !nested {
+            return;
+        }
+        let end = end.to_string();
+        let rnd = Arc::make_mut(&mut self.rounds[i]);
+        (rnd.end_ts, rnd.duration_ms) = (end, took);
+        let give_up = |rnd: &mut Round| rnd.items.iter_mut().filter_map(Item::as_tool_mut).filter(|c| c.status == CallStatus::Pending).for_each(|c| c.status = CallStatus::NoResult);
+        if nested {
+            rnd.items.iter_mut().filter_map(Item::as_tool_mut).flat_map(|c| c.subagent.iter_mut()).filter(|sub| waits(sub)).for_each(|sub| give_up(Arc::make_mut(sub)));
+        }
+        if left {
+            give_up(rnd);
+            self.given_up.insert(i);
+        }
     }
 
     fn open_round(&mut self, ts: &str, uuid: &str, prompt: String, source: Source) -> &mut Round {
@@ -813,9 +890,11 @@ impl RoundBuilder {
         rnd.items.append(&mut self.pending_notices);
         self.withdrawn = None;
         self.command = command_name(&rnd.prompt);
-        self.rounds.push(rnd);
-        self.current = Some(self.rounds.len() - 1);
-        self.rounds.last_mut().unwrap()
+        self.rounds.push(Arc::new(rnd));
+        self.said_ms.push(0);
+        let i = self.rounds.len() - 1;
+        self.current = Some(i);
+        self.round(i)
     }
 
     /// A command run before anything was said is the conversation's first
@@ -859,7 +938,7 @@ impl RoundBuilder {
             self.open_round(ts, "", String::new(), Source::System);
         }
         let i = self.current.unwrap();
-        &mut self.rounds[i]
+        self.round(i)
     }
 
     fn add(&mut self, item: Item) {
@@ -880,14 +959,14 @@ impl RoundBuilder {
 
     fn call_mut(&mut self, id: &str) -> Option<&mut ToolCall> {
         let (ri, ii) = *self.calls.get(id)?;
-        self.rounds.get_mut(ri)?.items.get_mut(ii)?.as_tool_mut()
+        self.round(ri).items.get_mut(ii)?.as_tool_mut()
     }
 
     /// The turn was stopped: one line at the round's foot, once however
     /// many rows say so.
     fn add_interrupted(&mut self, said: &str, ts: &str) {
         let Some(i) = self.current else { return };
-        push_interrupted(&mut self.rounds[i].items, said, ts);
+        push_interrupted(&mut self.round(i).items, said, ts);
     }
 
     fn add_notice(&mut self, text: String, ts: &str, variant: NoticeVariant) {
@@ -895,7 +974,7 @@ impl RoundBuilder {
         let (items, mut superseded) = match self.current {
             None => (&mut self.pending_notices, None),
             Some(i) => {
-                let rnd = &mut self.rounds[i];
+                let rnd = Arc::make_mut(&mut self.rounds[i]);
                 (&mut rnd.items, Some(&mut rnd.superseded))
             }
         };
@@ -939,7 +1018,7 @@ impl RoundBuilder {
     /// thing said.
     fn drop_chip(&mut self) {
         let items = match self.current {
-            Some(i) => &mut self.rounds[i].items,
+            Some(i) => &mut Arc::make_mut(&mut self.rounds[i]).items,
             None => &mut self.pending_notices,
         };
         let chip = matches!(items.last(), Some(Item::Notice { variant: NoticeVariant::Command, text, .. }) if command_name(text) == self.command);
@@ -1022,253 +1101,13 @@ pub struct BuildInput<'a> {
     pub rows: &'a [Value],
     pub transcript_path: &'a str,
     pub cwd_hint: &'a str,
-    pub subagents: Option<&'a HashMap<String, Vec<SubagentRecord>>>,
     /// Every row in a subagent's own transcript carries `isSidechain: true`. It
     /// is a sidechain *of the parent*, but the whole conversation at this level.
     pub nested: bool,
 }
 
-/// The prompts taken back before the agent began on them, and the rows
-/// written with each, by `uuid`. Escape pressed at once leaves no
-/// "[Request interrupted by user]" (2.1.293): the prompt's row stays,
-/// nothing of the agent's is ever written under it, and the conversation
-/// goes on without it. The terminal takes such a prompt off its screen
-/// and back into its input, so it is no round here either. What Claude
-/// Code writes with a prompt hangs under it all the same (where a picture
-/// came from, in an `isMeta` row, and its `attachment` rows), and goes
-/// with it. A prompt the agent had started on has a row of another kind
-/// under it and is not one of these.
-///
-/// What tells it is any row of the conversation written after it that is
-/// not its own: the next prompt beside it under the same parent, or (from
-/// 2.1.341) under its own last attachment, the `isMeta` row a local
-/// command writes first with the next prompt under that, or a
-/// compaction's boundary, which starts a chain of its own. A prompt the
-/// person typed under it is the next one, never the agent beginning; one
-/// drained from the queue (`promptSource: "queued"`) hangs under the one
-/// before it in the same turn and is the agent going on, as are the rows
-/// a command or a compaction writes, which carry no `promptSource`.
-/// So is a compaction Claude Code begins itself (`trigger: "auto"`) whose
-/// boundary goes on from the prompt or a row of its own
-/// (`logicalParentUuid`): the context was full as the prompt was sent, and
-/// it is summarized before the answer. One the person asks for runs only
-/// between turns, so the prompt it follows was taken back. Taken for a row
-/// that is not the prompt's, that boundary took the prompt out of the
-/// conversation, with the answer left under the one before.
-/// Only the last prompt of the file, with nothing after it, cannot be
-/// told from one just sent; the window looks after that one.
-fn taken_back(rows: &[Value]) -> HashSet<&str> {
-    let prompt = |r: &Value| str_of(r, "type") == "user" && !bool_of(r, "isSidechain") && !bool_of(r, "isMeta") && !blocks(r).iter().any(|x| block_type(x) == "tool_result");
-    let with_prompt = |r: &Value| str_of(r, "type") == "attachment" || str_of(r, "type") == "user" && bool_of(r, "isMeta");
-    let next_prompt = |r: &Value| prompt(r) && !machine_authored(r) && !matches!(str_of(r, "promptSource"), "" | "queued");
-    // A row of the conversation, linked into its chain: a compaction's
-    // boundary by `logicalParentUuid`, every other row by its parent.
-    let talk = |r: &Value| matches!(str_of(r, "type"), "user" | "assistant" | "system") && !bool_of(r, "isSidechain") && !(str_of(r, "parentUuid").is_empty() && str_of(r, "logicalParentUuid").is_empty());
-    let mut under: HashMap<&str, Vec<&Value>> = HashMap::new();
-    for r in rows {
-        let above = match str_of(r, "parentUuid") {
-            "" if str_of(r, "subtype") == "compact_boundary" && r.get("compactMetadata").is_some_and(|m| str_of(m, "trigger") == "auto") => str_of(r, "logicalParentUuid"),
-            p => p,
-        };
-        if !above.is_empty() {
-            under.entry(above).or_default().push(r);
-        }
-    }
-    let mut taken = HashSet::new();
-    for (ix, r) in rows.iter().enumerate().filter(|(_, r)| prompt(r) && !str_of(r, "uuid").is_empty()) {
-        // Its own rows, walked until one is the agent's: for a prompt
-        // that was answered, its first.
-        let mut its: HashSet<&str> = HashSet::from([str_of(r, "uuid")]);
-        let mut todo = vec![str_of(r, "uuid")];
-        let mut begun = false;
-        'walk: while let Some(uuid) = todo.pop() {
-            for row in under.get(uuid).into_iter().flatten() {
-                if next_prompt(row) {
-                    continue;
-                }
-                if !with_prompt(row) {
-                    begun = true;
-                    break 'walk;
-                }
-                if its.insert(str_of(row, "uuid")) {
-                    todo.push(str_of(row, "uuid"));
-                }
-            }
-        }
-        if !begun && rows[ix + 1..].iter().any(|x| talk(x) && !its.contains(str_of(x, "uuid"))) {
-            taken.extend(its);
-        }
-    }
-    taken
-}
-
-/// The rows of the branches the conversation left, by `uuid`. Claude
-/// Code's rewind (Escape twice, or `/rewind`) keeps every row; the next
-/// prompt is written beside the one rewound to, under the same parent,
-/// and "Summarize from here" writes its compaction's boundary there (its
-/// `logicalParentUuid`). Where a row has two such heads under it, the one
-/// the conversation's last row comes down from is the conversation, and
-/// the other is left with everything under it, answers too, as the
-/// terminal leaves it. A prompt taken back with Escape at once and sent
-/// again beside itself is the same shape, with nothing under it.
-///
-/// "Summarize up to here" names a logical parent that is in no row; its
-/// boundary goes on from the end of the messages it kept
-/// (`preservedSegment.tailUuid`), which are written before it.
-fn dead_branches<'a>(rows: &'a [Value]) -> HashSet<&'a str> {
-    let chain = |r: &Value| !bool_of(r, "isSidechain") && !str_of(r, "uuid").is_empty() && matches!(str_of(r, "type"), "user" | "assistant" | "system" | "attachment");
-    let boundary = |r: &Value| str_of(r, "subtype") == "compact_boundary";
-    // What a row hangs under: its parent, or a boundary's logical one.
-    let known: HashSet<&str> = rows.iter().filter(|r| chain(r)).map(|r| str_of(r, "uuid")).collect();
-    fn link<'a>(r: &'a Value, known: &HashSet<&str>) -> &'a str {
-        match str_of(r, "parentUuid") {
-            "" if str_of(r, "subtype") == "compact_boundary" => {
-                let logical = str_of(r, "logicalParentUuid");
-                let kept = r.get("compactMetadata").and_then(|m| m.get("preservedSegment")).map(|p| str_of(p, "tailUuid")).unwrap_or("");
-                if known.contains(logical) || kept.is_empty() {
-                    logical
-                } else {
-                    kept
-                }
-            }
-            p => p,
-        }
-    }
-    let link = |r: &'a Value| link(r, &known);
-    let head = |r: &Value| boundary(r) || (str_of(r, "type") == "user" && !bool_of(r, "isMeta") && !blocks(r).iter().any(|x| block_type(x) == "tool_result"));
-    let mut dead = HashSet::new();
-    let Some(leaf) = rows.iter().rev().find(|r| chain(r)) else { return dead };
-    let up: HashMap<&str, &str> = rows.iter().filter(|r| chain(r)).map(|r| (str_of(r, "uuid"), link(r))).collect();
-    let mut live: HashSet<&str> = HashSet::new();
-    let mut at = str_of(leaf, "uuid");
-    while !at.is_empty() && live.insert(at) {
-        at = up.get(at).copied().unwrap_or("");
-    }
-    let mut heads: HashMap<&str, Vec<&str>> = HashMap::new();
-    let mut under: HashMap<&str, Vec<&str>> = HashMap::new();
-    for r in rows.iter().filter(|r| chain(r)) {
-        under.entry(link(r)).or_default().push(str_of(r, "uuid"));
-        if head(r) {
-            heads.entry(link(r)).or_default().push(str_of(r, "uuid"));
-        }
-    }
-    // Prompts with no parent are a fork only where the rows are linked:
-    // in Claude Code's own file only a first prompt has none (a rewind to
-    // it writes the next beside it), while rows written with no links at
-    // all would be one fork of every prompt.
-    let linked = rows.iter().filter(|r| chain(r)).any(|r| !link(r).is_empty()) && rows.iter().filter(|r| chain(r)).all(|r| !link(r).is_empty() || head(r));
-    let mut todo: Vec<&str> = heads.iter().filter(|(k, hs)| (linked || !k.is_empty()) && hs.len() > 1 && hs.iter().any(|h| live.contains(h))).flat_map(|(_, hs)| hs.iter().copied().filter(|h| !live.contains(h))).collect();
-    while let Some(uuid) = todo.pop() {
-        if !live.contains(uuid) && dead.insert(uuid) {
-            todo.extend(under.get(uuid).into_iter().flatten().copied());
-        }
-    }
-    dead
-}
-
 pub fn build(input: BuildInput) -> Session {
-    let rows = input.rows;
-    let taken_back = taken_back(rows);
-    let dead = if input.nested { HashSet::new() } else { dead_branches(rows) };
-    let mut session = Session { agent: AgentId::ClaudeCode, transcript_path: input.transcript_path.into(), ..Default::default() };
-
-    let (main_rows, side_rows): (Vec<&Value>, Vec<&Value>) = if input.nested {
-        (rows.iter().collect(), Vec::new())
-    } else {
-        rows.iter().partition(|r| !bool_of(r, "isSidechain"))
-    };
-
-    for row in rows {
-        if !str_of(row, "sessionId").is_empty() {
-            session.id = str_of(row, "sessionId").into();
-        } else if !str_of(row, "session_id").is_empty() {
-            session.id = str_of(row, "session_id").into();
-        }
-        // The folder the session was started in: the first a row names.
-        // A row's `cwd` is where the shell stood when it was written, and
-        // a `cd` in a command moves it for every row after. The session
-        // is still the first folder's: that is where Claude Code keeps
-        // it, where it is resumed from, and what the index
-        // (`transcript::peek`) and the sidebar file it under.
-        if session.cwd.is_empty() && !str_of(row, "cwd").is_empty() {
-            session.cwd = str_of(row, "cwd").into();
-        }
-        if !str_of(row, "gitBranch").is_empty() {
-            session.git_branch = str_of(row, "gitBranch").into();
-        }
-        if !str_of(row, "version").is_empty() {
-            session.version = str_of(row, "version").into();
-        }
-        if !str_of(row, "slug").is_empty() {
-            session.slug = str_of(row, "slug").into();
-        }
-    }
-    session.title = pick_title(rows);
-    if session.cwd.is_empty() {
-        session.cwd = input.cwd_hint.into();
-    }
-    if session.id.is_empty() && !input.transcript_path.is_empty() {
-        session.id = Path::new(input.transcript_path).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-    }
-
-    let cwd = session.cwd.clone();
-    let mut b = RoundBuilder::new();
-    let mut queue = Queue::default();
-    if !input.nested {
-        session.shells = shells_of(&main_rows);
-        let theirs = input.subagents.into_iter().flat_map(|subs| subs.values().flatten()).flat_map(|r| r.rows.iter());
-        session.artifacts = artifacts_of(rows.iter().chain(theirs));
-    }
-
-    for row in &main_rows {
-        let rtype = str_of(row, "type");
-        let ts = str_of(row, "timestamp");
-        if !ts.is_empty() {
-            b.last_ts = ts.into();
-        }
-        if rtype == "queue-operation" {
-            queue.apply(row);
-        }
-        if rtype == "permission-mode" || rtype == "user" {
-            b.saw_mode(str_of(row, "permissionMode"), ts);
-        }
-        if IGNORED_TYPES.contains(&rtype) || dead.contains(str_of(row, "uuid")) {
-            continue;
-        }
-        match rtype {
-            "system" => handle_system(&mut b, row, ts, &mut session),
-            "user" | "attachment" if taken_back.contains(str_of(row, "uuid")) => {}
-            "user" => handle_user(&mut b, row, ts),
-            "assistant" => handle_assistant(&mut b, row, ts, &mut session),
-            "attachment" => {
-                if let Some(row) = queued_prompt(row) {
-                    handle_user(&mut b, &row, ts);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    if let Some(subs) = input.subagents {
-        attach_subagent_files(&mut b, subs, &cwd);
-    }
-    attach_sidechains(&mut b, &side_rows, &cwd);
-    // What is still in the queue is a message the agent has not reached:
-    // a round of its own at the end, until the row that records it lands
-    // and the next build puts it where it was taken up.
-    for row in queue.waiting() {
-        let before = b.rounds.len();
-        handle_user(&mut b, &row, str_of(&row, "timestamp"));
-        if b.rounds.len() > before {
-            b.rounds.last_mut().unwrap().queued = true;
-        }
-    }
-    session.mode = b.mode.clone();
-    if let Some(effort) = b.effort.take() {
-        session.effort = effort;
-    }
-    finalize(b, &mut session);
-    session
+    grow::Growing::new(input.transcript_path, input.cwd_hint, input.nested).whole(input.rows)
 }
 
 /// The commands the agent set running in the background, and how each
@@ -1290,22 +1129,28 @@ pub fn build(input: BuildInput) -> Session {
 /// How many of a monitor's reports are kept for its card.
 const MONITOR_EVENTS: usize = 12;
 
-fn shells_of(rows: &[&Value]) -> Vec<Shell> {
-    let mut calls: HashMap<String, (String, String)> = HashMap::new();
-    // Every subagent seen, by its id: its kind and its task, for one
-    // resumed that has no row yet.
-    let mut agents: HashMap<String, (String, String)> = HashMap::new();
-    let mut shells: Vec<Shell> = Vec::new();
-    let end = |shells: &mut Vec<Shell>, id: &str, status: &str, summary: &str, ts: &str| {
-        // What a monitor reports as it runs comes as a notification too,
-        // with no status: only the one that ends it says one.
-        if let Some(sh) = shells.iter_mut().find(|sh| sh.id == id && sh.ended.is_empty() && !(sh.monitor && status.is_empty())) {
-            sh.ended = ts.into();
-            sh.status = status.into();
-            sh.summary = summary.trim().into();
-        }
-    };
-    for row in rows {
+#[derive(Default)]
+struct Shells {
+    /// What each call was for, by its id.
+    calls: HashMap<String, (String, String)>,
+    /// Every subagent seen, by its id: its kind and its task, for one
+    /// resumed that has no row yet.
+    agents: HashMap<String, (String, String)>,
+    found: Vec<Shell>,
+}
+
+impl Shells {
+    fn row(&mut self, row: &Value) {
+        let Self { calls, agents, found: shells } = self;
+        let end = |shells: &mut Vec<Shell>, id: &str, status: &str, summary: &str, ts: &str| {
+            // What a monitor reports as it runs comes as a notification too,
+            // with no status: only the one that ends it says one.
+            if let Some(sh) = shells.iter_mut().find(|sh| sh.id == id && sh.ended.is_empty() && !(sh.monitor && status.is_empty())) {
+                sh.ended = ts.into();
+                sh.status = status.into();
+                sh.summary = summary.trim().into();
+            }
+        };
         let ts = str_of(row, "timestamp");
         match str_of(row, "type") {
             "assistant" => {
@@ -1321,7 +1166,7 @@ fn shells_of(rows: &[&Value]) -> Vec<Shell> {
                         }
                         "KillShell" | "TaskStop" | "KillBash" => {
                             let id = [field("shell_id"), field("task_id"), field("bash_id")].into_iter().find(|v| !v.is_empty()).unwrap_or_default();
-                            end(&mut shells, &id, "killed", "", ts);
+                            end(shells, &id, "killed", "", ts);
                         }
                         _ => {}
                     }
@@ -1337,7 +1182,7 @@ fn shells_of(rows: &[&Value]) -> Vec<Shell> {
                     if !shells.iter().any(|sh| sh.id == id) {
                         shells.push(Shell { id: id.into(), command, description, output_path: RE_TASK_OUTPUT.captures(&said).map(|c| c[1].to_string()).unwrap_or_default(), started: ts.into(), ..Default::default() });
                     }
-                    continue;
+                    return;
                 }
                 let side = row.get("toolUseResult");
                 let call_of = || blocks(row).into_iter().find(|x| block_type(x) == "tool_result").map(|x| str_of(&x, "tool_use_id").to_string()).unwrap_or_default();
@@ -1350,7 +1195,7 @@ fn shells_of(rows: &[&Value]) -> Vec<Shell> {
                         let timeout_ms = if forever { 0 } else { side.and_then(|r| r.get("timeoutMs")).and_then(Value::as_u64).unwrap_or(0) };
                         shells.push(Shell { id: id.into(), monitor: true, timeout_ms, command, description, started: ts.into(), ..Default::default() });
                     }
-                    continue;
+                    return;
                 }
                 if let Some(id) = side.and_then(|r| r.get("agentId")).and_then(Value::as_str) {
                     let (kind, mut description) = calls.get(&call_of()).cloned().unwrap_or_default();
@@ -1372,7 +1217,7 @@ fn shells_of(rows: &[&Value]) -> Vec<Shell> {
                             shells.push(Shell { id: id.into(), agent: true, command, description, started: ts.into(), ..Default::default() });
                         }
                     }
-                    continue;
+                    return;
                 }
                 if let Some(id) = side.filter(|r| r.get("isAsync").and_then(Value::as_bool) == Some(true)).and_then(|r| r.get("agentId")).and_then(Value::as_str) {
                     let call = blocks(row).into_iter().find(|x| block_type(x) == "tool_result").map(|x| str_of(&x, "tool_use_id").to_string()).unwrap_or_default();
@@ -1383,7 +1228,7 @@ fn shells_of(rows: &[&Value]) -> Vec<Shell> {
                     if !shells.iter().any(|sh| sh.id == id) {
                         shells.push(Shell { id: id.into(), agent: true, command: kind, description, started: ts.into(), ..Default::default() });
                     }
-                    continue;
+                    return;
                 }
                 let text = row
                     .get("content")
@@ -1392,7 +1237,7 @@ fn shells_of(rows: &[&Value]) -> Vec<Shell> {
                     .or_else(|| row.get("attachment").and_then(|a| a.get("prompt")).and_then(Value::as_str))
                     .unwrap_or("");
                 if !text.contains("<task-notification>") {
-                    continue;
+                    return;
                 }
                 for note in RE_TASK_NOTIFICATION.find_iter(text) {
                     let note = note.as_str();
@@ -1407,13 +1252,12 @@ fn shells_of(rows: &[&Value]) -> Vec<Shell> {
                             sh.events.remove(0);
                         }
                     }
-                    end(&mut shells, &id, &part(&RE_TASK_STATUS), &part(&RE_TASK_SUMMARY), ts);
+                    end(shells, &id, &part(&RE_TASK_STATUS), &part(&RE_TASK_SUMMARY), ts);
                 }
             }
             _ => {}
         }
     }
-    shells
 }
 
 /// The pages the agent published as claude.ai artifacts: an `Artifact`
@@ -1424,14 +1268,18 @@ fn shells_of(rows: &[&Value]) -> Vec<Shell> {
 /// record as JSON text, its title on the record or on the call. A page
 /// published again is the same one, its title and time the newest.
 ///
-/// `rows` is the conversation's and every subagent's, one file after
-/// another: a subagent's publish is in its own transcript alone. What was
-/// published is put in the order of its time, whichever file it is in.
-fn artifacts_of<'a>(rows: impl Iterator<Item = &'a Value>) -> Vec<Artifact> {
-    // The calls that publish, with the title each was given.
-    let mut publishes: HashMap<String, String> = HashMap::new();
-    let mut published: Vec<Artifact> = Vec::new();
-    for row in rows {
+/// Read from the conversation's rows and from every subagent's: a
+/// subagent's publish is in its own transcript alone. What was published is
+/// put in the order of its time, whichever file it is in (`pages`).
+#[derive(Default)]
+struct Published {
+    /// The calls that publish, with the title each was given.
+    publishes: HashMap<String, String>,
+    found: Vec<Artifact>,
+}
+
+impl Published {
+    fn row(&mut self, row: &Value) {
         match str_of(row, "type") {
             "assistant" => {
                 for block in blocks(row).iter().filter(|x| block_type(x) == "tool_use") {
@@ -1447,30 +1295,34 @@ fn artifacts_of<'a>(rows: impl Iterator<Item = &'a Value>) -> Vec<Artifact> {
                         mcp_publishes(name)
                     };
                     if publishes_page {
-                        publishes.insert(str_of(block, "id").into(), title);
+                        self.publishes.insert(str_of(block, "id").into(), title);
                     }
                 }
             }
             "user" => {
-                let Some(call) = blocks(row).into_iter().find(|x| block_type(x) == "tool_result").map(|x| str_of(&x, "tool_use_id").to_string()) else { continue };
-                let Some(asked_title) = publishes.get(&call) else { continue };
-                let Some(side) = row.get("toolUseResult") else { continue };
+                let Some(call) = blocks(row).into_iter().find(|x| block_type(x) == "tool_result").map(|x| str_of(&x, "tool_use_id").to_string()) else { return };
+                let Some(asked_title) = self.publishes.get(&call) else { return };
+                let Some(side) = row.get("toolUseResult") else { return };
                 // The built-in tool's sidecar, or the server's record in
                 // the first text of its result.
                 let record = if side.get("artifact_id").is_some() { Some(side.clone()) } else { mcp_record(side) };
-                let Some(record) = record else { continue };
+                let Some(record) = record else { return };
                 let url = str_of(&record, "url");
                 if url.is_empty() {
-                    continue;
+                    return;
                 }
                 let ts = str_of(row, "timestamp");
                 let title = Some(str_of(&record, "title")).filter(|t| !t.is_empty()).unwrap_or(asked_title.as_str());
                 let (icon, path) = (str_of(&record, "icon"), str_of(&record, "path"));
-                published.push(Artifact { url: url.into(), title: title.into(), icon: icon.into(), path: path.into(), first: ts.into(), last: ts.into(), times: 1 });
+                self.found.push(Artifact { url: url.into(), title: title.into(), icon: icon.into(), path: path.into(), first: ts.into(), last: ts.into(), times: 1 });
             }
             _ => {}
         }
     }
+}
+
+/// The pages of what was published, by whichever file it is in.
+fn pages(mut published: Vec<Artifact>) -> Vec<Artifact> {
     published.sort_by(|a, b| a.last.cmp(&b.last));
     let mut out: Vec<Artifact> = Vec::new();
     for new in published {
@@ -1666,8 +1518,7 @@ fn handle_system(b: &mut RoundBuilder, row: &Value, ts: &str, session: &mut Sess
         }
         "turn_duration" => {
             if let Some(i) = b.current {
-                let d = u64_of(row, "durationMs");
-                b.rounds[i].duration_ms = b.rounds[i].duration_ms.max(d);
+                b.said_ms[i] = b.said_ms[i].max(u64_of(row, "durationMs"));
             }
         }
         "away_summary" => {}
@@ -1770,8 +1621,7 @@ fn handle_user(b: &mut RoundBuilder, row: &Value, ts: &str) {
         if let Some(i) = b.current.filter(|i| *i + 1 == b.rounds.len()) {
             let untouched = !b.rounds[i].items.iter().any(|it| !matches!(it, Item::Notice { .. }));
             if untouched && !b.rounds[i].prompt.is_empty() {
-                b.withdrawn = b.rounds.pop();
-                b.current = b.rounds.len().checked_sub(1);
+                b.withdraw();
                 return;
             }
         }
@@ -1830,7 +1680,7 @@ fn command_name(text: &str) -> String {
     text.strip_prefix('/').and_then(|t| t.split_whitespace().next()).unwrap_or("").to_string()
 }
 
-fn handle_assistant(b: &mut RoundBuilder, row: &Value, ts: &str, session: &mut Session) {
+fn handle_assistant(b: &mut RoundBuilder, row: &Value, ts: &str, cwd: &str, session: &mut Session) {
     let message = row.get("message").and_then(Value::as_object);
     let model = message.and_then(|m| m.get("model")).and_then(Value::as_str).unwrap_or("");
     // Each model once, the one in use last: `/model` back to an earlier
@@ -1900,7 +1750,7 @@ fn handle_assistant(b: &mut RoundBuilder, row: &Value, ts: &str, session: &mut S
                     id: str_of(&block, "id").into(),
                     name: name.into(),
                     tool_kind: tool_kind(name),
-                    subject: tool_subject(name, &input, &session.cwd),
+                    subject: tool_subject(name, &input, cwd),
                     input,
                     ..Default::default()
                 };
@@ -1984,34 +1834,9 @@ fn apply_result(call: &mut ToolCall, block: &Value, sidecar: Option<&Value>, ts:
     }
 }
 
-/// Nest subagent conversations recorded in their own files, keyed by the
-/// exact `toolUseId` that spawned each.
-fn attach_subagent_files(b: &mut RoundBuilder, subs: &HashMap<String, Vec<SubagentRecord>>, cwd: &str) {
-    for (tool_use_id, records) in subs {
-        if tool_use_id.is_empty() {
-            continue;
-        }
-        let Some(record) = records.first() else { continue };
-        if b.calls.get(tool_use_id).is_none() {
-            continue;
-        }
-        let conversation = build(BuildInput { rows: &record.rows, transcript_path: "", cwd_hint: cwd, subagents: None, nested: true });
-        let name = if !record.agent_type.is_empty() { record.agent_type.clone() } else { record.description.clone() };
-        if let Some(call) = b.call_mut(tool_use_id) {
-            call.subagent = conversation.rounds;
-            if !name.is_empty() {
-                call.agent_name = name;
-            }
-        }
-    }
-}
-
 /// Older Claude Code versions interleaved sidechain rows into the main file
 /// with no link back; each contiguous run goes to the next unfilled task call.
-fn attach_sidechains(b: &mut RoundBuilder, side_rows: &[&Value], cwd: &str) {
-    if side_rows.is_empty() {
-        return;
-    }
+fn attach_sidechains(b: &mut RoundBuilder, side_rows: &[Value], cwd: &str) {
     let mut task_ids: Vec<(String, String)> = b
         .calls
         .iter()
@@ -2033,7 +1858,7 @@ fn attach_sidechains(b: &mut RoundBuilder, side_rows: &[&Value], cwd: &str) {
         if !current.is_empty() && parent.is_some() && parent.map(str::to_string) != prev_uuid {
             runs.push(std::mem::take(&mut current));
         }
-        current.push((*row).clone());
+        current.push(row.clone());
         prev_uuid = Some(str_of(row, "uuid").to_string());
     }
     if !current.is_empty() {
@@ -2041,7 +1866,7 @@ fn attach_sidechains(b: &mut RoundBuilder, side_rows: &[&Value], cwd: &str) {
     }
 
     for ((_, id), run) in task_ids.iter().zip(runs.iter()) {
-        let conversation = build(BuildInput { rows: run, transcript_path: "", cwd_hint: cwd, subagents: None, nested: true });
+        let conversation = build(BuildInput { rows: run, transcript_path: "", cwd_hint: cwd, nested: true });
         let agent_name = run.iter().map(|r| str_of(r, "agentName")).find(|s| !s.is_empty()).map(str::to_string);
         if let Some(call) = b.call_mut(id) {
             call.subagent = conversation.rounds;
@@ -2052,119 +1877,12 @@ fn attach_sidechains(b: &mut RoundBuilder, side_rows: &[&Value], cwd: &str) {
     }
 }
 
-fn finalize(b: RoundBuilder, session: &mut Session) {
-    let b_withdrawn = b.withdrawn;
-    let mut rounds = b.rounds;
-    let n = rounds.len();
-    for (i, rnd) in rounds.iter_mut().enumerate() {
-        let mut last = rnd.ts.clone();
-        for item in &rnd.items {
-            let ts = item.ts();
-            if !ts.is_empty() && ts > last.as_str() {
-                last = ts.to_string();
-            }
-        }
-        rnd.end_ts = last.clone();
-        if rnd.duration_ms == 0 {
-            rnd.duration_ms = elapsed_ms(&rnd.ts, &last);
-        }
-        let is_last = i == n - 1;
-        for item in &mut rnd.items {
-            if let Some(call) = item.as_tool_mut() {
-                if call.status == CallStatus::Pending && !is_last {
-                    call.status = CallStatus::NoResult;
-                }
-                for sub in &mut call.subagent {
-                    for nested in &mut sub.items {
-                        if let Some(nc) = nested.as_tool_mut() {
-                            if nc.status == CallStatus::Pending {
-                                nc.status = CallStatus::NoResult;
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-    if let (Some(first), Some(last)) = (rounds.first(), rounds.last()) {
-        if session.started.is_empty() {
-            session.started = first.ts.clone();
-        }
-        session.updated = if last.end_ts.is_empty() { last.ts.clone() } else { last.end_ts.clone() };
-    }
-    if session.title.is_empty() {
-        session.title = fallback_title(&rounds, 72);
-    }
-    session.rounds = rounds;
-    session.withdrawn = b_withdrawn;
-}
-
-pub fn fallback_title(rounds: &[Round], limit: usize) -> String {
-    let said = |rnd: &&Round| !rnd.prompt.is_empty();
+pub fn fallback_title(rounds: &[Arc<Round>], limit: usize) -> String {
+    let said = |rnd: &&Arc<Round>| !rnd.prompt.is_empty();
     match rounds.iter().find(|r| said(r) && r.source != Source::Shell).or_else(|| rounds.iter().find(said)) {
         Some(rnd) if rnd.source == Source::Shell => one_line(&format!("!{}", rnd.prompt), limit),
         Some(rnd) => one_line(&rnd.prompt, limit),
         None => "Untitled session".into(),
     }
-}
-
-/// A session read as it grows: the rows read so far, kept, and the file
-/// read on from where the last read stopped (`TranscriptTail`). For the
-/// session the window shows, which its agent writes to every few seconds
-/// while it works: read whole at each write, a session of 249 MB took a
-/// sixth of a second to read and a third to build. The model is built
-/// from every row each time, as `build_from_path` builds it.
-pub struct LiveRows {
-    tail: crate::transcript::TranscriptTail,
-    rows: Vec<Value>,
-    subagents: crate::transcript::Subagents,
-}
-
-impl LiveRows {
-    pub fn new(path: &Path) -> Self {
-        Self { tail: crate::transcript::TranscriptTail::new(path.to_path_buf()), rows: Vec::new(), subagents: Default::default() }
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.tail.path
-    }
-
-    /// How many rows are held, for the memory report.
-    pub fn len(&self) -> usize {
-        self.rows.len()
-    }
-
-    /// The session as its file has it now.
-    pub fn build(&mut self, cwd_hint: &str) -> Session {
-        let mut new = self.tail.read_new();
-        // A file put in the old one's place (`--resume`, compaction) is
-        // read from its start.
-        if self.tail.restarted {
-            self.rows.clear();
-        }
-        new.iter_mut().for_each(crate::transcript::without_pictures);
-        self.rows.extend(new);
-        let path = self.tail.path.clone();
-        let subs = self.subagents.load(&path);
-        build(BuildInput {
-            rows: &self.rows,
-            transcript_path: &path.to_string_lossy(),
-            cwd_hint,
-            subagents: Some(&subs),
-            nested: false,
-        })
-    }
-}
-
-pub fn build_from_path(path: &Path, cwd_hint: &str) -> Session {
-    let rows = read_all(path);
-    let subs = load_subagents(path);
-    build(BuildInput {
-        rows: &rows,
-        transcript_path: &path.to_string_lossy(),
-        cwd_hint,
-        subagents: Some(&subs),
-        nested: false,
-    })
 }
 

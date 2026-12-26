@@ -33,11 +33,53 @@ const MAX_BODY_H: Pixels = px(400.);
 /// the right. It is a share of the column, which is as narrow as the
 /// panes beside the conversation leave it.
 pub(crate) const REPLY_INSET: f32 = 0.1;
+/// How far a reply stands in from the agent's name over it, and the room
+/// at either side of a round's column.
+const REPLY_LEFT: Pixels = px(22.);
+const ROUND_PAD: Pixels = px(24.);
 /// How long an Explain button takes to change between off and on.
 pub(crate) const EXPLAIN_FLIP: Duration = Duration::from_millis(160);
 /// The line under a prompt or a reply that shows on hover: the time and
 /// the copy button. It is always laid out at this height.
 const HOVER_ROW_H: Pixels = px(24.);
+
+/// A round of this many pieces or more is drawn as far as it is in view.
+const LONG_ROUND: usize = 30;
+/// A text no longer than this is read as it is first drawn (the vendored
+/// `MAX_SYNC_FULL_REPLACE_BYTES`), and one over it by a thread.
+const READ_AT_ONCE: usize = 4 * 1024;
+
+/// The match the find bar is on, as something to bring into view
+/// (`Workbench::reveal_now`).
+pub(crate) const FOUND: u8 = 9;
+
+/// One of the things under the agent's name in a round.
+enum Piece {
+    /// Where "New messages" is going to.
+    Unread,
+    Notice(String, NoticeVariant),
+    /// A run of tool calls folded into one row, from one item to another.
+    Run(usize, usize),
+    Item(usize),
+}
+
+impl Piece {
+    fn key(&self) -> u64 {
+        match self {
+            Piece::Item(jx) => *jx as u64 * 4,
+            Piece::Run(start, _) => *start as u64 * 4 + 1,
+            Piece::Notice(text, _) => hash_of(text) * 4 + 2,
+            Piece::Unread => 3,
+        }
+    }
+}
+
+fn hash_of(what: &impl std::hash::Hash) -> u64 {
+    use std::hash::Hasher as _;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    what.hash(&mut h);
+    h.finish() >> 2
+}
 
 /// The conversation's list, in a view of its own that the window keeps
 /// between frames (`AnyView::cached`). A frame that changes nothing in it
@@ -88,12 +130,15 @@ impl Render for ConversationList {
             w.read(cx).list_draw();
         }
         let (entity, kept, marks) = (self.workbench.clone(), self.kept.clone(), self.marks.clone());
-        gpui::list(list, move |ix, window, cx| {
+        // How wide the list is, told before its items are made: a long
+        // round goes by it (`render_pieces`).
+        let wide = self.workbench.upgrade().map(|w| w.read(cx).list_w.clone()).unwrap_or_default();
+        let list = gpui::list(list, move |ix, window, cx| {
             let _here = crate::ambient::Within::enter(Some(kept.clone()), marks.clone());
             entity.upgrade().map(|e| e.update(cx, |this, cx| this.render_list_item(ix, window, cx))).unwrap_or_else(|| div().into_any_element())
         })
-        .size_full()
-        .into_any_element()
+        .size_full();
+        div().size_full().relative().child(canvas(move |bounds, _, _| wide.set(bounds.size.width), |_, _, _, _| {}).absolute().top_0().left_0().size_full()).child(list).into_any_element()
     }
 }
 
@@ -427,14 +472,10 @@ fn tool_badge(call: &ToolCall, theme: &gpui_component::Theme) -> impl IntoElemen
 }
 
 impl Workbench {
-    pub fn render_round(&mut self, ix: usize, _window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub fn render_round(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(detail) = &self.detail else { return div().into_any_element() };
         let session = detail.session.clone();
         let Some(rnd) = session.rounds.get(ix) else { return div().into_any_element() };
-        let open_tools = detail.open_tools.clone();
-        let open_thoughts = detail.open_thoughts.clone();
-        let open_subagents = detail.open_subagents.clone();
-        let open_runs = detail.open_runs.clone();
         let speaker = session.agent.speaker();
         let theme = cx.theme().clone();
         let is_last = ix + 1 == session.rounds.len();
@@ -463,7 +504,7 @@ impl Workbench {
         let queued = rnd.queued || out.is_some_and(|o| o.queued);
         let going = out.filter(|o| undelivered.is_none() && !queued && (o.delivered || self.now - o.at >= 1.)).map(|o| o.delivered);
 
-        let mut column = v_flex().w_full().max_w(CONTENT_W).px(px(24.)).pt(px(14.)).pb(if is_last { px(28.) } else { px(6.) }).gap(px(12.));
+        let mut column = v_flex().w_full().max_w(CONTENT_W).px(ROUND_PAD).pt(px(14.)).pb(if is_last { px(28.) } else { px(6.) }).gap(px(12.));
 
         // The prompt, as a bubble on the right: what was attached first
         // (pictures, then files), the words under them, the way a message
@@ -607,8 +648,7 @@ impl Workbench {
         // The agent's items, on the left. Consecutive tool calls (thoughts
         // between them included) fold into one row when there are three or
         // more: the trace is kept, the page is not buried in it.
-        let mut body = v_flex().w_full().gap(px(8.));
-        let mut any = false;
+        let mut pieces: Vec<Piece> = Vec::new();
         let mut jx = after_shell.unwrap_or(0);
         let n = rnd.items.len();
         // A mode changed since the last turn is in no row yet: Claude Code
@@ -640,7 +680,6 @@ impl Workbench {
         // drawn at every frame of the move there.
         let mut going = self.unread_go.filter(|(round, _)| *round == ix).map(|(_, item)| item);
         while jx < n {
-            any = true;
             if let Some(item) = going {
                 // A run of tool calls is one row: the mark goes before it.
                 let mut reach = jx + 1;
@@ -649,12 +688,7 @@ impl Workbench {
                 }
                 if item < reach {
                     going = None;
-                    let place = self.unread_y.clone();
-                    body = body.child(
-                        canvas(move |bounds, _, _| place.set(Some(bounds.top())), |_, _, _, _| {})
-                        .w_full()
-                        .h(px(0.)),
-                    );
+                    pieces.push(Piece::Unread);
                 }
             }
             // The extra lines from before this item, each unless the line
@@ -666,7 +700,7 @@ impl Workbench {
                     None => kind_of(&rnd.items[jx]),
                 };
                 if next != Some(extras[e].1) {
-                    body = body.child(self.render_notice(&extras[e].2, extras[e].1, cx));
+                    pieces.push(Piece::Notice(extras[e].2.clone(), extras[e].1));
                 }
                 e += 1;
             }
@@ -677,7 +711,7 @@ impl Workbench {
                 }
                 let tools = rnd.items[jx..end].iter().filter(|it| matches!(it, Item::Tool(_))).count();
                 if tools >= 3 {
-                    body = body.child(self.render_run(ix, jx, end, open_runs.contains(&(ix, jx)), &open_tools, &open_thoughts, &open_subagents, &session, cx));
+                    pieces.push(Piece::Run(jx, end));
                     jx = end;
                     continue;
                 }
@@ -686,19 +720,18 @@ impl Workbench {
             // folded into that one.
             let folded = kind_of(&rnd.items[jx]).is_some() && extras.get(e).is_some_and(|x| Some(x.1) == kind_of(&rnd.items[jx]) && rnd.items.get(jx + 1).map_or(true, |nx| x.0 < at_of(nx)));
             if !folded {
-                let el = self.render_item(ix, jx, &rnd.items[jx], &open_tools, &open_thoughts, &open_subagents, &session, cx);
-                body = body.child(self.find_wrap(ix, jx, el, &theme));
+                pieces.push(Piece::Item(jx));
             }
             jx += 1;
         }
         while e < extras.len() {
             if extras.get(e + 1).map(|x| x.1) != Some(extras[e].1) {
-                any = true;
-                body = body.child(self.render_notice(&extras[e].2, extras[e].1, cx));
+                pieces.push(Piece::Notice(extras[e].2.clone(), extras[e].1));
             }
             e += 1;
         }
-        if any {
+        if !pieces.is_empty() {
+            let body = self.render_pieces(ix, pieces, &session, window, cx);
             // The reply's copy button and the time of its last words, under
             // its last line and shown while the pointer is over the reply.
             // The button's icon lines up with the text.
@@ -731,7 +764,7 @@ impl Workbench {
                     // The reply stops short of the column's right edge, where
                     // the prompt bubbles end: the two voices sit at different
                     // widths, as in the Claude app, and read apart at a glance.
-                    .child(div().w_full().pl(px(22.)).pr(relative(REPLY_INSET)).child(div().relative().w_full().child(body).child(words_at(&self.words_at))))
+                    .child(div().w_full().pl(REPLY_LEFT).pr(relative(REPLY_INSET)).child(div().relative().w_full().child(body).child(words_at(&self.words_at))))
                     .children(copy),
             );
         }
@@ -739,6 +772,94 @@ impl Workbench {
         // nothing to push against; an explicit centring parent keeps the
         // column in the middle of a wide pane.
         h_flex().w_full().justify_center().child(column).into_any_element()
+    }
+
+    /// The pieces of a round, one under another. Of a long one only what is
+    /// near the view is drawn (`stretch`), but for while words are chosen:
+    /// a selection holds the words of what is drawn, and may run from one
+    /// end of the round to the other.
+    fn render_pieces(&mut self, ix: usize, pieces: Vec<Piece>, session: &std::rc::Rc<Session>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        const GAP: Pixels = px(8.);
+        if pieces.len() < LONG_ROUND || gpui_base::TextSelection::has_selection(window, cx) {
+            let mut body = v_flex().w_full().gap(GAP);
+            for piece in &pieces {
+                body = body.child(self.render_piece(ix, piece, session, cx));
+            }
+            return body.into_any_element();
+        }
+        let Some(kept) = self.detail.as_mut().map(|d| d.stretches.entry(ix).or_default().clone()) else { return div().into_any_element() };
+        let theme = cx.theme();
+        let look = (self.cfg.app.chat_px().to_bits(), f32::from(window.rem_size()).to_bits(), theme.font_family.clone(), theme.mono_font_family.clone(), crate::i18n::lang());
+        let of = pieces.iter().map(|piece| crate::stretch::Piece { key: piece.key(), steady: self.steady(ix, piece, session).map(|by| hash_of(&(by, &look))) }).collect();
+        let (entity, session, within) = (cx.entity().downgrade(), session.clone(), crate::ambient::Within::later());
+        let pictures = self.detail.as_ref().and_then(|d| d.pictures.clone());
+        // As the round's column stands in the list, and the reply in it.
+        let column = self.list_w.get().min(CONTENT_W) - ROUND_PAD * 2.;
+        crate::stretch::stretch(column * (1. - REPLY_INSET) - REPLY_LEFT, of, GAP, kept, move |i, _, cx| {
+            let _here = within();
+            let drawn = entity.update(cx, |this, cx| {
+                let was = this.in_list.replace(true);
+                let el = this.render_piece(ix, &pieces[i], &session, cx);
+                this.in_list.set(was);
+                el
+            });
+            let el = drawn.unwrap_or_else(|_| div().into_any_element());
+            match &pictures {
+                Some(kept) => gpui::image_cache(kept.clone()).w_full().child(el).into_any_element(),
+                None => el,
+            }
+        })
+        .into_any_element()
+    }
+
+    fn render_piece(&mut self, ix: usize, piece: &Piece, session: &std::rc::Rc<Session>, cx: &mut Context<Self>) -> AnyElement {
+        match piece {
+            Piece::Unread => {
+                let place = self.unread_y.clone();
+                canvas(move |bounds, _, _| place.set(Some(bounds.top())), |_, _, _, _| {}).w_full().h(px(0.)).into_any_element()
+            }
+            Piece::Notice(text, variant) => self.render_notice(text, *variant, cx),
+            Piece::Run(start, end) => self.render_run(ix, *start, *end, session, cx),
+            Piece::Item(jx) => {
+                let theme = cx.theme().clone();
+                let el = self.render_item(ix, *jx, &session.rounds[ix].items[*jx], &session.cwd, cx);
+                self.find_wrap(ix, *jx, el, &theme, cx)
+            }
+        }
+    }
+
+    /// What a piece's height goes by where it stays as it is until that
+    /// changes. None for one that is open or in motion, that waits for
+    /// something, or whose text or pictures are read after it is first drawn.
+    fn steady(&self, ix: usize, piece: &Piece, session: &Session) -> Option<u64> {
+        let rnd = &session.rounds[ix];
+        let detail = self.detail.as_ref()?;
+        match piece {
+            Piece::Unread => None,
+            Piece::Notice(text, variant) => Some(hash_of(&(text, *variant as u8))),
+            Piece::Run(start, end) => {
+                let mark = (*start..*end).any(|jx| self.find_mark(ix, Some(jx)) > 0);
+                let running = rnd.items[*start..*end].iter().any(|i| matches!(i, Item::Tool(c) if c.status == CallStatus::Pending));
+                (!running && !mark && !detail.open_runs.contains(&(ix, *start)) && self.fold_shut((1, ix, *start))).then_some(1)
+            }
+            // The match the find bar is on is brought into view from
+            // wherever it stands.
+            Piece::Item(jx) if self.find_mark(ix, Some(*jx)) == 2 => None,
+            Piece::Item(jx) => {
+                let mark = self.find_mark(ix, Some(*jx));
+                match &rnd.items[*jx] {
+                    // The view reads a longer text, and a picture, after it
+                    // is first drawn.
+                    Item::Text { md, uuid, ts } => (md.len() <= READ_AT_ONCE && !md.contains("![")).then(|| hash_of(&(mark, md.len(), uuid, ts))),
+                    Item::Thinking { .. } => (!detail.open_thoughts.contains(&(ix, *jx)) && self.fold_shut((2, ix, *jx))).then(|| hash_of(&mark)),
+                    Item::Notice { text, variant, .. } => Some(hash_of(&(mark, text, *variant as u8))),
+                    Item::Tool(call) => {
+                        let shut = !detail.open_tools.contains(&(ix, *jx)) && self.fold_shut((0, ix, *jx)) && !detail.open_explanations.contains(&call.id);
+                        (shut && call.status != CallStatus::Pending && is_run_item(&rnd.items[*jx])).then(|| hash_of(&mark))
+                    }
+                }
+            }
+        }
     }
 
     /// What a shell command printed, under its bubble: its output and
@@ -809,7 +930,7 @@ impl Workbench {
         let rnd = session.rounds.get(ix)?;
         let r = self.selected_ref()?;
         let typed = matches!(rnd.source, Source::User | Source::Web) && !rnd.prompt.trim().is_empty() && !rnd.prompt.trim_start().starts_with(['/', '!']);
-        let compacted = |r: &emaki_core::model::Round| r.items.iter().any(|it| matches!(it, Item::Notice { variant: NoticeVariant::Compact, .. }));
+        let compacted = |r: &std::sync::Arc<emaki_core::model::Round>| r.items.iter().any(|it| matches!(it, Item::Notice { variant: NoticeVariant::Compact, .. }));
         let after_compaction = !session.rounds[ix..].iter().any(compacted);
         if session.agent != AgentId::ClaudeCode || !typed || rnd.queued || rnd.uuid.is_empty() || is_outgoing(&rnd.uuid) || !after_compaction || self.is_working(r) {
             return None;
@@ -864,29 +985,34 @@ impl Workbench {
     /// An item the find bar matched wears the same accent ring a matched
     /// prompt does: a faint one for a hit, a full one for the hit the bar
     /// is on. One look for every kind of hit; no tints, no edge bars.
-    fn find_wrap(&self, ix: usize, jx: usize, el: AnyElement, theme: &gpui_component::Theme) -> AnyElement {
+    fn find_wrap(&self, ix: usize, jx: usize, el: AnyElement, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> AnyElement {
         match self.find_mark(ix, Some(jx)) {
             0 => el,
             1 => div().w_full().rounded(px(10.)).px(px(6.)).py(px(3.)).ml(px(-6.)).border_1().border_color(theme.primary.opacity(0.45)).child(el).into_any_element(),
-            _ => div().w_full().rounded(px(10.)).px(px(6.)).py(px(3.)).ml(px(-6.)).border_2().border_color(theme.primary).child(el).into_any_element(),
+            _ => div().relative().w_full().rounded(px(10.)).px(px(6.)).py(px(3.)).ml(px(-6.)).border_2().border_color(theme.primary).children(self.reveal_mark((FOUND, ix, jx), cx)).child(el).into_any_element(),
         }
     }
 
-    fn render_item(&mut self, ix: usize, jx: usize, item: &Item, open_tools: &HashSet<(usize, usize)>, open_thoughts: &HashSet<(usize, usize)>, open_subagents: &HashSet<(usize, usize)>, session: &Session, cx: &mut Context<Self>) -> AnyElement {
+    fn render_item(&mut self, ix: usize, jx: usize, item: &Item, cwd: &str, cx: &mut Context<Self>) -> AnyElement {
         let body_px = self.cfg.app.chat_px();
+        let open = |of: fn(&crate::workbench::Detail) -> &HashSet<(usize, usize)>| self.detail.as_ref().is_some_and(|d| of(d).contains(&(ix, jx)));
         match item {
             Item::Text { md, .. } => div().w_full().text_size(px(body_px)).line_height(relative(1.5)).child(chat_md_view(format!("t-{ix}-{jx}"), md.clone(), cx)).into_any_element(),
-            Item::Thinking { md, seconds, .. } => self.render_thought(ix, jx, md, *seconds, open_thoughts.contains(&(ix, jx)), cx),
+            Item::Thinking { md, seconds, .. } => self.render_thought(ix, jx, md, *seconds, open(|d| &d.open_thoughts), cx),
             Item::Notice { text, variant, .. } => self.render_notice(text, *variant, cx),
-            Item::Tool(call) => self.render_tool(ix, jx, call, open_tools.contains(&(ix, jx)), open_subagents.contains(&(ix, jx)), &session.cwd, cx),
+            Item::Tool(call) => {
+                let (tool, sub) = (open(|d| &d.open_tools), open(|d| &d.open_subagents));
+                self.render_tool(ix, jx, call, tool, sub, cwd, cx)
+            }
         }
     }
 
     /// A run of tool calls as one row: how many, of what kinds, the last
     /// subject, the time they took, and a turning mark while one is still
     /// running. Opening it shows every call, each folding on its own.
-    fn render_run(&mut self, ix: usize, start: usize, end: usize, open: bool, open_tools: &HashSet<(usize, usize)>, open_thoughts: &HashSet<(usize, usize)>, open_subagents: &HashSet<(usize, usize)>, session: &Session, cx: &mut Context<Self>) -> AnyElement {
+    fn render_run(&mut self, ix: usize, start: usize, end: usize, session: &Session, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let open = self.detail.as_ref().is_some_and(|d| d.open_runs.contains(&(ix, start)));
         let rnd = &session.rounds[ix];
         let items = &rnd.items[start..end];
         let mut kinds: Vec<(String, usize)> = Vec::new();
@@ -965,11 +1091,9 @@ impl Workbench {
         let mut v = v_flex().w_full().relative().child(head).children(self.reveal_mark((1, ix, start), cx));
         if let Some(fold) = self.fold_state((1, ix, start), open, cx) {
             let mut inner = v_flex().w_full().gap(px(6.)).pl(px(12.)).border_l_2().border_color(theme.border);
-            let session_rc = session.clone();
             for jx in start..end {
-                let item = session_rc.rounds[ix].items[jx].clone();
-                let el = self.render_item(ix, jx, &item, open_tools, open_thoughts, open_subagents, session, cx);
-                inner = inner.child(self.find_wrap(ix, jx, el, &theme));
+                let el = self.render_item(ix, jx, &rnd.items[jx], &session.cwd, cx);
+                inner = inner.child(self.find_wrap(ix, jx, el, &theme, cx));
             }
             v = v.child(self.fold_wrap(fold, 6., inner.into_any_element(), cx));
         }

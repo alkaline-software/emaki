@@ -22,6 +22,7 @@ mod wrap_map;
 
 // Re-export public API
 pub use self::display_map::{DisplayMap, WrappingIndent};
+pub use self::text_wrapper::prepare_monospace;
 pub(crate) use self::text_wrapper::{FontSpan, LineLayout};
 
 // Re-export FoldRange and extract_fold_ranges

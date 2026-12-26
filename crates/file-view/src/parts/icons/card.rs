@@ -216,6 +216,9 @@ impl IconsCard {
 
 impl Render for IconsCard {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if card::away(self) {
+            return div().into_any_element();
+        }
         if self.shell.is_out() && self.shown.is_empty() && all().is_empty() {
             return div().into_any_element();
         }

@@ -66,7 +66,7 @@ const ENVELOPE_TAG: &str = "cross-session-message";
 pub const HELD_MODES: &[&str] = &["bypassPermissions", "auto"];
 
 /// A live session's inbox, as published in the registry.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Peer {
     pub session_id: String,
     pub pid: i32,
