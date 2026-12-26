@@ -179,8 +179,11 @@ impl SheetPane {
     }
 
     pub(super) fn plan(&self, topic: &Topic, held: Option<&Held>) -> Option<Plan> {
-        if let Some(plan) = self.plan_pivot(topic, held).or_else(|| self.plan_more(topic, held)).or_else(|| self.plan_object(topic, held)) {
+        if let Some(plan) = self.plan_pivot(topic, held).or_else(|| self.plan_more(topic, held)).or_else(|| self.plan_object(topic, held)).or_else(|| self.plan_control(topic, held)) {
             return Some(plan);
+        }
+        if topic.kind == "books" {
+            return self.plan_books();
         }
         let b = self.data.book()?;
         let (s, at) = (b.sheet(), self.at_now());
@@ -607,13 +610,16 @@ impl SheetPane {
     }
 
     pub(super) fn answer_form(&mut self, topic: &Topic, act: &'static str, h: &Held, window: &mut Window, cx: &mut Context<Self>) -> Then {
+        if topic.kind == "books" {
+            return self.answer_books(act, h, window, cx);
+        }
         if let Some(then) = self.answer_pivot(topic, act, h, window, cx) {
             return then;
         }
         if let Some(then) = self.answer_more(topic, act, h, window, cx) {
             return then;
         }
-        if let Some(then) = self.answer_object(topic, act, h, window, cx) {
+        if let Some(then) = self.answer_object(topic, act, h, window, cx).or_else(|| self.answer_control(topic, act, h, cx)) {
             return then;
         }
         let run = |this: &mut Self, cmd: &str, with: Value, cx: &mut Context<Self>| done(this.run(cmd, with, cx).is_some());

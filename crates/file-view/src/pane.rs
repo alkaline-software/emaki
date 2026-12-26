@@ -32,9 +32,13 @@ use crate::widgets::{choice_pill, float_shadow, swallow_click, Press};
 mod body;
 mod deck;
 mod doc;
+mod links;
 mod find;
+mod find_pages;
+pub(crate) mod framed;
 mod grid;
 mod heads;
+mod itself;
 mod left;
 mod line;
 mod marks;
@@ -42,11 +46,13 @@ mod menus;
 mod page;
 mod read_keys;
 mod save;
+mod things;
 mod tools;
 mod turn;
 pub(crate) mod written;
 mod zoom;
 mod bar;
+mod beside;
 
 pub(crate) use body::*;
 pub use body::is_picture;
@@ -54,7 +60,7 @@ pub(crate) use find::{FindCase, FindRegex, FindWhole};
 pub(crate) use doc::{dialect_of, has_formula, same_rope, DocCanvas, Held};
 pub(crate) use grid::*;
 pub(crate) use heads::*;
-pub use heads::FileHead;
+pub use heads::{go_once_open, FileHead};
 pub(crate) use marks::*;
 pub use menus::edit_items;
 pub(crate) use save::*;
@@ -66,7 +72,7 @@ pub use bar::Bar;
 pub(crate) const PANE_CONTEXT: &str = "Pane";
 pub(crate) const FIND_CONTEXT: &str = "PaneFind";
 
-actions!(pane, [FindNextHere, FindPreviousHere, FindClose]);
+actions!(pane, [FindNextHere, FindPreviousHere, FindClose, CheckSpelling]);
 
 /// The strip at the code editor's right edge its scrollbar and its marks
 /// stand in.
@@ -143,6 +149,9 @@ pub struct Pane {
     pub untitled: Option<String>,
     pub(crate) cfg: Rc<Settings>,
     pub(crate) scrollers: Rc<Scrollers>,
+    /// It stands in a frame in a note (`pane/framed.rs`): read only, and
+    /// nothing of it is remembered. A link pressed there goes by this.
+    pub(crate) framed: Option<framed::Follows>,
     /// The tab is the one the window shows.
     pub(crate) shown: bool,
     /// Something of the window's is drawn over the page.
@@ -187,6 +196,23 @@ pub struct Pane {
     pub(crate) editor: Option<FileEditor>,
     pub(crate) draft: Option<Draft>,
     pub(crate) doc_canvas: Option<DocCanvas>,
+    /// A note that writes itself down (`pane/itself.rs`): the writing that is
+    /// due, a text to be taken in at the next draw, and what the code editor's
+    /// capitals go by.
+    write_due: Option<gpui::Task<()>>,
+    taken: Option<String>,
+    /// The text as it is written stands beside it (`pane/beside.rs`), where,
+    /// and whether that side was written in last; and files held over the page.
+    beside_out: bool,
+    beside_at: Rc<std::cell::Cell<Bounds<Pixels>>>,
+    hand_beside: bool,
+    held_at: Option<Point<Pixels>>,
+    /// What the product stands over the words (`Host::over_words`), made for
+    /// the draw at hand.
+    over_now: std::cell::RefCell<Option<AnyElement>>,
+    pub(crate) capitals: crate::live::Capitals,
+    /// The files in the text's frames are to be looked at again.
+    look_due: bool,
     /// Whether a notebook's cells can be written in, and of which reading.
     book_reads: std::cell::Cell<(usize, bool)>,
     /// The pointer is under its last line, where a press writes on.
@@ -226,7 +252,10 @@ pub struct Pane {
     page_found: Option<(usize, usize)>,
     magnet: crate::magnet::Magnet,
     pub(crate) finder: find::FindBar,
+    /// What a link being typed may lead to (`pane/links.rs`).
+    pub(crate) offers: links::Offers,
     line_ask: line::LineAsk,
+    pub(crate) spell: crate::parts::spell::Speller<usize>,
     /// What is selected in the code editor, held by the pointer.
     pub(crate) carried: crate::sublime::Carried,
     // -- the find of a file as it reads
@@ -331,6 +360,7 @@ impl Pane {
             untitled: None,
             cfg,
             scrollers,
+            framed: None,
             shown: true,
             covered: false,
             room: (0., 0.),
@@ -358,6 +388,15 @@ impl Pane {
             editor: None,
             draft: None,
             doc_canvas: None,
+            write_due: None,
+            taken: None,
+            beside_out: false,
+            beside_at: Default::default(),
+            hand_beside: false,
+            held_at: None,
+            over_now: Default::default(),
+            capitals: Default::default(),
+            look_due: false,
             book_reads: Default::default(),
             under_words: false,
             reading_view: Default::default(),
@@ -383,7 +422,9 @@ impl Pane {
             page_found: None,
             magnet: Default::default(),
             finder: find::FindBar::new(window, cx),
+            offers: Default::default(),
             line_ask: line::LineAsk::new(window, cx),
+            spell: crate::parts::spell::Speller::new(window, cx),
             carried: Default::default(),
             text_find: Default::default(),
             text_find_due: Default::default(),
@@ -472,6 +513,7 @@ impl Pane {
         if let Some(reader) = self.reader.clone() {
             reader.update(cx, |r, cx| r.away(cx));
         }
+        self.write_now(cx);
     }
 
     fn showing(&self) -> bool {
@@ -486,6 +528,12 @@ impl Pane {
     /// tab, a folder shown in the file manager.
     pub fn open_link(&mut self, url: &str, _: &mut Window, cx: &mut Context<Self>) {
         use crate::links::{target, Target};
+        if let Some(follows) = &self.framed {
+            return follows(url, cx);
+        }
+        if let Some((inside, _)) = crate::live::wiki_of(url) {
+            return self.open_named(inside, cx);
+        }
         match target(url) {
             Target::Here(part) => self.part_due = (!part.is_empty()).then(|| (part, std::time::Instant::now())),
             Target::Url(u) if !crate::sys::opens(&u) => cx.emit(PaneEvent::Bad(tf("No app on this computer opens {what}", &[("what", &u)]))),
@@ -496,6 +544,10 @@ impl Pane {
                     Err(_) => p,
                 };
                 let found = if p.is_absolute() { p.clone() } else { self.root().join(&p) };
+                if !found.exists() && crate::notes().library() {
+                    // A library finds a file that is not where the link says.
+                    return self.open_named(url.trim(), cx);
+                }
                 if found.is_dir() {
                     crate::sys::reveal(&found);
                 } else if found.exists() {
@@ -551,6 +603,10 @@ impl Pane {
         self.ui_scale = window.scale_factor();
         self.sync_deck(window, cx);
         self.sync_editor(window, cx);
+        self.take_in(window, cx);
+        if std::mem::take(&mut self.look_due) {
+            self.look_at_things(window, cx);
+        }
         self.grid_sync(window, cx);
         self.turn_sync(window, cx);
         if let Some((path, doc)) = self.word_due.take().filter(|(path, _)| self.view.as_ref().is_some_and(|v| v.path == *path)) {
@@ -569,6 +625,8 @@ impl Pane {
         }
         self.sync_reader(window, cx);
         self.focus_land(window, cx);
+        self.beside_sync(window, cx);
+        self.offers_sync(window, cx);
         self.writing_sync(cx);
         self.html_web_sync(window, cx);
         self.html_fit(cx);
@@ -1112,7 +1170,13 @@ impl Pane {
             // The same file, changed in the editor and not saved: the
             // editor stays as it is whatever the disk now holds. Saving
             // asks.
-            if ed.key == want.key || (ed.path == want.path && ed.dirty(cx)) {
+            if ed.key == want.key {
+                return;
+            }
+            if ed.path == want.path && ed.dirty(cx) {
+                if let Some(disk) = want.saved.as_ref().filter(|_| ed.mtime != want.mtime) {
+                    self.join_disk(&disk.clone(), want.mtime, &want.key, window, cx);
+                }
                 return;
             }
             // The file changed on the disk with nothing here unsaved: the
@@ -1175,13 +1239,16 @@ impl Pane {
         // The tab says "not saved" from the first letter, and the margin's
         // marks follow what is typed.
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&state, |this, state, ev: &gpui_component::input::InputEvent, cx| {
+        cx.subscribe_in(&state, window, |this, state, ev: &gpui_component::input::InputEvent, window, cx| {
             if let gpui_component::input::InputEvent::Change = ev {
+                let state = state.clone();
+                this.raw_capital(&state, window, cx);
                 if let Some(ed) = this.editor.as_mut().filter(|ed| ed.state == state) {
                     ed.marks_due = true;
                 }
                 this.wrote_here |= this.raw;
                 cx.emit(PaneEvent::Changed);
+                this.changed_here(cx);
                 this.writing_changed(&state, cx);
             }
         })
@@ -1206,7 +1273,7 @@ impl Pane {
             // Markdown the pane holds whole has its editor as it reads
             // too: what is written in a block there is written in the
             // editor's text (`pane/doc.rs`), as a table's cell is.
-            FileBody::Markdown(text) if v.source.is_some() && text.len() <= doc::DOC_MOST => (v.source.clone()?, if written_as(&v.path).is_some() { file_core::files::lang_for_path(&v.path.to_string_lossy()) } else { "markdown" }),
+            FileBody::Markdown(text) if v.source.is_some() && text.len() <= doc::most() => (v.source.clone()?, if written_as(&v.path).is_some() { file_core::files::lang_for_path(&v.path.to_string_lossy()) } else { "markdown" }),
             FileBody::Html(text) if self.raw => (v.source.clone().unwrap_or_else(|| text.clone()), "html"),
             FileBody::Notebook(_) if self.raw || v.source.as_ref().is_some_and(|s| s.len() <= file_core::notebook::MOST) => (v.source.clone()?, "json"),
             FileBody::Grid(_) if self.raw => (v.source.clone()?, if v.path.extension().is_some_and(|e| e.eq_ignore_ascii_case("tsv")) { "tsv" } else { "csv" }),
@@ -1278,6 +1345,8 @@ impl Pane {
         if self.untitled.is_some() || self.reading {
             return;
         }
+        self.look_due = true;
+        self.look_for_names(cx);
         let Some(v) = self.view.as_ref() else { return };
         let path = v.path.clone();
         match std::fs::metadata(&path) {
@@ -1429,10 +1498,10 @@ pub(crate) fn difference(old: &str, now: &str) -> Option<(std::ops::Range<usize>
     if old == now {
         return None;
     }
-    let head = old.bytes().zip(now.bytes()).take_while(|(a, b)| a == b).count();
+    let head = file_core::doc_edit::alike(old.as_bytes(), now.as_bytes());
     let head = (0..=head).rev().find(|n| old.is_char_boundary(*n) && now.is_char_boundary(*n)).unwrap_or(0);
     let most = old.len().min(now.len()) - head;
-    let tail = old.bytes().rev().zip(now.bytes().rev()).take(most).take_while(|(a, b)| a == b).count();
+    let tail = file_core::doc_edit::alike_back(old.as_bytes(), now.as_bytes()).min(most);
     let tail = (0..=tail).rev().find(|n| old.is_char_boundary(old.len() - n) && now.is_char_boundary(now.len() - n)).unwrap_or(0);
     Some((head..old.len() - tail, now[head..now.len() - tail].to_string()))
 }
@@ -1445,7 +1514,8 @@ fn in_trash(path: &Path) -> bool {
 impl Pane {
     /// How wide a text's column stands in this much room.
     fn column(room: f32) -> f32 {
-        (room - 2. * FILE_PAD.0).max(80.).min(crate::size::WORDS)
+        let page = crate::page();
+        (room - 2. * page.sides).max(80.).min(page.words)
     }
 
     /// How far the middle of the page is from the window's, in a window `w`
@@ -1469,6 +1539,64 @@ impl Pane {
         }
     }
 
+    /// The code editor of the file's text, with its menu and its keys.
+    fn written_editor(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        self.editor.as_ref().map(|ed| {
+            let (state, readonly) = (&ed.state, ed.saved.is_none());
+            let menu = {
+                let (this, state) = (cx.entity().downgrade(), state.clone());
+                move |at: Point<Pixels>, window: &mut Window, cx: &mut App| {
+                    let (this, state) = (this.clone(), state.clone());
+                    // Asked from inside the editor's own update.
+                    window.defer(cx, move |_, cx| {
+                        // The press has selected the word under it, as in
+                        // every field (`select_for_menu`, `UPSTREAM.md`).
+                        let selection = !state.read(cx).selected_range().is_empty();
+                        let focus = gpui::Focusable::focus_handle(state.read(cx), cx);
+                        let _ = this.update(cx, |this, cx| {
+                            // A marked word's corrections and nothing
+                            // else, as in the composer.
+                            let mut items: Vec<(&'static str, MenuDo)> = this.corrections(at, cx);
+                            if items.is_empty() {
+                                use crate::menu::EditDo;
+                                if selection {
+                                    items.push((t("Cut"), MenuDo::Edit(EditDo::Cut, focus.clone())));
+                                    items.push((t("Copy"), MenuDo::Edit(EditDo::Copy, focus.clone())));
+                                }
+                                if cx.read_from_clipboard().is_some() {
+                                    items.push((t("Paste"), MenuDo::Edit(EditDo::Paste, focus.clone())));
+                                }
+                                if !items.is_empty() {
+                                    items.push(("", MenuDo::Rule));
+                                }
+                                items.push((t("Select All"), MenuDo::Edit(EditDo::SelectAll, focus)));
+                            }
+                            // The text's own, as the composer's are, and no
+                            // more: what is asked of the file is on its
+                            // row's menu.
+                            this.open_menu(at, items, cx);
+                        });
+                    });
+                }
+            };
+            let editor = gpui_component::input::Editor::new(state).readonly(readonly).appearance(false).bordered(false).h_full().font_family(theme.mono_font_family.clone()).text_size(px(self.cfg.editor)).on_secondary_click(menu).into_any_element();
+            self.sublime_wrap(editor, cx)
+        })
+    }
+
+    /// The code editor's own fades: it keeps its offset itself, and its right
+    /// edge is the strip its scrollbar and marks stand in.
+    fn written_fades(&self, ground: Hsla, _: &App) -> Vec<Div> {
+        let Some(ed) = self.editor.as_ref() else { return Vec::new() };
+        [true, false]
+            .map(|top| {
+                let state = ed.state.downgrade();
+                crate::look::edge_fade_by(move |cx| state.upgrade().map_or((px(0.), px(0.)), |s| s.read(cx).scroll_room()), ground, top, px(0.)).right(px(EDITOR_RULER))
+            })
+            .into()
+    }
+
     /// The file as its kind is shown, filling the sheet it stands on: its
     /// find over it where one is open, a workbook's sheets by name, what
     /// stands beside a PDF's pages, and the page. `w` is the sheet's width.
@@ -1482,11 +1610,12 @@ impl Pane {
         // Words stand in one column, as wide as a line reads well, in the
         // middle of the sheet; pages and pictures have the sheet.
         let prose = !self.raw && matches!(v.body, FileBody::Markdown(_) | FileBody::Notebook(_));
-        let pad_y = if grid { 0. } else { FILE_PAD.1 };
+        let page = crate::page();
+        let pad_y = if grid { 0. } else if prose { page.top } else { FILE_PAD.1 };
         let pad_x = if grid || prose { 0. } else { FILE_PAD.0.min(f32::from(w) * 0.04) };
         // Under the tools, clear of the panel beside it (`size.rs`).
         let column = Self::column(f32::from(w));
-        let left = crate::size::left(f32::from(w), self.beside, column).max(FILE_PAD.0).round();
+        let left = crate::size::left(f32::from(w), self.beside, column).max(page.sides).round();
         let (pad_l, pad_r) = if prose { (left, (f32::from(w) - left - column).max(0.)) } else { (pad_x, pad_x) };
         let room = (f32::from(w) - pad_l - pad_r - 1.).max(120.).round();
         let quiet = |words: String| div().text_size(px(12.)).text_color(theme.muted_foreground).child(words);
@@ -1498,7 +1627,7 @@ impl Pane {
             // Written in as it reads: the whole file one editor
             // (`pane/doc.rs`).
             FileBody::Markdown(_) | FileBody::Notebook(_) if self.doc_editable() => match self.doc_canvas.as_ref().filter(|c| c.path == v.path) {
-                Some(c) => div().w_full().child(c.editor.clone()).into_any_element(),
+                Some(c) => v_flex().w_full().children(self.over_now.borrow_mut().take()).child(c.editor.clone()).into_any_element(),
                 None => div().into_any_element(),
             },
             FileBody::Code(..) => div().into_any_element(),
@@ -1608,56 +1737,8 @@ impl Pane {
         // and HTML, and a table or an SVG the pane holds whole.
         let two_ways = shows_two_ways(v);
         let code = matches!(v.body, FileBody::Code(..)) || (two_ways && self.raw);
-        let editor = self.editor.as_ref().filter(|_| code).map(|ed| {
-            let (state, readonly) = (&ed.state, ed.saved.is_none());
-            let menu = {
-                let (this, state) = (cx.entity().downgrade(), state.clone());
-                move |at: Point<Pixels>, window: &mut Window, cx: &mut App| {
-                    let (this, state) = (this.clone(), state.clone());
-                    // Asked from inside the editor's own update.
-                    window.defer(cx, move |_, cx| {
-                        // The press has selected the word under it, as in
-                        // every field (`select_for_menu`, `UPSTREAM.md`).
-                        let selection = !state.read(cx).selected_range().is_empty();
-                        let focus = gpui::Focusable::focus_handle(state.read(cx), cx);
-                        let _ = this.update(cx, |this, cx| {
-                            // A marked word's corrections and nothing
-                            // else, as in the composer.
-                            let mut items: Vec<(&'static str, MenuDo)> = this.corrections(at, cx);
-                            if items.is_empty() {
-                                use crate::menu::EditDo;
-                                if selection {
-                                    items.push((t("Cut"), MenuDo::Edit(EditDo::Cut, focus.clone())));
-                                    items.push((t("Copy"), MenuDo::Edit(EditDo::Copy, focus.clone())));
-                                }
-                                if cx.read_from_clipboard().is_some() {
-                                    items.push((t("Paste"), MenuDo::Edit(EditDo::Paste, focus.clone())));
-                                }
-                                if !items.is_empty() {
-                                    items.push(("", MenuDo::Rule));
-                                }
-                                items.push((t("Select All"), MenuDo::Edit(EditDo::SelectAll, focus)));
-                            }
-                            // The text's own, as the composer's are, and no
-                            // more: what is asked of the file is on its
-                            // row's menu.
-                            this.open_menu(at, items, cx);
-                        });
-                    });
-                }
-            };
-            let editor = gpui_component::input::Editor::new(state).readonly(readonly).appearance(false).bordered(false).h_full().font_family(theme.mono_font_family.clone()).text_size(px(self.cfg.editor)).on_secondary_click(menu).into_any_element();
-            self.sublime_wrap(editor, cx)
-        });
-        // The editor's own fades: it keeps its offset itself, and its
-        // right edge is the strip its scrollbar and marks stand in.
-        let editor_fades = self.editor.as_ref().filter(|_| editor.is_some()).map(|ed| {
-            let ground = crate::look::sheet_ground(&theme);
-            [true, false].map(|top| {
-                let state = ed.state.downgrade();
-                crate::look::edge_fade_by(move |cx| state.upgrade().map_or((px(0.), px(0.)), |s| s.read(cx).scroll_room()), ground, top, px(0.)).right(px(EDITOR_RULER))
-            })
-        });
+        let editor = if code { self.written_editor(cx) } else { None };
+        let editor_fades = editor.is_some().then(|| self.written_fades(crate::look::sheet_ground(&theme), cx));
         let editor_fades = editor_fades.into_iter().flatten();
         let word = self.word.as_ref().filter(|w| matches!(v.body, FileBody::Word) && w.read(cx).path == v.path).map(|w| {
             w.clone().into_any_element()
@@ -1711,10 +1792,8 @@ impl Pane {
             let at = self.editor_at.clone();
             self.scrollers.name_own(at, Rc::new(wheel));
         }
-        v_flex()
+        self.offers_keys(v_flex().key_context(PANE_CONTEXT).size_full(), cx)
             .id("file-pane")
-            .key_context(PANE_CONTEXT)
-            .size_full()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 // ⌘A with the keyboard in the pane: the whole file as it
@@ -1760,7 +1839,9 @@ impl Pane {
             }))
             .on_action(cx.listener(|this, _: &FindNextHere, _, cx| this.find_step(true, cx)))
             .on_action(cx.listener(|this, _: &FindPreviousHere, _, cx| this.find_step(false, cx)))
+            .on_action(cx.listener(|this, _: &CheckSpelling, window, cx| this.check_spelling(window, cx)))
             .children(above)
+            .child(self.spell.card.clone())
             .on_action(cx.listener(|this, _: &crate::sublime::GoToLine, window, cx| this.line_turn(window, cx)))
             .child(
                 h_flex().flex_1().min_h_0().items_stretch().child(
@@ -1800,7 +1881,8 @@ impl Pane {
                                     .children(cut),
                         })
                         .children(over)
-                        .children(line),
+                        .children(line)
+                        .children(self.draw_held(pad_l, column, cx)),
                 ),
             )
             .into_any_element()

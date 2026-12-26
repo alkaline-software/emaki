@@ -5,16 +5,16 @@ use super::*;
 use crate::menu::Entry;
 use crate::office_ui::{drop_button, strip_button, Lit};
 use crate::widgets::Lights as _;
-use crate::widgets::{choice_pill, float_shadow, press_off, run, swallow_click, Press, MENU_IN};
+use crate::widgets::{choice_pill, float_shadow, press_round, run, swallow_click, Press, MENU_IN};
 
 const CONTEXT: &str = "SheetForm";
 
-gpui::actions!(sheet_form, [NextField, LastField]);
+gpui::actions!(sheet_form, [NextField, LastField, Leave]);
 
 /// The window's own ⇥ and ⇧⇥ go through everything there is; in a card they stay in it.
 fn bind_keys(cx: &mut App) {
     static BOUND: std::sync::Once = std::sync::Once::new();
-    BOUND.call_once(|| cx.bind_keys([gpui::KeyBinding::new("tab", NextField, Some(CONTEXT)), gpui::KeyBinding::new("shift-tab", LastField, Some(CONTEXT))]));
+    BOUND.call_once(|| cx.bind_keys([gpui::KeyBinding::new("tab", NextField, Some(CONTEXT)), gpui::KeyBinding::new("shift-tab", LastField, Some(CONTEXT)), gpui::KeyBinding::new("escape", Leave, Some(CONTEXT))]));
 }
 
 /// One thing in a line.
@@ -32,6 +32,8 @@ pub(super) enum Part {
     Dots { key: &'static str, all: Vec<(SharedString, Dot)> },
     /// Words that are read.
     Said(SharedString),
+    /// A formula being worked out, the `nth` of those gone into: what is next in it is underlined, and what came last leans.
+    Worked { nth: usize, shown: gridcraft_engine::steps::Shown },
 }
 
 /// What is drawn on a small button: a color, or none, or a mark of a set.
@@ -61,6 +63,9 @@ pub(super) fn thing(words: impl Into<SharedString>, press: (&'static str, &'stat
     Line { words: words.into(), parts, off: false, press: Some(press), lit }
 }
 
+/// The room about a formula being worked out, at its sides and over it, and how tall a line of it is.
+const WORKED: (f32, f32, f32) = (9., 6., 18.);
+
 /// The key a card says it by that one of its fields is written in for a while: Escape puts it back, and the card stays.
 pub(super) const WRITING: &str = "writing";
 
@@ -89,6 +94,10 @@ pub(super) struct Foot {
     pub icon: &'static str,
     pub words: &'static str,
     pub press: Press,
+    /// It does something as things stand.
+    pub live: bool,
+    /// What else it says at another time: it has the room for either, and nothing moves.
+    pub or: Option<&'static str>,
 }
 
 /// What a card holds: by key, the words of a field, the key of a choice, or `1` for a switch that is on.
@@ -97,8 +106,8 @@ pub(super) type Held = std::collections::BTreeMap<&'static str, String>;
 pub(super) struct Form<T> {
     pub topic: T,
     lines: Vec<Line>,
-    fields: HashMap<&'static str, Entity<InputState>>,
-    held: Held,
+    pub(super) fields: HashMap<&'static str, Entity<InputState>>,
+    pub(super) held: Held,
     feet: Vec<Foot>,
     at: Point<Pixels>,
     wide: f32,
@@ -137,16 +146,20 @@ pub(super) struct Plan {
 impl Plan {
     /// A card with one button, which does what it says.
     pub fn new(done: &'static str, held: Vec<(&'static str, String)>, lines: Vec<Line>) -> Plan {
-        Plan { lines, held: held.into_iter().collect(), feet: vec![Foot { act: "done", icon: "icons/check.svg", words: done, press: Press::Primary }], wide: 340., named: 120. }
+        Plan { lines, held: held.into_iter().collect(), feet: vec![Foot { act: "done", icon: "icons/check.svg", words: done, press: Press::Primary, live: true, or: None }], wide: 340., named: 120. }
     }
     pub fn wide(mut self, wide: f32, named: f32) -> Plan {
         (self.wide, self.named) = (wide, named);
         self
     }
     /// One more button, before the last.
-    pub fn foot(mut self, act: &'static str, icon: &'static str, words: &'static str) -> Plan {
+    pub fn foot(self, act: &'static str, icon: &'static str, words: &'static str) -> Plan {
+        self.foot_if(act, icon, words, true)
+    }
+    /// The same where it may have nothing to do.
+    pub fn foot_if(mut self, act: &'static str, icon: &'static str, words: &'static str, live: bool) -> Plan {
         let at = self.feet.len().saturating_sub(1);
-        self.feet.insert(at, Foot { act, icon, words, press: Press::Quiet });
+        self.feet.insert(at, Foot { act, icon, words, press: Press::Quiet, live, or: None });
         self
     }
 }
@@ -244,6 +257,7 @@ impl SheetPane {
     }
 
     pub(super) fn form_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.refer_home(window, cx);
         let was = self.form.take().is_some();
         if was {
             window.focus(&self.focus_handle(cx), cx);
@@ -254,6 +268,7 @@ impl SheetPane {
 
     /// One of the card's buttons.
     pub(super) fn form_act(&mut self, act: &'static str, window: &mut Window, cx: &mut Context<Self>) {
+        self.refer_home(window, cx);
         let held = self.form_held(cx);
         let Some(topic) = self.form.as_ref().map(|f| f.topic.clone()) else { return };
         match self.answer_form(&topic, act, &held, window, cx) {
@@ -283,6 +298,7 @@ impl SheetPane {
     }
 
     fn form_hold(&mut self, key: &'static str, value: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.refer_home(window, cx);
         let mut held = self.form_held(cx);
         held.insert(key, value);
         if let Some(f) = self.form.as_mut() {
@@ -442,7 +458,53 @@ impl SheetPane {
                     .into_any_element()
             }
             Part::Said(words) => div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme.foreground).child(words.clone()).into_any_element(),
+            Part::Worked { shown, .. } => {
+                use gpui::{FontStyle, HighlightStyle, UnderlineStyle};
+                let mut looks: Vec<(std::ops::Range<usize>, HighlightStyle)> = vec![];
+                let next = HighlightStyle { color: Some(theme.primary), underline: Some(UnderlineStyle { thickness: px(1.), color: Some(theme.primary), wavy: false }), ..Default::default() };
+                let last = HighlightStyle { font_style: Some(FontStyle::Italic), ..Default::default() };
+                // What came last may stand in what is next, or be all of it.
+                match (shown.next, shown.last) {
+                    (Some((a, z)), Some((b, y))) if b >= a && y <= z => looks.extend([(a..b, next), (b..y, next.highlight(last)), (y..z, next)]),
+                    (n, l) => {
+                        looks.extend(n.map(|(a, z)| (a..z, next)));
+                        looks.extend(l.map(|(b, y)| (b..y, last)));
+                    }
+                }
+                looks.retain(|(r, _)| !r.is_empty());
+                looks.sort_by_key(|(r, _)| r.start);
+                div()
+                    .id(SharedString::from(format!("sheet-worked-{}-{}", shown.sheet, shown.at.a1())))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px(px(WORKED.0))
+                    .py(px(WORKED.1))
+                    .rounded(px(6.))
+                    .bg(theme.foreground.opacity(0.045))
+                    .text_size(px(12.5))
+                    .line_height(px(WORKED.2))
+                    .text_color(theme.foreground)
+                    .overflow_y_scroll()
+                    .child(gpui::StyledText::new(shown.words.clone()).with_highlights(looks))
+                    .into_any_element()
+            }
         }
+    }
+
+    /// How tall the room of a formula being worked out is: its lines, and never less than it had.
+    fn worked_tall(&self, nth: usize, words: &str, wide: f32, window: &Window) -> f32 {
+        let style = window.text_style();
+        let run = TextRun { len: words.len(), font: style.font(), color: style.color, background_color: None, underline: None, strikethrough: None };
+        let lines = window.text_system().shape_text(words.to_string().into(), px(12.5), &[run], Some(px(wide - 2. * WORKED.0 - 1.)), None).map_or(1, |all| all.iter().map(|l| l.wrap_boundaries().len() + 1).sum::<usize>());
+        let now = lines.clamp(1, 10) as f32 * WORKED.2 + 2. * WORKED.1;
+        let working = self.working.borrow();
+        let Some(mut had) = working.as_ref().map(|w| w.tall.borrow_mut()) else { return now };
+        while had.len() <= nth {
+            had.push(0.);
+        }
+        had[nth] = had[nth].max(now);
+        had[nth]
     }
 
     pub(super) fn render_form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -469,6 +531,20 @@ impl SheetPane {
                     tall.push(7.);
                     return div().h(px(1.)).flex_shrink_0().my(px(3.)).bg(theme.border).into_any_element();
                 }
+                let lone = l.words.is_empty();
+                let left = wide - 24. - if lone { 0. } else { named + 8. };
+                if let [Part::Worked { nth, shown }] = &l.parts[..] {
+                    let high = self.worked_tall(*nth, &shown.words, left, window);
+                    tall.push(high);
+                    return h_flex()
+                        .h(px(high))
+                        .flex_shrink_0()
+                        .gap(px(8.))
+                        .items_start()
+                        .child(div().w(px(named)).flex_shrink_0().pt(px(WORKED.1)).truncate().text_size(px(12.)).line_height(px(WORKED.2)).text_color(theme.muted_foreground).child(l.words.clone()))
+                        .child(self.form_part(f, &l.parts[0], false, left, cx))
+                        .into_any_element();
+                }
                 tall.push(28.);
                 if let Some((once, twice)) = l.press {
                     return h_flex()
@@ -489,8 +565,6 @@ impl SheetPane {
                         }))
                         .into_any_element();
                 }
-                let lone = l.words.is_empty();
-                let left = wide - 24. - if lone { 0. } else { named + 8. };
                 let each = left / l.parts.iter().filter(|p| !matches!(p, Part::Button { .. } | Part::Switch { .. })).count().max(1) as f32;
                 // A switch stands at the line's end, and its words have the rest.
                 let switched = matches!(l.parts[..], [Part::Switch { .. }]);
@@ -566,10 +640,18 @@ impl SheetPane {
         };
         let feet = h_flex().when(!f.lines.is_empty(), |d| d.pt(px(6.))).gap(px(8.)).justify_end().flex_wrap().children(f.feet.iter().cloned().map(|b| {
             let act = b.act;
-            choice_pill(SharedString::from(format!("sheet-form-{act}")), b.icon, t(b.words), b.press, false, &theme).on_click(cx.listener(move |this, _, window, cx| {
+            // As wide as it is with its other word.
+            let more = b.or.map_or(0., |or| (crate::ribbon::measure(t(or), 12.5, FontWeight::NORMAL, cx) - crate::ribbon::measure(t(b.words), 12.5, FontWeight::NORMAL, cx)).max(0.) / 2.);
+            let pill = choice_pill(SharedString::from(format!("sheet-form-{act}")), b.icon, t(b.words), b.press, false, &theme);
+            if !b.live {
+                return crate::widgets::dimmed(pill, true);
+            }
+            pill.on_click(cx.listener(move |this, _, window, cx| {
                 swallow_click(window, cx);
                 this.form_act(act, window, cx);
             }))
+            .when(more > 0., |d| d.pl(px(12. + more)).pr(px(12. + more)))
+            .into_any_element()
         }));
         let card = v_flex()
             .id("sheet-form")
@@ -581,27 +663,28 @@ impl SheetPane {
             .border_1()
             .border_color(theme.border)
             .shadow(float_shadow(&theme))
-            .opacity(amount)
+            // While cells are drawn over with the pointer, those under the card are seen through it.
+            .opacity(if matches!(self.grab, Some(Grab::Refer(..))) { 0.35 } else { amount })
             .occlude()
             .key_context(CONTEXT)
             .on_action(cx.listener(|this, _: &NextField, window, cx| this.form_next(true, window, cx)))
             .on_action(cx.listener(|this, _: &LastField, window, cx| this.form_next(false, window, cx)))
+            // As a binding of its own: the window's Escape is one too, and comes before any key that is listened for.
+            .on_action(cx.listener(|this, _: &Leave, window, cx| {
+                let mut held = this.form_held(cx);
+                if held.insert(WRITING, String::new()).is_some_and(|w| !w.is_empty()) {
+                    if let Some(f) = this.form.as_mut() {
+                        f.held = held;
+                    }
+                    this.form_again(window, cx);
+                    window.focus(&this.form_focus, cx);
+                } else {
+                    this.form_close(window, cx);
+                }
+            }))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 let m = e.keystroke.modifiers;
                 match e.keystroke.key.as_str() {
-                    "escape" => {
-                        let mut held = this.form_held(cx);
-                        if held.insert(WRITING, String::new()).is_some_and(|w| !w.is_empty()) {
-                            if let Some(f) = this.form.as_mut() {
-                                f.held = held;
-                            }
-                            this.form_again(window, cx);
-                            window.focus(&this.form_focus, cx);
-                        } else {
-                            this.form_close(window, cx);
-                        }
-                    }
-
                     "enter" if !m.modified() => this.form_act("done", window, cx),
                     _ => return,
                 }
@@ -610,13 +693,13 @@ impl SheetPane {
             // The bar of a long one stands in the card's own margin, beside the lines.
             .child(div().relative().mr(px(-12.)).child(v_flex().id("sheet-form-rows").pr(px(12.)).gap(px(4.)).max_h(px(high)).overflow_y_scroll().track_scroll(&f.rows).children(rows).when(spare > 0.5, |d| d.child(div().h(px(spare)).mt(px(-4.)).flex_shrink_0()))).when(cover > 0.5, |d| d.child(div().absolute().left_0().right(px(12.)).bottom_0().h(px(cover)).bg(theme.popover))).child(edges).vertical_scrollbar(&f.rows))
             .child(feet);
-        let sheet = press_off(div().id("sheet-form-off").size_full(), cx.listener(|this, _, window, cx| {
+        let sheet = press_round("sheet-form-off", room, self.refer_room(window), cx.listener(|this, _, window, cx| {
             if this.menus.open.is_none() {
                 this.form_close(window, cx);
             }
         }));
         Some(
-            deferred(div().child(anchored().position(Point::default()).child(div().w(room.width).h(room.height).child(sheet))).child(anchored().position(f.at).snap_to_window_with_margin(px(8.)).child(card)))
+            deferred(div().child(anchored().position(Point::default()).child(sheet)).child(anchored().position(f.at).snap_to_window_with_margin(px(8.)).child(card)))
                 .with_priority(1)
                 .into_any_element(),
         )

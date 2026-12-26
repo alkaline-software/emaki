@@ -51,6 +51,7 @@ folder
 folder-off
 folder-open
 folder-plus
+form
 gallery-horizontal-end
 gallery-vertical-end
 gauge
@@ -80,6 +81,7 @@ log-in
 logout
 mail
 maximize
+menu-bar
 message
 message-plus
 messages
@@ -108,6 +110,7 @@ radar
 record
 redo-2
 refresh
+replace
 rewind
 rotate
 ruler-2
@@ -139,6 +142,7 @@ typography
 undo-2
 unfold
 unlink
+user-x
 video
 view-columns
 view-icons

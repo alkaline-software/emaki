@@ -15,6 +15,9 @@
 | Background removal | `cutout` | on the picture's page, `cutout::tools(cut)` | `cutout::page(keeps, marks)` while it is worked on |
 | Thesaurus | `thesaurus` | `thesaurus::REVIEW` | |
 | Accessibility | `access` | `access::REVIEW` | |
+| Spelling | `spell` | `spell::REVIEW` | |
+| Translation | `translate` | `translate::REVIEW`, where `translate::ready()` | |
+| Screenshot | `screen` | `screen::rows()`, under the tool that inserts a picture | |
 
 - **Icons.** 1,314 line icons, 277 of them filled too, in 26 groups, from Kubai 0.31.1 (MIT). They are the studio's own set, its license lets a person give a document with them to anyone, and all of them are 195 KB in the binary, so nothing is fetched. An icon goes in as an SVG with a PNG beside it, as Office writes one.
 - **Equations.** Word's engine and Word's page of tools, in a text box: `a14:m` with OMML, and a picture for a program that has no equations.
@@ -151,6 +154,23 @@ Every part is taken in by the same steps.
 - `pane.turn(access::check(&document), window, cx)` on the tool's press, and `pane.set(...)` when the document changes while `pane.is_out()`.
 - `AccessPaneEvent::Go(id)`: go there and choose it.
 - Draw the pane at the right of the document.
+
+### Spelling
+
+- Implement `spell::Spells`: `spell_blocks` gives every block of the document in the order it is read, `spell_go` chooses the words of one and brings them into view, `spell_spot` is where they stand in the window, `spell_change` writes in the place of several as one step. The rest (what comes next, the card, what is ignored) is the trait's own. A text file's two editors are a host too (`spelling.rs`).
+- Keep a `Speller` (`Speller::new(window, cx)`), draw its card, and call `spell_stand` as the view is drawn: the card stays where it is while its words are clear of it, so a button pressed again and again is under the pointer.
+- `spell_turn` is the tool's press and F7, which the pane hears for every kind (`Pane::check_spelling`). A press while the card is out puts it away.
+- `proof::Stays` says what a place is known by when a mark is let be once: a cell by its address, a paragraph of a long text by its words alone.
+
+### Translation
+
+- Implement `translate::Translates`: `to_turn` gives the words chosen, or all of them where none are, in stretches with no picture, tab or line's end in them (`translate::stretches`); `turned_put` writes the new ones as one step. `APART` has the card make a document of its own (`turned_apart`), which Word does.
+- `hear::turned` is the system's translator (macOS 26, `hear.swift`): on this Mac alone, a few paragraphs a second at best, so a long text goes in lots and is seen as it comes. It answers in an app alone, whose main thread runs.
+- A paragraph is written in the look most of it had. A language the Mac has not got is listed apart, says so, and has a button to the system's page for it.
+
+### Screenshot
+
+- `screen::asked(id)` tells one of its rows, and `screen::take(whole, put, cx)` has the system take it. A script takes none.
 
 ## Drawing
 

@@ -18,6 +18,8 @@ use crate::parts::diagram::{self, Diagram, DiagramCard, DiagramPicked, Gallery, 
 use crate::parts::equation::{self, Equation, EquationEvent, EquationView};
 use crate::parts::icons::{self, IconsCard, IconsPicked};
 use crate::parts::model3d::{self, Model, ModelEvent, ModelView};
+use crate::parts::spell::Speller;
+use crate::parts::translate::Translator;
 use crate::parts::thesaurus::{self, ThesaurusCard, ThesaurusPicked};
 use crate::parts::{self, draw, take, Frame, Home, Paint, Part, Piece, Theme};
 use crate::ribbon::{call, named, Hue, Set};
@@ -47,6 +49,8 @@ pub(super) struct Things {
     pub cutout: Entity<CutoutView>,
     pub model: Entity<ModelView>,
     pub words: Entity<ThesaurusCard>,
+    pub spell: Speller<super::proof::Told>,
+    pub turn: Translator<super::proof::Stood>,
     pub access: Entity<AccessPane>,
     read: RefCell<HashMap<Told, Option<Thing>>>,
     /// The equation written in, a new one with no object yet, and where its box begins; and the picture being cut out.
@@ -295,7 +299,7 @@ impl Things {
             }),
         ]);
         let writes = equation.read(cx).now();
-        Things { icons, equation, writes, card, pane, cutout, model, words, access, read: Default::default(), writing: None, left: false, cutting: None, shown: None, here: Cell::new((0, false)), cut: Cell::new((true, false)), looked: Default::default() }
+        Things { icons, equation, writes, card, pane, cutout, model, words, spell: Speller::new(window, cx), turn: Translator::new(window, cx), access, read: Default::default(), writing: None, left: false, cutting: None, shown: None, here: Cell::new((0, false)), cut: Cell::new((true, false)), looked: Default::default() }
     }
 
     pub(super) fn forget(&mut self) {
@@ -1072,7 +1076,7 @@ impl SheetPane {
 
     /// The parts' cards, over the window with the pane's own.
     pub(super) fn thing_cards(&self) -> Vec<AnyElement> {
-        vec![self.things.icons.clone().into_any_element(), self.things.card.clone().into_any_element(), self.things.words.clone().into_any_element()]
+        vec![self.things.icons.clone().into_any_element(), self.things.card.clone().into_any_element(), self.things.words.clone().into_any_element(), self.things.spell.card.clone().into_any_element(), self.things.turn.card.clone().into_any_element()]
     }
 
     pub(super) fn things_name(&self, scrollers: &crate::scroll::Scrollers, cx: &App) {
@@ -1082,6 +1086,7 @@ impl SheetPane {
         self.things.equation.read(cx).name(scrollers, cx);
         self.things.model.read(cx).name(scrollers, cx);
         self.things.words.read(cx).name(scrollers);
+        self.things.turn.card.read(cx).name(scrollers);
         self.things.access.read(cx).name(scrollers);
     }
 

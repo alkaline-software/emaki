@@ -10,7 +10,8 @@ Each is marked `(Studio addition.)` where it is made.
 2. **A transition's sound goes on until the next one, or stops the one before** (`Transition::sound_loop`, `sound_stop`).
 3. **A picture's temperature and its artistic effect** (`PictureAdjust::temperature`, `artistic`), and the picture with all of it done to it (`PictureFill::baked`), which is what PowerPoint draws; the picture as it came is `media`.
 4. **A file that asks to be opened to be read** (`ShowSettings::read_only`), which stands beside the show's settings in the file.
-5. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
+5. **A cell's bevel** (`Cell::bevel`): its preset and its width.
+6. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
 
 ## Taking a newer one
 

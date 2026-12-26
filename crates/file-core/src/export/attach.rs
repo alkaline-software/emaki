@@ -138,34 +138,52 @@ pub fn size_words(bytes: u64) -> String {
     }
 }
 
-/// The start of a document's words, as a card shows them: its marks at
-/// the lines' heads, its fences and front matter left out, up to `most`
-/// characters.
+/// The start of a document's words, as a card shows them: its marks and
+/// its front matter left out, up to `most` characters.
 pub fn plain_start(text: &str, most: usize) -> String {
+    use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
     let mut out = String::new();
-    let mut lines = text.lines().peekable();
-    if lines.peek().is_some_and(|l| l.trim() == "---") {
-        lines.next();
-        for l in lines.by_ref() {
-            if l.trim() == "---" {
-                break;
+    let mut head = false;
+    // More is not read than can be shown, whatever marks are in it.
+    let cut = text.char_indices().nth(most * 8 + 4000).map_or(text.len(), |(i, _)| i);
+    for event in Parser::new_ext(&text[..cut], Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS) {
+        match event {
+            Event::Start(Tag::MetadataBlock(_)) => head = true,
+            Event::End(TagEnd::MetadataBlock(_)) => head = false,
+            Event::Text(t) | Event::Code(t) if !head => t.chars().for_each(|c| {
+                if !c.is_whitespace() {
+                    out.push(c);
+                } else if !out.ends_with(' ') {
+                    out.push(' ');
+                }
+            }),
+            Event::Start(Tag::List(_)) | Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::Item | TagEnd::TableCell) => {
+                if !out.is_empty() && !out.ends_with(' ') {
+                    out.push(' ');
+                }
             }
+            _ => {}
         }
-    }
-    for line in lines {
-        let l = line.trim().trim_start_matches(['#', '>', '-', '*', '+', '|', ' ']).trim();
-        if l.is_empty() || l.starts_with("```") || l.starts_with("~~~") {
-            continue;
-        }
-        if !out.is_empty() {
-            out.push(' ');
-        }
-        out.push_str(l);
-        if out.chars().count() >= most {
+        if out.chars().count() > most * 2 {
             break;
         }
     }
-    out.chars().take(most).collect()
+    named_as_read(out.trim()).chars().take(most).collect()
+}
+
+/// `[[links]]` in words as they read, and a block's `^name` gone.
+fn named_as_read(words: &str) -> String {
+    let mut out = String::with_capacity(words.len());
+    let mut rest = words;
+    while let Some(at) = rest.find("[[") {
+        let Some(end) = rest[at..].find("]]").map(|e| at + e) else { break };
+        out.push_str(rest[..at].trim_end_matches('!'));
+        out.push_str(&crate::notes::reads(&rest[at + 2..end]));
+        rest = &rest[end + 2..];
+    }
+    out.push_str(rest);
+    let named = |w: &&str| !(w.len() > 1 && w.starts_with('^') && w[1..].bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-'));
+    out.split(' ').filter(named).collect::<Vec<_>>().join(" ")
 }
 
 impl Attached {
@@ -320,7 +338,7 @@ mod tests {
     fn a_card_is_set_as_its_file_embedded() {
         let text = "Before\n  <a href=\"x y.pdf\" data-card=\"large\">Plan</a>\n<a href=\"https://a.b\" data-card=\"small\">Site</a>\n";
         assert_eq!(cards_as_embeds(text), "Before\n  ![Plan](<x y.pdf>)\n[Site](https://a.b)\n");
-        assert_eq!(plain_start("---\nt: x\n---\n# Head\n\n```py\n- one\n", 100), "Head one");
+        assert_eq!(plain_start("---\nt: x\n---\n# Head\n\n- [ ] **one** [[Plan#Next|two]] ^why\n\n```py\nx - y\n", 100), "Head one two x - y");
         assert_eq!(size_words(2_500_000), "2.4 MB");
     }
 }

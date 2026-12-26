@@ -11,6 +11,21 @@
 use std::ops::Range;
 use std::time::Duration;
 
+/// How many bytes two texts have in common from their starts. Read by the block,
+/// since it is asked of a whole file several times a key.
+pub fn alike(a: &[u8], b: &[u8]) -> usize {
+    const BLOCK: usize = 256;
+    let whole = a.chunks_exact(BLOCK).zip(b.chunks_exact(BLOCK)).take_while(|(a, b)| a == b).count() * BLOCK;
+    whole + a[whole..].iter().zip(&b[whole..]).take_while(|(a, b)| a == b).count()
+}
+
+/// The same from their ends.
+pub fn alike_back(a: &[u8], b: &[u8]) -> usize {
+    const BLOCK: usize = 256;
+    let whole = a.rchunks_exact(BLOCK).zip(b.rchunks_exact(BLOCK)).take_while(|(a, b)| a == b).count() * BLOCK;
+    whole + a[..a.len() - whole].iter().rev().zip(b[..b.len() - whole].iter().rev()).take_while(|(a, b)| a == b).count()
+}
+
 /// A stretch the file and the shown text share: where it begins in each,
 /// and how long it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -459,6 +474,15 @@ pub fn paragraph_room(source: &str, at: usize) -> (&'static str, &'static str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_two_texts_share_is_counted_from_either_end() {
+        let long = "word ".repeat(300);
+        let other = format!("{}X{}", &long[..700], &long[701..]);
+        assert_eq!((super::alike(long.as_bytes(), other.as_bytes()), super::alike_back(long.as_bytes(), other.as_bytes())), (700, 799));
+        assert_eq!((super::alike(b"abc", b"ab"), super::alike_back(b"abc", b"bc"), super::alike(b"", b"a")), (2, 2, 0));
+        assert_eq!(super::alike(long.as_bytes(), long.as_bytes()), long.len());
+    }
 
     #[test]
     fn a_text_shown_as_it_is_maps_onto_itself() {

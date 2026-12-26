@@ -207,6 +207,10 @@ impl Editor {
         if self.locked() {
             return;
         }
+        // One thing on its line has no words to be made bold or a heading.
+        if self.picked().is_some() && !matches!(what, Make::Undo | Make::Redo | Make::Table | Make::Block(_)) {
+            return;
+        }
         match what {
             Make::Undo => self.history_back(cx),
             Make::Redo => self.history_on(cx),
@@ -450,6 +454,9 @@ impl Editor {
         let (a, b) = self.sel.range();
         let (ga, gb) = (self.doc.offset_of(a), self.doc.offset_of(b));
         let mut here = Here { undo: self.doc.can_undo(), redo: self.doc.can_redo(), ..Default::default() };
+        if self.picked().is_some() {
+            return Here { fixed: true, ..here };
+        }
         for s in self.analysis.line_spans.get(a.line).into_iter().flatten().map(|&ix| &self.analysis.spans[ix]).filter(|s| s.range.start <= ga && gb <= s.range.end) {
             match s.kind {
                 SpanKind::Strong => here.bold = true,

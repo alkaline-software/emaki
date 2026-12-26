@@ -437,6 +437,7 @@ impl BookData {
     pub fn run(&mut self, id: &str, params: Value) -> Result<Value, String> {
         let was = self.session.active().map(|d| (d.uid, d.wb.clone()));
         let (font, onto) = (font_of(id, &params), params["apply"].as_str().and_then(RangeRef::parse));
+        let written = (id == "cell.set").then(|| params["cell"].as_str().and_then(CellRef::parse)).flatten();
         // A sheet is copied without what its file has more of it.
         let copied = (id == "sheet.move" && params["copy"] == true).then(|| (params["sheet"].as_u64(), params["to"].as_u64()));
         let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.session.run(id, params))).unwrap_or_else(|_| Err(t("This could not be done.").into()));
@@ -449,6 +450,9 @@ impl BookData {
                 super::fit::settle(&mut d.wb, was);
                 let on = |c: CellRef| onto.map_or_else(|| d.selection.ranges.iter().any(|r| r.contains(c)), |r| r.contains(c));
                 gridcraft_xlsx::restyle(&mut d.wb, was, font, on);
+                if let Some(at) = written {
+                    gridcraft_xlsx::reworded(&mut d.wb, was, at);
+                }
                 if let Some((Some(from), Some(to))) = copied {
                     if let (Some(from), Some(to)) = (was.sheet(from as usize), Arc::make_mut(&mut d.wb).sheet_mut(to as usize)) {
                         gridcraft_xlsx::copy_to(from, to);
@@ -646,7 +650,7 @@ fn spare(d: &mut DocState, was: &Workbook) {
 }
 
 /// How each thing the engine says of what it does not do begins, and the window's words for it.
-const SAID: [(&str, &str); 61] = [
+const SAID: [(&str, &str); 63] = [
     ("There's a problem with this formula", phrase("There is a mistake in this formula.")),
     ("The cell or chart you're trying to change is on a protected sheet.", phrase("This sheet is protected.")),
     ("The cell you're trying to change is on a protected sheet.", phrase("This sheet is protected.")),
@@ -657,6 +661,8 @@ const SAID: [(&str, &str); 61] = [
     ("No cells were found.", phrase("There are no such cells.")),
     ("We couldn't find what you were looking for", phrase("There are no such cells.")),
     ("Reference isn't valid.", phrase("There is no such cell or name.")),
+    ("Enter a whole number", phrase("Enter a whole number from 0 to 30,000.")),
+    ("The minimum has to be", phrase("The minimum has to be less than the maximum.")),
     ("The reference isn't valid.", phrase("There is no such cell or name.")),
     ("The copied sheet no longer exists.", phrase("The sheet this was copied from is gone.")),
     ("We looked at all the data next to your selection", phrase("No pattern was found to fill in by.")),
@@ -729,7 +735,8 @@ fn stand(doc: &mut DocState) {
         }
         let free = |r: &u32| sheet.rows.get(r).is_none_or(|i| !i.custom);
         let past = sheet.rows.iter().filter(|(r, i)| **r > used.end.row && i.size.is_some()).map(|(r, _)| *r);
-        let tall = (0..=used.end.row).chain(past).filter(free).map(|r| (r, super::fit::row(&doc.wb, &sheet, r))).collect();
+        let rich = gridcraft_xlsx::rich(&doc.wb);
+        let tall = (0..=used.end.row).chain(past).filter(free).map(|r| (r, super::fit::row(&doc.wb, &sheet, r, &rich))).collect();
         super::fit::give(&mut doc.wb, ix, tall);
     }
     doc.saved = doc.wb.clone();
@@ -877,7 +884,7 @@ impl Data {
             Data::Text(_) => self.says(r, c),
             Data::Book(b) if display::formula_hidden(b.wb(), b.sheet(), CellRef::new(r, c)) => String::new(),
             Data::Book(b) if b.sheet().data_tables.iter().any(|t| t.body.contains(CellRef::new(r, c))) => b.sheet().data_tables.iter().find(|t| t.body.contains(CellRef::new(r, c))).map(|t| t.formula()).unwrap_or_default(),
-            Data::Book(b) => display::edit_text(b.wb(), b.sheet(), CellRef::new(r, c)),
+            Data::Book(b) => super::books::told(&display::edit_text(b.wb(), b.sheet(), CellRef::new(r, c)), b.wb()),
         }
     }
 
@@ -886,7 +893,7 @@ impl Data {
         match self {
             Data::Book(b) if ix != b.ix() => {
                 let at = CellRef::new(r, c);
-                b.wb().sheet(ix).filter(|s| !display::formula_hidden(b.wb(), s, at)).map(|s| display::edit_text(b.wb(), s, at)).unwrap_or_default()
+                b.wb().sheet(ix).filter(|s| !display::formula_hidden(b.wb(), s, at)).map(|s| super::books::told(&display::edit_text(b.wb(), s, at), b.wb())).unwrap_or_default()
             }
             _ => self.holds(r, c),
         }
@@ -1122,6 +1129,31 @@ mod tests {
         d.undo(false);
         assert_eq!(d.text().unwrap().table.text(), "name,n\na,1\nb,2\na,3\n");
         assert!(!d.dirty());
+    }
+
+    /// Words of several looks written over keep them, in the file too, and their row stays as tall as the largest of them asks.
+    #[test]
+    fn words_of_several_looks_are_written_over() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/sheet/looks.xlsx");
+        let mut d = Data::new(super::read(&path, None).unwrap()).0;
+        let tall = |d: &Data| d.book().unwrap().sheet().rows.get(&0).and_then(|r| r.size);
+        let high = tall(&d);
+        assert!(high.is_some_and(|h| h > 25.), "{high:?}");
+        d.put(vec![(0, 0, "x2 + H2O + e".into())]).unwrap();
+        d.put(vec![(0, 4, "beside".into())]).unwrap();
+        assert_eq!(tall(&d), high);
+        let runs = |d: &Data| d.book().unwrap().runs(gridcraft_core::CellRef::new(0, 0)).into_iter().map(|(n, f)| (n, f.map(|f| f.vert))).collect::<Vec<_>>();
+        use gridcraft_model::VertAlign::{Subscript, Superscript};
+        let now = [(1, None), (1, Some(Superscript)), (4, None), (1, Some(Subscript)), (5, None)];
+        assert_eq!(runs(&d), now);
+        d.undo(false);
+        d.undo(false);
+        assert_eq!(runs(&d).last(), Some(&(1, None)));
+        d.undo(true);
+        assert_eq!(runs(&d), now);
+        // The words of another are in the cell's own look.
+        d.put(vec![(0, 0, "plain".into())]).unwrap();
+        assert!(runs(&d).is_empty());
     }
 
     /// A workbook of ten rows under a name, every other of which a filter lets through.

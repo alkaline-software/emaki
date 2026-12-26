@@ -310,6 +310,10 @@ pub(crate) struct Reader {
 
     // -- beside the pages
     side: crate::panel::Panel,
+    /// In a frame in a note, where nothing is marked and no place is kept.
+    framed: bool,
+    /// What a note's find looks for in it (`find_for_note`).
+    given: Option<String>,
     magnet: Magnet,
     /// The heading last pressed, and the height the view went to for it: lit
     /// until the view leaves, though it may be too near the end to stand
@@ -352,6 +356,9 @@ fn drop_images(gone: Vec<Arc<RenderImage>>, cx: &mut App) {
         });
     }
 }
+
+/// The room round a page.
+pub(crate) const ROUND_PAGE: f32 = layout::GAP as f32;
 
 impl Reader {
     pub(crate) fn new(path: &Path, draft: Option<(PathBuf, Option<std::time::SystemTime>)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -491,6 +498,8 @@ impl Reader {
             went: None,
             side_of: None,
             side_known: false,
+            framed: false,
+            given: None,
             magnet: Magnet::default(),
             kept: Place::default(),
             keeping: false,
@@ -504,6 +513,28 @@ impl Reader {
         }
         me.open(cx);
         me
+    }
+
+    /// It stands in a frame in a note from now on: as wide as the frame, read
+    /// and not marked.
+    pub(crate) fn only_read(&mut self) {
+        if !self.framed {
+            self.framed = true;
+            self.fit = Fit::Width;
+            // From the room over its first page.
+            (self.turn, self.two, self.due) = (0, false, Some((0, -1.)));
+            self.side.set(crate::panel::Beside::None);
+        }
+    }
+
+    /// Whether it has anything left to scroll the way a gesture goes, for the
+    /// page its frame is in (`scroll::Inner`).
+    pub(crate) fn left_to_go(&self, by: Point<Pixels>) -> bool {
+        let (at, most) = (self.roll.at(), self.roll.most());
+        if by.x.abs() > by.y.abs() {
+            return if by.x > px(0.) { at.0 > 0.5 } else { at.0 < most.0 - 0.5 };
+        }
+        if by.y > px(0.) { at.1 > 0.5 } else { at.1 < most.1 - 0.5 }
     }
 
     // -- the file ---------------------------------------------------------------
@@ -1164,7 +1195,9 @@ impl Reader {
                 items.push((t("Speak"), MenuDo::Read(ReadDo::Speak(true), false)));
             }
         }
-        self.marks_menu(at, &mut items, cx);
+        if !self.framed {
+            self.marks_menu(at, &mut items, cx);
+        }
         cx.emit(ReaderEvent::Menu(at, items));
         cx.notify();
     }
@@ -1177,7 +1210,7 @@ impl Reader {
     fn follow(&mut self, goes: &Goes, cx: &mut Context<Self>) {
         match goes {
             Goes::Place(to) => self.go(*to, true, cx),
-            Goes::Web(url) => cx.open_url(url),
+            Goes::Web(url) => crate::sys::go(url, cx),
         }
     }
 
@@ -1269,7 +1302,7 @@ impl Reader {
     }
 
     fn keep_place(&mut self, cx: &mut App) {
-        if self.layout.len() == 0 || !self.is_open() {
+        if self.framed || self.layout.len() == 0 || !self.is_open() {
             return;
         }
         self.kept = self.place();
@@ -1280,7 +1313,7 @@ impl Reader {
 
     /// The place written down once the pages have come to rest.
     fn keep_soon(&mut self, cx: &mut Context<Self>) {
-        if self.keeping || self.place() == self.kept {
+        if self.framed || self.keeping || self.place() == self.kept {
             return;
         }
         self.keeping = true;

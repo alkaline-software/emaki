@@ -86,9 +86,10 @@ fn write_objects(wb: &Workbook, si: usize, kept: &crate::passthrough::SheetKept<
         objs.push(Obj::Shape(sh));
     }
     objs.extend(slicers.iter().map(|(kind, sl, _)| Obj::Slicer(*kind, sl)));
+    objs.extend(crate::controls::drawn(sheet, kept.kept()).into_iter().map(|(id, raw)| Obj::Control(id, raw)));
     let stack = sheet.stack();
     objs.sort_by_key(|o| stack.iter().position(|id| *id == o.id()));
-    out.part(&format!("xl/drawings/drawing{dn}.xml"), Some(CT_DRAWING), crate::drawing::write_with(sheet, &wb.theme, &objs, still, &crate::controls::drawn(sheet, kept.kept())).into_bytes());
+    out.part(&format!("xl/drawings/drawing{dn}.xml"), Some(CT_DRAWING), crate::drawing::write_drawing(sheet, &wb.theme, &objs, still).into_bytes());
     if !drels.is_empty() {
         out.part(&format!("xl/drawings/_rels/drawing{dn}.xml.rels"), None, drels.xml().into_bytes());
     }

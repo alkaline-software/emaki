@@ -9,6 +9,7 @@
 //! of a conversation and in the middle of the home page.
 
 pub(crate) use file_view::widgets::{kbd_hint, key_cap_sized, key_text, next_frame, run, tip};
+use cursors::{Cursor, Pointer as _};
 use file_view::widgets::{key_cap, key_pieces, key_sign, KeyPiece};
 use file_view::widgets::{hover_layer, lit, lively, mix, turned, Glide, Lights as _};
 use crate::look::{ink, light, over, toward, under};
@@ -48,15 +49,19 @@ use crate::i18n::{count, phrase, t, tf};
 use emaki_core::update::{self, UpdateState};
 use gpui_component::checkbox::Checkbox;
 
+mod away;
+mod export_talk;
 mod folder_home;
+mod notice;
 mod probe;
 mod settings;
 pub(crate) use settings::typed_look;
 mod tray;
+pub(crate) use away::answer_presses;
 pub use settings::SETTINGS_CONTEXT;
 pub(crate) use settings::{passing, Said, NOTE_FADE};
 
-actions!(emaki, [ReopenTab, ToggleChanges, ToggleSearch, Refresh, GoHome, OpenProject, NewSessionHere, NewBranch, GoAgents, GoSessions, ToggleSidebar, ToggleFiles, ToggleOutline, ToggleShell, ToggleAgent, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, Escape, Send, ComposerUnderline, ComposerStrike, CloseTab, OpenSettings, FindInPage, FindNext, FindPrev, TermTab, TermBackTab, TermClear, TermNewTab]);
+actions!(emaki, [ReopenTab, ToggleChanges, ToggleSearch, Refresh, GoHome, OpenProject, NewSessionHere, NewBranch, GoAgents, GoSessions, ToggleSidebar, ToggleFiles, ToggleOutline, ToggleShell, ToggleAgent, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, Escape, Send, ComposerUnderline, ComposerStrike, CloseTab, OpenSettings, FindInPage, FindNext, FindPrev, SaveFileAs, TermTab, TermBackTab, TermClear, TermNewTab]);
 
 pub const KEY_CONTEXT: &str = "Workbench";
 pub const COMPOSER_CONTEXT: &str = "Composer";
@@ -197,6 +202,8 @@ pub(crate) enum MenuDo {
     /// The same, with an icon that says what the words are (a session's
     /// id, a command, a branch's name).
     CopyAs(&'static str, String),
+    /// A session's conversation made into a file.
+    ExportTalk(String),
     /// Put this picture on the clipboard.
     CopyImage(Pic),
     /// Show the session in the terminal at the conversation's right.
@@ -272,6 +279,7 @@ impl MenuDo {
             MenuDo::File(FileDo::Paste, _) => "icons/clipboard.svg",
             MenuDo::File(FileDo::Collapse, _) => "icons/fold.svg",
             MenuDo::CopyAs(icon, _) => icon,
+            MenuDo::ExportTalk(_) => "icons/file-export.svg",
             MenuDo::DeleteBranch(_) => "icons/trash.svg",
             MenuDo::Pull(_) => "icons/agents/github.svg",
             MenuDo::CopyPath(_) => "icons/link.svg",
@@ -750,6 +758,33 @@ struct UnreadGlide {
     still: u32,
     was: Option<f32>,
 }
+/// What the pill over the conversation's foot says while the reader is
+/// further up: that something new is below, or only the way back.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum FootPill {
+    New,
+    End,
+}
+
+impl FootPill {
+    /// Which one stands, `off` points from the end of a view `view` tall.
+    /// Something new goes before the way back. The way back comes once the
+    /// reader is most of a view away, and stays until they are nearer than
+    /// half of that, so it does not come and go at one place.
+    fn at(new: bool, off: f32, view: f32, was: Option<FootPill>) -> Option<FootPill> {
+        let far = (view * 0.75).max(240.);
+        let least = if was.is_some() { far * 0.5 } else { far };
+        if new { Some(FootPill::New) } else { (off > least).then_some(FootPill::End) }
+    }
+
+    fn words(self) -> &'static str {
+        match self {
+            FootPill::New => t("New messages"),
+            FootPill::End => t("Back to Bottom"),
+        }
+    }
+}
+
 /// The frame's width: the window's own ground, the sidebar's, showing
 /// around the content's card at its top, right and foot, and at its left
 /// when the sidebar is away.
@@ -914,6 +949,17 @@ pub struct Notice {
     pub text: String,
     pub error: bool,
     pub at: f64,
+    /// Of the file beside the conversation, and said over it while it shows.
+    pub(crate) of_file: bool,
+    /// A file that was made, which a press on the notice shows in its folder.
+    pub(crate) made: Option<PathBuf>,
+}
+
+/// What the system says of an error, less the number it goes by there.
+fn without_number(words: &str) -> String {
+    let Some((head, rest)) = words.split_once(" (os error ") else { return words.to_string() };
+    let tail = rest.trim_start_matches(|c: char| c.is_ascii_digit() || c == '-');
+    format!("{head}{}", tail.strip_prefix(')').unwrap_or(tail))
 }
 
 /// The two of a side's choice in Settings, Panels, in the order they
@@ -1361,6 +1407,11 @@ const DRAFT_WAITS: &str = phrase("send a first message to start this session");
 const WORKING_KEPT_SECS: f64 = 3.0;
 /// How long a notice stays under the composer.
 pub const NOTICE_SECS: f64 = 8.0;
+/// How long a file a link names is waited for from another computer.
+const LINK_WAIT: Duration = Duration::from_secs(20);
+/// At how many draws in a row the keyboard is on nothing drawn before it is
+/// taken back (`Workbench::keep_focus`).
+const ASTRAY_DRAWS: u8 = 5;
 
 /// How often the clock reads the status line's files, in seconds.
 const LIMITS_SECS: f64 = 60.0;
@@ -1371,10 +1422,13 @@ pub const NOTICE_H: Pixels = px(18.);
 
 impl Notice {
     pub fn said(text: impl Into<String>) -> Self {
-        Notice { text: text.into(), error: false, at: now_secs() }
+        Notice { text: text.into(), error: false, at: now_secs(), of_file: false, made: None }
     }
     pub fn error(text: impl Into<String>) -> Self {
-        Notice { text: text.into(), error: true, at: now_secs() }
+        Notice { error: true, ..Self::said(without_number(&text.into())) }
+    }
+    pub(crate) fn of_file(self) -> Self {
+        Notice { of_file: true, ..self }
     }
 }
 
@@ -2907,7 +2961,7 @@ pub struct Workbench {
     /// The widest the size of the file showing has been said, in its head.
     pub(crate) file_size_w: std::cell::RefCell<(PathBuf, f32)>,
     #[allow(clippy::type_complexity)]
-    pub(crate) file_svg_kept: std::cell::RefCell<Option<(PathBuf, Option<std::time::SystemTime>, Arc<gpui::Image>)>>,
+    pub(crate) file_svg_kept: std::cell::RefCell<Option<(PathBuf, Option<std::time::SystemTime>, u32, Arc<gpui::Image>)>>,
     pub(crate) file_picture_scroll: ScrollHandle,
     /// How many glides the tree has been given (`tree_glide`).
     pub(crate) tree_glides: u64,
@@ -2917,9 +2971,11 @@ pub struct Workbench {
     /// The pane coming or going: which, since when, and a count that
     /// names the animation. `file_gone` is the file drawn as it goes.
     pub(crate) file_anim: Option<(bool, Instant, u64)>,
-    /// What had the focus at the last draw, when it was nothing drawn
-    /// (`keep_focus`).
-    focus_astray: Option<Option<FocusHandle>>,
+    /// What had the focus at the last draw, when it was nothing drawn, and at
+    /// how many draws before this one (`keep_focus`).
+    focus_astray: Option<(Option<FocusHandle>, u8)>,
+    /// The links to a file followed so far (`link_from_there`).
+    link_asks: u64,
     pub(crate) ui_scale: f32,
     /// The pictures the file's pane shows, and the file they are of: they
     /// go when another file is shown, or none.
@@ -3021,6 +3077,14 @@ pub struct Workbench {
     pub(crate) tree_focus_back: bool,
     /// `EMAKI_GO=newin:<folder>`: the plus on that folder, at the next draw.
     pub(crate) pending_new_in: Option<String>,
+    /// A session a notification was pressed for, opened once the index has it.
+    pub(crate) pending_open: Option<String>,
+    /// What was told while another app was in front (`away.rs`).
+    pub(crate) away: away::Away,
+    /// The sheet a conversation is exported from, once one was, and whether it
+    /// was out at the last draw (`export_talk.rs`).
+    pub(crate) talk_viewer: Option<Entity<file_view::Viewer>>,
+    talk_out: bool,
     /// Beside another app: the folder it is to show, until the index is
     /// in and a session of it can be gone to; and whether the host has
     /// been told the panel is drawn (`beside.rs`).
@@ -3052,9 +3116,11 @@ pub struct Workbench {
     /// The conversation's scroll bar is held: pressed and not yet let go
     /// (`bar_press`), and no seam shows meanwhile.
     pub(crate) bar_held: bool,
-    /// The "New messages" pill: whether it showed at the last draw, and
-    /// its coming or going (which, since when, a count).
-    unread_was: bool,
+    /// The pill over the conversation's foot: which it was at the last
+    /// draw, the last there was one, and its coming or going (which,
+    /// since when, a count).
+    foot_was: Option<FootPill>,
+    foot_last: FootPill,
     unread_anim: Option<(bool, Instant, u64)>,
     /// Going to where the new part begins inside a round: the round and
     /// the item, until the place has been drawn and gone to; where that
@@ -3290,6 +3356,18 @@ impl Workbench {
         }
     }
 
+    /// What is held and drawn along: its cursor is the window's wherever the
+    /// pointer goes, past the edge it began on too.
+    fn holding(&self) -> Option<Cursor> {
+        if self.side_drag || self.side_term_drag || self.panel_drag || self.file_drag || self.changes_drag || self.history_files_drag {
+            Some(Cursor::ColumnWidth)
+        } else if self.file_nav_drag.is_some() {
+            Some(Cursor::RowHeight)
+        } else {
+            self.term_selecting().map(|_| Cursor::Text)
+        }
+    }
+
     fn side_drag_end(&mut self) {
         if std::mem::take(&mut self.side_drag) {
             self.save_ui(true);
@@ -3353,7 +3431,7 @@ impl Workbench {
             .left(edge - SIDEBAR_GRIP / 2.)
             .w(SIDEBAR_GRIP)
             .occlude()
-            .cursor(CursorStyle::ResizeLeftRight)
+            .pointer(Cursor::ColumnWidth)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -4352,6 +4430,7 @@ impl Workbench {
             if window.is_window_active() {
                 this.see_you(cx);
                 this.repos_on_active(cx);
+                this.tell_away(cx);
             } else {
                 unhover(window, cx);
             }
@@ -4387,6 +4466,7 @@ impl Workbench {
                     // with the clock too, not only with what is written.
                     this.note_blue();
                     this.hold_display();
+                    this.tell_away(cx);
                     let dots = this.dots_now();
                     if dots != this.dots_drawn {
                         this.dots_drawn = dots;
@@ -4447,7 +4527,7 @@ impl Workbench {
         }));
 
         let rename_input = cx.new(|cx| InputState::new(window, cx));
-        cx.subscribe_in(&rename_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        crate::workbench::hear(cx, &rename_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.commit_rename(true, window, cx),
             // A name written in a row or on a tab is kept when the
             // field is left, as a file's is in the tree.
@@ -4456,21 +4536,21 @@ impl Workbench {
         })
         .detach();
         let branch_input = cx.new(|cx| InputState::new(window, cx));
-        cx.subscribe_in(&branch_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        crate::workbench::hear(cx, &branch_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.branch_enter(window, cx),
             InputEvent::Change => cx.notify(),
             _ => {}
         })
         .detach();
         let branch_name_input = cx.new(|cx| InputState::new(window, cx));
-        cx.subscribe_in(&branch_name_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        crate::workbench::hear(cx, &branch_name_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.branch_new_go(window, cx),
             InputEvent::Change => cx.notify(),
             _ => {}
         })
         .detach();
         let commit_summary = cx.new(|cx| InputState::new(window, cx));
-        cx.subscribe_in(&commit_summary, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        crate::workbench::hear(cx, &commit_summary, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.commit_go(window, cx),
             InputEvent::Change => cx.notify(),
             _ => {}
@@ -4483,7 +4563,7 @@ impl Workbench {
         let git_name_input = cx.new(|cx| InputState::new(window, cx));
         let git_email_input = cx.new(|cx| InputState::new(window, cx));
         for input in [&git_name_input, &git_email_input] {
-            cx.subscribe_in(input, window, |_, _, ev: &InputEvent, _, cx| {
+            crate::workbench::hear(cx, input, window, |_, _, ev: &InputEvent, _, cx| {
                 if let InputEvent::Change = ev {
                     cx.notify();
                 }
@@ -4499,7 +4579,7 @@ impl Workbench {
         }
         let you = emaki_core::you::read();
         file_view::set_author(&you.name);
-        cx.subscribe_in(&search_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        crate::workbench::hear(cx, &search_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => this.run_search(window, cx),
             InputEvent::PressEnter { .. } => {
                 if let Some(first) = this.search_results.as_ref().and_then(|r| r.sessions.first()) {
@@ -4513,7 +4593,7 @@ impl Workbench {
         .detach();
         // ⌘↩ never gets here: the composer wrapper captures it and sends
         // (see `render_composer`), so what arrives is a bare or shifted ↩.
-        cx.subscribe_in(&composer, window, |this, _, ev: &file_view::live::EditorEvent, window, cx| match ev {
+        crate::workbench::hear(cx, &composer, window, |this, _, ev: &file_view::live::EditorEvent, window, cx| match ev {
             file_view::live::EditorEvent::Changed => {
                 this.slash_sel = 0;
                 this.slash_closed = false;
@@ -4539,14 +4619,14 @@ impl Workbench {
         // A name in the files tree: ↩ makes it, and so does leaving the
         // field. Each letter draws the row again, for its icon.
         let tree_input = cx.new(|cx| InputState::new(window, cx));
-        cx.subscribe_in(&tree_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        crate::workbench::hear(cx, &tree_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.commit_file_prompt(true, window, cx),
             InputEvent::Blur => this.file_prompt_blur(window, cx),
             InputEvent::Change => cx.notify(),
             _ => {}
         })
         .detach();
-        cx.subscribe_in(&find_input, window, |this, _, ev: &InputEvent, _window, cx| match ev {
+        crate::workbench::hear(cx, &find_input, window, |this, _, ev: &InputEvent, _window, cx| match ev {
             InputEvent::Change => this.run_find(cx),
             InputEvent::PressEnter { shift, .. } => this.find_step(if *shift { -1 } else { 1 }, cx),
             _ => {}
@@ -4788,7 +4868,7 @@ impl Workbench {
                     if let Err(e) = shot {
                         eprintln!("emaki: EMAKI_SHOT: {e}");
                     }
-                    cx.quit();
+                    crate::end(cx);
                 });
             })
             .detach();
@@ -4834,7 +4914,7 @@ impl Workbench {
                         });
                     }
                 }
-                let _ = cx.update(|cx| cx.quit());
+                let _ = cx.update(crate::end);
             })
             .detach();
         }
@@ -5330,6 +5410,7 @@ impl Workbench {
             pending_file: Vec::new(),
             file_anim: None,
             focus_astray: None,
+            link_asks: 0,
             ui_scale: window.scale_factor(),
             file_pictures: crate::pictures::Kept::new(cx),
             file_pictures_for: None,
@@ -5375,6 +5456,10 @@ impl Workbench {
             pending_unarchive: None,
             tree_focus_back: false,
             pending_new_in: None,
+            pending_open: None,
+            away: Default::default(),
+            talk_viewer: None,
+            talk_out: false,
             beside_due: crate::beside::hello().and_then(|h| h.folder.clone()),
             beside_all: Vec::new(),
             beside_ready: false,
@@ -5392,7 +5477,8 @@ impl Workbench {
             pending_tree_do: None,
             content_wheel_at: None,
             bar_held: false,
-            unread_was: false,
+            foot_was: None,
+            foot_last: FootPill::End,
             unread_anim: None,
             unread_go: None,
             glide: None,
@@ -5729,6 +5815,7 @@ impl Workbench {
                 self.settle_stop(cx);
                 self.note_blue();
                 self.hold_display();
+                self.tell_away(cx);
                 if let Some(prefix) = self.startup_open.take() {
                     if let Some(r) = self.refs.iter().find(|r| r.session_id.starts_with(&prefix)) {
                         let key = key_of(r);
@@ -5914,6 +6001,7 @@ impl Workbench {
                 self.notice = Some(Notice::error(text));
                 cx.notify();
             }
+            HubEvent::FileNote(text) => self.file_says(Notice::error(text), cx),
             // A terminal's status line ran: what it says of the session
             // showing is read at once, and so is the mode on its screen,
             // which is what a ⇧Tab there changed.
@@ -6006,6 +6094,15 @@ impl Workbench {
         cx.notify();
     }
 
+    /// Asked for in the menu: About, where a newer version that waits is on
+    /// its button, and with none known one looked for.
+    pub(crate) fn show_updates(&mut self, cx: &mut Context<Self>) {
+        self.open_settings(Some("about"), cx);
+        if self.update.available.is_none() && !self.update.checking && !self.update.installing {
+            self.check_updates_now(cx);
+        }
+    }
+
     fn install_update_now(&mut self, cx: &mut Context<Self>) {
         let Some(v) = self.update.available.clone() else { return };
         if self.update.installing {
@@ -6024,7 +6121,7 @@ impl Workbench {
         self.cfg.explain.enabled = on;
         self.hub.explainer.set_cfg(self.cfg.explain.clone());
         if let Err(e) = Config::edit(move |c| c.explain.enabled = on) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         cx.notify();
     }
@@ -6033,7 +6130,7 @@ impl Workbench {
     fn set_outline(&mut self, on: bool, cx: &mut Context<Self>) {
         self.cfg.app.outline = on;
         if let Err(e) = Config::edit(move |c| c.app.outline = on) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         cx.notify();
     }
@@ -6043,7 +6140,7 @@ impl Workbench {
     fn set_summaries(&mut self, on: bool, cx: &mut Context<Self>) {
         self.cfg.app.outline_summaries = on;
         if let Err(e) = Config::edit(move |c| c.app.outline_summaries = on) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         cx.notify();
     }
@@ -6057,7 +6154,7 @@ impl Workbench {
         let set = move |c: &mut Config| (c.app.suggest, c.app.suggest_from) = (on, from.key().into());
         set(&mut self.cfg);
         if let Err(e) = Config::edit(set) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         crate::copilot::take(&self.cfg);
         self.suggest_said.remove(&from);
@@ -6119,7 +6216,7 @@ impl Workbench {
         self.hub.explainer.set_cfg(self.cfg.explain.clone());
         crate::copilot::take(&self.cfg);
         if let Err(e) = Config::edit(move |c| set(&mut c.explain)) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         cx.notify();
     }
@@ -6185,12 +6282,12 @@ impl Workbench {
         let choice = if choice == "system" || crate::i18n::CHOICES.iter().any(|(c, _, _)| *c == choice) { choice.to_string() } else { "system".to_string() };
         crate::sys::set_own_language((choice != "system").then_some(choice.as_str()));
         crate::i18n::set(&choice);
-        cx.set_menus(crate::app_menus());
+        crate::set_menus(cx);
         self.cfg.app.language = choice.clone();
         self.lang_serial += 1;
         self.lang_at = Some(Instant::now());
         if let Err(e) = Config::edit(move |c| c.app.language = choice) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         cx.notify();
     }
@@ -6227,7 +6324,7 @@ impl Workbench {
         }
         let side = side.to_string();
         if let Err(e) = Config::edit(move |c| if files { c.app.files_side = side } else { c.app.outline_side = side }) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         cx.notify();
     }
@@ -6235,7 +6332,7 @@ impl Workbench {
     fn set_fold_runs(&mut self, on: bool, cx: &mut Context<Self>) {
         self.cfg.app.fold_runs = on;
         if let Err(e) = Config::edit(move |c| c.app.fold_runs = on) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         cx.notify();
     }
@@ -6243,7 +6340,7 @@ impl Workbench {
     fn set_keep_display_on(&mut self, on: bool, cx: &mut Context<Self>) {
         self.cfg.app.keep_display_on = on;
         if let Err(e) = Config::edit(move |c| c.app.keep_display_on = on) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         self.hold_display();
         cx.notify();
@@ -6281,7 +6378,7 @@ impl Workbench {
     fn set_check_updates(&mut self, on: bool, cx: &mut Context<Self>) {
         self.cfg.app.check_updates = on;
         if let Err(e) = Config::edit(move |c| c.app.check_updates = on) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         cx.notify();
     }
@@ -6960,7 +7057,7 @@ impl Workbench {
     /// ⌘T: the plus of the folder the session showing is in. Pressed
     /// again it is the same empty session, as the plus is. With no
     /// session showing there is no folder to mean, and it is ⌘O.
-    fn new_session_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn new_session_here(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(folder) = crate::beside::folder() {
             return self.new_session_in(&folder.to_string_lossy(), window, cx);
         }
@@ -7629,6 +7726,50 @@ impl Workbench {
                     });
                 }
             }
+            // A command of the menus by its name there (`act:About Emaki`), and
+            // the menus printed.
+            Some(t) if t.starts_with("act:") => {
+                let name = t["act:".len()..].replace('+', " ");
+                match crate::menu_action(&name) {
+                    Some(action) => cx.defer(move |cx| cx.dispatch_action(&*action)),
+                    None => eprintln!("emaki: act: no command {name}"),
+                }
+            }
+            Some("menus") => crate::print_menus(),
+            // The same with every window closed first (`windowless:Settings…`):
+            // the windows there are a while after are printed.
+            Some(t) if t.starts_with("windowless:") => {
+                let name = t["windowless:".len()..].replace('+', " ");
+                cx.spawn(async move |_, cx| {
+                    cx.update(|cx| cx.windows().into_iter().for_each(|w| drop(w.update(cx, |_, window, _| window.remove_window()))));
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    cx.update(|cx| {
+                        eprintln!("emaki: {} windows", cx.windows().len());
+                        if let Some(action) = crate::menu_action(&name) {
+                            cx.dispatch_action(&*action);
+                        }
+                    });
+                    cx.background_executor().timer(Duration::from_secs(3)).await;
+                    cx.update(|cx| eprintln!("emaki: {name}: {} windows", cx.windows().len()));
+                })
+                .detach();
+            }
+            // A made-up address, which no app takes: a real one would start
+            // the app that does.
+            Some("unopened") => crate::sys::open_url("emaki-nothing-takes-this://here", cx),
+            Some("unkept") => {
+                self.kept(Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied)));
+                cx.notify();
+            }
+            // The session showing told of as another app is in front.
+            Some(t @ ("tells:asks" | "tells:done")) => self.away_demo(t == "tells:asks", cx),
+            // The system's answer that Emaki may not notify.
+            Some("notifyrefused") => self.notify_answered(false, cx),
+            // A folder handed over as the Finder and the Dock do it.
+            Some(t) if t.starts_with("handed:") => {
+                let url = format!("file://{}", &t["handed:".len()..]);
+                cx.defer(move |cx| crate::hand_over(&[url], cx));
+            }
             // A picture of the main window as it is now, the run going on.
             Some(t) if t.starts_with("winshot:") => {
                 let path = PathBuf::from(&t["winshot:".len()..]);
@@ -7795,6 +7936,15 @@ impl Workbench {
                 }
             }
             Some("unread") => self.unread_show(cx),
+            // A press on the pill over the foot, whichever it is.
+            Some("foot") => {
+                match self.foot_was {
+                    Some(FootPill::New) => self.unread_show(cx),
+                    Some(FootPill::End) => self.end_show(),
+                    None => eprintln!("foot: no pill"),
+                }
+                cx.notify();
+            }
             // The terminal card on a sample of what a command asks.
             Some("termdemo") => {
                 self.term_demo = true;
@@ -7822,7 +7972,7 @@ impl Workbench {
                 cx.notify();
             }
             Some("cardsshow") => {
-                self.cards_show();
+                self.end_show();
                 cx.notify();
             }
             // The same on a screen with more rows than a card shows.
@@ -7959,22 +8109,25 @@ impl Workbench {
     /// leaves it on an element in no frame, or on nothing, and a key
     /// then comes from the window's root, above every handler here: no
     /// shortcut did anything until a click somewhere. So whatever took
-    /// it away, when the focus is outside what was drawn at one draw and
-    /// still is at the next, it goes to the composer where one shows, or
-    /// to the workbench itself. Two draws, since what is focused as it
-    /// first appears is in no frame yet. Called at every draw.
+    /// it away, when the focus is outside what was drawn at a few draws
+    /// one after another, it goes to the composer where one shows, or
+    /// to the workbench itself. A few, since what is focused as it first
+    /// appears is in no frame yet, and what comes in motion may be in none
+    /// at the next either: the find of a PDF and of a deck lost its
+    /// keyboard, and what was typed to look for was in the composer. Called
+    /// at every draw.
     fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.focus_handle.contains_focused(window, cx) {
             self.focus_astray = None;
             return;
         }
         let now = window.focused(cx);
-        if self.focus_astray.as_ref() != Some(&now) {
-            self.focus_astray = Some(now);
+        let draws = self.focus_astray.take().filter(|(was, _)| *was == now).map_or(1, |(_, draws)| draws + 1);
+        if draws < ASTRAY_DRAWS {
+            self.focus_astray = Some((now, draws));
             window.request_animation_frame();
             return;
         }
-        self.focus_astray = None;
         let composer = self.composer.read(cx).focus_handle(cx);
         // The home page has no composer: the keyboard is the window's.
         let shows = self.page == Page::Session && self.detail.is_some() && !self.file_over();
@@ -8000,6 +8153,7 @@ impl Workbench {
                 cx.notify();
             }
             _ if self.changes.is_some() => self.close_changes(cx),
+            _ if self.talk_exporting(cx) => drop(self.close_talk_export(window, cx)),
             _ if self.file_pane_shown() => self.close_file_view(cx),
             Some(key) if self.page == Page::Session && self.tabs.contains(&key) => self.close_tab(&key, window, cx),
             // On All Sessions or Agents, the page tab.
@@ -8786,7 +8940,7 @@ impl Workbench {
     pub(crate) fn save_app_config(&mut self) {
         let app = self.cfg.app.clone();
         if let Err(e) = Config::edit(move |c| c.app = app) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
     }
 
@@ -8868,7 +9022,7 @@ impl Workbench {
         change(&mut self.cfg.terminal);
         let terminal = self.cfg.terminal.clone();
         if let Err(e) = Config::edit(move |c| c.terminal = terminal) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         self.shell_view.sel = None;
         self.agent_view.sel = None;
@@ -8961,7 +9115,7 @@ impl Workbench {
         self.cfg.driver.default_mode = v.clone();
         self.next_mode = v.clone();
         if let Err(e) = Config::edit(move |c| c.driver.default_mode = v) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         cx.notify();
     }
@@ -8973,7 +9127,7 @@ impl Workbench {
         self.cfg.driver.default_effort = v.clone();
         self.next_effort = v.clone();
         if let Err(e) = Config::edit(move |c| c.driver.default_effort = v) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         cx.notify();
     }
@@ -9094,7 +9248,7 @@ impl Workbench {
         self.cfg.driver.default_model = v.clone();
         self.next_model = v.clone();
         if let Err(e) = Config::edit(move |c| c.driver.default_model = v) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         cx.notify();
     }
@@ -10959,7 +11113,7 @@ impl Workbench {
         // waits at the conversation's end, with the reader left where
         // they are.
         if !auto {
-            self.cards_show();
+            self.end_show();
         }
         self.notice = None;
         if let Some(keys) = self.term_keys_probe.take() {
@@ -11510,6 +11664,52 @@ impl Workbench {
         matches!(self.reply_via_for(r).0, "inbox" | "pty")
     }
 
+    /// A link to a file of another computer's that has not been copied yet: a
+    /// folder is copied from there once it is looked in, so the file's is asked
+    /// for, and the file shows as it comes. The last link followed is the one
+    /// waited for.
+    fn link_from_there(&mut self, written: &str, cx: &mut Context<Self>) {
+        use emaki_core::remote_files::{coming, copy_of, place_of, want, Coming};
+        let Some((id, root)) = self.files_root().and_then(|r| place_of(&r)) else { return };
+        let one = |(path, part): (&str, &str)| Some((copy_of(&emaki_core::remote::folder(&id, &if path.starts_with('/') { path.to_string() } else { format!("{root}/{path}") }))?, part.to_string()));
+        let files: Vec<(PathBuf, String)> = link_parts(written).into_iter().filter_map(one).collect();
+        let folders: Vec<PathBuf> = files.iter().filter_map(|(f, _)| Some(f.parent()?.to_path_buf())).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
+        folders.iter().for_each(|f| want(f));
+        let computer = self.selected_ref().and_then(|r| remote_name(r.folder())).unwrap_or_default();
+        self.notice = Some(Notice::said(tf("Bringing the files from {computer}…", &[("computer", &computer)])));
+        cx.notify();
+        let (ask, written) = (self.link_asks, written.to_string());
+        cx.spawn(async move |this, cx| {
+            let began = Instant::now();
+            loop {
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+                let still: Vec<Coming> = folders.iter().filter_map(|f| coming(f)).collect();
+                let found = files.iter().find(|(f, _)| f.exists()).cloned();
+                if found.is_none() && still.contains(&Coming::Bringing) && began.elapsed() < LINK_WAIT {
+                    continue;
+                }
+                let _ = this.update(cx, |this, cx| {
+                    if this.link_asks != ask {
+                        return;
+                    }
+                    this.notice = match (&found, still.first()) {
+                        (Some(_), _) => None,
+                        (None, Some(Coming::Failed(e))) => Some(Notice::error(tf("Could not reach {computer}: {e}", &[("computer", &computer), ("e", e)]))),
+                        _ => Some(Notice::error(tf("There is no file at {path}", &[("path", &written)]))),
+                    };
+                    if let Some((file, part)) = found {
+                        file_view::pane::go_once_open(&file, part);
+                        // Shown at the next draw, which has the window.
+                        this.file_probe = Some(file);
+                    }
+                    cx.notify();
+                });
+                return;
+            }
+        })
+        .detach();
+    }
+
     /// A link followed. An address is the system's. A file is shown in
     /// the pane, as a click in the tree shows it: named outright, or from
     /// the folder of the file showing in the pane, else the session's.
@@ -11520,14 +11720,28 @@ impl Workbench {
     pub(crate) fn open_link(&mut self, url: &str, window: &mut Window, cx: &mut Context<Self>) {
         match link_target(url) {
             LinkTarget::Here => {}
-            LinkTarget::Url(u) => cx.open_url(&u),
+            LinkTarget::Url(u) => crate::sys::open_url(&u, cx),
             LinkTarget::Path(p) => {
-                let p = emaki_core::paths::expand_tilde(&p.to_string_lossy());
                 let roots: Vec<PathBuf> = self.file_view.as_ref().and_then(|v| v.path.parent().map(|d| d.to_path_buf())).into_iter().chain(self.files_root()).collect();
-                let found = if p.is_absolute() { Some(p.clone()).filter(|p| p.exists()) } else { roots.iter().map(|r| r.join(&p)).find(|c| c.exists()) };
-                match found {
-                    Some(f) if f.is_dir() => crate::sys::reveal_path(&f),
-                    Some(f) => self.file_preview(&f, window, cx),
+                // Another computer's session names its own files, whose copies are here.
+                let there = self.files_root().and_then(|r| emaki_core::remote_files::place_of(&r));
+                let at = |p: &str| {
+                    if let Some((id, _)) = there.as_ref().filter(|_| p.starts_with('/')) {
+                        return emaki_core::remote_files::copy_of(&emaki_core::remote::folder(id, p)).filter(|p| p.exists());
+                    }
+                    let p = emaki_core::paths::expand_tilde(p);
+                    if p.is_absolute() { Some(p).filter(|p| p.exists()) } else { roots.iter().map(|r| r.join(&p)).find(|c| c.exists()) }
+                };
+                let written = p.to_string_lossy();
+                self.link_asks += 1;
+                match link_parts(&written).into_iter().find_map(|(path, part)| Some((at(path)?, part))) {
+                    Some((f, _)) if f.is_dir() => crate::sys::reveal_path(&f),
+                    Some((f, part)) => {
+                        // Its heading or its line, once it is laid out.
+                        file_view::pane::go_once_open(&f, part.to_string());
+                        self.file_preview(&f, window, cx)
+                    }
+                    None if there.is_some() => self.link_from_there(&written, cx),
                     None => {
                         self.notice = Some(Notice::error(tf("There is no file at {path}", &[("path", &p.display())])));
                         cx.notify();
@@ -12612,7 +12826,7 @@ impl Workbench {
             cx.notify();
         } else if self.changes.is_some() {
             self.close_changes(cx);
-        } else if self.file_escape(window, cx) {
+        } else if self.close_talk_export(window, cx) || self.file_escape(window, cx) {
         } else if self.search_open {
             self.close_search(window, cx);
         } else if self.find_open {
@@ -13618,7 +13832,7 @@ impl Workbench {
         // to be.
         if allow && req.tool_name == emaki_core::driver::OPEN_URL_ASK {
             if let Some(url) = req.input.get("url").and_then(|v| v.as_str()).filter(|u| u.starts_with("https://") || u.starts_with("http://")) {
-                cx.open_url(url);
+                crate::sys::open_url(url, cx);
             }
         }
         if let Some(d) = self.hub.driver_for(&sid) {
@@ -16202,7 +16416,7 @@ impl Workbench {
                     .child(crate::look::row_plate(8., (false, false)).bg(theme.muted.opacity(0.5).opacity(over(("artifact", ix)))))
                     .on_click(move |_, window, cx| {
                         swallow_click(window, cx);
-                        cx.open_url(&open);
+                        crate::sys::open_url(&open, cx);
                     })
                     .child(Icon::default().path("icons/app-window.svg").with_size(px(15.)).text_color(theme.muted_foreground).flex_shrink_0())
                     .child(
@@ -16215,7 +16429,7 @@ impl Workbench {
                     )
                     .child(crate::branches::small_pill(SharedString::from(format!("artifact-open-{ix}")), "icons/external-link.svg", t("Open"), Press::Quiet, false, &theme).flex_shrink_0().on_click(move |_, window, cx| {
                         swallow_click(window, cx);
-                        cx.open_url(&url);
+                        crate::sys::open_url(&url, cx);
                     })),
             );
         }
@@ -16603,6 +16817,10 @@ impl Workbench {
             (crate::sys::OPEN_SESSION_FOLDER_LABEL, MenuDo::OpenFolder((Self::folder_exists(r) && !r.is_remote()).then(|| r.folder().to_string()))),
             (crate::sys::REVEAL_SESSION_LABEL, MenuDo::RevealTranscript(r.path.clone())),
         ];
+        // One not begun has nothing to export.
+        if !self.is_draft(&r.session_id) {
+            items.extend([("", MenuDo::Rule), (phrase("Export…"), MenuDo::ExportTalk(key.to_string()))]);
+        }
         // A remote's folder is not one the file manager opens.
         if r.is_remote() {
             items.retain(|(_, m)| !matches!(m, MenuDo::OpenFolder(_)));
@@ -16655,12 +16873,13 @@ impl Workbench {
                 }
                 self.open_term_panel_agent(window, cx);
             }
+            MenuDo::ExportTalk(key) => self.export_talk(&key, window, cx),
             MenuDo::CloseTab(key) => self.close_tab(&key, window, cx),
             MenuDo::Discard(paths) => self.ask_discard(paths, cx),
             MenuDo::Commit(what, sha) => self.commit_do(what, sha, window, cx),
             MenuDo::DeleteBranch(name) => self.branch_delete_ask(name, window, cx),
             MenuDo::Pull(projects) => self.pull_projects(&projects, cx),
-            MenuDo::Web(url) => cx.open_url(&url),
+            MenuDo::Web(url) => crate::sys::open_url(&url, cx),
             MenuDo::Sessions(ManageDo::Unarchive, keys) => self.unarchive_sessions(keys, window, cx),
             MenuDo::Sessions(what @ ManageDo::PutBack, keys) => self.manage_straight(what, keys, window, cx),
             MenuDo::Sessions(what, keys) => self.manage_ask_of(what, keys, true, cx),
@@ -17945,7 +18164,7 @@ impl Workbench {
                     failed
                 })
                 .await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = crate::workbench::back_home(&this, cx, |this, window, cx| {
                 this.manage_busy = false;
                 this.picked.clear();
                 this.side_sessions.clear();
@@ -18369,7 +18588,11 @@ impl Workbench {
                         // sessions, and the chevron is what opens it.
                         .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| if this.manage { this.pick_click(Some(&name), &keys, ev.modifiers().shift, cx) } else { this.sessions_toggle(&name, cx) }))
                         .on_mouse_down(MouseButton::Right, cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                            let mut items = vec![(crate::sys::OPEN_FOLDER_LABEL, MenuDo::OpenFolder(folder_cwd.clone().filter(|c| !emaki_core::remote::is_remote(c))))];
+                            // A remote's folder is not one the file manager opens.
+                            let mut items = Vec::new();
+                            if !folder_cwd.as_deref().is_some_and(emaki_core::remote::is_remote) {
+                                items.push((crate::sys::OPEN_FOLDER_LABEL, MenuDo::OpenFolder(folder_cwd.clone())));
+                            }
                             items.extend(folder_cwd.clone().map(|c| (phrase("Copy Path"), MenuDo::CopyPath(emaki_core::remote::path_of(&c).to_string()))));
                             this.open_menu(ev.position, items, cx)
                         }))
@@ -18705,14 +18928,30 @@ impl Workbench {
         }
     }
 
-    /// The pill over the conversation's foot while there is something
-    /// new below: a click goes to where the new part begins. It rises in
-    /// and fades out.
+    /// Which pill stands over the conversation's foot.
+    fn foot_pill(&self) -> Option<FootPill> {
+        let list = &self.detail.as_ref()?.list;
+        if list.is_following_tail() || self.end_glide.is_some() {
+            return None;
+        }
+        // What was never drawn is in no sum of heights: with the last round
+        // not laid out the end is at least a view away.
+        let view = f32::from(list.viewport_bounds().size.height);
+        let laid = list.item_count().checked_sub(1).is_some_and(|last| list.bounds_for_item(last).is_some());
+        let off = f32::from(list.max_offset_for_scrollbar().y + list.scroll_px_offset_for_scrollbar().y);
+        FootPill::at(self.unread_from().is_some(), if laid || list.item_count() == 0 { off } else { off.max(view) }, view, self.foot_was)
+    }
+
+    /// The pill over the conversation's foot while the reader is further up.
+    /// With something new below, a click goes to where the new part begins;
+    /// without, to the end. It rises in and fades out, and one gives way to
+    /// the other where it stands.
     fn unread_pill(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let from = self.unread_from();
-        let now = from.is_some();
-        if now != self.unread_was {
-            self.unread_was = now;
+        let pill = self.foot_pill();
+        let now = pill.is_some();
+        let (was, shows) = (self.foot_was.is_some(), pill.unwrap_or(self.foot_last));
+        (self.foot_was, self.foot_last) = (pill, shows);
+        if now != was {
             self.unread_anim = Some((now, Instant::now(), self.unread_anim.map(|(_, _, n)| n + 1).unwrap_or(0)));
             if !now {
                 cx.spawn(async move |this, cx| {
@@ -18727,6 +18966,12 @@ impl Workbench {
             return None;
         }
         let theme = cx.theme().clone();
+        // How much of it says that something is new.
+        let new = file_view::widgets::chosen("foot-pill-new", shows == FootPill::New);
+        let wide = |of: FootPill| file_view::ribbon::measure(of.words(), 12.5, FontWeight::MEDIUM, cx).ceil();
+        let wide = wide(FootPill::End) + (wide(FootPill::New) - wide(FootPill::End)) * new;
+        let ink = |share: f32| if shows == FootPill::New { theme.foreground.opacity(share) } else { theme.muted_foreground.opacity(share) };
+        let says = |of: FootPill, share: f32| (share > 0.).then(|| div().absolute().inset_0().flex().items_center().justify_center().whitespace_nowrap().text_color(ink(share)).child(of.words()));
         let pill = h_flex()
             .id("unread-pill")
             .h(px(30.))
@@ -18743,12 +18988,24 @@ impl Workbench {
             .font_weight(FontWeight::MEDIUM)
             .cursor_pointer()
             .border_color(toward(theme.border, theme.primary, "unread-pill")).child(hover_layer("unread-pill"))
-            .child(Icon::default().path("icons/arrow-down.svg").with_size(px(13.)).text_color(theme.link))
-            .child(t("New messages"))
+            .child(
+                Icon::default()
+                    .path(if shows == FootPill::New { "icons/arrow-down.svg" } else { "icons/arrow-bar-to-down.svg" })
+                    .with_size(px(13.))
+                    .text_color(file_view::widgets::mix(theme.muted_foreground, theme.link, new)),
+            )
+            .child(div().relative().w(px(wide)).h_full().children(says(FootPill::End, (1. - 2. * new).max(0.))).children(says(FootPill::New, (2. * new - 1.).max(0.))))
+            .when(new > 0. && new < 1., |d| d.child(next_frame()))
             .when(now, |d| {
-                d.on_click(cx.listener(|this, _, window, cx| {
+                d.on_click(cx.listener(move |this, _, window, cx| {
                     swallow_click(window, cx);
-                    this.unread_show(cx);
+                    match shows {
+                        FootPill::New => this.unread_show(cx),
+                        FootPill::End => {
+                            this.end_show();
+                            cx.notify();
+                        }
+                    }
                 }))
             });
         Some(
@@ -19162,7 +19419,7 @@ impl Workbench {
                 .when(behind_on, |d| {
                     d.on_click(cx.listener(|this, _, window, cx| {
                         swallow_click(window, cx);
-                        this.cards_show();
+                        this.end_show();
                         cx.notify();
                     }))
                 })
@@ -19637,7 +19894,7 @@ impl Workbench {
     }
 
     /// Goes to the conversation's end, where the cards are.
-    fn cards_show(&mut self) {
+    fn end_show(&mut self) {
         if self.detail.as_ref().is_some_and(|d| !d.list.is_following_tail()) {
             let now = Instant::now();
             self.end_glide = Some((now, now));
@@ -19935,7 +20192,7 @@ impl Workbench {
                             .active(|s| s.bg(ink.opacity(0.20)))
                             .on_click(cx.listener(move |_, _, window, cx| {
                                 swallow_click(window, cx);
-                                cx.open_url(&url);
+                                crate::sys::open_url(&url, cx);
                             })),
                     );
                 }
@@ -21470,7 +21727,8 @@ impl Workbench {
         // why nothing can send, else empty, with the toggles after it. The
         // row always takes `NOTICE_H`, so the composer stays put as a notice
         // comes and goes: the limits sit on its left.
-        let (hint, hint_color) = if let Some(n) = &self.notice {
+        let made = self.notice.as_ref().filter(|_| !self.notice_on_file()).and_then(|n| n.made.clone());
+        let (hint, hint_color) = if let Some(n) = self.notice.as_ref().filter(|_| !self.notice_on_file()) {
             (n.text.clone(), if n.error { theme.danger } else { theme.muted_foreground })
         } else if can_send {
             (String::new(), theme.muted_foreground)
@@ -21875,10 +22133,10 @@ impl Workbench {
                         )
                         .absolute()
                         .inset_0();
-                        d.when(!modeless, |d| d.child(arrow_over(mode_el)))
-                            .child(arrow_over(effort_el))
+                        d.when(!modeless, |d| d.child(press_over(mode_el)))
+                            .child(press_over(effort_el))
                             .child(div().flex_1())
-                            .child(arrow_over(model_el))
+                            .child(press_over(model_el))
                             .child(decide)
                     })
                     .when(!settable, |d| d.child(div().flex_1()))
@@ -21902,7 +22160,14 @@ impl Workbench {
             .child(if hint.chars().any(|c| key_sign(c).is_some()) {
                 div().min_w_0().overflow_hidden().text_color(hint_color).child(key_text(&hint)).into_any_element()
             } else {
-                div().min_w_0().truncate().text_color(hint_color).child(hint).into_any_element()
+                div()
+                    .id("foot-notice")
+                    .min_w_0()
+                    .truncate()
+                    .text_color(hint_color)
+                    .child(hint)
+                    .when(made.is_some(), |d| d.cursor_pointer().on_click(cx.listener(|this, _, window, cx| this.notice_pressed(window, cx))))
+                    .into_any_element()
             })
             .children(self.render_toggles(cx));
         // A message that is a slash command being typed opens the list of
@@ -22389,7 +22654,7 @@ impl Workbench {
                             .items_center()
                             .when_some(path_open, |d, p| d.child(choice_pill("lb-open", "icons/external-link.svg", t("Open"), Press::Quiet, false, &theme).on_click(move |_, _, _| crate::sys::open_path(&p))))
                             .when_some(path_reveal, |d, p| d.child(choice_pill("lb-reveal", "icons/folder-open.svg", t(crate::sys::REVEAL_LABEL), Press::Quiet, false, &theme).on_click(move |_, _, _| crate::sys::reveal_path(&p))))
-                            .child(Button::new("lb-close").ghost().small().icon(Icon::new(IconName::Close)).tooltip(t("Close (esc)")).on_click(cx.listener(|this, _, _, cx| {
+                            .child(Button::new("lb-close").ghost().cursor_pointer().small().icon(Icon::new(IconName::Close)).tooltip(t("Close (esc)")).on_click(cx.listener(|this, _, _, cx| {
                                 this.lightbox = None;
                                 cx.notify();
                             }))),
@@ -23119,7 +23384,7 @@ fn quiet_mark(there: f32, w: f32, accent: Hsla) -> Div {
 /// A round ghost button holding one icon.
 fn icon_button(id: &'static str, icon: impl Into<Icon>, tip: &'static str, cx: &mut Context<Workbench>, on: impl Fn(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static) -> impl IntoElement {
     let theme = cx.theme().clone();
-    Button::new(id).ghost().small().icon(Icon::new(icon).with_size(px(16.)).text_color(theme.muted_foreground)).tooltip(tip).on_click(cx.listener(move |this, _, window, cx| on(this, window, cx)))
+    Button::new(id).ghost().cursor_pointer().small().icon(Icon::new(icon).with_size(px(16.)).text_color(theme.muted_foreground)).tooltip(tip).on_click(cx.listener(move |this, _, window, cx| on(this, window, cx)))
 }
 
 /// What a permission card and its line in the tray say is asked.
@@ -23694,20 +23959,20 @@ pub(crate) fn unhover(window: &mut Window, cx: &mut App) {
     });
 }
 
-/// A button under which the pointer is the arrow and nothing else. The
+/// A button under which the pointer is a button's and nothing else. The
 /// window's cursor is the last one asked for by anything the pointer is
 /// over, and over the pills that was at times the text cursor, flickering
-/// against the button's arrow. A cursor asked for the whole window is
-/// taken before any of those, so while the pointer is on the button the
-/// arrow is asked for that way.
-fn arrow_over(button: impl IntoElement) -> Div {
+/// against the button's own. A cursor asked for the whole window is
+/// taken before any of those, so while the pointer is on the button its
+/// own is asked for that way.
+fn press_over(button: impl IntoElement) -> Div {
     div().relative().flex_shrink_0().child(button).child(
         canvas(
             |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
             |_, hitbox, window, _| {
                 let over = hitbox.is_hovered(window);
                 if over {
-                    window.set_window_cursor_style(CursorStyle::Arrow);
+                    window.set_window_cursor_style(Cursor::Press.style());
                 }
                 // Painted again as the pointer comes and goes, whatever
                 // else would or would not have drawn the frame.
@@ -24043,6 +24308,9 @@ impl Render for Workbench {
         if std::env::var_os("EMAKI_FOCUS_DEBUG").is_some() {
             eprintln!("focus: tree={} file={} composer={} root={} keys-at-window={} web={}", self.tree_focus.is_focused(window), self.file_focus.is_focused(window), self.composer.read(cx).focus_handle(cx).is_focused(window), self.focus_handle.is_focused(window), crate::sys::keys_at_window(window), self.file_web.is_some());
         }
+        if let Some(key) = self.pending_open.take_if(|key| self.refs.iter().any(|r| key_of(r) == *key)) {
+            self.open_and_focus(&key, window, cx);
+        }
         if let Some(cwd) = self.pending_new_in.take() {
             self.new_session_in(&cwd, window, cx);
         }
@@ -24295,7 +24563,11 @@ impl Render for Workbench {
                         });
                         window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
                             if phase == DispatchPhase::Capture {
-                                let _ = lifter.update(cx, |w, _| {
+                                let _ = lifter.update(cx, |w, cx| {
+                                    // The cursor is what it is over again.
+                                    if w.holding().is_some() {
+                                        cx.notify();
+                                    }
                                     w.side_drag_end();
                                     w.panel_drag_end();
                                     w.changes_drag_end();
@@ -24346,8 +24618,14 @@ impl Render for Workbench {
             // The file's: what it is written with and how large it is, each
             // where one shows.
             .on_action(cx.listener(|this, _: &file_view::Save, window, cx| this.save_file(window, cx)))
-            .on_action(cx.listener(|this, _: &file_view::Export, window, cx| this.file_head_do(crate::panels::HeadDo::Export, window, cx)))
-            .on_action(cx.listener(|this, _: &file_view::Print, window, cx| this.file_head_do(crate::panels::HeadDo::Print, window, cx)))
+            .on_action(cx.listener(|this, _: &SaveFileAs, window, cx| this.file_save_elsewhere(window, cx)))
+            .on_action(cx.listener(|this, _: &file_view::ReplaceHere, window, cx| this.file_replace(window, cx)))
+            // ⌥Z is a letter of the words' anywhere else.
+            .on_action(cx.listener(|this, _: &file_view::ToggleWrap, window, cx| if !this.file_wrap(window, cx) { cx.propagate() }))
+            // A file folded away for want of room is not what shows: the
+            // conversation is.
+            .on_action(cx.listener(|this, _: &file_view::Export, window, cx| if this.file_shown().is_some() && this.file_pane_shown() { this.file_head_do(crate::panels::HeadDo::Export, window, cx) } else { this.export_shown(window, cx) }))
+            .on_action(cx.listener(|this, _: &file_view::Print, window, cx| if this.file_shown().is_some() && this.file_pane_shown() { this.file_head_do(crate::panels::HeadDo::Print, window, cx) } else { this.export_shown(window, cx) }))
             .on_action(cx.listener(|this, _: &file_view::ToggleContents, _, cx| this.file_viewer.update(cx, |v, cx| v.toggle_contents(cx))))
             .on_action(cx.listener(|this, _: &file_view::ZoomIn, _, cx| this.file_viewer.update(cx, |v, cx| v.zoom(Some(true), cx))))
             .on_action(cx.listener(|this, _: &file_view::ZoomOut, _, cx| this.file_viewer.update(cx, |v, cx| v.zoom(Some(false), cx))))
@@ -24451,6 +24729,8 @@ impl Render for Workbench {
             .child(sheet("branch-delete", self.branch_delete.is_some().then(|| self.render_branch_delete(cx))))
             .child(sheet("git-gate", self.git_gate.is_some().then(|| self.render_git_gate(cx))))
             .children(self.file_cards(window, cx))
+            .children(self.talk_cards(window, cx))
+            .child(self.notice_over(false, window, cx))
             .child(gpui::leaving("file-ask", MENU_OUT, self.file_ask.is_some().then(|| self.render_file_ask(window, cx))))
             .child(sheet("discard-ask", self.discard_ask.is_some().then(|| self.render_discard_ask(cx))))
             .child(sheet("manage-ask", self.manage_ask.is_some().then(|| self.render_manage_ask(cx))))
@@ -24469,8 +24749,16 @@ impl Render for Workbench {
             // whether anything drawn in it moves on the clock (`ambient`).
             .child(div().absolute().size_0().child(self.ambient.clone()))
             .child({
-                let ambient = self.ambient.clone();
-                canvas(|_, _, _| {}, move |_, _, window, cx| crate::ambient::after_frame(&ambient, window, cx)).absolute().size_0()
+                let (ambient, holding) = (self.ambient.clone(), self.holding());
+                canvas(|_, _, _| {}, move |_, _, window, cx| {
+                    // After whatever asked for one of its own.
+                    if let Some(cursor) = holding {
+                        window.set_window_cursor_style(cursor.style());
+                    }
+                    crate::ambient::after_frame(&ambient, window, cx)
+                })
+                .absolute()
+                .size_0()
             })
     }
 }
@@ -24619,8 +24907,45 @@ mod stop_tests {
 }
 
 #[cfg(test)]
+mod home_tests {
+    /// The window gpui keeps for a view is the last that read it as it was
+    /// drawn (`hear`, `back_home`).
+    #[test]
+    fn the_workbench_is_never_taken_to_another_window() {
+        fn walk(dir: &std::path::Path, out: &mut Vec<String>) {
+            for e in std::fs::read_dir(dir).unwrap().flatten() {
+                let p = e.path();
+                if p.is_dir() {
+                    walk(&p, out);
+                } else if p.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&p).unwrap();
+                    let calls = [concat!(".subscribe", "_in("), concat!(".update", "_in("), concat!(".observe", "_in(")];
+                    out.extend(text.lines().enumerate().filter(|(_, l)| calls.iter().any(|c| l.contains(c))).map(|(n, l)| format!("{}:{}: {}", p.display(), n + 1, l.trim())));
+                }
+            }
+        }
+        let mut found = Vec::new();
+        walk(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), &mut found);
+        assert!(found.is_empty(), "{found:#?}");
+    }
+}
+
+#[cfg(test)]
+mod notice_tests {
+    use super::Notice;
+
+    #[test]
+    fn an_error_is_said_without_its_number() {
+        let said = |words: &str| Notice::error(words).text;
+        assert_eq!(said("a.txt could not be saved: Permission denied (os error 13)"), "a.txt could not be saved: Permission denied");
+        assert_eq!(said("a: denied (os error -5)."), "a: denied.");
+        assert_eq!(said("a (b)"), "a (b)");
+    }
+}
+
+#[cfg(test)]
 mod link_tests {
-    use super::{link_target, LinkTarget};
+    use super::{link_parts, link_target, LinkTarget};
     use std::path::PathBuf;
 
     /// An address with a scheme is the system's; anything else is a path,
@@ -24631,11 +24956,25 @@ mod link_tests {
         assert_eq!(link_target("mailto:a@b.c"), LinkTarget::Url("mailto:a@b.c".into()));
         assert_eq!(link_target("docs/a b.svg"), LinkTarget::Path(PathBuf::from("docs/a b.svg")));
         assert_eq!(link_target("/Users/me/x%20y.png"), LinkTarget::Path(PathBuf::from("/Users/me/x y.png")));
-        assert_eq!(link_target("file:///Users/me/a%20b.svg#top"), LinkTarget::Path(PathBuf::from("/Users/me/a b.svg")));
+        assert_eq!(link_target("file:///Users/me/a%20b.svg#top"), LinkTarget::Path(PathBuf::from("/Users/me/a b.svg#top")));
         assert_eq!(link_target("file://localhost/tmp/x"), LinkTarget::Path(PathBuf::from("/tmp/x")));
         assert_eq!(link_target("C:\\work\\a.txt"), LinkTarget::Path(PathBuf::from("C:\\work\\a.txt")));
         assert_eq!(link_target("100%"), LinkTarget::Path(PathBuf::from("100%")));
         assert_eq!(link_target("#heading"), LinkTarget::Here);
+        assert_eq!(link_target("main.rs:42"), LinkTarget::Path(PathBuf::from("main.rs:42")));
+        assert_eq!(link_target("localhost:3000"), LinkTarget::Url("localhost:3000".into()));
+    }
+
+    /// An agent names a file with its heading or its line, and the file was
+    /// looked for under all of that.
+    #[test]
+    fn a_links_path_has_its_place_in_the_file() {
+        assert_eq!(link_parts("a.md"), [("a.md", "")]);
+        assert_eq!(link_parts("a.md#set-up"), [("a.md#set-up", ""), ("a.md", "set-up")]);
+        assert_eq!(link_parts("src/a.rs#L42-L50"), [("src/a.rs#L42-L50", ""), ("src/a.rs", "L42-L50")]);
+        assert_eq!(link_parts("src/a.rs:42"), [("src/a.rs:42", ""), ("src/a.rs", "42")]);
+        assert_eq!(link_parts("src/a.rs:42:7"), [("src/a.rs:42:7", ""), ("src/a.rs", "42:7"), ("src/a.rs:42", "7")]);
+        assert_eq!(link_parts("C:\\work\\a.txt"), [("C:\\work\\a.txt", "")]);
     }
 }
 
@@ -24712,7 +25051,8 @@ pub(crate) enum LinkTarget {
     /// An address with a scheme (`https:`, `mailto:`): the system's.
     Url(String),
     /// A file or folder, as the link wrote it: outright, from a folder,
-    /// or as a `file:` address, decoded.
+    /// or as a `file:` address, decoded, with the place in it still at its
+    /// end (`link_parts`).
     Path(PathBuf),
     /// A place in the page (`#heading`): nothing to open.
     Here,
@@ -24731,11 +25071,38 @@ pub(crate) fn link_target(url: &str) -> LinkTarget {
         Some(s) if s.eq_ignore_ascii_case("file") => {
             let rest = &url["file:".len()..];
             let rest = rest.strip_prefix("//localhost").or_else(|| rest.strip_prefix("//")).unwrap_or(rest);
-            let rest = rest.split(['#', '?']).next().unwrap_or(rest);
+            let rest = rest.split('?').next().unwrap_or(rest);
             LinkTarget::Path(PathBuf::from(percent_decoded(rest)))
         }
+        // `main.rs:42` is a file and its line.
+        Some(s) if s.contains('.') && url[s.len() + 1..].starts_with(|c: char| c.is_ascii_digit()) => LinkTarget::Path(PathBuf::from(percent_decoded(url))),
         Some(_) => LinkTarget::Url(url.to_string()),
         None => LinkTarget::Path(PathBuf::from(percent_decoded(url))),
+    }
+}
+
+/// What a link's path may be of a file and of a place in it, the likeliest
+/// first: all of it a name, a heading or a line after its `#`, and a line
+/// after its colon, as an agent names one (`src/main.rs:42`).
+fn link_parts(path: &str) -> Vec<(&str, &str)> {
+    let mut all = vec![(path, "")];
+    all.extend(path.split_once('#'));
+    // The line, and the column after it, from the end.
+    let line = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit() || b == b'-');
+    if let Some((before, last)) = path.rsplit_once(':').filter(|(_, last)| line(last)) {
+        if let Some((file, _)) = before.rsplit_once(':').filter(|(_, n)| line(n)) {
+            all.push((file, &path[file.len() + 1..]));
+        }
+        all.push((before, last));
+    }
+    all
+}
+
+/// The path a `file:` address names, for what the system hands over.
+pub(crate) fn path_of_url(url: &str) -> Option<PathBuf> {
+    match link_target(url) {
+        LinkTarget::Path(path) if url.starts_with("file:") => Some(path),
+        _ => None,
     }
 }
 
@@ -24760,6 +25127,28 @@ fn percent_decoded(s: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+/// What `of` says heard by the workbench with the window it was made in: the
+/// main one, or the settings'. Never `subscribe_in` nor `update_in` on a
+/// `Workbench`: gpui hands those the window that read the view last as it was
+/// drawn, and the settings and the file browser's panel read it too. Save As
+/// was answered from the panel, whose window was gone by then, and nothing was
+/// written and nothing said.
+pub(crate) fn hear<E, Ev>(cx: &mut Context<Workbench>, of: &Entity<E>, window: &Window, mut f: impl FnMut(&mut Workbench, &Entity<E>, &Ev, &mut Window, &mut Context<Workbench>) + 'static) -> Subscription
+where
+    E: EventEmitter<Ev>,
+    Ev: 'static,
+{
+    let (me, home) = (cx.weak_entity(), window.window_handle());
+    App::subscribe(cx, of, move |of, ev, cx| {
+        let _ = home.update(cx, |_, window, cx| me.update(cx, |w, cx| f(w, &of, ev, window, cx)));
+    })
+}
+
+/// The same after a wait: the workbench with the window the wait began in.
+pub(crate) fn back_home<R>(this: &WeakEntity<Workbench>, cx: &mut AsyncWindowContext, f: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) -> R) -> Option<R> {
+    cx.update(|window, cx| this.update(cx, |w, cx| f(w, window, cx)).ok()).ok().flatten()
+}
+
 /// A click on a link in the conversation or in a file, from the markdown
 /// view (`transcript::md_view_in`). A left or middle click, a key or a
 /// tap opens it; a right click is the menu's. The window's workbench
@@ -24773,7 +25162,7 @@ pub(crate) fn link_clicked(url: &SharedString, ev: &ClickEvent, window: &mut Win
     if !opens {
         return;
     }
-    let Some(wb) = cx.try_global::<crate::MainWorkbench>().and_then(|m| m.0.upgrade()) else { return cx.open_url(url) };
+    let Some(wb) = cx.try_global::<crate::MainWorkbench>().and_then(|m| m.0.upgrade()) else { return crate::sys::open_url(url, cx) };
     wb.update(cx, |this, cx| this.open_link(url, window, cx));
 }
 
@@ -24800,3 +25189,19 @@ pub(crate) fn link_items(url: &str, words: &str, raw: &str) -> Vec<(&'static str
     items
 }
 
+
+#[cfg(test)]
+mod foot_tests {
+    use super::FootPill;
+
+    /// Something new goes before the way back, and the way back comes far from the end and stays until the reader is nearer.
+    #[test]
+    fn one_pill_over_the_foot() {
+        let at = |new, off, was| FootPill::at(new, off, 600., was);
+        assert_eq!((at(false, 0., None), at(false, 440., None), at(false, 460., None)), (None, None, Some(FootPill::End)));
+        assert_eq!((at(false, 300., Some(FootPill::End)), at(false, 200., Some(FootPill::End))), (Some(FootPill::End), None));
+        assert_eq!((at(true, 10., None), at(true, 2000., Some(FootPill::End))), (Some(FootPill::New), Some(FootPill::New)));
+        // A low view has its pill no sooner than 240 points from the end.
+        assert_eq!((FootPill::at(false, 200., 100., None), FootPill::at(false, 250., 100., None)), (None, Some(FootPill::End)));
+    }
+}

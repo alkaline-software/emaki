@@ -3137,7 +3137,7 @@ impl Interactivity {
                                 cursor_offset,
                                 // What a hand pressed is held while it is
                                 // carried. (Studio addition.)
-                                cursor_style: drag_cursor_style.map(|style| if style == crate::CursorStyle::PointingHand { crate::CursorStyle::ClosedHand } else { style }),
+                                cursor_style: drag_cursor_style.map(|style| if matches!(style, crate::CursorStyle::PointingHand | crate::CursorStyle::OpenHand) { crate::CursorStyle::ClosedHand } else { style }),
                                 external_payload_source,
                             });
                             pending_mouse_down.take();

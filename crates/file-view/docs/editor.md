@@ -4,13 +4,13 @@ Two editors share one text: the code editor's (`EditorState`, the toolkit's, ven
 
 ## The rendered editor
 
-A note's editor, made to take in a whole file. A span's marks hide unless the caret is in them. What it does not draw itself is a **piece** (`pane/doc.rs`): the reading view drawn over the piece's lines, which opens to its source at a press. Pieces are a YAML header, a picture, a footnote, HTML, a fenced div, and any paragraph with a formula; in Quarto also references, shortcodes and attributes.
+A note's editor, made to take in a whole file. A span's marks hide unless the caret is in them. What it does not draw itself is a **piece** (`pane/doc.rs`): the reading view drawn over the piece's lines, which opens to its source at a press. Pieces are a YAML header, a picture among words, a footnote, HTML, a fenced div, and any paragraph with a formula; in Quarto also references, shortcodes and attributes. A piece may also be one thing that is never opened (`Stop::Whole`): a picture, a file or a card alone on its line (Pictures, frames and cards).
 
 - **Formulas** are in every markdown file and in LaTeX and Typst (`has_formula`, `formula_blocks`). A dollar sign opens one by Pandoc's rule, so `$5 and $10` is two prices. A LaTeX or Typst paragraph is written as markdown by itself, so a macro of the preamble's is not known in it. MiTeX's table of commands names some symbols as Typst named them before 0.13 (`diff`, `angle.l`); `math::spec` gives them their names now, and the copy in `vendor/mitex` writes with the table it is given. One old name and Typst sets nothing of the formula.
 - **Code among a LaTeX or Typst file's words** that the editor does not draw is hidden when it makes room or rules (`\noindent`, `#h(4pt)`, `TYPST_LAYOUT`) and shown as written, quiet, when it has words of its own (`\SI{14}{\hour}`, `#station("K1")`): hidden, they would go from the sentence.
 - **GitHub's alerts** (`> [!NOTE]` and its kin) are drawn with the bar and the title in the kind's color (`markdown::alert_color`), the brackets hidden as a span's marks are.
 - A piece's height is known once it is laid out, and may change when its picture comes in: it asks for another frame with `request_animation_frame`. A `notify` while the window is drawn is dropped, and the picture stood over the words under it.
-- Past 256 KB (`DOC_MOST`) a file reads as it reads and is written raw.
+- Past 1 MB (`doc::most`) a file reads as it reads and is written raw. A library's notes are written in as they read whatever their length, up to 16 MB. A letter reads the whole text again, so what is done for each line and each piece at every key is done by a search and never by a walk from the start: a walk took 45 of 72 ms in a text of 1,800 formulas (December 2026). The step `bench=40` of a script prints what a letter, a flick and an opening cost.
 - **A long document read so makes the blocks in the pane and no others** (`blocks.rs` in the toolkit's `text/`). It is laid out whole once and each block's place is kept. A block that changes height on its own (a picture, a fold) is made at every frame, and what a find, a copy or the headings need of the rest comes from the text. A new kind of block that holds something of its own (a scroll, a fold) keeps it in `NodeContext`, or it is lost out of sight.
 - **A line wrapped over many rows is shaped where it is looked at** (`rows_near` in the toolkit's `element.rs`), so a file of one line opens as any other.
 
@@ -37,9 +37,57 @@ A note's editor, made to take in a whole file. A span's marks hide unless the ca
 - **The line the eye is on stays where it stands** (`eye`): the caret's where it is in sight, else the first whole one. What comes over it (the marks ⌘A shows, a picture, a narrower window, a change on the disk, the find's card) moves the page by as much. A change of the text carries the line with it (`carried_line`).
 - **A mark typed over a selection goes round it** (`surround`), and a tab over several lines of words does nothing: each took the words' place once. In a block of code ⇥, ⇧⇥ and ↩ are its language's (`code_tab`, `code_enter`).
 - **⌫ where a line's words begin takes its marks whole** (`blocks::marks_gone`), and under a table it goes into the last cell: with the empty line between gone, the words were a row.
-- **What is pasted is read by where it falls** (`paste_as`, `Pane::paste_files`): an address on words is their link, a sheet's cells are a table, a picture is written beside the file as `image.png` and named there.
+- **What is pasted is read by where it falls** (`paste_as`, `Pane::paste_files`): an address on words is their link, a sheet's cells are a table, a picture is written where the product keeps such (`Notes::keep`), beside the file as `image.png` where it says nothing, and named there.
 - **Lines move by what they are in** (`traded`): an item with what is under it past its neighbor, a paragraph past the next, a line of code within its fences, a table's row under its head.
 - A word begun after a space is a step of undo of its own (`Doc::replace`), as in the raw editor.
+
+## Links by name
+
+`[[Name]]`, `[[Name#Heading]]`, `[[Name#Heading#Under]]`, `[[Name#^block]]` and `[[Name|words]]` (`file_core::notes`, `pane/links.rs`), in markdown and Quarto. The product answers where a name leads (`Host::notes`, the trait `Notes`), and without an answer it is looked for beside the file.
+
+- **A file on its own has one as a link only where it leads to a file**, and any other `[[1]]` stands as it is written. In a library (`Notes::library`) every one is a link; one that leads nowhere is paler, and a press on it asks for its note to be made (`Asked::Make`).
+- They are found in what markdown's parser left as words (`markdown::wiki_links`), and not by the parser's own option: with it on, `[[1]](address)` was no longer a link.
+- A link by name has an address of its own in the spans, `[[Name#Part]]` with a `?` first where it leads nowhere (`wiki_of`), so everything that knows a link knows it. Whether it leads anywhere is in a row's key (`layout.rs`): found after the row was laid out, it changed no row.
+- **Where names lead is asked off the window's thread** and kept until the product says its files changed (`notes_changed`) or the file is looked at again (`Pane::tick`). Until it is known the text shows as it did.
+- As one is typed, a card under the caret has what it may lead to: the notes, for `![[` the files too, after a `#` the headings of that note and after `#^` its named blocks. ↑ ↓ go along it, ↩ and ⇥ take what is lit, Escape puts it away till the brackets are left. It is out in the rendered editor and in the raw one. A link come to that is written already says nothing until it is typed in.
+- A block's name at its end (`words ^name`) is a mark in a library's notes, hidden while the caret is elsewhere, and is left out of a frame.
+- One followed opens the file at its heading or its block (`part_go`), told by the heading's own words, by GitHub's address of them and by Pandoc's.
+
+## Pictures, frames and cards
+
+A picture, a file or a card alone on its line is one thing (`figure.rs`, `pane/things.rs`), in every markdown file that is not Quarto's, whose pictures have captions and numbers of their own. Written as `![words](src)`, `![[name]]`, or HTML any app reads: `<img src width>`, `<embed>`, `<a href data-card="small|medium|large">`, in a `<p align>` where it is placed.
+
+| A file | Stands as |
+|---|---|
+| A picture | itself, its own size or the width asked, never past the words |
+| Markdown, Quarto, LaTeX, Typst, a notebook, code, any text | its words, read only, up to 560 points and then scrolled |
+| `![[Note#Heading]]`, `![[Note#^block]]` | that part alone |
+| CSV, Parquet, a workbook | a table under its name, up to 200 rows and 40 columns |
+| A PDF | its pages in the PDF reader, one showing whole; to be selected, copied, searched and zoomed, and not marked |
+| A Word document, a deck | the pages Export would write, kept in the product's cache until the file is written again |
+| A film or a sound | played there, on a Mac |
+| `data-card`, a file or a page of the web | a card of its size (`figure/card.rs`), a page read once over the network and kept (`file_core::link_card`) |
+
+- A press selects it, ringed; ⌫ and ⌦ take it out, ⌘C copies its line and a picture's pixels, ↩ opens a line under it, and **what is typed goes on a line under it**, since one letter would take the picture out. ↑ ↓ ← → stop at it (`live/editor/whole.rs`). One at the top of a file just opened is not ringed until the person goes to it (`Editor::fresh`).
+- Its bar comes over its top with the pointer: the name (and a new one where `Notes::renames`), a file's pages, left, center and right, its width against its own, View, and a menu. What has no room is left out from the left. Its edge takes a drag, and the line is written once, as it is let go.
+- A line is written back as it was: markdown or the brackets while it is at the left and its own size, else HTML, with the file's place in it.
+- **Its height goes by its line, its file's own measure and the room** (`Facts::tall`), known before it is drawn, so nothing moves as it comes in and one out of sight is not made.
+- A double press, or a press as the text reads, opens a picture over the window (`lightbox.rs`), ← and → going to the text's others; a card opens what it leads to.
+- A note in a frame frames nothing: a file in it is a card.
+- **A frame's gestures are its own until it is at its end** (`scroll::Inner`), and then the page's.
+- **The text's find goes through the pages in its frames too** (`pane/find_pages.rs`), each frame's after the words over it. A pattern is looked for in the words alone.
+- A link's right click has Show As: whole, a card of three sizes, a link. One among words comes out onto a line of its own.
+- A frame is a `Pane` (`Pane::framed`), so every kind shows as it does in a tab. It has no tools, keeps no place and is never written.
+- **A line of HTML that is a picture or a card ends its block** (`markdown::lone_tags`, `notes::parts`), for the editor, the pieces and Export alike. Markdown runs a block that opens with a tag to the next blank line, and a heading right under a picture was HTML.
+- **A key pressed in a field of a piece's is the field's** (`Editor::own`): the pieces stand inside the editor, and ⏎ in a picture's new name began a line in the text as well. An action of the editor's is bound through `own`.
+
+## A note that writes itself down
+
+`Page::saves` (`pane/itself.rs`): the text is written so long after the first change since the last writing, whole, by a file beside it and a rename; and as another file shows, and at `Pane::write_now`. What another program wrote meanwhile is joined with it line by line (`file_core::merge`), both kept where both changed the same line. A note open in two windows is one text: what is typed in one is in the other at once. No formatter runs. `Page::capitals` gives a sentence its capital as it is typed (`live/editor/capitals.rs`); one deleted and typed small again stays small.
+
+## The text as it is written, beside it
+
+`Pane::set_beside` and `Pane::draw_written` (`pane/beside.rs`): the code editor of the same file in a place of the product's own. What is typed in either is in the other at once. The tools, the find and the keys are for the side last written in (`by_raw`).
 
 ## A notebook
 
@@ -108,6 +156,7 @@ Every document that can be written in is checked: markdown, Quarto, LaTeX, Typst
 - **A line that goes on is one with the last.** The newlines within a paragraph are spaces in its text and its mask both, or the first word of a wrapped line is marked for having no capital.
 - **A piece draws its own words** (a paragraph with a formula, a callout, a footnote), so its marks are handed to its text view as words (`mark_pieces`, the toolkit's `TextWaves`). A right click on one opens the piece at that word, and the menu is the lines' own.
 - A text too long to be written in as it reads is not checked.
+- **F7 goes through them one after another**, in every kind of file that is checked (`parts/spell.rs`, `parts.md`).
 
 ## Rules
 
@@ -122,3 +171,40 @@ Every document that can be written in is checked: markdown, Quarto, LaTeX, Typst
 - **A side that is written in has the keyboard when it is turned to** (`focus_land`), of every kind, and not before the file is read.
 - **A press that gives the keyboard to something inside the pane ends there** (`prevent_default`), or the pane, which the press goes on to, takes it.
 - **A character is measured as it is laid out** (`TextSystem::layout_width`): Chinese in a monospace face takes two cells, and measured at its own width a line of it ran out of the pane.
+
+## Taking the editor in a notes app
+
+What a product with a library of notes answers and calls, on top of `viewer.md`'s table of what every product writes. `examples/notes.rs` is all of it over a small folder, and runs: `cargo run --locked -p file-view --example notes`.
+
+1. **Say what the notes are.** Write a type that is `file_core::notes::Notes` (it may be asked from any thread) and give it from `Host::notes`:
+
+   | Method | Answer |
+   |---|---|
+   | `library` | `true`: every `[[name]]` is a link, one that leads nowhere makes its note |
+   | `find(from, name)` | the file a wikilink's name, a picture's source or a link's address leads to; the name has no heading in it, and may have `%20` and its like. Called for many names in a row, so answer from a list of the library kept in memory |
+   | `offers(from, typed, frame)` | what `[[` may lead to, best first: `notes::ranked` puts a list in order. `frame` is `![[`, where files count too. Headings and blocks are not asked |
+   | `keep(from, ext, bytes)` | a picture pasted, written where the assets are |
+   | `bring(from, file)` | a file dropped or chosen, brought to the assets, or left where it is |
+   | `reference(from, file)` | how it is written in the note; none for `![name](path)` and `[name](path)` |
+   | `renames(file)` | whether its name in a bar takes another |
+   | `at_hand(file)` | `false` for one not on the device yet: it is not waited for |
+
+   Export finds what a note links to by the same answers (`Host::export`'s default); set `Wants::linked` there to have linked files set after the note, and `Wants::faces` for the faces offered.
+
+2. **Say how a note reads and is written down**: `Host::page` with a `Page` (the widest the words are, the room round them, `saves`, `capitals`). It is asked at every drawing, so a changed setting needs only a notify. The sizes and the language of the spelling are `pane::Settings`, the faces `fonts::set`, as in every product. A face for Chinese, Japanese or Korean is the first of those behind the words'; on a Mac one the app carries is registered with the system too, since a run's fallback is found by name among those Core Text knows (Sekai's `fonts::carry_cjk`). The spacing of a note is the crate's (`live/rhythm.rs`, `Pane::doc_look`): headings of 1.7, 1.5, 1.25 and 1.125 of the words, every row's line 1.6 of its size, an empty line a whole line.
+
+3. **Put the name over the words**: `Host::over_words` gives an element for the top of what the words scroll in, as wide as they are, made at each drawing. A field in it is the product's: it has its own focus, and a press in it has to stop there.
+
+4. **Do what is asked** in `Host::asked`: `Make` (make the note, call `notes_changed`, open it), `Rename` (rename the file, write every link to it in the library's other notes, which only the product can, call `notes_changed`), `Choice` (one of `Host::choices`' own, for a file's menu: a tab, an assets card), `Written` (the note's text is on the disk now).
+
+5. **Call back**: `notes_changed(cx)` whenever a file of the library came, went or moved. `Pane::moved(to)` for a note renamed or moved while it is open. `Pane::write_now(cx)` for every pane as the window loses the front, as a tab closes, before the library changes and before the app ends: it waits for nothing. Turning to another file does it by itself (`Viewer::show`). A note put in the trash: drop its pane without it.
+
+6. **A pane a note, a viewer a window.** `Pane::open` for each tab, kept while the tab is; `Viewer::show` as one comes forward; `Viewer::draw` where the page goes and `Viewer::over` last. A note in a second window (a menu bar's) is a second `Pane` of the same path with a viewer of its own. `PaneEvent::Open(path)` is a link followed: `path` may be a note, an asset or a file outside the library. `drafts` still outlive a crash, and hold at most what is newer than the last writing.
+
+7. **The source pane**: `pane.set_beside(true)` and `draw_written` in the product's own card beside the page, after `Viewer::draw` in the same render, since that is what brings the pane up to date. The product has the edge between them, its width and the motion.
+
+8. **Files carried over the page**: `Pane::files_held(Some(position))` while they are over it (a line shows where they would come in, and the page goes by near an edge), `files_held(None)` as they leave, `files_dropped(files, position)` as they are let go. `Pane::put_files` puts files in at the caret, for an Insert of the product's.
+
+9. **The keys** are `key_bindings()` and `shortcuts::bindings`. In the rendered editor's context (`live::LIVE_CONTEXT`) are ⌘B, ⌘I, ⌘U, ⇧⌘X, ⇧⌘C, ⌘↩ and the moves; a key of the window's own that is the same is bound with no context, before them.
+
+What is not here yet: a finger's handles, its loupe and the system's edit menu over a selection, and a scroller pulled past its end. An iPhone's and an iPad's editor brings them when it moves (the product's `editor/touch.rs` and `scroll.rs`).

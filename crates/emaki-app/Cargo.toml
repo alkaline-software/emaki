@@ -11,10 +11,11 @@ path = "src/main.rs"
 
 [dependencies]
 # The theme's icons measured, to be set in the middle of their square; gpui's own version.
-usvg = { version = "0.46.0", default-features = false }
+usvg = { version = "0.49.0", default-features = false }
 emaki-core = { path = "../emaki-core" }
-# The studio's own, one source for every product (`docs/components.md` of the standards): the icons, the panel that asks for files, and the panes that show them.
+# The studio's own, one source for every product (`docs/components.md` of the standards): the icons, the cursors, the panel that asks for files, and the panes that show them.
 icons = { path = "../icons" }
+cursors = { path = "../cursors" }
 file-browser = { path = "../file-browser" }
 file-core = { path = "../file-core" }
 file-view = { path = "../file-view" }
@@ -81,8 +82,10 @@ block2 = "0.6"
 # have CJK characters, which are monospaced, where a face's file is
 # (`fonts::system_families`). gpui's own, already in the build.
 core-text = "21"
-objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSRunningApplication", "NSWorkspace", "NSSpellChecker", "NSPasteboard", "NSColor", "NSSound", "NSEvent", "NSGraphicsContext", "block2"] }
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSRunningApplication", "NSWorkspace", "NSSpellChecker", "NSPasteboard", "NSColor", "NSSound", "NSEvent", "NSDockTile", "NSMenu", "NSMenuItem", "NSGraphicsContext", "block2"] }
 objc2-foundation = { version = "0.3", features = ["NSData", "NSString", "NSURL", "NSArray", "NSRange", "NSDictionary", "NSUserDefaults", "NSBundle"] }
+# The system's leave to notify, asked at a press in the settings (`sys::may_notify`); gpui's own, already in the build.
+objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }
 raw-window-handle = "0.6"
 # The renderer of a panel another app shows (`beside/pane.rs`): gpui's own,
 # at the same version.

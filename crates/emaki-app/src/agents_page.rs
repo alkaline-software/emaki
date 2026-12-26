@@ -1053,7 +1053,7 @@ impl Workbench {
             .child(Icon::new(IconName::ChevronRight).with_size(px(11.)))
             .child(div().min_w_0().truncate().child(a.name));
 
-        let link = |id: &'static str, label: &'static str, url: &'static str, theme: &gpui_component::Theme| crate::branches::small_pill(id, "icons/external-link.svg", label, Press::Quiet, false, theme).on_click(move |_, _, cx| cx.open_url(url));
+        let link = |id: &'static str, label: &'static str, url: &'static str, theme: &gpui_component::Theme| crate::branches::small_pill(id, "icons/external-link.svg", label, Press::Quiet, false, theme).on_click(move |_, _, cx| crate::sys::open_url(url, cx));
         let head = h_flex()
             .gap(px(16.))
             .items_center()
@@ -1145,7 +1145,7 @@ impl Workbench {
                             Os::Windows => t("Open it and install.").to_string(),
                             Os::Linux => t("Install it with your software installer.").to_string(),
                         };
-                        col.child(numbered_at(1, true, h_flex().gap(px(10.)).items_center().child(prose("download", tf("Download {agent} from {maker}:", &[("agent", &a.name), ("maker", &a.maker)]), cx)).child(crate::branches::small_pill("agent-download", "icons/download.svg", t(DOWNLOAD), crate::workbench::Press::Quiet, false, &tinted).on_click(move |_, _, cx| cx.open_url(url))).into_any_element()))
+                        col.child(numbered_at(1, true, h_flex().gap(px(10.)).items_center().child(prose("download", tf("Download {agent} from {maker}:", &[("agent", &a.name), ("maker", &a.maker)]), cx)).child(crate::branches::small_pill("agent-download", "icons/download.svg", t(DOWNLOAD), crate::workbench::Press::Quiet, false, &tinted).on_click(move |_, _, cx| crate::sys::open_url(url, cx))).into_any_element()))
                             .child(numbered(2, prose("download-open", open, cx).into_any_element()))
                     }
                     Some(by) => {
@@ -1228,7 +1228,7 @@ impl Workbench {
                         .child(self.command_box(format!("agent-git-{}-linux", a.id), agents::GIT_LINUX.into(), os == Os::here(), cx)),
                     Os::Windows => col
                         .child(prose("what", t("Download Git for Windows and install it with the default choices.").into(), cx))
-                        .child(h_flex().child(crate::branches::small_pill("agent-git-download", "icons/download.svg", t("Download Git"), crate::workbench::Press::Quiet, false, &tinted).on_click(|_, _, cx| cx.open_url(agents::GIT_WINDOWS)))),
+                        .child(h_flex().child(crate::branches::small_pill("agent-git-download", "icons/download.svg", t("Download Git"), crate::workbench::Press::Quiet, false, &tinted).on_click(|_, _, cx| crate::sys::open_url(agents::GIT_WINDOWS, cx)))),
                 }
             };
             let tall = self.agent_git_h.clone();
@@ -1311,7 +1311,7 @@ impl Workbench {
             let mut body = v_flex().gap(px(10.)).child(prose(t("GitHub keeps your repositories online, and Emaki fetches and publishes there once git is signed in.").into(), cx));
             let install = match self.usable_ways(a, os).first() {
                 Some(w) => v_flex().gap(px(8.)).child(prose(if here { t("Run in the terminal:").into() } else { t("Run in a terminal on that computer:").into() }, cx)).child(self.command_box(format!("agent-gh-{}", os.as_str()), w.command.into(), here, cx)),
-                None => v_flex().items_start().gap(px(8.)).child(prose(t("Install GitHub's tool:").into(), cx)).child(crate::branches::small_pill("agent-gh-get", "icons/external-link.svg", "GitHub CLI", crate::workbench::Press::Quiet, false, &tinted).on_click(|_, _, cx| cx.open_url(agents::GH_INSTALL))),
+                None => v_flex().items_start().gap(px(8.)).child(prose(t("Install GitHub's tool:").into(), cx)).child(crate::branches::small_pill("agent-gh-get", "icons/external-link.svg", "GitHub CLI", crate::workbench::Press::Quiet, false, &tinted).on_click(|_, _, cx| crate::sys::open_url(agents::GH_INSTALL, cx))),
             };
             body = body
                 .child(numbered(1, install.into_any_element()))
@@ -1321,7 +1321,7 @@ impl Workbench {
                         .gap(px(10.))
                         .items_center()
                         .child(quiet(t("Prefer an app? GitHub Desktop works on the same repositories.").into(), cx))
-                        .child(crate::branches::small_pill("agent-desktop-get", "icons/download.svg", "GitHub Desktop", crate::workbench::Press::Quiet, false, &tinted).on_click(|_, _, cx| cx.open_url(agents::GITHUB_DESKTOP))),
+                        .child(crate::branches::small_pill("agent-desktop-get", "icons/download.svg", "GitHub Desktop", crate::workbench::Press::Quiet, false, &tinted).on_click(|_, _, cx| crate::sys::open_url(agents::GITHUB_DESKTOP, cx))),
                 );
             body
         });

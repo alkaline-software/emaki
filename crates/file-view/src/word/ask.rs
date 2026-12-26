@@ -41,6 +41,10 @@ pub enum Asked {
     ChartData(usize),
     /// The words behind the page, their face and their size.
     Watermark,
+    /// A text frame's size, its place, and how far the text keeps from it.
+    FrameSize,
+    FramePlace,
+    FrameAir,
     /// Into how many columns and rows a cell goes.
     Split,
     /// What the drawing chosen is called.
@@ -167,6 +171,10 @@ impl WordPane {
                 let (text, font, size) = self.watermark_now();
                 vec![(phrase("Text"), text), (phrase("Font"), font), (phrase("Size (Blank for Auto)"), size.map(points).unwrap_or_default())]
             }
+            Asked::FrameSize | Asked::FramePlace | Asked::FrameAir => {
+                let words = if matches!(what, Asked::FrameSize) { [phrase("Width"), phrase("Height")] } else { [phrase("Horizontal"), phrase("Vertical")] };
+                words.into_iter().zip(self.frame_lengths(what)).map(|(w, v)| (w, v.map(|v| points(v / CM)).unwrap_or_default())).collect()
+            }
             Asked::Size => {
                 let (w, h) = self.size_here().unwrap_or_default();
                 vec![(phrase("Width"), points(w / CM)), (phrase("Height"), points(h / CM))]
@@ -182,7 +190,7 @@ impl WordPane {
         let fields = self.numbered_fields(&what).unwrap_or(fields);
         let mut dress = Dress::plain(fields.len() > 1);
         match what {
-            Asked::Margins | Asked::Size | Asked::Cell | Asked::CellAir | Asked::Edges => dress.unit = "cm",
+            Asked::Margins | Asked::Size | Asked::FrameSize | Asked::FramePlace | Asked::FrameAir | Asked::Cell | Asked::CellAir | Asked::Edges => dress.unit = "cm",
             Asked::Crop => dress.unit = "%",
             Asked::ChartData(_) => dress.wide = 420.,
             Asked::Envelope(_) | Asked::Labels(_) | Asked::Columns | Asked::Citation(_) => dress.wide = 460.,
@@ -341,6 +349,10 @@ impl Asks for WordPane {
             }
             Asked::Entry if !one.is_empty() => {
                 self.run("references.markEntry", json!({ "entry": one }), cx);
+            }
+            what @ (Asked::FrameSize | Asked::FramePlace | Asked::FrameAir) => {
+                let of = |i: usize| at(i).map(|v| v * f64::from(CM));
+                self.frame_said(&what, of(0), of(1), cx);
             }
             Asked::Angle => {
                 if let Some(degrees) = at(0) {

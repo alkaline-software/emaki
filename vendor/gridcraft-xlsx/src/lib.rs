@@ -37,7 +37,7 @@ mod slicers;
 mod styles;
 mod tables;
 
-pub use kept::{Looks, copy_tables, copy_to, is_stranger, left_behind, restyle, runs};
+pub use kept::{Looks, copy_tables, copy_to, is_stranger, left_behind, reruns, restyle, reworded, rich, runs, runs_in};
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 mod theme;

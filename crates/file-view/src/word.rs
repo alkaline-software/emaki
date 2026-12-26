@@ -33,6 +33,7 @@ use scale::Scale;
 use wordcraft_doc::Pos;
 use wordcraft_engine::{EditSnapshot, Session};
 use wordcraft_layout::DocLayout;
+use shown::Shown;
 
 use crate::i18n::{phrase, t, tf};
 use crate::magnet::Magnet;
@@ -54,6 +55,7 @@ mod clip;
 mod comments;
 mod emoji;
 mod find;
+mod frames;
 mod ghost;
 mod hand;
 mod heads;
@@ -80,10 +82,12 @@ mod several;
 mod shapes;
 mod things;
 mod split;
+mod shown;
 mod side;
 mod strip;
 mod tools;
 mod tray;
+mod turned;
 mod views;
 mod watermark;
 
@@ -113,6 +117,11 @@ pub fn bind_keys(cx: &mut App) {
         // The window has the first for a file's raw text, which a document has none of. The second is Word's own.
         KeyBinding::new("secondary-shift-v", PastePlain, Some(WORD_CONTEXT)),
         KeyBinding::new("secondary-alt-shift-v", PastePlain, Some(WORD_CONTEXT)),
+        // Read as they are pressed (`key`): a link and bullets.
+        // A product's window that has one of them bound keeps it from a
+        // listener, so nothing is bound to them here.
+        KeyBinding::new("secondary-k", gpui::NoAction, Some(WORD_CONTEXT)),
+        KeyBinding::new("secondary-shift-l", gpui::NoAction, Some(WORD_CONTEXT)),
         // As the page's box says it.
         KeyBinding::new("secondary-alt-g", crate::reader::GoToPage, Some(WORD_CONTEXT)),
     ]);
@@ -243,6 +252,8 @@ pub struct WordPane {
     ink: crate::ink::Ink,
     inks: RefCell<ink::Inks>,
     ink_hidden: bool,
+    /// Review's Simple Markup: the changes not marked, and a red bar beside each line that has any.
+    simple: bool,
     inking: Option<Task<()>>,
     /// The second view of the document, where there are two; the document by itself, and whether the panel beside it was out before.
     split: Option<split::Split>,
@@ -392,6 +403,7 @@ impl WordPane {
             ink: Default::default(),
             inks: Default::default(),
             ink_hidden: false,
+            simple: false,
             inking: None,
             split: None,
             alone: false,
@@ -840,6 +852,9 @@ impl WordPane {
         if self.pen_press(page, x, y, cx) {
             return;
         }
+        if e.click_count == 1 && !e.modifiers.modified() && self.bar_at(page, x, y) {
+            return self.show_changes(if self.session.view.show_markup { Shown::Simple } else { Shown::All }, cx);
+        }
         // On a link the caret stays where it is until the press turns out to
         // be a selection's beginning (`drag`).
         if self.link_down.take().is_none() && e.click_count <= 1 && !e.modifiers.modified() && self.session.painter.is_none() {
@@ -1229,7 +1244,7 @@ impl WordPane {
         if other {
             self.drawn.values_mut().filter(|d| d.rev == rev).for_each(|d| d.rev = !rev);
         }
-        let look = side::Look { body_pale: self.in_header(), margins_pale: !self.in_header(), changes: self.session.view.show_markup, marks: self.session.view.marks, apart: !self.as_sheet(), upright: match self.session.sel.focus.story { wordcraft_doc::StoryRef::Part(id) => Some(id), _ => None } };
+        let look = side::Look { body_pale: self.in_header(), margins_pale: !self.in_header(), changes: self.session.view.show_markup, simple: self.simple, marks: self.session.view.marks, apart: !self.as_sheet(), upright: match self.session.sel.focus.story { wordcraft_doc::StoryRef::Part(id) => Some(id), _ => None } };
         let dots = window.scale_factor();
         let views = self.views();
         let tops = scale.tops(&layout.pages);
@@ -1299,6 +1314,9 @@ impl Render for WordPane {
         self.sync_side(cx);
         self.meet_people(cx);
         self.sync_things(window, cx);
+        crate::parts::spell::Spells::spell_stand(self, window, cx);
+        // A pen taken up shows what it draws.
+        self.ink_hidden &= self.ink.tool().is_none();
         // A pen is in the hand while its page is turned to.
         if self.ink.tool().is_some() && self.pages.on != tools::Tab::Draw {
             crate::ink::hand::put_down(self, cx);

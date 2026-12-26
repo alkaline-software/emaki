@@ -51,6 +51,8 @@ pub(crate) fn head_of_part(heads: &[FileHead], part: &str) -> Option<usize> {
             own == part
         })
     })
+    // A wikilink has the heading's own words.
+    .or_else(|| file_core::notes::heading_of(&heads.iter().map(|h| (h.level as usize, h.title.as_str())).collect::<Vec<_>>(), &part))
 }
 
 thread_local! {
@@ -62,8 +64,20 @@ thread_local! {
 /// worked out and its lines laid out in less.
 const PART_WAIT: Duration = Duration::from_secs(5);
 
-/// The file about to be opened is to show this part of itself.
-pub(crate) fn go_once_open(file: &Path, part: String) {
+/// The line a part names, from 0: `L42`, `L42-L50` and `L42C7` as GitHub and
+/// the editors write them, or the bare `42` and `42:7` of a compiler.
+fn line_of(part: &str) -> Option<usize> {
+    let part = part.strip_prefix(['L', 'l']).unwrap_or(part);
+    let digits = part.find(|c: char| !c.is_ascii_digit()).unwrap_or(part.len());
+    let rest = &part[digits..];
+    let more = |c: char| c.is_ascii_digit() || matches!(c, 'L' | 'l' | 'C' | 'c' | ':' | '-');
+    let line: usize = part[..digits].parse().ok().filter(|_| rest.is_empty() || rest.starts_with([':', '-', 'C', 'c']) && rest.chars().all(more))?;
+    Some(line.saturating_sub(1))
+}
+
+/// The file about to be opened is to show this part of itself: a heading, a
+/// block's name or a line (`L42`).
+pub fn go_once_open(file: &Path, part: String) {
     let whole = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
     ONCE_OPEN.with(|o| *o.borrow_mut() = (!part.is_empty()).then(|| (whole(file), part, std::time::Instant::now())));
 }
@@ -277,24 +291,64 @@ impl Pane {
             self.part_due = None;
             return;
         }
+        // A block by its name, which is no heading.
+        if part.starts_with('^') {
+            let Some(text) = self.editor.as_ref().map(|ed| ed.state.read(cx).text().to_string()) else { return window.request_animation_frame() };
+            self.part_due = None;
+            if let Some(at) = file_core::notes::part_of(&text, &part) {
+                let line = text[..at.start].matches('\n').count();
+                match self.rendered() {
+                    Some(editor) => editor.update(cx, |e, cx| e.go_to_line(line, cx)),
+                    None => {
+                        if let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) {
+                            state.update(cx, |s, cx| s.set_cursor_position(gpui_component::input::Position::new(line as u32, 0), window, cx));
+                        }
+                    }
+                }
+            }
+            return;
+        }
         // Still being read, or a kind with no headings to go to.
         let Some(heads) = self.heads_now(cx) else {
             match self.view.as_ref().map(|v| &v.body) {
                 None | Some(FileBody::Reading | FileBody::Markdown(_)) => window.request_animation_frame(),
-                _ => self.part_due = None,
+                _ => self.part_line(&part, window, cx),
             }
             return;
         };
-        let Some(ix) = head_of_part(&heads, &part) else {
-            self.part_due = None;
-            return;
-        };
+        let Some(ix) = head_of_part(&heads, &part) else { return self.part_line(&part, window, cx) };
         if self.raw || self.head_stands(ix, cx).is_some() {
             self.part_due = None;
             self.head_go(ix, window, cx);
         } else {
             window.request_animation_frame();
         }
+    }
+
+    /// The part asked for as a line of the text, once the text is laid out.
+    fn part_line(&mut self, part: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(line) = line_of(part) else {
+            self.part_due = None;
+            return;
+        };
+        if let Some(editor) = self.canvas() {
+            if editor.read(cx).line_top(line.min(editor.read(cx).text().matches('\n').count())).is_none() {
+                return window.request_animation_frame();
+            }
+            self.part_due = None;
+            return editor.update(cx, |e, cx| e.go_to_line(line, cx));
+        }
+        let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) else {
+            self.part_due = None;
+            return;
+        };
+        let line = line.min(state.read(cx).text().to_string().matches('\n').count());
+        if state.read(cx).line_top(line).is_none() {
+            return window.request_animation_frame();
+        }
+        self.part_due = None;
+        self.line_glide(line, window, cx);
+        cx.notify();
     }
 
     /// Where a heading is drawn, in the window, as the file reads.
@@ -348,36 +402,41 @@ impl Pane {
         let Some((_, heads)) = self.heads.clone() else { return };
         let Some(head) = heads.get(ix) else { return };
         if self.raw {
-            let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) else { return };
-            let (at, to) = {
-                let s = state.read(cx);
-                let at = s.scroll_offset();
-                let to = s.line_top(head.line).zip(s.line_height()).and_then(|((top, view), line)| jumped(top, top + line, at.y, view));
-                (at, to)
-            };
-            let line = head.line as u32;
-            state.update(cx, |s, cx| {
-                s.set_cursor_position(gpui_component::input::Position::new(line, 0), window, cx);
-                // The caret's own scroll would show the line at the
-                // pane's foot at once; the glide below takes it instead.
-                if to.is_some() {
-                    s.set_scroll_offset(at, cx);
-                }
-            });
-            if let Some(to) = to {
-                self.glide_to(at.y, to, |this, y, cx| {
-                    if let Some(state) = this.editor.as_ref().map(|ed| ed.state.clone()) {
-                        state.update(cx, |s, cx| {
-                            let x = s.scroll_offset().x;
-                            s.set_scroll_offset(point(x, y), cx);
-                        });
-                    }
-                }, cx);
-            }
+            self.line_glide(head.line, window, cx);
         } else {
             self.head_glide(ix, cx);
         }
         cx.notify();
+    }
+
+    /// The caret to a line of the file as written, which glides to where a
+    /// place jumped to stands.
+    fn line_glide(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) else { return };
+        let (at, to) = {
+            let s = state.read(cx);
+            let at = s.scroll_offset();
+            let to = s.line_top(line).zip(s.line_height()).and_then(|((top, view), line)| jumped(top, top + line, at.y, view));
+            (at, to)
+        };
+        state.update(cx, |s, cx| {
+            s.set_cursor_position(gpui_component::input::Position::new(line as u32, 0), window, cx);
+            // The caret's own scroll would show the line at the
+            // pane's foot at once; the glide below takes it instead.
+            if to.is_some() {
+                s.set_scroll_offset(at, cx);
+            }
+        });
+        if let Some(to) = to {
+            self.glide_to(at.y, to, |this, y, cx| {
+                if let Some(state) = this.editor.as_ref().map(|ed| ed.state.clone()) {
+                    state.update(cx, |s, cx| {
+                        let x = s.scroll_offset().x;
+                        s.set_scroll_offset(point(x, y), cx);
+                    });
+                }
+            }, cx);
+        }
     }
 
     /// The file as it reads glides till that heading stands where a place
@@ -434,7 +493,14 @@ impl Pane {
 
 #[cfg(test)]
 mod tests {
-    use super::{head_of_part, heads_of, heads_written, Written};
+    use super::{head_of_part, heads_of, heads_written, line_of, Written};
+
+    #[test]
+    fn a_part_names_a_line() {
+        assert_eq!(["L42", "l42", "42", "42:7", "L42-L50", "L42C7", "42-50"].map(line_of), [Some(41); 7]);
+        assert_eq!(["", "L", "set-up", "1-set-up", "42nd", "L4x"].map(line_of), [None; 6]);
+        assert_eq!(line_of("0"), Some(0));
+    }
 
     #[test]
     fn an_address_leads_to_its_heading() {

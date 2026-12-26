@@ -2,8 +2,7 @@
 //! How they are drawn, and how one is chosen, moved, made larger, written
 //! in and taken away. A place is in the grid's points, from its first cell.
 
-use gridcraft_core::CellRef;
-use gridcraft_model::{Anchor, AnchorMode, Chart, Color, Shape, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Workbook};
+use gridcraft_model::{Anchor, AnchorMode, Chart, Color, ControlKind, Shape, ShapeKind, ShapeTextAlign, ShapeTextAnchor, Workbook};
 use serde_json::{json, Value};
 
 use super::letters::Turned;
@@ -19,6 +18,9 @@ pub(super) enum What {
     Image,
     Shape,
     Slicer,
+    /// A form control, and a group with one in it.
+    Control,
+    Tie,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -34,6 +36,8 @@ impl Object {
             What::Image => "image",
             What::Shape => "shape",
             What::Slicer => "slicer",
+            What::Control => "control",
+            What::Tie => "tie",
         }
     }
 
@@ -53,6 +57,9 @@ impl Object {
             What::Image => s.images.iter().find(|x| x.id == self.id).map(|x| &x.anchor),
             What::Shape => s.shapes.iter().find(|x| x.id == self.id).map(|x| &x.anchor),
             What::Slicer => s.slicers.iter().find(|x| x.id == self.id).map(|x| &x.anchor),
+            What::Control => s.controls.iter().find(|x| x.id == self.id).map(|x| &x.anchor),
+            // It stands where those in it do (`SheetPane::stands`).
+            What::Tie => None,
         }
     }
 }
@@ -65,6 +72,20 @@ pub(super) enum Taken {
     Shape(Box<Shape>),
     /// One of the parts', or ink, by the sheet it was on and its number there.
     Thing(Box<gridcraft_model::Sheet>, u32),
+    Control(Box<gridcraft_model::Control>),
+    /// Several at once, and those of them that are one group.
+    Many(Vec<Taken>),
+    Tie(Vec<Taken>),
+}
+
+impl Taken {
+    fn has_chart(&self) -> bool {
+        match self {
+            Taken::Chart(_) => true,
+            Taken::Many(all) | Taken::Tie(all) => all.iter().any(Taken::has_chart),
+            _ => false,
+        }
+    }
 }
 
 /// The one copied last, whichever workbook it is of, with the number the
@@ -109,18 +130,39 @@ fn resized(was: Place4, hand: (f32, f32), by: (f32, f32), least: f32, keep: bool
     [if hand.0 == 0. { x + w - nw } else { x }, if hand.1 == 0. { y + h - nh } else { y }, nw, nh]
 }
 
+/// A place in one frame, as far along in another.
+fn within([x, y, w, h]: Place4, from: Place4, to: Place4) -> Place4 {
+    let k = |a: f32, b: f32| if a.abs() < 0.01 { 1. } else { b / a };
+    let (kx, ky) = (k(from[2], to[2]), k(from[3], to[3]));
+    [to[0] + (x - from[0]) * kx, to[1] + (y - from[1]) * ky, w * kx, h * ky]
+}
+
 impl SheetPane {
     pub(super) fn objects(&self) -> Vec<Object> {
-        let Some(b) = self.data.book() else { return Vec::new() };
-        self.all_objects().into_iter().filter(|o| !b.sheet().tags.get(&o.id).is_some_and(|t| t.hidden)).collect()
+        self.all_objects().into_iter().filter(|o| self.shows(*o)).collect()
     }
 
-    /// The same with those that are hidden.
+    fn shows(&self, o: Object) -> bool {
+        self.data.book().is_some_and(|b| !b.sheet().tags.get(&o.id).is_some_and(|t| t.hidden)) && !self.is_hidden_ink(o)
+    }
+
+    /// The same with those that are hidden. A group is one, where the highest of those in it lies.
     pub(super) fn all_objects(&self) -> Vec<Object> {
+        let all = self.every_object();
+        let whole: Vec<Object> = all.iter().map(|o| self.whole_of(*o)).collect();
+        whole.iter().enumerate().filter(|(i, o)| !whole[i + 1..].contains(o)).map(|(_, o)| *o).collect()
+    }
+
+    /// Those that are drawn, each of a group by itself, the lowest first.
+    fn seen_objects(&self) -> Vec<Object> {
+        self.every_object().into_iter().filter(|o| self.shows(*o) && self.shows(self.whole_of(*o))).collect()
+    }
+
+    fn every_object(&self) -> Vec<Object> {
         let Some(b) = self.data.book() else { return Vec::new() };
         let s = b.sheet();
         let of = |what| move |id| Object { what, id };
-        let mut all: Vec<Object> = s.images.iter().map(|x| x.id).map(of(What::Image)).chain(s.charts.iter().map(|x| x.id).map(of(What::Chart))).chain(s.shapes.iter().filter(|x| !gridcraft_xlsx::is_stranger(x) || self.is_drawn(Object { what: What::Shape, id: x.id })).map(|x| x.id).map(of(What::Shape))).chain(s.slicers.iter().map(|x| x.id).map(of(What::Slicer))).collect();
+        let mut all: Vec<Object> = s.images.iter().map(|x| x.id).map(of(What::Image)).chain(s.charts.iter().map(|x| x.id).map(of(What::Chart))).chain(s.shapes.iter().filter(|x| !gridcraft_xlsx::is_stranger(x) || self.is_drawn(Object { what: What::Shape, id: x.id })).map(|x| x.id).map(of(What::Shape))).chain(s.slicers.iter().map(|x| x.id).map(of(What::Slicer))).chain(s.controls.iter().map(|x| x.id).map(of(What::Control))).collect();
         let stack = s.stack();
         all.sort_by_key(|o| stack.iter().position(|id| *id == o.id));
         all
@@ -162,6 +204,13 @@ impl SheetPane {
             if at == o {
                 return Some(place);
             }
+            // One of a group goes with it, and is sized with it.
+            if o.what != What::Tie {
+                let whole = self.whole_of(o);
+                if whole != o && (whole == at || self.also.contains(&whole)) {
+                    return Some(within(self.stands(geo, o)?, self.stands(geo, whole)?, self.place_of(geo, whole)?));
+                }
+            }
             // Those chosen with it go along.
             if self.also.contains(&o) {
                 let (mine, its) = (self.stands(geo, o)?, self.stands(geo, at)?);
@@ -176,8 +225,14 @@ impl SheetPane {
     /// Where it stands in the sheet.
     pub(super) fn stands(&self, geo: &Geo, o: Object) -> Option<Place4> {
         let b = self.data.book()?;
+        if o.what == What::Tie {
+            return self.parts_of(o).into_iter().filter_map(|o| self.stands(geo, o)).reduce(|[x, y, w, h], [a, b, c, d]| {
+                let (l, t) = (x.min(a), y.min(b));
+                [l, t, (x + w).max(a + c) - l, (y + h).max(b + d) - t]
+            });
+        }
         let a = o.anchor(b.wb(), b.ix())?;
-        Some(self.anchored_at(geo, &a, a.mode == AnchorMode::MoveAndSize || self.ink_object(o)))
+        Some(self.anchored_at(geo, &a, a.mode == AnchorMode::MoveAndSize || o.what == What::Control || self.ink_object(o)))
     }
 
     /// The same of an anchor. `cells`: what moves with its cells ends in the same cell as in its file.
@@ -192,7 +247,8 @@ impl SheetPane {
     /// The same in the drawing, from its top left.
     pub(super) fn object_box(&self, geo: &Geo, o: Object) -> Option<Bounds<Pixels>> {
         let b = self.data.book()?;
-        let a = o.anchor(b.wb(), b.ix())?;
+        let first = self.parts_of(o).into_iter().next()?;
+        let a = first.anchor(b.wb(), b.ix())?;
         self.object_in(geo, o, (self.off_of(geo, true, a.cell.col), self.off_of(geo, false, a.cell.row)))
     }
 
@@ -248,7 +304,39 @@ impl SheetPane {
             let along = ((x * w + y * h) / (w * w + h * h).max(1.)).clamp(0., 1.);
             (x - w * along).hypot(y - h * along) <= 6.
         };
-        self.objects().into_iter().rev().find(under).map(Hit::Object)
+        // A form control is worked by a press, and chosen by a right one or with ⌘: there a group box gives way to what stands in it.
+        let kind = |o: &Object| self.control_of(*o).map(|c| c.kind);
+        let found: Vec<Object> = self.seen_objects().into_iter().rev().filter(under).collect();
+        let chosen = |o: &Object| self.chosen_objects().contains(&self.whole_of(*o));
+        if self.controls.reach {
+            let boxed = |o: &&Object| kind(o) == Some(ControlKind::Group);
+            return found.iter().find(|o| !boxed(o)).or_else(|| found.first()).map(|o| Hit::Object(self.whole_of(*o)));
+        }
+        for o in &found {
+            match kind(o) {
+                Some(kind) if !chosen(o) => {
+                    if let Some((id, knob)) = self.control_at(p + self.frame.get().origin).filter(|k| k.0 == o.id) {
+                        return Some(Hit::Knob(id, knob));
+                    }
+                    // Words and a frame are nothing to press: it is for what is under them.
+                    if !matches!(kind, ControlKind::Label | ControlKind::Group) {
+                        return Some(Hit::None);
+                    }
+                }
+                _ => return Some(Hit::Object(self.whole_of(*o))),
+            }
+        }
+        None
+    }
+
+    /// The one of a group under a point of the window, for what is done to it alone.
+    pub(super) fn part_at(&self, whole: Object, p: Point<Pixels>) -> Option<Object> {
+        let geo = self.geo();
+        let q = p - self.frame.get().origin;
+        let parts = self.parts_of(whole);
+        let under = |o: &&Object| self.object_box(&geo, **o).is_some_and(|b| b.contains(&q));
+        let boxed = |o: &&Object| self.control_of(**o).is_some_and(|c| c.kind == ControlKind::Group);
+        parts.iter().rev().filter(|o| !boxed(o)).find(under).or_else(|| parts.iter().rev().find(under)).copied()
     }
 
     pub(super) fn hand_cursor(&self, hand: u8) -> Cursor {
@@ -339,15 +427,20 @@ impl SheetPane {
     pub(super) fn set_place(&mut self, o: Object, [x, y, w, h]: Place4, cx: &mut Context<Self>) {
         let (x, y) = (x.max(0.), y.max(0.));
         let geo = self.geo();
-        let (col, row) = (geo.col_at(x as f64 * geo.k), geo.row_at(y as f64 * geo.k));
-        let dot = super::fit::DOT;
-        let moves = self.ink_object(o) || self.data.book().and_then(|b| o.anchor(b.wb(), b.ix())).is_none_or(|a| a.mode == AnchorMode::MoveAndSize);
+        if o.what == What::Tie {
+            let Some(was) = self.stands(&geo, o) else { return };
+            let mark = self.data.book().map(|b| b.mark());
+            let to: Vec<_> = self.parts_of(o).into_iter().filter_map(|p| Some((p, within(self.stands(&geo, p)?, was, [x, y, w, h])))).collect();
+            to.into_iter().for_each(|(p, place)| self.set_place(p, place, cx));
+            if let Some((b, mark)) = self.data.book_mut().zip(mark) {
+                b.gather(mark);
+            }
+            return;
+        }
+        let moves = o.what == What::Control || self.ink_object(o) || self.data.book().and_then(|b| o.anchor(b.wb(), b.ix())).is_none_or(|a| a.mode == AnchorMode::MoveAndSize);
         let sized = self.stands(&geo, o).is_some_and(|[.., was_w, was_h]| (was_w - w).abs() > 0.5 || (was_h - h).abs() > 0.5);
         let mark = self.data.book().map(|b| b.mark());
-        let at = geo.kept(x);
-        let (dx, dy) = (at - geo.filed.as_ref().map_or(0., |f| f.start(col) as f32), (y - (geo.y(row) / geo.k) as f32) / dot);
-        let (w, h) = (if moves { geo.kept(x + w) - at } else { w / dot }, h / dot);
-        self.run("object.move", o.with(json!({"at": CellRef::new(row, col).a1(), "dx": dx, "dy": dy, "width": w, "height": h})), cx);
+        self.run("object.move", o.with(self.anchor_said([x, y, w, h], moves)), cx);
         if sized && self.thing_of(o).is_some() {
             self.refit(o, cx);
             if let Some((b, mark)) = self.data.book_mut().zip(mark) {
@@ -366,19 +459,27 @@ impl SheetPane {
             "up" | "down" | "left" | "right" if !m.secondary(cx) && !m.control => {
                 let by = if m.shift { 10. } else { 1. };
                 let geo = self.geo();
-                if let Some([x, y, w, h]) = self.place_of(&geo, o) {
-                    let (dx, dy) = match k.key.as_str() {
-                        "up" => (0., -by),
-                        "down" => (0., by),
-                        "left" => (-by, 0.),
-                        _ => (by, 0.),
-                    };
+                let (dx, dy) = match k.key.as_str() {
+                    "up" => (0., -by),
+                    "down" => (0., by),
+                    "left" => (-by, 0.),
+                    _ => (by, 0.),
+                };
+                // Those chosen with it go along, one step together.
+                let all: Vec<(Object, Place4)> = self.chosen_objects().into_iter().filter_map(|o| Some((o, self.place_of(&geo, o)?))).collect();
+                let mark = self.data.book().map(|b| b.mark());
+                for (o, [x, y, w, h]) in all {
                     self.set_place(o, [x + dx, y + dy, w, h], cx);
+                }
+                if let Some((b, mark)) = self.data.book_mut().zip(mark) {
+                    b.gather(mark);
                 }
             }
             "enter" if !m.modified() && self.thing_of(o).is_some() => {
                 self.equation_open(window, cx);
             }
+            // One with no words is set.
+            "enter" if !m.modified() && self.control_of(o).is_some_and(|c| !super::forms::has_words(c.kind)) => self.control_act("format", "sheet-control-format", window, cx),
             "enter" if !m.modified() => self.write_in(o, window, cx),
             "d" if m.secondary(cx) && !m.shift => self.object_act("twice", window, cx),
             "c" if m.secondary(cx) && !m.shift => self.object_act("copy", window, cx),
@@ -398,8 +499,8 @@ impl SheetPane {
     pub(super) fn object_act(&mut self, what: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(o) = self.object else { return };
         match what {
-            "out" if !self.also.is_empty() => {
-                let (known, own): (Vec<Object>, Vec<Object>) = self.chosen_objects().into_iter().partition(|o| !self.is_drawn(*o));
+            "out" if !self.also.is_empty() || o.what == What::Tie => {
+                let (known, own): (Vec<Object>, Vec<Object>) = self.chosen_objects().into_iter().flat_map(|o| self.parts_of(o)).partition(|o| !self.is_drawn(*o));
                 let mark = self.data.book().map(|b| b.mark());
                 own.into_iter().for_each(|o| self.object_gone(o, "Delete", cx));
                 let all: Vec<_> = known.into_iter().map(|o| if o.what == What::Slicer { ("slicer.delete", json!({"slicer": o.id})) } else { ("object.delete", o.with(json!({}))) }).collect();
@@ -420,7 +521,7 @@ impl SheetPane {
             }
             "copy" | "cut" => {
                 static LAST: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-                let Some(taken) = self.take_up(o) else { return };
+                let Some(taken) = self.take_all() else { return };
                 let n = LAST.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + ((std::process::id() as u64) << 32);
                 let of = cx.entity_id();
                 cx.set_global(Held { n, of, what: taken });
@@ -430,16 +531,25 @@ impl SheetPane {
                 }
             }
             "twice" => {
-                if let Some(taken) = self.take_up(o) {
-                    self.put_again(taken, cx);
+                if let Some(taken) = self.take_all() {
+                    self.put_down_again(taken, cx);
                 }
             }
-            "write" => self.write_in(o, window, cx),
+            "write" => self.write_in(self.controls.within.filter(|w| self.whole_of(*w) == o).unwrap_or(o), window, cx),
             _ => {}
         }
     }
 
+    /// Those chosen, to be put down again.
+    fn take_all(&self) -> Option<Taken> {
+        let mut all: Vec<Taken> = self.all_objects().into_iter().filter(|o| self.chosen_objects().contains(o)).filter_map(|o| self.take_up(o)).collect();
+        if all.len() > 1 { Some(Taken::Many(all)) } else { all.pop() }
+    }
+
     fn take_up(&self, o: Object) -> Option<Taken> {
+        if o.what == What::Tie {
+            return Some(Taken::Tie(self.parts_of(o).into_iter().filter_map(|o| self.take_up(o)).collect()));
+        }
         if let Some((leaf, id)) = self.thing_taken(o) {
             return Some(Taken::Thing(Box::new(leaf), id));
         }
@@ -448,8 +558,9 @@ impl SheetPane {
             What::Chart => s.charts.iter().find(|x| x.id == o.id).map(|x| Taken::Chart(Box::new(x.clone()))),
             What::Image => s.images.iter().find(|x| x.id == o.id).map(|x| Taken::Image(Box::new(x.clone()))),
             What::Shape => s.shapes.iter().find(|x| x.id == o.id).map(|x| Taken::Shape(Box::new(x.clone()))),
+            What::Control => s.controls.iter().find(|x| x.id == o.id).map(|x| Taken::Control(Box::new(x.clone()))),
             // One column has one filter: another slicer of it is made by its tool.
-            What::Slicer => None,
+            What::Slicer | What::Tie => None,
         }
     }
 
@@ -458,13 +569,41 @@ impl SheetPane {
         let said = cx.read_from_clipboard().and_then(|i| i.metadata()?.strip_prefix(COPIED)?.strip_prefix(':')?.parse::<u64>().ok());
         let Some(held) = cx.try_global::<Held>().filter(|h| Some(h.n) == said) else { return false };
         // A chart's figures are in the workbook it was copied from.
-        if matches!(held.what, Taken::Chart(_)) && held.of != cx.entity_id() {
+        if held.what.has_chart() && held.of != cx.entity_id() {
             self.say(t("This could not be done."), cx);
             return true;
         }
         let taken = held.what.clone();
-        self.put_again(taken, cx);
+        self.put_down_again(taken, cx);
         true
+    }
+
+    /// Another of each, one step, and those are the ones chosen.
+    fn put_down_again(&mut self, taken: Taken, cx: &mut Context<Self>) {
+        let mark = self.data.book().map(|b| b.mark());
+        let mut new = vec![];
+        let all = if let Taken::Many(all) = taken { all } else { vec![taken] };
+        for one in all {
+            let (tied, parts) = if let Taken::Tie(parts) = one { (true, parts) } else { (false, vec![one]) };
+            let mut made = vec![];
+            for part in parts {
+                self.choose_object(None, cx);
+                self.put_again(part, cx);
+                made.extend(self.object);
+            }
+            if tied && made.len() > 1 {
+                made = self.tie_up(&made, cx).into_iter().collect();
+            }
+            new.extend(made);
+        }
+        if let Some((b, mark)) = self.data.book_mut().zip(mark) {
+            b.gather(mark);
+        }
+        if let Some((first, others)) = new.split_first() {
+            self.choose_object(Some(*first), cx);
+            self.also = others.to_vec();
+        }
+        cx.notify();
     }
 
     /// Another of it, a little down and to the right of the first.
@@ -481,7 +620,8 @@ impl SheetPane {
         let what = match &taken {
             Taken::Chart(_) => What::Chart,
             Taken::Image(_) => What::Image,
-            Taken::Shape(_) | Taken::Thing(..) => What::Shape,
+            Taken::Control(_) => What::Control,
+            Taken::Shape(_) | Taken::Thing(..) | Taken::Many(_) | Taken::Tie(_) => What::Shape,
         };
         fn off(a: &mut Anchor) {
             a.dx += 12.;
@@ -505,7 +645,8 @@ impl SheetPane {
                     off(&mut x.anchor);
                     s.shapes.push(*x);
                 }
-                Taken::Thing(..) => return false,
+                Taken::Control(x) => gridcraft_engine::cmd::controls::again(s, *x, id),
+                Taken::Thing(..) | Taken::Many(_) | Taken::Tie(_) => return false,
             }
             true
         });
@@ -528,8 +669,8 @@ impl SheetPane {
     // -- the words in a shape
 
     pub(super) fn write_in(&mut self, o: Object, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(shape) = self.shape_of(o).filter(|s| !matches!(s.kind, ShapeKind::Line | ShapeKind::Arrow | ShapeKind::Icon | ShapeKind::Ink)) else { return };
-        let words = shape.text.clone();
+        let shape = self.shape_of(o).filter(|s| !matches!(s.kind, ShapeKind::Line | ShapeKind::Arrow | ShapeKind::Icon | ShapeKind::Ink)).map(|s| s.text.clone());
+        let Some(words) = shape.or_else(|| self.control_of(o).filter(|c| super::forms::has_words(c.kind)).map(|c| c.words.clone())) else { return };
         let field = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 40));
         field.update(cx, |s, cx| {
             let end = words.len();
@@ -559,6 +700,9 @@ impl SheetPane {
     pub(super) fn keep_words(&mut self, cx: &mut Context<Self>) {
         let Some((o, field, _)) = self.inside.take() else { return };
         let words = field.read(cx).value().to_string();
+        if self.control_of(o).is_some_and(|c| c.words != words) {
+            self.run("control.format", json!({"id": o.id, "words": words}), cx);
+        }
         if self.shape_of(o).is_some_and(|s| s.text != words) {
             self.reshape(
                 o,
@@ -574,8 +718,17 @@ impl SheetPane {
 
     pub(super) fn render_inside(&self, geo: &Geo, theme: &gpui_component::Theme) -> Option<AnyElement> {
         let (o, field, _) = self.inside.as_ref()?;
-        let b = self.object_box(geo, *o)?;
-        let words = self.shape_of(*o)?.format.font_size.unwrap_or(11.) * geo.k as f32;
+        let mut b = self.object_box(geo, *o)?;
+        let words = match self.control_of(*o) {
+            Some(c) => {
+                // Beside its box, or in the line of its frame.
+                let [x, y, w, h] = super::controls::words_room(c, (f32::from(b.size.width) / geo.k as f32, f32::from(b.size.height) / geo.k as f32));
+                let k = geo.k as f32;
+                b = Bounds::new(b.origin + point(px(x * k), px(y * k)), size(px(w * k), px(h * k)));
+                super::controls::letters(c) * k
+            }
+            None => self.shape_of(*o)?.format.font_size.unwrap_or(11.) * geo.k as f32,
+        };
         Some(
             div()
                 .id("sheet-words")
@@ -603,7 +756,8 @@ impl SheetPane {
             return vec![row("slicer.clear", json!({"slicer": o.id}), "icons/filter-off.svg", t("Clear Filter")), Entry::Rule, one("object-out", "icons/trash.svg", phrase("Delete"))];
         }
         let mut out = vec![one("object-cut", "icons/scissors.svg", phrase("Cut")), one("object-copy", "icons/copy.svg", phrase("Copy")), one("object-twice", "icons/copy-plus.svg", phrase("Duplicate")), Entry::Rule];
-        if o.what == What::Shape && !self.is_line(o) && !self.is_drawn(o) {
+        let written = self.controls.within.filter(|w| self.whole_of(*w) == o).unwrap_or(o);
+        if o.what == What::Shape && !self.is_line(o) && !self.is_drawn(o) || self.control_of(written).is_some_and(|c| super::forms::has_words(c.kind)) {
             out.push(one("object-write", "icons/square-letter-a.svg", phrase("Edit Text")));
             out.push(Entry::Rule);
         }
@@ -612,10 +766,15 @@ impl SheetPane {
         if self.groups() {
             out.extend([one("arr-group", "icons/group.svg", phrase("Group|objects")), Entry::Rule]);
         }
-        if self.shape_of(o).is_some_and(|s| !s.format.group.is_empty()) {
+        if self.shape_of(o).is_some_and(|s| !s.format.group.is_empty()) || o.what == What::Tie {
             out.extend([one("arr-apart", "icons/ungroup.svg", phrase("Ungroup")), Entry::Rule]);
         }
         out.push(one("object-out", "icons/trash.svg", phrase("Delete")));
+        let own = self.control_rows();
+        if !own.is_empty() {
+            out.push(Entry::Rule);
+            out.extend(own);
+        }
         out
     }
 
@@ -630,7 +789,8 @@ impl SheetPane {
             let [x, y, w, h] = self.place_of(geo, of).unwrap_or_default();
             Bounds::new(point(o.x + px(x * k), o.y + px(y * k)), size(px(w * k), px(h * k)))
         };
-        for of in self.objects() {
+        let ghost = self.drawn_so_far();
+        for of in self.seen_objects() {
             let p = place(of);
             let turn = self.turn_of(of);
             if !super::art::round(p, turn.angle).dilate(px(12.)).intersects(&seen) {
@@ -677,7 +837,16 @@ impl SheetPane {
                         self.paint_slicer(slicer, p, k, theme, window, cx);
                     }
                 }
+                What::Control => {
+                    if let Some(c) = self.control_of(of) {
+                        self.paint_control(c, p, k, theme, window, cx);
+                    }
+                }
+                What::Tie => {}
             }
+        }
+        if let Some((c, [x, y, w, h])) = ghost {
+            self.paint_control(&c, Bounds::new(point(o.x + px(x * k), o.y + px(y * k)), size(px(w * k), px(h * k))), k, theme, window, cx);
         }
         let frame = |p: Bounds<Pixels>, angle: f32, window: &mut Window| {
             let corners = [p.origin, p.top_right(), p.bottom_right(), p.bottom_left()].map(|q| super::art::about(q, p.center(), angle));
@@ -689,10 +858,10 @@ impl SheetPane {
                 window.paint_path(path, theme.primary);
             }
         };
-        for of in self.also.iter().filter(|of| of.anchor(b.wb(), b.ix()).is_some()) {
+        for of in self.also.iter().filter(|of| self.stands(geo, **of).is_some()) {
             frame(place(*of), self.turn_of(*of).angle, window);
         }
-        if let Some(of) = self.object.filter(|of| of.anchor(b.wb(), b.ix()).is_some()) {
+        if let Some(of) = self.object.filter(|of| self.stands(geo, *of).is_some()) {
             let p = place(of);
             let line = self.is_line(of);
             let turn = self.turn_of(of);
@@ -735,7 +904,7 @@ impl SheetPane {
     /// Whether those chosen can be one group: pictures and shapes, and no thing of the parts, which the file has in its own way.
     pub(super) fn groups(&self) -> bool {
         let all = self.chosen_objects();
-        all.len() > 1 && all.iter().all(|o| matches!(o.what, What::Image | What::Shape) && !self.is_drawn(*o))
+        all.len() > 1 && all.iter().all(|o| matches!(o.what, What::Image | What::Shape | What::Control | What::Tie) && !self.is_drawn(*o))
     }
 
     /// The object chosen with those chosen beside it.

@@ -384,6 +384,21 @@ impl Application {
         self
     }
 
+    /// Registers what is asked before the app ends, whoever asks it to end:
+    /// its own menu and [`App::quit`], the Dock, the system as the person logs
+    /// out or shuts down. False keeps the app, and stops the log out. macOS
+    /// alone; elsewhere it is never asked. (Studio addition.)
+    pub fn on_should_quit<F>(&self, mut callback: F) -> &Self
+    where
+        F: 'static + FnMut(&mut App) -> bool,
+    {
+        let this = Rc::downgrade(&self.0);
+        self.0.borrow_mut().platform.on_should_quit(Box::new(move || {
+            this.upgrade().is_none_or(|app| callback(&mut app.borrow_mut()))
+        }));
+        self
+    }
+
     /// Returns a handle to the [`BackgroundExecutor`] associated with this app, which can be used to spawn futures in the background.
     pub fn background_executor(&self) -> BackgroundExecutor {
         self.0.borrow().background_executor.clone()
@@ -1618,8 +1633,36 @@ impl App {
                 .entry(*entity)
                 .or_default()
                 .insert(window_handle.id, invalidator.clone());
-            self.current_window_by_entity
-                .insert(*entity, window_handle.id);
+            // A view goes on belonging to the window that shows it: another
+            // window that reads it too (a panel, the settings) does not take
+            // it, or what the view waits for is answered to that window, and
+            // to nobody once it is closed.
+            let kept = self
+                .current_window_by_entity
+                .get(entity)
+                .is_some_and(|current| {
+                    *current != window_handle.id
+                        && self
+                            .tracked_entities
+                            .get(current)
+                            .is_some_and(|shown| shown.contains(entity))
+                });
+            if !kept {
+                self.current_window_by_entity
+                    .insert(*entity, window_handle.id);
+            }
+        }
+        // One this window shows no more goes to another that does.
+        for entity in tracked_entities.difference(entities) {
+            if self.current_window_by_entity.get(entity) == Some(&window_handle.id)
+                && let Some(other) = self
+                    .tracked_entities
+                    .iter()
+                    .find(|(id, shown)| **id != window_handle.id && shown.contains(entity))
+                    .map(|(id, _)| *id)
+            {
+                self.current_window_by_entity.insert(*entity, other);
+            }
         }
         tracked_entities.clear();
         tracked_entities.extend(entities.iter().copied());
@@ -2593,9 +2636,9 @@ impl App {
         });
     }
 
-    /// Run `f` against the entity's *current* window — the most recently
-    /// rendered window that referenced the entity, or its creation window if
-    /// it has yet to be rendered. Returns `None` if the entity has no
+    /// Run `f` against the entity's *current* window: the window that shows
+    /// the entity, the first of them where several do, or its creation window
+    /// if it has yet to be rendered. Returns `None` if the entity has no
     /// current window, or if that window has been closed, or if it is
     /// already on the update stack.
     #[inline(always)]
@@ -3983,6 +4026,45 @@ mod test {
         SystemWindowTab, SystemWindowTabController, TestAppContext, Window, WindowId,
         WindowOptions,
     };
+
+    /// Draws the number another entity holds, or nothing.
+    struct Reads(Option<crate::Entity<usize>>);
+
+    impl Render for Reads {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            if let Some(of) = &self.0 {
+                of.read(cx);
+            }
+            Empty
+        }
+    }
+
+    #[gpui::test]
+    fn test_a_view_stays_with_the_window_that_shows_it(cx: &mut TestAppContext) {
+        let shown = cx.new(|_| 7usize);
+        let home = cx.add_window(|_, _| Reads(Some(shown.clone())));
+        cx.run_until_parked();
+        let of = |cx: &mut TestAppContext| {
+            cx.update(|cx| cx.with_window(shown.entity_id(), |window, _| window.handle.id))
+        };
+        assert_eq!(of(cx), Some(home.window_id()));
+
+        // A panel that reads it too, and draws after, does not take it.
+        let panel = cx.add_window(|_, _| Reads(Some(shown.clone())));
+        cx.run_until_parked();
+        panel.update(cx, |_, _, cx| cx.notify()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(of(cx), Some(home.window_id()));
+
+        // Shown at home no more, it is the other window's.
+        home.update(cx, |view, _, cx| {
+            view.0 = None;
+            cx.notify();
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(of(cx), Some(panel.window_id()));
+    }
 
     #[gpui::test]
     fn test_sync_tab_group_follows_platform_grouping(cx: &mut TestAppContext) {

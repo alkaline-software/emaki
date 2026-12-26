@@ -28,6 +28,8 @@ pub(super) struct Look {
     pub(super) margins_pale: bool,
     /// What was changed marked as such.
     pub(super) changes: bool,
+    /// A red bar beside what was changed, where the changes are not marked.
+    pub(super) simple: bool,
     /// The marks of what is between the words: spaces, tabs, paragraphs.
     pub(super) marks: bool,
     /// The ink over the words left to the window (`ink.rs`), and the box written in, whose words stand upright meanwhile.
@@ -41,6 +43,7 @@ impl Look {
         how.display.dim_header = self.margins_pale;
         how.display.dim_body = self.body_pale;
         how.display.markup = self.changes;
+        how.display.simple = self.simple && !self.changes;
         how.display.marks = self.marks;
         how.display.placeholders = true;
         how.display.ink_apart = self.apart;
@@ -56,7 +59,7 @@ struct Small {
 }
 
 /// How the small pages are drawn: as the document reads.
-const SMALL: Look = Look { body_pale: false, margins_pale: false, changes: true, marks: false, apart: false, upright: None };
+const SMALL: Look = Look { body_pale: false, margins_pale: false, changes: true, simple: false, marks: false, apart: false, upright: None };
 
 pub(super) struct Side {
     pub(super) panel: Panel,

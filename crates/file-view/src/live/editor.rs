@@ -40,18 +40,21 @@ use crate::suggest::Grays as _;
 use crate::sublime;
 
 mod blocks;
+mod capitals;
 mod cells;
 mod ghost;
 mod making;
 mod typing;
+mod whole;
 
+pub(crate) use capitals::Capitals;
 pub use cells::{CellAt, Scope, TableFacts};
 pub use making::{Block, Here, Listed, Make};
 pub(crate) use typing::address;
 
 actions!(
     live,
-    [TakeWord, Enter, NewLine, Tab, Outdent, Backspace, Delete, DeleteWordBack, DeleteLineBack, DeleteWordOn, DeleteLineOn, ParagraphStart, ParagraphEnd, SelectParagraphStart, SelectParagraphEnd, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, WordLeft, WordRight, SelectWordLeft, SelectWordRight, LineStart, LineEnd, SelectLineStart, SelectLineEnd, DocStart, DocEnd, SelectDocStart, SelectDocEnd, PageUp, PageDown, SelectPageUp, SelectPageDown, Bold, Italic, Code, ToggleTask, Escape]
+    [TakeWord, Enter, NewLine, Tab, Outdent, Backspace, Delete, DeleteWordBack, DeleteLineBack, DeleteWordOn, DeleteLineOn, ParagraphStart, ParagraphEnd, SelectParagraphStart, SelectParagraphEnd, Left, Right, Up, Down, SelectLeft, SelectRight, SelectUp, SelectDown, WordLeft, WordRight, SelectWordLeft, SelectWordRight, LineStart, LineEnd, SelectLineStart, SelectLineEnd, DocStart, DocEnd, SelectDocStart, SelectDocEnd, PageUp, PageDown, SelectPageUp, SelectPageDown, Bold, Italic, Underline, Strike, Code, ToggleTask, Escape]
 );
 
 /// The key context of the editor's element.
@@ -107,6 +110,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-pagedown", SelectPageDown, c),
         KeyBinding::new("secondary-b", Bold, c),
         KeyBinding::new("secondary-i", Italic, c),
+        KeyBinding::new("secondary-u", Underline, c),
+        KeyBinding::new("secondary-shift-x", Strike, c),
         KeyBinding::new("secondary-shift-c", Code, c),
         KeyBinding::new("secondary-enter", ToggleTask, c),
         KeyBinding::new("escape", Escape, c),
@@ -174,6 +179,8 @@ pub struct MenuLink {
     pub url: String,
     pub words: String,
     pub raw: String,
+    /// Its bytes in the text.
+    pub at: Range<usize>,
 }
 
 /// A spelling or grammar mark a right click was on.
@@ -216,6 +223,8 @@ pub enum EditorEvent {
     Focused,
     /// The keyboard left it.
     Blurred,
+    /// The caret or the selection went elsewhere.
+    Moved,
     /// A link was clicked: its address as written.
     OpenLink(String),
     /// A right click, or a press on a table's handle: where, and what it
@@ -389,6 +398,20 @@ pub struct Piece {
     /// It is never opened to its source, which is no one's to write: the caret
     /// goes past it.
     pub stop: Option<Stop>,
+    /// How tall it is at a width, where that is known before it is drawn: it is
+    /// asked at every layout, and one out of sight is not made.
+    pub tall: Option<Rc<dyn Fn(f32) -> f32>>,
+    /// Of one that is whole: whether it is selected, told before it is drawn,
+    /// and the picture copied with its line.
+    pub picked: Rc<std::cell::Cell<bool>>,
+    pub copies: Option<std::path::PathBuf>,
+}
+
+impl Piece {
+    /// Lines drawn by `draw`, opened to their source as any other.
+    pub fn new(first: usize, last: usize, key: u64, draw: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>) -> Self {
+        Piece { first, last, key, out: (0., 0., 0.), draw, hits: None, stop: None, tall: None, picked: Default::default(), copies: None }
+    }
 }
 
 /// A piece the caret goes past.
@@ -400,6 +423,9 @@ pub enum Stop {
     /// It parts what stands on its two sides (two cells of a notebook), and
     /// erasing from either joins them.
     Parts,
+    /// It is one thing on a line of its own, selected and taken out whole
+    /// (`editor/whole.rs`): a picture, a file in a frame, a card.
+    Whole,
 }
 
 pub struct Editor {
@@ -412,6 +438,9 @@ pub struct Editor {
     open_piece: Option<usize>,
     shut: Vec<(usize, usize, f32)>,
     sel: Sel,
+    /// Nobody has gone to where the caret is: a file just come begins at its
+    /// first line, and a picture there is not one a person took (`whole.rs`).
+    fresh: bool,
     analysis: Analysis,
     mode: Mode,
     plain: bool,
@@ -424,6 +453,8 @@ pub struct Editor {
     /// The language the text is written in when it is not markdown: a
     /// `.typ` or `.tex` file read as its own markup (`dialect.rs`).
     dialect: Option<super::dialect::Dialect>,
+    /// The `[[names]]` that are links, where the view around reads them.
+    wiki: Option<markdown::Wiki>,
     look: Look,
     focus: FocusHandle,
     /// Counts the text's readings (`reanalyze`), for `version`.
@@ -533,6 +564,10 @@ pub struct Editor {
     numbering: Option<(usize, blocks::Numbers)>,
     /// The change at hand takes items a level in or out.
     shifting: bool,
+    /// Whether capitals are given as they are typed, in English or not, and
+    /// what was typed last (`editor/capitals.rs`).
+    capitals: Option<bool>,
+    typed: Capitals,
     /// Where the pointer is in a table, and a drag of its edges or handles.
     hover: Option<cells::Hover>,
     table_drag: Option<cells::TableDrag>,
@@ -634,7 +669,7 @@ impl CaretAt {
 /// a line of HTML what is not a tag. With it, each span's open and close
 /// marks, for a replace to keep or take with its words. The reader's
 /// selection is not read.
-fn reading_of(reader: &Reader, markdown: bool) -> (Reading, Vec<(Range<usize>, Range<usize>)>) {
+fn reading_of(reader: &Reader, markdown: bool, apart: &[usize]) -> (Reading, Vec<(Range<usize>, Range<usize>)>) {
     let reader = Reader { sel: None, ..*reader };
     let (doc, analysis) = (reader.doc, reader.analysis);
     let mut hidden = Vec::new();
@@ -642,7 +677,7 @@ fn reading_of(reader: &Reader, markdown: bool) -> (Reading, Vec<(Range<usize>, R
         let start = analysis.line_starts.get(line).copied().unwrap_or_else(|| doc.offset_of(Pos::new(line, 0)));
         let text = doc.line(line);
         let info = &analysis.lines[line];
-        let whole = match &info.kind {
+        let whole = apart.contains(&line) || match &info.kind {
             LineKind::FenceOpen(_) | LineKind::FenceClose | LineKind::SetextUnderline | LineKind::Rule | LineKind::FrontMatterEdge | LineKind::Source => true,
             LineKind::TableFirst(t) | LineKind::TableRow(t) => match analysis.tables.get(*t).and_then(|table| table.row_of(line).and_then(|r| table.cells.get(r))) {
                 Some(cells) => {
@@ -679,12 +714,12 @@ fn reading_of(reader: &Reader, markdown: bool) -> (Reading, Vec<(Range<usize>, R
 /// Where two texts differ: the start, and the end in each, each on a
 /// character's start in both.
 fn changed(old: &str, new: &str) -> (usize, usize, usize) {
-    let mut start = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    let mut start = file_core::doc_edit::alike(old.as_bytes(), new.as_bytes());
     while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
         start -= 1;
     }
     let (old_rest, new_rest) = (&old.as_bytes()[start..], &new.as_bytes()[start..]);
-    let mut tail = old_rest.iter().rev().zip(new_rest.iter().rev()).take_while(|(a, b)| a == b).count();
+    let mut tail = file_core::doc_edit::alike_back(old_rest, new_rest);
     while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
         tail -= 1;
     }
@@ -735,12 +770,16 @@ impl Editor {
             open_piece: None,
             shut: Vec::new(),
             sel: Sel::default(),
+            fresh: true,
             analysis: markdown::analyze(""),
             mode: Mode::Live,
             plain: false,
             notebook: None,
             header: false,
             dialect: None,
+            wiki: None,
+            capitals: None,
+            typed: Default::default(),
             look: Look::default(),
             focus: cx.focus_handle(),
             version: 0,
@@ -824,6 +863,7 @@ impl Editor {
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.doc = Doc::from_text(text);
         self.sel = Sel::default();
+        self.fresh = true;
         self.marked = None;
         self.drag = None;
         self.preferred_x = None;
@@ -1093,6 +1133,11 @@ impl Editor {
         self.painted.then(|| self.origin.y + px(self.cache.borrow().total))
     }
 
+    /// How tall the text is, as it was last laid out.
+    pub fn tall(&self) -> f32 {
+        self.cache.borrow().total
+    }
+
     /// Whether a drag that selects is under way.
     pub fn dragging(&self) -> bool {
         self.drag.is_some()
@@ -1199,7 +1244,7 @@ impl Editor {
     /// gets a line under it to write on: there is no other place there.
     pub fn move_to_end(&mut self, cx: &mut Context<Self>) {
         let end = self.doc.end();
-        if !self.locked() && self.analysis.table_at(end.line).is_some() {
+        if !self.locked() && (self.analysis.table_at(end.line).is_some() || self.whole_line(end.line)) {
             self.doc.end_step();
             self.replace_range(end, end, "\n\n", cx);
             self.doc.end_step();
@@ -1565,7 +1610,7 @@ impl Editor {
     /// What the text reads as, as a find reads it (`reading_of`).
     fn reading(&self) -> (Reading, Vec<(Range<usize>, Range<usize>)>) {
         let reader = self.reader();
-        reading_of(&reader, self.dialect.is_none() && !self.plain)
+        reading_of(&reader, self.dialect.is_none() && !self.plain, &self.whole_lines())
     }
 
     /// The matches found again, as the text is now.
@@ -1618,6 +1663,27 @@ impl Editor {
         let delta = if self.find_on { delta } else { delta.min(0) };
         self.find_at = (self.find_at as i64 + delta).rem_euclid(n) as usize;
         self.find_go(cx);
+    }
+
+    /// The line of each match, in order.
+    pub fn found_lines(&self) -> Vec<usize> {
+        self.find.iter().map(|(a, _)| a.line).collect()
+    }
+
+    /// The find on a match by its place among them.
+    pub fn find_to(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.find_at = ix.min(self.find.len().saturating_sub(1));
+        self.find_go(cx);
+    }
+
+    /// The page to a line, which stands in its upper part: a frame a find is in.
+    pub fn go_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.find_on = false;
+        self.sel = Sel::caret(Pos::new(line.min(self.doc.line_count() - 1), 0));
+        self.fresh = false;
+        self.hold_whole();
+        self.seek = Seek::Place;
+        cx.notify();
     }
 
     /// How many matches, which of them the find stands on from 1 (0 while it
@@ -1740,8 +1806,8 @@ impl Editor {
         let at = self.doc.offset_of(p);
         let span = self.analysis.line_spans.get(p.line)?.iter().map(|&ix| &self.analysis.spans[ix]).find(|s| matches!(s.kind, SpanKind::Link(_)) && s.range.start <= at && at <= s.range.end);
         let slice = |a: usize, b: usize| self.doc.slice(self.doc.pos_of(a), self.doc.pos_of(b));
-        let (words, raw) = span.map(|s| (slice(s.open.end, s.close.start), slice(s.range.start, s.range.end))).unwrap_or_default();
-        Some(MenuLink { url, words, raw })
+        let (words, raw, at) = span.map(|s| (slice(s.open.end, s.close.start), slice(s.range.start, s.range.end), s.range.clone())).unwrap_or((String::new(), String::new(), at..at));
+        Some(MenuLink { url, words, raw, at })
     }
 
     /// Whether the caret or the selection is in the link at a point of
@@ -1767,7 +1833,7 @@ impl Editor {
             return;
         }
         if self.stop_at(p.line).is_some() {
-            self.sel = Sel::caret(self.past_stop(p, true));
+            self.sel = Sel::caret(if self.whole_line(p.line) { self.beside_whole(p.line, y) } else { self.past_stop(p, true) });
             self.kick_blink(cx);
             return;
         }
@@ -1853,6 +1919,24 @@ impl Editor {
         }
     }
 
+    /// Which `[[wikilinks]]` are links from now on. `names` are those the text
+    /// has, whether or not it is known where they lead.
+    pub fn set_wiki(&mut self, wiki: Option<markdown::Wiki>, cx: &mut Context<Self>) {
+        if self.wiki != wiki {
+            self.wiki = wiki;
+            self.reanalyze();
+            cx.notify();
+        }
+    }
+
+    pub fn wiki(&self) -> Option<&markdown::Wiki> {
+        self.wiki.as_ref()
+    }
+
+    pub fn names(&self) -> &[String] {
+        &self.analysis.names
+    }
+
     pub fn set_notebook(&mut self, lang: Option<String>) {
         self.notebook = lang;
     }
@@ -1871,7 +1955,7 @@ impl Editor {
         self.analysis = match (self.plain, self.dialect) {
             (true, _) => markdown::plain(&text),
             (false, Some(d)) => super::dialect::analyze(&text, d),
-            (false, None) => markdown::analyze_with(&text, self.header),
+            (false, None) => markdown::analyze_among(&text, self.header, self.wiki.as_ref()),
         };
         self.version += 1;
     }
@@ -1906,16 +1990,22 @@ impl Editor {
             self.reanalyze();
         }
         self.shifting = false;
+        self.fresh = false;
+        self.hold_whole();
         self.gray_gone();
         if !self.find_query.is_empty() {
             self.refind();
         }
+        let old = self.capitals.map(|_| self.decor_for.clone());
         self.text_changed();
         self.seek = self.seek_after();
         self.preferred_x = None;
         self.kick_blink(cx);
         cx.emit(EditorEvent::Changed);
         cx.notify();
+        if let Some(old) = old {
+            self.give_capital(&old, cx);
+        }
     }
 
     /// What the view goes to after a change: the caret, or nowhere while any of
@@ -1925,7 +2015,10 @@ impl Editor {
     }
 
     fn after_move(&mut self, cx: &mut Context<Self>) {
+        self.fresh = false;
+        self.hold_whole();
         self.seek = Seek::Caret;
+        cx.emit(EditorEvent::Moved);
         self.kick_blink(cx);
         cx.notify();
     }
@@ -1994,6 +2087,9 @@ impl Editor {
         if self.locked() {
             return;
         }
+        if !text.is_empty() {
+            self.under_whole(cx);
+        }
         let (a, b) = self.sel.range();
         let text = self.set_apart(a, self.cell_words(text, a, b));
         let end = self.doc.replace(a, b, &text, self.sel);
@@ -2022,6 +2118,9 @@ impl Editor {
     /// of one that has nothing in it.
     pub fn go_on(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
+            return;
+        }
+        if self.whole_enter(cx) {
             return;
         }
         // A piece selected whole opens.
@@ -2178,6 +2277,9 @@ impl Editor {
         if self.locked() {
             return;
         }
+        if self.whole_erase(false, cx) {
+            return;
+        }
         if !self.sel.is_caret() {
             self.insert("", cx);
             return;
@@ -2213,7 +2315,7 @@ impl Editor {
                     self.move_to(Pos::new(lines.start, 0), false, cx);
                     return;
                 }
-                Stop::Kept => {}
+                Stop::Kept | Stop::Whole => {}
             }
         }
         // Words under a table are no row of it: the caret goes into its last
@@ -2253,6 +2355,9 @@ impl Editor {
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
         if self.locked() {
+            return;
+        }
+        if self.whole_erase(true, cx) {
             return;
         }
         if !self.sel.is_caret() {
@@ -2300,6 +2405,9 @@ impl Editor {
         if self.locked() {
             return;
         }
+        if self.whole_erase(true, cx) {
+            return;
+        }
         if !self.sel.is_caret() {
             self.insert("", cx);
             self.doc.end_step();
@@ -2330,6 +2438,9 @@ impl Editor {
             self.doc.end_step();
             return;
         }
+        if self.whole_erase(false, cx) {
+            return;
+        }
         if !self.sel.is_caret() {
             self.insert("", cx);
             return;
@@ -2350,6 +2461,9 @@ impl Editor {
         if self.sel.is_caret() && self.at_floor(self.sel.head) {
             self.backspace(&Backspace, window, cx);
             self.doc.end_step();
+            return;
+        }
+        if self.whole_erase(false, cx) {
             return;
         }
         if !self.sel.is_caret() {
@@ -2386,15 +2500,28 @@ impl Editor {
     fn copy(&mut self, _: &input::Copy, _: &mut Window, cx: &mut Context<Self>) {
         let text = self.copied_text();
         if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
+            self.to_clipboard(text, cx);
         }
+    }
+
+    /// Words to the clipboard, and of a picture selected whole its pixels with
+    /// them: a paste here reads the line, another app takes the picture.
+    fn to_clipboard(&self, text: String, cx: &mut Context<Self>) {
+        let line = self.picked();
+        let picture = self.pieces.iter().find(|p| p.stop.is_some() && Some(p.first) == line).and_then(|p| p.copies.clone()).and_then(|file| crate::pictures::for_clipboard(&file));
+        cx.write_to_clipboard(match picture {
+            Some(picture) => ClipboardItem { entries: vec![ClipboardEntry::String(ClipboardString::new(text)), ClipboardEntry::Image(picture)] },
+            None => ClipboardItem::new_string(text),
+        });
     }
 
     fn cut(&mut self, _: &input::Cut, _: &mut Window, cx: &mut Context<Self>) {
         let text = self.copied_text();
         if !text.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(text));
-            if !self.locked() {
+            self.to_clipboard(text, cx);
+            if let Some(line) = self.picked() {
+                self.take_out(line, cx);
+            } else if !self.locked() {
                 self.insert("", cx);
                 self.doc.end_step();
             }
@@ -2506,6 +2633,9 @@ impl Editor {
     fn toggle_wrap(&mut self, open: &str, close: &str, kind: SpanKind, cx: &mut Context<Self>) -> bool {
         if self.sel.anchor == self.sel.head {
             return false;
+        }
+        if self.picked().is_some() {
+            return true;
         }
         if self.locked() {
             return true;
@@ -2645,7 +2775,7 @@ impl Editor {
         // A piece the caret is moved into opens, as a press opens it;
         // a caret the text was set with leaves it shut.
         if !select {
-            if let Some(first) = self.shut_piece_at(p.line).map(|piece| piece.first) {
+            if let Some(first) = self.shut_piece_at(p.line).filter(|piece| piece.stop.is_none()).map(|piece| piece.first) {
                 self.open_piece = Some(first);
             }
         }
@@ -2654,13 +2784,15 @@ impl Editor {
     }
 
     fn left(&mut self, select: bool, cx: &mut Context<Self>) {
-        let p = if !select && !self.sel.is_caret() { self.sel.start() } else { self.step_back(self.sel.head) };
+        let out = if select { None } else { self.leave_whole(true) };
+        let p = out.unwrap_or_else(|| if !select && !self.sel.is_caret() { self.sel.start() } else { self.step_back(self.sel.head) });
         self.preferred_x = None;
         self.move_to(p, select, cx);
     }
 
     fn right(&mut self, select: bool, cx: &mut Context<Self>) {
-        let p = if !select && !self.sel.is_caret() { self.sel.end() } else { self.step_on(self.sel.head) };
+        let out = if select { None } else { self.leave_whole(false) };
+        let p = out.unwrap_or_else(|| if !select && !self.sel.is_caret() { self.sel.end() } else { self.step_on(self.sel.head) });
         self.preferred_x = None;
         self.move_to(p, select, cx);
     }
@@ -2752,12 +2884,13 @@ impl Editor {
             // The next line that has height: a table's separator has none.
             let step = |l: usize| if down { Some(l + 1).filter(|n| *n < self.doc.line_count()) } else { l.checked_sub(1) };
             let mut next = step(head.line);
-            while let Some(l) = next.filter(|l| cache.entries.get(*l).is_some_and(|e| e.height <= 0.) || !select && self.stop_at(*l).is_some()) {
+            while let Some(l) = next.filter(|l| cache.entries.get(*l).is_some_and(|e| e.height <= 0.) || !select && self.stop_at(*l).is_some_and(|(_, s)| s != Stop::Whole)) {
                 next = step(l);
             }
             match next.map(|line| (line, cache.tops.get(line), cache.entries.get(line))) {
                 // A shut piece: it opens, the caret at its top going down,
                 // at its foot going up, under the column it came from.
+                Some((line, _, _)) if !select && self.whole_line(line) => Some(Pos::new(line, 0)),
                 Some((line, Some(top), Some(entry))) if !select && self.shut.iter().any(|(f, _, _)| *f == line) => {
                     let y = if down { top + 1. } else { top + entry.height - 1. };
                     drop(cache);
@@ -2854,6 +2987,8 @@ impl Editor {
             self.open_piece = Some(p.first);
         }
         self.pieces = pieces;
+        self.pieces.sort_by_key(|p| p.first);
+        self.hold_whole();
         cx.notify();
     }
 
@@ -2861,9 +2996,11 @@ impl Editor {
     pub fn piece_issues(&self) -> Vec<(u64, String, Vec<(Kind, String)>)> {
         let text = self.doc.text();
         let of = |p: &Piece| {
-            let (a, b) = self.piece_ends(p);
-            let r = self.doc.offset_of(a)..self.doc.offset_of(b);
-            let mut said: Vec<(Kind, String)> = self.issues.iter().filter(|i| r.start <= i.range.start && i.range.end <= r.end).filter_map(|i| Some((i.kind, text.get(i.range.clone())?.to_string()))).collect();
+            // By the reading's own places and the marks' order: added up from the
+            // text's start for each, two thousand pieces took the most of a key.
+            let r = *self.analysis.line_starts.get(p.first)?..self.analysis.line_starts.get(p.last)? + self.doc.line(p.last).len();
+            let near = &self.issues[self.issues.partition_point(|i| i.range.end <= r.start)..self.issues.partition_point(|i| i.range.start < r.end)];
+            let mut said: Vec<(Kind, String)> = near.iter().filter(|i| r.start <= i.range.start && i.range.end <= r.end).filter_map(|i| Some((i.kind, text.get(i.range.clone())?.to_string()))).collect();
             said.dedup();
             Some((p.key, text.get(r)?.to_string(), said))
         };
@@ -2908,6 +3045,9 @@ impl Editor {
         }
         let line = self.look.line_px;
         self.shut = self.pieces.iter().filter(|p| Some(p.first) != open).map(|p| {
+            if let Some(tall) = &p.tall {
+                return (p.first, p.last, tall(width));
+            }
             let h = self.piece_h.get(&p.key).filter(|(w, _)| (*w - width).abs() < 0.5).map_or((p.last - p.first + 1) as f32 * line, |(_, h)| *h);
             (p.first, p.last, h)
         }).collect();
@@ -2925,20 +3065,24 @@ impl Editor {
         let mut changed = false;
         let shut = self.shut.clone();
         for (first, _, _) in shut {
-            let Some(piece) = self.pieces.iter().find(|p| p.first == first).cloned() else { continue };
+            let Some(piece) = self.pieces.binary_search_by_key(&first, |p| p.first).ok().map(|ix| self.pieces[ix].clone()) else { continue };
             let Some(top) = self.cache.borrow().tops.get(first).copied() else { continue };
             let w = width + piece.out.0 + piece.out.1;
-            let known = self.piece_h.get(&piece.key).filter(|(at, _)| (*at - width).abs() < 0.5).map(|(_, h)| *h);
+            let said = piece.tall.as_ref().map(|t| t(width));
+            let known = said.or_else(|| self.piece_h.get(&piece.key).filter(|(at, _)| (*at - width).abs() < 0.5).map(|(_, h)| *h));
             let y = bounds.origin.y + px(top - piece.out.2);
             let h = known.unwrap_or(0.);
             let seen = y + px(h + piece.out.2) >= view.top() && y <= view.bottom();
             if known.is_some() && !seen {
                 continue;
             }
+            let (a, b) = self.piece_ends(&piece);
+            let taken = sa <= a && b <= sb && sa != sb;
+            piece.picked.set(taken && !self.fresh && piece.stop == Some(Stop::Whole));
             let mut el = (piece.draw)(window, cx);
             let laid = el.layout_as_root(size(AvailableSpace::Definite(px(w)), AvailableSpace::MinContent), window, cx);
             let tall = (f32::from(laid.height) - piece.out.2).max(1.);
-            if known.is_none_or(|h| (h - tall).abs() > 0.5) {
+            if said.is_none() && known.is_none_or(|h| (h - tall).abs() > 0.5) {
                 if std::env::var_os("FILE_VIEW_PIECE_DEBUG").is_some() {
                     eprintln!("files: piece {}..{} at {} measured {} (was {:?}) top {}", piece.first, piece.last, width, tall, known, top);
                 }
@@ -2950,8 +3094,7 @@ impl Editor {
             }
             el.prepaint_at(point(bounds.origin.x - px(piece.out.0), y), window, cx);
             out.push(el);
-            let (a, b) = self.piece_ends(&piece);
-            if sa <= a && b <= sb && sa != sb {
+            if taken && piece.stop != Some(Stop::Whole) {
                 held.push(Bounds::new(point(bounds.origin.x - px(piece.out.0), y), size(px(w), px(tall))));
             }
         }
@@ -2972,7 +3115,7 @@ impl Editor {
     /// A place out of a piece the caret goes past: on under it, or back over
     /// it, in what is written there.
     fn past_stop(&self, p: Pos, on: bool) -> Pos {
-        let Some((lines, stop)) = self.stop_at(p.line) else { return p };
+        let Some((lines, stop)) = self.stop_at(p.line).filter(|(_, s)| *s != Stop::Whole) else { return p };
         let over = lines.start.checked_sub(1).map(|l| match self.analysis.lines.get(l).map(|i| &i.kind) {
             // Of a block of code its last line, and not its fence.
             Some(LineKind::FenceClose) if stop == Stop::Kept && l > 1 => l - 1,
@@ -3417,9 +3560,10 @@ impl EntityInputHandler for Editor {
         if self.locked() {
             return;
         }
-        if self.marked.is_none() && range_utf16.is_none() && self.surround(text, cx) {
+        if self.marked.is_none() && range_utf16.is_none() && self.picked().is_none() && self.surround(text, cx) {
             return;
         }
+        let range_utf16 = if !text.is_empty() && self.under_whole(cx) { None } else { range_utf16 };
         let (a, b, before) = self.input_range(range_utf16);
         self.marked = None;
         let text = self.set_apart(a, self.cell_words(text, a, b));
@@ -3434,6 +3578,7 @@ impl EntityInputHandler for Editor {
         if self.locked() {
             return;
         }
+        let range_utf16 = if !new_text.is_empty() && self.under_whole(cx) { None } else { range_utf16 };
         // Letters being composed are a step of their own.
         if self.marked.is_none() {
             self.doc.end_step();
@@ -3485,6 +3630,22 @@ impl EntityInputHandler for Editor {
 
 // -- the view ---------------------------------------------------------------
 
+impl Editor {
+    /// What answers a key of the editor's own. A field standing in one of its
+    /// pieces (a picture's new name, a page's number) is inside it, and what it
+    /// lets by is no key of the text's: ⏎ in a name began a line under it.
+    fn own<A: 'static>(&self, cx: &Context<Self>, does: impl Fn(&mut Self, &A, &mut Window, &mut Context<Self>) + 'static) -> Box<dyn Fn(&A, &mut Window, &mut App)> {
+        let (focus, this) = (self.focus.clone(), cx.weak_entity());
+        Box::new(move |action, window, cx| {
+            if focus.is_focused(window) {
+                let _ = this.update(cx, |this, cx| does(this, action, window, cx));
+            } else {
+                cx.propagate();
+            }
+        })
+    }
+}
+
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The window says when the keyboard comes and goes, so a view kept
@@ -3499,82 +3660,85 @@ impl Render for Editor {
             .key_context(LIVE_CONTEXT)
             .track_focus(&self.focus)
             .w_full()
-            .on_action(cx.listener(|this, a: &Enter, window, cx| {
+            .on_action(self.own(cx, |this, a: &Enter, window, cx| {
                 this.enter(a, window, cx);
                 this.ask_next(cx);
             }))
-            .on_action(cx.listener(|this, a: &NewLine, window, cx| {
+            .on_action(self.own(cx, |this, a: &NewLine, window, cx| {
                 this.new_line(a, window, cx);
                 this.ask_next(cx);
             }))
-            .on_action(cx.listener(|this, _: &TakeWord, _, cx| if !this.take_ghost(false, cx) { cx.propagate() }))
-            .on_action(cx.listener(|this, _: &Escape, _, cx| if !this.drop_ghost(cx) { cx.propagate() }))
-            .on_action(cx.listener(Self::tab))
-            .on_action(cx.listener(Self::outdent))
-            .on_action(cx.listener(Self::backspace))
-            .on_action(cx.listener(Self::delete))
-            .on_action(cx.listener(Self::delete_word_back))
-            .on_action(cx.listener(Self::delete_line_back))
-            .on_action(cx.listener(Self::delete_word_on))
-            .on_action(cx.listener(Self::delete_line_on))
-            .on_action(cx.listener(|this, _: &Left, _, cx| this.left(false, cx)))
-            .on_action(cx.listener(|this, _: &Right, _, cx| this.right(false, cx)))
-            .on_action(cx.listener(|this, _: &Up, _, cx| this.vertical(false, false, cx)))
-            .on_action(cx.listener(|this, _: &Down, _, cx| this.vertical(true, false, cx)))
-            .on_action(cx.listener(|this, _: &SelectLeft, _, cx| this.left(true, cx)))
-            .on_action(cx.listener(|this, _: &SelectRight, _, cx| this.right(true, cx)))
-            .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.vertical(false, true, cx)))
-            .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.vertical(true, true, cx)))
-            .on_action(cx.listener(|this, _: &WordLeft, _, cx| this.word_left(false, cx)))
-            .on_action(cx.listener(|this, _: &WordRight, _, cx| this.word_right(false, cx)))
-            .on_action(cx.listener(|this, _: &SelectWordLeft, _, cx| this.word_left(true, cx)))
-            .on_action(cx.listener(|this, _: &SelectWordRight, _, cx| this.word_right(true, cx)))
-            .on_action(cx.listener(|this, _: &ParagraphStart, _, cx| this.paragraph(false, false, cx)))
-            .on_action(cx.listener(|this, _: &ParagraphEnd, _, cx| this.paragraph(true, false, cx)))
-            .on_action(cx.listener(|this, _: &SelectParagraphStart, _, cx| this.paragraph(false, true, cx)))
-            .on_action(cx.listener(|this, _: &SelectParagraphEnd, _, cx| this.paragraph(true, true, cx)))
-            .on_action(cx.listener(|this, _: &LineStart, _, cx| this.line_start(false, cx)))
-            .on_action(cx.listener(|this, _: &LineEnd, _, cx| this.line_end(false, cx)))
-            .on_action(cx.listener(|this, _: &SelectLineStart, _, cx| this.line_start(true, cx)))
-            .on_action(cx.listener(|this, _: &SelectLineEnd, _, cx| this.line_end(true, cx)))
-            .on_action(cx.listener(|this, _: &DocStart, _, cx| this.move_to(Pos::default(), false, cx)))
-            .on_action(cx.listener(|this, _: &DocEnd, _, cx| {
+            .on_action(self.own(cx, |this, _: &TakeWord, _, cx| if !this.take_ghost(false, cx) { cx.propagate() }))
+            .on_action(self.own(cx, |this, _: &Escape, _, cx| if !this.drop_ghost(cx) { cx.propagate() }))
+            .on_action(self.own(cx, Self::tab))
+            .on_action(self.own(cx, Self::outdent))
+            .on_action(self.own(cx, Self::backspace))
+            .on_action(self.own(cx, Self::delete))
+            .on_action(self.own(cx, Self::delete_word_back))
+            .on_action(self.own(cx, Self::delete_line_back))
+            .on_action(self.own(cx, Self::delete_word_on))
+            .on_action(self.own(cx, Self::delete_line_on))
+            .on_action(self.own(cx, |this, _: &Left, _, cx| this.left(false, cx)))
+            .on_action(self.own(cx, |this, _: &Right, _, cx| this.right(false, cx)))
+            .on_action(self.own(cx, |this, _: &Up, _, cx| this.vertical(false, false, cx)))
+            .on_action(self.own(cx, |this, _: &Down, _, cx| this.vertical(true, false, cx)))
+            .on_action(self.own(cx, |this, _: &SelectLeft, _, cx| this.left(true, cx)))
+            .on_action(self.own(cx, |this, _: &SelectRight, _, cx| this.right(true, cx)))
+            .on_action(self.own(cx, |this, _: &SelectUp, _, cx| this.vertical(false, true, cx)))
+            .on_action(self.own(cx, |this, _: &SelectDown, _, cx| this.vertical(true, true, cx)))
+            .on_action(self.own(cx, |this, _: &WordLeft, _, cx| this.word_left(false, cx)))
+            .on_action(self.own(cx, |this, _: &WordRight, _, cx| this.word_right(false, cx)))
+            .on_action(self.own(cx, |this, _: &SelectWordLeft, _, cx| this.word_left(true, cx)))
+            .on_action(self.own(cx, |this, _: &SelectWordRight, _, cx| this.word_right(true, cx)))
+            .on_action(self.own(cx, |this, _: &ParagraphStart, _, cx| this.paragraph(false, false, cx)))
+            .on_action(self.own(cx, |this, _: &ParagraphEnd, _, cx| this.paragraph(true, false, cx)))
+            .on_action(self.own(cx, |this, _: &SelectParagraphStart, _, cx| this.paragraph(false, true, cx)))
+            .on_action(self.own(cx, |this, _: &SelectParagraphEnd, _, cx| this.paragraph(true, true, cx)))
+            .on_action(self.own(cx, |this, _: &LineStart, _, cx| this.line_start(false, cx)))
+            .on_action(self.own(cx, |this, _: &LineEnd, _, cx| this.line_end(false, cx)))
+            .on_action(self.own(cx, |this, _: &SelectLineStart, _, cx| this.line_start(true, cx)))
+            .on_action(self.own(cx, |this, _: &SelectLineEnd, _, cx| this.line_end(true, cx)))
+            .on_action(self.own(cx, |this, _: &DocStart, _, cx| this.move_to(Pos::default(), false, cx)))
+            .on_action(self.own(cx, |this, _: &DocEnd, _, cx| {
                 let end = this.doc.end();
                 this.move_to(end, false, cx)
             }))
-            .on_action(cx.listener(|this, _: &SelectDocStart, _, cx| this.move_to(Pos::default(), true, cx)))
-            .on_action(cx.listener(|this, _: &SelectDocEnd, _, cx| {
+            .on_action(self.own(cx, |this, _: &SelectDocStart, _, cx| this.move_to(Pos::default(), true, cx)))
+            .on_action(self.own(cx, |this, _: &SelectDocEnd, _, cx| {
                 let end = this.doc.end();
                 this.move_to(end, true, cx)
             }))
-            .on_action(cx.listener(|this, _: &PageUp, _, cx| this.page(false, false, cx)))
-            .on_action(cx.listener(|this, _: &PageDown, _, cx| this.page(true, false, cx)))
-            .on_action(cx.listener(|this, _: &SelectPageUp, _, cx| this.page(false, true, cx)))
-            .on_action(cx.listener(|this, _: &SelectPageDown, _, cx| this.page(true, true, cx)))
-            .on_action(cx.listener(Self::bold))
-            .on_action(cx.listener(Self::italic))
-            .on_action(cx.listener(Self::code))
-            .on_action(cx.listener(Self::toggle_task))
-            .on_action(cx.listener(Self::select_all))
-            .on_action(cx.listener(Self::copy))
-            .on_action(cx.listener(Self::cut))
-            .on_action(cx.listener(Self::paste))
-            .on_action(cx.listener(Self::undo))
-            .on_action(cx.listener(Self::redo))
+            .on_action(self.own(cx, |this, _: &PageUp, _, cx| this.page(false, false, cx)))
+            .on_action(self.own(cx, |this, _: &PageDown, _, cx| this.page(true, false, cx)))
+            .on_action(self.own(cx, |this, _: &SelectPageUp, _, cx| this.page(false, true, cx)))
+            .on_action(self.own(cx, |this, _: &SelectPageDown, _, cx| this.page(true, true, cx)))
+            .on_action(self.own(cx, Self::bold))
+            .on_action(self.own(cx, Self::italic))
+            // As Slack and the composer have them.
+            .on_action(self.own(cx, |this, _: &Underline, _, cx| this.make(Make::Underline, cx)))
+            .on_action(self.own(cx, |this, _: &Strike, _, cx| this.make(Make::Strike, cx)))
+            .on_action(self.own(cx, Self::code))
+            .on_action(self.own(cx, Self::toggle_task))
+            .on_action(self.own(cx, Self::select_all))
+            .on_action(self.own(cx, Self::copy))
+            .on_action(self.own(cx, Self::cut))
+            .on_action(self.own(cx, Self::paste))
+            .on_action(self.own(cx, Self::undo))
+            .on_action(self.own(cx, Self::redo))
             // The editor of the text as it is written has the same (`sublime.rs`).
-            .on_action(cx.listener(|this, _: &sublime::SwapLineUp, _, cx| this.move_block(true, cx)))
-            .on_action(cx.listener(|this, _: &sublime::SwapLineDown, _, cx| this.move_block(false, cx)))
-            .on_action(cx.listener(|this, _: &sublime::DuplicateLine, _, cx| this.duplicate_line(cx)))
-            .on_action(cx.listener(|this, _: &sublime::DeleteLine, _, cx| this.delete_line(cx)))
-            .on_action(cx.listener(|this, _: &sublime::JoinLines, _, cx| if !this.in_cell() { this.lines_do(sublime::join_lines, cx) }))
-            .on_action(cx.listener(|this, _: &sublime::UpperCase, _, cx| this.lines_do(|t, s| sublime::change_case(t, s, true), cx)))
-            .on_action(cx.listener(|this, _: &sublime::LowerCase, _, cx| this.lines_do(|t, s| sublime::change_case(t, s, false), cx)))
-            .on_action(cx.listener(|this, _: &sublime::UseSelectionForFind, _, _| {
+            .on_action(self.own(cx, |this, _: &sublime::SwapLineUp, _, cx| this.move_block(true, cx)))
+            .on_action(self.own(cx, |this, _: &sublime::SwapLineDown, _, cx| this.move_block(false, cx)))
+            .on_action(self.own(cx, |this, _: &sublime::DuplicateLine, _, cx| this.duplicate_line(cx)))
+            .on_action(self.own(cx, |this, _: &sublime::DeleteLine, _, cx| this.delete_line(cx)))
+            .on_action(self.own(cx, |this, _: &sublime::JoinLines, _, cx| if !this.in_cell() { this.lines_do(sublime::join_lines, cx) }))
+            .on_action(self.own(cx, |this, _: &sublime::UpperCase, _, cx| this.lines_do(|t, s| sublime::change_case(t, s, true), cx)))
+            .on_action(self.own(cx, |this, _: &sublime::LowerCase, _, cx| this.lines_do(|t, s| sublime::change_case(t, s, false), cx)))
+            .on_action(self.own(cx, |this, _: &sublime::UseSelectionForFind, _, _| {
                 this.seek_selected();
             }))
-            .on_action(cx.listener(|this, _: &sublime::FindUnderExpand, _, cx| this.select_next(cx)))
-            .on_action(cx.listener(|this, _: &sublime::FindNext, _, cx| if !this.find_beside(true, cx) { cx.propagate() }))
-            .on_action(cx.listener(|this, _: &sublime::FindPrevious, _, cx| if !this.find_beside(false, cx) { cx.propagate() }))
+            .on_action(self.own(cx, |this, _: &sublime::FindUnderExpand, _, cx| this.select_next(cx)))
+            .on_action(self.own(cx, |this, _: &sublime::FindNext, _, cx| if !this.find_beside(true, cx) { cx.propagate() }))
+            .on_action(self.own(cx, |this, _: &sublime::FindPrevious, _, cx| if !this.find_beside(false, cx) { cx.propagate() }))
             .child(EditorElement { editor: cx.entity().clone() })
             .children(self.link_over.clone().map(|(at, words)| crate::links::label(SharedString::from(format!("live-link-{:?}", at.origin)), at, words)))
             .into_any_element()
@@ -4174,6 +4338,17 @@ impl Element for EditorElement {
                         // A press on a piece opens it, the caret where the
                         // press was; ⇧ and a press take it whole.
                         let p = if ev.modifiers.shift { p } else { e.past_stop(p, true) };
+                        if e.whole_line(p.line) && !ev.modifiers.shift {
+                            let p = e.beside_whole(p.line, y);
+                            e.sel = Sel::caret(p);
+                            e.hold_whole();
+                            e.drag = Some((Grain::Char, p, p));
+                            e.preferred_x = None;
+                            e.kick_blink(cx);
+                            cx.emit(EditorEvent::Moved);
+                            cx.notify();
+                            return;
+                        }
                         if !ev.modifiers.shift {
                             if let Some(first) = e.shut_piece_at(p.line).map(|piece| piece.first) {
                                 e.open_piece_toward(first, x, y, Some(ev.position), cx);
@@ -4199,6 +4374,7 @@ impl Element for EditorElement {
                         // A press at the start of a wrapped row is there,
                         // not at the end of the row above.
                         e.lower = if e.sel.is_caret() { e.lower_for(e.sel.head, y) } else { None };
+                        cx.emit(EditorEvent::Moved);
                         e.kick_blink(cx);
                         cx.notify();
                     }
@@ -4705,7 +4881,7 @@ mod tests {
         let analysis = markdown::analyze_with(text, true);
         let look = super::Look::default();
         let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), mode: Default::default(), sel: Some((super::Pos::new(0, 0), super::Pos::new(0, 3))), issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
-        let (reading, spans) = reading_of(&reader, true);
+        let (reading, spans) = reading_of(&reader, true, &[]);
         let finder = Finder::new(query, options);
         let all = finder.find(&reading);
         let words = all.iter().map(|f| text[f.source.clone()].to_string()).collect();

@@ -190,9 +190,9 @@ impl SheetPane {
 
     /// One over the next, or over all.
     fn lift(&mut self, up: bool, all: bool, cx: &mut Context<Self>) {
-        let chosen: Vec<u32> = self.chosen_objects().iter().map(|o| o.id).collect();
+        let chosen: Vec<u32> = self.chosen_objects().into_iter().flat_map(|o| self.parts_of(o)).map(|o| o.id).collect();
         // Only what is seen counts as something to go over.
-        let seen: Vec<u32> = self.objects().iter().map(|o| o.id).collect();
+        let seen: Vec<u32> = self.objects().into_iter().flat_map(|o| self.parts_of(o)).map(|o| o.id).collect();
         self.rework(
             "Order",
             |s| {
@@ -204,6 +204,8 @@ impl SheetPane {
                 } else {
                     let next = if up { order.iter().rposition(|x| chosen.contains(x)).and_then(|i| order[i + 1..].iter().find(|x| seen.contains(x)).copied()) } else { order.iter().position(|x| chosen.contains(x)).and_then(|i| order[..i].iter().rev().find(|x| seen.contains(x)).copied()) };
                     let Some(next) = next else { return false };
+                    // A group is gone over whole.
+                    let next = s.ties.iter().find(|t| t.of.contains(&next)).and_then(|t| { let mut all = was.iter().filter(|x| t.of.contains(x)); if up { all.next_back() } else { all.next() } }).copied().unwrap_or(next);
                     let mut rest = others;
                     let at = rest.iter().position(|x| *x == next).unwrap_or(0) + usize::from(up);
                     rest.splice(at..at, mine);
@@ -223,6 +225,15 @@ impl SheetPane {
         let all = self.chosen_objects();
         if on {
             let of = |what: What| all.iter().filter(|o| o.what == what).map(|o| o.id).collect::<Vec<_>>();
+            if all.iter().any(|o| matches!(o.what, What::Control | What::Tie)) {
+                if !self.groups() {
+                    return self.say(t("Pictures and shapes can be grouped."), cx);
+                }
+                if let Some(o) = self.tie_up(&all, cx) {
+                    self.choose_object(Some(o), cx);
+                }
+                return;
+            }
             let (images, shapes) = (of(What::Image), of(What::Shape));
             if images.len() + shapes.len() < 2 || images.len() + shapes.len() < all.len() {
                 return self.say(t("Pictures and shapes can be grouped."), cx);
@@ -233,6 +244,15 @@ impl SheetPane {
             return;
         }
         let Some(o) = self.object else { return };
+        if o.what == What::Tie {
+            let parts = self.parts_of(o);
+            if self.rework("Ungroup", |s| gridcraft_xlsx::groups::untie(s, o.id).is_some(), cx) {
+                self.choose_object(parts.first().copied(), cx);
+                self.also = parts.into_iter().skip(1).collect();
+                cx.notify();
+            }
+            return;
+        }
         let mut made = None;
         let did = self.rework(
             "Ungroup",
@@ -251,6 +271,13 @@ impl SheetPane {
             }
             None => self.say(t("This group cannot be taken apart."), cx),
         }
+    }
+
+    /// Objects with a form control among them put together: the group.
+    pub(super) fn tie_up(&mut self, all: &[Object], cx: &mut Context<Self>) -> Option<Object> {
+        let id = self.data.book()?.wb().next_object_id();
+        let ids: Vec<u32> = all.iter().map(|o| o.id).collect();
+        self.rework("Group", |s| gridcraft_xlsx::groups::tie(s, &ids, id), cx).then_some(Object { what: What::Tie, id })
     }
 
     /// The choices of these menus, `arr-` before each.
@@ -334,7 +361,7 @@ impl SheetPane {
     pub(super) fn arrange(&self, o: Object) -> Vec<Set<Self>> {
         let many = self.chosen_objects().len();
         let turns = matches!(o.what, What::Image | What::Shape) && !self.is_drawn(o);
-        let grouped = self.shape_of(o).is_some_and(|s| !s.format.group.is_empty());
+        let grouped = self.shape_of(o).is_some_and(|s| !s.format.group.is_empty()) || o.what == What::Tie;
         let at = |how: &str, icon: &'static str, words: &'static str| Entry::choice(format!("arr-line={how}"), icon, t(words));
         let mut tools = vec![
             super::tools::size_tool(),
@@ -507,6 +534,9 @@ impl SheetPane {
     /// What an object is called: by its file, or by what it is.
     fn object_name(&self, o: Object) -> String {
         let s = self.data.book().map(|b| b.sheet());
+        if let Some(c) = self.control_of(o).filter(|c| !c.name.is_empty()) {
+            return c.name.clone();
+        }
         if let Some(tag) = s.and_then(|s| s.tags.get(&o.id)).filter(|t| !t.name.is_empty()) {
             return tag.name.clone();
         }
@@ -520,6 +550,8 @@ impl SheetPane {
             What::Image => t("Picture"),
             What::Slicer => t("Slicer"),
             What::Shape => t("Shape"),
+            What::Control => t("Form Control"),
+            What::Tie => t("Group|name"),
         };
         format!("{words} {}", o.id)
     }
@@ -536,7 +568,10 @@ impl SheetPane {
                         self.rework(
                             "Rename",
                             |s| {
-                                s.tags.entry(id).or_insert_with(ObjectTag::default).name = name;
+                                match s.controls.iter_mut().find(|c| c.id == id) {
+                                    Some(c) => c.name = name,
+                                    None => s.tags.entry(id).or_insert_with(ObjectTag::default).name = name,
+                                }
                                 true
                             },
                             cx,

@@ -112,6 +112,37 @@ fn turned(path: &Path) -> bool {
     matches!(decoder.orientation(), Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH))
 }
 
+/// The file a picture is drawn from, itself or a PNG made of it, made here
+/// where there is none yet: off the window's thread.
+pub(crate) fn drawable(path: &Path) -> Option<PathBuf> {
+    let ext = ext_of(&path.to_string_lossy());
+    if DRAWN.contains(&ext.as_str()) {
+        return Some(path.to_path_buf());
+    }
+    let to = made_path(path).filter(|_| can_draw(&path.to_string_lossy()))?;
+    (to.is_file() || make(path, &to)).then_some(to)
+}
+
+/// How large an SVG is drawn, by what it says of itself.
+pub(crate) fn svg_dims(path: &Path) -> Option<(u32, u32)> {
+    if ext_of(&path.to_string_lossy()) != "svg" {
+        return None;
+    }
+    let text = std::fs::read_to_string(path).ok()?;
+    let doc = roxmltree::Document::parse_with_options(&text, roxmltree::ParsingOptions { allow_dtd: true, ..Default::default() }).ok()?;
+    let root = doc.root_element();
+    let said = |name: &str| root.attribute(name).and_then(|v| v.trim().trim_end_matches("px").parse::<f32>().ok()).filter(|n| *n > 0.);
+    let view: Vec<f32> = root.attribute("viewBox").unwrap_or("").split([' ', ',']).filter_map(|n| n.parse().ok()).collect();
+    let view = (view.len() == 4 && view[2] > 0. && view[3] > 0.).then(|| (view[2], view[3]));
+    let (w, h) = match (said("width"), said("height"), view) {
+        (Some(w), Some(h), _) => (w, h),
+        (Some(w), None, Some((vw, vh))) => (w, w * vh / vw),
+        (None, Some(h), Some((vw, vh))) => (h * vw / vh, h),
+        (_, _, view) => view?,
+    };
+    Some((w.round().max(1.) as u32, h.round().max(1.) as u32))
+}
+
 impl Pane {
     /// The file a thumbnail of the picture at `path` is drawn from: the
     /// picture itself, or the PNG made from it. The first ask for one not

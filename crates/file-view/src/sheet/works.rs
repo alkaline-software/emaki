@@ -223,18 +223,20 @@ impl SheetPane {
                 Plan::new(phrase("Close"), vec![], lines).foot("add", "icons/plus.svg", phrase("Add Watch")).wide(480., 130.)
             }
             "steps" => {
-                let formula = or("now", self.data.holds(at.row, at.col));
-                let next = super::steps::next(b, at, &formula);
-                let mut lines = vec![line(at.a1(), vec![Part::Said(formula.clone().into())])];
-                let mut plan = match next {
-                    Some((under, _)) => {
-                        lines.push(line(t("Next|step"), vec![Part::Said(under.into())]));
-                        Plan::new(phrase("Evaluate"), vec![("now", formula)], lines)
-                    }
-                    None => Plan::new(phrase("Restart"), vec![("now", formula), ("end", "1".into())], lines),
-                };
-                plan = plan.foot("close", "icons/x.svg", phrase("Close"));
-                plan.wide(460., 90.)
+                if held.is_none() {
+                    *self.working.borrow_mut() = super::steps::Working::new(b, at, &self.data.holds(at.row, at.col));
+                }
+                let working = self.working.borrow();
+                let w = working.as_ref()?;
+                let mut lines: Vec<_> = w.shown(b).into_iter().enumerate().map(|(i, (name, shown))| line(name, vec![Part::Worked { nth: i, shown }])).collect();
+                // Its room is there whether or not there is something to say.
+                lines.push(line("", vec![Part::Said(w.said(b).map(t).unwrap_or_default().into())]));
+                let (over, inside) = (w.steps.over(), w.steps.can_step_out());
+                let mut plan = Plan::new(if over && !inside { phrase("Restart") } else { phrase("Evaluate") }, vec![], lines);
+                if let Some(first) = plan.feet.first_mut() {
+                    (first.live, first.or) = (!over || !inside, Some(if over && !inside { phrase("Evaluate") } else { phrase("Restart") }));
+                }
+                plan.foot("close", "icons/x.svg", phrase("Close")).foot_if("in", "icons/log-in.svg", phrase("Step In"), w.steps.can_step_in(b.wb())).foot_if("out", "icons/logout.svg", phrase("Step Out"), inside).wide(600., 60.)
             }
             "wrong" => {
                 let all = super::steps::wrongs(b);
@@ -681,19 +683,18 @@ impl SheetPane {
             }
             "steps" => {
                 if act == "close" {
+                    self.working.take();
                     return Some(Then::Close);
                 }
-                let mut next = h.clone();
-                if is(h, "end") {
-                    next.clear();
-                    return Some(Then::On(topic.clone()));
+                let b = self.data.book()?;
+                if let Some(w) = self.working.borrow_mut().as_mut() {
+                    match act {
+                        "in" => drop(w.steps.step_in(b.wb())),
+                        "out" => drop(w.steps.step_out(b.wb())),
+                        _ => w.on(b),
+                    }
                 }
-                let at = self.at_now();
-                match super::steps::next(self.data.book()?, at, said(h, "now")) {
-                    Some((_, then)) => next.insert("now", then),
-                    None => next.insert("end", "1".into()),
-                };
-                Then::Again(next)
+                Then::Again(h.clone())
             }
             "wrong" => {
                 let all = super::steps::wrongs(self.data.book()?);

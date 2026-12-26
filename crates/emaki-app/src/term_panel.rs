@@ -10,6 +10,7 @@
 //! the mono face, the keyboard is written to the child, and the pty is
 //! kept the size of its room. Each keeps its own `TermView`.
 
+use cursors::{Cursor, Pointer as _};
 use file_view::widgets::{hover_layer, Lights as _};
 use crate::look::{light, over, toward, under};
 use std::cell::Cell;
@@ -1359,7 +1360,7 @@ impl Workbench {
                 .map(|d| if self.files_right() { d.left(self.content_left() + self.term_panel_w() - TERM_GRIP / 2.) } else { d.right(crate::workbench::frame() + self.term_panel_w() - TERM_GRIP / 2.) })
                 .w(TERM_GRIP)
                 .occlude()
-                .cursor(CursorStyle::ResizeLeftRight)
+                .pointer(Cursor::ColumnWidth)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -1434,7 +1435,7 @@ impl Workbench {
         if e.button == MouseButton::Left && e.modifiers.secondary(cx) {
             if let Some(link) = self.term_link_at(agent, &pty, row, col) {
                 match link.target {
-                    Target::Url(url) => cx.open_url(&url),
+                    Target::Url(url) => crate::sys::open_url(&url, cx),
                     Target::File(path) => crate::sys::open_path(&path),
                 }
             }
@@ -2550,7 +2551,7 @@ impl Workbench {
         }
         // A program that hears the mouse has the arrow, a link the hand.
         let grabbed = shown.as_ref().is_ok_and(|p| p.alive() && p.mouse().is_some()) && self.view_mut(agent).back == 0;
-        let pointer = if self.view_mut(agent).link.is_some() { CursorStyle::PointingHand } else if grabbed { CursorStyle::Arrow } else { CursorStyle::IBeam };
+        let pointer = if self.view_mut(agent).link.is_some() { Cursor::Press } else if grabbed { Cursor::Arrow } else { Cursor::Text };
         // Where what is typed goes, from the screen's corner, for the
         // system's input method.
         let mut spot: Option<Point<Pixels>> = None;
@@ -2726,7 +2727,7 @@ impl Workbench {
             .relative()
             .overflow_hidden()
             .bg(hsla(ground))
-            .cursor(pointer)
+            .pointer(pointer)
             // Files dragged in from the Finder are typed as their paths,
             // the edge in the accent while they are over it, as the
             // composer's is.

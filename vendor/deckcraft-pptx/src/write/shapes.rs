@@ -548,6 +548,13 @@ fn table(w: &mut W, x: &mut Exp, o: &mut Out, t: &Table, fx: Option<&deckcraft_m
                     dml::line(w, x, o, tag, l);
                 }
             }
+            // (Studio addition.) As PowerPoint writes it.
+            if let Some((name, wide)) = &c.bevel {
+                w.open("a:cell3D", A::new().a("prstMaterial", "dkEdge"));
+                w.empty("a:bevel", A::new().o("w", ((wide - 6.0).abs() > 0.01).then(|| emu(*wide).max(0))).o("prst", (name != "circle").then_some(name.as_str())));
+                w.empty("a:lightRig", A::new().a("rig", "flood").a("dir", "t"));
+                w.close("a:cell3D");
+            }
             if let Some(f) = &c.fill {
                 match f {
                     Fill::Background => {}

@@ -283,6 +283,8 @@ pub struct Web {
     pub page: Page,
     pub mtime: Option<std::time::SystemTime>,
     placed: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+    /// Whether the page was told the window is dark.
+    dark: Option<bool>,
     shown: bool,
     /// A picture of the page as it was on the screen, standing in its
     /// place while the window draws over it (`shoot`), and whether one
@@ -378,7 +380,7 @@ impl Web {
             .with_url(page_url(file, &page))
             .build_as_child(window)
             .ok()?;
-        Some(Web { view: std::rc::Rc::new(view), file: file.to_path_buf(), page, mtime, placed: Default::default(), shown: false, still: None, shot: false })
+        Some(Web { view: std::rc::Rc::new(view), file: file.to_path_buf(), page, mtime, placed: Default::default(), dark: None, shown: false, still: None, shot: false })
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
@@ -522,6 +524,35 @@ impl Web {
     pub fn let_go(&mut self) -> Option<Arc<gpui::RenderImage>> {
         self.shot = false;
         self.still.take().map(|(image, _)| image)
+    }
+
+    /// The page is in the window's appearance, light or dark, which may be
+    /// another than the system's: a page with colors for both
+    /// (`prefers-color-scheme`) and the player go by it. Asked at every draw.
+    pub fn look(&mut self, dark: bool) {
+        if self.dark.replace(dark) == Some(dark) {
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        {
+            use objc2::runtime::AnyObject;
+            use objc2::{class, msg_send};
+            use objc2_foundation::NSString;
+            use wry::WebViewExtMacOS as _;
+            let view = self.view.webview();
+            let name = NSString::from_str(if dark { "NSAppearanceNameDarkAqua" } else { "NSAppearanceNameAqua" });
+            // SAFETY: AppKit's own class and its views' own property, on the
+            // main thread, where a web view is made.
+            unsafe {
+                let look: *mut AnyObject = msg_send![class!(NSAppearance), appearanceNamed: &*name];
+                let _: () = msg_send![&*view, setAppearance: look];
+            }
+        }
+        #[cfg(target_os = "windows")]
+        {
+            use wry::WebViewExtWindows as _;
+            let _ = self.view.set_theme(if dark { wry::Theme::Dark } else { wry::Theme::Light });
+        }
     }
 
     /// Whether the page is showing.

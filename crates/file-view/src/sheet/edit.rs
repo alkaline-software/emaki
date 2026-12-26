@@ -428,6 +428,9 @@ impl SheetPane {
                 return true;
             }
         }
+        if k.key == "escape" && self.draw_off(cx) {
+            return true;
+        }
         if self.edit.is_none() && self.object_key(k, window, cx) {
             return true;
         }

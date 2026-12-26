@@ -62,6 +62,7 @@ impl Pane {
         }
         let over = self.covered;
         let Some(web) = self.html_web.as_mut() else { return };
+        web.look(cx.theme().mode.is_dark());
         if web.file != path || web.page != page || web.mtime != mtime {
             web.load(&path, page, mtime);
         }

@@ -272,6 +272,8 @@ impl Workbook {
             for c in &s.slicers {
                 m = m.max(c.id);
             }
+            // (Studio addition.)
+            m = s.controls.iter().map(|c| c.id).chain(s.ties.iter().map(|t| t.id)).fold(m, u32::max);
         }
         m + 1
     }

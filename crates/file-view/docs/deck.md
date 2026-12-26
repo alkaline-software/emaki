@@ -20,7 +20,9 @@ DeckCraft (`deckcraft-engine` and the crates under it) holds the deck, the selec
 | `deck/inks.rs` | the Draw page and the ink of a slide, a host of `ink.rs` (`ink.md`); ink is an object of its own in the file |
 | `deck/things.rs` | the shared parts on a slide (`parts.md`): icons, equations, diagrams, 3D models, a picture's background taken out, the thesaurus and the accessibility check |
 | `deck/show/hand.rs` | the hand in the show: pens, highlighter, eraser, laser pointer, and what is kept of it at the end |
-| `deck/setup.rs` | the Slide Show and Record pages: how the show is set up, custom shows, timings and narrations |
+| `deck/setup.rs` | the Slide Show and Record pages: how the show is set up, custom shows, timings and narrations, and the subtitles' settings |
+| `hear.rs`, `hear.swift` | what is said, as words and in another language, by the system on this Mac alone; it knows no deck |
+| `deck/show/captions.rs` | the subtitles in a show: the lines, where they stand and how they look |
 | `deck/sections.rs` | sections, in the list and on Home |
 | `deck/masters.rs`, `deck/design.rs` | the slide master and its layouts, the notes' master and the handouts', edited as slides are; a design brought from another deck |
 | `deck/view.rs` | ruler, gridlines, guides, the sorter, the notes page, the outline |
@@ -29,6 +31,8 @@ DeckCraft (`deckcraft-engine` and the crates under it) holds the deck, the selec
 | `deck/photo.rs` | a picture's color, artistic effects, compressing and cropping to a shape |
 | `deck/ready.rs`, `deck/pen.rs` | a chart's ready layouts and colors; a table's lines by hand |
 | `deck/strip.rs` | what the tools say of the selection (`Look`), the cards they drop, and the slide and zoom at the first row's right end |
+| `deck/cell_fx.rs` | a table's effects: the bevel of its cells, its shadows and its reflections |
+| `deck/ground.rs` | the four variants of the theme and the twelve background styles, both of a slide's master |
 | `deck/cells.rs` | cells of a table chosen together, Tab among cells, and rows and columns put in and taken out round joined ones |
 | `deck/within.rs` | one shape of a group: chosen, carried, sized, ordered, copied and taken out |
 | `deck/crop.rs` | a picture cropped by the marks on it |
@@ -44,7 +48,7 @@ DeckCraft (`deckcraft-engine` and the crates under it) holds the deck, the selec
 
 ## The keys
 
-In a table: a drag from a cell to another, or ⇧ and a press, chooses the cells between; ⌫ empties them, Tab goes to the next cell and past the last makes a row. An arrow at the edge of a cell's words goes into the cell beside it, and with ⇧ chooses both. ⌘A chooses the cell's words and then every cell. Words with tabs in them, as a sheet copies its cells, are pasted a cell each. On the slide: arrows move what is chosen by 6 points and with ⌥ by 1, ⇧ and an arrow size it about its middle by a tenth and with ⌥ by a hundredth, ⌘K links it, Tab goes to the next shape, ↩ or typing writes in it, Escape goes out of the words, then out of the shape, from a shape of a group to the group first, and puts back what is held with the pointer. With nothing chosen, typing goes into the slide's first empty place for words. A second press on a group chooses the shape of it that is there, and a third writes in it. A picture's Crop puts marks on it, and Return, Escape or a press beside it ends that. ⌃↩ goes to the next of those places, and past the last makes a slide. ⌘D copies it beside itself, ⌘] and ⌘[ bring it forward and send it back, with ⌥ all the way, ⌥⌘G groups and ⌥⇧⌘G takes a group apart. Among the slides: arrows, ⇧ and ⌘ to choose several, ⌘↑ and ⌘↓ to move them, ↩ for a new one, ⌘D, ⌫. The show: F5 or ⇧⌘↩ from the first slide, ⇧F5, ⌘↩ or ⌥⌘P from this one, ⌥F5 the speaker's window alone on one screen; in it → ↓ Space N ↩ PgDn and a click go on, ← ↑ P ⌫ PgUp and a right click go back, Home, End, a number and ↩, B or `.` black, W or `,` white, Escape ends it. ⌘P takes a pen, ⌘I a highlighter, ⌘E the eraser, ⌘L the laser pointer and ⌘A the arrow; ⌘Z takes back the last stroke and E all of the slide's. Escape puts a tool down first, and at the end the person is asked whether what was drawn is kept.
+In a table: a drag from a cell to another, or ⇧ and a press, chooses the cells between; ⌫ empties them, Tab goes to the next cell and past the last makes a row. An arrow at the edge of a cell's words goes into the cell beside it, and with ⇧ chooses both. ⌘A chooses the cell's words and then every cell. Words with tabs in them, as a sheet copies its cells, are pasted a cell each. On the slide: arrows move what is chosen by 6 points and with ⌥ by 1, ⇧ and an arrow size it about its middle by a tenth and with ⌥ by a hundredth, ⌘K links it, Tab goes to the next shape, ↩ or typing writes in it, Escape goes out of the words, then out of the shape, from a shape of a group to the group first, and puts back what is held with the pointer. With nothing chosen, typing goes into the slide's first empty place for words. A second press on a group chooses the shape of it that is there, and a third writes in it. A picture's Crop puts marks on it, and Return, Escape or a press beside it ends that. ⌃↩ goes to the next of those places, and past the last makes a slide. ⌘D copies it beside itself, ⌘] and ⌘[ bring it forward and send it back, with ⌥ all the way, ⌥⌘G groups and ⌥⇧⌘G takes a group apart. Among the slides: arrows, ⇧ and ⌘ to choose several, ⌘↑ and ⌘↓ to move them, ↩ for a new one, ⌘D, ⌫. The show: F5 or ⇧⌘↩ from the first slide, ⇧F5, ⌘↩ or ⌥⌘P from this one, ⌥F5 the speaker's window alone on one screen; in it → ↓ Space N ↩ PgDn and a click go on, ← ↑ P ⌫ PgUp and a right click go back, Home, End, a number and ↩, B or `.` black, W or `,` white, Escape ends it. ⌘P takes a pen, ⌘I a highlighter, ⌘E the eraser, ⌘L the laser pointer and ⌘A the arrow; ⌘Z takes back the last stroke and E all of the slide's. J turns the subtitles on and off. Escape puts a tool down first, and at the end the person is asked whether what was drawn is kept.
 
 ## The pages of tools
 
@@ -57,7 +61,7 @@ Each has what the tab of its name has in PowerPoint, in its groups; what is reac
 - **A table's cell is not a shape.** Where its words stand, which way they run, its margins and its lines are the cell's own, which the engine's `format.` commands do not reach: `each_cell` and `edged` write them. A line between two cells is written in both.
 - **Copy, Cut and Paste act on the side the keyboard was in** (`from`): a slide chosen in the list is what they copy, though a press on a tool brings the keyboard to the slide.
 
-What PowerPoint has there and this does not: a table's bevel and reflection, a sound recorded onto a slide, subtitles, Ink to Math, and Cameo.
+What PowerPoint has there and this does not: a sound recorded onto a slide, Ink to Math, and Cameo.
 
 ## Rules
 
@@ -103,6 +107,11 @@ What PowerPoint has there and this does not: a table's bevel and reflection, a s
 - **A thing the engine knows none of is `ShapeKind::Opaque`** with its own XML and its picture (`things.rs`, `inks.rs`): what a file has is told apart as it is opened, and what is not touched is saved letter for letter.
 - **A diagram goes into the file without the studio's layout, style and colors** (`thin` in `things.rs`). PowerPoint lays a diagram out by the definition in the file and never by the drawing beside it, and with a short one of ours all 88 layouts came out as six kinds of plain box. With none it takes its own by the id the data gives, and writes that in when it saves. `every_layout_to_look_at` writes a deck of all of them (`FILE_VIEW_PIECES=<a folder>`).
 - **A transition in perspective is drawn in strips** (`slanted` in `show.rs`): the renderer draws boxes alone, and strips 3 points wide make the slant.
+- **A table's effects are PowerPoint's own numbers** (`cell_fx.rs`), read out of files it saved with each. A shadow and a reflection are the table's, of the cells with something in them and never of the words; a bevel is a cell's, drawn over the lines round it. How the twelve are lit was measured in PowerPoint's pictures (`vendor/deckcraft-render/src/bevel.rs`). To lay ours beside PowerPoint's: `FILE_VIEW_SEE=<a deck> FILE_VIEW_SEE_AT=<a folder> cargo test -p file-view beside_powerpoints`.
+- **Subtitles are heard on this Mac alone.** The system's transcriber (`SpeechTranscriber`, macOS 26) and translator have an interface in Swift only: `hear.swift` is all the Swift there is, built by `build.rs`. Where it cannot be built or the machine has none, nothing says a word of subtitles (`hear::ready`). They need the microphone's permission and no other: the system's question about speech is for the recognizer that sends what it hears away.
+- **The microphone is asked for at a press**: Always Use Subtitles, or J and the hand's button in a show. A show that begins with subtitles and has no leave says so and asks nothing.
+- **A script never opens the microphone.** `<NAME>_SAYS="Settled words.|~words that may change"` gives a show its words by hand, and `<NAME>_HEAR=<a sound file>` has the machine write down a file. `FILE_VIEW_HEAR=<a sound file> cargo test -p file-view a_sound_is_written_down` tries the machine alone.
+- **How subtitles look is the system's setting for captions** (`sys::caption_look`), which holds for every caption on the Mac; the row for it opens the system's pane. Where they stand and the languages are kept for every deck (`host::Subtitles`), as PowerPoint keeps them with itself.
 - **A new deck is written plain and then written over** (`plain_of` in `deck.rs`): comments and things of other programs go into the engine's file by `keep.rs`, as into any.
 - **A probe never records.** `media::ask` puts up the system's question; the Record page's tools are not pressed by a script.
 
@@ -117,6 +126,10 @@ Slides were compared with PowerPoint 16.118's own PDFs and window: every shape, 
 - Chinese in a run that names a Latin face alone is in the theme's face, or in the run's own if the theme names none and the face has Chinese in it. A space beside it is Latin.
 
 Apart still: the pictures on action buttons, the size of an arrow's head on a hairline, and a chart's marks in its legend and the step of a scatter's axis.
+
+- **A deck has no variants of its own in it.** PowerPoint keeps a theme's four beside the theme, never in a presentation: the theme on a light ground and on a dark one, each with its accents in two orders. `ground.rs` makes them so from the deck's own colors. A background style is `p:bgRef` 1001 to 1003 with `bg1` or `bg2`, and `p:clrMap` changed over for the two dark grounds; choosing one takes a slide's own background away, as PowerPoint does.
+- **What is a picture of letters is drawn again when the theme's light and dark change** (`things::redrawn`): an equation's, and a graphic whose colors are the theme's by name.
+- **Hide Ink** is the window's and the show's (`DeckPane::drawn`), and nothing of it is in the file. Taking up a pen shows the ink again.
 
 ## What it does not do
 

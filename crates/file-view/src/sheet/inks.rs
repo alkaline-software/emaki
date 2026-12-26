@@ -26,6 +26,8 @@ pub(super) struct Inks {
     read: RefCell<HashMap<Told, Option<Drawing>>>,
     /// What the sheet is in a dark window, and none in a light one, where it is white as paper.
     ground: Option<Hsla>,
+    /// Review's Hide Ink: none is drawn. The file has it as before.
+    pub(super) hidden: bool,
 }
 
 impl Inks {
@@ -177,6 +179,23 @@ impl SheetPane {
         Anchor { cell: gridcraft_core::CellRef::new(row, col), dx, dy, width: (geo.kept(x + w) - at).max(1.), height: (h / super::fit::DOT).max(1.), mode }
     }
 
+    pub(super) fn has_ink(&self) -> bool {
+        self.data.book().is_some_and(|b| b.wb().sheets.iter().any(|s| s.stack().into_iter().any(|id| take::sheet_xml(s, id).is_some_and(is_ink))))
+    }
+
+    pub(super) fn turn_ink(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.inks.hidden = !self.inks.hidden;
+        ink::hand::put_down(self, cx);
+        if self.object.is_some_and(|o| self.is_hidden_ink(o)) {
+            self.choose_object(None, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn is_hidden_ink(&self, o: Object) -> bool {
+        self.inks.hidden && self.data.book().is_some_and(|b| take::sheet_xml(b.sheet(), o.id).is_some_and(is_ink))
+    }
+
     /// Ink among the other objects, at rest.
     pub(super) fn paint_ink(&self, id: u32, at: Bounds<Pixels>, k: f32, window: &mut Window, cx: &mut Context<Self>) {
         // On its own page it is over the grid (`ink::layer`).
@@ -208,6 +227,8 @@ impl SheetPane {
     pub(super) fn ink_sync(&mut self, cx: &mut Context<Self>) {
         let theme = cx.theme();
         self.inks.ground = theme.mode.is_dark().then_some(theme.background);
+        // A pen taken up shows what it draws.
+        self.inks.hidden &= self.inks.ink.tool().is_none();
         if self.inks.ink.tool().is_some() && (self.pages.on != Tab::Draw || self.data.book().is_none_or(|b| b.sheet().is_protected())) {
             ink::hand::put_down(self, cx);
         }
@@ -241,6 +262,9 @@ impl InkHost for SheetPane {
     }
 
     fn ink_drawings(&self, place: On) -> Vec<Drawing> {
+        if self.inks.hidden {
+            return Vec::new();
+        }
         let Some(b) = self.data.book().filter(|b| b.ix() as On == place) else { return Vec::new() };
         let geo = self.geo();
         let s = b.sheet();

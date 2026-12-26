@@ -197,6 +197,32 @@ fn push_math(paragraph: &mut Paragraph, val: &mdast::InlineMath, next: Option<&m
     words
 }
 
+/// A run of plain words into `paragraph`, `==words==` in it marked where the
+/// application asks for it, the rest by `push`. A pair with a space inside it
+/// against either mark is not one. (Studio addition.)
+fn push_words(paragraph: &mut Paragraph, words: &str, cx: &NodeContext, push: impl Fn(&mut Paragraph, &str) -> String) -> String {
+    let Some(color) = cx.markdown_extensions.marked_ground().filter(|_| words.contains("==")) else { return push(paragraph, words) };
+    let (mut text, mut done, mut from) = (String::new(), 0, 0);
+    while let Some(open) = words[from..].find("==").map(|i| i + from) {
+        let Some(close) = words[open + 2..].find("==").map(|i| i + open + 2) else { break };
+        let inner = &words[open + 2..close];
+        from = close + 2;
+        if inner.is_empty() || inner.starts_with(' ') || inner.ends_with(' ') {
+            continue;
+        }
+        if done < open {
+            text.push_str(&push(paragraph, &words[done..open]));
+        }
+        paragraph.push(InlineNode::new(inner.to_string()).marks(vec![(0..inner.len(), TextMark::default().highlight(color))]));
+        text.push_str(inner);
+        done = from;
+    }
+    if done < words.len() {
+        text.push_str(&push(paragraph, &words[done..]));
+    }
+    text
+}
+
 /// The inline nodes of one run (a paragraph's, a heading's, a mark's)
 /// into `paragraph`, with Quarto's syntax read when it is on: a text
 /// run after a picture, a link or inline code that opens with `{` is an
@@ -247,7 +273,7 @@ fn parse_inlines(paragraph: &mut Paragraph, children: &[mdast::Node], cx: &mut N
                         continue;
                     }
                 }
-                text.push_str(&super::quarto::push_text(paragraph, value));
+                text.push_str(&push_words(paragraph, value, cx, |p, w| super::quarto::push_text(p, w)));
             }
             other => text.push_str(&parse_paragraph(paragraph, other, cx)),
         }
@@ -273,8 +299,10 @@ fn parse_paragraph(paragraph: &mut Paragraph, node: &mdast::Node, cx: &mut NodeC
             text = parse_inlines(paragraph, &val.children, cx);
         }
         Node::Text(val) => {
-            text = val.value.clone();
-            paragraph.push_str(&val.value)
+            text = push_words(paragraph, &val.value, cx, |p, w| {
+                p.push_str(w);
+                w.to_string()
+            });
         }
         // A line ended with two spaces or a backslash. With no arm here it
         // was dropped, and the words on either side of it ran together.

@@ -102,6 +102,9 @@ pub struct Sheet {
     /// Form controls. (Studio addition.)
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub controls: Vec<crate::Control>,
+    /// Groups with form controls in them. (Studio addition.)
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ties: Vec<crate::Tie>,
     /// PivotTables whose output lives on this sheet.
     #[serde(default)]
     pub pivots: Vec<PivotTable>,
@@ -166,7 +169,7 @@ pub const DEFAULT_ROW_HEIGHT: f32 = 20.0;
 impl Sheet {
     /// The numbers of the objects over the cells, the lowest first. (Studio addition.)
     pub fn stack(&self) -> Vec<u32> {
-        let all = self.images.iter().map(|x| x.id).chain(self.charts.iter().map(|x| x.id)).chain(self.shapes.iter().map(|x| x.id)).chain(self.slicers.iter().map(|x| x.id));
+        let all = self.images.iter().map(|x| x.id).chain(self.charts.iter().map(|x| x.id)).chain(self.shapes.iter().map(|x| x.id)).chain(self.slicers.iter().map(|x| x.id)).chain(self.controls.iter().map(|x| x.id));
         let mut all: Vec<u32> = all.collect();
         all.sort_by_key(|id| self.order.iter().position(|x| x == id).unwrap_or(usize::MAX));
         all
@@ -207,6 +210,7 @@ impl Sheet {
             sparklines: vec![],
             slicers: vec![],
             controls: vec![],
+            ties: vec![],
             pivots: vec![],
             protection: None,
             edit_ranges: vec![],

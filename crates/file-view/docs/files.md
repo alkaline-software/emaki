@@ -25,7 +25,7 @@ A LaTeX or Typst file's rendered view is drawn from its markup; nothing is compi
 ## Reading
 
 - A file is read off the main thread and waited on for `READ_WAIT` (24 ms), so nearly every file is in the tab's first frame.
-- Text in another encoding (UTF-16, GB18030, Shift JIS, Big5, EUC-KR, Windows-1252) is read and is saved as it was (`coding.rs`). Nearly every pair of bytes is a character of GB18030, so the other three of Asia are looked for first, by what only their texts are full of: kana, and the commonest characters.
+- Text in another encoding (UTF-16, GB18030, Shift JIS, Big5, EUC-KR, Windows-1252) is read and is saved as it was (`coding.rs`). Nearly every pair of bytes is a character of GB18030, so the other three of Asia are looked for first, by what only their texts are full of: kana, and the commonest characters. UTF-16 with no mark at its head is told by where the zeros of its plain letters stand (`wide`).
 - A long thing draws what is in view: a PDF's pages in squares (`docs/pdf.md`), a deck's slides (`docs/deck.md`), a grid's cells (`docs/sheet.md`), the tree and the headings (`in_view`).
 - **The system tells of a change to the file showing** (`watch.rs` in the core): changed on the disk with nothing typed here, it is read again; moved, its tab follows it (`follow.rs`); gone with nothing typed, its tab closes, each looked at again 400 ms later first. It is looked at too when its tab is shown and when the window comes to the front, since a folder on another machine tells of nothing. Nothing runs while nothing changes.
 - Git's marks are asked for again only when git's index is another file or the text is another.

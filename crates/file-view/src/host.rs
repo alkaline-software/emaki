@@ -35,16 +35,96 @@ pub trait Host: 'static {
         Rows::Tall
     }
 
+    /// An address in a file that no app on the computer takes, which the
+    /// product says over its window.
+    fn unopened(&self, _address: &str) {}
+
     /// What a file is exported with: how what a text links to is found, and
     /// the faces it may be set in.
     fn export(&self) -> crate::export::Wants {
-        crate::export::Wants::default()
+        crate::export::Wants { links: std::sync::Arc::new(crate::export::Named(self.notes())), ..Default::default() }
+    }
+
+    /// How what a note names is found, offered as it is typed and kept: a
+    /// library of notes, or the files beside it.
+    fn notes(&self) -> std::sync::Arc<dyn file_core::notes::Notes> {
+        std::sync::Arc::new(file_core::notes::Beside)
+    }
+
+    /// How a note reads and is written down (`Page`), asked at every drawing.
+    fn page(&self) -> Page {
+        Page::default()
+    }
+
+    /// What stands over a note's words, at the top of what they scroll in, as
+    /// wide as they are: its name. None for a file on its own.
+    fn over_words(&self, _pane: &gpui::Entity<crate::pane::Pane>, _window: &mut gpui::Window, _cx: &mut App) -> Option<gpui::AnyElement> {
+        None
+    }
+
+    /// What only the product can do for a note, asked of it (`Asked`). It is
+    /// asked once what is being done is over.
+    fn asked(&self, _what: Asked, _cx: &mut App) {}
+
+    /// The product's own choices for a file that stands in a note or that a
+    /// link leads to, after those it has everywhere: each an icon, its words and
+    /// the name it is asked by (`Asked::Choice`).
+    fn choices(&self, _file: &Path) -> Vec<Choice> {
+        Vec::new()
     }
 
     /// A file opened outside the product: with the app the system has for
     /// its kind.
     fn open_elsewhere(&self, path: &Path) {
         crate::sys::open(&path.to_string_lossy());
+    }
+}
+
+/// A choice of the product's own in a file's menu.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Choice {
+    pub id: &'static str,
+    pub icon: &'static str,
+    /// In the window's language.
+    pub words: String,
+}
+
+/// What a note asks of the product it is in. `from` is the note.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Asked {
+    /// A link that leads nowhere was pressed: the note of that name is to be
+    /// made and opened (`Notes::makes`).
+    Make { from: std::path::PathBuf, name: String },
+    /// A file is to have another name, every link to it following
+    /// (`Notes::renames`).
+    Rename { from: std::path::PathBuf, file: std::path::PathBuf, name: String },
+    /// One of the product's own choices for a file.
+    Choice { from: std::path::PathBuf, file: std::path::PathBuf, id: &'static str },
+    /// The note was written down by itself (`Page::saves`), as it is now.
+    Written { file: std::path::PathBuf },
+}
+
+/// How a note reads and is written down, where a product's notes differ from a
+/// file on its own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Page {
+    /// The widest its words are, in points.
+    pub words: f32,
+    /// How far its words stand clear of the pane's sides and its top, at least.
+    pub sides: f32,
+    pub top: f32,
+    /// A change writes itself down, this long after the first one since the
+    /// last writing; what another program wrote meanwhile is joined with it.
+    /// None where a person saves.
+    pub saves: Option<std::time::Duration>,
+    /// A sentence's first letter and, in English, a lone "i" are given their
+    /// capitals as they are typed.
+    pub capitals: bool,
+}
+
+impl Default for Page {
+    fn default() -> Self {
+        Page { words: crate::size::WORDS, sides: 18., top: 16., saves: None, capitals: false }
     }
 }
 
@@ -98,6 +178,10 @@ pub struct Kept {
     pub deck_ruler: Option<bool>,
     pub deck_grid: Option<bool>,
     pub deck_guides: Option<bool>,
+    /// The subtitles of a show, as they were last set.
+    pub subtitles: Option<Subtitles>,
+    /// The language words were last put into (`parts/translate.rs`).
+    pub translate: Option<String>,
     /// A deck's notes show under its slide.
     pub notes: Option<bool>,
     /// A long line of a file as it is written goes on past the window's edge
@@ -105,6 +189,30 @@ pub struct Kept {
     pub unwrapped: Option<bool>,
     /// How the export sheet was last left.
     pub export: Option<crate::export::Kept>,
+}
+
+/// The subtitles of a show, in every deck: PowerPoint keeps them with itself too, and none of it in the file.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Subtitles {
+    /// They come with every show.
+    pub always: bool,
+    /// The language spoken, and the one they are in where that is another, by their tags.
+    pub spoken: Option<String>,
+    pub into: Option<String>,
+    /// A microphone by its number, or the system's own.
+    pub microphone: Option<String>,
+    pub place: Place,
+}
+
+/// Where they stand: beside the slide, which gives them room, or over it.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub enum Place {
+    #[default]
+    Below,
+    Above,
+    Bottom,
+    Top,
 }
 
 /// What of a product's settings the panes go by.
@@ -174,7 +282,7 @@ pub fn install(host: Rc<dyn Host>, cx: &mut App) {
 /// and changed there: the find's, the rendered editor's and the code
 /// editor's.
 pub fn key_bindings() -> Vec<KeyBinding> {
-    use crate::pane::{FindCase, FindClose, FindNextHere, FindRegex, FindWhole, FindPreviousHere, FIND_CONTEXT, PANE_CONTEXT};
+    use crate::pane::{CheckSpelling, FindCase, FindClose, FindNextHere, FindRegex, FindWhole, FindPreviousHere, FIND_CONTEXT, PANE_CONTEXT};
     let mut keys = vec![
         KeyBinding::new("escape", FindClose, Some(PANE_CONTEXT)),
         KeyBinding::new("escape", FindClose, Some(FIND_CONTEXT)),
@@ -184,6 +292,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-w" } else { "alt-w" }, FindWhole, Some(FIND_CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-r" } else { "alt-r" }, FindRegex, Some(FIND_CONTEXT)),
         KeyBinding::new("secondary-shift-g", FindPreviousHere, Some(PANE_CONTEXT)),
+        // Office's own, in every file whose words are checked.
+        KeyBinding::new("f7", CheckSpelling, Some(PANE_CONTEXT)),
     ];
     keys.extend(crate::parts::key_bindings());
     keys.extend(crate::live::key_bindings());
@@ -209,6 +319,28 @@ const FINDS: [&str; 5] = ["tool-find", "table-find", "pdf-search", "sheet-find",
 /// where it is in the product's head. Every product has every other.
 pub(crate) fn stands(id: &str) -> bool {
     !(acts_apart() && FINDS.contains(&id)) && !(matches!(id, "word-navigate" | "deck-navigate") && crate::panel::is_apart())
+}
+
+/// The product's notes (`Host::notes`).
+pub(crate) fn notes() -> std::sync::Arc<dyn file_core::notes::Notes> {
+    host().map_or_else(|| std::sync::Arc::new(file_core::notes::Beside) as _, |h| h.notes())
+}
+
+pub(crate) fn page() -> Page {
+    host().map(|h| h.page()).unwrap_or_default()
+}
+
+/// Something asked of the product, once what is being done is over.
+pub(crate) fn ask(what: Asked, cx: &mut App) {
+    if let Some(host) = host() {
+        cx.defer(move |cx| host.asked(what, cx));
+    }
+}
+
+/// The product's files changed, some made, moved or gone: what every open note
+/// names is looked for again.
+pub fn notes_changed(cx: &mut App) {
+    crate::pane::each(cx, |pane, cx| pane.look_for_names(cx));
 }
 
 pub(crate) fn kept() -> Kept {

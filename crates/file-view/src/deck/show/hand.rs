@@ -213,7 +213,7 @@ impl Screen {
     /// The pointer's own tools at the show's foot, out while the pointer moves or is something else.
     pub(super) fn hand_bar(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let show = self.show.read(cx);
-        let (tool, lit) = (self.ink.tool(), show.marks.lit);
+        let (tool, lit, captioned) = (self.ink.tool(), show.marks.lit, show.has_captions());
         if !show.drawable() || !(self.speaker || show.moved.elapsed() < REST || self.on_bar.get()) {
             return None;
         }
@@ -264,8 +264,12 @@ impl Screen {
                 cx.stop_propagation()
             })
             .child(press("hand-arrow".into(), "icons/pointer.svg", format!("{} (⌘A)", t("Pointer")).into(), tool.is_none() && !lit, None, take(Take::Arrow), cx))
-            .child(press("hand-light".into(), "icons/zap.svg", format!("{} (⌘L)", t("Laser Pointer")).into(), lit, None, take(Take::Light), cx))
-            .child(rule());
+            .child(press("hand-light".into(), "icons/zap.svg", format!("{} (⌘L)", t("Laser Pointer")).into(), lit, None, take(Take::Light), cx));
+        if crate::hear::ready() {
+            let act: Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)> = Rc::new(|this, _, cx| this.show.update(cx, |s, cx| s.captions_turn(cx)));
+            row = row.child(press("hand-captions".into(), "icons/subtitles.svg", format!("{} (J)", t("Subtitles")).into(), captioned, None, act, cx));
+        }
+        row = row.child(rule());
         for (n, p) in pens::pens().all.iter().enumerate() {
             let hue = crate::ink::paint::hue(p.brush().at([40., 0.]), 1.);
             let act: Rc<dyn Fn(&mut Self, &mut Window, &mut Context<Self>)> = Rc::new(move |this, window, cx| {

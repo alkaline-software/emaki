@@ -66,7 +66,7 @@ While it works a thin line fills where the page's number stands, from a third of
 ## How each is made
 
 - **A text** (`file-core`, `export/set.rs`, `template.typ`): `pulldown-cmark`'s events walked into Typst, laid out by `typst` and written by `typst-pdf`. LaTeX and Typst are first read as the window reads them (`latex.rs`, `typst_doc.rs`), and Quarto's divs, columns, callouts and attributes are read by `divs.rs`. What the front matter says, its title, writers and date, stands over the words; a text with none has the file's name. `docx.rs` and `web.rs` write the same text by way of a small tree of blocks (`read.rs`), with a formula as a picture whose words are its LaTeX. `measures.rs` holds the sizes all three share.
-- **Linked files** (`attach.rs`): what a text embeds or links to is set after it, once each, in the order it is first named: a PDF by its pages, a text as itself, any other file as the markdown it reads as. How a name is found is the product's (`Wants::links`), beside the file until it says otherwise.
+- **Linked files** (`attach.rs`): what a text embeds or links to is set after it, once each, in the order it is first named: a PDF by its pages, a text as itself, any other file as the markdown it reads as. How a name is found is the product's (`Host::notes`, or `Wants::links` in its place), beside the file until it says otherwise. A text is read whatever it is written in (`coding::read`): plain UTF-8 was taken for no text, and no text a note links to was set after it (December 2026).
 - **Code** (`export/code.rs`) by the window's own highlighter, a long line broken at a space and standing in from where it began.
 - **A Word document** by `vendor/wordcraft-pdf`, **a deck** by `vendor/deckcraft-pdf`, each a copy whose `UPSTREAM.md` says what is changed. GridCraft's own writer is not used: it breaks, rounds and paints by rules of its own, and the sheet is painted by `on_paper.rs` here, on the pages GridCraft counts (`print::layouts`). Words that go on past the last column widen the page to where they end.
 - **A web page** (`export/web.rs`) in a web view out of sight, which prints it to a file where it is for paper, or gives the whole of it as one page. WebKit cuts a page longer than 14,400 points, and the parts are put together again (`Made::draw`).
@@ -75,6 +75,8 @@ While it works a thin line fills where the page's number stands, from a third of
 ## What a product says
 
 `Host::export` answers with `Wants`: how a linked file is found and read, whether linked files are set by default, and the faces a text may be set in. `file_core::export::carry` takes the font files a product carries, which it calls where it gives them to the window. The commands are `shortcuts::EXPORT` and `PRINT`, the actions `file_view::{Export, Print}`. A product whose head has the file's buttons draws `Viewer::export_button` where `acts` says `exports`.
+
+A text of the product's own that is no file yet, a conversation, is exported in a viewer that shows no file: `Viewer::export_words`, with its title and its markdown. The sheet and the choices are those of a markdown file, with Markdown among the forms.
 
 ## Tried and dropped
 

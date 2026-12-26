@@ -358,11 +358,11 @@ pub fn carry(old: &str, new: &str, issues: &[Issue]) -> Vec<Issue> {
 
 /// Where two texts differ: the start, and the end in each.
 fn changed(old: &str, new: &str) -> (usize, usize, usize) {
-    let mut start = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    let mut start = crate::doc_edit::alike(old.as_bytes(), new.as_bytes());
     while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
         start -= 1;
     }
-    let mut tail = old[start..].bytes().rev().zip(new[start..].bytes().rev()).take_while(|(a, b)| a == b).count();
+    let mut tail = crate::doc_edit::alike_back(&old.as_bytes()[start..], &new.as_bytes()[start..]);
     while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
         tail -= 1;
     }

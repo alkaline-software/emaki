@@ -12,7 +12,7 @@ use gpui_component::{h_flex, v_flex, ActiveTheme as _, Sizable as _};
 use serde_json::{json, Value};
 
 use crate::i18n::t;
-use crate::widgets::{choice_pill, float_shadow, press_off, run, swallow_click, Press, MENU_IN};
+use crate::widgets::{choice_pill, float_shadow, press_round, run, swallow_click, Press, MENU_IN};
 
 const CONTEXT: &str = "AskCard";
 
@@ -43,7 +43,7 @@ impl Dress {
 
 pub struct Card<W> {
     pub what: W,
-    fields: Vec<(SharedString, Entity<InputState>)>,
+    pub(crate) fields: Vec<(SharedString, Entity<InputState>)>,
     at: Point<Pixels>,
     dress: Dress,
     born: Instant,
@@ -57,6 +57,14 @@ pub trait Asks: Sized + 'static {
     /// The keyboard goes to the file again.
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>);
     fn answered(&mut self, what: Self::What, typed: Vec<String>, cx: &mut Context<Self>);
+    /// A part of the window that is not behind the card: a sheet, while a field waits for a cell of it.
+    fn bare(&self, _: &Window) -> Option<Bounds<Pixels>> {
+        None
+    }
+    /// How strongly the card is drawn, where what is under it is to be seen.
+    fn strength(&self) -> f32 {
+        1.
+    }
     /// What the card is about is taken away.
     fn gone(&mut self, _: Self::What, _: &mut Context<Self>) {}
 }
@@ -234,7 +242,7 @@ pub fn render<V: Asks>(v: &V, window: &mut Window, cx: &mut Context<V>) -> Optio
         .border_1()
         .border_color(theme.border)
         .shadow(float_shadow(&theme))
-        .opacity(amount)
+        .opacity(amount.min(v.strength()))
         .occlude()
         .key_context(CONTEXT)
         .on_action(cx.listener(|this, _: &Leave, window, cx| {
@@ -244,12 +252,12 @@ pub fn render<V: Asks>(v: &V, window: &mut Window, cx: &mut Context<V>) -> Optio
         .on_action(cx.listener(|this, _: &LastField, window, cx| next_field(this, false, window, cx)))
         .children(rows)
         .children(feet);
-    let sheet = press_off(div().id("ask-sheet").size_full(), cx.listener(|this, _, window, cx| {
+    let sheet = press_round("ask-sheet", window.viewport_size(), v.bare(window), cx.listener(|this, _, window, cx| {
         close(this, window, cx);
     }));
     let at = ask.at;
     Some(
-        deferred(div().child(anchored().position(Point::default()).child(div().w(window.viewport_size().width).h(window.viewport_size().height).child(sheet))).child(anchored().position(at).snap_to_window_with_margin(px(8.)).child(card)))
+        deferred(div().child(anchored().position(Point::default()).child(sheet)).child(anchored().position(at).snap_to_window_with_margin(px(8.)).child(card)))
             .with_priority(1)
             .into_any_element(),
     )

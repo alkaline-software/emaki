@@ -504,6 +504,23 @@ pub fn weighted(words: impl Into<SharedString>, there: f32, on: Hsla, off: Hsla)
     div().relative().min_w_0().child(name(FontWeight::MEDIUM, there)).when(there < 1., |d| d.child(name(FontWeight::NORMAL, 1. - there).absolute().inset_0()))
 }
 
+/// What lies past the round corners of a box, covered in the ground it stands
+/// on: a view clips what is in it to a square, and a white page showed there.
+pub fn round_corners(ground: Hsla, round: f32) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |b, _, window, _| {
+            let r = px(round);
+            window.with_content_mask(Some(ContentMask { bounds: b }), |window| {
+                // Its inside is the same ink, clear: the curve is mixed of the two.
+                window.paint_quad(quad(b.dilate(r), r * 2., ground.alpha(0.), r, ground, BorderStyle::Solid));
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
 /// What a button is, which is how its pill is drawn.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Press {
@@ -1256,6 +1273,19 @@ pub fn press_off<E: InteractiveElement>(el: E, off: impl Fn(&MouseDownEvent, &mu
         swallow_click(window, cx);
         right(e, window, cx)
     })
+}
+
+/// The same with a part of the window left out of it (`but`), which answers the pointer as if no card were there: the sheet, while a field of the card waits for a cell of it.
+pub fn press_round(id: &'static str, room: Size<Pixels>, but: Option<Bounds<Pixels>>, off: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> Div {
+    let off = Rc::new(off);
+    let parts = match but {
+        None => vec![(px(0.), px(0.), room.width, room.height)],
+        Some(b) => vec![(px(0.), px(0.), room.width, b.top()), (px(0.), b.top(), b.left(), b.size.height), (b.right(), b.top(), room.width - b.right(), b.size.height), (px(0.), b.bottom(), room.width, room.height - b.bottom())],
+    };
+    div().relative().w(room.width).h(room.height).children(parts.into_iter().enumerate().filter(|(_, p)| p.2 > px(0.) && p.3 > px(0.)).map(|(n, (x, y, w, h))| {
+        let off = off.clone();
+        press_off(div().id((id, n)).absolute().left(x).top(y).w(w).h(h), move |e, window, cx| off(e, window, cx))
+    }))
 }
 
 /// Where each control that drops a menu was last drawn, by its id, so its

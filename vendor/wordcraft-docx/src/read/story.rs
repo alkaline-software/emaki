@@ -216,6 +216,11 @@ impl Reader<'_> {
                         let mut props = p.props.clone();
                         first.append(p);
                         props.drop_cap = lines;
+                        // (Studio addition.) Its frame, and the height of its line.
+                        props.frame = first.props.frame.take();
+                        if let (Some(f), Some(wordcraft_doc::props::LineSpacing::Exactly(h))) = (&mut props.frame, first.props.line_spacing) {
+                            f.push_str(&format!("\nline={}", (h * 20.0).round()));
+                        }
                         first.props = props;
                         out.push(para_block(first));
                         continue;

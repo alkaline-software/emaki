@@ -34,6 +34,7 @@ use crate::menu::Menus;
 use crate::size::{self, Fit};
 use crate::widgets::{Anchors, Motion};
 
+mod books;
 mod arrange;
 mod art;
 mod borders;
@@ -59,12 +60,15 @@ mod paint;
 mod pivots;
 pub(crate) use paint::on_paper;
 mod proof;
+mod refer;
 mod pull;
 mod side;
 mod controls;
+mod forms;
 mod leaves;
 mod panes;
 mod slicers;
+mod slant;
 mod inks;
 mod steps;
 mod things;
@@ -290,6 +294,8 @@ enum Hit {
     Hand(u8),
     /// A part of a form control.
     Knob(u32, controls::Knob),
+    /// The sheet, with a control in the hand that is to be drawn on it.
+    Draw,
     /// The bar between two panes, the one across and the one down.
     Bars(bool, bool),
     /// What stands at the top or the foot of a leaf, and a margin on a ruler.
@@ -312,6 +318,8 @@ enum Grab {
     Carry { by: (u32, u32), to: Option<Rg> },
     /// Cells being pointed at for a formula, from this one.
     Point(u32, u32),
+    /// The same for a field of a card (`refer.rs`).
+    Refer(u32, u32),
     /// A chart, a picture or a shape, from where the pointer took it, with
     /// where it stood, by one of its corners or whole.
     Object { it: objects::Object, from: (f32, f32), was: objects::Place4, hand: Option<u8> },
@@ -319,6 +327,8 @@ enum Grab {
     Span { it: objects::Object },
     /// A form control held down, and where.
     Knob { id: u32, from: (f32, f32) },
+    /// A form control being drawn, from this point of the sheet.
+    Draw { from: (f32, f32) },
     Bars { x: bool, y: bool },
     Margin(leaves::Margin),
     /// The end of a page, to stand before this line.
@@ -425,6 +435,8 @@ pub struct SheetPane {
     form_focus: FocusHandle,
     slicers: slicers::Slicers,
     controls: controls::Controls,
+    /// The formula being worked out a step at a time, while its card is open.
+    working: RefCell<Option<steps::Working>>,
     panes: panes::Panes,
     leaf: leaves::Paging,
     paged: RefCell<Option<((u64, u64, usize), Option<Rc<pages::Paged>>)>>,
@@ -450,6 +462,7 @@ pub struct SheetPane {
     shot_sizes: RefCell<HashMap<u32, (f32, f32)>>,
     /// The Draw page and the ink of the sheets (`inks.rs`).
     inks: inks::Inks,
+    refer: refer::Refer,
     /// The parts Word and PowerPoint have too (`things.rs`).
     things: things::Things,
     /// A workbook whose sheets are being chosen, and what they are called.
@@ -659,6 +672,7 @@ impl SheetPane {
             shots: Default::default(),
             shot_sizes: Default::default(),
             inks: Default::default(),
+            refer: Default::default(),
             things,
             bringing: None,
             anchors: Default::default(),
@@ -668,6 +682,7 @@ impl SheetPane {
             watched: Vec::new(),
             slicers: Default::default(),
             controls: Default::default(),
+            working: Default::default(),
             panes: Default::default(),
             leaf: Default::default(),
             gutter: Default::default(),
@@ -1272,8 +1287,8 @@ impl SheetPane {
             let grips = self.data.book().is_some();
             return edge(gy, r, &|r| geo.y(r), geo.n.0).filter(|_| grips).map_or(Hit::Row(r), Hit::RowEdge);
         }
-        if let Some((id, knob)) = self.control_at(real) {
-            return Hit::Knob(id, knob);
+        if self.controls.making.is_some() {
+            return Hit::Draw;
         }
         if let Some(hit) = self.object_at(&geo, p - b.origin) {
             return hit;
@@ -1654,13 +1669,18 @@ impl SheetPane {
     fn press(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // The field keeps the keyboard.
         window.prevent_default();
+        if self.refer_press(e, window, cx) {
+            return;
+        }
         self.close_pop(cx);
         self.equation_shut(window, cx);
         self.link_down = None;
         self.end_done(false, window, cx);
         self.take_pane(e.position);
-        let hit = self.hit_at(e.position);
         let add = e.modifiers.secondary(cx);
+        // With ⌘ a form control is chosen, and not pressed.
+        self.controls.reach = add;
+        let hit = self.hit_at(e.position);
         // Without a key held, and once: with one, or twice, it is the cell under it that is meant.
         let hit = match hit {
             Hit::Edge(r, c) if e.modifiers.shift || add || e.click_count >= 2 => Hit::Cell(r, c),
@@ -1692,6 +1712,11 @@ impl SheetPane {
         self.words_done(false, window, cx);
         window.focus(&self.focus_handle(cx), cx);
         self.tab_from = None;
+        if hit == Hit::Draw {
+            self.pointer = Some(e.position);
+            self.grab = self.draw_begin(e.position, cx);
+            return;
+        }
         if let Hit::Object(_) | Hit::Hand(_) = hit {
             let hand = if let Hit::Hand(h) = hit { Some(h) } else { None };
             let Some(it) = (if let Hit::Object(o) = hit { Some(o) } else { self.object }) else { return };
@@ -1720,7 +1745,8 @@ impl SheetPane {
                 return;
             }
             if e.click_count >= 2 && hand.is_none() {
-                return self.write_in(it, window, cx);
+                let part = self.part_at(it, e.position).unwrap_or(it);
+                return self.write_in(part, window, cx);
             }
             if let Some(was) = self.place_of(&self.geo(), it) {
                 self.grab = Some(Grab::Object { it, from: (e.position.x.into(), e.position.y.into()), was, hand });
@@ -1835,12 +1861,13 @@ impl SheetPane {
                 self.pointer = None;
                 self.grab = self.control_press(id, knob, e.position, cx);
             }
-            Hit::None | Hit::Gutter | Hit::Object(_) | Hit::Hand(_) => {}
+            Hit::None | Hit::Gutter | Hit::Object(_) | Hit::Hand(_) | Hit::Draw => {}
         }
         cx.notify();
     }
 
     fn drag(&mut self, e: &MouseMoveEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.controls.reach = e.modifiers.secondary(cx);
         let hit = self.hit_at(e.position);
         if hit != self.hit {
             self.hit = hit;
@@ -1947,6 +1974,7 @@ impl SheetPane {
                 self.grab = Some(Grab::Carry { by, to });
                 cx.notify();
             }
+            Grab::Refer(r0, c0) => self.refer_to((r0, c0), (r, c), false, window, cx),
             Grab::Point(r0, c0) => {
                 self.point_at((r0, c0), (r, c), window, cx);
             }
@@ -1974,6 +2002,7 @@ impl SheetPane {
                 }
             }
             Grab::Knob { id, from } => self.control_drag(id, from, p, cx),
+            Grab::Draw { from } => self.draw_to(from, p, window.modifiers().shift, cx),
             Grab::Bars { x, y } => self.bar_to(&self.geo(), (x, y), p),
             Grab::Margin(m) => self.margin_to(m, p),
             Grab::Object { it, from, was, hand } => {
@@ -1990,7 +2019,7 @@ impl SheetPane {
     /// Held past an edge, the grid goes on that way, faster the farther out.
     fn drag_on(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(grab), Some(p)) = (self.grab, self.pointer) else { return };
-        if matches!(grab, Grab::Size { .. } | Grab::Object { .. } | Grab::Span { .. } | Grab::Knob { .. } | Grab::Bars { .. } | Grab::Margin(_)) {
+        if matches!(grab, Grab::Size { .. } | Grab::Object { .. } | Grab::Span { .. } | Grab::Knob { .. } | Grab::Draw { .. } | Grab::Bars { .. } | Grab::Margin(_)) {
             return;
         }
         let (geo, b) = (self.geo(), self.frame.get());
@@ -2044,6 +2073,7 @@ impl SheetPane {
             Grab::Object { .. } => self.put_down(cx),
             Grab::Span { .. } => self.span_done(cx),
             Grab::Knob { .. } => self.control_done(),
+            Grab::Draw { .. } => self.draw_done(window, cx),
             Grab::Bars { x, y } => self.bar_done((x, y), cx),
             Grab::Margin(_) => self.margin_done(cx),
             Grab::Break { it, to: Some(to) } => self.break_done(it, to, cx),
@@ -2197,6 +2227,7 @@ impl SheetPane {
         b.grown = (0, 0);
         self.places.insert(was, (self.sel.clone(), self.at.get()));
         self.on_sheet(ix, cx);
+        self.refer_away(was, window, cx);
         if let Some(e) = self.edit.as_mut() {
             // Its cell is not here to be written in, so its words stand in the bar.
             e.place = Place::Bar;
@@ -2225,6 +2256,7 @@ impl SheetPane {
     /// The sheet that has come to show, where it was left.
     fn on_sheet(&mut self, ix: usize, cx: &mut Context<Self>) {
         (self.object, self.table_w) = (None, None);
+        (self.controls.making, self.controls.drawing) = (None, None);
         match self.places.get(&ix).cloned() {
             Some((sel, at)) => {
                 self.sel = sel;
@@ -2281,6 +2313,8 @@ impl Render for SheetPane {
             })
             .collect();
         self.proof_sync(&geo, cx);
+        self.refer_sync(window, cx);
+        crate::parts::spell::Spells::spell_stand(self, window, cx);
         self.ink_sync(cx);
         self.things_sync(window, cx);
         let ink = (self.pages.on == tools::Tab::Draw).then(|| crate::ink::layer(self, window, cx));
@@ -2311,6 +2345,7 @@ impl Render for SheetPane {
             .child(self.drawing(geo.clone(), band, cx))
             .children(over)
             .children(ink)
+            .children(self.refer_edge(&geo, &theme))
             .children(self.link_label())
             .children(field)
             .children(self.render_inside(&geo, &theme))

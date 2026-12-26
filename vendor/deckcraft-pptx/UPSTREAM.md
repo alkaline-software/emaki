@@ -22,7 +22,8 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 14. **What is described and what stands where** (`describe` and `stand_at` in `write/shapes.rs`): the words for who cannot see it are written for a thing in its own XML, and ink and a 3D model say their place in the branch that has them, the model's box beginning at nothing and its view as large as the box.
 15. **A stand-in's locks are its own** (`free` in `read/mod.rs`): the picture for a program with no models is held fast, and the model is not.
 16. **The master of the handouts is read**, and the ground of it and of the notes' (`read/mod.rs`).
-17. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
+17. **A cell's bevel** (`cell3D` in `a:tcPr`), read and written as PowerPoint does.
+18. `Cargo.toml` names the other crates by the repository and its revision, where upstream's names them by their place in the workspace.
 
 ## Taking a newer one
 

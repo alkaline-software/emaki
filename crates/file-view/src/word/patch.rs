@@ -226,7 +226,7 @@ mod tests {
     use wordcraft_doc::{Pos, StoryRef};
     use wordcraft_engine::Session;
 
-    const LOOK: Look = Look { body_pale: false, margins_pale: true, changes: true, marks: false, apart: false, upright: None };
+    const LOOK: Look = Look { body_pale: false, margins_pale: true, changes: true, simple: false, marks: false, apart: false, upright: None };
 
     fn pixels(d: &Drawn) -> Vec<u8> {
         let mut all = d.image.as_bytes(0).unwrap().to_vec();

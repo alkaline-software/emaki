@@ -5,6 +5,7 @@ use deckcraft_model::MediaId;
 
 use super::*;
 use crate::menu::Entry;
+use crate::parts::screen;
 use crate::office_ui::{Card, Cell as PickCell, Cells, Face as Drawn, Row};
 use crate::ribbon::{row, row_on};
 
@@ -189,40 +190,6 @@ pub(super) fn put_zoom(s: &mut Session, to: usize) -> bool {
 }
 
 impl DeckPane {
-    // -- a part of the screen -----------------------------------------------------------
-
-    pub(super) fn picture_rows() -> Vec<Entry> {
-        let mut rows = vec![Entry::choice("put:picture", "icons/folder-open.svg", t("Picture from File…"))];
-        if cfg!(target_os = "macos") {
-            rows.extend([Entry::Rule, Entry::choice("put:screen", "icons/crop.svg", t("Screen Clipping")), Entry::choice("put:window", "icons/app-window.svg", t("Window|screenshot"))]);
-        }
-        rows
-    }
-
-    /// The system's own way of taking a part of the screen, or a window, and what was taken on the slide.
-    fn take_screen(&mut self, window: bool, cx: &mut Context<Self>) {
-        // A script takes no picture of the person's screen.
-        if crate::env("GO").is_some() {
-            return;
-        }
-        let taken = cx.background_spawn(async move {
-            let to = std::env::temp_dir().join(format!("{}-screen-{}.png", crate::app().to_lowercase(), std::process::id()));
-            let done = file_core::process::command("/usr/sbin/screencapture").arg(if window { "-iW" } else { "-is" }).arg("-x").arg(&to).status().is_ok_and(|s| s.success());
-            let bytes = std::fs::read(&to).ok().filter(|_| done);
-            let _ = std::fs::remove_file(&to);
-            bytes
-        });
-        cx.spawn(async move |this, cx| {
-            let bytes = taken.await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some(bytes) = bytes {
-                    this.put_picture(&bytes, "Screenshot", None, 0, cx);
-                }
-            });
-        })
-        .detach();
-    }
-
     // -- slides of another deck -----------------------------------------------------------
 
     /// Another deck asked for, and its slides shown to choose from.
@@ -349,8 +316,7 @@ impl DeckPane {
     pub(super) fn put_act(&mut self, what: &'static str, id: &str, cx: &mut Context<Self>) -> bool {
         match id {
             "put:picture" => self.ask_picture(cx),
-            "put:screen" => self.take_screen(false, cx),
-            "put:window" => self.take_screen(true, cx),
+            id if screen::asked(id).is_some() => screen::take(id == "put:window", |this: &mut Self, bytes, cx| this.put_picture(&bytes, "Screenshot", None, 0, cx), cx),
             "go:act-click" => self.drop_rows("deck-act-click", what, self.act_rows(false), cx),
             "go:act-over" => self.drop_rows("deck-act-over", what, self.act_rows(true), cx),
             _ => return false,

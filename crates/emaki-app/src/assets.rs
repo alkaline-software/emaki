@@ -101,6 +101,13 @@ mod tests {
         assert!(apart.is_empty(), "{apart:#?}");
     }
 
+    /// A cursor is named for what a press does (`cursors::Cursor`).
+    #[test]
+    fn no_cursor_is_named_by_its_shape() {
+        let found = cursors::by_shape(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));
+        assert!(found.is_empty(), "name what a press there does: {found:#?}");
+    }
+
     /// What the toolkit draws by itself is of the studio's set too.
     #[test]
     fn the_toolkits_icons_are_the_studios() {

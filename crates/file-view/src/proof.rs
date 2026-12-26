@@ -44,6 +44,8 @@ pub struct Proof {
     language: Option<&'static str>,
     learned: HashSet<String>,
     ignored: HashSet<String>,
+    /// The marks let be where they stand alone, each by its place, its words and those round it.
+    once: HashSet<u64>,
     known: HashMap<u64, Found>,
     /// Counts what changes an answer, for what is made from them.
     rev: u64,
@@ -61,7 +63,7 @@ fn asked(cfg: &Settings) -> Option<&'static str> {
 pub fn follow(cfg: &Settings, cx: &mut App) {
     let language = asked(cfg);
     if !cx.has_global::<Proof>() {
-        cx.set_global(Proof { language, learned: check::learned(), ignored: check::ignored(), known: HashMap::new(), rev: 1 });
+        cx.set_global(Proof { language, learned: check::learned(), ignored: check::ignored(), once: HashSet::new(), known: HashMap::new(), rev: 1 });
     } else if cx.global::<Proof>().language != language {
         let p = cx.global_mut::<Proof>();
         p.language = language;
@@ -72,6 +74,11 @@ pub fn follow(cfg: &Settings, cx: &mut App) {
 /// The language writing is checked in; none where it is not checked.
 pub fn language(cx: &App) -> Option<&'static str> {
     cx.try_global::<Proof>().and_then(|p| p.language)
+}
+
+/// The language to check in where the person asks for a check: the settings' own, or, where nothing is checked as it is written, the window's, and English where there is no check of that.
+pub fn language_asked(cx: &App) -> &'static str {
+    language(cx).or_else(|| spoken(Some(crate::i18n::lang()), "en-US")).unwrap_or("en-US")
 }
 
 /// What an answer goes by: another count, and what was made is made again.
@@ -107,6 +114,52 @@ pub fn ignore(kind: Kind, rule: &str, words: &str, cx: &mut App) -> std::io::Res
     };
     p.rev += 1;
     kept
+}
+
+/// A place a mark can be let be in, by what stays the same as its document is written in. A paragraph of a long text is known by its words alone: its number is another as soon as one is written before it.
+pub trait Stays {
+    fn stays(&self) -> u64;
+}
+
+pub fn stays_of(what: impl Hash) -> u64 {
+    let mut h = DefaultHasher::new();
+    what.hash(&mut h);
+    h.finish()
+}
+
+/// A line of a field.
+impl Stays for usize {
+    fn stays(&self) -> u64 {
+        0
+    }
+}
+
+/// One mark by its place, its words, and a few letters to each side of them: what is written elsewhere in its paragraph leaves it the one it was.
+fn once_of(place: u64, text: &str, i: &Issue) -> u64 {
+    const BESIDE: usize = 24;
+    let before: String = text.get(..i.range.start).unwrap_or_default().chars().rev().take(BESIDE).collect();
+    let after: String = text.get(i.range.end..).unwrap_or_default().chars().take(BESIDE).collect();
+    stays_of((place, before, text.get(i.range.clone()), after, &i.rule))
+}
+
+/// This one mark is let be, till the app is quit; the same words elsewhere are still marked.
+pub fn ignore_once(place: u64, text: &str, issue: &Issue, cx: &mut App) {
+    let p = cx.global_mut::<Proof>();
+    p.once.insert(once_of(place, text, issue));
+    p.rev += 1;
+}
+
+/// Whether a mark was let be where it stands.
+pub fn is_let_be(place: u64, text: &str, issue: &Issue, cx: &App) -> bool {
+    cx.try_global::<Proof>().is_some_and(|p| !p.once.is_empty() && p.once.contains(&once_of(place, text, issue)))
+}
+
+/// The marks of a block as they stand now, less those that are settled; none where it has not been read.
+pub fn marked_in(place: u64, b: &Block, cx: &App) -> Option<Vec<Marked>> {
+    let found = known(b.key(), cx)?;
+    let mut kept: Vec<Issue> = keep(&b.mask, found.to_vec(), cx).into_iter().filter(|i| shows(i) && !is_let_be(place, &b.text, i, cx)).collect();
+    kept.sort_by_key(|i| i.range.start);
+    Some(kept.into_iter().filter_map(|i| Some(Marked { words: b.text.get(i.range.clone())?.to_string(), issue: i, language: b.language })).collect())
 }
 
 /// A paragraph or a cell to be checked.
@@ -259,7 +312,7 @@ impl<K> Default for Marks<K> {
     }
 }
 
-impl<K: Eq + Hash + Clone + 'static> Marks<K> {
+impl<K: Eq + Hash + Clone + Stays + 'static> Marks<K> {
     /// The blocks in view now. What is known of each is marked, one that
     /// changed keeps the marks that went with its words, and what is not
     /// known is read once the typing has paused, and the pane drawn again.
@@ -273,7 +326,12 @@ impl<K: Eq + Hash + Clone + 'static> Marks<K> {
             typed |= old.as_ref().is_some_and(|o| o.text != b.text);
             let key = b.key();
             let issues = match known(key, cx) {
-                Some(found) => keep(&b.mask, found.to_vec(), cx),
+                Some(found) => {
+                    let place = at.stays();
+                    let mut kept = keep(&b.mask, found.to_vec(), cx);
+                    kept.retain(|i| !is_let_be(place, &b.text, i, cx));
+                    kept
+                }
                 None => old.map(|o| check::carry(&o.text, &b.text, &o.issues)).unwrap_or_default(),
             };
             self.held.insert(at, Held { text: b.text.clone(), language: b.language, issues });
@@ -464,6 +522,9 @@ pub struct Fielded {
     pub marks: Marks<usize>,
     of: Option<(String, u64, u64)>,
     set: Vec<Issue>,
+    /// How the words themselves look where they have several looks, under the marks, and whether that is new.
+    looks: Vec<gpui_component::input::TextDecoration>,
+    fresh: bool,
 }
 
 impl Fielded {
@@ -474,6 +535,12 @@ impl Fielded {
             *at += line.len() + 1;
             Some((from, line))
         })
+    }
+
+    /// The looks the field's words have of their own, for the next `sync`.
+    pub fn dress(&mut self, looks: Vec<gpui_component::input::TextDecoration>) {
+        self.fresh |= looks != self.looks;
+        self.looks = looks;
     }
 
     /// The field's text looked at and its marks put under it. `block` makes a
@@ -496,10 +563,10 @@ impl Fielded {
             let here = (at..=at + line.len()).contains(&caret).then(|| caret - at);
             set.extend(self.marks.drawn(&at, here).map(|i| Issue { range: i.range.start + at..i.range.end + at, ..i.clone() }));
         }
-        if set == self.set {
+        if set == self.set && !std::mem::take(&mut self.fresh) {
             return;
         }
-        let marks = set.iter().map(|i| decoration(i, cx)).collect();
+        let marks = self.looks.iter().cloned().chain(set.iter().map(|i| decoration(i, cx))).collect();
         self.set = set;
         field.update(cx, |s, cx| s.set_marks(marks, cx));
     }

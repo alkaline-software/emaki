@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use gridcraft_core::Value;
 use gridcraft_formula::{Expr, SheetSel};
-use gridcraft_model::{Chart, ChartKind, ChartLabels, ChartMore, Color, LegendPos, LineDash, PieSecond, Series, SeriesMore, Trendline, TrendlineKind, Workbook};
+use gridcraft_model::{Chart, ChartEye, ChartKind, ChartLabels, ChartMore, Color, LegendPos, LineDash, PieSecond, Series, SeriesMore, Trendline, TrendlineKind, Workbook};
 
 use crate::drawing::{dml_color, srgb};
 use crate::xml::{El, esc, num};
@@ -246,6 +246,19 @@ pub fn read_chart(root: &El) -> Option<Chart> {
     let turn = |k: &str| chart.path(&["view3D", k]).and_then(|e| e.attr_i64("val"));
     let more = ChartMore {
         deep: deep.then(|| (turn("rotX").unwrap_or(15).clamp(-90, 90) as i16, turn("rotY").unwrap_or(20).clamp(0, 360) as u16)),
+        view: chart.child("view3D").filter(|_| groups[0].0.name.contains("3D")).map(|v| {
+            let usual = ChartEye::default();
+            let of = |k: &str| v.child_val(k).and_then(|n| n.trim_end_matches('%').parse::<i64>().ok());
+            ChartEye {
+                up: turn("rotX").unwrap_or(15).clamp(-90, 90) as i16,
+                around: turn("rotY").unwrap_or(20).clamp(0, 360) as u16,
+                straight: v.child("rAngAx").is_some_and(|e| e.flag("val", true)),
+                lens: of("perspective").map_or(usual.lens, |n| n.clamp(0, 240) as u8),
+                deep: of("depthPercent").map_or(usual.deep, |n| n.clamp(20, 2000) as u16),
+                high: of("hPercent").map(|n| n.clamp(5, 500) as u16),
+            }
+        }),
+        ranks: groups[0].0.name == "bar3DChart" && groups[0].0.child_val("grouping") == Some("standard"),
         second: groups.iter().find(|(g, _)| g.name == "ofPieChart").map(|(g, _)| PieSecond {
             bar: g.child_val("ofPieType") == Some("bar"),
             size: g.child_val("secondPieSize").and_then(|v| v.trim_end_matches('%').parse().ok()).unwrap_or(75).clamp(5, 200),
@@ -771,6 +784,7 @@ fn group_xml(g: G, series: &[(usize, &Series)], ch: &Chart, axes: (u32, u32), wb
     // In three dimensions, and a pie with a second one beside it. (Studio addition.)
     if ch.more.deep.is_some() {
         match g {
+            G::Bar { bar, .. } if ch.more.ranks => return format!("<c:bar3DChart><c:barDir val=\"{}\"/><c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"150\"/><c:shape val=\"box\"/>{ax}<c:axId val=\"5\"/></c:bar3DChart>", if bar { "bar" } else { "col" }),
             G::Bar { bar, grouping } => return format!("<c:bar3DChart><c:barDir val=\"{}\"/><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"150\"/><c:shape val=\"box\"/>{ax}<c:axId val=\"0\"/></c:bar3DChart>", if bar { "bar" } else { "col" }),
             G::Line { stacked, .. } => return format!("<c:line3DChart><c:grouping val=\"{stacked}\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}<c:axId val=\"5\"/></c:line3DChart>"),
             G::Area { stacked } => return format!("<c:area3DChart><c:grouping val=\"{stacked}\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}<c:axId val=\"{}\"/></c:area3DChart>", if stacked == "standard" { 5 } else { 0 }),
@@ -901,15 +915,19 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart) -> String {
         _ => s.push_str("<c:autoTitleDeleted val=\"1\"/>"),
     }
     let g = group_for(ch.kind);
-    let turned = match (g, ch.more.deep) {
-        (G::Surface { above: true, .. }, _) => Some((90, 0)),
-        (G::Surface { .. }, _) => Some((15, 20)),
-        (_, Some((x, y))) => Some((i32::from(x), i32::from(y))),
-        _ => None,
+    let turned = match g {
+        G::Surface { above: true, .. } => Some(ChartEye { up: 90, around: 0, straight: false, lens: 0, ..Default::default() }),
+        G::Surface { .. } => Some(ch.eye()),
+        // A new pie has no angles to keep right.
+        G::Pie if ch.more.deep.is_some() => Some(ChartEye { straight: ch.more.view.is_some_and(|v| v.straight), ..ch.eye() }),
+        _ => ch.more.deep.map(|_| ch.eye()),
     };
-    if let Some((x, y)) = turned {
-        let flat = matches!(g, G::Bar { .. } | G::Area { .. } | G::Line { .. });
-        let _ = write!(s, "<c:view3D><c:rotX val=\"{x}\"/><c:rotY val=\"{y}\"/><c:rAngAx val=\"{}\"/>{}</c:view3D>", u8::from(flat), if matches!(g, G::Surface { above: true, .. }) { "<c:perspective val=\"0\"/>" } else { "" });
+    if let Some(v) = turned {
+        let usual = ChartEye::default();
+        let high = v.high.map(|h| format!("<c:hPercent val=\"{h}\"/>")).unwrap_or_default();
+        let deep = if v.deep == usual.deep { String::new() } else { format!("<c:depthPercent val=\"{}\"/>", v.deep) };
+        let lens = if v.lens == usual.lens { String::new() } else { format!("<c:perspective val=\"{}\"/>", v.lens) };
+        let _ = write!(s, "<c:view3D><c:rotX val=\"{}\"/>{high}<c:rotY val=\"{}\"/>{deep}<c:rAngAx val=\"{}\"/>{lens}</c:view3D>", v.up, v.around, u8::from(v.straight));
         s.push_str("<c:floor><c:thickness val=\"0\"/></c:floor><c:sideWall><c:thickness val=\"0\"/></c:sideWall><c:backWall><c:thickness val=\"0\"/></c:backWall>");
     }
     s.push_str("<c:plotArea><c:layout/>");
@@ -1021,7 +1039,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart) -> String {
         }
     }
     // The axis the series stand along, one behind the other. (Studio addition.)
-    if matches!(primary_g, G::Surface { .. }) || ch.more.deep.is_some() && matches!(primary_g, G::Line { .. } | G::Area { stacked: "standard" }) {
+    if matches!(primary_g, G::Surface { .. }) || ch.more.deep.is_some() && (ch.more.ranks || matches!(primary_g, G::Line { .. } | G::Area { stacked: "standard" })) {
         s.push_str(&format!("<c:serAx><c:axId val=\"5\"/><c:scaling><c:orientation val=\"minMax\"/></c:scaling><c:delete val=\"0\"/><c:axPos val=\"b\"/><c:majorTickMark val=\"none\"/><c:minorTickMark val=\"none\"/><c:tickLblPos val=\"nextTo\"/>{HAIRLINE}<c:crossAx val=\"1\"/><c:crosses val=\"autoZero\"/></c:serAx>"));
     }
     if secondary.is_some() {
@@ -1045,4 +1063,36 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart) -> String {
         "<c:spPr><a:solidFill><a:schemeClr val=\"bg1\"/></a:solidFill><a:ln w=\"9525\"><a:solidFill><a:schemeClr val=\"tx1\"><a:lumMod val=\"15000\"/><a:lumOff val=\"85000\"/></a:schemeClr></a:solidFill></a:ln></c:spPr><c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz=\"900\">{WORDS}</a:defRPr></a:pPr><a:endParaRPr lang=\"en-US\"/></a:p></c:txPr></c:chartSpace>"
     );
     s
+}
+
+#[cfg(test)]
+mod eye_tests {
+    use super::*;
+
+    fn read(group: &str, view: &str) -> Chart {
+        let raw = format!("<c:chartSpace xmlns:c=\"c\" xmlns:a=\"a\"><c:chart>{view}<c:plotArea>{group}</c:plotArea></c:chart></c:chartSpace>");
+        read_chart(&crate::xml::parse(raw.as_bytes()).unwrap()).unwrap()
+    }
+
+    /// How a file has a chart in three dimensions seen is read, and written as it was. (Studio addition.)
+    #[test]
+    fn a_chart_is_seen_as_its_file_says() {
+        let ser = "<c:ser><c:idx val=\"0\"/><c:order val=\"0\"/><c:val><c:numRef><c:f>S!$A$1:$A$3</c:f></c:numRef></c:val></c:ser>";
+        let bars = format!("<c:bar3DChart><c:barDir val=\"col\"/><c:grouping val=\"standard\"/>{ser}<c:axId val=\"1\"/><c:axId val=\"2\"/><c:axId val=\"3\"/></c:bar3DChart>");
+        let view = "<c:view3D><c:rotX val=\"25\"/><c:hPercent val=\"60\"/><c:rotY val=\"130\"/><c:depthPercent val=\"200\"/><c:rAngAx val=\"0\"/><c:perspective val=\"45\"/></c:view3D>";
+        let mut ch = read(&bars, view);
+        let eye = ChartEye { up: 25, around: 130, straight: false, lens: 45, deep: 200, high: Some(60) };
+        assert!(ch.more.ranks && ch.eye() == eye, "{:?}", ch.more);
+        let out = write_chart(&Workbook::default(), 0, &ch);
+        assert!(out.contains(view) && out.contains("<c:grouping val=\"standard\"/>") && out.contains("<c:serAx>"), "{out}");
+        // Turned by another hand since, what else the file said is of the chart before.
+        ch.more.deep = Some((15, 20));
+        assert_eq!(ch.eye(), ChartEye::default());
+        // A land of values has an eye too, and is no chart of columns in three dimensions.
+        let land = read(&format!("<c:surface3DChart>{ser}</c:surface3DChart>"), "<c:view3D><c:rotX val=\"40\"/><c:rotY val=\"60\"/><c:perspective val=\"30\"/></c:view3D>");
+        assert!(land.more.deep.is_none() && land.eye() == ChartEye { up: 40, around: 60, straight: false, ..Default::default() });
+        // New columns are drawn with right angles.
+        let new = Chart { more: ChartMore { deep: Some((15, 20)), ..Default::default() }, ..ch };
+        assert!(write_chart(&Workbook::default(), 0, &new).contains("<c:view3D><c:rotX val=\"15\"/><c:rotY val=\"20\"/><c:rAngAx val=\"1\"/></c:view3D>"));
+    }
 }

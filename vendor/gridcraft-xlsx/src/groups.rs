@@ -185,3 +185,157 @@ pub fn ungroup(sheet: &mut Sheet, id: u32, next: u32) -> Option<Vec<(bool, u32)>
     p.elements.extend(elements);
     Some(out)
 }
+
+// ---------------------------------------------------------------- groups with form controls in them
+
+const XDR: &str = "xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\"";
+const MC: &str = "xmlns:mc=\"http://schemas.openxmlformats.org/markup-compatibility/2006\"";
+const A14: &str = "xmlns:a14=\"http://schemas.microsoft.com/office/drawing/2010/main\"";
+
+/// Whether an entry of the drawing is a group with form controls in it, which are read one by one.
+pub fn is_tied(raw: &str) -> bool {
+    raw.contains("grpSp>") && raw.contains("compatExt")
+}
+
+/// The anchor an entry holds, out of the choices it may stand in, by itself.
+fn anchor_of(raw: &str) -> Option<String> {
+    let mut raw = raw.to_string();
+    for _ in 0..4 {
+        let name = raw.get(1..)?.split(|c: char| c.is_whitespace() || c == '>').next()?.rsplit(':').next()?.to_string();
+        match name.as_str() {
+            "AlternateContent" => raw = crate::kept::children(&raw)?.into_iter().find(|k| k.0 == "Choice")?.1,
+            "Choice" => raw = crate::kept::children(&raw)?.into_iter().next()?.1,
+            _ => return Some(raw),
+        }
+    }
+    None
+}
+
+fn alone(sheet: &Sheet, at_: [f64; 4], like: &Anchor, name: &str, el: &str) -> Option<String> {
+    let control = el.contains("compatExt");
+    let place = crate::xml::parse(el.as_bytes()).ok().map(|e| crate::patch::read_place(e.path(&[if name == "grpSp" { "grpSpPr" } else { "spPr" }, "xfrm"]))).unwrap_or_default();
+    let body = placed(name, el, if control { [0.; 4] } else { [0., 0., at_[2], at_[3]] }, place)?;
+    let (open, close) = anchor_open(sheet, &crate::patch::on_side(sheet, &anchored(sheet, at_, like), place), false);
+    let whole = format!("{}{body}<xdr:clientData/>{close}", open.replacen("<xdr:twoCellAnchor", &format!("<xdr:twoCellAnchor {XDR}"), 1));
+    Some(if control { format!("<mc:AlternateContent {MC}><mc:Choice {A14} Requires=\"a14\">{whole}</mc:Choice><mc:Fallback/></mc:AlternateContent>") } else { whole })
+}
+
+/// A group with form controls in it, as entries of their own: what it is called, whether it is hidden, and each. None where it cannot be read.
+pub fn parted(raw: &str, sheet: &Sheet) -> Option<(String, bool, Vec<String>)> {
+    let anchor = anchor_of(raw)?;
+    let like = crate::drawing::read_anchor(&crate::xml::parse(anchor.as_bytes()).ok()?, sheet)?;
+    fn walk(sheet: &Sheet, el: &str, at_: [f64; 4], like: &Anchor, deep: u8, out: &mut Vec<String>) -> Option<()> {
+        let whole = crate::xml::parse(el.as_bytes()).ok()?;
+        let x = whole.path(&["grpSpPr", "xfrm"])?;
+        let two = |name: &str, a: &str, b: &str| x.child(name).map(|e| (e.attr_i64(a).unwrap_or(0) as f64, e.attr_i64(b).unwrap_or(0) as f64));
+        let (off, ext) = (two("chOff", "x", "y").or_else(|| two("off", "x", "y"))?, two("chExt", "cx", "cy").or_else(|| two("ext", "cx", "cy"))?);
+        for (name, kid) in crate::kept::children(el)? {
+            if !matches!(name.as_str(), "sp" | "cxnSp" | "pic" | "grpSp") {
+                continue;
+            }
+            let k = crate::xml::parse(kid.as_bytes()).ok()?;
+            let kx = k.path(&[if name == "grpSp" { "grpSpPr" } else { "spPr" }, "xfrm"])?;
+            let of = |name: &str, a: &str| kx.child(name).and_then(|e| e.attr_i64(a)).unwrap_or(0) as f64;
+            let (w, h) = (ext.0.max(1.), ext.1.max(1.));
+            let frame = [at_[0] + (of("off", "x") - off.0) / w * at_[2], at_[1] + (of("off", "y") - off.1) / h * at_[3], of("ext", "cx") / w * at_[2], of("ext", "cy") / h * at_[3]];
+            if name == "grpSp" && kid.contains("compatExt") && deep < 8 {
+                walk(sheet, &kid, frame, like, deep + 1, out)?;
+            } else {
+                out.push(alone(sheet, frame, like, &name, &kid)?);
+            }
+        }
+        Some(())
+    }
+    let (_, el) = held(&anchor)?;
+    let mut out = vec![];
+    walk(sheet, &el, frame(sheet, &like), &like, 0, &mut out)?;
+    let whole = crate::xml::parse(el.as_bytes()).ok()?;
+    let words = whole.path(&["nvGrpSpPr", "cNvPr"]);
+    Some((words.and_then(|w| w.attr("name")).unwrap_or_default().to_string(), words.is_some_and(|w| w.flag("hidden", false)), out))
+}
+
+/// Where each object stands, by its number.
+pub fn frame_of(sheet: &Sheet, id: u32) -> Option<([f64; 4], Turned)> {
+    let still = Turned::default();
+    let (a, place) = sheet
+        .controls
+        .iter()
+        .find(|c| c.id == id)
+        .map(|c| (&c.anchor, still))
+        .or_else(|| sheet.shapes.iter().find(|c| c.id == id).map(|c| (&c.anchor, c.format.place)))
+        .or_else(|| sheet.images.iter().find(|c| c.id == id).map(|c| (&c.anchor, c.look.place)))
+        .or_else(|| sheet.charts.iter().find(|c| c.id == id).map(|c| (&c.anchor, still)))?;
+    Some((frame(sheet, a), place))
+}
+
+/// The entries of a drawing with those of one group written as one, where the topmost of them lay.
+pub(crate) fn tied(sheet: &Sheet, mut pieces: Vec<(u32, String)>) -> Vec<(u32, String)> {
+    let mut next = crate::kept::last_id(pieces.iter().filter(|p| !p.1.contains("compatExt")).map(|p| p.1.as_str())).max(1) + 1;
+    for tie in &sheet.ties {
+        let mut inner = String::new();
+        let mut edges: Option<[f64; 4]> = None;
+        let mut mode = None;
+        for (id, piece) in pieces.iter().filter(|p| tie.of.contains(&p.0)) {
+            let Some((at_, place)) = frame_of(sheet, *id) else { continue };
+            let Some((name, el)) = anchor_of(piece).and_then(|a| held(&a)) else { continue };
+            let Some(el) = placed(&name, &el, at_, place) else { continue };
+            inner.push_str(&el);
+            let e = [at_[0], at_[1], at_[0] + at_[2], at_[1] + at_[3]];
+            edges = Some(edges.map_or(e, |w| [w[0].min(e[0]), w[1].min(e[1]), w[2].max(e[2]), w[3].max(e[3])]));
+            mode = mode.or_else(|| sheet.controls.iter().find(|c| c.id == *id).map(|c| c.anchor));
+        }
+        let Some([l, t, r, b]) = edges else { continue };
+        let whole = [l, t, (r - l).max(1.), (b - t).max(1.)];
+        let e = |v: f64| (v * EMU).round() as i64;
+        let child = format!("<a:chOff x=\"{}\" y=\"{}\"/><a:chExt cx=\"{}\" cy=\"{}\"/>", e(l), e(t), e(whole[2]), e(whole[3]));
+        let (open, close) = anchor_open(sheet, &anchored(sheet, whole, &mode.unwrap_or_default()), false);
+        let tag = sheet.tags.get(&tie.id);
+        let name = tag.map(|t| t.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| format!("Group {}", tie.id));
+        let raw = format!(
+            "<mc:AlternateContent {MC}><mc:Choice {A14} Requires=\"a14\">{open}<xdr:grpSp><xdr:nvGrpSpPr><xdr:cNvPr id=\"{next}\" name=\"{}\"{}/><xdr:cNvGrpSpPr/></xdr:nvGrpSpPr><xdr:grpSpPr>{}</xdr:grpSpPr>{inner}</xdr:grpSp><xdr:clientData/>{close}</mc:Choice><mc:Fallback/></mc:AlternateContent>",
+            crate::xml::esc_attr(&name),
+            if tag.is_some_and(|t| t.hidden) { " hidden=\"1\"" } else { "" },
+            xfrm(whole, Turned::default(), &child)
+        );
+        next += 1;
+        let at_ = pieces.iter().rposition(|p| tie.of.contains(&p.0)).unwrap_or(0);
+        pieces[at_] = (tie.id, raw);
+        pieces.retain(|p| !tie.of.contains(&p.0));
+    }
+    pieces
+}
+
+/// Puts objects together where a form control is among them: they lie one over another from where the highest lay. Whether it did.
+pub fn tie(sheet: &mut Sheet, ids: &[u32], id: u32) -> bool {
+    // Of a group among them, its own.
+    let mut all: Vec<u32> = ids.iter().flat_map(|i| sheet.ties.iter().find(|t| t.id == *i).map_or_else(|| vec![*i], |t| t.of.clone())).collect();
+    let was = sheet.stack();
+    all.retain(|i| was.contains(i));
+    all.sort_by_key(|i| was.iter().position(|x| x == i));
+    all.dedup();
+    if all.len() < 2 {
+        return false;
+    }
+    for i in ids.iter().filter(|i| sheet.ties.iter().any(|t| t.id == **i)) {
+        sheet.tags.remove(i);
+    }
+    sheet.ties.retain(|t| !ids.contains(&t.id));
+    let top = was.iter().rposition(|x| all.contains(x)).unwrap_or(0);
+    let mut order: Vec<u32> = was[..=top].iter().filter(|x| !all.contains(x)).copied().collect();
+    order.extend(&all);
+    order.extend(&was[top + 1..]);
+    sheet.order = order;
+    sheet.ties.push(gridcraft_model::Tie { id, of: all });
+    // Named as Excel names a new one, after the last number there is.
+    let last = |name: &str| name.rsplit(' ').next().and_then(|n| n.parse::<u32>().ok()).filter(|n| *n < 1_000_000);
+    let n = sheet.controls.iter().filter_map(|c| last(&c.name)).chain(sheet.tags.values().filter_map(|t| last(&t.name))).max().unwrap_or(was.len() as u32) + 1;
+    sheet.tags.insert(id, gridcraft_model::ObjectTag { name: format!("Group {n}"), hidden: false });
+    true
+}
+
+/// Lets them go again; those it had.
+pub fn untie(sheet: &mut Sheet, id: u32) -> Option<Vec<u32>> {
+    let at_ = sheet.ties.iter().position(|t| t.id == id)?;
+    sheet.tags.remove(&id);
+    Some(sheet.ties.remove(at_).of)
+}

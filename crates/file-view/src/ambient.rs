@@ -72,6 +72,14 @@ pub fn live_paint(size: Pixels, paint: impl Fn(Bounds<Pixels>, &mut Window, &mut
     div().size(size).flex_shrink_0().child(mark.size_full()).into_any_element()
 }
 
+/// Something painted that goes by the clock, from inside a paint: `paint` again by itself at every step.
+pub fn paint_live(window: &mut Window, cx: &mut App, paint: impl Fn(&mut Window, &mut App) + 'static) {
+    window.paint_live(cx, move |window, cx| {
+        let _in = InLive::enter();
+        paint(window, cx)
+    })
+}
+
 struct InLive(bool);
 
 impl InLive {

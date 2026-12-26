@@ -47,7 +47,13 @@ Each is marked `(Studio addition.)` where it is made.
 39. **Ink can be left out of the page** (`DisplayOptions::ink_apart`), for a window that draws it itself, and an ink's picture goes past its frame as far as its strokes do.
 40. **A fill seen through** in a diagram is painted as WordArt's are (`Draw::Art`).
 41. **A section's last page is closed by its own section** (`closed`): its notes stood by the next section's margins, and its text by the next one's alignment.
-42. **A paragraph in a frame** in a header, a footer or a box stands at the frame's side, and what comes after it begins on its line (`framed_para`): Word's own page number is one.
+42. **A text frame stands where it says** (`frame_box`, `place`, `stand_frame`, `Placed::Frame`), in the body, a header and a footer, and the text goes round it: what is after it, and what is before it on the page, laid out again with the frame known (`known`, at most `MAX_OVER_PASSES`). One that runs past the page goes on with its text, one taller than the page is pushed up to its edge. A height that is exact cuts what is over it (`cut`), and the box of the last paragraph goes to the frame's foot (`Boxed::fill`).
+43. **A frame at the head of a row's first cell** carries the row (`place_rows`), and counts for nothing elsewhere in a table; a table in the text stands in the first room beside a frame that takes it whole, else under it (`beside_frames`).
+44. **No word is broken to fill a gap beside an object** (`cut_word` in `para.rs`): the line goes to the next room that takes it.
+45. **A paragraph that goes on to another page or column is broken anew** round what stands there (`around` in `place_para`).
+46. **A drop cap stands on its line's own height** (`Cap`, `ParaLayout::cap`): what of it is taller than its paragraph is gone round by the next.
+47. **A cell cuts a paragraph's box at its sides** (`in_cell`), whose own borders are what is seen there.
+48. **Simple Markup** (`DisplayOptions::simple`, `SIMPLE_BAR`, `changed_lines` in `display.rs`): with the markup off, a red bar beside each line with a change, those that only lost words among them; comments keep their shade. Where the bars are is asked for by a press on one.
 
 ## Taking a newer one
 

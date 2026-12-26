@@ -10,6 +10,7 @@
 pub mod canvas;
 mod chart;
 mod artistic;
+pub mod bevel;
 mod images;
 mod morph_path;
 mod morph_text;
@@ -652,26 +653,44 @@ impl Renderer {
                 }
             }
             ShapeKind::Table(t) => {
-                // The shadow of a table is that of the cells with something in them. (Studio addition.)
-                if let Some(e) = s.effects.as_ref().filter(|e| e.outer_shadow.is_some()) {
-                    let mut geo = shape_geometry(&Shape::default(), x.w, x.h);
-                    geo.paths.truncate(1);
-                    if let Some(path) = geo.paths.first_mut() {
-                        let mut cells = BezPath::new();
-                        for (r, c, rect) in table::cell_rects(t, &table::row_heights(rctx, t, &f.fields)) {
-                            let own = t.cell(r, c).and_then(|k| k.fill.as_ref());
-                            if own.map_or(table::look(rctx, t, r, c).fill.is_some(), |f| !f.is_none()) {
-                                cells.extend(rect.to_path(0.1).iter());
-                            }
-                        }
-                        path.path = cells;
-                        let fx = Effects { outer_shadow: e.outer_shadow.clone(), ..Default::default() };
-                        if !path.path.elements().is_empty() {
-                            self.effects_below(ctx, rctx, &fx, None, &geo, &Some(Fill::solid(deckcraft_model::ColorRef::rgb(Rgba::BLACK))), None, m, x.w, x.h, None);
+                // The effects of a table are those of the cells with something in them, and its words have none. (Studio addition.)
+                let fields = &f.fields;
+                let heights = table::row_heights(rctx, t, fields);
+                let tall: f64 = heights.iter().sum();
+                let mut cells = BezPath::new();
+                if s.effects.as_ref().is_some_and(|e| !e.is_empty()) {
+                    for (r, c, rect) in table::cell_rects(t, &heights) {
+                        let own = t.cell(r, c).and_then(|k| k.fill.as_ref());
+                        if own.map_or(table::look(rctx, t, r, c).fill.is_some(), |f| !f.is_none()) {
+                            cells.extend(rect.to_path(0.1).iter());
                         }
                     }
                 }
-                table::draw(ctx, f.pres, rctx, t, m, x.w, x.h, &f.fields)
+                let e = s.effects.as_ref().filter(|_| !cells.elements().is_empty());
+                if let Some(e) = e.filter(|e| e.outer_shadow.is_some() || e.glow.is_some()) {
+                    let mut geo = shape_geometry(&Shape::default(), x.w, tall);
+                    geo.paths.truncate(1);
+                    if let Some(path) = geo.paths.first_mut() {
+                        path.path = cells.clone();
+                        let fx = Effects { outer_shadow: e.outer_shadow.clone(), glow: e.glow.clone(), ..Default::default() };
+                        self.effects_below(ctx, rctx, &fx, None, &geo, &Some(Fill::solid(deckcraft_model::ColorRef::rgb(Rgba::BLACK))), None, m, x.w, tall, None);
+                    }
+                }
+                if let Some(rf) = e.and_then(|e| e.reflection.as_ref()) {
+                    // From under the line at its foot.
+                    let foot = table::foot(rctx, t);
+                    let mm = m * Affine::translate((0.0, 2.0 * tall + rf.dist + foot)) * Affine::scale_non_uniform(1.0, -1.0);
+                    ctx.set_transform(Affine::IDENTITY);
+                    ctx.push_layer(None, None, None, None, Some(blur(rf.blur / 3.0 * scale_of(m))));
+                    table::draw_cells(ctx, rctx, t, mm, fields);
+                    faded(ctx, rf, mm, x.w, tall);
+                    ctx.pop_layer();
+                }
+                table::draw_cells(ctx, rctx, t, m, fields);
+                if let Some(sh) = e.and_then(|e| e.inner_shadow.as_ref()) {
+                    inside(ctx, rctx, sh, None, &cells, m, x.w, tall);
+                }
+                table::draw_words(ctx, rctx, t, m, fields)
             }
             ShapeKind::Chart(c) => chart::draw(ctx, rctx, c, m, x.w, x.h),
             ShapeKind::Ink { strokes } => {
@@ -811,22 +830,7 @@ impl Renderer {
         if let Some(e) = &effects
             && let Some(sh) = &e.inner_shadow
         {
-            ctx.set_transform(m);
-            ctx.push_clip_layer(&outline);
-            let c = rctx.color(&sh.color, fx_ph);
-            let d = Vec2::new(sh.dir.to_radians().cos(), sh.dir.to_radians().sin()) * sh.dist;
-            ctx.push_layer(None, None, None, None, Some(blur(sh.blur / 3.0 * scale_of(m))));
-            ctx.set_paint(color(c, 1.0));
-            let mut ring = Rect::new(0.0, 0.0, w, h).inflate(w.max(h), w.max(h)).to_path(0.1);
-            let mut hole = outline.clone();
-            // It lies on the side the shadow falls to, as PowerPoint has it. (Studio change: upstream's lay on the other.)
-            hole.apply_affine(Affine::translate(-d));
-            ring.extend(hole.iter());
-            ctx.set_fill_rule(peniko::Fill::EvenOdd);
-            ctx.fill_path(&ring);
-            ctx.set_fill_rule(peniko::Fill::NonZero);
-            ctx.pop_layer();
-            ctx.pop_layer();
+            inside(ctx, rctx, sh, fx_ph, &outline, m, w, h);
         }
         // Text (or the placeholder prompt in the editor).
         let skip_text = f.opts.skip_text == Some(s.id);
@@ -949,7 +953,7 @@ impl Renderer {
             // Mirror below the shape, fading out.
             let mm = m * Affine::translate((0.0, 2.0 * h + rf.dist)) * Affine::scale_non_uniform(1.0, -1.0);
             ctx.set_transform(Affine::IDENTITY);
-            ctx.push_layer(None, None, Some(rf.start_alpha.clamp(0.0, 1.0) as f32), None, Some(blur(rf.blur / 3.0 * k)));
+            ctx.push_layer(None, None, None, None, Some(blur(rf.blur / 3.0 * k)));
             ctx.set_transform(mm);
             if let Some(fl) = fill {
                 paint::fill_path(ctx, rctx, fl, ph, &silhouette, Rect::new(0.0, 0.0, w, h), mm, FillMode::Norm, 1.0, rctx.pres);
@@ -958,16 +962,47 @@ impl Renderer {
                 draw_layout(ctx, l, *tr, mm);
                 ctx.set_transform(mm);
             }
-            // Fade mask.
-            ctx.push_layer(None, Some(peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::DestIn)), None, None, None);
-            let grad = peniko::Gradient::new_linear(Point::new(0.0, h), Point::new(0.0, h * (1.0 - rf.end_pos.clamp(0.01, 1.0))))
-                .with_stops([(0.0, peniko::Color::from_rgba8(0, 0, 0, 255)), (1.0, peniko::Color::from_rgba8(0, 0, 0, 0))].as_slice());
-            ctx.set_paint(grad);
-            ctx.fill_rect(&Rect::new(0.0, 0.0, w, h).inflate(4.0, 4.0));
-            ctx.pop_layer();
+            faded(ctx, rf, mm, w, h);
             ctx.pop_layer();
         }
     }
+}
+
+/// What is drawn in a mirror let through less and less from its foot. (Studio change: upstream faded to nothing, whatever the file said it ends at.)
+fn faded(ctx: &mut RenderContext, rf: &deckcraft_model::style::Reflection, mm: Affine, w: f64, h: f64) {
+    ctx.set_transform(mm);
+    ctx.push_layer(None, Some(peniko::BlendMode::new(peniko::Mix::Normal, peniko::Compose::DestIn)), None, None, None);
+    let there = |a: f64| peniko::Color::from_rgba8(0, 0, 0, (a.clamp(0.0, 1.0) * 255.0).round() as u8);
+    let end = rf.end_pos.clamp(0.01, 1.0);
+    // Past where it ends there is none of it.
+    let stops = [(0.0, there(rf.start_alpha)), (end as f32, there(rf.end_alpha)), (end as f32, there(0.0)), (1.0, there(0.0))];
+    ctx.set_paint(peniko::Gradient::new_linear(Point::new(0.0, h), Point::new(0.0, 0.0)).with_stops(stops.as_slice()));
+    ctx.fill_rect(&Rect::new(0.0, 0.0, w, h).inflate(4.0, 4.0));
+    ctx.pop_layer();
+}
+
+/// A shadow within an outline, over what is in it.
+#[allow(clippy::too_many_arguments)]
+fn inside(ctx: &mut RenderContext, rctx: &Ctx, sh: &deckcraft_model::style::Shadow, ph: Option<Rgba>, outline: &BezPath, m: Affine, w: f64, h: f64) {
+    ctx.set_transform(m);
+    ctx.push_clip_layer(outline);
+    let c = rctx.color(&sh.color, ph);
+    let d = Vec2::new(sh.dir.to_radians().cos(), sh.dir.to_radians().sin()) * sh.dist;
+    // A blur is as large as the transform it is begun under makes it. (Studio change: upstream began it under the shape's, and it was scaled twice.)
+    ctx.set_transform(Affine::IDENTITY);
+    ctx.push_layer(None, None, None, None, Some(blur(sh.blur / 3.0 * scale_of(m))));
+    ctx.set_transform(m);
+    ctx.set_paint(color(c, 1.0));
+    let mut ring = Rect::new(0.0, 0.0, w, h).inflate(w.max(h), w.max(h)).to_path(0.1);
+    let mut hole = outline.clone();
+    // It lies on the side the shadow falls to, as PowerPoint has it. (Studio change: upstream's lay on the other.)
+    hole.apply_affine(Affine::translate(-d));
+    ring.extend(hole.iter());
+    ctx.set_fill_rule(peniko::Fill::EvenOdd);
+    ctx.fill_path(&ring);
+    ctx.set_fill_rule(peniko::Fill::NonZero);
+    ctx.pop_layer();
+    ctx.pop_layer();
 }
 
 fn pre_translate(m: Affine, d: Vec2) -> Affine {

@@ -31,6 +31,7 @@ pub(super) enum Tone {
     Line,
     Soft,
     Face,
+    Shade,
     Accent,
     OnAccent,
 }
@@ -45,11 +46,62 @@ pub(super) enum Piece {
     Drawn { points: Vec<(f32, f32)>, wide: Option<f32>, tone: Tone },
 }
 
-const SIZE: f32 = 11.;
+/// What Excel for Mac writes a control's words in, where its file says nothing else, and the rows of a list.
+pub(super) const FACE: &str = "Lucida Grande";
+const SIZE: f32 = 13.;
+const LIST: f32 = 12.;
 const BOX: f32 = 13.;
+/// How far past its frame the words beside a box may go before they are broken: Excel's do, whose frames are measured by other letters.
+pub(super) const PAST: f32 = 10.;
+/// How tall a line of words is, by their size.
+pub(super) const TALL: f32 = 1.25;
 /// How tall a row of a list is, and how wide the bar beside it.
-const ROW: f32 = 15.;
+const ROW: f32 = 16.;
 const BAR: f32 = 12.;
+
+/// How large a control's words are, in points of the sheet.
+pub(super) fn letters(c: &Control) -> f32 {
+    if super::forms::has_words(c.kind) { c.size.unwrap_or(SIZE) } else { LIST }
+}
+
+/// Where a control's words stand in its frame: beside its box, in the line of a group's, or over all of it.
+pub(super) fn words_room(c: &Control, (w, h): (f32, f32)) -> [f32; 4] {
+    match c.kind {
+        ControlKind::Check | ControlKind::Option => {
+            let from = BOX.min(h - 2.).max(6.) + 6.;
+            [from, 0., (w - from).max(0.), h]
+        }
+        ControlKind::Group => [9., 0., (w - 18.).max(0.), (letters(c) * TALL).min(h)],
+        ControlKind::Button => [4., 0., (w - 8.).max(0.), h],
+        _ => [2., 0., (w - 4.).max(0.), h],
+    }
+}
+
+/// The words of a control in lines no wider than `wide`, as many as `tall` has room for and one at least. `measure` is how wide words are drawn.
+pub(super) fn in_lines(text: &str, wide: f32, tall: f32, high: f32, measure: impl Fn(&str) -> f32) -> Vec<String> {
+    let room = ((high + 1.) / tall).floor().max(1.) as usize;
+    let mut out: Vec<String> = vec![];
+    for line in text.lines() {
+        if out.len() >= room {
+            break;
+        }
+        if measure(line) <= wide {
+            out.push(line.to_string());
+            continue;
+        }
+        // A word goes to the next line whole, and a letter of a script with no spaces by itself.
+        let mut now = String::new();
+        for word in line.split_inclusive(|c: char| c.is_whitespace() || c as u32 > 0x2E7F) {
+            if !now.is_empty() && measure(format!("{now}{word}").trim_end()) > wide {
+                out.push(std::mem::take(&mut now).trim_end().to_string());
+            }
+            now.push_str(word);
+        }
+        out.push(now.trim_end().to_string());
+    }
+    out.truncate(room);
+    out
+}
 
 /// The pieces of a control, and what is pressed where. `rows` are a list's, of which `first` is the topmost shown.
 pub(super) fn pieces(c: &Control, says: i64, rows: &[String], first: usize, (w, h): (f32, f32)) -> (Vec<Piece>, Vec<([f32; 4], Knob)>) {
@@ -69,6 +121,8 @@ pub(super) fn pieces(c: &Control, says: i64, rows: &[String], first: usize, (w, 
         Piece::Drawn { points, wide: Some(1.3), tone: Tone::Ink }
     };
     let whole = [0., 0., w, h];
+    // The shade of depth: the upper and left sides of what is let into the sheet, a second time and paler.
+    let deep = |[x, y, w, h]: [f32; 4]| (!c.flat).then(|| Piece::Drawn { points: vec![(x + 1.5, y + h - 2.), (x + 1.5, y + 1.5), (x + w - 2., y + 1.5)], wide: Some(1.), tone: Tone::Shade });
     match c.kind {
         ControlKind::Check | ControlKind::Option => {
             let side = BOX.min(h - 2.).max(6.);
@@ -76,6 +130,9 @@ pub(super) fn pieces(c: &Control, says: i64, rows: &[String], first: usize, (w, 
             let on = says != 0;
             let round = if c.kind == ControlKind::Option { side / 2. } else { 3. };
             out.push(block([x, y, side, side], round, Some(if on { Tone::Accent } else { Tone::Ground }), Some(if on { Tone::Accent } else { Tone::Line })));
+            if !on && c.kind == ControlKind::Check {
+                out.extend(deep([x, y, side, side]));
+            }
             if c.kind == ControlKind::Option && on {
                 let dot = side * 0.38;
                 out.push(block([x + (side - dot) / 2., y + (side - dot) / 2., dot, dot], dot / 2., Some(Tone::OnAccent), None));
@@ -83,7 +140,7 @@ pub(super) fn pieces(c: &Control, says: i64, rows: &[String], first: usize, (w, 
                 let points = if says == 2 { vec![(0.27, 0.5), (0.73, 0.5)] } else { vec![(0.25, 0.52), (0.43, 0.7), (0.76, 0.31)] };
                 out.push(Piece::Drawn { points: points.into_iter().map(|(a, b)| (x + a * side, y + b * side)).collect(), wide: Some(1.6), tone: Tone::OnAccent });
             }
-            out.push(words([x + side + 5., 0., (w - side - 7.).max(0.), h], &c.words, false, Tone::Ink));
+            out.push(words(words_room(c, (w, h)), &c.words, false, Tone::Ink));
             knobs.push((whole, Knob::Tick));
         }
         ControlKind::Spin => {
@@ -111,6 +168,7 @@ pub(super) fn pieces(c: &Control, says: i64, rows: &[String], first: usize, (w, 
         }
         ControlKind::List => {
             out.push(block(whole, 2., Some(Tone::Ground), Some(Tone::Line)));
+            out.extend(deep(whole));
             let fits = shown_rows(h);
             let bar = if rows.len() > fits { BAR } else { 0. };
             for (i, row) in rows.iter().enumerate().skip(first).take(fits) {
@@ -130,6 +188,7 @@ pub(super) fn pieces(c: &Control, says: i64, rows: &[String], first: usize, (w, 
         }
         ControlKind::Drop => {
             out.push(block(whole, 3., Some(Tone::Ground), Some(Tone::Line)));
+            out.extend(deep(whole));
             let button = [w - 18_f32.min(w), 0., 18_f32.min(w), h];
             if let Some(row) = usize::try_from(says - 1).ok().and_then(|i| rows.get(i)) {
                 out.push(words([5., 0., (w - 24.).max(0.), h], row, false, Tone::Ink));
@@ -139,15 +198,19 @@ pub(super) fn pieces(c: &Control, says: i64, rows: &[String], first: usize, (w, 
         }
         ControlKind::Button => {
             out.push(block(whole, 4., Some(Tone::Face), Some(Tone::Line)));
-            out.push(words([4., 0., (w - 8.).max(0.), h], &c.words, true, Tone::Ink));
+            out.push(words(words_room(c, (w, h)), &c.words, true, Tone::Ink));
             knobs.push((whole, Knob::Push));
         }
         ControlKind::Group => {
             // Its words stand in its upper side.
-            out.push(block([0., 6., w, (h - 6.).max(0.)], 4., None, Some(Tone::Line)));
-            out.push(words([9., 0., (w - 18.).max(0.), 13.], &c.words, false, Tone::Ink));
+            let at = words_room(c, (w, h));
+            let top = (at[3] / 2.).floor();
+            out.push(block([0., top, w, (h - top).max(0.)], 4., None, Some(Tone::Line)));
+            out.extend(deep([0., top, w, (h - top).max(0.)]));
+            out.push(words(at, &c.words, false, Tone::Ink));
         }
-        ControlKind::Label => out.push(words(whole, &c.words, false, Tone::Ink)),
+        // From the top, as Excel has them.
+        ControlKind::Label => out.push(words(words_room(c, (w, h)), &c.words, false, Tone::Ink)),
     }
     (out, knobs)
 }
@@ -176,6 +239,13 @@ pub(super) struct Controls {
     turn: usize,
     /// What the workbook was before it, with how far the bar dragged was.
     since: Option<(data::Mark, i64)>,
+    /// The kind in the hand, to be drawn on the sheet, and where it is being drawn.
+    pub(super) making: Option<ControlKind>,
+    pub(super) drawing: Option<super::objects::Place4>,
+    /// ⌘ is held, or it is a right press: what is under the pointer is chosen, not pressed.
+    pub(super) reach: bool,
+    /// The one of a group a right press was on.
+    pub(super) within: Option<super::objects::Object>,
 }
 
 impl SheetPane {
@@ -231,6 +301,7 @@ impl SheetPane {
                 let rows = self.data.book().map(|b| rows_of(b.wb(), b.ix(), &c)).unwrap_or_default();
                 let rows = rows.into_iter().enumerate().map(|(i, w)| row_on("control.set", json!({"id": id, "value": i + 1}), "icons/tag.svg", w, says == i as i64 + 1)).collect();
                 self.menus.show_under("sheet", b, rows);
+                self.menus.no_more_than(c.lines as usize);
                 return None;
             }
             Knob::Less | Knob::More | Knob::PageLess | Knob::PageMore => {
@@ -320,37 +391,41 @@ impl SheetPane {
         true
     }
 
-    pub(super) fn paint_controls(&self, o: Point<Pixels>, geo: &Geo, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
+    /// A control drawn in `p`, with what of it is pressed where.
+    pub(super) fn paint_control(&self, c: &Control, p: Bounds<Pixels>, k: f32, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
         let Some(b) = self.data.book() else { return };
-        if b.sheet().controls.is_empty() {
-            return;
-        }
-        let k = geo.k as f32;
         let seen = window.content_mask().bounds;
         let pointer = window.mouse_position();
-        let family = crate::office_faces::family(&SharedString::from(b.wb().theme.minor_font.clone()), window).unwrap_or_else(|| theme.font_family.clone());
+        let (w, h) = (f32::from(p.size.width) / k, f32::from(p.size.height) / k);
+        if w < 1. || h < 1. {
+            return;
+        }
+        let face = SharedString::from(c.face.clone().unwrap_or_else(|| FACE.into()));
+        let family = crate::office_faces::family(&face, window).unwrap_or_else(|| theme.font_family.clone());
         let tone = |t: Tone| match t {
             Tone::Ground => theme.background,
             Tone::Ink => theme.foreground,
             Tone::Line => theme.foreground.opacity(0.38),
             Tone::Soft => theme.background.blend(theme.foreground.opacity(0.07)),
             Tone::Face => theme.background.blend(theme.foreground.opacity(0.05)),
+            Tone::Shade => theme.foreground.opacity(0.16),
             Tone::Accent => theme.primary,
             Tone::OnAccent => theme.primary_foreground,
         };
-        for c in &b.sheet().controls {
-            let [x, y, w, h] = self.anchored_at(geo, &c.anchor, true);
-            let p = Bounds::new(point(o.x + px(x * k), o.y + px(y * k)), size(px(w * k), px(h * k)));
-            if !p.intersects(&seen) || w < 1. || h < 1. {
-                continue;
-            }
+        // One that is chosen is moved, and not pressed.
+        let own = super::objects::Object { what: super::objects::What::Control, id: c.id };
+        let still = self.controls.making.is_some() || self.chosen_objects().contains(&self.whole_of(own));
+        let written = self.inside.as_ref().is_some_and(|i| i.0 == own);
+        {
             let rows = if matches!(c.kind, ControlKind::List | ControlKind::Drop) { rows_of(b.wb(), b.ix(), c) } else { vec![] };
             let says = b.wb().control_says(b.ix(), c);
             let first = *self.controls.along.borrow_mut().entry(c.id).or_insert_with(|| (says.max(0) as usize).saturating_sub(shown_rows(h)));
             let first = first.min(rows.len().saturating_sub(shown_rows(h)));
             let (drawn, knobs) = pieces(c, says, &rows, first, (w, h));
             let room = |[x, y, w, h]: [f32; 4]| Bounds::new(point(p.left() + px(x * k), p.top() + px(y * k)), size(px(w * k), px(h * k)));
-            window.with_content_mask(Some(ContentMask { bounds: p.dilate(px(1.)) }), |window| {
+            let past = if matches!(c.kind, ControlKind::Check | ControlKind::Option) { PAST * k } else { 0. };
+            let all = p.dilate(px(1.));
+            window.with_content_mask(Some(ContentMask { bounds: Bounds::new(all.origin, size(all.size.width + px(past), all.size.height)) }), |window| {
                 // The words of a frame stand in a gap of its line.
                 let gap = |window: &mut Window, at: Bounds<Pixels>, wide: Pixels| {
                     window.paint_quad(fill(Bounds::new(point(at.left() - px(3. * k), at.top()), size(wide + px(6. * k), at.size.height)), theme.background));
@@ -372,19 +447,24 @@ impl SheetPane {
                             }
                             window.paint_quad(quad);
                         }
+                        Piece::Words { .. } if written => {}
                         Piece::Words { at, text, middle, tone: ink } => {
                             let at = room(*at);
-                            let lines: Vec<&str> = text.lines().collect();
-                            let tall = px(SIZE * k * 1.3);
-                            let mut y = at.center().y - tall * lines.len() as f32 / 2.;
-                            for line in lines {
+                            let size = letters(c) * k;
+                            let tall = px(size * TALL);
+                            let shape = |line: &str, window: &Window| {
                                 let run = TextRun { len: line.len(), font: font(family.clone()), color: tone(*ink), background_color: None, underline: None, strikethrough: None };
-                                let line = window.text_system().shape_line(line.to_string().into(), px(SIZE * k), &[run], None);
+                                window.text_system().shape_line(line.to_string().into(), px(size), &[run], None)
+                            };
+                            let lines = in_lines(text, f32::from(at.size.width) + past, tall.into(), at.size.height.into(), |line| shape(line, window).width().into());
+                            let mut y = if c.kind == ControlKind::Label { at.top() } else { at.center().y - tall * lines.len() as f32 / 2. };
+                            for line in lines {
+                                let line = shape(&line, window);
                                 if c.kind == ControlKind::Group && line.width() > px(0.) {
                                     gap(window, at, line.width());
                                 }
                                 let x = if *middle { (at.center().x - line.width() / 2.).max(at.left()) } else { at.left() };
-                                window.with_content_mask(Some(ContentMask { bounds: at }), |window| {
+                                window.with_content_mask(Some(ContentMask { bounds: Bounds::new(at.origin, gpui::size(at.size.width + px(past), at.size.height)) }), |window| {
                                     let _ = line.paint(point(x, y), tall, TextAlign::Left, None, window, cx);
                                 });
                                 y += tall;
@@ -402,7 +482,9 @@ impl SheetPane {
                         }
                     }
                 }
-                lit(window);
+                if !still {
+                    lit(window);
+                }
             });
             self.controls.spots.borrow_mut().extend(knobs.into_iter().map(|(at, knob)| (c.id, knob, room(at).intersect(&seen))));
         }
@@ -427,7 +509,8 @@ mod tests {
         let bytes = std::fs::read(file).unwrap();
         let mut s = gridcraft_engine::Session::default();
         s.add_document(gridcraft_engine::DocState::new(open(&bytes), None, "controls".into()));
-        let of = |wb: &Workbook, id: u32| wb.sheet(0).unwrap().controls.iter().find(|c| c.id == id).cloned().unwrap();
+        // By the numbers of their shapes in the file.
+        let of = |wb: &Workbook, file: u32| wb.sheet(0).unwrap().controls.iter().find(|c| c.file == file).cloned().unwrap();
         let says = |wb: &Workbook, id| wb.control_says(0, &of(wb, id));
         let saved = |wb: &Workbook| gridcraft_xlsx::write_xlsx(wb).unwrap();
         let wb = s.active().unwrap().wb.clone();
@@ -438,9 +521,9 @@ mod tests {
             s.execute(id, with).unwrap();
             s.active().unwrap().wb.clone()
         };
-        run("control.set", json!({"id": 1027, "value": 1}));
-        run("control.set", json!({"id": 1025, "value": 0}));
-        run("control.set", json!({"id": 1029, "value": 900}));
+        run("control.set", json!({"id": of(&wb, 1027).id, "value": 1}));
+        run("control.set", json!({"id": of(&wb, 1025).id, "value": 0}));
+        run("control.set", json!({"id": of(&wb, 1029).id, "value": 900}));
         let was = of(&wb, 1032).anchor.cell.row;
         let now = run("home.insertRows", json!({"rows": "1:2"}));
         for wb in [(*now).clone(), open(&saved(&now))] {
@@ -451,7 +534,7 @@ mod tests {
         for _ in 0..4 {
             run("edit.undo", json!({}));
         }
-        let back = run("control.set", json!({"id": 1030, "value": 3}));
+        let back = run("control.set", json!({"id": of(&wb, 1030).id, "value": 3}));
         assert_eq!((says(&back, 1026), says(&back, 1025), says(&back, 1030)), (1, 1, 3));
         assert_eq!(rows_of(&back, 0, &of(&back, 1031)), ["Red", "Green", "Blue", "White"]);
     }

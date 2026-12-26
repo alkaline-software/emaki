@@ -989,15 +989,6 @@
     "de": "Commit-Hash kopieren",
     "es": "Copiar hash del commit"
   },
-  "Copy Path": {
-    "zh-Hans": "拷贝路径",
-    "zh-Hant": "拷貝路徑",
-    "ja": "パスをコピー",
-    "ko": "경로 복사",
-    "fr": "Copier le chemin",
-    "de": "Pfad kopieren",
-    "es": "Copiar ruta"
-  },
   "Copy Paths": {
     "zh-Hans": "拷贝路径",
     "zh-Hant": "拷貝路徑",
@@ -3554,15 +3545,6 @@
     "de": "Transkript im Finder zeigen",
     "es": "Mostrar la transcripción en el Finder"
   },
-  "Reveal in Finder": {
-    "zh-Hans": "在访达中显示",
-    "zh-Hant": "在 Finder 中顯示",
-    "ja": "Finder に表示",
-    "ko": "Finder에서 보기",
-    "fr": "Afficher dans le Finder",
-    "de": "Im Finder zeigen",
-    "es": "Mostrar en el Finder"
-  },
   "Revert Changes in Commit": {
     "zh-Hans": "还原此提交中的更改",
     "zh-Hant": "還原此提交中的變更",
@@ -3895,15 +3877,6 @@
     "fr": "Afficher dans l’Explorateur",
     "de": "Im Explorer anzeigen",
     "es": "Mostrar en el Explorador"
-  },
-  "Show in folder": {
-    "zh-Hans": "在文件夹中显示",
-    "zh-Hant": "在資料夾中顯示",
-    "ja": "フォルダで表示",
-    "ko": "폴더에서 보기",
-    "fr": "Afficher dans le dossier",
-    "de": "Im Ordner anzeigen",
-    "es": "Mostrar en la carpeta"
   },
   "Show the session's status": {
     "zh-Hans": "显示会话的状态",
@@ -5119,15 +5092,6 @@
     "fr": "impossible de lire cette image",
     "de": "dieses Bild konnte nicht gelesen werden",
     "es": "no se ha podido leer esa imagen"
-  },
-  "could not save settings: {e}": {
-    "zh-Hans": "无法存储设置：{e}",
-    "zh-Hant": "無法儲存設定：{e}",
-    "ja": "設定を保存できませんでした: {e}",
-    "ko": "설정을 저장할 수 없습니다: {e}",
-    "fr": "impossible d’enregistrer les réglages : {e}",
-    "de": "Einstellungen konnten nicht gesichert werden: {e}",
-    "es": "no se han podido guardar los ajustes: {e}"
   },
   "could not start it: {e}": {
     "zh-Hans": "无法启动：{e}",
@@ -9673,5 +9637,176 @@
     "fr": "Description",
     "de": "Beschreibung",
     "es": "Descripción"
+  },
+  "Back to Bottom": {
+    "zh-Hans": "回到底部",
+    "zh-Hant": "回到底部",
+    "ja": "一番下へ",
+    "ko": "맨 아래로",
+    "fr": "Retour en bas",
+    "de": "Nach unten",
+    "es": "Volver al final"
+  },
+  "Check for Updates…": {
+    "zh-Hans": "检查更新…",
+    "zh-Hant": "檢查更新…",
+    "ja": "アップデートを確認…",
+    "ko": "업데이트 확인…",
+    "fr": "Rechercher des mises à jour…",
+    "de": "Nach Updates suchen…",
+    "es": "Buscar actualizaciones…"
+  },
+  "Help": {
+    "zh-Hans": "帮助",
+    "zh-Hant": "說明",
+    "ja": "ヘルプ",
+    "ko": "도움말",
+    "fr": "Aide",
+    "de": "Hilfe",
+    "es": "Ayuda"
+  },
+  "Keyboard Shortcuts": {
+    "zh-Hans": "键盘快捷键",
+    "zh-Hant": "鍵盤快速鍵",
+    "ja": "キーボードショートカット",
+    "ko": "키보드 단축키",
+    "fr": "Raccourcis clavier",
+    "de": "Tastaturkurzbefehle",
+    "es": "Atajos de teclado"
+  },
+  "Report a Problem…": {
+    "zh-Hans": "报告问题…",
+    "zh-Hant": "回報問題…",
+    "ja": "問題を報告…",
+    "ko": "문제 신고…",
+    "fr": "Signaler un problème…",
+    "de": "Problem melden…",
+    "es": "Informar de un problema…"
+  },
+  "The settings could not be written: {e}": {
+    "zh-Hans": "无法写入设置：{e}",
+    "zh-Hant": "無法寫入設定：{e}",
+    "ja": "設定を書き込めませんでした：{e}",
+    "ko": "설정을 저장하지 못했습니다: {e}",
+    "fr": "Les réglages n’ont pas pu être écrits : {e}",
+    "de": "Die Einstellungen konnten nicht geschrieben werden: {e}",
+    "es": "No se pudieron guardar los ajustes: {e}"
+  },
+  "About Emaki": {
+    "zh-Hans": "关于 Emaki",
+    "zh-Hant": "關於 Emaki",
+    "ja": "Emaki について",
+    "ko": "Emaki에 관하여",
+    "fr": "À propos de Emaki",
+    "de": "Über Emaki",
+    "es": "Acerca de Emaki"
+  },
+  "{agent} needs you in {project}": {
+    "zh-Hans": "{agent} 在 {project} 中需要你",
+    "zh-Hant": "{agent} 在 {project} 中需要你",
+    "ja": "{project} で {agent} があなたを待っています",
+    "ko": "{project}에서 {agent}이(가) 기다리고 있습니다",
+    "fr": "{agent} a besoin de vous dans {project}",
+    "de": "{agent} braucht dich in {project}",
+    "es": "{agent} te necesita en {project}"
+  },
+  "{agent} is done in {project}": {
+    "zh-Hans": "{agent} 在 {project} 中已完成",
+    "zh-Hant": "{agent} 在 {project} 中已完成",
+    "ja": "{project} で {agent} が完了しました",
+    "ko": "{project}에서 {agent}이(가) 끝났습니다",
+    "fr": "{agent} a terminé dans {project}",
+    "de": "{agent} ist fertig in {project}",
+    "es": "{agent} ha terminado en {project}"
+  },
+  "{name} could not be read": {
+    "zh-Hans": "无法读取{name}",
+    "zh-Hant": "無法讀取{name}",
+    "ja": "{name} を読み込めませんでした",
+    "ko": "{name}을(를) 읽지 못했습니다",
+    "fr": "{name} n’a pas pu être lu",
+    "de": "{name} konnte nicht gelesen werden",
+    "es": "No se pudo leer {name}"
+  },
+  "{name} was not written on {computer}: {why}": {
+    "zh-Hans": "{name} 未能写入 {computer}：{why}",
+    "zh-Hant": "{name} 無法寫入 {computer}：{why}",
+    "ja": "{name} を {computer} に書き込めませんでした：{why}",
+    "ko": "{name}을(를) {computer}에 쓰지 못했습니다: {why}",
+    "fr": "{name} n’a pas été écrit sur {computer} : {why}",
+    "de": "{name} wurde nicht auf {computer} geschrieben: {why}",
+    "es": "{name} no se escribió en {computer}: {why}"
+  },
+  "{computer} does not answer: {name} is kept here and goes there once it does": {
+    "zh-Hans": "{computer} 没有响应：{name} 先保存在这里，恢复后会写过去",
+    "zh-Hant": "{computer} 沒有回應：{name} 先儲存在這裡，恢復後會寫過去",
+    "ja": "{computer} が応答しません。{name} はここに保存され、応答したら送られます",
+    "ko": "{computer}이(가) 응답하지 않습니다. {name}은(는) 여기에 보관했다가 응답하면 보냅니다",
+    "fr": "{computer} ne répond pas : {name} est gardé ici et y sera envoyé dès que possible",
+    "de": "{computer} antwortet nicht: {name} bleibt hier und wird gesendet, sobald er antwortet",
+    "es": "{computer} no responde: {name} se guarda aquí y se enviará cuando responda"
+  },
+  "{name} had changed on {computer}, and what is there was kept": {
+    "zh-Hans": "{name} 在 {computer} 上已有改动，保留了那边的版本",
+    "zh-Hant": "{name} 在 {computer} 上已有更動，保留了那邊的版本",
+    "ja": "{name} は {computer} で変更されていたため、そちらの内容を残しました",
+    "ko": "{name}이(가) {computer}에서 바뀌어 그쪽 내용을 유지했습니다",
+    "fr": "{name} avait changé sur {computer}, et cette version a été gardée",
+    "de": "{name} war auf {computer} geändert, und der dortige Stand wurde behalten",
+    "es": "{name} había cambiado en {computer} y se conservó lo que hay allí"
+  },
+  "Notifications": {
+    "zh-Hans": "通知",
+    "zh-Hant": "通知",
+    "ja": "通知",
+    "ko": "알림",
+    "fr": "Notifications",
+    "de": "Mitteilungen",
+    "es": "Notificaciones"
+  },
+  "System Settings": {
+    "zh-Hans": "系统设置",
+    "zh-Hant": "系統設定",
+    "ja": "システム設定",
+    "ko": "시스템 설정",
+    "fr": "Réglages Système",
+    "de": "Systemeinstellungen",
+    "es": "Ajustes del Sistema"
+  },
+  "When a session is done or needs me": {
+    "zh-Hans": "会话完成或需要我时",
+    "zh-Hant": "工作階段完成或需要我時",
+    "ja": "セッションの完了時や対応が必要なとき",
+    "ko": "세션이 끝나거나 내가 필요할 때",
+    "fr": "Quand une session est terminée ou a besoin de moi",
+    "de": "Wenn eine Sitzung fertig ist oder mich braucht",
+    "es": "Cuando una sesión termina o me necesita"
+  },
+  "Number on the Dock icon": {
+    "zh-Hans": "程序坞图标上的数字",
+    "zh-Hant": "Dock 圖像上的數字",
+    "ja": "Dock アイコンの数字",
+    "ko": "Dock 아이콘의 숫자",
+    "fr": "Nombre sur l’icône du Dock",
+    "de": "Zahl auf dem Dock-Symbol",
+    "es": "Número en el icono del Dock"
+  },
+  "Save As…": {
+    "zh-Hans": "存储为…",
+    "zh-Hant": "另存新檔…",
+    "ja": "別名で保存…",
+    "ko": "다른 이름으로 저장…",
+    "fr": "Enregistrer sous…",
+    "de": "Sichern unter …",
+    "es": "Guardar como…"
+  },
+  "{name} was deleted, and is closed.": {
+    "zh-Hans": "{name} 已被删除，现已关闭。",
+    "zh-Hant": "{name} 已被刪除，現已關閉。",
+    "ja": "{name} は削除されたため、閉じました。",
+    "ko": "{name}이(가) 삭제되어 닫았습니다.",
+    "fr": "{name} a été supprimé et est fermé.",
+    "de": "{name} wurde gelöscht und ist geschlossen.",
+    "es": "{name} se ha eliminado y se ha cerrado."
   }
 }

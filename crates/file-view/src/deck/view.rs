@@ -425,7 +425,7 @@ impl DeckPane {
 
     pub(super) fn render_sorter(&mut self, (w, h): (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let Some(deck) = self.deck().cloned() else { return div().into_any_element() };
+        let Some(deck) = self.deck().cloned().map(|d| self.drawn(d)) else { return div().into_any_element() };
         let s = self.sorted(w);
         let seen = -f32::from(self.sorter_scroll.offset().y);
         let shows: Vec<(usize, (f32, f32))> = s.slides.iter().enumerate().filter_map(|(n, p)| Some((n, (*p)?))).filter(|(_, (_, y))| y + s.tall_one + FOOT > seen && *y < seen + h).collect();
@@ -498,7 +498,7 @@ impl DeckPane {
     /// PowerPoint's page of notes: the slide small at the head of a sheet, and its notes under it.
     pub(super) fn render_page(&mut self, (w, h): (f32, f32), window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let Some(deck) = self.deck().cloned() else { return div().into_any_element() };
+        let Some(deck) = self.deck().cloned().map(|d| self.drawn(d)) else { return div().into_any_element() };
         let (pw, ph) = (deck.notes_size.width as f32, deck.notes_size.height as f32);
         let by = ((w - 2. * size::SIDE) / pw).min((h - 2. * size::SIDE) / ph).min(size::PAGE / pw).max(0.1);
         let (sw, sh) = (pw * by, ph * by);

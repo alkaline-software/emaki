@@ -183,12 +183,17 @@ impl DeckPane {
     /// The place the find is on: its slide, with its words selected, brought where they are read (`sight::jump`). The keyboard stays in the field.
     fn find_show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(f) = self.find.found.get(self.find.at).cloned() else { return };
+        self.find.noted = f.shape.is_none();
+        self.go_to_found(&f, window, cx);
+    }
+
+    /// The words of a place selected on its slide, or in its notes.
+    pub(super) fn go_to_found(&mut self, f: &place::Found, window: &mut Window, cx: &mut Context<Self>) {
         let from = self.slide();
         if from != f.slide {
             self.run("slide.go", json!({"index": f.slide}), cx);
         }
         self.list_jump(from);
-        self.find.noted = f.shape.is_none();
         match f.shape {
             Some(id) => {
                 let group = self.state().and_then(|st| place::group_of(st, id)).map(|(g, _)| g);
@@ -213,7 +218,7 @@ impl DeckPane {
                 self.run("edit.deselect", json!({}), cx);
                 more::bring_notes();
                 self.sync_notes(window, cx);
-                let range = bytes(&self.notes.read(cx).value(), &f);
+                let range = bytes(&self.notes.read(cx).value(), f);
                 self.notes.update(cx, |s, cx| s.set_selected_range(range, cx));
             }
         }
@@ -302,7 +307,8 @@ impl DeckPane {
     pub(super) fn render_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let moving = self.motion.amount("deck-find", self.find.open, cx);
         let k = moving.unwrap_or(if self.find.open { 1. } else { 0. });
-        if k <= 0. {
+        // From the first frame of its coming, as its field has the keyboard.
+        if k <= 0. && !self.find.open {
             return None;
         }
         let theme = cx.theme().clone();

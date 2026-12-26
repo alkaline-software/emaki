@@ -64,6 +64,10 @@ pub(crate) struct FindBar {
     whole: bool,
     regex: bool,
     side: Option<Which>,
+    /// The pages in the text's frames are looked through too, and which match of
+    /// theirs it is on, by its frame's line (`find_pages.rs`).
+    pub(super) in_pages: bool,
+    pub(super) on_page: Option<(usize, usize)>,
     _subs: [Subscription; 2],
 }
 
@@ -82,7 +86,13 @@ impl FindBar {
                 _ => {}
             }),
         ];
-        FindBar { open: false, with_open: false, words, with, case: false, whole: false, regex: false, side: None, _subs: subs }
+        FindBar { open: false, with_open: false, words, with, case: false, whole: false, regex: false, side: None, in_pages: false, on_page: None, _subs: subs }
+    }
+
+    /// The words looked for with no pattern in them, which pages are not looked
+    /// through for, and how they are read.
+    pub(super) fn plain_words(&self, cx: &App) -> (String, bool, bool) {
+        (if self.regex { String::new() } else { self.words.read(cx).value().to_string() }, self.case, self.whole)
     }
 
     fn options(&self) -> FindOptions {
@@ -201,6 +211,7 @@ impl Pane {
     /// A file turned to its other side, or read anew as another kind, with the
     /// find out: it goes on there. Called at every draw.
     pub(super) fn find_follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_pages_sync(window, cx);
         if !self.finder.open {
             return;
         }
@@ -280,6 +291,9 @@ impl Pane {
 
     pub(crate) fn find_step(&mut self, on: bool, cx: &mut Context<Self>) {
         let by = if on { 1 } else { -1 };
+        if self.find_step_pages(on, cx) {
+            return cx.notify();
+        }
         match self.find_side() {
             Some(Side::Doc(e)) => e.update(cx, |e, cx| e.find_step(by, cx)),
             Some(Side::Code(s)) => {
@@ -319,6 +333,7 @@ impl Pane {
         match self.find_side() {
             Some(Side::Doc(e)) => {
                 let (count, at, bad) = e.read(cx).find_state();
+                let (count, at) = self.found_with_pages(cx).unwrap_or((count, at));
                 Found { count, at, bad }
             }
             Some(Side::Code(s)) => {

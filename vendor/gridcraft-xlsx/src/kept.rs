@@ -482,21 +482,109 @@ pub fn rich(wb: &Workbook) -> HashMap<usize, &str> {
 
 /// The runs of each string of several looks, by where its words are: how long each is, and its font where it has one of its own.
 pub fn runs(wb: &Workbook) -> HashMap<usize, Vec<(usize, Option<Font>)>> {
-    let of = |raw: &str| -> Option<Vec<(usize, Option<Font>)>> {
-        let si = crate::xml::parse(raw.as_bytes()).ok()?;
-        let all: Vec<_> = si
-            .children
-            .iter()
-            .filter(|c| c.name == "r" || c.name == "t")
-            .map(|r| {
-                let words = if r.name == "t" { Some(r) } else { r.child("t") };
-                (words.map_or(0, |t| crate::xml::decode_xstring(&t.text).len()), r.child("rPr").map(|p| crate::styles::read_font(p, &[])))
-            })
-            .filter(|r| r.0 > 0)
-            .collect();
-        all.iter().any(|r| r.1.is_some()).then_some(all)
+    rich(wb).into_iter().filter_map(|(at, raw)| Some((at, runs_in(raw)?))).collect()
+}
+
+/// The runs of one such string, by how it stands in the file (`rich`).
+pub fn runs_in(raw: &str) -> Option<Vec<(usize, Option<Font>)>> {
+    let si = crate::xml::parse(raw.as_bytes()).ok()?;
+    let all: Vec<_> = si
+        .children
+        .iter()
+        .filter(|c| c.name == "r" || c.name == "t")
+        .map(|r| {
+            let words = if r.name == "t" { Some(r) } else { r.child("t") };
+            (words.map_or(0, |t| crate::xml::decode_xstring(&t.text).len()), r.child("rPr").map(|p| crate::styles::read_font(p, &[])))
+        })
+        .filter(|r| r.0 > 0)
+        .collect();
+    all.iter().any(|r| r.1.is_some()).then_some(all)
+}
+
+/// Where the runs of a text go when it is written over: what is the same at its beginning and at its end keeps its look, and what is new between is in the look of what stands before it. Each as long as it is now, those that are gone with nothing. (Studio addition.)
+pub fn reruns(runs: &[usize], old: &str, new: &str) -> Vec<usize> {
+    let same = |a: &mut dyn Iterator<Item = (char, char)>| a.take_while(|(x, y)| x == y).map(|(x, _)| x.len_utf8()).sum::<usize>();
+    let head = same(&mut old.chars().zip(new.chars()));
+    let most = old.len().min(new.len()) - head;
+    let mut tail = 0;
+    for (x, y) in old.chars().rev().zip(new.chars().rev()) {
+        if x != y || tail + x.len_utf8() > most {
+            break;
+        }
+        tail += x.len_utf8();
+    }
+    let (from, to, more) = (head, old.len() - tail, new.len() - head - tail);
+    let mut at = 0;
+    let mut given = more == 0;
+    let last = runs.len().saturating_sub(1);
+    runs.iter()
+        .enumerate()
+        .map(|(n, long)| {
+            let (a, z) = (at, at + long);
+            at = z;
+            let mut now = z.min(from).saturating_sub(a) + z.saturating_sub(a.max(to));
+            if !given && (z >= from && (a < from || from == 0) || n == last) {
+                now += more;
+                given = true;
+            }
+            now
+        })
+        .collect()
+}
+
+/// A cell of the sheet that shows written over: its words keep the looks those had that stood there before (`reruns`), as Excel keeps them. (Studio addition.)
+pub fn reworded(wb: &mut Arc<Workbook>, was: &Workbook, at: CellRef) {
+    let ix = wb.active_sheet;
+    let old = match was.sheet(ix).and_then(|s| s.cell(at)) {
+        Some(c) if c.formula.is_none() => match &c.value {
+            Value::Text(w) => w.clone(),
+            _ => return,
+        },
+        _ => return,
     };
-    rich(wb).into_iter().filter_map(|(at, raw)| Some((at, of(raw)?))).collect()
+    let Some(raw) = rich(was).get(&place(&old)).map(|r| r.to_string()) else { return };
+    let new = match wb.sheet(ix).and_then(|s| s.cell(at)) {
+        Some(c) if c.formula.is_none() => match &c.value {
+            Value::Text(w) => w.clone(),
+            _ => return,
+        },
+        _ => return,
+    };
+    // Words with nothing of the old ones in them are new ones, in the cell's own look.
+    if Arc::ptr_eq(&old, &new) || old.chars().next() != new.chars().next() && old.chars().next_back() != new.chars().next_back() {
+        return;
+    }
+    let Ok(mut si) = xml::parse(raw.as_bytes()) else { return };
+    // How it is read aloud is of the words it had.
+    si.children.retain(|c| c.name == "r" || c.name == "t");
+    let said = |r: &El| if r.name == "t" { Some(xml::decode_xstring(&r.text)) } else { r.child("t").map(|t| xml::decode_xstring(&t.text)) }.unwrap_or_default();
+    let longs: Vec<usize> = si.children.iter().map(|r| said(r).len()).collect();
+    if longs.iter().sum::<usize>() != old.len() {
+        return;
+    }
+    let mut from = 0;
+    for (r, long) in si.children.iter_mut().zip(reruns(&longs, &old, &new)) {
+        let Some(words) = new.get(from..from + long) else { return };
+        from += long;
+        let leaf = El { name: "t".into(), attrs: vec![("space".into(), "preserve".into())], text: xml::encode_xstring(words), ..Default::default() };
+        if r.name == "t" {
+            *r = leaf;
+        } else {
+            r.children.retain(|c| c.name != "t");
+            r.children.push(leaf);
+        }
+    }
+    si.children.retain(|r| !said(r).is_empty());
+    if !si.children.iter().any(|c| c.child("rPr").is_some()) {
+        return;
+    }
+    // The words are this cell's own from here on: another that says the same has its own looks.
+    let own: Arc<str> = Arc::from(&*new);
+    let wb = Arc::make_mut(wb);
+    strings(wb, vec![(own.clone(), string_xml(&si))]);
+    if let Some(cell) = wb.sheets.get_mut(ix).map(Arc::make_mut).and_then(|s| s.cells.get_mut(at)) {
+        cell.value = Value::Text(own);
+    }
 }
 
 /// The looks of one cell's words, where they have their own.
@@ -677,7 +765,7 @@ pub fn copy_tables(from: &Sheet, wb: &mut Workbook, to: usize) {
     sheet.tables = tables;
 }
 
-/// What a sheet keeps goes with a copy of it: its drawing's objects and what they refer to, the newer looks of its rules and small charts, its background, its printer's settings, and that it is a chart. Controls and embedded objects are drawn by a part that numbers them for one sheet, and a query's table is one sheet's: the copy has none, and is marked so (`left_behind`).
+/// What a sheet keeps goes with a copy of it: its drawing's objects and what they refer to, the newer looks of its rules and small charts, its background, its printer's settings, and that it is a chart. Embedded objects are drawn by a part that numbers them for one sheet, and a query's table is one sheet's: the copy has none, and is marked so (`left_behind`). Its form controls are the model's, and are written anew.
 pub fn copy_to(from: &Sheet, to: &mut Sheet) {
     let Some(p) = from.preserved.as_deref() else { return };
     let goes = |slot: &str| ["object:", "chart:", "file:", "rule14", "filter:", "rule-of-entry:", "link:", "note:", "note-box:"].iter().any(|s| slot.starts_with(s)) || ["sparks", "chartsheet", "chartsheet-drawing", "picture", "pageSetup", "uncopied", "legacyDrawingHF", crate::whole::FRAME].contains(&slot);
@@ -706,7 +794,7 @@ pub fn copy_to(from: &Sheet, to: &mut Sheet) {
             out.parts.push(q.clone());
         }
     }
-    let stays = p.vml.is_some() || p.elements.iter().any(|e| ["oleObjects", "controls"].contains(&e.slot.as_str())) || p.rels.iter().any(|r| r.rel_type.ends_with("/queryTable"));
+    let stays = p.elements.iter().any(|e| e.slot == "oleObjects") || !crate::controls::all_known(p) || p.rels.iter().any(|r| r.rel_type.ends_with("/queryTable"));
     if stays && !out.elements.iter().any(|e| e.slot == "uncopied") {
         out.elements.push(PreservedXml { slot: "uncopied".into(), xml: String::new() });
     }
@@ -716,4 +804,44 @@ pub fn copy_to(from: &Sheet, to: &mut Sheet) {
 /// Whether a sheet is a copy that has less than the one it was made of.
 pub fn left_behind(sheet: &Sheet) -> bool {
     element(sheet, "uncopied").is_some()
+}
+
+#[cfg(test)]
+mod reruns_tests {
+    use super::*;
+
+    #[test]
+    fn runs_follow_the_words() {
+        // "x2 and y2", the figures raised.
+        let runs = [1, 1, 5 + 1, 1];
+        assert_eq!(reruns(&runs, "x2 and y2", "x2 and also y2"), [1, 1, 11, 1]);
+        assert_eq!(reruns(&runs, "x2 and y2", "x2 and y"), [1, 1, 6, 0]);
+        assert_eq!(reruns(&runs, "x2 and y2", "x2 and y23"), [1, 1, 6, 2]);
+        assert_eq!(reruns(&runs, "x2 and y2", "ax2 and y2"), [2, 1, 6, 1]);
+        assert_eq!(reruns(&runs, "x2 and y2", "x2"), [1, 1, 0, 0]);
+        // As many letters as there are, whatever repeats.
+        assert_eq!(reruns(&[2, 4], "aa aaa", "aa aaaa").iter().sum::<usize>(), 7);
+    }
+
+    #[test]
+    fn a_cell_written_over_keeps_its_looks() {
+        let mut wb = Workbook::default();
+        let words: Arc<str> = Arc::from("x2 and y2");
+        let raw = "<si><r><t>x</t></r><r><rPr><vertAlign val=\"superscript\"/><sz val=\"11\"/><rFont val=\"Calibri\"/></rPr><t>2</t></r><r><t xml:space=\"preserve\"> and y</t></r><r><rPr><b/><sz val=\"18\"/><rFont val=\"Calibri\"/></rPr><t>2</t></r></si>";
+        if wb.sheets.is_empty() {
+            wb.sheets.push(Arc::new(gridcraft_model::Sheet::new("S")));
+        }
+        let at = CellRef::new(0, 0);
+        strings(&mut wb, vec![(words.clone(), raw.into())]);
+        Arc::make_mut(&mut wb.sheets[0]).cells.set(at, gridcraft_model::Cell { value: Value::Text(words), ..Default::default() });
+        let was = wb.clone();
+        Arc::make_mut(&mut wb.sheets[0]).cells.set(at, gridcraft_model::Cell { value: Value::text("x2 and also y2"), ..Default::default() });
+        let mut wb = Arc::new(wb);
+        reworded(&mut wb, &was, at);
+        let Some(Value::Text(now)) = wb.sheets[0].value_ref(at) else { panic!() };
+        let all = runs(&wb);
+        let looks = &all[&place(now)];
+        assert_eq!(looks.iter().map(|r| r.0).collect::<Vec<_>>(), [1, 1, 11, 1]);
+        assert!(looks[1].1.as_ref().is_some_and(|f| f.vert == VertAlign::Superscript) && looks[3].1.as_ref().is_some_and(|f| f.bold && f.size == 18.0));
+    }
 }

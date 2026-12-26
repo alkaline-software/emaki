@@ -80,7 +80,7 @@ impl Fields {
             cx.observe(input, |_, _, cx| cx.notify()).detach();
         }
         for input in [&it.name, &it.command, &it.sessions, &it.about, &it.model] {
-            cx.subscribe_in(input, window, |this, _, ev: &InputEvent, _, cx| match ev {
+            crate::workbench::hear(cx, input, window, |this, _, ev: &InputEvent, _, cx| match ev {
                 // Kept once the field is left or Return pressed: a
                 // command half typed starts nothing.
                 InputEvent::Blur | InputEvent::PressEnter { .. } => this.harness_keep(cx),
@@ -195,7 +195,7 @@ impl Workbench {
             return;
         }
         if let Err(e) = workshop::write_card(dir, &card) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         harness::look();
         self.harness_changed(cx);
@@ -242,7 +242,7 @@ impl Workbench {
         let dir = match workshop::begin(&id, &wanted) {
             Ok(dir) => dir,
             Err(e) => {
-                self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+                self.kept(Err(e));
                 return cx.notify();
             }
         };
@@ -336,7 +336,7 @@ impl Workbench {
         harness::set(list.clone());
         self.cfg.harnesses = list.clone();
         if let Err(e) = Config::edit(move |c| c.harnesses = list) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         self.harness_changed(cx);
     }
@@ -622,7 +622,7 @@ impl Workbench {
             workshop::skill_on(),
             Rc::new(|this: &mut Self, on, _, cx| {
                 if let Err(e) = workshop::set_skill(on) {
-                    this.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+                    this.kept(Err(e));
                 }
                 cx.notify();
             }),

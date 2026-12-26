@@ -823,8 +823,8 @@ fn move_sheet(s: &mut Session, p: &Json) -> Result<Json> {
             sh.name = name;
             sh.tables.clear(); // table names must be unique
             sh.slicers.clear(); // and so must slicers' (Studio addition)
-            sh.controls.clear(); // their parts are one sheet's (Studio addition)
-            sh.preserved = None; // kept file content (form controls, OLE objects…) stays with the original
+            sh.controls.iter_mut().for_each(|c| c.file = 0); // written anew: their parts are one sheet's (Studio addition)
+            sh.preserved = None; // kept file content (OLE objects…) stays with the original
             let at = to.min(n);
             // The copy gets its own copies of the sheet's names, referring to the copy.
             let copies: Vec<gridcraft_model::DefinedName> = cx

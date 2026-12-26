@@ -178,6 +178,11 @@ pub struct Ask {
     pub takes: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     /// Where it begins, the first time, or each time for a place to save.
     pub start: Option<PathBuf>,
+    /// What there is already of what is asked for: it begins each time in
+    /// the folder this is in, with it chosen.
+    pub choose: Option<PathBuf>,
+    /// The name New Folder offers, while nothing here has it.
+    pub fresh: Option<SharedString>,
     /// The computer it begins on, and whether the others can be chosen.
     pub computer: Option<String>,
     pub remote: bool,
@@ -185,7 +190,7 @@ pub struct Ask {
 
 impl Ask {
     pub fn new(key: &'static str, want: Want, title: impl Into<SharedString>, icon: &'static str, word: impl Into<SharedString>) -> Self {
-        Ask { key, title: title.into(), icon, word: word.into(), want, takes: Arc::new(|_| true), start: None, computer: None, remote: false }
+        Ask { key, title: title.into(), icon, word: word.into(), want, takes: Arc::new(|_| true), start: None, choose: None, fresh: None, computer: None, remote: false }
     }
 
     /// Only files of these names can be chosen.
@@ -196,6 +201,16 @@ impl Ask {
 
     pub fn start(mut self, folder: Option<PathBuf>) -> Self {
         self.start = folder;
+        self
+    }
+
+    pub fn choose(mut self, path: Option<PathBuf>) -> Self {
+        self.choose = path;
+        self
+    }
+
+    pub fn fresh(mut self, name: impl Into<SharedString>) -> Self {
+        self.fresh = Some(name.into());
         self
     }
 

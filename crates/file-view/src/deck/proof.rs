@@ -13,11 +13,38 @@ use deckcraft_model::TextBody;
 use file_core::check::Kind;
 
 use super::*;
-use crate::proof::{self, Block, Fielded, Marked, Marks};
+use crate::parts::spell::{Speller, Spells};
+use crate::parts::translate::{stretches, Stretch, Translates, Translator};
+use crate::proof::{self, stays_of, Block, Fielded, Marked, Marks, Stays};
 
 /// A paragraph of the slide in one language: its shape, its cell and its
 /// place there.
 pub(super) type Key = (SlideId, ShapeId, Option<(usize, usize)>, usize, &'static str);
+
+impl Stays for Key {
+    fn stays(&self) -> u64 {
+        stays_of((self.0 .0, self.1 .0, self.2, self.3))
+    }
+}
+
+/// A paragraph of a deck: a shape's, a cell's, or, with no shape, one of its slide's notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Told {
+    slide: SlideId,
+    shape: Option<ShapeId>,
+    cell: Option<(usize, usize)>,
+    line: usize,
+    language: &'static str,
+}
+
+impl Stays for Told {
+    fn stays(&self) -> u64 {
+        match self.shape {
+            Some(shape) => (self.slide, shape, self.cell, self.line, self.language).stays(),
+            None => 0,
+        }
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Proofed {
@@ -276,6 +303,216 @@ impl DeckPane {
             }
             None => proof::field_menu(&field, at, window, cx),
         }
+    }
+}
+
+/// Every paragraph of a deck in the order the find reads it: a slide's shapes, its tables' cells, those of its groups, and its notes. SmartArt's words are PowerPoint's to change.
+fn told(deck: &Presentation, smart: &dyn Fn(SlideId, ShapeId) -> bool, own: &'static str) -> Vec<(Told, Block)> {
+    let mut out = Vec::new();
+    for slide in &deck.slides {
+        let Some(ctx) = Ctx::for_slide(deck, slide) else { continue };
+        let mut take = |shape: Option<&Shape>, body: &TextBody, cell: Option<(usize, usize)>| {
+            let none = Shape::default();
+            for line in 0..body.paragraphs.len() {
+                out.extend(blocks(&ctx, shape.unwrap_or(&none), body, line, own).into_iter().filter(|b| !b.is_blank()).map(|b| (Told { slide: slide.id, shape: shape.map(|s| s.id), cell, line, language: b.language }, b)));
+            }
+        };
+        fn within(shapes: &[Shape], smart: &dyn Fn(ShapeId) -> bool, depth: usize, take: &mut dyn FnMut(Option<&Shape>, &TextBody, Option<(usize, usize)>)) {
+            for s in shapes.iter().filter(|s| depth < 32 && !s.hidden && !smart(s.id)) {
+                match &s.kind {
+                    ShapeKind::Group { children, .. } => within(children, smart, depth + 1, take),
+                    ShapeKind::Table(table) => {
+                        for r in 0..table.rows.len() {
+                            for c in 0..table.cols.len() {
+                                if let Some(cell) = table.cell(r, c).filter(|k| !k.is_covered()) {
+                                    take(Some(s), &cell.text, Some((r, c)));
+                                }
+                            }
+                        }
+                    }
+                    _ => {
+                        if let Some(text) = &s.text {
+                            take(Some(s), text, None);
+                        }
+                    }
+                }
+            }
+        }
+        within(&slide.shapes, &|id| smart(slide.id, id), 0, &mut take);
+        take(None, &slide.notes, None);
+    }
+    out
+}
+
+/// Words of a deck that are put into another language: a paragraph's, and which of them.
+pub type Stood = (Told, std::ops::Range<usize>);
+
+impl Translates for DeckPane {
+    type Place = Stood;
+
+    fn translator(&mut self) -> &mut Translator<Stood> {
+        &mut self.things.turn
+    }
+
+    /// The words selected; those of the shapes chosen, or of the one written in; or the whole deck's.
+    fn to_turn(&mut self, _: &Window, cx: &mut Context<Self>) -> (Vec<Stretch<Stood>>, bool) {
+        let slide = self.slide_now().map(|s| s.id);
+        let writing = self.writing().cloned();
+        let shapes: Vec<ShapeId> = self.state().map(|st| st.selection.shapes.clone()).unwrap_or_default();
+        let mut seen: Vec<(SlideId, Option<ShapeId>, Option<(usize, usize)>, usize)> = Vec::new();
+        let Some(deck) = self.deck().cloned() else { return (Vec::new(), false) };
+        let whole = writing.is_none() && shapes.is_empty();
+        let mut out = Vec::new();
+        for (at, b) in self.spell_blocks("en-US", cx) {
+            // A paragraph with runs in two languages is one here.
+            let place = (at.slide, at.shape, at.cell, at.line);
+            if seen.contains(&place) {
+                continue;
+            }
+            let mut within = 0..b.text.len();
+            match &writing {
+                Some(t) => {
+                    if Some(at.slide) != slide || at.shape != Some(t.shape) || (t.cell.is_some() && at.cell != t.cell) {
+                        continue;
+                    }
+                    if t.is_range() {
+                        let (from, to) = t.ordered();
+                        let byte = |ch: usize| b.text.char_indices().nth(ch).map_or(b.text.len(), |(i, _)| i);
+                        if at.line < from.0 || at.line > to.0 {
+                            continue;
+                        }
+                        within = if at.line == from.0 { byte(from.1) } else { 0 }..if at.line == to.0 { byte(to.1) } else { b.text.len() };
+                    }
+                }
+                None if !shapes.is_empty() => {
+                    let inside = |id: ShapeId| shapes.iter().any(|s| *s == id || self.state().and_then(|st| st.shape(*s)).is_some_and(|s| deckcraft_model::find_shape(std::slice::from_ref(s), id).is_some()));
+                    if Some(at.slide) != slide || !at.shape.is_some_and(inside) {
+                        continue;
+                    }
+                }
+                None => {}
+            }
+            seen.push(place);
+            out.extend(stretches(&b.text, within.start..within.end.max(within.start)).into_iter().map(|r| Stretch { words: b.text[r.clone()].to_string(), at: (at, r) }));
+        }
+        out.retain(|s| self.as_found(&deck, &s.at.0, s.at.1.clone()).is_some());
+        (out, whole)
+    }
+
+    fn turned_put(&mut self, new: Vec<(Stretch<Stood>, String)>, into: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(deck) = self.deck().cloned() else { return };
+        let all: Vec<(place::Found, String)> = new.into_iter().filter_map(|(s, words)| Some((self.as_found(&deck, &s.at.0, s.at.1)?, words))).collect();
+        let was = self.writing().filter(|t| t.is_range()).cloned();
+        let all_of: Vec<(&place::Found, &str)> = all.iter().map(|(f, w)| (f, w.as_str())).collect();
+        self.as_one("Translate", |s| place::write_each(s, &all_of, Some(into)), cx);
+        // What was selected is selected still, as it reads now.
+        if let (Some(t), Some((first, _)), Some((last, words))) = (was, all.first(), all.last()) {
+            let same: isize = all.iter().filter(|(f, _)| f.from.0 == last.from.0 && f.from.1 < last.from.1).map(|(f, w)| w.chars().count() as isize - (f.to.1 - f.from.1) as isize).sum();
+            let end = (last.from.1 as isize + same).max(0) as usize + words.chars().count();
+            let mut to = json!({"id": t.shape.0});
+            if let Some((r, c)) = t.cell {
+                to["cell"] = json!([r, c]);
+            }
+            self.run("text.edit", to, cx);
+            self.run("text.select", json!({"anchor": [first.from.0, first.from.1], "caret": [last.from.0, end]}), cx);
+        }
+        self.sync_notes(window, cx);
+        cx.notify();
+    }
+
+    fn turn_say(&mut self, words: String, cx: &mut Context<Self>) {
+        cx.emit(DeckEvent::Said(words));
+    }
+}
+
+impl DeckPane {
+    fn as_found(&self, deck: &Presentation, at: &Told, words: std::ops::Range<usize>) -> Option<place::Found> {
+        let n = deck.slide_index(at.slide)?;
+        let slide = &deck.slides[n];
+        let body = match at.shape {
+            None => &slide.notes,
+            Some(id) => {
+                let shape = deckcraft_model::find_shape(&slide.shapes, id)?;
+                match (at.cell, &shape.kind) {
+                    (Some((r, c)), ShapeKind::Table(t)) => &t.cell(r, c)?.text,
+                    _ => shape.text.as_ref()?,
+                }
+            }
+        };
+        let text = body.paragraphs.get(at.line)?.text();
+        let (a, b) = text.get(words.clone()).map(|_| chars(&text, &words))?;
+        Some(place::Found::new(deck, n, at.shape, at.cell, (at.line, a), (at.line, b)))
+    }
+}
+
+impl Spells for DeckPane {
+    type At = Told;
+
+    fn speller(&mut self) -> &mut Speller<Told> {
+        &mut self.things.spell
+    }
+
+    fn spell_blocks(&mut self, own: &'static str, _: &mut Context<Self>) -> Vec<(Told, Block)> {
+        let Some(deck) = self.deck() else { return Vec::new() };
+        let smart = |slide: SlideId, id: ShapeId| matches!(&self.kept, Kept::File(b) if b.smart.contains(&(slide, id)));
+        told(deck, &smart, own)
+    }
+
+    fn spell_from(&self, blocks: &[(Told, Block)], window: &Window, cx: &App) -> (usize, usize) {
+        let Some(slide) = self.slide_now() else { return (0, 0) };
+        let first = blocks.iter().position(|(at, _)| at.slide == slide.id);
+        // From the caret in a shape, from a shape chosen, and else from the slide's first words, or those after it.
+        let shape = self.writing().map(|t| (t.shape, t.cell, t.ordered().0)).or_else(|| self.thing_shape().map(|s| (s.id, None, (0, 0))));
+        if let Some((id, cell, (line, ch))) = shape {
+            let there = blocks.iter().position(|(at, _)| at.slide == slide.id && at.shape == Some(id) && (at.cell == cell || cell.is_none()) && at.line >= line);
+            if let Some(n) = there {
+                let text = &blocks[n].1.text;
+                return (n, if blocks[n].0.line == line { text.char_indices().nth(ch).map_or(text.len(), |(i, _)| i) } else { 0 });
+            }
+        }
+        if self.notes.read(cx).focus_handle(cx).is_focused(window) {
+            let (text, caret) = (self.notes.read(cx).value(), self.notes.read(cx).cursor());
+            let line = text.get(..caret).unwrap_or_default().matches('\n').count();
+            if let Some(n) = blocks.iter().position(|(at, _)| at.slide == slide.id && at.shape.is_none() && at.line >= line) {
+                return (n, 0);
+            }
+        }
+        let here = self.slide();
+        let index = |id: SlideId| self.deck().and_then(|d| d.slide_index(id));
+        (first.or_else(|| blocks.iter().position(|(at, _)| index(at.slide) > Some(here))).unwrap_or(0), 0)
+    }
+
+    fn spell_go(&mut self, at: &Told, words: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(deck) = self.deck().cloned() else { return };
+        if let Some(f) = self.as_found(&deck, at, words) {
+            self.go_to_found(&f, window, cx);
+        }
+    }
+
+    fn spell_spot(&mut self, _: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+        let Some((st, t)) = self.state().zip(self.writing()) else {
+            let field = self.notes.read(cx);
+            return field.range_to_bounds(&field.selected_range());
+        };
+        let (layout, by) = place::words(st, t)?;
+        let (a, b) = t.ordered();
+        let all = layout.selection_rects(place::pos(a), place::pos(b)).into_iter().map(|r| by.transform_rect_bbox(r)).reduce(|a, b| a.union(b))?;
+        Some(self.in_window(all))
+    }
+
+    fn spell_change(&mut self, these: Vec<(Told, Marked)>, with: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(deck) = self.deck().cloned() else { return false };
+        let found: Vec<place::Found> = these.iter().filter_map(|(at, m)| self.as_found(&deck, at, m.issue.range.clone())).collect();
+        if found.is_empty() {
+            return false;
+        }
+        let done = self.as_one("Spelling", |s| place::replace(s, &found, with), cx);
+        self.sync_notes(window, cx);
+        done
+    }
+
+    fn spell_say(&mut self, words: String, wrong: bool, cx: &mut Context<Self>) {
+        cx.emit(if wrong { DeckEvent::Said(words) } else { DeckEvent::Done(words) });
     }
 }
 

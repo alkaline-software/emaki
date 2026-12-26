@@ -282,18 +282,19 @@ impl Workbench {
         let machine = crate::sys::user_first_name();
         self.see_you(cx);
         self.formatters_look(cx);
+        self.ask_notify(false, cx);
         let saved = self.you.name.clone();
         let name_input = cx.new(|cx| {
             let mut s = InputState::new(window, cx).placeholder(if machine.is_empty() { t("Your name").to_string() } else { machine });
             s.set_value(saved, window, cx);
             s
         });
-        cx.subscribe_in(&name_input, window, |this, input, ev: &InputEvent, _, cx| {
+        crate::workbench::hear(cx, &name_input, window, |this, input, ev: &InputEvent, _, cx| {
             if let InputEvent::Change = ev {
                 let name = input.read(cx).value().trim().to_string();
                 if name != this.you.name {
                     if let Err(e) = emaki_core::you::set_name(&name) {
-                        this.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+                        this.kept(Err(e));
                     }
                     file_view::set_author(&name);
                     this.you.name = name;
@@ -310,7 +311,7 @@ impl Workbench {
         // none again.
         let remote_password = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t("Type password if there is one")));
         for input in [&remote_input, &remote_password] {
-            cx.subscribe_in(input, window, |this, _, ev: &InputEvent, _, cx| match ev {
+            crate::workbench::hear(cx, input, window, |this, _, ev: &InputEvent, _, cx| match ev {
                 InputEvent::PressEnter { .. } => this.remote_add(cx),
                 // Connect wakes as the address is typed.
                 InputEvent::Change => cx.notify(),
@@ -322,7 +323,7 @@ impl Workbench {
         self.remote_password = Some(remote_password);
         // The code a remote's sign-in page shows; ↩ signs in.
         let remote_code = cx.new(|cx| InputState::new(window, cx).placeholder(t("Paste the code from the browser")));
-        cx.subscribe_in(&remote_code, window, |this, _, ev: &InputEvent, _, cx| match ev {
+        crate::workbench::hear(cx, &remote_code, window, |this, _, ev: &InputEvent, _, cx| match ev {
             InputEvent::PressEnter { .. } => this.remote_sign_in_finish(cx),
             InputEvent::Change => cx.notify(),
             _ => {}
@@ -332,7 +333,7 @@ impl Workbench {
         // A saved computer's name, written in its row: ↩ or leaving the
         // field keeps it, Escape leaves it as it was.
         let remote_name = cx.new(|cx| InputState::new(window, cx));
-        cx.subscribe_in(&remote_name, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        crate::workbench::hear(cx, &remote_name, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::PressEnter { .. } => this.remote_rename_commit(true, window, cx),
             InputEvent::Blur if this.remote_naming.is_some() => this.remote_rename_commit(false, window, cx),
             _ => {}
@@ -342,7 +343,7 @@ impl Workbench {
         // The font list's search: what is typed narrows it, ↑ and ↓ move
         // through what is left, ↩ chooses.
         let font_query = cx.new(|cx| InputState::new(window, cx).placeholder(t("Search fonts")));
-        cx.subscribe_in(&font_query, window, |this, _, ev: &InputEvent, window, cx| match ev {
+        crate::workbench::hear(cx, &font_query, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => this.font_list_typed(cx),
             InputEvent::PressEnter { .. } => this.font_list_choose(None, window, cx),
             _ => {}
@@ -356,7 +357,7 @@ impl Workbench {
             .map(|(key, _)| {
                 let key: &'static str = key;
                 let input = cx.new(|cx| InputState::new(window, cx).validate(|text, _| size_typable(text)));
-                cx.subscribe_in(&input, window, move |this, input, ev: &InputEvent, window, cx| {
+                crate::workbench::hear(cx, &input, window, move |this, input, ev: &InputEvent, window, cx| {
                     if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
                         this.size_commit(key, input, window, cx);
                     }
@@ -656,6 +657,7 @@ impl Workbench {
                 d.child(self.render_pick(m, false, window, cx))
             })
             .when_some(self.font_list.clone(), |d, list| d.child(self.render_font_list(list, window, cx)))
+            .child(self.notice_over(true, window, cx))
             .children(crate::csd::chrome(window, TOP_H / 2. - px(12.), |window, _| window.remove_window(), cx))
             .into_any_element()
     }
@@ -837,10 +839,19 @@ impl Workbench {
         let accent_name = t(crate::look::accent(&app.accent).name);
         let display_on = self.switch("keep-display-on", app.keep_display_on, Rc::new(|this, on, _, cx| this.set_keep_display_on(on, cx)), cx);
 
+        let refused = self.away.refused.then(|| crate::branches::small_pill("notifications-pane", "icons/external-link.svg", t("System Settings"), Press::Quiet, false, &theme).h(CONTROL_H).on_click(|_, _, cx| crate::sys::open_url(&crate::sys::notifications_pane(), cx)));
+        let notify = h_flex().gap(px(12.)).children(refused).child(self.switch("notify", app.notify, Rc::new(|this, on, _, cx| this.set_notify(on, cx)), cx)).into_any_element();
+        let mut away = vec![line(t("When a session is done or needs me"), None, notify, &theme)];
+        // The Dock is the Mac's.
+        if cfg!(target_os = "macos") {
+            away.push(line(t("Number on the Dock icon"), None, self.switch("dock-count", app.dock_count, Rc::new(|this, on, _, cx| this.set_dock_count(on, cx)), cx), &theme));
+        }
+
         vec![
             group(Some(t("You")), None, vec![line(t("Avatar"), None, avatar, &theme), line(t("Name"), None, self.your_name_field(cx), &theme)], &theme),
             group(Some(t("Window")), None, vec![line(t("Theme"), None, appearance, &theme), line(t("Accent"), Some(div().child(accent_name).into_any_element()), accents, &theme)], &theme),
             group(Some(t("Power")), None, vec![line(t("Keep the display on while a session works"), None, display_on, &theme)], &theme),
+            group(Some(t("Notifications")), None, away, &theme),
         ]
     }
 
@@ -2057,7 +2068,7 @@ impl Workbench {
                 .text_color(toward(link_color, link_hover, id))
                 .text_decoration_color(toward(link_color.opacity(0.6), link_hover, id))
                 .child(hover_layer(id))
-                .on_click(move |_, _, cx| cx.open_url(url))
+                .on_click(move |_, _, cx| crate::sys::open_url(url, cx))
                 .child(name)
         };
         // The two names are links, set where each language's order puts
@@ -2757,7 +2768,7 @@ impl Workbench {
                     .managed_tooltip(|window, cx| crate::workbench::tip(t("Open the page again"), window, cx))
                     .on_click(move |_, window, cx| {
                         swallow_click(window, cx);
-                        cx.open_url(&url);
+                        crate::sys::open_url(&url, cx);
                     })
                     .child(Icon::default().path("icons/external-link.svg").with_size(px(14.)));
                 line.children(field)
@@ -2794,7 +2805,7 @@ impl Workbench {
                     })))
                     .child(round(format!("remote-sign-page-{id}"), "icons/external-link.svg", t("Open the page again").into()).on_click(move |_, window, cx| {
                         swallow_click(window, cx);
-                        cx.open_url(&url);
+                        crate::sys::open_url(&url, cx);
                     }))
             }
             Some(LoginStage::Sending) => line.child(quiet(t("Signing in…").to_string())).child(div().flex_1()),
@@ -2902,7 +2913,7 @@ impl Workbench {
                         if std::env::var_os("EMAKI_GO").is_some() {
                             eprintln!("emaki: sign-in page {} {}", page.url, page.code.as_deref().unwrap_or(""));
                         } else {
-                            cx.open_url(&page.url);
+                            crate::sys::open_url(&page.url, cx);
                         }
                         let login = Arc::new(login);
                         l.login = Some(Arc::clone(&login));
@@ -3035,7 +3046,7 @@ impl Workbench {
             .items_center()
             .child(state)
             .when(cfg!(target_os = "macos"), |d| {
-                d.child(crate::branches::small_pill("open-sharing", "icons/external-link.svg", t("Open Sharing Settings"), Press::Quiet, false, &theme).h(CONTROL_H).on_click(|_, _, cx| cx.open_url("x-apple.systempreferences:com.apple.Sharing-Settings.extension")))
+                d.child(crate::branches::small_pill("open-sharing", "icons/external-link.svg", t("Open Sharing Settings"), Press::Quiet, false, &theme).h(CONTROL_H).on_click(|_, _, cx| crate::sys::open_url("x-apple.systempreferences:com.apple.Sharing-Settings.extension", cx)))
             })
             .into_any_element();
         let login_note = div().child(t("Turn on to let this computer be controlled")).into_any_element();
@@ -3222,8 +3233,8 @@ impl Workbench {
     /// its link started or ended, and said so at once in its row.
     pub(crate) fn remote_connect(&mut self, id: &str, on: bool, cx: &mut Context<Self>) {
         if let Err(e) = emaki_core::remote::set_off(id, !on) {
-            eprintln!("emaki: could not change the remote computer: {e}");
-            return;
+            self.kept(Err(e));
+            return cx.notify();
         }
         if on {
             self.remote_links.insert(id.to_string(), emaki_core::remote::LinkStatus { state: emaki_core::remote::LinkState::Connecting, probe: emaki_core::remote::probed(id) });
@@ -3243,8 +3254,8 @@ impl Workbench {
     /// so no other is in use.
     pub(crate) fn remote_connect_by(&mut self, id: &str, way: &emaki_core::remote::Way, cx: &mut Context<Self>) {
         if let Err(e) = emaki_core::remote::connect_by(id, way) {
-            eprintln!("emaki: could not change the remote computer: {e}");
-            return;
+            self.kept(Err(e));
+            return cx.notify();
         }
         self.remote_connect(id, true, cx);
     }
@@ -3268,7 +3279,7 @@ impl Workbench {
         let name = self.remote_name.as_ref().map(|i| i.read(cx).value().trim().to_string()).unwrap_or_default();
         if !name.is_empty() {
             if let Err(e) = emaki_core::remote::rename(&id, &name) {
-                eprintln!("emaki: could not rename the remote computer: {e}");
+                self.kept(Err(e));
             }
             self.relabel();
         }
@@ -3326,8 +3337,8 @@ impl Workbench {
     pub(crate) fn remote_remove_way(&mut self, id: &str, way: &emaki_core::remote::Way, cx: &mut Context<Self>) {
         let Some(at) = emaki_core::remote::find(id).and_then(|d| d.ways.iter().position(|w| w == way)) else { return };
         if let Err(e) = emaki_core::remote::remove_way(id, way) {
-            eprintln!("emaki: could not change the remote computer: {e}");
-            return;
+            self.kept(Err(e));
+            return cx.notify();
         }
         if self.remote_key_changed.get(id) == Some(way) {
             self.remote_key_changed.remove(id);
@@ -3347,6 +3358,11 @@ impl Workbench {
     /// What was copied of them stays on disk and comes back with it.
     pub(crate) fn remote_remove(&mut self, id: &str, cx: &mut Context<Self>) {
         let list = emaki_core::remote::remotes();
+        // One that could not be taken off the list stays in it.
+        if let Err(e) = emaki_core::remote::remove(id) {
+            self.kept(Err(e));
+            return cx.notify();
+        }
         if let Some(ix) = list.iter().position(|d| d.id == id) {
             self.remote_leaving = Some((ix, list[ix].clone(), Instant::now()));
             cx.spawn(async move |this, cx| {
@@ -3355,14 +3371,9 @@ impl Workbench {
             })
             .detach();
         }
-        let ways = emaki_core::remote::find(id).map(|d| d.ways).unwrap_or_default();
-        if let Err(e) = emaki_core::remote::remove(id) {
-            eprintln!("emaki: could not remove the remote computer: {e}");
-            self.remote_failed(cx);
-        } else {
-            self.remote_key_changed.remove(id);
-            self.forget_keys(ways, cx);
-        }
+        self.remote_key_changed.remove(id);
+        let ways = list.into_iter().find(|d| d.id == id).map(|d| d.ways).unwrap_or_default();
+        self.forget_keys(ways, cx);
         self.remote_links.remove(id);
         self.hub.link_remotes();
         self.hub.refresh();
@@ -3555,7 +3566,7 @@ impl Workbench {
         crate::shortcuts::set_chosen(&self.cfg.app.shortcuts);
         let chosen = self.cfg.app.shortcuts.clone();
         if let Err(e) = Config::edit(move |c| c.app.shortcuts = chosen) {
-            self.notice = Some(Notice::error(tf("could not save settings: {e}", &[("e", &e)])));
+            self.kept(Err(e));
         }
         crate::shortcuts::rebind(cx);
         cx.notify();
@@ -3596,7 +3607,7 @@ impl Workbench {
             return Some(
                 pill("icons/external-link.svg", entry.name.into())
                     .managed_tooltip(move |window, cx| crate::workbench::tip(said.clone(), window, cx))
-                    .on_click(move |_, _, cx| cx.open_url(home))
+                    .on_click(move |_, _, cx| crate::sys::open_url(home, cx))
                     .into_any_element(),
             );
         };
@@ -3802,7 +3813,7 @@ impl Workbench {
                     .text_decoration_1()
                     .text_decoration_color(toward(link_color.opacity(0.6), link_hover, "update-notes"))
                     .child(hover_layer("update-notes"))
-                    .on_click(move |_, _, cx| cx.open_url(&url))
+                    .on_click(move |_, _, cx| crate::sys::open_url(&url, cx))
                     .child(t("Release notes"))
                     .into_any_element(),
             ),
@@ -3848,11 +3859,11 @@ impl Workbench {
                 .text_decoration_1()
                 .text_decoration_color(toward(theme.foreground.opacity(0.35), link_hover, id))
                 .child(hover_layer(id))
-                .on_click(move |_, _, cx| cx.open_url(url))
+                .on_click(move |_, _, cx| crate::sys::open_url(url, cx))
                 .child(name)
         };
         let prose = || h_flex().flex_wrap().justify_center().text_size(px(13.5)).line_height(px(22.)).text_color(theme.muted_foreground);
-        let go = |id: &'static str, icon: &'static str, label: &'static str, url: String| crate::branches::small_pill(id, icon, label, Press::Quiet, false, &theme).h(CONTROL_H).on_click(move |_, _, cx| cx.open_url(&url));
+        let go = |id: &'static str, icon: &'static str, label: &'static str, url: String| crate::branches::small_pill(id, icon, label, Press::Quiet, false, &theme).h(CONTROL_H).on_click(move |_, _, cx| crate::sys::open_url(&url, cx));
         let mut rows = vec![
             // A title card, set in the middle as a film's first one is:
             // who presents, the app as the sidebar names it, and its
@@ -3869,7 +3880,7 @@ impl Workbench {
                 .border_color(theme.border)
                 .bg(card_ground(&theme))
                 .child(crate::i18n::weave(t("{studio} presents"), vec![("studio", link("about-studio", "Alkaline Software", "https://github.com/alkaline-software").into_any_element())], prose().text_size(px(14.))))
-                .child(div().id("about-icon").mt(px(18.)).cursor_pointer().opacity(1. - 0.18 * over("about-icon")).child(hover_layer("about-icon")).on_click(|_, _, cx| cx.open_url("https://emaki.lol")).child(img("icon/app-large.png").size(px(88.)).flex_shrink_0()))
+                .child(div().id("about-icon").mt(px(18.)).cursor_pointer().opacity(1. - 0.18 * over("about-icon")).child(hover_layer("about-icon")).on_click(|_, _, cx| crate::sys::open_url("https://emaki.lol", cx)).child(img("icon/app-large.png").size(px(88.)).flex_shrink_0()))
                 .child(
                     div()
                         .id("about-name")
@@ -3878,7 +3889,7 @@ impl Workbench {
                         .items_center()
                         .cursor_pointer()
                         .opacity(1. - 0.18 * over("about-name")).child(hover_layer("about-name"))
-                        .on_click(|_, _, cx| cx.open_url("https://emaki.lol"))
+                        .on_click(|_, _, cx| crate::sys::open_url("https://emaki.lol", cx))
                         .line_height(px(48.))
                         .text_color(theme.link)
                         .child(div().text_size(px(42.)).when_some(crate::fonts::wordmark_family(cx), |d, f| d.font_family(f)).child("Emaki"))

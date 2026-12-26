@@ -18,6 +18,7 @@ use file_core::check::{self, Issue, Kind};
 use crate::live;
 use crate::menu::MenuDo;
 use crate::pane::{dialect_of, Held, Pane, PaneEvent};
+use crate::parts::spell::{Speller, Spells};
 use crate::proof::{self, Block, Marked, CHECK_AFTER, CHECK_WORD_AFTER};
 
 /// Past this many bytes a file is not checked.
@@ -129,6 +130,36 @@ impl Pane {
         self.check_soon(cx);
     }
 
+    /// A capital given at the keystroke in a note as it is written, as it is
+    /// given in it as it reads.
+    pub(crate) fn raw_capital(&mut self, state: &Entity<EditorState>, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.by_raw() || !crate::page().capitals || !self.doc_writable() || self.path.extension().is_some_and(|e| e == "tex" || e == "typ") {
+            return;
+        }
+        let Some(ed) = self.editor.as_ref().filter(|ed| ed.state == *state) else { return };
+        let was = ed.issues_for.whole();
+        let (now, caret) = {
+            let s = state.read(cx);
+            if !s.selected_range().is_empty() || s.composing() {
+                return;
+            }
+            (s.text().to_string(), s.selected_range().start)
+        };
+        let english = self.cfg.writing.as_deref().is_none_or(check::is_english);
+        let mut typed = self.capitals;
+        let fix = typed.after(&was, &now, caret, english, |at| {
+            let a = crate::live::analyze_with(&now, true);
+            let line = now[..at].matches('\n').count();
+            !a.lines.get(line).is_some_and(|l| l.is_code())
+        });
+        self.capitals = typed;
+        if let Some((range, with)) = fix {
+            let after = caret + with.len() - range.len();
+            state.update(cx, |s, cx| s.replace_bytes(range, &with, after, window, cx));
+            self.capitals = Default::default();
+        }
+    }
+
     /// The file's text was set from outside a keystroke (formatted at a
     /// save, a draft back), so what was marked was another text's; or a word
     /// was taught in some tab, or the settings changed. Run at every draw.
@@ -191,8 +222,8 @@ impl Pane {
                 }
                 let found: Vec<Issue> = blocks
                     .iter()
-                    .filter_map(|(at, b)| Some((at, proof::known(b.key(), cx)?)))
-                    .flat_map(|(at, found)| found.iter().map(|i| Issue { range: i.range.start + at..i.range.end + at, ..i.clone() }).collect::<Vec<_>>())
+                    .filter_map(|(at, b)| Some((at, b, proof::known(b.key(), cx)?)))
+                    .flat_map(|(at, b, found)| found.iter().filter(|i| !proof::is_let_be(0, &b.text, i, cx)).map(|i| Issue { range: i.range.start + at..i.range.end + at, ..i.clone() }).collect::<Vec<_>>())
                     .collect();
                 let kept = proof::keep(&mask, found, cx);
                 let rev = proof::rev(cx);
@@ -309,6 +340,99 @@ impl Pane {
             cx.emit(PaneEvent::Bad(proof::unkept(e)));
         }
         cx.notify();
+    }
+}
+
+impl Pane {
+    /// F7, for whatever shows: what is misspelled gone through from the caret.
+    pub(crate) fn check_spelling(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(word) = self.word_here() {
+            word.update(cx, |w, cx| w.spell_turn(window, cx));
+        } else if let Some(grid) = self.grid().cloned() {
+            grid.update(cx, |g, cx| g.spell_turn(window, cx));
+        } else if let Some(deck) = self.deck().cloned() {
+            deck.update(cx, |d, cx| d.spell_turn(window, cx));
+        } else if self.editor.as_ref().is_some_and(|ed| ed.saved.is_some() && written(&ed.path).is_some() && ed.state.read(cx).text().len() <= CHECK_MOST) {
+            self.spell_turn(window, cx);
+        }
+    }
+}
+
+/// A file of prose, in the editor it shows in: a place is where its paragraph begins.
+impl Spells for Pane {
+    type At = usize;
+
+    fn speller(&mut self) -> &mut Speller<usize> {
+        &mut self.spell
+    }
+
+    fn spell_blocks(&mut self, own: &'static str, cx: &mut Context<Self>) -> Vec<(usize, Block)> {
+        let Some(ed) = self.editor.as_ref() else { return Vec::new() };
+        let Some(how) = written(&ed.path) else { return Vec::new() };
+        blocks(&Held::of(ed.state.read(cx).text()).whole(), how, own).1
+    }
+
+    fn spell_from(&self, blocks: &[(usize, Block)], _: &Window, cx: &App) -> (usize, usize) {
+        let Some(ed) = self.editor.as_ref() else { return (0, 0) };
+        let at = match self.rendered() {
+            Some(e) => crate::sublime::own_range(&Held::of(ed.state.read(cx).text()), &e.read(cx).selection_bytes()).start,
+            None => ed.state.read(cx).selected_range().start,
+        };
+        let n = blocks.iter().position(|(from, b)| from + b.text.len() >= at).unwrap_or(0);
+        (n, blocks.get(n).map_or(0, |(from, _)| at.saturating_sub(*from)))
+    }
+
+    fn spell_go(&mut self, at: &usize, words: Range<usize>, _: &mut Window, cx: &mut Context<Self>) {
+        let words = at + words.start..at + words.end;
+        let rendered = self.rendered();
+        let Some(ed) = self.editor.as_ref() else { return };
+        match rendered {
+            Some(e) => {
+                let words = crate::sublime::plain_range(&Held::of(ed.state.read(cx).text()), &words);
+                e.update(cx, |e, cx| e.set_selection_bytes(words, cx));
+            }
+            None => ed.state.update(cx, |s, cx| s.set_selected_range(words, cx)),
+        }
+        cx.notify();
+    }
+
+    fn spell_spot(&mut self, _: &Window, cx: &App) -> Option<Bounds<Pixels>> {
+        if let Some(e) = self.rendered() {
+            return e.read(cx).caret_bounds();
+        }
+        let s = self.editor.as_ref()?.state.read(cx);
+        s.range_to_bounds(&s.selected_range())
+    }
+
+    fn spell_change(&mut self, these: Vec<(usize, Marked)>, with: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let rendered = self.rendered();
+        let Some(ed) = self.editor.as_ref() else { return false };
+        let held = Held::of(ed.state.read(cx).text());
+        let mut places: Vec<Range<usize>> = these.iter().map(|(at, m)| (at + m.issue.range.start..at + m.issue.range.end, &m.words)).filter(|(r, words)| held.get(r.clone()).as_deref() == Some(words.as_str())).map(|(r, _)| r).collect();
+        places.sort_by_key(|r| r.start);
+        let (Some(first), Some(last)) = (places.first().cloned(), places.last().cloned()) else { return false };
+        // All that lies between the first and the last goes in as one change, which is one step to undo.
+        let mut new = String::new();
+        let mut from = first.start;
+        for r in &places {
+            new.push_str(&held.get(from..r.start).unwrap_or_default());
+            new.push_str(with);
+            from = r.end;
+        }
+        let whole = first.start..last.end;
+        if let Some(e) = rendered {
+            let whole = crate::sublime::plain_range(&held, &whole);
+            let new = file_core::coding::plain_ends(&new).into_owned();
+            e.update(cx, |e, cx| e.fix_issue(whole, &new, cx));
+            return true;
+        }
+        let caret = whole.start + new.len();
+        ed.state.update(cx, |s, cx| s.replace_bytes(whole, &new, caret, window, cx));
+        true
+    }
+
+    fn spell_say(&mut self, words: String, wrong: bool, cx: &mut Context<Self>) {
+        cx.emit(if wrong { PaneEvent::Bad(words) } else { PaneEvent::Done(words) });
     }
 }
 

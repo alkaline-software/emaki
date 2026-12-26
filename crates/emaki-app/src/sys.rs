@@ -91,9 +91,169 @@ pub fn text_in_terminal(pid: i32, text: &str) -> Result<(), String> {
     Err(t("this session runs in a terminal of yours: answer it there").into())
 }
 
-/// Open `path` with the application the system associates with it.
+/// What the system would not take, on its way to the window (`Refused`).
+static REFUSED: std::sync::OnceLock<Box<dyn Fn(Refused) + Send + Sync>> = std::sync::OnceLock::new();
+
+/// Something handed to the system that went nowhere: said in the window, since
+/// the system says it to nobody.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Refused {
+    /// No app takes an address, or a file, named here.
+    NoApp(String),
+    /// There is nothing at this path.
+    Gone(String),
+}
+
+/// Hears of each (`Workbench::say_refused`), once as the app begins.
+pub fn on_refused(tell: impl Fn(Refused) + Send + Sync + 'static) {
+    let _ = REFUSED.set(Box::new(tell));
+}
+
+fn refuse(what: Refused) {
+    if let Some(tell) = REFUSED.get() {
+        tell(what);
+    }
+}
+
+/// An address no app takes.
+pub fn unopened(address: &str) {
+    refuse(Refused::NoApp(address.to_string()));
+}
+
+/// An address handed to the app that takes it.
+pub fn open_url(address: &str, cx: &gpui::App) {
+    if file_view::sys::opens(address) {
+        cx.open_url(address);
+    } else {
+        unopened(address);
+    }
+}
+
+/// Open `path` with the application the system associates with it. The
+/// system's own way is waited for, on a thread of its own.
 pub fn open_path(path: &Path) {
-    let _ = opener::open(path);
+    if !path.exists() {
+        return refuse(Refused::Gone(path.display().to_string()));
+    }
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string());
+    if !path.is_dir() && !file_view::sys::opens(&path.to_string_lossy()) {
+        return refuse(Refused::NoApp(name));
+    }
+    let path = path.to_path_buf();
+    std::thread::spawn(move || {
+        if opener::open(path).is_err() {
+            refuse(Refused::NoApp(name));
+        }
+    });
+}
+
+/// The menu of that name is the system's Window menu, which lists the open
+/// windows in it.
+#[cfg(target_os = "macos")]
+pub fn name_window_menu(name: &str) {
+    if let Some((app, menu)) = menu_named(name) {
+        app.setWindowsMenu(Some(&menu));
+    }
+}
+#[cfg(not(target_os = "macos"))]
+pub fn name_window_menu(_: &str) {}
+
+/// The menu of that name is the system's Help menu, which has a search of every
+/// menu at its head.
+#[cfg(target_os = "macos")]
+pub fn name_help_menu(name: &str) {
+    if let Some((app, menu)) = menu_named(name) {
+        app.setHelpMenu(Some(&menu));
+    }
+}
+#[cfg(not(target_os = "macos"))]
+pub fn name_help_menu(_: &str) {}
+
+#[cfg(target_os = "macos")]
+fn menu_named(name: &str) -> Option<(objc2::rc::Retained<objc2_app_kit::NSApplication>, objc2::rc::Retained<objc2_app_kit::NSMenu>)> {
+    let app = objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new()?);
+    let menu = app.mainMenu()?.itemWithTitle(&objc2_foundation::NSString::from_str(name))?.submenu()?;
+    Some((app, menu))
+}
+
+/// The number on the Dock icon, and none at nothing.
+#[cfg(target_os = "macos")]
+pub fn set_dock_count(count: usize) {
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return };
+    let label = (count > 0).then(|| objc2_foundation::NSString::from_str(&count.to_string()));
+    objc2_app_kit::NSApplication::sharedApplication(mtm).dockTile().setBadgeLabel(label.as_deref());
+}
+#[cfg(not(target_os = "macos"))]
+pub fn set_dock_count(_: usize) {}
+
+/// What stands on it now, for a script.
+#[cfg(target_os = "macos")]
+pub fn dock_label() -> Option<String> {
+    objc2_app_kit::NSApplication::sharedApplication(objc2::MainThreadMarker::new()?).dockTile().badgeLabel().map(|l| l.to_string())
+}
+#[cfg(not(target_os = "macos"))]
+pub fn dock_label() -> Option<String> {
+    None
+}
+
+/// The system's leave to show notifications: asked for where nobody has said
+/// (`ask`, at a press of the person's), or only looked at. The answer comes on
+/// a thread of the system's. A copy a script drives, and one that is no bundle,
+/// which the system would end for asking, are given none and ask nothing.
+#[cfg(target_os = "macos")]
+pub fn may_notify(ask: bool, then: impl Fn(bool) + Send + Sync + 'static) {
+    use block2::RcBlock;
+    use objc2::runtime::Bool;
+    use objc2_foundation::{NSBundle, NSError};
+    use objc2_user_notifications::{UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationSettings, UNUserNotificationCenter};
+    if scripted() || NSBundle::mainBundle().bundleIdentifier().is_none() {
+        return then(false);
+    }
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+    if ask {
+        // The number on the Dock icon goes by the same leave once it is given.
+        let options = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge;
+        center.requestAuthorizationWithOptions_completionHandler(options, &RcBlock::new(move |granted: Bool, _: *mut NSError| then(granted.as_bool())));
+    } else {
+        center.getNotificationSettingsWithCompletionHandler(&RcBlock::new(move |settings: std::ptr::NonNull<UNNotificationSettings>| {
+            let status = unsafe { settings.as_ref() }.authorizationStatus();
+            then(status == UNAuthorizationStatus::Authorized || status == UNAuthorizationStatus::Provisional);
+        }));
+    }
+}
+#[cfg(not(target_os = "macos"))]
+pub fn may_notify(_ask: bool, then: impl Fn(bool) + Send + Sync + 'static) {
+    then(true);
+}
+
+/// Where the system's settings have this app's notifications.
+#[cfg(target_os = "macos")]
+pub fn notifications_pane() -> String {
+    let own = objc2_foundation::NSBundle::mainBundle().bundleIdentifier().map(|id| id.to_string()).unwrap_or_default();
+    format!("x-apple.systempreferences:com.apple.Notifications-Settings.extension?id={own}")
+}
+/// Never refused there (`may_notify`), so never asked for.
+#[cfg(not(target_os = "macos"))]
+pub fn notifications_pane() -> String {
+    String::new()
+}
+
+/// Whether Emaki is the app in front, a window of its open or not.
+#[cfg(target_os = "macos")]
+pub fn in_front(cx: &gpui::App) -> bool {
+    match objc2::MainThreadMarker::new() {
+        Some(mtm) => objc2_app_kit::NSApplication::sharedApplication(mtm).isActive(),
+        None => cx.active_window().is_some(),
+    }
+}
+#[cfg(not(target_os = "macos"))]
+pub fn in_front(cx: &gpui::App) -> bool {
+    cx.active_window().is_some()
+}
+
+/// Whether a script drives this copy (`docs/probing.md`).
+pub fn scripted() -> bool {
+    std::env::var_os("EMAKI_GO").is_some() || std::env::var_os("EMAKI_LIVE").is_some()
 }
 
 /// Show `path` selected in the file manager. macOS and Windows can select a

@@ -7,13 +7,39 @@
 //! code's.
 
 use super::*;
-use crate::proof::{self, Block, Chosen, Fielded, Marked, Marks};
+use crate::parts::spell::{Speller, Spells};
+use crate::parts::translate::{stretches, Stretch, Translates, Translator};
+use crate::proof::{self, stays_of, Block, Chosen, Fielded, Marked, Marks, Stays};
+use gridcraft_model::Visibility;
 use crate::menu::Entry;
 use gridcraft_core::CellRef;
 use file_core::check::Issue;
 
 /// A cell, by its sheet, its row and its column.
 type Key = (usize, u32, u32);
+
+impl Stays for Key {
+    fn stays(&self) -> u64 {
+        stays_of(self)
+    }
+}
+
+/// Words of a workbook, wherever they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Told {
+    Cell(Key),
+    /// A line of a shape's: its sheet, its number, and where the line begins.
+    Shape(usize, u32, usize),
+}
+
+impl Stays for Told {
+    fn stays(&self) -> u64 {
+        match self {
+            Told::Cell(key) => key.stays(),
+            Told::Shape(ix, id, _) => stays_of((ix, id)),
+        }
+    }
+}
 
 type Of = ((u64, u64, usize), [Vec<std::ops::Range<u32>>; 2], (u32, u32), u64);
 
@@ -46,13 +72,7 @@ fn read_in(data: &Data, r: u32, c: u32) -> Option<String> {
 /// others by now. It may begin with the mark that makes it words, which its
 /// own words do not show.
 fn corrected(data: &Data, r: u32, c: u32, marked: &Marked, with: &str) -> Option<String> {
-    let (mut holds, text, at) = (data.holds(r, c), read_in(data, r, c)?, marked.issue.range.clone());
-    if !holds.ends_with(&text) || text.get(at.clone()) != Some(marked.words.as_str()) {
-        return None;
-    }
-    let from = holds.len() - text.len();
-    holds.replace_range(from + at.start..from + at.end, with);
-    Some(holds)
+    corrected_on(data, data.key().2, r, c, marked.issue.range.clone(), &marked.words, with)
 }
 
 impl SheetPane {
@@ -93,9 +113,44 @@ impl SheetPane {
         });
         let field = self.field.clone();
         let own = own.filter(|_| !code && !field.read(cx).value().starts_with('='));
+        let looks = self.field_looks(cx);
         let mut held = std::mem::take(&mut self.proofed.field);
+        held.dress(looks);
         held.sync(&field, own.map_or(0, |_| 1), |_, line| Some(Block::of(line, own?)), |this: &mut Self| &mut this.proofed.field.marks, cx);
         self.proofed.field = held;
+    }
+
+    /// The looks of the words being written in a cell that had several: those of before where they are the same, and what is typed between as what stands before it. The field has one size of letters; the cell has each its own again once it is left.
+    fn field_looks(&self, cx: &App) -> Vec<gpui_component::input::TextDecoration> {
+        use gpui_component::input::TextDecoration;
+        let (Some(e), Data::Book(b)) = (&self.edit, &self.data) else { return Vec::new() };
+        if self.away() {
+            return Vec::new();
+        }
+        let at = CellRef::new(e.at.0, e.at.1);
+        let runs = b.runs(at);
+        let (Some(gridcraft_core::Value::Text(old)), false) = (b.sheet().value_ref(at), runs.is_empty()) else { return Vec::new() };
+        let new = self.field.read(cx).value();
+        let longs: Vec<usize> = runs.iter().map(|r| r.0).collect();
+        let ground = crate::look::sheet_ground(cx.theme());
+        let mut from = 0;
+        let mut out = Vec::new();
+        for (long, (_, font)) in gridcraft_xlsx::reruns(&longs, old, &new).into_iter().zip(&runs) {
+            let part = from..from + long;
+            from += long;
+            let Some(f) = font.as_ref().filter(|_| long > 0) else { continue };
+            let ink = super::paint::plain_ink(&f.color, &b.wb().theme).map(|i| super::paint::readable(i, ground));
+            let line = |on: bool| on.then(|| UnderlineStyle { thickness: px(1.), color: ink, wavy: false });
+            out.push(TextDecoration::new(part, HighlightStyle {
+                color: ink,
+                font_weight: Some(if f.bold { FontWeight::BOLD } else { FontWeight::NORMAL }),
+                font_style: Some(if f.italic { FontStyle::Italic } else { FontStyle::Normal }),
+                underline: line(f.underline != gridcraft_model::Underline::None),
+                strikethrough: f.strike.then(|| StrikethroughStyle { thickness: px(1.), color: ink }),
+                ..Default::default()
+            }));
+        }
+        out
     }
 
     /// What is marked in a cell that shows `text`: nothing where a format
@@ -181,6 +236,250 @@ impl SheetPane {
         cx.notify();
         true
     }
+}
+
+/// The cells of a sheet and its shapes, from the one showing on through the others: a table of text has its rows alone.
+impl Spells for SheetPane {
+    type At = Told;
+
+    fn speller(&mut self) -> &mut Speller<Told> {
+        &mut self.things.spell
+    }
+
+    fn spell_blocks(&mut self, own: &'static str, _: &mut Context<Self>) -> Vec<(Told, Block)> {
+        told(&self.data, own)
+    }
+
+    fn spell_from(&self, blocks: &[(Told, Block)], _: &Window, _: &App) -> (usize, usize) {
+        let ix = self.data.key().2;
+        if let Some(o) = self.object.filter(|o| o.what == objects::What::Shape) {
+            if let Some(n) = blocks.iter().position(|(at, _)| matches!(at, Told::Shape(s, id, _) if (*s, *id) == (ix, o.id))) {
+                return (n, 0);
+            }
+        }
+        let (r, c) = self.sel.active;
+        // The cells of a sheet come before its shapes, and its shapes before the next sheet.
+        let past = |at: &Told| match at {
+            Told::Cell(key) => *key >= (ix, r, c),
+            Told::Shape(s, ..) => *s >= ix,
+        };
+        (blocks.iter().position(|(at, _)| past(at)).unwrap_or(0), 0)
+    }
+
+    fn spell_go(&mut self, at: &Told, _: std::ops::Range<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        let (Told::Cell((ix, ..)) | Told::Shape(ix, ..)) = *at;
+        if self.data.book().is_some_and(|b| b.ix() != ix) {
+            self.show_sheet(ix, window, cx);
+        }
+        let cell = match *at {
+            Told::Cell((_, r, c)) => {
+                self.choose_object(None, cx);
+                Some((r, c))
+            }
+            Told::Shape(_, id, _) => {
+                self.choose_object(Some(objects::Object { what: objects::What::Shape, id }), cx);
+                self.data.book().and_then(|b| Some(b.sheet().shapes.iter().find(|s| s.id == id)?.anchor.cell)).map(|c| (c.row, c.col))
+            }
+        };
+        let Some((r, c)) = cell else { return };
+        if matches!(at, Told::Cell(_)) {
+            self.sel = Sel::at(r, c);
+            self.keep_inside();
+            self.side_again();
+        }
+        self.look_at((r, c));
+        cx.notify();
+    }
+
+    fn spell_spot(&mut self, _: &Window, _: &App) -> Option<Bounds<Pixels>> {
+        let (geo, all) = (self.geo(), self.frame.get());
+        let own = match self.object {
+            Some(o) => self.object_box(&geo, o)?,
+            None => self.cell_box(&geo, self.sel.active.0, self.sel.active.1),
+        };
+        let own = Bounds::new(all.origin + own.origin, own.size).intersect(&all);
+        (own.size.width > px(0.) && own.size.height > px(0.)).then_some(own)
+    }
+
+    fn spell_change(&mut self, these: Vec<(Told, Marked)>, with: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.write_told("Spelling", these.into_iter().map(|(at, m)| ((at, m.issue.range), m.words, with.to_string())).collect(), window, cx)
+    }
+
+    fn spell_say(&mut self, words: String, wrong: bool, cx: &mut Context<Self>) {
+        if wrong { self.say(words, cx) } else { self.tell(words, cx) }
+    }
+}
+
+/// Words of a table or a workbook, and which of them.
+pub type Stood = (Told, std::ops::Range<usize>);
+
+impl Translates for SheetPane {
+    type Place = Stood;
+
+    fn translator(&mut self) -> &mut Translator<Stood> {
+        &mut self.things.turn
+    }
+
+    /// The words of the cells chosen, or of the shape. Of one cell with none in it, the sheet's.
+    fn to_turn(&mut self, _: &Window, _: &mut Context<Self>) -> (Vec<Stretch<Stood>>, bool) {
+        let ix = self.data.key().2;
+        let all: Vec<(Told, String)> = told(&self.data, "en-US").into_iter().map(|(at, b)| (at, b.text)).filter(|(at, _)| matches!(at, Told::Cell((s, ..)) | Told::Shape(s, ..) if *s == ix)).collect();
+        let shape = self.object.filter(|o| o.what == objects::What::Shape).map(|o| o.id);
+        let chosen = |at: &Told| match (at, shape) {
+            (Told::Shape(_, id, _), Some(own)) => *id == own,
+            (Told::Cell((_, r, c)), None) => self.sel.ranges.iter().any(|g| (g.r0..=g.r1).contains(r) && (g.c0..=g.c1).contains(c)),
+            _ => false,
+        };
+        let mut some: Vec<(Told, String)> = all.iter().filter(|(at, _)| chosen(at)).cloned().collect();
+        let one = self.sel.ranges.iter().all(|g| (g.r0, g.c0) == (g.r1, g.c1)) && self.sel.ranges.len() < 2;
+        let whole = some.is_empty() && shape.is_none() && one;
+        if whole {
+            some = all;
+        }
+        let words = some.into_iter().flat_map(|(at, text)| stretches(&text, 0..text.len()).into_iter().map(move |r| Stretch { words: text[r.clone()].to_string(), at: (at, r) }).collect::<Vec<_>>()).collect();
+        (words, whole)
+    }
+
+    fn turned_put(&mut self, new: Vec<(Stretch<Stood>, String)>, _: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.write_told("Translate", new.into_iter().map(|(s, words)| (s.at, s.words, words)).collect(), window, cx);
+    }
+
+    fn turn_say(&mut self, words: String, cx: &mut Context<Self>) {
+        self.say(words, cx);
+    }
+}
+
+impl SheetPane {
+    /// New words in the place of old ones, in cells and shapes of any sheet, as one step to undo. Whether they are there.
+    fn write_told(&mut self, label: &str, these: Vec<(Stood, String, String)>, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.commit(None, window, cx) {
+            return false;
+        }
+        let ix = self.data.key().2;
+        // A cell with several of them is written once, the last put in first.
+        let mut cells: Vec<(Key, String)> = Vec::new();
+        let mut shapes: Vec<(usize, u32, std::ops::Range<usize>, String, String)> = Vec::new();
+        for ((at, r), was, with) in these.into_iter().rev() {
+            match at {
+                Told::Cell(key @ (s, row, c)) => match cells.iter_mut().find(|(k, _)| *k == key) {
+                    // What is before this one is as it was.
+                    Some((_, holds)) => {
+                        if let Some(from) = lead(&self.data, s, row, c) {
+                            holds.replace_range(from + r.start..from + r.end, &with);
+                        }
+                    }
+                    None => cells.extend(corrected_on(&self.data, s, row, c, r, &was, &with).map(|new| (key, new))),
+                },
+                Told::Shape(s, id, line) => shapes.push((s, id, line + r.start..line + r.end, was, with)),
+            }
+        }
+        if cells.is_empty() && shapes.is_empty() {
+            return false;
+        }
+        if shapes.is_empty() && cells.iter().all(|((s, ..), _)| *s == ix) {
+            return self.put(cells.into_iter().map(|((_, r, c), v)| (r, c, v)).collect(), cx);
+        }
+        self.mind();
+        let Some(b) = self.data.book_mut() else { return false };
+        let mark = b.mark();
+        let mut wrong = None;
+        for ((s, r, c), v) in cells {
+            if b.ix() != s {
+                let _ = b.run("sheet.activate", serde_json::json!({ "sheet": s }));
+            }
+            if let Err(why) = b.run("cell.set", serde_json::json!({"cell": CellRef::new(r, c).a1(), "input": v})) {
+                wrong = Some(why);
+            }
+        }
+        if b.ix() != ix {
+            let _ = b.run("sheet.activate", serde_json::json!({ "sheet": ix }));
+        }
+        let shut = shapes.iter().any(|(s, ..)| b.wb().sheets.get(*s).is_some_and(|s| s.is_protected()));
+        b.change(label, |wb| {
+            let mut done = false;
+            for (s, id, r, was, with) in &shapes {
+                let Some(shape) = wb.sheets.get_mut(*s).filter(|s| !s.is_protected()).map(Arc::make_mut).and_then(|s| s.shapes.iter_mut().find(|x| x.id == *id)) else { continue };
+                if shape.text.get(r.clone()) == Some(was.as_str()) {
+                    shape.text.replace_range(r.clone(), with);
+                    done = true;
+                }
+            }
+            done
+        });
+        b.gather(mark);
+        self.after(cx);
+        if let Some(why) = wrong.or_else(|| shut.then(|| t("This sheet is protected.").into())) {
+            self.say(why, cx);
+            return false;
+        }
+        true
+    }
+}
+
+/// Every word of a table or a workbook that is checked, in the order they are read. A sheet that is hidden has none.
+fn told(data: &Data, own: &'static str) -> Vec<(Told, Block)> {
+    let read = |text: &str| text.chars().filter(|c| c.is_alphabetic()).nth(1).is_some();
+    let mut out = Vec::new();
+    let b = match data {
+        Data::Text(d) => {
+            for r in d.head..d.rows() {
+                for c in 0..d.table.cols() as u32 {
+                    let text = data.says(r, c);
+                    if read(&text) {
+                        out.push((Told::Cell((0, r, c)), Block::of(text, own)));
+                    }
+                }
+            }
+            return out;
+        }
+        Data::Book(b) => b,
+    };
+    for (ix, s) in b.wb().sheets.iter().enumerate().filter(|(_, s)| s.visibility == Visibility::Visible) {
+        for (at, _) in s.cells.iter().filter(|(_, cell)| cell.formula.is_none()) {
+            let Some(gridcraft_core::Value::Text(text)) = s.value_ref(at) else { continue };
+            if read(text) && !crate::office_faces::monospaced(&b.wb().styles.get(s.style_id(at)).font.name) {
+                out.push((Told::Cell((ix, at.row, at.col)), Block::of(text.to_string(), own)));
+            }
+        }
+        for shape in s.shapes.iter().filter(|x| !s.tags.get(&x.id).is_some_and(|t| t.hidden)) {
+            let mut at = 0;
+            for line in shape.text.split('\n') {
+                if read(line) {
+                    out.push((Told::Shape(ix, shape.id, at), Block::of(line, own)));
+                }
+                at += line.len() + 1;
+            }
+        }
+    }
+    out
+}
+
+/// Where a cell's own words begin in what it holds.
+fn lead(data: &Data, ix: usize, r: u32, c: u32) -> Option<usize> {
+    let (holds, text) = words_on(data, ix, r, c)?;
+    holds.ends_with(&text).then(|| holds.len() - text.len())
+}
+
+/// What a cell of any sheet holds, and its words.
+fn words_on(data: &Data, ix: usize, r: u32, c: u32) -> Option<(String, String)> {
+    let text = match data {
+        Data::Text(_) => data.says(r, c),
+        Data::Book(b) => match b.wb().sheets.get(ix)?.value_ref(CellRef::new(r, c))? {
+            gridcraft_core::Value::Text(text) => text.to_string(),
+            _ => return None,
+        },
+    };
+    Some((data.holds_on(ix, r, c), text))
+}
+
+fn corrected_on(data: &Data, ix: usize, r: u32, c: u32, at: std::ops::Range<usize>, was: &str, with: &str) -> Option<String> {
+    let (mut holds, text) = words_on(data, ix, r, c)?;
+    if !holds.ends_with(&text) || text.get(at.clone()) != Some(was) {
+        return None;
+    }
+    let from = holds.len() - text.len();
+    holds.replace_range(from + at.start..from + at.end, with);
+    Some(holds)
 }
 
 #[cfg(test)]

@@ -1317,11 +1317,14 @@ pub enum ControlKind {
     Label,
 }
 
-/// A form control over the cells, as Excel's Developer page makes them. It is kept in the file's own words, and these are what of it can be pressed or moved. (Studio addition.)
+/// A form control over the cells, as Excel's Forms menu makes them. One of a file is kept in the file's own words, and these are what of it can be pressed, set or moved. (Studio addition.)
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Control {
-    /// Its number in the file's drawing.
+    /// Its number among the sheet's objects.
     pub id: u32,
+    /// The number of its shape in the file; none where it was made here.
+    pub file: u32,
     pub kind: ControlKind,
     pub name: String,
     pub words: String,
@@ -1342,8 +1345,28 @@ pub struct Control {
     /// Several rows of a list may be chosen, and those that are.
     pub several: bool,
     pub picked: Vec<u32>,
+    /// Among several, ⇧ and ⌘ say which are chosen with it: a press alone chooses the one.
+    pub extend: bool,
     /// How many rows a list that opens shows.
     pub lines: u32,
+    /// Flat, without the shading of depth.
+    pub flat: bool,
+    /// It is not on the paper.
+    pub unprinted: bool,
+    /// The macro a press ran in Excel. It is kept, and never run.
+    pub macro_name: Option<String>,
+    /// What its words are written in, where the file says.
+    pub face: Option<String>,
+    pub size: Option<f32>,
+}
+
+/// Objects that are one group where a form control is among them: each stays itself, and they are chosen, moved and sized together. (Studio addition.)
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Tie {
+    /// Its number among the sheet's objects.
+    pub id: u32,
+    /// Those in it, by their numbers.
+    pub of: Vec<u32>,
 }
 
 /// What a chart is beyond its kind. (Studio addition.)
@@ -1352,9 +1375,46 @@ pub struct Control {
 pub struct ChartMore {
     /// Drawn in three dimensions, turned so far up and around, in degrees.
     pub deep: Option<(i16, u16)>,
+    /// How a file has such a chart seen, beyond how far it is turned.
+    pub view: Option<ChartEye>,
+    /// Columns in three dimensions with each series behind the one before.
+    pub ranks: bool,
     /// A pie with some of its parts drawn out beside it.
     pub second: Option<PieSecond>,
     pub labels: Option<ChartLabels>,
+}
+
+/// How a chart in three dimensions is seen. (Studio addition.)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ChartEye {
+    /// How far it is tilted and turned, in degrees.
+    pub up: i16,
+    pub around: u16,
+    /// Its front as it is and its depth at a slant, whatever it is turned by.
+    pub straight: bool,
+    /// How much smaller what is far is, as the angle the eye takes in; none at 0.
+    pub lens: u8,
+    /// How deep it is and how high, by a hundred of what its foot is wide.
+    pub deep: u16,
+    pub high: Option<u16>,
+}
+
+impl Default for ChartEye {
+    fn default() -> Self {
+        ChartEye { up: 15, around: 20, straight: true, lens: 30, deep: 100, high: None }
+    }
+}
+
+impl Chart {
+    /// How it is seen where it is in three dimensions: as its file says, and else as Excel turns a new one. (Studio addition.)
+    pub fn eye(&self) -> ChartEye {
+        let land = matches!(self.kind, ChartKind::Surface | ChartKind::SurfaceWire);
+        let (up, around) = self.more.deep.unwrap_or((15, 20));
+        // What a file said of a chart that was made another since is no longer of it.
+        let own = self.more.view.filter(|v| land || self.more.deep == Some((v.up, v.around)));
+        own.unwrap_or(ChartEye { up, around, straight: !land, ..Default::default() })
+    }
 }
 
 /// The pie or the bar beside a pie: how large by a hundred of the first, and how many of the last parts are in it. (Studio addition.)

@@ -10,6 +10,7 @@
 //! a line on what came of it, the round in view marked, a click going
 //! there.
 
+use cursors::{Cursor, Pointer as _};
 use file_view::widgets::{hover_layer, Lights as _};
 use crate::look::{light, over, toward, under};
 use std::collections::{HashMap, HashSet};
@@ -2049,7 +2050,7 @@ impl Workbench {
             .left(self.changes_w_now() - PANEL_GRIP / 2.)
             .w(PANEL_GRIP)
             .occlude()
-            .cursor(CursorStyle::ResizeLeftRight)
+            .pointer(Cursor::ColumnWidth)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -2125,7 +2126,7 @@ impl Workbench {
                 .left(self.grip_left(x, cx))
                 .w(PANEL_GRIP)
                 .occlude()
-                .cursor(CursorStyle::ResizeLeftRight)
+                .pointer(Cursor::ColumnWidth)
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -2295,7 +2296,7 @@ impl Workbench {
             .left(self.grip_left(x, cx))
             .w(PANEL_GRIP)
             .occlude()
-            .cursor(CursorStyle::ResizeLeftRight)
+            .pointer(Cursor::ColumnWidth)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
@@ -2972,7 +2973,7 @@ impl Workbench {
         }
         let tool = |id: &'static str, icon: &'static str, tip: &'static str, folder_kind: bool| {
             let dir = folder.to_path_buf();
-            Button::new(id).ghost().small().icon(Icon::default().path(icon)).tooltip(tip).on_click(cx.listener(move |this, _, window, cx| {
+            Button::new(id).ghost().cursor_pointer().small().icon(Icon::default().path(icon)).tooltip(tip).on_click(cx.listener(move |this, _, window, cx| {
                 swallow_click(window, cx);
                 this.file_do(if folder_kind { FileDo::NewFolder } else { FileDo::NewFile }, dir.clone(), window, cx);
             }))
@@ -4237,7 +4238,7 @@ impl Workbench {
             // pale and taking no press with no folder under it open.
             let any_open = self.tree.open.iter().any(|p| p.starts_with(r) && p != r);
             let name = r.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| r.to_string_lossy().to_string());
-            let tool = |id: &'static str, icon: &'static str, tip: &'static str| Button::new(id).ghost().small().icon(Icon::default().path(icon)).tooltip(tip);
+            let tool = |id: &'static str, icon: &'static str, tip: &'static str| Button::new(id).ghost().cursor_pointer().small().icon(Icon::default().path(icon)).tooltip(tip);
             h_flex()
                 .id("tree-root")
                 .h(TREE_ROW_H)
@@ -4269,7 +4270,7 @@ impl Workbench {
                 .child(div().w(px(10.)).flex_shrink_0().flex().justify_center().child(chevron(open)))
                 .child(crate::assets::folder_icon(&name, open, dark, px(16.)).flex_shrink_0())
                 .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(name))
-                .child(gpui_component::Disableable::disabled(tool("tree-collapse", "icons/fold.svg", t("Collapse All Folders")), !any_open).when(any_open, |b| {
+                .child(gpui_component::Disableable::disabled(tool("tree-collapse", "icons/fold.svg", t("Collapse All Folders")), !any_open).when(!any_open, |b| b.cursor_default()).when(any_open, |b| {
                     b.on_click(cx.listener(|this, _, window, cx| {
                         swallow_click(window, cx);
                         this.tree_collapse(cx);
@@ -4364,7 +4365,7 @@ impl Workbench {
                         .left_0()
                         .right_0()
                         .h(px(6.))
-                        .cursor(CursorStyle::ResizeRow)
+                        .pointer(Cursor::RowHeight)
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, ev: &MouseDownEvent, _, cx| {
@@ -4746,7 +4747,7 @@ impl Workbench {
                     .items_center()
                     .justify_between()
                     .child(div().flex_1().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(t("Repositories")))
-                    .child(Button::new("repo-close").ghost().xsmall().icon(IconName::Close).on_click(cx.listener(|this, _, _, cx| this.close_repo_menu(cx)))),
+                    .child(Button::new("repo-close").ghost().cursor_pointer().xsmall().icon(IconName::Close).on_click(cx.listener(|this, _, _, cx| this.close_repo_menu(cx)))),
             )
             .child(
                 v_flex()
@@ -5491,7 +5492,7 @@ impl Workbench {
                     .justify_between()
                     .child(div().flex_1().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).child(t("Switch branches")))
                     .child(sort)
-                    .child(Button::new("branch-close").ghost().xsmall().icon(IconName::Close).on_click(cx.listener(|this, _, window, cx| this.close_branch_menu(window, cx)))),
+                    .child(Button::new("branch-close").ghost().cursor_pointer().xsmall().icon(IconName::Close).on_click(cx.listener(|this, _, window, cx| this.close_branch_menu(window, cx)))),
             )
             .child(h_flex().flex_shrink_0().mx(px(10.)).mb(px(10.)).gap(px(8.)).items_center().child(
                 h_flex()
@@ -6336,7 +6337,7 @@ impl Workbench {
                                 el.child(crate::i18n::weave(t("on {branch}"), vec![("branch", at.into_any_element())], h_flex().min_w_0().gap(px(6.)).items_center().text_size(px(12.)).text_color(quiet)))
                             })
                             .child(div().flex_1())
-                            .child(Button::new("changes-close").ghost().small().icon(IconName::Close).on_click(cx.listener(|this, _, _, cx| this.close_changes(cx)))),
+                            .child(Button::new("changes-close").ghost().cursor_pointer().small().icon(IconName::Close).on_click(cx.listener(|this, _, _, cx| this.close_changes(cx)))),
                     )
                     .child(if c.history {
                         self.render_history(body, counts, window, cx)

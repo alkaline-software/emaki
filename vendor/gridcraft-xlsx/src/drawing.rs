@@ -126,20 +126,44 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
     let text = cx.pkg.read(part)?.and_then(|b| String::from_utf8(crate::xml::to_utf8(&b).into_owned()).ok());
     let raws = text.and_then(|t| crate::kept::children(&t)).filter(|r| r.len() == x.children.len());
     let whole = crate::passthrough::raw_rels(cx, part).unwrap_or_default();
+    // A group with form controls in it is read as what it is of, which is tied together again after. (Studio addition.)
+    let mut entries: Vec<(std::borrow::Cow<'_, El>, Option<std::borrow::Cow<'_, str>>, Option<u32>)> = vec![];
     for (at, a) in x.children.iter().enumerate() {
+        let raw = raws.as_ref().and_then(|r| r.get(at)).map(|r| r.1.as_str());
+        if let Some((name, hidden, parts)) = raw.filter(|r| crate::groups::is_tied(r)).and_then(|r| crate::groups::parted(r, sheet)) {
+            let id = cx.next_object_id();
+            sheet.ties.push(gridcraft_model::Tie { id, of: vec![] });
+            sheet.tags.insert(id, gridcraft_model::ObjectTag { name, hidden });
+            for part in parts {
+                if let Ok(el) = crate::xml::parse(part.as_bytes()) {
+                    entries.push((std::borrow::Cow::Owned(el), Some(part.into()), Some(id)));
+                }
+            }
+            continue;
+        }
+        entries.push((std::borrow::Cow::Borrowed(a), raw.map(Into::into), None));
+    }
+    for (a, raw_of, tie) in &entries {
+        let a: &El = a;
+        let raw_of = raw_of.as_deref();
+        let begun = sheet.order.len();
         // How a form control is drawn. The control is read elsewhere, and this is kept beside it. (Studio addition.)
         if a.name == "AlternateContent"
-            && let Some((_, raw)) = raws.as_ref().and_then(|r| r.get(at))
+            && let Some(raw) = raw_of
             && let Some(id) = crate::controls::drawn_id(raw)
         {
             if let Err(why) = crate::kept::object(cx, sheet, &whole, raw, None, crate::controls::slot(id)) {
                 cx.lost(format!("how a control on \"{}\" is drawn: {why}", sheet.name));
             }
+            sheet.order.push(crate::controls::IN_FILE | id);
+            if let Some(tie) = tie.and_then(|t| sheet.ties.iter_mut().find(|x| x.id == t)) {
+                tie.of.push(crate::controls::IN_FILE | id);
+            }
             continue;
         }
         let Some(anchor) = read_anchor(a, sheet) else { continue };
         // A slicer is read from its own part, and only stands here. (Studio addition.)
-        if let Some(name) = raws.as_ref().and_then(|r| r.get(at)).and_then(|r| crate::slicers::named_in(&r.1)) {
+        if let Some(name) = raw_of.and_then(crate::slicers::named_in) {
             cx.slicers.push((name, anchor));
             continue;
         }
@@ -219,7 +243,7 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
             }
         }
         // (Studio addition.)
-        let raw = raws.as_ref().and_then(|r| r.get(at)).map(|r| r.1.as_str());
+        let raw = raw_of;
         let kept = |slot: String, main: Option<&str>, cx: &mut Ctx<'_>, sheet: &mut Sheet| match raw {
 
             Some(raw) => crate::kept::object(cx, sheet, &whole, raw, main, slot),
@@ -247,6 +271,12 @@ pub fn read_drawing(cx: &mut Ctx<'_>, part: &str, sheet: &mut Sheet) -> Result<(
                 }
             }
             _ => {}
+        }
+        if let Some(tie) = tie {
+            let new = sheet.order[begun..].to_vec();
+            if let Some(tie) = sheet.ties.iter_mut().find(|x| x.id == *tie) {
+                tie.of.extend(new);
+            }
         }
     }
     Ok(())
@@ -438,6 +468,8 @@ pub enum Obj<'a> {
     Shape(&'a Shape),
     /// Its kind and what is said where it is not known. (Studio addition.)
     Slicer(u8, &'a gridcraft_model::Slicer),
+    /// A form control by its number, already written. (Studio addition.)
+    Control(u32, String),
 }
 
 impl Obj<'_> {
@@ -448,6 +480,7 @@ impl Obj<'_> {
             Obj::Chart(c, _) => c.id,
             Obj::Shape(s) => s.id,
             Obj::Slicer(_, s) => s.id,
+            Obj::Control(id, _) => *id,
         }
     }
     /// The object as its file has it, at the place it has now, where nothing else of it was changed. (Studio addition.)
@@ -457,6 +490,7 @@ impl Obj<'_> {
             Obj::Chart(c, _) => (c.id, &c.anchor),
             Obj::Shape(s) => (s.id, &s.anchor),
             Obj::Slicer(..) => return None,
+            Obj::Control(_, raw) => return Some(raw.clone()),
         };
         let raw = crate::kept::raw(sheet, id)?;
         let el = crate::xml::parse(raw.as_bytes()).ok()?;
@@ -505,7 +539,7 @@ impl Obj<'_> {
                 }
                 None
             }
-            (Obj::Slicer(..), _) => return None,
+            (Obj::Slicer(..) | Obj::Control(..), _) => return None,
         };
         let was = crate::patch::on_side(sheet, &read_anchor(&el, sheet)?, turned.0);
         let near = |a: f32, b: f32| (a - b).abs() < 0.6;
@@ -522,16 +556,12 @@ impl Obj<'_> {
 
 /// The drawing part for a sheet's objects (relationship ids already assigned).
 pub fn write_drawing(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], still: bool) -> String {
-    write_with(sheet, theme, objs, still, "")
-}
-
-/// The same with the form controls' own drawings after the others. (Studio change.)
-pub fn write_with(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], still: bool, controls: &str) -> String {
     let mut s = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<xdr:wsDr xmlns:xdr=\"http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing\" xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:c=\"http://schemas.openxmlformats.org/drawingml/2006/chart\">",
     );
     let mut again: Vec<Option<String>> = objs.iter().map(|o| o.again(sheet, theme, still)).collect();
-    let first = crate::kept::last_id(again.iter().flatten().map(String::as_str).chain([controls])).max(1) + 1;
+    // The form controls' own numbers begin past a thousand, and the others go on as if they were not there.
+    let first = crate::kept::last_id(objs.iter().zip(&again).filter(|(o, _)| !matches!(o, Obj::Control(..))).filter_map(|(_, raw)| raw.as_deref())).max(1) + 1;
     let mut begun: Vec<(usize, u32)> = vec![];
     for (i, o) in objs.iter().enumerate() {
         begun.push((s.len(), o.id()));
@@ -585,6 +615,7 @@ pub fn write_with(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], still: bool, c
                     xfrm(&ch.anchor, "xdr:xfrm")
                 );
             }
+            Obj::Control(..) => continue,
             Obj::Slicer(kind, sl) => {
                 let (open, close) = anchor_open(sheet, &sl.anchor, still);
                 close_tag = close;
@@ -648,14 +679,18 @@ pub fn write_with(sheet: &Sheet, theme: &Theme, objs: &[Obj<'_>], still: bool, c
         s.push_str(close_tag);
     }
 
-    // What each is called, and whether it is hidden. (Studio addition.)
+    // What each is called, and whether it is hidden: a control says it in its own piece. Then those that are one group. (Studio addition.)
+    let mut pieces: Vec<(u32, String)> = vec![];
     for (at, id) in begun.into_iter().rev() {
-        let Some(tag) = sheet.tags.get(&id) else { continue };
-        if let Some(new) = tagged(&s[at..], tag) {
-            s.replace_range(at.., &new);
-        }
+        let piece = s.split_off(at);
+        let tag = sheet.tags.get(&id).filter(|_| !sheet.controls.iter().any(|c| c.id == id));
+        pieces.push((id, tag.and_then(|t| tagged(&piece, t)).unwrap_or(piece)));
     }
-    s.push_str(controls);
+    pieces.reverse();
+    if !sheet.ties.is_empty() {
+        pieces = crate::groups::tied(sheet, pieces);
+    }
+    pieces.iter().for_each(|p| s.push_str(&p.1));
     s.push_str("</xdr:wsDr>");
     s
 }

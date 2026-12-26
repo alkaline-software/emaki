@@ -88,6 +88,11 @@ impl Cells {
     }
 
     /// Each cell's words from their start to their end, in the document's order.
+    /// The paragraphs in them.
+    pub(super) fn paras(&self, doc: &wordcraft_doc::Document) -> Vec<(StoryRef, At)> {
+        self.spans(doc).into_iter().flat_map(|(a, b)| doc.para_paths_in(&a, &b).into_iter().map(move |path| (a.story, path))).collect()
+    }
+
     fn spans(&self, doc: &wordcraft_doc::Document) -> Vec<(Pos, Pos)> {
         let Some(table) = doc.table(self.story, &self.table) else { return Vec::new() };
         let mut out = Vec::new();

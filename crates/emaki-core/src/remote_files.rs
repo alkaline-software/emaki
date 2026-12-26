@@ -134,6 +134,61 @@ pub fn open_file(local: &Path) {
     }
 }
 
+/// Something done here to a remote's file that did not come to be there, told
+/// to the window (`on_trouble`): the panel shows the copy as it stands here,
+/// and nothing else would say it.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Trouble {
+    /// The remote would not have it, and why.
+    Refused { remote: String, path: String, why: String },
+    /// The link is broken: it goes there once the computer answers again.
+    Waits { remote: String, path: String },
+    /// It had changed there since it was last read, and what is there stands.
+    Changed { remote: String, path: String },
+}
+
+static TELL: OnceLock<Box<dyn Fn(Trouble) + Send + Sync>> = OnceLock::new();
+
+/// Hears of each, once as the app begins.
+pub fn on_trouble(tell: impl Fn(Trouble) + Send + Sync + 'static) {
+    let _ = TELL.set(Box::new(tell));
+}
+
+fn tell(trouble: Trouble) {
+    if let Some(tell) = TELL.get() {
+        tell(trouble);
+    }
+}
+
+/// Why what was written here did not reach a remote.
+#[derive(Debug, PartialEq)]
+enum NotSent {
+    /// The link is broken: nothing goes there until it is made again.
+    Link(String),
+    /// The remote answered, and would not have it.
+    Refused(String),
+}
+
+impl NotSent {
+    /// What a command there ended with: ssh's own end is 255, or none where it
+    /// was stopped, and any other is the remote's, in its own last words.
+    fn of(code: Option<i32>, stderr: &str) -> NotSent {
+        match (code, stderr.lines().map(str::trim).filter(|l| !l.is_empty()).last()) {
+            (Some(c), Some(line)) if c != 255 => NotSent::Refused(line.chars().take(200).collect()),
+            (Some(c), None) if c != 255 => NotSent::Refused(format!("exit {c}")),
+            _ => NotSent::Link(remote::ssh_error(stderr, code)),
+        }
+    }
+}
+
+impl From<NotSent> for String {
+    fn from(e: NotSent) -> String {
+        match e {
+            NotSent::Link(why) | NotSent::Refused(why) => why,
+        }
+    }
+}
+
 /// How the copy of a remote's folder stands, for the files panel when
 /// the copy is not there yet: still to come, or why it cannot.
 #[derive(Debug, Clone, PartialEq)]
@@ -218,6 +273,9 @@ struct State {
     /// here, and where it is there.
     held: HashMap<PathBuf, String>,
     failed: Option<String>,
+    /// Written here and not yet there: the link broke before it went, or
+    /// Emaki quit.
+    unsent: BTreeSet<PathBuf>,
     dirty: bool,
 }
 
@@ -292,6 +350,7 @@ impl Engine {
             }
             if !remote::is_on(&self.remote.id) {
                 let _ = rx.recv_timeout(Duration::from_secs(5));
+                self.hold(&edits_rx);
                 continue;
             }
             match self.follow(&rx, &edits_rx) {
@@ -299,6 +358,7 @@ impl Engine {
                 Err(why) => {
                     lock(&self.state).failed = Some(why);
                     let _ = rx.recv_timeout(Duration::from_secs(wait));
+                    self.hold(&edits_rx);
                     wait = (wait * 2).min(60);
                 }
             }
@@ -318,6 +378,7 @@ impl Engine {
             self.take_listing(&out)?;
         }
         lock(&self.state).failed = None;
+        self.send_held()?;
         let set: Vec<String> = lock(&self.state).wanted.iter().cloned().collect();
         let script = format!("{LS}\n{}\n{WATCH}", format_args!("set -- {}", set.iter().map(|d| sh_quote(d)).collect::<Vec<_>>().join(" ")));
         let mut cmd = remote::command(&self.now(), &script, false);
@@ -371,7 +432,7 @@ impl Engine {
                     if line == "." {
                         if !block.is_empty() {
                             let out = std::mem::take(&mut block);
-                            if let Err(e) = self.take_listing(&out) {
+                            if let Err(e) = self.take_listing(&out).and_then(|()| self.send_held()) {
                                 break Err(e);
                             }
                         }
@@ -426,6 +487,9 @@ impl Engine {
         let here = self.local(dir);
         let _ = std::fs::create_dir_all(&here);
         let mut fetch: Vec<(String, u64)> = Vec::new();
+        // Written here, never sent, and changed there since: what is there is
+        // copied over it, and said where it is not the same.
+        let mut lost: Vec<(String, Vec<u8>)> = Vec::new();
         let names: HashSet<&str> = kids.iter().map(|(p, ..)| name_of(p)).collect();
         {
             let mut st = lock(&self.state);
@@ -447,11 +511,17 @@ impl Engine {
                 let now = stamp(&local);
                 let same_there = known.as_ref().is_some_and(|e| !e.dir && e.size == *size && e.mtime == *mtime);
                 let same_here = known.as_ref().is_some_and(|e| now == Some((e.len, e.at)));
-                // The same there, and here as it was or changed here (the
-                // watcher here sends that): nothing to copy.
+                // The same there, and here as it was: nothing to copy.
+                // Changed here, it goes there: the watcher here tells of one
+                // written now, and nobody of one written as Emaki last quit.
                 if same_there && now.is_some() {
-                    let _ = same_here;
+                    if !same_here && known.as_ref().is_some_and(|e| e.whole) {
+                        st.unsent.insert(local);
+                    }
                     continue;
+                }
+                if !same_here && now.is_some() && known.as_ref().is_some_and(|e| !e.dir && e.whole) {
+                    lost.extend(std::fs::read(&local).ok().map(|bytes| (path.clone(), bytes)));
                 }
                 // Large and never opened: it stands empty for its size
                 // until it is.
@@ -488,7 +558,59 @@ impl Engine {
             }
             st.listed.insert(dir.to_string());
         }
-        self.fetch(&fetch)
+        self.fetch(&fetch)?;
+        lost.iter().for_each(|(path, bytes)| self.say_changed(path, bytes));
+        Ok(())
+    }
+
+    /// What was here, now that what is there was copied over it: said, where
+    /// it was another.
+    fn say_changed(&self, path: &str, was: &[u8]) {
+        if std::fs::read(self.local(path)).is_ok_and(|now| now != was) {
+            tell(Trouble::Changed { remote: self.remote.id.clone(), path: path.to_string() });
+        }
+    }
+
+    /// Whether a file here is another than it was when last the same both
+    /// ways: one the window's own copying wrote is not.
+    fn differs(&self, local: &Path) -> bool {
+        let Some((_, path)) = place_of(local) else { return false };
+        if NEVER_SENT.contains(&name_of(&path)) || path.split('/').any(|c| c == ".git") {
+            return false;
+        }
+        let Some(now) = stamp(local) else { return false };
+        let st = lock(&self.state);
+        match st.files.get(&path) {
+            Some(e) => !e.dir && now != (e.len, e.at) && (e.whole || now.0 > 0),
+            None => st.files.contains_key(&parent_of(&path)) || st.wanted.contains(&parent_of(&path)),
+        }
+    }
+
+    /// What was written here with no link to send it by is kept for when there
+    /// is one, and said the first time.
+    fn hold(&self, edits: &Receiver<PathBuf>) {
+        while let Ok(p) = edits.try_recv() {
+            if self.differs(&p) {
+                self.wait_for(p);
+            } else if p.is_dir() && place_of(&p).is_some_and(|(_, path)| !lock(&self.state).files.contains_key(&path)) {
+                lock(&self.state).unsent.insert(p);
+            }
+        }
+    }
+
+    fn wait_for(&self, local: PathBuf) {
+        let path = place_of(&local).map(|(_, path)| path);
+        if lock(&self.state).unsent.insert(local) {
+            if let Some(path) = path {
+                tell(Trouble::Waits { remote: self.remote.id.clone(), path });
+            }
+        }
+    }
+
+    /// What waited, sent.
+    fn send_held(&self) -> Result<(), String> {
+        let held = std::mem::take(&mut lock(&self.state).unsent);
+        if held.is_empty() { Ok(()) } else { self.send_edits(held.into_iter().collect()) }
     }
 
     /// A wanted folder that is not there any more.
@@ -582,48 +704,67 @@ impl Engine {
     }
 
     /// Paths written here: each file that differs from what it was when
-    /// last the same, and each folder made, sent there.
+    /// last the same, and each folder made, sent there. One the remote will
+    /// not have is said and the rest go on; with the link broken, it and the
+    /// rest wait for the next.
     fn send_edits(&self, mut paths: Vec<PathBuf>) -> Result<(), String> {
         let _held = lock(&self.moving);
         paths.sort();
         paths.dedup();
-        for p in paths {
-            let Some((_, path)) = place_of(&p) else { continue };
-            if NEVER_SENT.contains(&name_of(&path)) || path.split('/').any(|c| c == ".git") {
-                continue;
+        let mut left = paths.into_iter();
+        while let Some(p) = left.next() {
+            match self.send_edit(&p) {
+                Ok(()) => {}
+                Err(NotSent::Refused(why)) => {
+                    if let Some((remote, path)) = place_of(&p) {
+                        tell(Trouble::Refused { remote, path, why });
+                    }
+                }
+                Err(NotSent::Link(why)) => {
+                    self.wait_for(p);
+                    let mut st = lock(&self.state);
+                    st.unsent.extend(left);
+                    return Err(why);
+                }
             }
-            // Only into a folder that is copied, and is there.
-            if !lock(&self.state).files.contains_key(&parent_of(&path)) && !lock(&self.state).wanted.contains(&parent_of(&path)) {
-                continue;
-            }
-            let Ok(meta) = std::fs::metadata(&p) else { continue };
-            if meta.is_dir() {
-                self.send_tree(&p, &path)?;
-                continue;
-            }
-            let known = lock(&self.state).files.get(&path).cloned();
-            let now = stamp(&p);
-            if known.as_ref().is_some_and(|e| !e.dir && now == Some((e.len, e.at))) {
-                continue;
-            }
-            // A large file still standing empty is never sent over the
-            // file there.
-            if known.as_ref().is_some_and(|e| !e.dir && !e.whole) && now.is_some_and(|(len, _)| len == 0) {
-                continue;
-            }
-            self.send_file(&p, &path)?;
         }
         Ok(())
+    }
+
+    fn send_edit(&self, p: &Path) -> Result<(), NotSent> {
+        let Some((_, path)) = place_of(p) else { return Ok(()) };
+        if NEVER_SENT.contains(&name_of(&path)) || path.split('/').any(|c| c == ".git") {
+            return Ok(());
+        }
+        // Only into a folder that is copied, and is there.
+        if !lock(&self.state).files.contains_key(&parent_of(&path)) && !lock(&self.state).wanted.contains(&parent_of(&path)) {
+            return Ok(());
+        }
+        let Ok(meta) = std::fs::metadata(p) else { return Ok(()) };
+        if meta.is_dir() {
+            return self.send_tree(p, &path);
+        }
+        // As it was, or a large file still standing empty, which is never
+        // sent over the file there.
+        if !self.differs(p) {
+            return Ok(());
+        }
+        self.send_file(p, &path)
     }
 
     /// A folder made here, and whatever in it was never sent. One that
     /// was there already is left: a file written in it is told of by
     /// itself.
-    fn send_tree(&self, local: &Path, path: &str) -> Result<(), String> {
+    fn send_tree(&self, local: &Path, path: &str) -> Result<(), NotSent> {
         if lock(&self.state).files.get(path).is_some_and(|e| e.dir) {
             return Ok(());
         }
-        remote::run(&self.now(), &format!("mkdir -p {}", sh_quote(path)), Duration::from_secs(30))?;
+        let mut cmd = remote::command(&self.now(), &format!("mkdir -p {}", sh_quote(path)), false);
+        cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let made = cmd.spawn().map_err(|e| format!("could not start ssh: {e}")).and_then(|child| remote::wait_output(child, Duration::from_secs(30))).map_err(NotSent::Link)?;
+        if made.0 != Some(0) {
+            return Err(NotSent::of(made.0, &made.2));
+        }
         {
             let mut st = lock(&self.state);
             st.files.insert(path.to_string(), Entry { dir: true, ..Entry::default() });
@@ -652,26 +793,29 @@ impl Engine {
     /// there since, by an agent there or by another Emaki that keeps a
     /// copy of it, it is the remote's that stands, as at a listing, and
     /// it is copied here again.
-    fn send_file(&self, local: &Path, path: &str) -> Result<(), String> {
+    fn send_file(&self, local: &Path, path: &str) -> Result<(), NotSent> {
         let before = stamp(local);
-        let bytes = std::fs::read(local).map_err(|e| e.to_string())?;
+        let bytes = Arc::new(std::fs::read(local).map_err(|e| NotSent::Refused(e.to_string()))?);
         let was = lock(&self.state).files.get(path).filter(|e| !e.dir).map(|e| (e.size, e.mtime));
         let script = send_script(path, was);
         let mut cmd = remote::command(&self.now(), &script, false);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
-        let mut child = cmd.spawn().map_err(|e| format!("could not start ssh: {e}"))?;
-        let mut stdin = child.stdin.take().ok_or("no stdin")?;
+        let mut child = cmd.spawn().map_err(|e| NotSent::Link(format!("could not start ssh: {e}")))?;
+        let mut stdin = child.stdin.take().ok_or(NotSent::Link("no stdin".into()))?;
+        let goes = Arc::clone(&bytes);
         let writer = std::thread::spawn(move || {
-            let _ = stdin.write_all(&bytes);
+            let _ = stdin.write_all(&goes);
         });
-        let out = remote::wait_output(child, Duration::from_secs(300))?;
+        let out = remote::wait_output(child, Duration::from_secs(300)).map_err(NotSent::Link)?;
         let _ = writer.join();
         if out.0 == Some(3) && out.1.starts_with("moved") {
             let size = out.1.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-            return self.fetch(&[(path.to_string(), size)]);
+            self.fetch(&[(path.to_string(), size)]).map_err(NotSent::Link)?;
+            self.say_changed(path, &bytes);
+            return Ok(());
         }
         if out.0 != Some(0) {
-            return Err(remote::ssh_error(&out.2, out.0));
+            return Err(NotSent::of(out.0, &out.2));
         }
         let mut it = out.1.trim().splitn(2, ' ');
         let (size, mtime) = (it.next().and_then(|s| s.parse().ok()).unwrap_or(0), it.next().and_then(|s| s.parse().ok()).unwrap_or(0));
@@ -832,11 +976,7 @@ pub fn moved(from: &Path, to: &Path, local: impl FnOnce() -> Result<(), String>)
                     return Ok(());
                 }
             }
-            if to.is_dir() {
-                e.send_tree(to, &path)
-            } else {
-                e.send_file(to, &path)
-            }
+            if to.is_dir() { e.send_tree(to, &path) } else { e.send_file(to, &path) }.map_err(String::from)
         }
         (None, None) => local(),
     }
@@ -1021,6 +1161,16 @@ mod tests {
         // Made there when none was seen: left too.
         assert_eq!(send(None, "mine\n").0, Some(3));
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "changed there\n");
+    }
+
+    /// ssh's own end is the link's, and any other the remote's answer, in its
+    /// words: a file it will not have written is not asked for again at each
+    /// try of the link.
+    #[test]
+    fn a_refusal_is_told_from_a_broken_link() {
+        assert_eq!(NotSent::of(Some(1), "sh: 1: cannot create /etc/x: Permission denied\n"), NotSent::Refused("sh: 1: cannot create /etc/x: Permission denied".into()));
+        assert!(matches!(NotSent::of(Some(255), "ssh: connect to host mba port 22: Operation timed out"), NotSent::Link(_)));
+        assert!(matches!(NotSent::of(None, ""), NotSent::Link(_)));
     }
 
     #[test]

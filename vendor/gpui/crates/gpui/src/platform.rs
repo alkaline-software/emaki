@@ -496,6 +496,10 @@ pub trait Platform: 'static {
     fn open_with_system(&self, path: &Path);
 
     fn on_quit(&self, callback: Box<dyn FnMut() -> bool>);
+    /// Registers what is asked before the app ends, by whoever asks it to: a
+    /// menu, the Dock, the system as the person logs out. False keeps it.
+    /// macOS alone; elsewhere it is never asked. (Studio addition.)
+    fn on_should_quit(&self, _callback: Box<dyn FnMut() -> bool>) {}
     fn on_reopen(&self, callback: Box<dyn FnMut()>);
     /// Registers the callback invoked when the system is about to sleep.
     fn on_system_sleep(&self, callback: Box<dyn FnMut()>);

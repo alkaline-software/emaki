@@ -161,6 +161,7 @@ fn extent(items: &[Placed]) -> f32 {
             | Placed::Graphic { rect, .. }
             | Placed::Clip { rect, .. }
             | Placed::Cell { rect, .. }
+            | Placed::Frame { rect, .. }
             | Placed::Object { rect, .. } => rect.bottom(),
         };
         if b.is_finite() {
@@ -269,11 +270,11 @@ fn from_y(items: Vec<Placed>, top: f32) -> Vec<Placed> {
             continue;
         }
         match it {
-            Placed::Lines { story, path, para, l0, l1, x, y, turn } => {
+            Placed::Lines { story, path, para, l0, l1, x, y, turn, cut } => {
                 let Some(first) = para.lines.get(l0) else { continue };
                 let Some(k) = (l0..l1).find(|k| para.lines.get(*k).is_some_and(|l| y + l.top - first.top >= lim)) else { continue };
                 let ky = para.lines.get(k).map_or(y, |l| y + l.top - first.top);
-                out.push(Placed::Lines { story, path, para, l0: k, l1, x, y: ky, turn });
+                out.push(Placed::Lines { story, path, para, l0: k, l1, x, y: ky, turn, cut });
             }
             Placed::Fill { rect, color } if rect.bottom() > lim => {
                 let y0 = rect.y.max(top);
@@ -285,6 +286,7 @@ fn from_y(items: Vec<Placed>, top: f32) -> Vec<Placed> {
             | Placed::Graphic { rect, .. }
             | Placed::Clip { rect, .. }
             | Placed::Cell { rect, .. }
+            | Placed::Frame { rect, .. }
             | Placed::Object { rect, .. }
                 if rect.y >= lim =>
             {

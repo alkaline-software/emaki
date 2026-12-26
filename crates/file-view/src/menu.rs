@@ -49,6 +49,14 @@ pub enum MenuDo {
     Read(crate::reader::ReadDo, bool),
     /// A change to a table of the rendered editor, by its cell.
     Table(&'static str, crate::live::CellAt, bool),
+    /// What is done to a line that is one thing, by its number, or to a link
+    /// by its bytes (`pane/things.rs`), and whether it is so now.
+    Thing(&'static str, String, bool),
+    /// Something done with a file: opened, here or with its app, or shown in
+    /// its folder.
+    File(&'static str, std::path::PathBuf),
+    /// A choice of the product's own for a file.
+    Own(crate::Choice, std::path::PathBuf),
     /// An edit in the web page showing: `cut`, `paste` or `all`.
     Page(&'static str),
     /// A command of the deck showing (`deck::MENU_WORDS`).
@@ -98,6 +106,25 @@ impl MenuDo {
                 "sort-down" => "icons/sort-descending.svg",
                 _ => "icons/trash.svg",
             },
+            MenuDo::Thing(what, ..) => match *what {
+                "view" => "icons/maximize.svg",
+                "own" => "icons/picture-full.svg",
+                "full" => "icons/arrow-autofit-width.svg",
+                "left" => "icons/align-left.svg",
+                "center" => "icons/align-center.svg",
+                "right" => "icons/align-right.svg",
+                "whole" => "icons/card-preview.svg",
+                "large" => "icons/card-large.svg",
+                "medium" => "icons/card-medium.svg",
+                "small" => "icons/card-small.svg",
+                "link" => "icons/link.svg",
+                "open" => "icons/external-link.svg",
+                _ => "icons/trash.svg",
+            },
+            MenuDo::File("open", _) => "icons/file.svg",
+            MenuDo::File("elsewhere", _) => "icons/external-link.svg",
+            MenuDo::File(..) => "icons/folder-open.svg",
+            MenuDo::Own(c, _) => c.icon,
             MenuDo::Page("cut") => "icons/scissors.svg",
             MenuDo::Page("paste") => "icons/clipboard.svg",
             MenuDo::Page(_) => "icons/select-all.svg",
@@ -118,6 +145,8 @@ impl MenuDo {
                 MenuDo::Note(words) => Entry::Note(words.clone().into()),
                 MenuDo::Fix(_, with) => Entry::choice(ix.to_string(), what.icon(), crate::proof::said(with)),
                 MenuDo::Table(_, _, chosen) => Entry::Choice { id: ix.to_string().into(), icon: what.icon(), label: t(label).into(), picture: false, chosen: *chosen },
+                MenuDo::Thing(_, _, chosen) => Entry::Choice { id: ix.to_string().into(), icon: what.icon(), label: t(label).into(), picture: false, chosen: *chosen },
+                MenuDo::Own(c, _) => Entry::choice(ix.to_string(), c.icon, c.words.clone()),
                 MenuDo::Read(does, chosen) => Entry::Choice { id: ix.to_string().into(), icon: what.icon(), label: does.said().map_or_else(|| SharedString::from(t(label).to_string()), |s| s.to_string().into()), picture: false, chosen: *chosen },
                 _ => Entry::choice(ix.to_string(), what.icon(), t(label)),
             })
@@ -178,6 +207,8 @@ pub struct Menu {
     /// control, or its rows' where they are wider.
     pub least: Option<Pixels>,
     pub entries: Vec<Entry>,
+    /// How tall its lines may be together, where it shows no more than so many.
+    room: Option<f32>,
     /// When it was first drawn: its coming is drawn off this, from the
     /// frame it first shows, as an animation's would be.
     pub born: std::cell::Cell<Option<Instant>>,
@@ -238,7 +269,7 @@ pub struct Menus {
 
 impl Menus {
     pub fn show(&mut self, what: &'static str, at: Point<Pixels>, entries: Vec<Entry>) {
-        self.open = Some(Menu { what, at, least: None, entries, born: Default::default(), lit: Default::default(), keys: Default::default() });
+        self.open = Some(Menu { what, at, least: None, entries, room: None, born: Default::default(), lit: Default::default(), keys: Default::default() });
         self.rows = ScrollHandle::new();
     }
 
@@ -258,6 +289,16 @@ impl Menus {
         self.show(what, point(under.origin.x, under.bottom() + px(4.)), entries);
         if let Some(m) = self.open.as_mut() {
             m.least = Some(under.size.width);
+        }
+    }
+
+    /// The menu that is open shows so many of its lines at once, the one that
+    /// is chosen among them.
+    pub fn no_more_than(&mut self, lines: usize) {
+        let Some(m) = self.open.as_mut().filter(|m| m.entries.len() > lines) else { return };
+        m.room = Some(m.entries.iter().take(lines.max(1)).map(line_tall).sum());
+        if let Some(ix) = m.entries.iter().position(|e| matches!(e, Entry::Choice { chosen: true, .. })) {
+            self.rows.scroll_to_item(ix);
         }
     }
 
@@ -414,7 +455,7 @@ fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pi
         .bg(theme.popover)
         .shadow(float_shadow(&theme))
         .occlude()
-        .child(v_flex().id("menu-rows").max_h(px(whole_lines(&m.entries, 476.))).overflow_y_scroll().track_scroll(scroll).children(rows));
+        .child(v_flex().id("menu-rows").max_h(px(whole_lines(&m.entries, m.room.unwrap_or(476.).min(476.)))).overflow_y_scroll().track_scroll(scroll).children(rows));
     // Both ways drawn off the menu's own clock on the card, never in an
     // animation's box with an id, which would give every row a new id as
     // the menu came to rest or began to go (`docs/design.md`, A motion

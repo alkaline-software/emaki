@@ -14,6 +14,8 @@ use crate::parts::diagram::{self, Diagram, DiagramCard, DiagramPicked, Gallery, 
 use crate::parts::equation::{self, Equation, EquationEvent, EquationView};
 use crate::parts::icons::{self, IconsCard, IconsPicked};
 use crate::parts::model3d::{self, Model, ModelEvent, ModelView};
+use crate::parts::spell::Speller;
+use crate::parts::translate::Translator;
 use crate::parts::thesaurus::{self, ThesaurusCard, ThesaurusPicked};
 use crate::parts::{self, take, Frame, Home, Piece, Theme};
 use crate::ribbon::{named, Hue, Set};
@@ -39,6 +41,8 @@ pub(super) struct Things {
     pub cutout: Entity<CutoutView>,
     pub model: Entity<ModelView>,
     pub words: Entity<ThesaurusCard>,
+    pub spell: Speller<super::proof::Told>,
+    pub turn: Translator<super::proof::Stood>,
     pub access: Entity<AccessPane>,
     read: RefCell<HashMap<Told, Option<Thing>>>,
     /// The equation written in, the picture being cut out, each by its shape.
@@ -180,6 +184,44 @@ pub(super) fn equations(deck: &mut Presentation, base: &mut keep::Base) {
     }
 }
 
+/// A graphic whose colors are the theme's by name, and where it is.
+pub(super) type Themed = (SlideId, ShapeId, String);
+
+/// What is a picture of the theme's colors drawn again in those it has now: a graphic (`themed_icons`), whose file is made anew, and an equation, of which the file has the letters alone.
+pub(super) fn redrawn(deck: &mut Presentation, graphics: &[Themed]) {
+    for (slide, id, svg) in graphics {
+        let Some(n) = deck.slide_index(*slide) else { continue };
+        let own = deck.slides[n].clone();
+        let (theme, Some(old)) = (theme_of(deck, Some(&own)), own.shape(*id).cloned()) else { continue };
+        let (Some(svg), Some(x)) = (icons::rethemed(svg, &theme), old.xfrm) else { continue };
+        let frame = Frame { home: Home::Slide, id: id.0, name: old.name.clone(), alt: old.descr.clone(), at: (x.x as f32, x.y as f32), size: (x.w as f32, x.h as f32) };
+        let Some(piece) = icons::piece_of(&svg, &frame) else { continue };
+        let new = shaped(deck, &piece, "Graphic", &frame, Some(old));
+        if let Some(slot) = deck.slides.get_mut(n).and_then(|s| Arc::make_mut(s).shape_mut(*id)) {
+            *slot = new;
+        }
+    }
+    for n in 0..deck.slides.len() {
+        let slide = deck.slides[n].clone();
+        let math = |s: &Shape| matches!(&s.kind, ShapeKind::Opaque { xml, .. } if xml.contains("oMath"));
+        if !slide.shapes.iter().any(math) {
+            continue;
+        }
+        let theme = theme_of(deck, Some(&slide));
+        let mut now = (*slide).clone();
+        for s in now.shapes.iter_mut().filter(|s| math(s)) {
+            let (Some(Thing::Equation(e)), Some(x)) = (found(deck, None, s), s.xfrm) else { continue };
+            let frame = Frame { home: Home::Slide, id: s.id.0, name: s.name.clone(), alt: s.descr.clone(), at: (x.x as f32, x.y as f32), size: (x.w as f32, x.h as f32) };
+            let Some(piece) = e.piece(&frame, &theme) else { continue };
+            let picture = deck.add_media("preview.png", "image/png", piece.picture.to_vec());
+            if let ShapeKind::Opaque { preview, .. } = &mut s.kind {
+                *preview = Some(picture);
+            }
+        }
+        deck.slides[n] = Arc::new(now);
+    }
+}
+
 /// Something of the parts as a shape of the deck, in the place of the one it was, or new.
 fn shaped(deck: &mut Presentation, piece: &Piece, label: &str, frame: &Frame, was: Option<Shape>) -> Shape {
     let xml = take::slide(piece, &mut |name, kind, bytes| deck.add_media(name, kind, bytes).0);
@@ -249,6 +291,12 @@ pub(super) fn theme_of(deck: &Presentation, slide: Option<&Slide>) -> Theme {
     for (to, c) in colors.iter_mut().zip(&master.theme.colors.colors) {
         *to = u32::from(c.r) << 16 | u32::from(c.g) << 8 | u32::from(c.b);
     }
+    // What the letters are and what they stand on, as the master has the four: on a dark one they are changed over.
+    use deckcraft_color::SchemeSlot::{Bg1, Lt1, Tx1};
+    if master.map_slot(Bg1) != Lt1 && master.map_slot(Tx1) == Lt1 {
+        colors.swap(0, 1);
+        colors.swap(2, 3);
+    }
     let own = Theme::default();
     let face = |f: &str, was: String| if f.is_empty() { was } else { f.to_string() };
     Theme { colors, heads: face(&master.theme.fonts.major.latin, own.heads), words: face(&master.theme.fonts.minor.latin, own.words) }
@@ -305,7 +353,7 @@ impl Things {
             }),
         ]);
         let writes = equation.read(cx).now();
-        Things { icons, equation, writes, card, pane, cutout, model, words, access, read: Default::default(), fresh: None,
+        Things { icons, equation, writes, card, pane, cutout, model, words, spell: Speller::new(window, cx), turn: Translator::new(window, cx), access, read: Default::default(), fresh: None,
             writing: None, cutting: None, turns: None, shown: None, here: Cell::new((0, false)), cut: Cell::new((true, false)) }
     }
 
@@ -372,6 +420,22 @@ impl DeckPane {
     fn thing_box(&self) -> Option<(ShapeId, deckcraft_engine::geom::Xfrm)> {
         let (st, shape) = (self.state()?, self.thing_shape()?);
         Some((shape.id, deckcraft_engine::cmd::xfrm_of(&st.doc, &st.selection, shape)))
+    }
+
+    /// The graphics of the deck that have colors of the theme's by name, as the file or the deck has them.
+    pub(super) fn themed_icons(&self) -> Vec<Themed> {
+        let Some(deck) = self.deck() else { return Vec::new() };
+        let mut out = Vec::new();
+        for slide in &deck.slides {
+            let own = if let Kept::File(b) = &self.kept { Some((b, &self.born, slide.id)) } else { None };
+            // Those in a group stay as they are: a graphic there is the group's to draw.
+            for s in slide.shapes.iter().filter(|s| matches!(s.kind, ShapeKind::Opaque { .. } | ShapeKind::Picture { .. })) {
+                if let Some(Thing::Icon(svg)) = found(deck, own.map(|(b, born, id)| (&**b, born, id)), s).filter(|t| matches!(t, Thing::Icon(svg) if svg.contains("MsftOfcThm_"))) {
+                    out.push((slide.id, s.id, svg));
+                }
+            }
+        }
+        out
     }
 
     fn theme_now(&self) -> Theme {
@@ -1006,7 +1070,7 @@ impl DeckPane {
 
     /// The parts' cards, over the window with the pane's own.
     pub(super) fn thing_cards(&self) -> Vec<AnyElement> {
-        vec![self.things.icons.clone().into_any_element(), self.things.card.clone().into_any_element(), self.things.words.clone().into_any_element()]
+        vec![self.things.icons.clone().into_any_element(), self.things.card.clone().into_any_element(), self.things.words.clone().into_any_element(), self.things.spell.card.clone().into_any_element(), self.things.turn.card.clone().into_any_element()]
     }
 
     pub(super) fn things_name(&self, scrollers: &crate::scroll::Scrollers, cx: &App) {
@@ -1016,6 +1080,7 @@ impl DeckPane {
         self.things.equation.read(cx).name(scrollers, cx);
         self.things.model.read(cx).name(scrollers, cx);
         self.things.words.read(cx).name(scrollers);
+        self.things.turn.card.read(cx).name(scrollers);
         self.things.access.read(cx).name(scrollers);
     }
 
@@ -1025,7 +1090,7 @@ impl DeckPane {
     }
 
     pub(super) fn thing_card_out(&self, cx: &App) -> bool {
-        self.things.icons.read(cx).is_out() || self.things.card.read(cx).is_out() || self.things.words.read(cx).is_out()
+        self.things.icons.read(cx).is_out() || self.things.card.read(cx).is_out() || self.things.words.read(cx).is_out() || self.things.spell.is_out(cx) || self.things.turn.is_out(cx)
     }
 
     pub(super) fn drop_icons(&mut self, window: &mut Window, cx: &mut Context<Self>) {

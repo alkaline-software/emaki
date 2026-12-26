@@ -18,6 +18,8 @@ use crate::parts::cutout::{self, Cutout, CutoutEvent, CutoutView};
 use crate::parts::diagram::{self, Diagram, DiagramCard, DiagramPicked, Gallery, Source, TextPane, TextPaneEvent};
 use crate::parts::icons::{self, IconsCard, IconsPicked};
 use crate::parts::model3d::{self, Model, ModelEvent, ModelView};
+use crate::parts::spell::Speller;
+use crate::parts::translate::Translator;
 use crate::parts::thesaurus::{self, ThesaurusCard, ThesaurusPicked};
 use crate::parts::{take, Frame, Home, Part, Piece, Theme};
 use crate::ribbon::Tool;
@@ -30,6 +32,8 @@ pub(super) struct Things {
     cutout: Entity<CutoutView>,
     model: Entity<ModelView>,
     words: Entity<ThesaurusCard>,
+    pub(super) spell: Speller<super::proof::Key>,
+    pub(super) turn: Translator<super::turned::Place>,
     access: Entity<AccessPane>,
     /// The diagrams and models read, by their markup's own place in memory: undone and done again they are the same ones.
     diagrams: RefCell<HashMap<usize, Option<Diagram>>>,
@@ -95,7 +99,7 @@ impl Things {
         })
         .detach();
         cx.subscribe_in(&access, window, |this, _, e: &AccessMend, window, cx| this.mend(e.rule, &e.id, window, cx)).detach();
-        Things { icons, card, pane, cutout, model, words, access, diagrams: Default::default(), models: Default::default(), cutting: None, now: Default::default(), cut: Default::default(), go: Default::default(), checked: 0, corner: Default::default() }
+        Things { icons, card, pane, cutout, model, words, spell: Speller::new(window, cx), turn: Translator::new(window, cx), access, diagrams: Default::default(), models: Default::default(), cutting: None, now: Default::default(), cut: Default::default(), go: Default::default(), checked: 0, corner: Default::default() }
     }
 }
 
@@ -701,6 +705,7 @@ impl WordPane {
         own.card.read(cx).name(scrollers);
         own.pane.read(cx).name(scrollers);
         own.words.read(cx).name(scrollers);
+        own.turn.card.read(cx).name(scrollers);
         own.access.read(cx).name(scrollers);
         own.model.read(cx).name(scrollers, cx);
     }
@@ -741,7 +746,7 @@ impl WordPane {
 
     /// The cards, over the whole of the pane.
     pub(super) fn thing_cards(&self) -> Vec<AnyElement> {
-        vec![self.things.icons.clone().into_any_element(), self.things.card.clone().into_any_element(), self.things.words.clone().into_any_element()]
+        vec![self.things.icons.clone().into_any_element(), self.things.card.clone().into_any_element(), self.things.words.clone().into_any_element(), self.things.spell.card.clone().into_any_element(), self.things.turn.card.clone().into_any_element()]
     }
 
     /// A press on the diagram chosen is on one of its shapes.

@@ -143,6 +143,21 @@ fn down_goes_from_column_to_column_and_page_to_page() {
     assert!(l.vertical(&at, gx, -1, 0).is_none());
 }
 
+/// With Simple Markup nothing is marked in the words, and each changed line has a red bar, one that only lost words too. (Studio addition.)
+#[test]
+fn simple_markup_is_a_bar_beside_what_changed() {
+    let mut d = Document::from_text("Nothing here\nWords gone from it\nWords put in it");
+    d.format_range(&Pos::body(1, 6), &Pos::body(1, 11), &|c| c.del = Some(0)).unwrap();
+    d.format_range(&Pos::body(2, 6), &Pos::body(2, 10), &|c| c.ins = Some(0)).unwrap();
+    let l = layout(&d, &mut LayoutCache::new(), &LayoutOptions { hide_deleted: true, ..Default::default() });
+    let draw = |simple: bool| display::page_display(&d, &l.pages[0], &display::DisplayOptions { markup: false, simple, ..Default::default() });
+    let lines = |items: &[display::Draw]| items.iter().filter_map(|i| if let display::Draw::Line { x0, color, .. } = i { Some((*x0, *color)) } else { None }).collect::<Vec<_>>();
+    assert!(lines(&draw(false)).is_empty());
+    let bars = lines(&draw(true));
+    assert!(bars.len() == 2 && bars.iter().all(|b| b.1 == display::SIMPLE_BAR && b.0 < l.pages[0].body.x), "{bars:?}");
+    assert_eq!(display::changed_lines(&d, &l.pages[0], &Default::default()).len(), 2);
+}
+
 #[test]
 fn deletions_leave_the_final_text_layout() {
     // "Keep " + deleted "DELETEDTEXT " (5..17) + inserted "INSERTED".
@@ -3155,7 +3170,7 @@ fn a_split_row_moves_shading_below_the_cut_with_it() {
         let Some(Placed::Lines { story, path, para, .. }) = l.pages[0].items.iter().find(|i| matches!(i, Placed::Lines { .. })).cloned() else {
             panic!("no line")
         };
-        Placed::Lines { story, path, para, l0: 0, l1: 1, x: 0.0, y, turn: TextDirection::Horizontal }
+        Placed::Lines { story, path, para, l0: 0, l1: 1, x: 0.0, y, turn: TextDirection::Horizontal, cut: None }
     };
     let fill = |y: f32, h: f32| Placed::Fill { rect: wordcraft_geom::Rect::new(0.0, y, 100.0, h), color: wordcraft_doc::props::Rgb(200, 0, 0) };
     // The row's own shading (from its top) and a nested cell's shading starting below the cut.
@@ -4197,9 +4212,9 @@ fn footer_page_total_needs_one_body_pass() {
     d.last_section.footers.default = Some(id);
     let first = |d: &Document| {
         let totals = Totals::first_guess(d.sections().len());
-        layout_pass(d, &mut LayoutCache::new(), &LayoutOptions::default(), &HashMap::new(), &totals, true)
+        layout_pass(d, &mut LayoutCache::new(), &LayoutOptions::default(), &HashMap::new(), &totals, true, &Default::default())
     };
-    assert!(matches!(first(&d), Pass::Done(l) if l.pages.len() == 3), "the footer's total asked for another pass");
+    assert!(matches!(first(&d), Pass::Done(l, _) if l.pages.len() == 3), "the footer's total asked for another pass");
     // The same field in the body is only known once every page is laid out.
     let p = d.para_mut(StoryRef::Body, &Path::top(0)).unwrap();
     let n = p.len();
@@ -4407,4 +4422,76 @@ fn a_sections_last_page_is_its_own() {
     let (one, two) = (l.caret_on(&Pos::body(0, 0), 0).unwrap(), l.caret_on(&Pos::body(1, 0), 1).unwrap());
     assert!(note.x < 100.0 && one.x < 80.0 && two.x > 140.0, "{} {} {}", note.x, one.x, two.x);
     assert!(one.top > 250.0 && two.top < 120.0, "{} {}", one.top, two.top);
+}
+
+/// (Studio addition.) A document of three paragraphs, the middle one in a frame.
+fn framed(set: impl Fn(&mut wordcraft_doc::frame::Frame), more: impl Fn(&mut ParaProps)) -> Document {
+    let words = "The kiln is hot and the wood is dry and the pots stand in rows. ".repeat(6);
+    let mut d = Document::from_text(&format!("{words}\nA note that stands beside.\n{words}"));
+    let mut f = wordcraft_doc::frame::Frame { width: Some(144.0), height: None, h_space: 9.0, v_space: 0.0, beside: wordcraft_doc::frame::Beside::Around, h_rel: Anchor::Column, v_rel: Anchor::Paragraph, x: 0.0, y: 0.0, h_align: None, v_align: None };
+    set(&mut f);
+    let p = d.para_mut(StoryRef::Body, &Path::top(1)).unwrap();
+    p.props.frame = Some(f.written(None));
+    more(&mut p.props);
+    d
+}
+
+fn frame_rect(l: &DocLayout) -> Rect {
+    l.pages[0].items.iter().find_map(|i| if let Placed::Frame { rect, .. } = i { Some(*rect) } else { None }).expect("a frame")
+}
+
+fn box_of() -> Borders {
+    let b = Some(Border { space: 4.0, ..Border::single(1.5) });
+    Borders { top: b, left: b, bottom: b, right: b, ..Default::default() }
+}
+
+/// The text after a frame begins beside it and goes back to the margin under it; text before it on the page goes round one that stands above.
+#[test]
+fn text_goes_round_a_frame_after_it_and_before_it() {
+    let l = lay(&framed(|_| {}, |_| {}));
+    let r = frame_rect(&l);
+    let after = l.caret_on(&Pos::body(2, 0), 0).unwrap();
+    assert!((after.x - r.right() - 9.0).abs() < 0.6 && (after.top - r.y).abs() < 0.6, "{} {r:?}", after.x);
+    let end = l.pages[0].items.iter().rev().find_map(|i| if let Placed::Lines { para, x, .. } = i { Some(x + para.lines.last().unwrap().xs[0]) } else { None }).unwrap();
+    assert!((end - r.x).abs() < 0.1, "{end}");
+    // Over the first paragraph's own lines.
+    let l = lay(&framed(|f| (f.v_rel, f.y) = (Anchor::Margin, 0.0), |_| {}));
+    let first = l.caret_on(&Pos::body(0, 0), 0).unwrap();
+    assert!((first.x - frame_rect(&l).right() - 9.0).abs() < 0.6, "{}", first.x);
+    // Words run over one that says so.
+    let l = lay(&framed(|f| f.beside = wordcraft_doc::frame::Beside::Over, |_| {}));
+    assert!((l.caret_on(&Pos::body(2, 0), 0).unwrap().x - frame_rect(&l).x).abs() < 0.1);
+}
+
+/// The box of a frame's last paragraph goes down to the frame's foot, over the space after it and the height the frame has of its own; an exact height that is less cuts its foot off.
+#[test]
+fn a_frames_box_goes_down_to_its_foot() {
+    let foot = |set: &dyn Fn(&mut wordcraft_doc::frame::Frame)| {
+        let d = framed(set, |p| (p.borders, p.space_after) = (Some(box_of()), Some(20.0)));
+        let l = lay(&d);
+        let (r, lines) = (frame_rect(&l), border_lines_in(&d, &l));
+        let low = lines.iter().filter(|(x0, y0, x1, y1)| (y0 - y1).abs() < 0.1 && (x1 - x0).abs() > 100.0).map(|l| l.1).fold(0.0, f32::max);
+        (r, low)
+    };
+    let (r, low) = foot(&|_| {});
+    assert!(r.h > 30.0 && (r.bottom() - low).abs() < 1.6, "{r:?} {low}");
+    let (r, low) = foot(&|f| f.height = Some((90.0, false)));
+    assert!(r.h == 90.0 && (r.bottom() - low).abs() < 1.6, "{r:?} {low}");
+    let (r, low) = foot(&|f| f.height = Some((30.0, true)));
+    assert!(r.h == 30.0 && low < r.y + 2.0, "{r:?} {low}");
+}
+
+/// A paragraph's box in a cell stops at the cell's sides, whose own lines are what is seen there.
+#[test]
+fn a_cell_cuts_a_paragraphs_box_at_its_sides() {
+    let mut t = Table::new(1, 1, 200.0);
+    t.rows[0].cells[0].blocks = vec![wordcraft_doc::para_block(wordcraft_doc::Paragraph::with_text("In a box", Default::default()))];
+    let mut d = Document::from_text("After");
+    d.insert_block(StoryRef::Body, &Path::top(0), wordcraft_doc::Block::Table(t)).unwrap();
+    d.para_mut(StoryRef::Body, &Path(vec![0, 0, 0, 0])).unwrap().props.borders = Some(box_of());
+    let l = lay(&d);
+    let cell = l.pages[0].items.iter().find_map(|i| if let Placed::Cell { rect, .. } = i { Some(*rect) } else { None }).unwrap();
+    let rules: Vec<_> = l.pages[0].items.iter().filter_map(|i| if let Placed::Rule { x0, x1, y0, y1, border } = i { (border.width == 1.5).then_some((*x0, *x1, *y0, *y1)) } else { None }).collect();
+    assert_eq!(rules.len(), 2, "its top and its foot: {rules:?}");
+    assert!(rules.iter().all(|r| r.0 >= cell.x - 0.01 && r.1 <= cell.right() + 0.01), "{rules:?} {cell:?}");
 }

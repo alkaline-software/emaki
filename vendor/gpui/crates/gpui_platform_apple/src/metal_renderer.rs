@@ -135,6 +135,9 @@ pub struct MetalRenderer {
     is_apple_gpu: bool,
     is_unified_memory: bool,
     presents_with_transaction: bool,
+    /// (Studio addition.) The last frame presented without the transaction,
+    /// which may still be on its way (`set_presents_with_transaction`).
+    last_presented: Option<Retained<ProtocolObject<dyn MTLCommandBuffer>>>,
     /// (Studio addition.) While a `CAMetalDisplayLink` paces the layer, the
     /// drawable it brought for the frame, if that is not drawn in yet.
     linked: Option<Option<Retained<ProtocolObject<dyn CAMetalDrawable>>>>,
@@ -475,6 +478,7 @@ impl MetalRenderer {
             device,
             layer,
             presents_with_transaction: false,
+            last_presented: None,
             linked: None,
             is_apple_gpu,
             is_unified_memory,
@@ -536,7 +540,18 @@ impl MetalRenderer {
         mem::replace(self.linked.as_mut()?, drawable)
     }
 
+    /// (Studio addition.) A frame on its way is handed over first. Metal
+    /// presents one drawn without the transaction from a thread of its own,
+    /// once its buffer is scheduled. Where the layer had come to present with
+    /// the transaction by then, the drawable went into that thread's, which
+    /// nobody commits: neither that frame nor any after it reached the
+    /// display, with every press handled and drawn, until the layer had no
+    /// drawable left and `nextDrawable` gave up on them, a second later. A
+    /// window at rest that drew no more stood like that until it was resized.
     pub fn set_presents_with_transaction(&mut self, presents_with_transaction: bool) {
+        if presents_with_transaction && let Some(last) = self.last_presented.take() {
+            last.waitUntilScheduled();
+        }
         self.presents_with_transaction = presents_with_transaction;
         if let Some(layer) = &self.layer {
             layer.setPresentsWithTransaction(presents_with_transaction);
@@ -616,6 +631,7 @@ impl MetalRenderer {
         } else {
             command_buffer.presentDrawable(ProtocolObject::from_ref(&*drawable));
             command_buffer.commit();
+            self.last_presented = Some(command_buffer);
         }
     }
 
@@ -1936,6 +1952,24 @@ mod tests {
         for (width, height) in [(0, 0), (0, 64), (64, 0)] {
             renderer.update_drawable_size(size(DevicePixels(width), DevicePixels(height)));
             assert!(renderer.render_to_image(&Scene::default()).is_err());
+        }
+        Ok(())
+    }
+
+    /// (Studio addition.) Metal presents a frame drawn without the transaction
+    /// from its own thread as its buffer is scheduled; with the layer in the
+    /// other mode by then, it and every frame after it never reached the
+    /// display.
+    #[test]
+    fn a_frame_on_its_way_is_handed_over_before_the_mode_changes() -> Result<()> {
+        let mut renderer = MetalRenderer::new(Default::default(), false, false)?;
+        renderer.update_drawable_size(size(DevicePixels(1024), DevicePixels(1024)));
+        for _ in 0..30 {
+            renderer.draw(&Scene::default());
+            let frame = renderer.last_presented.clone().expect("a frame was presented");
+            renderer.set_presents_with_transaction(true);
+            assert!(frame.status() >= MTLCommandBufferStatus::Scheduled);
+            renderer.set_presents_with_transaction(false);
         }
         Ok(())
     }

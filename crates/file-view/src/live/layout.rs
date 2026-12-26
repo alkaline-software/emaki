@@ -14,7 +14,6 @@
 //! text it is written as.
 
 use std::cell::Cell;
-use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
 use std::ops::Range;
@@ -81,6 +80,57 @@ impl Rhythm {
         let h = look.headings.as_ref().map_or(rhythm::HEADINGS[(level as usize).clamp(1, 6) - 1], |own| own[(level as usize).clamp(1, 6) - 1]);
         let size = look.text_px * h.scale;
         (size, (size * h.line).round(), (self.line * h.above).round())
+    }
+}
+
+/// What a line's layout is known by, hashed: every line of the text is at
+/// every key, and the standard hasher, which guards against words chosen to
+/// clash, took a quarter of the layout. A clash here is a line drawn as it was.
+#[derive(Clone, Copy, Default)]
+struct Keys(u64);
+
+impl Keys {
+    fn new() -> Self {
+        Keys(0x9e37_79b9_7f4a_7c15)
+    }
+
+    fn mix(&mut self, word: u64) {
+        let wide = u128::from(self.0 ^ word) * 0xd6e8_feb8_6659_fd93_u128;
+        self.0 = (wide as u64) ^ ((wide >> 64) as u64) ^ word.rotate_left(29);
+    }
+}
+
+impl Hasher for Keys {
+    fn write(&mut self, bytes: &[u8]) {
+        let mut words = bytes.chunks_exact(8);
+        for word in &mut words {
+            self.mix(u64::from_le_bytes(word.try_into().unwrap_or_default()));
+        }
+        let mut last = [0; 8];
+        last[..words.remainder().len()].copy_from_slice(words.remainder());
+        self.mix(u64::from_le_bytes(last) ^ (bytes.len() as u64) << 56);
+    }
+
+    fn write_u8(&mut self, n: u8) {
+        self.mix(u64::from(n));
+    }
+
+    fn write_u32(&mut self, n: u32) {
+        self.mix(u64::from(n));
+    }
+
+    fn write_u64(&mut self, n: u64) {
+        self.mix(n);
+    }
+
+    fn write_usize(&mut self, n: usize) {
+        self.mix(n as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        let mut end = *self;
+        end.mix(0x2545_f491_4f6c_dd1d);
+        end.0
     }
 }
 
@@ -611,7 +661,7 @@ impl<'a> Reader<'a> {
     }
 
     pub fn look_key(&self) -> u64 {
-        let mut h = DefaultHasher::new();
+        let mut h = Keys::new();
         let look = self.look;
         look.text_family.hash(&mut h);
         look.mono_family.hash(&mut h);
@@ -633,7 +683,7 @@ impl<'a> Reader<'a> {
     /// selection, the look and the width, and what the host lays over the
     /// text (marks, issues, pieces, a table's columns held in a drag).
     fn inputs_key(&self, look_key: u64, width: f32) -> u64 {
-        let mut h = DefaultHasher::new();
+        let mut h = Keys::new();
         (self.version, self.doc.revision, look_key, width.to_bits(), self.sel, self.quiet).hash(&mut h);
         for i in self.issues {
             (&i.range, i.kind == Kind::Spelling).hash(&mut h);
@@ -684,8 +734,11 @@ impl<'a> Reader<'a> {
             let revealed = self.revealed(line);
             let text = self.doc.line(line);
             let info = &self.analysis.lines[line];
-            let piece = self.pieces.iter().find(|(f, l, _)| *f <= line && line <= *l).map(|(f, _, h)| (*f == line, *h));
-            let mut h = DefaultHasher::new();
+            // In order, so the one a line may be in is the last that begins by it:
+            // looked for from the first at every line, a text of two thousand
+            // formulas took a quarter of its key here.
+            let piece = self.pieces[..self.pieces.partition_point(|(f, ..)| *f <= line)].last().filter(|(_, l, _)| line <= *l).map(|(f, _, h)| (*f == line, *h));
+            let mut h = Keys::new();
             piece.map(|(first, tall)| (first, tall.to_bits())).hash(&mut h);
             text.hash(&mut h);
             for (r, c) in &colors {
@@ -720,6 +773,10 @@ impl<'a> Reader<'a> {
                 let s = &self.analysis.spans[ix];
                 for r in [&s.range, &s.open, &s.close] {
                     local(r).hash(&mut h);
+                }
+                // Where a link by name leads is found after its words are drawn.
+                if let SpanKind::Link(url) = &s.kind {
+                    url.starts_with("[[?").hash(&mut h);
                 }
             }
             // A table's row, apart from its grid.
@@ -794,7 +851,7 @@ impl<'a> Reader<'a> {
             let last = if b.closed { b.last.saturating_sub(1) } else { b.last };
             let lines: Vec<&str> = (b.first + 1..=last).filter(|&l| l < self.doc.line_count()).map(|l| self.doc.line(l)).collect();
             let code = lines.join("\n");
-            let mut h = DefaultHasher::new();
+            let mut h = Keys::new();
             b.lang.hash(&mut h);
             code.hash(&mut h);
             (std::sync::Arc::as_ptr(&self.look.syntax) as usize).hash(&mut h);
@@ -910,9 +967,11 @@ impl<'a> Reader<'a> {
                 }),
                 SpanKind::Highlight => paint(&mut styles, inner.clone(), &|st| st.chip = Some(highlight_bg)),
                 SpanKind::Link(url) => {
+                    // A note still to be made, quieter than one that is there.
+                    let gone = super::markdown::wiki_of(url).is_some_and(|(_, leads)| !leads);
                     paint(&mut styles, inner.clone(), &|st| {
-                        st.color = link;
-                        st.underline = Some(link.opacity(0.5));
+                        st.color = if gone { link.opacity(0.55) } else { link };
+                        st.underline = (!gone).then(|| link.opacity(0.5));
                     });
                     links.push((inner.clone(), Target::Link(url.clone())));
                 }
@@ -1024,6 +1083,8 @@ impl<'a> Reader<'a> {
         let mut paras = Vec::new();
         let mut top = 0.;
         let pads = self.code_pads(line, hidden);
+        // Most lines are of one style, and are not looked through byte by byte.
+        let plain = self.analysis.line_spans[line].is_empty() && self.analysis.lines[line].kind != LineKind::Code && self.analysis.lines[line].marks.is_empty() && self.analysis.lines[line].list.is_none() && self.issues_on(line).is_empty() && self.marks_on(line).next().is_none();
         for r in self.para_ranges(line, range, hidden) {
             let mut out: Vec<Range<usize>> = hidden.to_vec();
             out.push(0..r.start);
@@ -1056,6 +1117,9 @@ impl<'a> Reader<'a> {
                     // character's start: a style from outside (a mark of
                     // the host's, a spelling mark carried over an edit)
                     // may begin or end inside one.
+                    if plain {
+                        end = s + len;
+                    }
                     while end < s + len && (styles.get(end) == Some(&st) || !text.is_char_boundary(end)) {
                         end += 1;
                     }
@@ -1112,8 +1176,13 @@ impl<'a> Reader<'a> {
         }
         // A plate reaches past its code by one narrow space, the inner of
         // the two each end has (`code_pads`).
-        let font = self.font(&self.look.text_family, FontWeight::NORMAL, false);
-        let pad = window.text_system().advance(window.text_system().resolve_font(&font), px(font_px), CODE_PAD).map_or(2., |s| f32::from(s.width));
+        // It is asked of the face where there is a plate, and few lines have one.
+        let pad = if paras.iter().all(|p| p.chips.is_empty()) {
+            2.
+        } else {
+            let font = self.font(&self.look.text_family, FontWeight::NORMAL, false);
+            window.text_system().advance(window.text_system().resolve_font(&font), px(font_px), CODE_PAD).map_or(2., |s| f32::from(s.width))
+        };
         Flow { paras, line_h, caret_h: Rhythm::caret(font_px, line_h), height: top, width: wrap, align, pad }
     }
 
@@ -1310,7 +1379,7 @@ impl<'a> Reader<'a> {
         let mut was = std::mem::take(&mut cache.grids);
         let grids = &mut cache.grids;
         for t in &self.analysis.tables {
-            let mut h = DefaultHasher::new();
+            let mut h = Keys::new();
             width.to_bits().hash(&mut h);
             // Where it stands in its line, which its room goes by.
             self.inset_of(&self.analysis.lines[t.first]).to_bits().hash(&mut h);
@@ -1372,7 +1441,7 @@ impl<'a> Reader<'a> {
         let text = self.doc.line(line);
         let start = self.analysis.line_starts[line];
         let local = |r: &Range<usize>| r.start.saturating_sub(start).min(text.len())..r.end.saturating_sub(start).min(text.len());
-        let mut h = DefaultHasher::new();
+        let mut h = Keys::new();
         text.hash(&mut h);
         (ri == 0 && !self.look.plain_head, t.columns(), self.rhythm.cell_px.to_bits()).hash(&mut h);
         t.cells.get(ri).hash(&mut h);
@@ -1581,11 +1650,11 @@ fn code_colors_of<'c>(analysis: &Analysis, cache: &'c Cache, line: usize) -> &'c
 }
 
 trait HashKey {
-    fn hash_key(&self, h: &mut DefaultHasher);
+    fn hash_key(&self, h: &mut Keys);
 }
 
 impl HashKey for LineKind {
-    fn hash_key(&self, h: &mut DefaultHasher) {
+    fn hash_key(&self, h: &mut Keys) {
         match self {
             LineKind::Text => 0u8.hash(h),
             LineKind::Blank => 1u8.hash(h),

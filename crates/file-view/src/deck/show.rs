@@ -33,6 +33,7 @@ use crate::ink::{Drawing, Ink, Sheet};
 use crate::media;
 use crate::widgets::{choice_pill, swallow_click, Lights as _, Press};
 
+mod captions;
 mod hand;
 
 /// The key context of a show's windows.
@@ -70,6 +71,7 @@ enum Step {
     To(usize),
     Black,
     White,
+    Captions,
     End,
 }
 
@@ -87,6 +89,7 @@ fn step(key: &Keystroke, typed: &str) -> Option<Step> {
         "end" => Step::Last,
         "b" | "." => Step::Black,
         "w" | "," => Step::White,
+        "j" => Step::Captions,
         "escape" | "-" => Step::End,
         d if d.len() == 1 && d.as_bytes()[0].is_ascii_digit() => Step::Digit(d.chars().next()?),
         _ => return None,
@@ -191,6 +194,8 @@ pub struct Show {
     voice: Option<(media::Recorder, std::path::PathBuf)>,
     /// What is drawn over the slides (`show/hand.rs`).
     marks: hand::Marks,
+    /// What is said, on the screen as it is said (`show/captions.rs`).
+    captions: Option<captions::Captions>,
 }
 
 /// The link under a point, the topmost. A clip that says a press plays it is no link: the slide's own timing has what that press does.
@@ -209,6 +214,7 @@ impl Show {
                 cx.background_executor().timer(Duration::from_millis(250)).await;
                 let gone = this.update(cx, |this: &mut Show, cx| {
                     this.tick(cx);
+                    this.captions_rest(cx);
                     // What it does draws itself; past that only the clock's second and a pointer come to rest are news.
                     let now = (this.began.elapsed().as_secs(), this.moved.elapsed() > REST);
                     if std::mem::replace(&mut drawn, now) != now {
@@ -260,7 +266,12 @@ impl Show {
             up: (Duration::ZERO, Some(now)),
             voice: None,
             marks: Default::default(),
+            captions: None,
         };
+        // The person said once that they come with every show, and gave the microphone then.
+        if what == For::Seeing && crate::hear::ready() && crate::kept().subtitles.is_some_and(|s| s.always) {
+            me.captions_on(cx);
+        }
         me.sounds();
         me.listen();
         me.run(cx);
@@ -383,6 +394,10 @@ impl Show {
                 self.blank = (self.blank != Some(Blank::White)).then_some(Blank::White);
                 ShowAction::None
             }
+            Step::Captions => {
+                self.captions_turn(cx);
+                ShowAction::None
+            }
             Step::End => return self.end(cx),
         };
         self.act(action, cx);
@@ -416,7 +431,7 @@ impl Show {
             let (deck, last) = (self.deck.clone(), self.last_seen);
             match self.state.follow(&deck, action, last) {
                 LinkJump::Show(a) => self.act(a, cx),
-                LinkJump::Open(url) => cx.open_url(&url),
+                LinkJump::Open(url) => crate::sys::go(&url, cx),
                 LinkJump::Exit => self.end(cx),
                 LinkJump::None => {}
             }
@@ -1051,7 +1066,10 @@ impl Screen {
 
     fn audience(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let room = window.viewport_size();
-        let (w, h) = self.size((f32::from(room.width), f32::from(room.height)), cx);
+        let all = (f32::from(room.width), f32::from(room.height));
+        // Subtitles beside the slide have their room before it.
+        let (head, foot) = self.show.read(cx).captions_room(all.1);
+        let (w, h) = self.size((all.0, all.1 - head - foot), cx);
         let wide = (w * window.scale_factor()).round() as u32;
         self.show.update(cx, |s, cx| {
             if s.wide != wide {
@@ -1059,9 +1077,11 @@ impl Screen {
                 s.run(cx);
             }
         });
-        let (left, top) = ((f32::from(room.width) - w) / 2., (f32::from(room.height) - h) / 2.);
+        let (left, top) = ((all.0 - w) / 2., head + (all.1 - head - foot - h) / 2.);
         let over = self.over_slide(point(px(left), px(top)), (w, h), window, cx);
-        let hand = self.hand_bar(cx).map(|b| div().absolute().left(px(18.)).bottom(px(18.)).child(b));
+        // Over the subtitles where those are at the foot, words there or not, so it stands still.
+        let foot = self.show.read(cx).captions_foot(all.1);
+        let hand = self.hand_bar(cx).map(|b| div().absolute().left(px(18.)).bottom(px(18. + foot)).child(b));
         let card = self.keep_card(cx);
         let clip = self.clip_bar((left, top), w / self.show.read(cx).deck.slide_size.width.max(1.) as f32, cx);
         let bar = self.taking_bar(cx);
@@ -1074,8 +1094,9 @@ impl Screen {
         let body = if show.state.ended {
             div().size_full().flex().justify_center().pt(px(42.)).text_size(px(15.)).text_color(white().opacity(0.6)).child(t("End of the show"))
         } else {
-            div().size_full().flex().items_center().justify_center().child(slide(show, w, h))
+            div().absolute().left(px(left)).top(px(top)).child(slide(show, w, h))
         };
+        let words = show.captions_box(all);
         let cover = show.blank.map(|b| div().absolute().inset_0().bg(if b == Blank::Black { black() } else { white() }));
         let typed = (!show.typed.is_empty()).then(|| div().absolute().right(px(28.)).bottom(px(24.)).px(px(14.)).py(px(7.)).rounded(px(10.)).bg(black().opacity(0.6)).text_color(white()).text_size(px(20.)).child(show.typed.clone()));
         div()
@@ -1106,6 +1127,7 @@ impl Screen {
             .children(over)
             .children(clip)
             .children(cover)
+            .children(words)
             .children(typed)
             .children(hand)
             .children(bar)
@@ -1369,6 +1391,7 @@ impl DeckPane {
         self.settle_composing();
         let at = here.then_some(self.slide());
         let owner = cx.entity().downgrade();
+        let deck = self.drawn(deck);
         let show = cx.new(|cx| Show::new(deck, at, what, owner, cx));
         self.show = Some(show.clone());
 

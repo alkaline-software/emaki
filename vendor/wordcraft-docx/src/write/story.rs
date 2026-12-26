@@ -128,6 +128,12 @@ impl Writer<'_> {
             let tail = head.split_off(first.len_utf8()).ok();
             if let Some(mut tail) = tail {
                 head.props.drop_cap = Some(lines);
+                // (Studio addition.) The letter's line as Word has it, with nothing over or under it.
+                if let Some(cap) = wordcraft_doc::frame::Cap::of(&p.props) {
+                    let h = &mut head.props;
+                    h.line_spacing = Some(wordcraft_doc::props::LineSpacing::Exactly(cap.height));
+                    (h.space_before, h.space_after, h.keep_next, h.numbering, h.indent_first, h.tabs) = (None, Some(0.0), Some(true), None, None, None);
+                }
                 head.section = None;
                 self.para_inner(w, &head, rels, false, depth, true);
                 (tail.props.drop_cap, tail.props.frame) = (None, None);

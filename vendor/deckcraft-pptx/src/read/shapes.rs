@@ -487,6 +487,8 @@ fn cell(imp: &mut Imp, part: &Part, tc: &El) -> Cell {
         c.diag_down = pr.child("lnTlToBr").map(|l| dml::line(imp, part, l));
         c.diag_up = pr.child("lnBlToTr").map(|l| dml::line(imp, part, l));
         c.fill = dml::fill_of(imp, part, pr);
+        // (Studio addition.) A bevel with no name is the round one, and one with no width is 6 points.
+        c.bevel = pr.path(&["cell3D", "bevel"]).map(|b| (b.attr("prst").unwrap_or("circle").to_string(), dml::pt(b, "w").unwrap_or(6.0)));
     }
     c
 }

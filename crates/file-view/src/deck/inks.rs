@@ -27,6 +27,10 @@ pub(super) struct Inks {
     filed: RefCell<HashMap<SlideId, Rc<HashMap<ShapeId, keep::Inked>>>>,
     /// The slide showing, whether it is without its ink and which shapes it is without, and the one drawn for it so.
     bare: Option<(Arc<Slide>, (bool, Vec<ShapeId>), Arc<Slide>)>,
+    /// Review's Hide Ink: no ink is drawn, in the window or in a show. The file has it as before.
+    pub(super) hidden: bool,
+    /// Each slide drawn without its ink, by the slide it was made of.
+    less: RefCell<HashMap<SlideId, (Arc<Slide>, Arc<Slide>)>>,
 }
 
 impl Inks {
@@ -34,6 +38,7 @@ impl Inks {
     pub(super) fn forget(&mut self) {
         self.read.borrow_mut().clear();
         self.filed.borrow_mut().clear();
+        self.less.borrow_mut().clear();
         self.bare = None;
     }
 }
@@ -240,13 +245,58 @@ impl DeckPane {
         all
     }
 
-    /// Whether a shape is ink.
-    pub(super) fn is_ink(&self, s: &Shape) -> bool {
+    pub(super) fn has_ink(&self) -> bool {
+        self.deck().is_some_and(|d| d.slides.iter().any(|s| s.shapes.iter().any(|x| self.is_ink_of(s.id, x))))
+    }
+
+    pub(super) fn turn_ink(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.inks.hidden = !self.inks.hidden;
+        self.inks.bare = None;
+        crate::ink::hand::put_down(self, cx);
+        cx.notify();
+    }
+
+    /// A deck as it is drawn: without its ink while that is hidden.
+    pub(super) fn drawn(&self, deck: Arc<Presentation>) -> Arc<Presentation> {
+        if !self.inks.hidden || self.mastering() {
+            return deck;
+        }
+        let mut less = self.inks.less.borrow_mut();
+        let slides: Vec<Arc<Slide>> = deck
+            .slides
+            .iter()
+            .map(|s| {
+                if let Some((_, own)) = less.get(&s.id).filter(|(was, _)| Arc::ptr_eq(was, s)) {
+                    return own.clone();
+                }
+                let own = if s.shapes.iter().any(|x| self.is_ink_of(s.id, x)) {
+                    let mut own = (**s).clone();
+                    own.shapes.retain(|x| !self.is_ink_of(s.id, x));
+                    Arc::new(own)
+                } else {
+                    s.clone()
+                };
+                less.insert(s.id, (s.clone(), own.clone()));
+                own
+            })
+            .collect();
+        if slides.iter().zip(&deck.slides).all(|(a, b)| Arc::ptr_eq(a, b)) {
+            return deck.clone();
+        }
+        Arc::new(Presentation { slides, ..(*deck).clone() })
+    }
+
+    fn is_ink_of(&self, slide: SlideId, s: &Shape) -> bool {
         match &s.kind {
             ShapeKind::Opaque { xml, .. } => xml.contains("contentPart"),
-            ShapeKind::Picture { .. } => self.slide_now().is_some_and(|slide| self.filed(slide.id).contains_key(&s.id)),
+            ShapeKind::Picture { .. } => self.filed(slide).contains_key(&s.id),
             _ => false,
         }
+    }
+
+    /// Whether a shape is ink.
+    pub(super) fn is_ink(&self, s: &Shape) -> bool {
+        self.slide_now().is_some_and(|slide| self.is_ink_of(slide.id, s))
     }
 
     /// The deck the slide in the middle is drawn from while the Draw page is open, or while a view stands in the place of a shape: the ink and the view are over it.
@@ -286,7 +336,7 @@ impl DeckPane {
 
     /// Whether the ink is to be over the slide: while it is drawn on, and after until its picture has the ink.
     pub(super) fn inking(&self) -> bool {
-        self.pages.on == tools::Tab::Draw || self.inks.bare.is_some() && !self.inks_shown()
+        !self.inks.hidden && (self.pages.on == tools::Tab::Draw || self.inks.bare.is_some() && !self.inks_shown())
     }
 
     fn inks_shown(&self) -> bool {
@@ -297,6 +347,14 @@ impl DeckPane {
 
     /// The tool put down where its page is left.
     pub(super) fn ink_sync(&mut self, cx: &mut Context<Self>) {
+        // A pen taken up shows what it draws, and what is not seen is not chosen.
+        if self.inks.hidden {
+            if self.inks.ink.tool().is_some() {
+                self.inks.hidden = false;
+            } else if self.state().is_some_and(|st| st.selection.shapes.iter().any(|id| st.shape(*id).is_some_and(|s| self.is_ink(s)))) {
+                self.run("edit.deselect", json!({}), cx);
+            }
+        }
         if self.inks.ink.tool().is_some() && (self.pages.on != tools::Tab::Draw || self.way != view::Way::Slide) {
             crate::ink::hand::put_down(self, cx);
         }
@@ -323,6 +381,9 @@ impl InkHost for DeckPane {
     }
 
     fn ink_drawings(&self, place: Place) -> Vec<Drawing> {
+        if self.inks.hidden {
+            return Vec::new();
+        }
         self.deck().and_then(|d| d.slides.iter().find(|s| u64::from(s.id.0) == place)).map(|s| self.inks_on(s)).unwrap_or_default()
     }
 

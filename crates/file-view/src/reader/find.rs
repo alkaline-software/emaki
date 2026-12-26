@@ -93,6 +93,34 @@ impl Reader {
         true
     }
 
+    /// Looked through for a note's find, whose card is the note's: the same words
+    /// again do nothing, and none let it go.
+    pub(crate) fn find_for_note(&mut self, words: &str, case: bool, whole: bool, cx: &mut Context<Self>) {
+        let open = !words.trim().is_empty();
+        if self.is_open() && (self.find.open != open || open && (self.find.asked != words || (self.find.case, self.find.whole) != (case, whole))) {
+            (self.find.open, self.find.case, self.find.whole) = (open, case, whole);
+            self.given = Some(words.to_string());
+            self.find_run(cx);
+        }
+    }
+
+    pub(crate) fn found_for_note(&self) -> usize {
+        if self.find.open { self.find.total } else { 0 }
+    }
+
+    /// The nth match gone to, or none stood on.
+    pub(crate) fn find_nth(&mut self, n: Option<usize>, cx: &mut Context<Self>) {
+        let mut left = n.unwrap_or(usize::MAX);
+        self.find.on = self.find.hits.iter().find_map(|(page, hits)| {
+            let here = left < hits.len();
+            let at = (*page, left);
+            left = left.saturating_sub(hits.len());
+            here.then_some(at)
+        });
+        self.find_show(true, cx);
+        cx.notify();
+    }
+
     /// The field was written in.
     pub(super) fn find_typed(&mut self, cx: &mut Context<Self>) {
         if self.find.open && self.find_input.read(cx).value().as_ref() != self.find.asked {
@@ -138,7 +166,7 @@ impl Reader {
         });
         self.find = Finding { open: was.open, case: was.case, whole: was.whole, from: begun.0, begun: Some(begun), ..Default::default() };
         cx.notify();
-        let asked = self.find_input.read(cx).value().to_string();
+        let asked = self.given.clone().unwrap_or_else(|| self.find_input.read(cx).value().to_string());
         self.find.asked = asked.clone();
         let (Some(doc), Some(query), true) = (self.doc().cloned(), Query::new(&asked, was.case, was.whole), was.open) else { return };
         self.find.from = self.find.from.min(doc.len() - 1);
@@ -197,6 +225,9 @@ impl Reader {
                 self.find.total += hits.len();
                 self.find.hits.insert(page, hits);
             }
+        }
+        if self.framed {
+            return cx.notify();
         }
         if let Some((page, ix)) = self.find.again.filter(|(page, _)| self.find.done.contains(page)) {
             self.find.again = None;
@@ -325,7 +356,10 @@ impl Reader {
     pub(super) fn find_card(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::widgets::{card_button, find_card};
         let moving = self.motion.amount("find", self.find.open, cx);
-        if self.card <= 0. {
+        // There from the first frame of its coming, clear as it is: its field
+        // has the keyboard already, and a product that finds the keyboard on
+        // nothing drawn takes it back.
+        if self.card <= 0. && !self.find.open || self.framed {
             return None;
         }
         let theme = cx.theme().clone();

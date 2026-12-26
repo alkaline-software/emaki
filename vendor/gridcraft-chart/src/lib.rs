@@ -12,6 +12,7 @@
 
 mod axis;
 mod deep;
+mod stand;
 mod raster;
 mod render;
 mod resolve;

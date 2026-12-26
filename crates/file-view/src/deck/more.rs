@@ -242,7 +242,12 @@ impl DeckPane {
                 call("deck-language", "icons/language.svg", phrase("Language"), Self::drop_languages).live(self.writing().is_some() || self.thing_shape().is_some()),
                     call("deck-thesaurus", crate::parts::thesaurus::REVIEW.0, crate::parts::thesaurus::REVIEW.1, Self::drop_thesaurus).live(self.has_thesaurus()),
                 does("deck-read-only", "icons/lock.svg", phrase("Always Open Read-Only"), "show.readonly", json!({})).lit(self.deck().is_some_and(|d| d.show.read_only)),
-            ]),
+                call("deck-ink-hide", "icons/eye-off.svg", phrase("Hide Ink"), Self::turn_ink).lit(self.inks.hidden).live(self.inks.hidden || self.has_ink()).reads(),
+                call("deck-spelling", crate::parts::spell::REVIEW_SHORT.0, crate::parts::spell::REVIEW_SHORT.1, |this: &mut Self, w, cx| crate::parts::spell::Spells::spell_turn(this, w, cx)).short(phrase("Spelling")),
+            ].into_iter().chain(crate::parts::translate::ready().then(|| call("deck-translate", crate::parts::translate::REVIEW.0, crate::parts::translate::REVIEW.1, |this: &mut Self, w, cx| {
+                    let under = this.anchors.borrow().get("deck-translate").copied();
+                    crate::parts::translate::Translates::turn_words(this, under, w, cx)
+                }).reads())).collect()),
         ]
     }
 
@@ -562,7 +567,7 @@ impl DeckPane {
 
     /// What was chosen in one of them, where it is one of these.
     pub(super) fn picked_more(&mut self, what: &'static str, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.photo_picked(what, key, cx) || self.thing_picked(what, key, cx) {
+        if self.photo_picked(what, key, cx) || self.ground_picked(what, key, cx) || self.table_effect_picked(what, key, cx) || self.thing_picked(what, key, cx) {
             return true;
         }
         match what {

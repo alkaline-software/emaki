@@ -703,7 +703,9 @@ impl Browser {
     /// panel.
     fn ask_system(&mut self, mut ask: Ask, tell: oneshot::Sender<Option<Chosen>>, cx: &mut Context<Self>) {
         // It remembers where it was left by itself.
-        if !ask.saves() && self.last.contains_key(&(ask.key, None)) {
+        if let Some(folder) = ask.choose.as_ref().and_then(|c| c.parent()) {
+            ask.start = Some(folder.to_path_buf());
+        } else if !ask.saves() && self.last.contains_key(&(ask.key, None)) {
             ask.start = None;
         }
         let asked = crate::system::ask(&ask, cx);
@@ -733,7 +735,10 @@ impl Browser {
         let title = ask.title.clone();
         let begins = ask.start.as_ref().filter(|_| place.is_none()).map(|p| p.to_string_lossy().to_string());
         let last = self.last.get(&(ask.key, place.clone())).cloned();
-        let start = if ask.saves() { begins.or(last) } else { last.or(begins) };
+        let there = ask.choose.as_ref().filter(|c| place.is_none() && c.exists()).map(|c| c.to_string_lossy().to_string());
+        let beside = there.as_deref().and_then(parent_of);
+        let start = beside.or_else(|| if ask.saves() { begins.or(last) } else { last.or(begins) });
+        self.choose_after = there;
         self.ask = ask;
         self.tell = Some(tell);
         self.back.clear();
@@ -1273,9 +1278,11 @@ impl Browser {
         if !matches!(self.read, Read::Ready(_)) || !self.makes() {
             return;
         }
+        let taken = |name: &str| matches!(&self.read, Read::Ready(l) if l.entries.iter().any(|e| e.name == name));
+        let offered = self.ask.fresh.clone().filter(|name| !taken(name)).unwrap_or_else(|| t("Untitled Folder").into());
         let input = cx.new(|cx| {
             let mut s = InputState::new(window, cx);
-            s.set_value(t("Untitled Folder"), window, cx);
+            s.set_value(offered, window, cx);
             s
         });
         cx.subscribe_in(&input, window, |this, input, ev: &InputEvent, window, cx| {
@@ -3301,7 +3308,11 @@ impl Browser {
                 .border_t_1()
                 .border_color(theme.border)
                 .child(icons::icon(self.host.icon(&name, false, false, theme.mode.is_dark()), px(20.)).flex_shrink_0())
-                .child(h_flex().flex_1().min_w_0().h(px(30.)).px(px(10.)).items_center().rounded(px(7.)).bg(gpui_component::input::ground(&theme)).child(Input::new(input).appearance(false).bordered(false).px_0().text_size(px(13.))))
+                .child(h_flex().flex_1().min_w_0().h(px(30.)).px(px(10.)).items_center().rounded(px(7.)).bg(gpui_component::input::ground(&theme))
+                    // The field says its Return itself and passes it on: it
+                    // chose twice, and came back as a letter over what was selected.
+                    .on_action(|_: &gpui_component::input::Enter, _, _| {})
+                    .child(Input::new(input).appearance(false).bordered(false).px_0().text_size(px(13.))))
                 .into_any_element(),
         )
     }

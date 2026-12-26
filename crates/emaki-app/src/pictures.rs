@@ -82,9 +82,115 @@ fn make(_path: &Path, _to: &Path) -> bool {
 static MAKING: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 static FAILED: LazyLock<Mutex<HashSet<PathBuf>>> = LazyLock::new(Default::default);
 
-/// Width and height of a picture gpui draws, from its header.
+/// Width and height a picture gpui draws shows at, from its header.
 pub fn dims(path: &Path) -> Option<(u32, u32)> {
-    crate::workbench::file_image_dims(path).or_else(|| image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_dimensions().ok())
+    if ext_of(&path.to_string_lossy()) == "svg" {
+        return Svg::of(&std::fs::read_to_string(path).ok()?).size();
+    }
+    let (w, h) = crate::workbench::file_image_dims(path).or_else(|| image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_dimensions().ok())?;
+    // A photo whose camera was turned is stored on its side and shown
+    // upright: its size is the one it shows at.
+    Some(if turned(path) { (h, w) } else { (w, h) })
+}
+
+/// Whether a picture's own orientation turns it a quarter, as a photo
+/// taken with the camera on its side says in its EXIF.
+fn turned(path: &Path) -> bool {
+    use image::metadata::Orientation::*;
+    use image::ImageDecoder as _;
+    let Some(mut decoder) = image::ImageReader::open(path).ok().and_then(|r| r.with_guessed_format().ok()).and_then(|r| r.into_decoder().ok()) else { return false };
+    matches!(decoder.orientation(), Ok(Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH))
+}
+
+/// An SVG's root, read for how large it is.
+#[derive(Default)]
+pub struct Svg {
+    /// Where the root's attributes stand in the text: after `<svg`, to the tag's end.
+    tag: std::ops::Range<usize>,
+    /// Its own width and height, in pixels; a share of the page (`100%`) is none.
+    own: (Option<f32>, Option<f32>),
+    /// The width and height of its `viewBox`.
+    room: Option<(f32, f32)>,
+}
+
+impl Svg {
+    pub fn of(text: &str) -> Self {
+        let Some(from) = text.match_indices("<svg").map(|(at, _)| at + 4).find(|at| text[*at..].starts_with(|c: char| c.is_whitespace() || c == '>' || c == '/')) else { return Self::default() };
+        let mut svg = Svg { tag: from..from, ..Default::default() };
+        let mut rest = &text[from..];
+        while let Some((name, value, after)) = attribute(rest) {
+            match name {
+                "width" => svg.own.0 = pixels(value),
+                "height" => svg.own.1 = pixels(value),
+                "viewBox" => {
+                    let n: Vec<f32> = value.split([' ', ',', '\n', '\t']).filter_map(|v| v.parse().ok()).collect();
+                    svg.room = (n.len() == 4 && n[2] > 0. && n[3] > 0.).then(|| (n[2], n[3]));
+                }
+                _ => {}
+            }
+            rest = after;
+        }
+        svg.tag.end = text.len() - rest.len();
+        svg
+    }
+
+    /// Its size where it has one of its own: one side alone goes by the shape
+    /// of its `viewBox`.
+    pub fn size(&self) -> Option<(u32, u32)> {
+        let (w, h) = match (self.own, self.room) {
+            ((Some(w), Some(h)), _) => (w, h),
+            ((Some(w), None), Some((rw, rh))) => (w, w * rh / rw),
+            ((None, Some(h)), Some((rw, rh))) => (h * rw / rh, h),
+            _ => return None,
+        };
+        (w >= 1. && h >= 1.).then(|| (w.round() as u32, h.round() as u32))
+    }
+
+    /// The shape of one with no size of its own, height for a width of one.
+    pub fn shape(&self) -> Option<f32> {
+        self.room.map(|(w, h)| h / w)
+    }
+
+    /// `text` told to be this large: gpui draws an SVG as large as it says and
+    /// stretches that, so an icon with no size but its `viewBox` was a blur.
+    pub fn sized(&self, text: &str, w: u32, h: u32) -> String {
+        let mut attributes = String::new();
+        let mut rest = &text[self.tag.clone()];
+        while let Some((name, value, after)) = attribute(rest) {
+            if !matches!(name, "width" | "height") {
+                let quote = if value.contains('"') { '\'' } else { '"' };
+                attributes += &format!(" {name}={quote}{value}{quote}");
+            }
+            rest = after;
+        }
+        format!("{} width=\"{w}\" height=\"{h}\"{attributes}{}", &text[..self.tag.start], &text[self.tag.end..])
+    }
+}
+
+/// The first attribute of a tag's rest: its name, its value and what follows.
+fn attribute(rest: &str) -> Option<(&str, &str, &str)> {
+    let rest = rest.trim_start();
+    let end = rest.find(|c: char| c == '=' || c == '>' || c == '/' || c.is_whitespace()).filter(|at| *at > 0)?;
+    let after = rest[end..].trim_start().strip_prefix('=')?.trim_start();
+    let quote = after.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+    let close = after[1..].find(quote)? + 1;
+    Some((&rest[..end], &after[1..close], &after[close + 1..]))
+}
+
+/// A length of an SVG's in pixels, by its unit.
+fn pixels(value: &str) -> Option<f32> {
+    let value = value.trim();
+    let digits = value.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | '-' | '+'))).unwrap_or(value.len());
+    let one = match value[digits..].trim() {
+        "" | "px" => 1.,
+        "pt" => 4. / 3.,
+        "pc" | "em" | "rem" => 16.,
+        "in" => 96.,
+        "cm" => 96. / 2.54,
+        "mm" => 96. / 25.4,
+        _ => return None,
+    };
+    value[..digits].parse::<f32>().ok().filter(|n| *n > 0.).map(|n| n * one)
 }
 
 impl Workbench {
@@ -1042,6 +1148,25 @@ mod tests {
         assert!(Arc::ptr_eq(&shrink(small.clone(), THUMB_PX), &small));
         let large = render(2000, 1288, 1);
         assert!(Arc::ptr_eq(&shrink(large.clone(), 0), &large));
+    }
+
+    #[test]
+    fn an_svg_is_as_large_as_it_says() {
+        let size = |text: &str| Svg::of(text).size();
+        assert_eq!(size(r#"<?xml version="1.0"?><!-- <svgs> --><svg xmlns="x" width="300" height='200px' viewBox="0 0 3 2">"#), Some((300, 200)));
+        assert_eq!(size(r#"<svg width="1in" viewBox="0 0 2 1"/>"#), Some((96, 48)));
+        assert_eq!(size(r#"<svg width="100%" height="100%" viewBox="0 0 24 24"><rect width="9" height="9"/></svg>"#), None);
+        assert_eq!((size("<svg>"), size(""), size("<svg")), (None, None, None));
+    }
+
+    /// Told a size it keeps all else it says, and only the root is told.
+    #[test]
+    fn an_svg_with_no_size_is_told_one() {
+        let text = r#"<svg width="100%" viewBox="0 0 24 12" fill='a"b'><rect width="9"/></svg>"#;
+        let svg = Svg::of(text);
+        assert_eq!(svg.shape(), Some(0.5));
+        assert_eq!(svg.sized(text, 256, 128), r#"<svg width="256" height="128" viewBox="0 0 24 12" fill='a"b'><rect width="9"/></svg>"#);
+        assert_eq!(Svg::of("<svg viewBox='0,0,2,2'>").sized("<svg viewBox='0,0,2,2'>", 4, 4), r#"<svg width="4" height="4" viewBox="0,0,2,2">"#);
     }
 
     #[test]

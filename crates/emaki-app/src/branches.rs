@@ -3,6 +3,7 @@
 //! to sign in when the remote does not take who is asking
 //! (`docs/panels.md`, Branches).
 
+use cursors::{Cursor, Pointer as _};
 use file_view::widgets::{hover_layer, Lights as _};
 use crate::look::{light, under};
 use std::time::{Duration, Instant};
@@ -572,7 +573,7 @@ impl Workbench {
             CommitDo::CopySha => return cx.write_to_clipboard(ClipboardItem::new_string(sha)),
             CommitDo::View => {
                 if let Some(url) = git::commit_url(&root, &sha) {
-                    cx.open_url(&url);
+                    crate::sys::open_url(&url, cx);
                 }
                 return;
             }
@@ -585,7 +586,7 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let dir = root.clone();
             let done = cx.background_executor().spawn(async move { if what == CommitDo::Undo { git::undo_last(&dir).map(Some) } else { git::revert(&dir, &sha).map(|_| None) } }).await;
-            this.update_in(cx, |this, window, cx| {
+            crate::workbench::back_home(&this, cx, |this, window, cx| {
                 this.committing = false;
                 match done {
                     // The commit's words are back in the fields it was
@@ -604,8 +605,7 @@ impl Workbench {
                 }
                 this.read_git(root, cx);
                 cx.notify();
-            })
-            .ok();
+            });
         })
         .detach();
     }
@@ -839,7 +839,7 @@ impl Workbench {
             .left(self.history_files_w_now() - crate::panels::PANEL_GRIP / 2.)
             .w(crate::panels::PANEL_GRIP)
             .occlude()
-            .cursor(CursorStyle::ResizeLeftRight)
+            .pointer(Cursor::ColumnWidth)
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -956,7 +956,7 @@ impl Workbench {
         cx.spawn_in(window, async move |this, cx| {
             let dir = root.clone();
             let done = cx.background_executor().spawn(async move { git::commit(&dir, &summary, &body, (!all).then_some(&files[..])) }).await;
-            this.update_in(cx, |this, window, cx| {
+            crate::workbench::back_home(&this, cx, |this, window, cx| {
                 this.committing = false;
                 match done {
                     Ok(()) => {
@@ -971,8 +971,7 @@ impl Workbench {
                 }
                 this.read_git(root, cx);
                 cx.notify();
-            })
-            .ok();
+            });
         })
         .detach();
     }
@@ -1227,7 +1226,7 @@ impl Workbench {
         let label = tf("View on {host}", &[("host", &git::host_name(&git::host_of(&url).0))]);
         Some(small_pill("branch-web", "icons/globe.svg", label, Press::Primary, false, cx.theme()).on_click(cx.listener(move |_, _, window, cx| {
             swallow_click(window, cx);
-            cx.open_url(&url);
+            crate::sys::open_url(&url, cx);
         })))
     }
 
@@ -1596,7 +1595,7 @@ impl Workbench {
                 h_flex()
                     .items_center()
                     .child(div().flex_1().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(t("Create a branch")))
-                    .child(Button::new("branch-new-close").ghost().xsmall().icon(IconName::Close).on_click(cx.listener(|this, _, window, cx| this.branch_new_close(window, cx)))),
+                    .child(Button::new("branch-new-close").ghost().cursor_pointer().xsmall().icon(IconName::Close).on_click(cx.listener(|this, _, window, cx| this.branch_new_close(window, cx)))),
             )
             .child(
                 v_flex()
@@ -1749,7 +1748,7 @@ impl Workbench {
             }
             Some(a) if a.ssh => {
                 steps.push(step(1, t("Check your key"), vec![self.command_box("gate-ssh".into(), "ssh -T git@github.com".into(), false, cx), quiet(t("This repository is reached over ssh, with a key and no password. GitHub answers with your name when it knows the key.").into()).into_any_element()]).into_any_element());
-                let link = small_pill("gate-ssh-docs", "icons/external-link.svg", t("How to add a key"), Press::Quiet, false, &theme).on_click(|_, _, cx| cx.open_url("https://docs.github.com/en/authentication/connecting-to-github-with-ssh"));
+                let link = small_pill("gate-ssh-docs", "icons/external-link.svg", t("How to add a key"), Press::Quiet, false, &theme).on_click(|_, _, cx| crate::sys::open_url("https://docs.github.com/en/authentication/connecting-to-github-with-ssh", cx));
                 steps.push(step(2, t("Add a key if it does not"), vec![h_flex().child(link).into_any_element()]).into_any_element());
             }
             Some(a) => {
@@ -1761,7 +1760,7 @@ impl Workbench {
                     } else if cfg!(windows) {
                         self.command_box("gate-gh-install".into(), "winget install --id GitHub.cli".into(), false, cx)
                     } else {
-                        h_flex().child(small_pill("gate-gh-linux", "icons/external-link.svg", t("How to install it on Linux"), Press::Quiet, false, &theme).on_click(|_, _, cx| cx.open_url("https://github.com/cli/cli/blob/trunk/docs/install_linux.md"))).into_any_element()
+                        h_flex().child(small_pill("gate-gh-linux", "icons/external-link.svg", t("How to install it on Linux"), Press::Quiet, false, &theme).on_click(|_, _, cx| crate::sys::open_url("https://github.com/cli/cli/blob/trunk/docs/install_linux.md", cx))).into_any_element()
                     };
                     steps.push(step(n, t("Install GitHub's command line tool"), vec![install, quiet(t("It signs in through the browser and hands git the sign-in, with no token to copy.").into()).into_any_element()]).into_any_element());
                 }
@@ -1799,7 +1798,7 @@ impl Workbench {
                         .gap(px(8.))
                         .items_center()
                         .child(quiet(t("No account yet?").into()))
-                        .child(small_pill("gate-signup", "icons/external-link.svg", t("Create one on GitHub"), Press::Quiet, false, &theme).on_click(|_, _, cx| cx.open_url("https://github.com/signup"))),
+                        .child(small_pill("gate-signup", "icons/external-link.svg", t("Create one on GitHub"), Press::Quiet, false, &theme).on_click(|_, _, cx| crate::sys::open_url("https://github.com/signup", cx))),
                 )
             })
             .child(

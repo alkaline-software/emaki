@@ -776,7 +776,7 @@ impl DeckPane {
         use deckcraft_model::text::Action;
         if let Action::Url { url } = action {
             if wordcraft_doc::link::is_web_or_mail_link(url.trim()) {
-                cx.open_url(url.trim());
+                crate::sys::go(url.trim(), cx);
             }
         } else if let Some(to) = self.slide_of(action) {
             self.go(to, cx);
@@ -1357,7 +1357,7 @@ impl DeckPane {
         // As it is seen: with the words nobody took on it.
         let seen = self.seen();
         let bare = self.bare_deck(cx);
-        let Some(deck) = seen.as_ref().map(|s| s.deck.clone()).or(bare).or(self.deck().cloned()) else { return div().into_any_element() };
+        let Some(deck) = seen.as_ref().map(|s| s.deck.clone()).or(bare).or(self.deck().cloned()).map(|d| self.drawn(d)) else { return div().into_any_element() };
         let at = self.slide();
         let (left, top, scale) = self.stands();
         let (sw, sh) = (deck.slide_size.width as f32 * scale, deck.slide_size.height as f32 * scale);

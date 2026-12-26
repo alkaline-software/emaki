@@ -212,7 +212,7 @@ pub fn ppr_inner(w: &mut W, p: &ParaProps, framed: bool, num_change: Option<&Cha
     let lines = p.drop_cap.filter(|l| *l > 0);
     let own = p.frame.as_deref().filter(|_| p.framed("dropCap").filter(|d| *d != "none").map(|_| p.framed("lines").and_then(|l| l.parse().ok()).unwrap_or(3)) == lines);
     if let Some(own) = own {
-        let attrs: Vec<(&str, &str)> = own.lines().filter_map(|l| l.split_once('=')).collect();
+        let attrs: Vec<(&str, &str)> = own.lines().filter(|l| l.starts_with("w:")).filter_map(|l| l.split_once('=')).collect();
         w.empty("w:framePr", &attrs);
     } else if framed && let Some(lines) = lines {
         w.empty(

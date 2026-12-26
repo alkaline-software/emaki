@@ -328,32 +328,68 @@ fn painted(svg: &str, colors: &Colors, theme: &Theme, drawn: bool) -> Option<Str
 pub fn colors_of(svg: &str) -> Colors {
     let mut out = Colors::default();
     let Some(doc) = xml::parse(svg.as_bytes()) else { return out };
-    let read = |e: &xml::El, what: &str| -> Option<Paint> {
-        let mark = if what == "stroke" { "_Stroke_" } else { "_Fill_" };
-        let class = e.attr("class").unwrap_or("").split_whitespace().find(|c| c.starts_with("MsftOfcThm_") && c.contains(mark));
-        if let Some(name) = class.and_then(|c| c.strip_prefix("MsftOfcThm_")) {
-            let of = |what: &str| name.split('_').find_map(|p| p.strip_prefix(what)).and_then(|v| v.parse::<u32>().ok());
-            let slot = match name.split('_').next().unwrap_or("") {
-                "Text1" => 0,
-                "Background1" => 1,
-                "Text2" => 2,
-                "Background2" => 3,
-                "Hyperlink" => 10,
-                "FollowedHyperlink" => 11,
-                accent => accent.strip_prefix("Accent").and_then(|n| n.parse::<u8>().ok()).map_or(0, |n| n + 3),
-            };
-            debug_assert!(usize::from(slot) < SLOTS.len());
-            return Some(Paint::Theme { slot, keeps: of("lumMod").map_or(100_000, |v| v * 1000), adds: of("lumOff").map_or(0, |v| v * 1000) });
-        }
-        u32::from_str_radix(e.attr(what)?.strip_prefix('#')?, 16).ok().map(Paint::Rgb)
-    };
     doc.root.each(&mut |e| {
         if SHAPES.contains(&xml::local(&e.name)) {
-            out.fill = out.fill.or_else(|| read(e, "fill"));
-            out.line = out.line.or_else(|| read(e, "stroke"));
+            out.fill = out.fill.or_else(|| paint_of(e, "fill"));
+            out.line = out.line.or_else(|| paint_of(e, "stroke"));
         }
     });
     out
+}
+
+/// What a shape's fill or its line is painted with, by the class Office gave it.
+fn paint_of(e: &xml::El, what: &str) -> Option<Paint> {
+    let mark = if what == "stroke" { "_Stroke_" } else { "_Fill_" };
+    let class = e.attr("class").unwrap_or("").split_whitespace().find(|c| c.starts_with("MsftOfcThm_") && c.contains(mark));
+    if let Some(name) = class.and_then(|c| c.strip_prefix("MsftOfcThm_")) {
+        let of = |what: &str| name.split('_').find_map(|p| p.strip_prefix(what)).and_then(|v| v.parse::<u32>().ok());
+        let slot = match name.split('_').next().unwrap_or("") {
+            "Text1" => 0,
+            "Background1" => 1,
+            "Text2" => 2,
+            "Background2" => 3,
+            "Hyperlink" => 10,
+            "FollowedHyperlink" => 11,
+            accent => accent.strip_prefix("Accent").and_then(|n| n.parse::<u8>().ok()).map_or(0, |n| n + 3),
+        };
+        debug_assert!(usize::from(slot) < SLOTS.len());
+        return Some(Paint::Theme { slot, keeps: of("lumMod").map_or(100_000, |v| v * 1000), adds: of("lumOff").map_or(0, |v| v * 1000) });
+    }
+    u32::from_str_radix(e.attr(what)?.strip_prefix('#')?, 16).ok().map(Paint::Rgb)
+}
+
+/// An SVG whose colors are the theme's by name, in the colors those have now. None where there is nothing to change.
+pub fn rethemed(svg: &str, theme: &Theme) -> Option<String> {
+    if !svg.contains("MsftOfcThm_") {
+        return None;
+    }
+    let mut doc = xml::parse(svg.as_bytes())?;
+    let mut rules: Vec<(String, String)> = Vec::new();
+    doc.root.each_mut(&mut |e| {
+        if !SHAPES.contains(&xml::local(&e.name)) {
+            return;
+        }
+        for (what, line) in [("fill", false), ("stroke", true)] {
+            let Some(paint @ Paint::Theme { .. }) = paint_of(e, what) else { continue };
+            e.set(what, format!("#{:06X}", paint.rgb(theme)));
+            rules.extend(class(paint, theme, line));
+        }
+    });
+    doc.root.each_mut(&mut |e| {
+        if e.is("style") {
+            for c in &mut e.children {
+                let xml::Node::Raw(text) = c else { continue };
+                for (name, rule) in &rules {
+                    let Some(from) = text.find(&format!(".{name} ")) else { continue };
+                    let Some(to) = text[from..].find('}') else { continue };
+                    text.replace_range(from..from + to + 1, rule);
+                }
+            }
+        }
+    });
+    let mut out = String::new();
+    doc.root.write(&mut out);
+    (out != svg).then_some(out)
 }
 
 #[cfg(test)]
@@ -444,5 +480,21 @@ mod tests {
         }
         let deck = deckcraft_pptx::import(&sample::deck(&theme, (960., 540.), &[vec![icon.piece(Look::Filled, &Colors::default(), &theme, &Frame { home: Home::Slide, id: 2, name: "a".into(), alt: "Heart".into(), at: (10., 10.), size: (72., 72.) }).unwrap()]])).unwrap();
         assert_eq!((deck.slides[0].shapes[0].kind_name(), deck.slides[0].shapes[0].descr.as_str()), ("picture", "Heart"));
+    }
+
+    /// A graphic in the theme's text color follows the theme from light to dark, and one in a color of its own stays.
+    #[test]
+    fn a_graphic_follows_the_theme() {
+        let light = Theme::default();
+        let mut dark = light.clone();
+        dark.colors.swap(0, 1);
+        let svg = named("heart").unwrap().svg(Look::Lines);
+        let of_theme = recolored(&svg, &Colors { line: Some(Paint::slot(0)), ..Default::default() }, &light).unwrap();
+        let hex = |t: &Theme| format!("#{:06X}", t.colors[0]);
+        let now = rethemed(&of_theme, &dark).unwrap();
+        assert!(now.contains(&format!("stroke=\"{}\"", hex(&dark))) && now.contains(&format!("stroke:{}", hex(&dark))) && !now.contains(&hex(&light)), "{now}");
+        assert_eq!(rethemed(&now, &light).unwrap(), rethemed(&of_theme, &light).unwrap_or(of_theme));
+        let own = recolored(&svg, &Colors { line: Some(Paint::Rgb(0x123456)), ..Default::default() }, &light).unwrap();
+        assert_eq!(rethemed(&own, &dark), None);
     }
 }

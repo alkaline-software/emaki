@@ -114,6 +114,14 @@ impl Viewer {
                     _ => pane.update(cx, |p, cx| p.open_peek(with.parse().unwrap_or(0), point(px(120.), px(200.)), cx)),
                 }
             }
+            // How long a letter typed in the middle of the text takes to be
+            // drawn, and a flick of the page: the middle of so many, and the
+            // longest (`bench=40`).
+            "bench" => {
+                let times: usize = with.parse().unwrap_or(40);
+                let Some(pane) = self.pane.clone() else { return true };
+                cx.defer_in(window, move |_, window, cx| bench(pane, times, window, cx));
+            }
             // The words the clipboard is given, and what it holds.
             "clip" => cx.write_to_clipboard(gpui::ClipboardItem::new_string(with.replace("\\n", "\n").replace("\\t", "\t"))),
             "clipboard" => eprintln!("clipboard: {:?}", cx.read_from_clipboard().map(|i| (i.text(), i.entries().len()))),
@@ -134,6 +142,63 @@ impl Viewer {
         cx.notify();
         true
     }
+}
+
+fn bench(pane: Entity<Pane>, times: usize, window: &mut Window, cx: &mut Context<Viewer>) {
+    let (handle, viewer) = (window.window_handle(), cx.weak_entity());
+    cx.defer(move |cx| {
+        let _ = handle.update(cx, |_, window, cx| {
+            let Some(editor) = pane.read(cx).rendered() else { return eprintln!("bench: nothing written in as it reads") };
+            editor.update(cx, |e, cx| {
+                window.focus(&e.keyboard(), cx);
+                let (text, mid) = (e.text(), e.text().len() / 2);
+                let at = text[mid..].find(". ").map_or(mid, |n| mid + n);
+                e.set_selection_bytes(at..at, cx);
+            });
+            window.draw(cx).clear(cx);
+            let said = |what: &str, mut took: Vec<f64>| {
+                took.sort_by(f64::total_cmp);
+                eprintln!("bench {what}: {:.1} ms, {:.1} at most", took[took.len() / 2], took[took.len() - 1]);
+            };
+            let mut typed = Vec::new();
+            for _ in 0..times {
+                let at = std::time::Instant::now();
+                editor.update(cx, |e, cx| EntityInputHandler::replace_text_in_range(e, None, "x", window, cx));
+                window.draw(cx).clear(cx);
+                typed.push(at.elapsed().as_secs_f64() * 1000.);
+            }
+            said("a letter", typed);
+            let scroll = pane.read(cx).scroller();
+            let mut moved = Vec::new();
+            for _ in 0..times {
+                let at = std::time::Instant::now();
+                scroll.set_offset(scroll.offset() - point(px(0.), px(400.)));
+                pane.update(cx, |_, cx| cx.notify());
+                window.draw(cx).clear(cx);
+                moved.push(at.elapsed().as_secs_f64() * 1000.);
+            }
+            said("a flick", moved);
+            // The file opened anew, to its first drawing with words in it.
+            let path = pane.read(cx).path.clone();
+            let mut opened = Vec::new();
+            for _ in 0..5 {
+                let at = std::time::Instant::now();
+                let scrollers = pane.read(cx).scrollers.clone();
+                let again = cx.new(|cx| Pane::open(&path, scrollers, None, window, cx));
+                let _ = viewer.update(cx, |v, cx| v.show(Some(again.clone()), window, cx));
+                window.draw(cx).clear(cx);
+                let drawn = again.read(cx).rendered().is_some_and(|e| e.read(cx).tall() > 1.);
+                if drawn {
+                    opened.push(at.elapsed().as_secs_f64() * 1000.);
+                }
+            }
+            match opened.is_empty() {
+                true => eprintln!("bench opened: not in one draw"),
+                false => said("opened", opened),
+            }
+            let _ = viewer.update(cx, |v, cx| v.show(Some(pane.clone()), window, cx));
+        });
+    });
 }
 
 /// Whether a script asked for the caret to stand lit.

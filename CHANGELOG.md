@@ -2,6 +2,19 @@
 
 Each release has a section here, and `release.yml` puts that section on the GitHub Release as its notes. Write it for the person installing the app, as a numbered list: a topic in bold, then one sentence on what changed for them, with small fixes gathered under **Fixes**. Ten items at most. The reasoning belongs in AGENTS.md and `docs/`.
 
+## v0.8.4
+
+1. **Files as in Sekai**: The files panel has every tool Sekai has for Word, Excel, PowerPoint, PDF, markdown and code, with export, print, spelling and marks on a PDF.
+2. **Copilot**: The next words show in gray as you write in a file, from an agent you already use. It is off until you turn it on.
+3. **Told while you are away**: The Dock icon counts the sessions that are done or ask for you, and a notification can say so, once you turn it on in Settings.
+4. **Export a conversation** as a PDF, a picture, a Word document, a web page or markdown.
+5. **Back to Bottom**: A button by the composer takes you to the end when you have scrolled away from it.
+6. **Open a project from the Finder**, or by dropping its folder on the Dock icon.
+7. **Remote files kept**: An edit that could not be sent waits and goes when the connection is back.
+8. **Asked before leaving**: Unsaved files are asked about however Emaki is quit.
+9. **A new icon, colors and cursors**, and pictures of your files in every view of the file browser.
+10. **Fixes**: The window no longer stops redrawing after the system's appearance changes or a panel closes, Save As writes the file, ⌘F in a PDF or a deck keeps your typing, a link to a heading or a line goes there, and what a second press should close is closed.
+
 ## v0.8.3
 
 1. **Your messages stay sent**: A message Codex, Antigravity or Pi is already working on no longer comes back to the composer, and one sent as the context compacts stays in the conversation.

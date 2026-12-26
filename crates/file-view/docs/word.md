@@ -21,6 +21,7 @@ A Word document has a pane of its own (`src/word.rs`): its pages as Word lays th
 | `src/word/clip.rs` | copying and pasting, in a document and from one to another |
 | `src/word/rich.rs` | the clipboard's HTML and RTF, from other apps and for them |
 | `src/word/hand.rs` | the pointer beside placing the caret: drags by words and paragraphs, the margin that chooses lines, a table's rows, columns and borders, and what is chosen carried elsewhere |
+| `src/word/shown.rs` | how changes are shown, and the press on a bar beside one |
 | `src/word/borders.rs` | a table's borders by hand: which one is under the pointer, how far it can go, and the table made so |
 | `src/word/keys.rs` | a screen up or down, and a word in Chinese, Japanese and the like |
 | `src/word/kept.rs` | what is in the file beside what is here: whether there is anything to save, and what an .odt or an .rtf has that is not read |
@@ -33,6 +34,7 @@ A Word document has a pane of its own (`src/word.rs`): its pages as Word lays th
 | `src/word/shapes.rs` | every shape Word has, its yellow dots |
 | `src/word/several.rs` | drawings chosen together: lined up, put in order, grouped, named, hidden |
 | `src/word/pens.rs`, `looks.rs` | a table drawn by hand, the eraser, the styles of borders; Word's 103 table styles |
+| `src/word/frames.rs` | text frames and drop caps: put in, set, moved by hand, taken off |
 | `src/word/watermark.rs`, `covers.rs`, `heads.rs`, `little.rs` | watermarks, cover pages, headers and footers ready to take, and what a card offers drawn small |
 | `src/word/ink.rs` | the ink of the pages, handed to `src/ink/` |
 | `src/word/things.rs` | the shared parts (`docs/parts.md`) in a document: icons, diagrams, 3D models, a background taken out, other words, what is hard for some to read |
@@ -60,6 +62,7 @@ A Word document has a pane of its own (`src/word.rs`): its pages as Word lays th
 - **A double press on a page's top or foot goes into its header or footer**, and a double press on the body, or Escape, comes out on the same page. The engine's `insert.editHeader` knows only the default header, and its `insert.closeHeader` goes to the document's start, so `enter_header` and `leave_header` are ours: they mind a first page's and an even page's own.
 - **A command about a section runs from the page's body** (`act`): from inside a header the engine takes the wrong section.
 - **An .odt or an .rtf is not written over with less than it had** (`kept::left_out`): the engine reads neither's headers, equations or boxes, nor an .odt's styles by name and its indents, so an .rtf with any, an .odt another program wrote, or a document with any written here, asks for another name. A reader that learns one of them takes it off that list.
+- **How changes are shown is one of three** (`word/shown.rs`): all of them marked, Simple Markup, or nothing said. Simple Markup is the document laid out as without them, with a red bar beside every line that has a change, one that only lost words too (`changed_lines` in `vendor/wordcraft-layout`), and its comments shaded. A press on a bar goes from one of the first two to the other. It is the window's alone and is not written in the file.
 - **A table's border stays where it is let go** (`borders.rs`), in one step of undo, and in the file. The line under the hand stops where the border has to: a column is as wide as its longest word, and the columns under a merged cell as wide together as what is in it. A drag that leaves the table as it stood is no change (`moved` puts the document back, its mark for saving too). The engine's own `table.resizeDrag` is not used: it goes past what the words need, which the layout then takes from every other column, and beside a cell merged down it takes the wrong row.
 - **What was not touched goes back as it was** (`wordcraft-docx`'s `kept.rs`): the styles, the theme, the lists and the settings are the file's own text, and only what was changed is the engine's.
 - **From one cell to another the selection is a block of cells** (`cells.rs`), lit, deleted, formatted, copied and cut as one, as the table's tools take it. The engine's selection is a run of words, which takes in cells beside the block: a command that changes words goes through `WordPane::run`, never straight to the session.
@@ -94,6 +97,8 @@ A Word document has a pane of its own (`src/word.rs`): its pages as Word lays th
 - **A diagram made here has no definitions in the file** (`things::thin`): Word draws one by the definition the file has, and the studio's are short ones, so every layout came out in Word as boxes in a row. With none Word uses its own by the name in the data, and what Office wrote is kept. `diagram_of` lends the studio's while one is read.
 - **A diagram or a model is drawn again for a new size** in the size's own step of undo (`relaid`).
 - **The words that ask for a diagram's own are the window's alone** (`things::unasked`), and never on paper.
+- **A text frame is its paragraphs' own** (`frames.rs`, `w:framePr`): paragraphs that follow each other with the same frame are in one. The caret in it shows its edge; a press inside is for the words, on the edge it is carried, on a corner drawn to a size. Carried to another page it goes to the text there when it stands by the text.
+- **A drop cap is made by Word's own measure** (`frames::cap`): its ink from the top of the first line's letters to the foot of the last line. `tests/files/frames` has a file for each kind of frame and where Word put every line of it.
 
 ## Beside Word's ribbon
 
@@ -107,10 +112,11 @@ A page holds what Word for Mac's page of the same name does and the engine can s
 | Layout | the paper; the paragraph and where its lines may part (Pagination, Word's Line and Page Breaks); line numbers, hyphens, the way words run |
 | References | the contents, notes, captions, citations, the index, the table of authorities |
 | Mailings | envelopes and labels; the merge begun, its list; the fields, the rules, how it reads for each, the letters made |
-| Review | comments, changes, what of them is shown and all of them in a panel, two documents compared or combined, the language, the count, other words, reading aloud, what is hard to read for some; who may write |
+| Review | comments, changes, what of them is shown and all of them in a panel, two documents compared or combined, the language, the count, other words, reading aloud, what is hard to read for some, the spelling gone through, the words in another language; who may write |
 | View | what stands round the page, how large it is, two views of it, and the way it is seen; an outline has a page of its own |
 | Table | Word's Table Design and Layout in one row of icons: rows and columns, cells joined and parted, how it looks, how words and cells lie, sorting and sums, its properties |
 | Picture, Graphic, 3D Model, Shape, Chart, Diagram, Ink | what is its own, by name; then `arrange`, the same icons for all of them: how words go round it, its place, its turn, its size |
+| Frame | how words go round a text frame, where it stands and by what that is measured, its size, the room round it, its anchor, and taking it off |
 | Header, Equation | what goes in, how it is set, and Done |
 
 - **Names stand beside the icons on a page of a few things to do; a page of many (Home, a table, an equation) has icons alone.** Tools a page shares with every other of its kind, and arrows on to the next, are icons beside named ones.

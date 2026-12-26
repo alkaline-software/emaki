@@ -267,7 +267,7 @@ mod tests {
         let mut s = own::session(wordcraft_doc::Document::from_text(&format!("{}\n", super::little::LINES).repeat(8)));
         let shot = |s: &mut wordcraft_engine::Session| {
             let layout = s.layout();
-            let how = super::side::Look { body_pale: false, margins_pale: true, changes: true, marks: false, apart: false, upright: None };
+            let how = super::side::Look { body_pale: false, margins_pale: true, changes: true, simple: false, marks: false, apart: false, upright: None };
             wordcraft_render::render_page(&s.doc, &layout.pages[0], 1., &how.how())
         };
         let plain = shot(&mut s);

@@ -75,7 +75,7 @@ impl WordPane {
 
     /// The card follows the caret: out in a comment's words, away off them.
     pub(super) fn show_comment(&mut self) {
-        let here = self.session.view.show_markup.then(|| self.comment_here()).flatten();
+        let here = (self.session.view.show_markup || self.simple).then(|| self.comment_here()).flatten();
         if self.said.as_ref().map(|s| s.id) != here {
             self.said = here.map(|id| Said { id, born: Instant::now(), lines: ScrollHandle::new() });
         }

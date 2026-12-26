@@ -53,6 +53,8 @@ pub(super) enum Here {
     Diagram,
     Model,
     Ink,
+    /// A form control, or a group with one in it.
+    Control,
     /// What stands at the top or the foot of a leaf, being written.
     Ends,
 }
@@ -113,7 +115,7 @@ pub(super) const FORMATS: [(&str, &str, &str); 11] = [
 ];
 
 /// Each by its words, the engine's type and its kind of that type.
-pub(super) const CHARTS: [(&str, &str, &str, &str); 50] = [
+pub(super) const CHARTS: [(&str, &str, &str, &str); 51] = [
     (phrase("Column"), "column", "clustered", "icons/chart-bar.svg"),
     (phrase("Stacked Column"), "column", "stacked", "icons/chart-column-stacked.svg"),
     (phrase("Bar"), "bar", "clustered", "icons/chart-bar-horizontal.svg"),
@@ -153,6 +155,7 @@ pub(super) const CHARTS: [(&str, &str, &str, &str); 50] = [
     (phrase("3-D Clustered Column"), "column", "clustered3d", "icons/chart-bar.svg"),
     (phrase("3-D Stacked Column"), "column", "stacked3d", "icons/chart-column-stacked.svg"),
     (phrase("3-D 100% Stacked Column"), "column", "stacked1003d", "icons/chart-column-stacked.svg"),
+    (phrase("3-D Column"), "column", "ranks3d", "icons/chart-bar.svg"),
     (phrase("3-D Clustered Bar"), "bar", "clustered3d", "icons/chart-bar-horizontal.svg"),
     (phrase("3-D Stacked Bar"), "bar", "stacked3d", "icons/chart-bar-stacked.svg"),
     (phrase("3-D 100% Stacked Bar"), "bar", "stacked1003d", "icons/chart-bar-stacked.svg"),
@@ -354,6 +357,7 @@ impl SheetPane {
             Some(What::Image) => Some(Here::Picture),
             Some(What::Shape) => Some(Here::Shape),
             Some(What::Slicer) => Some(Here::Slicer),
+            Some(What::Control | What::Tie) => Some(Here::Control),
             None if self.pivot_here().is_some() => Some(Here::Pivot),
             None => self.table_here().map(|_| Here::Table),
         }
@@ -484,9 +488,10 @@ impl SheetPane {
                 call("sheet-table", "icons/insert-table.svg", phrase("Table"), |this: &mut Self, w, cx| this.drop_tables("sheet-table", w, cx)).lit(self.table_here().is_some()),
                 call("sheet-pivot", "icons/table-options.svg", phrase("PivotTable"), Self::drop_pivots),
                 self.slicer_tool("sheet-slicers"),
+                self.forms_tool(),
             ]),
             named(Hue::Put, vec![
-                call("sheet-picture", "icons/photo.svg", phrase("Insert Picture…"), Self::ask_picture).short(phrase("Picture")),
+                call("sheet-picture", "icons/photo.svg", phrase("Insert Picture…"), Self::ask_picture).short(phrase("Picture")).kinds("sheet-picture-kinds", phrase("Insert Picture From"), Do::Menu(crate::parts::screen::rows())),
                 call("sheet-shape", "icons/shapes.svg", phrase("Shapes"), |this: &mut Self, w, cx| this.drop_shapes("sheet-shape", w, cx)),
                 does("sheet-tick", "icons/checkbox.svg", phrase("Checkbox"), "insert.checkbox", json!({})),
                 call("sheet-icons", crate::parts::icons::INSERT.0, crate::parts::icons::INSERT.1, Self::drop_icons),
@@ -712,6 +717,7 @@ impl SheetPane {
                 call("sheet-forecast", "icons/trending-up.svg", phrase("Forecast Sheet…"), |this: &mut Self, w, cx| this.ask_for(Asked::Forecast, "sheet-forecast", w, cx)),
                 menu("sheet-study", "icons/chart-dots.svg", phrase("Data Analysis"), STUDIES.iter().map(|(key, words)| Entry::choice(format!("card:study {key}"), "icons/chart-dots.svg", t(words))).collect()),
                 call("sheet-solver", "icons/adjustments-horizontal.svg", phrase("Solver…"), |this: &mut Self, w, cx| this.open_form(Topic::of("solver"), "sheet-solver", w, cx)),
+                call("sheet-books", "icons/link.svg", phrase("Workbook Links"), |this: &mut Self, w, cx| this.open_form(Topic::of("books"), "sheet-books", w, cx)).live(self.has_books()),
             ]),
         ]
     }
@@ -1246,6 +1252,25 @@ impl SheetPane {
         .detach();
     }
 
+    /// Pictures let go on a workbook, each at the chosen cell and made one a
+    /// workbook can have.
+    pub fn put_files(&mut self, files: &[std::path::PathBuf], cx: &mut Context<Self>) {
+        let (files, svg) = (files.to_vec(), cx.svg_renderer());
+        let made = cx.background_executor().spawn(async move { files.iter().map(|f| crate::bring::ready(std::fs::read(f).ok()?, Some(f), &svg)).collect::<Vec<_>>() });
+        cx.spawn(async move |this, cx| {
+            let made = made.await;
+            let _ = this.update(cx, |this, cx| {
+                for bytes in made {
+                    match bytes {
+                        Some(bytes) => this.put_picture(&bytes, cx),
+                        None => this.say(t("This picture could not be read."), cx),
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
     /// A picture by its bytes, at the chosen cell.
     pub(super) fn put_picture(&mut self, bytes: &[u8], cx: &mut Context<Self>) {
         let Some(kind) = image::guess_format(bytes).ok() else { return self.say(t("This picture could not be read."), cx) };
@@ -1325,6 +1350,14 @@ impl SheetPane {
             self.command(cmd, with, cx);
             return true;
         }
+        if id == "put:picture" {
+            self.ask_picture(window, cx);
+            return true;
+        }
+        if let Some(whole) = crate::parts::screen::asked(id) {
+            crate::parts::screen::take(whole, |this: &mut Self, bytes, cx| this.put_picture(&bytes, cx), cx);
+            return true;
+        }
         if let Some(id) = id.strip_prefix("tool:") {
             self.press_folded(what, id, window, cx);
             return true;
@@ -1369,6 +1402,10 @@ impl SheetPane {
         }
         if id == "unprotect" {
             self.protect_tool(false, what, window, cx);
+            return true;
+        }
+        if let Some(act) = id.strip_prefix("ctl-") {
+            self.control_act(act, what, window, cx);
             return true;
         }
         if let Some(act) = id.strip_prefix("object-") {
@@ -1492,11 +1529,11 @@ pub(super) fn size_tool() -> crate::ribbon::Tool<SheetPane> {
     call("sheet-object-size", "icons/dimensions.svg", phrase("Size…"), |this: &mut SheetPane, w, cx| this.ask_for(Asked::Size, "sheet-object-size", w, cx))
 }
 
-/// A chart's kind, and whether its lines bend, whether it is in three dimensions, and whether it is a pie with another beside it, a pie or a bar.
-pub(super) type Kind = (ChartKind, bool, bool, Option<bool>);
+/// A chart's kind, and whether its lines bend, whether it is in three dimensions, whether it is a pie with another beside it, a pie or a bar, and whether its series stand one behind another.
+pub(super) type Kind = (ChartKind, bool, bool, Option<bool>, bool);
 
 pub(super) fn kind_of(c: &gridcraft_model::Chart) -> Kind {
-    (c.kind, matches!(c.kind, ChartKind::ScatterLines | ChartKind::ScatterLinesMarkers) && c.series.iter().any(|s| s.smooth), c.more.deep.is_some(), c.more.second.map(|s| s.bar))
+    (c.kind, matches!(c.kind, ChartKind::ScatterLines | ChartKind::ScatterLinesMarkers) && c.series.iter().any(|s| s.smooth), c.more.deep.is_some(), c.more.second.map(|s| s.bar), c.more.ranks)
 }
 
 /// Some of the kinds of chart as rows of a menu, each with what `with` says
@@ -1508,7 +1545,7 @@ pub(super) fn chart_rows(some: std::ops::Range<usize>, cmd: &str, with: &Value, 
             let mut all = with.clone();
             (all["type"], all["subtype"]) = (json!(kind), json!(sub));
             let more = gridcraft_engine::cmd::insert::chart_more(kind, sub);
-            row_on(cmd, all, icon, t(words), now == Some((gridcraft_engine::cmd::insert::chart_kind(kind, sub), sub.starts_with("smooth"), more.deep.is_some(), more.second.map(|s| s.bar))))
+            row_on(cmd, all, icon, t(words), now == Some((gridcraft_engine::cmd::insert::chart_kind(kind, sub), sub.starts_with("smooth"), more.deep.is_some(), more.second.map(|s| s.bar), more.ranks)))
         })
         .collect()
 }
@@ -1549,7 +1586,14 @@ impl Asks for SheetPane {
         &mut self.asked
     }
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refer_home(window, cx);
         window.focus(&self.focus_handle(cx), cx);
+    }
+    fn bare(&self, window: &Window) -> Option<Bounds<Pixels>> {
+        self.refer_room(window)
+    }
+    fn strength(&self) -> f32 {
+        if matches!(self.grab, Some(Grab::Refer(..))) { 0.35 } else { 1. }
     }
     fn answered(&mut self, what: Asked, typed: Vec<String>, cx: &mut Context<Self>) {
         let typed: Vec<String> = typed.into_iter().map(|w| w.trim().to_string()).collect();
@@ -1737,6 +1781,7 @@ impl Ribbon for SheetPane {
             Here::Picture => ("icons/photo.svg", phrase("Picture")),
             Here::Shape => ("icons/shapes.svg", phrase("Shape")),
             Here::Slicer => ("icons/view-list.svg", phrase("Slicer")),
+            Here::Control => ("icons/form.svg", phrase("Control|sheet")),
             Here::Pivot => ("icons/table-options.svg", phrase("PivotTable")),
             Here::Table => ("icons/insert-table.svg", phrase("Table")),
             Here::Graphic => crate::parts::icons::PAGE,
@@ -1763,6 +1808,7 @@ impl Ribbon for SheetPane {
                 Some(here @ (Here::Graphic | Here::Equation | Here::Diagram | Here::Model | Here::Ink)) => self.thing_page(here),
                 Some(Here::Shape) => self.shape_page(),
                 Some(Here::Slicer) => self.slicer_page(),
+                Some(Here::Control) => self.control_page(),
                 Some(Here::Pivot) => self.pivot_page(),
                 Some(Here::Table) => self.table_page(),
                 Some(Here::Ends) => self.end_page(),

@@ -36,6 +36,8 @@ pub struct Kept {
     /// By the name: what else its `cellStyle` and its format say.
     named: HashMap<String, (String, String)>,
     order: Vec<String>,
+    /// What an Excel in another language calls the style every cell begins with.
+    normal: Option<String>,
     table_styles: Option<String>,
     colors: Option<String>,
     ext: Option<String>,
@@ -52,16 +54,19 @@ impl Kept {
         let mut num_fmts: Vec<(u32, String)> = all.num_fmts.into_iter().filter(|(id, _)| *id >= 164).collect();
         num_fmts.sort();
         let xfs: Vec<&El> = root.child("cellStyleXfs").map(|x| x.kids("xf").collect()).unwrap_or_default();
-        let (mut named, mut order) = (HashMap::new(), vec![]);
+        let (mut named, mut order, mut normal) = (HashMap::new(), vec![], None);
         for c in root.child("cellStyles").into_iter().flat_map(|x| x.kids("cellStyle")) {
             let Some(name) = c.attr("name") else { continue };
+            if c.attr("builtinId") == Some("0") && normal.is_none() {
+                normal = Some(name.to_string());
+            }
             let xf = c.attr_u32("xfId").and_then(|i| xfs.get(i as usize));
             let applies = xf.map(|x| crate::whole::but(x, &["numFmtId", "fontId", "fillId", "borderId", "xfId"])).unwrap_or_default();
             order.push(name.to_string());
             named.insert(name.to_string(), (crate::whole::but(c, &["name", "xfId", "uid"]), applies));
         }
         let dxfs = if dxfs.len() == all.dxfs.len() { all.dxfs.into_iter().zip(dxfs.into_iter().map(|(_, x)| x)).collect() } else { vec![] };
-        Kept { dxfs, num_fmts, named, order, table_styles: one("tableStyles"), colors: one("colors"), ext: one("extLst") }
+        Kept { dxfs, num_fmts, named, order, normal, table_styles: one("tableStyles"), colors: one("colors"), ext: one("extLst") }
     }
 }
 
@@ -425,6 +430,8 @@ pub fn read_styles(root: &El, checkboxes: &[bool]) -> StylesIn {
         for c in cs.kids("cellStyle") {
             if let (Some(name), Some(s)) = (c.attr("name"), c.attr_u32("xfId").and_then(|i| style_xfs.get(i as usize)))
                 && name != "Normal"
+                // Under another language's name it is the same one, and it was written twice. (Studio change.)
+                && c.attr("builtinId") != Some("0")
             {
                 named.push((name.to_string(), s.clone()));
             }
@@ -769,7 +776,7 @@ pub fn write_styles(wb: &Workbook, dxfs: &[Style], extra_fmts: &[String], kept: 
 
     // Named cell styles.
     let mut style_xfs = String::from("<xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/>");
-    let mut cell_styles = String::from("<cellStyle name=\"Normal\" xfId=\"0\" builtinId=\"0\"/>");
+    let mut cell_styles = format!("<cellStyle name=\"{}\" xfId=\"0\" builtinId=\"0\"/>", esc_attr(kept.normal.as_deref().unwrap_or("Normal")));
     let mut named = 1;
     for (name, st) in &names {
         let font = intern(&mut fonts, &mut font_map, &st.font);

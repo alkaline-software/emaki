@@ -195,7 +195,7 @@ pub fn read_plain(path: &Path) -> Option<Reads> {
     if std::fs::metadata(path).ok()?.len() > MOST {
         return None;
     }
-    let (_, text) = crate::coding::decode(&std::fs::read(path).ok()?)?;
+    let (_, text) = crate::coding::read(std::fs::read(path).ok()?)?;
     let name = path.file_name()?.to_string_lossy().to_string();
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     let title = path.file_stem()?.to_string_lossy().to_string();
@@ -422,6 +422,22 @@ pub fn png(width: u32, height: u32, rgba: &[u8], dpi: f32) -> Result<Vec<u8>, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Plain UTF-8 was taken for no text, and no text a note links to was ever
+    /// set after it.
+    #[test]
+    fn a_linked_text_is_read_whatever_it_is_written_in() {
+        let dir = tempfile::tempdir().unwrap();
+        let read = |name: &str, bytes: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes).unwrap();
+            read_plain(&path)
+        };
+        assert!(matches!(read("a.md", b"# A\r\n\r\nWords"), Some(Reads::Note { title, text }) if title == "a" && text == "# A\n\nWords"));
+        assert!(matches!(read("b.md", b"\xff\xfeA\0"), Some(Reads::Note { text, .. }) if text == "A"));
+        assert!(matches!(read("c.py", b"x = 1"), Some(Reads::File(text)) if text.starts_with("```")));
+        assert!(read("d.bin", b"a\0b").is_none());
+    }
 
     #[test]
     fn a_region_prints_on_its_own_paper() {

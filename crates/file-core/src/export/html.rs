@@ -153,13 +153,21 @@ fn width_of(value: &str) -> Option<Width> {
 /// How wide a picture asks to be: in pixels (`width="300"`), or as a
 /// share of the words' width (`width="100%"`), as the Full size writes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Width {
+pub enum Width {
     Px(u32),
     /// Percent, 1 to 100.
     Share(u32),
 }
 
 impl Width {
+    /// Its width in a room of `room` points.
+    pub fn in_room(self, room: f32) -> f32 {
+        match self {
+            Width::Px(w) => w as f32,
+            Width::Share(n) => room * n as f32 / 100.,
+        }
+    }
+
     /// As an attribute's value: `300`, or `100%`.
     pub fn written(self) -> String {
         match self {
@@ -225,7 +233,7 @@ fn colored(ink: Option<Rgb>, wash: Option<Rgb>) -> Style {
 }
 
 /// A text with HTML's entities written out.
-pub(crate) fn entities(s: &str) -> String {
+pub fn entities(s: &str) -> String {
     if !s.contains('&') {
         return s.to_string();
     }
@@ -284,7 +292,7 @@ fn entity(name: &str) -> Option<char> {
 
 /// How a block stands across the page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum Across {
+pub enum Across {
     #[default]
     Start,
     Center,
@@ -454,7 +462,7 @@ pub(crate) fn escaped(text: &str, out: &mut String) {
 /// `<img>` or an `<embed>`, alone or in a `<p>`, `<div>` or `<center>`
 /// that places it across the page.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct PictureLine {
+pub struct PictureLine {
     pub src: String,
     /// Its words (`alt`, or an embed's `title`), in the line's bytes.
     pub alt: Range<usize>,
@@ -466,7 +474,7 @@ pub(crate) struct PictureLine {
 }
 
 /// The picture a line holds as HTML, when it holds that and nothing else.
-pub(crate) fn picture_line(line: &str) -> Option<PictureLine> {
+pub fn picture_line(line: &str) -> Option<PictureLine> {
     let lead = line.len() - line.trim_start().len();
     let words = line.trim();
     let tag_end = |s: &str| s.find('>').map(|e| e + 1);
@@ -496,10 +504,37 @@ pub(crate) fn picture_line(line: &str) -> Option<PictureLine> {
     Some(PictureLine { src: entities(&src), alt: at + alt.start..at + alt.end, width, across, embed })
 }
 
+/// A picture as a note writes it, from its source, its words, its width
+/// and where it stands. With neither a width nor a place it is markdown,
+/// `![words](src)`; with either it is HTML any app reads: an `<img>` with
+/// its `width`, or for a PDF an `<embed>`, in a `<p align>` when it is
+/// centered or to the right.
+pub fn picture_markup(src: &str, words: &str, width: Option<Width>, across: Across, embed: bool) -> String {
+    if width.is_none() && across == Across::Start {
+        let mut alt = String::new();
+        for c in words.chars() {
+            if matches!(c, '[' | ']' | '\\') {
+                alt.push('\\');
+            }
+            alt.push(c);
+        }
+        return if src.contains([' ', '(', ')', '<', '>']) { format!("![{alt}](<{src}>)") } else { format!("![{alt}]({src})") };
+    }
+    let quoted = |s: &str| s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
+    let src = quoted(&src.replace(' ', "%20"));
+    let wide = width.map(|w| format!(" width=\"{}\"", w.written())).unwrap_or_default();
+    let tag = if embed { format!("<embed src=\"{src}\" title=\"{}\"{wide}>", quoted(words)) } else { format!("<img src=\"{src}\" alt=\"{}\"{wide}>", quoted(words)) };
+    match across {
+        Across::Start => tag,
+        Across::Center => format!("<p align=\"center\">{tag}</p>"),
+        Across::End => format!("<p align=\"right\">{tag}</p>"),
+    }
+}
+
 /// How large a link stands as a card on a line of its own, as Craft's
 /// link and file blocks have it (`data-card` on an `<a>`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum CardSize {
+pub enum CardSize {
     /// One row: its icon, its name and where it is.
     Small,
     /// Its name, a few words of it and where it is, its picture beside.
@@ -509,6 +544,14 @@ pub(crate) enum CardSize {
 }
 
 impl CardSize {
+    pub fn written(self) -> &'static str {
+        match self {
+            CardSize::Small => "small",
+            CardSize::Medium => "medium",
+            CardSize::Large => "large",
+        }
+    }
+
     pub fn read(s: &str) -> Option<CardSize> {
         match s.trim().to_ascii_lowercase().as_str() {
             "small" => Some(CardSize::Small),
@@ -521,7 +564,7 @@ impl CardSize {
 
 /// A line that is one link shown as a card and nothing else.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct CardLine {
+pub struct CardLine {
     /// Where it leads, its entities written out.
     pub href: String,
     /// Its words, in the line's bytes, as written.
@@ -533,7 +576,7 @@ pub(crate) struct CardLine {
 
 /// The card a line holds, `<a href data-card>words</a>` alone on it, its
 /// words plain, or in a `<p>`, `<div>` or `<center>` that places it.
-pub(crate) fn card_line(line: &str) -> Option<CardLine> {
+pub fn card_line(line: &str) -> Option<CardLine> {
     let lead = line.len() - line.trim_start().len();
     let s = line.trim();
     let first = s.find('>')? + 1;
@@ -575,13 +618,27 @@ pub(crate) fn card_line(line: &str) -> Option<CardLine> {
     Some(CardLine { href, words: at..at + close, size, across: None })
 }
 
+/// A link as a card of a size: `<a href data-card>`, which any app reads
+/// as the link it is, in a `<p align>` when it is centered or to the
+/// right.
+pub fn card_markup(href: &str, words: &str, size: CardSize, across: Across) -> String {
+    let quoted = |s: &str| s.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
+    let words = words.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;");
+    let tag = format!("<a href=\"{}\" data-card=\"{}\">{words}</a>", quoted(&href.replace(' ', "%20")), size.written());
+    match across {
+        Across::Start => tag,
+        Across::Center => format!("<p align=\"center\">{tag}</p>"),
+        Across::End => format!("<p align=\"right\">{tag}</p>"),
+    }
+}
+
 /// Where a note is read in parts by a markdown parser, so a line that is
 /// a picture or a card alone, written as HTML, ends its block of HTML.
 /// Markdown's rule runs a block that opens with a tag alone on its line
 /// to the next blank line, so a heading right under a picture would be
 /// read as HTML; a note need not keep a blank line under one. A part
 /// starts at a line's start, so the parts' events read as one note's.
-pub(crate) fn parts(text: &str, options: pulldown_cmark::Options) -> Vec<Range<usize>> {
+pub fn parts(text: &str, options: pulldown_cmark::Options) -> Vec<Range<usize>> {
     use pulldown_cmark::{Event, Parser, Tag as Md};
     let lone = |l: &str| !l.starts_with([' ', '\t']) && (picture_line(l).is_some() || card_line(l).is_some());
     // Most notes have none: a look at the lines first, not a reading.
@@ -622,7 +679,7 @@ pub(crate) fn parts(text: &str, options: pulldown_cmark::Options) -> Vec<Range<u
 }
 
 /// A link as markdown, `[words](href)`.
-pub(crate) fn link_markup(href: &str, words: &str) -> String {
+pub fn link_markup(href: &str, words: &str) -> String {
     let mut text = String::new();
     for c in words.chars() {
         if matches!(c, '[' | ']' | '\\') {

@@ -5,23 +5,50 @@
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
-use gpui_component::text::{TextView, TextViewStyle};
+use gpui_component::text::{MarkdownExtensions, TextView, TextViewStyle};
 use gpui_component::ActiveTheme as _;
 use file_core::math::Dialect;
 
 use crate::i18n::t;
 
-/// Quarto's syntax over markdown (fenced divs, attributes, raw blocks,
-/// shortcodes), read by the vendored `format/quarto.rs`. Made once, as
-/// `CHAT_MARKDOWN` is: a set made anew is a new revision.
-static QUARTO_MARKDOWN: std::sync::LazyLock<gpui_component::text::MarkdownExtensions> = std::sync::LazyLock::new(|| gpui_component::text::MarkdownExtensions::default().quarto().math(math_face(Dialect::Tex)));
+/// What of a text is read over plain markdown.
+#[derive(Clone, Copy, PartialEq)]
+enum Reads {
+    /// Nothing but `==words==`.
+    Words,
+    /// Its formulas too: markdown that is not Quarto's.
+    Formulas,
+    /// Quarto's syntax (fenced divs, attributes, raw blocks, shortcodes), read
+    /// by the vendored `format/quarto.rs`, its math in this dialect. Typst's is
+    /// a Typst file's, read as Quarto (`file_core::typst_doc`).
+    Quarto(Dialect),
+}
 
-/// Markdown that is not Quarto's, whose formulas are drawn all the same.
-static PLAIN_MARKDOWN: std::sync::LazyLock<gpui_component::text::MarkdownExtensions> = std::sync::LazyLock::new(|| gpui_component::text::MarkdownExtensions::default().math(math_face(Dialect::Tex)));
+/// The options for it, `==words==` on `marked`'s ground, each made once.
+fn reads(what: Reads, marked: Option<Hsla>) -> MarkdownExtensions {
+    static MADE: std::sync::Mutex<Vec<(Reads, Option<Hsla>, MarkdownExtensions)>> = std::sync::Mutex::new(Vec::new());
+    let mut made = MADE.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, _, e)) = made.iter().find(|(w, m, _)| (*w, *m) == (what, marked)) {
+        return e.clone();
+    }
+    let plain = MarkdownExtensions::default();
+    let e = match what {
+        Reads::Words => plain,
+        Reads::Formulas => plain.math(math_face(Dialect::Tex)),
+        Reads::Quarto(dialect) => plain.quarto().math(math_face(dialect)),
+    };
+    let e = match marked {
+        Some(color) => e.marked(color),
+        None => e,
+    };
+    made.push((what, marked, e.clone()));
+    e
+}
 
-/// The same, for a Typst file read as Quarto (`file_core::typst_doc`),
-/// whose math is Typst's.
-static TYPST_MARKDOWN: std::sync::LazyLock<gpui_component::text::MarkdownExtensions> = std::sync::LazyLock::new(|| gpui_component::text::MarkdownExtensions::default().quarto().math(math_face(Dialect::Typst)));
+/// A highlight's ground, as the rendered editor has it (`live/layout.rs`).
+fn marked(cx: &App) -> Option<Hsla> {
+    Some(cx.theme().warning.opacity(if cx.theme().mode.is_dark() { 0.35 } else { 0.4 }))
+}
 
 /// How much larger a formula is set than the words around it: New
 /// Computer Modern's small letters are shorter than the window's faces'.
@@ -63,7 +90,7 @@ pub fn md_view_file(state: Entity<gpui_component::text::TextViewState>, text: St
     // and a drag open (`doc_edit.rs`), not in the drawing.
     let selectable = click.is_none();
     let formulas = quarto.is_none() && crate::pane::has_formula(&text);
-    md_view_in(String::new(), text, crate::fonts::inline_mono_family(cx), quarto, false, find, headings, Some(kept), Some(state), None, Some(code_px), cx).when(formulas, |v| v.markdown_extensions(PLAIN_MARKDOWN.clone())).selectable(selectable).edit_slot(slot).on_unit_click(click)
+    md_view_in(String::new(), text, crate::fonts::inline_mono_family(cx), quarto, false, find, headings, Some(kept), Some(state), None, Some(code_px), cx).when(formulas, |v| v.markdown_extensions(reads(Reads::Formulas, marked(cx)))).selectable(selectable).edit_slot(slot).on_unit_click(click)
 }
 
 /// A block of a markdown file written in as it reads that the editor
@@ -91,6 +118,9 @@ fn md_view_in(id: String, text: String, inline_mono: SharedString, quarto: Optio
     let dark = theme.mode.is_dark();
     let code_bg = theme.muted;
     let border = theme.border;
+    // `==words==` is marked where a file is drawn; a chat's words and a
+    // notebook's are left alone.
+    let marked = marked(cx).filter(|_| state.is_some() && !fields);
     match state {
         Some(state) => TextView::new(&state).text(text),
         None => TextView::markdown(SharedString::from(format!("{id}-{}", if dark { "d" } else { "l" })), text),
@@ -102,8 +132,7 @@ fn md_view_in(id: String, text: String, inline_mono: SharedString, quarto: Optio
         .find(find)
         .headings(headings)
         .kept(kept)
-        .when(quarto == Some(Dialect::Tex), |v| v.markdown_extensions(QUARTO_MARKDOWN.clone()))
-        .when(quarto == Some(Dialect::Typst), |v| v.markdown_extensions(TYPST_MARKDOWN.clone()))
+        .when(quarto.is_some() || marked.is_some(), |v| v.markdown_extensions(reads(quarto.map_or(Reads::Words, Reads::Quarto), marked)))
         .style(
             TextViewStyle {
                 // The headings' sizes go from the text's own where the view

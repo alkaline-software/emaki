@@ -100,6 +100,14 @@ impl WordPane {
                 choice("table.deleteTable", "icons/trash.svg", phrase("Delete Table")),
             ]);
         }
+        if self.frame_here().is_some() {
+            list.extend([
+                Entry::Rule,
+                Entry::choice("ask:frame-size", "icons/dimensions.svg", t("Size…")),
+                Entry::choice("ask:frame-place", "icons/layout-grid.svg", t("Position…")),
+                row("frame.remove", json!({}), "icons/trash.svg", t("Remove Frame")),
+            ]);
+        }
         list.push(Entry::Rule);
         match self.link_here().filter(|_| !self.in_toc()) {
             Some(_) => list.extend([
@@ -127,6 +135,8 @@ impl WordPane {
             "source" => Asked::Source(of.parse().ok()),
             "caption" => Asked::Caption(["Table", "Equation"].into_iter().find(|l| *l == of).unwrap_or("Figure")),
             "margins" => Asked::Margins,
+            "frame-size" => Asked::FrameSize,
+            "frame-place" => Asked::FramePlace,
             "size" => Asked::Size,
             "alt" => Asked::Alt,
             "comment" => Asked::Comment,
@@ -160,6 +170,15 @@ impl WordPane {
         }
         if crate::ink::chose(self, id, window, cx) {
             return;
+        }
+        if id == "put:picture" {
+            return self.ask_picture(window, cx);
+        }
+        if let Some(whole) = crate::parts::screen::asked(id) {
+            return crate::parts::screen::take(whole, |this: &mut Self, bytes, cx| this.put_picture(&bytes, t("Screenshot"), cx), cx);
+        }
+        if let Some(how) = Shown::ALL.iter().find(|s| id.strip_prefix("markup:") == Some(s.id())) {
+            return self.show_changes(*how, cx);
         }
         if let Some(how) = id.strip_prefix("both:") {
             return self.ask_both(how == "combine", window, cx);

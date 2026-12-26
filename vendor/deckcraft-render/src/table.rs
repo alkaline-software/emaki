@@ -5,13 +5,14 @@ use deckcraft_model::resolve::Ctx;
 use deckcraft_model::style::{ColorRef, Fill};
 use deckcraft_model::table::{Cell, Table};
 use deckcraft_model::text::{Anchor, TextBody, TextDir};
-use deckcraft_model::{Presentation, Shape};
+use deckcraft_model::Shape;
 use deckcraft_pptx::tables::Edge;
 use deckcraft_text::Fields;
 use kurbo::{Affine, BezPath, Rect, Shape as _};
 use crate::canvas::RenderContext;
 use vello_cpu::peniko;
 
+use crate::bevel::Ground;
 use crate::color;
 
 /// What a table's style says of a cell.
@@ -186,11 +187,11 @@ pub fn cell_rects(t: &Table, heights: &[f64]) -> Vec<(usize, usize, Rect)> {
     out
 }
 
-pub fn draw(ctx: &mut RenderContext, pres: &Presentation, rctx: &Ctx, t: &Table, m: Affine, _w: f64, _h: f64, fields: &dyn deckcraft_text::Fields) {
-    let _ = pres;
+/// The cells with their lines and bevels, and none of their words, which a reflection has not. (Studio change: upstream drew the whole at once.)
+pub fn draw_cells(ctx: &mut RenderContext, rctx: &Ctx, t: &Table, m: Affine, fields: &dyn deckcraft_text::Fields) {
     let rects = cell_rects(t, &row_heights(rctx, t, fields));
     for (r, c, rect) in &rects {
-        let Some(cell) = t.cell(*r, *c) else { continue };
+        let Some(cell) = t.cell(*r, *c).filter(|c| c.bevel.is_none()) else { continue };
         let lk = look(rctx, t, *r, *c);
         ctx.set_transform(m);
         match &cell.fill {
@@ -278,7 +279,39 @@ pub fn draw(ctx: &mut RenderContext, pres: &Presentation, rctx: &Ctx, t: &Table,
             }
         }
     }
-    // Text.
+    // A cell with a bevel is over the lines round it. (Studio addition.)
+    for (r, c, rect) in &rects {
+        let Some(cell) = t.cell(*r, *c) else { continue };
+        let Some((name, wide)) = &cell.bevel else { continue };
+        let ground = match &cell.fill {
+            Some(Fill::Solid { color: c }) => Ground::Plain(Some(rctx.color(c, None))),
+            Some(Fill::None) => Ground::Plain(None),
+            None => Ground::Plain(look(rctx, t, *r, *c).fill),
+            Some(f) => {
+                let own = |ctx: &mut RenderContext| crate::paint::fill_path(ctx, rctx, f, None, &rect.to_path(0.1), *rect, m, deckcraft_geom::preset::FillMode::Norm, 1.0, rctx.pres);
+                crate::bevel::draw(ctx, name, *wide, *rect, m, Ground::Other(&own));
+                continue;
+            }
+        };
+        crate::bevel::draw(ctx, name, *wide, *rect, m, ground);
+    }
+}
+
+/// How wide the line under the last row is, the widest of its cells'.
+pub fn foot(rctx: &Ctx, t: &Table) -> f64 {
+    let r = t.rows.len().saturating_sub(1);
+    let of = |c: usize| {
+        let cell = t.cell(r, c).filter(|k| k.bevel.is_none())?;
+        match &cell.borders[3] {
+            Some(l) => matches!(l.fill, Some(Fill::Solid { .. })).then(|| l.width.unwrap_or(1.0)),
+            None => look(rctx, t, r, c).sides[3].map(|s| s.1),
+        }
+    };
+    (0..t.cols.len()).filter_map(of).fold(0.0, f64::max)
+}
+
+pub fn draw_words(ctx: &mut RenderContext, rctx: &Ctx, t: &Table, m: Affine, fields: &dyn deckcraft_text::Fields) {
+    let rects = cell_rects(t, &row_heights(rctx, t, fields));
     for (r, c, rect) in &rects {
         let Some(cell) = t.cell(*r, *c) else { continue };
         if cell.text.is_empty() {

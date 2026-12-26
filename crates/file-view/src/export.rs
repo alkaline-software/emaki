@@ -193,6 +193,31 @@ impl Default for Wants {
     }
 }
 
+/// What a text links to, found as the product finds what a note names.
+pub struct Named(pub Arc<dyn file_core::notes::Notes>);
+
+impl Links for Named {
+    fn find(&self, from: &std::path::Path, name: &str) -> Option<PathBuf> {
+        if name.contains("://") && !name.starts_with("file://") {
+            return None;
+        }
+        self.0.find(from, name).filter(|f| self.0.at_hand(f)).or_else(|| core::Beside.find(from, name))
+    }
+
+    fn read(&self, path: &std::path::Path) -> Option<core::Reads> {
+        core::read_plain(path)
+    }
+}
+
+/// A text with no file, in markdown: what a product has written of its own
+/// (`Viewer::export_words`).
+#[derive(Clone)]
+pub struct Words {
+    /// What it is called, and its file until another name is given.
+    pub title: String,
+    pub text: Arc<str>,
+}
+
 /// The face a table and a sheet's headings are set in where they name none:
 /// the first of these the machine has.
 pub(crate) fn sans() -> String {
@@ -300,7 +325,7 @@ fn fit((w, h): (f32, f32), room: (f32, f32), long: bool) -> f32 {
 impl Viewer {
     /// Whether the file showing can be made into another.
     pub fn exports(&self, cx: &App) -> bool {
-        self.pane().is_some_and(|p| match p.read(cx).view.as_ref().map(|v| &v.body) {
+        self.words.is_some() || self.pane().is_some_and(|p| match p.read(cx).view.as_ref().map(|v| &v.body) {
             Some(FileBody::Word) => p.read(cx).word_here().is_some(),
             Some(FileBody::Deck) => p.read(cx).deck().is_some(),
             Some(FileBody::Grid(_)) => p.read(cx).grid().is_some(),
@@ -311,16 +336,34 @@ impl Viewer {
         })
     }
 
+    /// The sheet for a text of the product's own, in a viewer that shows no
+    /// file, or away where it is out. It is offered as Markdown too, being no
+    /// file yet.
+    pub fn export_words(&mut self, words: Words, window: &mut Window, cx: &mut Context<Self>) {
+        self.words = Some(words);
+        self.export(window, cx);
+    }
+
+    /// Whether the sheet is out.
+    pub fn exporting(&self) -> bool {
+        self.export.is_some()
+    }
+
     /// The sheet over the file showing, or away where it is out.
     pub fn export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.export.is_some() {
             return self.close_export(window, cx);
         }
         let Some((source, dress, kind)) = self.taken(cx) else { return };
-        let Some(pane) = self.pane().cloned() else { return };
-        let p = pane.read(cx);
-        let ext = p.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-        let own = p.path.parent().filter(|_| p.untitled.is_none()).map(PathBuf::from);
+        // A text of the product's own is no file: nothing it is already, and no
+        // folder it is in.
+        let (ext, own) = match self.pane() {
+            Some(pane) => {
+                let p = pane.read(cx);
+                (p.path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase(), p.path.parent().filter(|_| p.untitled.is_none()).map(PathBuf::from))
+            }
+            None => Default::default(),
+        };
         let kept = crate::kept().export.unwrap_or_default();
         let folder = kept.folder.clone().filter(|f| f.is_dir()).or(own).unwrap_or_else(file_core::paths::home);
         let forms = forms(kind, &ext);
@@ -376,6 +419,10 @@ impl Viewer {
         if !self.exports(cx) {
             return None;
         }
+        if let Some(words) = self.words.clone().filter(|_| self.pane().is_none()) {
+            let source = Source::Text { text: ropey::Rope::from_str(&words.text), path: file_core::paths::home().join("words.md"), kind: Kind::Text };
+            return Some((source, Self::dress(words.title, cx), Kind::Text));
+        }
         let pane = self.pane()?.clone();
         let (path, name) = {
             let p = pane.read(cx);
@@ -413,6 +460,12 @@ impl Viewer {
             }
             _ => return None,
         };
+        let stem = std::path::Path::new(&name).file_stem().map_or_else(|| name.clone(), |s| s.to_string_lossy().to_string());
+        Some((source, Self::dress(if titled { name } else { stem }, cx), kind))
+    }
+
+    /// The faces and the inks of the window now, for what is called `title`.
+    fn dress(title: String, cx: &App) -> Dress {
         let theme = cx.theme().clone();
         let hex = |c: Hsla| {
             // On paper: a shade made for a dark page is brought down.
@@ -424,10 +477,8 @@ impl Viewer {
         let look = core::Look { words: near(crate::fonts::words_family(cx)), code: near(theme.mono_font_family.clone()), fallbacks: behind.iter().skip(1).cloned().collect(), accent: hex(theme.primary), link: hex(theme.link) };
         // Code's inks are the light appearance's, whichever the window has.
         let inks = Arc::new(gpui_component::highlighter::HighlightTheme { name: "paper".into(), appearance: gpui_component::ThemeMode::Light, style: theme.light_theme.highlight.clone().unwrap_or_default() });
-        let stem = std::path::Path::new(&name).file_stem().map_or_else(|| name.clone(), |s| s.to_string_lossy().to_string());
         let wants = crate::host().map(|h| h.export()).unwrap_or_default();
-        let dress = Dress { look, inks, links: wants.links, title: if titled { name } else { stem }, region: core::paper_of_locale(&crate::sys::locale()) };
-        Some((source, dress, kind))
+        Dress { look, inks, links: wants.links, title, region: core::paper_of_locale(&crate::sys::locale()) }
     }
 
     /// How a file is made until something else is asked: as the last of its
@@ -613,7 +664,8 @@ impl Viewer {
         let Some(sheet) = self.export.as_ref() else { return };
         let ext = sheet.ext();
         let many = matches!(made.file, File::Pictures(_)) && made.len() > 1;
-        let stem = sheet.dress.title.clone();
+        // A text's own title may hold what no file's name does.
+        let stem = if self.words.is_some() { sheet.dress.title.replace(['/', '\\', ':'], "-") } else { sheet.dress.title.clone() };
         // Pictures of many pages go in a folder of this name.
         let name = if many { stem } else { format!("{stem}.{ext}") };
         let icon = "icons/file-export.svg";

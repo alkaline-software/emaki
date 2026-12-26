@@ -178,7 +178,7 @@ impl WordPane {
     }
 
     /// One place found is selected and brought into view.
-    fn go_to_hit(&mut self, hit: (Pos, Pos), cx: &mut Context<Self>) {
+    pub(super) fn go_to_hit(&mut self, hit: (Pos, Pos), cx: &mut Context<Self>) {
         let was = self.session.sel.focus.clone();
         if was.story == StoryRef::Body && hit.0.story != StoryRef::Body {
             self.body_at = Some(was);

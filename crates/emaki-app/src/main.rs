@@ -38,7 +38,7 @@ use gpui_component::Root;
 use i18n::t;
 use workbench::{Workbench, COMPOSER_CONTEXT, FIND_CONTEXT, KEY_CONTEXT, SEARCH_CONTEXT, TERMINAL_CONTEXT};
 
-actions!(emaki_app, [Quit, CloseWindow, Hide, HideOthers, ShowAll, Minimize, Zoom, ToggleFullScreen]);
+actions!(emaki_app, [Quit, CloseWindow, Hide, HideOthers, ShowAll, Minimize, Zoom, ToggleFullScreen, About, CheckUpdates, ShowShortcuts, ReleaseNotes, ReportProblem]);
 
 pub use workbench::{ToggleChanges, CloseTab, Escape, FindInPage, FindNext, FindPrev, GoAgents, GoHome, GoSessions, NewBranch, OpenProject, NewSessionHere, OpenSettings, Refresh, ReopenTab, Send, Tab1, Tab2, Tab3, Tab4, Tab5, Tab6, Tab7, Tab8, Tab9, TermBackTab, TermClear, TermNewTab, TermTab, ToggleAgent, ToggleFiles, ToggleOutline, ToggleShell, ToggleSearch, ToggleSidebar};
 
@@ -69,6 +69,7 @@ fn key_bindings(cx: &App) -> Vec<KeyBinding> {
         KeyBinding::new("secondary-g", FindNext, Some(KEY_CONTEXT)),
         // The file's pane: what was changed in its editor goes to the file.
         KeyBinding::new("secondary-s", file_view::Save, Some(KEY_CONTEXT)),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-f" } else { "ctrl-h" }, file_view::ReplaceHere, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-shift-g", FindPrev, Some(KEY_CONTEXT)),
         KeyBinding::new("secondary-enter", Send, Some(COMPOSER_CONTEXT)),
         // Markdown's marks around what is selected in the composer, as a
@@ -131,11 +132,15 @@ fn key_bindings(cx: &App) -> Vec<KeyBinding> {
     keys
 }
 
-/// The menus, in the window's language: made again when it changes
-/// (`Workbench::set_language`).
-pub(crate) fn app_menus() -> Vec<Menu> {
+/// The menus, in the window's language (`set_menus`).
+fn app_menus() -> Vec<Menu> {
     let mac = cfg!(target_os = "macos");
-    let mut app_items = vec![MenuItem::action(t("Settings…"), OpenSettings), MenuItem::separator()];
+    let mut app_items = vec![MenuItem::action(t("About Emaki"), About)];
+    // A store keeps its copy current itself.
+    if !emaki_core::update::from_store() {
+        app_items.push(MenuItem::action(t("Check for Updates…"), CheckUpdates));
+    }
+    app_items.extend([MenuItem::separator(), MenuItem::action(t("Settings…"), OpenSettings), MenuItem::separator()]);
     if mac {
         app_items.extend([
             MenuItem::action(t("Hide Emaki"), Hide),
@@ -157,6 +162,7 @@ pub(crate) fn app_menus() -> Vec<Menu> {
                 MenuItem::action(t("Refresh"), Refresh),
                 MenuItem::separator(),
                 MenuItem::action(t("Save File"), file_view::Save),
+                MenuItem::action(t("Save As…"), workbench::SaveFileAs),
                 MenuItem::action(t("Export…"), file_view::Export),
                 MenuItem::action(t("Print…"), file_view::Print),
                 MenuItem::separator(),
@@ -177,6 +183,8 @@ pub(crate) fn app_menus() -> Vec<Menu> {
                 MenuItem::os_action(t("Copy"), gpui_component::input::Copy, OsAction::Copy),
                 MenuItem::os_action(t("Paste"), gpui_component::input::Paste, OsAction::Paste),
                 MenuItem::os_action(t("Select All"), gpui_component::input::SelectAll, OsAction::SelectAll),
+                MenuItem::separator(),
+                MenuItem::action(t("Replace"), file_view::ReplaceHere),
             ],
         });
     }
@@ -197,8 +205,14 @@ pub(crate) fn app_menus() -> Vec<Menu> {
             MenuItem::action(t("Toggle Files"), ToggleFiles),
             MenuItem::action(t("Toggle Outline"), ToggleOutline),
             MenuItem::action(t("Toggle Rendered and Raw"), file_view::ToggleRaw),
+            MenuItem::action(t("Navigation"), file_view::ToggleContents),
+            MenuItem::action(t("Wrap Lines"), file_view::ToggleWrap),
             MenuItem::action(t("Toggle Shell Terminal"), ToggleShell),
             MenuItem::action(t("Toggle CLI Layout"), ToggleAgent),
+            MenuItem::separator(),
+            MenuItem::action(t("Zoom In"), file_view::ZoomIn),
+            MenuItem::action(t("Zoom Out"), file_view::ZoomOut),
+            MenuItem::action(t("Reset Zoom"), file_view::ZoomReset),
         ],
     });
     menus.push(Menu {
@@ -206,7 +220,21 @@ pub(crate) fn app_menus() -> Vec<Menu> {
         disabled: false,
         items: vec![MenuItem::action(t("Minimize"), Minimize), MenuItem::action(t("Zoom"), Zoom), MenuItem::action(t("Toggle Full Screen"), ToggleFullScreen)],
     });
+    menus.push(Menu {
+        name: t("Help").into(),
+        disabled: false,
+        items: vec![MenuItem::action(t("Keyboard Shortcuts"), ShowShortcuts), MenuItem::separator(), MenuItem::action(t("Release Notes"), ReleaseNotes), MenuItem::action(t("Report a Problem…"), ReportProblem)],
+    });
     menus
+}
+
+/// The menus put in place, made again when the window's language or a command's
+/// keys change, and the Window and Help menus named to the system, which fills
+/// them in.
+pub(crate) fn set_menus(cx: &mut App) {
+    cx.set_menus(app_menus());
+    sys::name_window_menu(t("Window"));
+    sys::name_help_menu(t("Help"));
 }
 
 fn with_active_window(cx: &mut App, f: impl FnOnce(&mut Window) + 'static) {
@@ -233,6 +261,120 @@ fn with_workbench(cx: &mut App, f: impl FnOnce(&mut Workbench, &mut Window, &mut
             None => window.remove_window(),
         })
         .ok();
+    });
+}
+
+/// The main window and its workbench, while there is one.
+fn main_window(cx: &App) -> Option<(Entity<Workbench>, AnyWindowHandle)> {
+    let main = cx.try_global::<MainWorkbench>()?;
+    let there = cx.windows().contains(&main.1);
+    main.0.upgrade().filter(|_| there).map(|w| (w, main.1))
+}
+
+/// Something done in the main window, or, with it closed, in one opened for
+/// it: a command of the menus is there with no window too, and with the
+/// settings in front.
+pub(crate) fn in_main(cx: &mut App, f: impl FnOnce(&mut Workbench, &mut Window, &mut Context<Workbench>) + 'static) {
+    cx.defer(move |cx| {
+        if main_window(cx).is_none() {
+            reopen(cx);
+        }
+        let Some((workbench, handle)) = main_window(cx) else { return };
+        let _ = handle.update(cx, |_, window, cx| {
+            window.activate_window();
+            workbench.update(cx, |w, cx| f(w, window, cx));
+        });
+    });
+}
+
+/// A script's copy has its picture and ends, whatever is typed in it.
+static ENDS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn end(cx: &mut App) {
+    ENDS.store(true, std::sync::atomic::Ordering::Relaxed);
+    cx.quit();
+}
+
+/// Whether the app may end: asked by a Mac of every way out, the Dock's Quit, a
+/// log out and a shutdown among them (`on_should_quit`), and by `quit`. The
+/// files with changes not saved are the main window's, which asks about them
+/// and comes forward to; with it closed there are none.
+fn may_quit(cx: &mut App) -> bool {
+    if ENDS.load(std::sync::atomic::Ordering::Relaxed) {
+        return true;
+    }
+    let Some((workbench, handle)) = main_window(cx) else { return true };
+    let may = handle.update(cx, |_, window, cx| {
+        let may = workbench.update(cx, |w, cx| w.may_quit(cx));
+        if !may {
+            window.activate_window();
+        }
+        may
+    });
+    let may = may.unwrap_or(true);
+    if !may {
+        cx.activate(true);
+    }
+    may
+}
+
+/// Quit asked with another window in front, the settings', or with none.
+fn quit(cx: &mut App) {
+    cx.defer(|cx| {
+        if may_quit(cx) {
+            cx.quit();
+        }
+    });
+}
+
+/// The folders the system hands over, a project each: one opened with Emaki in
+/// the Finder or dropped on its Dock icon. They come before there is a window
+/// where they started the app.
+static HANDED: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+fn hand(folders: impl IntoIterator<Item = std::path::PathBuf>) {
+    HANDED.lock().unwrap_or_else(|p| p.into_inner()).extend(folders.into_iter().filter(|p| p.is_dir()));
+}
+
+/// The same for a script, by their addresses.
+pub(crate) fn hand_over(urls: &[String], cx: &mut App) {
+    hand(urls.iter().filter_map(|u| workbench::path_of_url(u)));
+    open_handed(cx);
+}
+
+/// What a command of the menus does, by its name there, for a script.
+pub(crate) fn menu_action(name: &str) -> Option<Box<dyn Action>> {
+    app_menus().into_iter().flat_map(|m| m.items).find_map(|item| match item {
+        MenuItem::Action { name: it, action, .. } if it == name => Some(action),
+        _ => None,
+    })
+}
+
+/// The menus as they are now, printed for a script.
+pub(crate) fn print_menus() {
+    for menu in app_menus() {
+        eprintln!("{}", menu.name);
+        for item in menu.items {
+            if let MenuItem::Action { name, .. } = item {
+                eprintln!("  {name}");
+            }
+        }
+    }
+}
+
+/// Each opened as Open a Project opens one, the last of them showing.
+fn open_handed(cx: &mut App) {
+    let folders = std::mem::take(&mut *HANDED.lock().unwrap_or_else(|p| p.into_inner()));
+    if folders.is_empty() {
+        return;
+    }
+    cx.activate(true);
+    in_main(cx, move |w, window, cx| {
+        for folder in folders {
+            // A folder's address ends with a slash, and a project's path with none.
+            let folder: std::path::PathBuf = folder.components().collect();
+            w.new_session_in(&folder.to_string_lossy(), window, cx);
+        }
     });
 }
 
@@ -401,6 +543,23 @@ fn main() {
     // closed (⌘W on the last tab): open it again, or bring it forward.
     // The settings window alone is no main window.
     app.on_reopen(reopen);
+    // Beside another app the panel goes with its host, and asks nothing.
+    app.on_should_quit(may_quit);
+    // A folder opened with Emaki, or dropped on its icon; one named on the
+    // command line, as Windows and Linux open one with an app.
+    let (tell, mut told) = futures::channel::mpsc::unbounded::<()>();
+    if host.is_none() {
+        hand(std::env::args_os().skip(1).map(std::path::PathBuf::from).filter_map(|p| std::path::absolute(p).ok()));
+        app.on_open_urls(move |urls| {
+            hand(urls.iter().filter_map(|u| workbench::path_of_url(u)));
+            let _ = tell.unbounded_send(());
+        });
+    }
+    // Beside another app the pointer is the host's to draw, by the names it
+    // knows (`beside::platform`).
+    if host.is_none() {
+        cursors::install();
+    }
     app.run(move |cx: &mut App| {
         gpui_component::init(cx);
         // The toolkit's own hover labels (the editor's find) draw their
@@ -441,7 +600,17 @@ fn main() {
         shortcuts::install();
         look::apply(&appearance(), None, cx);
 
-        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.on_action(|_: &Quit, cx| quit(cx));
+        // Heard here with no window open and with the settings in front: the
+        // main window hears its own first.
+        cx.on_action(|_: &OpenSettings, cx| in_main(cx, |w, _, cx| w.open_settings(None, cx)));
+        cx.on_action(|_: &OpenProject, cx| in_main(cx, |w, _, cx| w.picker_open(cx)));
+        cx.on_action(|_: &NewSessionHere, cx| in_main(cx, |w, window, cx| w.new_session_here(window, cx)));
+        cx.on_action(|_: &About, cx| in_main(cx, |w, _, cx| w.open_settings(Some("about"), cx)));
+        cx.on_action(|_: &ShowShortcuts, cx| in_main(cx, |w, _, cx| w.open_settings(Some("shortcuts"), cx)));
+        cx.on_action(|_: &CheckUpdates, cx| in_main(cx, |w, _, cx| w.show_updates(cx)));
+        cx.on_action(|_: &ReleaseNotes, cx| sys::open_url(&emaki_core::update::release_page(emaki_core::update::current_version()), cx));
+        cx.on_action(|_: &ReportProblem, cx| sys::open_url(&format!("{}/issues", emaki_core::update::repo_page()), cx));
         // Close Window and ⌘W that no view heard: the focus is on nothing
         // the page draws, so the key came from the window's root, above
         // the workbench. They are handed to it all the same. Closing the
@@ -458,7 +627,26 @@ fn main() {
         let keys = key_bindings(cx);
         cx.bind_keys(keys);
         cx.bind_keys(file_browser::key_bindings());
-        cx.set_menus(app_menus());
+        set_menus(cx);
+        // What the system would not take, found on threads of its own.
+        let (refused, mut heard) = futures::channel::mpsc::unbounded();
+        sys::on_refused(move |what| {
+            let _ = refused.unbounded_send(what);
+        });
+        cx.spawn(async move |cx| {
+            use futures::StreamExt as _;
+            while let Some(what) = heard.next().await {
+                cx.update(|cx| {
+                    if let Some((workbench, _)) = main_window(cx) {
+                        workbench.update(cx, |w, cx| w.say_refused(what, cx));
+                    }
+                });
+            }
+        })
+        .detach();
+        if app_cfg.notify {
+            workbench::answer_presses(cx);
+        }
 
         if let Err(e) = open_main_window(cx) {
             eprintln!("emaki: could not open a window: {e}");
@@ -468,5 +656,13 @@ fn main() {
             Some(words) => beside::follow(words, cx),
             None => cx.activate(true),
         }
+        open_handed(cx);
+        cx.spawn(async move |cx| {
+            use futures::StreamExt as _;
+            while told.next().await.is_some() {
+                cx.update(open_handed);
+            }
+        })
+        .detach();
     });
 }

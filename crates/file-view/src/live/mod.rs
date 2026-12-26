@@ -14,11 +14,10 @@
 //! changes is an action here, and Copy, Cut, Paste, Select All, Undo and
 //! Redo are the toolkit's own (`gpui_component::input`).
 //!
-//! What a note has and a field does not is left out: pictures, files
-//! in frames, cards, PDF pages, the vault and its `[[links]]`. A picture
-//! and a block of HTML show as the text they are written as, unless the
-//! view around draws them over their lines (`Piece`: a markdown file
-//! written in as it reads).
+//! Pictures, files in frames, cards and blocks of HTML show as the text they
+//! are written as, unless the view around draws them over their lines
+//! (`Piece`: a markdown file written in as it reads), and a `[[wikilink]]` is
+//! one where that view says which lead somewhere (`Wiki`).
 #![allow(dead_code)]
 
 mod dialect;
@@ -37,9 +36,10 @@ pub use editor::{
     key_bindings, Backspace, Bold, CellAt, Colors, Delete, DeleteLineBack, DeleteWordBack, DocEnd, DocStart, Down, Editor, EditorEvent, Enter, Escape, Italic, Left, LineEnd, LineStart, Look, Mark, MenuAt, MenuIssue, MenuLink, Mode, NewLine, Outdent, Piece, PageDown, Stop, PageUp, Right, Scope, SelectDocEnd, SelectDocStart, SelectDown, SelectLeft, SelectLineEnd,
     Block, Here, Listed, Make, SelectLineStart, SelectRight, SelectUp, SelectWordLeft, SelectWordRight, Tab, TableFacts, ToggleTask, Up, WordLeft, WordRight, LIVE_CONTEXT,
 };
-pub(crate) use editor::address;
+pub(crate) use editor::{address, Capitals};
 pub(crate) use lines::begins_block;
+pub(crate) use markdown::is_alert;
 #[allow(unused_imports)]
-pub use markdown::{analyze_with, code_around, prose, Align, Prose};
+pub use markdown::{analyze_with, code_around, prose, wiki_of, Align, Prose, Wiki};
 pub use dialect::{analyze as analyze_dialect, Dialect, Fold, FoldKind};
 pub use rhythm::Heading;

@@ -48,11 +48,13 @@ impl Workbook {
             _ => None,
         };
         match (c.kind, number) {
-            (ControlKind::Check, None) => 2 * i64::from(matches!(value, Value::Error(_))),
+            // Words in the cell say nothing of it: it stays as it was.
+            (ControlKind::Check, None) => if matches!(value, Value::Error(_)) { 2 } else { c.value },
             (ControlKind::Check, Some(n)) => i64::from(n != 0.),
             (ControlKind::Option, n) => i64::from(n.is_some_and(|n| choice.iter().position(|id| *id == c.id) == Some((n as usize).wrapping_sub(1)))),
             (ControlKind::Spin | ControlKind::Scroll, Some(n)) => (n as i64).clamp(c.min, c.max.max(c.min)),
-            (ControlKind::List | ControlKind::Drop, Some(n)) => (n as i64).max(0),
+            // Past the last row it is the last, as in Excel.
+            (ControlKind::List | ControlKind::Drop, Some(n)) => (n as i64).max(0).min(c.source.as_deref().and_then(|s| self.area_of(sheet, s)).map_or(i64::MAX, |(_, r)| i64::from(r.end.row - r.start.row) + 1)),
             _ => c.value,
         }
     }

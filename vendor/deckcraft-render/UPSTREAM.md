@@ -17,7 +17,8 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 9. **What a file has no word for is done once to a picture** (`src/artistic.rs`): `bake` gives the outcome as a PNG, with the 22 artistic effects by the file's names (`EFFECTS`), sharper or softer, warmer or cooler, and more or less colored; `look_of` is the same small, for a gallery. `paint.rs` draws the outcome where there is one, and two colors by their numbers (`images.rs`).
 10. **A table's lines in dashes, a cell's slanting lines** (`table.rs`), and a table's shadow, which is that of the cells with something in them.
 11. **A sound with a picture of its own is drawn as that**, with no mark over it.
-12. **A thing the engine knows none of is drawn as its picture** (`ShapeKind::Opaque`): upstream drew nothing in its place.
+12. **A table's bevels, inner shadow and reflection** (`bevel.rs`, `table.rs`, `lib.rs`): its cells are drawn apart from its words, which no effect has. A reflection ends at the opacity the file says, and an inner shadow's blur, a shape's too, is no longer scaled twice.
+13. **A thing the engine knows none of is drawn as its picture** (`ShapeKind::Opaque`): upstream drew nothing in its place.
 
 ## Taking a newer one
 

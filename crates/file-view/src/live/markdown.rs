@@ -7,7 +7,8 @@
 //! what is kept is by the line, since the editor draws by the line.
 //! Nothing here knows the caret: the editor decides what to hide.
 //!
-//! From the note editor's `markdown.rs`. A `[[wikilink]]` is not read here, and a
+//! A `[[wikilink]]` is read where the view around the editor says which lead
+//! somewhere (`Wiki`), and stands as the words it is written with otherwise. A
 //! block of HTML is told by its lines and nothing more.
 
 use std::ops::Range;
@@ -212,6 +213,15 @@ pub struct Analysis {
     pub code_blocks: Vec<CodeBlock>,
     pub html_blocks: Vec<HtmlBlock>,
     pub line_starts: Vec<usize>,
+    /// The files the text's `[[wikilinks]]` name, each once.
+    pub names: Vec<String>,
+}
+
+impl LineInfo {
+    /// Whether a line is code, HTML or a header's: no sentence is in it.
+    pub fn is_code(&self) -> bool {
+        matches!(self.kind, LineKind::Code | LineKind::FenceOpen(_) | LineKind::FenceClose | LineKind::Html | LineKind::FrontMatter | LineKind::FrontMatterEdge | LineKind::Source)
+    }
 }
 
 impl Analysis {
@@ -259,7 +269,124 @@ pub fn analyze(text: &str) -> Analysis {
 /// `analyze`, with `header` reading lines of dashes at the very top as a
 /// YAML header, as a markdown file has one; a message has none.
 pub fn analyze_with(text: &str, header: bool) -> Analysis {
-    std::panic::catch_unwind(|| read(text, header)).unwrap_or_else(|_| plain(text))
+    analyze_among(text, header, None)
+}
+
+/// `analyze_with`, with the `[[wikilinks]]` that are links where the text is.
+pub fn analyze_among(text: &str, header: bool, wiki: Option<&Wiki>) -> Analysis {
+    let mut a = std::panic::catch_unwind(|| read(text, header)).unwrap_or_else(|_| plain(text));
+    if let Some(wiki) = wiki.filter(|_| text.contains("[[")) {
+        wiki_links(text, &mut a, wiki);
+    }
+    if wiki.is_some_and(|w| w.all) && text.contains('^') {
+        block_names(text, &mut a);
+    }
+    a
+}
+
+/// Which `[[names]]` are links.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Wiki {
+    /// All of them: the text is in a library of notes, and one that leads
+    /// nowhere is a note still to be made. Else one that leads to a file.
+    pub all: bool,
+    /// Whether each name asked about leads to a file.
+    pub found: std::collections::HashMap<String, bool>,
+}
+
+/// The address a wikilink's span has: what stands between the brackets less
+/// the words shown for it, in brackets of its own so it is told from any
+/// other (`wiki_of`), with a mark before one that leads nowhere.
+fn wiki_address(target: &str, leads: bool) -> String {
+    format!("[[{}{target}]]", if leads { "" } else { "?" })
+}
+
+/// What a wikilink's address names, its heading with it, and whether it leads
+/// anywhere. None for any other address.
+pub fn wiki_of(url: &str) -> Option<(&str, bool)> {
+    let inside = url.strip_prefix("[[")?.strip_suffix("]]")?;
+    Some(inside.strip_prefix('?').map_or((inside, true), |rest| (rest, false)))
+}
+
+/// A block's name at its end, `words ^name`, by which another note links to it:
+/// a mark, hidden while the caret is elsewhere.
+fn block_names(text: &str, a: &mut Analysis) {
+    let mut more = Vec::new();
+    for (line, info) in a.lines.iter().enumerate() {
+        if !matches!(info.kind, LineKind::Text | LineKind::Heading(_)) {
+            continue;
+        }
+        let start = a.line_starts[line];
+        let words = &text[start..a.line_starts.get(line + 1).map_or(text.len(), |e| e - 1)];
+        if let Some(name) = file_core::notes::block_id(words).filter(|n| n.start > 1) {
+            let mark = start + words[..name.start - 1].trim_end().len()..start + name.end;
+            more.push(Span { range: mark.clone(), kind: SpanKind::Quiet, open: mark.clone(), close: mark.end..mark.end });
+        }
+    }
+    if !more.is_empty() {
+        a.spans.extend(more);
+        index_spans(a);
+    }
+}
+
+/// The wikilinks of a text put among its spans, and the names it links to by
+/// one (`Analysis::names`). Found line by line in what the parser left as
+/// words: with an option of its own on, `[[1]](address)` was no longer the
+/// link it is.
+fn wiki_links(text: &str, a: &mut Analysis, wiki: &Wiki) {
+    let mut more = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    for line in 0..a.lines.len() {
+        if matches!(a.lines[line].kind, LineKind::Code | LineKind::FenceOpen(_) | LineKind::FenceClose | LineKind::FrontMatter | LineKind::FrontMatterEdge | LineKind::Html | LineKind::Source | LineKind::Blank) {
+            continue;
+        }
+        let start = a.line_starts[line];
+        let end = a.line_starts.get(line + 1).map_or(text.len(), |e| e - 1);
+        let words = &text[start..end];
+        let mut at = 0;
+        while let Some(open) = words[at..].find("[[").map(|i| i + at) {
+            // Of three brackets the last two open.
+            let open = open + words[open + 2..].bytes().take_while(|b| *b == b'[').count();
+            let Some(close) = words[open + 2..].find("]]").map(|i| i + open + 2) else { break };
+            let inside = &words[open + 2..close];
+            at = close + 2;
+            if inside.trim().is_empty() || inside.contains(['[', ']']) || words[..open].ends_with('\\') {
+                continue;
+            }
+            let frame = words[..open].ends_with('!');
+            let range = start + open - usize::from(frame)..start + close + 2;
+            // Code, a formula and an address of its own keep what is in them.
+            let taken = a.line_spans[line].iter().map(|&ix| &a.spans[ix]).any(|s| matches!(s.kind, SpanKind::Code | SpanKind::Math | SpanKind::Link(_) | SpanKind::Image(_) | SpanKind::Footnote | SpanKind::Source) && s.range.start < range.end && range.start < s.range.end);
+            if taken {
+                continue;
+            }
+            let n = file_core::notes::named(inside);
+            let known = if n.file.is_empty() { Some(true) } else { wiki.found.get(n.file).copied() };
+            if !n.file.is_empty() && !names.iter().any(|m| m == n.file) {
+                names.push(n.file.to_string());
+            }
+            if !wiki.all && known != Some(true) {
+                continue;
+            }
+            let shown = match (inside.find('|'), n.words) {
+                (Some(bar), Some(words)) if !words.is_empty() && !frame => bar + 1..inside.len(),
+                (Some(bar), _) => 0..inside[..bar].trim_end_matches('\\').len(),
+                _ => 0..inside.len(),
+            };
+            let from = start + open + 2;
+            let target = inside.split('|').next().unwrap_or(inside).trim_end_matches('\\').trim();
+            // A picture or a frame among words is a link to it by its name.
+            let kind = SpanKind::Link(wiki_address(target, known != Some(false)));
+            more.push(Span { open: range.start..from + shown.start, close: from + shown.end..range.end, kind, range });
+        }
+    }
+    a.names = names;
+    if !more.is_empty() {
+        // A mark the parser found in a name is the name's.
+        a.spans.retain(|s| !more.iter().any(|m| (m.open.start <= s.range.start && s.range.end <= m.open.end) || (m.close.start <= s.range.start && s.range.end <= m.close.end && !s.range.is_empty())));
+        a.spans.extend(more);
+        index_spans(a);
+    }
 }
 
 /// Every line as words or as blank, with nothing else known of it.
@@ -370,6 +497,33 @@ fn mask_bare_marks(text: &str) -> std::borrow::Cow<'_, str> {
     out.map_or(std::borrow::Cow::Borrowed(text), std::borrow::Cow::Owned)
 }
 
+/// The lines that are a picture or a card alone, written as HTML, right over
+/// other words. Markdown's rule runs a block that opens with a tag alone on its
+/// line to the next blank line, so a heading under a picture was read as HTML,
+/// and Export has it as a heading (`html::parts`). For the parser alone each is
+/// a rule across the page, of its own length, which ends what is over it.
+fn lone_tags<'a>(text: &'a str, masked: std::borrow::Cow<'a, str>, starts: &[usize]) -> (std::borrow::Cow<'a, str>, Vec<usize>) {
+    use file_core::notes::{card_line, picture_line};
+    if !text.contains("\n<") && !text.starts_with('<') {
+        return (masked, Vec::new());
+    }
+    let mut lines = text.split('\n').enumerate().peekable();
+    let mut alone = Vec::new();
+    while let Some((n, line)) = lines.next() {
+        if line.starts_with('<') && lines.peek().is_some_and(|(_, l)| !l.trim().is_empty()) && (picture_line(line).is_some() || card_line(line).is_some()) {
+            alone.push((n, starts[n]..starts[n] + line.len()));
+        }
+    }
+    if alone.is_empty() {
+        return (masked, Vec::new());
+    }
+    let mut masked = masked.into_owned();
+    for (_, r) in &alone {
+        masked.replace_range(r.clone(), &format!("***{}", " ".repeat(r.len() - 3)));
+    }
+    (masked.into(), alone.into_iter().map(|(n, _)| n).collect())
+}
+
 /// Whether what the parser took for `$…$` at `r` is math as Pandoc reads
 /// it, and so as Quarto renders it: no space just inside either dollar,
 /// no digit right after the last, and no other dollar between the two.
@@ -412,7 +566,7 @@ fn read(text: &str, header: bool) -> Analysis {
     // had lost their own marks, and the second dollar of a wrong pair may
     // begin a right one ("$5 and $x$"). The last reading is the one used,
     // so a text with no wrong pair in it is read once.
-    let mut masked = mask_bare_marks(text);
+    let (mut masked, alone) = lone_tags(text, mask_bare_marks(text), &line_starts);
     let events = loop {
         let events: Vec<(Event, Range<usize>)> = Parser::new_ext(&masked, opts).into_offset_iter().collect();
         let wrong: Vec<usize> = events.iter().filter(|(e, r)| matches!(e, Event::InlineMath(_)) && !is_math(&masked, r)).map(|(_, r)| r.start).collect();
@@ -630,6 +784,12 @@ fn read(text: &str, header: bool) -> Analysis {
                 a.html_blocks.push(HtmlBlock { first, last });
             }
             Event::Rule => {
+                let line = line_of(r.start);
+                if alone.binary_search(&line).is_ok() {
+                    lines[line].kind = LineKind::Html;
+                    a.html_blocks.push(HtmlBlock { first: line, last: line });
+                    continue;
+                }
                 lines[first_line_of(&r)].kind = LineKind::Rule;
             }
             Event::Start(Tag::Table(aligns)) => {
@@ -874,6 +1034,11 @@ pub fn alert_color(first: &str) -> Option<Rgb> {
     })
 }
 
+/// Whether words are a GitHub alert's mark.
+pub fn is_alert(first: &str) -> bool {
+    alert_color(first).is_some()
+}
+
 /// The spans put in order, the outer before the inner, and each line's
 /// list of those that touch it.
 pub fn index_spans(a: &mut Analysis) {
@@ -916,6 +1081,10 @@ fn times_signs(text: &str, s: &Span) -> bool {
 fn bare_links(text: &str, run: Range<usize>) -> Vec<Span> {
     let s = &text[run.clone()];
     let mut out = Vec::new();
+    // Most runs have none, and are told by two marks no word has.
+    if !["ww.", "WW.", "://"].iter().any(|m| s.contains(m)) {
+        return out;
+    }
     let mut at = 0;
     // Letter by letter only where one could begin: this reads every run of
     // a file at every key.
@@ -1275,6 +1444,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_picture_in_html_ends_its_block() {
+        let kinds = |t: &str| analyze(t).lines.into_iter().map(|l| l.kind).collect::<Vec<_>>();
+        assert_eq!(kinds("Words\n<img src=\"a.png\">\n## Head\n- [ ] a"), [LineKind::Text, LineKind::Html, LineKind::Heading(2), LineKind::Text]);
+        assert_eq!(kinds("<p align=\"center\"><a href=\"a.pdf\" data-card=\"small\">A</a></p>\n**b**"), [LineKind::Html, LineKind::Text]);
+        // In a block of its own kind it is that block's, and any other tag runs on.
+        assert_eq!(kinds("<div>\n<img src=\"a.png\">\n</div>"), [LineKind::Html, LineKind::Html, LineKind::Html]);
+        assert_eq!(kinds("```\n<img src=\"a.png\">\nb\n```")[1], LineKind::Code);
+        assert_eq!(kinds("<div>\n# a")[1], LineKind::Html);
+    }
+
+    #[test]
     fn a_mark_is_an_item_once_its_space_is_typed() {
         // The dash alone is the words typed: no bullet, and the line over
         // it no heading.
@@ -1442,6 +1622,38 @@ mod tests {
         assert_eq!(&text[s.inner()], "hi");
         let s = find(&SpanKind::Math);
         assert_eq!(&text[s.inner()], "x^2");
+    }
+
+    #[test]
+    fn a_wikilink_is_a_link_where_it_leads_somewhere() {
+        let read = |text: &str, all: bool| {
+            let wiki = Wiki { all, found: [("Plan".to_string(), true), ("Gone".to_string(), false), ("map.png".to_string(), true)].into() };
+            let a = analyze_among(text, false, Some(&wiki));
+            let said = |s: &Span| match &s.kind {
+                SpanKind::Link(url) => Some((text[s.inner()].to_string(), url.clone())),
+                _ => None,
+            };
+            (a.spans.iter().filter_map(said).collect::<Vec<_>>(), a.names)
+        };
+        let one = |text: &str, all| read(text, all).0.into_iter().next();
+        let link = |a: &str, b: &str| Some((a.to_string(), b.to_string()));
+        assert_eq!(one("see [[Plan]] on", false), link("Plan", "[[Plan]]"));
+        assert_eq!(one("see [[Plan#Next|the next]] on", false), link("the next", "[[Plan#Next]]"));
+        assert_eq!(one("[[#Here]]", false), link("#Here", "[[#Here]]"));
+        assert_eq!((one("[[Gone]]", false), one("[[Gone]]", true)), (None, link("Gone", "[[?Gone]]")));
+        assert_eq!((one("[[1]]", false), one("[[New]]", true)), (None, link("New", "[[New]]")));
+        assert_eq!(one("a ![[map.png|40]] b", false), link("map.png", "[[map.png]]"));
+        assert_eq!(one("| a |\n|---|\n| [[Plan\\|p]] |\n", false), link("p", "[[Plan]]"));
+        // What is no wikilink stays what it is.
+        assert_eq!(one("[[1]](https://a.b)", true), link("[1]", "https://a.b"));
+        for no in ["`[[Plan]]`", "```\n[[Plan]]\n```", "$[[Plan]]$", "\\[[Plan]]", "[[ ]]", "[[Plan"] {
+            assert_eq!(one(no, true), None, "{no}");
+        }
+        assert_eq!(read("[[Plan]] [[New]] [[Plan#a]]", false).1, ["Plan", "New"]);
+        let named = |all| analyze_among("Words here ^why\nx^2\n`a ^b`", false, Some(&Wiki { all, ..Default::default() })).spans.into_iter().filter(|s| s.kind == SpanKind::Quiet).map(|s| s.range).collect::<Vec<_>>();
+        assert_eq!((named(true), named(false)), (vec![10..15], vec![]));
+        assert_eq!(wiki_of("[[?Gone]]"), Some(("Gone", false)));
+        assert_eq!(wiki_of("a.md"), None);
     }
 
     #[test]

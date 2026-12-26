@@ -369,7 +369,6 @@ impl Sheets<'_> {
                     self.cells(leaf, &block, &lay.settings);
                     if i + 1 == down.len() && j + 1 == across.len() && !lay.settings.draft {
                         self.objects(leaf, &block);
-                        self.controls(leaf, &block);
                     }
                 });
                 if lay.settings.headings {
@@ -480,6 +479,15 @@ impl Sheets<'_> {
                 looks.push((r, c, place(r, c, r, c), look));
             }
         }
+        // The borders, by the grid's own rules, which count in its dots. A cell with one about it leans as its words do (`slant.rs`).
+        let mut edges = Edges::default();
+        let last = |r: u32, c: u32| merges.iter().find(|m| m.contains(CellRef::new(r, c))).map_or((r, c), |m| (m.end.row, m.end.col));
+        for (r, c, _, look) in &looks {
+            if let Some(lines) = &look.lines {
+                edges.cell((*r, *c), last(*r, *c), lines);
+            }
+        }
+        let lean: HashMap<(u32, u32), i16> = looks.iter().filter(|l| slant::slants(l.3.turn) && edges.about((l.0, l.1), last(l.0, l.1))).map(|l| ((l.0, l.1), l.3.turn)).collect();
         // The lines between the cells, but where one cell's words go on over
         // the next, and inside cells made one.
         let mut over: Vec<(u32, u32, u32)> = Vec::new();
@@ -499,7 +507,8 @@ impl Sheets<'_> {
             let within = |r: u32, c: u32, down: bool| merges.iter().any(|m| m.contains(CellRef::new(r, c)) && if down { c > m.start.col } else { r > m.start.row });
             for r in b.rows.clone() {
                 for c in b.cols.clone() {
-                    if !within(r, c, true) && !over.iter().any(|(o, a, z)| *o == r && c > *a && c <= *z) {
+                    let leans = lean.contains_key(&(r, c)) || c > c0 && lean.contains_key(&(r, c - 1));
+                    if !leans && !within(r, c, true) && !over.iter().any(|(o, a, z)| *o == r && c > *a && c <= *z) {
                         line([x(c), y(r), THIN, y(r + 1) - y(r)]);
                     }
                     if !within(r, c, false) {
@@ -510,8 +519,8 @@ impl Sheets<'_> {
             line([x(c1 + 1) - THIN, y(r0), THIN, y(r1 + 1) - y(r0)]);
             line([x(c0), y(r1 + 1) - THIN, x(c1 + 1) - x(c0), THIN]);
         }
-        for (_, _, place, look) in &looks {
-            if let Some(f) = look.fill {
+        for (r, c, place, look) in &looks {
+            if let Some(f) = look.fill.filter(|_| !lean.contains_key(&(*r, *c))) {
                 leaf.fill(*place, ink_of(f), 1., 0.);
             }
             if let Some((share, color, fades)) = look.bar {
@@ -524,6 +533,14 @@ impl Sheets<'_> {
                     let deep = if fades { 0.8 - 0.62 * i as f32 / n as f32 } else { 0.7 };
                     leaf.fill([x + 1.5 * k + part * i as f32, y + 1.5 * k, part, h - 3. * k], ink_of(color), deep, 0.);
                 }
+            }
+        }
+        // How a cell with a fill stands: 0 for an upright one.
+        let stood: HashMap<(u32, u32), i16> = looks.iter().filter(|l| l.3.fill.is_some()).map(|l| ((l.0, l.1), lean.get(&(l.0, l.1)).copied().unwrap_or(0))).collect();
+        for (r, c, place, look) in &looks {
+            if let (Some(turn), Some(f)) = (lean.get(&(*r, *c)), look.fill) {
+                let (before, after) = (c.checked_sub(1).and_then(|c| stood.get(&(*r, c))).copied(), stood.get(&(*r, last(*r, *c).1 + 1)).copied());
+                leaf.shape(&slant::filled(*place, *turn, before, after), true, None, ink_of(f), 1.);
             }
         }
         for (r, c, place, look) in &looks {
@@ -540,7 +557,7 @@ impl Sheets<'_> {
                 (place[0], place[2]) = (place[0] + room, place[2] - room);
             }
             if !look.text.is_empty() {
-                self.words(leaf, *r, *c, place, look, k);
+                self.words(leaf, *r, *c, place, look, lean.contains_key(&(*r, *c)), k);
             }
             if let Some(on) = look.tick {
                 let s = (8. * k).min(place[3] - 2.).max(4.);
@@ -555,18 +572,24 @@ impl Sheets<'_> {
                 }
             }
         }
-        // The borders, by the grid's own rules, which count in its dots.
-        let mut edges = Edges::default();
-        for (r, c, _, look) in &looks {
-            if let Some(lines) = &look.lines {
-                let end = merges.iter().find(|m| m.contains(CellRef::new(*r, *c))).map_or((*r, *c), |m| (m.end.row, m.end.col));
-                edges.cell((*r, *c), end, lines);
-            }
-        }
         for (r, a, z) in &over {
             (*a..*z).for_each(|c| edges.clear(*r, c + 1));
         }
         let (gx, gy) = (|c: u32| (self.shown.start(c) - self.shown.start(c0)) as f32, |r: u32| (self.rows.start(r) - self.rows.start(r0)) as f32);
+        for (r, c, place, _) in &looks {
+            let Some(turn) = lean.get(&(*r, *c)) else { continue };
+            let end = last(*r, *c);
+            // In the grid's dots, as the others are.
+            let by = DOT * k;
+            let flat = [(place[0] - b.at.0) / by, (place[1] - b.at.1) / by, place[2] / by, place[3] / by];
+            let on = |(x, y): (f32, f32)| (b.at.0 + (x + 0.5) * by, b.at.1 + (y + 0.5) * by);
+            for (line, parts) in slant::lines(&mut edges, (*r, *c), end, flat, *turn, lean.contains_key(&(*r, end.1 + 1)), 1.) {
+                let ink = plain_ink(&line.color, &book.wb().theme).map_or([0; 3], ink_of);
+                for (from, to, wide) in parts {
+                    leaf.shape(&[on(from), on(to)], false, Some((wide * by, false)), ink, 1.);
+                }
+            }
+        }
         let view = [-8., -8., gx(c1 + 1) + 16., gy(r1 + 1) + 16.];
         for (color, _, [left, top, wide, tall]) in edges.bars(&Grid { x: &gx, y: &gy, zoom: 1., view }) {
             let by = DOT * k;
@@ -615,7 +638,8 @@ impl Sheets<'_> {
     }
 
     /// A cell's words, as the grid sets them (`paint_words`).
-    fn words(&self, leaf: &mut Leaf, r: u32, c: u32, place: paper::Place, look: &Look, k: f32) {
+    #[allow(clippy::too_many_arguments)]
+    fn words(&self, leaf: &mut Leaf, r: u32, c: u32, place: paper::Place, look: &Look, leans: bool, k: f32) {
         let [left, top, wide, tall] = place;
         let pad = fit::SIDES / 2. * k;
         let indent = look.indent * k;
@@ -671,8 +695,10 @@ impl Sheets<'_> {
             let (sin, cos) = turn.sin_cos();
             let high = style.size() * 1.2;
             let (room_w, room_h) = (set.wide * cos.abs() + high * sin.abs(), set.wide * sin.abs() + high * cos.abs());
-            let middle = (aside(room_w) + room_w / 2., stands(room_h) + room_h / 2.);
-            let cut = if look.turn.abs() < 90 { [left - room_w, top, wide + room_w * 2., tall] } else { place };
+            let y = stands(room_h) + room_h / 2.;
+            let middle = if leans { slant::middle(place, look.turn, look.side, high, y, pad) } else { (aside(room_w) + room_w / 2., y) };
+            let more = room_w + if leans { slant::along(look.turn, tall).abs() } else { 0. };
+            let cut = if look.turn.abs() < 90 { [left - more, top, wide + more * 2., tall] } else { place };
             let stand = self.faces.borrow_mut().stand(&style, high);
             leaf.cut(cut, |leaf| leaf.turned(middle, turn, |leaf| leaf.words(-set.wide / 2., stand - high / 2., &set, ink)));
             return;
@@ -751,16 +777,17 @@ impl Sheets<'_> {
         let [left, top, wide, tall] = place;
         let (pad, indent) = (fit::SIDES / 2. * k, look.indent * k);
         let wraps = look.wrap || look.text.contains('\n');
-        let parts = if wraps { own.broken(&look.text, if look.wrap { ((wide - indent) / k).round() } else { f32::MAX }) } else { std::iter::once(0..look.text.len()).collect() };
-        let each = own.line() * k;
-        let high = each * parts.len() as f32;
+        // One line is as tall as its largest words, and so is each of several.
+        let parts = look.broken(&look.text, own, if wraps && look.wrap { ((wide - indent) / k).round() } else { f32::MAX });
+        let high = parts.iter().map(|p| p.1).sum::<f32>() * k;
         let mut y = match look.stand {
             0 => top + 0.75 * k,
             1 => top + (tall - high) / 2.,
             _ => top + tall - 0.75 * k - high,
         };
         let mut cut = place;
-        for part in parts {
+        for (part, each) in parts {
+            let each = each * k;
             let from = part.start;
             let words = look.text[part].trim_end();
             let set: Vec<_> = look
@@ -785,7 +812,9 @@ impl Sheets<'_> {
                 1 => left + (wide - long) / 2.,
                 _ => left + wide - pad - indent - long,
             };
-            let foot = y + self.faces.borrow_mut().stand(&self.style(look, k), each);
+            // They stand on the foot of the largest.
+            let largest = set.iter().filter(|s| s.2.is_none_or(|(f, _)| f.vert == gridcraft_model::VertAlign::Baseline)).max_by(|a, b| a.1.size().total_cmp(&b.1.size())).map_or_else(|| self.style(look, k), |s| s.1.clone());
+            let foot = y + self.faces.borrow_mut().stand(&largest, each);
             leaf.cut(cut, |leaf| {
                 for (line, style, font) in &set {
                     let own = font.and_then(|f| f.1).map_or(ink, ink_of);
@@ -834,7 +863,15 @@ impl Sheets<'_> {
         let (w, h) = ((self.x(b.cols.end() + 1) - self.x(*b.cols.start())) * k, (self.y(b.rows.end() + 1) - self.y(*b.rows.start())) * k);
         let seen = |p: &paper::Place| p[0] < b.at.0 + w && p[0] + p[2] > b.at.0 && p[1] < b.at.1 + h && p[1] + p[3] > b.at.1;
         for id in sheet.stack() {
-            if sheet.tags.get(&id).is_some_and(|t| t.hidden) {
+            let tied = sheet.ties.iter().find(|t| t.of.contains(&id)).map(|t| t.id);
+            if [Some(id), tied].into_iter().flatten().any(|id| sheet.tags.get(&id).is_some_and(|t| t.hidden)) {
+                continue;
+            }
+            if let Some(c) = sheet.controls.iter().find(|x| x.id == id) {
+                let p = self.stands(b, &c.anchor);
+                if !c.unprinted && seen(&p) {
+                    self.control(leaf, c, p, k);
+                }
                 continue;
             }
             // What the parts know, and ink, is drawn by them.
@@ -876,56 +913,58 @@ impl Sheets<'_> {
         }
     }
 
-    /// The form controls, as they stand.
-    fn controls(&self, leaf: &mut Leaf, b: &Block) {
-        use super::super::controls::{pieces, rows_of, Piece, Tone};
-        let (book, k) = (self.book(), b.k);
+    /// A form control, as it stands.
+    fn control(&self, leaf: &mut Leaf, c: &gridcraft_model::Control, [x, y, w, h]: paper::Place, k: f32) {
+        use super::super::controls::{in_lines, letters, pieces, rows_of, Piece, Tone, FACE, PAST, TALL};
+        let book = self.book();
         let ink = |t: Tone| match t {
             Tone::Ground | Tone::OnAccent => ([255; 3], 1.),
             Tone::Ink => ([0x22; 3], 1.),
             Tone::Line => ([0x99; 3], 1.),
             Tone::Soft => ([0xEE; 3], 1.),
             Tone::Face => ([0xF4; 3], 1.),
+            Tone::Shade => ([0xD6; 3], 1.),
             Tone::Accent => ([0x33; 3], 1.),
         };
-        let family = &book.wb().theme.minor_font;
-        for c in &book.sheet().controls {
-            let [x, y, w, h] = self.stands(b, &c.anchor);
-            let rows = rows_of(book.wb(), book.ix(), c);
-            let (drawn, _) = pieces(c, book.wb().control_says(book.ix(), c), &rows, 0, (w / k, h / k));
-            for piece in drawn {
-                match piece {
-                    Piece::Block { at, round, ground, edge } => {
-                        let at = [x + at[0] * k, y + at[1] * k, at[2] * k, at[3] * k];
-                        if let Some((c, a)) = ground.map(ink) {
-                            leaf.fill(at, c, a, round * k);
-                        }
-                        if let Some((c, a)) = edge.map(ink) {
-                            leaf.edge(at, c, a, 0.75 * k, round * k);
-                        }
+        let family = c.face.as_deref().unwrap_or(FACE);
+        let rows = rows_of(book.wb(), book.ix(), c);
+        let (drawn, _) = pieces(c, book.wb().control_says(book.ix(), c), &rows, 0, (w / k, h / k));
+        for piece in drawn {
+            match piece {
+                Piece::Block { at, round, ground, edge } => {
+                    let at = [x + at[0] * k, y + at[1] * k, at[2] * k, at[3] * k];
+                    if let Some((c, a)) = ground.map(ink) {
+                        leaf.fill(at, c, a, round * k);
                     }
-                    Piece::Words { at, text, middle, tone } => {
-                        let at = [x + at[0] * k, y + at[1] * k, at[2] * k, at[3] * k];
-                        let style = Letters::new(family, 11. * k, false, false);
-                        let lines: Vec<&str> = text.lines().collect();
-                        let tall = 11. * k * 1.3;
-                        for (i, line) in lines.iter().enumerate() {
-                            let set = self.faces.borrow_mut().line(line, &style);
-                            let stand = self.faces.borrow_mut().stand(&style, tall);
-                            let top = at[1] + at[3] / 2. - tall * lines.len() as f32 / 2. + tall * i as f32;
-                            let left = if middle { at[0] + ((at[2] - set.wide) / 2.).max(0.) } else { at[0] };
-                            leaf.cut(at, |leaf| {
-                                if c.kind == gridcraft_model::ControlKind::Group && set.wide > 0. {
-                                    leaf.fill([left - 3. * k, at[1], set.wide + 6. * k, at[3]], [255; 3], 1., 0.);
-                                }
-                                leaf.words(left, top + stand, &set, ink(tone).0);
-                            });
-                        }
+                    if let Some((c, a)) = edge.map(ink) {
+                        leaf.edge(at, c, a, 0.75 * k, round * k);
                     }
-                    Piece::Drawn { points, wide, tone } => {
-                        let points: Vec<_> = points.into_iter().map(|(a, b)| (x + a * k, y + b * k)).collect();
-                        leaf.shape(&points, wide.is_none(), wide.map(|w| (w * k, false)), ink(tone).0, 1.);
+                }
+                Piece::Words { at, text, middle, tone } => {
+                    let at = [x + at[0] * k, y + at[1] * k, at[2] * k, at[3] * k];
+                    let size = letters(c) * k;
+                    let style = Letters::new(family, size, false, false);
+                    let tall = size * TALL;
+                    let past = if matches!(c.kind, gridcraft_model::ControlKind::Check | gridcraft_model::ControlKind::Option) { PAST * k } else { 0. };
+                    let at = [at[0], at[1], at[2] + past, at[3]];
+                    let lines = in_lines(&text, at[2], tall, at[3], |line| self.faces.borrow_mut().line(line, &style).wide);
+                    let stand = self.faces.borrow_mut().stand(&style, tall);
+                    let first = if c.kind == gridcraft_model::ControlKind::Label { at[1] } else { at[1] + at[3] / 2. - tall * lines.len() as f32 / 2. };
+                    for (i, line) in lines.iter().enumerate() {
+                        let set = self.faces.borrow_mut().line(line, &style);
+                        let top = first + tall * i as f32;
+                        let left = if middle { at[0] + ((at[2] - set.wide) / 2.).max(0.) } else { at[0] };
+                        leaf.cut(at, |leaf| {
+                            if c.kind == gridcraft_model::ControlKind::Group && set.wide > 0. {
+                                leaf.fill([left - 3. * k, at[1], set.wide + 6. * k, at[3]], [255; 3], 1., 0.);
+                            }
+                            leaf.words(left, top + stand, &set, ink(tone).0);
+                        });
                     }
+                }
+                Piece::Drawn { points, wide, tone } => {
+                    let points: Vec<_> = points.into_iter().map(|(a, b)| (x + a * k, y + b * k)).collect();
+                    leaf.shape(&points, wide.is_none(), wide.map(|w| (w * k, false)), ink(tone).0, 1.);
                 }
             }
         }

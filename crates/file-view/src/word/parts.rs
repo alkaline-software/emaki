@@ -43,6 +43,9 @@ enum Hold {
     Dot(usize),
     /// By the dot over it: round its middle.
     Turn(f32, f32),
+    /// A text frame by its edge, and by a corner.
+    Edge(f32, f32),
+    Frame(bool, bool),
 }
 
 /// What is drawn over a page and is no part of its picture.
@@ -428,7 +431,7 @@ impl WordPane {
         if let Some(name) = link.strip_prefix('#') {
             self.run("edit.goto", json!({ "bookmark": name }), cx);
         } else if wordcraft_doc::link::is_web_or_mail_link(link) {
-            cx.open_url(link);
+            crate::sys::go(link, cx);
         }
     }
 
@@ -654,6 +657,22 @@ impl WordPane {
         Some((o.page, b, level))
     }
 
+    /// How a press takes the text frame the caret is in: by a corner, or by its edge anywhere else.
+    fn frame_hold(&self, layout: &DocLayout, page: usize, x: f32, y: f32) -> Option<(Hold, Rect)> {
+        if objects::object_selection(&self.session).is_some() {
+            return None;
+        }
+        let r = self.frame_stands(layout).filter(|s| s.page == page)?.outer;
+        let near = CORNER / self.zoom_on(layout, page);
+        if let Some((_, _, right, foot)) = corners(&r).into_iter().find(|(cx, cy, ..)| (x - cx).abs() <= near && (y - cy).abs() <= near) {
+            return Some((Hold::Frame(right, foot), r));
+        }
+        let near = near * 0.6;
+        let over = x >= r.x - near && x <= r.right() + near && y >= r.y - near && y <= r.bottom() + near;
+        let within = x > r.x + near && x < r.right() - near && y > r.y + near && y < r.bottom() - near;
+        (over && !within).then_some((Hold::Edge(x - r.x, y - r.y), r))
+    }
+
     /// What a press at a point of the window does.
     pub(super) fn cursor_at(&mut self, at: Point<Pixels>, keys: Modifiers) -> Cursor {
         if let Some(taken) = &self.taken {
@@ -661,8 +680,8 @@ impl WordPane {
         }
         let corner = |right: bool, foot: bool| if right == foot { Cursor::CornerDown } else { Cursor::CornerUp };
         match self.grab.as_ref().map(|g| g.how) {
-            Some(Hold::Corner(right, foot, _)) => return corner(right, foot),
-            Some(Hold::Middle(..)) => return Cursor::Move,
+            Some(Hold::Corner(right, foot, _) | Hold::Frame(right, foot)) => return corner(right, foot),
+            Some(Hold::Middle(..) | Hold::Edge(..)) => return Cursor::Move,
             Some(Hold::Dot(_) | Hold::Turn(..)) => return Cursor::Press,
             None if self.dragging => return self.cursor,
             None => {}
@@ -682,8 +701,16 @@ impl WordPane {
                 return corner(right, foot);
             }
         }
+        match self.frame_hold(&layout, page, x, y) {
+            Some((Hold::Frame(right, foot), _)) => return corner(right, foot),
+            Some(_) => return Cursor::Move,
+            None => {}
+        }
         if self.carrying() {
             return self.hand_cursor(page, x, y).unwrap_or(Cursor::Arrow);
+        }
+        if self.bar_at(page, x, y) {
+            return Cursor::Press;
         }
         if if crate::scroll::command(&keys) { self.link_under(page, x, y) } else { self.link_to_press(page, x, y) }.is_some() {
             return Cursor::Press;
@@ -738,7 +765,7 @@ impl WordPane {
     pub(super) fn on_corner(&mut self, page: usize, x: f32, y: f32) -> bool {
         let layout = self.session.layout();
         let near = CORNER / self.zoom_on(&layout, page);
-        self.dot_at(&layout, page, x, y).is_some() || self.chosen_thing(&layout).is_some_and(|(on, r, _)| on == page && x >= r.x - near && x <= r.x + r.w + near && y >= r.y - near && y <= r.y + r.h + near)
+        self.dot_at(&layout, page, x, y).is_some() || self.frame_hold(&layout, page, x, y).is_some() || self.chosen_thing(&layout).is_some_and(|(on, r, _)| on == page && x >= r.x - near && x <= r.x + r.w + near && y >= r.y - near && y <= r.y + r.h + near)
     }
 
     /// Takes the chosen thing where the press is on one of its corners, or
@@ -748,6 +775,10 @@ impl WordPane {
         if let Some((how, r)) = self.dot_at(&layout, page, x, y) {
             self.grab = Some(Grab { page, first: page, was: r, now: r, how });
             self.turned = false;
+            return true;
+        }
+        if let Some((how, r)) = self.frame_hold(&layout, page, x, y) {
+            self.grab = Some(Grab { page, first: page, was: r, now: r, how });
             return true;
         }
         let Some((on, r, true)) = self.chosen_thing(&layout) else { return false };
@@ -772,7 +803,8 @@ impl WordPane {
         let Some(grab) = self.grab.as_mut() else { return };
         match grab.how {
             Hold::Corner(right, foot, keeps) if page == grab.page => grab.now = drawn_to(grab.was, right, foot, keeps, x, y),
-            Hold::Corner(..) => {}
+            Hold::Frame(right, foot) if page == grab.page => grab.now = drawn_to(grab.was, right, foot, false, x, y),
+            Hold::Corner(..) | Hold::Frame(..) => {}
             Hold::Dot(_) | Hold::Turn(..) if page != grab.page => {}
             // Made so as the hand goes, all of it one step of undo.
             Hold::Dot(i) => {
@@ -789,7 +821,7 @@ impl WordPane {
                 let by = if (by - level).abs() < 3. { level } else { by.round() };
                 self.goes_on("arrange.rotation", json!({"degrees": by}), cx);
             }
-            Hold::Middle(dx, dy) => {
+            Hold::Middle(dx, dy) | Hold::Edge(dx, dy) => {
                 // A hand that shakes at a press moves nothing.
                 let (nx, ny) = (x - dx, y - dy);
                 if page != grab.page || (nx - grab.was.x).hypot(ny - grab.was.y) > 3. {
@@ -842,6 +874,9 @@ impl WordPane {
         if was == now {
             return cx.notify();
         }
+        if let Hold::Edge(..) | Hold::Frame(..) = grab.how {
+            return self.frame_dropped(grab.page, was, now, matches!(grab.how, Hold::Frame(..)), cx);
+        }
         let free = self.wrap_here().is_some_and(|w| w != "inline");
         let moved = (was.x, was.y) != (now.x, now.y);
         let with = match grab.how {
@@ -857,7 +892,7 @@ impl WordPane {
                 }
                 return cx.notify();
             }
-            Hold::Dot(_) | Hold::Turn(..) => return,
+            Hold::Dot(_) | Hold::Turn(..) | Hold::Edge(..) | Hold::Frame(..) => return,
             Hold::Middle(..) => json!({"x": now.x, "y": now.y, "page": grab.page}),
         };
         self.run("arrange.bounds", with, cx);
@@ -868,6 +903,10 @@ impl WordPane {
     pub(super) fn over_pages(&self, layout: &DocLayout) -> (Over, Option<(usize, f32, f32, f32)>) {
         let hint = self.session.page_hint;
         let mut over = Over { frame: self.chosen_thing(layout), drawn: self.pen_shows(layout), others: self.others_chosen(layout), ..Default::default() };
+        // The frame written in shows its edge and its corners.
+        if over.frame.is_none() && self.session.math.is_none() {
+            over.frame = self.frame_stands(layout).map(|s| (s.page, s.outer, true));
+        }
         if let (Some(grab), Some(frame)) = (&self.grab, over.frame.as_mut()) {
             (frame.0, frame.1) = (grab.page, grab.now);
             // Carried, the rest go with it.

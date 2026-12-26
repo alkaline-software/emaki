@@ -347,7 +347,7 @@ impl Workbench {
             if let Some(n) = self.notes.get_mut(sid) {
                 n.read = true;
             }
-            self.cards_show();
+            self.end_show();
         }
     }
 
@@ -471,7 +471,7 @@ impl Workbench {
         toggles.extend(self.foot_toggle("artifacts", &r, !pages.is_empty(), self.artifacts_open.as_deref() == Some(sid.as_str()), "icons/app-window.svg", pages.len(), New { unseen: self.pages_unseen(&sid, pages), color: theme.green, runs: false }, count(pages.len(), "{n} artifact", "{n} artifacts"), move |this| {
             this.artifacts_open = if this.artifacts_open.as_deref() == Some(id.as_str()) { None } else { Some(id.clone()) };
             if this.artifacts_open.is_some() {
-                this.cards_show();
+                this.end_show();
             }
         }, cx));
 
@@ -491,7 +491,7 @@ impl Workbench {
             toggles.extend(self.foot_toggle(kind.word(), &r, n > 0, self.task_open(kind).as_deref() == Some(sid.as_str()), icon, n, New { unseen: list.iter().any(|sh| !self.tasks_seen.contains(&sh.id)), color: theme.blue, runs: true }, words, move |this| {
                 this.task_toggle(kind, &id);
                 if this.task_open(kind).is_some() {
-                    this.cards_show();
+                    this.end_show();
                 }
             }, cx));
         }
@@ -606,7 +606,7 @@ impl Workbench {
             tray_pill("bar-show", "icons/arrow-down.svg", t("Show"), Press::Quiet, false, &theme)
                 .on_click(cx.listener(|this, _, window, cx| {
                     swallow_click(window, cx);
-                    this.cards_show();
+                    this.end_show();
                     cx.notify();
                 }))
                 .into_any_element()

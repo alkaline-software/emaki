@@ -7,7 +7,8 @@
 //! Word not to be checked. A run is read in the language it says it is in.
 
 use super::*;
-use crate::proof::{self, Block, Chosen, Marked, Marks};
+use crate::parts::spell::{Speller, Spells};
+use crate::proof::{self, Block, Chosen, Marked, Marks, Stays};
 use file_core::check::Kind;
 use wordcraft_doc::{Path as At, StoryRef};
 use wordcraft_doc::props::TextDirection;
@@ -15,6 +16,13 @@ use wordcraft_layout::{para::ClKind, turn_point, Page, ParaLayout, Placed};
 
 /// A paragraph's words in one language, by the paragraph's place.
 pub(super) type Key = (StoryRef, At, &'static str);
+
+/// Its number is another as soon as a paragraph is written before it, so it is known by its words alone.
+impl Stays for Key {
+    fn stays(&self) -> u64 {
+        0
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Proofed {
@@ -36,7 +44,7 @@ type Stand = (f32, f32, TextDirection);
 fn each<'a>(items: &'a [Placed], see: &mut dyn FnMut(StoryRef, &'a At, &'a ParaLayout, (usize, usize), Stand)) {
     for it in items {
         match it {
-            Placed::Lines { story, path, para, l0, l1, x, y, turn } => see(*story, path, para, (*l0, *l1), (*x, *y, *turn)),
+            Placed::Lines { story, path, para, l0, l1, x, y, turn, .. } => see(*story, path, para, (*l0, *l1), (*x, *y, *turn)),
             Placed::Clip { items, .. } => each(items, see),
             _ => {}
         }
@@ -157,7 +165,9 @@ impl WordPane {
             None => return false,
             Some(Chosen::Done(Err(e))) => cx.emit(WordEvent::Said(proof::unkept(e))),
             Some(Chosen::Done(Ok(()))) => {}
-            Some(Chosen::Fix(with)) => self.put_fix(&key, &marked, &with, cx),
+            Some(Chosen::Fix(with)) => {
+                self.put_fix(&key, &marked, &with, cx);
+            }
         }
         self.proofed.menu = None;
         cx.notify();
@@ -166,21 +176,105 @@ impl WordPane {
 
     /// A correction where the marked words are, with their look, as one step
     /// of undo.
-    fn put_fix(&mut self, (story, path, _): &Key, marked: &Marked, with: &str, cx: &mut Context<Self>) {
+    fn put_fix(&mut self, (story, path, _): &Key, marked: &Marked, with: &str, cx: &mut Context<Self>) -> bool {
         let r = marked.issue.range.clone();
-        let there = self.session.doc.para(*story, path).and_then(|p| p.text.get(r.clone())) == Some(marked.words.as_str());
-        if !there {
-            return;
+        if !self.holds(*story, path, marked) {
+            return false;
         }
         self.session.close_typing();
         let at = |off: usize| Pos { story: *story, path: path.clone(), off };
         self.session.sel = wordcraft_engine::Selection { anchor: at(r.start), focus: at(r.end) };
-        if with.is_empty() {
-            self.run("text.delete", json!({}), cx);
-        } else {
-            self.run("text.insert", json!({"text": with}), cx);
-        }
+        let (id, params) = if with.is_empty() { ("text.delete", json!({})) } else { ("text.insert", json!({"text": with})) };
+        let done = self.run_to(id, params, Some(View::Stays), cx);
         self.session.close_typing();
+        done
+    }
+
+    /// Whether the marked words are still where they were marked.
+    fn holds(&self, story: StoryRef, path: &At, marked: &Marked) -> bool {
+        self.session.doc.para(story, path).and_then(|p| p.text.get(marked.issue.range.clone())) == Some(marked.words.as_str())
+    }
+}
+
+impl WordPane {
+    /// Every paragraph the pages show, in the order they are read: the text with its boxes and notes, and then the heads and feet.
+    pub(super) fn paras_shown(&mut self) -> Vec<(StoryRef, At)> {
+        let mut out = Vec::new();
+        self.each_shown(|story, path, _| out.push((story, path.clone())));
+        out
+    }
+
+    fn each_shown(&mut self, mut see: impl FnMut(StoryRef, &At, &ParaLayout)) {
+        let layout = self.session.layout();
+        let mut seen: std::collections::HashSet<(StoryRef, At)> = std::collections::HashSet::new();
+        for items in [false, true].into_iter().flat_map(|edges| layout.pages.iter().flat_map(move |p| Self::parts(p, edges))) {
+            each(items, &mut |story, path, pl, _, _| {
+                if seen.insert((story, path.clone())) {
+                    see(story, path, pl);
+                }
+            });
+        }
+    }
+}
+
+impl Spells for WordPane {
+    type At = Key;
+
+    fn speller(&mut self) -> &mut Speller<Key> {
+        &mut self.things.spell
+    }
+
+    fn spell_blocks(&mut self, own: &'static str, _: &mut Context<Self>) -> Vec<(Key, Block)> {
+        let doc = self.session.doc.clone();
+        let mut out = Vec::new();
+        self.each_shown(|story, path, pl| {
+            if let Some(p) = doc.para(story, path) {
+                out.extend(blocks(&p.text, pl, own).into_iter().map(|b| ((story, path.clone(), b.language), b)));
+            }
+        });
+        out
+    }
+
+    fn spell_from(&self, blocks: &[(Key, Block)], _: &Window, _: &App) -> (usize, usize) {
+        let at = self.session.sel.ordered().0;
+        match blocks.iter().position(|((story, path, _), _)| *story == at.story && *path >= at.path) {
+            Some(n) if blocks[n].0 .1 == at.path => (n, at.off),
+            Some(n) => (n, 0),
+            // Past the last of its own story, on to the next.
+            None => (blocks.iter().rposition(|((story, ..), _)| *story == at.story).map_or(0, |n| n + 1), 0),
+        }
+    }
+
+    fn spell_go(&mut self, (story, path, _): &Key, words: std::ops::Range<usize>, _: &mut Window, cx: &mut Context<Self>) {
+        let at = |off: usize| Pos { story: *story, path: path.clone(), off };
+        self.go_to_hit((at(words.start), at(words.end)), cx);
+    }
+
+    fn spell_spot(&mut self, _: &Window, _: &App) -> Option<Bounds<Pixels>> {
+        let (a, b) = self.session.sel.ordered();
+        let layout = self.session.layout();
+        let rects = layout.selection_rects(&self.session.doc, &a, &b, self.session.page_hint);
+        let (page, _) = rects.first()?.clone();
+        let zoom = self.zoom_on(&layout, page);
+        let corner = self.places.borrow().get(page)?.origin;
+        let one = |r: &wordcraft_geom::Rect| Bounds::new(corner + point(px(r.x * zoom), px(r.y * zoom)), size(px(r.w * zoom), px(r.h * zoom)));
+        rects.iter().filter(|(p, _)| *p == page).map(|(_, r)| one(r)).reduce(|a, b| a.union(&b))
+    }
+
+    /// The last of them first, so the places of those before stay as they are.
+    fn spell_change(&mut self, these: Vec<(Key, Marked)>, with: &str, _: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut done = 0;
+        for (key, marked) in these.iter().rev() {
+            if done > 0 && self.holds(key.0, &key.1, marked) {
+                self.session.join_next_undo();
+            }
+            done += usize::from(self.put_fix(key, marked, with, cx));
+        }
+        done > 0
+    }
+
+    fn spell_say(&mut self, words: String, wrong: bool, cx: &mut Context<Self>) {
+        cx.emit(if wrong { WordEvent::Said(words) } else { WordEvent::Done(words) });
     }
 }
 

@@ -65,7 +65,7 @@ Open the doc for a file before changing that file. This is not optional for a sm
 
 | You are about to touch | Read first |
 |---|---|
-| `emaki-app/src/transcript.rs`; the conversation's list, find, or reload in `workbench.rs`; `emaki-core/src/find.rs` | `docs/conversation.md` |
+| `emaki-app/src/transcript.rs`, `workbench/export_talk.rs`; the conversation's list, find, or reload in `workbench.rs`; `emaki-core/src/find.rs` | `docs/conversation.md` |
 | The composer, its attachments, the slash and "@" list, drafts, spelling and capitals, the notice and limits row in `workbench.rs`; `a11y.rs`; `pictures.rs`; `emaki-core/src/files.rs`, `limits.rs`, `statusline.rs`; `scripts/statusline.sh` | `docs/composer.md`; the slash list's keys are in `docs/channels.md` |
 | The pills, pickers, mode/model/effort notices; `emaki-core/src/options.rs`; `mode_*`, `effort_*`, `model_*`, `options_from` in `driver.rs` | `docs/modes.md` |
 | The tray and the toggles (`workbench/tray.rs`), the working row, Stop, `restore_prompt`, question, dialog, permission and background-command cards; the screen readers in `driver.rs` (`*_on_screen`) | `docs/live-turn.md` |
@@ -73,7 +73,7 @@ Open the doc for a file before changing that file. This is not optional for a sm
 | `emaki-app/src/term_panel.rs`, `term_ime.rs` | `docs/channels.md` (The terminal panel) |
 | `emaki-app/src/panels.rs`, `panels/file.rs`, `branches.rs`, `pull_all.rs`; `emaki-core/src/outline.rs`, `git.rs`, `fsops.rs` | `docs/panels.md` |
 | `crates/file-view`, `file-core`, `file-browser`, `icons`, `cursors`, `copilot`, or `vendor/`: the studio's, the same in every product | that crate's `docs/`, then `docs/platform.md` (What is the studio's): a change goes back to `../standards` |
-| The sidebar, sessions page, tabs, menus, rename, `route_scroll`, the top strip in `workbench.rs`; `browser.rs`; `main.rs`; `ui_state.rs`; `format.rs`; `i18n.rs`, `locales/words.json`, any word the window shows | `docs/window.md` |
+| The sidebar, sessions page, tabs, menus, rename, `route_scroll`, the top strip in `workbench.rs`; `workbench/away.rs`; `browser.rs`; `main.rs`; `ui_state.rs`; `format.rs`; `i18n.rs`, `locales/words.json`, any word the window shows | `docs/window.md` |
 | Anything a person sees, new or changed: a control, a color, a layout; `workbench/settings.rs`; `look::ACCENTS`; `scripts/icon/`; the README's picture, `scripts/readme/` | `docs/design.md`, then the doc of the part it is in (the settings window: `docs/window.md`) |
 | `look.rs`, `fonts.rs`, `emaki-core/src/faces.rs`, `you.rs`, `assets.rs`, `assets/`, `themes/`, the avatar; `scripts/home-scroll.py` | `docs/look.md` |
 | `emaki-app/src/beside.rs`, `beside/`, `sys::beside`, `vendor/gpui/crates/gpui_platform_apple`, `beside::on()` anywhere, a new way between projects: the panel in another app's window, its protocol | `docs/beside.md` |

@@ -279,6 +279,9 @@ pub struct ParaLayout {
     pub issues: Vec<(usize, usize, bool)>,
     /// Drop cap: (clusters at the start that form it, lines it drops, width with its gap).
     pub drop_cap: Option<(usize, u8, f32)>,
+    /// Its own geometry, where the file or the maker says it: the text goes round the letter's line
+    /// and not round so many lines. (Studio addition.)
+    pub cap: Option<wordcraft_doc::frame::Cap>,
     /// Clusters after which the line may break with a hyphen (soft hyphens, auto hyphenation), sorted.
     pub hyph_after: Vec<u32>,
     /// Bidi embedding level of each byte of the paragraph text (UAX #9, before the per-line
@@ -500,6 +503,8 @@ pub struct Exclusion {
     pub contour: Option<Arc<crate::contour::Contour>>,
     /// The sides of the object text may go on (Square, Tight, Through).
     pub side: WrapText,
+    /// The narrowest gap beside it that takes a line. (Studio addition.)
+    pub least: f32,
 }
 
 struct Builder<'a> {
@@ -1220,6 +1225,7 @@ pub fn layout_para(p: &Paragraph, env: &ParaEnv) -> ParaLayout {
         .flatten()
         .filter(|c| !matches!(*c, '\t' | LINE_BREAK | PAGE_BREAK | COLUMN_BREAK | OBJ | '\r' | ' '))
         .filter(|c| p.text.len() > c.len_utf8());
+    let cap = drop_first.and_then(|_| wordcraft_doc::frame::Cap::of(&p.props));
     let mut drop_cap = None;
     let mut drop_cap_w = 0.0;
     let mut maths = Vec::new();
@@ -1288,9 +1294,12 @@ pub fn layout_para(p: &Paragraph, env: &ParaEnv) -> ParaLayout {
             // `clamp` would panic here when the text itself is larger than 1000 pt.
             big.size = (((lines - 1.0) * line_h + rc.size * 0.7) / 0.7).min(1000.0).max(rc.size);
             let before = b.clusters.len();
+            if cap.is_some() {
+                big.size = rc.size;
+            }
             b.shape(first, 0, &Arc::new(big), None);
             let w: f32 = b.clusters.get(before..).map(|c| c.iter().map(|c| c.adv).sum()).unwrap_or(0.0);
-            drop_cap = Some((b.clusters.len() - before, rp.drop_cap, w + rc.size * 0.3));
+            drop_cap = Some((b.clusters.len() - before, rp.drop_cap, w + cap.map_or(rc.size * 0.3, |c| c.h_space)));
             drop_cap_w = w;
             // The letter hangs beside the text; lines flow at the indent `break_lines` adds.
             for c in b.clusters.iter_mut().skip(before) {
@@ -1572,6 +1581,7 @@ pub fn layout_para(p: &Paragraph, env: &ParaEnv) -> ParaLayout {
         notes,
         issues: env.proofing.map(|o| proof_issues(p, &runs, &o)).unwrap_or_default(),
         drop_cap,
+        cap,
         hyph_after: Vec::new(),
         bidi_levels: b.levels,
         drop_cap_w,
@@ -1721,9 +1731,13 @@ fn break_lines(pl: &mut ParaLayout, text: &str, env: &ParaEnv, mark_style: u16, 
     // The rest of the current row: spans on the far side of floating objects, left to right.
     let mut row_rest: VecDeque<(f32, f32)> = VecDeque::new();
     let mut row_first = 0usize;
+    // The next gap of a row whose first took no word, and whether the row was begun before it. (Studio addition.)
+    let mut retry: Option<((f32, f32), bool)> = None;
     loop {
-        let beside = !row_rest.is_empty();
-        let (left, right_edge) = if let Some(span) = row_rest.pop_front() {
+        let beside = retry.map_or(!row_rest.is_empty(), |(_, b)| b);
+        let (left, right_edge) = if let Some((span, _)) = retry.take() {
+            span
+        } else if let Some(span) = row_rest.pop_front() {
             span
         } else {
             // Flow around floating objects: the spans beside them, or below them.
@@ -1731,7 +1745,7 @@ fn break_lines(pl: &mut ParaLayout, text: &str, env: &ParaEnv, mark_style: u16, 
             loop {
                 let mut lo = if first { first_left } else { rp.indent_left };
                 if let Some((_, dl, dw)) = pl.drop_cap
-                    && lines.len() < dl as usize
+                    && pl.cap.map_or(lines.len() < dl as usize, |c| !c.margin && top < c.height - 0.001)
                 {
                     lo = first_left.max(rp.indent_left) + dw;
                 }
@@ -1777,6 +1791,7 @@ fn break_lines(pl: &mut ParaLayout, text: &str, env: &ParaEnv, mark_style: u16, 
         }
         let line_start_x = x;
         let c0 = i;
+        let mut cut_word = false;
         let mut xs: Vec<f32> = Vec::new();
         let mut leaders = Vec::new();
         let mut last_break: Option<usize> = None; // cluster index after which we may break
@@ -1883,6 +1898,7 @@ fn break_lines(pl: &mut ParaLayout, text: &str, env: &ParaEnv, mark_style: u16, 
                     x = xs.last().copied().unwrap_or(line_start_x) + pl.clusters.get(bk).map(|c| c.adv).unwrap_or(0.0);
                 } else {
                     // No opportunity: break here (a long word).
+                    cut_word = true;
                 }
                 break;
             }
@@ -1959,6 +1975,22 @@ fn break_lines(pl: &mut ParaLayout, text: &str, env: &ParaEnv, mark_style: u16, 
                 }
             }
             j += 1;
+        }
+        // (Studio addition.) Beside an object no word is broken to fill a gap: it goes to the next gap
+        // of the row, and where there is none under what stands in the way.
+        if cut_word || c0 == j && j < n {
+            let in_way = |e: &&Exclusion| e.bottom > top + 0.01 && e.top < top + est_h && e.right > rp.indent_left.min(first_left) && e.left < base_right;
+            if let Some(below) = exclusions.iter().filter(in_way).map(|e| e.bottom).reduce(f32::min).filter(|b| b.is_finite() && *b > top + 0.01) {
+                if let Some(next) = row_rest.pop_front() {
+                    retry = Some((next, beside));
+                } else if row_first < lines.len() {
+                    // The row has a line already, and ends with it.
+                    top += end_row(&mut lines, row_first);
+                } else {
+                    top = below;
+                }
+                continue;
+            }
         }
         let mut latin_hung = false;
         // A word squeezed in stays only where that takes less than half of what the spaces would be stretched by without it. (Studio addition.)
@@ -2177,14 +2209,7 @@ fn break_lines(pl: &mut ParaLayout, text: &str, env: &ParaEnv, mark_style: u16, 
             row_rest.clear();
         }
         if row_rest.is_empty() {
-            // The row is as tall as its tallest line.
-            let row = lines.get_mut(row_first..).unwrap_or_default();
-            let h = row.iter().map(|l| l.height).fold(0.0f32, f32::max);
-            for l in row {
-                l.baseline += h - l.height;
-                l.height = h;
-            }
-            top += h;
+            top += end_row(&mut lines, row_first);
         }
         if i >= n {
             // A paragraph ending with a line break gets an empty last line. One ending with
@@ -2235,9 +2260,9 @@ fn break_lines(pl: &mut ParaLayout, text: &str, env: &ParaEnv, mark_style: u16, 
     if let Some((nc, dl, dw)) = pl.drop_cap
         && let (Some(l0), Some(ln)) = (lines.first(), lines.get((dl as usize).min(lines.len()).saturating_sub(1)))
     {
-        let short = lines.len() < dl as usize;
-        let dy = if short { (dl as f32 - 1.0) * l0.height } else { ln.baseline - l0.baseline };
-        let dx = dw.min(first_x0.unwrap_or(0.0) - first_left.max(rp.indent_left));
+        let short = lines.len() < dl as usize && pl.cap.is_none();
+        let dy = if let Some(c) = pl.cap { c.height * 0.8 - l0.baseline } else if short { (dl as f32 - 1.0) * l0.height } else { ln.baseline - l0.baseline };
+        let dx = if pl.cap.is_some_and(|c| c.margin) { dw } else { dw.min(first_x0.unwrap_or(0.0) - first_left.max(rp.indent_left)) };
         // Toward the start edge: left, or right (and from the letter's right edge) when mirrored.
         let dx = if rtl_para { pl.drop_cap_w - dx } else { dx };
         if short {
@@ -2324,7 +2349,9 @@ fn reorder_line(pl: &ParaLayout, line: &mut Line, width: f32) {
 
 /// Narrowest span text flows into beside a floating object, points. Word puts an empty
 /// paragraph beside a floating table in a 21.3pt gap but not in an 18.6pt one.
-const MIN_SPAN: f32 = 20.0;
+pub(crate) const MIN_SPAN: f32 = 20.0;
+/// The same beside a text frame, where any gap takes a word that fits in it. (Studio addition.)
+pub(crate) const FRAME_SPAN: f32 = 4.0;
 
 /// `line_metrics`, or for an East Asian face standing in for one that is not here, as tall as Word makes the line of the one named. (Studio addition.)
 fn line_as_named(face: &wordcraft_fonts::FontFace, rc: &ResolvedChar) -> (f64, f64) {
@@ -2377,6 +2404,17 @@ fn baseline_offset(spacing: LineSpacing, asc: f32, height: f32, desc: f32) -> f3
     }
 }
 
+/// A row is as tall as its tallest line: how tall that is.
+fn end_row(lines: &mut [Line], first: usize) -> f32 {
+    let row = lines.get_mut(first..).unwrap_or_default();
+    let h = row.iter().map(|l| l.height).fold(0.0f32, f32::max);
+    for l in row {
+        l.baseline += h - l.height;
+        l.height = h;
+    }
+    h
+}
+
 /// The spans of a row at `top` (about `h` tall) between `lo` and `hi` that text can use around
 /// the exclusions, left to right (Square wrapping uses both sides of an object). `Err(y)`: none
 /// here, try again at `y` (below what's in the way).
@@ -2418,7 +2456,8 @@ fn row_spans(exclusions: &[Exclusion], top: f32, h: f32, lo: f32, hi: f32) -> Re
             .flat_map(|(a, b)| if right <= a || left >= b { vec![(a, b)] } else { vec![(a, left.min(b)), (right.max(a), b)] })
             .collect();
     }
-    spans.retain(|(a, b)| b - a >= MIN_SPAN);
+    let least = here.iter().map(|e| e.least).reduce(f32::min).unwrap_or(MIN_SPAN);
+    spans.retain(|(a, b)| b - a >= least);
     if spans.is_empty() {
         // Nothing wide enough: the line goes below the first object that ends.
         return Err(taken.iter().map(|t| t.2).reduce(f32::min).unwrap_or(top));

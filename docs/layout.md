@@ -47,13 +47,16 @@ crates/file-view/         what shows a file and lets it be written in: the panes
 crates/file-browser/      the panel that asks for a folder or files (the studio's)
 crates/copilot/           the person's own AI asked a small question: what comes next in a file, an explanation, a label (the studio's; its README.md)
 crates/icons/             the icons, and how some of them move (the studio's)
-crates/cursors/           the studio's cursors, which file-view rests on; Emaki wears the system's
+crates/cursors/           the studio's cursors, the same crate in every product that has them (`docs/design.md`, Cursors)
 crates/emaki-app/         the window
   src/beside.rs              Emaki as a panel in another app's window: the host's words and ours
   src/beside/                the panel's window, drawn for the host (pane.rs), and the platform it runs on (platform.rs)
   src/hub.rs                 threads: scan -> archive -> index, drivers, watcher
   src/workbench.rs           sidebar, session list, search, composer
   src/workbench/settings.rs  the settings window: its rail, groups, rows, switches
+  src/workbench/away.rs      what is told while another app is in front: notifications, the number on the Dock icon (docs/window.md, Told while away)
+  src/workbench/export_talk.rs  a conversation made into a file (docs/conversation.md, Export)
+  src/workbench/notice.rs    a notice where there is no composer to say it under, and what is said of a setting or a link that did not go
   src/workbench/folder_home.rs  a panel's home beside another app: the folder's sessions over the composer (`docs/beside.md`)
   src/workbench/probe.rs     a probe copy steered while it runs, and its trace (docs/probing.md, A copy steered live)
   src/workbench/tray.rs      around the composer: the tray over it, a held message and the decisions, and the toggles under it, the pages, what runs in the background, the note

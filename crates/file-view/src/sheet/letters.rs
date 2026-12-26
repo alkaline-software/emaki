@@ -68,6 +68,12 @@ impl Turned<'_> {
         self.set().long as f32
     }
 
+    /// How tall the line of it is.
+    pub fn tall(&self) -> f32 {
+        let line = self.set();
+        (line.up + line.down) as f32
+    }
+
     /// How much room it takes, turned as it is.
     pub fn room(&self) -> Size<Pixels> {
         let line = self.set();

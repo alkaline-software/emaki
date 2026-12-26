@@ -63,6 +63,8 @@ pub(super) enum Here {
     Graphic,
     Model,
     Ink,
+    /// Paragraphs in a text frame.
+    Frame,
     /// The document is seen as its outline.
     Outline,
 }
@@ -85,15 +87,16 @@ impl Here {
             Here::Graphic => crate::parts::icons::PAGE,
             Here::Model => crate::parts::model3d::PAGE,
             Here::Ink => ("icons/paintbrush.svg", phrase("Ink")),
+            Here::Frame => ("icons/layout-template.svg", phrase("Frame")),
             Here::Outline => ("icons/list-details.svg", phrase("Outlining")),
         }
     }
 
     /// Its page is turned to as the caret goes in: nothing on the others
-    /// is about it. A table is written in as the page is, so its page
-    /// waits to be asked for.
+    /// is about it. A table and a frame are written in as the page is, so
+    /// their page waits to be asked for.
     fn turns(self) -> bool {
-        self != Here::Table
+        !matches!(self, Here::Table | Here::Frame)
     }
 }
 
@@ -109,7 +112,7 @@ impl Ribbon for WordPane {
     type Page = Tab;
     const PAGES: &'static [(Tab, &'static str, &'static str)] = &TABS;
     const OWN: Tab = Tab::Here;
-    const THINGS: &'static [&'static str] = &[phrase("Table"), phrase("Equation"), phrase("Header"), phrase("Footer"), phrase("Picture"), phrase("Shape"), phrase("Chart"), phrase("Diagram"), crate::parts::icons::PAGE.1, crate::parts::model3d::PAGE.1, phrase("Ink"), phrase("Outlining")];
+    const THINGS: &'static [&'static str] = &[phrase("Table"), phrase("Equation"), phrase("Header"), phrase("Footer"), phrase("Picture"), phrase("Shape"), phrase("Chart"), phrase("Diagram"), crate::parts::icons::PAGE.1, crate::parts::model3d::PAGE.1, phrase("Ink"), phrase("Frame"), phrase("Outlining")];
     const MORE: &'static str = "word-more";
 
     fn kept(&self) -> &Kept<Tab> {
@@ -156,6 +159,7 @@ impl Ribbon for WordPane {
                 Some(Here::Table) => self.table_page(),
                 Some(Here::Equation) => self.equation_page(),
                 Some(Here::Header) => self.header_page(),
+                Some(Here::Frame) => self.frame_page(),
                 Some(Here::Picture) if self.is_cutting() => self.cut_sets(),
                 Some(Here::Picture) => self.picture_page(),
                 Some(Here::Graphic) => self.graphic_page(),
@@ -260,6 +264,9 @@ impl WordPane {
         if self.in_table() {
             return Some(Here::Table);
         }
+        if self.frame_here().is_some() && !self.as_sheet() && !self.in_header() {
+            return Some(Here::Frame);
+        }
         self.in_header().then_some(Here::Header)
     }
 
@@ -320,7 +327,7 @@ impl WordPane {
         vec![
             named(Hue::Put, vec![
                 call("word-table", "icons/insert-table.svg", phrase("Insert Table"), |this: &mut Self, w, cx| this.drop("word-table", Card::Table(8, 10), w, cx)).short(phrase("Table")).kinds("word-tables", phrase("Quick Tables"), Do::Menu(ready_tables(self.pen == Some(pens::Pen::Table)))),
-                call("word-picture", "icons/photo.svg", phrase("Insert Picture"), Self::ask_picture).short(phrase("Picture")),
+                call("word-picture", "icons/photo.svg", phrase("Insert Picture"), Self::ask_picture).short(phrase("Picture")).kinds("word-picture-kinds", phrase("Insert Picture From"), Do::Menu(crate::parts::screen::rows())),
                 call("word-shape", "icons/shapes.svg", phrase("Shapes"), |this: &mut Self, w, cx| this.drop_shapes("word-shape", w, cx)),
                 menu("word-chart", "icons/chart-pie.svg", phrase("Chart"), more::charts().map(|(kind, icon, words)| row("insert.chart", json!({"type": kind, "legend": "bottom"}), icon, t(words))).collect()),
                 call("word-diagram", "icons/sitemap.svg", phrase("Diagram"), Self::drop_diagrams),
@@ -348,7 +355,7 @@ impl WordPane {
                     "word-drop-cap",
                     "icons/text-initial.svg",
                     phrase("Drop Cap"),
-                    vec![cap("dropped", 2, phrase("Two Lines")), cap("dropped", 3, phrase("Three Lines")), cap("dropped", 4, phrase("Four Lines")), cap("margin", 3, phrase("In Margin")), Entry::Rule, row("insert.dropCap", json!({"lines": 0}), "icons/ban.svg", t("None"))],
+                    vec![cap("dropped", 2, phrase("Two Lines")), cap("dropped", 3, phrase("Three Lines")), cap("dropped", 4, phrase("Four Lines")), cap("margin", 3, phrase("In Margin")), Entry::Rule, row("insert.dropCap", json!({"lines": 0}), "icons/ban.svg", t("None")), Entry::Rule, row("frame.insert", json!({}), "icons/text-frame.svg", t("Insert Frame"))],
                 ),
                 menu("word-date", "icons/calendar.svg", phrase("Date & Time"), dates()),
                 menu("word-field", "icons/braces.svg", phrase("Field"), fields()),
@@ -621,7 +628,7 @@ impl WordPane {
                 does("word-reject", "icons/close.svg", phrase("Reject Change"), "review.reject", json!({})).short(phrase("Reject")).kinds("word-reject-all", phrase("Reject All Changes"), Do::Menu(vec![row("review.rejectAll", json!({}), "icons/close.svg", t("Reject All Changes"))])),
             ]).tools),
             named(Hue::Look, vec![
-                does("word-markup", "icons/eye.svg", phrase("Show Markup"), "review.markup", json!({})).lit(self.session.view.show_markup).reads(),
+                call("word-markup", "icons/eye.svg", phrase("Show Markup"), |this: &mut Self, _, cx| this.show_changes(if this.shown() == Shown::None { Shown::All } else { Shown::None }, cx)).lit(self.shown() != Shown::None).reads().kinds("word-markup-how", phrase("Display for Review"), Do::Menu(Shown::ALL.map(|s| s.row(self.shown() == s)).into())),
                 call("word-changes", "icons/list-details.svg", phrase("Reviewing Pane"), |this: &mut Self, _, cx| this.turn_tray(tray::Lists::Changes, cx)).lit(self.tray.shows(&tray::Lists::Changes)).reads(),
                 call("word-ink-hide", "icons/eye-off.svg", phrase("Hide Ink"), |this: &mut Self, _, cx| this.turn_ink(cx)).lit(self.ink_hidden).live(self.ink_hidden || self.has_ink()).reads(),
                 menu("word-compare", "icons/file-diff.svg", phrase("Compare|documents"), vec![Entry::choice("both:compare", "icons/file-diff.svg", t("Compare Documents…")), Entry::choice("both:combine", "icons/git-merge.svg", t("Combine Documents…"))]).short(phrase("Compare")),
@@ -632,7 +639,11 @@ impl WordPane {
                 call("word-thesaurus", "icons/vocabulary.svg", phrase("Thesaurus"), Self::drop_thesaurus).reads(),
                 call("word-aloud-tool", "icons/volume.svg", phrase("Read Aloud"), Self::turn_aloud).lit(self.reads_aloud()).reads(),
                 call("word-access", crate::parts::access::REVIEW.0, crate::parts::access::REVIEW.1, Self::turn_access).short(phrase("Accessibility")).reads(),
-            ]),
+                call("word-spelling", crate::parts::spell::REVIEW.0, crate::parts::spell::REVIEW.1, |this: &mut Self, w, cx| crate::parts::spell::Spells::spell_turn(this, w, cx)).short(phrase("Spelling")),
+            ].into_iter().chain(crate::parts::translate::ready().then(|| call("word-translate", crate::parts::translate::REVIEW.0, crate::parts::translate::REVIEW.1, |this: &mut Self, w, cx| {
+                let under = this.anchors.borrow().get("word-translate").copied();
+                crate::parts::translate::Translates::turn_words(this, under, w, cx)
+            }).reads())).collect()),
             named(Hue::Plain, vec![
                 menu(
                     "word-restrict",
@@ -995,7 +1006,7 @@ mod tests {
     fn every_command_named_is_one_of_the_engines() {
         let session = super::super::own::session(wordcraft_doc::Document::new());
         let mut seen = 0;
-        for src in [include_str!("tools.rs"), include_str!("menus.rs"), include_str!("ask.rs"), include_str!("strip.rs"), include_str!("parts.rs"), include_str!("comments.rs"), include_str!("more.rs"), include_str!("ruler.rs"), include_str!("watermark.rs"), include_str!("views.rs"), include_str!("pens.rs"), include_str!("looks.rs"), include_str!("several.rs"), include_str!("aids.rs"), include_str!("mail.rs"), include_str!("shapes.rs"), include_str!("cases.rs"), include_str!("covers.rs"), include_str!("heads.rs"), include_str!("both.rs"), include_str!("bits.rs")] {
+        for src in [include_str!("tools.rs"), include_str!("menus.rs"), include_str!("ask.rs"), include_str!("strip.rs"), include_str!("parts.rs"), include_str!("comments.rs"), include_str!("more.rs"), include_str!("ruler.rs"), include_str!("watermark.rs"), include_str!("views.rs"), include_str!("pens.rs"), include_str!("looks.rs"), include_str!("several.rs"), include_str!("aids.rs"), include_str!("mail.rs"), include_str!("shapes.rs"), include_str!("cases.rs"), include_str!("covers.rs"), include_str!("heads.rs"), include_str!("frames.rs"), include_str!("both.rs"), include_str!("bits.rs")] {
             let src = src.split("#[cfg(test)]").next().unwrap();
             for word in src.split('"').skip(1).step_by(2) {
                 let Some((of, name)) = word.split_once('.') else { continue };

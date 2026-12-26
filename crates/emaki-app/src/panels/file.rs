@@ -128,6 +128,16 @@ impl file_view::Host for Emaki {
     fn open_elsewhere(&self, path: &Path) {
         crate::sys::open_path(path);
     }
+
+    fn unopened(&self, address: &str) {
+        crate::sys::unopened(address);
+    }
+
+    /// A text is exported in any of the faces the conversation is set in.
+    fn export(&self) -> file_view::export::Wants {
+        let group = |faces: &'static [crate::fonts::Face]| faces.iter().filter(|f| crate::fonts::ready(f.key)).map(|f| (f.name.into(), f.family.into())).collect();
+        file_view::export::Wants { faces: vec![group(crate::fonts::SERIFS), group(crate::fonts::SANS)], ..Default::default() }
+    }
 }
 
 /// The panes made ready, once as the app begins, after the toolkit and the
@@ -274,7 +284,7 @@ impl Workbench {
         }
         let scrollers = self.file_scrollers.clone();
         let pane = cx.new(|cx| FilePane::open(path, scrollers, draft, window, cx));
-        let heard = cx.subscribe_in(&pane, window, |this, pane, ev: &PaneEvent, window, cx| this.file_heard(pane, ev, window, cx));
+        let heard = crate::workbench::hear(cx, &pane, window, |this, pane, ev: &PaneEvent, window, cx| this.file_heard(pane, ev, window, cx));
         let seen = cx.observe(&pane, |_, _, cx| cx.notify());
         self.file_panes.push(Open { pane: pane.clone(), _heard: heard, _seen: seen });
         // The oldest that hold nothing go.
@@ -330,8 +340,8 @@ impl Workbench {
     fn file_heard(&mut self, pane: &Entity<FilePane>, ev: &PaneEvent, window: &mut Window, cx: &mut Context<Self>) {
         let showing = self.file_shown() == Some(pane);
         match ev {
-            PaneEvent::Bad(words) => self.notice = Some(Notice::error(words.clone())),
-            PaneEvent::Done(words) => self.notice = Some(Notice::said(words.clone())),
+            PaneEvent::Bad(words) => self.file_says(Notice::error(words.clone()), cx),
+            PaneEvent::Done(words) => self.file_says(Notice::said(words.clone()), cx),
             PaneEvent::Open(path) => {
                 // One outside the session's folder is the system's to open.
                 match self.files_root().filter(|root| path.starts_with(root)) {
@@ -350,9 +360,11 @@ impl Workbench {
                     self.tree.read_at = 0.;
                 }
             }
+            // One that went by itself says why.
             PaneEvent::Gone => {
                 self.file_panes.retain(|o| o.pane != *pane);
                 if showing {
+                    self.notice = Some(Notice::said(tf("{name} was deleted, and is closed.", &[("name", &pane.read(cx).name())])));
                     self.shut_file_view(cx);
                 }
             }
@@ -389,10 +401,12 @@ impl Workbench {
     }
 
     /// What the file showing asks of the window by its tools.
-    pub(crate) fn file_asked(&mut self, _: Entity<Viewer>, ev: &ViewerEvent, cx: &mut Context<Self>) {
+    /// A conversation being exported asks through one of its own.
+    pub(crate) fn file_asked(&mut self, viewer: Entity<Viewer>, ev: &ViewerEvent, cx: &mut Context<Self>) {
+        let of_file = viewer == self.file_viewer;
         match ev {
-            ViewerEvent::Bad(words) => self.notice = Some(Notice::error(words.clone())),
-            ViewerEvent::Made { words, .. } => self.notice = Some(Notice::said(words.clone())),
+            ViewerEvent::Bad(words) => self.notice = Some(Notice { of_file, ..Notice::error(words.clone()) }),
+            ViewerEvent::Made { words, file } => self.notice = Some(Notice { of_file, made: Some(file.clone()), ..Notice::said(words.clone()) }),
             ViewerEvent::Navigation => self.file_nav_toggle(cx),
             ViewerEvent::Size { written, closer } => {
                 let (written, closer) = (*written, *closer);
@@ -422,8 +436,11 @@ impl Workbench {
             let Ok(answer) = cx.update(|_, cx| file_browser::ask(ask, cx)) else { return };
             let Ok(Some(chosen)) = answer.await else { return };
             let Some(to) = chosen.files().into_iter().next() else { return };
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = crate::workbench::back_home(&this, cx, |this, window, cx| {
+                let was = pane.read(cx).path.clone();
                 if pane.update(cx, |p, cx| p.save_as(&to, cx)) {
+                    // A question asked meanwhile was about what is saved now.
+                    this.file_ask.take_if(|ask| ask.path == was);
                     this.tree.read_at = 0.;
                     if let Some(then) = then {
                         this.file_go_on(then, window, cx);
@@ -600,12 +617,22 @@ impl Workbench {
 
     /// Quit, once no file has changes not saved.
     pub(crate) fn quit(&mut self, cx: &mut Context<Self>) {
-        if self.file_guard(FileThen::Quit, cx) {
+        if self.may_quit(cx) {
+            cx.quit();
+        }
+    }
+
+    /// Whether the app may end, all of it written down that has to be; with a
+    /// file not saved in the way it may not, and the question is up
+    /// (`main::may_quit`).
+    pub(crate) fn may_quit(&mut self, cx: &mut Context<Self>) -> bool {
+        let may = self.file_guard(FileThen::Quit, cx);
+        if may {
             file_view::drafts::settle(cx);
             // What the tree removed and still held is the trash's now.
             fs_flush(self.fs_journal.close());
-            cx.quit();
         }
+        may
     }
 
     /// Close the window, once no file has changes not saved.
@@ -659,10 +686,14 @@ impl Workbench {
             .when(over.is_none(), |d| d.flex().flex_col().items_center().pt(px(120.)))
             .on_click(|_, window, cx| swallow_click(window, cx))
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "enter" {
-                    cx.stop_propagation();
-                    this.file_answer(FileAnswer::Save, window, cx);
-                }
+                let answer = match e.keystroke.key.as_str() {
+                    "enter" => FileAnswer::Save,
+                    // As every Mac app's question has it.
+                    "d" if e.keystroke.modifiers.secondary(cx) => FileAnswer::Discard,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                this.file_answer(answer, window, cx);
             }))
             .child(
                 v_flex()
@@ -787,12 +818,13 @@ impl Workbench {
         };
         let page = file_view::html_web::Page::Media { video: file_view::html_web::media_kind(&path) == Some(true), ground };
         let root = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let over = self.over_page();
+        let over = self.over_page() || self.notice_on_file();
         match self.file_web.as_mut() {
             Some(web) => web.load(&path, page, mtime),
             None => self.file_web = file_view::html_web::Web::open(window, &path, page, mtime, &root, |_| {}),
         }
         if let Some(web) = self.file_web.as_mut() {
+            web.look(cx.theme().mode.is_dark());
             if web.is_shown() == over {
                 web.show(!over);
             }
@@ -835,7 +867,7 @@ impl Workbench {
         let body = match &v.shown {
             // The room is the pane less its edge and the head.
             Shown::Pane(pane) if self.file_viewer.read(cx).pane() == Some(pane) => {
-                let covered = self.over_page();
+                let covered = self.over_page() || self.notice_on_file();
                 let h = f32::from(self.file_at.get().size.height).max(120.);
                 self.file_viewer.update(cx, |viewer, cx| viewer.draw(f32::from(w) - 1., h, covered, window, cx))
             }
@@ -850,6 +882,7 @@ impl Workbench {
                 })
                 .into_any_element(),
         };
+        let notice = self.notice_in_pane(cx);
         // After the file, which says what can be done to it.
         let head = self.file_head(v, f32::from(w), leaving, cx);
         let at = self.file_at.clone();
@@ -863,7 +896,11 @@ impl Workbench {
             // Its edge by the conversation's.
             .map(|d| if self.files_right() { d.border_l_1() } else { d.border_r_1() })
             .border_color(theme.border)
-            .when(!leaving, |d| d.track_focus(&self.file_focus))
+            .when(!leaving, |d| {
+                d.track_focus(&self.file_focus)
+                    .on_drop(cx.listener(|this, files: &ExternalPaths, window, cx| this.file_dropped(files.paths(), window, cx)))
+                    .on_drop(cx.listener(|this, rows: &TreeDrag, window, cx| this.file_dropped(&rows.0, window, cx)))
+            })
             .on_click(|_, window, cx| swallow_click(window, cx))
             .child(head)
             .child(
@@ -886,7 +923,13 @@ impl Workbench {
                         .absolute()
                         .inset_0(),
                     )
-                    .child(body),
+                    .child(body)
+                    // A line round the page while something is held over it.
+                    .when(!leaving, |d| {
+                        let ink = theme.primary;
+                        let ring = div().absolute().inset(px(4.)).rounded(px(8.)).border_2().border_color(gpui::transparent_black());
+                        d.child(ring.drag_over::<ExternalPaths>(move |s, _, _, _| s.border_color(ink)).drag_over::<TreeDrag>(move |s, _, _, _| s.border_color(ink))).child(notice)
+                    }),
             )
             .into_any_element()
     }
@@ -907,7 +950,14 @@ impl Workbench {
                 let pw = room.min(iw as f32);
                 (pw, pw * ih as f32 / iw as f32)
             }
-            _ => (room, room * 0.75),
+            // One with a shape and no size of its own fills the room it has.
+            _ => match is_svg(&v.path).then(|| crate::pictures::Svg::of(&std::fs::read_to_string(&v.path).unwrap_or_default()).shape()).flatten() {
+                Some(tall) => {
+                    let pw = room.min(room * 0.75 / tall);
+                    (pw, pw * tall)
+                }
+                None => (room, room * 0.75),
+            },
         };
         // One read while the file was still being written failed, and gpui
         // keeps that for the path: it is read again here (`picture_tick`),
@@ -923,7 +973,7 @@ impl Workbench {
         // picture read by path under that path, so one written again went on
         // showing as it was.
         let source: ImageSource = match is_svg(&v.path).then(|| std::fs::read(&v.path).ok()).flatten() {
-            Some(bytes) => self.file_svg(&v.path, v.mtime, bytes).into(),
+            Some(bytes) => self.file_svg(&v.path, v.mtime, bytes, size.is_none().then_some(pw)).into(),
             None => from.into(),
         };
         let path = v.path.clone();
@@ -945,14 +995,27 @@ impl Workbench {
             .into_any_element()
     }
 
-    /// An SVG's bytes as one picture for as long as its file is the same.
-    fn file_svg(&self, path: &Path, mtime: Option<std::time::SystemTime>, bytes: Vec<u8>) -> Arc<gpui::Image> {
+    /// An SVG's bytes as one picture for as long as its file is the same, and
+    /// for one with no size of its own as long as it is drawn about as `wide`.
+    fn file_svg(&self, path: &Path, mtime: Option<std::time::SystemTime>, bytes: Vec<u8>, wide: Option<f32>) -> Arc<gpui::Image> {
+        let wide = wide.map_or(0, |w| (w as u32).next_multiple_of(128));
         let mut kept = self.file_svg_kept.borrow_mut();
         match kept.as_ref() {
-            Some((p, at, image)) if p == path && *at == mtime => image.clone(),
+            Some((p, at, had, image)) if p == path && *at == mtime && *had == wide => image.clone(),
             _ => {
+                let bytes = match String::from_utf8(bytes) {
+                    Ok(text) if wide > 0 => {
+                        let svg = crate::pictures::Svg::of(&text);
+                        match svg.shape() {
+                            Some(tall) => svg.sized(&text, wide, ((wide as f32 * tall) as u32).max(1)).into_bytes(),
+                            None => text.into_bytes(),
+                        }
+                    }
+                    Ok(text) => text.into_bytes(),
+                    Err(e) => e.into_bytes(),
+                };
                 let image = Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Svg, bytes));
-                *kept = Some((path.to_path_buf(), mtime, image.clone()));
+                *kept = Some((path.to_path_buf(), mtime, wide, image.clone()));
                 image
             }
         }
@@ -1088,6 +1151,45 @@ impl Workbench {
         }
         self.file_viewer.update(cx, |v, cx| v.find(false, window, cx));
         true
+    }
+
+    /// ⌥⌘F: the find of the file showing with its replace, wherever the
+    /// keyboard is, since nothing else in the window has one.
+    pub(crate) fn file_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.file_shown().is_some() && self.file_pane_shown() {
+            self.file_viewer.update(cx, |v, cx| v.find(true, window, cx));
+        }
+    }
+
+    /// Save As… of the file showing.
+    pub(crate) fn file_save_elsewhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(pane) = self.file_shown().filter(|_| self.file_pane_shown()).cloned() {
+            self.file_save_as(pane, None, window, cx);
+        }
+    }
+
+    /// Long lines folded or not, where the keyboard is the file's or no
+    /// words'. False where the keys are somewhere they are typed.
+    pub(crate) fn file_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let keyed = self.file_focus.contains_focused(window, cx) || self.focus_handle.is_focused(window) || self.tree_focus.is_focused(window);
+        if !keyed || self.file_shown().is_none() || !self.file_pane_shown() {
+            return false;
+        }
+        self.file_viewer.update(cx, |v, cx| v.turn_wrap(window, cx));
+        true
+    }
+
+    /// Files let go over the file: pictures go into it where it takes them,
+    /// and anything else is shown in its place, the last one of several.
+    pub(crate) fn file_dropped(&mut self, files: &[PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        let files: Vec<PathBuf> = files.iter().filter(|f| f.is_file()).cloned().collect();
+        let Some(last) = files.last() else { return };
+        let pictures = files.iter().all(|f| file_view::pane::is_picture(f));
+        match self.file_shown().filter(|p| pictures && p.read(cx).takes_pictures()).cloned() {
+            Some(pane) => pane.update(cx, |p, cx| p.put_files(&files, window, cx)),
+            None if self.file_view.as_ref().is_some_and(|v| v.path == *last) => {}
+            None => self.file_preview(last, window, cx),
+        }
     }
 
     /// A file Discard put back, or took away: what was typed in it goes, and

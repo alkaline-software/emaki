@@ -44,9 +44,12 @@ static WINDOW: [Group; 4] = [
     (
         phrase("File"),
         &[
+            // ⇧⌘S is the shell's here; these are the keys Apple's own apps have.
+            Command { id: "save-as", name: phrase("Save As…"), keys: "secondary-alt-shift-s", aliases: &[], editor: false, action: || Box::new(SaveFileAs) },
             file_view::shortcuts::EXPORT,
             file_view::shortcuts::PRINT,
             Command { id: "contents", name: phrase("Navigation"), keys: "secondary-alt-n", aliases: &[], editor: false, action: || Box::new(file_view::ToggleContents) },
+            Command { id: "wrap", name: phrase("Wrap Lines"), keys: "alt-z", aliases: &[], editor: false, action: || Box::new(file_view::ToggleWrap) },
             Command { id: "zoom-in", name: phrase("Zoom In"), keys: "secondary-=", aliases: &["secondary-+"], editor: false, action: || Box::new(file_view::ZoomIn) },
             Command { id: "zoom-out", name: phrase("Zoom Out"), keys: "secondary--", aliases: &[], editor: false, action: || Box::new(file_view::ZoomOut) },
             Command { id: "zoom-reset", name: phrase("Reset Zoom"), keys: "secondary-0", aliases: &[], editor: false, action: || Box::new(file_view::ZoomReset) },
@@ -66,6 +69,7 @@ static WINDOW: [Group; 4] = [
             Command { id: "pdf-left", name: phrase("Rotate Left"), keys: "secondary-alt-l", aliases: &[], editor: false, action: || Box::new(reader::TurnLeft) },
             Command { id: "pdf-right", name: phrase("Rotate Right"), keys: "secondary-alt-r", aliases: &[], editor: false, action: || Box::new(reader::TurnRight) },
             Command { id: "pdf-two", name: phrase("Two Pages"), keys: "secondary-alt-2", aliases: &[], editor: false, action: || Box::new(reader::TwoPages) },
+            Command { id: "pdf-bookmark", name: phrase("Bookmark This Page"), keys: "secondary-d", aliases: &[], editor: false, action: || Box::new(reader::MarkPage) },
             Command { id: "pdf-dark", name: phrase("Dark Pages"), keys: "secondary-alt-i", aliases: &[], editor: false, action: || Box::new(reader::DarkPages) },
             // ⇧⌘H is the window's Home here.
             Command { id: "pdf-mark", name: phrase("Mark Up"), keys: "secondary-shift-a", aliases: &[], editor: false, action: || Box::new(reader::MarkUp) },
@@ -152,7 +156,7 @@ fn terminal_reads(k: &Keystroke) -> bool {
 /// the keys they show.
 pub(crate) fn rebind(cx: &mut App) {
     file_view::shortcuts::rebind(cx);
-    cx.set_menus(crate::app_menus());
+    crate::set_menus(cx);
 }
 
 #[cfg(test)]

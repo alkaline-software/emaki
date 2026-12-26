@@ -72,6 +72,15 @@ mod tests {
             crate::office_faces::leave(&format!("page {}", i + 1), "png", &shot.to_png());
         }
     }
+    /// A folder's documents as PDFs, to be measured against Word's own: `FILE_VIEW_DRAW=<folder> FILE_VIEW_MADE=<folder> cargo test -p file-view a_folder_as_pdfs -- --ignored`.
+    #[test]
+    #[ignore = "wants a folder"]
+    fn a_folder_as_pdfs() {
+        for path in std::fs::read_dir(std::env::var("FILE_VIEW_DRAW").expect("a folder")).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "docx")) {
+            let doc = wordcraft_docx::read(&std::fs::read(&path).unwrap()).unwrap();
+            crate::office_faces::leave(&path.file_stem().unwrap().to_string_lossy(), "pdf", &wordcraft_pdf::export(&doc, &Default::default()).unwrap());
+        }
+    }
     /// What of a document is another after another program saved it: `FILE_VIEW_BEFORE=<folder of ours> FILE_VIEW_AFTER=<the same, saved by Word> cargo test -p file-view saved_by_another -- --ignored --nocapture`.
     #[test]
     #[ignore = "wants two folders"]

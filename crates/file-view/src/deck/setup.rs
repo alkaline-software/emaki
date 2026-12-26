@@ -4,9 +4,11 @@ use super::clips::{self, Brought};
 use super::show::{For, Taken};
 use super::tools::Asked;
 use super::*;
+use crate::hear;
+use crate::host::{Place, Subtitles};
 use crate::media;
 use crate::menu::Entry;
-use crate::ribbon::{call, does, menu, named, row, row_on, Hue, Set};
+use crate::ribbon::{call, does, menu, named, row, row_on, Do, Hue, Set};
 
 impl DeckPane {
     pub(super) fn show_page(&self) -> Vec<Set<Self>> {
@@ -42,7 +44,7 @@ impl DeckPane {
         set_up.push(Entry::Choice { id: "ask:range".into(), icon: "icons/number-123.svg", label: range.map_or(t("From Slide…").to_string(), |(a, b)| tf("Slides {from} to {to}…", &[("from", &a), ("to", &b)])).into(), picture: false, chosen: range.is_some() });
         set_up.extend(deck.custom_shows.iter().map(|c| row_on("show.of", json!({ "show": c.name }), "icons/playlist.svg", c.name.clone(), show.custom_show.as_deref() == Some(c.name.as_str()))));
         let timed = deck.slides.iter().any(|s| s.transition.as_ref().is_some_and(|t| t.advance_after_ms.is_some()));
-        vec![
+        let mut out = vec![
             named(Hue::Put, vec![
                 call("deck-present", "icons/play.svg", phrase("From Beginning (F5)"), |this: &mut Self, w, cx| this.present(false, false, w, cx)).short(phrase("From Beginning")),
                 call("deck-present-here", "icons/player-skip-forward.svg", phrase("From Current Slide"), |this: &mut Self, w, cx| this.present(true, false, w, cx)),
@@ -59,7 +61,133 @@ impl DeckPane {
                 does("deck-use-times", "icons/stopwatch.svg", phrase("Use Timings"), "show.setup", json!({"useTimings": !show.use_timings})).lit(show.use_timings).live(timed || !show.use_timings),
                 does("deck-clip-bars", "icons/play-circle.svg", phrase("Show Media Controls"), "show.bars", json!({"on": !show.show_media_controls})).lit(show.show_media_controls),
             ]),
+        ];
+        // Where the machine cannot write down what is said, nothing is said of it.
+        if hear::ready() {
+            let of = crate::kept().subtitles.unwrap_or_default();
+            let always = does("deck-subtitles", "icons/subtitles.svg", phrase("Always Use Subtitles"), "subtitles.always", json!({})).short(phrase("Subtitles")).lit(of.always);
+            if let Some(last) = out.last_mut() {
+                last.tools.push(always.kinds("deck-subtitle-settings", phrase("Subtitle Settings"), Do::Menu(Self::subtitle_rows(&of))));
+            }
+        }
+        out
+    }
+
+    /// PowerPoint's Subtitle Settings: which language is spoken and which is written, by which microphone, and where the words stand.
+    fn subtitle_rows(of: &Subtitles) -> Vec<Entry> {
+        let spoken = of.spoken.clone().unwrap_or_else(|| "en-US".into());
+        let written = of.into.clone().unwrap_or_else(|| spoken.clone());
+        let named = |words: &'static str, id: &str| tf(words, &[("name", &hear::said(id))]);
+        let place = |is: Place, key: &str, icon: &'static str, words: &'static str| row_on("subtitles.place", json!({ "at": key }), icon, t(words), of.place == is);
+        vec![
+            Entry::choice("go:sub-spoken", "icons/message.svg", named(phrase("Spoken Language: {name}"), &spoken)),
+            Entry::choice("go:sub-into", "icons/language.svg", named(phrase("Subtitle Language: {name}"), &written)),
+            Entry::choice("go:sub-microphone", "icons/microphone.svg", t("Microphone")),
+            Entry::Rule,
+            place(Place::Below, "below", "icons/panel-bottom.svg", phrase("Below Slide")),
+            place(Place::Above, "above", "icons/app-window.svg", phrase("Above Slide")),
+            place(Place::Bottom, "bottom", "icons/layout-align-bottom.svg", phrase("Bottom (Overlaid)")),
+            place(Place::Top, "top", "icons/layout-align-top.svg", phrase("Top (Overlaid)")),
+            Entry::Rule,
+            // How they look is one setting for every caption on the Mac, which only the system changes.
+            Entry::choice("subtitles:look", "icons/external-link.svg", t("More Settings…")),
         ]
+    }
+
+    /// One of those rows chosen. Whether it was one.
+    pub(super) fn subtitle_act(&mut self, what: &'static str, id: &str, cx: &mut Context<Self>) -> bool {
+        let of = crate::kept().subtitles.unwrap_or_default();
+        let spoken = of.spoken.clone().unwrap_or_else(|| "en-US".into());
+        // A language the machine has not is in the list, and says so.
+        let rows = |cmd: &'static str, all: Vec<hear::Language>, now: Option<String>| -> Vec<Entry> {
+            let mut out: Vec<Entry> = Vec::new();
+            for l in all {
+                if !l.here && !out.iter().any(|e| matches!(e, Entry::Note(_))) {
+                    out.extend([Entry::Rule, Entry::Note(t("Not on This Mac").into())]);
+                }
+                out.push(row_on(cmd, json!({ "id": l.id, "here": l.here }), "icons/language.svg", hear::said(&l.id), now.as_deref() == Some(l.id.as_str())));
+            }
+            out
+        };
+        match id {
+            "go:sub-spoken" => {
+                cx.spawn(async move |this, cx| {
+                    let all = hear::spoken().await;
+                    let now = hear::nearest(&all, &spoken).map(|l| l.id.clone());
+                    let _ = this.update(cx, |this, cx| this.drop_rows("deck-sub-spoken", what, rows("subtitles.spoken", all, now), cx));
+                })
+                .detach();
+            }
+            "go:sub-into" => {
+                cx.spawn(async move |this, cx| {
+                    let all = hear::into(&spoken).await;
+                    let _ = this.update(cx, |this, cx| {
+                        // As it is spoken first, which needs no translating.
+                        let mut own = vec![row_on("subtitles.into", json!({ "id": null, "here": true }), "icons/message.svg", hear::said(&spoken), of.into.is_none()), Entry::Rule];
+                        own.extend(rows("subtitles.into", all, of.into.clone()));
+                        this.drop_rows("deck-sub-into", what, own, cx)
+                    });
+                })
+                .detach();
+            }
+            "go:sub-microphone" => {
+                let mut own = vec![row_on("subtitles.microphone", json!({ "id": null }), "icons/microphone.svg", t("System Default"), of.microphone.is_none())];
+                let all = hear::microphones();
+                if !all.is_empty() {
+                    own.push(Entry::Rule);
+                }
+                own.extend(all.into_iter().map(|(id, name)| row_on("subtitles.microphone", json!({ "id": id }), "icons/microphone.svg", name, of.microphone.as_deref() == Some(id.as_str()))));
+                self.drop_rows("deck-sub-microphone", what, own, cx);
+            }
+            "subtitles:look" => cx.open_url("x-apple.systempreferences:com.apple.Accessibility-Settings.extension?Captioning"),
+            _ => return false,
+        }
+        true
+    }
+
+    /// One of the subtitles' commands. Whether it was one.
+    pub(super) fn subtitle_command(&mut self, cmd: &str, with: &Value, cx: &mut Context<Self>) -> bool {
+        let id = with["id"].as_str().map(str::to_string);
+        if with["here"] == false {
+            cx.emit(DeckEvent::Said(tf("{language} is not on this Mac", &[("language", &hear::said(id.as_deref().unwrap_or_default()))]).into()));
+            return true;
+        }
+        let keep = |f: &dyn Fn(&mut Subtitles)| {
+            crate::on(|k| f(k.subtitles.get_or_insert_with(Default::default)));
+        };
+        match cmd {
+            "subtitles.always" => {
+                let on = !crate::kept().subtitles.unwrap_or_default().always;
+                keep(&|s| s.always = on);
+                // The microphone is asked for at this press, before there is an audience.
+                if on {
+                    match media::hears() {
+                        media::Hears::Unasked if crate::env("GO").is_none() => media::ask(|_| {}),
+                        media::Hears::No => self.unheard(cx),
+                        _ => {}
+                    }
+                }
+            }
+            "subtitles.spoken" => keep(&|s| {
+                s.spoken = id.clone();
+                // What it was put into may be what is spoken now.
+                s.into = s.into.take().filter(|i| Some(i) != id.as_ref());
+            }),
+            "subtitles.into" => keep(&|s| s.into = id.clone()),
+            "subtitles.microphone" => keep(&|s| s.microphone = id.clone()),
+            "subtitles.place" => {
+                let at = match with["at"].as_str() {
+                    Some("above") => Place::Above,
+                    Some("bottom") => Place::Bottom,
+                    Some("top") => Place::Top,
+                    _ => Place::Below,
+                };
+                keep(&|s| s.place = at);
+            }
+            _ => return false,
+        }
+        cx.notify();
+        true
     }
 
     /// PowerPoint's page of its own for recording.

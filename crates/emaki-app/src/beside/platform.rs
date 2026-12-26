@@ -126,23 +126,25 @@ impl Platform for Beside {
 /// The pointer's shapes by the names CSS has for them, which a host of any
 /// age and make can take.
 fn cursor_name(style: CursorStyle) -> &'static str {
+    // The host is told gpui's own names in CSS's, whatever asked for one.
+    use CursorStyle as Shape;
     match style {
-        CursorStyle::IBeam => "text",
-        CursorStyle::IBeamCursorForVerticalLayout => "vertical-text",
-        CursorStyle::Crosshair => "crosshair",
-        CursorStyle::ClosedHand => "grabbing",
-        CursorStyle::OpenHand => "grab",
-        CursorStyle::PointingHand => "pointer",
-        CursorStyle::ResizeLeft | CursorStyle::ResizeRight | CursorStyle::ResizeLeftRight => "ew-resize",
-        CursorStyle::ResizeUp | CursorStyle::ResizeDown | CursorStyle::ResizeUpDown => "ns-resize",
-        CursorStyle::ResizeUpLeftDownRight => "nwse-resize",
-        CursorStyle::ResizeUpRightDownLeft => "nesw-resize",
-        CursorStyle::ResizeColumn => "col-resize",
-        CursorStyle::ResizeRow => "row-resize",
-        CursorStyle::OperationNotAllowed => "not-allowed",
-        CursorStyle::DragLink => "alias",
-        CursorStyle::DragCopy => "copy",
-        CursorStyle::ContextualMenu => "context-menu",
+        Shape::IBeam => "text",
+        Shape::IBeamCursorForVerticalLayout => "vertical-text",
+        Shape::Crosshair => "crosshair",
+        Shape::ClosedHand => "grabbing",
+        Shape::OpenHand => "grab",
+        Shape::PointingHand => "pointer",
+        Shape::ResizeLeft | Shape::ResizeRight | Shape::ResizeLeftRight => "ew-resize",
+        Shape::ResizeUp | Shape::ResizeDown | Shape::ResizeUpDown => "ns-resize",
+        Shape::ResizeUpLeftDownRight => "nwse-resize",
+        Shape::ResizeUpRightDownLeft => "nesw-resize",
+        Shape::ResizeColumn => "col-resize",
+        Shape::ResizeRow => "row-resize",
+        Shape::OperationNotAllowed => "not-allowed",
+        Shape::DragLink => "alias",
+        Shape::DragCopy => "copy",
+        Shape::ContextualMenu => "context-menu",
         _ => "default",
     }
 }

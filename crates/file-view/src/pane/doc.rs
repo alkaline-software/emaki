@@ -23,8 +23,12 @@ use gpui_component::text::{KeptViews, TextViewState, TextWaves};
 
 use super::*;
 
-/// The longest file written in as it reads.
-pub(crate) const DOC_MOST: usize = 256 * 1024;
+/// The longest file written in as it reads. A letter costs what the whole text
+/// does to read, some twenty milliseconds in this much of it. A library's notes
+/// are written in whatever their length: they show no other way there.
+pub(crate) fn most() -> usize {
+    if crate::notes().library() { 16 << 20 } else { 1 << 20 }
+}
 
 /// The room around a markdown file as it reads, across and down.
 pub(crate) const DOC_PAD: (f32, f32) = (18., 16.);
@@ -46,6 +50,9 @@ pub(crate) struct DocCanvas {
     /// What a notebook's cells printed, by the names their lines go by
     /// (`file_core::notebook`). None for any other text.
     pub(crate) printed: Option<file_core::notebook::Kept>,
+    /// Where what the text names leads, and the lines that are one thing
+    /// (`pane/things.rs`).
+    pub(crate) names: things::Names,
     pub(crate) _subs: Vec<Subscription>,
 }
 
@@ -72,7 +79,7 @@ impl Pane {
     pub(crate) fn doc_writable(&self) -> bool {
         self.view.as_ref().is_some_and(|v| {
             let short = match &v.body {
-                FileBody::Markdown(text) => text.len() <= DOC_MOST,
+                FileBody::Markdown(text) => text.len() <= most(),
                 FileBody::Notebook(_) => self.notebook_writes(v),
                 _ => false,
             };
@@ -113,6 +120,7 @@ impl Pane {
                 let dialect = dialect_of(&path);
                 e.set_dialect(dialect, cx);
                 e.set_header(dialect.is_none() && book.is_none(), cx);
+                e.set_wiki((dialect.is_none() && book.is_none()).then(things::wiki_from_the_first), cx);
                 e.set_block_copy(true, cx);
                 e.set_suggests(book.is_none().then(|| path.clone()));
                 e.set_notebook(book.as_ref().map(|_| file_core::notebook::lang_of(&source)));
@@ -121,7 +129,8 @@ impl Pane {
                 // A press in the pane's margin beside the words or over
                 // them is the editor's, as one in the composer's room is.
                 // Under the last line it is the pane's (`doc_pane_pressed`).
-                let (side, top) = super::FILE_PAD;
+                let page = crate::page();
+                let (side, top) = (page.sides, page.top);
                 // The caret stays clear of the fade at the pane's edges.
                 e.set_scroll_margin(crate::look::FADE_H);
                 e.set_press_room(Edges { top: px(top), right: px(side), bottom: px(0.), left: px(side) });
@@ -130,7 +139,10 @@ impl Pane {
                 EditorEvent::Changed => this.doc_changed(window, cx),
                 // On a link, what the conversation offers on one.
                 EditorEvent::Menu(at, menu) => match &menu.link {
-                    Some(l) => this.open_menu(*at, crate::links::items(&l.url, &l.words, &l.raw), cx),
+                    Some(l) => {
+                        let items = this.link_items(l, cx);
+                        this.open_menu(*at, items, cx)
+                    }
                     // On a mark, its corrections and nothing else, as in the
                     // editor of the file as it is written.
                     None => match &menu.issue {
@@ -139,9 +151,10 @@ impl Pane {
                     },
                 },
                 EditorEvent::OpenLink(url) => this.open_link(&SharedString::from(url.clone()), window, cx),
+                EditorEvent::Moved => cx.notify(),
                 _ => {}
             })];
-            self.doc_canvas = Some(DocCanvas { path, editor, held: std::mem::take(&mut source), states: HashMap::new(), kept: KeptViews::default(), waves: HashMap::new(), made: None, printed: book.as_ref().map(|_| Default::default()), _subs: subs });
+            self.doc_canvas = Some(DocCanvas { path, editor, held: std::mem::take(&mut source), states: HashMap::new(), kept: KeptViews::default(), waves: HashMap::new(), made: None, printed: book.as_ref().map(|_| Default::default()), names: Default::default(), _subs: subs });
         }
         let canvas = self.doc_canvas.as_mut()?;
         if changed && !fresh {
@@ -156,12 +169,14 @@ impl Pane {
             kept.extend(more);
         }
         let editor = canvas.editor.clone();
+        let capitals = crate::page().capitals.then(|| self.cfg.writing.as_deref().is_none_or(file_core::check::is_english));
         editor.update(cx, |e, cx| {
             if *e.look() != look {
                 e.set_look(look, cx);
             }
+            e.set_capitals(capitals);
         });
-        self.doc_pieces(cx);
+        self.doc_pieces(window, cx);
         if changed {
             self.mark_writing(cx);
         }
@@ -193,10 +208,10 @@ impl Pane {
         }
         let Some(state) = self.editor.as_ref().filter(|ed| ed.path == canvas.path).map(|ed| ed.state.clone()) else { return };
         let old = std::mem::replace(&mut canvas.held, Held::new(now.as_str()));
-        let head = old.bytes().zip(now.bytes()).take_while(|(a, b)| a == b).count();
+        let head = file_core::doc_edit::alike(old.as_bytes(), now.as_bytes());
         let head = (0..=head).rev().find(|n| old.is_char_boundary(*n) && now.is_char_boundary(*n)).unwrap_or(0);
         let most = old.len().min(now.len()) - head;
-        let tail = old.bytes().rev().zip(now.bytes().rev()).take(most).take_while(|(a, b)| a == b).count();
+        let tail = file_core::doc_edit::alike_back(old.as_bytes(), now.as_bytes()).min(most);
         let tail = (0..=tail).rev().find(|n| old.is_char_boundary(old.len() - n) && now.is_char_boundary(now.len() - n)).unwrap_or(0);
         let span = head..old.len() - tail;
         let with = now[head..now.len() - tail].to_string();
@@ -248,7 +263,7 @@ impl Pane {
 
     /// The lines the reading view draws, made again when the text or the
     /// look has changed.
-    pub(crate) fn doc_pieces(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn doc_pieces(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(canvas) = self.doc_canvas.as_ref() else { return };
         let book = canvas.printed.is_some();
         let dark = cx.theme().mode.is_dark();
@@ -297,12 +312,23 @@ impl Pane {
             return;
         }
         let source = editor.read(cx).text();
-        let shown = match edited_body(&path, &source) {
-            FileBody::Markdown(shown) => shown,
-            _ if book => pictures_from(&source, path.parent().unwrap_or(Path::new("")), None).into(),
-            _ => source.as_str().into(),
+        // The lines that are one thing are drawn by themselves, and the rest
+        // is read as if they were empty.
+        let things = if book || quarto.is_some() { Vec::new() } else { self.thing_pieces(&source, window, cx) };
+        let made = (editor.read(cx).version(), look_key);
+        let source = things::without(&source, &things.iter().map(|p| p.first).collect());
+        let ranges = piece_ranges(&source, quarto.is_some());
+        // The text as the reading view has it, and where each word of the one is
+        // in the other: read for the pieces, and for no text that has none.
+        let shown: Arc<str> = match ranges.is_empty() {
+            true => "".into(),
+            false => match edited_body(&path, &source) {
+                FileBody::Markdown(shown) => shown,
+                _ if book => pictures_from(&source, path.parent().unwrap_or(Path::new("")), None).into(),
+                _ => source.as_str().into(),
+            },
         };
-        let map = Map::new(&source, &shown);
+        let map = Map::new(if ranges.is_empty() { "" } else { &source }, &shown);
         let formulas = |block: &str| (quarto.is_none() && has_formula(block)).then_some(Dialect::Tex);
         let header = header_whole(&source).filter(|_| !book);
         let notes = editor.read(cx).footnotes();
@@ -314,7 +340,7 @@ impl Pane {
         // from the file's start each time, a long file with many pieces
         // took a tenth of a second a key.
         let (mut counted, mut lines_before) = (0, 0);
-        for range in piece_ranges(&source, quarto.is_some()) {
+        for range in ranges {
             if range.start < counted {
                 (counted, lines_before) = (0, 0);
             }
@@ -341,6 +367,7 @@ impl Pane {
                 .trim_end_matches('\n')
                 .to_string()
             };
+            let words = if quarto.is_none() && !is_header { alerted(words) } else { words };
             let key = {
                 let mut h = std::collections::hash_map::DefaultHasher::new();
                 (&words, is_header, look_key).hash(&mut h);
@@ -378,11 +405,11 @@ impl Pane {
                         .into_any_element()
                 })
             };
-            let out = (0., 0., 0.);
-            pieces.push(live::Piece { first, last, key, out, draw, hits: (!is_header).then_some(hits), stop: None });
+            pieces.push(live::Piece { hits: (!is_header).then_some(hits), ..live::Piece::new(first, last, key, draw) });
         }
         used.extend(fold_pieces.iter().map(|p| p.key));
         pieces.extend(fold_pieces);
+        pieces.extend(things);
         pieces.sort_by_key(|p| p.first);
         canvas.states.retain(|k, _| used.contains(k));
         canvas.waves.retain(|k, _| used.contains(k));
@@ -466,7 +493,7 @@ impl Pane {
                     Rc::new(move |_, cx| div().w_full().text_size(px(size)).child(crate::prose::md_view_piece(state.clone(), words.clone(), quarto, kept.clone(), crate::fonts::code_px(size), None, Default::default(), cx)).into_any_element())
                 }
             };
-            out.push(live::Piece { first: fold.first, last: fold.last, key, out: (0., 0., 0.), draw, hits: None, stop: None });
+            out.push(live::Piece::new(fold.first, fold.last, key, draw));
         }
         out
     }
@@ -478,17 +505,21 @@ impl Pane {
             let s = editor.read(cx);
             (s.has_selection(), s.focus_handle(cx))
         };
+        let table = table.filter(|_| self.framed.is_none());
         let mut items = Vec::new();
         // On a table's handle its row's or its column's; in a cell, the
         // table's after the words'.
         if let Some((cell, scope, facts)) = table.as_ref().filter(|(_, scope, _)| *scope != live::Scope::Cell) {
             return self.open_menu(at, table_items(*scope, facts, *cell), cx);
         }
-        if selection {
+        let locked = self.framed.is_some();
+        if selection && !locked {
             items.push((crate::i18n::phrase("Cut"), MenuDo::Edit(crate::menu::EditDo::Cut, focus.clone())));
+        }
+        if selection {
             items.push((crate::i18n::phrase("Copy"), MenuDo::Edit(crate::menu::EditDo::Copy, focus.clone())));
         }
-        if cx.read_from_clipboard().is_some() {
+        if cx.read_from_clipboard().is_some() && !locked {
             items.push((crate::i18n::phrase("Paste"), MenuDo::Edit(crate::menu::EditDo::Paste, focus.clone())));
         }
         if !items.is_empty() {
@@ -560,7 +591,7 @@ fn cell_line(body: &str, line: usize, kept: &file_core::notebook::Kept, look_key
         (what, "cell", look_key).hash(&mut h);
         h.finish()
     };
-    let piece = |key: u64, stop, draw| Some(live::Piece { first: line, last: line, key, out: (0., 0., 0.), draw, hits: None, stop: Some(stop) });
+    let piece = |key: u64, stop, draw| Some(live::Piece { stop: Some(stop), ..live::Piece::new(line, line, key, draw) });
     if body.trim() == CELL {
         let draw: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement> = Rc::new(|_, cx| div().w_full().h(px(17.)).py(px(8.)).child(div().w_full().h(px(1.)).bg(cx.theme().border)).into_any_element());
         return piece(key_of(CELL), live::Stop::Parts, draw);
@@ -743,7 +774,7 @@ pub(crate) fn piece_ranges(source: &str, quarto: bool) -> Vec<Range<usize>> {
     let foreign = |block: &str| {
         let t = block.trim_start();
         t.starts_with('<')
-            || block.contains("![")
+            || shows_picture(block)
             || block.contains("<img")
             || block.contains("[^")
             || has_formula(block)
@@ -753,7 +784,9 @@ pub(crate) fn piece_ranges(source: &str, quarto: bool) -> Vec<Range<usize>> {
     options.insert(Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES);
     let mut level = 0usize;
     let mut block: Option<(usize, bool)> = None;
-    for (event, range) in Parser::new_ext(&source[body..], options).into_offset_iter() {
+    // A picture in HTML ends its block, as the editor reads it.
+    let parts = file_core::notes::parts(&source[body..], options);
+    for (event, range) in parts.into_iter().flat_map(|part| Parser::new_ext(&source[body..][part.clone()], options).into_offset_iter().map(move |(e, r)| (e, r.start + part.start..r.end + part.start))) {
         let range = range.start + body..range.end + body;
         match event {
             Event::Start(tag) => {
@@ -786,6 +819,20 @@ pub(crate) fn piece_ranges(source: &str, quarto: bool) -> Vec<Range<usize>> {
     out.extend(divs);
     out.sort_by_key(|r| r.start);
     out
+}
+
+/// Whether words show a picture by markdown's own mark. One by its name
+/// (`![[a.png]]`) among words is a link to it, which the editor draws.
+fn shows_picture(block: &str) -> bool {
+    block.match_indices("![").any(|(at, _)| !block[at + 2..].starts_with('['))
+}
+
+/// A GitHub alert's first line, `> [!NOTE]`, as its title for the reading view,
+/// which knows none: a quote with a formula in it showed the mark as written.
+fn alerted(words: String) -> String {
+    let Some((first, rest)) = words.split_once('\n') else { return words };
+    let Some((lead, mark)) = first.rsplit_once("[!").map(|(lead, m)| (lead, m.trim_end().trim_end_matches(']'))) else { return words };
+    if lead.trim_matches(['>', ' ']).is_empty() && lead.contains('>') && live::is_alert(first[lead.len()..].trim()) { format!("{lead}**{mark}**\\\n{rest}") } else { words }
 }
 
 /// A piece's words with its footnotes' marks (`at`, in order) as they read:
@@ -833,7 +880,7 @@ impl DocSet {
                 .child(crate::prose::md_view_piece(state.clone(), words.clone(), Some(dialect), kept.clone(), crate::fonts::code_px(size), Some(shown.clone()), waves.clone(), cx))
                 .into_any_element()
         });
-        live::Piece { first, last, key, out: (0., 0., 0.), draw, hits: Some(hits), stop: None }
+        live::Piece { hits: Some(hits), ..live::Piece::new(first, last, key, draw) }
     }
 }
 
@@ -1032,6 +1079,15 @@ mod tests {
         // A formula and a block of HTML are drawn in any markdown.
         assert_eq!(pieces(text, false), vec!["Cost $5 and $x^2$."]);
         assert_eq!(pieces(text, true), vec!["Cost $5 and $x^2$.", "```{=html}\n<b>x</b>\n```", "See @fig-a."]);
+    }
+
+    #[test]
+    pub(crate) fn an_alert_with_a_formula_keeps_its_title() {
+        assert_eq!(super::alerted("> [!NOTE]\n> So $x$.".into()), "> **NOTE**\\\n> So $x$.");
+        for same in ["> [!x]\n> a", "a [!NOTE]\nb", "> quoted\n> on"] {
+            assert_eq!(super::alerted(same.into()), same);
+        }
+        assert!(pieces("Words ![[a.png]] on.\n", false).is_empty());
     }
 
     #[test]

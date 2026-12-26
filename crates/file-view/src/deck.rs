@@ -38,6 +38,7 @@ use crate::menu::MenuDo;
 use crate::office_ui::{Picked, Picker};
 use crate::suggest::Grays as _;
 
+mod cell_fx;
 mod cells;
 mod chart;
 mod clips;
@@ -47,6 +48,7 @@ mod draw;
 mod faces;
 mod find;
 mod ghost;
+mod ground;
 mod inks;
 mod keep;
 mod left;
@@ -93,6 +95,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("secondary-l", AlignLeft, stage),
         KeyBinding::new("secondary-e", AlignCenter, stage),
         KeyBinding::new("secondary-r", AlignRight, stage),
+        // Read as it is pressed (`stage_key`): a window that has it bound
+        // would keep it from there.
+        KeyBinding::new("secondary-k", gpui::NoAction, stage),
         // The window has both of these for itself.
         KeyBinding::new("escape", Leave, here),
         KeyBinding::new("tab", NextThing, stage),
@@ -147,6 +152,12 @@ pub struct Opened {
 }
 
 impl Opened {
+    /// The deck as it was read, for what shows one without its pane: a frame in a note.
+    #[allow(dead_code)] // the frames in a note read it
+    pub(crate) fn shown(&self) -> &Presentation {
+        &self.deck
+    }
+
     fn new(mut deck: Presentation, mut base: Option<keep::Base>) -> Self {
         let masters = deck.masters.clone();
         faces::dress(&mut deck);
@@ -2580,6 +2591,7 @@ impl Render for DeckPane {
         self.sync_notes(window, cx);
         self.find_sync(cx);
         self.proof_sync(cx);
+        crate::parts::spell::Spells::spell_stand(self, window, cx);
         self.ink_sync(cx);
         self.things_sync(window, cx);
         crate::left::keep(self, window, cx);
@@ -2706,9 +2718,10 @@ impl DeckPane {
                 .inset_0(),
             )
             .child(div().size_full().px(px(14.)).py(px(7.)).text_size(px(13.)).child(gpui_component::input::Textarea::new(&self.notes).appearance(false).bordered(false).h(relative(1.)).on_secondary_click(asked)))
-            // The field shows what is selected in it with the keyboard there alone, and the find keeps the keyboard.
-            .children(self.find.open.then(|| {
-                let (notes, places) = (self.notes.clone(), self.find_noted(cx));
+            // The field shows what is selected in it with the keyboard there alone, and the find and the spelling's card keep the keyboard.
+            .children((self.find.open || self.things.spell.is_out(cx)).then(|| {
+                let spelled = self.things.spell.is_out(cx) && self.writing().is_none();
+                let (notes, places) = (self.notes.clone(), if spelled { vec![(self.notes.read(cx).selected_range(), true)] } else { self.find_noted(cx) });
                 let paint = move |_: Bounds<Pixels>, _: (), window: &mut Window, cx: &mut App| {
                     for (range, on) in &places {
                         let Some(b) = notes.read(cx).range_to_bounds(range).filter(|b| b.right() > b.left()) else { continue };

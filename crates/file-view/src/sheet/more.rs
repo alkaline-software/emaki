@@ -473,7 +473,12 @@ impl SheetPane {
                 call("sheet-figures", "icons/chart-histogram.svg", phrase("Workbook Statistics"), Self::drop_figures).short(phrase("Statistics")),
                 call("sheet-thesaurus", crate::parts::thesaurus::REVIEW.0, crate::parts::thesaurus::REVIEW.1, Self::drop_thesaurus).live(self.has_thesaurus()),
                 call("sheet-access", crate::parts::access::REVIEW.0, crate::parts::access::REVIEW.1, Self::turn_access),
-            ]),
+                call("sheet-ink-hide", "icons/eye-off.svg", phrase("Hide Ink"), Self::turn_ink).lit(self.inks.hidden).live(self.inks.hidden || self.has_ink()).reads(),
+                call("sheet-spelling", crate::parts::spell::REVIEW_SHORT.0, crate::parts::spell::REVIEW_SHORT.1, |this: &mut Self, w, cx| crate::parts::spell::Spells::spell_turn(this, w, cx)).short(phrase("Spelling")),
+            ].into_iter().chain(crate::parts::translate::ready().then(|| call("sheet-translate", crate::parts::translate::REVIEW.0, crate::parts::translate::REVIEW.1, |this: &mut Self, w, cx| {
+                    let under = this.anchors.borrow().get("sheet-translate").copied();
+                    crate::parts::translate::Translates::turn_words(this, under, w, cx)
+                }).reads())).collect()),
         ]
     }
 

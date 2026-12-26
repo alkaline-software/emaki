@@ -249,6 +249,17 @@ pub fn own_place(text: &str, plain: usize) -> usize {
     at
 }
 
+/// A text file's words with plain line breaks, and how it writes them, plain
+/// UTF-8 or another. None for what is no text.
+pub fn read(bytes: Vec<u8>) -> Option<(Coding, String)> {
+    let (how, text) = match decode(&bytes) {
+        Some(found) => found,
+        None if bytes.iter().take(8192).any(|b| *b == 0) => return None,
+        None => (Coding::default(), String::from_utf8(bytes).ok()?),
+    };
+    Some(how.with_plain_ends(text))
+}
+
 /// The words of a file that is not plain UTF-8, and how it writes them, its
 /// line breaks as they are. None for one that is, and for one that is no
 /// text or is UTF-8 with bytes in it that are none.
@@ -257,7 +268,10 @@ pub fn decode(bytes: &[u8]) -> Option<(Coding, String)> {
         let (text, bad) = encoding.decode_without_bom_handling(&bytes[mark..]);
         return (!bad).then(|| (Coding { encoding, mark: true, ends: Ends::Kept }, text.into_owned()));
     }
-    if std::str::from_utf8(bytes).is_ok() || bytes.iter().take(8192).any(|b| *b == 0) {
+    if bytes.iter().take(8192).any(|b| *b == 0) {
+        return wide(bytes);
+    }
+    if std::str::from_utf8(bytes).is_ok() {
         return None;
     }
     let (good, long, bad) = utf8_in(bytes);
@@ -293,6 +307,22 @@ pub fn decode(bytes: &[u8]) -> Option<(Coding, String)> {
         return None;
     }
     read(encoding_rs::SHIFT_JIS).filter(|_| !western).or_else(|| read(encoding_rs::WINDOWS_1252))
+}
+
+/// A text of UTF-16 with no mark at its head, as some Windows and Java
+/// programs write one: the zeros of its plain letters all stand on one side of
+/// their pairs, and read so it has no character a text has no use for.
+fn wide(bytes: &[u8]) -> Option<(Coding, String)> {
+    let head = &bytes[..bytes.len().min(8192) & !1];
+    let zeros = |side: usize| head.iter().skip(side).step_by(2).filter(|b| **b == 0).count();
+    let encoding = match (zeros(0), zeros(1)) {
+        (0, low) if low * 20 >= head.len() / 2 => encoding_rs::UTF_16LE,
+        (high, 0) if high * 20 >= head.len() / 2 => encoding_rs::UTF_16BE,
+        _ => return None,
+    };
+    let (text, bad) = encoding.decode_without_bom_handling(bytes);
+    let odd = |c: char| c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\u{c}' | '\u{1b}') || matches!(c, '\u{e000}'..='\u{f8ff}' | '\u{fff0}'..='\u{ffff}');
+    (!bad && !text.contains(odd)).then(|| (Coding { encoding, mark: false, ends: Ends::Kept }, text.into_owned()))
 }
 
 /// Whether a file of these bytes holds `text`, as its editors have it or
@@ -423,6 +453,22 @@ mod tests {
         assert_eq!((how.name(), text.as_str()), ("windows-1252", "caf\u{e9} au lait"));
         // A character the file cannot write makes it UTF-8.
         assert_eq!(how.encode("\u{4e16}"), "\u{4e16}".as_bytes());
+    }
+
+    #[test]
+    fn wide_text_with_no_mark_is_read() {
+        let words = "Gr\u{fc}\u{df}e, \u{4f60}\u{597d}\r\nplain letters after them\r\n";
+        for encoding in [encoding_rs::UTF_16LE, encoding_rs::UTF_16BE] {
+            let coding = Coding { encoding, mark: false, ends: Ends::Kept };
+            let bytes = coding.encode(words);
+            assert_eq!(decode(&bytes), Some((coding, words.to_string())));
+            let (how, text) = read(bytes.clone()).unwrap();
+            assert_eq!(how.encode(&text), bytes);
+        }
+        // Zeros in what is no such text: a program's bytes, a text with a few of them.
+        assert_eq!(decode(b"\x7fELF\x02\x01\x01\0\0\0\0\0\0\0\0\0"), None);
+        assert_eq!(decode(b"a line with one \0 in it, and more words after it"), None);
+        assert_eq!(decode(&[1, 0, 2, 0, 3, 0, 4, 0]), None);
     }
 
     #[test]

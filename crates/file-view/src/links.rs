@@ -96,7 +96,7 @@ pub fn clicked(url: &SharedString, ev: &ClickEvent, window: &mut Window, cx: &mu
         ClickEvent::Touch(c) => !c.long_press,
     };
     if opens && !crate::viewer::follow(url, window, cx) {
-        cx.open_url(url);
+        crate::sys::go(url, cx);
     }
 }
 

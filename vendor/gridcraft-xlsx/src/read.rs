@@ -292,7 +292,7 @@ pub fn read_xlsx(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
         if !pivots_kept.is_empty() {
             std::sync::Arc::make_mut(sheet.preserved.get_or_insert_default()).elements.extend(pivots_kept);
         }
-        sheet.controls = crate::controls::read(&sheet);
+        crate::controls::take(&mut sheet, || cx.next_object_id());
         sheet.visibility = visibility(se);
         file_to_model.push(Some(wb.sheets.len()));
         slicer_places.push((wb.sheets.len(), rel.target.clone(), std::mem::take(&mut cx.slicers)));

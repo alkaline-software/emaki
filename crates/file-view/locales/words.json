@@ -23615,15 +23615,6 @@
   "de": "Neu…",
   "es": "Nuevo…"
  },
- "Next|step": {
-  "zh-Hans": "下一步",
-  "zh-Hant": "下一步",
-  "ja": "次へ",
-  "ko": "다음",
-  "fr": "Suivant",
-  "de": "Weiter",
-  "es": "Siguiente"
- },
  "No Blanks": {
   "zh-Hans": "无空值",
   "zh-Hant": "無空白",
@@ -26467,5 +26458,1598 @@
   "fr": "Courbe de niveau avec structure apparente",
   "de": "Kontur (Drahtmodell)",
   "es": "Contorno reticular"
+ },
+ "Effects|table": {
+  "zh-Hans": "效果",
+  "zh-Hant": "效果",
+  "ja": "効果",
+  "ko": "효과",
+  "fr": "Effets",
+  "de": "Effekte",
+  "es": "Efectos"
+ },
+ "Cell Bevel": {
+  "zh-Hans": "单元格凹凸效果",
+  "zh-Hant": "儲存格浮凸",
+  "ja": "セルの面取り",
+  "ko": "셀 입체 효과",
+  "fr": "Biseau",
+  "de": "Zellenabschrägung",
+  "es": "Bisel de celda"
+ },
+ "No Bevel": {
+  "zh-Hans": "无棱台效果",
+  "zh-Hant": "無浮凸",
+  "ja": "面取りなし",
+  "ko": "입체 효과 없음",
+  "fr": "Aucun biseau",
+  "de": "Keine Abschrägung",
+  "es": "Sin bisel"
+ },
+ "No Shadow": {
+  "zh-Hans": "无阴影",
+  "zh-Hant": "無陰影",
+  "ja": "影なし",
+  "ko": "그림자 없음",
+  "fr": "Sans ombre",
+  "de": "Kein Schatten",
+  "es": "Sin sombra"
+ },
+ "No Reflection": {
+  "zh-Hans": "无映像",
+  "zh-Hant": "無反射",
+  "ja": "反射なし",
+  "ko": "반사 없음",
+  "fr": "Aucun reflet",
+  "de": "Keine Spiegelung",
+  "es": "Sin reflejo"
+ },
+ "Round|bevel": {
+  "zh-Hans": "圆",
+  "zh-Hant": "圓形",
+  "ja": "丸",
+  "ko": "원형",
+  "fr": "Arrondie",
+  "de": "Rund",
+  "es": "Redondo"
+ },
+ "Relaxed Inset|bevel": {
+  "zh-Hans": "松散嵌入",
+  "zh-Hant": "寬鬆內凹",
+  "ja": "額縁風",
+  "ko": "낮은 수준의 경사",
+  "fr": "Incrustation relâchée",
+  "de": "Leichte Absenkung",
+  "es": "Bajorrelieve medio"
+ },
+ "Cross|bevel": {
+  "zh-Hans": "交叉",
+  "zh-Hant": "十字形",
+  "ja": "二段",
+  "ko": "교차",
+  "fr": "Croix",
+  "de": "Kreuz",
+  "es": "Cruz"
+ },
+ "Cool Slant|bevel": {
+  "zh-Hans": "冷色斜面",
+  "zh-Hant": "冷色傾斜",
+  "ja": "クール スラント",
+  "ko": "비스듬하게",
+  "fr": "Inclinaison douce",
+  "de": "Leichte Abschrägung",
+  "es": "Inclinación especial"
+ },
+ "Angle|bevel": {
+  "zh-Hans": "角度",
+  "zh-Hant": "角度",
+  "ja": "角度",
+  "ko": "각도",
+  "fr": "Angle",
+  "de": "Winkel",
+  "es": "Ángulo"
+ },
+ "Soft Round|bevel": {
+  "zh-Hans": "柔圆",
+  "zh-Hant": "軟性圓頭",
+  "ja": "ソフト ラウンド",
+  "ko": "부드럽게 둥글리기",
+  "fr": "Arrondi adouci",
+  "de": "Weiche Abrundung",
+  "es": "Redondo suave"
+ },
+ "Convex|bevel": {
+  "zh-Hans": "凸起",
+  "zh-Hant": "凸面",
+  "ja": "浮き上がり",
+  "ko": "볼록하게",
+  "fr": "Convexe",
+  "de": "Konvex",
+  "es": "Convexo"
+ },
+ "Slope|bevel": {
+  "zh-Hans": "斜度",
+  "zh-Hant": "斜面",
+  "ja": "スロープ",
+  "ko": "경사",
+  "fr": "Inclinaison",
+  "de": "Konkav",
+  "es": "Pendiente"
+ },
+ "Divot|bevel": {
+  "zh-Hans": "草皮",
+  "zh-Hant": "凹痕",
+  "ja": "切り込み",
+  "ko": "양방향 사선",
+  "fr": "Sillage",
+  "de": "Ringförmige Absenkung",
+  "es": "Ángulos"
+ },
+ "Riblet|bevel": {
+  "zh-Hans": "棱纹",
+  "zh-Hant": "凸痕",
+  "ja": "スケール",
+  "ko": "리블렛",
+  "fr": "Riblet",
+  "de": "Rippchen",
+  "es": "Microsurco"
+ },
+ "Hard Edge|bevel": {
+  "zh-Hans": "硬边缘",
+  "zh-Hant": "硬邊",
+  "ja": "ハード エッジ",
+  "ko": "딱딱한 가장자리",
+  "fr": "Bordure marquée",
+  "de": "Gewölbter Rand",
+  "es": "Borde grueso"
+ },
+ "Art Deco|bevel": {
+  "zh-Hans": "艺术装饰",
+  "zh-Hant": "裝飾藝術",
+  "ja": "アール デコ",
+  "ko": "아트 데코",
+  "fr": "Art Déco",
+  "de": "Art Deco",
+  "es": "Art Decó"
+ },
+ "Offset: Bottom Right": {
+  "zh-Hans": "偏移: 右下",
+  "zh-Hant": "位移: 右下方",
+  "ja": "オフセット: 右下",
+  "ko": "오프셋: 오른쪽 아래",
+  "fr": "Décalage : bas à droite",
+  "de": "Offset: unten rechts",
+  "es": "Desplazamiento: abajo derecha"
+ },
+ "Offset: Bottom": {
+  "zh-Hans": "偏移: 下",
+  "zh-Hant": "位移: 向下",
+  "ja": "オフセット: 下",
+  "ko": "오프셋: 아래쪽",
+  "fr": "Décalage : bas",
+  "de": "Offset: unten",
+  "es": "Desplazamiento: abajo"
+ },
+ "Offset: Bottom Left": {
+  "zh-Hans": "偏移: 左下",
+  "zh-Hant": "位移: 左下方",
+  "ja": "オフセット: 左下",
+  "ko": "오프셋: 왼쪽 아래",
+  "fr": "Décalage : bas à gauche",
+  "de": "Offset: unten links",
+  "es": "Desplazamiento: abajo izquierda"
+ },
+ "Offset: Right": {
+  "zh-Hans": "偏移: 右",
+  "zh-Hant": "位移: 向右",
+  "ja": "オフセット: 右",
+  "ko": "오프셋: 오른쪽",
+  "fr": "Décalage : droite",
+  "de": "Offset: rechts",
+  "es": "Desplazamiento: derecha"
+ },
+ "Offset: Center": {
+  "zh-Hans": "偏移: 中",
+  "zh-Hant": "位移: 中央",
+  "ja": "オフセット: 中央",
+  "ko": "오프셋: 가운데",
+  "fr": "Décalage : centre",
+  "de": "Offset: Mitte",
+  "es": "Desplazamiento: centro"
+ },
+ "Offset: Left": {
+  "zh-Hans": "偏移: 左",
+  "zh-Hant": "位移: 左方",
+  "ja": "オフセット: 左",
+  "ko": "오프셋: 왼쪽",
+  "fr": "Décalage : gauche",
+  "de": "Offset: links",
+  "es": "Desplazamiento: izquierda"
+ },
+ "Offset: Top Right": {
+  "zh-Hans": "偏移: 右上",
+  "zh-Hant": "位移: 右上方",
+  "ja": "オフセット: 右上",
+  "ko": "오프셋: 오른쪽 위",
+  "fr": "Décalage : haut à droite",
+  "de": "Offset: oben rechts",
+  "es": "Desplazamiento: arriba derecha"
+ },
+ "Offset: Top": {
+  "zh-Hans": "偏移: 上",
+  "zh-Hant": "位移: 向上",
+  "ja": "オフセット: 上",
+  "ko": "오프셋: 위쪽",
+  "fr": "Décalage : haut",
+  "de": "Offset: oben",
+  "es": "Desplazamiento: arriba"
+ },
+ "Offset: Top Left": {
+  "zh-Hans": "偏移: 左上",
+  "zh-Hant": "位移: 左上方",
+  "ja": "オフセット: 左上",
+  "ko": "오프셋: 왼쪽 위",
+  "fr": "Décalage : haut à gauche",
+  "de": "Offset: oben links",
+  "es": "Desplazamiento: arriba izquierda"
+ },
+ "Inside: Top Left": {
+  "zh-Hans": "内部: 左上",
+  "zh-Hant": "內部: 左上方",
+  "ja": "内側: 左上",
+  "ko": "안쪽: 왼쪽 위",
+  "fr": "Intérieur : haut à gauche",
+  "de": "Innen: oben links",
+  "es": "Interior: arriba izquierda"
+ },
+ "Inside: Top": {
+  "zh-Hans": "内部: 上",
+  "zh-Hant": "內部: 向上",
+  "ja": "内側: 上",
+  "ko": "안쪽: 위쪽",
+  "fr": "Intérieur : haut",
+  "de": "Innen: oben",
+  "es": "Interior: arriba"
+ },
+ "Inside: Top Right": {
+  "zh-Hans": "内部: 右上",
+  "zh-Hant": "內部: 右上方",
+  "ja": "内側: 右上",
+  "ko": "안쪽: 오른쪽 위",
+  "fr": "Intérieur : haut à droite",
+  "de": "Innen: oben rechts",
+  "es": "Interior: arriba derecha"
+ },
+ "Inside: Left": {
+  "zh-Hans": "内部: 左",
+  "zh-Hant": "內部: 向左",
+  "ja": "内側: 左",
+  "ko": "안쪽: 왼쪽",
+  "fr": "Intérieur : gauche",
+  "de": "Innen: links",
+  "es": "Interior: izquierda"
+ },
+ "Inside: Center": {
+  "zh-Hans": "内部: 中",
+  "zh-Hant": "內部: 中央",
+  "ja": "内側: 中央",
+  "ko": "안쪽: 가운데",
+  "fr": "Intérieur : centre",
+  "de": "Innen: Mitte",
+  "es": "Interior: centro"
+ },
+ "Inside: Right": {
+  "zh-Hans": "内部: 右",
+  "zh-Hant": "內部: 向右",
+  "ja": "内側: 右",
+  "ko": "안쪽: 오른쪽",
+  "fr": "Intérieur : droite",
+  "de": "Innen: rechts",
+  "es": "Interior: derecha"
+ },
+ "Inside: Bottom Left": {
+  "zh-Hans": "内部: 左下",
+  "zh-Hant": "內部: 左下方",
+  "ja": "内側: 左下",
+  "ko": "안쪽: 왼쪽 아래",
+  "fr": "Intérieur : bas à gauche",
+  "de": "Innen: unten links",
+  "es": "Interior: abajo izquierda"
+ },
+ "Inside: Bottom": {
+  "zh-Hans": "内部: 下",
+  "zh-Hant": "內部: 向下",
+  "ja": "内側: 下",
+  "ko": "안쪽: 아래쪽",
+  "fr": "Intérieur : bas",
+  "de": "Innen: unten",
+  "es": "Interior: abajo"
+ },
+ "Inside: Bottom Right": {
+  "zh-Hans": "内部: 右下",
+  "zh-Hant": "內部: 右下方",
+  "ja": "内側: 右下",
+  "ko": "안쪽: 오른쪽 아래",
+  "fr": "Intérieur : bas à droite",
+  "de": "Innen: unten rechts",
+  "es": "Interior: abajo derecha"
+ },
+ "Perspective: Upper Left": {
+  "zh-Hans": "透视: 左上",
+  "zh-Hant": "透視圖: 左上方",
+  "ja": "透視投影: 左上",
+  "ko": "원근감: 왼쪽 위",
+  "fr": "Perspective : haut à gauche",
+  "de": "Perspektive: oben links",
+  "es": "Perspectiva: superior izquierda"
+ },
+ "Perspective: Upper Right": {
+  "zh-Hans": "透视: 右上",
+  "zh-Hant": "透視圖: 右上方",
+  "ja": "透視投影: 右上",
+  "ko": "원근감: 오른쪽 위",
+  "fr": "Perspective : haut à droite",
+  "de": "Perspektive: oben rechts",
+  "es": "Perspectiva: superior derecha"
+ },
+ "Perspective: Below": {
+  "zh-Hans": "透视: 下",
+  "zh-Hant": "透視圖: 下方",
+  "ja": "透視投影: 下",
+  "ko": "원근감: 아래",
+  "fr": "Perspective : bas",
+  "de": "Perspektive: unterhalb",
+  "es": "Perspectiva: inferior"
+ },
+ "Perspective: Lower Left": {
+  "zh-Hans": "透视: 左下",
+  "zh-Hant": "透視圖: 左下方",
+  "ja": "透視投影: 左下",
+  "ko": "원근감: 왼쪽 아래",
+  "fr": "Perspective : bas à gauche",
+  "de": "Perspektive: unten links",
+  "es": "Perspectiva: inferior izquierda"
+ },
+ "Perspective: Lower Right": {
+  "zh-Hans": "透视: 右下",
+  "zh-Hant": "透視圖: 右下方",
+  "ja": "透視投影: 右下",
+  "ko": "원근감: 오른쪽 아래",
+  "fr": "Perspective : bas à droite",
+  "de": "Perspektive: unten rechts",
+  "es": "Perspectiva: inferior derecha"
+ },
+ "Tight Reflection: Touching": {
+  "zh-Hans": "紧密映像: 接触",
+  "zh-Hant": "緊密反射: 相連",
+  "ja": "反射 (弱): オフセットなし",
+  "ko": "근접 반사: 터치",
+  "fr": "Réflexion rapprochée : contact",
+  "de": "Enge Spiegelung: mit Berührung",
+  "es": "Reflejo fuerte: sin separación"
+ },
+ "Half Reflection: Touching": {
+  "zh-Hans": "半映像: 接触",
+  "zh-Hant": "半反射: 相連",
+  "ja": "反射 (中): オフセットなし",
+  "ko": "1/2 반사: 터치",
+  "fr": "Semi-réflexion : contact",
+  "de": "Halbe Spiegelung: mit Berührung",
+  "es": "Semirreflejo: sin separación"
+ },
+ "Full Reflection: Touching": {
+  "zh-Hans": "全映像: 接触",
+  "zh-Hant": "完全反射: 相連",
+  "ja": "反射 (強): オフセットなし",
+  "ko": "전체 반사: 터치",
+  "fr": "Pleine réflexion : contact",
+  "de": "Volle Spiegelung: mit Berührung",
+  "es": "Reflejo total: sin separación"
+ },
+ "Tight Reflection: 4 point offset": {
+  "zh-Hans": "紧密映像: 4 磅 偏移量",
+  "zh-Hant": "緊密反射: 4 點位移",
+  "ja": "反射 (弱): 4 pt オフセット",
+  "ko": "근접 반사: 4pt 오프셋",
+  "fr": "Réflexion rapprochée : décalage 4 points",
+  "de": "Enge Spiegelung: 4 Pt. Offset",
+  "es": "Reflejo fuerte: desplazamiento de 4 untos"
+ },
+ "Half Reflection: 4 point offset": {
+  "zh-Hans": "半映像: 4 磅 偏移量",
+  "zh-Hant": "半反射: 4 點位移",
+  "ja": "反射 (中): 4 pt オフセット",
+  "ko": "1/2 반사: 4pt 오프셋",
+  "fr": "Semi-réflexion : décalage 4 points",
+  "de": "Halbe Spiegelung: 4 Pt. Offset",
+  "es": "Semirreflejo: desplazamiento de 4 puntos"
+ },
+ "Full Reflection: 4 point offset": {
+  "zh-Hans": "全映像: 4 磅 偏移量",
+  "zh-Hant": "完全反射: 4 點位移",
+  "ja": "反射 (強): 4 pt オフセット",
+  "ko": "전체 반사: 4pt 오프셋",
+  "fr": "Pleine réflexion : décalage 4 points",
+  "de": "Volle Spiegelung: 4 Pt. Offset",
+  "es": "Reflejo total: desplazamiento de 4 puntos"
+ },
+ "Tight Reflection: 8 point offset": {
+  "zh-Hans": "紧密映像: 8 磅 偏移量",
+  "zh-Hant": "緊密反射: 8 pt 位移",
+  "ja": "反射 (弱): 8 pt オフセット",
+  "ko": "근접 반사: 8pt 오프셋",
+  "fr": "Réflexion rapprochée : décalage 8 points",
+  "de": "Enge Spiegelung: 8 Pt. Offset",
+  "es": "Reflejo fuerte: desplazamiento de 8 puntos"
+ },
+ "Half Reflection: 8 point offset": {
+  "zh-Hans": "半映像: 8 磅 偏移量",
+  "zh-Hant": "半反射: 8 pt 位移",
+  "ja": "反射 (中): 8 pt オフセット",
+  "ko": "1/2 반사: 8pt 오프셋",
+  "fr": "Semi-réflexion : décalage 8 points",
+  "de": "Halbe Spiegelung: 8 Pt. Offset",
+  "es": "Semirreflejo: desplazamiento de 8 puntos"
+ },
+ "Full Reflection: 8 point offset": {
+  "zh-Hans": "全映像: 8 磅 偏移量",
+  "zh-Hant": "完全反射: 8 pt 位移",
+  "ja": "反射 (強): 8 pt オフセット",
+  "ko": "전체 반사: 8pt 오프셋",
+  "fr": "Pleine réflexion : décalage 8 points",
+  "de": "Volle Spiegelung: 8 Pt. Offset",
+  "es": "Reflejo total: desplazamiento de 8 puntos"
+ },
+ "Not on This Mac": {
+  "zh-Hans": "不在这台 Mac 上",
+  "zh-Hant": "不在這部 Mac 上",
+  "ja": "この Mac にはありません",
+  "ko": "이 Mac에 없음",
+  "fr": "Pas sur ce Mac",
+  "de": "Nicht auf diesem Mac",
+  "es": "No está en este Mac"
+ },
+ "System Default": {
+  "zh-Hans": "系统默认",
+  "zh-Hant": "系統預設",
+  "ja": "システムのデフォルト",
+  "ko": "시스템 기본값",
+  "fr": "Par défaut du système",
+  "de": "Systemstandard",
+  "es": "Predeterminado del sistema"
+ },
+ "{language} is not on this Mac": {
+  "zh-Hans": "这台 Mac 上没有{language}",
+  "zh-Hant": "這部 Mac 上沒有{language}",
+  "ja": "{language}はこの Mac にありません",
+  "ko": "이 Mac에 {language}이(가) 없습니다",
+  "fr": "{language} n’est pas sur ce Mac",
+  "de": "{language} ist nicht auf diesem Mac",
+  "es": "{language} no está en este Mac"
+ },
+ "Spoken Language: {name}": {
+  "zh-Hans": "口述语言: {name}",
+  "zh-Hant": "口語語言: {name}",
+  "ja": "音声言語: {name}",
+  "ko": "음성 언어: {name}",
+  "fr": "Langue parlée : {name}",
+  "de": "Gesprochene Sprache: {name}",
+  "es": "Idioma hablado: {name}"
+ },
+ "Subtitle Language: {name}": {
+  "zh-Hans": "字幕语言: {name}",
+  "zh-Hant": "字幕語言: {name}",
+  "ja": "字幕言語: {name}",
+  "ko": "자막 언어: {name}",
+  "fr": "Langue des sous-titres : {name}",
+  "de": "Untertitelsprache: {name}",
+  "es": "Idioma de subtítulos: {name}"
+ },
+ "Subtitles are not currently available. Please try restarting subtitles.": {
+  "zh-Hans": "字幕当前不可用。请尝试重启字幕。",
+  "zh-Hant": "目前沒有字幕。請試著重新啟動字幕。",
+  "ja": "字幕は現在使用できません。字幕をもう一度開始してみてください。",
+  "ko": "현재 자막을 사용할 수 없습니다. 자막을 다시 시작해 보세요.",
+  "fr": "Les sous-titres ne sont pas disponibles pour le moment. Essayez de les redémarrer.",
+  "de": "Zurzeit sind keine Untertitel verfügbar. Versuchen Sie, die Untertitel neu zu starten.",
+  "es": "Los subtítulos no están disponibles. Pruebe a reiniciarlos."
+ },
+ "Microphone": {
+  "zh-Hans": "麦克风",
+  "zh-Hant": "麥克風",
+  "ja": "マイク",
+  "ko": "마이크",
+  "fr": "Microphone",
+  "de": "Mikrofon",
+  "es": "Micrófono"
+ },
+ "More Settings…": {
+  "zh-Hans": "其他设置…",
+  "zh-Hant": "更多設定…",
+  "ja": "その他の設定…",
+  "ko": "기타 설정…",
+  "fr": "Paramètres supplémentaires…",
+  "de": "Weitere Einstellungen…",
+  "es": "Más opciones…"
+ },
+ "Always Use Subtitles": {
+  "zh-Hans": "始终使用字幕",
+  "zh-Hant": "一律使用字幕",
+  "ja": "常に字幕を使用する",
+  "ko": "항상 자막 사용",
+  "fr": "Toujours utiliser les sous-titres",
+  "de": "Immer Untertitel verwenden",
+  "es": "Usar siempre subtítulos"
+ },
+ "Subtitles": {
+  "zh-Hans": "字幕",
+  "zh-Hant": "字幕",
+  "ja": "字幕",
+  "ko": "자막",
+  "fr": "Sous-titres",
+  "de": "Untertitel",
+  "es": "Subtítulos"
+ },
+ "Subtitle Settings": {
+  "zh-Hans": "字幕设置",
+  "zh-Hant": "字幕設定",
+  "ja": "字幕の設定",
+  "ko": "자막 설정",
+  "fr": "Paramètres des sous-titres",
+  "de": "Untertiteleinstellungen",
+  "es": "Configuración de subtítulos"
+ },
+ "Below Slide": {
+  "zh-Hans": "幻灯片下方",
+  "zh-Hant": "投影片下方",
+  "ja": "スライドの下",
+  "ko": "슬라이드 아래",
+  "fr": "Sous la diapositive",
+  "de": "Unter der Folie",
+  "es": "Debajo de la diapositiva"
+ },
+ "Above Slide": {
+  "zh-Hans": "幻灯片上方",
+  "zh-Hant": "投影片上方",
+  "ja": "スライドの上",
+  "ko": "슬라이드 위",
+  "fr": "Au-dessus de la diapositive",
+  "de": "Über der Folie",
+  "es": "Encima de la diapositiva"
+ },
+ "Bottom (Overlaid)": {
+  "zh-Hans": "底部(覆盖)",
+  "zh-Hant": "底部 (重疊)",
+  "ja": "下部 (重ねて表示)",
+  "ko": "아래쪽(오버레이)",
+  "fr": "En bas (superposés)",
+  "de": "Unten (überlagert)",
+  "es": "Abajo (superpuestos)"
+ },
+ "Top (Overlaid)": {
+  "zh-Hans": "顶部(覆盖)",
+  "zh-Hant": "頂端 (重疊)",
+  "ja": "上部 (重ねて表示)",
+  "ko": "맨 위(오버레이)",
+  "fr": "En haut (superposés)",
+  "de": "Oben (überlagert)",
+  "es": "Arriba (superpuestos)"
+ },
+ "3-D shading": {
+  "zh-Hans": "三维阴影",
+  "zh-Hant": "立體陰影",
+  "ja": "3-D 表示",
+  "ko": "3차원 음영",
+  "fr": "Ombrage 3D",
+  "de": "3D-Schattierung",
+  "es": "Sombreado 3D"
+ },
+ "A function in this formula causes the result to change each time the spreadsheet is calculated.": {
+  "zh-Hans": "此公式中的某函数会使结果在每次计算电子表格时发生更改。",
+  "zh-Hant": "此公式中的函數會使結果在每次計算試算表時變更。",
+  "ja": "この数式に含まれる関数により、スプレッドシートを計算するたびに結果が変わります。",
+  "ko": "이 수식의 함수로 인해 스프레드시트를 계산할 때마다 결과가 달라집니다.",
+  "fr": "Une fonction de cette formule modifie le résultat à chaque calcul de la feuille.",
+  "de": "Eine Funktion in dieser Formel ändert das Ergebnis bei jeder Berechnung.",
+  "es": "Una función de esta fórmula cambia el resultado cada vez que se calcula la hoja."
+ },
+ "Button": {
+  "zh-Hans": "按钮",
+  "zh-Hant": "按鈕",
+  "ja": "ボタン",
+  "ko": "단추",
+  "fr": "Bouton",
+  "de": "Schaltfläche",
+  "es": "Botón"
+ },
+ "Cell link": {
+  "zh-Hans": "单元格链接",
+  "zh-Hant": "儲存格連結",
+  "ja": "リンクするセル",
+  "ko": "셀 연결",
+  "fr": "Cellule liée",
+  "de": "Ausgabeverknüpfung",
+  "es": "Vincular con la celda"
+ },
+ "Check Box": {
+  "zh-Hans": "复选框",
+  "zh-Hant": "核取方塊",
+  "ja": "チェック ボックス",
+  "ko": "확인란",
+  "fr": "Case à cocher",
+  "de": "Kontrollkästchen",
+  "es": "Casilla de verificación"
+ },
+ "Checked": {
+  "zh-Hans": "已选中",
+  "zh-Hant": "核取",
+  "ja": "オン",
+  "ko": "선택한 상태",
+  "fr": "Activée",
+  "de": "Aktiviert",
+  "es": "Activado"
+ },
+ "Combo Box": {
+  "zh-Hans": "组合框",
+  "zh-Hant": "下拉式方塊",
+  "ja": "コンボ ボックス",
+  "ko": "콤보 상자",
+  "fr": "Zone de liste modifiable",
+  "de": "Kombinationsfeld",
+  "es": "Cuadro combinado"
+ },
+ "Current value": {
+  "zh-Hans": "当前值",
+  "zh-Hant": "目前值",
+  "ja": "現在値",
+  "ko": "현재값",
+  "fr": "Valeur actuelle",
+  "de": "Aktueller Wert",
+  "es": "Valor actual"
+ },
+ "Don't move or size with cells": {
+  "zh-Hans": "不随单元格改变位置和大小",
+  "zh-Hant": "大小位置不隨儲存格改變",
+  "ja": "セルに合わせて移動やサイズ変更をしない",
+  "ko": "변하지 않음",
+  "fr": "Ne pas déplacer ou dimensionner avec les cellules",
+  "de": "Von Zellposition und -größe unabhängig",
+  "es": "No mover ni cambiar tamaño con celdas"
+ },
+ "Drop down lines": {
+  "zh-Hans": "下拉显示项数",
+  "zh-Hant": "顯示行數",
+  "ja": "ドロップダウン リストの行数",
+  "ko": "목록 표시 줄 수",
+  "fr": "Nombre de lignes",
+  "de": "Dropdownzeilen",
+  "es": "Líneas de lista desplegable"
+ },
+ "Enter a whole number from 0 to 30,000.": {
+  "zh-Hans": "请输入 0 到 30,000 之间的整数。",
+  "zh-Hant": "請輸入 0 到 30,000 之間的整數。",
+  "ja": "0 から 30,000 までの整数を入力してください。",
+  "ko": "0에서 30,000 사이의 정수를 입력하세요.",
+  "fr": "Saisissez un nombre entier de 0 à 30 000.",
+  "de": "Geben Sie eine ganze Zahl von 0 bis 30.000 ein.",
+  "es": "Escriba un número entero de 0 a 30.000."
+ },
+ "Extend|selection": {
+  "zh-Hans": "扩展",
+  "zh-Hant": "延伸",
+  "ja": "拡張選択",
+  "ko": "확장",
+  "fr": "Étendue",
+  "de": "Erweitert",
+  "es": "Ampliada"
+ },
+ "Form Control": {
+  "zh-Hans": "表单控件",
+  "zh-Hant": "表單控制項",
+  "ja": "フォーム コントロール",
+  "ko": "양식 컨트롤",
+  "fr": "Contrôle de formulaire",
+  "de": "Formularsteuerelement",
+  "es": "Control de formulario"
+ },
+ "Form Controls": {
+  "zh-Hans": "表单控件",
+  "zh-Hant": "表單控制項",
+  "ja": "フォーム コントロール",
+  "ko": "양식 컨트롤",
+  "fr": "Contrôles de formulaire",
+  "de": "Formularsteuerelemente",
+  "es": "Controles de formulario"
+ },
+ "Format Control": {
+  "zh-Hans": "设置控件格式",
+  "zh-Hant": "控制項格式",
+  "ja": "コントロールの書式設定",
+  "ko": "컨트롤 서식",
+  "fr": "Format de contrôle",
+  "de": "Steuerelement formatieren",
+  "es": "Formato de control"
+ },
+ "Format Control…": {
+  "zh-Hans": "设置控件格式…",
+  "zh-Hant": "控制項格式…",
+  "ja": "コントロールの書式設定…",
+  "ko": "컨트롤 서식…",
+  "fr": "Format de contrôle…",
+  "de": "Steuerelement formatieren…",
+  "es": "Formato de control…"
+ },
+ "Format|control": {
+  "zh-Hans": "格式",
+  "zh-Hant": "格式",
+  "ja": "書式",
+  "ko": "서식",
+  "fr": "Format",
+  "de": "Format",
+  "es": "Formato"
+ },
+ "Group Box": {
+  "zh-Hans": "分组框",
+  "zh-Hant": "群組方塊",
+  "ja": "グループ",
+  "ko": "그룹 상자",
+  "fr": "Zone de groupe",
+  "de": "Gruppenfeld",
+  "es": "Cuadro de grupo"
+ },
+ "Group|name": {
+  "zh-Hans": "组合",
+  "zh-Hant": "群組",
+  "ja": "グループ",
+  "ko": "그룹",
+  "fr": "Groupe",
+  "de": "Gruppe",
+  "es": "Grupo"
+ },
+ "Incremental change": {
+  "zh-Hans": "步长",
+  "zh-Hant": "遞增值",
+  "ja": "変化の増分",
+  "ko": "증분 변경",
+  "fr": "Changement de pas",
+  "de": "Schrittweite",
+  "es": "Incremento"
+ },
+ "Input range": {
+  "zh-Hans": "数据源区域",
+  "zh-Hant": "輸入範圍",
+  "ja": "入力範囲",
+  "ko": "입력 범위",
+  "fr": "Plage d’entrée",
+  "de": "Listenbereich",
+  "es": "Rango de entrada"
+ },
+ "Label": {
+  "zh-Hans": "标签",
+  "zh-Hant": "標籤",
+  "ja": "ラベル",
+  "ko": "레이블",
+  "fr": "Étiquette",
+  "de": "Bezeichnung",
+  "es": "Etiqueta"
+ },
+ "List Box": {
+  "zh-Hans": "列表框",
+  "zh-Hant": "清單方塊",
+  "ja": "リスト ボックス",
+  "ko": "목록 상자",
+  "fr": "Zone de liste",
+  "de": "Listenfeld",
+  "es": "Cuadro de lista"
+ },
+ "Maximum value": {
+  "zh-Hans": "最大值",
+  "zh-Hant": "最大值",
+  "ja": "最大値",
+  "ko": "최대값",
+  "fr": "Valeur maximale",
+  "de": "Maximalwert",
+  "es": "Valor máximo"
+ },
+ "Minimum value": {
+  "zh-Hans": "最小值",
+  "zh-Hant": "最小值",
+  "ja": "最小値",
+  "ko": "최소값",
+  "fr": "Valeur minimale",
+  "de": "Minimalwert",
+  "es": "Valor mínimo"
+ },
+ "Mixed": {
+  "zh-Hans": "混合型",
+  "zh-Hant": "混合",
+  "ja": "混在",
+  "ko": "혼합",
+  "fr": "Mixte",
+  "de": "Gemischt",
+  "es": "Mixto"
+ },
+ "Move and size with cells": {
+  "zh-Hans": "大小和位置随单元格而变",
+  "zh-Hant": "大小位置隨儲存格而變",
+  "ja": "セルに合わせて移動やサイズ変更をする",
+  "ko": "위치와 크기 변함",
+  "fr": "Déplacer et dimensionner avec les cellules",
+  "de": "Von Zellposition und -größe abhängig",
+  "es": "Mover y cambiar tamaño con celdas"
+ },
+ "Move but don't size with cells": {
+  "zh-Hans": "大小固定，位置随单元格而变",
+  "zh-Hant": "大小固定，位置隨儲存格而變",
+  "ja": "セルに合わせて移動するがサイズ変更はしない",
+  "ko": "위치만 변함",
+  "fr": "Déplacer sans dimensionner avec les cellules",
+  "de": "Nur von Zellposition abhängig",
+  "es": "Mover pero no cambiar tamaño con celdas"
+ },
+ "Multi|selection": {
+  "zh-Hans": "复选",
+  "zh-Hant": "多重",
+  "ja": "複数選択",
+  "ko": "다중",
+  "fr": "Multiple",
+  "de": "Mehrfach",
+  "es": "Múltiple"
+ },
+ "Object positioning": {
+  "zh-Hans": "对象位置",
+  "zh-Hant": "物件位置",
+  "ja": "オブジェクトの位置関係",
+  "ko": "개체 위치 지정",
+  "fr": "Positionnement de l’objet",
+  "de": "Objektpositionierung",
+  "es": "Posición del objeto"
+ },
+ "Option Button": {
+  "zh-Hans": "选项按钮",
+  "zh-Hant": "選項按鈕",
+  "ja": "オプション ボタン",
+  "ko": "옵션 단추",
+  "fr": "Case d’option",
+  "de": "Optionsfeld",
+  "es": "Botón de opción"
+ },
+ "Page change": {
+  "zh-Hans": "页步长",
+  "zh-Hant": "頁面變更",
+  "ja": "ページの増分",
+  "ko": "페이지 변경",
+  "fr": "Changement de page",
+  "de": "Seitenwechsel",
+  "es": "Cambio de página"
+ },
+ "Print object": {
+  "zh-Hans": "打印对象",
+  "zh-Hant": "列印物件",
+  "ja": "オブジェクトを印刷する",
+  "ko": "개체 인쇄",
+  "fr": "Imprimer l’objet",
+  "de": "Objekt drucken",
+  "es": "Imprimir objeto"
+ },
+ "Scroll Bar": {
+  "zh-Hans": "滚动条",
+  "zh-Hant": "捲軸",
+  "ja": "スクロール バー",
+  "ko": "스크롤 막대",
+  "fr": "Barre de défilement",
+  "de": "Scrollleiste",
+  "es": "Barra de desplazamiento"
+ },
+ "Selection type": {
+  "zh-Hans": "选定类型",
+  "zh-Hant": "選取類型",
+  "ja": "選択の種類",
+  "ko": "선택 유형",
+  "fr": "Type de sélection",
+  "de": "Auswahltyp",
+  "es": "Tipo de selección"
+ },
+ "Single|selection": {
+  "zh-Hans": "单选",
+  "zh-Hant": "單選",
+  "ja": "単一選択",
+  "ko": "단일",
+  "fr": "Simple",
+  "de": "Einfach",
+  "es": "Simple"
+ },
+ "Spinner|control": {
+  "zh-Hans": "微调框",
+  "zh-Hant": "微調按鈕",
+  "ja": "スピン ボタン",
+  "ko": "스핀 단추",
+  "fr": "Compteur",
+  "de": "Drehfeld",
+  "es": "Control de número"
+ },
+ "Step In": {
+  "zh-Hans": "步入",
+  "zh-Hant": "逐步執行",
+  "ja": "ステップ イン",
+  "ko": "들어가기",
+  "fr": "Pas à pas détaillé",
+  "de": "Einzelschritt",
+  "es": "Entrar"
+ },
+ "Step Out": {
+  "zh-Hans": "步出",
+  "zh-Hant": "跳出",
+  "ja": "ステップ アウト",
+  "ko": "나가기",
+  "fr": "Pas à pas sortant",
+  "de": "Prozedurschritt",
+  "es": "Salir"
+ },
+ "The cell currently being evaluated contains a constant.": {
+  "zh-Hans": "当前正在求值的单元格中包含常量。",
+  "zh-Hant": "目前要評估的儲存格中包含常數。",
+  "ja": "現在検証中のセルには定数が含まれます。",
+  "ko": "현재 계산 중인 셀에 상수가 있습니다.",
+  "fr": "La cellule en cours d’évaluation contient une constante.",
+  "de": "Die derzeit ausgewertete Zelle enthält eine Konstante.",
+  "es": "La celda en evaluación contiene una constante."
+ },
+ "The cell currently being evaluated is empty.": {
+  "zh-Hans": "当前正在求值的单元格为空。",
+  "zh-Hant": "目前評估的儲存格是空的。",
+  "ja": "現在検証されているセルは空です。",
+  "ko": "현재 계산 중인 셀이 비어 있습니다.",
+  "fr": "La cellule en cours d’évaluation est vide.",
+  "de": "Die auszuwertende Zelle ist leer.",
+  "es": "La celda en evaluación está vacía."
+ },
+ "The minimum has to be less than the maximum.": {
+  "zh-Hans": "最小值必须小于最大值。",
+  "zh-Hant": "最小值必須小於最大值。",
+  "ja": "最小値は最大値より小さくしてください。",
+  "ko": "최소값은 최대값보다 작아야 합니다.",
+  "fr": "Le minimum doit être inférieur au maximum.",
+  "de": "Der Minimalwert muss kleiner als der Maximalwert sein.",
+  "es": "El mínimo debe ser menor que el máximo."
+ },
+ "The next evaluation will result in an error.": {
+  "zh-Hans": "下一步求值将会产生错误。",
+  "zh-Hant": "下一項評估將導致一個錯誤。",
+  "ja": "次の検証はエラーになります。",
+  "ko": "다음 계산의 결과는 오류입니다.",
+  "fr": "La prochaine évaluation entraînera une erreur.",
+  "de": "Die nächste Auswertung wird einen Fehler ergeben.",
+  "es": "La siguiente evaluación dará como resultado un error."
+ },
+ "This is a circular reference and may not evaluate to a result you expect.": {
+  "zh-Hans": "这是一个循环引用，可能得不到您所预想的计算结果。",
+  "zh-Hant": "此為循環參照，並且可能產生非預期的結果。",
+  "ja": "これは循環参照のため、期待した結果を検証できません。",
+  "ko": "순환 참조이므로 예상 결과를 계산할 수 없습니다.",
+  "fr": "Il s’agit d’une référence circulaire qui peut ne pas donner le résultat attendu.",
+  "de": "Dies ist ein Zirkelbezug und wird unter Umständen nicht den erwarteten Wert ergeben.",
+  "es": "Esta es una referencia circular que puede no dar el resultado esperado."
+ },
+ "Unchecked": {
+  "zh-Hans": "未选中",
+  "zh-Hant": "不核取",
+  "ja": "オフ",
+  "ko": "선택하지 않은 상태",
+  "fr": "Non activée",
+  "de": "Nicht aktiviert",
+  "es": "Sin activar"
+ },
+ "Control|sheet": {
+  "zh-Hans": "控件",
+  "zh-Hant": "控制項",
+  "ja": "コントロール",
+  "ko": "컨트롤",
+  "fr": "Contrôle",
+  "de": "Steuerelement",
+  "es": "Control"
+ },
+ "Text Wrapping": {
+  "zh-Hans": "文字环绕",
+  "zh-Hant": "文繞圖",
+  "ja": "文字列の折り返し",
+  "ko": "텍스트 배치",
+  "fr": "Habillage du texte",
+  "de": "Umbruch",
+  "es": "Ajuste del texto"
+ },
+ "Around": {
+  "zh-Hans": "环绕",
+  "zh-Hant": "環繞",
+  "ja": "周囲",
+  "ko": "둘러싸기",
+  "fr": "Autour",
+  "de": "Umgebend",
+  "es": "Alrededor"
+ },
+ "Horizontal Position": {
+  "zh-Hans": "水平位置",
+  "zh-Hant": "水平位置",
+  "ja": "横位置",
+  "ko": "가로 위치",
+  "fr": "Position horizontale",
+  "de": "Horizontale Position",
+  "es": "Posición horizontal"
+ },
+ "Inside|page": {
+  "zh-Hans": "内侧",
+  "zh-Hant": "內側",
+  "ja": "内側",
+  "ko": "안쪽",
+  "fr": "Intérieur",
+  "de": "Innen",
+  "es": "Interior"
+ },
+ "Outside|page": {
+  "zh-Hans": "外侧",
+  "zh-Hant": "外側",
+  "ja": "外側",
+  "ko": "바깥쪽",
+  "fr": "Extérieur",
+  "de": "Außen",
+  "es": "Exterior"
+ },
+ "Relative to": {
+  "zh-Hans": "相对于",
+  "zh-Hant": "相對於",
+  "ja": "基準",
+  "ko": "기준",
+  "fr": "Par rapport à",
+  "de": "Gemessen von",
+  "es": "Con relación a"
+ },
+ "Margin": {
+  "zh-Hans": "边距",
+  "zh-Hant": "邊界",
+  "ja": "余白",
+  "ko": "여백",
+  "fr": "Marge",
+  "de": "Seitenrand",
+  "es": "Margen"
+ },
+ "Vertical Position": {
+  "zh-Hans": "垂直位置",
+  "zh-Hant": "垂直位置",
+  "ja": "縦位置",
+  "ko": "세로 위치",
+  "fr": "Position verticale",
+  "de": "Vertikale Position",
+  "es": "Posición vertical"
+ },
+ "Position…": {
+  "zh-Hans": "位置…",
+  "zh-Hant": "位置…",
+  "ja": "位置…",
+  "ko": "위치…",
+  "fr": "Position…",
+  "de": "Position…",
+  "es": "Posición…"
+ },
+ "Auto|height": {
+  "zh-Hans": "自动",
+  "zh-Hant": "自動",
+  "ja": "自動",
+  "ko": "자동",
+  "fr": "Automatique",
+  "de": "Automatisch",
+  "es": "Automático"
+ },
+ "At Least": {
+  "zh-Hans": "最小值",
+  "zh-Hant": "最小值",
+  "ja": "最小値",
+  "ko": "최소",
+  "fr": "Au moins",
+  "de": "Mindestens",
+  "es": "Mínimo"
+ },
+ "Exactly": {
+  "zh-Hans": "固定值",
+  "zh-Hant": "固定值",
+  "ja": "固定値",
+  "ko": "고정",
+  "fr": "Exactement",
+  "de": "Genau",
+  "es": "Exacto"
+ },
+ "Distance from Text": {
+  "zh-Hans": "距正文",
+  "zh-Hant": "與文字距離",
+  "ja": "文字列との間隔",
+  "ko": "텍스트와의 간격",
+  "fr": "Distance du texte",
+  "de": "Abstand zum Text",
+  "es": "Distancia desde el texto"
+ },
+ "Lock Anchor": {
+  "zh-Hans": "锁定标记",
+  "zh-Hant": "鎖定錨點",
+  "ja": "アンカーを固定",
+  "ko": "기준 위치 고정",
+  "fr": "Ancrer",
+  "de": "Verankern",
+  "es": "Bloquear anclaje"
+ },
+ "Remove Frame": {
+  "zh-Hans": "删除图文框",
+  "zh-Hant": "刪除圖文框",
+  "ja": "レイアウト枠の削除",
+  "ko": "틀 제거",
+  "fr": "Supprimer le cadre",
+  "de": "Positionsrahmen entfernen",
+  "es": "Quitar marco"
+ },
+ "Frame": {
+  "zh-Hans": "图文框",
+  "zh-Hant": "圖文框",
+  "ja": "レイアウト枠",
+  "ko": "틀",
+  "fr": "Cadre",
+  "de": "Positionsrahmen",
+  "es": "Marco"
+ },
+ "Insert Frame": {
+  "zh-Hans": "插入图文框",
+  "zh-Hant": "插入圖文框",
+  "ja": "レイアウト枠の挿入",
+  "ko": "틀 삽입",
+  "fr": "Insérer un cadre",
+  "de": "Positionsrahmen einfügen",
+  "es": "Insertar marco"
+ },
+ "Column|page": {
+  "zh-Hans": "栏",
+  "zh-Hant": "欄",
+  "ja": "段組み",
+  "ko": "단",
+  "fr": "Colonne",
+  "de": "Spalte",
+  "es": "Columna"
+ },
+ "Open with Default App": {
+  "zh-Hans": "用默认应用打开",
+  "zh-Hant": "用預設 App 打開",
+  "ja": "デフォルトのアプリで開く",
+  "ko": "기본 앱으로 열기",
+  "fr": "Ouvrir avec l’app par défaut",
+  "de": "Mit Standard-App öffnen",
+  "es": "Abrir con la app predeterminada"
+ },
+ "Reveal in Finder": {
+  "zh-Hans": "在访达中显示",
+  "zh-Hant": "在 Finder 中顯示",
+  "ja": "Finder に表示",
+  "ko": "Finder에서 보기",
+  "fr": "Afficher dans le Finder",
+  "de": "Im Finder zeigen",
+  "es": "Mostrar en el Finder"
+ },
+ "Copy Path": {
+  "zh-Hans": "拷贝路径",
+  "zh-Hant": "拷貝路徑",
+  "ja": "パスをコピー",
+  "ko": "경로 복사",
+  "fr": "Copier le chemin",
+  "de": "Pfad kopieren",
+  "es": "Copiar la ruta"
+ },
+ "Large Card": {
+  "zh-Hans": "大卡片",
+  "zh-Hant": "大卡片",
+  "ja": "大きいカード",
+  "ko": "큰 카드",
+  "fr": "Grande carte",
+  "de": "Große Karte",
+  "es": "Tarjeta grande"
+ },
+ "Medium Card": {
+  "zh-Hans": "中卡片",
+  "zh-Hant": "中卡片",
+  "ja": "中くらいのカード",
+  "ko": "중간 카드",
+  "fr": "Carte moyenne",
+  "de": "Mittlere Karte",
+  "es": "Tarjeta mediana"
+ },
+ "Small Card": {
+  "zh-Hans": "小卡片",
+  "zh-Hant": "小卡片",
+  "ja": "小さいカード",
+  "ko": "작은 카드",
+  "fr": "Petite carte",
+  "de": "Kleine Karte",
+  "es": "Tarjeta pequeña"
+ },
+ "Show As": {
+  "zh-Hans": "显示为",
+  "zh-Hant": "顯示為",
+  "ja": "表示",
+  "ko": "표시",
+  "fr": "Afficher",
+  "de": "Anzeigen als",
+  "es": "Mostrar como"
+ },
+ "Original Size": {
+  "zh-Hans": "原始大小",
+  "zh-Hant": "原始大小",
+  "ja": "元のサイズ",
+  "ko": "원래 크기",
+  "fr": "Taille originale",
+  "de": "Originalgröße",
+  "es": "Tamaño original"
+ },
+ "Full Width": {
+  "zh-Hans": "全宽",
+  "zh-Hant": "全寬",
+  "ja": "全幅",
+  "ko": "전체 너비",
+  "fr": "Pleine largeur",
+  "de": "Volle Breite",
+  "es": "Ancho completo"
+ },
+ "Show in folder": {
+  "zh-Hans": "在文件夹中显示",
+  "zh-Hant": "在資料夾中顯示",
+  "ja": "フォルダで表示",
+  "ko": "폴더에서 보기",
+  "fr": "Afficher dans le dossier",
+  "de": "Im Ordner anzeigen",
+  "es": "Mostrar en la carpeta"
+ },
+ "This file is too long to show here.": {
+  "zh-Hans": "这个文件太长，无法在这里显示。",
+  "zh-Hant": "這個檔案太長，無法在這裡顯示。",
+  "ja": "このファイルは長すぎるため、ここに表示できません。",
+  "ko": "이 파일은 너무 길어 여기에 표시할 수 없습니다.",
+  "fr": "Ce fichier est trop long pour être affiché ici.",
+  "de": "Diese Datei ist zu lang, um hier angezeigt zu werden.",
+  "es": "Este archivo es demasiado largo para mostrarse aquí."
+ },
+ "There is no {part} in it.": {
+  "zh-Hans": "其中没有“{part}”。",
+  "zh-Hant": "其中沒有「{part}」。",
+  "ja": "「{part}」はこの中にありません。",
+  "ko": "여기에 “{part}” 항목이 없습니다.",
+  "fr": "Il ne contient pas « {part} ».",
+  "de": "„{part}“ ist darin nicht vorhanden.",
+  "es": "No contiene «{part}»."
+ },
+ "This could not be played.": {
+  "zh-Hans": "无法播放。",
+  "zh-Hant": "無法播放。",
+  "ja": "再生できませんでした。",
+  "ko": "재생할 수 없습니다.",
+  "fr": "La lecture est impossible.",
+  "de": "Dies konnte nicht wiedergegeben werden.",
+  "es": "No se pudo reproducir."
+ },
+ "Its folder is no longer there.": {
+  "zh-Hans": "它所在的文件夹已不存在。",
+  "zh-Hant": "它所在的檔案夾已不存在。",
+  "ja": "保存先のフォルダがもうありません。",
+  "ko": "이 파일이 있던 폴더가 더 이상 없습니다.",
+  "fr": "Son dossier n’existe plus.",
+  "de": "Der zugehörige Ordner ist nicht mehr vorhanden.",
+  "es": "Su carpeta ya no existe."
+ },
+ "Variant {n}": {
+  "zh-Hans": "变体 {n}",
+  "zh-Hant": "變化 {n}",
+  "ja": "バリエーション {n}",
+  "ko": "변형 {n}",
+  "fr": "Variante {n}",
+  "de": "Variante {n}",
+  "es": "Variante {n}"
+ },
+ "Style {n}|background": {
+  "zh-Hans": "样式 {n}",
+  "zh-Hant": "樣式 {n}",
+  "ja": "スタイル {n}",
+  "ko": "스타일 {n}",
+  "fr": "Style {n}",
+  "de": "Format {n}",
+  "es": "Estilo {n}"
+ },
+ "This workbook has no links to others.": {
+  "zh-Hans": "这个工作簿没有链接到其他工作簿。",
+  "zh-Hant": "這個活頁簿沒有連結到其他活頁簿。",
+  "ja": "このブックには他のブックへのリンクがありません。",
+  "ko": "이 통합 문서에는 다른 통합 문서로의 연결이 없습니다.",
+  "fr": "Ce classeur n’a pas de lien vers d’autres.",
+  "de": "Diese Arbeitsmappe hat keine Links zu anderen.",
+  "es": "Este libro no tiene vínculos a otros."
+ },
+ "A name or a rule of this workbook still leans on that one.": {
+  "zh-Hans": "这个工作簿的某个名称或规则还在引用它。",
+  "zh-Hant": "這個活頁簿的某個名稱或規則仍在參照它。",
+  "ja": "このブックの名前または規則がまだそのブックを参照しています。",
+  "ko": "이 통합 문서의 이름이나 규칙이 아직 그 통합 문서를 참조합니다.",
+  "fr": "Un nom ou une règle de ce classeur y fait encore référence.",
+  "de": "Ein Name oder eine Regel dieser Arbeitsmappe bezieht sich noch darauf.",
+  "es": "Un nombre o una regla de este libro aún hace referencia a él."
+ },
+ "That workbook has no sheet named “{name}”.": {
+  "zh-Hans": "那个工作簿里没有名为“{name}”的工作表。",
+  "zh-Hant": "那個活頁簿沒有名為「{name}」的工作表。",
+  "ja": "そのブックには「{name}」という名前のシートがありません。",
+  "ko": "그 통합 문서에는 “{name}”이라는 시트가 없습니다.",
+  "fr": "Ce classeur n’a pas de feuille nommée « {name} ».",
+  "de": "Diese Arbeitsmappe hat kein Blatt namens „{name}“.",
+  "es": "Ese libro no tiene ninguna hoja llamada «{name}»."
+ },
+ "“{name}” was not found.": {
+  "zh-Hans": "没有找到“{name}”。",
+  "zh-Hant": "找不到「{name}」。",
+  "ja": "「{name}」が見つかりませんでした。",
+  "ko": "“{name}”을(를) 찾을 수 없습니다.",
+  "fr": "« {name} » est introuvable.",
+  "de": "„{name}“ wurde nicht gefunden.",
+  "es": "No se encontró «{name}»."
+ },
+ "The values of “{name}” were read.": {
+  "zh-Hans": "已读取“{name}”的值。",
+  "zh-Hant": "已讀取「{name}」的值。",
+  "ja": "「{name}」の値を読み込みました。",
+  "ko": "“{name}”의 값을 읽었습니다.",
+  "fr": "Les valeurs de « {name} » ont été lues.",
+  "de": "Die Werte von „{name}“ wurden gelesen.",
+  "es": "Se leyeron los valores de «{name}»."
+ },
+ "Update Values": {
+  "zh-Hans": "更新值",
+  "zh-Hant": "更新值",
+  "ja": "値の更新",
+  "ko": "값 업데이트",
+  "fr": "Mettre à jour les valeurs",
+  "de": "Werte aktualisieren",
+  "es": "Actualizar valores"
+ },
+ "This document cannot be changed here.": {
+  "zh-Hans": "这个文档在这里不能更改。",
+  "zh-Hant": "這份文件無法在此變更。",
+  "ja": "この文書はここでは変更できません。",
+  "ko": "이 문서는 여기에서 변경할 수 없습니다.",
+  "fr": "Ce document ne peut pas être modifié ici.",
+  "de": "Dieses Dokument kann hier nicht geändert werden.",
+  "es": "Este documento no se puede cambiar aquí."
+ },
+ "Choose the language these words are in.": {
+  "zh-Hans": "请选择这些文字的语言。",
+  "zh-Hant": "請選擇這些文字的語言。",
+  "ja": "この文章の言語を選んでください。",
+  "ko": "이 글의 언어를 선택하세요.",
+  "fr": "Choisissez la langue de ce texte.",
+  "de": "Wählen Sie die Sprache dieses Textes.",
+  "es": "Elija el idioma de este texto."
+ },
+ "These words could not be translated.": {
+  "zh-Hans": "这些文字未能翻译。",
+  "zh-Hant": "這些文字無法翻譯。",
+  "ja": "この文章を翻訳できませんでした。",
+  "ko": "이 글을 번역하지 못했습니다.",
+  "fr": "Ce texte n’a pas pu être traduit.",
+  "de": "Dieser Text konnte nicht übersetzt werden.",
+  "es": "No se pudo traducir este texto."
+ },
+ "Translation Languages…": {
+  "zh-Hans": "翻译语言…",
+  "zh-Hant": "翻譯語言…",
+  "ja": "翻訳言語…",
+  "ko": "번역 언어…",
+  "fr": "Langues de traduction…",
+  "de": "Übersetzungssprachen…",
+  "es": "Idiomas de traducción…"
+ },
+ "There are no words to translate.": {
+  "zh-Hans": "没有可翻译的文字。",
+  "zh-Hant": "沒有可翻譯的文字。",
+  "ja": "翻訳する文章がありません。",
+  "ko": "번역할 글이 없습니다.",
+  "fr": "Il n’y a pas de texte à traduire.",
+  "de": "Es gibt keinen Text zum Übersetzen.",
+  "es": "No hay texto que traducir."
+ },
+ "The spelling check is complete. There are no mistakes.": {
+  "zh-Hans": "拼写检查完成，没有错误。",
+  "zh-Hant": "拼字檢查完成，沒有錯誤。",
+  "ja": "スペル チェックが完了しました。間違いはありません。",
+  "ko": "맞춤법 검사가 끝났습니다. 틀린 곳이 없습니다.",
+  "fr": "La vérification de l’orthographe est terminée. Il n’y a pas d’erreur.",
+  "de": "Die Rechtschreibprüfung ist abgeschlossen. Es gibt keine Fehler.",
+  "es": "La revisión ortográfica ha terminado. No hay errores."
+ },
+ "Spelling & Grammar (F7)": {
+  "zh-Hans": "拼写和语法 (F7)",
+  "zh-Hant": "拼字及文法檢查 (F7)",
+  "ja": "スペル チェックと文章校正 (F7)",
+  "ko": "맞춤법 및 문법 검사 (F7)",
+  "fr": "Grammaire et orthographe (F7)",
+  "de": "Rechtschreibung und Grammatik (F7)",
+  "es": "Ortografía y gramática (F7)"
+ },
+ "Spelling (F7)": {
+  "zh-Hans": "拼写检查 (F7)",
+  "zh-Hant": "拼字檢查 (F7)",
+  "ja": "スペル チェック (F7)",
+  "ko": "맞춤법 검사 (F7)",
+  "fr": "Orthographe (F7)",
+  "de": "Rechtschreibung (F7)",
+  "es": "Ortografía (F7)"
+ },
+ "Variants": {
+  "zh-Hans": "变体",
+  "zh-Hant": "變化",
+  "ja": "バリエーション",
+  "ko": "변형",
+  "fr": "Variantes",
+  "de": "Varianten",
+  "es": "Variantes"
+ },
+ "Background Styles": {
+  "zh-Hans": "背景样式",
+  "zh-Hant": "背景樣式",
+  "ja": "背景スタイル",
+  "ko": "배경 스타일",
+  "fr": "Styles d’arrière-plan",
+  "de": "Hintergrundformate",
+  "es": "Estilos de fondo"
+ },
+ "Spelling": {
+  "zh-Hans": "拼写检查",
+  "zh-Hant": "拼字檢查",
+  "ja": "スペル チェック",
+  "ko": "맞춤법 검사",
+  "fr": "Orthographe",
+  "de": "Rechtschreibung",
+  "es": "Ortografía"
+ },
+ "Change Source…": {
+  "zh-Hans": "更改源…",
+  "zh-Hant": "變更來源…",
+  "ja": "ソースの変更…",
+  "ko": "원본 변경…",
+  "fr": "Modifier la source…",
+  "de": "Quelle ändern…",
+  "es": "Cambiar origen…"
+ },
+ "Break Link": {
+  "zh-Hans": "断开链接",
+  "zh-Hant": "中斷連結",
+  "ja": "リンクの解除",
+  "ko": "연결 끊기",
+  "fr": "Rompre le lien",
+  "de": "Verknüpfung aufheben",
+  "es": "Romper vínculo"
+ },
+ "Workbook Links": {
+  "zh-Hans": "工作簿链接",
+  "zh-Hant": "活頁簿連結",
+  "ja": "ブックのリンク",
+  "ko": "통합 문서 연결",
+  "fr": "Liens de classeur",
+  "de": "Links zu Arbeitsmappen",
+  "es": "Vínculos del libro"
+ },
+ "Screenshot": {
+  "zh-Hans": "屏幕截图",
+  "zh-Hant": "螢幕擷取畫面",
+  "ja": "スクリーンショット",
+  "ko": "스크린샷",
+  "fr": "Capture d’écran",
+  "de": "Screenshot",
+  "es": "Captura"
+ },
+ "Translate": {
+  "zh-Hans": "翻译",
+  "zh-Hant": "翻譯",
+  "ja": "翻訳",
+  "ko": "번역",
+  "fr": "Traduire",
+  "de": "Übersetzen",
+  "es": "Traducir"
+ },
+ "New Document": {
+  "zh-Hans": "新建文档",
+  "zh-Hant": "新增文件",
+  "ja": "新しいドキュメント",
+  "ko": "새 문서",
+  "fr": "Nouveau document",
+  "de": "Neues Dokument",
+  "es": "Nuevo documento"
+ },
+ "Ignore Once": {
+  "zh-Hans": "忽略一次",
+  "zh-Hant": "略過一次",
+  "ja": "1 回無視",
+  "ko": "한 번 건너뛰기",
+  "fr": "Ignorer une fois",
+  "de": "Einmal ignorieren",
+  "es": "Omitir una vez"
+ },
+ "Ignore All": {
+  "zh-Hans": "全部忽略",
+  "zh-Hant": "全部略過",
+  "ja": "すべて無視",
+  "ko": "모두 무시",
+  "fr": "Ignorer tout",
+  "de": "Alle ignorieren",
+  "es": "Omitir todos"
+ },
+ "Learn|spelling": {
+  "zh-Hans": "学习",
+  "zh-Hant": "學習",
+  "ja": "学習",
+  "ko": "학습",
+  "fr": "Mémoriser",
+  "de": "Lernen",
+  "es": "Aprender"
+ },
+ "Change All|spelling": {
+  "zh-Hans": "全部更改",
+  "zh-Hant": "全部變更",
+  "ja": "すべて変更",
+  "ko": "모두 변경",
+  "fr": "Remplacer tout",
+  "de": "Alle ändern",
+  "es": "Cambiar todo"
+ },
+ "Change|spelling": {
+  "zh-Hans": "更改",
+  "zh-Hant": "變更",
+  "ja": "変更",
+  "ko": "변경",
+  "fr": "Remplacer",
+  "de": "Ändern",
+  "es": "Cambiar"
+ },
+ "Display for Review": {
+  "zh-Hans": "显示以供审阅",
+  "zh-Hant": "顯示供檢閱",
+  "ja": "変更内容の表示",
+  "ko": "검토용 표시",
+  "fr": "Afficher pour la révision",
+  "de": "Anzeige für Überarbeitung",
+  "es": "Mostrar para revisión"
+ },
+ "Simple Markup": {
+  "zh-Hans": "简单标记",
+  "zh-Hant": "簡易標記",
+  "ja": "シンプルな変更履歴/コメント",
+  "ko": "간단한 메모 및 변경 내용",
+  "fr": "Marques simples",
+  "de": "Einfaches Markup",
+  "es": "Revisiones simples"
+ },
+ "All Markup": {
+  "zh-Hans": "所有标记",
+  "zh-Hant": "所有標記",
+  "ja": "すべての変更履歴/コメント",
+  "ko": "모든 메모 및 변경 내용",
+  "fr": "Toutes les marques",
+  "de": "Alle Markups",
+  "es": "Todas las revisiones"
+ },
+ "No Markup": {
+  "zh-Hans": "无标记",
+  "zh-Hant": "無標記",
+  "ja": "変更履歴/コメントなし",
+  "ko": "메모 및 변경 내용 없음",
+  "fr": "Aucune marque",
+  "de": "Ohne Markup",
+  "es": "Ninguna revisión"
+ },
+ "3-D Column": {
+  "zh-Hans": "三维柱形图",
+  "zh-Hant": "立體直條圖",
+  "ja": "3-D 縦棒",
+  "ko": "3차원 세로 막대형",
+  "fr": "Histogramme 3D",
+  "de": "3D-Säulen",
+  "es": "Columnas 3D"
  }
 }

@@ -186,6 +186,9 @@ pub struct MarkdownExtensions {
     /// The caller's math typesetter, for Quarto's math (`text/math.rs`).
     /// (Studio addition.)
     math: Option<super::math::MathFace>,
+    /// The ground of `==words==`, which are read as marked with it.
+    /// (Studio addition.)
+    marked: Option<gpui::Hsla>,
     parse_options_with: Option<Arc<ParseOptionsFn>>,
     block_parsers: Vec<Arc<MarkdownBlockParserFn>>,
     block_renderers: HashMap<SharedString, Arc<MarkdownBlockRenderFn>>,
@@ -218,6 +221,17 @@ impl MarkdownExtensions {
     /// face to set it in. (Studio addition.)
     pub(crate) fn reads_math(&self) -> bool {
         self.quarto || self.math.is_some()
+    }
+
+    /// Read `==words==` as marked, on a ground of `color`. (Studio addition.)
+    pub fn marked(mut self, color: gpui::Hsla) -> Self {
+        self.marked = Some(color);
+        self.bump_revision();
+        self
+    }
+
+    pub(crate) fn marked_ground(&self) -> Option<gpui::Hsla> {
+        self.marked
     }
 
     /// Set math with `face`, as pictures. (Studio addition.)

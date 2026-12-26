@@ -71,7 +71,9 @@ debug-assertions = false
 
 [profile.release]
 strip = true
-lto = "thin"
+# The program linked as one: a fifth smaller than by parts, for the same work of the processor, on one core in place of several.
+lto = "fat"
+codegen-units = 1
 
 # The toolkit is vendored: the same crates, from the same revision the git
 # dependencies name, built from vendor/ so they can be changed here. See

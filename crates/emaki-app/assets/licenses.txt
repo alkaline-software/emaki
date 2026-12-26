@@ -6637,7 +6637,7 @@ deckcraft-hevc 0.6.0  MIT OR Apache-2.0
 deckcraft-isobmff 0.6.0  MIT OR Apache-2.0
 deckcraft-matroska 0.6.0  MIT OR Apache-2.0
 deckcraft-media 0.6.0  MIT OR Apache-2.0
-deckcraft-model 0.6.0  MIT OR Apache-2.0
+deckcraft-model 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/deckcraft
 deckcraft-ogg 0.6.0  MIT OR Apache-2.0
 deckcraft-opus 0.6.0  MIT OR Apache-2.0
 deckcraft-pdf 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/deckcraft
@@ -6681,7 +6681,6 @@ deckcraft-hevc 0.6.0  MIT OR Apache-2.0
 deckcraft-isobmff 0.6.0  MIT OR Apache-2.0
 deckcraft-matroska 0.6.0  MIT OR Apache-2.0
 deckcraft-media 0.6.0  MIT OR Apache-2.0
-deckcraft-model 0.6.0  MIT OR Apache-2.0
 deckcraft-ogg 0.6.0  MIT OR Apache-2.0
 deckcraft-opus 0.6.0  MIT OR Apache-2.0
 deckcraft-vp9 0.6.0  MIT OR Apache-2.0
@@ -10409,10 +10408,10 @@ Redistributions of this Work must include all inherited and new license notices,
 gridcraft-calc 0.6.0  MIT OR Apache-2.0
 gridcraft-chart 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/gridcraft
 gridcraft-core 0.6.0  MIT OR Apache-2.0
-gridcraft-engine 0.6.0  MIT OR Apache-2.0
+gridcraft-engine 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/gridcraft
 gridcraft-formula 0.6.0  MIT OR Apache-2.0
 gridcraft-functions 0.6.0  MIT OR Apache-2.0
-gridcraft-model 0.6.0  MIT OR Apache-2.0
+gridcraft-model 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/gridcraft
 gridcraft-numfmt 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/gridcraft
 gridcraft-pdf 0.6.0  MIT OR Apache-2.0
 gridcraft-xlsx 0.6.0  MIT OR Apache-2.0  https://github.com/storytold/gridcraft
@@ -10443,10 +10442,8 @@ SOFTWARE.
 
 gridcraft-calc 0.6.0  MIT OR Apache-2.0
 gridcraft-core 0.6.0  MIT OR Apache-2.0
-gridcraft-engine 0.6.0  MIT OR Apache-2.0
 gridcraft-formula 0.6.0  MIT OR Apache-2.0
 gridcraft-functions 0.6.0  MIT OR Apache-2.0
-gridcraft-model 0.6.0  MIT OR Apache-2.0
 gridcraft-pdf 0.6.0  MIT OR Apache-2.0
 
 GridCraft
@@ -14561,7 +14558,6 @@ SOFTWARE.
 
 ==============================================================================
 
-png 0.17.16  MIT OR Apache-2.0  https://github.com/image-rs/image-png
 png 0.18.1  MIT OR Apache-2.0  https://github.com/image-rs/image-png
 
 Copyright (c) 2015 nwin
@@ -15461,10 +15457,8 @@ THE SOFTWARE.
 
 ==============================================================================
 
-resvg 0.46.0  Apache-2.0 OR MIT  https://github.com/linebender/resvg
 resvg 0.47.0  Apache-2.0 OR MIT  https://github.com/linebender/resvg
 resvg 0.49.0  Apache-2.0 OR MIT  https://github.com/linebender/resvg
-usvg 0.46.0  Apache-2.0 OR MIT  https://github.com/linebender/resvg
 usvg 0.47.0  Apache-2.0 OR MIT  https://github.com/linebender/resvg
 usvg 0.48.1  Apache-2.0 OR MIT  https://github.com/linebender/resvg
 usvg 0.49.0  Apache-2.0 OR MIT  https://github.com/linebender/resvg
@@ -18074,9 +18068,7 @@ SOFTWARE.
 
 ==============================================================================
 
-tiny-skia 0.11.4  BSD-3-Clause  https://github.com/RazrFalcon/tiny-skia
 tiny-skia 0.12.0  BSD-3-Clause  https://github.com/linebender/tiny-skia
-tiny-skia-path 0.11.4  BSD-3-Clause  https://github.com/RazrFalcon/tiny-skia/tree/master/path
 tiny-skia-path 0.12.0  BSD-3-Clause  https://github.com/linebender/tiny-skia/tree/master/path
 
 Copyright (c) 2011 Google Inc. All rights reserved.

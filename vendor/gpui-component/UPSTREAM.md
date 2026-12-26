@@ -178,6 +178,7 @@ Each is marked `(Studio addition.)`, `(Studio.)` or `Studio:` in the source, so 
 154. `crates/base/src/input/base/element.rs` (`paint`): a find's matches are yellow and the one it stands on orange, with no selection's color over it, as `file-view`'s `sight.rs` has them in every other kind of file. Marked `(Studio change.)`.
 155. `crates/ui/src/highlighter/registry.rs` (`HighlightTheme`): an application can make one, as `file-view` does for a page set for paper. Upstream closed it (`non_exhaustive`).
 156. `crates/ui/src/input/input.rs`: a field with the keyboard has its border in the ring's color and no ring round it, which a card that scrolls or clips cut off at that side.
+157. `crates/ui/src/text/markdown_ext.rs` (`marked`), `format/markdown.rs` (`push_words`): `==words==` is read as marked, on a ground the application gives. Without one it is plain words, as upstream has it.
 
 ## Its tests
 

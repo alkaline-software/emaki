@@ -1,5 +1,6 @@
 //! Chart layout: title, legend, axes and every chart kind, drawn into [`Prim`]s.
 
+use crate::stand::{Part, Stand};
 use std::collections::HashSet;
 use std::f32::consts::{PI, TAU};
 
@@ -63,8 +64,6 @@ pub(crate) struct Ctx<'a> {
     ways: crate::Ways,
     /// How far a pie's parts are drawn out, by its radius.
     apart: Vec<(usize, f32)>,
-    /// How far back a chart in three dimensions goes, over and up. (Studio addition.)
-    back: (f32, f32),
 }
 
 impl Ctx<'_> {
@@ -283,7 +282,7 @@ pub fn render(chart: &Chart, data: &ChartData, w: f32, h: f32, m: &dyn Measure) 
     }
     let data = sanitize(data);
     let apart = chart.series.first().map(|s| s.more.points.iter().map(|p| (p.0 as usize, f32::from(p.2.min(400)) / 100.)).collect()).unwrap_or_default();
-    let mut ctx = Ctx { out: Vec::new(), m, ways: data.ways.clone(), apart, back: (0., 0.) };
+    let mut ctx = Ctx { out: Vec::new(), m, ways: data.ways.clone(), apart };
     ctx.out.push(Prim::Rect { x: 0.0, y: 0.0, w, h, fill: Some(WHITE), stroke: Some((GRID, 1.0)), radius: 0.0 });
     let pad = (w.min(h) * 0.04).clamp(2.0, 10.0);
     let mut area = Bx { x: pad, y: pad, w: w - 2.0 * pad, h: h - 2.0 * pad };
@@ -517,12 +516,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
         for (v, t) in &ylabels {
             let yy = plot.bottom() - y.scale.frac(*v) * plot.h;
             if grid {
-                // On the wall behind, with the way to it from the axis. (Studio change.)
-                let (dx, dy) = ctx.back;
-                if dx > 0. {
-                    ctx.line(vec![[plot.x, yy], [plot.x + dx, yy - dy]], GRID, 0.75);
-                }
-                ctx.hline(plot.x + dx, plot.right() + dx, yy - dy, GRID, 0.75);
+                ctx.hline(plot.x, plot.right(), yy, GRID, 0.75);
             }
             ctx.text(plot.x - 4.0, yy, t, ls, TEXT, HAlign::Right, VAlign::Middle);
         }
@@ -582,11 +576,7 @@ fn frame(ctx: &mut Ctx, area: Bx, cat: CatAxis, y: &ValAxis, y2: Option<&ValAxis
         for (i, (v, t)) in ylabels.iter().enumerate() {
             let xx = plot.x + y.scale.frac(*v) * plot.w;
             if grid {
-                let (dx, dy) = ctx.back;
-                if dx > 0. {
-                    ctx.line(vec![[xx, plot.bottom()], [xx + dx, plot.bottom() - dy]], GRID, 0.75);
-                }
-                ctx.vline(xx + dx, plot.y - dy, plot.bottom() - dy, GRID, 0.75);
+                ctx.vline(xx, plot.y, plot.bottom(), GRID, 0.75);
             }
             if i % k == 0 {
                 ctx.text(xx, plot.bottom() + 3.0, t, ls, TEXT, HAlign::Center, VAlign::Top);
@@ -1059,33 +1049,6 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
         .fold(0.0, f64::max);
     let ncat_slots = ncat.saturating_add(fwd.ceil() as usize).min(MAX_CATS.max(ncat));
     let labels: Vec<String> = (0..ncat_slots).map(|j| if j < ncat { cat_label(data, j) } else { String::new() }).collect();
-    let mut area = area;
-    if chart.more.deep.is_some() {
-        // How far back it goes: by the room a column has, and never so far that one hides the next. (Studio addition.)
-        let long = if horizontal { area.h } else { area.w } / ncat_slots.max(1) as f32;
-        let mut d = (long * 0.3).clamp(5., 26.).min(area.w * 0.12).min(area.h * 0.15);
-        // Lines stand one behind the other, each with its name at the side.
-        if fams.iter().all(|f| *f == Fam::Line) && !horizontal {
-            d = (area.w * 0.2).min(area.h * 0.4);
-            let names = data.series.iter().map(|s| ctx.tw(&s.name, LABEL_SIZE)).fold(0., f32::max).min(area.w * 0.2);
-            area.w -= names + 4.;
-        }
-        ctx.back = (d, d * 0.62);
-        (area.y, area.w, area.h) = (area.y + ctx.back.1, area.w - ctx.back.0, area.h - ctx.back.1);
-    }
-    let plot = frame(ctx, area, CatAxis::Labels(&labels), &y1, y2.as_ref(), horizontal, chart.gridlines);
-    if !plot.ok() {
-        return;
-    }
-    let scale_of = |i: usize| -> Scale { if sec.get(i).copied().unwrap_or(false) { y2.as_ref().map(|a| a.scale).unwrap_or(*s1) } else { *s1 } };
-    let cat_len = if horizontal { plot.h } else { plot.w };
-    let cw = cat_len / ncat_slots as f32;
-    let edge = data.ways.edge && !horizontal && ncat_slots > 1;
-    let center = |j: usize| if edge {
-        plot.x + j as f32 / (ncat_slots - 1) as f32 * plot.w
-    } else if horizontal { plot.bottom() - (j as f32 + 0.5) * cw } else { plot.x + (j as f32 + 0.5) * cw };
-    let vpos = |v: f64, sc: &Scale| if horizontal { plot.x + sc.frac(v) * plot.w } else { plot.bottom() - sc.frac(v) * plot.h };
-
     // Column slots: each clustered series gets one, each stack group shares one.
     let mut slot_keys: Vec<(bool, Fam, usize)> = Vec::new();
     let mut slot_of = vec![0usize; data.series.len()];
@@ -1110,26 +1073,32 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
     let (gap, over) = (data.ways.gap.unwrap_or(1.5).clamp(0.0, 5.0), if data.ways.gap.is_some() { data.ways.overlap.clamp(-1.0, 1.0) } else { 0.0 });
     // A group is its columns, each after the first moved on by what is not under the one before.
     let across = 1.0 + (nslots - 1.0) * (1.0 - over);
+    if chart.more.deep.is_some() {
+        // In a box of its own (`stand.rs`). (Studio addition.)
+        let parts: Vec<Part> = fams.iter().enumerate().map(|(i, f)| if is_col(*f) { Part::Column(slot_of[i]) } else if is_line(*f) { Part::Line } else { Part::Area }).collect();
+        let stand = Stand { data, chart, parts: &parts, spans: &spans, names: &labels, scale: *s1, fmt: f1, lies: horizontal, group: (slot_keys.len(), gap, 1.0 - over) };
+        return stand.draw(ctx, &chart.eye(), area);
+    }
+    let plot = frame(ctx, area, CatAxis::Labels(&labels), &y1, y2.as_ref(), horizontal, chart.gridlines);
+    if !plot.ok() {
+        return;
+    }
+    let scale_of = |i: usize| -> Scale { if sec.get(i).copied().unwrap_or(false) { y2.as_ref().map(|a| a.scale).unwrap_or(*s1) } else { *s1 } };
+    let cat_len = if horizontal { plot.h } else { plot.w };
+    let cw = cat_len / ncat_slots as f32;
+    let edge = data.ways.edge && !horizontal && ncat_slots > 1;
+    let center = |j: usize| if edge {
+        plot.x + j as f32 / (ncat_slots - 1) as f32 * plot.w
+    } else if horizontal { plot.bottom() - (j as f32 + 0.5) * cw } else { plot.x + (j as f32 + 0.5) * cw };
+    let vpos = |v: f64, sc: &Scale| if horizontal { plot.x + sc.frac(v) * plot.w } else { plot.bottom() - sc.frac(v) * plot.h };
+
     let bw = cw / (across + gap);
     let (group, on_by) = (across * bw, (1.0 - over) * bw);
     let labels_on = (chart.data_labels || chart.series.iter().any(|s| s.more.labels.is_some())) && ncat <= MAX_LABELS;
 
-    // One behind the other the last is the farthest.
-    let rows = ctx.back.0 > 0. && fams.iter().all(|f| *f == Fam::Line) && !horizontal;
-    if rows {
-        let n = data.series.len().max(1) as f32;
-        let (dx, dy) = ctx.back;
-        for (i, s) in data.series.iter().enumerate() {
-            let at = (i as f32 + 0.4) / n;
-            let name = ctx.fit(&s.name, LABEL_SIZE, area.right() + area.w * 0.25 - plot.right());
-            ctx.text(plot.right() + dx * at + 5., plot.bottom() - dy * at, &name, LABEL_SIZE, TEXT, HAlign::Left, VAlign::Middle);
-        }
-        ctx.line(vec![[plot.right(), plot.bottom()], [plot.right() + dx, plot.bottom() - dy]], AXIS, 0.75);
-    }
     // Areas first, then columns, then lines on top.
     for pass in 0..3 {
-        let order: Vec<usize> = if rows { (0..data.series.len()).rev().collect() } else { (0..data.series.len()).collect() };
-        for (i, s) in order.into_iter().filter_map(|i| Some((i, data.series.get(i)?))) {
+        for (i, s) in data.series.iter().enumerate() {
             let fam = fams.get(i).copied().unwrap_or(Fam::Col);
             let want = match pass {
                 0 => matches!(fam, Fam::Area | Fam::AreaStack | Fam::Area100),
@@ -1166,14 +1135,6 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
                     let base = decimate(base, MAX_LINE_PTS * 2);
                     let mut poly = top;
                     poly.extend(base.into_iter().rev());
-                    if ctx.back.0 > 0. {
-                        let back = ctx.back;
-                        let top: Vec<[f32; 2]> = poly[..poly.len() / 2].to_vec();
-                        crate::deep::band(ctx, &top, back, s.color);
-                        if let (Some(t), Some(b)) = (top.last(), poly.get(poly.len() / 2)) {
-                            ctx.out.push(Prim::Polygon { pts: vec![*t, [t[0] + back.0, t[1] - back.1], [b[0] + back.0, b[1] - back.1], *b], fill: crate::deep::lit(s.color, -0.3), stroke: None });
-                        }
-                    }
                     if poly.len() >= 3 {
                         ctx.out.push(Prim::Polygon { pts: poly, fill: s.color, stroke: None });
                     }
@@ -1188,12 +1149,7 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
                         let len = (pb - pt).abs();
                         let ink = data.ways.own.get(i).and_then(|o| o.iter().find(|p| p.0 == j)).map_or(s.color, |p| p.1);
                         let (x, y, w, h) = if horizontal { (lo, c + group / 2.0 - k * on_by - bw, len, bw) } else { (c - group / 2.0 + k * on_by, lo, bw, len) };
-                        if ctx.back.0 > 0. {
-                            let back = ctx.back;
-                            crate::deep::block(ctx, x, y, w, h, back, ink);
-                        } else {
-                            ctx.rect(x, y, w, h, ink, None);
-                        }
+                        ctx.rect(x, y, w, h, ink, None);
                         let _ = &fmt;
                         if labels_on && let Some((v, t)) = s.values.get(j).copied().flatten().and_then(|v| Some((v, ctx.said(chart, data, i, j, Some(v), None)?))) {
                             let t = t.replace('\n', " ");
@@ -1223,18 +1179,9 @@ fn cartesian(ctx: &mut Ctx, chart: &Chart, data: &ChartData, area: Bx, horizonta
                 }
                 _ => {
                     let pts: Vec<Option<[f32; 2]>> = row.iter().enumerate().map(|(j, sp)| sp.map(|(_, t)| [center(j), vpos(t, &sc)])).collect();
-                    if ctx.back.0 > 0. {
-                        let n = data.series.len().max(1) as f32;
-                        let (on, wide) = if rows { ((i as f32 + 0.2) / n, 0.6 / n) } else { (0., 1.) };
-                        let (dx, dy) = ctx.back;
-                        for run in pts.split(|p| p.is_none()) {
-                            crate::deep::band(ctx, &run.iter().flatten().map(|p| [p[0] + dx * on, p[1] - dy * on]).collect::<Vec<_>>(), (dx * wide, dy * wide), s.color);
-                        }
-                    } else {
-                        draw_runs(ctx, &pts, s.color, 2.25, s.smooth.then_some(plot));
-                    }
+                    draw_runs(ctx, &pts, s.color, 2.25, s.smooth.then_some(plot));
                     let k = kinds.get(i).copied().unwrap_or(ChartKind::Line);
-                    if k == ChartKind::LineMarkers && cw >= 3.0 && ctx.back.0 == 0. {
+                    if k == ChartKind::LineMarkers && cw >= 3.0 {
                         draw_markers(ctx, pts.iter().flatten().copied(), 3.5, s.color);
                     }
                     if labels_on {

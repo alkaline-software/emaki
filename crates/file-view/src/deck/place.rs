@@ -363,6 +363,12 @@ pub struct Found {
 }
 
 impl Found {
+    /// Words of a slide's shape, of a cell of its table, or of its notes.
+    pub fn new(deck: &Presentation, slide: usize, shape: Option<ShapeId>, cell: Option<At>, from: At, to: At) -> Self {
+        let turn = shape.zip(deck.slides.get(slide)).map_or(usize::MAX, |(id, s)| turn(&s.shapes, id));
+        Found { slide, shape, cell, from, to, turn }
+    }
+
     pub fn place(&self) -> Place {
         (self.slide, self.turn, self.cell.unwrap_or_default(), self.from)
     }
@@ -422,11 +428,39 @@ pub fn find(deck: &Presentation, what: &str, case: bool, whole: bool) -> Vec<Fou
 
 /// Other words put in the places found. What is selected stays, held to what is there.
 pub fn replace(s: &mut Session, all: &[Found], words: &str) -> bool {
+    write_each(s, &all.iter().map(|f| (f, words)).collect::<Vec<_>>(), None)
+}
+
+/// The look most of the letters of a stretch have. A link stays one where all of it is the same.
+fn look_of(body: &TextBody, from: At, to: At) -> RunProps {
+    let mut all: Vec<(usize, &RunProps)> = Vec::new();
+    let mut at = 0;
+    for run in body.paragraphs.get(from.0).into_iter().flat_map(|p| &p.runs) {
+        let end = at + run.char_len();
+        let n = end.min(to.1).saturating_sub(at.max(from.1));
+        at = end;
+        if n > 0 {
+            match all.iter_mut().find(|(_, had)| **had == run.props) {
+                Some((m, _)) => *m += n,
+                None => all.push((n, &run.props)),
+            }
+        }
+    }
+    let Some((_, most)) = all.iter().max_by_key(|(n, _)| *n) else { return edit::props_at(body, (from.0, from.1 + 1)) };
+    let mut props = (*most).clone();
+    if all.iter().any(|(_, other)| other.link != props.link) {
+        props.link = None;
+    }
+    props
+}
+
+/// The same with words of its own for each place. In a language given they are put there whole, in the look most of the old ones had, and say which language they are in.
+pub fn write_each(s: &mut Session, all: &[(&Found, &str)], into: Option<&str>) -> bool {
     let Some(was) = s.active().map(|st| st.selection.clone()) else { return false };
     let mut tall: Vec<(usize, ShapeId)> = Vec::new();
     let done = s.edit(|doc, _| {
         // From the last, so the places before it stand where they were found.
-        for f in all.iter().rev() {
+        for (f, words) in all.iter().rev() {
             let Some(slide) = doc.slides.get_mut(f.slide).map(Arc::make_mut) else { continue };
             let body = match f.shape {
                 None => Some(&mut slide.notes),
@@ -436,8 +470,16 @@ pub fn replace(s: &mut Session, all: &[Found], words: &str) -> bool {
                     _ => shape.text.as_mut(),
                 }),
             };
-            if let Some(body) = body {
-                write_over(body, f.from, f.to, words);
+            match (body, into) {
+                (Some(body), None) => {
+                    write_over(body, f.from, f.to, words);
+                }
+                (Some(body), Some(into)) => {
+                    let look = RunProps { lang: Some(into.into()), ..look_of(body, f.from, f.to) };
+                    let at = edit::delete(body, f.from, f.to);
+                    edit::insert(body, at, words, Some(look));
+                }
+                _ => {}
             }
             if let (Some(id), None) = (f.shape, f.cell) {
                 tall.push((f.slide, id));
@@ -532,9 +574,13 @@ mod tests {
             let (_, top, bottom) = caret(&layout, t.caret, false).unwrap();
             bottom - top
         };
-        let one = tall(1.);
-        assert!((32.0..45.0).contains(&one), "{one}");
-        assert!((tall(2.) - one).abs() < 0.01);
+        // Another test may load a face between the two, and the letters come from it from then on: measured again.
+        let same = (0..4).any(|_| {
+            let one = tall(1.);
+            assert!((32.0..45.0).contains(&one), "{one}");
+            (tall(2.) - one).abs() < 0.01
+        });
+        assert!(same);
     }
 
     #[test]

@@ -43,6 +43,18 @@ impl Shell {
     pub fn is_out(&self) -> bool {
         self.out.as_ref().is_some_and(|o| !o.going)
     }
+
+    /// What it drops from.
+    pub fn under(&self) -> Option<Bounds<Pixels>> {
+        self.out.as_ref().map(|o| o.under)
+    }
+
+    /// It stands under another place from now on.
+    pub fn stand_under(&mut self, under: Bounds<Pixels>) {
+        if let Some(out) = self.out.as_mut().filter(|o| !o.going) {
+            out.under = under;
+        }
+    }
 }
 
 /// Drops the card from under a control, or puts it away when it is out.

@@ -9,6 +9,7 @@ briefcase
 calculator
 calendar
 chart-pie
+circle-check
 cpu
 cube
 database
@@ -23,6 +24,7 @@ file-table
 file-text
 files
 folder-open
+form
 gallery-horizontal-end
 gallery-vertical-end
 globe
@@ -36,6 +38,7 @@ layout-dashboard
 layout-template
 list-details
 mail
+menu-bar
 message
 message-plus
 messages

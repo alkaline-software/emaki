@@ -339,6 +339,7 @@ pub fn add_fetched(key: &str, cx: &mut App) {
     if faces.is_empty() {
         return;
     }
+    file_core::export::carry(&faces);
     if let Err(e) = cx.text_system().add_fonts(faces.iter().map(|b| std::borrow::Cow::Borrowed(*b)).collect()) {
         eprintln!("emaki: {key} did not load: {e}");
         return;
@@ -566,6 +567,9 @@ static STYLED: std::sync::Mutex<Vec<(String, String)>> = std::sync::Mutex::new(V
 /// system. `chat` is the chat font
 /// `config.json` asks for, which titles follow.
 pub fn install(chat: &str, cjk: &str, mut custom: Custom, cx: &mut App) {
+    // What a file and a conversation are exported in: the same faces, put in
+    // the PDF.
+    file_core::export::carry(FACES);
     let _ = cx.text_system().add_fonts(FACES.iter().map(|b| std::borrow::Cow::Borrowed(*b)).collect());
     for key in emaki_core::faces::here() {
         add_fetched(key, cx);

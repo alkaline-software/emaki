@@ -109,6 +109,8 @@ pub enum HubEvent {
     Sent { session_id: String, queued: bool, error: String },
     /// One line for the status row: what a background request came back with.
     Note(String),
+    /// The same of a file, said over it where it shows.
+    FileNote(String),
     /// An explanation landed for a tool call (empty when the model had
     /// nothing usable to say).
     Explained { call_id: String, text: String },
@@ -298,6 +300,12 @@ impl Hub {
             eprintln!("emaki: could not install the status line: {e}");
         }
         thread::spawn(emaki_core::codex::learn_release);
+        let told = Arc::downgrade(&hub);
+        emaki_core::remote_files::on_trouble(move |trouble| {
+            if let Some(hub) = told.upgrade() {
+                hub.send(HubEvent::FileNote(trouble_words(&trouble)));
+            }
+        });
         hub.spawn_scanner(wake_rx);
         hub.spawn_search(search_rx);
         hub.spawn_watcher();
@@ -2460,4 +2468,29 @@ struct CliTerm {
     /// (`Hub::cli_records`) and since when.
     status: String,
     status_at: f64,
+}
+
+/// What did not come to be on a remote computer, in the window's words.
+fn trouble_words(trouble: &emaki_core::remote_files::Trouble) -> String {
+    use emaki_core::remote_files::Trouble;
+    let named = |remote: &str, path: &str| {
+        let computer = emaki_core::remote::find(remote).map(|d| d.name).filter(|n| !n.is_empty()).unwrap_or_else(|| remote.to_string());
+        (path.rsplit('/').next().unwrap_or(path).to_string(), computer)
+    };
+    match trouble {
+        Trouble::Refused { remote, path, why } => {
+            let (name, computer) = named(remote, path);
+            // The reason alone: before it is the command there, with its own paths.
+            let why = why.rsplit(": ").next().unwrap_or(why).to_string();
+            tf("{name} was not written on {computer}: {why}", &[("name", &name), ("computer", &computer), ("why", &why)])
+        }
+        Trouble::Waits { remote, path } => {
+            let (name, computer) = named(remote, path);
+            tf("{computer} does not answer: {name} is kept here and goes there once it does", &[("computer", &computer), ("name", &name)])
+        }
+        Trouble::Changed { remote, path } => {
+            let (name, computer) = named(remote, path);
+            tf("{name} had changed on {computer}, and what is there was kept", &[("name", &name), ("computer", &computer)])
+        }
+    }
 }

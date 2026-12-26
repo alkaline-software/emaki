@@ -31,7 +31,7 @@ pub struct Grid<'a> {
 
 /// The lengths drawn and left out in turn, in a thin line's widths. None for
 /// a line that is whole.
-fn beat(style: BorderStyle) -> Option<&'static [f32]> {
+pub(super) fn beat(style: BorderStyle) -> Option<&'static [f32]> {
     Some(match style {
         BorderStyle::Dashed => &[3., 1.],
         BorderStyle::Dotted => &[2., 2.],
@@ -74,6 +74,20 @@ impl Edges {
         self.light.insert((r, c));
     }
 
+    /// Whether there is any line about a cell, or about cells made one.
+    pub fn about(&self, (r, c): (u32, u32), (r1, c1): (u32, u32)) -> bool {
+        (c..=c1).any(|c| self.across.contains_key(&(r, c)) || self.across.contains_key(&(r1 + 1, c))) || (r..=r1).any(|r| self.down.contains_key(&(c, r)) || self.down.contains_key(&(c1 + 1, r)))
+    }
+
+    /// The line over a cell and the one before it, taken out to be drawn at a slant (`slant.rs`).
+    pub fn take_across(&mut self, line: u32, col: u32) -> Option<BorderLine> {
+        self.across.remove(&(line, col))
+    }
+
+    pub fn take_down(&mut self, line: u32, row: u32) -> Option<BorderLine> {
+        self.down.remove(&(line, row))
+    }
+
     /// Nothing is drawn between two cells that words run on across.
     pub fn clear(&mut self, row: u32, line: u32) {
         self.down.remove(&(line, row));
@@ -101,7 +115,7 @@ impl Edges {
 }
 
 /// A line's width in the window, and a double line's strand.
-fn wide(style: BorderStyle, zoom: f32) -> (f32, f32) {
+pub(super) fn wide(style: BorderStyle, zoom: f32) -> (f32, f32) {
     let of = |n: f32| (n * zoom.max(0.75)).round().max(1.);
     let one = of(1.);
     match style {

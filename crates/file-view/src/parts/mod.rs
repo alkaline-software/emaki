@@ -18,9 +18,12 @@ pub mod equation;
 pub mod icons;
 pub mod model3d;
 pub mod sample;
+pub mod screen;
+pub mod spell;
 pub mod sys;
 pub mod take;
 pub mod thesaurus;
+pub mod translate;
 /// The tree a deck's own parts are read in (`deck/xml.rs`): an element is written back as it was read.
 #[path = "../deck/xml.rs"]
 #[allow(dead_code)]
@@ -126,7 +129,10 @@ pub(crate) fn part_id(n: usize) -> String {
 
 /// The keys these have where a window has the same for something else: they go among a product's own (`cx.bind_keys`).
 pub fn key_bindings() -> Vec<gpui::KeyBinding> {
-    equation::key_bindings()
+    let mut keys = equation::key_bindings();
+    keys.extend(spell::key_bindings());
+    keys.extend(translate::key_bindings());
+    keys
 }
 
 /// A length in points as a drawing says it.

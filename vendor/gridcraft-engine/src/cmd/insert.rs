@@ -137,8 +137,8 @@ pub fn specs() -> Vec<CommandSpec> {
             &with(p, "kind", json!("textBox"))
         )),
         cmd!("shape.setText", "Edit Text Box", [], None, "{id: textBox id, text: string}", has_doc, shape_set_text),
-        cmd!("object.delete", "Delete Object", [], None, "{kind: chart|image|shape, id}", has_doc, delete_object),
-        cmd!("object.move", "Move Object", [], None, "{kind: chart|image|shape, id, at?: \"C3\", dx?, dy?, width?, height?}", has_doc, move_object),
+        cmd!("object.delete", "Delete Object", [], None, "{kind: chart|image|shape|control, id}", has_doc, delete_object),
+        cmd!("object.move", "Move Object", [], None, "{kind: chart|image|shape|control, id, at?: \"C3\", dx?, dy?, width?, height?}", has_doc, move_object),
         cmd!(
             "object.setAnchorMode",
             "Object Properties",
@@ -527,6 +527,8 @@ pub fn chart_more(t: &str, sub: &str) -> gridcraft_model::ChartMore {
             _ => None,
         },
         labels: None,
+        view: None,
+        ranks: sub == "ranks3d",
     }
 }
 
@@ -1132,8 +1134,12 @@ fn delete_object(s: &mut Session, p: &Json) -> Result<Json> {
             "chart" => sh.charts.retain(|c| c.id != id),
             "image" => sh.images.retain(|c| c.id != id),
             "slicer" => sh.slicers.retain(|c| c.id != id),
+            "control" => super::controls::gone(sh, &[id]),
             _ => sh.shapes.retain(|c| c.id != id),
         }
+        // A group is of two at least. (Studio addition.)
+        sh.ties.iter_mut().for_each(|t| t.of.retain(|x| *x != id));
+        sh.ties.retain(|t| t.of.len() > 1);
         Ok(Json::Null)
     })
 }
@@ -1150,6 +1156,7 @@ fn move_object(s: &mut Session, p: &Json) -> Result<Json> {
             "image" => sh.images.iter_mut().find(|c| c.id == id).map(|c| &mut c.anchor),
             "slicer" => sh.slicers.iter_mut().find(|c| c.id == id).map(|c| &mut c.anchor),
             "shape" => sh.shapes.iter_mut().find(|c| c.id == id).map(|c| &mut c.anchor),
+            "control" => sh.controls.iter_mut().find(|c| c.id == id).map(|c| &mut c.anchor),
             _ => None,
         };
         let Some(a) = anchor else { return Err(bad("object.move", "no such object")) };

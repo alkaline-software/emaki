@@ -22,6 +22,7 @@ Each is marked `(Studio addition.)` where it is made.
 14. **How much shows through a diagram's fill** (`fade` of `GraphicItem::Path`).
 15. **Words that stand upright in a shape that is turned** (`TextBody::upright`, `bodyPr/@upright`).
 16. **The frame a paragraph stands in** (`ParaProps::frame`, `framed`): its attributes as the file has them.
+17. **What a frame says** (`frame.rs`: `Frame`, `Cap`), read out of those attributes and written back into them, with what is not known here kept.
 
 ## Taking a newer one
 

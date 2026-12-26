@@ -54,6 +54,9 @@ fn choice(id: &'static str, icon: &'static str, label: &'static str) -> Entry {
 
 impl SheetPane {
     pub(super) fn right_press(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.refers() {
+            return;
+        }
         cx.stop_propagation();
         window.prevent_default();
         self.close_pop(cx);
@@ -62,10 +65,20 @@ impl SheetPane {
             return;
         }
         window.focus(&self.focus_handle(cx), cx);
+        // With a control in the hand it is put away; else one is chosen by it.
+        if self.draw_off(cx) {
+            return;
+        }
+        self.controls.reach = true;
         let hit = self.hit_at(e.position);
+        self.controls.reach = false;
         let entries = match hit {
             Hit::Object(o) => {
-                self.choose_object(Some(o), cx);
+                // Pressed among several that are chosen, it is about them all.
+                if !self.chosen_objects().contains(&o) {
+                    self.choose_object(Some(o), cx);
+                }
+                self.controls.within = self.part_at(o, e.position);
                 self.object_menu()
             }
             Hit::Hand(_) => self.object_menu(),
@@ -246,7 +259,8 @@ impl SheetPane {
 
     /// What of it stands over the window, said to the window's router.
     pub(crate) fn name_over(&self, scrollers: &crate::scroll::Scrollers, cx: &App) {
-        if self.is_over(cx) {
+        // While a field waits for a cell the sheet is scrolled to it as ever.
+        if self.is_over(cx) && !self.refers() {
             scrollers.over();
         }
         self.menus.name(scrollers);
@@ -541,7 +555,7 @@ impl SheetPane {
         let Some(to) = self.link_at(at) else { return };
         let to = to.trim_start_matches('#');
         if ["http://", "https://", "mailto:"].iter().any(|s| to.to_ascii_lowercase().starts_with(s)) {
-            return cx.open_url(to);
+            return crate::sys::go(to, cx);
         }
         crate::ribbon::Ribbon::command(self, "edit.goTo", json!({ "reference": to }), cx);
     }

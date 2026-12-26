@@ -12,6 +12,9 @@ impl Pane {
         match what {
             MenuDo::Fix(range, with) => self.fix(range, with, window, cx),
             MenuDo::Page(what) => self.page_edit(what, cx),
+            MenuDo::Thing(what, place, _) => self.thing_do(what, &place, window, cx),
+            MenuDo::File(what, file) => self.file_do(what, &file, cx),
+            MenuDo::Own(choice, file) => crate::ask_host(crate::Asked::Choice { from: self.path.clone(), file, id: choice.id }, cx),
             MenuDo::Deck(what) => {
                 if let Some(deck) = self.deck() {
                     deck.update(cx, |d, cx| d.menu_do(what, window, cx));

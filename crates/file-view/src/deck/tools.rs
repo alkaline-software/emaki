@@ -512,7 +512,7 @@ impl DeckPane {
         vec![
             named(Hue::Put, vec![
                 call("deck-table", "icons/insert-table.svg", phrase("Insert Table"), |this: &mut Self, w, cx| this.drop("deck-table", Card::Table(7, 9), w, cx)).short(phrase("Table")).live(any),
-                call("deck-picture", "icons/photo.svg", phrase("Insert Picture…"), |this: &mut Self, _, cx| this.ask_picture(cx)).short(phrase("Picture")).live(any).kinds("deck-picture-kinds", phrase("Insert Picture From"), Do::Menu(Self::picture_rows())),
+                call("deck-picture", "icons/photo.svg", phrase("Insert Picture…"), |this: &mut Self, _, cx| this.ask_picture(cx)).short(phrase("Picture")).live(any).kinds("deck-picture-kinds", phrase("Insert Picture From"), Do::Menu(crate::parts::screen::rows())),
                 call("deck-shape", "icons/shapes.svg", phrase("Shapes"), Self::drop_shapes).lit(matches!(held, ToolKind::Shape { .. })).live(any),
                     call(
                     "deck-smart", crate::parts::diagram::INSERT.0, crate::parts::diagram::INSERT.1, |this: &mut Self, w, cx| this.drop_layouts_of("deck-smart", false, w, cx))
@@ -589,6 +589,7 @@ impl DeckPane {
                     phrase("Theme Fonts"),
                     FACES.iter().map(|(a, b)| row_on("design.fonts", json!({"major": a, "minor": b}), "icons/typography.svg", if a == b { a.to_string() } else { format!("{a} / {b}") }, fonts == (a.to_string(), b.to_string()))).collect(),
                 ),
+                call("deck-variants", "icons/swatch-book.svg", phrase("Variants"), Self::drop_variants).live(self.slide_now().is_some()),
             ]),
             named(Hue::Put, vec![
                 menu(
@@ -609,6 +610,7 @@ impl DeckPane {
                     ],
                 ),
                 call("deck-ground", "icons/background.svg", phrase("Format Background"), |this: &mut Self, w, cx| this.drop_colors("deck-ground", w, cx)),
+                call("deck-grounds", "icons/contrast-2.svg", phrase("Background Styles"), Self::drop_grounds).live(self.slide_now().is_some()),
             ]),
         ]
     }
@@ -990,7 +992,7 @@ impl DeckPane {
                 menu("deck-pen", "icons/pencil.svg", phrase("Draw Borders"), self.pen_rows()).lit(self.pen.hand.is_some()),
                 {
                     let has = self.thing_shape().and_then(|s| s.effects.as_ref()).is_some_and(|e| e.outer_shadow.is_some());
-                    does("deck-table-shadow", "icons/shadow.svg", phrase("Shadow"), "shape.effects", json!({"shadow": if has { "none" } else { "outer" }})).lit(has)
+                    does("deck-table-shadow", "icons/shadow.svg", phrase("Shadow"), "shape.effects", json!({"shadow": if has { "none" } else { "outer" }})).lit(has).kinds("deck-table-effects", phrase("Effects|table"), Do::Menu(self.table_effect_rows()))
                 },
             ]),
             set(Hue::Put, vec![
@@ -1311,7 +1313,7 @@ impl DeckPane {
         if let Some(n) = id.strip_prefix("ask:reply:").and_then(|n| n.parse().ok()) {
             return self.ask_near(Asked::Reply(n), what, window, cx);
         }
-        if self.section_act(what, id, window, cx) || self.put_act(what, id, cx) || self.photo_act(what, id, window, cx) || self.pen_act(what, id, window, cx) {
+        if self.section_act(what, id, window, cx) || self.put_act(what, id, cx) || self.photo_act(what, id, window, cx) || self.pen_act(what, id, window, cx) || self.table_effect_act(what, id, window, cx) || self.subtitle_act(what, id, cx) {
             return;
         }
         if let Some(n) = id.strip_prefix("ask:show:").and_then(|n| n.parse().ok()) {
@@ -1408,19 +1410,22 @@ impl DeckPane {
     /// A change of the deck's fonts, with the faces its Chinese, Japanese
     /// and Korean letters are drawn in named again (`faces.rs`).
     pub(super) fn redress(&mut self, id: &str, with: Value, cx: &mut Context<Self>) {
+        let graphics = self.themed_icons();
         self.as_one("Theme", |s| {
             if s.execute(id, &with).is_err() {
                 return false;
             }
             if let Ok(st) = s.doc_mut() {
-                faces::dress(Arc::make_mut(&mut st.doc));
+                let deck = Arc::make_mut(&mut st.doc);
+                faces::dress(deck);
+                things::redrawn(deck, &graphics);
             }
             true
         }, cx);
     }
 
     /// The cells chosen, the one written in, or with neither all of the table.
-    fn cells_meant(&self) -> Option<(deckcraft_model::ShapeId, (usize, usize), (usize, usize))> {
+    pub(super) fn cells_meant(&self) -> Option<(deckcraft_model::ShapeId, (usize, usize), (usize, usize))> {
         let shape = self.thing_shape()?;
         let ShapeKind::Table(table) = &shape.kind else { return None };
         let one = self.writing().and_then(|w| w.cell).map(|c| (shape.id, c, c));
@@ -1439,7 +1444,7 @@ impl DeckPane {
 
     /// What is the cell's own and no shape's: how its words stand in it. The
     /// engine's commands for it are a shape's alone.
-    fn each_cell(&mut self, label: &str, f: impl Fn(&mut deckcraft_model::table::Cell), cx: &mut Context<Self>) -> bool {
+    pub(super) fn each_cell(&mut self, label: &str, f: impl Fn(&mut deckcraft_model::table::Cell), cx: &mut Context<Self>) -> bool {
         self.of_table(label, |table, from, to| {
             for (r, c) in super::cells::within(table, from, to) {
                 if let Some(cell) = table.cell_mut(r, c) {
@@ -1761,6 +1766,7 @@ impl Ribbon for DeckPane {
             "format.strikethrough" => self.toggle("format.strikethrough", cx),
             "design.fonts" => self.redress(cmd, with, cx),
             "ground.all" => self.ground_all(cx),
+            "table.effect" => self.table_effects_off(cx),
             "borders" => {
                 let kind = with["kind"].as_str().unwrap_or("none").to_string();
                 let line = self.pen.line.clone();
@@ -1778,7 +1784,7 @@ impl Ribbon for DeckPane {
                 let way = strip::text_way(with["dir"].as_str().unwrap_or_default());
                 self.each_cell("Text Direction", |cell| cell.vertical = Some(way), cx);
             }
-            _ if self.master_command(cmd, &with, cx) || self.clip_command(cmd, &with, cx) || self.show_command(cmd, &with, cx) || self.view_command(cmd, &with, cx) || self.sound_command(cmd, &with, cx) || self.move_command(cmd, &with, cx) || self.put_command(cmd, &with, cx) || self.photo_command(cmd, &with, cx) || self.chart_command(cmd, &with, cx) || self.pen_command(cmd, &with, cx)
+            _ if self.master_command(cmd, &with, cx) || self.clip_command(cmd, &with, cx) || self.show_command(cmd, &with, cx) || self.subtitle_command(cmd, &with, cx) || self.view_command(cmd, &with, cx) || self.sound_command(cmd, &with, cx) || self.move_command(cmd, &with, cx) || self.put_command(cmd, &with, cx) || self.photo_command(cmd, &with, cx) || self.chart_command(cmd, &with, cx) || self.pen_command(cmd, &with, cx)
                 || self.thing_command(cmd, &with, cx) => {}
             "animation.painter" if self.session.anim_painter.take().is_some() => cx.notify(),
             _ => {
@@ -1897,7 +1903,7 @@ mod tests {
             for word in src.split("#[cfg(test)]").next().unwrap().split('"') {
                 let Some((of, name)) = word.split_once('.') else { continue };
                 let one = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphabetic());
-                if one(of) && one(name) && !["svg", "pptx"].contains(&name) && !["ground.all", "axes.said", "show.readonly", "cutout.open"].contains(&word) {
+                if one(of) && one(name) && !["svg", "pptx"].contains(&name) && !["ground.all", "axes.said", "show.readonly", "cutout.open", "table.effect"].contains(&word) {
                     let said = s.execute(word, &serde_json::json!({})).err().map(|e| e.to_string()).unwrap_or_default();
                     assert!(!said.to_lowercase().contains("unknown command"), "{word}: {said}");
                     seen += 1;

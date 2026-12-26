@@ -74,6 +74,35 @@ pub type Wheel = Rc<dyn Fn(&ScrollEvent, &mut Window, &mut App)>;
 enum Scroller {
     Handle(ScrollHandle, Option<Wheel>),
     Own(Rc<Cell<Bounds<Pixels>>>, Wheel, bool),
+    Inner(Inner),
+}
+
+/// A place that scrolls inside another scroller's page, a file in a frame in a
+/// note: what of it is seen, what moves it, whether it has anything left to
+/// scroll the way a gesture goes, and whether ⌘ and the wheel zooms it. One at
+/// its end leaves a gesture begun over it to the page.
+#[derive(Clone)]
+pub struct Inner {
+    pub seen: Bounds<Pixels>,
+    pub wheel: Wheel,
+    pub left: Rc<dyn Fn(Point<Pixels>, &Bounds<Pixels>) -> bool>,
+    pub zooms: bool,
+}
+
+impl Inner {
+    /// One moved by a handle: words in a frame.
+    pub fn of(handle: &ScrollHandle, seen: Bounds<Pixels>) -> Self {
+        let (to, of) = (handle.clone(), handle.clone());
+        Inner {
+            seen,
+            wheel: Rc::new(move |e, _, _| {
+                let (at, most) = (to.offset(), to.max_offset());
+                to.set_offset(point(at.x, (at.y + e.delta.pixel_delta(px(20.)).y).clamp(-most.y.max(px(0.)), px(0.))));
+            }),
+            left: Rc::new(move |delta, _| if delta.y > px(0.) { of.offset().y < px(-0.5) } else { -of.offset().y < of.max_offset().y - px(0.5) }),
+            zooms: false,
+        }
+    }
 }
 
 impl Scroller {
@@ -81,20 +110,23 @@ impl Scroller {
         match self {
             Scroller::Handle(h, _) => h.bounds().contains(at),
             Scroller::Own(b, ..) => b.get().contains(at),
+            Scroller::Inner(i) => i.seen.contains(at),
         }
     }
 
-    /// Whether it has anything to scroll: a place of its own always may.
-    fn scrolls(&self) -> bool {
+    /// Whether it has anything to scroll that way: a place of its own always
+    /// may, and only one inside a page is asked which.
+    fn scrolls(&self, gone: Point<Pixels>) -> bool {
         match self {
             Scroller::Handle(h, zoom) => h.max_offset().y > px(0.) || zoom.is_some() && h.max_offset().x > px(0.),
             Scroller::Own(..) => true,
+            Scroller::Inner(i) => (i.left)(gone, &i.seen),
         }
     }
 
     /// Whether ⌘ and the wheel zooms it.
     fn zooms(&self) -> bool {
-        matches!(self, Scroller::Own(_, _, true) | Scroller::Handle(_, Some(_)))
+        matches!(self, Scroller::Own(_, _, true) | Scroller::Handle(_, Some(_)) | Scroller::Inner(Inner { zooms: true, .. }))
     }
 }
 
@@ -172,6 +204,12 @@ impl Scrollers {
         self.live.borrow_mut().push(Scroller::Own(bounds, wheel, true));
     }
 
+    /// One drawn now inside a page that scrolls. Said as it is painted, once
+    /// where it stands is known, and after the page it is in.
+    pub fn name_inner(&self, inner: Inner) {
+        self.live.borrow_mut().push(Scroller::Inner(inner));
+    }
+
     /// Something stands over the window in this draw: what is under it does
     /// not scroll.
     pub fn over(&self) {
@@ -233,7 +271,7 @@ impl Scrollers {
             let across = gone.x.abs() > gone.y.abs();
             // The top scroller under the pointer with something to scroll,
             // or to zoom: a page that fits its room scrolls nowhere.
-            let under = list.iter().rev().find(|s| s.contains(&e.position) && (s.scrolls() || held && s.zooms())).cloned();
+            let under = list.iter().rev().find(|s| s.contains(&e.position) && (s.scrolls(gone) || held && s.zooms())).cloned();
             self.zoom.set(held && under.as_ref().is_some_and(Scroller::zooms));
             self.owner_over.set(covered);
             *self.owner.borrow_mut() = match side.filter(|_| across && !self.zoom.get()) {
@@ -254,6 +292,7 @@ impl Scrollers {
             return match owner {
                 _ if !command(&e.modifiers) => Route::Stop,
                 Owner::Some(Scroller::Handle(_, Some(zoom))) => Route::Give(zoom, true),
+                Owner::Some(Scroller::Inner(i)) => Route::Give(i.wheel, true),
                 Owner::Some(Scroller::Own(bounds, wheel, _)) if !bounds.get().contains(&e.position) => Route::Give(wheel, true),
                 _ => Route::Pass,
             };
@@ -277,6 +316,7 @@ impl Scrollers {
                     Route::Give(wheel, false)
                 }
             }
+            Owner::Some(Scroller::Inner(i)) => Route::Give(i.wheel, false),
             // Wherever the pointer is by now: it is what the gesture began on.
             Owner::Side(wheel) => Route::Give(wheel, false),
             Owner::Some(Scroller::Handle(owner, zoom)) => {
@@ -450,6 +490,22 @@ mod tests {
         assert!(matches!(page.route(&stroke(0., -9., TouchPhase::Started), None, true), Route::Pass));
         page.begin();
         assert!(!page.covered.get());
+    }
+
+    /// A frame inside a page has a gesture begun over it while it has anything
+    /// left that way, to the gesture's end; at its end the page has it.
+    #[test]
+    fn a_frame_at_its_end_leaves_the_gesture_to_the_page() {
+        let named = |left: bool| {
+            let page = over(false);
+            let seen = Bounds::new(point(px(0.), px(0.)), gpui::size(px(80.), px(80.)));
+            page.name_inner(Inner { seen, wheel: Rc::new(|_, _, _| {}), left: Rc::new(move |_, _| left), zooms: false });
+            page
+        };
+        let frame = named(true);
+        assert!(matches!(frame.route(&stroke(0., -9., TouchPhase::Started), None, false), Route::Give(_, false)));
+        assert!(matches!(frame.route(&stroke(0., -9., TouchPhase::Moved), None, false), Route::Give(_, false)));
+        assert!(matches!(named(false).route(&stroke(0., -9., TouchPhase::Started), None, false), Route::Pass));
     }
 
     /// Whose a stroke is is told from its first points together, and none

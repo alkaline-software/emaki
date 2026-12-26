@@ -88,7 +88,8 @@ impl Workbench {
     /// A step done as the person's own hand does it, with no draw asked for
     /// (`docs/probing.md`, What a press leaves undrawn): `move`, `click`,
     /// `double`, `right` and `drag` at places in points, `key`, `shot` (a
-    /// picture as the window stands), `fresh` (the window drawn anew) and
+    /// picture as the window stands), `fresh` (the window drawn anew),
+    /// `cursor` (which one is under the pointer, printed with a label) and
     /// `in:settings` or `in:main`, whose window the rest are for.
     fn probe_real(&mut self, what: &str, cx: &mut Context<Self>) {
         let (how, rest) = what.split_once(':').unwrap_or((what, ""));
@@ -129,6 +130,18 @@ impl Workbench {
                         }
                         lift(MouseButton::Left, at(2), 1, window, cx);
                     }
+                    // A link of the conversation's followed.
+                    "link" => {
+                        if let Some(w) = cx.try_global::<crate::MainWorkbench>().and_then(|m| m.0.upgrade()) {
+                            w.update(cx, |w, cx| w.open_link(&rest, window, cx));
+                        }
+                    }
+                    // Files let go at a place, or held there without that (`hold`).
+                    "drop" | "hold" => {
+                        let paths = rest.splitn(3, ':').nth(2).unwrap_or_default().split(',').map(PathBuf::from).collect::<Vec<_>>();
+                        window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Entered { position: at(0), paths: ExternalPaths(paths.into()) }), cx);
+                        window.dispatch_event(PlatformInput::FileDrop(if how == "drop" { FileDropEvent::Submit { position: at(0) } } else { FileDropEvent::Pending { position: at(0) } }), cx);
+                    }
                     "key" => {
                         if let Ok(key) = Keystroke::parse(&rest) {
                             window.dispatch_keystroke(key, cx);
@@ -140,6 +153,11 @@ impl Workbench {
                         }
                     }
                     "fresh" => window.refresh(),
+                    // What the pointer looks like where `move` put it.
+                    "cursor" => {
+                        let style = window.cursor_style_now();
+                        eprintln!("cursor {rest}: {}", Cursor::of(style).map_or(format!("{style:?}, the system's"), |c| format!("{c:?}")));
+                    }
                     _ => {}
                 }
             });

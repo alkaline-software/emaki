@@ -90,12 +90,19 @@ impl Pane {
 
     /// Whether a picture let go on the file is put in its words.
     pub fn takes_pictures(&self) -> bool {
-        matches!(self.tool_set(), ToolSet::Prose | ToolSet::Word)
+        matches!(self.tool_set(), ToolSet::Prose | ToolSet::Word) || self.book().is_some()
+    }
+
+    /// The grid of a workbook, which has pictures over its cells; a table that
+    /// is a text has none.
+    fn book(&self) -> Option<Entity<crate::sheet::SheetPane>> {
+        let book = self.path.extension().is_some_and(|e| crate::sheet::data::is_book(&e.to_string_lossy().to_ascii_lowercase()));
+        self.grid().filter(|_| book).cloned()
     }
 
     /// The canvas, when the file is written in as it reads.
     pub(super) fn canvas(&self) -> Option<Entity<crate::live::Editor>> {
-        self.doc_canvas.as_ref().filter(|_| self.doc_editable()).map(|c| c.editor.clone())
+        self.doc_canvas.as_ref().filter(|_| self.doc_editable() && !self.hand_beside).map(|c| c.editor.clone())
     }
 
     /// What the words at the caret have.
@@ -215,7 +222,7 @@ impl Pane {
     /// The editor of a text of words that shows as it is written and may be
     /// written in, where it is short enough to be read whole at a key.
     fn raw_prose(&self) -> Option<Entity<gpui_component::input::EditorState>> {
-        (self.raw && self.doc_writable() && !doc::notebook(&self.path)).then(|| self.editor.as_ref().map(|ed| ed.state.clone())).flatten()
+        (self.by_raw() && self.doc_writable() && !doc::notebook(&self.path)).then(|| self.editor.as_ref().map(|ed| ed.state.clone())).flatten()
     }
 
     /// An address pasted on words selected in a text as it is written is their
@@ -391,7 +398,7 @@ impl Pane {
 
     /// Whether what shows is the code editor.
     pub(crate) fn writes_here(&self) -> bool {
-        self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Code(..)) || (self.raw && shows_two_ways(v)))
+        self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Code(..)) || (self.by_raw() && shows_two_ways(v)))
     }
 
     /// Pictures chosen and put in at the caret, by their paths from the
@@ -414,12 +421,28 @@ impl Pane {
             deck.update(cx, |d, cx| d.put_files(files, cx));
             return;
         }
+        if let Some(grid) = self.book() {
+            return grid.update(cx, |g, cx| g.put_files(files, cx));
+        }
         let (root, dialect) = (self.root(), doc::dialect_of(&self.path));
-        let words: Vec<String> = files.iter().map(|f| file_words(f, &relative(f, &root), dialect)).collect();
+        // Where the product keeps what a note shows, and written as it writes
+        // it: beside the file, and by its path, where it says nothing.
+        let (notes, mut brought) = (crate::notes(), Vec::new());
+        for file in files {
+            match notes.bring(&self.path, file) {
+                Ok(file) => brought.push(file),
+                Err(e) => cx.emit(PaneEvent::Bad(tf("Could not read it: {e}", &[("e", &e)]))),
+            }
+        }
+        let files = &brought[..];
+        if files.is_empty() {
+            return;
+        }
+        let words: Vec<String> = files.iter().map(|f| notes.reference(&self.path, f).filter(|_| dialect.is_none()).unwrap_or_else(|| file_words(f, &relative(f, &root), dialect))).collect();
         // Pictures are blocks of their own: in the words the caret was in,
         // one split the line.
         let words = words.join("\n\n");
-        let blocks = files.iter().all(|f| is_picture(f)) && dialect.is_none();
+        let blocks = dialect.is_none() && words.lines().all(|l| l.is_empty() || file_core::notes::lone(l, true).is_some());
         match (self.canvas().filter(|_| blocks), self.raw_prose().filter(|_| blocks)) {
             (Some(editor), _) => drop(editor.update(cx, |e, cx| e.put_block(&words, cx))),
             (None, Some(state)) => {
@@ -455,7 +478,7 @@ impl Pane {
                 cx.emit(PaneEvent::Bad(t("A picture is kept beside the file. Save the file first.").to_string()));
                 return true;
             }
-            match beside(&self.root(), picture.format.extension(), &picture.bytes) {
+            match crate::notes().keep(&self.path, picture.format.extension(), &picture.bytes) {
                 Ok(path) => files.push(path),
                 Err(e) => {
                     cx.emit(PaneEvent::Bad(tf("The picture could not be written: {e}", &[("e", &e)])));
@@ -506,23 +529,9 @@ fn file_words(file: &Path, at: &str, dialect: Option<crate::live::Dialect>) -> S
     }
 }
 
-/// A picture written in a folder under a name nothing there has.
-fn beside(dir: &Path, ext: &str, bytes: &[u8]) -> std::io::Result<PathBuf> {
-    use std::io::Write as _;
-    let mut n = 0;
-    loop {
-        let path = dir.join(if n == 0 { format!("image.{ext}") } else { format!("image-{n}.{ext}") });
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut file) => return file.write_all(bytes).map(|_| path),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => n += 1,
-            Err(e) => return Err(e),
-        }
-    }
-}
-
 /// A file's path from a folder, with `..` where it stands beside it, or
 /// whole where the two share nothing.
-fn relative(file: &Path, from: &Path) -> String {
+pub(super) fn relative(file: &Path, from: &Path) -> String {
     let (a, b): (Vec<_>, Vec<_>) = (file.components().collect(), from.components().collect());
     let same = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
     if same < 2 {
@@ -534,7 +543,8 @@ fn relative(file: &Path, from: &Path) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{beside, file_words, relative};
+    use file_core::notes::beside_as;
+    use super::{file_words, relative};
     use crate::live::Dialect;
     use std::path::Path;
 
@@ -542,7 +552,7 @@ mod tests {
     fn a_picture_pasted_takes_no_files_name() {
         let dir = std::env::temp_dir().join(format!("beside-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let names: Vec<_> = (0..3).map(|_| beside(&dir, "png", b"x").unwrap().file_name().unwrap().to_string_lossy().to_string()).collect();
+        let names: Vec<_> = (0..3).map(|_| beside_as(&dir, "image", "png", b"x").unwrap().file_name().unwrap().to_string_lossy().to_string()).collect();
         assert_eq!(names, ["image.png", "image-1.png", "image-2.png"]);
         std::fs::remove_dir_all(&dir).unwrap();
     }

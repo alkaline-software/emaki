@@ -12,6 +12,7 @@ use super::borders::{Edges, Grid};
 use super::letters::Turned;
 use super::panes::Zone;
 use super::*;
+use crate::look::sheet_ground;
 use crate::widgets::mix;
 
 pub(crate) mod on_paper;
@@ -75,6 +76,80 @@ impl Look {
             at += long;
         }
         out
+    }
+}
+
+impl Look {
+    /// Whether some of its words are of another size than the others, or over or under their line.
+    fn uneven(&self) -> bool {
+        self.runs.iter().filter_map(|r| r.1.as_ref()).any(|(f, _)| (f.size - self.size).abs() > 0.01 || f.vert != gridcraft_model::VertAlign::Baseline)
+    }
+
+    /// Its words in the lines of a cell so wide, each with how tall it is, by the face each run has.
+    fn broken(&self, text: &str, own: &super::fit::Face, wide: f32) -> Vec<(std::ops::Range<usize>, f32)> {
+        if self.runs.is_empty() || self.runs.iter().map(|r| r.0).sum::<usize>() != text.len() {
+            return own.broken(text, wide).into_iter().map(|p| (p, own.line())).collect();
+        }
+        let faces: Vec<_> = self.runs.iter().map(|(n, f)| (*n, super::fit::run_face(f.as_ref().map(|f| &f.0), own))).collect();
+        super::fit::broken_in(text, &faces, wide).into_iter().map(|(p, tall)| (p, if tall > 0. { tall } else { own.line() })).collect()
+    }
+
+    /// The size of its largest words.
+    fn largest(&self) -> f32 {
+        self.runs.iter().map(|r| r.1.as_ref().map_or(self.size, |(f, _)| f.size)).reduce(f32::max).unwrap_or(self.size)
+    }
+}
+
+/// How large a run is among letters `size` large in points, how far over its line it stands (`paint/on_paper.rs` has the same).
+fn stands(font: Option<&gridcraft_model::Font>, size: f32) -> (f32, f32) {
+    use gridcraft_model::VertAlign;
+    match font {
+        None => (size, 0.),
+        Some(f) => match f.vert {
+            VertAlign::Baseline => (f.size, 0.),
+            VertAlign::Superscript => (f.size * 0.66, f.size * 0.34),
+            VertAlign::Subscript => (f.size * 0.66, f.size * -0.12),
+        },
+    }
+}
+
+/// A line of words as it is set: in one piece, or, where they are not all one size, a piece for each run.
+enum Laid {
+    Even(ShapedLine),
+    Runs { pieces: Vec<(ShapedLine, Pixels, std::ops::Range<usize>)>, wide: Pixels, up: Pixels, down: Pixels },
+}
+
+impl Laid {
+    fn width(&self) -> Pixels {
+        match self {
+            Laid::Even(l) => l.width(),
+            Laid::Runs { wide, .. } => *wide,
+        }
+    }
+
+    /// Where each piece of it is painted, its line's top at `at` and as tall as `tall`: all of them stand on one foot.
+    fn each(&self, at: Point<Pixels>, tall: Pixels) -> Vec<(&ShapedLine, Point<Pixels>, std::ops::Range<usize>)> {
+        match self {
+            Laid::Even(l) => vec![(l, at, 0..usize::MAX)],
+            Laid::Runs { pieces, up, down, .. } => {
+                let foot = at.y + (tall - *up - *down) / 2. + *up;
+                let mut x = at.x;
+                pieces
+                    .iter()
+                    .map(|(l, lift, part)| {
+                        let own = point(x, foot - *lift - (tall - l.ascent - l.descent) / 2. - l.ascent);
+                        x += l.width();
+                        (l, own, part.clone())
+                    })
+                    .collect()
+            }
+        }
+    }
+
+    fn paint(&self, at: Point<Pixels>, tall: Pixels, window: &mut Window, cx: &mut App) {
+        for (l, at, _) in self.each(at, tall) {
+            let _ = l.paint(at, tall, TextAlign::Left, None, window, cx);
+        }
     }
 }
 
@@ -180,7 +255,7 @@ impl SheetPane {
         face.weight = if look.bold { if book { FontWeight::BOLD } else { FontWeight::SEMIBOLD } } else { FontWeight::NORMAL };
         face.style = if look.italic { FontStyle::Italic } else { FontStyle::Normal };
         let words = px(look.size * k);
-        Hand { font: face, words, tall: words * 1.25, left: self.pad(k) + px(look.indent * k), ink: look.ink.unwrap_or(theme.foreground), ground: look.fill.unwrap_or(theme.background), stand: look.stand }
+        Hand { font: face, words, tall: words * 1.25, left: self.pad(k) + px(look.indent * k), ink: look.ink.unwrap_or(theme.foreground), ground: look.fill.unwrap_or(sheet_ground(theme)), stand: look.stand }
     }
 
     /// The room between a cell's side and its words.
@@ -239,10 +314,10 @@ impl SheetPane {
                     // A table's pale bands are the window's own ground tinted
                     // on a dark page; a fill of the cell's own is as it is.
                     let of_table = theme.mode.is_dark() && wb.styles.get(s.style_id(at)).fill.pattern == PatternType::None;
-                    solid(st).map(|f| if of_table && light(f) > 0.5 { theme.background.blend(hsla(f.h, f.s, 0.5, if f.s < 0.05 { 0.12 } else { 0.22 })) } else { f })
+                    solid(st).map(|f| if of_table && light(f) > 0.5 { sheet_ground(theme).blend(hsla(f.h, f.s, 0.5, if f.s < 0.05 { 0.12 } else { 0.22 })) } else { f })
                 });
                 let own = part.and_then(|p| color(&p.font.color)).or_else(|| special.and_then(format_ink)).or_else(|| plain_ink(&st.font.color, &wb.theme));
-                let ground = fill.unwrap_or(theme.background);
+                let ground = fill.unwrap_or(sheet_ground(theme));
                 let ink = own.map(|i| readable(i, ground)).or_else(|| fill.map(|f| if light(f) > 0.5 { gpui::black() } else { gpui::white() })).or_else(|| (!theme.mode.is_dark()).then(gpui::black));
                 let number = matches!(value, Some(Value::Number(_)));
                 let side = match st.align.h {
@@ -332,8 +407,9 @@ impl SheetPane {
             (Some(Grab::Fill(_)), _) | (None, Hit::Fill) => Cursor::Fill,
             (Some(Grab::Cols), _) => Cursor::Column,
             (Some(Grab::Rows), _) => Cursor::Row,
-            (Some(Grab::Cells | Grab::Point(..)), _) => cell,
+            (Some(Grab::Cells | Grab::Point(..) | Grab::Refer(..)), _) => cell,
             (Some(Grab::Object { hand: Some(h), .. }), _) | (None, Hit::Hand(h)) => self.hand_cursor(h),
+            (Some(Grab::Draw { .. }), _) | (None, Hit::Draw) => Cursor::Draw,
             (Some(Grab::Span { .. } | Grab::Knob { .. }), _) | (None, Hit::Fold(..) | Hit::Outline(_) | Hit::Knob(..)) => Cursor::Press,
             (None, Hit::Gutter) => Cursor::Arrow,
             (None, Hit::End(_)) => Cursor::Text,
@@ -417,7 +493,15 @@ impl SheetPane {
     /// The wavy lines under what is marked in a cell, for a line of its words
     /// set at `at`: `part` is what of the cell's words the line has.
     #[allow(clippy::too_many_arguments)]
-    fn paint_wrong(&self, cell: (u32, u32), wrong: &[file_core::check::Issue], part: std::ops::Range<usize>, line: &ShapedLine, at: Point<Pixels>, tall: Pixels, foot: Pixels, window: &mut Window, cx: &App) {
+    fn paint_wrong(&self, cell: (u32, u32), wrong: &[file_core::check::Issue], part: std::ops::Range<usize>, line: &Laid, at: Point<Pixels>, tall: Pixels, foot: Pixels, window: &mut Window, cx: &App) {
+        for (line, at, own) in line.each(at, tall) {
+            let part = part.start + own.start..part.end.min(part.start.saturating_add(own.end));
+            self.paint_wrong_in(cell, wrong, part, line, at, tall, foot, window, cx);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_wrong_in(&self, cell: (u32, u32), wrong: &[file_core::check::Issue], part: std::ops::Range<usize>, line: &ShapedLine, at: Point<Pixels>, tall: Pixels, foot: Pixels, window: &mut Window, cx: &App) {
         for i in wrong {
             let (from, to) = (i.range.start.max(part.start), i.range.end.min(part.end));
             if from >= to {
@@ -450,7 +534,7 @@ impl SheetPane {
             window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
                 self.paint_part(row.lines.clone(), col.lines.clone(), o, clip, geo, row.still, theme, window, cx);
                 self.paint_objects(o, geo, theme, window, cx);
-                self.paint_controls(o, geo, theme, window, cx);
+
                 self.paint_breaks(o, clip, geo, theme, window, cx);
                 self.paint_arrows(o, clip, geo, window);
             });
@@ -488,7 +572,7 @@ impl SheetPane {
         if held && book.is_none() {
             window.paint_quad(fill(clip, theme.sidebar));
         } else if held {
-            window.paint_quad(fill(clip, theme.background));
+            window.paint_quad(fill(clip, sheet_ground(theme)));
         }
         self.paint_ground(o, clip, geo.k as f32, window, cx);
         // The lines between the cells, under everything.
@@ -539,6 +623,37 @@ impl SheetPane {
                 }
             }
         }
+        // Cells at a slant that stand beside the view and lean into it.
+        if let Some(b) = book {
+            let s = b.sheet();
+            let leans = |r: u32, c: u32| slant::slants(b.wb().styles.get(s.style_id(CellRef::new(r, c))).align.rotation);
+            let beside = |c: &u32| *c < gridcraft_core::MAX_COLS && geo.x(c + 1) > geo.x(*c);
+            for r in rows.clone().filter(|r| geo.y(r + 1) > geo.y(*r)) {
+                for c in (cols.start.saturating_sub(12)..cols.start).chain(cols.end..cols.end + 12).filter(beside).filter(|c| leans(r, *c)) {
+                    if merged(r, c).is_none() && !looks.iter().any(|l| (l.0, l.1) == (r, c)) {
+                        looks.push((r, c, Bounds::from_corners(point(x(c), y(r)), point(x(c + 1), y(r + 1))), self.look(r, c, theme)));
+                    }
+                }
+            }
+            looks.sort_by_key(|l| (l.0, l.1));
+        }
+        // The borders. A cell with one about it leans as its words do (`slant.rs`).
+        let mut edges = Edges::default();
+        let mut lean: HashMap<(u32, u32), i16> = HashMap::new();
+        let last = |r: u32, c: u32| merged(r, c).map_or((r, c), |m| (m.end.row, m.end.col));
+        for (r, c, _, look) in &looks {
+            if look.fill.is_some_and(|f| light(f) > 0.5) {
+                edges.lit(*r, *c);
+            }
+            if let Some(lines) = &look.lines {
+                edges.cell((*r, *c), last(*r, *c), lines);
+            }
+        }
+        for (r, c, _, look) in looks.iter().filter(|l| slant::slants(l.3.turn)) {
+            if edges.about((*r, *c), last(*r, *c)) {
+                lean.insert((*r, *c), look.turn);
+            }
+        }
         // Words that run on over the cells beside theirs: no line is drawn
         // across them.
         let mut runs: Vec<(u32, u32, u32)> = Vec::new();
@@ -555,23 +670,36 @@ impl SheetPane {
         if gridlines {
             for (r, a, z) in &runs {
                 for c in *a..*z {
-                    window.paint_quad(fill(Bounds::from_corners(point(x(c + 1) - px(1.), y(*r)), point(x(c + 1), y(r + 1) - px(1.))), theme.background));
+                    window.paint_quad(fill(Bounds::from_corners(point(x(c + 1) - px(1.), y(*r)), point(x(c + 1), y(r + 1) - px(1.))), sheet_ground(theme)));
                 }
             }
         }
-        for (r, _, place, look) in &looks {
+        for (r, c, place, look) in &looks {
             let inner = Bounds::from_corners(place.origin, point(place.right() - px(1.), place.bottom() - px(1.)));
-            if let Some(f) = look.fill {
+            if lean.contains_key(&(*r, *c)) {
+                if gridlines {
+                    // No line of the grid's at its sides.
+                    window.paint_quad(fill(Bounds::from_corners(point(place.left() - px(1.), place.top()), point(place.right(), place.bottom() - px(1.))), sheet_ground(theme)));
+                }
+            } else if let Some(f) = look.fill {
                 window.paint_quad(fill(Bounds::from_corners(point(place.left() - px(1.), place.top() - px(1.)), place.bottom_right()), f));
             } else if place.size.height > y(*r + 1) - y(*r) || merged(*r, 0).is_some() || book.is_some_and(|_| place.size.width > px(0.) && !merges.is_empty() && merged_box(place, &merges, &x, &y)) {
                 // Merged cells have no lines across them.
-                window.paint_quad(fill(inner, theme.background));
+                window.paint_quad(fill(inner, sheet_ground(theme)));
             }
             if let Some((w, color, fades)) = look.bar {
                 let mut bar = inner.dilate(px(-2.));
                 bar.size.width = bar.size.width * w.clamp(0., 1.);
                 window.paint_quad(fill(bar, bar_ground(color, fades)).corner_radii(px(2.)));
             }
+        }
+        // How a cell with a fill stands: 0 for an upright one.
+        let stood: HashMap<(u32, u32), i16> = looks.iter().filter(|l| l.3.fill.is_some()).map(|l| ((l.0, l.1), lean.get(&(l.0, l.1)).copied().unwrap_or(0))).collect();
+        for (r, c, place, look) in &looks {
+            let (Some(turn), Some(ground)) = (lean.get(&(*r, *c)), look.fill) else { continue };
+            let one = point(px(1.), px(1.));
+            let (before, after) = (c.checked_sub(1).and_then(|c| stood.get(&(*r, c))).copied(), stood.get(&(*r, last(*r, *c).1 + 1)).copied());
+            leaning(&slant::filled(flat(Bounds::from_corners(place.origin - one, place.bottom_right() - one)), *turn, before, after), ground, window);
         }
         // What is chosen is washed under the words.
         let wash = theme.primary.opacity(if dark { 0.16 } else { 0.09 });
@@ -601,14 +729,14 @@ impl SheetPane {
                 continue;
             }
             match &mirrored {
-                Some((at, words)) if *at == (*r, *c) => self.paint_words(*r, *c, *place, &Look { text: words.clone(), side: 0, figure: false, ..self.look(*r, *c, theme) }, geo, theme, window, cx),
+                Some((at, words)) if *at == (*r, *c) => self.paint_words(*r, *c, *place, &Look { text: words.clone(), side: 0, figure: false, ..self.look(*r, *c, theme) }, geo, lean.contains_key(&(*r, *c)), theme, window, cx),
                 _ if !look.text.is_empty() => {
                     let mut place = *place;
                     if look.icon.is_some() {
                         let room = px((look.size * 1.25 + 4.) * geo.k as f32).min(place.size.width);
                         (place.origin.x, place.size.width) = (place.origin.x + room, place.size.width - room);
                     }
-                    self.paint_words(*r, *c, place, look, geo, theme, window, cx)
+                    self.paint_words(*r, *c, place, look, geo, lean.contains_key(&(*r, *c)), theme, window, cx)
                 }
                 _ => {}
             }
@@ -644,16 +772,6 @@ impl SheetPane {
             }
         }
         if let Some(b) = book {
-            let mut edges = Edges::default();
-            for (r, c, _, look) in &looks {
-                if look.fill.is_some_and(|f| light(f) > 0.5) {
-                    edges.lit(*r, *c);
-                }
-                if let Some(lines) = &look.lines {
-                    let end = merged(*r, *c).map_or((*r, *c), |m| (m.end.row, m.end.col));
-                    edges.cell((*r, *c), end, lines);
-                }
-            }
             for (r, a, z) in &runs {
                 for c in *a..*z {
                     edges.clear(*r, c + 1);
@@ -662,9 +780,25 @@ impl SheetPane {
             if !edges.is_empty() {
                 let ink = |c: &Color, lit: bool| {
                     let own = plain_ink(c, &b.wb().theme);
-                    if dark && !lit { own.map_or(theme.foreground, |c| readable(c, theme.background)) } else { own.unwrap_or(gpui::black()) }
+                    if dark && !lit { own.map_or(theme.foreground, |c| readable(c, sheet_ground(theme))) } else { own.unwrap_or(gpui::black()) }
                 };
                 let (x, y) = (|c: u32| f32::from(x(c)), |r: u32| f32::from(y(r)));
+                for (r, c, place, look) in &looks {
+                    let Some(turn) = lean.get(&(*r, *c)) else { continue };
+                    let end = last(*r, *c);
+                    let next = lean.contains_key(&(*r, end.1 + 1));
+                    let lit = look.fill.is_some_and(|f| light(f) > 0.5);
+                    for (line, parts) in slant::lines(&mut edges, (*r, *c), end, flat(*place), *turn, next, self.zoom) {
+                        for (from, to, wide) in parts {
+                            let mut path = PathBuilder::stroke(px(wide));
+                            path.move_to(point(px(from.0), px(from.1)));
+                            path.line_to(point(px(to.0), px(to.1)));
+                            if let Ok(path) = path.build() {
+                                window.paint_path(path, ink(&line.color, lit));
+                            }
+                        }
+                    }
+                }
                 let view = [clip.left().into(), clip.top().into(), clip.size.width.into(), clip.size.height.into()];
                 for (color, lit, [left, top, wide, tall]) in edges.bars(&Grid { x: &x, y: &y, zoom: self.zoom, view }) {
                     window.paint_quad(fill(Bounds::new(point(px(left), px(top)), size(px(wide), px(tall))), ink(&color, lit)));
@@ -772,7 +906,7 @@ impl SheetPane {
                     let w = if last { px(2.) } else { px(1.) };
                     // On a dark ground the frame is told by the pale line within it.
                     if !dark && looks.iter().any(|(r, c, _, look)| g.has(*r, *c) && look.fill.is_some_and(|f| light(f) < 0.55)) {
-                        window.paint_quad(outline(p.dilate(-w), theme.background, gpui::BorderStyle::Solid));
+                        window.paint_quad(outline(p.dilate(-w), sheet_ground(theme), gpui::BorderStyle::Solid));
                     }
                     window.paint_quad(outline(p, theme.primary, gpui::BorderStyle::Solid).border_widths(w).corner_radii(px(2.)));
                 }
@@ -788,7 +922,7 @@ impl SheetPane {
         let moved = |r: u32, c: u32| point(o.x - base.x + px(self.off_of(geo, true, c) as f32), o.y - base.y + px(self.off_of(geo, false, r) as f32)) + self.frame.get().origin;
         if let Some((h, end)) = self.handle_box(geo).zip(self.sel.last().within(geo.n)).filter(|(_, g)| rows.contains(&g.r1) && cols.contains(&g.c1)) {
             let h = Bounds::new(h.origin + moved(end.r1, end.c1), h.size);
-            window.paint_quad(fill(h.dilate(px(1.)), theme.background).corner_radii(px(3.)));
+            window.paint_quad(fill(h.dilate(px(1.)), sheet_ground(theme)).corner_radii(px(3.)));
             window.paint_quad(fill(h, theme.primary).corner_radii(px(2.)));
         }
         if let Some(p) = self.list_box(geo) {
@@ -804,7 +938,7 @@ impl SheetPane {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn paint_words(&self, r: u32, c: u32, place: Bounds<Pixels>, look: &Look, geo: &Geo, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
+    fn paint_words(&self, r: u32, c: u32, place: Bounds<Pixels>, look: &Look, geo: &Geo, leans: bool, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
         let k = geo.k as f32;
         let whole = px(look.size * k);
         let words = if look.over_line == 0 { whole } else { whole * 0.66 };
@@ -818,7 +952,7 @@ impl SheetPane {
         let mut face = font(family.clone().unwrap_or_else(|| theme.font_family.clone()));
         face.weight = if look.bold { if book_bold { FontWeight::BOLD } else { FontWeight::SEMIBOLD } } else { FontWeight::NORMAL };
         face.style = if look.italic { FontStyle::Italic } else { FontStyle::Normal };
-        let ink = if look.link { readable(theme.link, look.fill.unwrap_or(theme.background)) } else { look.ink.unwrap_or(theme.foreground) };
+        let ink = if look.link { readable(theme.link, look.fill.unwrap_or(sheet_ground(theme))) } else { look.ink.unwrap_or(theme.foreground) };
         let run = |len: usize| TextRun {
             len,
             font: face.clone(),
@@ -842,15 +976,36 @@ impl SheetPane {
             };
             look.runs_in(part).into_iter().map(of).collect()
         };
+        // The same set in a line, `words` large where the runs say nothing else.
+        let lay = |text: SharedString, part: std::ops::Range<usize>, words: Pixels, window: &mut Window| -> Laid {
+            let runs = set(part.clone(), window);
+            if !look.uneven() {
+                return Laid::Even(window.text_system().shape_line(text, words, &runs, None));
+            }
+            // What the whole was made smaller by to fit its cell, each run is too.
+            let by = f32::from(words) / look.size.max(0.1);
+            let mut pieces = Vec::new();
+            for ((at, font), run) in look.runs_in(part.clone()).into_iter().zip(runs) {
+                let Some(some) = text.get(at.clone()) else { continue };
+                let (size, lift) = stands(font.map(|f| &f.0), look.size);
+                pieces.push((window.text_system().shape_line(some.to_string().into(), px(size * by), &[run], None), px(lift * by), at));
+            }
+            let own = window.text_system().shape_line("x".into(), words, &[run(1)], None);
+            // As the largest of them stands, so does the line.
+            let most = |of: fn(&ShapedLine) -> Pixels| pieces.iter().filter(|p| p.1 == px(0.)).map(|p| of(&p.0)).fold(px(0.), Pixels::max);
+            let (up, down) = (most(|l| l.ascent), most(|l| l.descent));
+            let (up, down) = if up > px(0.) { (up, down) } else { (own.ascent, own.descent) };
+            Laid::Runs { wide: pieces.iter().map(|p| p.0.width()).fold(px(0.), |a, b| a + b), up, down, pieces }
+        };
         // The words' own box, for a press on a link: the cell until it is known.
         let link_at = |b: Bounds<Pixels>| if look.link { self.link_words.borrow_mut().insert((r, c), b.intersect(&place)); };
         link_at(place);
         if look.turn != 0 {
-            return self.paint_turned(place, look, whole, family.as_ref().unwrap_or(&theme.font_family), &face, ink, window, cx);
+            return self.paint_turned(place, look, whole, leans, family.as_ref().unwrap_or(&theme.font_family), &face, ink, window, cx);
         }
         // What fits, and where a line ends, is by the book's own face.
         let measure = book_bold.then(|| super::fit::Face::new(look.family.as_deref().unwrap_or_default(), look.size, look.bold, look.italic));
-        let tall = words * 1.25;
+        let tall = words * 1.25 * if look.uneven() { look.largest() / look.size.max(0.1) } else { 1. };
         let indent = px(look.indent * k);
         let room = place.size.width - pad * 2. - indent;
         let book = self.data.book().is_some();
@@ -870,26 +1025,25 @@ impl SheetPane {
         if look.wrap || (book && look.text.contains('\n') && !look.figure) {
             let text = SharedString::from(cut(&look.text, 4000).replace('\r', ""));
             if let Some(measure) = &measure {
-                let line = px(measure.line() * k);
                 let wide = if look.wrap { (f32::from(place.size.width - indent) / k).round() } else { f32::MAX };
-                let parts = measure.broken(&text, wide);
-                let mut y = top(line * parts.len() as f32).max(place.top());
+                let parts = look.broken(&text, measure, wide);
+                let mut y = top(px(parts.iter().map(|p| p.1).sum::<f32>() * k)).max(place.top());
                 window.with_content_mask(Some(ContentMask { bounds: place }), |window| {
-                    for part in parts {
+                    for (part, line) in parts {
+                        let line = px(line * k);
                         if y > place.bottom() {
                             break;
                         }
                         let from = part.start;
                         let part: SharedString = text[part].trim_end().to_string().into();
                         let n = part.len();
-                        let runs = set(from..from + n, window);
-                        let set = window.text_system().shape_line(part, words, &runs, None);
+                        let set = lay(part, from..from + n, words, window);
                         let x = match look.side {
                             0 => place.left() + pad + indent,
                             1 => place.left() + (place.size.width - set.width()) / 2.,
                             _ => place.right() - pad - indent - set.width(),
                         };
-                        let _ = set.paint(point(x, y), line, TextAlign::Left, None, window, cx);
+                        set.paint(point(x, y), line, window, cx);
                         self.paint_wrong((r, c), &wrong, from..from + n, &set, point(x, y), line, place.bottom(), window, cx);
                         y += line;
                     }
@@ -913,8 +1067,7 @@ impl SheetPane {
         }
         let text: SharedString = cut(&look.text.replace(['\n', '\r'], " "), ((f32::from(if look.over { room.max(px(3000.)) } else { room }) / f32::from(words).max(1.)) * 4.) as usize + 8).into();
         let n = text.len();
-        let runs = set(0..n, window);
-        let mut line = window.text_system().shape_line(text.clone(), words, &runs, None);
+        let mut line = lay(text.clone(), 0..n, words, window);
         // How much of the cell's words the line has.
         let mut has = n;
         let mut clip = place;
@@ -922,7 +1075,7 @@ impl SheetPane {
         let mut words = words;
         if look.shrink && line.width() > room && room > px(0.) {
             words = (words * (room / line.width()) * 0.99).max(px(1.));
-            line = window.text_system().shape_line(text.clone(), words, &runs, None);
+            line = lay(text.clone(), 0..n, words, window);
         }
         // The line at its side is part of it.
         let wide = (f32::from(place.size.width - indent) / k).round();
@@ -937,7 +1090,7 @@ impl SheetPane {
                 let hashes = measure.as_ref().map_or((f32::from(room) / (f32::from(words) * 0.6)).max(1.) as usize, |m| m.hashes(wide));
                 let text: SharedString = less.unwrap_or_else(|| "#".repeat(hashes)).into();
                 let n = text.len();
-                line = window.text_system().shape_line(text, words, &[run(n)], None);
+                line = Laid::Even(window.text_system().shape_line(text, words, &[run(n)], None));
             } else if look.over {
                 // Over the empty cells beside it.
                 let (a, z) = self.beside(r, c, line.width() - room, look.side, geo);
@@ -946,7 +1099,7 @@ impl SheetPane {
                 clip.size.width += left + after;
             } else if !book {
                 let dots: SharedString = {
-                    let at = line.closest_index_for_x((room - words * 0.8).max(px(0.)));
+                    let at = if let Laid::Even(line) = &line { line.closest_index_for_x((room - words * 0.8).max(px(0.))) } else { 0 };
                     let mut at = at.min(text.len());
                     while !text.is_char_boundary(at) {
                         at -= 1;
@@ -955,7 +1108,7 @@ impl SheetPane {
                     format!("{}…", text[..at].trim_end()).into()
                 };
                 let n = dots.len();
-                line = window.text_system().shape_line(dots, words, &[run(n)], None);
+                line = Laid::Even(window.text_system().shape_line(dots, words, &[run(n)], None));
             }
         }
         let x = match look.side {
@@ -986,10 +1139,11 @@ impl SheetPane {
         let at = point(x, top(tall) + lift);
         link_at(Bounds::new(at, size(line.width(), tall)));
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-            let _ = line.paint(at, tall, TextAlign::Left, None, window, cx);
+            line.paint(at, tall, window, cx);
             self.paint_wrong((r, c), &wrong, 0..has, &line, at, tall, place.bottom(), window, cx);
             if look.double {
-                let y = at.y + (tall - line.ascent - line.descent) / 2. + line.ascent + words * 0.1 + px(3.);
+                let (up, down) = match &line { Laid::Even(l) => (l.ascent, l.descent), Laid::Runs { up, down, .. } => (*up, *down) };
+                let y = at.y + (tall - up - down) / 2. + up + words * 0.1 + px(3.);
                 window.paint_quad(fill(Bounds::new(point(x, y), size(line.width(), px(1.))), ink));
             }
         });
@@ -1023,21 +1177,37 @@ impl SheetPane {
         let words = px(look.size * k) * if look.over_line == 0 { 1. } else { 0.66 };
         let room = place.size.width - px(super::fit::SIDES * k + look.indent * k);
         // Most words are shorter than their cell, whatever their letters.
-        if look.text.len() as f32 * words < room {
+        let large = look.runs.iter().filter_map(|r| r.1.as_ref()).map(|(f, _)| f.size / look.size.max(0.1)).fold(1f32, f32::max);
+        if look.text.len() as f32 * words * large < room {
             return (c, c);
         }
         let mut face = font(look.family.as_ref().and_then(|f| crate::office_faces::family(f, window)).unwrap_or_else(|| own.clone()));
         face.weight = if look.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
         face.style = if look.italic { FontStyle::Italic } else { FontStyle::Normal };
         let text: SharedString = look.text.chars().take(4000).collect::<String>().into();
-        let run = TextRun { len: text.len(), font: face, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-        let need = window.text_system().shape_line(text, words, &[run], None).width() - room;
+        let run = |len: usize, font: Font| TextRun { len, font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        let need = if look.uneven() {
+            let by = f32::from(words) / look.size.max(0.1);
+            look.runs_in(0..text.len()).into_iter().fold(px(0.), |all, (at, own)| {
+                let size = stands(own.map(|f| &f.0), look.size).0;
+                let mut face = face.clone();
+                if let Some((f, _)) = own {
+                    face.family = crate::office_faces::family(&f.name.clone().into(), window).unwrap_or(face.family);
+                    face.weight = if f.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
+                }
+                let some: SharedString = text.get(at).unwrap_or_default().to_string().into();
+                let n = some.len();
+                all + window.text_system().shape_line(some, px(size * by), &[run(n, face)], None).width()
+            }) - room
+        } else {
+            window.text_system().shape_line(text.clone(), words, &[run(text.len(), face)], None).width() - room
+        };
         if need > px(0.) { self.beside(r, c, need, look.side, geo) } else { (c, c) }
     }
 
     /// Words turned in their cell, or one letter under another.
     #[allow(clippy::too_many_arguments)]
-    fn paint_turned(&self, place: Bounds<Pixels>, look: &Look, words: Pixels, family: &SharedString, face: &Font, ink: Hsla, window: &mut Window, cx: &mut Context<Self>) {
+    fn paint_turned(&self, place: Bounds<Pixels>, look: &Look, words: Pixels, leans: bool, family: &SharedString, face: &Font, ink: Hsla, window: &mut Window, cx: &mut Context<Self>) {
         let pad = px(2.);
         let stand = |h: Pixels| match look.stand {
             0 => place.top() + pad,
@@ -1070,10 +1240,18 @@ impl SheetPane {
         // Words at a slant go on over the cells beside them.
         let mut clip = place;
         if look.turn.abs() < 90 {
-            clip = Bounds::new(point(place.left() - room.width, place.top()), size(place.size.width + room.width * 2., place.size.height));
+            let more = if leans { px(slant::along(look.turn, place.size.height.into()).abs()) } else { px(0.) } + room.width;
+            clip = Bounds::new(point(place.left() - more, place.top()), size(place.size.width + more * 2., place.size.height));
         }
+        let y = stand(room.height) + room.height / 2.;
+        let middle = if leans {
+            let (x, y) = slant::middle(flat(place), look.turn, look.side, turned.tall(), y.into(), pad.into());
+            point(px(x), px(y))
+        } else {
+            point(aside(room.width) + room.width / 2., y)
+        };
         window.with_content_mask(Some(ContentMask { bounds: clip }), |window| {
-            turned.paint(point(aside(room.width) + room.width / 2., stand(room.height) + room.height / 2.), window);
+            turned.paint(middle, window);
         });
     }
 
@@ -1180,6 +1358,24 @@ impl SheetPane {
 }
 
 /// The sign of a button that drops something, `side` wide in the middle of it.
+/// A box as numbers: left, top, wide, tall.
+fn flat(b: Bounds<Pixels>) -> [f32; 4] {
+    [b.left().into(), b.top().into(), b.size.width.into(), b.size.height.into()]
+}
+
+/// A shape with straight sides, filled.
+fn leaning(corners: &[(f32, f32)], ground: Hsla, window: &mut Window) {
+    let mut path = PathBuilder::fill();
+    for (n, (x, y)) in corners.iter().enumerate() {
+        let at = point(px(*x), px(*y));
+        if n == 0 { path.move_to(at) } else { path.line_to(at) }
+    }
+    path.close();
+    if let Ok(path) = path.build() {
+        window.paint_path(path, ground);
+    }
+}
+
 fn paint_drop(at: Point<Pixels>, side: f32, ink: Hsla, window: &mut Window, cx: &mut App) {
     let _ = window.paint_svg(Bounds::centered_at(at, size(px(side), px(side))), "icons/chevron-down.svg".into(), None, gpui::TransformationMatrix::unit(), ink, cx);
 }
@@ -1309,7 +1505,7 @@ fn merged_box(p: &Bounds<Pixels>, merges: &[RangeRef], x: &dyn Fn(u32) -> Pixels
 
 /// A color of the workbook's as ink: none where it is the usual black, which
 /// is the appearance's own.
-fn plain_ink(c: &Color, theme: &Theme) -> Option<Hsla> {
+pub(super) fn plain_ink(c: &Color, theme: &Theme) -> Option<Hsla> {
     match c {
         Color::Auto => None,
         c => c.resolve(theme).filter(|rgb| *rgb != [0, 0, 0]).map(rgb),

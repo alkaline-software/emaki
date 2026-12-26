@@ -140,6 +140,12 @@ pub struct AppConfig {
     /// The display stays on while a session works (the sidebar's blue
     /// dot), as a video playing keeps it on. Off by default.
     pub keep_display_on: bool,
+    /// A notification of the system's when a session of Emaki's own is done or
+    /// needs the person while another app is in front. Off until it is turned
+    /// on, since the system asks the person for its leave then.
+    pub notify: bool,
+    /// How many such sessions there are, on the Dock icon.
+    pub dock_count: bool,
     /// How a file that shows two ways opens at each launch: `rendered`
     /// (as it reads) or `raw` (as it is written, in the editor).
     pub file_view: String,
@@ -166,7 +172,7 @@ pub struct AppConfig {
 
 impl Default for AppConfig {
     fn default() -> Self {
-        Self { chat_font: "source-serif".into(), cjk_font: "auto".into(), chat_custom: String::new(), cjk_custom: String::new(), chat_custom_style: String::new(), cjk_custom_style: String::new(), chat_preset: String::new(), cjk_preset: String::new(), chat_size: "medium".into(), sizes: None, send_key: "cmd-enter".into(), appearance: "system".into(), accent: "periwinkle".into(), check_updates: true, user_name: String::new(), avatar: String::new(), you_taken: false, auto_capitalize: true, check_writing: true, live_markdown: true, writing_language: "en-US".into(), format_on_save: false, format_langs: crate::format::all_keys(), outline: true, outline_summaries: true, suggest: false, suggest_from: "claude".into(), fold_runs: true, keep_display_on: false, file_view: "rendered".into(), file_browser: "builtin".into(), language: "system".into(), files_side: "left".into(), outline_side: "left".into(), shortcuts: Default::default() }
+        Self { chat_font: "source-serif".into(), cjk_font: "auto".into(), chat_custom: String::new(), cjk_custom: String::new(), chat_custom_style: String::new(), cjk_custom_style: String::new(), chat_preset: String::new(), cjk_preset: String::new(), chat_size: "medium".into(), sizes: None, send_key: "cmd-enter".into(), appearance: "system".into(), accent: "periwinkle".into(), check_updates: true, user_name: String::new(), avatar: String::new(), you_taken: false, auto_capitalize: true, check_writing: true, live_markdown: true, writing_language: "en-US".into(), format_on_save: false, format_langs: crate::format::all_keys(), outline: true, outline_summaries: true, suggest: false, suggest_from: "claude".into(), fold_runs: true, keep_display_on: false, notify: false, dock_count: true, file_view: "rendered".into(), file_browser: "builtin".into(), language: "system".into(), files_side: "left".into(), outline_side: "left".into(), shortcuts: Default::default() }
     }
 }
 

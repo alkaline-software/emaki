@@ -16,6 +16,7 @@ chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 unicode-normalization = "0.1"
 # What is fetched, a grammar, a formatter, a picture of a page: plain HTTPS.
+url = "2"
 ureq = { version = "2", default-features = false, features = ["tls"] }
 # A fetched pack: its sum, and the zip it is (`grammars.rs`).
 sha2 = "0.10"

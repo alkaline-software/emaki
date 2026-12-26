@@ -428,6 +428,16 @@ impl KeptReader {
         if rels.iter().any(|r| is_kind(r, SHEET_ELEMENT_KINDS)) {
             self.sheet_elements(cx, part, name, &rels, &mut p, &mut seen);
         }
+        // Before Excel 2010 a form control stood in the old drawing alone. (Studio addition.)
+        if !rels.iter().any(|r| is_kind(r, &["ctrlProp"])) {
+            for r in rels.iter().filter(|r| !r.external && is_kind(r, &["vmlDrawing"])) {
+                let text = cx.pkg.read_limited(&r.target, MAX_META).ok().flatten().and_then(|b| String::from_utf8(b).ok()).unwrap_or_default();
+                let all: String = shape_spans(&text).into_iter().map(|(a, z)| &text[a..z]).filter(|s| crate::controls::is_old(s)).collect();
+                if !all.is_empty() {
+                    p.elements.push(PreservedXml { slot: crate::controls::OLD.into(), xml: all });
+                }
+            }
+        }
         (!p.is_empty()).then(|| Arc::new(p))
     }
 
@@ -678,7 +688,7 @@ fn strip_notes(vml: &str) -> String {
 }
 
 /// Shape numbers (`_x0000_s1025` → 1025) used in VML text.
-fn shape_numbers(vml: &str) -> Vec<u64> {
+pub(crate) fn shape_numbers(vml: &str) -> Vec<u64> {
     vml.match_indices("_x0000_s")
         .filter_map(|(i, m)| {
             let digits: String = vml.get(i + m.len()..)?.chars().take_while(char::is_ascii_digit).take(18).collect();

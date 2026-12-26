@@ -24,7 +24,7 @@ fn span(it: &Placed) -> Option<(f32, f32)> {
             _ => (*y, item_bottom(*y, para, *l0, *l1)?),
         },
         Placed::Image { rect, spin, .. } | Placed::Shape { rect, spin, .. } | Placed::Graphic { rect, spin, .. } | Placed::Clip { rect, spin, .. } | Placed::Object { rect, spin, .. } => of(spin.bounds(*rect)),
-        Placed::Fill { rect, .. } | Placed::Cell { rect, .. } => of(*rect),
+        Placed::Fill { rect, .. } | Placed::Cell { rect, .. } | Placed::Frame { rect, .. } => of(*rect),
         Placed::Layer { items, .. } => items.iter().filter_map(span).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))?,
         Placed::Rule { y0, y1, .. } => (y0.min(*y1), y0.max(*y1)),
     })
@@ -36,13 +36,13 @@ fn parted(items: Vec<Placed>) -> Vec<Placed> {
     let mut out = Vec::with_capacity(items.len());
     for it in items {
         match &it {
-            Placed::Lines { story, path, para, l0, l1, x, y, turn } if !turn.is_turned() && path.depth() == 0 && l1 - l0 > LINES => {
+            Placed::Lines { story, path, para, l0, l1, x, y, turn, cut } if !turn.is_turned() && path.depth() == 0 && l1 - l0 > LINES => {
                 let Some(first) = para.lines.get(*l0) else { continue };
                 let mut from = *l0;
                 while from < *l1 {
                     let to = (from + LINES).min(*l1);
                     let down = para.lines.get(from).map_or(0.0, |l| l.top - first.top);
-                    out.push(Placed::Lines { story: *story, path: path.clone(), para: para.clone(), l0: from, l1: to, x: *x, y: y + down, turn: *turn });
+                    out.push(Placed::Lines { story: *story, path: path.clone(), para: para.clone(), l0: from, l1: to, x: *x, y: y + down, turn: *turn, cut: *cut });
                     from = to;
                 }
             }

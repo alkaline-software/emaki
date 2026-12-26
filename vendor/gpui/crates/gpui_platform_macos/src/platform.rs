@@ -91,6 +91,10 @@ unsafe fn build_classes() {
                 should_handle_reopen as extern "C-unwind" fn(_, Sel, *mut AnyObject, Bool) -> Bool,
             );
             decl.add_method(
+                sel!(applicationShouldTerminate:),
+                should_terminate as extern "C-unwind" fn(_, Sel, *mut AnyObject) -> usize,
+            );
+            decl.add_method(
                 sel!(applicationWillTerminate:),
                 will_terminate as extern "C-unwind" fn(_, Sel, *mut AnyObject),
             );
@@ -184,6 +188,8 @@ pub(crate) struct MacPlatformState {
     general_pasteboard: Option<Pasteboard>,
     find_pasteboard: Option<Pasteboard>,
     reopen: Option<Box<dyn FnMut()>>,
+    /// (Studio addition.) What says whether the app may end.
+    should_quit: Option<Box<dyn FnMut() -> bool>>,
     on_keyboard_layout_change: Option<Box<dyn FnMut()>>,
     thermal_observer: Option<ProcessInfoObserver>,
     power_mode_observer: Option<ProcessInfoObserver>,
@@ -254,6 +260,7 @@ impl MacPlatform {
             general_pasteboard: if own_pasteboard() { Some(Pasteboard::unique()) } else { Pasteboard::general() },
             find_pasteboard: if own_pasteboard() { Some(Pasteboard::unique()) } else { Pasteboard::find() },
             reopen: None,
+            should_quit: None,
             quit: None,
             menu_command: None,
             validate_menu_command: None,
@@ -1051,6 +1058,10 @@ impl Platform for MacPlatform {
         self.0.lock().quit = Some(callback);
     }
 
+    fn on_should_quit(&self, callback: Box<dyn FnMut() -> bool>) {
+        self.0.lock().should_quit = Some(callback);
+    }
+
     fn on_reopen(&self, callback: Box<dyn FnMut()>) {
         self.0.lock().reopen = Some(callback);
     }
@@ -1441,6 +1452,22 @@ extern "C-unwind" fn should_handle_reopen(
         }
     }
     Bool::YES
+}
+
+/// (Studio addition.) Whether the app may end: `NSTerminateNow`, or
+/// `NSTerminateCancel`, which keeps it and stops a log out under way. It is
+/// asked of every way out, the Dock's Quit, a log out and a shutdown among
+/// them, which no action of the app's hears.
+extern "C-unwind" fn should_terminate(this: &AnyObject, _: Sel, _: *mut AnyObject) -> usize {
+    let platform = unsafe { get_mac_platform(this) };
+    let mut lock = platform.0.lock();
+    let Some(mut callback) = lock.should_quit.take() else {
+        return 1;
+    };
+    drop(lock);
+    let may = callback();
+    platform.0.lock().should_quit.get_or_insert(callback);
+    may as usize
 }
 
 extern "C-unwind" fn will_terminate(this: &AnyObject, _: Sel, _: *mut AnyObject) {

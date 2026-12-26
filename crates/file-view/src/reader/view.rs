@@ -381,13 +381,18 @@ impl Reader {
             .child(icons::icon("scenes/locked.svg", px(72.)))
             .child(div().text_size(px(13.)).text_color(theme.muted_foreground).child(t("This PDF is locked.")))
             .child(
+                // The field gives way in a narrow pane, which cut it and the button.
                 h_flex()
+                    .w_full()
+                    .px(px(16.))
+                    .justify_center()
                     .gap(px(8.))
                     .child(
                         div()
                             .id("pdf-password")
                             .track_focus(&focus)
                             .w(px(220.))
+                            .min_w_0()
                             .h(px(28.))
                             .px(px(10.))
                             .flex()
@@ -432,7 +437,7 @@ impl Render for Reader {
         }
         self.side.step(self.room.0);
         self.card = crate::pane::FIND_CARD_H * self.find_out(cx);
-        let over = if self.find.open { crate::pane::FIND_CARD_H as f64 } else { 0. };
+        let over = if self.find.open && !self.framed { crate::pane::FIND_CARD_H as f64 } else { 0. };
         if self.roll.0.over.replace(over) > over {
             // At the pages' top the room it stood over goes with it.
             let y = self.heading_for();

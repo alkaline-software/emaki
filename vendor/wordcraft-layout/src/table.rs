@@ -558,6 +558,7 @@ pub fn layout_table(ctx: &mut Ctx, story: StoryRef, t: &Table, path: &[u32], ava
                 turned = Some(Turned { turn, len, across, snap, region, ci, top: margins[0] + band_t });
                 (items, len)
             } else {
+                ctx.sides = Some((margins[1], margins[3]));
                 let BoxLayout { mut items, height, floats_bottom } = layout_box(ctx, story, &cell.blocks, &cpath, cw, text, depth, None);
                 for it in &mut items {
                     it.translate(x0 + margins[1], margins[0] + band_t);
@@ -838,7 +839,7 @@ pub fn split_row(row: &RowLayout, cut: f32) -> Option<(RowLayout, RowLayout)> {
         match it {
             // A cell's own are settled before it is cut.
             Placed::Layer { .. } => {}
-            Placed::Lines { story, path, para, l0, l1, x, y, turn } => {
+            Placed::Lines { story, path, para, l0, l1, x, y, turn, cut: own } => {
                 let base = para.lines.get(*l0).map(|l| l.top).unwrap_or(0.0);
                 let mut split = *l1;
                 for k in *l0..*l1 {
@@ -849,7 +850,7 @@ pub fn split_row(row: &RowLayout, cut: f32) -> Option<(RowLayout, RowLayout)> {
                     }
                 }
                 if split > *l0 {
-                    a.push(Placed::Lines { story: *story, path: path.clone(), para: para.clone(), l0: *l0, l1: split, x: *x, y: *y, turn: *turn });
+                    a.push(Placed::Lines { story: *story, path: path.clone(), para: para.clone(), l0: *l0, l1: split, x: *x, y: *y, turn: *turn, cut: *own });
                 }
                 if split < *l1 {
                     let top = para.lines.get(split).map(|l| y + l.top - base).unwrap_or(*y);
@@ -862,6 +863,7 @@ pub fn split_row(row: &RowLayout, cut: f32) -> Option<(RowLayout, RowLayout)> {
                         x: *x,
                         y: top - shift,
                         turn: *turn,
+                        cut: *own,
                     });
                 }
             }
@@ -869,6 +871,7 @@ pub fn split_row(row: &RowLayout, cut: f32) -> Option<(RowLayout, RowLayout)> {
             | Placed::Shape { rect, .. }
             | Placed::Graphic { rect, .. }
             | Placed::Clip { rect, .. }
+            | Placed::Frame { rect, .. }
             | Placed::Object { rect, .. } => {
                 if rect.bottom() <= cut + 0.01 {
                     a.push(it.clone());

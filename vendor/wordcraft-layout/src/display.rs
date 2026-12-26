@@ -191,6 +191,8 @@ pub struct DisplayOptions {
     pub dim_body: bool,
     /// Show tracked changes as markup (coloured, underlined/struck).
     pub markup: bool,
+    /// Review's Simple Markup, with `markup` off: the document as it reads with its changes in, and a red bar beside the lines that have any. (Studio addition.)
+    pub simple: bool,
     /// Show on-screen-only marks: equation placeholders and prompts (never in print or PDF).
     pub placeholders: bool,
     /// Review › Hide Ink: leave ink strokes out (they stay in the document).
@@ -209,6 +211,7 @@ impl Default for DisplayOptions {
             dim_header: true,
             dim_body: false,
             markup: true,
+            simple: false,
             placeholders: false,
             hide_ink: false,
             ink_apart: false,
@@ -393,8 +396,8 @@ pub fn page_display(doc: &Document, page: &Page, opts: &DisplayOptions) -> Vec<D
             }
         }
     }
-    if opts.markup && (opts.revisions.insertions_deletions || opts.revisions.formatting) && opts.revisions.changed_lines != ChangeBar::None {
-        change_bars(doc, page, &opts.revisions, ba, &mut out);
+    if (opts.markup || opts.simple) && (opts.revisions.insertions_deletions || opts.revisions.formatting) && opts.revisions.changed_lines != ChangeBar::None {
+        change_bars(doc, page, opts, ba, &mut out);
     }
     out
 }
@@ -503,7 +506,19 @@ pub const CHANGE_BAR: Rgb = Rgb(0x50, 0x50, 0x50);
 
 /// Bars in the margin beside body lines with tracked insertions or deletions, or (when shown)
 /// tracked formatting changes of their text, paragraph or paragraph mark.
-fn change_bars(doc: &Document, page: &Page, m: &MarkupOptions, alpha: f32, out: &mut Vec<Draw>) {
+fn change_bars(doc: &Document, page: &Page, opts: &DisplayOptions, alpha: f32, out: &mut Vec<Draw>) {
+    let (color, width) = if opts.markup { (opts.revisions.changed_lines_color.unwrap_or(CHANGE_BAR), 0.75) } else { (SIMPLE_BAR, 1.5) };
+    for (x, y0, y1) in changed_lines(doc, page, &opts.revisions) {
+        out.push(Draw::Line { x0: x, y0, x1: x, y1, width, color, stroke: Stroke::Solid, alpha });
+    }
+}
+
+/// The bars of Simple Markup. (Studio addition.)
+pub const SIMPLE_BAR: Rgb = Rgb(0xD1, 0x34, 0x38);
+
+/// Where a page has the bars beside its changed lines, each as how far along it is, its head and its foot. One that Simple Markup leaves words out of is changed too, though nothing of them is laid. (Studio change: apart from `change_bars`, for a press on one.)
+pub fn changed_lines(doc: &Document, page: &Page, m: &MarkupOptions) -> Vec<(f32, f32, f32)> {
+    let mut out = Vec::new();
     // Outside: the left margin, or the outer one of a right-hand page with mirrored margins.
     let right = match m.changed_lines {
         ChangeBar::Right => true,
@@ -511,7 +526,6 @@ fn change_bars(doc: &Document, page: &Page, m: &MarkupOptions, alpha: f32, out: 
         _ => false,
     };
     let bx = if right { page.body.right() + 9.0 } else { page.body.x - 9.0 };
-    let color = m.changed_lines_color.unwrap_or(CHANGE_BAR);
     for it in &page.items {
         let Placed::Lines { story, path, para: pl, l0, l1, y, turn, .. } = it else { continue };
         if turn.is_turned() {
@@ -523,19 +537,22 @@ fn change_bars(doc: &Document, page: &Page, m: &MarkupOptions, alpha: f32, out: 
         let mark_rev = para.is_some_and(|p| (text && (p.mark.ins.is_some() || p.mark.del.is_some())) || (fmt && p.mark.fmt_change.is_some()));
         // A paragraph whose own formatting changed is marked on every line.
         let para_fmt = fmt && para.is_some_and(|p| p.props.fmt_change.is_some());
+        let gone = if text { para.map(|p| p.deleted_ranges()).unwrap_or_default() } else { Vec::new() };
         for li in *l0..*l1 {
             let Some(line) = pl.lines.get(li) else { continue };
             let changed = para_fmt
+                || gone.iter().any(|g| g.start < line.stop && g.end > line.start || g.start == line.stop && line.end == LineEnd::Para)
                 || (line.c0..line.c1)
                     .filter_map(|k| pl.clusters.get(k).and_then(|c| pl.styles.get(c.style as usize)))
                     .any(|st| (text && (st.rc.ins.is_some() || st.rc.del.is_some())) || (fmt && st.rc.fmt.is_some()))
                 || (mark_rev && line.end == LineEnd::Para);
             if changed {
                 let top = y + (line.top - first.top);
-                out.push(Draw::Line { x0: bx, y0: top, x1: bx, y1: top + line.height, width: 0.75, color, stroke: Stroke::Solid, alpha });
+                out.push((bx, top, top + line.height));
             }
         }
     }
+    out
 }
 
 fn border_stroke(s: BorderStyle) -> Stroke {
@@ -606,8 +623,8 @@ fn item_in(doc: &Document, it: &Placed, opts: &DisplayOptions, alpha: f32, outer
             }
             spun(*spin, *rect, vec![Draw::Clip { rect: *rect, items: inner }], out)
         }
-        Placed::Cell { .. } | Placed::Object { .. } => {}
-        Placed::Lines { story, path, para, l0, l1, x, y, turn } if turn.is_turned() => {
+        Placed::Cell { .. } | Placed::Object { .. } | Placed::Frame { .. } => {}
+        Placed::Lines { story, path, para, l0, l1, x, y, turn, .. } if turn.is_turned() => {
             let mut items = Vec::new();
             lines(doc, *story, path, para, *l0, *l1, 0.0, 0.0, opts, alpha, &mut items);
             // Link areas are axis-aligned page rectangles: turned text gets none.
@@ -620,6 +637,12 @@ fn item_in(doc: &Document, it: &Placed, opts: &DisplayOptions, alpha: f32, outer
                 items = upright_east_asian(items);
             }
             out.push(Draw::Turned { x: *x, y: *y, turn: *turn, items });
+        }
+        // (Studio addition.)
+        Placed::Lines { story, path, para, l0, l1, x, y, cut: Some(cut), .. } => {
+            let mut items = Vec::new();
+            lines(doc, *story, path, para, *l0, *l1, *x, *y, opts, alpha, &mut items);
+            out.push(Draw::Clip { rect: *cut, items });
         }
         Placed::Lines { story, path, para, l0, l1, x, y, .. } => lines(doc, *story, path, para, *l0, *l1, *x, *y, opts, alpha, out),
     }
@@ -646,7 +669,7 @@ fn lines(
         let base = top + (line.baseline - line.top);
         let bottom = top + line.height;
         // Commented text gets a soft shade (comment anchors are object markers).
-        if opts.markup
+        if (opts.markup || opts.simple)
             && opts.revisions.comments
             && let Some(p) = para
         {

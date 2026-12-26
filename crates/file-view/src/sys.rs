@@ -19,6 +19,16 @@ pub fn opens(_: &str) -> bool {
     true
 }
 
+/// An address handed to the app that takes it, and the product told of one
+/// that none does (`Host::unopened`).
+pub fn go(address: &str, cx: &gpui::App) {
+    if opens(address) {
+        cx.open_url(address);
+    } else if let Some(host) = crate::host::host() {
+        host.unopened(address);
+    }
+}
+
 /// Show `path` selected in the file manager. macOS and Windows can select
 /// a file; on Linux the folder opens, as close as xdg gets without D-Bus.
 pub fn reveal(path: &std::path::Path) {
@@ -769,4 +779,92 @@ pub fn speak(_words: &str) {}
 #[cfg(not(target_os = "macos"))]
 pub fn speaking() -> bool {
     false
+}
+
+/// How the person has the system draw captions, for whatever writes what is said: the letters' color and face and how large they are beside the usual, and the ground under them.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CaptionLook {
+    pub ink: gpui::Hsla,
+    pub ground: gpui::Hsla,
+    pub size: f32,
+    pub face: Option<gpui::SharedString>,
+}
+
+impl Default for CaptionLook {
+    fn default() -> Self {
+        CaptionLook { ink: gpui::white(), ground: gpui::black().opacity(0.72), size: 1., face: None }
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub fn caption_look() -> CaptionLook {
+    use std::ffi::c_void;
+    #[link(name = "MediaAccessibility", kind = "framework")]
+    extern "C" {
+        fn MACaptionAppearanceCopyForegroundColor(domain: isize, behavior: *mut isize) -> *const c_void;
+        fn MACaptionAppearanceCopyBackgroundColor(domain: isize, behavior: *mut isize) -> *const c_void;
+        fn MACaptionAppearanceGetForegroundOpacity(domain: isize, behavior: *mut isize) -> f64;
+        fn MACaptionAppearanceGetBackgroundOpacity(domain: isize, behavior: *mut isize) -> f64;
+        fn MACaptionAppearanceGetRelativeCharacterSize(domain: isize, behavior: *mut isize) -> f64;
+        fn MACaptionAppearanceCopyFontDescriptorForStyle(domain: isize, behavior: *mut isize, style: isize) -> *const c_void;
+    }
+    #[link(name = "CoreGraphics", kind = "framework")]
+    extern "C" {
+        fn CGColorGetNumberOfComponents(color: *const c_void) -> usize;
+        fn CGColorGetComponents(color: *const c_void) -> *const f64;
+    }
+    #[link(name = "CoreFoundation", kind = "framework")]
+    extern "C" {
+        fn CFRelease(of: *mut c_void);
+    }
+    #[link(name = "CoreText", kind = "framework")]
+    extern "C" {
+        static kCTFontFamilyNameAttribute: *const c_void;
+        fn CTFontDescriptorCopyAttribute(of: *const c_void, what: *const c_void) -> *const c_void;
+    }
+    /// The person's own setting, over the system's.
+    const USER: isize = 1;
+    let none = std::ptr::null_mut();
+    // SAFETY: each `Copy` gives one to be let go, or nothing, and the components live as long as their color.
+    let color = |of: *const c_void, there: f64| -> Option<gpui::Hsla> {
+        if of.is_null() {
+            return None;
+        }
+        let all = unsafe { std::slice::from_raw_parts(CGColorGetComponents(of), CGColorGetNumberOfComponents(of)) }.to_vec();
+        unsafe { CFRelease(of.cast_mut()) };
+        let (r, g, b) = match all[..] {
+            [v] | [v, _] => (v, v, v),
+            [r, g, b, ..] => (r, g, b),
+            _ => return None,
+        };
+        Some(gpui::Rgba { r: r as f32, g: g as f32, b: b as f32, a: there as f32 }.into())
+    };
+    let plain = CaptionLook::default();
+    // SAFETY: the framework's own functions, which take no behavior where none is asked for.
+    unsafe {
+        let ink = color(MACaptionAppearanceCopyForegroundColor(USER, none), MACaptionAppearanceGetForegroundOpacity(USER, none));
+        let ground = color(MACaptionAppearanceCopyBackgroundColor(USER, none), MACaptionAppearanceGetBackgroundOpacity(USER, none));
+        let size = MACaptionAppearanceGetRelativeCharacterSize(USER, none) as f32;
+        let face = MACaptionAppearanceCopyFontDescriptorForStyle(USER, none, 0);
+        let family = (!face.is_null()).then(|| {
+            // A name of the system's is a string of ours as it is, and this one is ours to let go.
+            let name = CTFontDescriptorCopyAttribute(face, kCTFontFamilyNameAttribute);
+            CFRelease(face.cast_mut());
+            objc2::rc::Retained::from_raw(name.cast_mut().cast::<objc2_foundation::NSString>()).map(|n| n.to_string())
+        });
+        let family = family.flatten();
+        CaptionLook {
+            ink: ink.unwrap_or(plain.ink),
+            // Letters with nothing under them cannot be read over a slide.
+            ground: ground.filter(|g| g.a > 0.05).unwrap_or(plain.ground),
+            size: if size.is_finite() && size > 0. { size.clamp(0.5, 3.) } else { 1. },
+            // The system's own faces have names that no list of faces has.
+            face: family.filter(|f| !f.starts_with('.')).map(Into::into),
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn caption_look() -> CaptionLook {
+    CaptionLook::default()
 }

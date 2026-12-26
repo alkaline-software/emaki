@@ -406,7 +406,7 @@ impl DeckPane {
     fn render_list(&mut self, h: f32, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let w = self.list_w();
-        let Some(deck) = self.deck().cloned() else { return div().into_any_element() };
+        let Some(deck) = self.deck().cloned().map(|d| self.drawn(d)) else { return div().into_any_element() };
         let (tw, th) = self.thumb(w);
         let row = th + GAP;
         let n = deck.slides.len();

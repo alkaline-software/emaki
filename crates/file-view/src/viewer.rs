@@ -60,6 +60,9 @@ impl EventEmitter<ViewerEvent> for Viewer {}
 pub struct Viewer {
     pane: Option<Entity<Pane>>,
     told: Option<Subscription>,
+    /// A text of the product's own that is exported with no file showing
+    /// (`export_words`).
+    pub(crate) words: Option<crate::export::Words>,
     pub(crate) scrollers: Rc<Scrollers>,
     pub(crate) menus: Menus,
     /// The sheet the file is exported from, and what goes on with no sheet
@@ -67,6 +70,8 @@ pub struct Viewer {
     /// (`export.rs`).
     pub(crate) export: Option<Box<crate::export::ExportSheet>>,
     pub(crate) making: Option<(&'static str, std::time::Instant)>,
+    /// A picture of the text over the window (`lightbox.rs`).
+    pub(crate) picture: Option<crate::lightbox::LightBox>,
     /// What each line of the file's own menu does, by its place, and whose.
     doing: Vec<(&'static str, MenuDo)>,
     doing_for: Option<WeakEntity<Pane>>,
@@ -140,10 +145,12 @@ impl Viewer {
         Self {
             pane: None,
             told: None,
+            words: None,
             scrollers,
             menus: Menus::default(),
             export: None,
             making: None,
+            picture: None,
             doing: Vec::new(),
             doing_for: None,
             written_at: Default::default(),
@@ -241,6 +248,11 @@ impl Viewer {
         cx.notify();
     }
 
+    /// Long lines folded or not, in every file.
+    pub fn turn_wrap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::pane::written::turn_wrap(window, cx);
+    }
+
     /// The panel beside the file out, or away.
     pub fn toggle_contents(&mut self, cx: &mut Context<Self>) {
         if crate::panel::is_apart() {
@@ -278,7 +290,7 @@ impl Viewer {
     /// Escape, where nothing that has the keyboard answers it: a menu goes,
     /// else what is chosen in the file is let go.
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.close_menu(cx) {
+        if self.close_menu(cx) || self.close_picture(window, cx) {
         } else if self.export.is_some() {
             self.close_export(window, cx);
         } else {
@@ -322,7 +334,7 @@ impl Viewer {
             .on_action(on::<ZoomIn>(this, |v, _, cx| v.zoom(Some(true), cx)))
             .on_action(on::<ZoomOut>(this, |v, _, cx| v.zoom(Some(false), cx)))
             .on_action(on::<ZoomReset>(this, |v, _, cx| v.zoom(None, cx)))
-            .on_action(on::<ToggleWrap>(this, |_, window, cx| crate::pane::written::turn_wrap(window, cx)))
+            .on_action(on::<ToggleWrap>(this, |v, window, cx| v.turn_wrap(window, cx)))
             .on_action(on::<FindHere>(this, |v, window, cx| v.find(false, window, cx)))
             .on_action(on::<Export>(this, |v, window, cx| v.export(window, cx)))
             .on_action(on::<Print>(this, |v, window, cx| v.print(window, cx)))
@@ -435,11 +447,17 @@ impl Viewer {
             (p.reader.is_some(), p.word.is_some(), p.deck().is_some(), p.grid().is_some())
         };
         let had = made(&pane, cx);
-        let body = pane.update(cx, |p, cx| {
+        pane.update(cx, |p, cx| {
             p.room = (sheet_w, sheet_h - 1.);
             p.beside = w - sheet_w;
             p.covered = covered;
             p.sync(window, cx);
+        });
+        // What the product stands over the words reads the pane, so it is made
+        // while no one holds it.
+        let over = crate::host().and_then(|h| h.over_words(&pane, window, cx));
+        let body = pane.update(cx, |p, cx| {
+            p.stand_over(over);
             p.draw(px(sheet_w), cx)
         });
         // What the file is read in was made in this very draw, after its
@@ -485,7 +503,9 @@ impl Viewer {
                 all.extend(grid.update(cx, |s, cx| s.over(window, cx)));
             }
             all.extend(reader.map(|r| r.read(cx).over()));
+            all.extend(pane.update(cx, |p, cx| p.draw_offers(window, cx)));
         }
+        all.extend(self.render_picture(window, cx));
         all.extend(self.render_export(window, cx));
         let pick = Rc::new(|this: &mut Self, what: &'static str, id: SharedString, window: &mut Window, cx: &mut Context<Self>| {
             this.menus.close(cx);
@@ -582,12 +602,34 @@ thread_local! {
     static VIEWERS: RefCell<Vec<(AnyWindowHandle, WeakEntity<Viewer>)>> = const { RefCell::new(Vec::new()) };
 }
 
+/// A text's pictures over the window it is in, from the one that stands at
+/// `from`.
+pub(crate) fn look_at(pictures: Vec<crate::lightbox::Seen>, at: usize, from: Bounds<Pixels>, window: &mut Window, cx: &mut App) {
+    if let Some(viewer) = of(window) {
+        viewer.update(cx, |v, cx| {
+            v.picture = Some(crate::lightbox::LightBox::new(pictures, at, from, window, cx));
+            cx.notify();
+        });
+    }
+}
+
+/// A menu whose choices are another pane's than the one showing: of what is in
+/// a frame.
+pub(crate) fn menu(pane: Entity<Pane>, at: Point<Pixels>, items: Vec<(&'static str, MenuDo)>, window: &mut Window, cx: &mut App) {
+    if let Some(viewer) = of(window) {
+        viewer.update(cx, |v, cx| v.heard(pane, &PaneEvent::Menu(at, items), cx));
+    }
+}
+
+fn of(window: &Window) -> Option<Entity<Viewer>> {
+    let here = window.window_handle();
+    VIEWERS.with(|v| v.borrow().iter().rev().filter(|(w, _)| *w == here).find_map(|(_, v)| v.upgrade()))
+}
+
 /// A link followed from the file showing in a window. False with no file to
 /// follow it from.
 pub(crate) fn follow(url: &str, window: &mut Window, cx: &mut App) -> bool {
-    let here = window.window_handle();
-    let viewer = VIEWERS.with(|v| v.borrow().iter().rev().filter(|(w, _)| *w == here).find_map(|(_, v)| v.upgrade()));
-    let Some(pane) = viewer.and_then(|v| v.read(cx).pane.clone()) else { return false };
+    let Some(pane) = of(window).and_then(|v| v.read(cx).pane.clone()) else { return false };
     pane.update(cx, |p, cx| p.open_link(url, window, cx));
     true
 }

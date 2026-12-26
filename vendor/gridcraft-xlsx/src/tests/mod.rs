@@ -1,6 +1,7 @@
 //! Integration-style tests: round trips, hand-written fixtures, hostile input and CSV.
 
 mod array_export;
+mod control_tests;
 mod csv_tests;
 mod encrypted_tests;
 mod fixtures;

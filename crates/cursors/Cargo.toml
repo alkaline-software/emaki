@@ -15,4 +15,4 @@ description = "The studio's cursors: what the pointer looks like over each thing
 gpui = "0.3.0"
 # What gpui draws an SVG with, at the version it has.
 base64 = "0.22"
-resvg = { version = "0.46.0", default-features = false }
+resvg = { version = "0.49", default-features = false }

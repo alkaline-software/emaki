@@ -26,6 +26,7 @@ Each is marked `(Studio addition.)` where it is made.
 10. **A diagram may be without its layout, its style and its colors** (`definitions` in `read/embed.rs`): their ids then name no part, `rIdOwn-lo` and the like. Word draws a diagram by the definition in the file and never by the drawing beside it, and only where the file has none by its own; it writes them in when it saves.
 11. **A tint and a shade are mixed in linear light** (`mix` in `read/drawing_color.rs`), as Office mixes them: a new shape's edge is `042433` where it was `030E14`.
 12. **A paragraph's frame** (`w:framePr`) is read and written, a drop cap's own attributes too.
+13. **A drop cap is written as Word writes one**: its letter on a line of an exact height, with its size, its place and its distance from the text, and read back the same (`merge` in `read/story.rs`, `write/story.rs`).
 
 ## Taking a newer one
 

@@ -23,6 +23,8 @@ pub struct Cell {
     pub h_merge: bool,
     pub v_merge: bool,
     pub vertical: Option<crate::text::TextDir>,
+    /// (Studio addition.) The bevel of the cell: its preset's name in the file, and how wide it is in points.
+    pub bevel: Option<(String, f64)>,
 }
 
 impl Cell {
