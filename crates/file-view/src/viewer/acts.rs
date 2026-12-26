@@ -29,9 +29,9 @@ pub struct ActsHere {
 
 /// What the file showing is written in.
 pub(super) enum Written {
-    Word(Entity<crate::word::WordPane>),
-    Deck(Entity<crate::deck::DeckPane>),
-    Sheet(Entity<SheetPane>),
+    Word(crate::written::Office<crate::word::WordPane>),
+    Deck(crate::written::Office<crate::deck::DeckPane>),
+    Sheet(crate::written::Office<SheetPane>),
     Text(Entity<Pane>),
 }
 

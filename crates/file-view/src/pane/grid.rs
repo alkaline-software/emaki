@@ -4,13 +4,14 @@
 
 use super::*;
 use crate::sheet::{Read, SheetEvent, SheetPane};
+use crate::written::{made, Office};
 
 /// A table as it was read, taken by the grid that shows it.
 pub(crate) type GridRead = Arc<std::sync::Mutex<Option<Read>>>;
 
 impl Pane {
     /// The grid showing.
-    pub(crate) fn grid(&self) -> Option<&Entity<SheetPane>> {
+    pub(crate) fn grid(&self) -> Option<&Office<SheetPane>> {
         self.sheet.as_ref().filter(|_| !self.raw && self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Grid(_))))
     }
 
@@ -30,7 +31,7 @@ impl Pane {
                 Some(sheet) if sheet.read(cx).dirty(cx) => {}
                 Some(sheet) => sheet.update(cx, |s, cx| s.reload(read, cx)),
                 None => {
-                    let sheet = cx.new(|cx| SheetPane::new(&path, read, window, cx));
+                    let Some(sheet) = made(|| cx.new(|cx| SheetPane::new(&path, read, window, cx))) else { return };
                     cx.subscribe(&sheet, |_, _, said: &SheetEvent, cx| match said {
                         SheetEvent::Said(words) if !words.is_empty() => cx.emit(PaneEvent::Bad(words.clone())),
                         SheetEvent::Done(words) => cx.emit(PaneEvent::Done(words.clone())),

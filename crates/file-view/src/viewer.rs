@@ -102,8 +102,8 @@ pub struct Viewer {
 /// file is still being read.
 pub(super) enum BesideOf {
     Pdf(Option<Entity<crate::reader::Reader>>),
-    Word(Option<Entity<crate::word::WordPane>>),
-    Deck(Option<Entity<crate::deck::DeckPane>>),
+    Word(Option<crate::written::Office<crate::word::WordPane>>),
+    Deck(Option<crate::written::Office<crate::deck::DeckPane>>),
     /// A text's headings, which the window draws.
     Text,
 }

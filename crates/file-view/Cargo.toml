@@ -8,9 +8,16 @@ description = "The studio's panes for files: text as it reads and as it is writt
 
 # This crate is the same in every product: it is written in the standards'
 # template and copied from there (docs/components.md of the standards).
+[features]
+default = ["office", "formatters"]
+# Word documents, workbooks and decks written in: off in a product that only looks at them (`Pane::look_at`), whose binary is then without the panes (`written.rs`).
+office = []
+# The formatters built in (`file_core::format`).
+formatters = ["file-core/formatters"]
+
 [dependencies]
 # What a file is, read and written, without a window.
-file-core = { path = "../file-core" }
+file-core = { path = "../file-core", default-features = false }
 # The panel a picture or a file for a document is asked for in.
 file-browser = { path = "../file-browser" }
 icons = { path = "../icons", features = ["files"] }

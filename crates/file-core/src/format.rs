@@ -19,6 +19,7 @@
 //! A file that does not parse is left as it is and the reason given.
 //! Slow: run off the main thread.
 
+#[cfg(feature = "formatters")]
 use std::ops::Range;
 use std::path::Path;
 
@@ -93,6 +94,26 @@ pub fn format(lang: &str, path: &Path, source: &str, on: &[String]) -> Result<Op
     let Some(listed) = listed(lang).filter(|l| on.iter().any(|k| k == l.key)) else { return Ok(None) };
     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| listed.file.to_string());
     let formed = match listed.key {
+        key if built_in(key) => within_here(key, path, &name, source)?,
+        _ => match editing::format(lang, path, source) {
+            Formatted::Changed(text) => Some(text),
+            Formatted::Same | Formatted::None | Formatted::Missing(_) => None,
+            Formatted::Failed(why) => return Err(why),
+        },
+    };
+    Ok(formed.filter(|text| text != source))
+}
+
+/// A language's formatter that is built in. Without them (`formatters`) the
+/// text is left as it is.
+#[cfg(not(feature = "formatters"))]
+fn within_here(_: &str, _: &Path, _: &str, _: &str) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
+#[cfg(feature = "formatters")]
+fn within_here(key: &str, path: &Path, name: &str, source: &str) -> Result<Option<String>, String> {
+    Ok(match key {
         "r" => air(source)?,
         "typescript" | "javascript" => {
             let config = dprint_plugin_typescript::configuration::ConfigurationBuilder::new().build();
@@ -118,17 +139,13 @@ pub fn format(lang: &str, path: &Path, source: &str, on: &[String]) -> Result<Op
             let config = dprint_plugin_toml::configuration::ConfigurationBuilder::new().build();
             dprint_plugin_toml::format_text(path, source, &config).map_err(|e| first_line(&e.to_string()))?
         }
-        _ => match editing::format(lang, path, source) {
-            Formatted::Changed(text) => Some(text),
-            Formatted::Same | Formatted::None | Formatted::Missing(_) => None,
-            Formatted::Failed(why) => return Err(why),
-        },
-    };
-    Ok(formed.filter(|text| text != source))
+        _ => None,
+    })
 }
 
 /// Where the numbers of a markdown text's numbered lists stand, in order,
 /// each with where its item ends.
+#[cfg(feature = "formatters")]
 fn item_numbers(text: &str) -> Vec<(Range<usize>, usize)> {
     use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
     let options = Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS;
@@ -155,6 +172,7 @@ fn item_numbers(text: &str) -> Vec<(Range<usize>, usize)> {
 /// counts every list from its first item, and a count begun again in the
 /// middle of one was written over. What stands under an item moves by what
 /// its number grew, so it is under the item still.
+#[cfg(feature = "formatters")]
 fn keep_numbers(source: &str, formed: String) -> String {
     let (was, is) = (item_numbers(source), item_numbers(&formed));
     if was.len() != is.len() {
@@ -238,6 +256,7 @@ fn within(old: &str, new: &str, at: usize) -> usize {
     }
 }
 
+#[cfg(feature = "formatters")]
 fn air(source: &str) -> Result<Option<String>, String> {
     let parse = air_r_parser::parse(source, air_r_parser::RParserOptions::default());
     if parse.has_error() {
@@ -248,11 +267,12 @@ fn air(source: &str) -> Result<Option<String>, String> {
 }
 
 /// A formatter's reason, as one line of it.
+#[cfg(feature = "formatters")]
 fn first_line(why: &str) -> String {
     why.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or("it does not parse").chars().take(160).collect()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "formatters"))]
 mod tests {
     use super::*;
 

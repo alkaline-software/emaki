@@ -4,18 +4,19 @@
 
 use super::*;
 use crate::deck::{DeckEvent, DeckPane, Opened};
+use crate::written::{made, Office};
 
 /// The pane's deck, and one read that is yet to be given a pane, which is
 /// made with the window at hand (`Pane::sync`).
 #[derive(Default)]
 pub(crate) struct DeckHere {
-    pub(crate) pane: Option<Entity<DeckPane>>,
+    pub(crate) pane: Option<Office<DeckPane>>,
     due: Option<(PathBuf, Option<Opened>)>,
 }
 
 impl Pane {
     /// The deck, while it is what the pane shows.
-    pub(crate) fn deck(&self) -> Option<&Entity<DeckPane>> {
+    pub(crate) fn deck(&self) -> Option<&Office<DeckPane>> {
         self.deck.pane.as_ref().filter(|_| self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Deck)))
     }
 
@@ -64,7 +65,7 @@ impl Pane {
             match (self.deck.pane.clone().filter(|d| d.read(cx).path == path), opened) {
                 (Some(pane), Some(opened)) => pane.update(cx, |d, cx| d.reload(opened, cx)),
                 (_, opened) => {
-                    let pane = cx.new(|cx| DeckPane::new(&path, opened, window, cx));
+                    let Some(pane) = made(|| cx.new(|cx| DeckPane::new(&path, opened, window, cx))) else { return };
                     cx.subscribe(&pane, |_, _, said: &DeckEvent, cx| {
                         match said {
                             DeckEvent::Done(words) => cx.emit(PaneEvent::Done(words.clone())),

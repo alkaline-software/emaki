@@ -84,7 +84,7 @@ impl Pane {
     }
 
     /// The Word document showing.
-    pub(crate) fn word_here(&self) -> Option<Entity<crate::word::WordPane>> {
+    pub(crate) fn word_here(&self) -> Option<crate::written::Office<crate::word::WordPane>> {
         self.word.clone().filter(|_| self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Word)))
     }
 
@@ -95,7 +95,7 @@ impl Pane {
 
     /// The grid of a workbook, which has pictures over its cells; a table that
     /// is a text has none.
-    fn book(&self) -> Option<Entity<crate::sheet::SheetPane>> {
+    fn book(&self) -> Option<crate::written::Office<crate::sheet::SheetPane>> {
         let book = self.path.extension().is_some_and(|e| crate::sheet::data::is_book(&e.to_string_lossy().to_ascii_lowercase()));
         self.grid().filter(|_| book).cloned()
     }

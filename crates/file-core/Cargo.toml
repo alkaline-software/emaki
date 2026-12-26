@@ -8,6 +8,11 @@ description = "The studio's reading and writing of files, without a window: what
 
 # This crate is the same in every product: it is written in the standards'
 # template and copied from there (docs/components.md of the standards).
+[features]
+default = ["formatters"]
+# Air and dprint, built in: off in a product that tidies no file up.
+formatters = ["dep:air_r_parser", "dep:air_r_formatter", "dep:dprint-core", "dep:dprint-plugin-typescript", "dep:dprint-plugin-json", "dep:dprint-plugin-markdown", "dep:dprint-plugin-toml"]
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
@@ -43,17 +48,17 @@ tar = { version = "0.4", default-features = false }
 # file's pane is formatted as Air's own extension formats one on save.
 # Not on crates.io; the revision is the pin. The parser is the copy in
 # vendor/air_r_parser, built on the tree-sitter the window already has.
-air_r_parser = { path = "../../vendor/air_r_parser" }
-air_r_formatter = { git = "https://github.com/posit-dev/air", rev = "8d20826ccf65a0ccc1d6a82e78d308213271667c" }
+air_r_parser = { path = "../../vendor/air_r_parser", optional = true }
+air_r_formatter = { git = "https://github.com/posit-dev/air", rev = "8d20826ccf65a0ccc1d6a82e78d308213271667c", optional = true }
 
 # dprint's formatters, in the process as Air is: TypeScript and
 # JavaScript, JSON, Markdown and TOML. Each is a library as well as a
 # plugin of dprint's, so nothing is downloaded or run.
-dprint-core = "0.70"
-dprint-plugin-typescript = "0.96"
-dprint-plugin-json = "0.25"
-dprint-plugin-markdown = "0.26"
-dprint-plugin-toml = "0.9"
+dprint-core = { version = "0.70", optional = true }
+dprint-plugin-typescript = { version = "0.96", optional = true }
+dprint-plugin-json = { version = "0.25", optional = true }
+dprint-plugin-markdown = { version = "0.26", optional = true }
+dprint-plugin-toml = { version = "0.9", optional = true }
 # Where a markdown text's list numbers stand, which its formatter counts anew (`format.rs`).
 pulldown-cmark = { version = "0.13", default-features = false }
 

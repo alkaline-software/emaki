@@ -242,7 +242,7 @@ pub struct Pane {
     conflict: Option<Option<std::time::SystemTime>>,
     pictures: Entity<crate::pictures::Kept>,
     // -- a Word document
-    pub(crate) word: Option<Entity<crate::word::WordPane>>,
+    pub(crate) word: Option<crate::written::Office<crate::word::WordPane>>,
     word_scroll: Option<ScrollHandle>,
     /// A document read and not yet given its view.
     word_due: Option<(PathBuf, crate::word::Opened)>,
@@ -286,7 +286,7 @@ pub struct Pane {
     /// The views a notebook is read in, for ⌘A.
     read_views: gpui_component::text::KeptViews,
     // -- a table, and its text on its way to the code editor
-    pub(crate) sheet: Option<Entity<crate::sheet::SheetPane>>,
+    pub(crate) sheet: Option<crate::written::Office<crate::sheet::SheetPane>>,
     pub(crate) grid_text: Option<Arc<str>>,
     pub(crate) password_input: Entity<gpui_component::input::InputState>,
     // -- the headings
@@ -972,7 +972,7 @@ impl Pane {
 
     /// A Word document in a pane of its own, to be written in.
     fn take_word(&mut self, path: &Path, doc: crate::word::Opened, window: &mut Window, cx: &mut Context<Self>) {
-        let pane = cx.new(|cx| crate::word::WordPane::new(path, doc, window, cx));
+        let Some(pane) = crate::written::made(|| cx.new(|cx| crate::word::WordPane::new(path, doc, window, cx))) else { return };
         cx.subscribe(&pane, |_, _, said: &crate::word::WordEvent, cx| {
             match said {
                 crate::word::WordEvent::Said(words) => cx.emit(PaneEvent::Bad(words.clone())),

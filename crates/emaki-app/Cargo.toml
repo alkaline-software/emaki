@@ -82,7 +82,7 @@ block2 = "0.6"
 # have CJK characters, which are monospaced, where a face's file is
 # (`fonts::system_families`). gpui's own, already in the build.
 core-text = "21"
-objc2-app-kit = { version = "0.3", features = ["NSView", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSRunningApplication", "NSWorkspace", "NSSpellChecker", "NSPasteboard", "NSColor", "NSSound", "NSEvent", "NSDockTile", "NSMenu", "NSMenuItem", "NSGraphicsContext", "block2"] }
+objc2-app-kit = { version = "0.3", features = ["NSView", "NSFontManager", "NSWindow", "NSResponder", "NSApplication", "NSImage", "NSRunningApplication", "NSWorkspace", "NSSpellChecker", "NSPasteboard", "NSColor", "NSSound", "NSEvent", "NSDockTile", "NSMenu", "NSMenuItem", "NSGraphicsContext", "block2"] }
 objc2-foundation = { version = "0.3", features = ["NSData", "NSString", "NSURL", "NSArray", "NSRange", "NSDictionary", "NSUserDefaults", "NSBundle"] }
 # The system's leave to notify, asked at a press in the settings (`sys::may_notify`); gpui's own, already in the build.
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNNotificationSettings", "UNUserNotificationCenter"] }

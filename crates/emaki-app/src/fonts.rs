@@ -574,12 +574,13 @@ pub fn install(chat: &str, cjk: &str, mut custom: Custom, cx: &mut App) {
     for key in emaki_core::faces::here() {
         add_fetched(key, cx);
     }
-    let names = cx.text_system().all_font_names();
+    let mut listed: Option<Vec<String>> = None;
+    let mut has = |face: &str| crate::sys::has_font_family(face).unwrap_or_else(|| listed.get_or_insert_with(|| cx.text_system().all_font_names()).iter().any(|n| n == face));
     // `EMAKI_WORDMARK=<family>` draws the name in that face, for a look
     // at the one Windows and Linux get.
     let asked = std::env::var("EMAKI_WORDMARK").ok();
-    let wordmark = asked.or_else(|| WORDMARK_FACES.iter().find(|f| names.iter().any(|n| n == *f)).map(|f| f.to_string()));
-    let kanji = KANJI_FACES.iter().find(|f| names.iter().any(|n| n == *f)).map(|f| f.to_string());
+    let wordmark = asked.or_else(|| WORDMARK_FACES.iter().find(|f| has(f)).map(|f| f.to_string()));
+    let kanji = KANJI_FACES.iter().find(|f| has(f)).map(|f| f.to_string());
     custom.resolve(cx);
     let display = chat_name(chat, &custom);
     cx.set_global(ChatFonts { wordmark, kanji, display, cjk: cjk.to_string(), custom });

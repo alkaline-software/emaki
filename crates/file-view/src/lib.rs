@@ -68,6 +68,7 @@ mod viewer;
 pub mod widgets;
 pub mod word;
 mod words;
+mod written;
 
 pub use fetch::Fetcher;
 pub use viewer::{press, ways, ways_w, ActsHere, Export, FindHere, Print, ReplaceHere, Save, ToggleContents, ToggleRaw, ToggleWrap, Viewer, ViewerEvent, ZoomIn, ZoomOut, ZoomReset};
