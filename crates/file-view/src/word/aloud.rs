@@ -11,6 +11,7 @@ use crate::widgets::{anchor, float_shadow, swallow_click};
 
 /// What the voice says of itself.
 #[derive(Debug)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(super) enum Heard {
     /// On the word at a place, in the system's units.
     Word(std::ops::Range<usize>),

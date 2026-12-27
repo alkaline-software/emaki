@@ -109,6 +109,12 @@ impl Pane {
         cx.notify();
     }
 
+    /// What is selected in the window, or the caret: a menu a finger asks for
+    /// drops from there.
+    pub fn caret_box(&self, cx: &App) -> Option<Bounds<Pixels>> {
+        self.canvas().and_then(|e| e.read(cx).chosen_box())
+    }
+
     /// A stretch of the text (`text`, by its bytes) brought into view and
     /// selected, a picture or a frame there as the one thing it is, with the
     /// keyboard in the words. A file just opened goes there once it is drawn.
@@ -144,6 +150,8 @@ impl Pane {
     /// It takes no change and is read, or is written in again: turned by the
     /// product, whose own words over it go by `reads`. `edit` still changes it.
     pub fn set_reading(&mut self, on: bool, cx: &mut Context<Self>) {
+        // One that is only looked at is read whatever the product's notes are.
+        let on = on || self.looked;
         if self.reading_only != on {
             self.reading_only = on;
             // What stands in it is made again, with nothing to change on it.

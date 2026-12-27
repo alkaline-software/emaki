@@ -268,6 +268,7 @@ impl Played {
     }
 
     /// Its picture, where it has one and is past its first moment.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(super) fn frame(&self) -> Option<SurfaceSource> {
         self.of.video.then(|| self.clip.frame()).flatten()
     }

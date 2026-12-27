@@ -26,8 +26,12 @@ const DRAWN: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "tif
 
 /// Pictures the system reads and gpui does not: an iPhone's HEIC, AVIF,
 /// a camera's raw file, Photoshop's. Drawn from a PNG made from them once
-/// (`made`), on a Mac by ImageIO; elsewhere they wear their kind's tile.
+/// (`made`), on a Mac, an iPhone and an iPad by ImageIO; elsewhere they wear
+/// their kind's tile.
 const MADE: &[&str] = &["heic", "heif", "avif", "jxl", "jp2", "psd", "tga", "exr", "hdr", "dng", "cr2", "cr3", "nef", "arw", "raf", "orf", "rw2"];
+
+/// Whether the system here makes a PNG of those.
+const MAKES: bool = cfg!(any(target_os = "macos", target_os = "ios"));
 
 /// Whether a file of this name is a picture, drawn or not.
 pub fn is_picture(name: &str) -> bool {
@@ -42,11 +46,11 @@ pub fn drawn_as_is(name: &str) -> bool {
     DRAWN.contains(&ext_of(name).as_str())
 }
 
-/// Whether a picture of this name can be drawn here: one gpui reads, or
-/// on a Mac one the system makes a PNG of.
+/// Whether a picture of this name can be drawn here: one gpui reads, or one
+/// the system makes a PNG of.
 pub fn can_draw(name: &str) -> bool {
     let ext = ext_of(name);
-    DRAWN.contains(&ext.as_str()) || (cfg!(target_os = "macos") && MADE.contains(&ext.as_str()))
+    DRAWN.contains(&ext.as_str()) || (MAKES && MADE.contains(&ext.as_str()))
 }
 
 /// Where the PNG made from `path` is kept: named for the file, its length
@@ -83,8 +87,29 @@ fn make(path: &Path, to: &Path) -> bool {
     made && std::fs::rename(&tmp, to).is_ok()
 }
 
-/// Off a Mac there is no reader for these: the file wears its tile.
-#[cfg(not(target_os = "macos"))]
+/// The same by UIKit, whose pictures ImageIO reads, turned as the file says.
+#[cfg(target_os = "ios")]
+fn make(path: &Path, to: &Path) -> bool {
+    use objc2::rc::Retained;
+    use objc2_foundation::NSString;
+    use objc2_ui_kit::UIImage;
+    const MOST: f64 = 1600.;
+    let small = (|| {
+        let whole = UIImage::imageWithContentsOfFile(&NSString::from_str(path.to_str()?))?;
+        // SAFETY: a picture's size may be read on any thread.
+        let size = unsafe { whole.size() };
+        let k = (MOST / size.width.max(size.height).max(1.)).min(1.);
+        let room = objc2_core_foundation::CGSize::new((size.width * k).round(), (size.height * k).round());
+        // SAFETY: a method of UIImage's since iOS 15, free of the main thread.
+        let small: Option<Retained<UIImage>> = unsafe { objc2::msg_send![&*whole, imageByPreparingThumbnailOfSize: room] };
+        small?.png_representation()
+    })();
+    let (Some(png), Some(dir)) = (small, to.parent()) else { return false };
+    std::fs::create_dir_all(dir).is_ok() && file_core::paths::write_atomic(to, &png.to_vec()).is_ok()
+}
+
+/// Elsewhere there is no reader for these: the file wears its tile.
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 fn make(_path: &Path, _to: &Path) -> bool {
     false
 }
@@ -155,7 +180,7 @@ impl Pane {
         if DRAWN.contains(&ext.as_str()) {
             return Some(path.to_path_buf());
         }
-        if !MADE.contains(&ext.as_str()) || !cfg!(target_os = "macos") {
+        if !MADE.contains(&ext.as_str()) || !MAKES {
             return None;
         }
         let to = made_path(path)?;

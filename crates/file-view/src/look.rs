@@ -190,25 +190,29 @@ pub fn row_plate(radius: f32, joined: (bool, bool)) -> gpui::Div {
 /// the crate has none, the queries in `queries/`: Julia's and MATLAB's from
 /// their grammars' repositories, under their MIT licenses; HCL's from
 /// Helix, under the MPL 2.0. Every other language is fetched (`grammars.rs`).
+/// The largest are left out with the feature `languages`.
 pub fn install_languages() {
     use gpui_component::highlighter::{LanguageConfig, LanguageRegistry};
     let add = |name: &str, language: tree_sitter::Language, highlights: &str, injections: &str, locals: &str| {
         LanguageRegistry::singleton().register(name, &LanguageConfig::new(name, language, vec![], highlights, injections, locals));
     };
     add("r", tree_sitter_r::LANGUAGE.into(), tree_sitter_r::HIGHLIGHTS_QUERY, "", tree_sitter_r::LOCALS_QUERY);
-    add("julia", tree_sitter_julia::LANGUAGE.into(), include_str!("queries/julia-highlights.scm"), "", "");
-    add("haskell", tree_sitter_haskell::LANGUAGE.into(), tree_sitter_haskell::HIGHLIGHTS_QUERY, "", tree_sitter_haskell::LOCALS_QUERY);
     add("dart", tree_sitter_dart::LANGUAGE.into(), tree_sitter_dart::HIGHLIGHTS_QUERY, "", tree_sitter_dart::LOCALS_QUERY);
     add("nix", tree_sitter_nix::LANGUAGE.into(), tree_sitter_nix::HIGHLIGHTS_QUERY, "", "");
     add("dockerfile", tree_sitter_containerfile::LANGUAGE.into(), tree_sitter_containerfile::HIGHLIGHTS_QUERY, "", "");
-    add("ocaml", tree_sitter_ocaml::LANGUAGE_OCAML.into(), tree_sitter_ocaml::HIGHLIGHTS_QUERY, "", tree_sitter_ocaml::LOCALS_QUERY);
     add("powershell", tree_sitter_powershell::LANGUAGE.into(), tree_sitter_powershell::HIGHLIGHTS_QUERY, "", "");
-    add("objc", tree_sitter_objc::LANGUAGE.into(), tree_sitter_objc::HIGHLIGHTS_QUERY, "", tree_sitter_objc::LOCALS_QUERY);
     add("xml", tree_sitter_xml::LANGUAGE_XML.into(), tree_sitter_xml::XML_HIGHLIGHT_QUERY, "", "");
     add("ini", tree_sitter_ini::LANGUAGE.into(), tree_sitter_ini::HIGHLIGHTS_QUERY, "", "");
     add("hcl", tree_sitter_hcl::LANGUAGE.into(), include_str!("queries/hcl-highlights.scm"), "", "");
     add("matlab", tree_sitter_matlab::LANGUAGE.into(), include_str!("queries/matlab-highlights.scm"), "", "");
-    add("fortran", tree_sitter_fortran::LANGUAGE.into(), tree_sitter_fortran::HIGHLIGHTS_QUERY, "", "");
+    #[cfg(feature = "languages")]
+    {
+        add("julia", tree_sitter_julia::LANGUAGE.into(), include_str!("queries/julia-highlights.scm"), "", "");
+        add("haskell", tree_sitter_haskell::LANGUAGE.into(), tree_sitter_haskell::HIGHLIGHTS_QUERY, "", tree_sitter_haskell::LOCALS_QUERY);
+        add("ocaml", tree_sitter_ocaml::LANGUAGE_OCAML.into(), tree_sitter_ocaml::HIGHLIGHTS_QUERY, "", tree_sitter_ocaml::LOCALS_QUERY);
+        add("objc", tree_sitter_objc::LANGUAGE.into(), tree_sitter_objc::HIGHLIGHTS_QUERY, "", tree_sitter_objc::LOCALS_QUERY);
+        add("fortran", tree_sitter_fortran::LANGUAGE.into(), tree_sitter_fortran::HIGHLIGHTS_QUERY, "", "");
+    }
 }
 
 #[cfg(test)]

@@ -1009,8 +1009,14 @@ fn read(text: &str, header: bool) -> Analysis {
         let Some(color) = alert_color(body) else { continue };
         let from = line_starts[i] + at + lead;
         let to = from + body.len();
+        // With a title of its own the mark goes whole and the title is read;
+        // else the kind's name is the title.
+        let (open, close) = match alert_title(body) {
+            "" => (from..from + 2, from + body.find(']').unwrap_or(body.len() - 1)..to),
+            title => (from..to - title.len(), to..to),
+        };
         for kind in [SpanKind::Strong, SpanKind::Color(Some(color), None)] {
-            a.spans.push(Span { range: from..to, kind, open: from..from + 2, close: to - 1..to });
+            a.spans.push(Span { range: from..to, kind, open: open.clone(), close: close.clone() });
         }
         for line in lines[i..].iter_mut().take_while(|l| l.quote_depth > 0) {
             line.alert = Some(color);
@@ -1042,9 +1048,13 @@ fn read(text: &str, header: bool) -> Analysis {
 }
 
 /// The color of a GitHub alert by the first line of its quote, as GitHub
-/// gives each kind.
+/// gives each kind. A title of its own may follow the mark, as Obsidian
+/// writes one, and the sign of a fold before it.
 pub fn alert_color(first: &str) -> Option<Rgb> {
-    let kind = first.strip_prefix("[!")?.strip_suffix(']')?;
+    let (kind, after) = first.strip_prefix("[!")?.split_once(']')?;
+    if !after.trim_start_matches(['-', '+']).is_empty() && !after.trim_start_matches(['-', '+']).starts_with(' ') {
+        return None;
+    }
     Some(match kind.to_ascii_uppercase().as_str() {
         "NOTE" => Rgb(0x2f, 0x7f, 0xe0),
         "TIP" => Rgb(0x2d, 0xa4, 0x4e),
@@ -1053,6 +1063,11 @@ pub fn alert_color(first: &str) -> Option<Rgb> {
         "CAUTION" => Rgb(0xe5, 0x53, 0x4b),
         _ => return None,
     })
+}
+
+/// The title an alert's first line gives after its mark, none where empty.
+pub fn alert_title(first: &str) -> &str {
+    first.split_once(']').map_or("", |(_, after)| after.trim_start_matches(['-', '+']).trim())
 }
 
 /// Whether words are a GitHub alert's mark.
@@ -1530,6 +1545,14 @@ mod tests {
         assert_eq!((a.lines[3].alert, a.lines[4].alert), (None, None));
         let title = a.spans.iter().find(|s| s.kind == SpanKind::Color(amber, None)).expect("the title is colored");
         assert_eq!((&text[title.inner()], &text[title.open.clone()], &text[title.close.clone()]), ("WARNING", "[!", "]"));
+        // One with a title of its own reads as the title.
+        for (text, open) in [("> [!note] Mind the step\n> Words.\n", "[!note] "), ("> [!note]- Mind the step\n> Words.\n", "[!note]- ")] {
+            let a = analyze(text);
+            assert_eq!(a.lines[1].alert, alert_color("[!NOTE]"));
+            let title = a.spans.iter().find(|s| matches!(s.kind, SpanKind::Color(Some(_), None))).expect("the title is colored");
+            assert_eq!((&text[title.inner()], &text[title.open.clone()]), ("Mind the step", open));
+        }
+        assert_eq!(alert_color("[!note](a.md)"), None, "a link is a link");
     }
 
     #[test]

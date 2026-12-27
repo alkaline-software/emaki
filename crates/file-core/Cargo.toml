@@ -9,9 +9,12 @@ description = "The studio's reading and writing of files, without a window: what
 # This crate is the same in every product: it is written in the standards'
 # template and copied from there (docs/components.md of the standards).
 [features]
-default = ["formatters"]
+default = ["formatters", "parquet"]
 # Air and dprint, built in: off in a product that tidies no file up.
 formatters = ["dep:air_r_parser", "dep:air_r_formatter", "dep:dprint-core", "dep:dprint-plugin-typescript", "dep:dprint-plugin-json", "dep:dprint-plugin-markdown", "dep:dprint-plugin-toml"]
+
+# Parquet files read and written (`parquet_file.rs`): eight megabytes of a program, off in one that has not the room.
+parquet = ["dep:parquet", "dep:arrow-array", "dep:arrow-cast", "dep:arrow-json", "dep:arrow-schema"]
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
@@ -68,11 +71,11 @@ pulldown-cmark = { version = "0.13", default-features = false }
 # it had (`parquet_file.rs`): Apache's own reader and writer, with the parts
 # of Arrow that turn a value into words and back. The codecs are the ones
 # files are written with; all but zstd are Rust.
-parquet = { version = "60", default-features = false, features = ["arrow", "arrow_canonical_extension_types", "snap", "flate2", "flate2-rust_backened", "lz4", "zstd", "brotli"] }
-arrow-array = { version = "60", default-features = false, features = ["chrono-tz"] }
-arrow-cast = { version = "60", default-features = false }
-arrow-json = { version = "60", default-features = false }
-arrow-schema = { version = "60", default-features = false }
+parquet = { version = "60", default-features = false, features = ["arrow", "arrow_canonical_extension_types", "snap", "flate2", "flate2-rust_backened", "lz4", "zstd", "brotli"], optional = true }
+arrow-array = { version = "60", default-features = false, features = ["chrono-tz"], optional = true }
+arrow-cast = { version = "60", default-features = false, optional = true }
+arrow-json = { version = "60", default-features = false, optional = true }
+arrow-schema = { version = "60", default-features = false, optional = true }
 
 # Math in a document set as Typst sets it (`math.rs`): Typst's own
 # compiler and its SVG export, and MiTeX, which writes LaTeX math as

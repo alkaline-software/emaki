@@ -93,6 +93,19 @@ pub trait Host: 'static {
         Vec::new()
     }
 
+    /// The product's own choices in the system's menu at a finger's caret, after
+    /// the words' own, asked by the same name (`docs/touch.md`).
+    fn choices_at_caret(&self) -> Vec<Choice> {
+        Vec::new()
+    }
+
+    /// What of the product's a finger needs with something of a file's over the
+    /// window: laid in it, `key` its name and `shown` how far it has come, 0 to
+    /// 1. A system's view the product has over the window goes under it by this.
+    fn covers(&self, _key: &'static str, _shown: f32) -> Option<gpui::AnyElement> {
+        None
+    }
+
     /// A file opened outside the product: with the app the system has for
     /// its kind.
     fn open_elsewhere(&self, path: &Path) {
@@ -196,6 +209,8 @@ pub enum Rows {
     Tall,
     /// A narrow pane beside something else: as tall as a pane's head.
     Slim,
+    /// A window a finger works.
+    Finger,
 }
 
 /// How the panes were left, the same for every file.

@@ -82,6 +82,7 @@ struct Sizes {
 }
 
 const TALL: Sizes = Sizes { button: 28., icon: 16., field: 26., words: 12., hairline: 15., kinds: 15. };
+const FINGER: Sizes = Sizes { button: 40., icon: 19., field: 36., words: 15., hairline: 15., kinds: 22. };
 const SLIM: Sizes = Sizes { button: 24., icon: 14., field: 22., words: 11.5, hairline: 13., kinds: 13. };
 
 thread_local! {
@@ -92,13 +93,18 @@ pub(crate) fn set_rows(rows: crate::Rows) {
     SIZES.set((rows, match rows {
         crate::Rows::Tall => TALL,
         crate::Rows::Slim => SLIM,
+        crate::Rows::Finger => FINGER,
     }));
 }
 
 /// `tall` in tall rows and `slim` in slim ones, for what one place alone
-/// measures.
+/// measures; a finger's is a tall one's and a fifth more.
 pub(crate) fn by_rows(tall: f32, slim: f32) -> f32 {
-    if SIZES.get().0 == crate::Rows::Slim { slim } else { tall }
+    match SIZES.get().0 {
+        crate::Rows::Tall => tall,
+        crate::Rows::Slim => slim,
+        crate::Rows::Finger => (tall * 1.2).round(),
+    }
 }
 
 /// How large a button of a strip is, and the icon in it.

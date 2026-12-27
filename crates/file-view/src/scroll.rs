@@ -172,6 +172,8 @@ pub struct Scrollers {
     gone: Cell<Point<Pixels>>,
     owed: Cell<Point<Pixels>>,
     last: Cell<Option<Instant>>,
+    /// The scroller a finger pulls past its end (`touch.rs`).
+    pub stretches: crate::touch::Stretches,
 }
 
 impl Scrollers {
@@ -236,6 +238,7 @@ impl Scrollers {
         let since = self.last.get().map(|at| now.duration_since(at));
         let fresh = since.is_none_or(|since| since > GAP);
         self.last.set(Some(now));
+        self.stretches.hear(e);
         self.owed.set(Point::default());
         let begins = match e.touch_phase {
             TouchPhase::Started => true,
@@ -258,6 +261,7 @@ impl Scrollers {
             *self.owner.borrow_mut() = Owner::None;
         }
         let gone = self.gone.get() + delta;
+        let mut told = false;
         if self.still.get() && gone != Point::default() {
             let held = command(&e.modifiers);
             let ends = matches!(e.touch_phase, TouchPhase::Ended | TouchPhase::Cancelled);
@@ -265,6 +269,7 @@ impl Scrollers {
                 self.gone.set(gone);
                 return Route::Stop;
             }
+            told = true;
             self.still.set(false);
             self.gone.set(Point::default());
             self.owed.set(gone - delta);
@@ -324,11 +329,26 @@ impl Scrollers {
                 let (at, most) = (owner.offset(), owner.max_offset());
                 // A scroll down the page that leans a little stays down it.
                 let dx = if zoom.is_none() || delta.x.abs() < delta.y.abs() * 0.35 { px(0.) } else { delta.x };
+                let dy = if e.source == gpui::ScrollSource::Touch { self.stretches.pull(&owner, at.y, delta.y, told) } else { delta.y };
                 let x = if dx == px(0.) { at.x } else { (at.x + dx).clamp(-most.x, px(0.)) };
-                owner.set_offset(point(x, (at.y + delta.y).clamp(-most.y, px(0.))));
+                let to = point(x, (at.y + dy).clamp(-most.y, px(0.)));
+                owner.set_offset(to);
+                self.stretches.moved(delta, at, to);
                 Route::Stop
             }
         }
+    }
+
+    /// Whether a touch at `at` is in the scroller the gesture routed last belongs
+    /// to: one that lands while a fling still goes stops the fling when it is,
+    /// and is a press of its own when it is not.
+    pub fn owned_at(&self, at: &Point<Pixels>) -> bool {
+        matches!(&*self.owner.borrow(), Owner::Some(s) if s.contains(at))
+    }
+
+    /// Whether the gesture routed last began over nothing that scrolls.
+    pub fn nowhere(&self) -> bool {
+        matches!(&*self.owner.borrow(), Owner::Nowhere)
     }
 
     /// Whether something named here stands over the window.

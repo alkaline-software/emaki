@@ -9,6 +9,7 @@ use std::path::PathBuf;
 
 /// What is made a PDF of.
 #[derive(Clone)]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 pub(crate) enum Page {
     /// A file, with the text its editor holds, and the folder it may read.
     File { path: PathBuf, text: std::sync::Arc<str>, root: PathBuf },

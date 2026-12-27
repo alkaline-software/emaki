@@ -143,7 +143,7 @@ pub(crate) fn options(quarto: bool) -> Options {
 pub(crate) fn events(text: &str, quarto: bool) -> Vec<Event<'static>> {
     let parse = |text: &str| -> Vec<Event<'static>> { html::parts(text, options(quarto)).into_iter().flat_map(|r| TextMergeStream::new(Parser::new_ext(&text[r], options(quarto))).map(Event::into_static)).collect() };
     if !quarto {
-        return parse(text);
+        return titled(parse(text));
     }
     let (pieces, given) = cut(text);
     let mut out = Vec::new();
@@ -156,6 +156,55 @@ pub(crate) fn events(text: &str, quarto: bool) -> Vec<Event<'static>> {
         }
     }
     out
+}
+
+/// An alert with a title of its own (`> [!note] Title`), as Obsidian writes
+/// one: GitHub's reading of markdown has it a plain quote, so it is told as the
+/// callout it is.
+fn titled(events: Vec<Event<'static>>) -> Vec<Event<'static>> {
+    let mut out: Vec<Event<'static>> = Vec::with_capacity(events.len());
+    let mut quotes = Vec::new();
+    let mut events = events.into_iter().peekable();
+    while let Some(ev) = events.next() {
+        match &ev {
+            Event::Start(Tag::BlockQuote(_)) => quotes.push(false),
+            Event::End(TagEnd::BlockQuote(_)) if quotes.pop() == Some(true) => {
+                out.push(Event::Html(format!("{MARK}close").into()));
+                continue;
+            }
+            Event::Text(words) if matches!(out[..], [.., Event::Start(Tag::BlockQuote(None)), Event::Start(Tag::Paragraph)]) => {
+                if let Some((kind, title)) = alert(words) {
+                    let mut title = title.to_string();
+                    // The rest of its line, dressed or not, is the title too.
+                    while let Some(more) = events.next_if(|e| !matches!(e, Event::SoftBreak | Event::HardBreak | Event::End(TagEnd::Paragraph))) {
+                        if let Event::Text(t) | Event::Code(t) = more {
+                            title.push_str(&t);
+                        }
+                    }
+                    out.truncate(out.len() - 2);
+                    out.push(Event::Html(format!("{MARK}{{.callout-{kind} title=\"{}\"}}", title.trim().replace('"', "\u{201d}")).into()));
+                    if !matches!(events.next(), Some(Event::End(_)) | None) {
+                        out.push(Event::Start(Tag::Paragraph));
+                    }
+                    if let Some(titled) = quotes.last_mut() {
+                        *titled = true;
+                    }
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        out.push(ev);
+    }
+    out
+}
+
+/// The kind of an alert and what follows its mark.
+fn alert(words: &str) -> Option<(String, &str)> {
+    let (kind, after) = words.strip_prefix("[!")?.split_once(']')?;
+    let kind = kind.to_ascii_lowercase();
+    let title = after.trim_start_matches(['-', '+']);
+    (["note", "tip", "warning", "caution", "important"].contains(&kind.as_str()) && (title.is_empty() || title.starts_with(' '))).then_some((kind, title))
 }
 
 enum Piece {
@@ -406,6 +455,28 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    #[test]
+    fn an_alert_with_a_title_is_a_callout() {
+        let of = |text: &str| {
+            events(text, false)
+                .iter()
+                .filter_map(|e| match (sign(e), e) {
+                    (Some(Sign::Open(a)), _) => Some(format!("<{a}>")),
+                    (Some(Sign::Close), _) => Some("</>".into()),
+                    (_, Event::Text(t)) => Some(t.to_string()),
+                    (_, Event::Start(Tag::BlockQuote(k))) => Some(format!("({}", if k.is_some() { "!" } else { "" })),
+                    (_, Event::End(TagEnd::BlockQuote(_))) => Some(")".into()),
+                    (_, Event::End(TagEnd::Paragraph)) => Some("/".into()),
+                    _ => None,
+                })
+                .collect::<String>()
+        };
+        assert_eq!(of("> [!note] A *b*\n> in\n>\n> > deep\n\nout\n"), "<{.callout-note title=\"A b\"}>in/(deep/)</>out/");
+        assert_eq!(of("> [!tip]- Alone\n"), "<{.callout-tip title=\"Alone\"}></>");
+        assert_eq!(of("> [!note]\n> in\n"), "(!in/)");
+        assert_eq!(of("> [!nope] A\n"), "([!nope] A/)");
     }
 
     #[test]

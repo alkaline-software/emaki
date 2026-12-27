@@ -39,7 +39,7 @@ pub(super) fn size_of(size: CardSize, room: f32) -> (f32, f32) {
         CardSize::Small => (room, SMALL_H),
         CardSize::Medium => (room, MEDIUM_H),
         CardSize::Large => {
-            let w = room.min(LARGE_W).round();
+            let w = if crate::touch::full_width() { room } else { room.min(LARGE_W) }.round();
             (w, (w * 0.5).round() + LARGE_WORDS)
         }
     }

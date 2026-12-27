@@ -10,6 +10,12 @@
 //! own, and a menu. A picture's and a page's edge takes a drag, as a window's
 //! does; the line is written once, as it is let go.
 //!
+//! Under a finger (`touch.rs`) nothing comes with a pointer: the bar is there
+//! while the line is the one selected, a tap opens a picture and follows a card,
+//! and what is in a frame scrolls only while it is selected, so a pull over one
+//! as wide as the page goes on with the page. In a window as narrow as a phone's
+//! one is as wide as the words, whatever its line asks.
+//!
 //! Its height goes by its line, its file's own measure and the room, never by
 //! what has come in of it, so nothing moves as it is read.
 
@@ -33,6 +39,7 @@ use crate::naming::CARET;
 use crate::pane::framed::{Framed, Frames};
 use crate::pane::Pane;
 use crate::scroll::{Inner, Scrollers};
+use crate::touch;
 use crate::widgets::{chosen, mix, swallow_click, tip, Glide, Lights as _};
 
 mod card;
@@ -58,9 +65,14 @@ const WORDS: (f32, f32) = (56., 560.);
 const WORDS_PAD: (f32, f32) = (18., 12.);
 /// A frame while it is not known how tall it is.
 const UNREAD: f32 = 120.;
-const BAR: f32 = 36.;
+const BAR: f32 = touch::by(36., 44.);
 /// The line of a table's name, which stands for good.
-const HEAD: f32 = 32.;
+const HEAD: f32 = touch::by(32., 44.);
+/// A button of the bar, its icon, and the size of the bar's words.
+const BUTTON: f32 = touch::by(24., 34.);
+const ICON: f32 = touch::by(14., 17.);
+const NAME: f32 = touch::by(12.5, 14.);
+const NUMBER: f32 = touch::by(12., 14.);
 const BAR_IN: Duration = Duration::from_millis(180);
 
 /// What one is.
@@ -118,9 +130,14 @@ pub(crate) struct Place {
 }
 
 impl Facts {
-    /// Whether it has a width and a side to be given.
-    fn sized(&self) -> bool {
-        matches!(self.what, What::Picture | What::Frame(Frames::Pages) | What::Clip { film: true })
+    /// Whether it has a width to be given.
+    pub(crate) fn sized(&self) -> bool {
+        !touch::full_width() && matches!(self.what, What::Picture | What::Frame(Frames::Pages) | What::Clip { film: true })
+    }
+
+    /// Whether it has a side to stand at.
+    pub(crate) fn placed(&self) -> bool {
+        self.sized() || !touch::full_width() && self.what == What::Card(CardSize::Large)
     }
 
     fn least(&self) -> f32 {
@@ -142,7 +159,9 @@ impl Facts {
         let (w, h) = match self.what {
             What::Picture | What::Frame(Frames::Pages) | What::Clip { film: true } => {
                 let (own, tall) = (self.own.0.max(1.), self.own.1.max(1.));
-                let asked = self.lone.width.map(|w| w.in_room(room));
+                // The whole width, and a picture never past its own.
+                let full = touch::full_width().then(|| if self.what == What::Picture { own.min(room) } else { room });
+                let asked = full.or(self.lone.width.map(|w| w.in_room(room)));
                 let w = self.hold.get().or(asked).unwrap_or_else(|| self.natural(room)).min(room).max(self.least().min(room)).round();
                 let h = match self.what {
                     // One page whole, with the room the reader keeps round it.
@@ -255,6 +274,8 @@ pub(crate) struct Figure {
     drag: Option<Drag>,
     /// Where its box was last painted.
     at: Rc<Cell<Bounds<Pixels>>>,
+    /// What of the window the page it stands in shows.
+    view: Rc<Cell<Bounds<Pixels>>>,
     renaming: Option<(Entity<InputState>, Subscription)>,
     page_field: Option<(Entity<InputState>, Subscription)>,
     /// When its file was written, as it was read.
@@ -292,7 +313,10 @@ pub(crate) fn known(lone: &Lone, file: Option<&Path>) -> Option<Known> {
         return Some(Known { what: What::Picture, own: (w as f32, h as f32), drawn: Some(drawn), words: 0. });
     }
     if crate::media::is_video(&name) || crate::media::is_sound(&name) {
-        let probe = crate::media::probe(file)?;
+        // With no player of the system's here a clip is a card, which opens it.
+        let Some(probe) = crate::media::probe(file) else {
+            return cfg!(not(target_os = "macos")).then_some(Known { what: What::Card(CardSize::Small), own: (0., 0.), drawn: None, words: 0. });
+        };
         let size = if probe.video { (probe.size.0 as f32, probe.size.1 as f32) } else { (0., 0.) };
         return Some(Known { what: What::Clip { film: probe.video }, own: size, drawn: None, words: 0. });
     }
@@ -312,7 +336,9 @@ impl Figure {
             (What::Card(_), _) => Body::Card(Default::default()),
             _ => Body::File(None),
         };
-        let facts = Rc::new(Facts { what: known.what, lone, own: known.own, words: Cell::new(known.words), hold: Default::default() });
+        // What is known is of the link, and two of one link may be cards of two sizes.
+        let what = lone.card.map_or(known.what, What::Card);
+        let facts = Rc::new(Facts { what, lone, own: known.own, words: Cell::new(known.words), hold: Default::default() });
         let mut me = Figure {
             held: Rc::new(RefCell::new(facts.clone())),
             facts,
@@ -328,6 +354,7 @@ impl Figure {
             edge: None,
             drag: None,
             at: Default::default(),
+            view: Default::default(),
             renaming: None,
             page_field: None,
             mtime: None,
@@ -481,7 +508,7 @@ impl Figure {
         window.prevent_default();
         let b = self.at.get();
         let (x, y) = (f32::from(ev.position.x - b.left()), f32::from(ev.position.y - b.top()));
-        let edge = Edge::at(x, y, f32::from(b.size.width), f32::from(b.size.height)).filter(|_| self.changes && self.facts.sized());
+        let edge = Edge::at(x, y, f32::from(b.size.width), f32::from(b.size.height)).filter(|_| self.changes && self.facts.sized() && !touch::ON);
         if let Some(edge) = edge {
             if ev.click_count >= 2 {
                 self.set_width(false, cx);
@@ -494,7 +521,7 @@ impl Figure {
         }
         let views = self.facts.what == What::Picture;
         let opens = matches!(self.facts.what, What::Card(_));
-        if ev.click_count >= 2 || !self.changes {
+        if ev.click_count >= 2 || !self.changes || touch::ON && (views || opens) {
             if views {
                 cx.emit(FigureEvent::View(b));
             } else if opens {
@@ -593,16 +620,17 @@ impl Figure {
             .id(id)
             .relative()
             .flex_shrink_0()
-            .size(px(24.))
+            .size(px(BUTTON))
             .flex()
             .items_center()
             .justify_center()
             .rounded(px(6.))
+            .children(touch::light(6.))
             .text_color(mix(theme.muted_foreground, theme.link, chosen(&key, on)))
             .lights_or(key.clone(), on, wash, theme.primary.opacity(0.14))
             .when(!live, |d| d.opacity(0.4))
             .cursor_pointer()
-            .child(Icon::default().path(icon).with_size(px(14.)))
+            .child(Icon::default().path(icon).with_size(px(ICON)))
             .managed_tooltip(move |window, cx| tip(words, window, cx))
             .on_mouse_down(MouseButton::Left, |_, window, cx| {
                 window.prevent_default();
@@ -646,15 +674,15 @@ impl Figure {
         }
         let theme = cx.theme().clone();
         // As wide as the number after it, as the foot's is.
-        let digits = crate::ribbon::measure(&"0".repeat(all.to_string().len()), 12., FontWeight::NORMAL, cx);
+        let digits = crate::ribbon::measure(&"0".repeat(all.to_string().len()), NUMBER, FontWeight::NORMAL, cx);
         Some(
             h_flex()
                 .flex_shrink_0()
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_action(|_: &Enter, _, _| {})
                 .on_action(cx.listener(|_, _: &Escape, _, cx| cx.emit(FigureEvent::Pick { keep: false })))
-                .child(div().w(px(digits + 10.)).h(px(22.)).px(px(5. - CARET)).flex().items_center().rounded(px(5.)).bg(theme.muted).text_size(px(12.)).cursor_text().child(Input::new(field).in_place().text_center()))
-                .child(div().pl(px(5.)).pr(px(2.)).whitespace_nowrap().text_size(px(12.)).text_color(theme.muted_foreground).child(format!("/ {all}")))
+                .child(div().w(px(digits + 10.)).h(px(touch::by(22., 30.))).px(px(5. - CARET)).flex().items_center().rounded(px(5.)).bg(theme.muted).text_size(px(NUMBER)).cursor_text().child(Input::new(field).in_place().text_center()))
+                .child(div().pl(px(5.)).pr(px(2.)).whitespace_nowrap().text_size(px(NUMBER)).text_color(theme.muted_foreground).child(format!("/ {all}")))
                 .into_any_element(),
         )
     }
@@ -677,7 +705,7 @@ impl Figure {
                         .py(px(2.))
                         .rounded(px(5.))
                         .bg(theme.foreground.opacity(0.07))
-                        .text_size(px(12.5))
+                        .text_size(px(NAME))
                         .text_color(theme.muted_foreground)
                         .cursor_text()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -711,17 +739,25 @@ impl Figure {
                     .min_w_0()
                     .px(px(4.))
                     .mx(px(-4.))
-                    .py(px(2.))
+                    .py(px(touch::by(2., 10.)))
                     .rounded(px(5.))
+                    .children(renames.then(|| touch::light(5.)).flatten())
                     .when(renames, |d| {
                         d.lights(key, theme.foreground.opacity(0.07)).pointer(Cursor::Text).managed_tooltip(|window, cx| tip(t("Rename"), window, cx)).on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation()).on_click(cx.listener(|this, _, window, cx| {
                             swallow_click(window, cx);
                             this.begin_rename(window, cx);
                         }))
                     })
-                    .child(div().truncate().text_size(px(12.5)).text_color(theme.muted_foreground).child(self.name())),
+                    .child(div().truncate().text_size(px(NAME)).text_color(theme.muted_foreground).child(self.name())),
             )
             .into_any_element()
+    }
+
+    /// How much of its top is over the page's, no more than `most`: as the last
+    /// frame had it, for the bar that stays in sight.
+    fn hidden(&self, most: f32) -> f32 {
+        let (at, view) = (self.at.get(), self.view.get());
+        if view.size.height <= px(0.) { 0. } else { (f32::from(view.top() - at.top()) + crate::look::FADE_H).clamp(0., most.max(0.)) }
     }
 
     /// The bar over it, as wide as it is, with what it has the room for: the
@@ -729,18 +765,21 @@ impl Figure {
     /// of what stands beside its pages, its icon and its name.
     fn draw_bar(&mut self, wide: f32, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
-        let mut left = wide - 20. - 26.;
+        let step = BUTTON + 2.;
+        let mut left = wide - 20. - step;
         let mut has = |need: f32| {
             let fits = left >= need;
             left -= if fits { need } else { 0. };
             fits
         };
         let reader = self.pane().and_then(|p| p.read(cx).reader.clone()).filter(|r| r.read(cx).is_open());
-        let pages = reader.is_some() && has(88.);
-        let views = self.facts.what == What::Picture && has(26.);
-        let sized = self.changes && self.facts.sized() && has(50.);
-        let placed = self.changes && (self.facts.sized() || self.facts.what == What::Card(CardSize::Large)) && has(3. * 26. + 9.);
-        let side = reader.is_some() && has(30.);
+        let pages = reader.is_some() && has(touch::by(88., 100.));
+        // A finger's View of a file is the system's, over the whole window.
+        let system = touch::ON && matches!(self.facts.what, What::Frame(_));
+        let views = (self.facts.what == What::Picture || system) && has(step);
+        let sized = self.changes && self.facts.sized() && has(touch::by(50., 58.));
+        let placed = self.changes && self.facts.placed() && has(3. * step + 9.);
+        let side = reader.is_some() && has(step + 4.);
         let iconed = has(22.);
         let rule = || div().w(px(1.)).h(px(14.)).mx(px(4.)).flex_shrink_0().bg(theme.border);
         let mut right = h_flex().gap(px(2.)).flex_shrink_0();
@@ -763,7 +802,7 @@ impl Figure {
                 div()
                     .id("share")
                     .relative()
-                    .h(px(24.))
+                    .h(px(BUTTON))
                     .min_w(px(44.))
                     .px(px(5.))
                     .flex()
@@ -771,8 +810,9 @@ impl Figure {
                     .justify_center()
                     .rounded(px(6.))
                     .cursor_pointer()
+                    .children(touch::light(6.))
                     .lights(key, theme.foreground.opacity(0.07))
-                    .text_size(px(12.))
+                    .text_size(px(NUMBER))
                     .text_color(if share == 100 { theme.link } else { theme.muted_foreground })
                     .child(format!("{share}%"))
                     .managed_tooltip(|window, cx| tip(t("Original Size"), window, cx))
@@ -784,13 +824,16 @@ impl Figure {
             );
         }
         if views {
-            right = right.child(self.button("view", "icons/maximize.svg", t("View"), false, true, |this, _, _, cx| cx.emit(FigureEvent::View(this.at.get())), cx));
+            right = right.child(self.button("view", "icons/maximize.svg", t("View"), false, true, move |this, _, _, cx| match this.file.as_deref().filter(|_| system) {
+                Some(file) => crate::host().into_iter().for_each(|h| h.open_elsewhere(file)),
+                None => cx.emit(FigureEvent::View(this.at.get())),
+            }, cx));
         }
-        right = right.child(self.button("more", "icons/ellipsis.svg", t("More"), false, true, |_, ev, _, cx| cx.emit(FigureEvent::Menu(ev.position() + point(px(-8.), px(14.)))), cx));
+        right = right.child(self.button("more", "icons/ellipsis.svg", t("More"), false, true, |_, ev, _, cx| cx.emit(FigureEvent::Menu(ev.position() + point(px(-8.), px(touch::by(14., 20.))))), cx));
         let side = reader.filter(|_| side).map(|reader| self.button("side", "icons/panel-left.svg", t("Navigation"), false, true, move |_, _, _, cx| reader.update(cx, |r, cx| r.toggle_side(cx)), cx).ml(px(-4.)));
         let icon = iconed.then(|| match &self.file {
-            Some(_) => icons::icon(icons::files::path(&self.name(), theme.mode.is_dark()), px(14.)).into_any_element(),
-            None => Icon::default().path("icons/globe.svg").with_size(px(14.)).text_color(theme.muted_foreground).into_any_element(),
+            Some(_) => icons::icon(icons::files::path(&self.name(), theme.mode.is_dark()), px(ICON)).into_any_element(),
+            None => Icon::default().path("icons/globe.svg").with_size(px(ICON)).text_color(theme.muted_foreground).into_any_element(),
         });
         h_flex().w_full().px(px(10.)).gap(px(8.)).items_center().children(side).children(icon.map(|i| div().flex_shrink_0().child(i))).child(self.draw_name(left, cx)).child(right)
     }
@@ -819,6 +862,9 @@ impl Figure {
                 let room = if table { (w, h - HEAD) } else { (w - 2., h - 2.) };
                 let framed = pane.update(cx, |p, cx| p.frame_sync(room, window, cx));
                 let scrollers = self.scrollers.clone();
+                // As wide as the page, one that took every pull over it held the
+                // page: a finger's goes on with the page till the frame is taken.
+                let scrolls = !touch::ON || self.picked.get();
                 match framed {
                     Some(Framed::Pages(reader)) => {
                         let (to, asks) = (reader.downgrade(), reader.downgrade());
@@ -830,6 +876,9 @@ impl Figure {
                                     let r = r.read(cx);
                                     (r.left_to_go(point(px(0.), px(1.))), r.left_to_go(point(px(0.), px(-1.))), r.left_to_go(point(px(1.), px(0.))), r.left_to_go(point(px(-1.), px(0.))))
                                 });
+                                if !scrolls {
+                                    return;
+                                }
                                 scrollers.name_inner(Inner {
                                     seen,
                                     wheel: Rc::new(move |e, _, cx| {
@@ -849,7 +898,9 @@ impl Figure {
                         let name = canvas(
                             |_, _, _| (),
                             move |b, _, window, cx| {
-                                scrollers.name_inner(Inner::of(&moved, b.intersect(&window.content_mask().bounds)));
+                                if scrolls {
+                                    scrollers.name_inner(Inner::of(&moved, b.intersect(&window.content_mask().bounds)));
+                                }
                                 // How tall its words came out, for the next
                                 // layout of the line it stands on.
                                 let tall = asks.upgrade().map_or(0., |e| e.read(cx).tall());
@@ -910,9 +961,9 @@ impl Render for Figure {
         let theme = cx.theme().clone();
         let table = self.facts.what == What::Frame(Frames::Table);
         let picture = self.facts.what == What::Picture;
-        let at = self.at.clone();
+        let (at, view) = (self.at.clone(), self.view.clone());
         let place = self.facts.place(self.room.get());
-        let shows = self.over || self.renaming.is_some() || self.page_field.as_ref().is_some_and(|(f, _)| f.read(cx).focus_handle(cx).is_focused(window)) || self.drag.is_some();
+        let shows = (if touch::ON { self.picked.get() } else { self.over }) || self.renaming.is_some() || self.page_field.as_ref().is_some_and(|(f, _)| f.read(cx).focus_handle(cx).is_focused(window)) || self.drag.is_some();
         self.bar.head(if shows && !matches!(self.facts.what, What::Card(CardSize::Small | CardSize::Medium)) { 1. } else { 0. });
         let bar = self.bar.now();
         let moves = !self.bar.done();
@@ -982,13 +1033,26 @@ impl Render for Figure {
                     .bg(if edged { theme.background } else { theme.background.opacity(0.94) }).border_b_1().border_color(theme.border).opacity(bar))
                 .when(table, |d| d.px(px(2.)));
             let inset = if edged { 1. } else { 0. };
-            div().absolute().top(px(inset)).left(px(inset)).right(px(inset)).child(plate)
+            // Taller than the page shows, a frame's bar stays in sight while the
+            // frame is taken.
+            let down = if touch::ON && !table { self.hidden(place.h - BAR) } else { 0. };
+            div().absolute().top(px(inset + down)).left(px(inset)).right(px(inset)).child(plate)
         });
         div()
             .w_full()
             .h(px(place.h + 2. * PAD))
             .relative()
-            .child(canvas(move |b, _, _| at.set(Bounds::new(b.origin + point(px(place.x), px(PAD)), size(px(place.w), px(place.h)))), |_, _, _, _| ()).absolute().inset_0())
+            .child(
+                canvas(
+                    move |b, window, _| {
+                        at.set(Bounds::new(b.origin + point(px(place.x), px(PAD)), size(px(place.w), px(place.h))));
+                        view.set(window.content_mask().bounds);
+                    },
+                    |_, _, _, _| (),
+                )
+                .absolute()
+                .inset_0(),
+            )
             .child(
                 div()
                     .id("figure")

@@ -2027,7 +2027,8 @@ impl Pane {
                             // What is cut says so: the file fades into the pane at
                             // an edge with more past it.
                             (None, None) => d
-                                    .child(if wide { scroller.items_start().overflow_scroll().child(body) } else { scroller.overflow_y_scroll().child(body) })
+                                    .child(if wide { scroller.items_start().overflow_scroll().child(body) } else { scroller.relative().top(self.scrollers.stretches.of(&self.scroll)).overflow_y_scroll().child(body) })
+                                    .when(self.scrollers.stretches.moving(), |d| d.child(crate::widgets::next_frame()))
                                     .children([true, false].map(|top| {
                                         let fade = crate::look::edge_fade_in(&self.scroll, self.stands_on(cx), top, page.corners);
                                         // It is the page that fades: the desk beside it is as it is.

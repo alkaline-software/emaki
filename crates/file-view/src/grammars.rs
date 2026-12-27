@@ -19,6 +19,9 @@ use crate::i18n::tf;
 use crate::pane::{each, Pane, PaneEvent};
 use crate::widgets::{choice_pill, Press};
 
+/// Whether a grammar can be fetched and run here.
+const HERE: bool = cfg!(feature = "languages");
+
 /// The languages in the registry, and those on their way there.
 static READY: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
 static COMING: Mutex<Option<HashSet<&'static str>>> = Mutex::new(None);
@@ -45,6 +48,7 @@ pub fn ready(key: &str) -> bool {
 
 /// A language that is here, compiled and registered under its key. Slow:
 /// never on the main thread.
+#[cfg(feature = "languages")]
 pub fn install(grammar: &'static Grammar) -> Result<(), String> {
     use gpui_component::highlighter::{load_wasm_language, LanguageConfig, LanguageRegistry};
     let here = grammars::read(grammar.key).ok_or("the grammar is not here")?;
@@ -58,9 +62,17 @@ pub fn install(grammar: &'static Grammar) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(feature = "languages"))]
+pub fn install(_: &'static Grammar) -> Result<(), String> {
+    Err(String::new())
+}
+
 /// Every language fetched before, registered on a thread of its own as
 /// the app starts: a code block of one in a markdown file is colored too.
 pub fn install_here() {
+    if !HERE {
+        return;
+    }
     let _ = std::thread::Builder::new().name("grammars".into()).spawn(|| {
         for grammar in grammars::here() {
             if let Err(e) = install(grammar) {
@@ -83,7 +95,7 @@ impl Pane {
     /// grammar compiled, or the offer to fetch it.
     pub fn grammar_check(&mut self, lang: &str, cx: &mut Context<Self>) {
         self.grammar_offer = None;
-        let Some(grammar) = grammars::named(lang) else { return };
+        let Some(grammar) = grammars::named(lang).filter(|_| HERE) else { return };
         // A language the editor colors another way already (a table's
         // columns) is not offered.
         if ready(grammar.key) || gpui_component::highlighter::LanguageRegistry::singleton().language(grammar.key).is_some() {

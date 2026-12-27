@@ -353,9 +353,17 @@ mod tests {
                     st.doc = Arc::new(deck);
                     deckcraft_render::render_slide(&st.doc, 0, &deckcraft_render::RenderOpts { scale: 1.5, ..Default::default() })
                 };
-                let without = picture(&mut st, &c);
+                let blank = c.clone();
                 put(&mut c, title, Some("HHHHHH".into()));
-                let with = picture(&mut st, &c);
+                // The engine's faces are one store for every test, and another
+                // may bring one between two pictures: both are of the same then.
+                let (without, with) = (0..20)
+                    .find_map(|_| {
+                        let (one, with) = (picture(&mut st, &blank), picture(&mut st, &c));
+                        let same = picture(&mut st, &blank).pixels == one.pixels && picture(&mut st, &c).pixels == with.pixels;
+                        same.then_some((one, with))
+                    })
+                    .expect("faces keep coming");
                 let (_, at, _) = places(&st, id, None).into_iter().find(|p| p.0 == title).unwrap();
                 let k = with.width as f64 / st.doc.slide_size.width;
                 let round = at.round((0., 0.)).unwrap();

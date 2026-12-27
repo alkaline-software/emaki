@@ -66,6 +66,7 @@ mod spelling;
 pub mod sublime;
 pub mod suggest;
 pub mod sys;
+pub mod touch;
 mod viewer;
 pub mod widgets;
 pub mod word;

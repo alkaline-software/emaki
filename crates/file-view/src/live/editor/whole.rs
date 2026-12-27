@@ -47,6 +47,7 @@ impl Editor {
         self.fresh = false;
         self.preferred_x = None;
         if !keep {
+            self.keep_quiet();
             window.focus(&self.focus, cx);
         }
         cx.notify();

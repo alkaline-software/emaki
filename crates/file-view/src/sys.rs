@@ -526,7 +526,73 @@ pub fn spelling(text: &str, language: &str) -> impl std::future::Future<Output =
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+/// An iPhone's and an iPad's (`UITextChecker`) answers on the window's thread
+/// alone and at once, so a text is asked about a few lines at a time, and the
+/// window has its turn between them.
+#[cfg(target_os = "ios")]
+pub fn spelling(text: &str, language: &str) -> impl std::future::Future<Output = Vec<file_core::check::Issue>> + use<> {
+    use file_core::check::{Issue, Kind};
+    use objc2_foundation::{NSRange, NSString};
+    use objc2_ui_kit::UITextChecker;
+    const PIECE: usize = 1500;
+    const TURN: std::time::Duration = std::time::Duration::from_millis(4);
+    let (text, language) = (text.to_string(), language.to_string());
+    async move {
+        let mut found: Vec<Issue> = Vec::new();
+        let (mut from, mut begun) = (0, std::time::Instant::now());
+        while from < text.len() {
+            // To the end of a line, so no word is cut in two.
+            let to = text[from..].match_indices('\n').map(|(at, _)| from + at + 1).find(|to| to - from >= PIECE).unwrap_or(text.len());
+            let piece = &text[from..to];
+            let Some(mtm) = objc2::MainThreadMarker::new() else { return Vec::new() };
+            let Some(language) = checker_language(&language, mtm) else { return Vec::new() };
+            let (checker, string) = (UITextChecker::new(mtm), NSString::from_str(piece));
+            // The checker counts UTF-16 units, and the window bytes.
+            let bytes: Vec<usize> = piece.char_indices().flat_map(|(i, c)| std::iter::repeat_n(i, c.len_utf16())).chain([piece.len()]).collect();
+            let (length, mut at) = (bytes.len() - 1, 0);
+            while at < length {
+                let r = checker.rangeOfMisspelledWordInString_range_startingAt_wrap_language(&string, NSRange::new(0, length), at as isize, false, &language);
+                if r.length == 0 || r.location >= length {
+                    break;
+                }
+                at = r.location + r.length;
+                if let (Some(start), Some(end)) = (bytes.get(r.location), bytes.get(at)) {
+                    found.push(Issue { range: from + start..from + end, kind: Kind::Spelling, message: String::new(), fixes: Vec::new(), rule: String::new() });
+                }
+            }
+            from = to;
+            if begun.elapsed() > TURN {
+                turn().await;
+                begun = std::time::Instant::now();
+            }
+        }
+        found
+    }
+}
+
+/// Everything else that waits for this thread, before what goes on here.
+#[cfg(target_os = "ios")]
+fn turn() -> impl std::future::Future<Output = ()> {
+    let mut waited = false;
+    std::future::poll_fn(move |cx| {
+        if std::mem::replace(&mut waited, true) {
+            return std::task::Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        std::task::Poll::Pending
+    })
+}
+
+/// UIKit's name for a language of the settings' (`es`, `fr`, `de`): its
+/// own are a region's (`es_ES`).
+#[cfg(target_os = "ios")]
+fn checker_language(language: &str, mtm: objc2::MainThreadMarker) -> Option<objc2::rc::Retained<objc2_foundation::NSString>> {
+    let known = objc2_ui_kit::UITextChecker::availableLanguages(mtm);
+    let fits = |name: &str| name == language || name.strip_prefix(language).is_some_and(|rest| rest.starts_with(['_', '-']));
+    known.iter().find(|l| fits(&l.to_string()))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub fn spelling(_text: &str, _language: &str) -> impl std::future::Future<Output = Vec<file_core::check::Issue>> + use<> {
     std::future::ready(Vec::new())
 }
@@ -543,7 +609,17 @@ pub fn spelling_fixes(word: &str, language: &str) -> Vec<String> {
     checker.guessesForWordRange_inString_language_inSpellDocumentWithTag(range, &string, Some(&NSString::from_str(language)), 0).map(|guesses| guesses.iter().take(5).map(|g| g.to_string()).collect()).unwrap_or_default()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "ios")]
+pub fn spelling_fixes(word: &str, language: &str) -> Vec<String> {
+    use objc2_foundation::{NSRange, NSString};
+    let Some(mtm) = objc2::MainThreadMarker::new() else { return Vec::new() };
+    let Some(language) = checker_language(language, mtm) else { return Vec::new() };
+    let checker = objc2_ui_kit::UITextChecker::new(mtm);
+    let range = NSRange::new(0, word.encode_utf16().count());
+    checker.guessesForWordRange_inString_language(range, &NSString::from_str(word), &language).map(|guesses| guesses.iter().take(5).map(|g| g.to_string()).collect()).unwrap_or_default()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub fn spelling_fixes(_word: &str, _language: &str) -> Vec<String> {
     Vec::new()
 }

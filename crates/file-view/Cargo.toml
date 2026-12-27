@@ -9,11 +9,15 @@ description = "The studio's panes for files: text as it reads and as it is writt
 # This crate is the same in every product: it is written in the standards'
 # template and copied from there (docs/components.md of the standards).
 [features]
-default = ["office", "formatters"]
+default = ["office", "formatters", "parquet", "languages"]
 # Word documents, workbooks and decks written in: off in a product that only looks at them (`Pane::look_at`), whose binary is then without the panes (`written.rs`).
 office = []
 # The formatters built in (`file_core::format`).
 formatters = ["file-core/formatters"]
+# Parquet files (`file_core::parquet_file`).
+parquet = ["file-core/parquet"]
+# The languages whose grammars are the largest, and those fetched as WebAssembly with what runs them (`grammars.rs`): forty-five megabytes of a program, off in one that has not the room. A code of one of them is plain then.
+languages = ["gpui-component/tree-sitter-wasm", "gpui-component/tree-sitter-csharp", "gpui-component/tree-sitter-scala", "dep:tree-sitter-fortran", "dep:tree-sitter-haskell", "dep:tree-sitter-julia", "dep:tree-sitter-objc", "dep:tree-sitter-ocaml"]
 
 [dependencies]
 # What a file is, read and written, without a window.
@@ -31,25 +35,25 @@ regex = "1"
 gpui = "0.3.0"
 # The grammars color code. R has none in the toolkit's set, so its grammar is
 # registered here (`look::install_languages`).
-gpui-component = { git = "https://github.com/longbridge/gpui-component", rev = "fd3bc2bbb8a2c4dfe268c1475682476ada54cd0c", features = ["tree-sitter-languages", "tree-sitter-wasm"] }
+gpui-component = { git = "https://github.com/longbridge/gpui-component", rev = "fd3bc2bbb8a2c4dfe268c1475682476ada54cd0c", features = ["tree-sitter-astro", "tree-sitter-bash", "tree-sitter-c", "tree-sitter-cmake", "tree-sitter-cpp", "tree-sitter-css", "tree-sitter-diff", "tree-sitter-ejs", "tree-sitter-elixir", "tree-sitter-erb", "tree-sitter-go", "tree-sitter-graphql", "tree-sitter-html", "tree-sitter-java", "tree-sitter-javascript", "tree-sitter-jsdoc", "tree-sitter-kotlin", "tree-sitter-lua", "tree-sitter-make", "tree-sitter-markdown", "tree-sitter-php", "tree-sitter-proto", "tree-sitter-python", "tree-sitter-ruby", "tree-sitter-rust", "tree-sitter-sql", "tree-sitter-svelte", "tree-sitter-swift", "tree-sitter-toml", "tree-sitter-tsx", "tree-sitter-typescript", "tree-sitter-yaml", "tree-sitter-zig"] }
 # The shapes the toolkit asks the raw editor's suggestions in (`suggest.rs`), at its version.
 lsp-types = { version = "0.97.0", features = ["proposed"] }
 tree-sitter = "0.26"
 tree-sitter-r = "1.3"
 # Languages carried for those most met, each with its own queries or, where the crate has none, Helix's (`look.rs`, `register_languages`). The rest are fetched as WebAssembly (`grammars.rs`).
-tree-sitter-julia = "0.23"
-tree-sitter-haskell = "0.24"
+tree-sitter-julia = { version = "0.23", optional = true }
+tree-sitter-haskell = { version = "0.24", optional = true }
 tree-sitter-dart = "0.3"
 tree-sitter-nix = "0.3"
 tree-sitter-containerfile = "0.9"
-tree-sitter-ocaml = "0.26"
+tree-sitter-ocaml = { version = "0.26", optional = true }
 tree-sitter-powershell = "0.26"
-tree-sitter-objc = "3.0"
+tree-sitter-objc = { version = "3.0", optional = true }
 tree-sitter-xml = "0.7"
 tree-sitter-ini = "1.4"
 tree-sitter-hcl = "1.1"
 tree-sitter-matlab = "1.3"
-tree-sitter-fortran = "0.6"
+tree-sitter-fortran = { version = "0.6", optional = true }
 futures = "0.3"
 # A few pictures decoded at a time (`pictures::DECODING`), the version
 # gpui already builds.
@@ -140,6 +144,15 @@ raw-window-handle = "0.6"
 # A clip's frame, as the window draws one (`media.rs`): gpui's own, already in the build.
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std"] }
 objc2-core-video = { version = "0.3", default-features = false, features = ["std", "CVBuffer", "CVImageBuffer", "CVPixelBuffer"] }
+
+# The system's edit menu and loupe over words, for a finger (`touch.rs`), its spelling checker, and a HEIC photo read (`pictures.rs`).
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2 = "0.6"
+block2 = "0.6"
+objc2-core-foundation = "0.3"
+objc2-foundation = { version = "0.3", features = ["NSArray", "NSData", "NSRange", "NSString"] }
+objc2-ui-kit = { version = "0.3", features = ["UIAction", "UIEditMenuInteraction", "UIImage", "UIInteraction", "UIMenu", "UIMenuElement", "UIResponder", "UITextChecker", "UITextLoupeSession", "UIView", "block2", "objc2-core-foundation"] }
+raw-window-handle = "0.6"
 
 # A window of its own for the example (`examples/one_file.rs`).
 [dev-dependencies]

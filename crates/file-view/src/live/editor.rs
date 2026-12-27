@@ -46,6 +46,7 @@ mod ghost;
 mod linking;
 mod making;
 mod many;
+mod touch;
 mod typing;
 mod whole;
 
@@ -224,6 +225,9 @@ pub enum EditorEvent {
     /// A drag that selects went past the editor's top or its foot.
     /// (A markdown file's field takes in the blocks there.)
     DragPast,
+    /// A choice of the system's edit menu that is not the words' own to do, with
+    /// the mark the caret is in (`editor/touch.rs`).
+    Chose(crate::touch::Choice, Option<MenuIssue>),
     /// The keyboard came to the editor.
     Focused,
     /// The keyboard left it.
@@ -605,6 +609,8 @@ pub struct Editor {
     code_run: Option<Vec<usize>>,
     /// What comes next, in gray after the caret (`ghost.rs`).
     ghost: ghost::Suggested,
+    /// What a finger has hold of, and the system's menu (`editor/touch.rs`).
+    finger: touch::Finger,
 }
 
 /// A style the view lays over some words (`Editor::set_marks`): a color,
@@ -869,6 +875,7 @@ impl Editor {
             code_copied: None,
             code_run: None,
             ghost: Default::default(),
+            finger: Default::default(),
             table_drag: None,
             hold: None,
         }
@@ -1919,6 +1926,7 @@ impl Editor {
             self.kick_blink(cx);
             cx.emit(EditorEvent::Focused);
         } else {
+            self.loud();
             cx.emit(EditorEvent::Blurred);
         }
         if notify {
@@ -3769,9 +3777,17 @@ impl EntityInputHandler for Editor {
     /// handler says it takes text, and the method swallows the ⌃ and ⌥
     /// chords the window binds. Nothing of typing changes: a key no
     /// binding takes still reaches the method and composes, and this is
-    /// read nowhere else on a Mac.
+    /// read nowhere else on a Mac. An iPhone and an iPad read it for another
+    /// thing: their keyboard comes out for a handler that says it takes text,
+    /// so for no text that takes no change.
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        false
+        self.wants_keys()
+    }
+
+    /// What a touch keyboard does for the words: nothing of its own. A
+    /// sentence's capital and the marks are the editor's, as at any keyboard.
+    fn text_input_configuration(&mut self, _: &mut Window, _: &mut Context<Self>) -> TextInputConfiguration {
+        TextInputConfiguration::default()
     }
 
     fn text_for_range(&mut self, range_utf16: Range<usize>, adjusted_range: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
@@ -4545,6 +4561,13 @@ impl Element for EditorElement {
         for b in &prepaint.held {
             window.paint_quad(fill(*b, inks.selection));
         }
+        if crate::touch::ON {
+            if let Some(bars) = editor.read(cx).handle_bars() {
+                touch::paint_handles(bars, inks.caret, window);
+            }
+            editor.update(cx, |e, cx| e.settle_menu(window, cx));
+            touch::listen(editor.clone(), bounds, prepaint.hitbox.clone(), prepaint.wide.clone(), window);
+        }
 
         // The pointer: a press places the caret or takes a widget, a drag
         // selects, a press on a link follows it.
@@ -4579,8 +4602,21 @@ impl Element for EditorElement {
                 // ⌘C and the find to work on, and a link waits for the
                 // release, so a selection can begin on one.
                 let reading = e.mode == Mode::Reading;
-                if !e.focus.is_focused(window) {
+                let (before, was_focused) = (e.sel, e.focus.is_focused(window));
+                // Under a finger the keyboard comes with the words: a link that is
+                // followed and a box that is ticked ask for none.
+                let acts = crate::touch::ON && !beside && match e.hit(x, y) {
+                    Some(Hit::Task(_)) => !e.read_only,
+                    Some(Hit::Link(_)) => ev.click_count <= 1 && !e.writing_link(x, y),
+                    None => false,
+                };
+                if !was_focused && !acts {
                     window.focus(&e.focus, cx);
+                }
+                // The system puts its keyboard away with the words still its
+                // owner: a press in them asks for it again.
+                if crate::touch::ON && !acts {
+                    e.call_keys(window);
                 }
                 // With ⌥ a caret there, or the one there gone, and dragged from
                 // there a column; with ⌥⇧ a column from the first.
@@ -4645,11 +4681,12 @@ impl Element for EditorElement {
                         }
                         // On what is selected, it is taken up; let go where it
                         // was, the press is a caret there.
-                        if !ev.modifiers.shift && ev.click_count <= 1 && !beside && e.take_up(x, y, ev.position) {
+                        if !crate::touch::ON && !ev.modifiers.shift && ev.click_count <= 1 && !beside && e.take_up(x, y, ev.position) {
                             return;
                         }
                         let grain = Grain::of_clicks(ev.click_count);
-                        let (a, b) = e.grain_range(if grain == Grain::Word { e.letter_under(x, y, p) } else { p }, grain);
+                        let p = if crate::touch::ON && ev.click_count > 1 { e.first_tap(p, before) } else { p };
+                        let (a, b) = if crate::touch::ON && grain == Grain::Word { e.word_near(p) } else { e.grain_range(if grain == Grain::Word { e.letter_under(x, y, p) } else { p }, grain) };
                         if ev.modifiers.shift && grain == Grain::Char {
                             e.sel.head = e.held_to(e.sel.anchor, p);
                         } else {
@@ -4660,6 +4697,9 @@ impl Element for EditorElement {
                         // A press at the start of a wrapped row is there,
                         // not at the end of the row above.
                         e.lower = if e.sel.is_caret() { e.lower_for(e.sel.head, y) } else { None };
+                        if crate::touch::ON {
+                            e.tapped(ev.click_count, before, was_focused);
+                        }
                         cx.emit(EditorEvent::Moved);
                         e.kick_blink(cx);
                         cx.notify();

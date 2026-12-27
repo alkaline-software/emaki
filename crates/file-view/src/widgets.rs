@@ -1321,6 +1321,8 @@ mod tests {
 /// card, which occludes, hides what is under it from the pointer. A layer
 /// that occluded the window left everything beside a card dead to it.
 pub fn press_off<E: InteractiveElement>(el: E, off: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> E {
+    // A finger has no hover to leave, and one held beside the card is a press off it.
+    let el = if crate::touch::ON { el.occlude() } else { el };
     let off = Rc::new(off);
     let right = off.clone();
     el.on_mouse_down(MouseButton::Left, move |e, window, cx| {

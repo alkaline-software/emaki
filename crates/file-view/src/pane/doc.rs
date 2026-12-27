@@ -166,6 +166,7 @@ impl Pane {
                 EditorEvent::RunCode(line) => this.run_line(*line, window, cx),
                 EditorEvent::OpenLink(url) => this.open_link(&SharedString::from(url.clone()), window, cx),
                 EditorEvent::Moved => cx.notify(),
+                EditorEvent::Chose(choice, mark) => this.touch_chose(choice, mark.as_ref(), window, cx),
                 _ => {}
             })];
             self.doc_canvas = Some(DocCanvas { path, editor, held: std::mem::take(&mut source), states: HashMap::new(), kept: KeptViews::default(), waves: HashMap::new(), made: None, formulas: HashSet::new(), formulas_for: None, printed: book.as_ref().map(|_| Default::default()), drawn: HashMap::new(), cells: None, synced: None, names: Default::default(), _subs: subs });
@@ -185,12 +186,17 @@ impl Pane {
         let editor = canvas.editor.clone();
         let capitals = crate::page().capitals.then(|| self.cfg.writing.as_deref().is_none_or(file_core::check::is_english));
         let (reading, covered) = (self.reading_only, self.foot_covered);
+        let language = self.cfg.writing.clone().unwrap_or_default();
+        let own = crate::touch::ON.then(|| crate::host().map(|h| h.choices_at_caret()).unwrap_or_default());
         editor.update(cx, |e, cx| {
             if *e.look() != look {
                 e.set_look(look, cx);
             }
             e.set_capitals(capitals);
             e.set_foot_covered(covered);
+            if let Some(own) = own {
+                e.set_edit_menu(own, &language);
+            }
             e.set_mode(if reading { live::Mode::Reading } else { live::Mode::Live }, cx);
         });
         self.doc_formulas(cx);
@@ -638,6 +644,20 @@ impl Pane {
         }
         items.extend(self.choices_here());
         self.open_menu(at, items, cx);
+    }
+
+    /// A choice of the system's edit menu the words leave to the file: a marked
+    /// word learnt or let be, and what is the product's own.
+    fn touch_chose(&mut self, choice: &crate::touch::Choice, mark: Option<&live::MenuIssue>, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::touch::Choice;
+        let does = match (choice, mark) {
+            (Choice::Own(own), _) => Some(MenuDo::Own(own.clone(), self.path.clone())),
+            (Choice::Learn | Choice::Ignore, Some(mark)) => self.corrections_at(self.own_byte(mark.range.start), cx).into_iter().map(|(_, does)| does).find(|does| matches!((choice, does), (Choice::Learn, MenuDo::Learn(_)) | (Choice::Ignore, MenuDo::Ignore(..)))),
+            _ => None,
+        };
+        if let Some(does) = does {
+            self.do_it(does, window, cx);
+        }
     }
 
     /// The product's own choices in the menu of the text (`Host::choices_here`).
@@ -1165,8 +1185,16 @@ fn shows_picture(block: &str) -> bool {
 /// which knows none: a quote with a formula in it showed the mark as written.
 fn alerted(words: String) -> String {
     let Some((first, rest)) = words.split_once('\n') else { return words };
-    let Some((lead, mark)) = first.rsplit_once("[!").map(|(lead, m)| (lead, m.trim_end().trim_end_matches(']'))) else { return words };
-    if lead.trim_matches(['>', ' ']).is_empty() && lead.contains('>') && live::is_alert(first[lead.len()..].trim()) { format!("{lead}**{mark}**\\\n{rest}") } else { words }
+    let Some(at) = first.find("[!").filter(|at| first[..*at].contains('>') && first[..*at].trim_matches(['>', ' ']).is_empty()) else { return words };
+    let (lead, mark) = (&first[..at], first[at..].trim());
+    if !live::is_alert(mark) {
+        return words;
+    }
+    let title = match live::alert_title(mark) {
+        "" => mark[2..].split(']').next().unwrap_or(""),
+        title => title,
+    };
+    format!("{lead}**{title}**\\\n{rest}")
 }
 
 /// A piece's words with its footnotes' marks (`at`, in order) as they read:

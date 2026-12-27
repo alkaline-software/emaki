@@ -165,6 +165,7 @@ pub fn means(_: &str) -> Vec<String> {
 }
 
 /// What a definition says, a line a meaning.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 fn meanings(entry: &str) -> Vec<String> {
     let mut lines = vec![String::new()];
     let all: Vec<char> = entry.chars().collect();

@@ -10,6 +10,7 @@ use gpui::*;
 use gpui_component::{h_flex, Icon, Sizable as _};
 
 use crate::figure::ROUND;
+use crate::touch;
 use crate::viewer::Viewer;
 use crate::widgets::{lit, hover_layer, swallow_click, Glide, SLIDE};
 
@@ -88,9 +89,13 @@ impl Viewer {
         let view = window.viewport_size();
         let (vw, vh) = (f32::from(view.width), f32::from(view.height));
         let (pw, ph) = (seen.size.0.max(1.), seen.size.1.max(1.));
-        let k = ((vw - CLEAR * 2.) / pw).min((vh - CLEAR_TOP - CLEAR) / ph).clamp(0.01, 1.);
+        // On a phone it spans the screen side to side, between what the system
+        // keeps at the top and the foot, its buttons over it.
+        let kept = touch::kept();
+        let (side, top, foot) = if touch::full_width() { (0., f32::from(kept.top), f32::from(kept.bottom)) } else { (CLEAR, CLEAR_TOP + f32::from(kept.top), CLEAR + f32::from(kept.bottom)) };
+        let k = ((vw - side * 2.) / pw).min((vh - top - foot) / ph).clamp(0.01, 1.);
         let (tw, th) = (pw * k, ph * k);
-        let (tx, ty) = ((vw - tw) / 2., CLEAR_TOP + (vh - CLEAR_TOP - CLEAR - th) / 2.);
+        let (tx, ty) = ((vw - tw) / 2., top + (vh - top - foot - th) / 2.);
         let along = |a: Pixels, b: f32| f32::from(a) + (b - f32::from(a)) * shown;
         let (x, y, w, h, alpha) = if b.at == b.first {
             (along(b.from.left(), tx), along(b.from.top(), ty), along(b.from.size.width, tw), along(b.from.size.height, th), 1.)
@@ -103,7 +108,7 @@ impl Viewer {
         let white = gpui::white();
         let round = |id: &'static str, icon: &'static str, dim: bool| {
             let ground = white.opacity(0.12 + 0.1 * if dim { 0. } else { lit(id) });
-            div().id(id).relative().size(px(34.)).rounded_full().flex().items_center().justify_center().cursor_pointer().bg(ground).when(dim, |d| d.opacity(0.35)).child(hover_layer(id)).child(Icon::default().path(icon).with_size(px(16.)).text_color(white))
+            div().id(id).relative().size(px(touch::by(34., 44.))).rounded_full().flex().items_center().justify_center().cursor_pointer().bg(ground).when(dim, |d| d.opacity(0.35)).child(hover_layer(id)).children(touch::light(999.)).child(Icon::default().path(icon).with_size(px(16.)).text_color(white))
         };
         self.scrollers.over();
         Some(
@@ -129,11 +134,12 @@ impl Viewer {
                 .inset_0()
                 .occlude()
                 .bg(black().opacity(0.86 * shown))
+                .children(crate::host().and_then(|h| h.covers("file-picture", shown)))
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_picture(window, cx);
                 }))
                 .child(img(source).absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).rounded(px(ROUND)).opacity(alpha).object_fit(ObjectFit::Fill))
-                .child(div().absolute().top(px(14.)).right(px(16.)).opacity(shown).child(round("lightbox-close", "icons/close.svg", false).on_click(cx.listener(|this, _, window, cx| {
+                .child(div().absolute().top(px(14.) + kept.top).right(px(16.) + kept.right).opacity(shown).child(round("lightbox-close", "icons/close.svg", false).on_click(cx.listener(|this, _, window, cx| {
                     swallow_click(window, cx);
                     this.close_picture(window, cx);
                 }))))
@@ -150,7 +156,7 @@ impl Viewer {
                     d.child(
                         h_flex()
                             .absolute()
-                            .bottom(px(7.))
+                            .bottom(px(7.) + kept.bottom)
                             .left_0()
                             .right_0()
                             .justify_center()

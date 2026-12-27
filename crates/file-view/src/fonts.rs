@@ -352,7 +352,7 @@ pub fn name_of(name: &[u8], id: u16, langs: &[u16]) -> Option<String> {
 /// and a run's fallbacks are found by name among the faces Core Text
 /// knows, so a carried face was never one where it was not also
 /// installed.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn register_with_system(bytes: &'static [u8]) {
     use std::ffi::c_void;
     #[link(name = "CoreGraphics", kind = "framework")]
@@ -393,7 +393,7 @@ pub fn register_with_system(bytes: &'static [u8]) {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
 pub fn register_with_system(_: &'static [u8]) {}
 
 #[cfg(test)]

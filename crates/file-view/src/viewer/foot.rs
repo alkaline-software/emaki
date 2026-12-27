@@ -20,27 +20,28 @@ use crate::i18n::{phrase, tf, thousands};
 use crate::menu::Entry;
 use crate::ribbon::measure;
 use crate::size::Fit;
+use crate::touch::by;
 use crate::widgets::{anchor, chosen, next_frame, Anchors, Lights as _};
 
 /// How tall it stands, its line included: a control, and as much over and
 /// under it as at the two ends.
 pub(crate) const FOOT_H: f32 = 1. + CONTROL_H + 2. * ENDS;
 /// A control in it, its words, and the room at its two ends.
-pub(crate) const CONTROL_H: f32 = 20.;
-const WORDS: f32 = 11.5;
+pub(crate) const CONTROL_H: f32 = by(20., 36.);
+const WORDS: f32 = by(11.5, 15.);
 const ENDS: f32 = 5.;
 /// The corners of a control.
-pub(crate) const ROUND: f32 = 5.;
+pub(crate) const ROUND: f32 = by(5., 8.);
 /// Round a control's words, and between two controls.
-const PAD: f32 = 6.;
+const PAD: f32 = by(6., 8.);
 const APART: f32 = 4.;
 /// A button of one icon, and the icon.
-pub(crate) const BUTTON: f32 = 22.;
-const ICON: f32 = 13.;
+pub(crate) const BUTTON: f32 = by(22., 40.);
+const ICON: f32 = by(13., 18.);
 /// One that drops what others stood there for: its icon and an arrow.
-pub(crate) const FOLDED: f32 = 34.;
+pub(crate) const FOLDED: f32 = by(34., 54.);
 /// Round the number of the page, and what of it is the caret's.
-const BOX: f32 = 5.;
+const BOX: f32 = by(5., 8.);
 const CARET: f32 = 2.;
 /// A pause in the typing before its words are counted again.
 const PDF_AFTER: std::time::Duration = std::time::Duration::from_millis(800);
@@ -222,7 +223,7 @@ impl Viewer {
 
     /// Whether the file showing has a foot. One still being read keeps its
     /// room, so its sheet stands where it will.
-    pub(super) fn has_foot(&self, cx: &App) -> bool {
+    pub fn has_foot(&self, cx: &App) -> bool {
         let Some(pane) = &self.pane else { return false };
         let p = pane.read(cx);
         let Some(v) = p.view.as_ref() else { return false };

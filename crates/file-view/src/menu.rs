@@ -20,9 +20,11 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
+use gpui_component::scroll::ScrollableElement as _;
 use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 
 use crate::i18n::t;
+use crate::touch;
 use crate::widgets::Lights as _;
 use crate::widgets::{float_shadow, swallow_click, MENU_IN, MENU_OUT};
 
@@ -366,6 +368,14 @@ fn take_keys<V: 'static>(m: &Menu, rows: &ScrollHandle, pick: std::rc::Rc<dyn Fn
     })
 }
 
+/// A row's height, its icon, its words, the room beside them and its corners;
+/// and the card's.
+const ROW: f32 = touch::by(28., 44.);
+const MARK: f32 = touch::by(15., 18.5);
+const WORDS: f32 = touch::by(13., 16.);
+const BESIDE: (f32, f32) = (touch::by(10., 12.), touch::by(9., 11.));
+const ROUND: (f32, f32) = (touch::by(6., 13.), touch::by(10., 18.));
+
 /// A choice: its mark, its words, and a tick on the one chosen.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 fn row<V: 'static>(what: &'static str, id: SharedString, mark: AnyElement, label: SharedString, (chosen, lit): (bool, bool), live: bool, pick: &std::rc::Rc<dyn Fn(&mut V, &'static str, SharedString, &mut Window, &mut Context<V>)>, theme: &gpui_component::Theme, cx: &mut Context<V>) -> Stateful<Div> {
@@ -374,13 +384,14 @@ fn row<V: 'static>(what: &'static str, id: SharedString, mark: AnyElement, label
         .id(ElementId::Name(format!("menu-{what}-{id}").into()))
         // More rows than the card has room for are scrolled to, never drawn
         // lower to fit.
-        .h(px(28.))
+        .h(px(ROW))
         .flex_shrink_0()
-        .px(px(10.))
-        .gap(px(9.))
+        .px(px(BESIDE.0))
+        .gap(px(BESIDE.1))
         .items_center()
-        .rounded(px(6.))
-        .text_size(px(13.))
+        .rounded(px(ROUND.0))
+        .children(touch::light(ROUND.0))
+        .text_size(px(WORDS))
         .text_color(theme.popover_foreground)
         .cursor_pointer()
         // In the dark appearance the palette's hover is a shade off the
@@ -389,7 +400,7 @@ fn row<V: 'static>(what: &'static str, id: SharedString, mark: AnyElement, label
         .lights_or(format!("menu-{what}-{id}"), lit, wash, wash)
         .child(mark)
         .child(div().flex_1().min_w_0().truncate().child(label))
-        .when(chosen, |d| d.child(Icon::default().path("icons/check.svg").with_size(px(14.)).text_color(theme.link)))
+        .when(chosen, |d| d.child(Icon::default().path("icons/check.svg").with_size(px(touch::by(14., 17.))).text_color(theme.link)))
         .when(live, |d| {
             d.on_click(cx.listener(move |this, _, window, cx| {
                 swallow_click(window, cx);
@@ -402,7 +413,7 @@ fn row<V: 'static>(what: &'static str, id: SharedString, mark: AnyElement, label
 fn line_tall(e: &Entry) -> f32 {
     match e {
         Entry::Rule => 9.,
-        _ => 28.,
+        _ => ROW,
     }
 }
 
@@ -419,46 +430,58 @@ fn whole_lines(entries: &[Entry], most: f32) -> f32 {
     down
 }
 
+/// The same for the card: a finger has no pointer to find that there is more
+/// with, and is shown half a line of it.
+fn shows(entries: &[Entry], most: f32) -> f32 {
+    let whole = whole_lines(entries, most);
+    if touch::ON && whole < entries.iter().map(line_tall).sum() { whole_lines(entries, most - ROW / 2.) + ROW / 2. } else { whole }
+}
+
 #[allow(clippy::type_complexity)]
 fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pick: std::rc::Rc<dyn Fn(&mut V, &'static str, SharedString, &mut Window, &mut Context<V>)>, close: std::rc::Rc<dyn Fn(&mut V, &mut Context<V>)>, cx: &mut Context<V>) -> AnyElement {
     let theme = cx.theme().clone();
     let what = m.what;
     let rows = m.entries.iter().enumerate().map(|(ix, e)| (m.lit.get() == Some(ix), e)).map(|(lit, e)| match e.clone() {
         Entry::Rule => div().h(px(1.)).flex_shrink_0().mx(px(8.)).my(px(4.)).bg(theme.border).into_any_element(),
-        Entry::Note(words) => div().h(px(28.)).flex_shrink_0().px(px(10.)).flex().items_center().text_size(px(12.5)).text_color(theme.muted_foreground).child(words).into_any_element(),
+        Entry::Note(words) => div().h(px(ROW)).flex_shrink_0().px(px(BESIDE.0)).flex().items_center().text_size(px(touch::by(12.5, 14.))).text_color(theme.muted_foreground).child(words).into_any_element(),
         Entry::Choice { id, icon, label, picture, chosen } => {
             let mark = if picture {
                 // A file's icon is square, a flag wide.
-                let (w, h) = if icon.contains("flags/") { (17., 12.) } else { (15., 15.) };
+                let (w, h) = if icon.contains("flags/") { (17., 12.) } else { (MARK, MARK) };
                 img(icon).w(px(w)).h(px(h)).flex_shrink_0().into_any_element()
             } else {
-                Icon::default().path(icon).with_size(px(15.)).text_color(theme.muted_foreground).into_any_element()
+                Icon::default().path(icon).with_size(px(MARK)).text_color(theme.muted_foreground).into_any_element()
             };
             row(what, id, mark, label, (chosen, lit), going.is_none(), &pick, &theme, cx).into_any_element()
         }
         Entry::Keyed { id, icon, label, keys } => {
-            let mark = Icon::default().path(icon).with_size(px(15.)).text_color(theme.muted_foreground).into_any_element();
+            let mark = Icon::default().path(icon).with_size(px(MARK)).text_color(theme.muted_foreground).into_any_element();
             row(what, id, mark, label, (false, lit), going.is_none(), &pick, &theme, cx).child(div().ml(px(18.)).child(crate::widgets::kbd_hint(&keys, &theme))).into_any_element()
         }
         Entry::App { id, icon, label, chosen } => {
             let mark = match icon {
-                Some(icon) => img(icon).size(px(18.)).flex_shrink_0().into_any_element(),
-                None => Icon::default().path("icons/app-window.svg").with_size(px(15.)).text_color(theme.muted_foreground).into_any_element(),
+                Some(icon) => img(icon).size(px(touch::by(18., 22.))).flex_shrink_0().into_any_element(),
+                None => Icon::default().path("icons/app-window.svg").with_size(px(MARK)).text_color(theme.muted_foreground).into_any_element(),
             };
             row(what, id, mark, label, (chosen, lit), going.is_none(), &pick, &theme, cx).into_any_element()
         }
     });
+    let tall = shows(&m.entries, m.room.unwrap_or(476.).min(touch::no_taller(476.)));
     let body = v_flex()
+        .relative()
         .min_w(m.least.unwrap_or(px(160.)).max(px(160.)))
         .p(px(5.))
-        .rounded(px(10.))
+        .rounded(px(ROUND.1))
         .border_1()
         .border_color(theme.border)
         .bg(theme.popover)
         .shadow(float_shadow(&theme))
         .occlude()
-        .child(v_flex().id("menu-rows").max_h(px(whole_lines(&m.entries, m.room.unwrap_or(476.).min(476.)))).overflow_y_scroll().track_scroll(scroll).children(rows));
-    let up = m.under.filter(|under| crate::widgets::goes_up(*under, whole_lines(&m.entries, m.room.unwrap_or(476.).min(476.)) + 12.));
+        .children(crate::host().and_then(|h| h.covers("file-menu", 1. - going.map_or(0., |g| (g.as_secs_f32() / MENU_OUT.as_secs_f32()).min(1.)))))
+        .child(v_flex().id("menu-rows").max_h(px(tall)).overflow_y_scroll().track_scroll(scroll).children(rows))
+        // A finger's menu is often cut, and says that it goes on.
+        .when(touch::ON && tall < m.entries.iter().map(line_tall).sum(), |d| d.child(div().absolute().inset_0().vertical_scrollbar(scroll)));
+    let up = m.under.filter(|under| crate::widgets::goes_up(*under, tall + 12.));
     // Both ways drawn off the menu's own clock on the card, never in an
     // animation's box with an id, which would give every row a new id as
     // the menu came to rest or began to go (`docs/design.md`, A motion
@@ -497,9 +520,9 @@ fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pi
         .child(
             match up {
                 Some(over) => anchored().anchor(Anchor::BottomLeft).position(point(over.left(), over.top() - px(4.))),
-                None => anchored().position(m.at),
+                None => anchored().position(touch::over_the_keys(m.at, tall + 12.)),
             }
-            .snap_to_window_with_margin(px(8.))
+            .snap_to_window_with_margin(touch::margin(8.))
             .child(body),
         )
         .into_any_element()
@@ -536,6 +559,7 @@ mod tests {
         let line = || Entry::choice("a", "", "A");
         assert_eq!(whole_lines(&[line(), Entry::Rule, line()], 100.), 65.);
         assert_eq!(whole_lines(&[line(), Entry::Rule, line()], 60.), 37.);
+        assert_eq!(crate::touch::no_taller(476.), 476.);
     }
 
     #[test]

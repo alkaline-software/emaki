@@ -33,11 +33,11 @@ const MOST: f32 = 420.;
 /// What the file keeps however wide it is pulled.
 const FILE_LEAST: f32 = 260.;
 /// A heading's row, and the room at each side of the list.
-const ROW: f32 = 27.;
+const ROW: f32 = crate::touch::by(27., 40.);
 pub const PAD: f32 = 8.;
 /// What a small page's row has besides its picture: its number and the room
 /// around both.
-const THUMB_ROW: f32 = 34.;
+const THUMB_ROW: f32 = crate::touch::by(34., 44.);
 
 /// A heading as the panel has it.
 #[derive(Clone, Debug, PartialEq)]

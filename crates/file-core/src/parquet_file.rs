@@ -40,6 +40,9 @@ use arrow_schema::{DataType, Field, FieldRef, Schema, TimeUnit};
 
 use crate::table::Table;
 
+/// Whether these are read here.
+pub const HERE: bool = true;
+
 /// What a file's cells do not say of it.
 #[derive(Debug, Clone)]
 pub struct Shape {

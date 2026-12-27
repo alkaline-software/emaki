@@ -161,6 +161,9 @@ const PARQUET_ROWS: usize = 5_000_000;
 pub fn read(path: &Path, password: Option<&str>) -> Result<Read, String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if ext == "parquet" {
+        if !parquet_file::HERE {
+            return Err(crate::i18n::tf("{app} cannot show this kind of file.", &[("app", &crate::app())]));
+        }
         let file = parquet_file::read(path, PARQUET_ROWS)?;
         return Ok(Read::Table(file.table, Coding::default(), Some(Arc::new(file.shape)), None));
     }

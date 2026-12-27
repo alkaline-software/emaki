@@ -34,6 +34,10 @@ pub mod math;
 pub mod merge;
 pub mod notebook;
 pub mod notes;
+#[cfg(feature = "parquet")]
+pub mod parquet_file;
+#[cfg(not(feature = "parquet"))]
+#[path = "parquet_none.rs"]
 pub mod parquet_file;
 pub mod paths;
 pub mod pdf_marks;

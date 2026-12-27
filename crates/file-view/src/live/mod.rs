@@ -41,7 +41,7 @@ pub use editor::{
 };
 pub(crate) use editor::{address, Capitals};
 pub(crate) use lines::{begins_block, begins_item};
-pub(crate) use markdown::is_alert;
+pub(crate) use markdown::{alert_title, is_alert};
 #[allow(unused_imports)]
 pub use markdown::{analyze_with, code_around, prose, wiki_of, Align, Prose, Wiki};
 pub use dialect::{analyze as analyze_dialect, Dialect, Fold, FoldKind};

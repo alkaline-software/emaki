@@ -345,6 +345,9 @@ impl Pane {
             (f.file.clone(), f.facts.lone.clone())
         };
         match file {
+            // With no player here a clip plays in the system's own viewer, and a
+            // file that shows as its card has nowhere else to be opened.
+            Some(file) if file == self.path || crate::touch::ON && file_core::kinds::is_media(&file) => crate::host().into_iter().for_each(|h| h.open_elsewhere(&file)),
             Some(file) => {
                 super::heads::go_once_open(&file, lone.part_shown().unwrap_or_default());
                 cx.emit(PaneEvent::Open(file));
@@ -391,12 +394,16 @@ impl Pane {
     /// app, shown in its folder, and what the product adds.
     fn file_items(file: &Path) -> Vec<(&'static str, MenuDo)> {
         let of = |what: &'static str| MenuDo::File(what, file.to_path_buf());
-        let mut items = vec![
-            (phrase("Open"), of("open")),
-            (phrase("Open with Default App"), of("elsewhere")),
-            (if cfg!(target_os = "macos") { phrase("Reveal in Finder") } else { phrase("Show in folder") }, of("reveal")),
+        let mut items = vec![(phrase("Open"), of("open"))];
+        // An iPhone and an iPad have no app for a kind of file and no folder
+        // to show it in.
+        if !crate::touch::ON {
+            items.push((phrase("Open with Default App"), of("elsewhere")));
+            items.push((if cfg!(target_os = "macos") { phrase("Reveal in Finder") } else { phrase("Show in folder") }, of("reveal")));
+        }
+        items.extend([
             (phrase("Copy Path"), MenuDo::CopyAs("icons/copy.svg", file.to_string_lossy().to_string())),
-        ];
+        ]);
         let own = crate::host().map(|h| h.choices(file)).unwrap_or_default();
         items.extend(own.into_iter().map(|c| ("", MenuDo::Own(c, file.to_path_buf()))));
         items
@@ -414,11 +421,11 @@ impl Pane {
             items.push(one(phrase("View"), "view", false));
         }
         if f.changes {
-            let sized = matches!(what, What::Picture | What::Clip { film: true }) || what == What::Frame(Frames::Pages);
+            let sized = f.facts.sized();
             if sized {
                 items.extend([one(phrase("Original Size"), "own", lone.width.is_none()), one(phrase("Full Width"), "full", lone.width == Some(Width::Share(100))), ("", MenuDo::Rule)]);
             }
-            if sized || what == What::Card(CardSize::Large) {
+            if f.facts.placed() {
                 items.extend(places());
                 items.push(("", MenuDo::Rule));
             }

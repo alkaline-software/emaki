@@ -2,6 +2,10 @@
 
 A file open is a `Pane` (`src/pane.rs`): one entity a file, kept whole while another shows, so its place, its history and what was typed are there when it is back. It tells the window what it asks of it with a `PaneEvent`.
 
+## A program without all of it
+
+Everything is in by default. What a product has no use or no room for is a feature it leaves out: `office` (the panes a document, a workbook and a deck are written in), `formatters`, `parquet` (Parquet files are said not to be shown), and `languages` (the grammars of C#, Scala, Fortran, Haskell, Julia, Objective-C and OCaml, and those fetched, with the WebAssembly runtime they need; code in one of them is plain then). The last two are 55 MB of a program.
+
 ## What a kind shows as
 
 `body_of` and `read_file` in `pane/body.rs` make a `FileBody`:
