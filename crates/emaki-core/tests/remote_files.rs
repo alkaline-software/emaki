@@ -73,6 +73,8 @@ fn an_edit_is_there_or_said() {
 
     // Changed in both places: what is there stands here too, and it is said.
     std::fs::write(&down, "").unwrap();
+    // The last said is the wait before this one, which says the same.
+    said.lock().unwrap().clear();
     std::fs::write(copy.join("a.md"), "mine\n").unwrap();
     until("it waits again", 15, || last() == Some(Trouble::Waits { remote: "mba".into(), path: named("a.md") }));
     std::fs::write(there.join("a.md"), "theirs, longer\n").unwrap();

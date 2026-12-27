@@ -29,21 +29,21 @@ pub struct Accent {
     pub on: &'static str,
 }
 
-/// The studio's seven, one a product's icon, in their one order round the
-/// wheel, the same in every product. Each weighs the same on the page: OKLCH
-/// lightness near 0.52 in the light appearance and 0.74 to 0.79 in the dark.
-/// Moon is two of the icon's colors, the stone's navy in the light appearance
-/// and the moon's rice yellow in the dark: a yellow deep enough for white to
-/// read on it is olive. Peach stays as light as the icon's, the ink drawn on
-/// it, and is written in pink: an orange deep enough for white is rust (`docs/design.md`, The accents).
+/// The studio's seven, one a product's icon, in the order of the products'
+/// names (Emaki, Kotoba, Mado, Onyx, Sekai, Tabflip, Toki), the same in every
+/// product. Each weighs the same on the page: OKLCH lightness near 0.52 in the
+/// light appearance and 0.74 to 0.79 in the dark. Two stay light in both, the
+/// ink drawn on them, and are written in another color of their icon's: peach
+/// in pink, gold in the stone's navy. An orange deep enough for white is rust,
+/// and a gold is olive (`docs/design.md`, The accents).
 pub const ACCENTS: &[Accent] = &[
     Accent { key: "periwinkle", name: phrase("Periwinkle"), light: ["#5061B3", "#4A5BAC", "#4050A0"], dark: ["#94A7ED", "#A0B3FB", "#879AE0"], link: ["#4A5BAC", "#94A7ED"], on: ON_LIGHT },
-    Accent { key: "orchid", name: phrase("Orchid"), light: ["#845293", "#7E4C8D", "#724181"], dark: ["#C498D2", "#D1A4DF", "#B78BC4"], link: ["#7E4C8D", "#C498D2"], on: ON_LIGHT },
-    Accent { key: "rose", name: phrase("Rose"), light: ["#9C4A66", "#954360", "#893856"], dark: ["#DA93A9", "#E79FB5", "#CC879C"], link: ["#954360", "#DA93A9"], on: ON_LIGHT },
-    Accent { key: "peach", name: phrase("Peach"), light: ["#FE9B7D", "#F88F6F", "#EB8464"], dark: ["#FFA790", "#FEBBA6", "#F39980"], link: ["#CA4166", "#FD9EB0"], on: ON_DARK },
-    Accent { key: "moon", name: phrase("Moon"), light: ["#393567", "#322D5F", "#2B2556"], dark: ["#E2D191", "#ECDB9A", "#D5C484"], link: ["#322D5F", "#E2D191"], on: ON_LIGHT },
     Accent { key: "leaf", name: phrase("Leaf"), light: ["#46764C", "#417046", "#35653B"], dark: ["#88B98C", "#94C699", "#7CAD80"], link: ["#417046", "#88B98C"], on: ON_LIGHT },
+    Accent { key: "rose", name: phrase("Rose"), light: ["#9C4A66", "#954360", "#893856"], dark: ["#DA93A9", "#E79FB5", "#CC879C"], link: ["#954360", "#DA93A9"], on: ON_LIGHT },
+    Accent { key: "gold", name: phrase("Gold"), light: ["#EDBB52", "#E5B146", "#D9A43A"], dark: ["#EBC46C", "#F3D187", "#DCB55C"], link: ["#322D5F", "#EDCA7A"], on: ON_DARK },
     Accent { key: "teal", name: phrase("Teal"), light: ["#277580", "#1F6F79", "#0E646E"], dark: ["#6FB9C4", "#7BC5D0", "#61ACB7"], link: ["#1F6F79", "#6FB9C4"], on: ON_LIGHT },
+    Accent { key: "orchid", name: phrase("Orchid"), light: ["#845293", "#7E4C8D", "#724181"], dark: ["#C498D2", "#D1A4DF", "#B78BC4"], link: ["#7E4C8D", "#C498D2"], on: ON_LIGHT },
+    Accent { key: "peach", name: phrase("Peach"), light: ["#FE9B7D", "#F88F6F", "#EB8464"], dark: ["#FFA790", "#FEBBA6", "#F39980"], link: ["#CA4166", "#FD9EB0"], on: ON_DARK },
 ];
 
 /// The product's own: its icon's, what a new install wears (`Config`), and
@@ -57,7 +57,7 @@ pub fn offered() -> impl Iterator<Item = &'static Accent> {
 }
 
 /// What is drawn on an accent: white on the light appearance's shade,
-/// the ink on the dark one's and on peach, each 4.8 to 1 or more.
+/// the ink on the dark one's, on peach and on gold, each 4.8 to 1 or more.
 const ON_LIGHT: &str = "#FFFFFF";
 const ON_DARK: &str = "#1F1E1D";
 
@@ -65,7 +65,8 @@ const ON_DARK: &str = "#1F1E1D";
 pub fn accent(key: &str) -> &'static Accent {
     let key = match key {
         // The accents of before the seven, by the nearest of them.
-        "amber" | "carnelian" | "brass" => "peach",
+        "amber" | "carnelian" => "peach",
+        "brass" | "moon" => "gold",
         "moss" | "jade" | "green" => "leaf",
         "violet" | "amethyst" => "orchid",
         "sapphire" => "periwinkle",
@@ -78,6 +79,11 @@ pub fn accent(key: &str) -> &'static Accent {
 pub fn accent_hex(key: &str, dark: bool) -> &'static str {
     let a = accent(key);
     if dark { a.dark[0] } else { a.light[0] }
+}
+
+/// What is drawn on that swatch, the ring of the one chosen: white or the ink.
+pub fn accent_ink(key: &str, dark: bool) -> &'static str {
+    if dark { ON_DARK } else { accent(key).on }
 }
 
 /// The accent installed last, for what stands on the window's frame.
@@ -373,12 +379,12 @@ mod tests {
     fn the_accents_go_round_from_the_products_own() {
         let keys: Vec<_> = offered().map(|a| a.key).collect();
         let ring: Vec<_> = ACCENTS.iter().map(|a| a.key).collect();
-        assert_eq!(ring, ["periwinkle", "orchid", "rose", "peach", "moon", "leaf", "teal"]);
+        assert_eq!(ring, ["periwinkle", "leaf", "rose", "gold", "teal", "orchid", "peach"]);
         assert_eq!((keys.len(), keys[0]), (7, OWN));
         assert!((0..7).all(|i| { let at = |k| ring.iter().position(|r| *r == k).unwrap(); (at(keys[i]) + 1) % 7 == at(keys[(i + 1) % 7]) }));
         assert_eq!(emaki_core::config::Config::default().app.accent, OWN);
         assert_eq!(accent("no such color").key, OWN);
-        for (old, now) in [("amber", "peach"), ("jade", "leaf"), ("moss", "leaf"), ("sapphire", "periwinkle"), ("amethyst", "orchid"), ("carnelian", "peach")] {
+        for (old, now) in [("amber", "peach"), ("jade", "leaf"), ("moss", "leaf"), ("sapphire", "periwinkle"), ("amethyst", "orchid"), ("carnelian", "peach"), ("moon", "gold")] {
             assert_eq!(accent(old).key, now);
         }
     }

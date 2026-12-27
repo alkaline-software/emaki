@@ -813,16 +813,16 @@ impl Workbench {
             .into_any_element();
 
         // Accents are swatches: a disc of the color, the chosen one with
-        // a ring inside it in the card's ground. The ring is inside so
+        // a ring inside it in what is drawn on that color. The ring is inside so
         // every disc is one size, and the first and the last end where the
         // controls do. The chosen one's name is the row's line.
-        let ring = if dark { theme.sidebar } else { theme.popover };
         let accents = h_flex()
             .w(CONTROL_W)
             .justify_between()
             .children(crate::look::offered().map(|a| {
                 let active = crate::look::accent(&app.accent).key == a.key;
                 let color: Hsla = gpui::Rgba::try_from(crate::look::accent_hex(a.key, dark)).map(Hsla::from).unwrap_or(theme.primary);
+                let ring: Hsla = gpui::Rgba::try_from(crate::look::accent_ink(a.key, dark)).map(Hsla::from).unwrap_or(theme.background);
                 let key = a.key;
                 let name = t(a.name);
                 div()

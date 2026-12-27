@@ -487,9 +487,6 @@ impl Engine {
         let here = self.local(dir);
         let _ = std::fs::create_dir_all(&here);
         let mut fetch: Vec<(String, u64)> = Vec::new();
-        // Written here, never sent, and changed there since: what is there is
-        // copied over it, and said where it is not the same.
-        let mut lost: Vec<(String, Vec<u8>)> = Vec::new();
         let names: HashSet<&str> = kids.iter().map(|(p, ..)| name_of(p)).collect();
         {
             let mut st = lock(&self.state);
@@ -519,9 +516,6 @@ impl Engine {
                         st.unsent.insert(local);
                     }
                     continue;
-                }
-                if !same_here && now.is_some() && known.as_ref().is_some_and(|e| !e.dir && e.whole) {
-                    lost.extend(std::fs::read(&local).ok().map(|bytes| (path.clone(), bytes)));
                 }
                 // Large and never opened: it stands empty for its size
                 // until it is.
@@ -558,9 +552,7 @@ impl Engine {
             }
             st.listed.insert(dir.to_string());
         }
-        self.fetch(&fetch)?;
-        lost.iter().for_each(|(path, bytes)| self.say_changed(path, bytes));
-        Ok(())
+        self.fetch(&fetch)
     }
 
     /// What was here, now that what is there was copied over it: said, where
@@ -689,9 +681,11 @@ impl Engine {
             let _ = std::fs::remove_file(&part);
             return Ok(());
         }
-        // Changed here since it was asked for, and not yet sent: the
-        // remote's still wins, as it does at a listing.
+        // Written here and never sent, up to this moment: the remote's
+        // stands, and it is said where the two are not the same.
         let mut st = lock(&self.state);
+        let unsent = st.files.get(path).is_some_and(|e| !e.dir && e.whole && stamp(&local).is_some_and(|now| now != (e.len, e.at)));
+        let was = if unsent { std::fs::read(&local).ok() } else { None };
         if let Some(parent) = local.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
@@ -700,6 +694,10 @@ impl Engine {
         let (l, at) = stamp(&local).unwrap_or_default();
         st.files.insert(path.to_string(), Entry { dir: false, size: len, mtime, len: l, at, whole: true });
         st.dirty = true;
+        drop(st);
+        if let Some(was) = was {
+            self.say_changed(path, &was);
+        }
         Ok(())
     }
 
@@ -810,9 +808,7 @@ impl Engine {
         let _ = writer.join();
         if out.0 == Some(3) && out.1.starts_with("moved") {
             let size = out.1.split_whitespace().nth(1).and_then(|s| s.parse().ok()).unwrap_or(0);
-            self.fetch(&[(path.to_string(), size)]).map_err(NotSent::Link)?;
-            self.say_changed(path, &bytes);
-            return Ok(());
+            return self.fetch(&[(path.to_string(), size)]).map_err(NotSent::Link);
         }
         if out.0 != Some(0) {
             return Err(NotSent::of(out.0, &out.2));

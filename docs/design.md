@@ -18,22 +18,22 @@ The standard every part of Emaki a person sees is held to: the window, its pages
 
 ## The accents
 
-The studio's seven, in `look::ACCENTS`, chosen in Settings, Appearance. They stand in one ring, the same in every product (periwinkle, orchid, rose, peach, moon, leaf, teal, and round to periwinkle), and the settings show it from the product's own on (`look::offered`). Periwinkle is Emaki's (`look::OWN`), the first and the one a new install wears.
+The studio's seven, in `look::ACCENTS`, chosen in Settings, Appearance. They stand in one ring, the same in every product and in one order, that of the products' names: periwinkle (Emaki), leaf (Kotoba), rose (Mado), gold (Onyx), teal (Sekai), orchid (Tabflip), peach (Toki), and round to periwinkle, and the settings show it from the product's own on (`look::offered`). Periwinkle is Emaki's (`look::OWN`), the first and the one a new install wears.
 
 | Accent | Light: base, hover, active | Dark: base, hover, active |
 |---|---|---|
 | Periwinkle | `#5061B3` `#4A5BAC` `#4050A0` | `#94A7ED` `#A0B3FB` `#879AE0` |
-| Orchid | `#845293` `#7E4C8D` `#724181` | `#C498D2` `#D1A4DF` `#B78BC4` |
-| Rose | `#9C4A66` `#954360` `#893856` | `#DA93A9` `#E79FB5` `#CC879C` |
-| Peach | `#FE9B7D` `#F88F6F` `#EB8464` | `#FFA790` `#FEBBA6` `#F39980` |
-| Moon | `#393567` `#322D5F` `#2B2556` | `#E2D191` `#ECDB9A` `#D5C484` |
 | Leaf | `#46764C` `#417046` `#35653B` | `#88B98C` `#94C699` `#7CAD80` |
+| Rose | `#9C4A66` `#954360` `#893856` | `#DA93A9` `#E79FB5` `#CC879C` |
+| Gold | `#EDBB52` `#E5B146` `#D9A43A` | `#EBC46C` `#F3D187` `#DCB55C` |
 | Teal | `#277580` `#1F6F79` `#0E646E` | `#6FB9C4` `#7BC5D0` `#61ACB7` |
+| Orchid | `#845293` `#7E4C8D` `#724181` | `#C498D2` `#D1A4DF` `#B78BC4` |
+| Peach | `#FE9B7D` `#F88F6F` `#EB8464` | `#FFA790` `#FEBBA6` `#F39980` |
 
 - **One family.** Periwinkle is emaki.lol's indigo, OKLCH lightness 0.52 and chroma 0.13 in the light appearance, 0.74 and 0.105 in the dark. The others are other hues near that lightness, so each accent weighs about the same on the page. Hover is 0.02 darker in the light appearance and 0.04 lighter in the dark, active 0.06 and 0.04 darker. A link is the hover shade in the light appearance and the base in the dark.
-- **Soft.** At one chroma the greens and the cyan are loud, so their chroma is eased. Peach stays light in both appearances, the ink on it, and what is written in it is pink (`#CA4166`, `#FD9EB0`): an orange deep enough for white is rust. A yellow deep enough for white is olive (brass, a gold at 0.52, was tried), so moon is a navy in the light appearance and the yellow in the dark.
-- **Steps a glance can tell.** The hues are 272, 318, 0, 45, 95, 148 and 208. The blues between teal and periwinkle are left out, which periwinkle stands for. Peach is near Claude's terracotta (`#D97757`), so an agent's color is never told by the accent: its mark stands beside its name. Terracotta was the accent until v0.2.8; graphite was dropped as too pale to mark anything.
-- **On an accent.** White on the light shade, the ink (`#1F1E1D`) on peach's and on every dark one: 4.8 to 1 or more. What is filled is `theme.primary`; what is written in the accent, and a mark as thin as a letter, is `theme.link`.
+- **Soft.** At one chroma the greens and the cyan are loud, so their chroma is eased. Peach stays light in both appearances, the ink on it, and what is written in it is pink (`#CA4166`, `#FD9EB0`): an orange deep enough for white is rust. Gold stays light too, and is written in the navy of Onyx's stone on a light page (`#322D5F`, `#EDCA7A`): a gold deep enough for white is olive (brass, a gold at 0.52, was tried).
+- **Steps a glance can tell.** The hues are 272, 148, 0, 82, 208, 318 and 45. The blues between teal and periwinkle are left out, which periwinkle stands for. Peach is near Claude's terracotta (`#D97757`), so an agent's color is never told by the accent: its mark stands beside its name. Terracotta was the accent until v0.2.8; graphite was dropped as too pale to mark anything.
+- **On an accent.** White on the light shade, the ink (`#1F1E1D`) on peach's, on gold's and on every dark one: 4.8 to 1 or more. What is filled is `theme.primary`; what is written in the accent, and a mark as thin as a letter, is `theme.link`.
 - **On the frame.** The sidebar stands on graphite beside a light page, where the light shade is 2 to 1. It wears the dark shade in both appearances (`look::on_frame`), as emaki.lol's navbar does.
 - A new accent is the studio's to add, in every product at once. The icon's rolls are periwinkle's dark shade whatever accent is worn.
 
