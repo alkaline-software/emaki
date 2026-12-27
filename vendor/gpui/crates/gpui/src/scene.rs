@@ -6,7 +6,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     AtlasTextureId, AtlasTile, Background, Bounds, ContentMask, Corners, Edges, HitboxId, Hsla,
-    NativeViewId, Path, PathTiles, Pixels, Point, Radians, ScaledPixels, Size, TimedTransformation,
+    NativeViewId, Path, PathTiles, Pixels, Point, Radians, ReadyPath, ScaledPixels, Size,
+    TimedTransformation,
     bounds_tree::BoundsTree,
 };
 use smallvec::SmallVec;
@@ -16,8 +17,8 @@ use std::{
     iter::Peekable,
     mem,
     ops::Range,
-    rc::Rc,
     slice,
+    sync::Arc,
     time::Duration,
 };
 
@@ -1412,7 +1413,7 @@ pub struct PathTile {
 pub struct PaintedPath {
     order: DrawOrder,
     bounds: Bounds<ScaledPixels>,
-    tiles: Rc<PathTiles>,
+    tiles: Arc<PathTiles>,
     paint: PathPaint,
 }
 
@@ -1428,17 +1429,45 @@ impl PaintedPath {
         let content_mask = content_mask.scale(scale_factor);
         let mut tiles = path.bin(scale_factor);
         tiles.retain_visible(content_mask.bounds);
+        Self::of(Arc::new(tiles), path.even_odd(), content_mask, color)
+    }
+
+    /// The same of a path whose tiles are there already, shared where all of
+    /// them show. (Studio addition.)
+    pub(crate) fn ready(
+        path: &ReadyPath,
+        scale_factor: f32,
+        content_mask: ContentMask<Pixels>,
+        color: Background,
+    ) -> Self {
+        let content_mask = content_mask.scale(scale_factor);
+        let tiles = if path.tiles.all_visible(content_mask.bounds) {
+            path.tiles.clone()
+        } else {
+            let mut tiles = (*path.tiles).clone();
+            tiles.retain_visible(content_mask.bounds);
+            Arc::new(tiles)
+        };
+        Self::of(tiles, path.even_odd, content_mask, color)
+    }
+
+    fn of(
+        tiles: Arc<PathTiles>,
+        even_odd: bool,
+        content_mask: ContentMask<ScaledPixels>,
+        color: Background,
+    ) -> Self {
         let paint = PathPaint {
             bounds: tiles.bounds(),
             content_mask,
             color,
-            even_odd: path.even_odd().into(),
+            even_odd: even_odd.into(),
             pad: 0,
         };
         Self {
             order: 0,
             bounds: tiles.painted_bounds(),
-            tiles: Rc::new(tiles),
+            tiles,
             paint,
         }
     }

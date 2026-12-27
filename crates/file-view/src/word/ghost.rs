@@ -538,7 +538,7 @@ mod tests {
     const LONG: &str = " and so the words go on for a good while longer than any line of any page has room for, with one more sentence after it. It ends here, some rows further down.";
 
     fn session(name: &str) -> Session {
-        crate::office_faces::lend(Vec::new(), crate::office_faces::For::Word);
+        crate::office_faces::lend_from(&[], crate::office_faces::For::Word);
         Session::new(read(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files").join(name)).unwrap())
     }
 

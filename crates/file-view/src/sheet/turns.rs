@@ -62,6 +62,11 @@ impl SheetPane {
         }
     }
 
+    /// How a chart is seen while it is turned, by its number.
+    pub(super) fn chart_turned(&self, id: u32) -> Option<ChartEye> {
+        self.turned_chart.as_ref().filter(|t| t.of == Object { what: What::Chart, id }).map(|t| t.now)
+    }
+
     /// The chart chosen, where it stands in a room that turns.
     fn deep_chart(&self) -> Option<(Object, &Chart)> {
         self.object.and_then(|o| Some((o, self.chart_of(o)?))).filter(|(_, c)| c.in_room())

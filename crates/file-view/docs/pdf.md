@@ -101,6 +101,9 @@ A black box over words leaves the words in the file. A page redacted is made ane
 - **A key a card of the reader's own hears is bound in its context** (`drops::CONTEXT`): the window has Escape for itself, and a listener for a key that is bound is never asked.
 - **Curves through points go by how far apart those are** (`look::way`). With each handle a sixth of the way between the neighbors, whatever the step, a short step beside a long one swung out past it, and thinned strokes had loops (December 2026).
 - **Nothing is appended to a file that is not the one that was opened** (`stands`): its time and its length are asked for first.
+- **What is done to all the pages is looked up once for all of them**: a file may have ten thousand, and a leaf looked for in the list of them, or a page's own list of pages read, at each page was seconds (`Base::above` keeps what a list gives; `alike` is handed the leaf).
+- **What a loupe shows is written once.** The marks under it are those that reach into what it shows, and each mark's drawing is one object however many loupes are over it. A thing on a page that is clear of the square being drawn is not read (`vendor/hayro-interpret`, 7).
+- **Pages copied hold their own file alone once that is closed** (`picked::closed`), or one copied page held all of it.
 - **A page is asked for by its leaf** (`Doc::place_of`) wherever something is kept over a change: a number is another page once one is moved.
 - **What is asked for in a frame is touched in that frame** (`Shelf::get`, `Shelf::has`), which is what keeps it on the shelf and on the graphics card.
 - **A picture let go of is dropped from the window too** (`drop_images`), after the frame, or the graphics card keeps it until the app quits.
@@ -135,4 +138,4 @@ What Preview does with a PDF and this does not, and why:
 `FILE_VIEW_PDFS=<file>:<file> cargo test -p file-view letters_of -- --ignored --nocapture` prints how many letters each page has here, to set beside another reader's; `FILE_CORE_PDF=<file> FILE_CORE_PDF_TO=<file> cargo test -p file-core marked_for_others -- --ignored` puts every kind of mark on a file for others to be asked what they see.
 
 
-`<NAME>_TIMING` prints when the first pages were drawn and when they were sharp. `FILE_VIEW_PDF=<file> cargo test -p file-view how_long -- --ignored --nocapture` prints what opening, drawing a page small and in squares, and reading all its words take.
+`<NAME>_TIMING` prints when the first pages were drawn and when they were sharp. `FILE_VIEW_PDF=<file> cargo test -p file-view how_long -- --ignored --nocapture` prints what opening, drawing a page small and in squares, a page full of loupes, locking the file, and reading all its words take.

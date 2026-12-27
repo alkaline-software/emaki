@@ -166,11 +166,12 @@ impl Marking {
         self.restored || self.now != self.saved
     }
 
-    /// Whether a page looks in one of two states as it does in the other.
-    fn alike(&self, (a, a_lift, a_dress): &(Edits, Option<Named>, BTreeSet<u32>), (b, b_lift, b_dress): &(Edits, Option<Named>, BTreeSet<u32>), leaf: u32) -> bool {
-        let of = |e: &Edits| e.leaves.iter().find(|l| l.key == leaf).map(|l| (l.from.clone(), l.turn, l.crop));
+    /// Whether a page looks in one of two states as it does in the other: `was` is what it is in the first, found by who asks it of all of them.
+    fn alike(&self, (a, a_lift, a_dress): &(Edits, Option<Named>, BTreeSet<u32>), (b, b_lift, b_dress): &(Edits, Option<Named>, BTreeSet<u32>), was: Option<&pdf::Leaf>, now: &pdf::Leaf) -> bool {
+        let leaf = now.key;
+        let of = |l: &pdf::Leaf| (l.from.clone(), l.turn, l.crop);
         let lift = |l: &Option<Named>| l.filter(|l| l.0 == leaf);
-        if of(a) != of(b) || lift(a_lift) != lift(b_lift) || a_dress.contains(&leaf) != b_dress.contains(&leaf) {
+        if was.map(of) != Some(of(now)) || lift(a_lift) != lift(b_lift) || a_dress.contains(&leaf) != b_dress.contains(&leaf) {
             return false;
         }
         if !Arc::ptr_eq(&a.fields, &b.fields) {
@@ -180,7 +181,8 @@ impl Marking {
                 return false;
             }
         }
-        let (a, b) = (self.of(a, leaf), self.of(b, leaf));
+        let marks = |l: Option<&pdf::Leaf>| l.and_then(|l| l.marks.clone()).or_else(|| self.held.get(&leaf).cloned()).unwrap_or_default();
+        let (a, b) = (marks(was), marks(Some(now)));
         Arc::ptr_eq(&a, &b) || a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.id == b.id && a.looks(b))
     }
 }
@@ -414,7 +416,9 @@ impl Reader {
         }
         let m = &self.marking;
         let to = (m.now.clone(), m.lifted, m.dress.clone());
-        let kept: Vec<file::Kept> = to.0.leaves.iter().map(|l| (l.key, doc.place_of(l.key).is_some() && m.alike(&m.seen, &to, l.key))).collect();
+        // Each found once for all: a file may have ten thousand.
+        let seen: HashMap<u32, &pdf::Leaf> = m.seen.0.leaves.iter().map(|l| (l.key, l)).collect();
+        let kept: Vec<file::Kept> = to.0.leaves.iter().map(|l| (l.key, doc.place_of(l.key).is_some() && m.alike(&m.seen, &to, seen.get(&l.key).copied(), l))).collect();
         let moved = kept.len() != doc.len() || kept.iter().zip(&doc.leaves).any(|(a, b)| a.0 != b.0);
         if !moved && kept.iter().all(|k| k.1) {
             self.marking.seen = to;
@@ -481,8 +485,9 @@ impl Reader {
             self.forward.retain(|(page, _)| *page < doc.len());
         }
         // A page drawn over, or taken back to what it was, has other fields.
+        let seen: HashMap<u32, &pdf::Leaf> = self.marking.seen.0.leaves.iter().map(|l| (l.key, l)).collect();
         for leaf in to.0.leaves.iter() {
-            if self.marking.seen.0.leaves.iter().any(|l| l.key == leaf.key && l.from != leaf.from) {
+            if seen.get(&leaf.key).is_some_and(|l| l.from != leaf.from) {
                 self.marking.asked.remove(&leaf.key);
             }
         }

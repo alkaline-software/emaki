@@ -40,6 +40,11 @@ impl Row {
         Row { span: from..from + words.len(), xs, at, turn, tall, size, parts: Vec::new() }
     }
 
+    /// The same where how far along each place is is known: `xs` has every letter's beginning and the end of the last.
+    pub fn along(from: usize, long: usize, at: Point<Pixels>, tall: f32, size: f32, xs: Vec<(usize, f32)>) -> Row {
+        Row { span: from..from + long, xs, at, turn: 0., tall, size, parts: Vec::new() }
+    }
+
     /// The same of letters of several sizes, each stretch by where it ends in the line, the middle of its letters down it and their size.
     pub fn uneven(mut self, parts: Vec<(usize, f32, f32)>) -> Row {
         self.parts = parts;

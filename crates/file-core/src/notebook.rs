@@ -19,6 +19,7 @@
 use std::collections::{HashMap, HashSet};
 use std::hash::Hasher as _;
 use std::ops::Range;
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -49,7 +50,7 @@ pub struct Cell {
 /// The cells with something printed, or a number they ran by, as they are
 /// written in the notebook, by the name their line in the text has. Kept for as
 /// long as the text is, so one taken out and put back has it again.
-pub type Kept = HashMap<String, String>;
+pub type Kept = HashMap<String, Arc<str>>;
 
 /// The line under a cell's code that stands for what it printed.
 pub fn output_line(name: &str) -> String {
@@ -168,11 +169,12 @@ fn space(b: &[u8], mut at: usize) -> usize {
 fn end_of(b: &[u8], at: usize) -> Option<usize> {
     let string = |mut i: usize| {
         i += 1;
+        // A picture is one string of megabytes: gone over many letters at a time.
         loop {
-            match b.get(i)? {
-                b'\\' => i += 2,
+            i += memchr::memchr2(b'"', b'\\', b.get(i..)?)?;
+            match b[i] {
                 b'"' => return Some(i + 1),
-                _ => i += 1,
+                _ => i += 2,
             }
         }
     };
@@ -239,6 +241,7 @@ struct Old {
     source: String,
     /// The name of its output's line, where it has one.
     label: Option<String>,
+    id: Option<String>,
 }
 
 fn joined(v: Option<&Value>) -> String {
@@ -270,43 +273,60 @@ fn olds(json: &str) -> Option<(Range<usize>, Vec<Old>)> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
     for (_, raw) in parts(json, list.start)? {
-        let cell: Value = serde_json::from_str(json.get(raw.clone())?).ok()?;
-        let kind = match cell.get("cell_type")?.as_str()? {
+        // What it printed is gone over and not read: a picture in it is most of a notebook.
+        let members = parts(json, raw.start)?;
+        let part = |name: &str| members.iter().rfind(|(n, _)| n == name).map(|(_, r)| &json[r.clone()]);
+        let kind = match serde_json::from_str::<String>(part("cell_type")?).ok()?.as_str() {
             "markdown" => Kind::Words,
             "code" => Kind::Code,
             _ => Kind::Raw,
         };
-        let printed = cell.get("execution_count").is_some_and(|n| !n.is_null()) || cell.get("outputs").and_then(Value::as_array).is_some_and(|o| !o.is_empty());
+        let id = part("id").and_then(|id| serde_json::from_str::<String>(id).ok());
+        let printed = part("execution_count").is_some_and(|n| n != "null") || part("outputs").is_some_and(|o| o.starts_with('[') && o.as_bytes().get(space(o.as_bytes(), 1)) != Some(&b']'));
         let label = (kind == Kind::Code && printed).then(|| {
-            let id = cell.get("id").and_then(Value::as_str).filter(|id| fit(id));
+            let id = id.as_deref().filter(|id| fit(id));
             let mut name = id.map_or_else(|| format!("{:08x}", hash_of(&json[raw.clone()]) as u32), str::to_string);
             while !seen.insert(name.clone()) {
                 name.push('x');
             }
             name
         });
-        out.push(Old { source: plain(&joined(cell.get("source")), kind), raw, kind, label });
+        let source: Option<Value> = part("source").map(serde_json::from_str).transpose().ok()?;
+        out.push(Old { source: plain(&joined(source.as_ref()), kind), raw, kind, label, id });
     }
     Some((list, out))
 }
 
+/// What a notebook says of itself, and none of its cells read for it.
+fn metadata(json: &str) -> Option<Value> {
+    let (_, at) = parts(json, space(json.as_bytes(), 0))?.into_iter().rfind(|(n, _)| n == "metadata")?;
+    serde_json::from_str(&json[at]).ok()
+}
+
+/// The name a person knows its kernel by.
+pub fn kernel_title(json: &str) -> Option<String> {
+    metadata(json)?.pointer("/kernelspec/display_name")?.as_str().map(str::to_string)
+}
+
 /// The language a notebook's code is in.
 pub fn lang_of(json: &str) -> String {
-    let v: Option<Value> = serde_json::from_str(json).ok();
-    let lang = v.as_ref().and_then(|v| v.pointer("/metadata/kernelspec/language").or_else(|| v.pointer("/metadata/language_info/name"))).and_then(|l| l.as_str()).unwrap_or("python").to_lowercase();
+    let v = metadata(json);
+    let lang = v.as_ref().and_then(|v| v.pointer("/kernelspec/language").or_else(|| v.pointer("/language_info/name"))).and_then(|l| l.as_str()).unwrap_or("python").to_lowercase();
     if lang.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'#' | b'-' | b'_')) && !lang.is_empty() && lang != "raw" { lang } else { "python".into() }
 }
 
 /// A notebook as a text to write in, and what its cells printed. None for one
 /// that is no notebook, or whose cells would not all be found again in it.
 pub fn read(json: &str) -> Option<(String, Kept)> {
+    // JSON to its end, what no part of this looks into too.
+    serde_json::from_str::<serde::de::IgnoredAny>(json).ok()?;
     let (_, olds) = olds(json)?;
     let mut kept = Kept::new();
     let cells_in: Vec<Cell> = olds
         .iter()
         .map(|o| {
             if let Some(label) = &o.label {
-                kept.insert(label.clone(), json[o.raw.clone()].to_string());
+                kept.insert(label.clone(), json[o.raw.clone()].into());
             }
             Cell { kind: o.kind, source: o.source.clone(), output: o.label.clone(), lines: 0..0 }
         })
@@ -327,10 +347,11 @@ struct Style {
 }
 
 impl Style {
-    fn of(json: &str, list: &Range<usize>, first: Option<&Old>) -> Style {
+    /// `first` is where the first cell begins.
+    fn of(json: &str, list: &Range<usize>, first: Option<usize>) -> Style {
         let after = |from: usize, to: usize| json.get(from..to).and_then(|s| s.rsplit_once('\n')).map(|(_, s)| s.to_string());
         let step = after(json.find('{').map_or(0, |i| i + 1), space(json.as_bytes(), json.find('{').map_or(0, |i| i + 1)));
-        let cell = first.and_then(|o| after(list.start, o.raw.start)).or_else(|| step.as_ref().map(|s| s.repeat(2)));
+        let cell = first.and_then(|first| after(list.start, first)).or_else(|| step.as_ref().map(|s| s.repeat(2)));
         Style { lines: step.is_some(), step: step.unwrap_or_default(), cell: cell.unwrap_or_default(), ascii: json.is_ascii() && json.contains("\\u") }
     }
 
@@ -372,7 +393,7 @@ impl Style {
 pub fn write(json: &str, text: &str, kept: &Kept) -> Option<String> {
     let (list, olds) = olds(json)?;
     let news = cells(text);
-    let style = Style::of(json, &list, olds.first());
+    let style = Style::of(json, &list, olds.first().map(|o| o.raw.start));
     // Which cell of the notebook each is: by its output's name, by its words,
     // and one whose words changed by standing between the same two.
     let mut of: Vec<Option<usize>> = vec![None; news.len()];
@@ -405,11 +426,11 @@ pub fn write(json: &str, text: &str, kept: &Kept) -> Option<String> {
         }
     }
     let ids = {
-        let v: Option<Value> = serde_json::from_str(json).ok();
-        let n = |at: &str| v.as_ref().and_then(|v| v.get(at)).and_then(Value::as_u64).unwrap_or(0);
+        let members = parts(json, space(json.as_bytes(), 0))?;
+        let n = |at: &str| members.iter().rfind(|(n, _)| n == at).and_then(|(_, r)| json[r.clone()].parse::<u64>().ok()).unwrap_or(0);
         (n("nbformat"), n("nbformat_minor")) >= (4, 5)
     };
-    let mut names: HashSet<String> = olds.iter().filter_map(|o| serde_json::from_str::<Value>(&json[o.raw.clone()]).ok()?.get("id")?.as_str().map(str::to_string)).collect();
+    let mut names: HashSet<String> = olds.iter().filter_map(|o| o.id.clone()).collect();
     let mut fresh = |seed: usize| {
         let mut n = hash_of((seed, json.len(), text.len()));
         loop {
@@ -424,7 +445,7 @@ pub fn write(json: &str, text: &str, kept: &Kept) -> Option<String> {
     let mut out = Vec::new();
     for (n, c) in news.iter().enumerate() {
         // From the notebook, or, taken out and back, from what is kept.
-        let raw = of[n].map(|o| json[olds[o].raw.clone()].to_string()).or_else(|| c.output.as_ref().and_then(|name| kept.get(name).cloned()));
+        let raw = of[n].map(|o| json[olds[o].raw.clone()].to_string()).or_else(|| c.output.as_ref().and_then(|name| kept.get(name).map(|raw| raw.to_string())));
         let Some(mut raw) = raw else {
             let mut items = vec![format!("\"cell_type\": {}", style.word(match c.kind { Kind::Words => "markdown", Kind::Code => "code", Kind::Raw => "raw" }))];
             if c.kind == Kind::Code {
@@ -547,10 +568,16 @@ fn with_printed(raw: &str, style: &Style, count: Option<u64>, outputs: &[Value])
 
 /// A notebook whose cell of this place has run: the whole of it, and that cell. None where the place is no cell of code with this source.
 pub fn ran(json: &str, place: usize, source: &str, count: Option<u64>, outputs: &[Value]) -> Option<(String, String)> {
-    let (list, olds) = olds(json)?;
-    let old = olds.get(place).filter(|o| o.kind == Kind::Code && o.source == source)?;
-    let raw = with_printed(&json[old.raw.clone()], &Style::of(json, &list, olds.first()), count, outputs)?;
-    Some((format!("{}{raw}{}", &json[..old.raw.start], &json[old.raw.end..]), raw))
+    // The places of the cells are found and this one alone is read: a notebook run through does this once a cell.
+    let list = parts(json, space(json.as_bytes(), 0))?.into_iter().find(|(name, _)| name == "cells")?.1;
+    let places = parts(json, list.start)?;
+    let old = places.get(place)?.1.clone();
+    let cell: Value = serde_json::from_str(&json[old.clone()]).ok()?;
+    if cell.get("cell_type").and_then(Value::as_str) != Some("code") || plain(&joined(cell.get("source")), Kind::Code) != source {
+        return None;
+    }
+    let raw = with_printed(&json[old.clone()], &Style::of(json, &list, places.first().map(|(_, r)| r.start)), count, outputs)?;
+    Some((format!("{}{raw}{}", &json[..old.start], &json[old.end..]), raw))
 }
 
 /// The cells of these places as they are written, each with the name its output's line is to have: its own id, or one made for it. None for one that is no code.
@@ -578,13 +605,13 @@ fn fit(id: &str) -> bool {
 
 /// The kernel a notebook says it is run in.
 pub fn kernel_of(json: &str) -> Option<String> {
-    serde_json::from_str::<Value>(json).ok()?.pointer("/metadata/kernelspec/name")?.as_str().map(str::to_string)
+    metadata(json)?.pointer("/kernelspec/name")?.as_str().map(str::to_string)
 }
 
 /// A notebook with the kernel it is run in written down as Jupyter writes it, and what that kernel says of its language.
 pub fn in_kernel(json: &str, name: &str, title: &str, language: &str, about: Option<&Value>) -> Option<String> {
     let (list, all) = olds(json)?;
-    let style = Style { cell: String::new(), ..Style::of(json, &list, all.first()) };
+    let style = Style { cell: String::new(), ..Style::of(json, &list, all.first().map(|o| o.raw.start)) };
     let top = space(json.as_bytes(), 0);
     let at = parts(json, top)?.into_iter().find(|(n, _)| n == "metadata").map(|(_, r)| r);
     let mut held: serde_json::Map<String, Value> = at.as_ref().and_then(|r| serde_json::from_str(&json[r.clone()]).ok()).unwrap_or_default();
@@ -660,7 +687,7 @@ fn written_over(text: &str) -> String {
 // -- what a cell printed ---------------------------------------------------------
 
 /// One thing a cell printed.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Hash)]
 pub enum Printed {
     Words(String),
     /// Words with a terminal's colors in them, a line at a time.
@@ -674,8 +701,8 @@ pub enum Printed {
 /// The number a cell ran by and what it printed.
 pub fn printed(raw: &str) -> (Option<u64>, Vec<Printed>) {
     let Ok(cell) = serde_json::from_str::<Value>(raw) else { return (None, Vec::new()) };
-    let outputs = cell.get("outputs").and_then(Value::as_array).cloned().unwrap_or_default();
-    (cell.get("execution_count").and_then(Value::as_u64), shown(&outputs))
+    let outputs = cell.get("outputs").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+    (cell.get("execution_count").and_then(Value::as_u64), shown(outputs))
 }
 
 /// What is drawn of what a cell printed.
@@ -709,7 +736,8 @@ pub fn shown(outputs: &[Value]) -> Vec<Printed> {
                 joined(data.and_then(|d| d.get("text/plain")))
             }
         };
-        if bare(&words).trim().is_empty() {
+        // Codes alone are nothing to show; a long text is told from its first letter.
+        if words.trim_start().is_empty() || words.trim_start().starts_with('\u{1b}') && bare(&words).trim().is_empty() {
             continue;
         }
         // What came out a piece at a time is one text.

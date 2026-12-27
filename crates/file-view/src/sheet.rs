@@ -471,6 +471,8 @@ pub struct SheetPane {
     find: find::FindBar,
     figures: RefCell<Option<(Sel, (u64, u64, usize), Option<strip::Sums>)>>,
     shots: RefCell<HashMap<u32, Kept>>,
+    /// The charts in view as they were drawn last (`objects.rs`).
+    charted: RefCell<HashMap<u32, objects::Charted>>,
     /// How large the picture kept for an object stands in it, where that is less than its box: an equation's letters.
     shot_sizes: RefCell<HashMap<u32, (f32, f32)>>,
     /// The Draw page and the ink of the sheets (`inks.rs`).
@@ -699,6 +701,7 @@ impl SheetPane {
             find,
             figures: Default::default(),
             shots: Default::default(),
+            charted: Default::default(),
             shot_sizes: Default::default(),
             inks: Default::default(),
             refer: Default::default(),

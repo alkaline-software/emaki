@@ -104,18 +104,38 @@ fn anew(cx: &mut App) {
     cx.refresh_windows();
 }
 
-/// A face installed or taken out while the app runs is taken up without a restart: the system tells of it, and the font folders are read again off the main thread. Said once, as the app starts.
-pub(crate) fn watch(cx: &mut App) {
+/// A face installed or taken out while the app runs is taken up without a restart: the system tells of it, and the font folders are read again off the main thread. Listened for from the first document that asked for a face.
+fn watch(cx: &App) {
     use futures::StreamExt as _;
+    const QUIET: std::time::Duration = std::time::Duration::from_millis(400);
+    static LISTENS: OnceLock<()> = OnceLock::new();
+    if LISTENS.set(()).is_err() {
+        return;
+    }
     let (told, mut heard) = futures::channel::mpsc::unbounded();
     crate::sys::when_fonts_change(move || drop(told.unbounded_send(())));
     cx.spawn(async move |cx| {
         while heard.next().await.is_some() {
-            // A family of many files is told of file by file.
-            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
-            while heard.try_recv().is_ok() {}
-            let others = cx.background_executor().spawn(async { wordcraft_fonts::FontDb::global().look_again() | deckcraft_fonts::FontDb::global().look_again() }).await;
-            if others {
+            // A family of many files is told of file by file: looked for once they are all there, or after some seconds of them.
+            for _ in 0..10 {
+                cx.background_executor().timer(QUIET).await;
+                let mut more = false;
+                while heard.try_recv().is_ok() {
+                    more = true;
+                }
+                if !more {
+                    break;
+                }
+            }
+            let came = cx
+                .background_executor()
+                .spawn(async {
+                    let (word, deck) = (wordcraft_fonts::FontDb::global(), deckcraft_fonts::FontDb::global());
+                    // Laid out anew only where one that was asked for has come.
+                    (word.look_again() | deck.look_again()) && BROUGHT.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|b| !b.met && word.has_family(&b.name))
+                })
+                .await;
+            if came {
                 cx.update(|cx| {
                     // The window forgets which faces it did not find.
                     let _ = cx.text_system().add_fonts(Vec::new());
@@ -141,8 +161,9 @@ pub fn set_in(name: &str) -> Option<String> {
 /// Whether something fetched in the settings would set a face as it is: Aptos from Microsoft, or the open face drawn to its widths.
 pub fn fetched(name: &str) -> bool {
     let name = name.trim();
-    let aptos = name.get(..5).is_some_and(|n| n.eq_ignore_ascii_case("aptos")) && file_core::aptos::folder().is_none();
-    aptos || wordcraft_fonts::word::stand_in(name).is_some() && file_core::look_alikes::folder().is_none()
+    // By what was found at the first asking: this is asked while a frame is built.
+    let aptos = name.get(..5).is_some_and(|n| n.eq_ignore_ascii_case("aptos")) && !offices().is_some_and(|db| db.has_family("Aptos"));
+    aptos || wordcraft_fonts::word::stand_in(name).is_some() && look_alikes().is_none()
 }
 
 /// The families a list of faces offers past this machine's own: those Office has, and those of Office's that an open face stands in for here. Each by Office's name, which is what a file is to say.
@@ -258,21 +279,22 @@ fn for_text(name: &str, from: &wordcraft_fonts::FontDb, to: For) {
 }
 
 /// The faces a document carries, for those of its names that neither this machine nor Office has. They are never listed or installed, and are gone with the app.
-pub fn lend(faces: Vec<crate::embedded::Face>, to: For) {
+pub fn lend_from(bytes: &[u8], to: For) {
+    let faces = crate::embedded::faces(bytes, |name, style| {
+        if name.is_empty() || offices().is_some_and(|db| db.has_family(name)) {
+            return false;
+        }
+        let lent = LENT.lock().unwrap_or_else(|e| e.into_inner());
+        let mut of_it = lent.iter().filter(|l| l.1.eq_ignore_ascii_case(name)).peekable();
+        // A family begun by a document takes its other styles too, each once.
+        match of_it.peek() {
+            Some(_) => !of_it.any(|l| l.0 == to && l.2 == style),
+            None => !wordcraft_fonts::FontDb::global().has_family(name),
+        }
+    });
     for face in faces {
         let name = face.name.trim();
-        if name.is_empty() || offices().is_some_and(|db| db.has_family(name)) {
-            continue;
-        }
-        let mut lent = LENT.lock().unwrap_or_else(|e| e.into_inner());
-        // A family begun by a document takes its other styles too.
-        if !lent.iter().any(|n| n.eq_ignore_ascii_case(name)) {
-            if wordcraft_fonts::FontDb::global().has_family(name) {
-                continue;
-            }
-            lent.push(name.to_string());
-        }
-        drop(lent);
+        LENT.lock().unwrap_or_else(|e| e.into_inner()).push((to, name.to_string(), face.style));
         let data: wordcraft_fonts::FontData = std::sync::Arc::new(face.data);
         if to == For::Deck {
             deckcraft_fonts::FontDb::global().add_face(data, 0, name, face.style);
@@ -282,11 +304,11 @@ pub fn lend(faces: Vec<crate::embedded::Face>, to: For) {
     }
 }
 
-/// The families that came with a document, which are its own and in no list.
-static LENT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// What came with documents, for whom, by family and style: they are the documents' own and in no list.
+static LENT: Mutex<Vec<(For, String, &'static str)>> = Mutex::new(Vec::new());
 
 pub fn lent(name: &str) -> bool {
-    LENT.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|n| n.eq_ignore_ascii_case(name.trim()))
+    LENT.lock().unwrap_or_else(|e| e.into_inner()).iter().any(|l| l.1.eq_ignore_ascii_case(name.trim()))
 }
 
 /// A family for the slides. DeckCraft knows a family by one name, the newest its file gives in English; a deck may as well say 微软雅黑, or Calibri Light, which is the Light of Calibri to it. Each face is given under the name it was asked for by. A machine may have one weight of a family that Office has them all of, so it is the weights missing that are added.
@@ -376,6 +398,7 @@ pub fn read_in(cx: &App) {
     });
     engines_ready();
     lent_to_the_window(cx);
+    watch(cx);
 }
 
 /// The faces the app carries, given to the engines: what a document is laid out in, on whichever thread does it.

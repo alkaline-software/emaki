@@ -511,6 +511,36 @@ mod tests {
             let at = Instant::now();
             let tail = base.tail(&edits, &NoFaces, &How::default()).map_or(0, |t| t.len());
             println!("its pages the other way round {:?}, {tail} bytes", at.elapsed());
+            // Its first page full of loupes, and of highlights under them.
+            let (w, h) = (doc.sizes[0].0 as f64, doc.sizes[0].1 as f64);
+            let place = |n: usize, across: usize, down: usize| [w * (n % across) as f64 / across as f64, h * (n / across % down) as f64 / down as f64];
+            let lit = (0..200).map(|n| {
+                let [x, y] = place(n, 5, 40);
+                Mark { quads: vec![[[x, y + 9.], [x + 60., y + 9.], [x, y], [x + 60., y]]], rect: [x, y, x + 60., y + 9.], ..Mark::new(n as u64 + 1, Kind::Highlight) }
+            });
+            let glass = (0..40).map(|n| {
+                let [x, y] = place(n, 5, 8);
+                Mark { rect: [x, y, x + 70., y + 70.], zoom: 2., ..Mark::new(n as u64 + 1000, Kind::Loupe) }
+            });
+            let mut edits = Edits::none(base.len());
+            Arc::make_mut(&mut edits.leaves)[0].marks = Some(Arc::new(lit.chain(glass).collect()));
+            let at = Instant::now();
+            let tail = base.tail(&edits, &NoFaces, &How::default()).map_or(0, |t| t.len());
+            println!("forty loupes over two hundred highlights written {:?}, {tail} bytes", at.elapsed());
+            let new = doc.changed(&doc, &kept, |after| base.tail(&edits, &NoFaces, &How { after, ..Default::default() }).ok()).expect("it is shown");
+            let (cache, stop) = (RenderCache::new(), Arc::new(AtomicBool::new(false)));
+            let look = Look { doc: new.leaves[0].1, page: 0, turn: 0, night: false, scale: 1024 };
+            for what in ["", " again"] {
+                let at = Instant::now();
+                draw(&new, &cache, look, Some((1, 1, 1)), &stop);
+                println!("a square of that page{what} {:?}", at.elapsed());
+            }
+            let at = Instant::now();
+            draw(&new, &cache, Look { scale: 256, ..look }, None, &stop);
+            println!("that page whole {:?}", at.elapsed());
+            let at = Instant::now();
+            let shut = file_core::pdf_marks::locked(base.bytes().to_vec(), &file_core::pdf_marks::Protect { open: "word".into(), ..Default::default() }).map_or(0, |b| b.len());
+            println!("locked {:?}, {shut} bytes", at.elapsed());
         }
         let (cache, stop) = (RenderCache::new(), Arc::new(AtomicBool::new(false)));
         let look = |page: usize, scale: u32, night: bool| Look { doc: doc.id, page: page as u32, turn: 0, night, scale };

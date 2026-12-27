@@ -356,6 +356,16 @@ fn a_loupe_shows_the_page_again() {
     assert!(drawn.contains("3 0 0 3 -100 -300 cm") && paper.contains("own words") && things == 2, "{drawn}");
     let moved = after(&back, &put(&back, 0, |m| m.last_mut().unwrap().move_by(10., 0.)));
     assert!(shows(&moved, 0, last).0.contains("3 0 0 3 -120 -300 cm"));
+    // Over nothing that is marked it has the page alone, and what two show is written once.
+    let away = after(&back, &put(&back, 0, |m| { m.last_mut().unwrap().move_by(0., -110.); }));
+    assert_eq!(shows(&away, 0, last).2, 1);
+    let mut other = loupe.clone();
+    (other.id, other.zoom) = (91, 2.);
+    let two = put(&base, 0, |m| m.extend([loupe.clone(), other]));
+    let one = base.tail(&put(&base, 0, |m| m.push(loupe.clone())), &NoFaces, &How::default()).unwrap();
+    let both = base.tail(&two, &NoFaces, &How::default()).unwrap();
+    let drawings = |b: &[u8]| memchr::memmem::find_iter(b, b"/Multiply").count();
+    assert_eq!((drawings(&one), drawings(&both)), (1, 1));
     // The page drawn anew: the old words are nowhere in the file.
     let shot = redrawn::Shot { paper: [0., 0., 200., 200.], turn: 0, size: (1, 1), rgb: vec![9; 3], place: [200., 0., 0., 200., 0., 0.] };
     let new = Arc::new(self::read(redrawn::page(&shot, &[]).unwrap()));

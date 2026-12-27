@@ -769,9 +769,17 @@ impl Editor {
     /// The bars of the carets beside the main one, from the element's top left.
     pub(super) fn other_bars(&self) -> Vec<gpui::Bounds<gpui::Pixels>> {
         let seen = self.view.map(|(view, _)| (f32::from(view.top() - self.origin.y) - 100., f32::from(view.bottom() - self.origin.y) + 100.));
+        // Told by its line whether one is out of sight, before its place in it is
+        // looked for.
+        let near = |c: &&Caret| {
+            let cache = self.cache.borrow();
+            let line = c.sel.head.line;
+            seen.is_none_or(|(top, foot)| cache.tops.get(line).is_some_and(|y| *y < foot) && cache.tops.get(line + 1).is_none_or(|y| *y > top))
+        };
         self.others()
             .iter()
             .filter(|c| c.sel.is_caret())
+            .filter(near)
             .filter_map(|c| Some((c.sel.head, self.caret_at_as(c.sel.head, c.lower)?)))
             .filter(|(p, at)| seen.is_none_or(|(top, foot)| at.y + at.h > top && at.y < foot) && self.table_shows(p.line, at.x))
             .map(|(_, at)| gpui::Bounds::new(gpui::point(px(at.x), px(at.bar_y)), gpui::size(px(super::CARET_W), px(at.bar_h))))

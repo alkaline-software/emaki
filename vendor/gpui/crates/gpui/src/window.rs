@@ -17,7 +17,8 @@ use crate::{
     Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
     MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
     PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
-    PromptButton, PromptLevel, Quad, Render, RenderGlyphParams, RenderImage, RenderImageParams,
+    PromptButton, PromptLevel, Quad, ReadyPath, Render, RenderGlyphParams, RenderImage,
+    RenderImageParams,
     RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X,
     SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size, SpriteAnimation,
     SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription, SystemWindowTab,
@@ -5936,6 +5937,25 @@ impl Window {
         let opacity = self.element_opacity();
         let color: Background = color.into();
         self.next_frame.scene.insert_primitive(PaintedPath::new(
+            path,
+            scale_factor,
+            content_mask,
+            color.opacity(opacity),
+        ));
+    }
+
+    /// Paint a path made ready before (`Path::ready`) for this window's scale.
+    /// (Studio addition.)
+    ///
+    /// This method should only be called as part of the paint phase of element drawing.
+    pub fn paint_ready_path(&mut self, path: &ReadyPath, color: impl Into<Background>) {
+        self.invalidator.debug_assert_paint();
+
+        let scale_factor = self.scale_factor();
+        let content_mask = self.content_mask();
+        let opacity = self.element_opacity();
+        let color: Background = color.into();
+        self.next_frame.scene.insert_primitive(PaintedPath::ready(
             path,
             scale_factor,
             content_mask,

@@ -454,6 +454,9 @@ pub struct Editor {
     /// goes, moves it no more (`set_pieces`).
     placed: Option<Instant>,
     analysis: Analysis,
+    /// The text it is of, for the next reading to begin from; none where that is
+    /// of the whole.
+    read_text: Option<String>,
     mode: Mode,
     plain: bool,
     /// The text is a notebook's cells (`file_core::notebook`), its code in this
@@ -698,7 +701,7 @@ impl CaretAt {
 fn reading_of(reader: &Reader, markdown: bool, apart: &[usize]) -> (Reading, Vec<(Range<usize>, Range<usize>)>) {
     let reader = Reader { sel: None, others: &[], ..*reader };
     let (doc, analysis) = (reader.doc, reader.analysis);
-    let mut hidden = Vec::new();
+    let (mut hidden, mut parts) = (Vec::new(), Vec::new());
     for line in 0..doc.line_count().min(analysis.lines.len()) {
         let start = analysis.line_starts.get(line).copied().unwrap_or_else(|| doc.offset_of(Pos::new(line, 0)));
         let text = doc.line(line);
@@ -712,7 +715,9 @@ fn reading_of(reader: &Reader, markdown: bool, apart: &[usize]) -> (Reading, Vec
                     cells.sort_by_key(|c| c.start);
                     for c in cells.iter().filter(|c| !c.is_empty()) {
                         if c.start > at {
-                            hidden.push(start + at..start + c.start);
+                            // The bar between two cells parts their words.
+                            let bar = start + at..start + c.start;
+                            if at > 0 { parts.push(bar) } else { hidden.push(bar) }
                         }
                         at = at.max(c.end);
                     }
@@ -734,7 +739,7 @@ fn reading_of(reader: &Reader, markdown: bool, apart: &[usize]) -> (Reading, Vec
     }
     // A picture's marks show, as it is written (`hidden_on`).
     let spans = analysis.spans.iter().filter(|s| !matches!(s.kind, SpanKind::Image(_))).map(|s| (s.open.clone(), s.close.clone())).collect();
-    (Reading::new(&doc.text(), &hidden), spans)
+    (Reading::parted(&doc.text(), &hidden, &parts), spans)
 }
 
 /// Where two texts differ: the start, and the end in each, each on a
@@ -800,6 +805,7 @@ impl Editor {
             fresh: true,
             placed: None,
             analysis: markdown::analyze(""),
+            read_text: None,
             mode: Mode::Live,
             plain: false,
             notebook: None,
@@ -2014,6 +2020,7 @@ impl Editor {
     pub fn set_plain(&mut self, plain: bool, cx: &mut Context<Self>) {
         if self.plain != plain {
             self.plain = plain;
+            self.read_text = None;
             self.reanalyze();
             self.decor_afresh();
             cx.notify();
@@ -2035,6 +2042,7 @@ impl Editor {
     pub fn set_dialect(&mut self, dialect: Option<super::dialect::Dialect>, cx: &mut Context<Self>) {
         if self.dialect != dialect {
             self.dialect = dialect;
+            self.read_text = None;
             self.reanalyze();
             cx.notify();
         }
@@ -2045,6 +2053,7 @@ impl Editor {
     pub fn set_wiki(&mut self, wiki: Option<markdown::Wiki>, cx: &mut Context<Self>) {
         if self.wiki != wiki {
             self.wiki = wiki;
+            self.read_text = None;
             self.reanalyze();
             cx.notify();
         }
@@ -2066,18 +2075,37 @@ impl Editor {
     pub fn set_header(&mut self, header: bool, cx: &mut Context<Self>) {
         if self.header != header {
             self.header = header;
+            self.read_text = None;
             self.reanalyze();
             cx.notify();
         }
     }
 
+    /// The text read as it is now: of markdown what is round the changes since
+    /// it was last read, where it can be read by itself (`again.rs`).
     fn reanalyze(&mut self) {
         let text = self.doc.text();
+        let read = self.read_text.take();
         self.analysis = match (self.plain, self.dialect) {
             (true, _) => markdown::plain(&text),
             (false, Some(d)) => super::dialect::analyze(&text, d),
-            (false, None) => markdown::analyze_among(&text, self.header, self.wiki.as_ref()),
+            (false, None) => {
+                let (header, wiki) = (self.header, self.wiki.as_ref());
+                let again = read.and_then(|was| {
+                    let edits = match self.many.made.as_ref().filter(|(revision, _)| *revision == self.doc.revision) {
+                        _ if was == text => return Some(std::mem::take(&mut self.analysis)),
+                        Some((_, made)) => made.clone(),
+                        None => {
+                            let (start, old_end, new_end) = changed(&was, &text);
+                            vec![(start..old_end, new_end - start)]
+                        }
+                    };
+                    super::again::read_again(std::mem::take(&mut self.analysis), &was, &text, &edits, header, wiki).ok()
+                });
+                again.unwrap_or_else(|| markdown::analyze_among(&text, header, wiki))
+            }
         };
+        self.read_text = (!self.plain && self.dialect.is_none()).then_some(text);
         self.version += 1;
     }
 
@@ -3179,6 +3207,15 @@ impl Editor {
             self.seek = Seek::Place;
         }
         cx.notify();
+    }
+
+    /// One piece in the place of the one that begins at its line, the text and
+    /// every other as they were.
+    pub fn set_piece(&mut self, piece: Piece, cx: &mut Context<Self>) {
+        if let Ok(at) = self.pieces.binary_search_by_key(&piece.first, |p| p.first) {
+            self.pieces[at] = piece;
+            cx.notify();
+        }
     }
 
     /// Each piece's key and lines, and the kinds and words of the marks in them.
@@ -5171,6 +5208,11 @@ mod tests {
         assert_eq!(found("A cat. CAT, **cat**alog", "cat", o, 0, "").0.len(), 3);
         assert_eq!(found("A cat. CAT, **cat**alog", "cat", FindOptions { case_insensitive: false, ..o }, 0, "").0.len(), 2);
         assert_eq!(found("A cat. CAT, **cat**alog", "cat", FindOptions { whole_word: true, ..o }, 0, "").0, vec!["cat", "CAT"]);
+        // A table's cells are apart: a word in one is whole, and none goes from one into the next.
+        let whole = FindOptions { whole_word: true, ..o };
+        assert_eq!(found("| a | b |\n|---|---|\n| foo | 2 |\n| 3 | **foo** |\n", "foo", whole, 1, "x").1, "| a | b |\n|---|---|\n| foo | 2 |\n| 3 | **x** |\n");
+        assert!(found("| a | b |\n|---|---|\n| foo | 2 |\n", "foo2", o, 0, "").0.is_empty());
+        assert_eq!(found("| a | b |\n|---|---|\n| foo | 2 |\n", "o\\s*|2", FindOptions { regex: true, ..o }, 0, "").0, vec!["o", "o", "2"]);
         // A replace keeps the marks around its words.
         assert_eq!(found("Some **bold** and [link](https://x.example).", "link", o, 0, "page").1, "Some **bold** and [page](https://x.example).");
         assert_eq!(found("Some **bold** words", "some bold", o, 0, "One").1, "One words");

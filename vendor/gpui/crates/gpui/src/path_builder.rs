@@ -409,6 +409,44 @@ impl Path {
     }
 }
 
+/// A path with its tiles worked out for one display scale, for a drawing that
+/// is painted again and again as it is, or somewhere else: neither its outline
+/// nor its tiles are worked out again (`Window::paint_ready_path`). (Studio
+/// addition.)
+#[derive(Clone, Debug)]
+pub struct ReadyPath {
+    pub(crate) tiles: Arc<PathTiles>,
+    pub(crate) even_odd: bool,
+    scale: f32,
+}
+
+impl Path {
+    /// The path ready to be painted at a display scale. (Studio addition.)
+    pub fn ready(&self, scale: f32) -> ReadyPath {
+        let mut tiles = self.bin(scale);
+        tiles.shrink();
+        ReadyPath {
+            tiles: Arc::new(tiles),
+            even_odd: self.even_odd,
+            scale,
+        }
+    }
+}
+
+impl ReadyPath {
+    /// The same so far from where it stands.
+    pub fn moved(&self, by: Point<Pixels>) -> ReadyPath {
+        ReadyPath {
+            tiles: Arc::new(
+                self.tiles
+                    .moved(point(by.x.0 * self.scale, by.y.0 * self.scale)),
+            ),
+            even_odd: self.even_odd,
+            scale: self.scale,
+        }
+    }
+}
+
 /// A path's contours as monotone curves, collected by [`PathBuilder`].
 #[derive(Default)]
 pub(crate) struct Outline {

@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gridcraft_core::{CellRef, RangeRef};
@@ -21,6 +22,7 @@ use file_core::table::query::{self, Cells, Filter, Kind};
 use file_core::table::Table;
 use serde_json::{json, Value};
 
+use super::runs::Runs;
 use super::Rg;
 use crate::i18n::{phrase, t, tf};
 
@@ -78,14 +80,40 @@ pub struct Mark {
     selection: gridcraft_engine::Selection,
 }
 
+/// The looks of the words of a workbook that have several, each read as its cell is first looked at: a sheet may have thousands, and a change in one cell leaves them all as they were.
+#[derive(Default)]
+struct Rich {
+    /// What they stand in, held so that where words are goes on meaning those words.
+    kept: Option<Arc<gridcraft_model::Preserved>>,
+    /// The part of each, by where its words are.
+    parts: std::collections::HashMap<usize, usize>,
+    read: std::collections::HashMap<usize, Rc<Runs>>,
+}
+
+impl Rich {
+    fn of(&mut self, kept: Option<&Arc<gridcraft_model::Preserved>>) {
+        let same = match (&self.kept, kept) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        if !same {
+            self.parts = kept.iter().flat_map(|k| gridcraft_xlsx::rich_in(k)).map(|(at, n, _)| (at, n)).collect();
+            (self.kept, self.read) = (kept.cloned(), Default::default());
+        }
+    }
+
+    fn runs(&mut self, at: usize) -> Rc<Runs> {
+        let (Some(n), Some(kept)) = (self.parts.get(&at), &self.kept) else { return Rc::default() };
+        self.read.entry(at).or_insert_with(|| Rc::new(kept.parts.get(*n).and_then(|p| gridcraft_xlsx::runs_in(&p.name)).unwrap_or_default())).clone()
+    }
+}
+
 pub struct BookData {
     pub session: Session,
     cf: RefCell<(u64, usize, gridcraft_engine::cf::CfCache)>,
     /// The numbers each small chart in a cell is drawn from.
     sparks: RefCell<(u64, usize, std::collections::HashMap<CellRef, Arc<Vec<Option<f64>>>>)>,
-    /// The runs of words of several looks (`gridcraft_xlsx::runs`), for the count of changes.
-    #[allow(clippy::type_complexity)]
-    rich: RefCell<Option<((u64, u64), std::rc::Rc<std::collections::HashMap<usize, Vec<(usize, Option<gridcraft_model::Font>)>>>)>>,
+    rich: RefCell<Rich>,
     /// How far there is something in the sheet, for the count of changes
     /// and the sheet it was looked for in.
     used: std::cell::Cell<Option<((u64, u64, usize), (u32, u32))>>,
@@ -1002,15 +1030,12 @@ impl Data {
 
 impl BookData {
     /// The runs of a cell's words where they have several looks: how long each is, and its font where that is not the cell's.
-    pub fn runs(&self, at: CellRef) -> Vec<(usize, Option<gridcraft_model::Font>)> {
-        let Some(gridcraft_core::Value::Text(words)) = self.sheet().value_ref(at) else { return vec![] };
-        let key = (self.doc().revision, self.turn);
-        let mut kept = self.rich.borrow_mut();
-        if kept.as_ref().is_none_or(|k| k.0 != key) {
-            *kept = Some((key, std::rc::Rc::new(gridcraft_xlsx::runs(self.wb()))));
-        }
-        let runs = kept.as_ref().and_then(|k| k.1.get(&(words.as_ptr() as usize)).cloned()).unwrap_or_default();
-        if runs.iter().map(|r| r.0).sum::<usize>() == words.len() { runs } else { vec![] }
+    pub fn runs(&self, at: CellRef) -> Rc<Runs> {
+        let Some(gridcraft_core::Value::Text(words)) = self.sheet().value_ref(at) else { return Rc::default() };
+        let mut rich = self.rich.borrow_mut();
+        rich.of(self.wb().preserved.as_ref());
+        let runs = rich.runs(words.as_ptr() as usize);
+        if runs.iter().map(|r| r.0).sum::<usize>() == words.len() { runs } else { Rc::default() }
     }
 
     /// Changed without a command of the engine's: what is kept of it is looked up again.
@@ -1160,7 +1185,7 @@ mod tests {
         d.put(vec![(0, 0, "x2 + H2O + e".into())]).unwrap();
         d.put(vec![(0, 4, "beside".into())]).unwrap();
         assert_eq!(tall(&d), high);
-        let runs = |d: &Data| d.book().unwrap().runs(gridcraft_core::CellRef::new(0, 0)).into_iter().map(|(n, f)| (n, f.map(|f| f.vert))).collect::<Vec<_>>();
+        let runs = |d: &Data| d.book().unwrap().runs(gridcraft_core::CellRef::new(0, 0)).iter().map(|(n, f)| (*n, f.as_ref().map(|f| f.vert))).collect::<Vec<_>>();
         use gridcraft_model::VertAlign::{Subscript, Superscript};
         let now = [(1, None), (1, Some(Superscript)), (4, None), (1, Some(Subscript)), (5, None)];
         assert_eq!(runs(&d), now);

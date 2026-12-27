@@ -342,7 +342,7 @@ pub fn read(path: &Path) -> Result<wordcraft_doc::Document, String> {
         // A file that is no .docx (an older .doc, an .rtf) is asked for its faces as the one it is saved as: given others, the same words had another page once they were saved and opened again. One that names none is set in these.
         let faces = |bytes: &[u8]| Some(crate::office_faces::for_pages(bytes)).filter(|n| !n.is_empty());
         let names = faces(&bytes).or_else(|| faces(&wordcraft_engine::io::save_bytes("a.docx", &doc).ok()?));
-        crate::office_faces::lend(crate::embedded::faces(&bytes), crate::office_faces::For::Word);
+        crate::office_faces::lend_from(&bytes, crate::office_faces::For::Word);
         crate::office_faces::bring(names.unwrap_or_else(|| ["Calibri", "Cambria", "SimSun", "Aptos"].map(String::from).to_vec()), crate::office_faces::For::Word);
         if kept::left_out(&path, &bytes) {
             doc.passthrough.insert(kept::LEFT_OUT.into(), Default::default());

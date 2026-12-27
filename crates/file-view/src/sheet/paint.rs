@@ -483,7 +483,7 @@ impl SheetPane {
                 let b4 = &st.borders;
                 // Words of several looks, each run readable on the cell's ground.
                 let runs = if special.is_none() && !text.is_empty() && !text.contains('\r') {
-                    b.runs(at).into_iter().map(|(n, f)| (n, f.map(|f| { let ink = plain_ink(&f.color, &wb.theme).map(|i| readable(i, ground)); (f, ink) }))).collect()
+                    b.runs(at).iter().map(|(n, f)| (*n, f.as_ref().map(|f| (f.clone(), plain_ink(&f.color, &wb.theme).map(|i| readable(i, ground)))))).collect()
                 } else {
                     Vec::new()
                 };
@@ -663,6 +663,8 @@ impl SheetPane {
         let (x0, y0) = (b.left() + px(geo.num_w), b.top() + px(geo.head_h));
         let (cols, rows) = (self.zones(geo, true, band.0 as f64), self.zones(geo, false, band.1 as f64));
         self.under.borrow_mut().clear();
+        // A chart that was not in the last frame is let go of.
+        self.charted.borrow_mut().retain(|_, c| c.go_on());
         self.slicers_begin();
         self.controls_begin();
         let (hx, hy) = (px(held.0 as f32), px(held.1 as f32));
@@ -954,7 +956,7 @@ impl SheetPane {
                 let p = Bounds::from_corners(point(x(c), y(r)), point(x(c + 1), y(r + 1))).dilate(px(-2. * k));
                 let ink = spark.color.resolve(&b.wb().theme).unwrap_or([0x2B, 0x7C, 0xD3]);
                 let prims = gridcraft_chart::render_sparkline(spark.kind, &b.spark(spark), [ink[0], ink[1], ink[2], 255], spark.markers, f32::from(p.size.width) / k, f32::from(p.size.height) / k);
-                self.paint_prims(&prims, None, p, k, &theme.font_family, theme, window, cx);
+                self.paint_prims(&prims, p, k, &theme.font_family, theme, window, cx);
             }
         }
         // The buttons that drop a column's filter.

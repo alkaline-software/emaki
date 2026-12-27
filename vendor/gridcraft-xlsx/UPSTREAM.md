@@ -30,7 +30,7 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 22. **What a formula spills is written as its own words** (`t="str"`): as a shared string Excel showed it as `#VALUE!` in a sheet that opens in Page Layout.
 
 23. **The looks letters were given while their cell was written in** go into it (`lettered` in `kept.rs`), each run as Excel writes one, and those nobody changed as they were.
-24. **The formulas and names of an `.ods`** (`openformula.rs`, `formulas` in `ods.rs`): upstream read a formula as what it came to. `read_ods_knowing` is told which functions there are, and leaves a formula with another as its value.
+24. **The formulas and names of an `.ods`** (`openformula.rs`, `formulas` in `ods.rs`): upstream read a formula as what it came to. `read_ods_knowing` is told which functions there are, and leaves a formula with another as its value. A cell's attributes are read in one walk (`attrs`), where upstream walked them for each it asks for.
 25. **What columns in three dimensions are** (`c:shape`, a chart's and a series'), and a chart turned by a hand, which is put into its own file (`patched` in `chart.rs`).
 
 ## Taking a newer one

@@ -763,6 +763,19 @@ fn merge_ranges(ranges: &mut Vec<Range<usize>>) {
     ranges.truncate(write + 1);
 }
 
+/// One more interval in a sorted, disjoint list, joined to those it touches.
+/// Studio: sorting all of them again for each of a thousand carets' edits was a
+/// quarter of a key.
+fn add_range(ranges: &mut Vec<Range<usize>>, new: Range<usize>) {
+    let from = ranges.partition_point(|r| r.end < new.start);
+    let to = from + ranges[from..].partition_point(|r| r.start <= new.end);
+    let joined = match ranges[from..to] {
+        [] => new,
+        ref met => met[0].start.min(new.start)..met[met.len() - 1].end.max(new.end),
+    };
+    ranges.splice(from..to, [joined]);
+}
+
 /// Collect and merge the host-tree byte ranges that structurally changed
 /// between an edited `old_tree` and a freshly parsed `new_tree`.
 pub(crate) fn collect_changed_ranges(old_tree: &Tree, new_tree: &Tree) -> Vec<Range<usize>> {
@@ -1507,9 +1520,7 @@ impl SyntaxHighlighter {
         for range in &mut self.pending_dirty_ranges {
             edit_byte_range(range, edit);
         }
-        self.pending_dirty_ranges
-            .push(edit.start_byte..edit.new_end_byte);
-        merge_ranges(&mut self.pending_dirty_ranges);
+        add_range(&mut self.pending_dirty_ranges, edit.start_byte..edit.new_end_byte);
 
         let layers = self
             .injection_layers

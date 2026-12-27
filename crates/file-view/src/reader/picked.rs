@@ -89,6 +89,34 @@ pub(super) fn copied(cx: &App) -> Option<(Arc<Base>, Edits)> {
     })
 }
 
+/// A file made a base of its own, of these pages alone.
+fn few(base: &Base, edits: &Edits) -> Option<Base> {
+    let bytes = base.apart(edits, &super::marks::System, None).ok()?;
+    let read = || Base::read(Arc::new(hayro::hayro_syntax::Pdf::new(bytes).ok()?), "").ok();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).ok().flatten()
+}
+
+/// The file `base` is closed: of what was copied out of it the pages alone are kept, or one copied page held all of it for as long as the app runs.
+pub(super) fn closed(base: &Arc<Base>, cx: &mut App) {
+    let held = COPIED.with(|c| {
+        let c = c.borrow();
+        c.1.clone().filter(|(of, _)| Arc::ptr_eq(of, base)).map(|(of, edits)| (c.0, of, edits))
+    });
+    let Some((n, of, edits)) = held else { return };
+    cx.spawn(async move |cx| {
+        let made = cx.background_executor().spawn(async move { few(&of, &edits) }).await;
+        COPIED.with(|c| {
+            let mut c = c.borrow_mut();
+            // Another copy may have been made meanwhile.
+            if let Some(made) = made.filter(|_| c.0 == n) {
+                let edits = Edits::none(made.len());
+                c.1 = Some((Arc::new(made), edits));
+            }
+        });
+    })
+    .detach();
+}
+
 impl Reader {
     /// The pages chosen, by where they stand, first to last.
     pub(super) fn picked_places(&self) -> Vec<usize> {
@@ -224,11 +252,7 @@ impl Reader {
         cx.spawn(async move |this, cx| {
             let made = cx
                 .background_executor()
-                .spawn(async move {
-                    let bytes = base.apart(&edits, &super::marks::System, None).ok()?;
-                    let read = || Base::read(Arc::new(hayro::hayro_syntax::Pdf::new(bytes).ok()?), "").ok();
-                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).ok().flatten()
-                })
+                .spawn(async move { few(&base, &edits) })
                 .await;
             let _ = this.update(cx, |this, cx| match made {
                 Some(base) => this.put_pages(Arc::new(base), after, cx),
@@ -253,6 +277,7 @@ impl Reader {
 
     /// What was done to the file, of these pages alone.
     pub(super) fn edits_of(&self, leaves: &[u32]) -> Edits {
+        let leaves: HashSet<u32> = leaves.iter().copied().collect();
         let mut edits = self.marking.now.clone();
         Arc::make_mut(&mut edits.leaves).retain(|l| leaves.contains(&l.key));
         edits
@@ -260,15 +285,14 @@ impl Reader {
 
     /// Pages taken out, the one after them read where one of them was. One always stays.
     pub(super) fn cut_pages(&mut self, leaf: u32, cx: &mut Context<Self>) {
-        let gone = self.acted(leaf);
+        let gone: HashSet<u32> = self.acted(leaf).into_iter().collect();
         let now = self.marking.now.leaves.clone();
         if gone.len() >= now.len() {
             return cx.emit(ReaderEvent::Bad(t("A PDF has at least one page.").into()));
         }
-        let place = |key: &u32| now.iter().position(|l| l.key == *key);
         let read = self.doc().and_then(|d| d.leaves.get(self.page_now())).map(|l| l.0);
         if read.is_some_and(|r| gone.contains(&r)) {
-            let last = gone.iter().filter_map(place).max().unwrap_or(0);
+            let last = now.iter().rposition(|l| gone.contains(&l.key)).unwrap_or(0);
             self.land = now[last..].iter().find(|l| !gone.contains(&l.key)).or_else(|| now[..last].iter().rev().find(|l| !gone.contains(&l.key))).map(|l| l.key);
         }
         self.change_leaves(|all| all.retain(|l| !gone.contains(&l.key)), cx);

@@ -134,7 +134,8 @@ impl SheetPane {
         if self.away() {
             return Vec::new();
         }
-        let Some(l) = e.letters.as_ref().filter(|l| l.several()) else { return Vec::new() };
+        // Over the cell they are painted, and the field nobody sees has no use for them.
+        let Some(l) = e.letters.as_ref().filter(|l| l.several() && e.place == Place::Bar) else { return Vec::new() };
         let ground = crate::look::sheet_ground(cx.theme());
         let mut from = 0;
         let mut out = Vec::new();

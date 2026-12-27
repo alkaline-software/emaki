@@ -28,7 +28,20 @@ pub(super) fn color([r, g, b, a]: [u8; 4]) -> Rgba {
     Rgba { r: r as f32 / 255., g: g as f32 / 255., b: b as f32 / 255., a: a as f32 / 255. }
 }
 
+/// How many squares of a page are drawn at a time, by how long it takes to read.
+fn block_for(took: Option<&Duration>) -> u16 {
+    match took {
+        Some(t) if *t > VERY_SLOW => 4,
+        Some(t) if *t > SLOW => 2,
+        _ => 1,
+    }
+}
+
 impl Reader {
+    pub(super) fn block_of(&self, page: usize) -> u16 {
+        block_for(self.took.get(&page))
+    }
+
     /// What moves by itself: a glide, and a drag carried past the edge,
     /// which pulls the pages along. Whether either does.
     fn move_on(&mut self, cx: &mut Context<Self>) -> bool {
@@ -76,11 +89,7 @@ impl Reader {
         let at = self.roll.at();
         let plan = {
             let (shelf, took) = (&self.shelf, &self.took);
-            let block = |page: usize| match took.get(&page) {
-                Some(t) if *t > VERY_SLOW => 4,
-                Some(t) if *t > SLOW => 2,
-                _ => 1,
-            };
+            let block = |page: usize| block_for(took.get(&page));
             tiles::plan(look, &|page| doc.leaves[page], &doc.sizes, &self.layout, at, room, scale, still, &|key| shelf.has(key), &block)
         };
         let snap = |v: f64| ((v * scale as f64).round() / scale as f64) as f32;

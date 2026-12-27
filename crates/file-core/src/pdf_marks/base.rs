@@ -1,7 +1,7 @@
 //! The file marks are put on, as it was opened: where its table of objects ends, so that more can be written after it, what its lock lets be done, and its objects read.
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
 
 use hayro_syntax::object::{Array, Dict, FromBytes as _, Name, Object, ObjectIdentifier, Rect, Stream, String as PdfString};
 use hayro_syntax::Pdf;
@@ -46,7 +46,14 @@ pub struct Base {
     pub(super) may: May,
     /// Each page's own object, none for one written into the list of pages itself.
     pub(super) ids: Vec<Option<Id>>,
+    /// What each list of pages gives to those in it, once it was asked for: a list may be of ten thousand.
+    lists: Mutex<HashMap<Id, Arc<Dic>>>,
+    /// Pages' own drawings in one piece, for the loupes on those that have theirs in several.
+    papers: Mutex<HashMap<usize, Arc<Val>>>,
 }
+
+/// What a page has from the lists it is in, where it does not say it.
+pub(super) const PASSED: [&str; 4] = ["Resources", "MediaBox", "CropBox", "Rotate"];
 
 /// Why a file cannot be marked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,7 +120,7 @@ impl Base {
         if let Some(level) = certified(&pdf) {
             may = May { mark: may.mark && level >= 3, fill: may.fill && level >= 2, pages: false, ..may };
         }
-        Ok(Base { pdf, end, trailer, lock, crypt, may, ids })
+        Ok(Base { pdf, end, trailer, lock, crypt, may, ids, lists: Default::default(), papers: Default::default() })
     }
 
     pub fn may(&self) -> May {
@@ -179,15 +186,44 @@ impl Base {
 
     /// What a page has from the lists it is in, by its key.
     pub(super) fn above(&self, page: usize, key: &str) -> Option<Val> {
-        let mut at = self.pdf.pages().get(page)?.raw().get::<Dict<'_>>("Parent");
+        let raw = self.pdf.pages().get(page)?.raw();
+        let list = raw.get_ref("Parent").map(|r| (r.obj_number, r.gen_number));
+        let kept = |id: &Id| self.lists.lock().unwrap_or_else(|e| e.into_inner()).get(id).cloned();
+        if let Some(gives) = list.as_ref().and_then(kept) {
+            return gives.get(key).cloned();
+        }
+        let mut gives = Dic::default();
+        let mut at = raw.get::<Dict<'_>>("Parent");
         for _ in 0..64 {
-            let dict = at?;
-            if let Some(v) = Dic::of(&dict).get(key) {
-                return Some(v.clone());
+            let Some(dict) = at else { break };
+            for key in PASSED {
+                if gives.get(key).is_none() {
+                    gives.set(key, Dic::one(&dict, key));
+                }
             }
             at = dict.get::<Dict<'_>>("Parent");
         }
-        None
+        let found = gives.get(key).cloned();
+        if let Some(id) = list {
+            self.lists.lock().unwrap_or_else(|e| e.into_inner()).insert(id, Arc::new(gives));
+        }
+        found
+    }
+
+    /// A page's own drawing in one piece, squeezed: as the file has it where that is one stream.
+    pub(super) fn drawing_of(&self, page: usize) -> Val {
+        let Some(p) = self.pdf.pages().get(page) else { return super::typeset::squeezed(&[]) };
+        if let Some(Val::Stream(d, data)) = p.raw().get::<Object<'_>>("Contents").filter(|o| matches!(o, Object::Stream(_))).map(|o| Val::of(&o)) {
+            return Val::Stream(d, data);
+        }
+        let kept = self.papers.lock().unwrap_or_else(|e| e.into_inner()).get(&page).cloned();
+        kept.unwrap_or_else(|| {
+            let made = Arc::new(super::typeset::squeezed(p.page_stream().unwrap_or_default()));
+            self.papers.lock().unwrap_or_else(|e| e.into_inner()).insert(page, made.clone());
+            made
+        })
+        .as_ref()
+        .clone()
     }
 }
 

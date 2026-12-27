@@ -3445,6 +3445,12 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        // Studio: the same words lit since ⌘D go with it, where no find's card
+        // is out.
+        if self.search_session.is_active() && !self.search_session.open {
+            self.close_search(cx);
+        }
+
         // Collapse extra cursors back to the active one first.
         if !self.selections.is_single() {
             self.undo_manager.break_transaction_coalescing();

@@ -160,6 +160,15 @@ pub fn interpret_page<'a>(
                 continue;
             }
 
+            // (Studio addition.) One that stands clear of what is drawn is not
+            // read: a page is drawn in squares, and each read all of them.
+            if let Some(rect) = annot.get::<Rect>(RECT) {
+                let (at, seen) = (context.get().ctm.transform_rect_bbox(rect.to_kurbo()), context.bbox());
+                if at.x1 < seen.x0 - 1. || at.x0 > seen.x1 + 1. || at.y1 < seen.y0 - 1. || at.y0 > seen.y1 + 1. {
+                    continue;
+                }
+            }
+
             if let Some(apx) = appearance_stream(&annot).and_then(|o| FormXObject::new(&o)) {
                 let Some(rect) = annot.get::<Rect>(RECT) else {
                     continue;

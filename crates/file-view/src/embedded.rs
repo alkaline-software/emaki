@@ -22,8 +22,8 @@ pub struct Face {
     pub data: Vec<u8>,
 }
 
-/// The faces in a Word or a PowerPoint file.
-pub fn faces(bytes: &[u8]) -> Vec<Face> {
+/// The faces in a Word or a PowerPoint file that are wanted, by their family and style: no other is read out of it, or unpacked.
+pub fn faces(bytes: &[u8], wanted_here: impl Fn(&str, &str) -> bool) -> Vec<Face> {
     let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { return Vec::new() };
     // What may still be taken, of the parts read and of the fonts they unpack to.
     let room = std::cell::Cell::new(ROOM);
@@ -70,6 +70,7 @@ pub fn faces(bytes: &[u8]) -> Vec<Face> {
     wanted
         .into_iter()
         .take(MOST)
+        .filter(|(name, style, ..)| wanted_here(name.trim(), style))
         .filter_map(|(name, style, at, key)| {
             let mut data = part(&at)?;
             if slides {
@@ -163,11 +164,11 @@ mod tests {
         let table = format!(r#"<w:fonts><w:font w:name="A &amp; B"><w:embedRegular r:id="rId1" w:fontKey="{guid}"/><w:embedBold r:id="rId2" w:fontKey="{guid}"/><w:embedItalic r:id="rId3"/></w:font></w:fonts>"#);
         let links = r#"<Relationships><Relationship Id="rId1" Type="t" Target="fonts/font1.odttf"/><Relationship Id="rId2" Type="t" Target="fonts/none.odttf"/><Relationship Id="rId3" Type="t" Target="../../secret" /></Relationships>"#;
         let file = packed(&[("word/fontTable.xml", table.as_bytes()), ("word/_rels/fontTable.xml.rels", links.as_bytes()), ("word/fonts/font1.odttf", &mixed)]);
-        let got = faces(&file);
+        let got = faces(&file, |_, _| true);
         assert_eq!(got.len(), 1);
         assert_eq!((got[0].name.as_str(), got[0].style), ("A & B", "Regular"));
         assert!(got[0].data == FACE);
-        assert!(faces(b"no zip").is_empty());
+        assert!(faces(b"no zip", |_, _| true).is_empty());
     }
 
     #[test]
@@ -185,9 +186,10 @@ mod tests {
         let deck = r#"<p:presentation><p:embeddedFontLst><p:embeddedFont><p:font typeface="Mine"/><p:regular r:id="rId1"/><p:bold r:id="rId2"/><p:italic r:id="rId3"/><p:boldItalic r:id="rId4"/></p:embeddedFont></p:embeddedFontLst></p:presentation>"#;
         let links = r#"<Relationships><Relationship Id="rId1" Target="fonts/font1.fntdata"/><Relationship Id="rId2" Target="fonts/font2.fntdata"/><Relationship Id="rId3" Target="fonts/font3.fntdata"/><Relationship Id="rId4" Target="fonts/font4.fntdata"/></Relationships>"#;
         let file = packed(&[("ppt/presentation.xml", deck.as_bytes()), ("ppt/_rels/presentation.xml.rels", links.as_bytes()), ("ppt/fonts/font1.fntdata", &eot(0, FACE)), ("ppt/fonts/font2.fntdata", &eot(0x1000_0000, &mixed)), ("ppt/fonts/font3.fntdata", &eot(4, FACE)), ("ppt/fonts/font4.fntdata", include_bytes!("../tests/files/league-gothic.fntdata"))]);
-        let got = faces(&file);
+        let got = faces(&file, |_, _| true);
         assert_eq!(got.iter().map(|f| (f.name.as_str(), f.style)).collect::<Vec<_>>(), [("Mine", "Regular"), ("Mine", "Bold"), ("Mine", "Bold Italic")], "one that says it is packed and is not is none");
         assert!(got[..2].iter().all(|f| f.data == FACE));
+        assert_eq!(faces(&file, |name, style| name == "Mine" && style == "Bold").len(), 1, "and no other is read");
         // Unpacked, it is longer than it was.
         assert!(got[2].data.len() > 60_000);
     }

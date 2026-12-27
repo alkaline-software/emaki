@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use hayro_syntax::object::{Array, Dict, MaybeRef, Rect};
 
-use super::base::{Base, Why};
+use super::base::{Base, Why, PASSED};
 use super::form::Filled;
 use super::lock::{Lock, Protect};
 use super::look;
@@ -107,6 +107,8 @@ struct Out<'a> {
     due: Vec<(usize, Id, Id)>,
     /// What the loupes of the page being written show: its own drawing.
     under: Option<Id>,
+    /// The marks of that page drawn already: a loupe over one shows the same drawing.
+    drawn: HashMap<u64, Id>,
 }
 
 impl Out<'_> {
@@ -134,7 +136,7 @@ impl Out<'_> {
     fn page(&self, base: &Base, page: usize, whole: bool) -> Dic {
         let mut dic = base.pdf.pages().get(page).map(|p| Dic::of(p.raw())).unwrap_or_default();
         if whole {
-            for key in ["Resources", "MediaBox", "CropBox", "Rotate"] {
+            for key in PASSED {
                 if dic.get(key).is_none() {
                     dic.set(key, base.above(page, key));
                 }
@@ -299,7 +301,12 @@ impl Out<'_> {
         let holds = was.as_ref().is_some_and(|w| w.drawn && m.only_moved(w));
         // A loupe shows the page as it is now, whatever was changed on it.
         if let (Kind::Loupe, Some(paper)) = (m.kind, self.under) {
-            let marks = under.iter().filter(|u| u.is_ours() && !matches!(u.kind, Kind::Loupe | Kind::Note)).map(|u| self.drawing(u)).collect();
+            // Those that reach into what it shows, which is that much smaller than its glass.
+            let [x0, y0, x1, y1] = m.rect;
+            let (cx, cy, z) = ((x0 + x1) / 2., (y0 + y1) / 2., 2. * m.zoom.max(1.) as f64);
+            let (w, h) = ((x1 - x0) / z, (y1 - y0) / z);
+            let seen = |r: &[f64; 4]| r[2] >= cx - w && r[0] <= cx + w && r[3] >= cy - h && r[1] <= cy + h;
+            let marks = under.iter().filter(|u| u.is_ours() && !matches!(u.kind, Kind::Loupe | Kind::Note) && seen(&u.rect)).map(|u| self.drawing(u)).collect();
             let id = self.id();
             self.made.insert(id, look::loupe(m, &look::Glass { page: paper, marks }));
             dic.put("AP", Val::Dict(Dic::new([("N", Val::Ref(id))])));
@@ -314,6 +321,9 @@ impl Out<'_> {
 
     /// How a mark looks, written.
     fn drawing(&mut self, m: &Mark) -> Id {
+        if let Some(id) = self.drawn.get(&m.id) {
+            return *id;
+        }
         let faces = self.faces;
         let form = look::draw(m, faces, &mut |v| {
             let id = self.id();
@@ -322,12 +332,13 @@ impl Out<'_> {
         });
         let id = self.id();
         self.made.insert(id, form);
+        self.drawn.insert(m.id, id);
         id
     }
 
     /// A page's own drawing as a thing that can be drawn again on it, for its loupes: its words and lines whole, so what is larger is as sharp.
     fn paper(&mut self, base: &Base, page: usize, dic: &Dic) -> Id {
-        let mut form = super::typeset::squeezed(base.pdf.pages().get(page).and_then(|p| p.page_stream()).unwrap_or_default());
+        let mut form = base.drawing_of(page);
         if let Val::Stream(d, _) = &mut form {
             d.put("Type", name("XObject"));
             d.put("Subtype", name("Form"));
@@ -420,7 +431,7 @@ impl Out<'_> {
 impl Base {
     /// The objects that are other than the file's.
     fn changes<'a>(&'a self, edits: &Edits, faces: &'a dyn Faces, how: &How) -> Result<Out<'a>, Why> {
-        let mut out = Out { faces, next: self.end.as_ref().map_or_else(|| self.most() + 1, |e| e.next), made: BTreeMap::new(), others: Vec::new(), due: Vec::new(), under: None };
+        let mut out = Out { faces, next: self.end.as_ref().map_or_else(|| self.most() + 1, |e| e.next), made: BTreeMap::new(), others: Vec::new(), due: Vec::new(), under: None, drawn: HashMap::new() };
         let touched = |l: &Leaf| l.turn != 0 || l.crop.is_some() || l.marks.is_some() || matches!(l.from, From::Redrawn(..)) || how.dress.contains(&l.key) || how.hide.is_some_and(|h| h.0 == l.key) || how.only.is_some_and(|o| o.0 == l.key) || how.bare == Some(l.key);
         // Pages that stand as they did stay in the lists they are in.
         let plain = edits.in_order(self.len()) && edits.leaves.iter().zip(&self.ids).all(|(l, id)| id.is_some() || !touched(l));
@@ -455,6 +466,7 @@ impl Base {
             if plain && !touched(leaf) {
                 continue;
             }
+            out.drawn.clear();
             let mut dic = match &leaf.from {
                 From::Blank(w, h) => Dic::new([("Type", name("Page")), ("MediaBox", nums([0., 0., *w, *h])), ("Resources", Val::Dict(Dic::default()))]),
                 _ => out.page(base, page, !plain),

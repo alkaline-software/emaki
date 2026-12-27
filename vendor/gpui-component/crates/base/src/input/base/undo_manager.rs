@@ -248,15 +248,11 @@ impl UndoManager {
             previous.recorded_changes += changes.len();
             // Adjacent single-cursor keystrokes form one contiguous insertion.
             // Keep it as one change so undo and redo replay it as a single
-            // edit rather than once per keystroke.
-            if intent == EditIntent::Typing
-                && let [change] = changes.as_slice()
-                && let Some(last) = previous.changes.last_mut()
-            {
-                last.new_text
-                    .truncate(change.old_range.start - last.new_range.start);
-                last.new_text.push_str(&change.new_text);
-                last.new_range.end = change.new_range.end;
+            // edit rather than once per keystroke. Studio: at every caret, and
+            // of what is erased too: a sentence typed at a thousand was a
+            // hundred thousand changes, kept and played back one by one.
+            if previous.changes.len() == changes.len() {
+                goes_on(intent, &mut previous.changes, changes);
                 return;
             }
             previous.changes.extend(changes);
@@ -470,6 +466,36 @@ fn is_noop_batch(changes: &[Change]) -> bool {
         && first.old_text == last.new_text
 }
 
+/// A batch joined to the one it goes on from (`is_adjacent_batch`), change by
+/// change. Both are from the text's last place to its first, so what is over one
+/// on the way has not moved it yet in its own batch, and has by the next.
+/// (Studio addition.)
+fn goes_on(intent: EditIntent, last: &mut [Change], now: Vec<Change>) {
+    let mut shift = 0isize;
+    for (last, now) in last.iter_mut().zip(now).rev() {
+        let grew = last.new_text.len() as isize - last.old_text.len() as isize;
+        match intent {
+            EditIntent::Typing => {
+                let from = now.old_range.start.saturating_add_signed(-shift);
+                last.new_text.truncate(from - last.new_range.start);
+                last.new_text.push_str(&now.new_text);
+                last.new_range.end = last.new_range.start + last.new_text.len();
+            }
+            EditIntent::Backspace => {
+                last.old_range.start -= now.old_text.len();
+                last.old_text.insert_str(0, &now.old_text);
+                last.new_range = (last.old_range.start..last.old_range.start).into();
+            }
+            EditIntent::DeleteForward => {
+                last.old_range.end += now.old_text.len();
+                last.old_text.push_str(&now.old_text);
+            }
+            EditIntent::Atomic => {}
+        }
+        shift += grew;
+    }
+}
+
 /// True when every change in `current` continues the change at the same
 /// position in `previous`, so the two batches are one editing gesture.
 ///
@@ -632,8 +658,62 @@ mod tests {
         manager.record_transaction(typing_change(1, "b"), EditIntent::Typing);
         manager.commit_transaction();
 
-        assert_eq!(manager.undo().unwrap().changes.len(), 4);
+        // Studio: each cursor's two letters are one change.
+        let changes = manager.undo().unwrap().changes;
+        let words: Vec<_> = changes.iter().map(|c| (c.new_range.start, c.new_text.as_str())).collect();
+        assert_eq!(words, [(0, "ab"), (5, "ab")]);
         assert!(manager.undo().is_none());
+    }
+
+    /// Letters typed, then erased one way or the other, at several places: one
+    /// change a place, and the texts at both ends are had again. (Studio addition.)
+    #[test]
+    fn what_goes_on_at_many_places_is_undone_and_done_again() {
+        for (intent, seed) in [EditIntent::Typing, EditIntent::Backspace, EditIntent::DeleteForward]
+            .into_iter()
+            .flat_map(|intent| (0..40usize).map(move |seed| (intent, seed)))
+        {
+            let mut manager = UndoManager::new();
+            let first: String = ('a'..='z').cycle().take(400).collect();
+            let mut text = first.clone();
+            let count = 1 + seed % 6;
+            let mut places: Vec<usize> = (0..count).map(|n| 30 + n * (31 + seed % 17)).collect();
+            for turn in 0..1 + seed % 9 {
+                // The words put in are of one length at a time, another each time.
+                let new = if intent == EditIntent::Typing { "é1x"[..2 + turn % 2].to_string() } else { String::new() };
+                manager.begin_transaction_with(intent);
+                for place in places.iter().rev() {
+                    let old = match intent {
+                        EditIntent::Typing => *place..*place,
+                        EditIntent::Backspace => *place - 1..*place,
+                        _ => *place..*place + 1,
+                    };
+                    let was = text[old.clone()].to_string();
+                    text.replace_range(old.clone(), &new);
+                    let now = old.start..old.start + new.len();
+                    manager.record_transaction(Change::new(old, &was, now, &new), intent);
+                }
+                manager.commit_transaction();
+                let by = |place: usize, n: usize| match intent {
+                    EditIntent::Typing => place + new.len() * (n + 1),
+                    EditIntent::Backspace => place - (n + 1),
+                    _ => place - n,
+                };
+                places = places.iter().enumerate().map(|(n, place)| by(*place, n)).collect();
+            }
+            let last = text.clone();
+            let undo = manager.undo().unwrap();
+            assert_eq!(undo.changes.len(), count);
+            for change in &undo.changes {
+                text.replace_range(change.new_range.start..change.new_range.end, &change.old_text);
+            }
+            assert_eq!(text, first);
+            for change in &manager.redo().unwrap().changes {
+                text.replace_range(change.old_range.start..change.old_range.end, &change.new_text);
+            }
+            assert_eq!(text, last);
+            assert!(!manager.has_redos());
+        }
     }
 
     #[test]

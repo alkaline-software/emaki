@@ -138,6 +138,8 @@ pub struct Message {
     /// The id of the request it answers.
     pub of: String,
     pub content: Value,
+    /// Its own head, which an answer to it names.
+    pub head: Value,
 }
 
 /// Who speaks, and what the kernel knows it by.
@@ -154,12 +156,17 @@ impl Session {
 
     /// Sends a request, and says its id.
     pub fn send(&self, to: &mut impl Write, kind: &str, content: &Value) -> io::Result<String> {
+        self.answer(to, kind, content, &json!({}))
+    }
+
+    /// Sends what answers a message of the kernel's, by that one's head.
+    pub fn answer(&self, to: &mut impl Write, kind: &str, content: &Value, head: &Value) -> io::Result<String> {
         static COUNT: AtomicU64 = AtomicU64::new(0);
         let id = format!("{}_{}", self.name, COUNT.fetch_add(1, Ordering::Relaxed));
         let date = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Micros, true);
         let header = json!({"msg_id": id, "session": self.name, "username": "", "date": date, "msg_type": kind, "version": "5.3"}).to_string();
-        let content = content.to_string();
-        let parts: [&[u8]; 4] = [header.as_bytes(), b"{}", b"{}", content.as_bytes()];
+        let (content, parent) = (content.to_string(), head.to_string());
+        let parts: [&[u8]; 4] = [header.as_bytes(), parent.as_bytes(), b"{}", content.as_bytes()];
         let mut out = Vec::new();
         frame(true, false, MARK, &mut out);
         frame(true, false, signed(&self.key, &parts).as_bytes(), &mut out);
@@ -181,7 +188,8 @@ impl Session {
             }
             let read = |part: &[u8]| serde_json::from_slice::<Value>(part).unwrap_or_default();
             let word = |v: &Value, name: &str| v.get(name).and_then(Value::as_str).unwrap_or_default().to_string();
-            return Ok(Message { kind: word(&read(header), "msg_type"), of: word(&read(parent), "msg_id"), content: read(content) });
+            let head = read(header);
+            return Ok(Message { kind: word(&head, "msg_type"), of: word(&read(parent), "msg_id"), content: read(content), head });
         }
     }
 }

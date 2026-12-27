@@ -721,7 +721,7 @@ impl SheetPane {
     // -- a chart's titles
 
     /// The chart as it is drawn, and which part of it is the title being written, with what is seen of it.
-    fn chart_drawn(&self, b: &data::BookData, chart: &Chart, (wide, tall): (f32, f32), family: &SharedString, window: &Window, cx: &App) -> (Vec<gridcraft_chart::Prim>, Option<(usize, crate::naming::Shown)>) {
+    fn chart_drawn(&self, b: &data::BookData, chart: &Chart, (wide, tall): (f32, f32), family: &SharedString, window: &Window, cx: &App) -> (Rc<[gridcraft_chart::Prim]>, Option<(usize, crate::naming::Shown)>) {
         struct Set<'a>(&'a Window, SharedString);
         impl gridcraft_chart::Measure for Set<'_> {
             fn text_width(&self, text: &str, size: f32, bold: bool) -> f32 {
@@ -731,13 +731,21 @@ impl SheetPane {
                 self.0.text_system().shape_line(text.to_string().replace('\n', " ").into(), px(size), &[run], None).width().into()
             }
         }
-        let data = gridcraft_chart::resolve(b.wb(), b.ix(), chart);
         let set = Set(window, family.clone());
-        let over = self.titled.as_ref().filter(|w| w.of.0 == Object { what: What::Chart, id: chart.id });
-        match over.and_then(|w| crate::naming::chart::written(chart, &data, (wide, tall), &set, w.of.1, w, cx)) {
-            Some((prims, n, shown)) => (prims, Some((n, shown))),
-            None => (gridcraft_chart::render(chart, &data, wide, tall, &set), None),
+        if let Some(w) = self.titled.as_ref().filter(|w| w.of.0 == Object { what: What::Chart, id: chart.id }) {
+            let data = gridcraft_chart::resolve(b.wb(), b.ix(), chart);
+            if let Some((prims, n, shown)) = crate::naming::chart::written(chart, &data, (wide, tall), &set, w.of.1, w, cx) {
+                return (prims.into(), Some((n, shown)));
+            }
         }
+        let of = ChartOf { data: self.data.key(), size: (wide.to_bits(), tall.to_bits()), family: family.clone(), faces: crate::office_faces::arrivals(), eye: self.chart_turned(chart.id) };
+        let mut kept = self.charted.borrow_mut();
+        if let Some(had) = kept.get(&chart.id).filter(|c| c.of == of) {
+            return (had.prims.clone(), None);
+        }
+        let prims: Rc<[gridcraft_chart::Prim]> = gridcraft_chart::render(chart, &gridcraft_chart::resolve(b.wb(), b.ix(), chart), wide, tall, &set).into();
+        kept.insert(chart.id, Charted { of, prims: prims.clone(), laid: None, seen: true });
+        (prims, None)
     }
 
     /// The workbook's own face, which a chart's words are in, as Excel's are.
@@ -1305,130 +1313,252 @@ impl SheetPane {
 
     #[allow(clippy::too_many_arguments)]
     fn paint_chart(&self, b: &data::BookData, chart: &gridcraft_model::Chart, p: Bounds<Pixels>, k: f32, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
-        use gridcraft_chart::Prim;
         let (wide, tall) = (f32::from(p.size.width) / k, f32::from(p.size.height) / k);
         let family = self.chart_face(b, theme, window);
         let (prims, over) = self.chart_drawn(b, chart, (wide, tall), &family, window, cx);
-        // The ground it stands on is the card's.
-        let ground = |p: &Prim| matches!(p, Prim::Rect { w, h, .. } if *w >= wide - 1. && *h >= tall - 1.);
-        let over = over.map(|(n, shown)| (n - prims[..n].iter().filter(|p| ground(p)).count(), shown));
-        let prims: Vec<Prim> = prims.into_iter().filter(|p| !ground(p)).collect();
-        self.paint_prims(&prims, over.as_ref(), p, k, &family, theme, window, cx);
+        let scale = window.scale_factor();
+        if over.is_some() {
+            let parts = self.lay_prims(&prims, true, p, k, scale, theme);
+            return self.paint_laid(&prims, &parts, over.as_ref(), p, k, &family, theme, window, cx);
+        }
+        // Its lines and areas stand as they were laid, or that far from there.
+        let dress = ((k.to_bits(), scale.to_bits()), theme.mode.is_dark(), theme.background);
+        let had = self.charted.borrow().get(&chart.id).and_then(|c| c.laid.clone()).filter(|l| l.dress == dress);
+        let laid = match had {
+            Some(l) if l.at == p.origin => l,
+            Some(l) => l.moved(p.origin),
+            None => Laid { dress, at: p.origin, parts: self.lay_prims(&prims, true, p, k, scale, theme).into() },
+        };
+        self.paint_laid(&prims, &laid.parts, None, p, k, &family, theme, window, cx);
+        if let Some(c) = self.charted.borrow_mut().get_mut(&chart.id) {
+            (c.laid, c.seen) = (Some(laid).filter(|l| l.parts.len() <= KEPT), true);
+        }
     }
 
-    /// A chart's parts, in a frame of the drawing. `over` is the title being written, by its place among them.
+    /// A small chart's parts, in its cell.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn paint_prims(&self, prims: &[gridcraft_chart::Prim], over: Option<&(usize, crate::naming::Shown)>, p: Bounds<Pixels>, k: f32, family: &SharedString, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn paint_prims(&self, prims: &[gridcraft_chart::Prim], p: Bounds<Pixels>, k: f32, family: &SharedString, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
+        let parts = self.lay_prims(prims, false, p, k, window.scale_factor(), theme);
+        self.paint_laid(prims, &parts, None, p, k, family, theme, window, cx);
+    }
+
+    /// A chart's parts in a frame of the drawing made ready: all but the words, which the window keeps itself, and with `card` but the ground it stands on, which is the card's.
+    fn lay_prims(&self, prims: &[gridcraft_chart::Prim], card: bool, p: Bounds<Pixels>, k: f32, scale: f32, theme: &gpui_component::Theme) -> Vec<Part> {
+        let (dark, ground) = (theme.mode.is_dark(), theme.background);
+        let hands = std::thread::available_parallelism().map_or(1, |n| n.get()).min(6);
+        if prims.len() < MANY || hands < 2 {
+            return lay(prims, 0, card, p, k, scale, dark, ground);
+        }
+        // A land of thousands of pieces turned by a hand is laid anew at every frame.
+        let each = prims.len().div_ceil(hands);
+        std::thread::scope(|all| {
+            let hands: Vec<_> = prims.chunks(each).enumerate().map(|(n, some)| all.spawn(move || lay(some, n * each, card, p, k, scale, dark, ground))).collect();
+            hands.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+        })
+    }
+
+    /// Those painted. `over` is the title being written, by its place among them.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_laid(&self, prims: &[gridcraft_chart::Prim], parts: &[Part], over: Option<&(usize, crate::naming::Shown)>, p: Bounds<Pixels>, k: f32, family: &SharedString, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) {
         use gridcraft_chart::{HAlign as H, Prim, VAlign as V};
-        let dark = theme.mode.is_dark();
-        // A chart's grays and blacks are the appearance's; its colors are
-        // its own.
-        let ink = |c: gridcraft_chart::Rgba| {
-            let h: Hsla = rgb([c[0], c[1], c[2]]);
-            let h = if dark && h.s < 0.12 { hsla(h.h, h.s, 1. - h.l * 0.8, 1.) } else { h };
-            h.opacity(c[3] as f32 / 255.)
-        };
+        let ink = |c| chart_ink(c, theme.mode.is_dark());
         let at = |x: f32, y: f32| point(p.left() + px(x * k), p.top() + px(y * k));
-        let shape = |pts: &[[f32; 2]], closed: bool, width: Option<f32>, color: Hsla, dash: bool, window: &mut Window| {
-            let Some(first) = pts.first() else { return };
-            let mut path = match width {
-                Some(w) => PathBuilder::stroke(px((w * k).max(1.))),
-                None => PathBuilder::fill(),
-            };
-            if dash {
-                path = path.dash_array(&[px(4.), px(3.)]);
-            }
-            path.move_to(at(first[0], first[1]));
-            for q in &pts[1..] {
-                path.line_to(at(q[0], q[1]));
-            }
-            if closed {
-                path.close();
-            }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, color);
-            }
-        };
-        let round = |cx_: f32, cy: f32, r: f32| -> Vec<[f32; 2]> { (0..32).map(|i| { let a = i as f32 / 32. * std::f32::consts::TAU; [cx_ + r * a.cos(), cy + r * a.sin()] }).collect() };
         window.with_content_mask(Some(ContentMask { bounds: p }), |window| {
-            for (n, prim) in prims.iter().enumerate() {
-                let over = over.filter(|o| o.0 == n).and_then(|o| Some((&o.1, self.titled.as_ref()?)));
-                match prim {
-                    Prim::Rect { x, y, w, h, fill: f, stroke, radius } => {
-                        let r = Bounds::new(at(*x, *y), size(px(w * k), px(h * k)));
-                        if let Some(f) = f {
-                            window.paint_quad(fill(r, ink(*f)).corner_radii(px(radius * k)));
-                        }
-                        if let Some((c, w)) = stroke {
-                            window.paint_quad(outline(r, ink(*c), gpui::BorderStyle::Solid).border_widths(px((w * k).max(1.))).corner_radii(px(radius * k)));
-                        }
-                    }
-                    Prim::Line { pts, color, width, dash } => shape(pts, false, Some(*width), ink(*color), *dash, window),
-                    Prim::Polygon { pts, fill: f, stroke } => {
-                        shape(pts, true, None, ink(*f), false, window);
-                        if let Some((c, w)) = stroke {
-                            shape(pts, true, Some(*w), ink(*c), false, window);
-                        }
-                    }
-                    Prim::Wedge { cx: wx, cy, r_outer, r_inner, a0, a1, fill: f, stroke } => {
-                        let n = (((a1 - a0).abs() / 0.06).ceil() as usize).clamp(2, 128);
-                        let on = |r: f32, i: usize| { let a = a0 + (a1 - a0) * i as f32 / n as f32; [wx + r * a.sin(), cy - r * a.cos()] };
-                        let mut pts: Vec<[f32; 2]> = (0..=n).map(|i| on(*r_outer, i)).collect();
-                        if *r_inner > 0. { pts.extend((0..=n).rev().map(|i| on(*r_inner, i))) } else { pts.push([*wx, *cy]) }
-                        shape(&pts, true, None, ink(*f), false, window);
-                        if let Some((c, w)) = stroke {
-                            let ground = if dark { theme.background } else { ink(*c) };
-                            shape(&pts, true, Some(*w), ground, false, window);
-                        }
-                    }
-                    Prim::Circle { cx: ox, cy, r, fill: f, stroke } => {
-                        let pts = round(*ox, *cy, *r);
-                        if let Some(f) = f {
-                            shape(&pts, true, None, ink(*f), false, window);
-                        }
-                        if let Some((c, w)) = stroke {
-                            shape(&pts, true, Some(*w), ink(*c), false, window);
-                        }
-                    }
-                    Prim::Text { x, y, text, size: s, color, bold, align: h, valign: v, rotation } => {
-                        if rotation.abs() > 0.01 {
-                            let words = text.replace('\n', " ");
-                            let turned = Turned { text: &words, family, size: s * k, bold: *bold, italic: false, ink: ink(*color), turn: *rotation };
-                            // It hangs from its point by one end, or is
-                            // about it, along the way it is turned.
-                            let (room, (sin, cos)) = (turned.long(), rotation.sin_cos());
-                            let along = match h { H::Left => room / 2., H::Center => 0., H::Right => -room / 2. };
-                            let across = match v { V::Top => s * k * 0.6, V::Middle => 0., V::Bottom => -s * k * 0.6 };
-                            let o = at(*x, *y);
-                            let middle = point(o.x + px(along * cos - across * sin), o.y + px(along * sin + across * cos));
-                            turned.paint(middle, window);
-                            if let Some((shown, written)) = over {
-                                written.anew();
-                                written.put(shown.row(turned.corner(middle), *rotation, turned.tall(), s * k, |i| turned.of(&words[..i])));
-                                written.paint(ink(*color), window, cx);
+            let kind = |a: &Part, b: &Part| matches!((a, b), (Part::Path(..), Part::Path(..)));
+            for run in parts.chunk_by(kind) {
+                let n = match &run[0] {
+                    // Paths one after another lie as they come, and are not each looked up among all that is drawn.
+                    Part::Path(..) => {
+                        window.paint_layer(|window| for part in run {
+                            if let Part::Path(path, color) = part {
+                                window.paint_ready_path(path, *color);
                             }
-                            continue;
-                        }
-                        let mut f = font(family.clone());
-                        f.weight = if *bold { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
-                        let run = TextRun { len: text.len(), font: f, color: ink(*color), background_color: None, underline: None, strikethrough: None };
-                        let words = px(s * k);
-                        let line = window.text_system().shape_line(text.replace('\n', " ").into(), words, &[run], None);
-                        let o = at(*x, *y);
-                        let tall = words * 1.25;
-                        let x = match h { H::Left => o.x, H::Center => o.x - line.width() / 2., H::Right => o.x - line.width() };
-                        let y = match v { V::Top => o.y, V::Middle => o.y - tall / 2., V::Bottom => o.y - tall };
-                        let _ = line.paint(point(x, y), tall, TextAlign::Left, None, window, cx);
-                        if let Some((shown, written)) = over {
-                            written.anew();
-                            written.put(shown.row(point(x, y), 0., tall.into(), words.into(), |i| line.x_for_index(i).into()));
-                            written.paint(ink(*color), window, cx);
-                        }
+                        });
+                        continue;
                     }
+                    Part::Quad(quad) => {
+                        window.paint_quad(quad.clone());
+                        continue;
+                    }
+                    Part::Words(n) => *n,
+                };
+                let Some(Prim::Text { x, y, text, size: s, color, bold, align: h, valign: v, rotation }) = prims.get(n) else { continue };
+                let over = over.filter(|o| o.0 == n).and_then(|o| Some((&o.1, self.titled.as_ref()?)));
+                if rotation.abs() > 0.01 {
+                    let words = text.replace('\n', " ");
+                    let turned = Turned { text: &words, family, size: s * k, bold: *bold, italic: false, ink: ink(*color), turn: *rotation };
+                    // It hangs from its point by one end, or is
+                    // about it, along the way it is turned.
+                    let (room, (sin, cos)) = (turned.long(), rotation.sin_cos());
+                    let along = match h { H::Left => room / 2., H::Center => 0., H::Right => -room / 2. };
+                    let across = match v { V::Top => s * k * 0.6, V::Middle => 0., V::Bottom => -s * k * 0.6 };
+                    let o = at(*x, *y);
+                    let middle = point(o.x + px(along * cos - across * sin), o.y + px(along * sin + across * cos));
+                    turned.paint(middle, window);
+                    if let Some((shown, written)) = over {
+                        written.anew();
+                        written.put(shown.row(turned.corner(middle), *rotation, turned.tall(), s * k, |i| turned.of(&words[..i])));
+                        written.paint(ink(*color), window, cx);
+                    }
+                    continue;
+                }
+                let mut f = font(family.clone());
+                f.weight = if *bold { FontWeight::SEMIBOLD } else { FontWeight::NORMAL };
+                let run = TextRun { len: text.len(), font: f, color: ink(*color), background_color: None, underline: None, strikethrough: None };
+                let words = px(s * k);
+                let line = window.text_system().shape_line(text.replace('\n', " ").into(), words, &[run], None);
+                let o = at(*x, *y);
+                let tall = words * 1.25;
+                let x = match h { H::Left => o.x, H::Center => o.x - line.width() / 2., H::Right => o.x - line.width() };
+                let y = match v { V::Top => o.y, V::Middle => o.y - tall / 2., V::Bottom => o.y - tall };
+                let _ = line.paint(point(x, y), tall, TextAlign::Left, None, window, cx);
+                if let Some((shown, written)) = over {
+                    written.anew();
+                    written.put(shown.row(point(x, y), 0., tall.into(), words.into(), |i| line.x_for_index(i).into()));
+                    written.paint(ink(*color), window, cx);
                 }
             }
         });
     }
+}
+
+/// More of a chart's pieces than this are laid by several threads.
+const MANY: usize = 2000;
+/// No more of them than this are held from one frame to the next: each weighs some kilobytes, and a land of sixty rows by sixty has eighty thousand.
+const KEPT: usize = 6000;
+
+/// Pieces of a chart made ready, the first of them its `first`.
+#[allow(clippy::too_many_arguments)]
+fn lay(prims: &[gridcraft_chart::Prim], first: usize, card: bool, p: Bounds<Pixels>, k: f32, scale: f32, dark: bool, ground: Hsla) -> Vec<Part> {
+    use gridcraft_chart::Prim;
+    let (wide, tall) = (f32::from(p.size.width) / k, f32::from(p.size.height) / k);
+    let ink = |c| chart_ink(c, dark);
+    let at = |x: f32, y: f32| point(p.left() + px(x * k), p.top() + px(y * k));
+    let mut out = Vec::with_capacity(prims.len());
+    let shape = |pts: &[[f32; 2]], closed: bool, width: Option<f32>, color: Hsla, dash: bool, out: &mut Vec<Part>| {
+        let Some(first) = pts.first() else { return };
+        let mut path = match width {
+            Some(w) => PathBuilder::stroke(px((w * k).max(1.))),
+            None => PathBuilder::fill(),
+        };
+        if dash {
+            path = path.dash_array(&[px(4.), px(3.)]);
+        }
+        path.move_to(at(first[0], first[1]));
+        for q in &pts[1..] {
+            path.line_to(at(q[0], q[1]));
+        }
+        if closed {
+            path.close();
+        }
+        if let Ok(path) = path.build() {
+            out.push(Part::Path(path.ready(scale), color));
+        }
+    };
+    let round = |cx_: f32, cy: f32, r: f32| -> Vec<[f32; 2]> { (0..32).map(|i| { let a = i as f32 / 32. * std::f32::consts::TAU; [cx_ + r * a.cos(), cy + r * a.sin()] }).collect() };
+    for (n, prim) in prims.iter().enumerate() {
+        match prim {
+            Prim::Rect { w, h, .. } if card && *w >= wide - 1. && *h >= tall - 1. => {}
+            Prim::Rect { x, y, w, h, fill: f, stroke, radius } => {
+                let r = Bounds::new(at(*x, *y), size(px(w * k), px(h * k)));
+                if let Some(f) = f {
+                    out.push(Part::Quad(fill(r, ink(*f)).corner_radii(px(radius * k))));
+                }
+                if let Some((c, w)) = stroke {
+                    out.push(Part::Quad(outline(r, ink(*c), gpui::BorderStyle::Solid).border_widths(px((w * k).max(1.))).corner_radii(px(radius * k))));
+                }
+            }
+            Prim::Line { pts, color, width, dash } => shape(pts, false, Some(*width), ink(*color), *dash, &mut out),
+            Prim::Polygon { pts, fill: f, stroke } => {
+                shape(pts, true, None, ink(*f), false, &mut out);
+                if let Some((c, w)) = stroke {
+                    shape(pts, true, Some(*w), ink(*c), false, &mut out);
+                }
+            }
+            Prim::Wedge { cx: wx, cy, r_outer, r_inner, a0, a1, fill: f, stroke } => {
+                let n = (((a1 - a0).abs() / 0.06).ceil() as usize).clamp(2, 128);
+                let on = |r: f32, i: usize| { let a = a0 + (a1 - a0) * i as f32 / n as f32; [wx + r * a.sin(), cy - r * a.cos()] };
+                let mut pts: Vec<[f32; 2]> = (0..=n).map(|i| on(*r_outer, i)).collect();
+                if *r_inner > 0. { pts.extend((0..=n).rev().map(|i| on(*r_inner, i))) } else { pts.push([*wx, *cy]) }
+                shape(&pts, true, None, ink(*f), false, &mut out);
+                if let Some((c, w)) = stroke {
+                    let ground = if dark { ground } else { ink(*c) };
+                    shape(&pts, true, Some(*w), ground, false, &mut out);
+                }
+            }
+            Prim::Circle { cx: ox, cy, r, fill: f, stroke } => {
+                let pts = round(*ox, *cy, *r);
+                if let Some(f) = f {
+                    shape(&pts, true, None, ink(*f), false, &mut out);
+                }
+                if let Some((c, w)) = stroke {
+                    shape(&pts, true, Some(*w), ink(*c), false, &mut out);
+                }
+            }
+            Prim::Text { .. } => out.push(Part::Words(first + n)),
+        }
+    }
+    out
+}
+
+/// A chart's grays and blacks are the appearance's; its colors are its own.
+fn chart_ink(c: gridcraft_chart::Rgba, dark: bool) -> Hsla {
+    let h: Hsla = rgb([c[0], c[1], c[2]]);
+    let h = if dark && h.s < 0.12 { hsla(h.h, h.s, 1. - h.l * 0.8, 1.) } else { h };
+    h.opacity(c[3] as f32 / 255.)
+}
+
+/// What a chart's drawing was made of.
+#[derive(PartialEq)]
+struct ChartOf {
+    data: (u64, u64, usize),
+    size: (u32, u32),
+    family: SharedString,
+    faces: usize,
+    eye: Option<gridcraft_model::ChartEye>,
+}
+
+/// A chart as it was drawn last, kept while it is in view.
+pub(super) struct Charted {
+    of: ChartOf,
+    prims: Rc<[gridcraft_chart::Prim]>,
+    laid: Option<Laid>,
+    /// It was drawn since they were last gone through.
+    seen: bool,
+}
+
+impl Charted {
+    /// Whether it was drawn since it was asked last.
+    pub(super) fn go_on(&mut self) -> bool {
+        std::mem::take(&mut self.seen)
+    }
+}
+
+/// Its lines and areas ready to be painted: at which size, on which screen and in which appearance, and where they stand.
+#[derive(Clone)]
+struct Laid {
+    dress: ((u32, u32), bool, Hsla),
+    at: Point<Pixels>,
+    parts: Rc<[Part]>,
+}
+
+impl Laid {
+    fn moved(&self, to: Point<Pixels>) -> Laid {
+        let by = to - self.at;
+        let moved = |p: &Part| match p {
+            Part::Path(path, color) => Part::Path(path.moved(by), *color),
+            Part::Quad(quad) => Part::Quad(PaintQuad { bounds: quad.bounds + by, ..quad.clone() }),
+            Part::Words(n) => Part::Words(*n),
+        };
+        Laid { at: to, parts: self.parts.iter().map(moved).collect(), ..self.clone() }
+    }
+}
+
+enum Part {
+    Path(gpui::ReadyPath, Hsla),
+    Quad(PaintQuad),
+    /// Words, by their place among what the chart has.
+    Words(usize),
 }
 
 /// Where the lines of words are that the window broke by itself, `from` the byte they begin at.

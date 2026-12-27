@@ -54,6 +54,11 @@ impl Dic {
         self.0.retain(|(k, _)| k != key.as_bytes());
     }
 
+    /// What a dictionary has by one key, the rest of it not read.
+    pub(super) fn one(dict: &Dict<'_>, key: &str) -> Option<Val> {
+        dict.get_raw::<Object<'_>>(key.as_bytes()).map(|v| Val::raw(v, 1))
+    }
+
     pub(super) fn of(dict: &Dict<'_>) -> Self {
         Self::deep(dict, 0)
     }

@@ -174,7 +174,7 @@ pub fn read(path: &Path) -> Result<Opened, String> {
     std::panic::catch_unwind(move || {
         let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
         let (name, bytes) = if crate::ole::is(&bytes) { ("a.pptx".into(), old::to_pptx(&bytes)?) } else { (path.to_string_lossy(), bytes) };
-        crate::office_faces::lend(crate::embedded::faces(&bytes), crate::office_faces::For::Deck);
+        crate::office_faces::lend_from(&bytes, crate::office_faces::For::Deck);
         crate::office_faces::bring(crate::office_faces::named_in(&bytes), crate::office_faces::For::Deck);
         let mut deck = deckcraft_engine::cmd::file::open_presentation(&name, &bytes).map_err(|e| e.to_string())?;
         clips::known(&mut deck);

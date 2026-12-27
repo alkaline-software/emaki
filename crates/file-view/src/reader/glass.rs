@@ -52,6 +52,22 @@ pub(super) struct Seen {
     pub(super) image: Option<Arc<RenderImage>>,
     /// It has a rim and a shadow of its own; a loupe's rim is the mark's.
     pub(super) rim: bool,
+    /// The squares it is made of, and what it was put together from: the same again is the same picture.
+    squares: Vec<tiles::Key>,
+    of: Of,
+}
+
+/// Its place, how much larger it shows, where the pages stand, how they are drawn and how large all of them are, and what is laid over them.
+#[derive(Clone, PartialEq)]
+struct Of {
+    at: Bounds<Pixels>,
+    zoom: f32,
+    roll: (f64, f64),
+    drawn: (u64, u8, bool, u32),
+    pages: (f64, f64),
+    washes: Rc<Vec<(Bounds<Pixels>, Rgba)>>,
+    /// Every square of it was there.
+    whole: bool,
 }
 
 /// A page under a glass: how it is drawn in it, its corner in the glass's pixels, and what is laid over it there.
@@ -203,22 +219,35 @@ impl Reader {
             let at = Bounds::centered_at(at - view.origin, size(px(wide), px(tall)));
             all.push((at, g.zoom, if g.square { px(12.) } else { px(wide / 2.) }, true));
         }
-        let mut gone: Vec<Arc<RenderImage>> = self.glass.drain(..).filter_map(|s: Seen| s.image).collect();
+        if all.is_empty() && self.glass.is_empty() {
+            return;
+        }
+        let was = std::mem::take(&mut self.glass);
+        let mut gone: Vec<Arc<RenderImage>> = was.iter().filter_map(|s| s.image.clone()).collect();
+        let washes = Rc::new(washes.to_vec());
         for (at, zoom, round, rim) in all {
-            let image = self.under_glass(at, zoom, washes, still, tasks);
-            self.glass.push(Seen { at, round, image, rim });
+            let id = self.doc().map_or(0, |d| d.id);
+            let of = Of { at, zoom, roll: self.roll.at(), drawn: (id, self.turn, self.night, tiles::steps(self.layout.usual * self.scale)), pages: (self.layout.width, self.layout.height), washes: washes.clone(), whole: true };
+            // One whole stays so whatever else comes to the shelf; its squares are in use all the same.
+            if let Some(same) = was.iter().find(|s| s.of == of) {
+                same.squares.iter().for_each(|key| _ = self.shelf.has(key));
+                self.glass.push(Seen { round, rim, ..same.clone() });
+                continue;
+            }
+            let (image, squares, whole) = self.under_glass(at, zoom, &washes, still, tasks);
+            self.glass.push(Seen { at, round, image, rim, squares, of: Of { whole, ..of } });
         }
         gone.retain(|g| self.glass.iter().all(|s| s.image.as_ref().is_none_or(|i| !Arc::ptr_eq(i, g))));
         drop_images(gone, cx);
     }
 
     /// What is under a glass, so many times larger about its middle.
-    fn under_glass(&mut self, at: Bounds<Pixels>, zoom: f32, washes: &[(Bounds<Pixels>, Rgba)], still: bool, tasks: &mut Vec<Task>) -> Option<Arc<RenderImage>> {
-        let doc = self.doc().cloned()?;
+    fn under_glass(&mut self, at: Bounds<Pixels>, zoom: f32, washes: &[(Bounds<Pixels>, Rgba)], still: bool, tasks: &mut Vec<Task>) -> (Option<Arc<RenderImage>>, Vec<tiles::Key>, bool) {
+        let Some(doc) = self.doc().cloned() else { return (None, Vec::new(), false) };
         let scale = self.scale;
         let (w, h) = ((f32::from(at.size.width) * scale).round().max(1.) as u32, (f32::from(at.size.height) * scale).round().max(1.) as u32);
         if w > 4096 || h > 4096 || self.layout.len() == 0 {
-            return None;
+            return (None, Vec::new(), false);
         }
         let middle = at.center();
         let off = self.roll.at();
@@ -226,6 +255,7 @@ impl Reader {
         let (mx, my) = (f32::from(middle.x) as f64 + off.0, f32::from(middle.y) as f64 + off.1);
         let half = f32::from(at.size.height) as f64 / 2. / zoom as f64;
         let mut sheet = Sheet::new(w, h);
+        let (mut squares, mut whole) = (Vec::new(), true);
         for page in self.layout.between(my - half, my + half) {
             let [left, top, ..] = self.layout.page(page);
             let own = self.layout.zoom(page);
@@ -240,7 +270,7 @@ impl Reader {
                 // To a whole pixel, so a square lies on it as it was drawn.
                 corner: ((w as f64 / 2. - (mx - left) * k).round() as i64, (h as f64 / 2. - (my - top) * k).round() as i64),
             };
-            self.lay_page(&mut sheet, &under, still, tasks);
+            whole &= self.lay_page(&mut sheet, &under, self.block_of(page), still, tasks, &mut squares);
         }
         // What is chosen and what is found is larger with the page.
         let k = zoom * scale;
@@ -249,15 +279,15 @@ impl Reader {
             let (x0, y0, x1, y1) = (to(b.left(), middle.x, w), to(b.top(), middle.y, h), to(b.right(), middle.x, w), to(b.bottom(), middle.y, h));
             sheet.wash((x0, y0), (x1 - x0, y1 - y0), *ink);
         }
-        Some(Arc::new(RenderImage::new(vec![image::Frame::new(image::RgbaImage::from_raw(w, h, sheet.pixels)?)])))
+        let image = image::RgbaImage::from_raw(w, h, sheet.pixels).map(|made| Arc::new(RenderImage::new(vec![image::Frame::new(made)])));
+        (image, squares, whole)
     }
 
-    /// A page in a glass: its squares there are, and for the rest the page as the view has it, until they are drawn.
-    fn lay_page(&mut self, sheet: &mut Sheet, under: &Under, still: bool, tasks: &mut Vec<Task>) {
+    /// A page in a glass: its squares there are, and for the rest the page as the view has it, until they are drawn, `block` by `block` of them at a time. Whether all were there.
+    fn lay_page(&mut self, sheet: &mut Sheet, under: &Under, block: u16, still: bool, tasks: &mut Vec<Task>, squares: &mut Vec<tiles::Key>) -> bool {
         let paper = if self.night { hayro::NIGHT_PAPER } else { [255; 4] };
         let page = (under.page.0 as i64, under.page.1 as i64);
-        sheet.fill(under.corner, page, paper);
-        let Some((cols, rows)) = sheet.on(under.corner, page) else { return };
+        let Some((cols, rows)) = sheet.on(under.corner, page) else { return true };
         let side = tiles::TILE as i64;
         let (x, y) = under.corner;
         let mut wanted = Vec::new();
@@ -266,6 +296,7 @@ impl Reader {
                 let corner = (x + c * side, y + r * side);
                 let room = (side.min(page.0 - c * side), side.min(page.1 - r * side));
                 let part = Part::Tile(c as u16, r as u16);
+                squares.push((under.look, part));
                 match self.shelf.get(&(under.look, part)) {
                     Some(Made::Flat(ink)) => sheet.fill(corner, room, ink),
                     Some(Made::Image(image, _)) => {
@@ -274,18 +305,22 @@ impl Reader {
                         }
                     }
                     None => {
+                        sheet.fill(corner, room, paper);
                         self.stand_in(sheet, under, corner, room);
-                        wanted.push(Task::Block(under.look, c as u16, r as u16, 1));
+                        wanted.push(Task::Block(under.look, c as u16 / block * block, r as u16 / block * block, block));
                     }
                 }
             }
         }
+        let whole = wanted.is_empty();
         if still {
             // The pages small come first, and then what is looked at closest.
             let at = tasks.iter().take_while(|t| matches!(t, Task::Whole(_))).count();
-            wanted.retain(|t| !tasks.contains(t));
+            let mut asked = HashSet::new();
+            wanted.retain(|t| !tasks.contains(t) && asked.insert(*t));
             tasks.splice(at..at, wanted);
         }
+        whole
     }
 
     /// A square not drawn yet, out of those the view has of the page or its small picture, each pixel the nearest there is.

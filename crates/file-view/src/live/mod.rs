@@ -20,6 +20,7 @@
 //! one where that view says which lead somewhere (`Wiki`).
 #![allow(dead_code)]
 
+mod again;
 mod dialect;
 mod editor;
 mod field;
@@ -30,6 +31,8 @@ mod lines;
 mod markdown;
 mod rhythm;
 mod tables;
+#[cfg(test)]
+pub(crate) mod trials;
 
 #[allow(unused_imports)]
 pub use editor::{
@@ -37,7 +40,7 @@ pub use editor::{
     Block, Here, LinkAsk, Listed, Make, SelectLineStart, SelectRight, SelectUp, SelectWordLeft, SelectWordRight, Tab, TableFacts, ToggleTask, Up, WordLeft, WordRight, LIVE_CONTEXT,
 };
 pub(crate) use editor::{address, Capitals};
-pub(crate) use lines::begins_block;
+pub(crate) use lines::{begins_block, begins_item};
 pub(crate) use markdown::is_alert;
 #[allow(unused_imports)]
 pub use markdown::{analyze_with, code_around, prose, wiki_of, Align, Prose, Wiki};

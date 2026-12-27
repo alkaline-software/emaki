@@ -59,7 +59,7 @@ impl FastFloat for f32 {
 }
 
 /// A path's curves binned into tiles for one display scale.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct PathTiles {
     bounds: Bounds<ScaledPixels>,
     tiles: Vec<PathTile>,
@@ -89,13 +89,56 @@ impl PathTiles {
 
     /// Drops the tiles that lie entirely outside `mask`.
     pub(crate) fn retain_visible(&mut self, mask: Bounds<ScaledPixels>) {
-        self.tiles.retain(|tile| {
-            tile.top_left.x < mask.right().0
-                && tile.top_left.y < mask.bottom().0
-                && tile.bottom_right.x > mask.origin.x.0
-                && tile.bottom_right.y > mask.origin.y.0
-        });
+        self.tiles.retain(|tile| tile_visible(tile, mask));
     }
+
+    /// Whether none of them would be dropped. (Studio addition.)
+    pub(crate) fn all_visible(&self, mask: Bounds<ScaledPixels>) -> bool {
+        self.tiles.iter().all(|tile| tile_visible(tile, mask))
+    }
+
+    /// The same tiles so many device pixels from where they stand. (Studio
+    /// addition.)
+    pub(crate) fn moved(&self, by: Point<f32>) -> Self {
+        let on = |p: Point<f32>| point(p.x + by.x, p.y + by.y);
+        Self {
+            bounds: self.bounds + point(ScaledPixels(by.x), ScaledPixels(by.y)),
+            tiles: self
+                .tiles
+                .iter()
+                .map(|tile| PathTile {
+                    top_left: on(tile.top_left),
+                    bottom_right: on(tile.bottom_right),
+                    reference: on(tile.reference),
+                    curves_top_left: on(tile.curves_top_left),
+                    curves_bottom_right: on(tile.curves_bottom_right),
+                    ..*tile
+                })
+                .collect(),
+            curves: self
+                .curves
+                .iter()
+                .map(|curve| PathCurve {
+                    p0: on(curve.p0),
+                    p1: on(curve.p1),
+                    ..*curve
+                })
+                .collect(),
+        }
+    }
+
+    /// No more room than they take, for tiles that are kept. (Studio addition.)
+    pub(crate) fn shrink(&mut self) {
+        self.tiles.shrink_to_fit();
+        self.curves.shrink_to_fit();
+    }
+}
+
+fn tile_visible(tile: &PathTile, mask: Bounds<ScaledPixels>) -> bool {
+    tile.top_left.x < mask.right().0
+        && tile.top_left.y < mask.bottom().0
+        && tile.bottom_right.x > mask.origin.x.0
+        && tile.bottom_right.y > mask.origin.y.0
 }
 
 pub(crate) fn bin(curves: &[PathCurve], even_odd: bool, scale: f32) -> PathTiles {
@@ -830,6 +873,49 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A path kept ready is painted moved as it would be there: endpoints that
+    /// meet still meet to the bit, and only a clip gives it tiles of its own.
+    /// (Studio addition.)
+    #[test]
+    fn a_ready_path_moves_whole() {
+        let mut stroke = PathBuilder::stroke(px(2.));
+        stroke.move_to(point(px(80.3), px(50.7)));
+        stroke.cubic_bezier_to(
+            point(px(190.), px(25.)),
+            point(px(100.), px(5.)),
+            point(px(170.), px(80.)),
+        );
+        let ready = stroke.build().unwrap().ready(2.);
+        let moved = ready.moved(point(px(33.37), px(-7.21)));
+        assert_eq!(ready.tiles.tiles().len(), moved.tiles.tiles().len());
+        let ends = |path: &crate::ReadyPath| -> Vec<Point<f32>> {
+            path.tiles.curves().iter().flat_map(|c| [c.p0, c.p1]).collect()
+        };
+        let (before, after) = (ends(&ready), ends(&moved));
+        for (i, a) in before.iter().enumerate() {
+            assert!((after[i].x - a.x - 66.74).abs() < 1e-3 && (after[i].y - a.y + 14.42).abs() < 1e-3);
+            for (j, b) in before.iter().enumerate() {
+                assert_eq!(a == b, after[i] == after[j]);
+            }
+        }
+
+        let painted = |mask: Bounds<Pixels>| {
+            let mut scene = Scene::default();
+            scene.insert_primitive(PaintedPath::ready(
+                &ready,
+                2.,
+                ContentMask { bounds: mask },
+                black().into(),
+            ));
+            scene.finish();
+            scene.paths.iter().map(PaintedPath::tile_count).sum::<usize>()
+        };
+        let whole = Bounds::new(point(px(0.), px(0.)), size(px(400.), px(400.)));
+        assert_eq!(painted(whole), ready.tiles.tiles().len());
+        let part = Bounds::new(point(px(0.), px(0.)), size(px(100.), px(400.)));
+        assert!((1..ready.tiles.tiles().len()).contains(&painted(part)));
     }
 
     fn square(left: f32, top: f32, right: f32, bottom: f32) -> Path {

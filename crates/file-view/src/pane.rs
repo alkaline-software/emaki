@@ -887,6 +887,8 @@ pub(crate) struct FileEditor {
     pub(crate) issues: Vec<file_core::check::Issue>,
     pub(crate) issues_for: Held,
     pub(crate) check_serial: u64,
+    /// The check under way, which ends with the file: let go on, it read a closed one to its end and held it.
+    pub(crate) check: Option<gpui::Task<()>>,
     pub(crate) check_at_caret: bool,
     /// The count of what changes a mark (`proof::rev`) it was checked at.
     pub(crate) check_rev: u64,
@@ -1343,7 +1345,7 @@ impl Pane {
         })
         .detach();
         let path = want.path.clone();
-        self.editor = Some(FileEditor { key: want.key, path: want.path, lang: want.lang, state, saved: want.saved.map(Held::new), mtime, base: None, marks_due: false, marks_busy: false, hunks: Vec::new(), issues: Vec::new(), issues_for: Held::default(), check_serial: 0, check_at_caret: true, check_rev: 0, spell_marks: None });
+        self.editor = Some(FileEditor { key: want.key, path: want.path, lang: want.lang, state, saved: want.saved.map(Held::new), mtime, base: None, marks_due: false, marks_busy: false, hunks: Vec::new(), issues: Vec::new(), issues_for: Held::default(), check_serial: 0, check: None, check_at_caret: true, check_rev: 0, spell_marks: None });
         self.read_base(path, cx);
         self.check_soon(cx);
         self.grammar_check(language, cx);

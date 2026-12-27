@@ -43,6 +43,12 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 
 ## Log
 
+### v0.8.4, the account's own limits, 2026-12-28
+
+Covers from the entry below to the commit that adds this one: names written where they stand, the limits asked of the account, the pages and players under the window's own drawing, what fades staying where it is, and the shared crates' new tools. The status line's script, which Claude Code runs at each redraw, takes as long as it did (54 ms before, 55 after, fifteen runs each, turn about). The account is asked only while a Claude session of this computer shows, Emaki is in front and no answer came for five minutes: one short run of Claude Code, 0.6 seconds, no model called. A video or a page under the window's drawing is let go of with its file, as before. The crates and the engine were timed in Sekai (`sekai/docs/optimize.md`): a frame of six kinds of file within 0.03 ms of what it was, the launch the same, nothing taken at rest.
+
+Left for later: what the entries below left.
+
 Newest first. Each entry: the version and date, the commit range covered, what was looked at, what was found and done with numbers, and what was left for later.
 
 ### v0.8.4, the file pane's foot, 2026-12-27

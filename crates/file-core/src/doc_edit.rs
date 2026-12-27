@@ -150,6 +150,8 @@ pub struct Reading {
     pub text: String,
     /// (start in `text`, start in the source, length), in order.
     runs: Vec<(usize, usize, usize)>,
+    /// Where in `text` a line's end stands for what parts two cells of a table: a match ends at one.
+    gaps: Vec<usize>,
 }
 
 impl Reading {
@@ -157,15 +159,25 @@ impl Reading {
     /// any order and reach past the end; each end is held to a character's
     /// start.
     pub fn new(source: &str, hidden: &[Range<usize>]) -> Self {
+        Self::parted(source, hidden, &[])
+    }
+
+    /// The same with the ranges of `apart` taken out too, each of which parts what is on its two sides: the bars between a table's cells. Read as one, a cell's last word was not whole.
+    pub fn parted(source: &str, hidden: &[Range<usize>], apart: &[Range<usize>]) -> Self {
         let held = |at: usize| (0..=at.min(source.len())).rev().find(|n| source.is_char_boundary(*n)).unwrap_or(0);
-        let mut hidden: Vec<Range<usize>> = hidden.iter().map(|r| held(r.start)..held(r.end)).filter(|r| r.start < r.end).collect();
-        hidden.sort_by_key(|r| r.start);
+        let all = hidden.iter().map(|r| (r, false)).chain(apart.iter().map(|r| (r, true)));
+        let mut hidden: Vec<(Range<usize>, bool)> = all.map(|(r, parts)| (held(r.start)..held(r.end), parts)).filter(|(r, _)| r.start < r.end).collect();
+        hidden.sort_by_key(|(r, _)| r.start);
         let mut out = Self::default();
         let mut at = 0;
-        for r in hidden.iter().chain(std::iter::once(&(source.len()..source.len()))) {
+        for (r, parts) in hidden.iter().chain(std::iter::once(&(source.len()..source.len(), false))) {
             if r.start > at {
                 out.runs.push((out.text.len(), at, r.start - at));
                 out.text.push_str(&source[at..r.start]);
+            }
+            if *parts {
+                out.gaps.push(out.text.len());
+                out.text.push('\n');
             }
             at = at.max(r.end);
         }
@@ -261,6 +273,7 @@ impl Finder {
         query
             .find_iter(text)
             .map(|m| m.range())
+            .map(|r| r.start..reading.gaps.get(reading.gaps.partition_point(|g| *g < r.start)).map_or(r.end, |g| r.end.min(*g)))
             .filter(|r| !r.is_empty() && (!self.options.whole_word || (!on(text[..r.start].chars().next_back(), text[r.clone()].chars().next()) && !on(text[r.clone()].chars().next_back(), text[r.end..].chars().next()))))
             .filter_map(|read| Some(Found { source: reading.to_source(read.clone())?, read }))
             .collect()

@@ -308,7 +308,6 @@ pub fn install(host: Rc<dyn Host>, cx: &mut App) {
     crate::look::install_languages();
     crate::grammars::install_here();
     cx.set_http_client(std::sync::Arc::new(crate::Fetcher));
-    crate::office_faces::watch(cx);
     // A notebook's kernel is gone with the app.
     cx.on_app_quit(|_| {
         file_core::jupyter::end_all();

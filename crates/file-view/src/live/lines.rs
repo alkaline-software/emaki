@@ -510,6 +510,11 @@ fn end_of(from: Pos, text: &str) -> Pos {
     }
 }
 
+/// Whether a line opens as a list's item does.
+pub(crate) fn begins_item(line: &str) -> bool {
+    list_line(line).is_some()
+}
+
 /// Whether a line opens as a list's item or a quote's line does.
 pub(crate) fn begins_block(line: &str) -> bool {
     let quote = quote_line(line);

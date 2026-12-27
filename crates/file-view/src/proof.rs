@@ -33,8 +33,10 @@ use crate::Settings;
 /// before the word at the caret is marked.
 pub const CHECK_AFTER: Duration = Duration::from_millis(300);
 pub const CHECK_WORD_AFTER: Duration = Duration::from_millis(1200);
-/// How many blocks' answers are kept.
-const KEPT: usize = 40_000;
+/// How many blocks' answers are kept, a mark counting as one more, before the ones from longest ago go.
+const KEPT: usize = 20_000;
+/// How much English is read at a time: what was read is kept though the file is closed, or its text is another, before the rest is.
+const AT_ONCE: usize = 16 * 1024;
 
 type Found = Arc<Vec<Issue>>;
 
@@ -46,12 +48,39 @@ pub struct Proof {
     ignored: HashSet<String>,
     /// The marks let be where they stand alone, each by its place, its words and those round it.
     once: HashSet<u64>,
-    known: HashMap<u64, Found>,
+    known: Known,
     /// Counts what changes an answer, for what is made from them.
     rev: u64,
 }
 
 impl Global for Proof {}
+
+/// What blocks were found to hold: the newest, and those before them, which go as the newest are as many as are kept.
+#[derive(Default)]
+struct Known {
+    now: HashMap<u64, Found>,
+    before: HashMap<u64, Found>,
+    weight: usize,
+}
+
+impl Known {
+    fn get(&self, key: u64) -> Option<&Found> {
+        self.now.get(&key).or_else(|| self.before.get(&key))
+    }
+
+    /// Makes room for what is about to be read. Once a reading, so that a long text's own answers are all there at its end.
+    fn turn(&mut self) {
+        if self.weight > KEPT {
+            self.before = std::mem::take(&mut self.now);
+            self.weight = 0;
+        }
+    }
+
+    fn put(&mut self, found: Vec<(u64, Found)>) {
+        self.weight += found.iter().map(|(_, f)| 1 + f.len()).sum::<usize>();
+        self.now.extend(found);
+    }
+}
 
 /// The language of the settings, or none where nothing is checked.
 fn asked(cfg: &Settings) -> Option<&'static str> {
@@ -63,7 +92,7 @@ fn asked(cfg: &Settings) -> Option<&'static str> {
 pub fn follow(cfg: &Settings, cx: &mut App) {
     let language = asked(cfg);
     if !cx.has_global::<Proof>() {
-        cx.set_global(Proof { language, learned: check::learned(), ignored: check::ignored(), once: HashSet::new(), known: HashMap::new(), rev: 1 });
+        cx.set_global(Proof { language, learned: check::learned(), ignored: check::ignored(), once: HashSet::new(), known: Known::default(), rev: 1 });
     } else if cx.global::<Proof>().language != language {
         let p = cx.global_mut::<Proof>();
         p.language = language;
@@ -274,14 +303,30 @@ pub fn spoken(tag: Option<&str>, own: &'static str) -> Option<&'static str> {
 
 /// What is known of a block; none where it has not been read.
 pub fn known(key: u64, cx: &App) -> Option<Found> {
-    cx.try_global::<Proof>().and_then(|p| p.known.get(&key).cloned())
+    cx.try_global::<Proof>().and_then(|p| p.known.get(key).cloned())
 }
 
 /// Reads blocks and keeps what they hold: English off the main thread,
 /// another language by the system's checker, all its blocks in one asking.
+/// Let go of, it stops at the few it is at.
 pub async fn read(blocks: Vec<Block>, cx: &mut AsyncApp) {
     let (english, other): (Vec<Block>, Vec<Block>) = blocks.into_iter().partition(|b| check::is_english(b.language));
-    let mut found: Vec<(u64, Found)> = cx.background_spawn(async move { english.into_iter().map(|b| (b.key(), Arc::new(b.read(Vec::new())))).collect() }).await;
+    cx.update(|cx| {
+        if cx.has_global::<Proof>() {
+            cx.global_mut::<Proof>().known.turn();
+        }
+    });
+    let mut english = english.into_iter().peekable();
+    while english.peek().is_some() {
+        let (mut some, mut long) = (Vec::new(), 0);
+        while let Some(b) = english.next_if(|_| long < AT_ONCE) {
+            long += b.mask.len();
+            some.push(b);
+        }
+        let found = cx.background_spawn(async move { some.into_iter().map(|b| (b.key(), Arc::new(b.read(Vec::new())))).collect() }).await;
+        cx.update(|cx| keep_known(found, cx));
+    }
+    let mut found: Vec<(u64, Found)> = Vec::new();
     let mut by_language: HashMap<&'static str, Vec<Block>> = HashMap::new();
     for b in other {
         by_language.entry(b.language).or_default().push(b);
@@ -300,16 +345,17 @@ pub async fn read(blocks: Vec<Block>, cx: &mut AsyncApp) {
         }
     }
     cx.update(|cx| {
-        if !cx.has_global::<Proof>() {
-            return;
+        keep_known(found, cx);
+        if cx.has_global::<Proof>() {
+            cx.global_mut::<Proof>().rev += 1;
         }
-        let p = cx.global_mut::<Proof>();
-        if p.known.len() + found.len() > KEPT {
-            p.known.clear();
-        }
-        p.known.extend(found);
-        p.rev += 1;
     });
+}
+
+fn keep_known(found: Vec<(u64, Found)>, cx: &mut App) {
+    if cx.has_global::<Proof>() {
+        cx.global_mut::<Proof>().known.put(found);
+    }
 }
 
 // -- a pane that draws its own words -----------------------------------------------
@@ -636,6 +682,23 @@ mod tests {
 
     fn marked(b: &Block) -> Vec<&str> {
         check::keep(&b.mask, b.read(Vec::new()), &HashSet::new(), &HashSet::new()).iter().filter(|i| shows(i)).map(|i| &b.text[i.range.clone()]).collect()
+    }
+
+    #[test]
+    fn what_is_known_has_a_bound_and_a_long_texts_answers_are_all_there() {
+        let mark = Issue { range: 0..1, kind: Kind::Spelling, message: String::new(), fixes: Vec::new(), rule: String::new() };
+        let of = |marks: usize| Arc::new(vec![mark.clone(); marks]);
+        let mut k = Known::default();
+        for text in 0..20u64 {
+            k.turn();
+            // Read a few at a time, and heavier than what is kept.
+            for some in 0..30 {
+                k.put(vec![(text * 100 + some, of(KEPT / 20))]);
+            }
+            assert!((0..30).all(|some| k.get(text * 100 + some).is_some()));
+            assert!(k.now.len() + k.before.len() <= 60);
+        }
+        assert!(k.get(0).is_none());
     }
 
     #[test]

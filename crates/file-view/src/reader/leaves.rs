@@ -21,7 +21,7 @@ impl Reader {
     pub(crate) fn turn_key(&mut self, quarters: u8, cx: &mut Context<Self>) {
         match self.picked_places().first().and_then(|p| self.doc()?.leaves.get(*p)).map(|l| l.0) {
             Some(leaf) if self.contact.on || self.picked.len() > 1 => {
-                let turned = self.acted(leaf);
+                let turned: HashSet<u32> = self.acted(leaf).into_iter().collect();
                 self.change_leaves(|all| all.iter_mut().filter(|l| turned.contains(&l.key)).for_each(|l| l.turn = (l.turn + quarters) % 4), cx);
             }
             _ => self.turn_by(quarters, cx),
@@ -127,7 +127,7 @@ impl Reader {
     pub(super) fn leaf_do(&mut self, what: ReadDo, window: &mut Window, cx: &mut Context<Self>) {
         match what {
             ReadDo::PageTurn(key, by) => {
-                let turned = self.acted(key);
+                let turned: HashSet<u32> = self.acted(key).into_iter().collect();
                 self.change_leaves(|all| all.iter_mut().filter(|l| turned.contains(&l.key)).for_each(|l| l.turn = (l.turn + by) % 4), cx);
             }
             ReadDo::PageGone(key) => self.cut_pages(key, cx),
@@ -195,7 +195,7 @@ impl Reader {
     /// A small page let go where it was carried, before the page `to`, with all that are chosen where it is one of them.
     pub(super) fn leaf_carried(&mut self, carry: &Carry, cx: &mut Context<Self>) {
         let Some(leaf) = self.marking.now.leaves.get(carry.from).map(|l| l.key).filter(|_| carry.moved) else { return };
-        let goes = self.acted(leaf);
+        let goes: HashSet<u32> = self.acted(leaf).into_iter().collect();
         let to = carry.to;
         self.change_leaves(|all| *all = super::picked::carried(all, |l| goes.contains(&l.key), to), cx);
     }

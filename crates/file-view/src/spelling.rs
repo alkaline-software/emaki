@@ -201,6 +201,8 @@ impl Pane {
         let rev = proof::rev(cx);
         let Some(ed) = self.editor.as_mut() else { return };
         ed.check_serial += 1;
+        // The one before reads no more.
+        ed.check = None;
         ed.check_rev = rev;
         let serial = ed.check_serial;
         let state = ed.state.clone();
@@ -217,7 +219,7 @@ impl Pane {
         };
         let held = Held::of(&rope);
         let text = held.whole();
-        cx.spawn(async move |this, cx| {
+        let check = cx.spawn(async move |this, cx| {
             cx.background_executor().timer(CHECK_AFTER).await;
             let same = |this: &Self| this.editor.as_ref().is_some_and(|ed| ed.state == state && ed.check_serial == serial);
             if !this.read_with(cx, |this, _| same(this)).unwrap_or(false) {
@@ -260,8 +262,10 @@ impl Pane {
                     this.mark_writing(cx);
                 }
             });
-        })
-        .detach();
+        });
+        if let Some(ed) = self.editor.as_mut() {
+            ed.check = Some(check);
+        }
     }
 
     /// The marks: a wavy underline, red for a

@@ -79,17 +79,25 @@ fn is_ns(ns: ResolveResult<'_>, expected: &[u8]) -> bool {
 }
 
 fn attr(reader: &mut NsReader<&[u8]>, e: &BytesStart<'_>, ns: &[u8], name: &[u8]) -> Result<Option<String>, IoError> {
-    let mut found = None;
+    Ok(attrs(reader, e, [(ns, name)])?.into_iter().next().flatten())
+}
+
+/// Several of an element's attributes in one walk of them. (Studio addition: a cell is asked for a dozen, and each was a walk of its own.)
+fn attrs<const N: usize>(reader: &mut NsReader<&[u8]>, e: &BytesStart<'_>, names: [(&[u8], &[u8]); N]) -> Result<[Option<String>; N], IoError> {
+    let mut found = [const { None }; N];
     for a in e.attributes() {
         let a = a.map_err(|e| IoError::Xml(e.to_string()))?;
-        let (resolved, local) = reader.resolver_mut().resolve_attribute(a.key);
-        if is_ns(resolved, ns) && local.as_ref() == name {
-            let value = a.normalized_value(XmlVersion::Explicit1_0).map_err(|e| IoError::Xml(e.to_string()))?;
-            if value.len() > MAX_CELL_TEXT {
-                return Err(IoError::TooLarge("ODS attribute exceeds 1 MiB".into()));
-            }
-            found = Some(value.into_owned());
+        let local = a.key.local_name();
+        if !names.iter().any(|n| n.1 == local.as_ref()) {
+            continue;
         }
+        let (resolved, local) = reader.resolver_mut().resolve_attribute(a.key);
+        let Some(at) = names.iter().position(|n| n.1 == local.as_ref() && is_ns(resolved.clone(), n.0)) else { continue };
+        let value = a.normalized_value(XmlVersion::Explicit1_0).map_err(|e| IoError::Xml(e.to_string()))?;
+        if value.len() > MAX_CELL_TEXT {
+            return Err(IoError::TooLarge("ODS attribute exceeds 1 MiB".into()));
+        }
+        found[at] = Some(value.into_owned());
     }
     Ok(found)
 }
@@ -422,21 +430,28 @@ impl Import {
             }
         }
         let mut lost = false;
-        // Rows of the same formula are one text.
-        let mut kept: std::collections::HashMap<(usize, Arc<str>), Option<Arc<Formula>>> = Default::default();
+        // A run of cells with the same formula has it once.
+        let mut last: Option<(usize, Arc<str>, Option<Arc<Formula>>)> = None;
         for (ix, at, w) in std::mem::take(&mut self.written) {
-            let f = kept.entry((ix, w.text.clone())).or_insert_with(|| read(&w.text).filter(|e| there(e, &self.wb.names, ix)).map(|e| Arc::new(Formula::from_expr(e)))).clone();
+            if last.as_ref().is_none_or(|l| l.0 != ix || l.1 != w.text) {
+                // One that is no array gives one value, as in a file of Excel's.
+                let f = read(&w.text).filter(|e| there(e, &self.wb.names, ix)).map(|e| Arc::new(Formula { plain: true, ..Formula::from_expr(e) }));
+                last = Some((ix, w.text.clone(), f));
+            }
+            let f = last.as_ref().and_then(|l| l.2.clone());
             let Some(sheet) = self.wb.sheets.get_mut(ix).map(Arc::make_mut) else { continue };
             let Some(mut f) = f else {
                 lost = true;
                 continue;
             };
             if let Some((w, h)) = w.over {
-                Arc::make_mut(&mut f).array = Some(RangeRef::new(at, CellRef::new((at.row + h - 1).min(MAX_ROWS - 1), (at.col + w - 1).min(MAX_COLS - 1))));
+                let f = Arc::make_mut(&mut f);
+                (f.plain, f.array) = (false, Some(RangeRef::new(at, CellRef::new((at.row + h - 1).min(MAX_ROWS - 1), (at.col + w - 1).min(MAX_COLS - 1)))));
             }
-            // One that is no array gives one value, as in a file of Excel's.
-            Arc::make_mut(&mut f).plain = w.over.is_none();
-            let mut cell = sheet.cells.get(at).cloned().unwrap_or_default();
+            if sheet.cells.get(at).is_none() {
+                sheet.cells.set(at, Cell::default());
+            }
+            let Some(cell) = sheet.cells.get_mut(at) else { continue };
             let error = match &cell.value {
                 Value::Text(t) => gridcraft_core::CellError::ALL.iter().find(|e| e.as_str() == &**t).copied(),
                 _ => None,
@@ -447,7 +462,6 @@ impl Import {
                 cell.value = Value::Empty;
             }
             cell.formula = Some(f);
-            sheet.cells.set(at, cell);
         }
         if lost {
             self.report.warn(crate::FIXED_FORMULAS);
@@ -485,28 +499,43 @@ impl Import {
                     Some(RowDraft { depth, repeat: positive(attr(reader, e, TABLE, b"number-rows-repeated")?, 1, u32::MAX)?, col: 0, cells: vec![] });
             }
             Tag::Cell | Tag::Covered if self.row.as_ref().is_some_and(|r| depth == r.depth + 1) => {
-                let kind = if attr(reader, e, CALC_EXT, b"value-type")?.as_deref() == Some("error") {
-                    Some("error".into())
-                } else {
-                    attr(reader, e, OFFICE, b"value-type")?
-                };
-                let key: &[u8] = match kind.as_deref() {
-                    Some("boolean") => b"boolean-value",
-                    Some("date") => b"date-value",
-                    Some("time") => b"time-value",
-                    Some("string") => b"string-value",
-                    _ => b"value",
+                let [special, kind, yes, date, time, words, value, repeat, width, height, formula, across, down] = attrs(
+                    reader,
+                    e,
+                    [
+                        (CALC_EXT, b"value-type"),
+                        (OFFICE, b"value-type"),
+                        (OFFICE, b"boolean-value"),
+                        (OFFICE, b"date-value"),
+                        (OFFICE, b"time-value"),
+                        (OFFICE, b"string-value"),
+                        (OFFICE, b"value"),
+                        (TABLE, b"number-columns-repeated"),
+                        (TABLE, b"number-columns-spanned"),
+                        (TABLE, b"number-rows-spanned"),
+                        (TABLE, b"formula"),
+                        (TABLE, b"number-matrix-columns-spanned"),
+                        (TABLE, b"number-matrix-rows-spanned"),
+                    ],
+                )?;
+                let kind = if special.as_deref() == Some("error") { special } else { kind };
+                let raw = match kind.as_deref() {
+                    Some("boolean") => yes,
+                    Some("date") => date,
+                    Some("time") => time,
+                    Some("string") => words,
+                    _ => value,
                 };
                 self.cell = Some(CellDraft {
                     depth,
-                    repeat: positive(attr(reader, e, TABLE, b"number-columns-repeated")?, 1, u32::MAX)?,
-                    width: positive(attr(reader, e, TABLE, b"number-columns-spanned")?, 1, MAX_COLS)?,
-                    height: positive(attr(reader, e, TABLE, b"number-rows-spanned")?, 1, MAX_ROWS)?,
+                    repeat: positive(repeat, 1, u32::MAX)?,
+                    width: positive(width, 1, MAX_COLS)?,
+                    height: positive(height, 1, MAX_ROWS)?,
                     covered: t == Tag::Covered,
                     kind,
-                    raw: attr(reader, e, OFFICE, key)?,
-                    formula: attr(reader, e, TABLE, b"formula")?,
-                    over: match (attr(reader, e, TABLE, b"number-matrix-columns-spanned")?, attr(reader, e, TABLE, b"number-matrix-rows-spanned")?) {
+                    raw,
+                    formula,
+                    over: match (across, down) {
                         (None, None) => None,
                         (w, h) => Some((positive(w, 1, MAX_COLS)?, positive(h, 1, MAX_ROWS)?)),
                     },

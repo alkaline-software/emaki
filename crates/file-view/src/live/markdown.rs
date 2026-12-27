@@ -201,7 +201,7 @@ pub struct ListRange {
     pub items: Vec<usize>,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Analysis {
     pub lines: Vec<LineInfo>,
     pub lists: Vec<ListRange>,
@@ -215,6 +215,12 @@ pub struct Analysis {
     pub line_starts: Vec<usize>,
     /// The files the text's `[[wikilinks]]` name, each once.
     pub names: Vec<String>,
+    /// The text's definitions, a link's address or a footnote, by the line each is on: what says how a mark anywhere reads (`again.rs`).
+    pub defs: Vec<(usize, String)>,
+    /// One of them goes over several lines, and the text is only read whole.
+    pub apart: bool,
+    /// The reading failed, and every line is taken for words.
+    pub unread: bool,
 }
 
 impl LineInfo {
@@ -274,7 +280,7 @@ pub fn analyze_with(text: &str, header: bool) -> Analysis {
 
 /// `analyze_with`, with the `[[wikilinks]]` that are links where the text is.
 pub fn analyze_among(text: &str, header: bool, wiki: Option<&Wiki>) -> Analysis {
-    let mut a = std::panic::catch_unwind(|| read(text, header)).unwrap_or_else(|_| plain(text));
+    let mut a = std::panic::catch_unwind(|| read(text, header)).unwrap_or_else(|_| Analysis { unread: true, ..plain(text) });
     if let Some(wiki) = wiki.filter(|_| text.contains("[[")) {
         wiki_links(text, &mut a, wiki);
     }
@@ -568,13 +574,19 @@ fn read(text: &str, header: bool) -> Analysis {
     // so a text with no wrong pair in it is read once.
     let (mut masked, alone) = lone_tags(text, mask_bare_marks(text), &line_starts);
     let events = loop {
-        let events: Vec<(Event, Range<usize>)> = Parser::new_ext(&masked, opts).into_offset_iter().collect();
+        let parser = Parser::new_ext(&masked, opts);
+        a.defs = parser.reference_definitions().iter().map(|(_, d)| (line_of(d.span.start), text.get(d.span.clone()).unwrap_or("").trim_end().to_string())).collect();
+        let events: Vec<(Event, Range<usize>)> = parser.into_offset_iter().collect();
         let wrong: Vec<usize> = events.iter().filter(|(e, r)| matches!(e, Event::InlineMath(_)) && !is_math(&masked, r)).map(|(_, r)| r.start).collect();
-        if wrong.is_empty() {
+        // Lines of dashes are a header at the text's top alone. The parser takes
+        // two of them for one anywhere, and all between them was no words.
+        let rules: Vec<usize> = events.iter().filter(|(e, r)| matches!(e, Event::Start(Tag::MetadataBlock(_))) && r.start > 0).map(|(_, r)| r.start).collect();
+        if wrong.is_empty() && rules.is_empty() {
             break events;
         }
         drop(events);
         let mut text = masked.into_owned();
+        rules.iter().for_each(|&at| text.replace_range(at..at + 3, "___"));
         // Punctuation as the dollar is, and a mark of nothing.
         wrong.iter().for_each(|&at| text.replace_range(at..at + 1, "%"));
         masked = text.into();
@@ -847,7 +859,8 @@ fn read(text: &str, header: bool) -> Analysis {
             }
             Event::FootnoteReference(_) => a.spans.push(Span { range: r.clone(), kind: SpanKind::Footnote, open: r.start + 1..r.start + 2, close: r.end..r.end }),
             // Its note begins with the same mark.
-            Event::Start(Tag::FootnoteDefinition(_)) => {
+            Event::Start(Tag::FootnoteDefinition(label)) => {
+                a.defs.push((line_of(r.start), format!("[^{label}]: x")));
                 if let Some(end) = text[r.clone()].find("]:").map(|i| r.start + i + 1) {
                     a.spans.push(Span { range: r.start..end, kind: SpanKind::Footnote, open: r.start + 1..r.start + 2, close: end..end });
                 }
@@ -1021,6 +1034,8 @@ fn read(text: &str, header: bool) -> Analysis {
         lines[l].list_depth = lines[l].list_depth.max(depth + 1);
     }
 
+    a.defs.sort();
+    a.apart = a.defs.iter().any(|(_, text)| text.contains('\n'));
     a.lines = lines;
     index_spans(&mut a);
     a

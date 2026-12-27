@@ -14,6 +14,8 @@ pub(super) type Runs = Vec<(usize, Option<Font>)>;
 
 /// As many texts are remembered for an undo to have its looks again.
 const PAST: usize = 200;
+/// And as many stretches in them together.
+const PAST_RUNS: usize = 20_000;
 
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Letters {
@@ -96,7 +98,8 @@ impl Letters {
     /// The field as it is now. What is new looks as what it took the place of did, or as what stands before it.
     pub fn follow(&mut self, text: &str, chosen: Range<usize>) {
         if text != self.text {
-            if self.past.len() >= PAST {
+            // A long cell of many looks weighs more at each key.
+            while self.past.len() >= PAST || self.past.iter().map(|p| p.1.len()).sum::<usize>() > PAST_RUNS {
                 self.past.remove(0);
             }
             self.past.push((std::mem::replace(&mut self.text, text.into()), self.runs.clone()));
@@ -332,7 +335,7 @@ impl BookData {
     /// The runs of the words of a cell just opened, for its field.
     pub(super) fn letters_at(&self, at: CellRef, held: &str) -> Letters {
         let words = matches!(self.sheet().value_ref(at), Some(Value::Text(_)));
-        Letters::of(if words { self.runs(at) } else { vec![] }, held)
+        Letters::of(if words { self.runs(at).to_vec() } else { vec![] }, held)
     }
 }
 
@@ -418,7 +421,7 @@ mod tests {
         b.run("cell.set", json!({"cell": "A1", "input": "x2 y"})).unwrap();
         b.lettered(&[at], &vec![(1, None), (1, Some(high.clone())), (1, None), (1, Some(large.clone()))]);
         let had = b.runs(at);
-        assert_eq!(had, [(1, None), (1, Some(high)), (1, None), (1, Some(large))]);
+        assert_eq!(*had, [(1, None), (1, Some(high)), (1, None), (1, Some(large))]);
         assert!(b.sheet().rows.get(&0).and_then(|r| r.size).is_some_and(|h| h > 40.), "its row is as tall as its largest");
         // The words and their looks are one step.
         assert_eq!(b.doc().undo.len(), 1);
@@ -431,6 +434,10 @@ mod tests {
         assert!(b.runs(at).is_empty() && b.style_of(at).font.bold && b.doc().undo.len() == 2);
         b.run("edit.undo", json!({})).unwrap();
         assert_eq!(b.runs(at), had);
+        // They are read once, whatever else in the workbook is changed.
+        let read = b.runs(at);
+        b.run("cell.set", json!({"cell": "C9", "input": "5"})).unwrap();
+        assert!(std::rc::Rc::ptr_eq(&read, &b.runs(at)));
         // What is still being written goes into a draft so.
         let typed = crate::sheet::data::Typed { at: (0, 1), words: "'12".into(), looks: Letters::of(vec![(1, None), (1, had[1].1.clone())], "'12").given("'12") };
         let wb = crate::sheet::data::with_words(b.wb(), &typed);

@@ -42,6 +42,8 @@ pub enum Said {
     Clear(String, bool),
     /// One shown before is shown anew, by the name it was given.
     Again(String, Value),
+    /// A cell waits for something to be typed (`Kernel::answer`): what it asks, and whether it is a secret.
+    Asks(String, String, bool),
     /// A cell is over, and whether it went well.
     Over(String, bool),
     /// The process is gone, with the last words of its own.
@@ -147,6 +149,9 @@ pub fn end_all() {
 struct Lines {
     shell: Option<TcpStream>,
     control: Option<TcpStream>,
+    /// Where it asks for what is to be typed, and the head of what it asked last.
+    asks: Option<TcpStream>,
+    asked: Value,
     /// Hung up by us: what the reader finds then is no news.
     closed: bool,
 }
@@ -239,8 +244,17 @@ impl Kernel {
 
     /// Code run, and what is said of it is under the name given back. None where it cannot be asked.
     pub fn run(&self, code: &str) -> Option<String> {
-        let ask = json!({"code": code, "silent": false, "store_history": true, "user_expressions": {}, "allow_stdin": false, "stop_on_error": true});
+        let ask = json!({"code": code, "silent": false, "store_history": true, "user_expressions": {}, "allow_stdin": true, "stop_on_error": true});
         self.session.send(held(&self.lines).shell.as_mut()?, "execute_request", &ask).ok()
+    }
+
+    /// What was typed for the cell that asked.
+    pub fn answer(&self, words: &str) {
+        let mut lines = held(&self.lines);
+        let head = lines.asked.take();
+        if let Some(asks) = lines.asks.as_mut() {
+            let _ = self.session.answer(asks, "input_reply", &json!({"value": words}), &head);
+        }
     }
 
     /// Stops what it is at, as ⌃C does in a terminal.
@@ -269,7 +283,7 @@ impl Drop for Kernel {
             }
             process.kill();
             let mut lines = held(&lines);
-            for s in [lines.shell.take(), lines.control.take()].into_iter().flatten() {
+            for s in [lines.shell.take(), lines.control.take(), lines.asks.take()].into_iter().flatten() {
                 let _ = s.shutdown(Shutdown::Both);
             }
         };
@@ -293,7 +307,7 @@ fn write_own(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 }
 
 /// Calls the kernel once it listens, and passes on what it says till it hangs up.
-fn speak(session: &Session, ports: &[u16], process: &Process, lines: &Mutex<Lines>, tell: &Tell) -> std::io::Result<()> {
+fn speak(session: &Session, ports: &[u16], process: &Process, lines: &Arc<Mutex<Lines>>, tell: &Tell) -> std::io::Result<()> {
     let until = Instant::now() + START;
     let calls = |port: u16, kind: &str| loop {
         match call(port, kind, &session.name) {
@@ -304,8 +318,10 @@ fn speak(session: &Session, ports: &[u16], process: &Process, lines: &Mutex<Line
         }
     };
     let mut shell = calls(ports[0], "DEALER")?;
-    let mut told = calls(ports[1], "SUB")?;
+    let told = calls(ports[1], "SUB")?;
     let control = calls(ports[3], "DEALER")?;
+    let asks = calls(ports[2], "DEALER")?;
+    let mut asking = asks.try_clone()?;
     // The kernel may not have heard yet that we listen, and what it says till then is lost: asked till it is heard.
     told.set_read_timeout(Some(Duration::from_millis(500)))?;
     let mut answer = shell.try_clone()?;
@@ -330,7 +346,7 @@ fn speak(session: &Session, ports: &[u16], process: &Process, lines: &Mutex<Line
         if lines.closed {
             return Ok(());
         }
-        (lines.shell, lines.control) = (Some(shell), Some(control));
+        (lines.shell, lines.control, lines.asks) = (Some(shell), Some(control), Some(asks));
     }
     tell(Said::Ready(about.get("language_info").cloned().unwrap_or_default()));
     // A cell is over when both have said so: its answer, and that no more of what it prints is on its way.
@@ -364,6 +380,20 @@ fn speak(session: &Session, ports: &[u16], process: &Process, lines: &Mutex<Line
             }
         }
     })?;
+    std::thread::Builder::new().name("kernel-asks".into()).spawn({
+        let (session, tell, lines) = (session.clone(), tell.clone(), lines.clone());
+        move || {
+            while let Ok(m) = session.read(&mut asking) {
+                if m.kind == "input_request" {
+                    held(&lines).asked = m.head;
+                    let prompt = m.content.get("prompt").and_then(Value::as_str).unwrap_or_default().to_string();
+                    tell(Said::Asks(m.of, prompt, m.content.get("password").and_then(Value::as_bool).unwrap_or(false)));
+                }
+            }
+        }
+    })?;
+    // A message is a dozen small reads: they are met from what came at once.
+    let mut told = std::io::BufReader::with_capacity(64 << 10, told);
     loop {
         let m = session.read(&mut told)?;
         if m.kind == "status" {
@@ -379,7 +409,7 @@ fn speak(session: &Session, ports: &[u16], process: &Process, lines: &Mutex<Line
 
 /// What a message of the kernel's is to a notebook.
 fn said_by(m: Message) -> Option<Said> {
-    let Message { kind, of, content } = m;
+    let Message { kind, of, content, .. } = m;
     let part = |name: &str| content.get(name).cloned().unwrap_or(Value::Null);
     let map = |name: &str| content.get(name).filter(|v| v.is_object()).cloned().unwrap_or_else(|| json!({}));
     let shown = |mut out: Value| {
@@ -460,6 +490,24 @@ mod tests {
             }
         }
         assert!(at.elapsed() < Duration::from_secs(10));
+        // What it asks for is typed, twice over, the second a secret.
+        let of = kernel.run("import getpass\nprint(input('Name? ') + getpass.getpass('Key? '))").unwrap();
+        let mut asked = Vec::new();
+        loop {
+            match next() {
+                Said::Asks(o, words, secret) if o == of => {
+                    kernel.answer(if secret { "é" } else { "caf" });
+                    asked.push((words, secret));
+                }
+                Said::Printed(o, v) if o == of => assert_eq!(v["text"], "café\n"),
+                Said::Over(o, well) if o == of => {
+                    assert!(well);
+                    break;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!(asked, [("Name? ".to_string(), false), ("Key? ".to_string(), true)]);
         // A child of its own goes with it.
         let (all, _) = ran("import subprocess; print(subprocess.Popen(['sleep', '600']).pid)");
         let child: i32 = all.iter().find_map(|s| if let Said::Printed(_, v) = s { v["text"].as_str()?.trim().parse().ok() } else { None }).unwrap();
@@ -498,7 +546,7 @@ mod tests {
 
     #[test]
     fn what_is_said_is_what_a_notebook_keeps() {
-        let m = |kind: &str, content: Value| said_by(Message { kind: kind.into(), of: "a".into(), content });
+        let m = |kind: &str, content: Value| said_by(Message { kind: kind.into(), of: "a".into(), content, head: Value::Null });
         assert_eq!(m("stream", json!({"name": "stdout", "text": "x"})), Some(Said::Printed("a".into(), json!({"output_type": "stream", "name": "stdout", "text": "x"}))));
         assert_eq!(m("clear_output", json!({"wait": true})), Some(Said::Clear("a".into(), true)));
         assert_eq!(m("update_display_data", json!({"data": {"text/plain": "2"}, "transient": {"display_id": "d"}})), Some(Said::Again("d".into(), json!({"data": {"text/plain": "2"}, "metadata": {}}))));

@@ -452,6 +452,9 @@ impl Reader {
             this.keep_place(cx);
             crate::sys::speak("");
             work::forget(this.id);
+            if let Some((_, base)) = &this.marking.base {
+                picked::closed(base, cx);
+            }
             drop_images(this.shelf.keep(|_| false).into_iter().chain(this.glass.drain(..).filter_map(|g| g.image)).collect(), cx);
         })
         .detach();
@@ -697,6 +700,7 @@ impl Reader {
         self.shelf.begin();
         let mut gone = Vec::new();
         self.shelf.trim(tiles::ROOM_AWAY, &mut gone);
+        gone.extend(self.glass.drain(..).filter_map(|g| g.image));
         drop_images(gone, cx);
     }
 

@@ -16,6 +16,7 @@ use std::ops::Range;
 use std::rc::Rc;
 
 use crate::live::{self, EditorEvent};
+use gpui_component::input::Input;
 use file_core::doc_edit::{self as text, Map};
 use file_core::math::Dialect;
 use file_core::check::Kind;
@@ -54,8 +55,13 @@ pub(crate) struct DocCanvas {
     /// What a notebook's cells printed, by the names their lines go by
     /// (`file_core::notebook`). None for any other text.
     pub(crate) printed: Option<file_core::notebook::Kept>,
-    /// The key each cell's printed was last drawn by, by its name.
-    drawn: HashMap<String, u64>,
+    /// What each cell printed as it is drawn, by its name (`Drawn`).
+    drawn: HashMap<String, Drawn>,
+    /// The cells of the text, of which reading.
+    cells: Option<(u64, Rc<Vec<file_core::notebook::Cell>>)>,
+    /// The reading of the rendered editor whose text the file's has: with
+    /// nothing typed since there is nothing to carry over.
+    synced: Option<u64>,
     /// Where what the text names leads, and the lines that are one thing
     /// (`pane/things.rs`).
     pub(crate) names: things::Names,
@@ -162,7 +168,7 @@ impl Pane {
                 EditorEvent::Moved => cx.notify(),
                 _ => {}
             })];
-            self.doc_canvas = Some(DocCanvas { path, editor, held: std::mem::take(&mut source), states: HashMap::new(), kept: KeptViews::default(), waves: HashMap::new(), made: None, formulas: HashSet::new(), formulas_for: None, printed: book.as_ref().map(|_| Default::default()), drawn: HashMap::new(), names: Default::default(), _subs: subs });
+            self.doc_canvas = Some(DocCanvas { path, editor, held: std::mem::take(&mut source), states: HashMap::new(), kept: KeptViews::default(), waves: HashMap::new(), made: None, formulas: HashSet::new(), formulas_for: None, printed: book.as_ref().map(|_| Default::default()), drawn: HashMap::new(), cells: None, synced: None, names: Default::default(), _subs: subs });
         }
         let canvas = self.doc_canvas.as_mut()?;
         if changed && !fresh {
@@ -250,6 +256,10 @@ impl Pane {
         // In a file that writes its line breaks several ways, each line the
         // change left alone keeps its own (the rendered editor has plain
         // ones); a file with one way is plain in both (`coding`).
+        let version = canvas.editor.read(cx).version();
+        if canvas.synced == Some(version) {
+            return;
+        }
         let now = canvas.editor.read(cx).text();
         let now = match &canvas.printed {
             Some(kept) => match file_core::notebook::write(&canvas.held, &now, kept) {
@@ -259,6 +269,9 @@ impl Pane {
             None => file_core::coding::keep_ends(&canvas.held, &now),
         };
         self.doc_put(now, window, cx);
+        if let Some(canvas) = self.doc_canvas.as_mut() {
+            canvas.synced = Some(version);
+        }
     }
 
     /// The file's text as it is to be, put in its editor: the stretch that
@@ -337,8 +350,13 @@ impl Pane {
         };
         let editor = canvas.editor.clone();
         // A cell at work prints with nothing typed.
-        let made = (editor.read(cx).version(), look_key.wrapping_add(self.runs.rev()));
+        let made = (editor.read(cx).version(), look_key);
+        let touched = self.runs.take_touched();
+        let Some(canvas) = self.doc_canvas.as_ref() else { return };
         if canvas.made == Some(made) {
+            if !touched.is_empty() {
+                self.redraw_printed(touched, look_key, cx);
+            }
             return;
         }
         let path = canvas.path.clone();
@@ -375,7 +393,7 @@ impl Pane {
         // The lines that are one thing are drawn by themselves, and the rest
         // is read as if they were empty.
         let things = if book || quarto.is_some() { Vec::new() } else { self.thing_pieces(&source, window, cx) };
-        let made = (editor.read(cx).version(), look_key.wrapping_add(self.runs.rev()));
+        let made = (editor.read(cx).version(), look_key);
         let source = things::without(&source, &things.iter().map(|p| p.first).collect());
         let ranges = piece_ranges(&source, quarto.is_some());
         // The text as the reading view has it, and where each word of the one is
@@ -409,12 +427,12 @@ impl Pane {
             let first = lines_before;
             let body = source[range.clone()].trim_end_matches('\n');
             // A notebook's own lines are drawn as what they stand for.
-            if let Some(mut piece) = canvas.printed.as_ref().and_then(|kept| cell_line(body, first, kept, &self.runs, look_key, size)) {
-                // What it prints is another thing than before, laid out as tall as that was till it is measured.
-                piece.was = file_core::notebook::output_of(body).and_then(|name| canvas.drawn.insert(name.to_string(), piece.key)).filter(|was| *was != piece.key);
-                used.insert(piece.key);
-                pieces.push(piece);
-                continue;
+            if canvas.printed.is_some() {
+                if let Some(piece) = cell_line(body, first, canvas, &self.runs, &self.pictures, look_key, size) {
+                    used.insert(piece.key);
+                    pieces.push(piece);
+                    continue;
+                }
             }
             let last = first + body.matches('\n').count();
             let is_header = header.as_ref() == Some(&range);
@@ -478,6 +496,32 @@ impl Pane {
         canvas.made = Some(made);
         editor.update(cx, |e, cx| e.set_pieces(pieces, cx));
         self.mark_pieces(cx);
+    }
+
+    /// What some cells printed drawn anew, with nothing typed: the text is not
+    /// read again, and no other piece is made.
+    fn redraw_printed(&mut self, names: HashSet<String>, look_key: u64, cx: &mut Context<Self>) {
+        let Some(cells) = self.book_cells(cx) else { return };
+        let size = self.cfg.preview;
+        let Some(canvas) = self.doc_canvas.as_mut() else { return };
+        let editor = canvas.editor.clone();
+        for cell in cells.iter() {
+            let Some(name) = cell.output.as_ref().filter(|n| names.contains(*n)) else { continue };
+            if let Some(piece) = cell_line(&file_core::notebook::output_line(name), cell.lines.end - 1, canvas, &self.runs, &self.pictures, look_key, size) {
+                editor.update(cx, |e, cx| e.set_piece(piece, cx));
+            }
+        }
+    }
+
+    /// The cells of the notebook as it reads, cut up once a reading.
+    pub(crate) fn book_cells(&mut self, cx: &App) -> Option<Rc<Vec<file_core::notebook::Cell>>> {
+        let canvas = self.doc_canvas.as_mut().filter(|c| c.printed.is_some())?;
+        let editor = canvas.editor.read(cx);
+        let version = editor.version();
+        if canvas.cells.as_ref().is_none_or(|(of, _)| *of != version) {
+            canvas.cells = Some((version, Rc::new(file_core::notebook::cells(&editor.text()))));
+        }
+        canvas.cells.as_ref().map(|(_, cells)| cells.clone())
     }
 
     /// The marks of the pieces' own words (a paragraph with a formula, a
@@ -654,63 +698,101 @@ pub(crate) fn notebook(path: &Path) -> bool {
     path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ipynb"))
 }
 
+/// What a cell printed as it is drawn, kept for as long as the notebook holds
+/// the same of it: a cell is read, and its pictures taken out of it, once.
+struct Drawn {
+    /// The cell this was read from; none for one at work.
+    raw: Option<Arc<str>>,
+    ran: Option<u64>,
+    what: What,
+    /// What tells it from another, and the key of its piece.
+    of: u64,
+    key: u64,
+}
+
+type What = Rc<Vec<(file_core::notebook::Printed, Option<ImageSource>)>>;
+
+impl DocCanvas {
+    /// What a cell printed, read where it is another than was drawn last.
+    fn drawn(&mut self, name: &str, runs: &running::Runs, pictures: &Entity<crate::pictures::Kept>) -> &mut Drawn {
+        use file_core::notebook::{printed, shown, Printed};
+        let live = runs.live(name).filter(|l| !l.old);
+        let raw = self.printed.as_ref().and_then(|kept| kept.get(name)).filter(|_| live.is_none());
+        let same = self.drawn.get(name).is_some_and(|d| live.is_none() && match (&d.raw, raw) {
+            (Some(was), Some(raw)) => Arc::ptr_eq(was, raw) || was == raw,
+            _ => false,
+        });
+        if !same {
+            let (ran, what) = match live {
+                Some(live) => (live.count, shown(&live.outputs)),
+                None => printed(raw.map(|r| &**r).unwrap_or_default()),
+            };
+            let of = {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                what.hash(&mut h);
+                h.finish()
+            };
+            let was = self.drawn.get(name);
+            // The same pictures stay the same ones: another of the same bytes would be read again.
+            let what = match was.filter(|d| d.of == of) {
+                Some(d) => d.what.clone(),
+                None => Rc::new(what.into_iter().map(|p| match p {
+                    Printed::Picture(kind, bytes) => {
+                        let format = match kind {
+                            "jpeg" => ImageFormat::Jpeg,
+                            "gif" => ImageFormat::Gif,
+                            "svg" => ImageFormat::Svg,
+                            _ => ImageFormat::Png,
+                        };
+                        let picture = ImageSource::Image(Arc::new(Image::from_bytes(format, bytes)));
+                        (Printed::Picture(kind, Vec::new()), Some(crate::pictures::through(pictures, picture, 0)))
+                    }
+                    other => (other, None),
+                }).collect()),
+            };
+            let key = was.map_or(0, |d| d.key);
+            self.drawn.insert(name.to_string(), Drawn { raw: raw.cloned(), ran, what, of, key });
+        }
+        self.drawn.get_mut(name).expect("it was put in just now")
+    }
+}
+
 /// A notebook's line that parts two cells, as a hairline, or that names what a
 /// cell printed, as that, with the number it ran by at its right, or a mark
 /// there while it is at work. None for any other.
-fn cell_line(body: &str, line: usize, kept: &file_core::notebook::Kept, runs: &running::Runs, look_key: u64, size: f32) -> Option<live::Piece> {
-    use file_core::notebook::{output_of, printed, shown, Printed, CELL};
-    let key_of = |what: &dyn Fn(&mut dyn Hasher)| {
+fn cell_line(body: &str, line: usize, canvas: &mut DocCanvas, runs: &running::Runs, pictures: &Entity<crate::pictures::Kept>, look_key: u64, size: f32) -> Option<live::Piece> {
+    use file_core::notebook::{output_of, Printed, CELL};
+    let key_of = |what: u64, at_work: bool, asks: Option<&SharedString>| {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        what(&mut h);
-        h.write_u64(look_key);
+        (what, at_work, asks, look_key).hash(&mut h);
         h.finish()
     };
-    let piece = |key: u64, stop, draw| Some(live::Piece { stop: Some(stop), ..live::Piece::new(line, line, key, draw) });
+    let piece = |key: u64, stop, draw| live::Piece { stop: Some(stop), ..live::Piece::new(line, line, key, draw) };
     if body.trim() == CELL {
         let draw: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement> = Rc::new(|_, cx| div().w_full().h(px(17.)).py(px(8.)).child(div().w_full().h(px(1.)).bg(cx.theme().border)).into_any_element());
-        return piece(key_of(&|h| h.write(CELL.as_bytes())), live::Stop::Parts, draw);
+        return Some(piece(key_of(0, false, None), live::Stop::Parts, draw));
     }
     let name = output_of(body)?;
+    let state = runs.live(name).map(|live| (live.runs, live.old));
+    let asks = runs.live(name).and_then(|live| live.asks.clone());
     // As it is in the notebook, or as it comes.
-    let at_work = runs.live(name);
-    let (ran, what, key) = match at_work {
-        Some(live) => {
-            let what = shown(&live.outputs);
-            // At work it may take more room than it needs (`Runs::tall`).
-            let key = key_of(&|h| h.write(format!("at work {what:?}").as_bytes()));
-            (live.count, what, key)
-        }
-        None => {
-            let (ran, what) = printed(kept.get(name).map(String::as_str).unwrap_or_default());
-            let key = key_of(&|h| h.write(format!("{what:?}").as_bytes()));
-            (ran, what, key)
-        }
-    };
-    let state = at_work.map(|live| (live.runs, live.old));
+    let drawn = canvas.drawn(name, runs, pictures);
+    // At work it may take more room than it needs (`Runs::tall`).
+    let key = key_of(drawn.of, state.is_some(), asks.as_ref().map(|a| &a.words));
+    // Another thing than before is laid out as tall as that was till it is measured.
+    let was = Some(std::mem::replace(&mut drawn.key, key)).filter(|was| *was != key && *was != 0);
+    let (ran, what) = (drawn.ran, drawn.what.clone());
     let (name, tall) = (name.to_string(), runs.tall());
-    // Each picture read once, not at each draw.
-    let what: Rc<Vec<(Printed, Option<Arc<Image>>)>> = Rc::new(
-        what.into_iter()
-            .map(|p| match p {
-                Printed::Picture(kind, bytes) => {
-                    let format = match kind {
-                        "jpeg" => ImageFormat::Jpeg,
-                        "gif" => ImageFormat::Gif,
-                        "svg" => ImageFormat::Svg,
-                        _ => ImageFormat::Png,
-                    };
-                    (Printed::Picture(kind, Vec::new()), Some(Arc::new(Image::from_bytes(format, bytes))))
-                }
-                other => (other, None),
-            })
-            .collect(),
-    );
     let draw: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement> = Rc::new(move |_, cx| {
         let theme = cx.theme();
         let quiet = theme.muted_foreground;
         let code = crate::fonts::code_px(size);
         let left_out = |n: usize| div().text_color(quiet).child(format!("… {}", count(n, "{n} line", "{n} lines"))).into_any_element();
-        let rows = what.iter().map(|(p, picture)| match (p, picture) {
+        // Of a loop that shows something at every turn the first and the last stand.
+        let (first, last) = THINGS;
+        let many = what.len() > first + last;
+        let rows = what.iter().enumerate().filter(|(n, _)| !many || *n <= first || *n >= what.len() - last).map(|(n, (p, picture))| match (p, picture) {
+            _ if many && n == first => div().text_color(quiet).child("…").into_any_element(),
             // Cornered and edged as a picture among words is.
             (_, Some(picture)) => div()
                 .flex()
@@ -718,7 +800,7 @@ fn cell_line(body: &str, line: usize, kept: &file_core::notebook::Kept, runs: &r
                     div()
                         .relative()
                         .max_w_full()
-                        .child(img(ImageSource::Image(picture.clone())).max_w_full().rounded(px(crate::figure::ROUND)))
+                        .child(img(picture.clone()).max_w_full().rounded(px(crate::figure::ROUND)))
                         .child(div().absolute().inset_0().rounded(px(crate::figure::ROUND)).border_1().border_color(theme.border)),
                 )
                 .into_any_element(),
@@ -744,24 +826,43 @@ fn cell_line(body: &str, line: usize, kept: &file_core::notebook::Kept, runs: &r
                 Some(_) => d.min_h(px(tall.borrow().get(&name).copied().unwrap_or(0.))),
                 None => {
                     let (name, tall) = (name.clone(), tall.clone());
-                    d.relative().child(canvas(move |b, _, _| {
+                    d.relative().child(gpui::canvas(move |b, _, _| {
                         tall.borrow_mut().insert(name, f32::from(b.size.height));
                     }, |_, _, _, _| ()).absolute().inset_0())
                 }
             })
             // What is from the time before is on its way out.
-            .child(v_flex().flex_1().min_w_0().min_h(px(code * 1.5)).gap(px(6.)).when(state.is_some_and(|(_, old)| old), |d| d.opacity(0.45)).children(rows))
+            .child(v_flex().flex_1().min_w_0().min_h(px(code * 1.5)).gap(px(6.)).when(state.is_some_and(|(_, old)| old), |d| d.opacity(0.45)).children(rows).children(asks.as_ref().map(|a| asking(a, code, theme))))
             .map(|d| match state {
                 Some((runs, _)) => d.child(at_work_mark(runs, code, theme)),
                 None => d.children(ran.map(|n| div().flex_shrink_0().text_color(quiet).child(format!("[{n}]")))),
             })
             .into_any_element()
     });
-    piece(key, live::Stop::Kept, draw)
+    Some(live::Piece { was, ..piece(key, live::Stop::Kept, draw) })
+}
+
+/// What a cell asks to have typed, the field after its words. ↩ sends it.
+fn asking(asks: &running::Asks, code: f32, theme: &gpui_component::Theme) -> AnyElement {
+    let (over, words) = asks.words.rsplit_once('\n').map_or((None, asks.words.to_string()), |(over, last)| (Some(over.to_string()), last.to_string()));
+    // What is typed stands where it does once it is sent: the field's ground goes round it and moves nothing.
+    let near = if words.ends_with(' ') { 4. } else { 0. };
+    let line = h_flex()
+        .w_full()
+        .min_h(px(code * 1.5))
+        .child(div().max_w(relative(0.7)).child(words))
+        // The field's own keys and presses are not the notebook's.
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_action(|_: &live::Enter, _, _| {})
+        .child(div().flex_1().min_w(px(80.)).h(px(code * 1.5 + 4.)).my(px(-2.)).ml(px(-near)).px(px(4.)).flex().items_center().rounded(px(6.)).bg(gpui_component::input::ground(theme)).cursor_text().child(Input::new(&asks.field).in_place()));
+    v_flex().children(over.map(|o| div().child(o))).child(line).into_any_element()
 }
 
 /// The most lines drawn of one text a cell printed: its first and its last, and how many are between.
 const LINES: (usize, usize) = (400, 100);
+
+/// The most things drawn of one cell, its first and its last.
+const THINGS: (usize, usize) = (100, 20);
 
 /// Each stretch is one text, since a row a line would be made at every frame, those out of sight too.
 fn cut<T>(lines: &[T], draw: impl Fn(&[T]) -> AnyElement, left_out: impl Fn(usize) -> AnyElement) -> Vec<AnyElement> {
@@ -908,6 +1009,31 @@ fn same_text(rope: &ropey::Rope, text: &str) -> bool {
 /// citation, a span's or a heading's attributes. Each is the bytes of
 /// its block, in order.
 pub(crate) fn piece_ranges(source: &str, quarto: bool) -> Vec<Range<usize>> {
+    pieces_in(source, quarto, true)
+}
+
+/// A word that is read as a paragraph of its own where what is over it ended.
+const SEEN: &str = "zq\n";
+
+/// A text from `body` on, cut where a block begins at the margin under an empty line, as nothing over such a line says how it reads but a fence or a comment left open; and whether there may be a piece in each, or such a fence.
+fn stretches(source: &str, body: usize, quarto: bool) -> Vec<(Range<usize>, bool)> {
+    let mut out = Vec::new();
+    let (mut from, mut at, mut blank, mut may) = (body, body, false, false);
+    for line in source[body..].split_inclusive('\n') {
+        let empty = line.trim().is_empty();
+        if blank && !empty && !line.starts_with(|c: char| c.is_whitespace() || c == '>') && !live::begins_item(line.trim_end_matches('\n')) {
+            out.push((from..at, may));
+            (from, may) = (at, false);
+        }
+        may |= line.bytes().any(|b| matches!(b, b'<' | b'$' | b'`' | b'~' | b'!') || quarto && matches!(b, b'{' | b'}' | b'^' | b'@' | b'['));
+        blank = empty;
+        at += line.len();
+    }
+    out.push((from..source.len(), may));
+    out
+}
+
+fn pieces_in(source: &str, quarto: bool, by_stretch: bool) -> Vec<Range<usize>> {
     use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag};
     let mut out = Vec::new();
     let body = match header_whole(source) {
@@ -960,38 +1086,67 @@ pub(crate) fn piece_ranges(source: &str, quarto: bool) -> Vec<Range<usize>> {
     };
     let mut options = Options::empty();
     options.insert(Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_FOOTNOTES);
-    let mut level = 0usize;
-    let mut block: Option<(usize, bool)> = None;
-    // A picture in HTML ends its block, as the editor reads it.
-    let parts = file_core::notes::parts(&source[body..], options);
-    for (event, range) in parts.into_iter().flat_map(|part| Parser::new_ext(&source[body..][part.clone()], options).into_offset_iter().map(move |(e, r)| (e, r.start + part.start..r.end + part.start))) {
-        let range = range.start + body..range.end + body;
-        match event {
-            Event::Start(tag) => {
-                if level == 0 {
-                    let own = match &tag {
-                        Tag::HtmlBlock => true,
-                        Tag::FootnoteDefinition(_) => quarto,
-                        // A chunk and a raw block are code the editor sets
-                        // as written; raw HTML is drawn as the page it is.
-                        Tag::CodeBlock(CodeBlockKind::Fenced(lang)) => quarto && lang.trim().replace(' ', "").eq_ignore_ascii_case("{=html}"),
-                        Tag::CodeBlock(_) | Tag::Table(_) => false,
-                        _ => foreign(&source[range.clone()]),
-                    };
-                    block = Some((range.start, own));
-                }
-                level += 1;
+    // The blocks of a stretch, those that are pieces to `out`; false where its last does not end with it, and nothing is said of it.
+    let read = |stretch: &Range<usize>, out: &mut Vec<Range<usize>>| -> bool {
+        let had = out.len();
+        let whole = stretch.end == source.len();
+        let words = &source[stretch.clone()];
+        let ended = (!whole).then(|| format!("{words}{SEEN}"));
+        let text = ended.as_deref().unwrap_or(words);
+        let mut level = 0usize;
+        let mut block: Option<(usize, bool)> = None;
+        let mut seen = whole;
+        // A picture in HTML ends its block, as the editor reads it.
+        let parts = file_core::notes::parts(text, options);
+        for (event, range) in parts.into_iter().flat_map(|part| Parser::new_ext(&text[part.clone()], options).into_offset_iter().map(move |(e, r)| (e, r.start + part.start..r.end + part.start))) {
+            if range.start >= words.len() && !whole {
+                seen |= level == 0 && matches!(event, Event::Start(Tag::Paragraph));
+                continue;
             }
-            Event::End(_) => {
-                level = level.saturating_sub(1);
-                if level == 0 {
-                    if let Some((from, true)) = block.take() {
-                        out.push(from..range.end);
+            let range = range.start + stretch.start..range.end + stretch.start;
+            match event {
+                Event::Start(tag) => {
+                    if level == 0 {
+                        let own = match &tag {
+                            Tag::HtmlBlock => true,
+                            Tag::FootnoteDefinition(_) => quarto,
+                            // A chunk and a raw block are code the editor sets
+                            // as written; raw HTML is drawn as the page it is.
+                            Tag::CodeBlock(CodeBlockKind::Fenced(lang)) => quarto && lang.trim().replace(' ', "").eq_ignore_ascii_case("{=html}"),
+                            Tag::CodeBlock(_) | Tag::Table(_) => false,
+                            _ => foreign(&source[range.clone()]),
+                        };
+                        block = Some((range.start, own));
+                    }
+                    level += 1;
+                }
+                Event::End(_) => {
+                    level = level.saturating_sub(1);
+                    if level == 0 {
+                        if let Some((from, true)) = block.take() {
+                            out.push(from..range.end);
+                        }
                     }
                 }
+                _ => {}
             }
-            _ => {}
         }
+        if !seen {
+            out.truncate(had);
+        }
+        seen
+    };
+    // Read where there may be a piece and nowhere else: this is asked of the whole text at every key.
+    let stretches = if by_stretch { stretches(source, body, quarto) } else { vec![(body..source.len(), true)] };
+    let mut n = 0;
+    while n < stretches.len() {
+        let (mut to, mut more) = (n + 1, 1);
+        // One that a fence or a comment runs out of goes on into the next.
+        while stretches[n].1 && !read(&(stretches[n].0.start..stretches[to - 1].0.end), &mut out) {
+            to = (to + more).min(stretches.len());
+            more *= 2;
+        }
+        n = to;
     }
     // A block inside a div is the div's.
     out.retain(|r| !divs.iter().any(|d| d.start < r.end && r.start < d.end));
@@ -1257,6 +1412,25 @@ mod tests {
     pub(crate) fn the_header_a_picture_and_a_div_are_pieces() {
         let text = "---\ntitle: A\n---\n\nWords.\n\n![a](b.png)\n\n::: {.callout-note}\nInside.\n\n```\n:::\n```\n:::\n\nAfter.\n";
         assert_eq!(pieces(text, true), vec!["---\ntitle: A\n---", "![a](b.png)", "::: {.callout-note}\nInside.\n\n```\n:::\n```\n:::"]);
+    }
+
+    /// Cut into stretches, a text has the pieces it has read whole, whatever is in it.
+    #[test]
+    pub(crate) fn pieces_are_those_of_the_text_read_whole() {
+        use crate::live::trials::{changed_text, texts, Dice};
+        for (t, text) in texts().into_iter().enumerate() {
+            let mut dice = Dice(77 + t as u64);
+            let mut now = text;
+            for n in 0..400 {
+                if n % 40 == 0 {
+                    now = texts().swap_remove(t);
+                }
+                now = changed_text(&now, &mut dice);
+                for quarto in [false, true] {
+                    assert_eq!(super::pieces_in(&now, quarto, true), super::pieces_in(&now, quarto, false), "quarto {quarto}:\n{now}");
+                }
+            }
+        }
     }
 
     #[test]

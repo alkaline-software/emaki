@@ -477,7 +477,12 @@ fn place(words: &str) -> usize {
 
 /// The strings with looks of their own by where their words are.
 pub fn rich(wb: &Workbook) -> HashMap<usize, &str> {
-    wb.preserved.iter().flat_map(|p| &p.parts).filter(|p| p.content_type.is_empty() && p.name.starts_with("<si")).map(|p| (p.data.as_ptr() as usize, p.name.as_str())).collect()
+    wb.preserved.iter().flat_map(|p| rich_in(p)).map(|(at, _, raw)| (at, raw)).collect()
+}
+
+/// The same of what a workbook keeps, each with its place among the parts: for who holds that, and needs to look again only when it is another.
+pub fn rich_in(kept: &Preserved) -> impl Iterator<Item = (usize, usize, &str)> {
+    kept.parts.iter().enumerate().filter(|(_, p)| p.content_type.is_empty() && p.name.starts_with("<si")).map(|(n, p)| (p.data.as_ptr() as usize, n, p.name.as_str()))
 }
 
 /// The runs of each string of several looks, by where its words are: how long each is, and its font where it has one of its own.

@@ -11,6 +11,22 @@ pub(in crate::sheet) struct Line {
     tall: Pixels,
 }
 
+/// How far along each letter of `words` begins, and where the last ends, in one walk: asked for one at a time each is looked for from the line's beginning. `from` is where the words begin, by byte and along.
+fn places(line: &ShapedLine, words: &str, from: (usize, f32), out: &mut Vec<(usize, f32)>) {
+    // Words that go the other way have their letters in no such order.
+    let ordered = line.runs.iter().flat_map(|r| r.glyphs.iter()).is_sorted_by_key(|g| g.index);
+    let mut set = line.runs.iter().flat_map(|r| r.glyphs.iter()).peekable();
+    for (i, _) in words.char_indices() {
+        let x = if ordered {
+            while set.next_if(|g| g.index < i).is_some() {}
+            set.peek().map_or(line.width(), |g| g.position.x)
+        } else {
+            line.x_for_index(i)
+        };
+        out.push((from.0 + i, from.1 + f32::from(x)));
+    }
+}
+
 impl Line {
     fn x(&self, at: usize) -> f32 {
         f32::from(match &self.set {
@@ -29,7 +45,20 @@ impl Line {
     }
 
     fn row(&self, words: &str, from: Point<Pixels>, size: Pixels) -> Row {
-        let row = Row::new(self.span.start, &words[self.span.clone()], from + self.at, 0., self.tall.into(), size.into(), |i| self.x(i));
+        let words = &words[self.span.clone()];
+        let mut xs = Vec::with_capacity(words.len() + 1);
+        let end = match &self.set {
+            Laid::Even(l) => {
+                places(l, words, (0, 0.), &mut xs);
+                l.width()
+            }
+            Laid::Runs { pieces, .. } => pieces.iter().fold(px(0.), |x, (l, _, part)| {
+                places(l, &words[part.clone()], (part.start, x.into()), &mut xs);
+                x + l.width()
+            }),
+        };
+        xs.push((words.len(), end.into()));
+        let row = Row::along(self.span.start, words.len(), from + self.at, self.tall.into(), size.into(), xs);
         match &self.set {
             Laid::Even(_) => row,
             Laid::Runs { .. } => row.uneven(self.set.each(Point::default(), self.tall).into_iter().map(|(l, at, part)| (part.end, f32::from(at.y + self.tall / 2.), l.font_size.into())).collect()),

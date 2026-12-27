@@ -9,11 +9,13 @@
 //! round it meanwhile.
 
 use std::cell::RefCell;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
+use std::time::Instant;
 
 use file_core::jupyter::{Kernel, Said, Spec};
 use file_core::notebook::{self, Kind};
-use futures::StreamExt as _;
+use futures::{FutureExt as _, StreamExt as _};
+use gpui_component::input::{InputEvent, InputState};
 use serde_json::Value;
 
 use super::*;
@@ -30,8 +32,9 @@ pub(crate) fn key_bindings() -> Vec<KeyBinding> {
     vec![KeyBinding::new("shift-enter", RunCellOn, on), KeyBinding::new("secondary-enter", RunCell, on)]
 }
 
-/// How often what comes is drawn, at most.
-const BREATH: Duration = Duration::from_millis(40);
+/// How long what a cell prints is gathered before it is drawn, in a window that is in use and in one that is not. A cell's end waits for nothing.
+const BREATH: Duration = Duration::from_millis(80);
+const BREATH_AWAY: Duration = Duration::from_millis(400);
 
 /// A cell at work, or waiting to be.
 #[derive(Clone, Default)]
@@ -40,8 +43,21 @@ pub(crate) struct Live {
     pub(crate) outputs: Vec<Value>,
     /// Its code has been given to the kernel.
     pub(crate) runs: bool,
-    /// What it shows is from the time before: it goes as the first new thing comes.
+    /// What shows of it is from the time before, as the notebook has it: it goes as the first new thing comes.
     pub(crate) old: bool,
+    /// What it printed is to go as the next thing comes.
+    clears: bool,
+    /// What it waits to have typed.
+    pub(crate) asks: Option<Asks>,
+}
+
+/// A question of a cell's (`input()`), and the field its answer is typed in.
+#[derive(Clone)]
+pub(crate) struct Asks {
+    pub(crate) words: SharedString,
+    pub(crate) field: Entity<InputState>,
+    secret: bool,
+    _sent: Rc<Subscription>,
 }
 
 #[derive(Default)]
@@ -59,8 +75,8 @@ pub(crate) struct Runs {
     live: HashMap<String, Live>,
     /// One chosen in the menu, till it is taken up.
     pub(crate) chosen: Option<String>,
-    /// Counts what changed in what is drawn of them.
-    rev: u64,
+    /// Those that are to be drawn anew.
+    touched: HashSet<String>,
     /// The name of the kernel the notebook says it is run in, and of which text that was read.
     told: Option<(usize, Option<SharedString>)>,
     /// How tall what each cell printed stands, as it was last drawn at rest: it takes no less room while the cell runs again, or the page would close up and open.
@@ -70,8 +86,9 @@ pub(crate) struct Runs {
 }
 
 impl Runs {
-    pub(crate) fn rev(&self) -> u64 {
-        self.rev
+    /// The cells to be drawn anew, once.
+    pub(crate) fn take_touched(&mut self) -> HashSet<String> {
+        std::mem::take(&mut self.touched)
     }
 
     pub(crate) fn live(&self, name: &str) -> Option<&Live> {
@@ -92,8 +109,14 @@ impl Runs {
         self.kernel.is_some()
     }
 
-    fn changed(&mut self) {
-        self.rev += 1;
+    fn touch(&mut self, name: &str) {
+        self.touched.insert(name.to_string());
+    }
+
+    /// A cell that is neither at work nor waits any more.
+    fn drop_live(&mut self, name: &str) -> Option<Live> {
+        self.touch(name);
+        self.live.remove(name)
     }
 }
 
@@ -110,14 +133,10 @@ impl Pane {
         }
         self.runs.window = Some(window.window_handle());
         let Some(editor) = self.doc_canvas.as_ref().map(|c| c.editor.clone()) else { return };
-        let busy = self.runs_cells().then(|| {
-            // Looked for in the text only while there is something to find.
-            if self.runs.live.is_empty() {
-                return Vec::new();
-            }
-            let text = editor.read(cx).text();
-            notebook::cells(&text).into_iter().filter(|c| c.output.as_ref().is_some_and(|o| self.runs.live.contains_key(o))).map(|c| c.lines.start).collect()
-        });
+        // Looked for in the text only while there is something to find.
+        let cells = if self.runs.live.is_empty() { None } else { self.book_cells(cx) };
+        let live = |c: &&notebook::Cell| c.output.as_ref().is_some_and(|o| self.runs.live.contains_key(o));
+        let busy = self.runs_cells().then(|| cells.map(|cells| cells.iter().filter(live).map(|c| c.lines.start).collect()).unwrap_or_default());
         editor.update(cx, |e, cx| e.set_code_run(busy, cx));
     }
 
@@ -129,7 +148,7 @@ impl Pane {
         let held = self.doc_canvas.as_ref()?.held.whole();
         let of = Arc::as_ptr(&held) as *const u8 as usize;
         if self.runs.told.as_ref().is_none_or(|(was, _)| *was != of) {
-            let title = serde_json::from_str::<Value>(&held).ok().and_then(|v| v.pointer("/metadata/kernelspec/display_name")?.as_str().map(|s| SharedString::from(s.to_string())));
+            let title = notebook::kernel_title(&held).map(SharedString::from);
             self.runs.told = Some((of, title));
         }
         self.runs.told.as_ref().and_then(|(_, title)| title.clone())
@@ -141,11 +160,8 @@ impl Pane {
             return false;
         }
         let Some(editor) = self.canvas() else { return false };
-        let (text, line) = {
-            let e = editor.read(cx);
-            (e.text(), e.caret_place().0)
-        };
-        let cells = notebook::cells(&text);
+        let line = editor.read(cx).caret_place().0;
+        let Some(cells) = self.book_cells(cx) else { return false };
         let Some(at) = cells.iter().position(|c| c.lines.contains(&line)) else { return false };
         let code = cells[at].kind == Kind::Code;
         if !code && !on {
@@ -162,8 +178,7 @@ impl Pane {
 
     /// The cell whose code begins at a line, run, or stopped where it is at work.
     pub(crate) fn run_line(&mut self, line: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.canvas().filter(|_| self.runs_cells()) else { return };
-        let cells = notebook::cells(&editor.read(cx).text());
+        let Some(cells) = self.runs_cells().then(|| self.book_cells(cx)).flatten() else { return };
         let Some(at) = cells.iter().position(|c| c.kind == Kind::Code && c.lines.start == line) else { return };
         match cells[at].output.as_ref().filter(|o| self.runs.live.contains_key(*o)).cloned() {
             Some(name) => self.stop_cell(&name, window, cx),
@@ -172,8 +187,7 @@ impl Pane {
     }
 
     pub(crate) fn run_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(editor) = self.canvas().filter(|_| self.runs_cells()) else { return };
-        let cells = notebook::cells(&editor.read(cx).text());
+        let Some(cells) = self.runs_cells().then(|| self.book_cells(cx)).flatten() else { return };
         let code: Vec<usize> = cells.iter().enumerate().filter(|(_, c)| c.kind == Kind::Code).map(|(i, _)| i).collect();
         self.run_cells(&code, window, cx);
     }
@@ -233,7 +247,7 @@ impl Pane {
             // Under its closing fence.
             let at = ends.get(cells[place].lines.end).map_or(text.len(), |at| at - 1);
             edits.push((at..at, format!("\n{}", notebook::output_line(&name))));
-            kept.insert(name.clone(), raw);
+            kept.insert(name.clone(), raw.into());
             names.insert(place, name);
         }
         for place in places {
@@ -245,17 +259,15 @@ impl Pane {
             editor.update(cx, |e, cx| e.apply_edits(edits, cx));
             self.doc_changed(window, cx);
         }
-        let kept = self.doc_canvas.as_ref().and_then(|c| c.printed.as_ref());
         for name in places.iter().filter_map(|p| names.remove(p)) {
             if self.runs.live.contains_key(&name) {
                 continue;
             }
             // What it printed the last time stands till the first of the new comes, or the page would close up and open again.
-            let was = kept.and_then(|k| k.get(&name)).and_then(|raw| serde_json::from_str::<Value>(raw).ok()).and_then(|c| c.get("outputs")?.as_array().cloned()).unwrap_or_default();
-            self.runs.live.insert(name.clone(), Live { old: true, outputs: was, ..Default::default() });
+            self.runs.live.insert(name.clone(), Live { old: true, ..Default::default() });
+            self.runs.touch(&name);
             self.runs.waiting.push_back(name);
         }
-        self.runs.changed();
         if self.runs.kernel.is_none() {
             self.start_kernel(window, cx);
         }
@@ -293,13 +305,29 @@ impl Pane {
         self.runs.turn += 1;
         let turn = self.runs.turn;
         cx.spawn(async move |this, cx| {
+            // When what came last was drawn, and how long till the next may be.
+            let (mut drawn, mut breath) = (None::<Instant>, BREATH);
             while let Some(first) = told.next().await {
+                let ends = |said: &Said| matches!(said, Said::Over(..) | Said::Gone(_) | Said::Ready(_));
                 let mut all = vec![first];
+                let until = drawn.map_or_else(Instant::now, |at| at + breath);
+                let mut wait = cx.background_executor().timer(until.saturating_duration_since(Instant::now())).fuse();
+                while !all.last().is_some_and(ends) && Instant::now() < until {
+                    futures::select_biased! {
+                        more = told.next() => match more {
+                            Some(more) => all.push(more),
+                            None => break,
+                        },
+                        _ = wait => break,
+                    }
+                }
                 while let Ok(more) = told.try_recv() {
                     all.push(more);
                 }
+                drawn = Some(Instant::now());
                 let Ok(Some(window)) = this.read_with(cx, |this, _| this.runs.window) else { return };
                 let went = window.update(cx, |_, window, cx| {
+                    breath = if window.is_window_active() { BREATH } else { BREATH_AWAY };
                     this.update(cx, |this, cx| {
                         if this.runs.turn == turn {
                             all.drain(..).for_each(|said| this.kernel_said(said, window, cx));
@@ -310,11 +338,9 @@ impl Pane {
                 if !matches!(went, Ok(Ok(()))) {
                     return;
                 }
-                cx.background_executor().timer(BREATH).await;
             }
         })
         .detach();
-        self.runs.changed();
     }
 
     /// The next cell that waits given to the kernel, where none is at work.
@@ -323,7 +349,7 @@ impl Pane {
             let Some(name) = self.runs.waiting.pop_front() else { return };
             let Some(source) = self.cell_named(&name, cx).map(|(_, source)| source) else {
                 // Taken out while it waited.
-                self.runs.live.remove(&name);
+                self.runs.drop_live(&name);
                 continue;
             };
             if source.trim().is_empty() {
@@ -334,19 +360,24 @@ impl Pane {
             if let Some(live) = self.runs.live.get_mut(&name) {
                 live.runs = true;
             }
+            self.runs.touch(&name);
             self.runs.now = Some((name, of));
-            self.runs.changed();
         }
     }
 
     /// Where the cell of a name is in the notebook, and its code.
-    fn cell_named(&self, name: &str, cx: &App) -> Option<(usize, String)> {
-        let text = self.doc_canvas.as_ref()?.editor.read(cx).text();
-        notebook::cells(&text).into_iter().enumerate().find(|(_, c)| c.output.as_deref() == Some(name)).map(|(i, c)| (i, c.source))
+    fn cell_named(&mut self, name: &str, cx: &App) -> Option<(usize, String)> {
+        let cells = self.book_cells(cx)?;
+        let place = cells.iter().position(|c| c.output.as_deref() == Some(name))?;
+        Some((place, cells[place].source.clone()))
     }
 
     fn kernel_said(&mut self, said: Said, window: &mut Window, cx: &mut Context<Self>) {
-        self.runs.changed();
+        if let (Said::Count(of, _) | Said::Printed(of, _) | Said::Clear(of, _), Some((name, now))) = (&said, self.runs.now.clone()) {
+            if *of == now {
+                self.runs.touch(&name);
+            }
+        }
         let now = |runs: &Runs, of: &str| runs.now.as_ref().filter(|(_, o)| o == of).map(|(name, _)| name.clone());
         match said {
             Said::Ready(about) => {
@@ -361,23 +392,46 @@ impl Pane {
             }
             Said::Printed(of, output) => {
                 if let Some(live) = now(&self.runs, &of).and_then(|name| self.runs.live.get_mut(&name)) {
-                    if std::mem::take(&mut live.old) {
+                    if std::mem::take(&mut live.old) | std::mem::take(&mut live.clears) {
                         live.outputs.clear();
                     }
                     notebook::printed_on(&mut live.outputs, output);
                 }
             }
+            Said::Asks(of, words, secret) => {
+                let Some(name) = now(&self.runs, &of) else { return };
+                let field = cx.new(|cx| InputState::new(window, cx).masked(secret));
+                let sent = cx.subscribe_in(&field, window, |this, _, e: &InputEvent, window, cx| {
+                    if matches!(e, InputEvent::PressEnter { .. }) {
+                        this.answer_cell(window, cx);
+                    }
+                });
+                // Whoever is in the notebook is asked at once; one who is elsewhere is left there.
+                if self.focus.contains_focused(window, cx) {
+                    field.read(cx).focus_handle(cx).focus(window, cx);
+                }
+                self.runs.touch(&name);
+                if let Some(live) = self.runs.live.get_mut(&name) {
+                    if std::mem::take(&mut live.old) {
+                        live.outputs.clear();
+                    }
+                    live.asks = Some(Asks { words: words.into(), field, secret, _sent: Rc::new(sent) });
+                }
+            }
             Said::Clear(of, wait) => {
                 if let Some(live) = now(&self.runs, &of).and_then(|name| self.runs.live.get_mut(&name)) {
-                    live.old = wait;
+                    live.clears = wait;
                     if !wait {
+                        live.old = false;
                         live.outputs.clear();
                     }
                 }
             }
             Said::Again(id, new) => {
                 // One shown by a cell that is over stays as it was written.
-                for shown in self.runs.live.values_mut().filter(|l| !l.old).flat_map(|l| &mut l.outputs) {
+                let Some(name) = self.runs.now.as_ref().map(|(name, _)| name.clone()) else { return };
+                self.runs.touch(&name);
+                for shown in self.runs.live.get_mut(&name).into_iter().flat_map(|l| &mut l.outputs) {
                     if shown.pointer("/transient/display_id").and_then(Value::as_str) == Some(id.as_str()) {
                         shown["data"] = new["data"].clone();
                         shown["metadata"] = new["metadata"].clone();
@@ -415,22 +469,50 @@ impl Pane {
         }
     }
 
+    /// What was typed for the cell at work is sent, and stands where it was asked, as Jupyter has it.
+    fn answer_cell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(name) = self.runs.now.as_ref().map(|(name, _)| name.clone()) else { return };
+        let Some(live) = self.runs.live.get_mut(&name) else { return };
+        let Some(asks) = live.asks.take() else { return };
+        let words = asks.field.read(cx).value().to_string();
+        let shown = if asks.secret { "·".repeat(words.chars().count()) } else { words.clone() };
+        notebook::printed_on(&mut live.outputs, serde_json::json!({"output_type": "stream", "name": "stdout", "text": format!("{}{shown}\n", asks.words)}));
+        if let Some(kernel) = &self.runs.kernel {
+            kernel.answer(&words);
+        }
+        self.keys_back(&asks, window, cx);
+        self.runs.touch(&name);
+        cx.notify();
+    }
+
+    /// The keyboard back in the notebook's words, where a field that is going has it.
+    fn keys_back(&self, asks: &Asks, window: &mut Window, cx: &mut Context<Self>) {
+        if asks.field.read(cx).focus_handle(cx).is_focused(window) {
+            if let Some(editor) = self.canvas() {
+                let keyboard = editor.read(cx).keyboard();
+                window.focus(&keyboard, cx);
+            }
+        }
+    }
+
     /// The cell at work is over: what it printed goes into the notebook.
     fn now_over(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.runs.now = None;
         let Some(live) = self.runs.live.get(name).cloned() else { return };
+        if let Some(asks) = &live.asks {
+            self.keys_back(asks, window, cx);
+        }
         self.cell_over(name, live.count, if live.old { Vec::new() } else { live.outputs }, window, cx);
     }
 
     fn cell_over(&mut self, name: &str, count: Option<u64>, outputs: Vec<Value>, window: &mut Window, cx: &mut Context<Self>) {
         self.doc_changed(window, cx);
-        self.runs.live.remove(name);
-        self.runs.changed();
+        self.runs.drop_live(name);
         let Some((place, source)) = self.cell_named(name, cx) else { return };
         let Some(canvas) = self.doc_canvas.as_mut() else { return };
         let Some((json, raw)) = notebook::ran(&canvas.held, place, &source, count, &outputs) else { return };
         if let Some(kept) = canvas.printed.as_mut() {
-            kept.insert(name.to_string(), raw);
+            kept.insert(name.to_string(), raw.into());
         }
         self.doc_put(json, window, cx);
     }
@@ -472,7 +554,6 @@ impl Pane {
         if let Some(kernel) = self.runs.kernel.as_ref().filter(|_| self.runs.now.is_some()) {
             kernel.interrupt();
         }
-        self.runs.changed();
         cx.notify();
     }
 
@@ -482,9 +563,8 @@ impl Pane {
             return self.interrupt(window, cx);
         }
         self.runs.waiting.retain(|n| n != name);
-        self.runs.live.remove(name);
+        self.runs.drop_live(name);
         self.take_out(&[name.to_string()], window, cx);
-        self.runs.changed();
         cx.notify();
     }
 
@@ -511,17 +591,17 @@ impl Pane {
     fn forget_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let names: Vec<String> = std::mem::take(&mut self.runs.waiting).into();
         for name in &names {
-            self.runs.live.remove(name);
+            self.runs.drop_live(name);
         }
         self.take_out(&names, window, cx);
-        self.runs.changed();
     }
 
     fn forget_runs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.runs.now = None;
         self.forget_waiting(window, cx);
-        self.runs.live.clear();
-        self.runs.changed();
+        for name in self.runs.live.keys().cloned().collect::<Vec<_>>() {
+            self.runs.drop_live(&name);
+        }
         cx.notify();
     }
 

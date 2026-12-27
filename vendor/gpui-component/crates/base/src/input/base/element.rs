@@ -1718,6 +1718,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
         let cursor_height = 0.85 * line_height;
 
+        let near = Self::near(state, last_layout, bounds.size.height);
+
         for selection in state.selections.iter() {
             let is_active = selection.id == active_id;
 
@@ -1728,6 +1730,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     selected_range = (ime_marked_range.end..ime_marked_range.end).into();
                     cursor = ime_marked_range.end;
                 }
+            }
+            if !is_active && !near.contains(&cursor) {
+                continue;
             }
             let is_selected_all = selected_range.len() == state.text.len();
 
@@ -1830,6 +1835,29 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             current_row,
             resize_reveal_owned,
         )
+    }
+
+    /// The bytes of the rows in sight and a view more each way. Told by them
+    /// whether one of many carets is far out of sight: the row of each was looked
+    /// for at every frame, two milliseconds at nine thousand, and a hundred where
+    /// they are all in one line wrapped over thousands of rows. (Studio addition.)
+    fn near(
+        state: &InputBaseState<M>,
+        last_layout: &LastLayout,
+        height: Pixels,
+    ) -> std::ops::RangeInclusive<usize> {
+        let whole = 0..=state.text.len();
+        if state.selections.is_single() || last_layout.line_height <= px(0.) {
+            return whole;
+        }
+        let anchor = last_layout.anchor_display_row;
+        let y = last_layout.display_row_y(anchor);
+        let rows = |by: Pixels| (by / last_layout.line_height).ceil().max(0.) as usize;
+        let last = state.display_map.display_row_count().saturating_sub(1);
+        let from = anchor.saturating_sub(rows(height + y)).min(last);
+        let to = (anchor + rows(height * 2. - y)).min(last);
+        state.display_map.display_row_column_to_offset(from, 0)
+            ..=state.display_map.display_row_column_to_offset(to, state.text.len())
     }
 
     /// Layout the match range to a Path.
@@ -2078,9 +2106,14 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         }
 
         let active_id = state.active_selection().id;
+        let near = Self::near(state, last_layout, bounds.size.height);
         let mut paths = Vec::new();
 
         for selection in state.selections.iter() {
+            // (Studio.)
+            if selection.is_empty() || selection.end < *near.start() || selection.start > *near.end() {
+                continue;
+            }
             let is_active = selection.id == active_id;
             let mut selected_range = *selection;
 
