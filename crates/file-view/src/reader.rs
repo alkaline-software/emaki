@@ -103,10 +103,6 @@ pub(crate) enum ReaderEvent {
 pub enum ReadDo {
     Copy,
     SelectAll,
-    Size(Fit),
-    /// The zoom a step closer or farther, and the page's number asked for.
-    Closer(bool),
-    Ask,
     Two,
     Turn,
     Night,
@@ -234,7 +230,6 @@ pub(crate) struct Reader {
     password: String,
     password_input: Entity<InputState>,
     motion: Motion,
-    anchors: crate::widgets::Anchors,
 
     // -- how it is laid out
     /// The pane's room, and the screen's pixels a point.
@@ -304,9 +299,6 @@ pub(crate) struct Reader {
     card_words: Entity<TextareaState>,
     find: find::Finding,
     find_input: Entity<InputState>,
-    page_input: Entity<InputState>,
-    /// Whether the keyboard is in it, as last drawn.
-    asking: Cell<bool>,
 
     // -- beside the pages
     side: crate::panel::Panel,
@@ -366,7 +358,6 @@ impl Reader {
     pub(crate) fn new(path: &Path, draft: Option<(PathBuf, Option<std::time::SystemTime>)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let find_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Find")));
-        let page_input = cx.new(|cx| InputState::new(window, cx));
         let password_input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t("Password")));
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Filter")));
         let picker = cx.new(|cx| crate::office_ui::Picker::new(window, cx));
@@ -400,11 +391,6 @@ impl Reader {
             cx.subscribe_in(&find_input, window, |this, _, ev: &InputEvent, _, cx| match ev {
                 InputEvent::Change => this.find_typed(cx),
                 InputEvent::PressEnter { shift, .. } => this.find_step(!*shift, cx),
-                _ => {}
-            }),
-            cx.subscribe_in(&page_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
-                InputEvent::PressEnter { .. } => this.page_asked(window, cx),
-                InputEvent::Blur => cx.notify(),
                 _ => {}
             }),
             cx.subscribe_in(&password_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
@@ -449,7 +435,6 @@ impl Reader {
             password: String::new(),
             password_input,
             motion: Motion::default(),
-            anchors: Default::default(),
             room: (0., 0.),
             card: 0.,
             scale: window.scale_factor(),
@@ -494,8 +479,6 @@ impl Reader {
             card_words,
             find: Default::default(),
             find_input,
-            page_input,
-            asking: Cell::new(false),
             side: crate::panel::Panel::new(Some(filter_input)),
             went: None,
             side_of: None,
@@ -1160,14 +1143,9 @@ impl Reader {
         .detach();
     }
 
-    /// Escape: out of the strip's field, or the selection let go. Whether
-    /// there was either.
+    /// Escape: the selection let go. Whether there was one.
     pub(crate) fn unselect(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         cx.notify();
-        if self.page_input.read(cx).focus_handle(cx).is_focused(window) {
-            window.focus(&self.focus, cx);
-            return true;
-        }
         if self.marking.writing.is_some() {
             self.put_down(window, cx);
             return true;
@@ -1227,9 +1205,6 @@ impl Reader {
         match what {
             ReadDo::Copy => self.copy(cx),
             ReadDo::SelectAll => self.select_all(cx),
-            ReadDo::Size(to) => self.set_size(to, cx),
-            ReadDo::Closer(closer) => self.zoom_step(Some(closer), cx),
-            ReadDo::Ask => self.ask_page(window, cx),
             ReadDo::Two => self.set_two(!self.two, cx),
             ReadDo::Turn => self.turn_by(1, cx),
             ReadDo::Night => self.toggle_night(cx),

@@ -8,7 +8,7 @@ use wordcraft_doc::{Block, StoryRef};
 use wordcraft_engine::cmd::format;
 
 use super::*;
-use crate::office_ui::{divider, page_box, strip_button, view_one, view_row, view_rows, view_w, zoom_parts, Card, Colors, Entry, List, Lit, Row, Swatch, step, words_size};
+use crate::office_ui::{Card, Colors, Entry, List, Row, Swatch};
 use crate::widgets::swallow_click;
 
 const SIZES: [f64; 18] = [8., 9., 10., 10.5, 11., 12., 14., 16., 18., 20., 22., 24., 26., 28., 36., 48., 60., 72.];
@@ -195,149 +195,101 @@ impl WordPane {
         self.drop("word-cross", Card::List(List { rows, chosen: None, width: 300., entry: Entry::Filter }), window, cx);
     }
 
-    /// The words there are, which page of how many, and how large: at the
-    /// strip's right end, as every pane has its place and its zoom. Short
-    /// of room the count of words is left out, and then the rest is one
-    /// control (`office_ui::Zoom`).
-    pub fn view_strip(&mut self, counted: bool, share: f32, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let layout = self.session.layout();
-        let zoom = self.scale(&layout).usual;
-        // A long sheet has no pages to be on.
-        let all = if self.as_sheet() { 1 } else { layout.pages.len() };
-        self.pages_n.set(all);
-        let here = self.page_here.get().clamp(1, all.max(1));
-        let inside = |here_too: bool| match &self.page_field {
-            Some(field) if here_too => gpui_component::input::Input::new(field).appearance(false).bordered(false).px(px(0.)).with_size(gpui_component::Size::Size(px(words_size() / 0.875))).into_any_element(),
-            _ => div().child(here.to_string()).into_any_element(),
-        };
-        let page = page_box("word-page", inside(share >= 0.), all, true, crate::shortcuts::keyed(t("Go to Page"), "pdf-go").into(), cx)
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation()
-            })
-            // Asked for no more, the keyboard is the document's again.
-            .on_action(cx.listener(|this, _: &gpui_component::input::Escape, window, cx| {
-                this.page_field = None;
-                window.focus(&this.focus, cx);
-                cx.notify();
-            }))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if this.page_field.is_none() {
-                    swallow_click(window, cx);
-                    this.ask_page(here, window, cx);
-                }
-            }));
-        let [out, how, closer] = zoom_parts(["word-zoom-out", "word-zoom", "word-zoom-in"], (self.fit, zoom / FULL, phrase("Whole Page")), true, &self.anchors, cx);
-        let mut before = Vec::new();
-        if counted {
-            before.push(div().flex_shrink_0().pr(px(10.)).text_size(px(words_size())).text_color(theme.muted_foreground).child(self.words_said()).into_any_element());
+    /// Which page of how many, for the foot. A long sheet has no pages to be on.
+    pub(crate) fn which_page(&mut self) -> Option<crate::viewer::PageAt> {
+        if self.as_sheet() {
+            return None;
         }
-        before.extend((!crate::host::acts_apart()).then(|| {
-            strip_button("word-find-tool", "icons/search.svg", t("Find (⌘F)"), if self.find.open { Lit::On } else { Lit::Off }, true, &theme)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    swallow_click(window, cx);
-                    this.find_turn(false, window, cx)
-                }))
-                .into_any_element()
-        }));
-        let one = view_one("word-view", Some((inside(share < 0.), all)), self.fit.words(zoom / FULL, phrase("Whole Page")), true, &self.anchors, cx)
-            .on_action(cx.listener(|this, _: &gpui_component::input::Escape, window, cx| {
-                this.page_field = None;
-                window.focus(&this.focus, cx);
-                cx.notify();
-            }))
-            .on_click(cx.listener(|this, _, window, cx| {
-                swallow_click(window, cx);
-                if this.page_field.is_none() {
-                    this.drop_view("word-view", view_rows(Some(phrase("Go to Page"))), cx);
-                }
-            }));
-        let mut parts = vec![page.into_any_element(), divider(&theme).into_any_element()];
-        parts.extend([
-            out.on_click(cx.listener(|this, _, window, cx| {
-                swallow_click(window, cx);
-                this.zoom_step(Some(false), cx);
-            }))
-            .into_any_element(),
-            how.on_click(cx.listener(|this, _, window, cx| {
-                swallow_click(window, cx);
-                this.drop_view("word-zoom", Vec::new(), cx);
-            }))
-            .into_any_element(),
-            closer
-                .on_click(cx.listener(|this, _, window, cx| {
-                    swallow_click(window, cx);
-                    this.zoom_step(Some(true), cx);
-                }))
-                .into_any_element(),
-        ]);
-        let wide = view_w(Some(all), share, cx);
-        h_flex().flex_shrink_0().gap(px(2.)).children(before).child(view_row(parts, Some(one.into_any_element()), wide, share)).into_any_element()
+        let all = self.session.layout().pages.len();
+        Some(crate::viewer::PageAt { here: self.page_here.get().clamp(1, all.max(1)), all })
     }
 
-    /// The sizes there are, under the control that says which it is, after
-    /// what else that one stands for.
-    fn drop_view(&mut self, at: &'static str, mut list: Vec<crate::menu::Entry>, cx: &mut Context<Self>) {
-        let Some(under) = self.anchors.borrow().get(at).copied() else { return };
-        let on = |z: Fit| self.fit == z;
-        list.extend([
-            crate::menu::Entry::Choice { id: "fit".into(), icon: "icons/focus-2.svg", label: t("Fit Page").into(), picture: false, chosen: on(Fit::Page) },
-            crate::menu::Entry::Choice { id: "width".into(), icon: "icons/width-wide.svg", label: t("Fit Width").into(), picture: false, chosen: on(Fit::Width) },
-            crate::menu::Entry::Choice { id: "page".into(), icon: "icons/file.svg", label: t("Whole Page").into(), picture: false, chosen: on(Fit::Whole) },
-            crate::menu::Entry::Rule,
-        ]);
-        list.extend([50, 75, 100, 125, 150, 200].map(|z| crate::menu::Entry::Choice { id: format!("zoom-{z}").into(), icon: "icons/search.svg", label: format!("{z}%").into(), picture: false, chosen: on(Fit::At(z as f32 / 100.)) }));
-        self.menus.show_under("word", under, list);
-        cx.notify();
+    /// How large its pages are, for the foot.
+    pub(crate) fn size_now(&mut self) -> crate::viewer::SizeNow {
+        let layout = self.session.layout();
+        crate::viewer::SizeNow { fit: self.fit, percent: self.scale(&layout).usual / FULL, fits: Some(phrase("Fit Page")), wide: true, whole: Some(phrase("Whole Page")) }
+    }
+
+    /// The language the words at the caret say they are in, or `off` for ones
+    /// not to be checked: none where they say nothing.
+    pub(crate) fn tagged(&self) -> Option<String> {
+        let here = (self.session.rev(), self.session.sel.clone());
+        if let Some((_, tag)) = self.tag_at.borrow().as_ref().filter(|(of, _)| *of == here) {
+            return tag.clone();
+        }
+        let st = format::state(&self.session);
+        let tag = if st["noProof"].as_bool() == Some(true) { Some("off".into()) } else { st["lang"].as_str().map(str::to_string) };
+        *self.tag_at.borrow_mut() = Some((here, tag.clone()));
+        tag
+    }
+
+    /// The words chosen are in that language, or with none chosen the whole
+    /// document.
+    pub(crate) fn tag(&mut self, tag: &str, cx: &mut Context<Self>) {
+        let with = json!({"lang": tag, "noProof": false});
+        if !self.session.sel.is_collapsed() {
+            self.run_to("review.language", with, Some(View::Stays), cx);
+            return;
+        }
+        self.settle_composing();
+        let was = self.session.sel.clone();
+        if self.session.run("select.all", &json!({})).is_ok() {
+            self.run_to("review.language", with, Some(View::Stays), cx);
+        }
+        self.session.sel = was;
+        self.after_with(View::Stays, cx);
     }
 
     /// How many words there are, or are chosen of them.
-    pub fn words_said(&self) -> String {
+    /// Nothing is counted at a frame that has not changed; and words that take
+    /// long to count, a whole long document's, are once what is chosen has
+    /// stood still, since they are counted anew at each move of a drag. Until
+    /// then what was said stands, and the second of the two says to ask again.
+    pub fn words_said(&self) -> (String, bool) {
         let rev = self.session.rev();
         let total = self.words.get().filter(|(at, _)| *at == rev).map_or_else(|| self.tally.borrow_mut().count(&self.session), |(_, n)| n);
         self.words.set(Some((rev, total)));
         if !self.session.sel.is_collapsed() {
-            let chosen = wordcraft_doc::Document::from_text(&self.session.selected_text()).word_count();
-            tf("{n} of {all} words", &[("n", &crate::i18n::thousands(chosen)), ("all", &crate::i18n::thousands(total))])
+            let mut kept = self.chosen.borrow_mut();
+            let here = (rev, self.session.sel.clone());
+            if kept.of.as_ref() != Some(&here) {
+                if kept.asked.as_ref().is_none_or(|(of, _)| *of != here) {
+                    kept.asked = Some((here.clone(), Instant::now()));
+                }
+                let still = kept.asked.as_ref().is_some_and(|(_, at)| at.elapsed() >= CHOSEN_REST);
+                if kept.cost > CHOSEN_LONG && !still && kept.of.is_some() {
+                    return (kept.said.clone(), true);
+                }
+                let since = Instant::now();
+                kept.words = wordcraft_doc::Document::from_text(&self.session.selected_text()).word_count();
+                kept.cost = since.elapsed();
+                kept.of = Some(here);
+            }
+            let chosen = kept.words;
+            kept.said = tf("{n} of {all} words", &[("n", &crate::i18n::thousands(chosen)), ("all", &crate::i18n::thousands(total))]);
+            (kept.said.clone(), false)
         } else {
-            tf(if total == 1 { phrase("{n} word") } else { phrase("{n} words") }, &[("n", &crate::i18n::thousands(total))])
+            // The next choice is counted at once: most are a word or a line.
+            *self.chosen.borrow_mut() = Chosen::default();
+            let said = tf(if total == 1 { phrase("{n} word") } else { phrase("{n} words") }, &[("n", &crate::i18n::thousands(total))]);
+            (said, false)
         }
     }
+}
 
-    /// How wide the strip's right end stands, with the words counted or not.
-    pub fn view_wide(&self, counted: bool, share: f32, cx: &App) -> f32 {
-        let said = if counted { crate::ribbon::measure(&self.words_said(), words_size(), FontWeight::NORMAL, cx) + 12. } else { 0. };
-        said + if crate::host::acts_apart() { 0. } else { step() } + view_w(Some(self.pages_n.get()), share, cx)
-    }
+/// How long what is chosen stands still before many words are counted again, and what is many.
+pub(crate) const CHOSEN_REST: Duration = Duration::from_millis(120);
+const CHOSEN_LONG: Duration = Duration::from_millis(1);
 
-    pub(super) fn ask_page(&mut self, here: usize, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui_component::input::{InputEvent, InputState};
-        let field = cx.new(|cx| InputState::new(window, cx));
-        field.update(cx, |s, cx| {
-            s.set_value(here.to_string(), window, cx);
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
-        cx.subscribe_in(&field, window, |this, field, e: &InputEvent, window, cx| match e {
-            InputEvent::PressEnter { .. } => {
-                if let Ok(page) = field.read(cx).value().trim().parse::<u32>() {
-                    this.turn_to(page.max(1) as usize - 1, cx);
-                }
-                this.page_field = None;
-                window.focus(&this.focus, cx);
-                cx.notify();
-            }
-            InputEvent::Blur => {
-                this.page_field = None;
-                cx.notify();
-            }
-            _ => {}
-        })
-        .detach();
-        self.page_field = Some(field);
-        cx.notify();
-    }
+/// The count of the words chosen: of which, how many, how long that took to
+/// find, and since when another choice waits to be counted.
+#[derive(Default)]
+pub(super) struct Chosen {
+    of: Option<(u64, wordcraft_engine::Selection)>,
+    words: usize,
+    cost: Duration,
+    said: String,
+    asked: Option<((u64, wordcraft_engine::Selection), Instant)>,
 }
 
 /// How many words each paragraph and table has, so that a key counts the one

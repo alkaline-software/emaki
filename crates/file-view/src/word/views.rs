@@ -11,6 +11,7 @@ use wordcraft_layout::outline::{levels, BODY};
 
 use super::scale::Laid;
 use super::*;
+use crate::viewer::Press;
 use crate::ribbon::{call, does, menu, named, row_on, set, Hue, Set, Tool};
 
 /// The lines over one page: from where to where.
@@ -111,6 +112,26 @@ impl WordPane {
             way("word-view-draft", "icons/pencil-simple.svg", phrase("Draft"), "view.draft", ViewMode::Draft),
             call("word-view-focus", "icons/maximize.svg", phrase("Focus|view"), |this: &mut Self, _, cx| this.turn_alone(cx)).lit(self.is_alone()).reads(),
         ])
+    }
+
+    /// The same for the foot, as Word's: focus, and the layouts.
+    pub(crate) fn foot_ways(&self) -> Vec<Press> {
+        let now = self.session.view.mode;
+        let way = |id, icon, words, of: ViewMode| Press { id, icon, words, on: now == of };
+        vec![
+            way("view.printLayout", "icons/file-text.svg", phrase("Print Layout"), ViewMode::Print),
+            way("view.webLayout", "icons/globe.svg", phrase("Web Layout"), ViewMode::Web),
+            way("view.outline", "icons/list-tree.svg", phrase("Outline|view"), ViewMode::Outline),
+            way("view.draft", "icons/pencil-simple.svg", phrase("Draft"), ViewMode::Draft),
+            Press { id: "foot-focus", icon: "icons/maximize.svg", words: phrase("Focus|view"), on: false },
+        ]
+    }
+
+    pub(crate) fn foot_press(&mut self, id: &str, cx: &mut Context<Self>) {
+        match id {
+            "foot-focus" => self.turn_alone(cx),
+            id => self.act(id, json!({}), cx),
+        }
     }
 
     pub(super) fn grid_tool(&self) -> Tool<Self> {

@@ -1853,6 +1853,15 @@
   "de": "Erste Zeile",
   "es": "Primera fila"
  },
+ "Fit Slide": {
+  "zh-Hans": "适合幻灯片",
+  "zh-Hant": "符合投影片",
+  "ja": "スライドに合わせる",
+  "ko": "슬라이드에 맞춤",
+  "fr": "Ajuster la diapositive",
+  "de": "Folie anpassen",
+  "es": "Ajustar diapositiva"
+ },
  "Fit Page": {
   "zh-Hans": "适合页面",
   "zh-Hant": "符合頁面",
@@ -8170,15 +8179,6 @@
   "fr": "Page entière",
   "de": "Ganze Seite",
   "es": "Página completa"
- },
- "Whole Slide": {
-  "zh-Hans": "整张幻灯片",
-  "zh-Hant": "整張投影片",
-  "ja": "スライド全体",
-  "ko": "전체 슬라이드",
-  "fr": "Diapo entière",
-  "de": "Ganze Folie",
-  "es": "Diapo completa"
  },
  "Code Block": {
   "zh-Hans": "代码块",
@@ -28051,5 +28051,50 @@
   "fr": "Histogramme 3D",
   "de": "3D-Säulen",
   "es": "Columnas 3D"
+ },
+ "Not Checked": {
+  "zh-Hans": "不检查",
+  "zh-Hant": "不檢查",
+  "ja": "チェックしない",
+  "ko": "검사 안 함",
+  "fr": "Non vérifié",
+  "de": "Nicht geprüft",
+  "es": "Sin revisar"
+ },
+ "Spelling and Grammar": {
+  "zh-Hans": "拼写和语法",
+  "zh-Hant": "拼字與文法",
+  "ja": "スペルチェックと文章校正",
+  "ko": "맞춤법 및 문법",
+  "fr": "Orthographe et grammaire",
+  "de": "Rechtschreibung und Grammatik",
+  "es": "Ortografía y gramática"
+ },
+ "Check Spelling and Grammar": {
+  "zh-Hans": "检查拼写和语法",
+  "zh-Hant": "檢查拼字與文法",
+  "ja": "スペルと文法をチェック",
+  "ko": "맞춤법 및 문법 검사",
+  "fr": "Vérifier l’orthographe et la grammaire",
+  "de": "Rechtschreibung und Grammatik prüfen",
+  "es": "Revisar ortografía y gramática"
+ },
+ "Check Document…": {
+  "zh-Hans": "检查整篇文档…",
+  "zh-Hant": "檢查整份文件…",
+  "ja": "文書をチェック…",
+  "ko": "문서 검사…",
+  "fr": "Vérifier le document…",
+  "de": "Dokument prüfen…",
+  "es": "Revisar documento…"
+ },
+ "Ln {line}, Col {column}": {
+  "zh-Hans": "第 {line} 行，第 {column} 列",
+  "zh-Hant": "第 {line} 行，第 {column} 欄",
+  "ja": "{line} 行、{column} 列",
+  "ko": "{line}행, {column}열",
+  "fr": "Ligne {line}, col. {column}",
+  "de": "Zeile {line}, Spalte {column}",
+  "es": "Lín. {line}, col. {column}"
  }
 }

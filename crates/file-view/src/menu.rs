@@ -154,9 +154,6 @@ impl MenuDo {
     }
 }
 
-/// Draws a person's picture at a size.
-pub type Face = std::rc::Rc<dyn Fn(f32, &gpui_component::Theme) -> AnyElement>;
-
 /// One line of a menu.
 #[derive(Clone)]
 pub enum Entry {
@@ -168,8 +165,6 @@ pub enum Entry {
     App { id: SharedString, icon: Option<std::sync::Arc<RenderImage>>, label: SharedString, chosen: bool },
     /// A choice with the keys that do the same.
     Keyed { id: SharedString, icon: &'static str, label: SharedString, keys: SharedString },
-    /// The person: their picture and their name.
-    Person { id: SharedString, name: SharedString, face: Face },
     /// A word the menu says, which is no choice.
     Note(SharedString),
     /// The line between two groups.
@@ -184,7 +179,7 @@ impl Entry {
     /// What it is answered by, for a line that is a choice.
     fn id(&self) -> Option<&SharedString> {
         match self {
-            Entry::Choice { id, .. } | Entry::App { id, .. } | Entry::Keyed { id, .. } | Entry::Person { id, .. } => Some(id),
+            Entry::Choice { id, .. } | Entry::App { id, .. } | Entry::Keyed { id, .. } => Some(id),
             Entry::Note(_) | Entry::Rule => None,
         }
     }
@@ -192,7 +187,6 @@ impl Entry {
     fn label(&self) -> Option<&SharedString> {
         match self {
             Entry::Choice { label, .. } | Entry::App { label, .. } | Entry::Keyed { label, .. } => Some(label),
-            Entry::Person { name, .. } => Some(name),
             Entry::Note(_) | Entry::Rule => None,
         }
     }
@@ -206,6 +200,9 @@ pub struct Menu {
     /// Its least width, where it drops from a control: as wide as the
     /// control, or its rows' where they are wider.
     pub least: Option<Pixels>,
+    /// That control's place, which the menu stands under, or over
+    /// (`widgets::goes_up`).
+    under: Option<Bounds<Pixels>>,
     pub entries: Vec<Entry>,
     /// How tall its lines may be together, where it shows no more than so many.
     room: Option<f32>,
@@ -216,6 +213,14 @@ pub struct Menu {
     lit: std::rc::Rc<std::cell::Cell<Option<usize>>>,
     /// What takes the keys, from its first draw until it is put away.
     keys: std::rc::Rc<std::cell::RefCell<Option<Subscription>>>,
+}
+
+impl Menu {
+    /// What a card asked for by one of its choices stands by: the control it
+    /// dropped from at the window's foot, else where it was itself.
+    pub(crate) fn spot(&self) -> Bounds<Pixels> {
+        self.under.filter(|under| crate::widgets::goes_up(*under, 60.)).unwrap_or(Bounds::new(self.at, Size::default()))
+    }
 }
 
 /// What a key does in a menu.
@@ -269,7 +274,7 @@ pub struct Menus {
 
 impl Menus {
     pub fn show(&mut self, what: &'static str, at: Point<Pixels>, entries: Vec<Entry>) {
-        self.open = Some(Menu { what, at, least: None, entries, room: None, born: Default::default(), lit: Default::default(), keys: Default::default() });
+        self.open = Some(Menu { what, at, least: None, under: None, entries, room: None, born: Default::default(), lit: Default::default(), keys: Default::default() });
         self.rows = ScrollHandle::new();
     }
 
@@ -288,7 +293,7 @@ impl Menus {
     pub fn show_under(&mut self, what: &'static str, under: Bounds<Pixels>, entries: Vec<Entry>) {
         self.show(what, point(under.origin.x, under.bottom() + px(4.)), entries);
         if let Some(m) = self.open.as_mut() {
-            m.least = Some(under.size.width);
+            (m.least, m.under) = (Some(under.size.width), Some(under));
         }
     }
 
@@ -398,7 +403,6 @@ fn row<V: 'static>(what: &'static str, id: SharedString, mark: AnyElement, label
 fn line_tall(e: &Entry) -> f32 {
     match e {
         Entry::Rule => 9.,
-        Entry::Person { .. } => 42.,
         _ => 28.,
     }
 }
@@ -437,7 +441,6 @@ fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pi
             let mark = Icon::default().path(icon).with_size(px(15.)).text_color(theme.muted_foreground).into_any_element();
             row(what, id, mark, label, (false, lit), going.is_none(), &pick, &theme, cx).child(div().ml(px(18.)).child(crate::widgets::kbd_hint(&keys, &theme))).into_any_element()
         }
-        Entry::Person { id, name, face } => row(what, id, face(28., &theme), name, (false, lit), going.is_none(), &pick, &theme, cx).h(px(42.)).px(px(8.)).max_w(px(280.)).into_any_element(),
         Entry::App { id, icon, label, chosen } => {
             let mark = match icon {
                 Some(icon) => img(icon).size(px(18.)).flex_shrink_0().into_any_element(),
@@ -456,6 +459,7 @@ fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pi
         .shadow(float_shadow(&theme))
         .occlude()
         .child(v_flex().id("menu-rows").max_h(px(whole_lines(&m.entries, m.room.unwrap_or(476.).min(476.)))).overflow_y_scroll().track_scroll(scroll).children(rows));
+    let up = m.under.filter(|under| crate::widgets::goes_up(*under, whole_lines(&m.entries, m.room.unwrap_or(476.).min(476.)) + 12.));
     // Both ways drawn off the menu's own clock on the card, never in an
     // animation's box with an id, which would give every row a new id as
     // the menu came to rest or began to go (`docs/design.md`, A motion
@@ -468,7 +472,7 @@ fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pi
                 now
             });
             let (t, moving) = crate::widgets::run(born, MENU_IN);
-            body.opacity(t).mt(px(-4. * (1. - t))).when(moving, |d| d.child(crate::widgets::next_frame())).into_any_element()
+            body.opacity(t).when(up.is_none(), |d| d.mt(px(-4. * (1. - t)))).when(moving, |d| d.child(crate::widgets::next_frame())).into_any_element()
         }
         Some(gone) => {
             let left = 1. - (gone.as_secs_f32() / MENU_OUT.as_secs_f32()).min(1.);
@@ -491,7 +495,14 @@ fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pi
         .inset_0()
         .child(sheet)
         // Kept inside the window, so the room at its right is the room at its left.
-        .child(anchored().position(m.at).snap_to_window_with_margin(px(8.)).child(body))
+        .child(
+            match up {
+                Some(over) => anchored().anchor(Anchor::BottomLeft).position(point(over.left(), over.top() - px(4.))),
+                None => anchored().position(m.at),
+            }
+            .snap_to_window_with_margin(px(8.))
+            .child(body),
+        )
         .into_any_element()
 }
 

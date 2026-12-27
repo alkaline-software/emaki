@@ -10,12 +10,12 @@ use deckcraft_model::resolve::{self, Ctx};
 use deckcraft_model::style::ColorRef;
 use deckcraft_model::text::{Align, Anchor, AutoFit, Bullet, Caps, Paragraph, RunProps, Spacing, Strike, TextDir};
 
+use super::view::Way;
 use super::*;
-use crate::office_ui::{divider, page_box, view_one, view_row, view_w, zoom_parts, Card, Cell as Cell2, Cells, Colors, Entry, Face, List as Rows, Lit, Row, Swatch, words_size};
+use crate::viewer::Press;
+use crate::office_ui::{Card, Cell as Cell2, Cells, Colors, Entry, Face, List as Rows, Lit, Row, Swatch};
 use crate::menu;
 use crate::ribbon::row_on;
-use crate::widgets::swallow_click;
-use gpui_component::Sizable as _;
 
 /// The most runs of letters looked through for what they share.
 const MOST: usize = 600;
@@ -307,112 +307,81 @@ pub(super) fn outline(name: &str, w: f64, h: f64) -> Vec<Vec<At2>> {
 const WIDTHS: [f64; 6] = [0.5, 1., 1.5, 2.25, 3., 6.];
 
 impl DeckPane {
-    /// Which slide of how many, and how large: at the strip's right end, as
-    /// every pane has its place and its zoom.
-    pub fn view_strip(&self, share: f32, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let (n, at) = self.state().map_or((0, 0), |d| (d.doc.slides.len(), d.selection.slide));
-        let hidden = self.state().and_then(|d| d.current_slide()).is_some_and(|s| s.hidden);
-        let inside = |here_too: bool| match &self.slide_field {
-            Some(field) if here_too => gpui_component::input::Input::new(field).appearance(false).bordered(false).px(px(0.)).with_size(gpui_component::Size::Size(px(words_size() / 0.875))).into_any_element(),
-            _ => div().child(if n == 0 { String::new() } else { (at + 1).to_string() }).into_any_element(),
-        };
-        let page = page_box("deck-slide-box", inside(share >= 0.), n, n > 0, t("Go to Slide").into(), cx)
-            .on_mouse_down(MouseButton::Left, |_, window, cx| {
-                window.prevent_default();
-                cx.stop_propagation()
-            })
-            .when(n > 0, |d| {
-                d.on_click(cx.listener(move |this, _, window, cx| {
-                    if this.slide_field.is_none() {
-                        this.ask_slide(at + 1, window, cx);
-                    }
-                }))
-            });
-        let percent = self.percent();
-        let [out, how, closer] = zoom_parts(["deck-zoom-out", "deck-zoom", "deck-zoom-in"], (self.fit, percent, phrase("Whole Slide")), n > 0, &self.anchors, cx);
-        let note = |words: &'static str| div().flex_shrink_1().min_w_0().truncate().pr(px(10.)).text_size(px(words_size())).text_color(theme.muted_foreground).child(t(words)).into_any_element();
-        // What gives way to the names there is room for only with the rest.
-        let mut notes = Vec::new();
-        if share >= 0. {
-            notes.extend(matches!(self.kept, Kept::Apart).then(|| note(phrase("Saved only under another name"))));
-            notes.extend(hidden.then(|| note(phrase("Hidden"))));
+    /// Which slide of how many, for the foot: none of none while it is read.
+    pub(crate) fn which_page(&self) -> crate::viewer::PageAt {
+        let (all, at) = self.state().map_or((0, 0), |d| (d.doc.slides.len(), d.selection.slide));
+        crate::viewer::PageAt { here: at + 1, all }
+    }
+
+    /// How large its slides are, for the foot.
+    pub(crate) fn size_now(&self) -> crate::viewer::SizeNow {
+        crate::viewer::SizeNow { fit: self.fit, percent: self.percent(), fits: Some(phrase("Fit Slide")), wide: true, whole: None }
+    }
+
+    /// What the foot has of a deck, as PowerPoint's: the notes and the
+    /// comments, and the ways it is seen, the show among them.
+    pub(crate) fn foot_presses(&self) -> (Vec<Press>, Vec<Press>) {
+        if self.slide_now().is_none() {
+            return Default::default();
         }
-        let one = view_one("deck-view", Some((inside(share < 0.), n)), self.fit.words(percent, phrase("Whole Slide")), n > 0, &self.anchors, cx).when(n > 0, |d| {
-            d.on_click(cx.listener(|this, _, window, cx| {
-                swallow_click(window, cx);
-                if this.slide_field.is_none() {
-                    this.drop_view("deck-view", vec![(t("Go to Slide"), MenuDo::Deck("go-page")), ("", MenuDo::Rule), (t("Zoom In"), MenuDo::Deck("zoom-in")), (t("Zoom Out"), MenuDo::Deck("zoom-out")), ("", MenuDo::Rule)], cx);
-                }
-            }))
-        });
-        let mut parts = vec![page.into_any_element(), divider(&theme).into_any_element()];
-        parts.extend([
-            out.on_click(cx.listener(|this, _, window, cx| {
-                swallow_click(window, cx);
-                this.zoom(Some(false), cx);
-            }))
-            .into_any_element(),
-            how.on_click(cx.listener(|this, _, window, cx| {
-                swallow_click(window, cx);
-                this.drop_view("deck-zoom", Vec::new(), cx);
-            }))
-            .into_any_element(),
-            closer
-                .on_click(cx.listener(|this, _, window, cx| {
-                    swallow_click(window, cx);
-                    this.zoom(Some(true), cx);
-                }))
-                .into_any_element(),
-        ]);
-        h_flex().flex_shrink_0().gap(px(2.)).children(notes).child(view_row(parts, Some(one.into_any_element()), view_w(Some(n), share, cx), share)).into_any_element()
+        let press = |id, icon, words, on| Press { id, icon, words, on };
+        let normal = self.way == Way::Slide && !self.mastering();
+        let parts = vec![press("foot-notes", "icons/notes.svg", phrase("Notes"), normal && super::more::notes_out()), press("foot-comments", "icons/message.svg", phrase("Comments"), false)];
+        let ways = vec![
+            press("foot-normal", "icons/presentation.svg", phrase("Normal|view"), normal),
+            press("foot-sorter", "icons/layout-grid.svg", phrase("Slide Sorter"), self.way == Way::Sorter),
+            press("foot-reading", "icons/book-open.svg", phrase("Reading View"), false),
+            press("foot-show", "icons/play.svg", phrase("Slide Show"), false),
+        ];
+        // A layout has no notes and no comments.
+        (if self.mastering() { Vec::new() } else { parts }, ways)
     }
 
-    /// The sizes there are, under the control that says which it is, after
-    /// what else that one stands for.
-    fn drop_view(&self, at: &'static str, mut items: Vec<(&'static str, MenuDo)>, cx: &mut Context<Self>) {
-        let Some(under) = self.anchors.borrow().get(at).copied() else { return };
-        items.extend([(t("Fit Page"), MenuDo::Deck("zoom-fit")), (t("Fit Width"), MenuDo::Deck("zoom-width")), (t("Whole Slide"), MenuDo::Deck("zoom-whole")), ("", MenuDo::Rule)]);
-        items.extend([("50%", "zoom-50"), ("75%", "zoom-75"), ("100%", "zoom-100"), ("150%", "zoom-150"), ("200%", "zoom-200")].map(|(words, id)| (words, MenuDo::Deck(id))));
-        cx.emit(DeckEvent::Menu(point(under.left(), under.bottom() + px(4.)), items));
-    }
-
-    /// How wide `view_strip` stands, its notes left out: they give way.
-    pub fn view_wide(&self, share: f32, cx: &App) -> f32 {
-        view_w(Some(self.state().map_or(0, |d| d.doc.slides.len())), share, cx)
-    }
-
-    /// The field a slide's number is typed in, out in the strip.
-    pub(super) fn ask_slide(&mut self, here: usize, window: &mut Window, cx: &mut Context<Self>) {
-        use gpui_component::input::{InputEvent, InputState};
-        swallow_click(window, cx);
-        let field = cx.new(|cx| InputState::new(window, cx));
-        field.update(cx, |s, cx| {
-            s.set_value(here.to_string(), window, cx);
-            s.focus(window, cx);
-            s.select_all(window, cx);
-        });
-        cx.subscribe_in(&field, window, |this, field, e: &InputEvent, window, cx| match e {
-            InputEvent::PressEnter { .. } => {
-                if let Ok(n) = field.read(cx).value().trim().parse::<usize>() {
-                    let last = this.state().map_or(0, |d| d.doc.slides.len());
-                    if last > 0 {
-                        this.go(n.clamp(1, last) - 1, cx);
-                    }
-                }
-                this.slide_field = None;
-                this.take_side(Side::Stage, window, cx);
-                cx.notify();
+    /// One of them pressed, `under` where it stands.
+    pub(crate) fn foot_press(&mut self, id: &str, under: Option<Bounds<Pixels>>, window: &mut Window, cx: &mut Context<Self>) {
+        let normal = |this: &mut Self, cx: &mut Context<Self>| {
+            if this.mastering() {
+                this.master_close(cx);
             }
-            InputEvent::Blur => {
-                this.slide_field = None;
-                cx.notify();
+            if this.way != Way::Slide {
+                this.way_turn(Way::Slide, cx);
             }
+        };
+        match id {
+            // Seen another way there are none to be out: the press has the slide again, and them.
+            "foot-notes" if self.way != Way::Slide => {
+                normal(self, cx);
+                super::more::notes_turn(true, cx);
+            }
+            "foot-notes" => super::more::notes_turn(!super::more::notes_out(), cx),
+            "foot-comments" => {
+                let Some(under) = under else { return };
+                let mut rows = vec![crate::menu::Entry::choice("ask:comment", "icons/message-plus.svg", t("New Comment"))];
+                let said = self.comment_rows(None);
+                if !said.is_empty() {
+                    rows.push(crate::menu::Entry::Rule);
+                    rows.extend(said);
+                }
+                self.menus.show_under("deck-foot-comments", under, rows);
+            }
+            "foot-normal" => normal(self, cx),
+            "foot-sorter" if self.way != Way::Sorter => {
+                normal(self, cx);
+                self.way_turn(Way::Sorter, cx);
+            }
+            "foot-reading" => self.present_as(true, false, true, super::show::For::Seeing, None, window, cx),
+            "foot-show" => self.present(true, false, window, cx),
             _ => {}
-        })
-        .detach();
-        self.slide_field = Some(field);
+        }
         cx.notify();
+    }
+
+    /// What the foot says of the slide, or of the file, and its sign.
+    pub(crate) fn foot_note(&self) -> Option<(&'static str, &'static str)> {
+        if matches!(self.kept, Kept::Apart) {
+            return Some(("icons/info-circle.svg", phrase("Saved only under another name")));
+        }
+        self.state().and_then(|d| d.current_slide()).filter(|s| s.hidden).map(|_| ("icons/eye-off.svg", phrase("Hidden")))
     }
 
     /// The fill and the outline of the first shape chosen, where each is

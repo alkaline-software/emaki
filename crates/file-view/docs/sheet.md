@@ -67,7 +67,7 @@ Each page holds what Excel for Mac's tab of the same name holds, as far as the e
 - **A tool with kinds has them behind the arrow after it** (`Tool::kinds`), and the press alone does the usual one: the underline, the wrapping, the merge, the sum, the paste, the filter, a table's total row, a report's refresh, Calculate Now.
 - **What Excel asks in a dialog is a card under the tool** (`card:` and its topic). It is as wide as its words need in the language, holds as many whole lines as there is room for under it, scrolls past that by whole lines with a line at the edge, and keeps ⇥ to itself. A thing in a list is words that are pressed; it is a field only while its name is written (`WRITING`).
 - **A row of a menu that ends in `…` and begins with `more:`** opens its own list, or a card of drawings, in the menu's place: the rules of conditional formatting, a chart's legend and trendline, the outline's levels, the kinds of chart used less.
-- **The find stands beside the zoom**, as in Word. A table that is a text has it at the end of its row.
+- **The find stands at the right of the pages' names**, as in Word. A table that is a text has it at the end of its row.
 - **Nothing is on two pages that Excel has on one.** The header and footer are on Insert, the comments' older notes on Review, the zoom's own sizes in the zoom's menu.
 - **A table that is a text** has one row of icons, all in sight at 1280 points: sorting and filtering first, then rows and columns, figures, words and the find.
 

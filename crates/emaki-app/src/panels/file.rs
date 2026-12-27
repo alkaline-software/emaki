@@ -93,6 +93,8 @@ struct Emaki;
 thread_local! {
     /// How the panes were left, in `ui.json` with the window's own.
     static KEPT: RefCell<Option<ToolsKept>> = const { RefCell::new(None) };
+    /// The corners of the card the pane reaches, at its bottom's left and right.
+    static CORNERS: std::cell::Cell<(bool, bool)> = const { std::cell::Cell::new((false, false)) };
 }
 
 pub(crate) fn tools_kept() -> ToolsKept {
@@ -125,6 +127,13 @@ impl file_view::Host for Emaki {
         file_view::Rows::Slim
     }
 
+    /// Its foot's first and last control go by the card's corners it is in.
+    fn page(&self) -> file_view::Page {
+        let round = |on: bool| if on && !crate::beside::on() { crate::workbench::CARD_R } else { px(0.) };
+        let (left, right) = CORNERS.get();
+        file_view::Page { corners: Corners { bottom_left: round(left), bottom_right: round(right), ..Default::default() }, ..Default::default() }
+    }
+
     fn open_elsewhere(&self, path: &Path) {
         crate::sys::open_path(path);
     }
@@ -155,6 +164,7 @@ pub(crate) fn goes_by(cfg: &emaki_core::config::AppConfig, cx: &App) -> GoesBy {
     let files = file_view::Settings {
         preview: sizes.preview,
         editor: sizes.editor,
+        whole: (emaki_core::config::TextSizes::MEDIUM.preview, emaki_core::config::TextSizes::MEDIUM.editor),
         raw: cfg.file_view == "raw",
         writing: cfg.check_writing.then(|| cfg.writing_language.clone()),
         formats: if cfg.format_on_save { cfg.format_langs.clone() } else { Vec::new() },
@@ -408,9 +418,27 @@ impl Workbench {
             ViewerEvent::Bad(words) => self.notice = Some(Notice { of_file, ..Notice::error(words.clone()) }),
             ViewerEvent::Made { words, file } => self.notice = Some(Notice { of_file, made: Some(file.clone()), ..Notice::said(words.clone()) }),
             ViewerEvent::Navigation => self.file_nav_toggle(cx),
+            ViewerEvent::Writing { check, language } => {
+                let (check, language) = (*check, language.clone());
+                self.set_writing(
+                    move |a| {
+                        a.check_writing = check;
+                        if let Some(language) = language {
+                            a.writing_language = language;
+                        }
+                    },
+                    cx,
+                );
+            }
             ViewerEvent::Size { written, closer } => {
                 let (written, closer) = (*written, *closer);
                 let whole = emaki_core::config::TextSizes::MEDIUM;
+                // From a step of the settings' (Small, Medium, Large) a size of
+                // a file's own is one of Custom, the others as the step has them.
+                if self.cfg.app.chat_size != "custom" {
+                    self.cfg.app.sizes = Some(self.cfg.app.text_sizes());
+                    self.cfg.app.chat_size = "custom".into();
+                }
                 self.set_text_size(
                     move |s| {
                         let (size, own) = if written { (&mut s.editor, whole.editor) } else { (&mut s.preview, whole.preview) };
@@ -842,6 +870,11 @@ impl Workbench {
         let (v, leaving) = self.file_drawn()?;
         let w = self.file_pane_w();
         let play = live.map(|(opening, at, _)| (opening, at));
+        // The tree is between it and the card's edge while it is out; enlarged
+        // it reaches the other edge, less the terminal there.
+        let outer = !(self.panels_shown().0 || self.panel_leaving());
+        let inner = self.file_big_t() >= 1. && !self.term_panel_shown();
+        CORNERS.set(if self.files_right() { (inner, outer) } else { (outer, inner) });
         Some(
             div()
                 .h_full()

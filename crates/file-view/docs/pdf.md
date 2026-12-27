@@ -1,6 +1,6 @@
 # PDF
 
-A PDF has a pane of its own (`Reader` in `src/reader.rs`), as a Word document has: the file's `Pane` makes it (`sync_reader`), gives it the sheet's room before each draw, and hands it the window's zoom, find, Navigation and Escape. Its tools are in the tools' row (`pane/bar.rs`), its page and zoom at the row's right end as every pane's are. It opens at Fit Page (`viewer.md`), by the size most of its pages have, and a wider one among them has a smaller size of its own, whole in the room.
+A PDF has a pane of its own (`Reader` in `src/reader.rs`), as a Word document has: the file's `Pane` makes it (`sync_reader`), gives it the sheet's room before each draw, and hands it the window's zoom, find, Navigation and Escape. Its tools are in the tools' row (`pane/bar.rs`), its page and zoom at the window's foot as every pane's are. It opens at Fit Page (`viewer.md`), by the size most of its pages have, and a wider one among them has a smaller size of its own, whole in the room.
 
 | File | What is in it |
 |---|---|
@@ -10,7 +10,7 @@ A PDF has a pane of its own (`Reader` in `src/reader.rs`), as a Word document ha
 | `reader/tiles.rs` | what is drawn and in what order (`plan`), and the shelf it is kept on |
 | `reader/work.rs` | the threads that draw and read, and cutting a drawing into squares |
 | `reader/words.rs` `search.rs` `find.rs` | a page's letters in reading order; the folding a search goes by; the find and its card |
-| `reader/view.rs` `side.rs` `strip.rs` | what is drawn: the pages and links, the panel beside them (`panel.rs`), the page and the zoom |
+| `reader/view.rs` `side.rs` `strip.rs` | what is drawn: the pages and links, the panel beside them (`panel.rs`), and what the foot says of them |
 | `reader/marks.rs` | what is done to the file: the changes, undo, showing them, saving, drafts |
 | `reader/hand.rs` | the pointer on marks and fields, a tool in the hand, the keys, the clipboard |
 | `reader/over.rs` | what stands over the pages for it: a mark in the hand, its handles, words being typed, a card |

@@ -3,6 +3,7 @@
 //! foot with the workbook's sheets, the figures of what is chosen and how
 //! the file is written.
 
+use gpui_component::tooltip::ManagedTooltipExt as _;
 use gpui_component::Icon;
 use file_core::table::query;
 
@@ -11,8 +12,8 @@ use super::*;
 use crate::widgets::Lights as _;
 use crate::i18n::{phrase, thousands};
 use crate::menu::Entry;
-use crate::office_ui::{step, strip_button, view_row, zoom_parts, Lit};
-use crate::ribbon::{call, menu, set, Hue, Set};
+use crate::ribbon::{call, measure, menu, set, Hue, Set};
+use crate::viewer::{foot_control, foot_folded, Form, FOOT_BUTTON, FOOT_CONTROL, FOOT_FOLDED, FOOT_ROUND};
 
 /// The figures of what is chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -190,60 +191,9 @@ impl SheetPane {
         ]
     }
 
-    /// How large: at the strip's right end, as every pane has its zoom.
-    pub fn view_strip(&self, share: f32, cx: &mut Context<Self>) -> AnyElement {
-        let [out, how, closer] = zoom_parts(["sheet-zoom-out", "sheet-zoom", "sheet-zoom-in"], (self.shown, self.zoom, phrase("Whole Page")), true, &self.anchors, cx);
-        let find = self.finds_here().then(|| {
-            strip_button("sheet-find-tool", "icons/search.svg", t("Find (⌘F)"), if self.finding() { Lit::On } else { Lit::Off }, true, cx.theme()).on_click(cx.listener(|this, _, window, cx| {
-                crate::widgets::swallow_click(window, cx);
-                this.find_turn(false, window, cx)
-            }))
-        });
-        let one = crate::office_ui::view_one("sheet-view", None, self.shown.words(self.zoom, phrase("Whole Page")), true, &self.anchors, cx).on_click(cx.listener(|this, _, window, cx| {
-            crate::widgets::swallow_click(window, cx);
-            this.drop_view("sheet-view", crate::office_ui::view_rows(None), cx);
-        }));
-        let mut parts = Vec::new();
-        parts.extend([
-            out.on_click(cx.listener(|this, _, window, cx| {
-                crate::widgets::swallow_click(window, cx);
-                this.zoom_step(-1, cx);
-            }))
-            .into_any_element(),
-            how.on_click(cx.listener(|this, _, window, cx| {
-                crate::widgets::swallow_click(window, cx);
-                this.drop_view("sheet-zoom", Vec::new(), cx);
-            }))
-            .into_any_element(),
-            closer
-                .on_click(cx.listener(|this, _, window, cx| {
-                    crate::widgets::swallow_click(window, cx);
-                    this.zoom_step(1, cx);
-                }))
-                .into_any_element(),
-        ]);
-        h_flex().flex_shrink_0().gap(px(2.)).children(find).child(view_row(parts, Some(one.into_any_element()), crate::office_ui::view_w(None, share, cx), share)).into_any_element()
-    }
-
-    /// The sizes there are, under the control that says which it is, after
-    /// what else that one stands for.
-    fn drop_view(&mut self, at: &'static str, mut list: Vec<Entry>, cx: &mut Context<Self>) {
-        let now = (self.zoom * 100.).round() as i32;
-        let fit = self.shown == Fit::Page;
-        list.extend([Entry::Choice { id: "fit-page".into(), icon: "icons/focus-2.svg", label: t("Fit Page").into(), picture: false, chosen: fit }, Entry::Rule]);
-        list.extend([50, 75, 90, 100, 125, 150, 200, 300].map(|z| Entry::Choice { id: format!("zoom-{z}").into(), icon: "icons/search.svg", label: format!("{z}%").into(), picture: false, chosen: !fit && z == now }));
-        self.drop_under(at, list, cx);
-    }
-
-    /// How wide `view_strip` stands.
-    pub fn view_wide(&self, share: f32, cx: &App) -> f32 {
-        crate::office_ui::view_w(None, share, cx) + if self.finds_here() { step() } else { 0. }
-    }
-
-    /// Whether the find's button stands beside the zoom, as every Office
-    /// file's does. A text's is among its tools.
-    fn finds_here(&self) -> bool {
-        self.data.book().is_some() && !crate::host::acts_apart()
+    /// How large its cells are, for the foot.
+    pub(crate) fn size_now(&self) -> crate::viewer::SizeNow {
+        crate::viewer::SizeNow { fit: self.shown, percent: self.zoom, fits: Some(phrase("Fit Page")), wide: false, whole: None }
     }
 
     /// The faces offered: the one here, those the workbook uses, and the
@@ -353,74 +303,136 @@ impl SheetPane {
             .into_any_element()
     }
 
-    pub(super) fn render_foot(&self, theme: &gpui_component::Theme, cx: &mut Context<Self>) -> AnyElement {
-        let wash = theme.foreground.opacity(0.07);
-        let press = |id: &'static str, words: String| {
-            div().id(id).relative().flex_shrink_0().h(px(20.)).px(px(6.)).flex().items_center().rounded(px(5.)).lights(id, wash).cursor_pointer().child(crate::widgets::anchor(&self.anchors, id)).child(words).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-        };
-        let sums = self.sums(cx).filter(|s| s.cells > 1 && !self.single());
-        let n = self.data.filled();
-        let mut words: Vec<AnyElement> = Vec::new();
-        let figure = |name: &'static str, v: f64| {
-            let text = neat(v);
-            h_flex()
-                .id(name)
-                .gap(px(5.))
-                .px(px(5.))
-                .h(px(20.))
-                .rounded(px(5.))
-                .flex_shrink_0()
-                .lights(format!("figure-{name}"), wash)
-                .cursor_pointer()
-                .child(div().child(t(name)))
-                .child(div().text_color(theme.foreground).child(text.clone()))
-                .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(bare(v)));
-                    this.tell(tf("{what} copied.", &[("what", &text)]), cx);
-                }))
-                .into_any_element()
-        };
-        if let Some(s) = sums {
+    // -- the foot --------------------------------------------------------------------
+
+    /// What is said of the cells chosen, or with one of them of the table: each
+    /// figure by its name with its number, or in words alone.
+    fn figures_told(&self, cx: &mut Context<Self>) -> Vec<Told> {
+        if let Some(s) = self.sums(cx).filter(|s| s.cells > 1 && !self.single()) {
+            let mut all = Vec::new();
             if s.numbers > 0 {
-                words.push(figure(phrase("Sum"), s.sum));
-                words.push(figure(phrase("Average"), s.sum / s.numbers as f64));
-                words.push(figure(phrase("Min"), s.min));
-                words.push(figure(phrase("Max"), s.max));
+                all.extend([Told::Figure(phrase("Sum"), s.sum), Told::Figure(phrase("Average"), s.sum / s.numbers as f64), Told::Figure(phrase("Min"), s.min), Told::Figure(phrase("Max"), s.max)]);
             }
-            words.push(figure(phrase("Count"), s.filled as f64));
-        } else {
-            let all = self.data.text().map_or(n.0, |d| d.table.rows() as u32 - d.head.min(d.table.rows() as u32)) as usize;
-            let shown = self.data.text().filter(|d| d.shown.is_some()).map(|d| d.rows().saturating_sub(d.head) as usize);
-            let (shown, all) = self.let_through().map_or((shown, all), |(some, of)| (Some(some), of));
-            let rows = match shown {
-                Some(shown) => tf("{n} of {all} rows", &[("n", &thousands(shown)), ("all", &thousands(all))]),
-                None => many(all, phrase("{n} row"), phrase("{n} rows")),
-            };
-            words.push(div().px(px(5.)).flex_shrink_0().child(rows).into_any_element());
-            words.push(div().px(px(5.)).flex_shrink_0().child(many(n.1 as usize, phrase("{n} column"), phrase("{n} columns"))).into_any_element());
+            all.push(Told::Figure(phrase("Count"), s.filled as f64));
+            return all;
         }
-        let mut row = h_flex().flex_shrink_0().w_full().h(px(28.)).px(px(8.)).gap(px(2.)).border_t_1().border_color(theme.border).text_size(px(11.)).text_color(theme.muted_foreground)
-            // A press beside its words leaves the keyboard with the grid.
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
-        if let Some(b) = self.data.book() {
+        let n = self.data.filled();
+        let all = self.data.text().map_or(n.0, |d| d.table.rows() as u32 - d.head.min(d.table.rows() as u32)) as usize;
+        let shown = self.data.text().filter(|d| d.shown.is_some()).map(|d| d.rows().saturating_sub(d.head) as usize);
+        let (shown, all) = self.let_through().map_or((shown, all), |(some, of)| (Some(some), of));
+        let rows = match shown {
+            Some(shown) => tf("{n} of {all} rows", &[("n", &thousands(shown)), ("all", &thousands(all))]),
+            None => many(all, phrase("{n} row"), phrase("{n} rows")),
+        };
+        vec![Told::Words(rows), Told::Words(many(n.1 as usize, phrase("{n} column"), phrase("{n} columns")))]
+    }
+
+    /// Each sheet that is not hidden, with how wide its tab is.
+    pub(crate) fn sheets(&self, cx: &App) -> Vec<SheetTab> {
+        let Some(b) = self.data.book() else { return Vec::new() };
+        let color = |s: &gridcraft_model::Sheet| s.tab_color.and_then(|c| c.resolve(&b.wb().theme)).map(|[r, g, b]| gpui::rgb((r as u32) << 16 | (g as u32) << 8 | b as u32).into());
+        b.wb().sheets.iter().enumerate().filter(|(_, s)| s.visibility == gridcraft_model::Visibility::Visible).map(|(ix, s)| {
+            let color = color(s);
+            SheetTab { ix, name: s.name.clone().into(), wide: sheet_w(&s.name, color.is_some(), cx) + 2., color }
+        }).collect()
+    }
+
+    /// What separates a text's cells, by its name, and its encoding where that
+    /// is not the usual one.
+    fn sep_said(&self) -> Option<(char, Option<SharedString>)> {
+        let d = self.data.text().filter(|d| d.shape.is_none())?;
+        Some((d.table.sep(), (!d.coding.is_plain()).then(|| SharedString::from(d.coding.name().to_string()))))
+    }
+
+    /// How wide the foot's part that is a table's is, in this form. Its sheets
+    /// scroll where they are more than their share of `whole`.
+    pub(crate) fn foot_w(&self, form: &Form, sheets: &[SheetTab], whole: f32, cx: &App) -> f32 {
+        let tabs = match (self.data.book().is_some(), form.tabs) {
+            (false, _) => 0.,
+            (_, true) => sheets.iter().map(|s| s.wide).sum::<f32>().min((whole * 0.4).max(110.)) + FOOT_BUTTON + 2.,
+            (_, false) => 90.,
+        };
+        tabs + self.beside_sheets(form, cx)
+    }
+
+    /// How wide what stands after the sheets is.
+    fn beside_sheets(&self, form: &Form, cx: &App) -> f32 {
+        // As wide as the figures usually are, which are not summed for this:
+        // with the real ones the bar changed its form as the cells were chosen.
+        let figures = match form.figures {
+            2 if self.single() => 150.,
+            2 => 400.,
+            1 => 120.,
+            _ => FOOT_FOLDED,
+        };
+        let parted = self.sep_said().map_or(0., |(sep, coding)| if form.names { measure(sep_name(sep), 11.5, FontWeight::NORMAL, cx) + 12. + coding.map_or(0., |c| measure(&c, 11.5, FontWeight::NORMAL, cx) + 14.) } else { FOOT_BUTTON } + 2.);
+        8. + figures + parted
+    }
+
+    /// The sheets, the figures of what is chosen and how the file is written:
+    /// what the window's foot has of a table (`viewer/foot.rs`), in so much of
+    /// it. `round` is its first control's corner in the window's.
+    pub(crate) fn foot(&self, form: &Form, sheets: Vec<SheetTab>, room: f32, round: f32, cx: &mut Context<Self>) -> AnyElement {
+        let theme = &cx.theme().clone();
+        let told = self.figures_told(cx);
+        let at = &self.anchors;
+        let mut row = h_flex().w(px(room)).gap(px(2.)).overflow_hidden();
+        let more = |id: &'static str, icon: &'static str, words: String| {
+            foot_folded(foot_control(id, true, theme), icon).child(crate::widgets::anchor(at, id)).managed_tooltip(move |window, cx| crate::widgets::tip(words.clone(), window, cx))
+        };
+        if let (Some(b), true) = (self.data.book(), form.tabs) {
             let now = b.ix();
-            let tabs = h_flex().id("sheet-tabs").flex_shrink(1.).min_w_0().overflow_x_scroll().gap(px(2.)).children(b.wb().sheets.iter().enumerate().filter(|(_, s)| s.visibility == gridcraft_model::Visibility::Visible).map(|(ix, s)| {
+            let wash = theme.foreground.opacity(0.07);
+            // Those there is no room for are in a list as well.
+            let list = (sheets.iter().map(|s| s.wide).sum::<f32>() + self.beside_sheets(form, cx) + FOOT_BUTTON + 4. > room).then(|| {
+                let words = SharedString::from(t("Sheets"));
+                foot_control(SHEETS, true, theme)
+                    .w(px(FOOT_BUTTON))
+                    .justify_center()
+                    .rounded_bl(px(round))
+                    .child(crate::widgets::anchor(at, SHEETS))
+                    .child(Icon::default().path("icons/menu.svg").with_size(px(13.)))
+                    .managed_tooltip(move |window, cx| crate::widgets::tip(words.clone(), window, cx))
+                    .on_click(cx.listener(|this, _, window, cx| this.drop_sheets(window, cx)))
+            });
+            // As many of them as are whole in the room there is, the one
+            // showing among them when it is another or the room is.
+            let have = room - self.beside_sheets(form, cx) - FOOT_BUTTON * 2. - 12.;
+            let whole = list.is_some().then(|| {
+                let wide: Vec<f32> = sheets.iter().map(|s| s.wide).collect();
+                if self.tabs_for.replace((now, room)) != (now, room) {
+                    let n = sheets.iter().position(|s| s.ix == now).unwrap_or(0);
+                    let from = first_with(&wide, n, -f32::from(self.tabs_at.offset().x), have);
+                    self.tabs_at.set_offset(point(px(-wide[..from].iter().sum::<f32>()), px(0.)));
+                }
+                whole_from(&wide, -f32::from(self.tabs_at.offset().x), have)
+            });
+            let round = if list.is_some() { FOOT_ROUND } else { round };
+            // Those in view and a room either way: the rest are room alone.
+            let off = -f32::from(self.tabs_at.offset().x);
+            let (from, to) = in_view(&sheets, off - room, off + 2. * room);
+            let gone = |all: &[SheetTab]| (!all.is_empty()).then(|| div().flex_shrink_0().w(px(all.iter().map(|s| s.wide).sum::<f32>() - 2.)));
+            let (before, after) = (gone(&sheets[..from]), gone(&sheets[to..]));
+            let near = sheets.into_iter().skip(from).take(to - from);
+            let tabs = h_flex().id("sheet-tabs").flex_shrink(1.).min_w_0().rounded_bl(px(round)).overflow_x_scroll().track_scroll(&self.tabs_at).when_some(whole, |d, w| d.max_w(px(w - 2.))).gap(px(2.)).children(before).children(near.enumerate().map(|(n, SheetTab { ix, name, wide, color })| {
                 let here = ix == now;
-                let color = s.tab_color.and_then(|c| c.resolve(&b.wb().theme)).map(|[r, g, b]| gpui::rgb((r as u32) << 16 | (g as u32) << 8 | b as u32));
                 h_flex()
                     .id(("sheet-tab", ix))
                     .flex_shrink_0()
-                    .h(px(22.))
-                    .px(px(10.))
+                    .h(px(FOOT_CONTROL))
+                    // To the point, for the row begins and ends between two.
+                    .w(px(wide - 2.))
+                    .justify_center()
+                    .whitespace_nowrap()
                     .gap(px(6.))
-                    .rounded(px(6.))
+                    .rounded(px(FOOT_ROUND))
+                    .when(n == 0 && from == 0, |d| d.rounded_bl(px(round)))
                     .text_size(px(12.))
                     .when(here, |d| d.text_color(theme.foreground))
                     .lights_or(format!("sheet-tab-{}-{ix}", cx.entity_id()), here, wash, theme.primary.opacity(0.14))
                     .cursor_pointer()
                     .children(color.map(|c| div().size(px(7.)).rounded_full().bg(c)))
-                    .child(s.name.clone())
+                    .child(name)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                         crate::widgets::swallow_click(window, cx);
@@ -443,44 +455,237 @@ impl SheetPane {
                         this.menus.show("sheet", e.position, list);
                         cx.notify();
                     }))
-            }));
-            row = row.child(tabs).child(
-                div()
-                    .id("sheet-add")
-                    .flex_shrink_0()
-                    .size(px(22.))
-                    .flex()
-                    .items_center()
+            })).children(after);
+            row = row.children(list).child(tabs).child(
+                foot_control("sheet-add", true, theme)
+                    .w(px(FOOT_BUTTON))
                     .justify_center()
-                    .rounded(px(6.))
-                    .lights("sheet-add", wash)
-                    .cursor_pointer()
                     .child(Icon::default().path("icons/plus.svg").with_size(px(13.)))
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .on_click(cx.listener(|this, _, window, cx| this.menu_act("sheet-add", window, cx))),
             );
+        } else if let Some(b) = self.data.book() {
+            // One button by the name of the sheet showing, and the rest in what it drops.
+            let name = b.sheet().name.clone();
+            row = row.child(
+                foot_control(SHEETS, true, theme)
+                    .flex_shrink(1.)
+                    .min_w_0()
+                    .px(px(8.))
+                    .gap(px(4.))
+                    .rounded_bl(px(round))
+                    .text_size(px(12.))
+                    .text_color(theme.foreground)
+                    .bg(theme.primary.opacity(0.14))
+                    .child(crate::widgets::anchor(at, SHEETS))
+                    .child(div().min_w_0().truncate().child(name))
+                    .child(Icon::default().path("icons/chevron-up.svg").with_size(px(9.)))
+                    .on_click(cx.listener(|this, _, window, cx| this.drop_sheets(window, cx))),
+            );
         }
-        row = row.child(div().flex_1().min_w(px(8.)))            // One there is no room for goes under the others, out of sight, whole.
-            .child(h_flex().id("sheet-figures").flex_shrink_0().max_w(gpui::relative(0.45)).h(px(20.)).items_start().content_start().flex_wrap().overflow_hidden().gap(px(2.)).children(words.into_iter().map(|w| h_flex().flex_shrink_0().h(px(20.)).items_center().child(w))));
-        if let Some(d) = self.data.text().filter(|d| d.shape.is_none()) {
-            let sep = d.table.sep();
-            let name = |s: char| match s { '\t' => t("Tab"), ';' => t("Semicolon"), '|' => t("Pipe"), _ => t("Comma") };
-            row = row.child(press("sheet-sep", name(sep).into()).on_click(cx.listener(move |this, _, window, cx| {
-                crate::widgets::swallow_click(window, cx);
-                let list = [(',', "sep-comma"), ('\t', "sep-tab"), (';', "sep-semicolon"), ('|', "sep-bar")].into_iter().map(|(s, id)| Entry::Choice { id: id.into(), icon: "icons/columns-2.svg", label: name(s).into(), picture: false, chosen: s == sep }).collect();
-                this.drop_under("sheet-sep", list, cx);
-            })));
-            if !d.coding.is_plain() {
-                row = row.child(div().px(px(6.)).child(d.coding.name()));
+        row = row.child(div().flex_1().min_w(px(4.)));
+        let figure = |told: &Told, cx: &mut Context<Self>| match told {
+            Told::Words(words) => div().px(px(5.)).flex_shrink_0().child(words.clone()).into_any_element(),
+            Told::Figure(name, v) => {
+                let v = *v;
+                foot_control(name, true, theme)
+                    .gap(px(5.))
+                    .px(px(5.))
+                    .child(div().child(t(name)))
+                    .child(div().text_color(theme.foreground).child(neat(v)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        crate::widgets::swallow_click(window, cx);
+                        this.copy_figure(v, cx)
+                    }))
+                    .into_any_element()
             }
+        };
+        row = match (form.figures, told.first()) {
+            (2, _) => {
+                let all: Vec<_> = told.iter().map(|w| figure(w, cx)).collect();
+                // One there is no room for goes under the others, out of sight, whole.
+                row.child(h_flex().id("sheet-figures").flex_shrink_0().max_w(px(room * 0.6)).h(px(FOOT_CONTROL)).items_start().content_start().flex_wrap().overflow_hidden().gap(px(2.)).children(all.into_iter().map(|w| h_flex().flex_shrink_0().h(px(FOOT_CONTROL)).items_center().child(w))))
+            }
+            (1, Some(first)) => row.child(
+                foot_control(FIGURES, true, theme)
+                    .px(px(6.))
+                    .gap(px(5.))
+                    .child(crate::widgets::anchor(at, FIGURES))
+                    .map(|d| match first {
+                        Told::Words(words) => d.child(words.clone()),
+                        Told::Figure(name, v) => d.child(t(name)).child(div().text_color(theme.foreground).child(neat(*v))),
+                    })
+                    .child(Icon::default().path("icons/chevron-up.svg").with_size(px(9.)))
+                    .on_click(cx.listener(|this, _, window, cx| this.drop_told(window, cx))),
+            ),
+            (_, Some(first)) => row.child(more(FIGURES, "icons/sum.svg", first.said()).on_click(cx.listener(|this, _, window, cx| this.drop_told(window, cx)))),
+            _ => row,
+        };
+        if let Some((sep, coding)) = self.sep_said() {
+            let hint = [Some(SharedString::from(sep_name(sep))), coding.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            row = row
+                .child(
+                    foot_control("sheet-sep", true, theme)
+                        .child(crate::widgets::anchor(at, "sheet-sep"))
+                        .map(|d| match form.names {
+                            true => d.px(px(6.)).child(sep_name(sep)),
+                            false => d.w(px(FOOT_BUTTON)).justify_center().child(Icon::default().path("icons/columns-2.svg").with_size(px(13.))).managed_tooltip(move |window, cx| crate::widgets::tip(hint.clone(), window, cx)),
+                        })
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            crate::widgets::swallow_click(window, cx);
+                            let list = [(',', "sep-comma"), ('\t', "sep-tab"), (';', "sep-semicolon"), ('|', "sep-bar")].into_iter().map(|(s, id)| Entry::Choice { id: id.into(), icon: "icons/columns-2.svg", label: sep_name(s).into(), picture: false, chosen: s == sep }).collect();
+                            this.drop_under("sheet-sep", list, cx);
+                        })),
+                )
+                .children(coding.filter(|_| form.names).map(|c| div().px(px(6.)).child(c)));
         }
         row.into_any_element()
     }
+
+    fn copy_figure(&mut self, v: f64, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(bare(v)));
+        self.tell(tf("{what} copied.", &[("what", &neat(v))]), cx);
+    }
+
+    /// Every sheet, the one showing marked, and one more.
+    fn drop_sheets(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::widgets::swallow_click(window, cx);
+        let now = self.data.book().map(|b| b.ix());
+        let mut list: Vec<Entry> = self.sheets(cx).into_iter().map(|SheetTab { ix, name, .. }| Entry::Choice { id: format!("sheet-go:{ix}").into(), icon: "icons/insert-table.svg", label: name, picture: false, chosen: Some(ix) == now }).collect();
+        list.extend([Entry::Rule, Entry::choice("sheet-add", "icons/plus.svg", t("Insert Sheet"))]);
+        self.drop_under(SHEETS, list, cx);
+    }
+
+    /// Every figure, each copied by a press on it.
+    fn drop_told(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        crate::widgets::swallow_click(window, cx);
+        let list = self
+            .figures_told(cx)
+            .into_iter()
+            .map(|told| match told {
+                Told::Words(words) => Entry::Note(words.into()),
+                Told::Figure(_, v) => Entry::choice(format!("figure:{v}"), "icons/copy.svg", told.said()),
+            })
+            .collect();
+        self.drop_under(FIGURES, list, cx);
+    }
+
+    /// A choice of either. Whether it was one.
+    pub(super) fn foot_act(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if let Some(v) = id.strip_prefix("figure:").and_then(|v| v.parse().ok()) {
+            self.copy_figure(v, cx);
+            return true;
+        }
+        let Some(ix) = id.strip_prefix("sheet-go:").and_then(|n| n.parse().ok()) else { return false };
+        self.show_sheet(ix, window, cx);
+        window.focus(&self.focus_handle(cx), cx);
+        true
+    }
+}
+
+/// One thing the foot says of the cells.
+#[derive(Clone, Debug, PartialEq)]
+enum Told {
+    Figure(&'static str, f64),
+    Words(String),
+}
+
+impl Told {
+    fn said(&self) -> String {
+        match self {
+            Told::Figure(name, v) => format!("{}  {}", t(name), neat(*v)),
+            Told::Words(words) => words.clone(),
+        }
+    }
+}
+
+/// The foot's buttons that drop the sheets, and the figures.
+const SHEETS: &str = "sheet-list";
+const FIGURES: &str = "sheet-told";
+
+fn sep_name(sep: char) -> &'static str {
+    match sep {
+        '\t' => t("Tab"),
+        ';' => t("Semicolon"),
+        '|' => t("Pipe"),
+        _ => t("Comma"),
+    }
+}
+
+/// Which tab the row begins at to have the `n`th whole in `have`: the one it
+/// begins at now, `off` along, where that will do.
+fn first_with(wide: &[f32], n: usize, off: f32, have: f32) -> usize {
+    let before = |ix: usize| wide[..ix].iter().sum::<f32>();
+    let least = (0..=n).find(|from| before(n + 1) - before(*from) <= have).unwrap_or(n);
+    let now = (0..wide.len()).find(|ix| before(*ix) >= off - 1.).unwrap_or(0);
+    now.clamp(least, n)
+}
+
+/// How wide the tabs that are whole are, from `off` along: all of `have`
+/// where the row was scrolled to somewhere within one.
+fn whole_from(wide: &[f32], off: f32, have: f32) -> f32 {
+    let mut at = 0.;
+    let Some(from) = wide.iter().position(|w| { let here = (at - off).abs() < 1.; at += w; here }) else { return have };
+    let mut all = 0.;
+    for w in &wide[from..] {
+        if all + w > have && all > 0. {
+            break;
+        }
+        all += w;
+    }
+    all.min(have)
+}
+
+/// The tabs that reach into a stretch of their row, from which to before which.
+fn in_view(all: &[SheetTab], left: f32, right: f32) -> (usize, usize) {
+    let mut at = 0.;
+    let (mut from, mut to) = (all.len(), all.len());
+    for (n, s) in all.iter().enumerate() {
+        if at + s.wide > left && from == all.len() {
+            from = n;
+        }
+        if at >= right {
+            to = n;
+            break;
+        }
+        at += s.wide;
+    }
+    (from.min(to), to)
+}
+
+/// A sheet at the foot: its place in the workbook, and how wide its tab is with
+/// the gap after it.
+pub(crate) struct SheetTab {
+    ix: usize,
+    name: SharedString,
+    wide: f32,
+    color: Option<Hsla>,
+}
+
+/// How wide a sheet's tab is.
+fn sheet_w(name: &str, colored: bool, cx: &App) -> f32 {
+    measure(name, 12., FontWeight::NORMAL, cx).ceil() + 20. + if colored { 13. } else { 0. }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{bare, neat};
+    use super::{bare, first_with, neat, whole_from};
+
+    #[test]
+    fn the_foot_shows_whole_tabs_with_the_sheet_showing_among_them() {
+        let wide = [50., 40., 60., 30., 80.];
+        // The one showing is there already: nothing moves.
+        assert_eq!((first_with(&wide, 1, 0., 100.), whole_from(&wide, 0., 100.)), (0, 90.));
+        // One past the end comes in with as many before it as are whole.
+        assert_eq!((first_with(&wide, 3, 0., 100.), whole_from(&wide, 90., 100.)), (2, 90.));
+        assert_eq!((first_with(&wide, 4, 0., 100.), whole_from(&wide, 180., 100.)), (4, 80.));
+        // And back; one wider than the room has all of it.
+        assert_eq!((first_with(&wide, 0, 90., 100.), whole_from(&wide, 0., 30.)), (0, 30.));
+        let tab = |wide| super::SheetTab { ix: 0, name: "".into(), wide, color: None };
+        let all: Vec<_> = wide.into_iter().map(tab).collect();
+        assert_eq!((super::in_view(&all, 0., 100.), super::in_view(&all, 60., 160.), super::in_view(&all, 200., 500.), super::in_view(&all, 900., 950.)), ((0, 3), (1, 4), (4, 5), (5, 5)));
+        // Scrolled to within one, the row is as wide as its room.
+        assert_eq!(whole_from(&wide, 20., 100.), 100.);
+    }
 
     #[test]
     fn figures_are_said_plainly() {

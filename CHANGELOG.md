@@ -4,7 +4,7 @@ Each release has a section here, and `release.yml` puts that section on the GitH
 
 ## v0.8.4
 
-1. **Files as in Sekai**: The files panel has every tool Sekai has for Word, Excel, PowerPoint, PDF, markdown and code, with export, print, spelling and marks on a PDF.
+1. **Files as in Sekai**: The files panel has every tool Sekai has for Word, Excel, PowerPoint, PDF, markdown and code, with export, print, spelling and marks on a PDF, and the page, the words, the language and the zoom at its foot.
 2. **Copilot**: The next words show in gray as you write in a file, from an agent you already use. It is off until you turn it on.
 3. **Told while you are away**: The Dock icon counts the sessions that are done or ask for you, and a notification can say so, once you turn it on in Settings.
 4. **Export a conversation** as a PDF, a picture, a Word document, a web page or markdown.

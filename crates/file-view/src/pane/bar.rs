@@ -42,8 +42,6 @@ pub(crate) struct Now {
     /// The language has marks for a comment, folds, a formatter.
     comments: bool,
     forms: bool,
-    /// Whether this is a web page, and how large it is.
-    page: Option<f32>,
     pdf: crate::reader::Now,
 }
 
@@ -96,7 +94,6 @@ impl Pane {
             self.bar.turn(to);
         }
         let written = matches!(to, Bar::Prose | Bar::Code);
-        let html = !self.raw && self.view.as_ref().is_some_and(|v| matches!(v.body, FileBody::Html(_)));
         self.bar_now = Now {
             here: if written { self.here(cx) } else { Here::default() },
             dirty: self.dirty(cx),
@@ -107,7 +104,6 @@ impl Pane {
                 line.is_some() || block.is_some()
             },
             forms: written && self.form_key().is_some(),
-            page: if html { Some(self.page_size) } else { self.picture_size() },
             pdf: self.reader.as_ref().map(|r| r.read(cx).now(cx)).unwrap_or_default(),
         };
     }
@@ -121,31 +117,10 @@ impl Pane {
         matches!(self.bar.on, Bar::Prose | Bar::Code | Bar::Pdf | Bar::Marks)
     }
 
-    /// How large a page of HTML shows, where that is what shows.
-    pub(crate) fn bar_page(&self) -> Option<f32> {
-        self.bar_now.page
-    }
-
-    /// The sizes a page of HTML is offered, dropped under its percent.
-    pub(crate) fn drop_page_sizes(&mut self, cx: &mut Context<Self>) {
-        let now = (self.bar_now.page.unwrap_or(self.page_size) * 100.).round() as i32;
-        let rows = [50, 75, 90, 100, 125, 150, 200].into_iter().map(|z| Entry::Choice { id: format!("page-size:{z}").into(), icon: "icons/search.svg", label: format!("{z}%").into(), picture: false, chosen: z == now }).collect();
-        let at = self.anchors.borrow().get("page-size").copied();
-        if let Some(at) = at {
-            self.drop_menu("page-size", at, rows, cx);
-        }
-    }
-
     /// A choice of a menu the row dropped.
     pub(crate) fn bar_pick(&mut self, what: &'static str, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = id.strip_prefix("tool:") {
             return self.press_folded(what, id, window, cx);
-        }
-        if let Some(z) = id.strip_prefix("page-size:").and_then(|z| z.parse::<f32>().ok()) {
-            if !self.picture_to(z / 100., cx) {
-                self.page_zoom(z / 100.);
-            }
-            return cx.notify();
         }
         if let Some((cmd, with)) = crate::ribbon::command(id) {
             self.command(cmd, with, cx);

@@ -77,12 +77,19 @@ const LANGUAGES: [(&str, &str); 14] = [
     ("ru-RU", "Русский"),
 ];
 
-fn notes_out() -> bool {
+pub(super) fn notes_out() -> bool {
     NOTES_OUT.with(|n| {
         let out = n.get().unwrap_or_else(|| crate::kept().notes.unwrap_or(true));
         n.set(Some(out));
         out
     })
+}
+
+/// The notes out or away, for every deck from now on.
+pub(super) fn notes_turn<V: 'static>(to: bool, cx: &mut Context<V>) {
+    NOTES_OUT.with(|n| n.set(Some(to)));
+    crate::on(|ui| ui.notes = Some(to));
+    cx.notify();
 }
 
 /// The notes brought out for something in them, which is not a choice to keep.
@@ -258,6 +265,33 @@ impl DeckPane {
         self.drop("deck-language", Card::List(List { rows, chosen: self.spoken(), width: 230., entry: crate::office_ui::Entry::Filter }), window, cx);
     }
 
+    /// The language the words chosen say they are in, or `off` for ones not to
+    /// be checked: with none chosen, the first words of the slide.
+    pub(crate) fn tagged(&self) -> Option<String> {
+        if self.writing().is_some() || self.thing_shape().is_some() {
+            return self.spoken().map(|s| s.to_string());
+        }
+        fn first(shapes: &[Shape]) -> Option<&deckcraft_model::text::Run> {
+            shapes.iter().find_map(|s| match &s.kind {
+                ShapeKind::Group { children, .. } => first(children),
+                _ => s.text.as_ref()?.paragraphs.iter().find_map(|p| p.runs.first()),
+            })
+        }
+        let run = first(&self.slide_now()?.shapes)?;
+        if run.props.no_proof == Some(true) { Some("off".into()) } else { run.props.lang.clone() }
+    }
+
+    /// The words chosen are in that language, or with none chosen those of
+    /// every slide.
+    pub(crate) fn tag(&mut self, tag: &str, cx: &mut Context<Self>) {
+        let of = |r: &mut deckcraft_model::text::RunProps| (r.lang, r.no_proof) = (Some(tag.to_string()), None);
+        if self.writing().is_some() || self.thing_shape().is_some() {
+            self.as_one("Language", |s| place::format_letters(s, &of), cx);
+            return;
+        }
+        self.as_one("Language", |s| s.doc_mut().map(|st| each_word(std::sync::Arc::make_mut(&mut st.doc), &of)).is_ok(), cx);
+    }
+
     fn spoken(&self) -> Option<SharedString> {
         let st = self.state()?;
         let (body, at) = match self.writing() {
@@ -318,19 +352,12 @@ impl DeckPane {
                         row("slide.last", json!({}), "icons/arrow-bar-to-right.svg", t("Last Slide")),
                     ]),
                 ),
-                call("deck-notes-out", "icons/notes.svg", phrase("Notes"), |_: &mut Self, _, cx| {
-                    let to = !notes_out();
-                    NOTES_OUT.with(|n| n.set(Some(to)));
-                    crate::on(|ui| ui.notes = Some(to));
-                    cx.notify();
-                })
-                .lit(notes_out()),
+                call("deck-notes-out", "icons/notes.svg", phrase("Notes"), |_: &mut Self, _, cx| notes_turn(!notes_out(), cx)).lit(notes_out()),
             ]),
             named(Hue::Data, vec![
-                call("deck-view-fit", "icons/focus-2.svg", phrase("Fit Page"), |this: &mut Self, _, cx| this.zoom_to(Fit::Page, None, cx)).lit(self.fit == Fit::Page),
+                call("deck-view-fit", "icons/focus-2.svg", phrase("Fit Slide"), |this: &mut Self, _, cx| this.zoom_to(Fit::Page, None, cx)).lit(self.fit == Fit::Page),
                 call("deck-view-actual", "icons/zoom-reset.svg", phrase("Actual Size"), |this: &mut Self, _, cx| this.zoom_to(Fit::At(1.), None, cx)).lit(self.fit == Fit::At(1.)),
                 call("deck-view-wide", "icons/width-wide.svg", phrase("Fit Width"), |this: &mut Self, _, cx| this.zoom_to(Fit::Width, None, cx)).lit(self.fit == Fit::Width),
-                call("deck-view-whole", "icons/file.svg", phrase("Whole Slide"), |this: &mut Self, _, cx| this.zoom_to(Fit::Whole, None, cx)).lit(self.fit == Fit::Whole),
             ]),
         ]
     }
@@ -685,5 +712,46 @@ impl DeckPane {
             },
             cx,
         );
+    }
+}
+
+/// Every run of words on every slide, those of groups and tables among them,
+/// and the ends of their paragraphs.
+fn each_word(deck: &mut deckcraft_model::Presentation, of: &dyn Fn(&mut deckcraft_model::text::RunProps)) {
+    use deckcraft_model::text::{RunProps, TextBody};
+    fn body(text: &mut TextBody, of: &dyn Fn(&mut RunProps)) {
+        for p in &mut text.paragraphs {
+            p.runs.iter_mut().for_each(|r| of(&mut r.props));
+            of(&mut p.end_props);
+        }
+    }
+    fn each(shapes: &mut [Shape], of: &dyn Fn(&mut RunProps)) {
+        for s in shapes {
+            if let Some(text) = s.text.as_mut() {
+                body(text, of);
+            }
+            match &mut s.kind {
+                ShapeKind::Group { children, .. } => each(children, of),
+                ShapeKind::Table(t) => t.rows.iter_mut().flat_map(|r| &mut r.cells).for_each(|c| body(&mut c.text, of)),
+                _ => {}
+            }
+        }
+    }
+    for slide in &mut deck.slides {
+        each(&mut std::sync::Arc::make_mut(slide).shapes, of);
+    }
+}
+
+#[cfg(test)]
+mod tag_tests {
+    use core::prelude::v1::test;
+
+    #[test]
+    fn a_language_reaches_every_word_of_a_deck() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/files/layout-check-powerpoint97.ppt");
+        let mut deck = super::super::read(&path).unwrap().shown().clone();
+        super::each_word(&mut deck, &|r| r.lang = Some("fr-FR".into()));
+        let runs: Vec<_> = deck.slides.iter().flat_map(|s| &s.shapes).filter_map(|s| s.text.as_ref()).flat_map(|t| &t.paragraphs).flat_map(|p| &p.runs).collect();
+        assert!(!runs.is_empty() && runs.iter().all(|r| r.props.lang.as_deref() == Some("fr-FR")));
     }
 }

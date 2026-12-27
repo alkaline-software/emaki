@@ -2807,14 +2807,24 @@ mod nearby {
         }
     }
 
+    /// A program that ends with Emaki, however Emaki ends: it runs beside a
+    /// shell that waits on its input, which closes as Emaki goes. Started by
+    /// itself it lived on, one more at every quit, until the network had
+    /// something to say.
+    pub(super) fn leashed(program: &str) -> Command {
+        let mut c = crate::process::command("/bin/sh");
+        c.args(["-c", r#""$@" & c=$!; exec >&-; read -r _; kill $c 2>/dev/null"#, "sh", program]);
+        c
+    }
+
     /// The browser to run, and how its lines read.
     fn browser() -> Option<(Command, fn(&str) -> Option<(bool, String)>)> {
         if cfg!(target_os = "macos") {
-            let mut c = crate::process::command("dns-sd");
+            let mut c = leashed("dns-sd");
             c.args(["-B", "_ssh._tcp", "local."]);
             Some((c, from_dns_sd))
         } else if cfg!(target_os = "linux") {
-            let mut c = crate::process::command("avahi-browse");
+            let mut c = leashed("avahi-browse");
             c.args(["-p", "_ssh._tcp"]);
             Some((c, from_avahi))
         } else {
@@ -2825,7 +2835,7 @@ mod nearby {
     fn listen() {
         loop {
             let Some((mut cmd, read)) = browser() else { return };
-            cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+            cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
             let Ok(mut child) = cmd.spawn() else { return };
             if let Some(out) = child.stdout.take() {
                 for line in BufReader::new(out).lines() {
@@ -3005,6 +3015,20 @@ mod tests {
             refused(&w)
         };
         assert!(refused(&w) || (0..5).any(|_| another()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn what_listens_to_the_network_ends_with_emaki() {
+        let mut child = nearby::leashed("sh").args(["-c", "echo $$; exec sleep 60"]).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap()).read_line(&mut line).unwrap();
+        let alive = || Command::new("kill").args(["-0", line.trim()]).stderr(Stdio::null()).status().unwrap().success();
+        assert!(alive());
+        // Emaki gone, its end of the pipe closes.
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!((0..50).any(|_| !alive() || { std::thread::sleep(Duration::from_millis(20)); false }));
     }
 
     #[test]

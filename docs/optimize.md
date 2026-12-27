@@ -45,6 +45,12 @@ About keeping Emaki fast and light: how an optimization pass is done, the rules 
 
 Newest first. Each entry: the version and date, the commit range covered, what was looked at, what was found and done with numbers, and what was left for later.
 
+### v0.8.4, the file pane's foot, 2026-12-27
+
+Covers from the entry below to the commit that adds this one: the foot and the narrow rows of a file in the files panel, which are the shared crates', and the look for computers nearby, which ends with Emaki. The crates were timed in Sekai, whose log has the numbers (`sekai/docs/optimize.md`, the foot and the narrow rows): a document with all of it chosen 7.2 ms a frame to 1.7, a workbook of 150 sheets at this pane's width 1.2 to 0.7, a long text with no empty line checked in 9 seconds of a core where it took minutes. Emaki's own part is which of the card's corners the pane reaches, three flags read at a draw. Looked at and left: the look for computers nearby has a shell beside it that waits on its input and does nothing else.
+
+Left for later: what the entry below left.
+
 ### v0.8.3, 2026-12-27
 
 Covers `95fe662..` the commit that adds this entry: gpui 0.3.0 and the toolkit 1.1.0, the notices, the foot's two pills, what is told while away and the Dock's number, a conversation's export, remote files' waiting edits, and the file viewer's tools as the files panel holds them; and the first thing the pass before left, the session showing built whole at each write. The shared file crates were not looked into. Sessions made for it, in a home of their own: 1,515 of them, one of 40,037 rows and 774 rounds (68 MB, thirty subagents), one that is a single turn of 3,370 rows, twelve of 3,000 rows, and a repository with 5,000 changed files. Debug builds, the two in turn, three runs each unless said; a frame is `Window::draw`, an answer coming in is a hundred rows, one every hundred milliseconds, and what the twelve seconds around it took.

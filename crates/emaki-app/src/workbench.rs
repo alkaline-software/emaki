@@ -21517,7 +21517,7 @@ impl Workbench {
     }
 
     /// A change to how the composer treats what is written in it.
-    fn set_writing(&mut self, change: impl FnOnce(&mut emaki_core::config::AppConfig), cx: &mut Context<Self>) {
+    pub(crate) fn set_writing(&mut self, change: impl FnOnce(&mut emaki_core::config::AppConfig), cx: &mut Context<Self>) {
         change(&mut self.cfg.app);
         self.save_app_config();
         self.issues.clear();

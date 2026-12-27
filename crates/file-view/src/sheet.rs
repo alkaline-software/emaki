@@ -468,6 +468,10 @@ pub struct SheetPane {
     /// A workbook whose sheets are being chosen, and what they are called.
     bringing: Option<(String, Vec<String>)>,
     anchors: Anchors,
+    /// Where the sheets at the foot are scrolled to.
+    tabs_at: ScrollHandle,
+    /// The sheet they were last brought to, and in how much room.
+    tabs_for: Cell<(usize, f32)>,
     /// The strip's groups that went to its More menu, short of room.
     motion: Motion,
     bar_tall: bool,
@@ -676,6 +680,8 @@ impl SheetPane {
             things,
             bringing: None,
             anchors: Default::default(),
+            tabs_at: Default::default(),
+            tabs_for: Cell::new((usize::MAX, 0.)),
             motion: Motion::default(),
             form: None,
             form_focus: cx.focus_handle(),
@@ -2366,7 +2372,6 @@ impl Render for SheetPane {
             .capture_action(cx.listener(|this, _: &gpui_component::input::Redo, window, cx| this.menu_act("redo", window, cx)))
             .child(self.render_bar(&theme, cx))
             .child(h_flex().flex_1().min_h_0().items_stretch().child(grid).children(side))
-            .child(self.render_foot(&theme, cx))
     }
 }
 

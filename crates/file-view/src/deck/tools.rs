@@ -1138,7 +1138,7 @@ impl DeckPane {
 
     /// Asked where the menu it was chosen in stood, on the slide, in a list or under a tool.
     pub(super) fn ask_near(&mut self, asked: Asked, what: &'static str, window: &mut Window, cx: &mut Context<Self>) {
-        let menu = self.menus.gone.as_ref().filter(|(m, at)| m.what == what && at.elapsed() < Duration::from_millis(400)).map(|(m, _)| Bounds::new(m.at, Size::default()));
+        let menu = self.menus.gone.as_ref().filter(|(m, at)| m.what == what && at.elapsed() < Duration::from_millis(400)).map(|(m, _)| m.spot());
         let tool = self.anchors.borrow().get(what).copied();
         if let Some(under) = menu.or(tool) {
             self.ask_at(asked, under, window, cx);
@@ -1336,6 +1336,7 @@ impl DeckPane {
             "ask:paper" => self.ask(Asked::Paper, "deck-paper", window, cx),
             "ask:paragraph" => self.ask(Asked::Paragraph, what, window, cx),
             "ask:air" => self.ask(Asked::Air, what, window, cx),
+            "ask:comment" => self.ask_near(Asked::Comment, what, window, cx),
             "ask:angle" => self.ask(Asked::Angle, what, window, cx),
             "ask:range" => self.ask(Asked::Range, what, window, cx),
             "ask:show" => self.ask(Asked::Show(None), what, window, cx),

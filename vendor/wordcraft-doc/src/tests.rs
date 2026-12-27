@@ -14,6 +14,8 @@ fn word_count() {
     let d = Document::from_text("Hello, world!\nThis is — a test 42.\n\n");
     assert_eq!(d.word_count(), 7);
     assert_eq!(count_words(" -- "), 0);
+    assert_eq!(count_words("年度报告，2026 年 Q4"), 7);
+    assert_eq!(count_words("ひらがな word"), 5);
 }
 
 #[test]

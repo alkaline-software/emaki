@@ -208,7 +208,7 @@ impl SheetPane {
     }
 
     /// The sheet seen another way, with the first cell in sight where it was.
-    pub(super) fn seen_as(&mut self, cmd: &str, cx: &mut Context<Self>) {
+    pub(crate) fn seen_as(&mut self, cmd: &str, cx: &mut Context<Self>) {
         let first = |me: &Self| {
             let geo = me.geo();
             [false, true].map(|col| geo.line_at(col, me.place_under(&geo, col, me.span(&geo, col).0 + 1.).0))

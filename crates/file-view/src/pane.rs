@@ -192,6 +192,8 @@ pub struct Pane {
     /// The person was last writing in the file, so its rendered side has the
     /// keyboard when it is turned back to.
     wrote_here: bool,
+    /// How many changes were typed in it (`typed`).
+    typed: u64,
     left_at: Pixels,
     /// Where the file was left, still to be gone back to, and on the way there.
     left: crate::left::Left,
@@ -401,6 +403,7 @@ impl Pane {
             raw,
             turn: None,
             wrote_here: false,
+            typed: 0,
             left_at: px(0.),
             left,
             going: Default::default(),
@@ -1295,6 +1298,7 @@ impl Pane {
                 if let Some(ed) = this.editor.as_mut().filter(|ed| ed.state == state) {
                     ed.marks_due = true;
                 }
+                this.typed += 1;
                 this.wrote_here |= this.raw;
                 this.let_go = false;
                 cx.emit(PaneEvent::Changed);

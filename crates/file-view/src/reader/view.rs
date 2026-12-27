@@ -447,7 +447,6 @@ impl Render for Reader {
         }
         self.lay_out(cx);
         let moves = self.move_on(cx);
-        self.page_shown(window, cx);
         let body = match &self.stage {
             Stage::Opening => div().into_any_element(),
             Stage::Locked(wrong) => self.draw_lock(*wrong, cx),
@@ -467,7 +466,7 @@ impl Render for Reader {
             .on_click(|_, window, cx| swallow_click(window, cx))
             .on_action(cx.listener(|this, _: &NextPage, _, cx| this.turn_page(true, cx)))
             .on_action(cx.listener(|this, _: &PreviousPage, _, cx| this.turn_page(false, cx)))
-            .on_action(cx.listener(|this, _: &GoToPage, window, cx| this.ask_page(window, cx)))
+            .on_action(|_: &GoToPage, window, cx| crate::viewer::ask_page(window, cx))
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.history(true, cx)))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.history(false, cx)))
             .on_action(cx.listener(|this, _: &FitPage, _, cx| this.whole_page(cx)))

@@ -85,6 +85,7 @@ mod split;
 mod shown;
 mod side;
 mod strip;
+pub(crate) use strip::CHOSEN_REST;
 mod tools;
 mod tray;
 mod turned;
@@ -232,6 +233,10 @@ pub struct WordPane {
     was_here: Option<tools::Here>,
     /// How many words there are, for the revision they were counted in.
     words: Cell<Option<(u64, usize)>>,
+    /// The language at the caret, and where that was.
+    tag_at: RefCell<Option<((u64, wordcraft_engine::Selection), Option<String>)>>,
+    /// What the foot has of the words chosen.
+    chosen: RefCell<strip::Chosen>,
     tally: RefCell<strip::Tally>,
     /// The caret's place in the body while a header is written in.
     body_at: Option<Pos>,
@@ -283,10 +288,6 @@ pub struct WordPane {
     marked: RefCell<Option<(u64, Rc<(bool, Vec<(&'static str, String)>)>)>>,
     /// Equations drawn small, by what they are and in which ink.
     maths: HashMap<String, Option<Arc<RenderImage>>>,
-    /// The page's number being typed.
-    page_field: Option<Entity<gpui_component::input::InputState>>,
-    /// How many pages there are, as last drawn.
-    pages_n: Cell<usize>,
     /// The page the middle of the view is on, from one, for the strip.
     page_here: Cell<usize>,
     pointer: Option<Point<Pixels>>,
@@ -428,6 +429,8 @@ impl WordPane {
             pages: crate::ribbon::Kept::new(tools::Tab::Home),
             was_here: None,
             words: Cell::new(None),
+            chosen: Default::default(),
+            tag_at: Default::default(),
             tally: Default::default(),
             body_at: None,
             grab: None,
@@ -463,8 +466,6 @@ impl WordPane {
             bare: Default::default(),
             marked: Default::default(),
             maths: HashMap::new(),
-            page_field: None,
-            pages_n: Cell::new(1),
             page_here: Cell::new(1),
             pointer: None,
             anchors: Default::default(),
@@ -715,7 +716,7 @@ impl WordPane {
 
     /// Larger or smaller, the place under the pointer staying where it is,
     /// or the caret where it is in view, or the middle of the view.
-    fn zoom_to(&mut self, to: Fit, about: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+    pub(crate) fn zoom_to(&mut self, to: Fit, about: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         let layout = self.session.layout();
         let was = self.scale(&layout);
         let view = self.scroll.bounds();
@@ -1634,7 +1635,7 @@ impl Render for WordPane {
             .on_action(cx.listener(|this, _: &LastField, window, cx| this.tab_key(true, window, cx)))
             .on_action(cx.listener(|this, _: &FindNext, window, cx| this.find_key(true, window, cx)))
             .on_action(cx.listener(|this, _: &FindPrevious, window, cx| this.find_key(false, window, cx)))
-            .on_action(cx.listener(|this, _: &crate::reader::GoToPage, window, cx| this.ask_page(this.page_here.get(), window, cx)))
+            .on_action(|_: &crate::reader::GoToPage, window, cx| crate::viewer::ask_page(window, cx))
             .on_action(cx.listener(|this, _: &PastePlain, window, cx| {
                 if this.focus.is_focused(window) { this.paste_plain(cx) } else { cx.propagate() }
             }))

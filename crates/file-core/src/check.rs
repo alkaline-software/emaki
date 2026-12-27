@@ -152,8 +152,70 @@ pub fn english(text: &str, british: bool) -> Vec<Issue> {
     }
 }
 
+/// How long a text is read in one piece, about, and at the most.
+const PIECE: usize = 1024;
+const PIECE_MOST: usize = 4096;
+
+/// A long text in pieces to be read one by one, each with whether it ends a
+/// sentence. Harper looks for an address from every word to the end of what it
+/// is given, so 770 KB with no empty line in it, a log or a list, took a core
+/// for minutes. A piece ends with a line, a sentence's last where one is near;
+/// which line is by what it says and not by how far it is from the top, so a
+/// word written changes the piece it is in and the ones after are as they were.
+pub fn pieces(text: &str) -> Vec<(Range<usize>, bool)> {
+    use std::hash::{Hash, Hasher};
+    let ends = |s: &str| s.trim_end().trim_end_matches(['"', '\'', ')', ']', '”', '’', '»']).ends_with(['.', '!', '?', '。', '！', '？']);
+    let mut out: Vec<(Range<usize>, bool)> = Vec::new();
+    let (mut from, mut at) = (0, 0);
+    for line in text.split_inclusive('\n') {
+        // One line that is longer than a piece is parted at its sentences, or its words.
+        while line.len() > 2 * PIECE_MOST && at + line.len() - from > 2 * PIECE_MOST {
+            let to = (from + PIECE_MOST..text.len()).find(|i| text.is_char_boundary(*i)).unwrap_or(text.len());
+            let had = &text[from..to];
+            let cut = had.rmatch_indices([' ', '\t']).map(|(i, _)| i + 1);
+            let (cut, whole) = cut.clone().take_while(|i| *i > PIECE).find(|i| ends(&had[..*i])).map(|i| (i, true)).or(cut.clone().next().map(|i| (i, false))).unwrap_or((had.len(), false));
+            out.push((from..from + cut, whole));
+            from += cut;
+            if at + line.len() - from <= 2 * PIECE_MOST {
+                break;
+            }
+        }
+        at += line.len();
+        let whole = ends(line);
+        if at - from >= if whole { PIECE } else { PIECE_MOST } {
+            let mut h = std::hash::DefaultHasher::new();
+            line.hash(&mut h);
+            if h.finish() % 4 == 0 || at - from >= 2 * PIECE_MOST {
+                out.push((from..at, whole));
+                from = at;
+            }
+        }
+    }
+    if from < text.len() || out.is_empty() {
+        out.push((from..text.len(), true));
+    }
+    out
+}
+
 /// `english`, on the thread it is asked on.
 fn marked(text: &str, british: bool) -> Vec<Issue> {
+    if text.len() <= 2 * PIECE_MOST {
+        return marked_piece(text, british);
+    }
+    let mut out = Vec::new();
+    let mut goes_on = false;
+    for (r, whole) in pieces(text) {
+        let piece = &text[r.clone()];
+        let first = piece.len() - piece.trim_start().len();
+        let last = piece.trim_end().len();
+        // What a rule says of a sentence that was parted is not of the sentence.
+        out.extend(marked_piece(piece, british).into_iter().filter(|i| i.kind == Kind::Spelling || !(goes_on && i.range.start <= first || !whole && i.range.end >= last)).map(|i| Issue { range: i.range.start + r.start..i.range.end + r.start, ..i }));
+        goes_on = !whole;
+    }
+    out
+}
+
+fn marked_piece(text: &str, british: bool) -> Vec<Issue> {
     let mut checker = crate::held(english_checker());
     // Harper is another's, and this runs in a task of gpui's, where a
     // panic aborts the app: a text it panics on is marked nowhere.
@@ -621,4 +683,32 @@ pub fn learn(word: &str) -> std::io::Result<()> {
     let tmp = file.with_extension("txt.tmp");
     std::fs::write(&tmp, list.join("\n") + "\n")?;
     std::fs::rename(tmp, file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_text_is_read_in_pieces_that_stay_as_it_is_written_in() {
+        let line = |n: usize| if n % 3 == 0 { format!("The {n} boats came in past the wall.\n") } else { format!("Lamp {n} was lit and went\n") };
+        let long: String = (0..3000).map(line).collect();
+        let of = pieces(&long);
+        let whole = |t: &str, of: &[(Range<usize>, bool)]| of.first().unwrap().0.start == 0 && of.last().unwrap().0.end == t.len() && of.windows(2).all(|w| w[0].0.end == w[1].0.start);
+        assert!(whole(&long, &of) && of.len() > 20 && of.iter().all(|(r, _)| r.len() <= 2 * PIECE_MOST + 80));
+        // A word written near the top changes the pieces there and no others.
+        let other = long.replacen("The 9 boats", "The 9 small boats", 1);
+        let words = |t: &str| pieces(t).into_iter().map(|(r, _)| t[r].to_string()).collect::<Vec<_>>();
+        let (a, b) = (words(&long), words(&other));
+        assert!(b.iter().filter(|w| !a.contains(w)).count() <= 2);
+        // One line with no end, words and none.
+        for t in ["word ".repeat(20_000), "x".repeat(50_000), "字".repeat(20_000)] {
+            let of = pieces(&t);
+            assert!(whole(&t, &of) && of.len() > 5 && of.iter().all(|(r, _)| r.len() <= 2 * PIECE_MOST + 8));
+        }
+        assert_eq!((pieces(""), pieces("One.")), (vec![(0..0, true)], vec![(0..4, true)]));
+        // A mistake is found where it stands, though a sentence is parted.
+        let text = format!("{}This sentense is wrong. {}", "The boats came in past the wall and ".repeat(300), "and the lamp was lit ".repeat(300));
+        assert!(english(&text, false).iter().any(|i| &text[i.range.clone()] == "sentense"));
+    }
 }

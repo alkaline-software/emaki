@@ -1,5 +1,5 @@
 //! The file showing in a window, whole: its tools in a row over it, the panel
-//! beside it, the file, and over the window its menus and cards. A window
+//! beside it, the file, its foot, and over the window its menus and cards. A window
 //! has one, whichever of its files shows (`Viewer::show`), and draws it in
 //! two places: `draw` where the file goes, and `over` as the last thing in
 //! the window but its own questions.
@@ -19,7 +19,6 @@ use gpui_component::{h_flex, v_flex, ActiveTheme as _, Icon, Sizable as _};
 use file_core::watch::Watch;
 
 use crate::i18n::t;
-use acts::FILE_REST;
 use crate::menu::{EditDo, MenuDo, Menus};
 use crate::pane::{FileBody, Pane, PaneEvent};
 use crate::panel::{heads_by_level, Beside, Panel, Paneled};
@@ -27,10 +26,12 @@ use crate::scroll::Scrollers;
 use crate::widgets::{swallow_click, tip, Fig};
 
 mod acts;
+mod foot;
 mod probe;
 mod tools;
 
 pub use acts::{ways, ways_w, ActsHere};
+pub(crate) use foot::{control as foot_control, folded as foot_folded, Form, PageAt, Press, SizeNow, BUTTON as FOOT_BUTTON, CONTROL_H as FOOT_CONTROL, FOLDED as FOOT_FOLDED, ROUND as FOOT_ROUND};
 pub use probe::{lit, press};
 
 actions!(files, [Save, ToggleRaw, ToggleContents, ZoomIn, ZoomOut, ZoomReset, FindHere, ReplaceHere, ToggleWrap, Export, Print]);
@@ -46,6 +47,10 @@ pub enum ViewerEvent {
     /// were (none), where a file is read or, `written`, where one is written:
     /// a setting, the same for every file (`Settings::preview`, `editor`).
     Size { written: bool, closer: Option<bool> },
+    /// Whether spelling and grammar are checked, and in which language, one of
+    /// `file_core::check::LANGUAGES`, or as it was (none): a setting too
+    /// (`Settings::writing`).
+    Writing { check: bool, language: Option<String> },
     /// Where the file's pages and headings are listed is to open, or shut:
     /// asked of a product that has a place of its own for them
     /// (`Navigation::Apart`).
@@ -77,8 +82,8 @@ pub struct Viewer {
     doing_for: Option<WeakEntity<Pane>>,
     /// Where how the text is written was last drawn (`pane/written.rs`).
     written_at: crate::widgets::Anchors,
-    /// Where what the row's left end folds away was last drawn.
-    pub(super) ends_at: crate::widgets::Anchors,
+    /// The bar under the sheet (`foot.rs`).
+    foot: foot::Foot,
     /// The headings of a text, beside it. A PDF, a Word document and a deck
     /// have a panel of their own, the same one (`panel.rs`).
     heads: Panel,
@@ -154,7 +159,7 @@ impl Viewer {
             doing: Vec::new(),
             doing_for: None,
             written_at: Default::default(),
-            ends_at: Default::default(),
+            foot: Default::default(),
             heads,
             apart: cx.focus_handle(),
             heads_of: None,
@@ -176,6 +181,7 @@ impl Viewer {
     /// and what stands in the window for it (a page of HTML's own view) goes.
     pub fn show(&mut self, pane: Option<Entity<Pane>>, window: &mut Window, cx: &mut Context<Self>) {
         if self.pane != pane {
+            self.foot_of_another();
             self.close_export(window, cx);
             if let Some(was) = self.pane.take() {
                 was.update(cx, |p, cx| p.behind(window, cx));
@@ -296,6 +302,8 @@ impl Viewer {
     /// else what is chosen in the file is let go.
     pub fn escape(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.close_menu(cx) || self.close_picture(window, cx) {
+        } else if self.asks_page() {
+            self.ask_page_no_more(window, cx);
         } else if self.export.is_some() {
             self.close_export(window, cx);
         } else {
@@ -445,7 +453,9 @@ impl Viewer {
         // The sheet fills the card under the strip and the tools, edge to
         // edge: a ring of the card round it was room that held nothing. Its
         // one line is the top, under the tabs or the tools.
-        let sheet_h = (h - bar_h).max(80.).round();
+        // Its foot goes under both, the window's whole width.
+        let foot_h = if self.has_foot(cx) { foot::FOOT_H } else { 0. };
+        let sheet_h = (h - bar_h - foot_h).max(80.).round();
         let text = matches!(self.beside(cx), Some(BesideOf::Text));
         let heads = (text && self.heads.takes() > 0.).then(|| self.render_heads(sheet_h - 1., cx)).flatten();
         let sheet_w = (w - if heads.is_some() { self.heads.takes() } else { 0. }).max(80.).round();
@@ -476,9 +486,18 @@ impl Viewer {
             let me = cx.weak_entity();
             cx.defer(move |cx| drop(me.update(cx, |_, cx| cx.notify())));
         }
+        // After the file, which says how large it is as it is drawn.
+        let foot = self.render_foot(w, cx);
         let ground = pane.read(cx).stands_on(cx);
-        // The sheet's own corners, where the product rounds them.
-        let c = crate::page().corners;
+        // The sheet's own corners, where the product rounds them: those its
+        // tools and its foot leave it.
+        let mut c = crate::page().corners;
+        if bar.is_some() {
+            (c.top_left, c.top_right) = Default::default();
+        }
+        if foot.is_some() {
+            (c.bottom_left, c.bottom_right) = Default::default();
+        }
         let round = |d: Div| d.rounded_tl(c.top_left).rounded_tr(c.top_right).rounded_bl(c.bottom_left).rounded_br(c.bottom_right);
         // Its line is the tools' foot, or the edge of what the product has over
         // it: with neither there is none.
@@ -491,6 +510,7 @@ impl Viewer {
                 false => div().w_full().flex_shrink_0().children(bar),
             })
             .child(round(h_flex()).w_full().h(px(sheet_h)).flex_shrink_0().items_stretch().when(lined, |d| d.border_t_1().border_color(theme.border)).bg(ground).children(heads).child(sheet))
+            .children(foot)
             .into_any_element()
     }
 
@@ -536,7 +556,8 @@ impl Viewer {
                         pane.update(cx, |p, cx| p.written_pick(&id, under, window, cx));
                     }
                 }
-                FILE_REST => this.file_rest(&id, window, cx),
+                acts::FILE => this.file_pick(&id, window, cx),
+                foot::ZOOM | foot::LANGUAGE | foot::WAYS => this.foot_pick(what, &id, window, cx),
                 what if what.starts_with("export-") => this.pick_export(what, &id, window, cx),
                 // Under a tool of the file's row.
                 what => {
@@ -638,6 +659,14 @@ pub(crate) fn menu(pane: Entity<Pane>, at: Point<Pixels>, items: Vec<(&'static s
 fn of(window: &Window) -> Option<Entity<Viewer>> {
     let here = window.window_handle();
     VIEWERS.with(|v| v.borrow().iter().rev().filter(|(w, _)| *w == here).find_map(|(_, v)| v.upgrade()))
+}
+
+/// The keyboard to where a page's number is typed, at the window's foot: once
+/// what asks for it is let go of.
+pub(crate) fn ask_page(window: &mut Window, cx: &mut App) {
+    if let Some(viewer) = of(window) {
+        window.defer(cx, move |window, cx| viewer.update(cx, |v, cx| v.ask_page(window, cx)));
+    }
 }
 
 /// A link followed from the file showing in a window. False with no file to

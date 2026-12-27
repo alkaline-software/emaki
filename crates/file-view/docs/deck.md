@@ -30,7 +30,7 @@ DeckCraft (`deckcraft-engine` and the crates under it) holds the deck, the selec
 | `deck/puts.rs` | objects, slide zooms, screenshots, slides of another deck, and what a press or the pointer does |
 | `deck/photo.rs` | a picture's color, artistic effects, compressing and cropping to a shape |
 | `deck/ready.rs`, `deck/pen.rs` | a chart's ready layouts and colors; a table's lines by hand |
-| `deck/strip.rs` | what the tools say of the selection (`Look`), the cards they drop, and the slide and zoom at the first row's right end |
+| `deck/strip.rs` | what the tools say of the selection (`Look`), the cards they drop, and what the foot says: the slide, the size, a hidden slide |
 | `deck/cell_fx.rs` | a table's effects: the bevel of its cells, its shadows and its reflections |
 | `deck/ground.rs` | the four variants of the theme and the twelve background styles, both of a slide's master |
 | `deck/cells.rs` | cells of a table chosen together, Tab among cells, and rows and columns put in and taken out round joined ones |

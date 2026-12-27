@@ -249,6 +249,9 @@ pub struct Settings {
     /// How large a file is set as it reads, and as it is written, in points.
     pub preview: f32,
     pub editor: f32,
+    /// Those two as the product has them before a person changes them, which is
+    /// what the foot calls 100%.
+    pub whole: (f32, f32),
     /// A file that shows two ways opens as it is written.
     pub raw: bool,
     /// The language spelling and grammar are checked in, one of
@@ -260,7 +263,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { preview: 16., editor: 13., raw: false, writing: Some("en-US".into()), formats: Vec::new() }
+        Self { preview: 16., editor: 13., whole: (16., 13.), raw: false, writing: Some("en-US".into()), formats: Vec::new() }
     }
 }
 

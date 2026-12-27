@@ -233,17 +233,6 @@ impl WordPane {
                     self.run("text.backspace", json!({}), cx);
                 }
             }
-            "go-page" => self.ask_page(self.page_here.get(), window, cx),
-            "zoom-in" => self.zoom_step(Some(true), cx),
-            "zoom-out" => self.zoom_step(Some(false), cx),
-            "fit" => self.zoom_to(Fit::Page, None, cx),
-            "width" => self.zoom_to(Fit::Width, None, cx),
-            "page" => self.zoom_to(Fit::Whole, None, cx),
-            id if id.starts_with("zoom-") => {
-                if let Ok(to) = id[5..].parse::<f32>() {
-                    self.zoom_to(Fit::At(to / 100.), None, cx);
-                }
-            }
             id => self.act(id, json!({}), cx),
         }
     }

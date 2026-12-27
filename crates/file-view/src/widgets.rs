@@ -250,6 +250,8 @@ thread_local! {
     static BEGUN: RefCell<HashSet<(u64, SharedString)>> = RefCell::default();
     /// The window being drawn.
     static HERE: Cell<u64> = const { Cell::new(0) };
+    /// How tall it is.
+    static TALL: Cell<f32> = const { Cell::new(0.) };
     /// When the frame being drawn began, while one is (`clock`).
     static FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Whether the person asked for less motion.
@@ -283,6 +285,7 @@ pub fn drawing(window: &mut Window, cx: &mut App) {
     cx.defer(|_| FRAME.set(None));
     let here = window.window_handle().window_id().as_u64();
     HERE.set(here);
+    TALL.set(f32::from(window.viewport_size().height));
     window.defer(cx, move |window, _| {
         let begun = BEGUN.with(|b| {
             let mut all = b.borrow_mut();
@@ -294,6 +297,14 @@ pub fn drawing(window: &mut Window, cx: &mut App) {
             window.refresh();
         }
     });
+}
+
+/// Whether what drops from a control goes up from it: a control at the
+/// window's foot has no room for it below, where it was pushed up over the
+/// control and took the press that would have put it away.
+pub fn goes_up(under: Bounds<Pixels>, tall: f32) -> bool {
+    const APART: f32 = 4. + 8.;
+    f32::from(under.bottom()) + tall + APART > TALL.get() && f32::from(under.top()) >= tall + APART
 }
 
 /// How lit something under the pointer stands, from 0 to 1. It comes and

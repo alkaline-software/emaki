@@ -747,7 +747,14 @@ impl WordPane {
 
     /// What Word has in its box of the words' count.
     pub(super) fn drop_count(&mut self, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(under) = self.anchors.borrow().get("word-count").copied() else { return };
+        let under = self.anchors.borrow().get("word-count").copied();
+        if let Some(under) = under {
+            self.count_under(under, cx);
+        }
+    }
+
+    /// The same from the count at the window's foot.
+    pub(crate) fn count_under(&mut self, under: Bounds<Pixels>, cx: &mut Context<Self>) {
         let Ok(count) = self.session.run("review.wordCount", &json!({})) else { return };
         let n = |key: &str| crate::i18n::thousands(count[key].as_u64().unwrap_or(0) as usize);
         let line = |words: &'static str, key: &str| Entry::Note(tf(words, &[("n", &n(key))]).into());

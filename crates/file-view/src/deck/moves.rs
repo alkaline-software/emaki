@@ -302,7 +302,7 @@ impl DeckPane {
         }
         let room = self.room.0 - self.beside.takes();
         let slide = self.deck().map_or(960., |d| d.slide_size.width as f32) * self.percent_of(room) * 4. / 3.;
-        let right = size::left(room, self.beside.takes(), slide) + slide + size::SIDE;
+        let right = size::left(room, 0., slide) + slide + size::SIDE;
         if right + WIDE <= room { 0. } else { WIDE }
     }
 

@@ -23,6 +23,7 @@ Each is marked `(Studio addition.)` where it is made.
 15. **Words that stand upright in a shape that is turned** (`TextBody::upright`, `bodyPr/@upright`).
 16. **The frame a paragraph stands in** (`ParaProps::frame`, `framed`): its attributes as the file has them.
 17. **What a frame says** (`frame.rs`: `Frame`, `Cap`), read out of those attributes and written back into them, with what is not known here kept.
+18. **Words counted in Chinese and Japanese** (`count_words`): each character is one, as Word counts them. Upstream parts words by spaces alone, so a paragraph of Chinese was one word.
 
 ## Taking a newer one
 

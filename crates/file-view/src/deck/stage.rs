@@ -160,15 +160,15 @@ impl DeckPane {
     }
 
     /// How many of the window's points one of a slide's is at a size. One
-    /// slide shows at a time, so by itself it is whole in its room too.
+    /// slide shows at a time and is looked at, so by itself it is as large as
+    /// its room lets it be whole, as in PowerPoint.
     fn scale_of(&self, fit: Fit, (w, h): (f32, f32)) -> f32 {
         let slide = self.slide_size();
         let wide = size::wide(w) / slide.0.max(1.);
         let whole = wide.min((h - 2. * size::SIDE) / slide.1.max(1.)).max(0.02);
         match fit {
-            Fit::Page => whole.min(size::PAGE / slide.0.max(1.)),
+            Fit::Page | Fit::Whole => whole,
             Fit::Width => wide,
-            Fit::Whole => whole,
             Fit::At(z) => z * FULL,
         }
     }
@@ -183,22 +183,24 @@ impl DeckPane {
         let room = self.stage_room();
         let (scale, (_, tall)) = self.fitted(room);
         let (w, h) = self.slide_size();
-        (size::left(room.0, self.beside.takes(), w * scale).round(), ((tall - h * scale) / 2.).round(), scale)
+        (size::left(room.0, 0., w * scale).round(), ((tall - h * scale) / 2.).round(), scale)
     }
 
-    /// How far the slide's middle is from the window's, for the tools.
+    /// How far the middle of the slide's room is from the window's, for the
+    /// tools. A slide fills that room one way or the other, so it stands in its
+    /// middle and nowhere else: in the window's, one made small by its notes
+    /// was at the panel's edge with half the room empty beside it.
     pub(crate) fn aside_in(&mut self, wide: f32) -> f32 {
         self.room.0 = wide;
         self.beside.step(wide);
-        let room = self.stage_room();
-        size::aside(room.0, self.beside.takes(), self.slide_size().0 * self.fitted(room).0)
+        self.beside.takes() / 2.
     }
 
-    /// A pinch, or ⌘ and the wheel: through every size, held at the slide by
-    /// itself, whole in its room, as wide as it, and at 100% (`magnet.rs`).
+    /// A pinch, or ⌘ and the wheel: through every size, held at the slide
+    /// whole in its room, as wide as it, and at 100% (`magnet.rs`).
     fn zoom_by(&mut self, by: f32, at: Point<Pixels>, cx: &mut Context<Self>) {
         let of = |size| self.scale_of(size, self.stage_room()) / FULL;
-        let notches = size::notches(of(Fit::Page), Some(of(Fit::Whole)), of(Fit::Width));
+        let notches = size::notches(of(Fit::Page), None, of(Fit::Width));
         let to = size::turned(self.magnet.turn(self.percent(), by, &notches.iter().map(|n| n.1).collect::<Vec<_>>(), ENDS), &notches);
         self.zoom_to(to, Some(at), cx);
     }
@@ -209,7 +211,7 @@ impl DeckPane {
         self.zoom_to(to, None, cx);
     }
 
-    pub(super) fn zoom_to(&mut self, to: Fit, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+    pub(crate) fn zoom_to(&mut self, to: Fit, at: Option<Point<Pixels>>, cx: &mut Context<Self>) {
         if to == self.fit {
             return;
         }

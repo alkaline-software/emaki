@@ -2,8 +2,9 @@
 //! page stands across the window.
 //!
 //! A file opens at `Fit::Page`: its page as wide as a page reads well
-//! (`PAGE`), the same for a text, a Word document, a slide and a PDF, and
-//! in a window with less room as wide as there is. The window drawn wider
+//! (`PAGE`), the same for a text, a Word document and a PDF, and in a window
+//! with less room as wide as there is. A slide is looked at whole and has no
+//! column to read down, so a deck's `Page` is the slide as large as its room. The window drawn wider
 //! or narrower takes it along. A size chosen by hand is `Fit::At`, and
 //! nothing but another choice changes it. No size is kept with a file:
 //! opened again, it is at `Page` again.
@@ -17,8 +18,6 @@ use std::time::{Duration, Instant};
 
 use gpui::{Pixels, Point};
 
-use crate::i18n::t;
-
 /// The widest a page is by itself, in the window's points.
 pub const PAGE: f32 = 960.;
 /// A page's margin at each side of its words, where the page has no edge
@@ -31,7 +30,7 @@ pub const SIDE: f32 = 16.;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Fit {
-    /// As wide as a page is by itself, or as the room.
+    /// As wide as a page is by itself, or as the room; a slide, whole in it.
     #[default]
     Page,
     /// As wide as the room, however wide.
@@ -46,17 +45,6 @@ impl Fit {
     /// Chosen by hand, and nothing to do with the room.
     pub fn by_hand(self) -> bool {
         matches!(self, Fit::At(_))
-    }
-
-    /// The three that go with the window, by name; a size of its own by its
-    /// percent. `whole` is what the file calls itself whole.
-    pub fn words(self, percent: f32, whole: &'static str) -> String {
-        match self {
-            Fit::Page => t("Fit Page").into(),
-            Fit::Width => t("Fit Width").into(),
-            Fit::Whole => t(whole).into(),
-            Fit::At(_) => said(percent),
-        }
     }
 }
 

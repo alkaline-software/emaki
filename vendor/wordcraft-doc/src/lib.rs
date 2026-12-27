@@ -1283,7 +1283,25 @@ impl PermRange {
 
 /// Words in `s` (tokens separated by whitespace that contain at least one alphanumeric char).
 pub fn count_words(s: &str) -> usize {
-    s.split(|c: char| c.is_whitespace() || c == para::OBJ).filter(|w| w.chars().any(char::is_alphanumeric)).count()
+    // (Studio change.) Chinese and Japanese are written with no space between
+    // words: each character is one, as Word counts them.
+    let (mut n, mut word) = (0, false);
+    for c in s.chars() {
+        if is_ideograph(c) {
+            n += 1 + usize::from(word);
+            word = false;
+        } else if c.is_whitespace() || c == para::OBJ {
+            n += usize::from(word);
+            word = false;
+        } else {
+            word |= c.is_alphanumeric();
+        }
+    }
+    n + usize::from(word)
+}
+
+fn is_ideograph(c: char) -> bool {
+    matches!(c, '\u{3041}'..='\u{3096}' | '\u{30A1}'..='\u{30FA}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}' | '\u{20000}'..='\u{3FFFF}')
 }
 
 fn walk(bl: &Blocks, prefix: &mut Vec<u32>, out: &mut Vec<Path>, depth: usize) {

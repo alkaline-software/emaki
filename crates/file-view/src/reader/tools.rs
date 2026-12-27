@@ -436,7 +436,6 @@ fn shades(c: u32) -> Vec<Swatch> {
 
 impl ReadDo {
     pub(crate) fn icon(&self) -> &'static str {
-        use crate::size::Fit;
         match self {
             ReadDo::Copy | ReadDo::CopyMark => "icons/copy.svg",
             ReadDo::CutMark => "icons/scissors.svg",
@@ -445,13 +444,6 @@ impl ReadDo {
             ReadDo::Two => "icons/book-open.svg",
             ReadDo::Turn => "icons/rotate-clockwise.svg",
             ReadDo::Night => "icons/moon.svg",
-            ReadDo::Size(Fit::Page) => "icons/focus-2.svg",
-            ReadDo::Size(Fit::Width) => "icons/width-wide.svg",
-            ReadDo::Size(Fit::Whole) => "icons/file.svg",
-            ReadDo::Size(Fit::At(_)) => "icons/search.svg",
-            ReadDo::Closer(true) => "icons/plus.svg",
-            ReadDo::Closer(false) => "icons/minus.svg",
-            ReadDo::Ask => "icons/number-123.svg",
             ReadDo::Mark(Kind::Underline) => "icons/underline.svg",
             ReadDo::Mark(Kind::Strike) => "icons/strikethrough.svg",
             ReadDo::Mark(_) | ReadDo::Color(_) => "icons/highlight.svg",

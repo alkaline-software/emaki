@@ -167,7 +167,7 @@ impl WordPane {
     }
 
     /// The caret to a page's first line, and its top to the view's.
-    pub(super) fn turn_to(&mut self, page: usize, cx: &mut Context<Self>) {
+    pub(crate) fn turn_to(&mut self, page: usize, cx: &mut Context<Self>) {
         let page = page.min(self.session.layout().pages.len().saturating_sub(1));
         self.go_to(Some((page, 0.)), |this, cx| this.run("edit.goto", json!({"page": page + 1}), cx), cx);
     }

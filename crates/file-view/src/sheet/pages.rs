@@ -38,6 +38,13 @@ pub(super) struct Arrow {
 
 const BLUE: u32 = 0x2F6FDE;
 
+/// A sheet's three ways, each with its command.
+const WAYS: [(&str, &str, SheetViewMode, &str); 3] = [
+    (phrase("Normal|view"), "view.normal", SheetViewMode::Normal, "icons/insert-table.svg"),
+    (phrase("Page Break Preview"), "view.pageBreakPreview", SheetViewMode::PageBreakPreview, "icons/page-break.svg"),
+    (phrase("Page Layout|view"), "view.pageLayout", SheetViewMode::PageLayout, "icons/page-layout.svg"),
+];
+
 impl SheetPane {
     pub(super) fn breaks_shown(&self) -> bool {
         self.data.book().is_some_and(|b| b.sheet().view == SheetViewMode::PageBreakPreview)
@@ -275,13 +282,19 @@ impl SheetPane {
         }
     }
 
+    /// The ways a workbook's sheet is seen, for the foot.
+    pub(crate) fn foot_ways(&self) -> Vec<crate::viewer::Press> {
+        let Some(now) = self.data.book().map(|b| b.sheet().view) else { return Vec::new() };
+        WAYS.map(|(words, id, of, icon)| crate::viewer::Press { id, icon, words, on: now == of }).to_vec()
+    }
+
     /// How the sheet is seen: as cells, or by its pages.
     pub(super) fn views(&self) -> Vec<crate::menu::Entry> {
         use crate::menu::Entry;
         let kept = self.data.book().map(|b| gridcraft_xlsx::asides::views(b.wb())).unwrap_or_default();
         let now = self.data.book().map(|b| b.sheet().view).unwrap_or_default();
         let ruler = self.data.book().is_some_and(|b| b.sheet().show_ruler);
-        [(phrase("Normal|view"), "view.normal", SheetViewMode::Normal, "icons/insert-table.svg"), (phrase("Page Break Preview"), "view.pageBreakPreview", SheetViewMode::PageBreakPreview, "icons/page-break.svg"), (phrase("Page Layout|view"), "view.pageLayout", SheetViewMode::PageLayout, "icons/page-layout.svg")].into_iter().map(|(words, cmd, mode, icon)| crate::ribbon::row_on(cmd, json!({}), icon, t(words), now == mode))
+        WAYS.into_iter().map(|(words, cmd, mode, icon)| crate::ribbon::row_on(cmd, json!({}), icon, t(words), now == mode))
             .chain((now == SheetViewMode::PageLayout).then(|| crate::ribbon::row_on("view.ruler", json!({ "on": !ruler }), "icons/ruler-2.svg", t(phrase("Ruler")), ruler)))
             .chain(std::iter::once(Entry::Rule))
             .chain(kept.into_iter().map(|n| Entry::choice(format!("view {n}"), "icons/eye.svg", n)))

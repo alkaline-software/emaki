@@ -323,8 +323,6 @@ pub struct DeckPane {
     pub mtime: Option<std::time::SystemTime>,
     session: Session,
     kept: Kept,
-    /// The field a slide's number is typed in, while it is.
-    slide_field: Option<Entity<gpui_component::input::InputState>>,
     left: crate::left::Left,
     /// The pages of tools (`tools.rs`), what was chosen when they were last
     /// turned, and the menu and the card of fields a tool dropped.
@@ -556,7 +554,6 @@ impl DeckPane {
             mtime: mtime(path),
             session,
             kept: Kept::New,
-            slide_field: None,
             left: crate::left::Left::of(path),
             pages: crate::ribbon::Kept::new(tools::Tab::Home),
             was_here: None,
@@ -2032,17 +2029,6 @@ impl DeckPane {
             "edit.duplicate" => {
                 self.duplicate_now(cx);
             }
-            "go-page" => self.ask_slide(self.state().map_or(1, |d| d.selection.slide + 1), window, cx),
-            "zoom-in" => self.zoom(Some(true), cx),
-            "zoom-out" => self.zoom(Some(false), cx),
-            "zoom-fit" => self.zoom_to(Fit::Page, None, cx),
-            "zoom-width" => self.zoom_to(Fit::Width, None, cx),
-            "zoom-whole" => self.zoom_to(Fit::Whole, None, cx),
-            id if id.starts_with("zoom-") => {
-                if let Ok(p) = id[5..].parse::<f32>() {
-                    self.zoom_to(Fit::At(p / 100.), None, cx);
-                }
-            }
             "slide.hide" | "slide.duplicate" | "slide.delete" | "slide.new" | "slide.reset" => {
                 if !self.master_command(what, &json!({}), cx) {
                     self.run(what, json!({}), cx);
@@ -2776,16 +2762,7 @@ pub(crate) const MENU_WORDS: &[(&str, &str, &str)] = &[
 ];
 
 pub(crate) fn menu_icon(what: &str) -> &'static str {
-    match what {
-        "go-page" => "icons/number-123.svg",
-        "zoom-in" => "icons/plus.svg",
-        "zoom-out" => "icons/minus.svg",
-        "zoom-fit" => "icons/focus-2.svg",
-        "zoom-width" => "icons/width-wide.svg",
-        "zoom-whole" => "icons/file.svg",
-        what if what.starts_with("zoom-") => "icons/search.svg",
-        what => MENU_WORDS.iter().find(|(id, ..)| *id == what).map_or("", |(_, icon, _)| icon),
-    }
+    MENU_WORDS.iter().find(|(id, ..)| *id == what).map_or("", |(_, icon, _)| icon)
 }
 
 /// Lines of a menu by their commands, an empty one a rule.

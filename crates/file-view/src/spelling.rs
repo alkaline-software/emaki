@@ -34,6 +34,10 @@ enum Written {
 }
 
 /// How a file of prose is written, by its extension; none for any other.
+pub(crate) fn is_checked(path: &Path) -> bool {
+    written(path).is_some()
+}
+
 fn written(path: &Path) -> Option<Written> {
     let ext = path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     match ext.as_str() {
@@ -54,7 +58,16 @@ fn blocks(text: &str, how: Written, language: &'static str) -> (String, Vec<(usi
             let mut out = Vec::new();
             let mut at = 0;
             for part in text.split("\n\n") {
-                out.push((at, Block::masked(on(part), on(part), language, true)));
+                // A long one in pieces, so a word written in it has its own
+                // read again and no more.
+                let mut head = true;
+                for (r, whole) in check::pieces(part) {
+                    let words = on(&part[r.clone()]);
+                    let mut block = Block::masked(words.clone(), words, language, true);
+                    block.head = head;
+                    out.push((at + r.start, block));
+                    head = whole;
+                }
                 at += part.len() + 2;
             }
             return (text.to_string(), out);
