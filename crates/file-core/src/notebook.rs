@@ -51,6 +51,11 @@ pub struct Cell {
 /// long as the text is, so one taken out and put back has it again.
 pub type Kept = HashMap<String, String>;
 
+/// The line under a cell's code that stands for what it printed.
+pub fn output_line(name: &str) -> String {
+    format!("{OUTPUT}{name} -->")
+}
+
 /// The name on an output's line.
 pub fn output_of(line: &str) -> Option<&str> {
     line.trim().strip_prefix(OUTPUT)?.strip_suffix("-->").map(str::trim)
@@ -273,7 +278,7 @@ fn olds(json: &str) -> Option<(Range<usize>, Vec<Old>)> {
         };
         let printed = cell.get("execution_count").is_some_and(|n| !n.is_null()) || cell.get("outputs").and_then(Value::as_array).is_some_and(|o| !o.is_empty());
         let label = (kind == Kind::Code && printed).then(|| {
-            let id = cell.get("id").and_then(Value::as_str).filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) && !id.contains("--"));
+            let id = cell.get("id").and_then(Value::as_str).filter(|id| fit(id));
             let mut name = id.map_or_else(|| format!("{:08x}", hash_of(&json[raw.clone()]) as u32), str::to_string);
             while !seen.insert(name.clone()) {
                 name.push('x');
@@ -477,13 +482,190 @@ pub fn write(json: &str, text: &str, kept: &Kept) -> Option<String> {
     Some(format!("{}{cells}{}", &json[..list.start], &json[list.end..]))
 }
 
+// -- a cell run ------------------------------------------------------------------
+
+/// A value written as Jupyter writes one: a line a member, its names in order. `deep` is as in `Style::list`.
+fn laid(style: &Style, v: &Value, deep: usize) -> String {
+    match v {
+        Value::String(s) => style.word(s),
+        Value::Array(items) => style.list('[', ']', &items.iter().map(|i| laid(style, i, deep + 1)).collect::<Vec<_>>(), deep),
+        Value::Object(map) => {
+            let mut names: Vec<&String> = map.keys().collect();
+            names.sort();
+            style.list('{', '}', &names.into_iter().map(|n| format!("{}: {}", style.word(n), laid(style, &map[n], deep + 1))).collect::<Vec<_>>(), deep)
+        }
+        other => other.to_string(),
+    }
+}
+
+/// Words as a notebook keeps them, a string a line.
+fn in_lines(v: &mut Value) {
+    if let Value::String(s) = v {
+        *v = s.split_inclusive('\n').map(Value::from).collect();
+    }
+}
+
+/// Something printed, as a notebook keeps it: its words by their lines, and nothing of what was the kernel's alone.
+fn kept_of(output: &Value) -> Value {
+    let mut out = output.clone();
+    if let Some(map) = out.as_object_mut() {
+        map.remove("transient");
+        if let Some(text) = map.get_mut("text") {
+            in_lines(text);
+        }
+        for (kind, held) in map.get_mut("data").and_then(Value::as_object_mut).into_iter().flatten() {
+            if kind.starts_with("text/") || kind == "application/javascript" || kind == "image/svg+xml" {
+                in_lines(held);
+            }
+        }
+    }
+    out
+}
+
+/// A cell written as it is once it has run: the number it ran by and what it printed.
+fn with_printed(raw: &str, style: &Style, count: Option<u64>, outputs: &[Value]) -> Option<String> {
+    let members = parts(raw, 0)?;
+    let news = [("execution_count", count.map_or("null".into(), |n| n.to_string())), ("outputs", laid(style, &outputs.iter().map(kept_of).collect(), 1))];
+    let mut edits: Vec<(Range<usize>, String)> = Vec::new();
+    for (name, with) in news {
+        match members.iter().find(|(n, _)| n == name) {
+            Some((_, at)) => edits.push((at.clone(), with)),
+            // Every cell of code is to have both; one without is given them before its first.
+            None => {
+                let first = space(raw.as_bytes(), 1);
+                edits.push((first..first, format!("\"{name}\": {with},{}", if style.lines { format!("\n{}{}", style.cell, style.step) } else { " ".into() })));
+            }
+        }
+    }
+    edits.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+    let mut raw = raw.to_string();
+    for (r, with) in edits {
+        raw.replace_range(r, &with);
+    }
+    Some(raw)
+}
+
+/// A notebook whose cell of this place has run: the whole of it, and that cell. None where the place is no cell of code with this source.
+pub fn ran(json: &str, place: usize, source: &str, count: Option<u64>, outputs: &[Value]) -> Option<(String, String)> {
+    let (list, olds) = olds(json)?;
+    let old = olds.get(place).filter(|o| o.kind == Kind::Code && o.source == source)?;
+    let raw = with_printed(&json[old.raw.clone()], &Style::of(json, &list, olds.first()), count, outputs)?;
+    Some((format!("{}{raw}{}", &json[..old.raw.start], &json[old.raw.end..]), raw))
+}
+
+/// The cells of these places as they are written, each with the name its output's line is to have: its own id, or one made for it. None for one that is no code.
+pub fn named(json: &str, places: &[usize], taken: &Kept) -> Vec<Option<(String, String)>> {
+    let Some((_, olds)) = olds(json) else { return vec![None; places.len()] };
+    let mut used: HashSet<String> = olds.iter().filter_map(|o| o.label.clone()).collect();
+    let mut one = |place: usize| {
+        let raw = &json[olds.get(place).filter(|o| o.kind == Kind::Code)?.raw.clone()];
+        let id = serde_json::from_str::<Value>(raw).ok().and_then(|c| c.get("id")?.as_str().filter(|id| fit(id)).map(str::to_string));
+        let own = id.is_some();
+        let mut name = id.unwrap_or_else(|| format!("{:08x}", hash_of((raw, place)) as u32));
+        while used.contains(&name) || !own && taken.contains_key(&name) {
+            name.push('x');
+        }
+        used.insert(name.clone());
+        Some((raw.to_string(), name))
+    };
+    places.iter().map(|p| one(*p)).collect()
+}
+
+/// Whether an id can stand in an output's line.
+fn fit(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_')) && !id.contains("--")
+}
+
+/// The kernel a notebook says it is run in.
+pub fn kernel_of(json: &str) -> Option<String> {
+    serde_json::from_str::<Value>(json).ok()?.pointer("/metadata/kernelspec/name")?.as_str().map(str::to_string)
+}
+
+/// A notebook with the kernel it is run in written down as Jupyter writes it, and what that kernel says of its language.
+pub fn in_kernel(json: &str, name: &str, title: &str, language: &str, about: Option<&Value>) -> Option<String> {
+    let (list, all) = olds(json)?;
+    let style = Style { cell: String::new(), ..Style::of(json, &list, all.first()) };
+    let top = space(json.as_bytes(), 0);
+    let at = parts(json, top)?.into_iter().find(|(n, _)| n == "metadata").map(|(_, r)| r);
+    let mut held: serde_json::Map<String, Value> = at.as_ref().and_then(|r| serde_json::from_str(&json[r.clone()]).ok()).unwrap_or_default();
+    let was = held.clone();
+    held.insert("kernelspec".into(), serde_json::json!({"display_name": title, "language": language, "name": name}));
+    match about.filter(|a| a.is_object()) {
+        Some(about) => drop(held.insert("language_info".into(), about.clone())),
+        // Another language's is not this kernel's.
+        None if held.get("language_info").and_then(|l| l.get("name")).and_then(Value::as_str).is_some_and(|n| !n.eq_ignore_ascii_case(language)) => drop(held.remove("language_info")),
+        None => {}
+    }
+    if held == was {
+        return Some(json.to_string());
+    }
+    let with = laid(&style, &Value::Object(held), 1);
+    Some(match at {
+        Some(r) => format!("{}{with}{}", &json[..r.start], &json[r.end..]),
+        None => format!("{}, \"metadata\": {with}{}", &json[..list.end], &json[list.end..]),
+    })
+}
+
+/// The most words one cell keeps: a loop that never ends prints till it is stopped.
+pub const MOST_PRINTED: usize = 1 << 20;
+
+/// Something more a cell printed, after what it has: words that come a piece at a time are one text, in which a line begun again (`\r`) is written over.
+pub fn printed_on(outputs: &mut Vec<Value>, new: Value) {
+    let text = |v: &Value| (v.get("output_type").and_then(Value::as_str) == Some("stream")).then(|| (v.get("name").cloned(), joined(v.get("text"))));
+    let Some((name, more)) = text(&new) else { return outputs.push(new) };
+    let had: usize = outputs.iter().filter_map(|o| o.get("text")).map(|t| t.as_str().map_or(0, str::len)).sum();
+    if had > MOST_PRINTED {
+        return;
+    }
+    // Kept whole while it runs, and by its lines once it is written.
+    if let Some(Value::String(was)) = outputs.last_mut().filter(|o| o.get("output_type").and_then(Value::as_str) == Some("stream") && o.get("name") == name.as_ref()).and_then(|o| o.get_mut("text")) {
+        // Only the line that is still open can change.
+        let open = was.rfind('\n').map_or(0, |at| at + 1);
+        let line = was.split_off(open);
+        was.push_str(&written_over(&(line + more.as_str())));
+    } else {
+        let mut new = new;
+        new["text"] = written_over(&more).into();
+        outputs.push(new);
+    }
+    if had + more.len() > MOST_PRINTED {
+        if let Some(Value::String(text)) = outputs.last_mut().and_then(|o| o.get_mut("text")) {
+            text.push_str("\n…\n");
+        }
+    }
+}
+
+/// Lines as a terminal shows them where one is begun again. An end still open keeps its `\r`: what comes next begins the line again.
+fn written_over(text: &str) -> String {
+    if !text.contains('\r') {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    for line in text.split_inclusive('\n') {
+        let (line, end) = line.strip_suffix("\r\n").or_else(|| line.strip_suffix('\n')).map_or((line, ""), |l| (l, "\n"));
+        let (line, end) = line.strip_suffix('\r').filter(|_| end.is_empty()).map_or((line, end), |l| (l, "\r"));
+        let mut shown: Vec<char> = Vec::new();
+        for again in line.split('\r') {
+            let new: Vec<char> = again.chars().collect();
+            // Codes for colors take no room, so such a line goes whole.
+            let rest = if new.contains(&'\u{1b}') || shown.contains(&'\u{1b}') { Vec::new() } else { shown.split_off(new.len().min(shown.len())) };
+            shown = if new.is_empty() { shown.into_iter().chain(rest).collect() } else { new.into_iter().chain(rest).collect() };
+        }
+        out.extend(shown);
+        out.push_str(end);
+    }
+    out
+}
+
 // -- what a cell printed ---------------------------------------------------------
 
 /// One thing a cell printed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Printed {
     Words(String),
-    /// An error's name and what it says.
+    /// Words with a terminal's colors in them, a line at a time.
+    Inked(Vec<Vec<(String, Ink)>>),
+    /// An error's name and what it says, where that is all there is of it.
     Error(String),
     /// A picture's kind (`png`, `jpeg`, `gif`, `svg`) and its bytes.
     Picture(&'static str, Vec<u8>),
@@ -492,37 +674,174 @@ pub enum Printed {
 /// The number a cell ran by and what it printed.
 pub fn printed(raw: &str) -> (Option<u64>, Vec<Printed>) {
     let Ok(cell) = serde_json::from_str::<Value>(raw) else { return (None, Vec::new()) };
+    let outputs = cell.get("outputs").and_then(Value::as_array).cloned().unwrap_or_default();
+    (cell.get("execution_count").and_then(Value::as_u64), shown(&outputs))
+}
+
+/// What is drawn of what a cell printed.
+pub fn shown(outputs: &[Value]) -> Vec<Printed> {
     let mut out: Vec<Printed> = Vec::new();
-    for o in cell.get("outputs").and_then(Value::as_array).into_iter().flatten() {
+    // The text that came last, for what goes on with it: what goes wrong is said by itself.
+    let (mut open, mut of) = (String::new(), None);
+    for o in outputs {
         let data = o.get("data");
-        let words = match o.get("output_type").and_then(Value::as_str) {
+        let kind = o.get("output_type").and_then(Value::as_str);
+        let words = match kind {
             Some("stream") => joined(o.get("text")),
             Some("error") => {
                 let part = |name: &str| o.get(name).and_then(Value::as_str).unwrap_or("");
-                out.push(Printed::Error(format!("{}: {}", part("ename"), part("evalue"))));
+                let lines: Vec<&str> = o.get("traceback").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+                open.clear();
+                out.push(match lines.is_empty() {
+                    true => Printed::Error(format!("{}: {}", part("ename"), part("evalue"))),
+                    false => Printed::Inked(inked(lines.join("\n").trim_end())),
+                });
                 continue;
             }
             _ => {
                 let picture = [("image/png", "png"), ("image/jpeg", "jpeg"), ("image/gif", "gif")].into_iter().find_map(|(mime, kind)| Some(Printed::Picture(kind, from_base64(&joined(Some(data?.get(mime)?)))?)));
                 let drawn = picture.or_else(|| Some(Printed::Picture("svg", joined(Some(data?.get("image/svg+xml")?)).into_bytes())));
                 if let Some(picture) = drawn {
+                    open.clear();
                     out.push(picture);
                     continue;
                 }
                 joined(data.and_then(|d| d.get("text/plain")))
             }
         };
-        let words = bare(&words);
-        if words.trim().is_empty() {
+        if bare(&words).trim().is_empty() {
             continue;
         }
         // What came out a piece at a time is one text.
-        match out.last_mut() {
-            Some(Printed::Words(was)) if o.get("output_type").and_then(Value::as_str) == Some("stream") => was.push_str(&words),
-            _ => out.push(Printed::Words(words)),
+        let name = o.get("name").and_then(Value::as_str);
+        if kind == Some("stream") && !open.is_empty() && of == name {
+            open.push_str(&words);
+            out.pop();
+        } else {
+            (open, of) = (words, name);
+        }
+        let text = written_over(&open);
+        out.push(if text.contains('\u{1b}') { Printed::Inked(inked(text.trim_end())) } else { Printed::Words(text) });
+        if kind != Some("stream") {
+            open.clear();
         }
     }
-    (cell.get("execution_count").and_then(Value::as_u64), out)
+    out
+}
+
+/// A terminal's color, as near as the window has one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum Hue {
+    #[default]
+    Plain,
+    Quiet,
+    Red,
+    Green,
+    Yellow,
+    Blue,
+    Magenta,
+    Cyan,
+}
+
+/// How letters are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Ink {
+    pub hue: Hue,
+    pub ground: Hue,
+    pub bold: bool,
+}
+
+/// Words with a terminal's codes for colors (`ESC [ … m`), a line at a time, each stretch with its ink. Any other code is left out.
+fn inked(text: &str) -> Vec<Vec<(String, Ink)>> {
+    static CODES: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| regex::Regex::new("\u{1b}(?:\\[([0-9;:?]*)([A-Za-z])|\\][^\u{7}\u{1b}]*(?:\u{7}|\u{1b}\\\\)?)").unwrap());
+    let mut lines: Vec<Vec<(String, Ink)>> = vec![Vec::new()];
+    let mut ink = Ink::default();
+    let mut put = |text: &str, ink: Ink| {
+        for (n, part) in text.split('\n').enumerate() {
+            if n > 0 {
+                lines.push(Vec::new());
+            }
+            let line = lines.last_mut().expect("a line is there");
+            match line.last_mut() {
+                _ if part.is_empty() => {}
+                Some((was, with)) if *with == ink => was.push_str(part),
+                _ => line.push((part.to_string(), ink)),
+            }
+        }
+    };
+    let mut at = 0;
+    for code in CODES.captures_iter(text) {
+        let whole = code.get(0).expect("the whole match");
+        put(&text[at..whole.start()], ink);
+        at = whole.end();
+        if code.get(2).is_some_and(|c| c.as_str() == "m") {
+            let numbers: Vec<u32> = code[1].split([';', ':']).map(|n| n.parse().unwrap_or(0)).collect();
+            ink = after(ink, &numbers);
+        }
+    }
+    put(&text[at..], ink);
+    lines
+}
+
+fn after(mut ink: Ink, numbers: &[u32]) -> Ink {
+    let base = |n: u32| [Hue::Plain, Hue::Red, Hue::Green, Hue::Yellow, Hue::Blue, Hue::Magenta, Hue::Cyan, Hue::Plain][n as usize % 8];
+    let mut rest = numbers.iter().copied();
+    while let Some(n) = rest.next() {
+        match n {
+            0 => ink = Ink::default(),
+            1 => ink.bold = true,
+            22 => ink.bold = false,
+            2 => ink.hue = Hue::Quiet,
+            30..=37 => ink.hue = base(n - 30),
+            39 => ink.hue = Hue::Plain,
+            40..=47 => ink.ground = base(n - 40),
+            49 => ink.ground = Hue::Plain,
+            90 => ink.hue = Hue::Quiet,
+            91..=97 => ink.hue = base(n - 90),
+            100..=107 => ink.ground = base(n - 100),
+            38 | 48 => {
+                let hue = match rest.next() {
+                    Some(5) => rest.next().map(|n| match n {
+                        0..=7 => base(n),
+                        8 => Hue::Quiet,
+                        9..=15 => base(n - 8),
+                        16..=231 => {
+                            let level = |n: u32| if n == 0 { 0 } else { 55 + 40 * n };
+                            nearest(level((n - 16) / 36), level((n - 16) / 6 % 6), level((n - 16) % 6))
+                        }
+                        n => nearest(8 + 10 * (n - 232), 8 + 10 * (n - 232), 8 + 10 * (n - 232)),
+                    }),
+                    Some(2) => match (rest.next(), rest.next(), rest.next()) {
+                        (Some(r), Some(g), Some(b)) => Some(nearest(r, g, b)),
+                        _ => None,
+                    },
+                    _ => None,
+                };
+                if n == 38 { ink.hue = hue.unwrap_or_default() } else { ink.ground = hue.unwrap_or_default() }
+            }
+            _ => {}
+        }
+    }
+    ink
+}
+
+/// The hue a color is nearest to. The window's own inks are read on its ground, and a color meant for a black terminal is not.
+fn nearest(r: u32, g: u32, b: u32) -> Hue {
+    let (r, g, b) = (r.min(255) as i32, g.min(255) as i32, b.min(255) as i32);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    if most - least < 40 {
+        return if (70..=190).contains(&most) { Hue::Quiet } else { Hue::Plain };
+    }
+    let span = (most - least) as f32;
+    let turn = if most == r { ((g - b) as f32 / span).rem_euclid(6.) } else if most == g { (b - r) as f32 / span + 2. } else { (r - g) as f32 / span + 4. };
+    match (turn * 60.) as i32 {
+        0..=19 | 340.. => Hue::Red,
+        20..=75 => Hue::Yellow,
+        76..=160 => Hue::Green,
+        161..=200 => Hue::Cyan,
+        201..=265 => Hue::Blue,
+        _ => Hue::Magenta,
+    }
 }
 
 /// Words without a terminal's codes for colors.
@@ -675,6 +994,69 @@ mod tests {
     #[test]
     fn what_was_printed_is_read() {
         let raw = r#"{"execution_count": 3, "outputs": [{"output_type": "stream", "text": ["a\n"]}, {"output_type": "stream", "text": "\u001b[31mb\u001b[0m\n"}, {"output_type": "display_data", "data": {"image/png": "aGk=\n", "text/plain": "x"}}, {"output_type": "error", "ename": "E", "evalue": "no"}]}"#;
-        assert_eq!(printed(raw), (Some(3), vec![Printed::Words("a\nb\n".into()), Printed::Picture("png", b"hi".to_vec()), Printed::Error("E: no".into())]));
+        assert_eq!(printed(raw), (Some(3), vec![Printed::Inked(vec![vec![("a".into(), Ink::default())], vec![("b".into(), Ink { hue: Hue::Red, ..Default::default() })]]), Printed::Picture("png", b"hi".to_vec()), Printed::Error("E: no".into())]));
+    }
+
+    #[test]
+    fn a_cell_that_ran_is_written_as_jupyter_writes_it() {
+        let outputs = vec![serde_json::json!({"output_type": "stream", "name": "stdout", "text": "one\ntwo"}), serde_json::json!({"output_type": "display_data", "data": {"text/plain": "é", "image/png": "aGk="}, "metadata": {}, "transient": {"display_id": "x"}})];
+        let (now, raw) = ran(BOOK, 3, "", Some(8), &outputs).unwrap();
+        // Letters past ASCII are written as this notebook writes them.
+        let want = "   \"execution_count\": 8,\n   \"id\": \"ad\",\n   \"metadata\": {},\n   \"outputs\": [\n    {\n     \"name\": \"stdout\",\n     \"output_type\": \"stream\",\n     \"text\": [\n      \"one\\n\",\n      \"two\"\n     ]\n    },\n    {\n     \"data\": {\n      \"image/png\": \"aGk=\",\n      \"text/plain\": [\n       \"\\u00e9\"\n      ]\n     },\n     \"metadata\": {},\n     \"output_type\": \"display_data\"\n    }\n   ],\n   \"source\": []\n  }\n ],";
+        assert!(now.contains(want), "{now}");
+        assert!(now.contains(&raw) && now.starts_with(&BOOK[..BOOK.find("\"id\": \"ad\"").unwrap() - 60]));
+        // The text of it has its line, by the name it was to have.
+        assert_eq!(named(BOOK, &[3, 0], &Kept::new()).into_iter().map(|n| n.map(|n| n.1)).collect::<Vec<_>>(), [Some("ad".into()), None]);
+        assert!(read(&now).unwrap().0.ends_with("```\n<!-- output ad -->\n"));
+        // Run again it prints nothing, and the other cells are as they were.
+        let (again, _) = ran(&now, 3, "", None, &[]).unwrap();
+        assert_eq!(again, BOOK);
+        assert!(ran(BOOK, 0, "x", None, &[]).is_none() && ran(BOOK, 3, "other", None, &[]).is_none() && ran(BOOK, 9, "", None, &[]).is_none());
+        // On one line, and with neither member there.
+        let one = r#"{"cells": [{"cell_type": "code", "metadata": {}, "source": ["a"]}], "nbformat": 4, "nbformat_minor": 2}"#;
+        let (now, _) = ran(one, 0, "a", Some(1), &outputs[..1]).unwrap();
+        let v: Value = serde_json::from_str(&now).unwrap();
+        assert_eq!((v["cells"][0]["execution_count"].as_u64(), v["cells"][0]["outputs"][0]["text"][1].as_str()), (Some(1), Some("two")));
+        assert!(!now.contains('\n'));
+    }
+
+    #[test]
+    fn the_kernel_is_written_down() {
+        let info = serde_json::json!({"name": "R", "version": "4.5"});
+        let now = in_kernel(BOOK, "ir", "R", "R", Some(&info)).unwrap();
+        assert!(now.contains(" \"metadata\": {\n  \"kernelspec\": {\n   \"display_name\": \"R\",\n   \"language\": \"R\",\n   \"name\": \"ir\"\n  },\n  \"language_info\": {\n   \"name\": \"R\",\n   \"version\": \"4.5\"\n  }\n },\n"), "{now}");
+        assert_eq!((kernel_of(&now).as_deref(), kernel_of(BOOK), lang_of(&now).as_str()), (Some("ir"), None, "r"));
+        assert_eq!(in_kernel(&now, "ir", "R", "R", None).unwrap(), now);
+        assert!(!in_kernel(&now, "python3", "Python 3", "python", None).unwrap().contains("4.5"));
+    }
+
+    #[test]
+    fn what_comes_a_piece_at_a_time_is_one_text() {
+        let piece = |name: &str, text: &str| serde_json::json!({"output_type": "stream", "name": name, "text": text});
+        let mut out = Vec::new();
+        for text in ["10%\r", "20%", "\r100% ", "done\nnext"] {
+            printed_on(&mut out, piece("stderr", text));
+        }
+        printed_on(&mut out, piece("stdout", "a"));
+        assert_eq!(out, [piece("stderr", "100% done\nnext"), piece("stdout", "a")]);
+        assert_eq!(written_over("abcdef\rxy\r\nz"), "xycdef\nz");
+        // One that never ends is kept to its first part.
+        let mut out = Vec::new();
+        for _ in 0..40 {
+            printed_on(&mut out, piece("stdout", &"x".repeat(100_000)));
+        }
+        let long = out[0]["text"].as_str().unwrap().len();
+        assert!(out.len() == 1 && long > MOST_PRINTED && long < MOST_PRINTED + 200_000 && out[0]["text"].as_str().unwrap().ends_with("…\n"));
+    }
+
+    #[test]
+    fn a_terminals_colors_are_the_windows() {
+        let lines = inked("\u{1b}[31mE\u{1b}[39m: \u{1b}[1;38;5;28mno\u{1b}[0m\n\u{1b}[48;5;227mx\u{1b}[0m\u{1b}[2Ky\u{1b}[38;2;240;240;240mz");
+        assert_eq!(lines[0], [("E".into(), Ink { hue: Hue::Red, ..Default::default() }), (": ".into(), Ink::default()), ("no".into(), Ink { hue: Hue::Green, bold: true, ..Default::default() })]);
+        assert_eq!(lines[1], [("x".into(), Ink { ground: Hue::Yellow, ..Default::default() }), ("yz".into(), Ink::default())]);
+        // Codes cut short, and numbers of no meaning.
+        for odd in ["\u{1b}[38m", "\u{1b}[38;5m", "\u{1b}[38;2;1mx", "\u{1b}[999999999999m", "\u{1b}[", "\u{1b}]0;title\u{7}"] {
+            inked(odd);
+        }
     }
 }

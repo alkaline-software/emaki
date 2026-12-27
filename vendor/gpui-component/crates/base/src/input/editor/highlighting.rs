@@ -84,6 +84,12 @@ pub trait InputHighlighter {
         let _ = range;
         self.fold_ranges(text)
     }
+
+    /// The same of several stretches, in order and on lines of their own, edited
+    /// at once: a tree is walked once for them all. (Studio addition.)
+    fn fold_ranges_for_edits(&self, ranges: &[Range<usize>], text: &Rope) -> Vec<FoldRange> {
+        ranges.iter().flat_map(|range| self.fold_ranges_for_edit(range.clone(), text)).collect()
+    }
 }
 
 pub type InputHighlighterFactory = Rc<dyn Fn(&str) -> Option<Box<dyn InputHighlighter>>>;

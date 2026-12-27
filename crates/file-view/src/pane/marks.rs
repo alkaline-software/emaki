@@ -191,7 +191,7 @@ impl Pane {
                 )
                 .vertical_scrollbar(&scroll),
             )
-            .with_animation(ElementId::Name(format!("file-peek-in-{}", self.peek_serial).into()), Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()), move |d, t| d.opacity(t).map(|d| if up { d.mb(px(-5. * (1. - t))) } else { d.mt(px(-5. * (1. - t))) }));
+            .with_animation(ElementId::Name(format!("file-peek-in-{}", self.peek_serial).into()), Animation::new(Duration::from_millis(160)).with_easing(ease_out_quint()), |d, t| d.opacity(t));
         div()
             .id("file-peek-sheet")
             .absolute()

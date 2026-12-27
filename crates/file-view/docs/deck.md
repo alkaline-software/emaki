@@ -115,6 +115,7 @@ What PowerPoint has there and this does not: a sound recorded onto a slide, Ink 
 - **How subtitles look is the system's setting for captions** (`sys::caption_look`), which holds for every caption on the Mac; the row for it opens the system's pane. Where they stand and the languages are kept for every deck (`host::Subtitles`), as PowerPoint keeps them with itself.
 - **A new deck is written plain and then written over** (`plain_of` in `deck.rs`): comments and things of other programs go into the engine's file by `keep.rs`, as into any.
 - **A probe never records.** `media::ask` puts up the system's question; the Record page's tools are not pressed by a script.
+- **The wheel turns a slide a stroke** (`scroll::Turns`), as PowerPoint does: a notch, a small scroll and a long flick are each one slide. A slide drawn larger than its room scrolls, and is turned by the list or the keys.
 - **A chart's titles are written over on the slide** (`deck/titles.rs`): two presses on one, or one where its chart is chosen already, or its tool, which makes one where there is none. The slide is drawn from a copy of the deck with the words in it. Where they stand is worked out as `deckcraft-render`'s `chart.rs` does it, which says it to nobody: a change there is made here too, and `a_title_is_found_where_it_is_drawn` holds the two together.
 
 ## As PowerPoint has it

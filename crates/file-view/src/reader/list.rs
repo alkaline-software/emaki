@@ -46,6 +46,7 @@ pub(super) fn icon_of(kind: Kind) -> &'static str {
         Kind::Oval => "icons/circle.svg",
         Kind::Polygon => "icons/hexagon.svg",
         Kind::Sign => "icons/signature.svg",
+        Kind::Loupe => "icons/zoom-in-area.svg",
         Kind::Other => "icons/shapes.svg",
     }
 }
@@ -64,6 +65,7 @@ fn name_of(kind: Kind) -> &'static str {
         Kind::Oval => t("Oval"),
         Kind::Polygon => t("Shape"),
         Kind::Sign => t("Signature"),
+        Kind::Loupe => t("Loupe"),
         Kind::Other => t("Stamp"),
     }
 }

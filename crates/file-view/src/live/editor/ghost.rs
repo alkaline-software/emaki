@@ -33,7 +33,7 @@ impl Grays for Editor {
 
     /// A table's cell has no room for one.
     fn gray_place(&self) -> Option<Self::At> {
-        (self.focused && self.mode == Mode::Live && !self.locked() && self.marked.is_none() && self.sel.is_caret() && !self.in_cell()).then_some((self.sel.head, self.version))
+        (self.focused && self.mode == Mode::Live && !self.locked() && self.marked.is_none() && self.sel.is_caret() && !self.is_many() && !self.in_cell()).then_some((self.sel.head, self.version))
     }
 
     fn gray_file(&self) -> Option<PathBuf> {

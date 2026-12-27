@@ -301,6 +301,8 @@ impl Editor {
         let under = (at.line + 1..self.doc.line_count()).find(|l| !self.doc.line(*l).trim().is_empty());
         match under.filter(|l| self.doc.line(*l).trim_start().starts_with("\\end{")) {
             // The item goes, and the caret stands under the list.
+            // Of several carets, the item alone goes.
+            _ if self.many.among => self.tex_line(at.line, String::new(), Pos::new(at.line, 0), cx),
             Some(end) => {
                 let before = self.sel;
                 let foot = Pos::new(end, self.doc.line(end).len());
@@ -341,8 +343,14 @@ impl Editor {
     /// A line written anew, one step of undo.
     fn tex_line(&mut self, line: usize, with: String, caret: Pos, cx: &mut Context<Self>) {
         let before = self.sel;
+        let whole = (Pos::new(line, 0), Pos::new(line, self.doc.line(line).len()));
+        let under = if caret.line > line { with.find('\n').map_or(0, |n| n + 1) } else { 0 };
+        let to = self.doc.offset_of(whole.0) + under + caret.col;
+        if self.asks_at(&[(whole.0, whole.1, with.clone())], Some((to..to, false))) {
+            return;
+        }
         self.doc.end_step();
-        self.doc.replace_many(vec![(Pos::new(line, 0), Pos::new(line, self.doc.line(line).len()), with)], before, Sel::caret(caret));
+        self.doc.replace_many(vec![(whole.0, whole.1, with)], before, Sel::caret(caret));
         self.sel = Sel::caret(caret);
         self.after_edit(cx);
         self.doc.end_step();
@@ -381,7 +389,11 @@ impl Editor {
         let line = format!("\n{prefix}{indent}");
         match next.close.filter(|_| at.col > from) {
             Some(close) => {
+                let to = self.doc.offset_of(at) + line.len();
                 self.insert(&format!("{line}\n{prefix}{close}"), cx);
+                if self.asks(Vec::new(), Some((to..to, false))) {
+                    return true;
+                }
                 self.sel = Sel::caret(Pos::new(at.line + 1, line.len() - 1));
                 self.doc.end_with(self.sel);
             }
@@ -436,8 +448,11 @@ impl Editor {
         let runs = if spans(c) && !code { blocks::runs(&self.doc, &self.analysis, a, b, self.dialect.is_some()) } else { vec![self.doc.offset_of(a)..self.doc.offset_of(b)] };
         let (Some(first), Some(last)) = (runs.first(), runs.last()) else { return false };
         let (from, to) = (first.start + typed.len(), last.end + runs.len() * typed.len() + (runs.len() - 1) * close.len());
-        let changes = runs.iter().flat_map(|r| [(r.start, typed), (r.end, close)]).map(|(at, put)| (self.doc.pos_of(at), self.doc.pos_of(at), put.to_string())).collect();
+        let changes = runs.iter().flat_map(|r| [(r.start, typed), (r.end, close)]).map(|(at, put)| (self.doc.pos_of(at), self.doc.pos_of(at), put.to_string())).collect::<Vec<_>>();
         let before = self.sel;
+        if self.asks_at(&changes, Some((from..to, before.head < before.anchor))) {
+            return true;
+        }
         self.doc.end_step();
         self.doc.replace_many(changes, before, before);
         let (from, to) = (self.doc.pos_of(from), self.doc.pos_of(to));
@@ -500,6 +515,10 @@ impl Editor {
     }
 
     fn put_edit(&mut self, edit: Edit, cx: &mut Context<Self>) {
+        if self.many.among {
+            self.asks(vec![(edit.range, edit.with)], Some((edit.select, self.sel.head < self.sel.anchor)));
+            return;
+        }
         let before = self.sel;
         let (from, to) = (self.doc.pos_of(edit.range.start), self.doc.pos_of(edit.range.end));
         self.doc.end_step();
@@ -548,6 +567,10 @@ impl Editor {
     /// The same of the row the caret is in: whether it is in one.
     fn row_do(&mut self, what: &str, cx: &mut Context<Self>) -> bool {
         let Some(cell) = self.cell_of(self.sel.head).filter(|_| self.in_cell()) else { return false };
+        // A table is one thing: a caret of several leaves its rows alone.
+        if self.many.among {
+            return true;
+        }
         let rows = self.table_facts(cell).map_or(0, |f| f.rows);
         let CellAt { row, .. } = cell;
         // The head has its place, and nothing goes over it.
@@ -567,7 +590,7 @@ impl Editor {
 
     /// A press on what is selected takes hold of it. False anywhere else.
     pub(super) fn take_up(&mut self, x: f32, y: f32, at: Point<Pixels>) -> bool {
-        if self.sel.is_caret() || self.locked() || !self.on_selection(x, y) {
+        if self.sel.is_caret() || self.is_many() || self.locked() || !self.on_selection(x, y) {
             return false;
         }
         self.carry = Some(Carry { from: at, to: None });
@@ -601,8 +624,8 @@ impl Editor {
         let Some(to) = carry.to else {
             let (x, y) = (f32::from(at.x - self.origin.x), f32::from(at.y - self.origin.y));
             let place = self.pos_at(x, y, &self.cache.borrow());
-            if let Some(p) = place {
-                self.sel = Sel::caret(self.past_marker(p));
+            if let Some(p) = place.map(|p| self.past_marker(p)) {
+                self.sel = Sel::caret(p);
                 self.preferred_x = None;
                 self.kick_blink(cx);
             }
@@ -634,8 +657,13 @@ impl Editor {
     /// as it is written, whose editor knows of neither;
     /// `lists` for a list's alone.
     pub fn in_item(&self, lists: bool) -> bool {
-        let lines = self.selected_lines();
-        if self.in_cell() || self.code_line(lines.start).is_some() {
+        self.selections_bytes().into_iter().any(|(sel, _)| self.item_at(sel, lists))
+    }
+
+    fn item_at(&self, sel: Range<usize>, lists: bool) -> bool {
+        let (a, b) = (self.doc.pos_of(sel.start), self.doc.pos_of(sel.end));
+        let lines = a.line..if b.col == 0 && b.line > a.line { b.line } else { b.line + 1 };
+        if self.cell_of(a).is_some_and(|cell| self.cell_of(b) == Some(cell)) || self.code_line(lines.start).is_some() {
             return false;
         }
         lines.into_iter().any(|l| {

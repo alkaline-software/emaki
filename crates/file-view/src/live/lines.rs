@@ -74,6 +74,9 @@ pub struct Edit {
     pub parts: Vec<Part>,
     pub sel_before: Sel,
     pub sel_after: Sel,
+    /// The carets beside the main one, before it and after it (`editor/many.rs`).
+    others_before: Vec<Sel>,
+    others_after: Vec<Sel>,
     at: Instant,
 }
 
@@ -286,6 +289,7 @@ impl Doc {
             if typing && !word && last_end == from && now.duration_since(last.at) < COALESCE {
                 part.inserted.push_str(text);
                 last.sel_after = sel_after;
+                last.others_after.clear();
                 last.at = now;
                 return end;
             }
@@ -299,11 +303,12 @@ impl Doc {
                 }
                 part.from = from;
                 last.sel_after = sel_after;
+                last.others_after.clear();
                 last.at = now;
                 return end;
             }
         }
-        self.undo.push(Edit { parts: vec![Part { from, removed, inserted: text.to_string() }], sel_before, sel_after, at: now });
+        self.undo.push(Edit { parts: vec![Part { from, removed, inserted: text.to_string() }], sel_before, sel_after, others_before: Vec::new(), others_after: Vec::new(), at: now });
         end
     }
 
@@ -324,7 +329,37 @@ impl Doc {
         }
         self.redo.clear();
         self.revision += 1;
-        self.undo.push(Edit { parts, sel_before, sel_after, at: Instant::now() - COALESCE });
+        self.undo.push(Edit { parts, sel_before, sel_after, others_before: Vec::new(), others_after: Vec::new(), at: Instant::now() - COALESCE });
+    }
+
+    /// A change at each of several carets, `(from, to, text)` in the text as it is
+    /// now, as one step: with `goes_on` one letter typed or erased at each, which
+    /// joins the step before where that did the same at the same places. The
+    /// carets before it are the main one and the others; those after it are the
+    /// caller's to say (`end_with`, `end_with_others`).
+    pub fn replace_each(&mut self, mut changes: Vec<(Pos, Pos, String)>, (sel_before, others_before): (Sel, Vec<Sel>), goes_on: bool) {
+        if changes.is_empty() {
+            return;
+        }
+        changes.sort_by(|a, b| (b.0, b.1).cmp(&(a.0, a.1)));
+        let mut parts = Vec::with_capacity(changes.len());
+        for (from, to, text) in changes {
+            let removed = self.slice(from, to);
+            self.splice(from, to, &text);
+            parts.push(Part { from, removed, inserted: text });
+        }
+        self.redo.clear();
+        self.revision += 1;
+        let now = Instant::now();
+        let parts = match self.undo.last_mut().filter(|last| goes_on && now.duration_since(last.at) < COALESCE).map(|last| (went_on(&mut last.parts, &parts), last)) {
+            Some((true, last)) => {
+                last.at = now;
+                return;
+            }
+            _ => parts,
+        };
+        let at = if goes_on { now } else { now - COALESCE };
+        self.undo.push(Edit { parts, sel_before, sel_after: sel_before, others_before, others_after: Vec::new(), at });
     }
 
     /// More changes to the step just made, in the text as it is now, so
@@ -406,12 +441,65 @@ impl Doc {
         }
     }
 
+    /// The carets beside it that the last step leaves.
+    pub fn end_with_others(&mut self, others: Vec<Sel>) {
+        if let Some(last) = self.undo.last_mut() {
+            last.others_after = others;
+        }
+    }
+
+    /// The carets beside the main one that a step just taken back (`undone`), or
+    /// just made again, had.
+    pub fn others_there(&self, undone: bool) -> Vec<Sel> {
+        let step = if undone { self.redo.last().map(|e| &e.others_before) } else { self.undo.last().map(|e| &e.others_after) };
+        step.cloned().unwrap_or_default()
+    }
+
     /// A step that is not typing: the next keystroke begins a new one.
     pub fn end_step(&mut self) {
         if let Some(last) = self.undo.last_mut() {
             last.at = Instant::now() - COALESCE;
         }
     }
+}
+
+/// Whether these changes go on where the ones before them ended, each a letter
+/// typed after the last one there, or one erased beside it, and if so they are
+/// joined to them. Both are from the text's last place to its first, each made in
+/// the text those before it in the list left.
+fn went_on(last: &mut [Part], now: &[Part]) -> bool {
+    if last.len() != now.len() || last.iter().chain(now).any(|p| p.inserted.contains('\n') || p.removed.contains('\n')) {
+        return false;
+    }
+    // Where each of the ones before ended, once those over it on its line had
+    // grown it or shrunk it.
+    let mut ends = vec![Pos::default(); last.len()];
+    let (mut line, mut by) = (usize::MAX, 0isize);
+    for (n, part) in last.iter().enumerate().rev() {
+        if part.from.line != line {
+            (line, by) = (part.from.line, 0);
+        }
+        ends[n] = Pos::new(line, (part.from.col + part.inserted.len()).saturating_add_signed(by));
+        by += part.inserted.len() as isize - part.removed.len() as isize;
+    }
+    let one = |s: &str| s.chars().count() == 1;
+    let types = |(was, p, end): (&Part, &Part, &Pos)| was.removed.is_empty() && p.removed.is_empty() && one(&p.inserted) && !was.inserted.is_empty() && p.from == *end && (!was.inserted.ends_with(char::is_whitespace) || p.inserted.starts_with(char::is_whitespace));
+    let erases = |(was, p, end): (&Part, &Part, &Pos)| was.inserted.is_empty() && p.inserted.is_empty() && one(&p.removed) && !was.removed.is_empty() && p.from.line == end.line && (p.from.col + p.removed.len() == end.col || p.from.col == end.col);
+    let each = || last.iter().zip(now).zip(&ends).map(|((was, p), end)| (was, p, end));
+    if !each().all(types) && !each().all(erases) {
+        return false;
+    }
+    for ((was, p), end) in last.iter_mut().zip(now).zip(&ends) {
+        if !p.inserted.is_empty() {
+            was.inserted.push_str(&p.inserted);
+        } else if p.from == *end {
+            was.removed.push_str(&p.removed);
+        } else {
+            was.removed.insert_str(0, &p.removed);
+            was.from.col -= p.removed.len();
+        }
+    }
+    true
 }
 
 /// Where `text` put in at `from` ends.
@@ -543,6 +631,39 @@ mod tests {
         assert!(d.undo().is_none());
         assert!(d.redo().is_some());
         assert_eq!(d.text(), "one\ntX\nYwo\nthree");
+    }
+
+    /// The same put in, or a letter erased, before each place.
+    fn at_each(d: &mut Doc, at: &[(usize, usize)], put: &str, back: usize) {
+        let changes = at.iter().map(|&(l, c)| (Pos::new(l, c - back), Pos::new(l, c), put.to_string())).collect();
+        let place = |&(l, c): &(usize, usize)| Sel::caret(Pos::new(l, c));
+        d.replace_each(changes, (place(&at[0]), at[1..].iter().map(place).collect()), true);
+    }
+
+    #[test]
+    fn letters_at_several_carets_are_one_step() {
+        let mut d = Doc::from_text("a b\nc");
+        // Two on one line: the second has gone by what the first put in.
+        at_each(&mut d, &[(0, 1), (0, 3), (1, 1)], "x", 0);
+        at_each(&mut d, &[(0, 2), (0, 5), (1, 2)], "y", 0);
+        d.end_with_others(vec![Sel::caret(Pos::new(0, 7))]);
+        assert_eq!(d.text(), "axy bxy\ncxy");
+        assert_eq!(d.undo(), Some(Sel::caret(Pos::new(0, 1))));
+        assert_eq!(d.text(), "a b\nc");
+        assert_eq!(d.others_there(true), [Pos::new(0, 3), Pos::new(1, 1)].map(Sel::caret));
+        assert!(!d.can_undo() && d.redo().is_some());
+        assert_eq!((d.text(), d.others_there(false).len()), ("axy bxy\ncxy".into(), 1));
+        // Erased again is a step of its own, one for both letters.
+        at_each(&mut d, &[(0, 3), (0, 7), (1, 3)], "", 1);
+        at_each(&mut d, &[(0, 2), (0, 5), (1, 2)], "", 1);
+        assert_eq!(d.text(), "a b\nc");
+        d.undo();
+        assert_eq!(d.text(), "axy bxy\ncxy");
+        // Letters put in elsewhere, or at fewer places, are another step.
+        at_each(&mut d, &[(0, 0), (1, 0)], "z", 0);
+        at_each(&mut d, &[(0, 2), (1, 2)], "z", 0);
+        d.undo();
+        assert_eq!(d.text(), "zaxy bxy\nzcxy");
     }
 
     #[test]

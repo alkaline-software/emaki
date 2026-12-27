@@ -376,8 +376,8 @@ pub struct DeckPane {
     link_over: Option<(deckcraft_engine::geom::Rect, SharedString)>,
     /// The faces there were when it was last drawn (`office_faces::arrivals`).
     faces: usize,
-    /// How far the wheel has been turned toward another slide.
-    turned: (f32, Option<Instant>),
+    /// The wheel, by which the slides are turned.
+    turns: crate::scroll::Turns,
     pull: Option<slides::Pull>,
     /// The sections folded away in the list, by their names and first slides.
     folded: std::collections::HashSet<(String, Option<SlideId>)>,
@@ -592,7 +592,7 @@ impl DeckPane {
             link_places: Default::default(),
             link_over: None,
             faces: crate::office_faces::arrivals(),
-            turned: (0., None),
+            turns: Default::default(),
             pull: None,
             folded: Default::default(),
             from_slide: None,
@@ -2585,6 +2585,7 @@ pub(crate) fn put_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 impl Render for DeckPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _within = crate::widgets::within();
         // Faces that came since are what its slides are drawn in now.
         if std::mem::replace(&mut self.faces, crate::office_faces::arrivals()) != crate::office_faces::arrivals() {
             self.shots.let_go(cx);

@@ -92,6 +92,37 @@ pub(super) fn lines_changed(was: &str, now: &str) -> (Range<usize>, Range<usize>
     (head..was.len() - foot, head..now.len() - foot)
 }
 
+/// The same for changes made at several carets at once, each by itself: the
+/// stretches of the text before it, in order, with how long each is now, and
+/// where that text's lines began.
+pub(super) fn lines_changed_at(was: &str, now: &str, starts: &[usize], made: &[(Range<usize>, usize)]) -> Vec<Changed> {
+    let line = |at: usize| starts.partition_point(|s| *s <= at).saturating_sub(1);
+    let mut out: Vec<Changed> = Vec::new();
+    let (mut by, mut down) = (0isize, 0isize);
+    for (range, len) in made {
+        let at = range.start.saturating_add_signed(by);
+        let put = now.get(at..at + len).map_or(0, |put| put.matches('\n').count());
+        let (a, b) = (line(range.start), line(range.end));
+        let from = a.saturating_add_signed(down);
+        match out.last_mut().filter(|(old, _)| a < old.end) {
+            Some((old, new)) => (old.end, new.end) = (b + 1, from + put + 1),
+            None => out.push((a..b + 1, from..from + put + 1)),
+        }
+        by += *len as isize - range.len() as isize;
+        down += put as isize - (b - a) as isize;
+    }
+    let (was, now): (Vec<&str>, Vec<&str>) = (was.split('\n').collect(), now.split('\n').collect());
+    for (old, new) in &mut out {
+        let (Some(a), Some(b)) = (was.get(old.clone()), now.get(new.clone())) else { continue };
+        let (from, to) = lines_changed(&a.join("\n"), &b.join("\n"));
+        (*old, *new) = (old.start + from.start..old.start + from.end, new.start + to.start..new.start + to.end);
+    }
+    out
+}
+
+/// The lines a change is in, before it and after it.
+pub(super) type Changed = (Range<usize>, Range<usize>);
+
 /// A number half taken out or half typed (". words"): its line is an item
 /// yet, and those under it wait.
 fn half_marked(text: &str) -> bool {
@@ -108,19 +139,19 @@ fn half_marked(text: &str) -> bool {
 /// count begun again in the middle of a list stays so, and a list the
 /// change did not reach is not touched.
 ///
-/// `was` is the text before, `old` and `new` the lines the change is in,
-/// before and after. `moved` for items taken a level in or out, which join
+/// `was` is the text before, `changed` the lines the change is in, before and
+/// after, one for each place it was made at. `moved` for items taken a level in or out, which join
 /// the count they come to.
-pub(super) fn renumbered(was: &Numbers, doc: &Doc, a: &Analysis, old: Range<usize>, new: Range<usize>, moved: bool) -> Changes {
-    let same = old.len() == new.len();
+pub(super) fn renumbered(was: &Numbers, doc: &Doc, a: &Analysis, changed: &[Changed], moved: bool) -> Changes {
     // A line's place after the change; none for one that is gone. Where as
     // many lines were changed as there were, each is the one it was; else
     // the first is the one the change began in.
     let after = |l: usize| -> Option<usize> {
+        let n = changed.partition_point(|(old, _)| old.start <= l);
+        let Some((old, new)) = n.checked_sub(1).map(|n| &changed[n]) else { return Some(l) };
         match () {
-            _ if l < old.start => Some(l),
             _ if l >= old.end => Some(l - old.end + new.end),
-            _ if same || (l == old.start && !new.is_empty()) => Some(l - old.start + new.start),
+            _ if old.len() == new.len() || (l == old.start && !new.is_empty()) => Some(l - old.start + new.start),
             _ => None,
         }
     };
@@ -133,9 +164,12 @@ pub(super) fn renumbered(was: &Numbers, doc: &Doc, a: &Analysis, old: Range<usiz
         for &line in &list.items {
             let Some((n, at)) = number_of(doc, a, line) else { continue };
             // An item the change left alone: its line, or its number.
-            let kept = before.get(&line).map(|l| was.items[l]).filter(|w| !new.contains(&line) || w.n == n);
+            let kept = before.get(&line).map(|l| was.items[l]).filter(|w| !changed.iter().any(|(_, new)| new.contains(&line)) || w.n == n);
             let next = above.map(|l| is[&l] + 1);
             let want = match kept {
+                // One of several made at once goes on from the item over it, whose
+                // own number another put on.
+                None if changed.len() > 1 && above.and_then(|l| before.get(&l)).is_some_and(|l| was.items[l].n + 1 == n) => next.unwrap_or(n),
                 // Made, or its number typed.
                 None => n,
                 Some(w) if !w.goes_on => match next {
@@ -552,8 +586,30 @@ mod tests {
         if !reshaped(was, &doc, start, old_end, new_end) {
             return now.to_string();
         }
-        let (old, new) = lines_changed(was, now);
-        done(now, renumbered(&Numbers::of(was, &analyze(was)), &doc, &a, old, new, moved))
+        done(now, renumbered(&Numbers::of(was, &analyze(was)), &doc, &a, &[lines_changed(was, now)], moved))
+    }
+
+    /// The text once these were put in at several places of `was` at once.
+    fn put_at(was: &str, puts: &[(&str, &str)]) -> String {
+        let (mut now, mut made) = (String::new(), Vec::new());
+        let mut from = 0;
+        for (after, put) in puts {
+            let at = was.find(after).unwrap() + after.len();
+            now.push_str(&was[from..at]);
+            now.push_str(put);
+            made.push((at..at, put.len()));
+            from = at;
+        }
+        now.push_str(&was[from..]);
+        let (before, doc, a) = (analyze(was), Doc::from_text(&now), analyze(&now));
+        done(&now, renumbered(&Numbers::of(was, &before), &doc, &a, &lines_changed_at(was, &now, &before.line_starts, &made), false))
+    }
+
+    #[test]
+    fn a_count_goes_on_past_items_put_in_at_several_carets() {
+        assert_eq!(put_at("1. a\n2. b\n3. c\n\nw\n\n1. x\n2. y", &[(" a", "\n2. "), (" x", "\n2. ")]), "1. a\n2. \n3. b\n4. c\n\nw\n\n1. x\n2. \n3. y");
+        // One under the other, and a letter elsewhere that moves none.
+        assert_eq!(put_at("1. a\n2. b\n3. c\n7. d", &[(" a", "\n2. "), (" b", "\n3. "), (" d", "e")]), "1. a\n2. \n3. b\n4. \n5. c\n7. de");
     }
 
     #[test]

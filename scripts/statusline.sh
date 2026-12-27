@@ -42,9 +42,33 @@ input=$(cat)
 # refresh of every session's line.
 case "$0" in */*) here="${0%/*}" ;; *) here=. ;; esac
 emaki_state="${EMAKI_HOME:-$here/..}/state"
-if [ -d "$emaki_state" ] && [ -n "$input" ]; then
+
+# The line is drawn again long after a session's last answer (a resize, a
+# change of appearance), and is handed the limits of that answer: a
+# session left open for two days once put its old numbers over the ones
+# another had just been given. What a session has spent waiting on the API
+# (`cost.total_api_duration_ms`) grows with every answer and with nothing
+# else, so the limits are handed on only where it is not what it was the
+# last time (kept in the session's own file, below), or for a session with
+# no file yet, where it has had an answer.
+read -r api_ms used sid <<EOF
+$(printf '%s' "$input" | jq -r '[
+  (.cost.total_api_duration_ms // 0 | floor),
+  (.context_window.current_usage // {} | [.[]? | numbers] | add // 0),
+  (.session_id // "" | gsub("[^A-Za-z0-9_-]"; ""))
+] | map(tostring) | join(" ")')
+EOF
+own="$emaki_state/context/$sid.json"
+heard=
+if [ -n "$sid" ] && [ -f "$own" ]; then
+  was=$(jq -r '.api_ms // "none"' "$own")
+  [ "$was" != "none" ] && [ "$was" != "$api_ms" ] && heard=1
+elif [ "${used:-0}" -gt 0 ]; then
+  heard=1
+fi
+if [ -d "$emaki_state" ] && [ -n "$heard" ]; then
   tmp="$emaki_state/rate_limits.json.tmp$$"
-  if printf '%s' "$input" | jq -c '{rate_limits: (.rate_limits // {}), seen_at: now}' > "$tmp"; then
+  if printf '%s' "$input" | jq -ce 'select(.rate_limits // {} | length > 0) | {rate_limits, seen_at: now}' > "$tmp"; then
     mv -f "$tmp" "$emaki_state/rate_limits.json"
   else
     rm -f "$tmp"
@@ -56,10 +80,10 @@ fi
 # comes in two sizes, so the app cannot work a percentage out alone. Only
 # when the app has made the directory.
 if [ -d "$emaki_state/context" ] && [ -n "$input" ]; then
-  sid=$(printf '%s' "$input" | jq -r '.session_id // empty' | tr -cd 'A-Za-z0-9_-')
   if [ -n "$sid" ]; then
     tmp="$emaki_state/context/$sid.json.tmp$$"
-    if printf '%s' "$input" | jq -c '{
+    if printf '%s' "$input" | jq -c --argjson api_ms "${api_ms:-0}" '{
+      api_ms: $api_ms,
       model: (.model.id // ""),
       effort: (.effort.level // ""),
       window: (.context_window.context_window_size // 0),

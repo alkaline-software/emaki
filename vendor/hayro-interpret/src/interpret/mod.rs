@@ -100,6 +100,8 @@ pub struct InterpreterSettings {
     /// Note that this feature is currently not fully implemented yet, so some
     /// annotations might be missing.
     pub render_annotations: bool,
+    /// (Studio addition.) Those left out all the same, where they are rendered.
+    pub skip_annotation: fn(&Dict<'_>) -> bool,
 }
 
 impl Default for InterpreterSettings {
@@ -118,6 +120,7 @@ impl Default for InterpreterSettings {
             cmap_resolver: Arc::new(|_| None),
             warning_sink: Arc::new(|_| {}),
             render_annotations: true,
+            skip_annotation: |_| false,
         }
     }
 }
@@ -153,7 +156,7 @@ pub fn interpret_page<'a>(
             let flags = annot.get::<u32>(F).unwrap_or(0);
 
             // Annotation should be hidden.
-            if flags & 2 != 0 {
+            if flags & 2 != 0 || (context.settings.skip_annotation)(&annot) {
                 continue;
             }
 

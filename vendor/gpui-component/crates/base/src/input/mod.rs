@@ -15,6 +15,8 @@ mod auto_close;
 mod base;
 #[path = "base/blink_cursor.rs"]
 pub(crate) mod blink_cursor;
+#[path = "base/carets.rs"]
+mod carets;
 #[path = "base/change.rs"]
 mod change;
 #[path = "base/cursor.rs"]
@@ -104,6 +106,7 @@ pub(crate) fn init(cx: &mut App) {
 pub use crate::number_input::{NumberInputEvent, NumberStep};
 pub use base::{InputBase, InputContextMenuCapabilities, InputStyles};
 pub use blink_cursor::CursorBlink;
+pub use carets::{CARETS_MOST, CaretEdit, Together, alike, next_alike, pieced, pieces, together};
 pub use cursor::Selection;
 pub use decorations::{
     GutterDecoration, GutterDecorationCollection, OverviewRulerDecoration,

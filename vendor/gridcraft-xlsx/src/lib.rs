@@ -25,6 +25,7 @@ mod fmla;
 pub mod groups;
 mod kept;
 mod ods;
+mod openformula;
 mod package;
 mod passthrough;
 mod patch;
@@ -37,7 +38,7 @@ mod slicers;
 mod styles;
 mod tables;
 
-pub use kept::{Looks, copy_tables, copy_to, is_stranger, left_behind, reruns, restyle, reworded, rich, runs, runs_in};
+pub use kept::{Looks, copy_tables, copy_to, is_stranger, left_behind, lettered, reruns, restyle, reworded, rich, runs, runs_in};
 #[cfg(any(test, feature = "test-support"))]
 pub mod testing;
 mod theme;
@@ -55,7 +56,7 @@ use gridcraft_model::Workbook;
 
 pub use crypto::{DecryptError, check_encryption, decrypt};
 pub use csv::{read_csv, write_csv};
-pub use ods::read_ods;
+pub use ods::{read_ods, read_ods_knowing};
 pub use xls::read_xls;
 pub use xlsb::read_xlsb;
 
@@ -76,7 +77,7 @@ pub enum IoError {
 pub const LOST: &str = "not kept: ";
 
 /// The warning of a file whose formulas were read as what they came to. (Studio addition.)
-pub const FIXED_FORMULAS: &str = "formulas were read as their results";
+pub const FIXED_FORMULAS: &str = "some formulas were read as their results";
 
 /// What a lenient read skipped or repaired.
 #[derive(Clone, Debug, Default, PartialEq)]

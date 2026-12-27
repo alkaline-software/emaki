@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use file_core::export::{self as core, Look, Options, Pages, Text};
 use file_core::math::Dialect;
+use file_core::pdf_marks::Protect;
 use gpui_component::highlighter::HighlightTheme;
 use serde::{Deserialize, Serialize};
 
@@ -72,11 +73,12 @@ pub(crate) enum Source {
     Text { text: ropey::Rope, path: PathBuf, kind: Kind },
     Code { text: ropey::Rope, lang: &'static str },
     Word { doc: Box<wordcraft_doc::Document>, layout: Arc<wordcraft_layout::DocLayout>, marked: bool, whole: Arc<Office> },
-    Book { wb: Arc<gridcraft_model::Workbook>, typed: Option<((u32, u32), String)>, chosen: gridcraft_core::RangeRef, path: PathBuf, whole: Arc<Office> },
+    Book { wb: Arc<gridcraft_model::Workbook>, typed: Option<crate::sheet::data::Typed>, chosen: gridcraft_core::RangeRef, path: PathBuf, whole: Arc<Office> },
     Table { shown: Box<on_paper::Shown>, path: PathBuf },
     Deck { deck: Arc<deckcraft_model::Presentation>, whole: Arc<Office> },
     /// `unsaved` is the file with the marks and the changes that wait to be saved.
-    Pdf { doc: Arc<crate::reader::Doc>, path: PathBuf, unsaved: Option<Arc<crate::pane::Office>> },
+    /// `now` is what its pages are made of and what was done to them, once that is read.
+    Pdf { doc: Arc<crate::reader::Doc>, path: PathBuf, unsaved: Option<Arc<crate::pane::Office>>, now: Option<(Arc<file_core::pdf_marks::Base>, file_core::pdf_marks::Edits)> },
     Web { text: ropey::Rope, path: PathBuf },
 }
 
@@ -345,7 +347,7 @@ fn make(source: &Source, form: Form, how: &How, dress: &Dress, go_on: &GoOn) -> 
             }
         }
         Source::Book { wb, typed, chosen, path, whole } => {
-            let wb = typed.as_ref().map_or_else(|| wb.clone(), |(at, words)| crate::sheet::data::with_words(wb, *at, words));
+            let wb = typed.as_ref().map_or_else(|| wb.clone(), |typed| crate::sheet::data::with_words(wb, typed));
             match form {
                 Form::Excel => {
                     let bytes = whole.bytes()?;
@@ -409,8 +411,13 @@ fn make(source: &Source, form: Form, how: &How, dress: &Dress, go_on: &GoOn) -> 
                 pages(deckcraft_pdf::export(deck, &opts).map_err(|e| e.to_string())?, form, how, false)
             }
         },
-        Source::Pdf { doc, .. } => {
+        Source::Pdf { doc, now, .. } => {
             let which = chosen(&how.pages, doc.len());
+            if form == Form::Pdf {
+                let (base, edits) = now.as_ref().ok_or(t("This PDF cannot be written."))?;
+                let made = Arc::new(crate::reader::owner::apart(base, edits, &which)?);
+                return Ok(Step::Made(Made { shown: Shown::Made(Pages::open(made, crate::reader::settings())?), file: File::Pages, long: false }));
+            }
             if form == Form::Picture {
                 return Ok(Step::Made(Made { shown: Shown::Open(doc.clone(), which), file: File::Pictures(how.dots), long: false }));
             }
@@ -562,8 +569,10 @@ pub(crate) fn script_lang(read: &serde_json::Value) -> (&'static str, &'static s
 }
 
 /// Writes what was made where it was asked for: a file, or a folder of
-/// pictures where there is more than one. Where it is written.
-pub(crate) fn put(made: &Made, form: Form, to: &Path, go_on: &GoOn) -> Result<PathBuf, String> {
+/// pictures where there is more than one. Where it is written. A PDF is
+/// locked with `lock` as it is written, so a password typed makes nothing
+/// anew.
+pub(crate) fn put(made: &Made, form: Form, to: &Path, lock: &Protect, go_on: &GoOn) -> Result<PathBuf, String> {
     let write = |path: &Path, bytes: &[u8]| file_core::paths::write_atomic(path, bytes).map_err(|e| said(&e));
     match &made.file {
         File::Bytes(bytes) => write(to, bytes).map(|_| to.to_path_buf()),
@@ -582,6 +591,10 @@ pub(crate) fn put(made: &Made, form: Form, to: &Path, go_on: &GoOn) -> Result<Pa
             write(to, text.as_bytes()).map(|_| to.to_path_buf())
         }
         File::Pages => match &made.shown {
+            Shown::Made(pages) if form == Form::Pdf && lock.locks() => {
+                let bytes = file_core::pdf_marks::locked(pages.bytes().to_vec(), lock).map_err(|_| t("This PDF cannot be written.").to_string())?;
+                write(to, &bytes).map(|_| to.to_path_buf())
+            }
             Shown::Made(pages) => write(to, pages.bytes()).map(|_| to.to_path_buf()),
             Shown::Open(..) => Err(t("This could not be done.").into()),
         },
@@ -652,12 +665,25 @@ mod tests {
         let made = Made { shown: Shown::Made(Pages::made(pdf).unwrap()), file: File::Markdown(Arc::new("a ![x](data:image/png;base64,AAEC) b".into())), long: false };
         let go: GoOn = Arc::new(|_| true);
         let to = dir.join("my notes.md");
-        put(&made, Form::Markdown, &to, &go).unwrap();
+        put(&made, Form::Markdown, &to, &Protect::default(), &go).unwrap();
         assert_eq!(std::fs::read_to_string(&to).unwrap(), "a ![x](my%20notes_files/1.png) b");
         assert_eq!(std::fs::read(dir.join("my notes_files/1.png")).unwrap(), [0, 1, 2]);
         // A second time takes no file that is there.
-        put(&made, Form::Markdown, &to, &go).unwrap();
+        put(&made, Form::Markdown, &to, &Protect::default(), &go).unwrap();
         assert!(dir.join("my notes_files_2/1.png").is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_pdf_is_locked_as_it_is_written() {
+        let dir = std::env::temp_dir().join(format!("pdf-locked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let pdf = code::pdf(&code::Code { text: "a", lang: "text", title: "a", inks: &HighlightTheme::default_light(), mono: "Menlo" }, &Default::default(), (200., 200.), 20., false, &|_, _| true).unwrap();
+        let made = Made { shown: Shown::Made(Pages::made(pdf).unwrap()), file: File::Pages, long: false };
+        let go: GoOn = Arc::new(|_| true);
+        let to = put(&made, Form::Pdf, &dir.join("a.pdf"), &Protect { open: "word".into(), ..Default::default() }, &go).unwrap();
+        let open = |word: &str| crate::reader::Doc::opens_with(&to, word);
+        assert!(!open("") && !open("other") && open("word"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -54,17 +54,24 @@ impl Pane {
                 })
                 .detach();
             };
-            self.html_web = crate::html_web::Web::open(window, &path, page.clone(), mtime, &root, told);
+            self.html_web = crate::html_web::Web::open(window, cx, &path, page.clone(), mtime, &root, told);
             self.html_web_none = self.html_web.is_none();
             if let Some(web) = self.html_web.as_ref().filter(|_| self.page_size != 1.) {
                 web.zoom(self.page_size);
             }
         }
         let over = self.covered;
+        let ground = cx.theme().background;
         let Some(web) = self.html_web.as_mut() else { return };
         web.look(cx.theme().mode.is_dark());
         if web.file != path || web.page != page || web.mtime != mtime {
             web.load(&path, page, mtime);
+        }
+        // Under what the window draws it is as anything else the pane draws.
+        if let Some(under) = web.under() {
+            web.show(true);
+            under.set_background(ground, cx);
+            return;
         }
         // Where it stands is the pane's to say as it is laid out
         // (`Web::placer`, in `file_pane`). Out of sight, the keyboard is

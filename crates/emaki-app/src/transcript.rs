@@ -346,7 +346,7 @@ pub(crate) fn explain_card(id: String, text: String, pending: bool, size: Pixels
         .bg(tint)
         .when(pending && text.is_empty(), |d| d.child(div().italic().text_size(size - px(1.)).text_color(theme.muted_foreground).child(t("Explaining…"))))
         .when(!(pending && text.is_empty()), |d| d.child(div().text_size(size).text_color(theme.foreground).line_height(relative(1.6)).child(chat_md_view_on(id, text, theme.background.blend(tint), cx))))
-        .with_animation(ElementId::Name(anim), Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(t).mt(px(-4. * (1. - t))))
+        .with_animation(ElementId::Name(anim), Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(t))
 }
 
 /// The strip under a picture tile: its name, centerd, in the mono face on

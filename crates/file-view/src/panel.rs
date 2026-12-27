@@ -83,6 +83,46 @@ pub struct Carry {
     at: Point<Pixels>,
 }
 
+impl Carry {
+    /// One let go before `to`, carried by a hand of the owner's own.
+    pub(crate) fn over(from: usize, to: usize) -> Self {
+        Carry { from, to, moved: true, at: Point::default() }
+    }
+}
+
+/// A box dragged over small pages to choose them, in the points of the list they are in, and what was chosen before it where it adds to that.
+#[derive(Clone)]
+pub(crate) struct Lasso<T> {
+    from: (f32, f32),
+    last: (f32, f32),
+    /// It has gone far enough to be more than a press.
+    pub(crate) moved: bool,
+    pub(crate) had: Vec<T>,
+}
+
+impl<T> Lasso<T> {
+    pub(crate) fn new(from: (f32, f32), had: Vec<T>) -> Self {
+        Lasso { from, last: from, moved: false, had }
+    }
+
+    /// Drawn on to a point. Whether it is a box by now.
+    pub(crate) fn to(&mut self, to: (f32, f32)) -> bool {
+        self.last = to;
+        self.moved |= (to.0 - self.from.0).hypot(to.1 - self.from.1) >= 4.;
+        self.moved
+    }
+
+    pub(crate) fn bounds(&self) -> [f32; 4] {
+        let ((a, b), (c, d)) = (self.from, self.last);
+        [a.min(c), b.min(d), a.max(c), b.max(d)]
+    }
+
+    pub(crate) fn draw(&self, theme: &gpui_component::Theme) -> Div {
+        let [x0, y0, x1, y1] = self.bounds();
+        div().absolute().left(px(x0)).top(px(y0)).w(px(x1 - x0)).h(px(y1 - y0)).rounded(px(3.)).border_1().border_color(theme.primary.opacity(0.7)).bg(theme.primary.opacity(0.1))
+    }
+}
+
 type Rows = Rc<Vec<(usize, bool)>>;
 
 /// What has a panel, and what a press in it does.
@@ -100,6 +140,16 @@ pub trait Paneled: Sized + 'static {
     fn panel_carries(&self) -> bool {
         false
     }
+    /// Whether several of its pages can be chosen at once (`Panel::picked`).
+    fn panel_picks(&self) -> bool {
+        false
+    }
+    /// A page was pressed, with what keys held.
+    fn panel_press(&mut self, page: usize, _held: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+        self.panel_page(page, window, cx);
+    }
+    /// A dragged box is over these pages, and adds to those chosen before it; none, and nothing before it, is a press beside every page.
+    fn panel_boxed(&mut self, _pages: &[usize], _had: &[usize], _cx: &mut Context<Self>) {}
     /// One was let go.
     fn panel_carried(&mut self, _carry: &Carry, _window: &mut Window, _cx: &mut Context<Self>) {}
     /// The other of the two was chosen, and is to be kept.
@@ -125,6 +175,9 @@ pub struct Panel {
     pull: Option<Pull>,
     carry: Option<Carry>,
     let_go: bool,
+    lasso: Option<Lasso<usize>>,
+    /// The pages chosen, where several can be: said before each draw.
+    pub picked: HashSet<usize>,
     /// The file has a list of marks besides.
     pub marks: bool,
     /// The page or the row last brought into view in it.
@@ -160,6 +213,8 @@ impl Panel {
             pull: None,
             carry: None,
             let_go: false,
+            lasso: None,
+            picked: HashSet::new(),
             marks: false,
             here: None,
             motion: Motion::default(),
@@ -361,8 +416,12 @@ impl Panel {
         }
         let owner = cx.entity_id();
         let carried = self.carry.filter(|c| c.moved);
+        let several = self.picked.len() > 1;
+        // Where each page's picture ends at its sides: beside it a drag draws a box.
+        let wide = self.wide - 2. * PAD;
         let rows = pages.into_iter().map(|Thumb { page, size: (w, h), image }| {
-            let on = page == now;
+            let on = if several { self.picked.contains(&page) } else { page == now };
+            let goes = carried.is_some_and(|c| c.from == page || several && on && self.picked.contains(&c.from));
             v_flex()
                 .id(("panel-page", page))
                 .absolute()
@@ -375,10 +434,18 @@ impl Panel {
                 .rounded(px(8.))
                 .cursor_pointer()
                 .lights_or(format!("panel-page-{owner}-{page}"), on, theme.foreground.opacity(0.06), theme.primary.opacity(0.16))
-                .when(carried.is_some_and(|c| c.from == page), |d| d.opacity(0.45))
+                .when(goes, |d| d.opacity(0.45))
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(move |this, e: &MouseDownEvent, _, cx| {
+                        let x = f32::from(e.position.x - this.panel().scroll.bounds().left()) - PAD;
+                        if this.panel_picks() && (x - wide / 2.).abs() > w / 2. + 2. {
+                            // The press by itself is still the page's.
+                            return;
+                        }
+                        if this.panel_picks() {
+                            cx.stop_propagation();
+                        }
                         if this.panel_carries() {
                             this.panel().carry = Some(Carry { from: page, to: page, moved: false, at: e.position });
                             cx.notify();
@@ -392,11 +459,11 @@ impl Panel {
                         this.panel_page_menu(page, e.position, window, cx);
                     }),
                 )
-                .on_click(cx.listener(move |this, _, window, cx| {
+                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                     swallow_click(window, cx);
                     // Carried and let go over itself, it was no press.
                     if !std::mem::take(&mut this.panel().let_go) {
-                        this.panel_page(page, window, cx);
+                        this.panel_press(page, e.modifiers(), window, cx);
                     }
                 }))
                 .child(div().w(px(w)).h(px(h)).flex_shrink_0().border_1().border_color(theme.border).bg(ground).children(image.map(|i| img(ImageSource::Render(i)).size_full())))
@@ -406,7 +473,79 @@ impl Panel {
         let rows: Vec<AnyElement> = rows.collect();
         let line = carried.map(|c| div().absolute().left(px(4.)).right(px(4.)).top(px((tops[c.to.min(tops.len() - 1)] - 1.).max(0.))).h(px(2.)).rounded(px(1.)).bg(theme.primary));
         let hears = self.carry.is_some().then(|| self.carry_hears(tops, cx));
-        self.scrolls(div().relative().w_full().h(px(*tops.last().unwrap_or(&0.))).children(rows).children(line).children(hears))
+        let boxed = self.lasso.as_ref().filter(|l| l.moved).map(|l| l.draw(&theme));
+        let drawn = self.lasso.is_some().then(|| self.lasso_hears(tops, cx));
+        // As tall as its room, so a press under the last page is heard.
+        let list = div().relative().w_full().h(px(*tops.last().unwrap_or(&0.))).min_h_full().children(rows).children(line).children(boxed).children(hears).children(drawn);
+        let list = list.on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, e: &MouseDownEvent, _, cx| {
+                if !this.panel_picks() {
+                    return;
+                }
+                let panel = this.panel();
+                let had = if e.modifiers.shift || e.modifiers.secondary(cx) { panel.picked.iter().copied().collect() } else { Vec::new() };
+                panel.lasso = Some(Lasso::new(panel.spot(e.position), had));
+                cx.notify();
+            }),
+        );
+        self.scrolls(list)
+    }
+
+    /// A point of the window in the list, from its corner.
+    fn spot(&self, at: Point<Pixels>) -> (f32, f32) {
+        let (room, off) = (self.scroll.bounds(), self.scroll.offset());
+        (f32::from(at.x - room.left()) - PAD, f32::from(at.y - room.top() - off.y) - PAD)
+    }
+
+    /// While a box is drawn over the pages, the pointer is followed wherever it goes.
+    fn lasso_hears<V: Paneled>(&self, tops: &[f32], cx: &mut Context<V>) -> AnyElement {
+        let (this, up, tops) = (cx.entity().downgrade(), cx.entity().downgrade(), tops.to_vec());
+        canvas(
+            |_, _, _| (),
+            move |_, _, window, _| {
+                window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let held = e.pressed_button == Some(MouseButton::Left);
+                        let _ = this.update(cx, |this, cx| {
+                            let panel = this.panel();
+                            if !held {
+                                panel.lasso = None;
+                                return cx.notify();
+                            }
+                            let to = panel.spot(e.position);
+                            let Some(lasso) = panel.lasso.as_mut() else { return };
+                            if !lasso.to(to) {
+                                return;
+                            }
+                            let ([_, y0, _, y1], had) = (lasso.bounds(), lasso.had.clone());
+                            panel.let_go = true;
+                            let (room, off) = (panel.scroll.bounds(), panel.scroll.offset());
+                            let by = if e.position.y < room.top() + px(28.) { 10. } else if e.position.y > room.bottom() - px(28.) { -10. } else { 0. };
+                            if by != 0. {
+                                panel.scroll.set_offset(point(off.x, (off.y + px(by)).clamp(-panel.scroll.max_offset().y, px(0.))));
+                            }
+                            let over: Vec<usize> = tops.windows(2).enumerate().filter(|(_, t)| t[0] < y1 && t[1] - 4. > y0).map(|(n, _)| n).collect();
+                            this.panel_boxed(&over, &had, cx);
+                            cx.notify();
+                        });
+                    }
+                });
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Capture {
+                        let _ = up.update(cx, |this, cx| {
+                            this.panel().lasso = None;
+                            // The click that may come of it is over with this event.
+                            cx.defer_in(window, |this, _, _| this.panel().let_go = false);
+                            cx.notify();
+                        });
+                    }
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+        .into_any_element()
     }
 
     /// While a page is held, the pointer is followed wherever it goes.
@@ -417,8 +556,14 @@ impl Panel {
             move |_, _, window, _| {
                 window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
                     if phase == DispatchPhase::Capture {
+                        let held = e.pressed_button == Some(MouseButton::Left);
                         let _ = this.update(cx, |this, cx| {
                             let panel = this.panel();
+                            // Let go before anything heard it: a press and no more.
+                            if !held {
+                                panel.carry = None;
+                                return cx.notify();
+                            }
                             let room = panel.scroll.bounds();
                             let off = panel.scroll.offset();
                             let Some(carry) = panel.carry.as_mut() else { return };

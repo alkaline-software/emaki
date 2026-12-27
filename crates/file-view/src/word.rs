@@ -1394,6 +1394,7 @@ impl WordPane {
 
 impl Render for WordPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _within = crate::widgets::within();
         // Faces that came since are what it is laid out in now.
         if std::mem::replace(&mut self.faces, crate::office_faces::arrivals()) != crate::office_faces::arrivals() {
             self.session.relayout();

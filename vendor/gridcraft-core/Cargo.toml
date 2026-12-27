@@ -1,0 +1,23 @@
+[package]
+name = "gridcraft-core"
+version = "0.6.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+rust-version = "1.90"
+repository = "https://github.com/storytold/gridcraft"
+description = "GridCraft core types: cell addresses, values, errors, date serials"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[dependencies]
+# The clock of the place the machine is in, as the rest of the studio asks it. (Studio addition.)
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+serde = { version = "1", features = ["derive", "rc"] }
+thiserror = "2"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+js-sys = "0.3"
+
+[dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }

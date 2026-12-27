@@ -128,6 +128,7 @@ for (p in linked[order(vapply(linked, function(p) paste(tolower(p$name), p$versi
 
 # What is no crate, by the license beside it.
 beside <- sort(system2("git", c("ls-files", "-co", "--exclude-standard", "crates"), stdout = TRUE), method = "radix")
+beside <- beside[file.exists(beside)] # one taken away and not yet committed is listed still
 beside <- beside[grepl("licen[sc]e|-OFL|-GUST", basename(beside), ignore.case = TRUE) & !grepl("\\.(svg|R|rs)$|/draw/|licenses\\.txt$", beside)]
 rule <- strrep("=", 78)
 page <- c(name, "", read("LICENSE"), if (file.exists("docs/attribution.md")) c("", rule, "", read("docs/attribution.md")))

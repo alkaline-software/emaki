@@ -99,6 +99,11 @@ impl Pane {
         let at = state.cursor_position();
         Some((at.line as usize + 1, at.character as usize + 1))
     }
+
+    /// How many carets stand in the text as it is written.
+    pub(crate) fn carets_here(&self, cx: &App) -> usize {
+        self.editor.as_ref().filter(|_| self.writes_here()).map_or(0, |e| e.state.read(cx).caret_count())
+    }
 }
 
 /// The words of a web page: what is between its tags, less what a browser does

@@ -57,6 +57,9 @@ impl Reader {
 
     /// The part copied as a picture, as it is read.
     pub(super) fn area_copy(&mut self, cx: &mut Context<Self>) {
+        if self.forbidden(super::owner::Forbid::Copy, cx) {
+            return;
+        }
         let (Some((leaf, rect)), Some(doc)) = (self.marking.area, self.doc().cloned()) else { return };
         let Some((page, up)) = doc.place_of(leaf).and_then(|page| Some((page, doc.pdf.pages().get(page)?.initial_transform(true).to_kurbo()))) else { return };
         let at = layout::turn_box(flat(up, rect), doc.sizes[page], self.turn);

@@ -30,6 +30,9 @@ pub struct May {
     pub fill: bool,
     /// Its pages may be turned, moved, taken out and others put in.
     pub pages: bool,
+    pub print: bool,
+    /// Its words and its pages may be copied out of it.
+    pub copy: bool,
 }
 
 pub struct Base {
@@ -85,12 +88,12 @@ impl Base {
             let dict = dict.and_then(Dict::from_bytes).ok_or(Why::Locked)?;
             crypt = Some(Dic::of(&dict));
             let by = |password: &[u8]| Lock::open(&dict, &id, password);
-            // Its owner may do anything, by the password of the rest, which theirs gives.
+            // Its owner may do anything, by the password of the rest, which theirs gives. Asked first: one password may be both.
             let owners = || super::lock::users(&dict, password.as_bytes()).filter(|_| !password.is_empty()).and_then(|p| by(&p)).map(|mut l| {
                 l.owner = true;
                 l
             });
-            lock = Some(by(password.as_bytes()).or_else(owners).or_else(|| by(b"")).ok_or(Why::Locked)?);
+            lock = Some(owners().or_else(|| by(password.as_bytes())).or_else(|| by(b"")).ok_or(Why::Locked)?);
             if end.is_none() {
                 return Err(Why::Broken);
             }
@@ -105,16 +108,32 @@ impl Base {
             })
             .collect();
         let bits = lock.as_ref().map_or(!0, |l| if l.owner { !0 } else { l.may });
-        let mut may = May { mark: bits & 32 != 0, fill: bits & (32 | 256) != 0, pages: bits & (8 | 1024) != 0 };
+        let mut may = May { mark: bits & 32 != 0, fill: bits & (32 | 256) != 0, pages: bits & (8 | 1024) != 0, print: bits & 4 != 0, copy: bits & 16 != 0 };
         // A signature may say what the file bears after it.
         if let Some(level) = certified(&pdf) {
-            may = May { mark: may.mark && level >= 3, fill: may.fill && level >= 2, pages: false };
+            may = May { mark: may.mark && level >= 3, fill: may.fill && level >= 2, pages: false, ..may };
         }
         Ok(Base { pdf, end, trailer, lock, crypt, may, ids })
     }
 
     pub fn may(&self) -> May {
         self.may
+    }
+
+    /// Whether it is locked, with a password or with what its owner lets the rest do.
+    pub fn locked(&self) -> bool {
+        self.lock.is_some()
+    }
+
+    /// Whether nobody's word is over what is done here: it has no lock, or was opened by its owner.
+    pub fn owned(&self) -> bool {
+        self.lock.as_ref().is_none_or(|l| l.owner)
+    }
+
+    /// The same file with its owner's rights, where that is the password.
+    pub fn owned_by(&self, password: &str) -> Option<Self> {
+        let read = || [password.to_string(), super::lock::password(password)].iter().find_map(|word| Self::read(self.pdf.clone(), word).ok().filter(|b| b.owned()));
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).ok().flatten()
     }
 
     pub fn len(&self) -> usize {

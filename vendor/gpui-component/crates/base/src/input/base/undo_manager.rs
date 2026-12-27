@@ -232,7 +232,9 @@ impl UndoManager {
             && self.undo_transactions.last().is_some_and(|previous| {
                 previous.intent == intent
                     && previous.last_batch_len == changes.len()
-                    && previous.recorded_changes + changes.len() <= MAX_CHANGES_PER_TRANSACTION
+                    && // Studio: a run is as long at a thousand carets as at one, where
+                    // every letter there was a step of its own.
+                    previous.recorded_changes / changes.len() < MAX_CHANGES_PER_TRANSACTION
                     && is_adjacent_batch(intent, previous.trailing_batch(), &changes)
             });
         self.last_changed_at = Some(Instant::now());

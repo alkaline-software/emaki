@@ -333,14 +333,80 @@ fn what_is_added_to_a_locked_file_is_locked_with_it() {
     }
 }
 
+/// A loupe has the page's own drawing in it and the marks under it, is read back as it was made, shows what is there once it is carried, and never what was drawn over.
+#[test]
+fn a_loupe_shows_the_page_again() {
+    let base = read(file_of(&made(), false, ""));
+    let loupe = Mark { rect: [20., 120., 80., 180.], zoom: 3., wide: 1.5, ink: Some([0.5, 0.25, 1.]), ..Mark::new(90, Kind::Loupe) };
+    let back = after(&base, &put(&base, 0, |m| m.push(loupe.clone())));
+    let all = back.marks(0);
+    let read = all.last().unwrap().clone();
+    assert_eq!((read.kind, read.rect, read.zoom, read.wide, read.ink), (loupe.kind, loupe.rect, 3., 1.5, loupe.ink));
+    let shows = |base: &Base, page: usize, n: usize| {
+        let mark = base.pdf.pages()[page].raw().get::<Array<'_>>("Annots").unwrap().iter::<Dict<'_>>().nth(n).unwrap();
+        let form = mark.get::<Dict<'_>>("AP").unwrap().get::<Stream<'_>>("N").unwrap();
+        let of = form.dict().get::<Dict<'_>>("Resources").unwrap().get::<Dict<'_>>("XObject").unwrap();
+        let paper = of.get::<Stream<'_>>("P").unwrap();
+        assert!(paper.dict().get::<Dict<'_>>("Resources").is_some());
+        (String::from_utf8(form.decoded().unwrap().to_vec()).unwrap(), String::from_utf8(paper.decoded().unwrap().to_vec()).unwrap(), of.keys().count())
+    };
+    let last = back.pdf.pages()[0].raw().get::<Array<'_>>("Annots").unwrap().iter::<Dict<'_>>().count() - 1;
+    let (drawn, paper, things) = shows(&back, 0, last);
+    // Larger about its own middle; the highlight before it is in it too.
+    assert!(drawn.contains("3 0 0 3 -100 -300 cm") && paper.contains("own words") && things == 2, "{drawn}");
+    let moved = after(&back, &put(&back, 0, |m| m.last_mut().unwrap().move_by(10., 0.)));
+    assert!(shows(&moved, 0, last).0.contains("3 0 0 3 -120 -300 cm"));
+    // The page drawn anew: the old words are nowhere in the file.
+    let shot = redrawn::Shot { paper: [0., 0., 200., 200.], turn: 0, size: (1, 1), rgb: vec![9; 3], place: [200., 0., 0., 200., 0., 0.] };
+    let new = Arc::new(self::read(redrawn::page(&shot, &[]).unwrap()));
+    let mut edits = Edits::none(3);
+    let leaf = &mut Arc::make_mut(&mut edits.leaves)[0];
+    leaf.from = From::Redrawn(new, 0, Arc::new(vec![[0., 0., 5., 5.]]));
+    leaf.marks = Some(Arc::new(back.marks(0)));
+    let only = Edits { leaves: Arc::new(edits.leaves[..1].to_vec()), fields: Default::default() };
+    let gone = self::read(back.whole(&only, &NoFaces).unwrap());
+    let last = gone.pdf.pages()[0].raw().get::<Array<'_>>("Annots").unwrap().iter::<Dict<'_>>().count() - 1;
+    assert!(!shows(&gone, 0, last).1.contains("own words"));
+}
+
+/// A lock made here opens with its password and its owner's, and with no other; what the rest may do is what was said; and one taken off is off.
+#[test]
+fn a_file_is_locked_and_let_out() {
+    let base = read(file_of(&made(), false, ""));
+    let open = |bytes: &[u8], password: &str| Pdf::new_with_password(bytes.to_vec(), password).ok().map(|pdf| Base::read(Arc::new(pdf), password).unwrap());
+    let with = Protect { open: "\u{5f00} sesame".into(), owner: "owner".into(), print: false, copy: false, change: true };
+    let shut = base.apart(&Edits::none(3), &NoFaces, Some(&with)).unwrap();
+    assert!(!shut.windows(4).any(|w| w == b"said") && shut.windows(6).any(|w| w == b"/AESV3"));
+    assert!(open(&shut, "").is_none() && open(&shut, "other").is_none());
+    let user = open(&shut, "\u{5f00} sesame").unwrap();
+    assert_eq!((user.may(), user.marks(0)[0].words.as_str()), (May { mark: true, fill: true, pages: true, print: false, copy: false }, "said"));
+    let owner = open(&shut, "owner").unwrap();
+    assert_eq!(owner.may(), May { mark: true, fill: true, pages: true, print: true, copy: true });
+    // What is added to it is locked as the rest is.
+    let tail = owner.tail(&put(&owner, 1, |m| m.push(one_of_each().remove(0))), &NoFaces, &How::default()).unwrap();
+    assert_eq!(open(&[&shut[..], &tail].concat(), "owner").unwrap().marks(1).len(), 1);
+    // Taken off, whole and of a page alone.
+    let free = owner.apart(&Edits::none(3), &NoFaces, None).unwrap();
+    assert!(!free.windows(8).any(|w| w == b"/Encrypt"));
+    assert_eq!(read(free).marks(0)[0].words, "said");
+    let mut one = Edits::none(3);
+    Arc::make_mut(&mut one.leaves).truncate(1);
+    assert_eq!(read(owner.apart(&one, &NoFaces, None).unwrap()).len(), 1);
+    // With none to open it, anyone does; with none of its owner's nothing is forbidden.
+    let held = open(&locked(base.bytes().to_vec(), &Protect { owner: "o".into(), change: false, ..Default::default() }).unwrap(), "").unwrap();
+    assert_eq!(held.may(), May { mark: false, fill: false, pages: false, print: true, copy: true });
+    let plain = open(&locked(base.bytes().to_vec(), &Protect { open: "p".into(), print: false, ..Default::default() }).unwrap(), "p").unwrap();
+    assert!(plain.may().print && plain.locked());
+}
+
 #[test]
 fn an_owner_says_what_may_be_done() {
     let may = |more: &str, parts: &[String]| read(file_of(parts, false, more)).may();
-    assert_eq!(may("", &made()), May { mark: true, fill: true, pages: true });
+    assert_eq!(may("", &made()), May { mark: true, fill: true, pages: true, print: true, copy: true });
     // Certified: nothing but its form may change.
     let mut parts = made();
     parts[0] = parts[0].replace("/Pages 2 0 R", "/Pages 2 0 R/Perms<</DocMDP<</Type/Sig/Reference[<</TransformMethod/DocMDP/TransformParams<</P 2>>>>]>>>>");
-    assert_eq!(may("", &parts), May { mark: false, fill: true, pages: false });
+    assert_eq!(may("", &parts), May { mark: false, fill: true, pages: false, print: true, copy: true });
 }
 
 /// Every kind of mark put on the first pages of the file named in `FILE_CORE_PDF`, its fields filled in, written to `FILE_CORE_PDF_TO`, for other readers to be asked what they see: `cargo test -p file-core marked_for_others -- --ignored`.

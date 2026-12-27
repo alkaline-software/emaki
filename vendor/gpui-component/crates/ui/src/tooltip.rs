@@ -212,13 +212,12 @@ fn lift(t: f32) -> (f32, f32) {
     (ease_out_cubic((t / BODY).min(1.)), ease_out_cubic(((t - BODY) / (1. - BODY)).clamp(0., 1.)))
 }
 
-/// The card with its shadow under it, the two at `t` (`lift`), risen
-/// `rise` short of its place. (Studio addition.)
-fn lifted(content_view: AnyView, t: f32, rise: f32) -> gpui::Div {
+/// The card with its shadow under it, the two at `t` (`lift`), where it
+/// stands: upstream's rises as it comes. (Studio addition.)
+fn lifted(content_view: AnyView, t: f32) -> gpui::Div {
     let (body, shadow) = lift(t);
     div()
         .relative()
-        .top(px(rise))
         .opacity(body)
         .child(div().absolute().inset(MARGIN).rounded(RADIUS).shadow(shadow_at(shadow)))
         .child(content_view)
@@ -274,7 +273,7 @@ fn render_tooltip(
         } => {
             let same_row = (current.origin.y - previous.origin.y).abs() < px(10.);
             if !same_row || !TooltipDefaults::global(cx).move_transition() {
-                return lifted(content_view, 1., 0.)
+                return lifted(content_view, 1.)
                     .on_prepaint(record_size)
                     .into_any_element();
             }
@@ -293,7 +292,7 @@ fn render_tooltip(
                         .height(from.height, to.height)
                 })
                 .apply(
-                    lifted(content_view, 1., 0.)
+                    lifted(content_view, 1.)
                         .when_some(resize, |this, (from, to)| {
                             this.overflow_hidden()
                                 .when(from.height == to.height, |this| this.whitespace_nowrap())
@@ -310,14 +309,14 @@ fn render_tooltip(
             .with_animation(
                 ElementId::NamedInteger("tooltip-enter".into(), epoch as u64),
                 Animation::new(ENTER_DURATION),
-                move |d, t| d.child(lifted(content_view.clone(), t, 4. * (1. - ease_out_cubic(t)))),
+                move |d, t| d.child(lifted(content_view.clone(), t)),
             )
             .into_any_element(),
         BaseTooltipTransition::Leave { epoch } => div()
             .with_animation(
                 ElementId::NamedInteger("tooltip-leave".into(), epoch as u64),
                 Animation::new(gpui_base::TOOLTIP_LEAVE),
-                move |d, t| d.child(lifted(content_view.clone(), 1. - t, 0.)),
+                move |d, t| d.child(lifted(content_view.clone(), 1. - t)),
             )
             .into_any_element(),
     }

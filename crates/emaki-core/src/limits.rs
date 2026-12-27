@@ -14,7 +14,12 @@
 //! settings panel) leaves a copy in `~/.alkaline/emaki/state/rate_limits.json`,
 //! which `refresh_from_statusline` reads, so a terminal session keeps the
 //! row current too. What was learned is kept in `~/.alkaline/emaki/state/limits.json`
-//! with the time it was seen, and the newer source wins.
+//! with the time it was seen, and the newer source wins. A session's
+//! status line is drawn again long after its last answer, with the numbers
+//! of that answer, so the script hands on only what a new answer brought.
+//!
+//! And where neither has said anything for a while the account itself is
+//! asked, through Claude Code (`account_usage`).
 //!
 //! The context percentage is two numbers. The tokens in use need no wire:
 //! the last assistant row's usage (input, cache read, cache creation) is
@@ -106,6 +111,44 @@ pub fn session_context(session: &str) -> Option<SessionContext> {
     }
     let v = paths::read_json(&context_dir().join(format!("{session}.json")))?;
     serde_json::from_value::<SessionContext>(v).ok().filter(|c| c.window > 0)
+}
+
+/// The account's windows, asked of Claude Code, which asks its server:
+/// what the account has spent anywhere, by the plan and whatever is being
+/// given on top of it. No model is called, and the child has no tools,
+/// none of the person's settings (and so none of their hooks), and keeps
+/// no session. Blocks for as long as that takes, most of a second.
+pub fn account_usage() -> Result<Value, String> {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::Stdio;
+    let bin = crate::driver::claude_binary().ok_or("no claude")?;
+    let mut cmd = crate::process::command(bin);
+    cmd.args(["-p", "--verbose", "--input-format", "stream-json", "--output-format", "stream-json", "--setting-sources", "", "--strict-mcp-config", "--tools", "", "--no-session-persistence"]);
+    cmd.env_clear().envs(crate::driver::child_env());
+    cmd.current_dir(paths::state_dir()).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+    let mut child = cmd.spawn().map_err(|e| format!("could not run claude: {e}"))?;
+    let (to, from) = (child.stdin.take(), child.stdout.take());
+    let (said, heard) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in from.into_iter().flat_map(|out| BufReader::new(out).lines()).map_while(Result::ok) {
+            let Ok(frame) = serde_json::from_str::<Value>(&line) else { continue };
+            if str_of(&frame, "type") == "control_response" {
+                let _ = said.send(frame);
+                return;
+            }
+        }
+    });
+    let mut to = to.ok_or("no way in")?;
+    let asked = serde_json::json!({ "type": "control_request", "request_id": "usage", "request": { "subtype": "get_usage", "skip_behaviors": true } });
+    let answer = writeln!(to, "{asked}").and_then(|_| to.flush()).map_err(|e| e.to_string()).and_then(|_| heard.recv_timeout(std::time::Duration::from_secs(20)).map_err(|_| "claude did not answer".to_string()));
+    drop(to);
+    let _ = child.kill();
+    let _ = child.wait();
+    let reply = answer?.get("response").cloned().unwrap_or_default();
+    match str_of(&reply, "subtype") {
+        "success" => Ok(reply.get("response").cloned().unwrap_or_default()),
+        _ => Err(format!("claude: {}", str_of(&reply, "error"))),
+    }
 }
 
 /// Drop the context files of sessions the status line has not run for in
@@ -248,6 +291,27 @@ impl Limits {
             self.seven_day = seven;
         }
         self.seen_at = seen;
+        true
+    }
+
+    /// The account's windows as `account_usage` was answered: all of them
+    /// at once, so one with no word on it has nothing spent. Returns
+    /// whether anything was learned.
+    pub fn absorb_usage(&mut self, reply: &Value, now: f64) -> bool {
+        let Some(rl) = reply.get("rate_limits").and_then(Value::as_object).filter(|_| reply.get("rate_limits_available").and_then(Value::as_bool) != Some(false)) else { return false };
+        if !rl.contains_key("five_hour") && !rl.contains_key("seven_day") {
+            return false;
+        }
+        let read = |key: &str| -> Window {
+            let of = |w: &Value| {
+                let spent = w.get("utilization_precise").and_then(Value::as_f64).or_else(|| w.get("utilization").and_then(Value::as_f64))?;
+                let resets_at = chrono::DateTime::parse_from_rfc3339(str_of(w, "resets_at")).map(|t| t.timestamp() as f64).unwrap_or(0.0);
+                Some(Window { utilization: spent / 100.0, resets_at })
+            };
+            rl.get(key).and_then(of).unwrap_or_default()
+        };
+        (self.five_hour, self.seven_day) = (Some(read("five_hour")), Some(read("seven_day")));
+        self.seen_at = now;
         true
     }
 

@@ -75,6 +75,7 @@ pub const PAGES: Group = (
         Command { id: "pdf-left", name: phrase("Rotate Left"), keys: "secondary-l", aliases: &[], editor: false, action: || Box::new(reader::TurnLeft) },
         Command { id: "pdf-right", name: phrase("Rotate Right"), keys: "secondary-r", aliases: &[], editor: false, action: || Box::new(reader::TurnRight) },
         Command { id: "pdf-two", name: phrase("Two Pages"), keys: "secondary-alt-2", aliases: &[], editor: false, action: || Box::new(reader::TwoPages) },
+        Command { id: "pdf-contact", name: phrase("Contact Sheet"), keys: "secondary-alt-6", aliases: &[], editor: false, action: || Box::new(reader::ContactSheet) },
         Command { id: "pdf-bookmark", name: phrase("Bookmark This Page"), keys: "secondary-d", aliases: &[], editor: false, action: || Box::new(reader::MarkPage) },
         Command { id: "pdf-mark", name: phrase("Mark Up"), keys: "secondary-shift-a", aliases: &[], editor: false, action: || Box::new(reader::MarkUp) },
         Command { id: "pdf-highlight", name: phrase("Highlight"), keys: "secondary-shift-h", aliases: &[], editor: false, action: || Box::new(reader::HighlightWords) },
@@ -110,6 +111,9 @@ pub static EDITOR: [Group; 2] = [
             Command { id: "upper-case", name: phrase("Upper Case"), keys: os("cmd-k cmd-u", "ctrl-k ctrl-u"), aliases: &[], editor: true, action: || Box::new(sublime::UpperCase) },
             Command { id: "lower-case", name: phrase("Lower Case"), keys: os("cmd-k cmd-l", "ctrl-k ctrl-l"), aliases: &[], editor: true, action: || Box::new(sublime::LowerCase) },
             Command { id: "next-match", name: phrase("Select Next Match"), keys: os("cmd-d", "ctrl-d"), aliases: &[], editor: true, action: || Box::new(sublime::FindUnderExpand) },
+            Command { id: "all-matches", name: phrase("Select All Matches"), keys: os("cmd-shift-l", "ctrl-shift-l"), aliases: &[], editor: true, action: || Box::new(sublime::AllMatches) },
+            Command { id: "caret-above", name: phrase("Add Caret Above"), keys: os("cmd-alt-up", "ctrl-alt-up"), aliases: &[], editor: true, action: || Box::new(sublime::CaretAbove) },
+            Command { id: "caret-below", name: phrase("Add Caret Below"), keys: os("cmd-alt-down", "ctrl-alt-down"), aliases: &[], editor: true, action: || Box::new(sublime::CaretBelow) },
             Command { id: "find-selection", name: phrase("Use Selection for Find"), keys: os("cmd-e", "ctrl-e"), aliases: &[], editor: true, action: || Box::new(sublime::UseSelectionForFind) },
             Command { id: "go-to-line", name: phrase("Go to Line"), keys: "ctrl-g", aliases: &[], editor: true, action: || Box::new(sublime::GoToLine) },
             Command { id: "jump-to-bracket", name: phrase("Jump to Bracket"), keys: "ctrl-m", aliases: &[], editor: true, action: || Box::new(sublime::JumpToBracket) },
@@ -264,7 +268,7 @@ fn context_of(c: &Command) -> Option<Rc<KeyBindingContextPredicate>> {
 }
 
 /// The editor's commands the rendered editor has too, by their ids.
-const RENDERED: &[&str] = &["delete-line", "duplicate-line", "line-up", "line-down", "join-lines", "upper-case", "lower-case", "next-match", "find-selection"];
+const RENDERED: &[&str] = &["delete-line", "duplicate-line", "line-up", "line-down", "join-lines", "upper-case", "lower-case", "next-match", "all-matches", "caret-above", "caret-below", "find-selection"];
 
 /// Everywhere a command's keys are heard.
 fn contexts_of(c: &Command) -> Vec<Option<Rc<KeyBindingContextPredicate>>> {

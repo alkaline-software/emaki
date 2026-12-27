@@ -1969,7 +1969,7 @@ impl Browser {
         let room = window.viewport_size();
         let x = f32::from(at.x).min(f32::from(room.width) - 228.).max(8.);
         let y = if f32::from(at.y) + tall > f32::from(room.height) - 8. { (f32::from(at.y) - tall).max(8.) } else { f32::from(at.y) };
-        let menu = div().absolute().left(px(x)).top(px(y)).child(menu).opacity(t).mt(px(-3. * (1. - t))).when(moving, |d| d.child(next_frame()));
+        let menu = div().absolute().left(px(x)).top(px(y)).child(menu).opacity(t).when(moving, |d| d.child(next_frame()));
         if !open {
             return Some(menu.into_any_element());
         }
@@ -2568,7 +2568,7 @@ impl Browser {
         let top = if cfg!(target_os = "macos") { BAR_H - 8. } else { 8. } + SWITCH_H + 4.;
         // Flush with the switcher, its icons and names in the switcher's
         // columns (`SWITCH_IN`).
-        let menu = div().absolute().left(px(10.)).top(px(top)).child(menu).opacity(out).mt(px(-4. * (1. - out))).when(moving, |d| d.child(next_frame()));
+        let menu = div().absolute().left(px(10.)).top(px(top)).child(menu).opacity(out).when(moving, |d| d.child(next_frame()));
         Some(
             div()
                 .id("browser-computers-over")
@@ -2890,7 +2890,7 @@ impl Browser {
             None => (14., BAR_H - 8.),
         };
         let x = x.min(p.pane_w - CRUMBS_W - 8.).max(8.);
-        let menu = div().absolute().left(px(x)).top(px(y)).child(menu).opacity(t).mt(px(-4. * (1. - t))).when(moving, |d| d.child(next_frame()));
+        let menu = div().absolute().left(px(x)).top(px(y)).child(menu).opacity(t).when(moving, |d| d.child(next_frame()));
         Some(
             div()
                 .id("browser-crumbs-over")

@@ -1013,6 +1013,11 @@ impl BookData {
         if runs.iter().map(|r| r.0).sum::<usize>() == words.len() { runs } else { vec![] }
     }
 
+    /// Changed without a command of the engine's: what is kept of it is looked up again.
+    pub(super) fn turned(&mut self) {
+        self.turn += 1;
+    }
+
     /// Where it is left is in the file, and makes no change of its own.
     pub fn left_at(&mut self, top: CellRef, split: Option<gridcraft_model::Split>) {
         let ix = self.ix();
@@ -1079,14 +1084,27 @@ const STEPS: usize = 100;
 /// A workbook with words in a cell that are still being written, for its
 /// draft: as they would go in, or as they are typed where they are no
 /// formula yet.
-pub fn with_words(wb: &Workbook, at: (u32, u32), words: &str) -> Arc<Workbook> {
+pub fn with_words(wb: &Workbook, typed: &Typed) -> Arc<Workbook> {
     let mut session = Session::new();
     session.add_document(DocState::new(wb.clone(), None, String::new()));
-    let cell = CellRef::new(at.0, at.1).a1();
+    let at = CellRef::new(typed.at.0, typed.at.1);
+    let (cell, words) = (at.a1(), &typed.words);
     if session.run("cell.set", json!({"cell": cell, "input": words})).is_err() {
         let _ = session.run("cell.set", json!({"cell": cell, "input": format!("'{words}")}));
     }
-    session.active().map_or_else(|| Arc::new(wb.clone()), |d| d.wb.clone())
+    let mut out = session.active().map_or_else(|| Arc::new(wb.clone()), |d| d.wb.clone());
+    if !typed.looks.is_empty() {
+        gridcraft_xlsx::lettered(&mut out, wb, &[at], &typed.looks);
+    }
+    out
+}
+
+/// What is being written in a cell, and the looks of its letters where they have their own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Typed {
+    pub at: (u32, u32),
+    pub words: String,
+    pub looks: Vec<(usize, Option<gridcraft_model::Font>)>,
 }
 
 /// A block of the grid as the engine names it. One that runs to the grid's
@@ -1398,7 +1416,7 @@ mod tests {
     fn a_draft_has_the_words_being_written() {
         let d = Data::new(blank("/tmp/x.xlsx".as_ref())).0;
         let wb = d.book().unwrap().wb().clone();
-        let says = |words: &str| { let wb = super::with_words(&wb, (1, 1), words); gridcraft_engine::display::cell_text(&wb, wb.sheet(0).unwrap(), gridcraft_core::CellRef::new(1, 1)) };
+        let says = |words: &str| { let wb = super::with_words(&wb, &super::Typed { at: (1, 1), words: words.into(), looks: vec![] }); gridcraft_engine::display::cell_text(&wb, wb.sheet(0).unwrap(), gridcraft_core::CellRef::new(1, 1)) };
         assert_eq!((says("=1+2"), says("=SUM("), says("half")), ("3".into(), "=SUM(".into(), "half".into()));
         assert!(!d.dirty());
     }

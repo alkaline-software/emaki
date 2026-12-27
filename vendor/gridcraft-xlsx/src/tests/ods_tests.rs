@@ -40,7 +40,7 @@ fn ods_namespace_declaration_bomb_is_rejected() {
 }
 
 #[test]
-fn ods_typed_values_and_formula_caches_are_constants_and_survive_xlsx() {
+fn ods_typed_values_and_formulas_survive_xlsx() {
     let bytes = row(r#"
         <table:table-cell office:value-type="float" office:value="42.5"/>
         <table:table-cell office:value-type="boolean" office:boolean-value="true"/>
@@ -54,7 +54,7 @@ fn ods_typed_values_and_formula_caches_are_constants_and_survive_xlsx() {
         <table:table-cell office:value-type="boolean" office:boolean-value="0"/>
     "#);
     let (wb, report) = read_ods(&bytes).unwrap();
-    assert!(report.warnings.iter().any(|w| w.contains("data-only") && w.contains("will not recalculate")));
+    assert!(report.warnings.iter().any(|w| w.contains("data-only")));
     assert!(report.warnings.iter().any(|w| w.contains("unsupported or missing")));
     let expected = [
         Value::Number(42.5),
@@ -63,15 +63,16 @@ fn ods_typed_values_and_formula_caches_are_constants_and_survive_xlsx() {
         Value::Number(19.99),
         text("literal =1+1"),
         Value::Number(85.0),
-        text("#DIV/0!"),
-        text("[Unavailable ODS formula result]"),
+        Value::Error(gridcraft_core::CellError::Div0),
+        Value::Empty,
         text("unavailable"),
         Value::Bool(false),
     ];
     for (c, value) in expected.iter().enumerate() {
         assert_eq!(&wb.sheets[0].value(CellRef::new(0, c as u32)), value);
-        assert!(wb.sheets[0].cell(CellRef::new(0, c as u32)).unwrap().formula.is_none());
     }
+    let formulas = |wb: &gridcraft_model::Workbook| wb.sheets[0].cells.iter().filter_map(|(at, c)| Some((at.a1(), c.formula.as_ref()?.text.clone()))).collect::<Vec<_>>();
+    assert_eq!(formulas(&wb), [("F1".into(), "A1*2".to_string()), ("G1".into(), "1/0".into()), ("H1".into(), "UNKNOWN()".into())]);
     let (reopened, _) = read_xlsx(&write_xlsx(&wb).unwrap()).unwrap();
     for (c, value) in expected.iter().enumerate() {
         assert_eq!(&reopened.sheets[0].value(CellRef::new(0, c as u32)), value);
@@ -231,7 +232,7 @@ fn ods_extension_error_cache_never_imports_its_placeholder_zero() {
         r#"<table:table-cell xmlns:calcext="urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0" calcext:value-type="error" office:value-type="float" office:value="0" table:formula="of:=1/0"><text:p>#DIV/0!</text:p></table:table-cell>"#,
     );
     let (wb, report) = read_ods(&bytes).unwrap();
-    assert_eq!(wb.sheets[0].value(CellRef::new(0, 0)), text("#DIV/0!"));
+    assert_eq!(wb.sheets[0].value(CellRef::new(0, 0)), Value::Error(gridcraft_core::CellError::Div0));
     assert!(report.warnings.iter().any(|w| w.contains("unsupported or missing")));
 }
 
@@ -240,7 +241,7 @@ fn ods_extension_error_cache_never_imports_its_placeholder_zero() {
 fn ods_columns_have_their_widths() {
     let bytes = ods(r#"<table:table table:name="Data">
         <table:table-column xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0" table:visibility="collapse" table:number-columns-repeated="2"/><table:table-column table:number-columns-repeated="16382" table:visibility="collapse"/>
-        <table:table-row><table:table-cell office:value-type="float" office:value="1" table:formula="of:=1"/></table:table-row></table:table>"#);
+        <table:table-row><table:table-cell office:value-type="float" office:value="1" table:formula="gnm:=1"/></table:table-row></table:table>"#);
     let (wb, report) = read_ods(&bytes).unwrap();
     assert_eq!(wb.sheets[0].cols.iter().map(|(c, i)| (*c, i.hidden)).collect::<Vec<_>>(), [(0, true), (1, true)]);
     assert!(report.warnings.iter().any(|w| w == crate::FIXED_FORMULAS));
@@ -263,4 +264,51 @@ fn ods_blank_repeats_past_the_sheet_edge_are_clipped() {
         r#"<table:table table:name="Data"><table:table-row table:number-rows-repeated="1048576"><table:table-cell/></table:table-row><table:table-row><table:table-cell office:value-type="float" office:value="1"/></table:table-row></table:table>"#,
     );
     assert!(matches!(read_ods(&late), Err(IoError::TooLarge(_))));
+}
+
+/// (Studio addition.)
+#[test]
+fn ods_formulas_are_formulas() {
+    let long = "A".repeat(40);
+    let bytes = ods(&format!(
+        r#"<table:table table:name="Data">
+            <table:table-row><table:table-cell office:value-type="float" office:value="2"/><table:table-cell office:value-type="float" office:value="3"/></table:table-row>
+            <table:table-row>
+                <table:table-cell table:formula="of:=SUM([.A1:.B1];[${long}.A1])*VAT" office:value-type="float" office:value="1"/>
+                <table:table-cell table:formula="of:=TRANSPOSE([.A1:.B1])" table:number-matrix-columns-spanned="1" table:number-matrix-rows-spanned="2" office:value-type="float" office:value="2"/>
+                <table:table-cell table:formula="of:=ORG.OPENOFFICE.EASTERSUNDAY(2026)" office:value-type="float" office:value="46117"/>
+                <table:table-cell table:formula="of:=NOWHERE+1" office:value-type="float" office:value="8"/>
+                <table:table-cell table:formula="of:=CEILING([.A1];5;1)" office:value-type="float" office:value="5"/>
+                <table:table-cell table:number-columns-repeated="2" table:formula="of:=MINE" office:value-type="float" office:value="2"/>
+            </table:table-row>
+            <table:named-expressions><table:named-range table:name="MINE" table:base-cell-address="$Data.$A$1" table:cell-range-address="$Data.$A$1"/></table:named-expressions>
+        </table:table>
+        <table:table table:name="{long}"><table:table-row><table:table-cell table:formula="of:=MINE" office:value-type="float" office:value="7"/></table:table-row></table:table>
+        <table:named-expressions>
+            <table:named-expression table:name="VAT" table:base-cell-address="$Data.$A$1" table:expression="of:=RATE_*2"/>
+            <table:named-range table:name="RATE_" table:base-cell-address="$Data.$A$1" table:cell-range-address="$Data.$B$1:.$B$1"/>
+        </table:named-expressions>"#
+    ));
+    let (wb, report) = crate::read_ods_knowing(&bytes, &|_| true).unwrap();
+    let short = &wb.sheets[1].name;
+    let of = |ix: usize, at: &str| wb.sheets[ix].cell(CellRef::parse(at).unwrap()).unwrap().formula.clone();
+    let text_of = |ix, at: &str| of(ix, at).map(|f| f.text.clone());
+    assert_eq!(text_of(0, "A2"), Some(format!("SUM(A1:B1,{short}!A1)*VAT")));
+    assert!(of(0, "A2").unwrap().plain);
+    assert_eq!(of(0, "B2").unwrap().array, RangeRef::parse("B2:B3"));
+    // What no one here knows keeps its value, and the file says so.
+    assert_eq!((text_of(0, "C2"), wb.sheets[0].value(CellRef::new(1, 2))), (None, Value::Number(46117.)));
+    assert_eq!(text_of(0, "D2"), None);
+    assert!(report.warnings.iter().any(|w| w == crate::FIXED_FORMULAS));
+    assert_eq!(text_of(0, "E2").as_deref(), Some("CEILING.MATH(A1,5,1)"));
+    // A sheet's own name is none on another.
+    assert_eq!((text_of(0, "G2").as_deref(), text_of(1, "A1")), (Some("MINE"), None));
+    let mut names: Vec<_> = wb.names.iter().map(|n| (n.name.as_str(), n.scope, n.formula.as_str())).collect();
+    names.sort();
+    assert_eq!(names, [("MINE", Some(0), "Data!$A$1"), ("RATE_", None, "Data!$B$1:$B$1"), ("VAT", None, "RATE_*2")]);
+    // One whose function is not there.
+    let (wb, _) = crate::read_ods_knowing(&bytes, &|n| n != "SUM").unwrap();
+    assert!(wb.sheets[0].cell(CellRef::new(1, 0)).unwrap().formula.is_none());
+    let whole = read_ods(&row(r#"<table:table-cell table:formula="of:=1+1" office:value-type="float" office:value="2"/>"#)).unwrap().1;
+    assert!(!whole.warnings.iter().any(|w| w == crate::FIXED_FORMULAS));
 }

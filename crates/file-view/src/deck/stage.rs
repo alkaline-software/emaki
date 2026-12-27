@@ -1055,29 +1055,22 @@ impl DeckPane {
     }
 
     fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
-        let delta = e.delta.pixel_delta(px(20.));
         if e.modifiers.secondary(cx) {
             self.zoom_by(crate::magnet::by_wheel(e), e.position, cx);
             cx.stop_propagation();
             return;
         }
         cx.notify();
+        // Heard whether or not it turns anything, so a stroke that began
+        // otherwise is known for the same one.
+        let turn = self.turns.hear(e, false);
         if self.stage_scroll.max_offset().y > px(1.) || self.session.tool.dragging() {
             return;
         }
-        // A slide that has nothing to scroll is turned to the next, one at
-        // a time however long a flick goes on.
-        let now = Instant::now();
-        let (sum, since) = &mut self.turned;
-        if since.is_some_and(|at| now.duration_since(at) < Duration::from_millis(350)) {
-            *sum = 0.;
-            return;
-        }
-        *sum += f32::from(delta.y);
-        if sum.abs() > 60. {
-            let id = if *sum < 0. { "slide.next" } else { "slide.previous" };
-            self.turned = (0., Some(now));
-            self.run(id, json!({}), cx);
+        // A slide that has nothing to scroll is turned to the next: one at a
+        // stroke, however far it goes.
+        if let Some(by) = turn {
+            self.run(if by > 0 { "slide.next" } else { "slide.previous" }, json!({}), cx);
         }
     }
 

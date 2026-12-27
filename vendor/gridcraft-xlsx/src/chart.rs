@@ -5,7 +5,7 @@ use std::fmt::Write as _;
 
 use gridcraft_core::Value;
 use gridcraft_formula::{Expr, SheetSel};
-use gridcraft_model::{Chart, ChartEye, ChartKind, ChartLabels, ChartMore, Color, LegendPos, LineDash, PieSecond, Series, SeriesMore, Trendline, TrendlineKind, Workbook};
+use gridcraft_model::{Chart, ChartEye, ChartKind, ChartLabels, ChartMore, Color, ColumnShape, LegendPos, LineDash, PieSecond, Series, SeriesMore, Trendline, TrendlineKind, Workbook};
 
 use crate::drawing::{dml_color, srgb};
 use crate::xml::{El, esc, num};
@@ -130,6 +130,7 @@ fn read_series(s: &El, lines: bool) -> Series {
                 .take(1_000)
                 .collect(),
             labels: s.child("dLbls").and_then(read_labels),
+            shape: s.child_val("shape").and_then(ColumnShape::of),
         },
     }
 }
@@ -258,6 +259,7 @@ pub fn read_chart(root: &El) -> Option<Chart> {
                 high: of("hPercent").map(|n| n.clamp(5, 500) as u16),
             }
         }),
+        shape: groups.iter().filter(|(g, _)| g.name == "bar3DChart").find_map(|(g, _)| ColumnShape::of(g.child_val("shape")?)).unwrap_or_default(),
         ranks: groups[0].0.name == "bar3DChart" && groups[0].0.child_val("grouping") == Some("standard"),
         second: groups.iter().find(|(g, _)| g.name == "ofPieChart").map(|(g, _)| PieSecond {
             bar: g.child_val("ofPieType") == Some("bar"),
@@ -387,8 +389,9 @@ fn patched(raw: &str, was: &Chart, now: &Chart, theme: &gridcraft_model::Theme) 
     use crate::patch::put;
     let mut near = was.clone();
     (near.title, near.legend, near.data_labels, near.gridlines, near.x_title, near.y_title) = (now.title.clone(), now.legend, now.data_labels, now.gridlines, now.x_title.clone(), now.y_title.clone());
-    near.series.iter_mut().zip(&now.series).for_each(|(a, b)| a.color = b.color);
-    if near != *now || crate::chartex::is_chartex(now.kind) {
+    near.series.iter_mut().zip(&now.series).for_each(|(a, b)| (a.color, a.more.shape) = (b.color, b.more.shape));
+    (near.more.deep, near.more.view, near.more.shape) = (now.more.deep, now.more.view, now.more.shape);
+    if near != *now || crate::chartex::is_chartex(now.kind) || was.in_room() != now.in_room() {
         return None;
     }
     // Its own words are after what the file begins with.
@@ -398,6 +401,9 @@ fn patched(raw: &str, was: &Chart, now: &Chart, theme: &gridcraft_model::Theme) 
     if was.title != now.title {
         put(&mut xml, &["chart"], &["title"], &[], &words(&now.title, 1400))?;
         put(&mut xml, &["chart"], &["autoTitleDeleted"], &["title"], &format!("<c:autoTitleDeleted val=\"{}\"/>", u8::from(now.title.is_none())))?;
+    }
+    if now.in_room() && was.eye() != now.eye() {
+        put(&mut xml, &["chart"], &["view3D"], &["title", "autoTitleDeleted", "pivotFmts"], &view_xml(&now.eye()))?;
     }
     if was.legend != now.legend {
         let at = match now.legend {
@@ -440,6 +446,12 @@ fn patched(raw: &str, was: &Chart, now: &Chart, theme: &gridcraft_model::Theme) 
             put(&mut xml, &["chart", "plotArea", g], &["dLbls"], &["barDir", "grouping", "varyColors", "scatterStyle", "radarStyle", "wireframe", "ofPieType", "ser"], &dlbls(now.data_labels, now.more.labels.as_ref()))?;
         }
     }
+    if was.more.shape != now.more.shape {
+        if !groups.iter().any(|g| g == "bar3DChart") || !groups.iter().all(once) {
+            return None;
+        }
+        put(&mut xml, &["chart", "plotArea", "bar3DChart"], &["shape"], &["barDir", "grouping", "varyColors", "ser", "dLbls", "gapWidth", "gapDepth"], &shape_xml(now.more.shape))?;
+    }
     let mut nth = 0;
     for g in &groups {
         let (a, z) = crate::patch::at(&xml, &["chart", "plotArea", g]).filter(|_| once(g))?;
@@ -449,9 +461,16 @@ fn patched(raw: &str, was: &Chart, now: &Chart, theme: &gridcraft_model::Theme) 
         nth += sers.len();
         for (i, (x, y)) in sers.into_iter().enumerate().rev() {
             let (Some(old), Some(new)) = (was.series.get(first + i), now.series.get(first + i)) else { return None };
+            if old.more.shape != new.more.shape {
+                let mut ser = format!("<x>{}</x>", &group[x..y]);
+                put(&mut ser, &["ser"], &["shape"], &["idx", "order", "tx", "spPr", "invertIfNegative", "pictureOptions", "dPt", "dLbls", "trendline", "errBars", "cat", "val"], &new.more.shape.map(shape_xml).unwrap_or_default())?;
+                group.replace_range(x..y, &ser[3..ser.len() - 4]);
+            }
             if old.color == new.color {
                 continue;
             }
+            // Its shape may have moved its end.
+            let y = crate::kept::spans(&group)?.into_iter().find(|s| s.1 == x)?.2;
             let ink = new.color.as_ref().and_then(|c| srgb(c, theme)).or_else(|| (first + i < 6).then(|| format!("<a:schemeClr val=\"accent{}\"/>", first + i + 1)))?;
             let fill = format!("<a:solidFill>{ink}</a:solidFill>");
             let mut ser = format!("<x>{}</x>", &group[x..y]);
@@ -702,6 +721,9 @@ fn series_xml(s: &Series, idx: usize, g: G, wb: &Workbook, si: usize) -> String 
             if matches!(g, G::Line { .. }) {
                 let _ = write!(x, "<c:smooth val=\"{}\"/>", s.smooth as u8);
             }
+            if let (G::Bar { .. }, Some(shape)) = (g, s.more.shape) {
+                x.push_str(&shape_xml(shape));
+            }
         }
     }
     x.push_str("</c:ser>");
@@ -777,15 +799,21 @@ fn dlbls(show: bool, says: Option<&ChartLabels>) -> String {
     )
 }
 
+/// (Studio addition.)
+fn shape_xml(shape: ColumnShape) -> String {
+    format!("<c:shape val=\"{}\"/>", shape.name())
+}
+
 fn group_xml(g: G, series: &[(usize, &Series)], ch: &Chart, axes: (u32, u32), wb: &Workbook, si: usize) -> String {
     let sers: String = series.iter().map(|(i, s)| series_xml(s, *i, g, wb, si)).collect();
     let dl = dlbls(ch.data_labels, ch.more.labels.as_ref());
     let ax = format!("<c:axId val=\"{}\"/><c:axId val=\"{}\"/>", axes.0, axes.1);
     // In three dimensions, and a pie with a second one beside it. (Studio addition.)
     if ch.more.deep.is_some() {
+        let shape = shape_xml(ch.more.shape);
         match g {
-            G::Bar { bar, .. } if ch.more.ranks => return format!("<c:bar3DChart><c:barDir val=\"{}\"/><c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"150\"/><c:shape val=\"box\"/>{ax}<c:axId val=\"5\"/></c:bar3DChart>", if bar { "bar" } else { "col" }),
-            G::Bar { bar, grouping } => return format!("<c:bar3DChart><c:barDir val=\"{}\"/><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"150\"/><c:shape val=\"box\"/>{ax}<c:axId val=\"0\"/></c:bar3DChart>", if bar { "bar" } else { "col" }),
+            G::Bar { bar, .. } if ch.more.ranks => return format!("<c:bar3DChart><c:barDir val=\"{}\"/><c:grouping val=\"standard\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"150\"/>{shape}{ax}<c:axId val=\"5\"/></c:bar3DChart>", if bar { "bar" } else { "col" }),
+            G::Bar { bar, grouping } => return format!("<c:bar3DChart><c:barDir val=\"{}\"/><c:grouping val=\"{grouping}\"/><c:varyColors val=\"0\"/>{sers}{dl}<c:gapWidth val=\"150\"/>{shape}{ax}<c:axId val=\"0\"/></c:bar3DChart>", if bar { "bar" } else { "col" }),
             G::Line { stacked, .. } => return format!("<c:line3DChart><c:grouping val=\"{stacked}\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}<c:axId val=\"5\"/></c:line3DChart>"),
             G::Area { stacked } => return format!("<c:area3DChart><c:grouping val=\"{stacked}\"/><c:varyColors val=\"0\"/>{sers}{dl}{ax}<c:axId val=\"{}\"/></c:area3DChart>", if stacked == "standard" { 5 } else { 0 }),
             G::Pie => return format!("<c:pie3DChart><c:varyColors val=\"1\"/>{sers}{dl}</c:pie3DChart>"),
@@ -893,6 +921,15 @@ fn axis_xml(a: &Ax<'_>) -> String {
     s
 }
 
+/// How a chart in three dimensions is seen, what is as ever left out. (Studio addition.)
+fn view_xml(v: &ChartEye) -> String {
+    let usual = ChartEye::default();
+    let high = v.high.map(|h| format!("<c:hPercent val=\"{h}\"/>")).unwrap_or_default();
+    let deep = if v.deep == usual.deep { String::new() } else { format!("<c:depthPercent val=\"{}\"/>", v.deep) };
+    let lens = if v.lens == usual.lens { String::new() } else { format!("<c:perspective val=\"{}\"/>", v.lens) };
+    format!("<c:view3D><c:rotX val=\"{}\"/>{high}<c:rotY val=\"{}\"/>{deep}<c:rAngAx val=\"{}\"/>{lens}</c:view3D>", v.up, v.around, u8::from(v.straight))
+}
+
 /// Chart part XML for a model chart on sheet `si`.
 pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart) -> String {
     let mut s = String::from(
@@ -923,11 +960,7 @@ pub fn write_chart(wb: &Workbook, si: usize, ch: &Chart) -> String {
         _ => ch.more.deep.map(|_| ch.eye()),
     };
     if let Some(v) = turned {
-        let usual = ChartEye::default();
-        let high = v.high.map(|h| format!("<c:hPercent val=\"{h}\"/>")).unwrap_or_default();
-        let deep = if v.deep == usual.deep { String::new() } else { format!("<c:depthPercent val=\"{}\"/>", v.deep) };
-        let lens = if v.lens == usual.lens { String::new() } else { format!("<c:perspective val=\"{}\"/>", v.lens) };
-        let _ = write!(s, "<c:view3D><c:rotX val=\"{}\"/>{high}<c:rotY val=\"{}\"/>{deep}<c:rAngAx val=\"{}\"/>{lens}</c:view3D>", v.up, v.around, u8::from(v.straight));
+        s.push_str(&view_xml(&v));
         s.push_str("<c:floor><c:thickness val=\"0\"/></c:floor><c:sideWall><c:thickness val=\"0\"/></c:sideWall><c:backWall><c:thickness val=\"0\"/></c:backWall>");
     }
     s.push_str("<c:plotArea><c:layout/>");
@@ -1091,6 +1124,21 @@ mod eye_tests {
         // A land of values has an eye too, and is no chart of columns in three dimensions.
         let land = read(&format!("<c:surface3DChart>{ser}</c:surface3DChart>"), "<c:view3D><c:rotX val=\"40\"/><c:rotY val=\"60\"/><c:perspective val=\"30\"/></c:view3D>");
         assert!(land.more.deep.is_none() && land.eye() == ChartEye { up: 40, around: 60, straight: false, ..Default::default() });
+        // Turned by a hand, its own file says so, and nothing else of it is touched.
+        let (raw, was) = (format!("<c:chartSpace xmlns:c=\"c\" xmlns:a=\"a\"><c:chart><c:title/>{view}<c:plotArea><c:layout/>{bars}<c:keep/></c:plotArea></c:chart></c:chartSpace>"), read(&bars, view));
+        let mut now = was.clone();
+        now.see(ChartEye { up: 40, around: 300, ..now.eye() });
+        now.more.shape = ColumnShape::Cylinder;
+        now.series[0].more.shape = Some(ColumnShape::ConeToMax);
+        let out = patched(&raw, &was, &now, &Default::default()).unwrap();
+        let again = read_chart(&crate::xml::parse(out.as_bytes()).unwrap()).unwrap();
+        assert!(again.eye() == now.eye() && again.shape_of(0) == ColumnShape::ConeToMax && again.more.shape == ColumnShape::Cylinder && out.contains("<c:keep/>"), "{out}");
+        let (series, all) = (out.find("coneToMax").unwrap(), out.find("cylinder").unwrap());
+        assert!(series < out.find("</c:ser>").unwrap() && all > series && all < out.find("<c:axId").unwrap(), "{out}");
+        assert!(out.find("<c:title/>").unwrap() < out.find("<c:view3D").unwrap() && out.matches("view3D").count() == 2, "{out}");
+        // Written anew it has them in their places too.
+        let out = write_chart(&Workbook::default(), 0, &now);
+        assert!(out.contains("<c:shape val=\"coneToMax\"/></c:ser>") && out.contains("<c:gapWidth val=\"150\"/><c:shape val=\"cylinder\"/><c:axId"), "{out}");
         // New columns are drawn with right angles.
         let new = Chart { more: ChartMore { deep: Some((15, 20)), ..Default::default() }, ..ch };
         assert!(write_chart(&Workbook::default(), 0, &new).contains("<c:view3D><c:rotX val=\"15\"/><c:rotY val=\"20\"/><c:rAngAx val=\"1\"/></c:view3D>"));

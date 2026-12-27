@@ -19,6 +19,9 @@ A PDF has a pane of its own (`Reader` in `src/reader.rs`), as a Word document ha
 | `reader/drops.rs` | the card of a line's width, way and ends, the one of what the file says of itself, and the ground both and the signatures' stand on |
 | `reader/area.rs` | a part of a page chosen by a box: copied, cropped to, redacted |
 | `reader/leaves.rs` `list.rs` | the pages turned, moved, cropped, taken out and brought, bookmarks; the list of bookmarks and marks beside them |
+| `reader/picked.rs` `contact.rs` | pages chosen among the small ones and what is done to all of them; the contact sheet |
+| `reader/glass.rs` | the magnifier over the pages, and what a loupe in the hand shows |
+| `reader/owner.rs` | what a file's owner lets the rest do, and the card that asks for the owner's password |
 | `file-core/src/pdf_marks/` | the writer: a file's marks and fields read, and everything done to it written after its own bytes. `shapes.rs` has the star, the six-sided shape and the bubble, `redrawn.rs` a page made of a picture of one |
 | `file-core/src/signatures.rs` | ink out of a hand's movement or a picture, and where a person's signatures are kept |
 | `reader/places.rs` | where each file was left (`state/pages.json`) |
@@ -35,10 +38,11 @@ A PDF has a pane of its own (`Reader` in `src/reader.rs`), as a Word document ha
 
 ## What it does
 
-- **Keys.** Those a person may change are the PDF group of `shortcuts.rs`, heard only here: ⌥↓ and ⌥↑ the next page and the one before, ⌘[ and ⌘] back and forward, ⌥⌘G go to page, ⌥⌘0 the whole page, ⌘L and ⌘R rotate, ⌥⌘2 two pages, ⌥⌘I dark pages. The window's own ⌘+, ⌘-, ⌘0 (Fit Page) and ⌘F come through the pane. The rest are in `Reader::key`: Space and ⇧Space or the page keys for a screen, Home and End or ⌘↑ and ⌘↓, the arrows.
+- **Keys.** Those a person may change are the PDF group of `shortcuts.rs`, heard only here: ⌥↓ and ⌥↑ the next page and the one before, ⌘[ and ⌘] back and forward, ⌥⌘G go to page, ⌥⌘0 the whole page, ⌘L and ⌘R rotate, ⌥⌘2 two pages, ⌥⌘6 the contact sheet, ⌥⌘I dark pages. The window's own ⌘+, ⌘-, ⌘0 (Fit Page) and ⌘F come through the pane. The rest are in `Reader::key`: Space and ⇧Space or the page keys for a screen, Home and End or ⌘↑ and ⌘↓, the arrows.
 - **Back** has the places jumped from: a link, a heading, a small page, a page asked for, the beginning and the end. Scrolling and turning a page add none, and a jump that moves nothing adds none.
 - **A jump** goes by `sight.rs`: a place on a page stands in the upper part of the view with what leads up to it on its own page, never the page before. A page asked for is at its top. Home and End, and ⌘↑ and ⌘↓, go to the very beginning and the very end. The heading pressed is the one lit until the view leaves it, though it may be too near the end to stand where the one being read does.
 - **A drag past the edge** takes the pages along, sideways too where they are wider than the room, by the clock: a screen of more frames a second is no faster.
+- **The magnifier** (the ` key, as in Preview) goes with the pointer. A pinch or ⌘ and the wheel says how much larger, ⌥ and the wheel or [ and ] how wide, its button's arrow all of it, and it is kept for every file. Words are chosen under it as ever, and what is chosen and found shows in it. It is put together from squares drawn at its own size, kept on the shelf (`glass.rs`), so a move of the pointer draws no page.
 - **Dark pages** are on in the dark appearance and off in the light one, and each is remembered by itself. A paint is changed as it is painted, its hue kept; a picture is left, a scan of a page is darkened.
 - **A link** shows its address, or its page, in a tooltip. Only `http`, `https` and `mailto` open (`file::opens`).
 - **The find** begins at the top of the view and shows what it has as it goes. A word typed on is looked for from where it was begun, unless the pages were scrolled since. Its card hangs over the pages and nothing moves as it comes and goes; while it is out the view goes its height past the first page's top (`RollAt::over`), so a match there is not under it. Closed, it leaves its match selected, and ⌘G and ⇧⌘G open it again and go on from the selection. In a file written anew the find is done again with nothing moved (`find_again`). Accents, ligatures, quotes, dashes and a word cut at a line's end are folded.
@@ -48,13 +52,17 @@ A PDF has a pane of its own (`Reader` in `src/reader.rs`), as a Word document ha
 
 ## Marks
 
-- **The tools** come out in the reader's own row, in place of its tools, by Mark Up (⇧⌘A), which stands at the row's left end, where no change of tools moves it; a second press puts them away. They are in Preview's order after the highlighter, which Preview has beside them: draw, shapes, text, sign, note, the part of a page, then how a line is drawn, its color and its fill, then how words are set. All of it is one row of icons in a window of 1280 points. The row is the same whatever is chosen, and what does nothing to it is pale. A highlight, an underline and a strikethrough go on the words chosen, or with none chosen stay in the hand and mark what a drag goes over, until put away; so does the pen. A note, words and a shape are each put once, and what was put is chosen.
+- **The tools** come out in the reader's own row, in place of its tools, by Mark Up (⇧⌘A), which stands at the row's left end, where no change of tools moves it; a second press puts them away. They are in Preview's order after the highlighter, which Preview has beside them: draw, shapes, text, sign, note, loupe, the part of a page, then how a line is drawn, its color and its fill, then how words are set. All of it is one row of icons in a window of 1280 points. The row is the same whatever is chosen, and what does nothing to it is pale. A highlight, an underline and a strikethrough go on the words chosen, or with none chosen stay in the hand and mark what a drag goes over, until put away; so does the pen. A note, words and a shape are each put once, and what was put is chosen.
 - **A mark is an object**: chosen by a press on what is seen of it (a box with nothing in it answers at its line, never in its middle), carried, drawn to another size by its handles (⇧ keeps its shape), another color, ⌫, ⌘C, ⌘X and ⌘V, the arrows a point at a time and ten with ⇧. One over words is chosen by a press and never carried. Those a file came with are the same objects. What the file alone can draw (a stamp, a cloud) is carried and taken out, and its drawing kept.
 - **A signature** is chosen from the card under its tool and stands in the middle of what is looked at, as large as one is written on such a page, upright as the page is read. It is a mark as any: carried, drawn larger in its own shape, colored, taken out, copied. The card has those kept, the last made first; one taken out stays in its place, pale, with an undo, until the card goes. A new one is drawn with the pointer, or with a finger on the trackpad, or lifted from a picture of one on paper, and goes on the page as it is done.
 - **A part of a page** is chosen by a box, which its handles and a drag in it change. ⌘C or Copy takes it as a picture, Crop shows that part of the page alone, and Redact takes all that is under it out of the file.
 - **What a mark says** is in a card beside it: out at a press on a note, or on a highlight that says something, away at the second. Words on the page are written where they stand, at a double click or ↩.
 - **A form's fields** are filled in on the page whether or not the tools are out. ⇥ goes to the next. Nothing a form would calculate or check by itself is: that is a script in the file, and none is run. A form written a second time in XML loses that telling once it is filled in, since readers that know it show that one.
 - **The pages** are turned, taken out, and others put in from the menu of a small page, and carried to another place by a drag. One saved from there as a file of its own has nothing of the others in it.
+- **Several pages at once** (`picked.rs`) are chosen beside the pages and on the contact sheet: a press, ⌘ and a press, ⇧ and a press, ⌘A, or a box dragged from beside a page's picture. What is done to one of them is done to all as one step: carried, turned (⌘L and ⌘R too), ⌘C, ⌘X and ⌘V, ⌫, saved as a file, printed. They are known by their leaves, so they stay chosen where they go. A press on the pages themselves lets them go. The Export sheet asks for their numbers first.
+- **Pages copied** are pasted in any PDF of the app, after those chosen or the page read. They are made a file of their own as they are pasted (`Base::apart`), so marks and fields not saved yet come along.
+- **The contact sheet** (⌥⌘6) stands where the pages do. ⌘ and the wheel, a pinch, ⌘+ and the percent at the foot turn the size of its pictures; the arrows go from page to page, and ↩ or a second press opens one. What needs the pages, a find or a tool for marking, puts it away.
+- **A loupe** is a mark: put by a press or drawn, carried, drawn to another size, and turned by the knob on its rim, 1.25 to 8 times.
 - **Everything is one list of steps back**, saves among them: ⌘Z goes on past a save, and back to the beginning the file has nothing to save.
 - **How the next mark looks** is how the last one was made to look, kept for every file (`Kit`, `state/pages.json`).
 
@@ -77,7 +85,9 @@ A black box over words leaves the words in the file. A page redacted is made ane
 - **A mark whose file does not say how it looks** is drawn here all the same, as other readers do (`How::dress`). That is for showing: a mark not touched is not written.
 - **A save writes after what the file had when it was opened** and touches none of it: the objects that changed, and a table that names them (ISO 32000-2, 7.5.6). Saved again, the tail is replaced, so a day of saves leaves one. What others signed stays as valid as an addition leaves it. The whole file is written anew only where a page was taken out or redacted, which must not stay in the file unseen (the fields that stood on it go with what they held), where its tables are broken, where it changed on the disk and is written over, or under another name.
 - **Every mark is written with its drawing**, in the page's own units with its box as bounds, so Preview, Acrobat, Chrome and Firefox show the same. Words are set in the faces every reader has (Helvetica, Times, Courier); a letter those lack is out of a face of the system's, which the file then carries cut down to the letters used.
-- **A locked file** is opened by its password or its owner's, and what is added is locked with the same key. One whose owner forbids changes, or that is certified against them, says so at Mark Up, and its tools stay in.
+- **A locked file** is opened by its password or its owner's, and what is added is locked with the same key. What its owner forbids, changing it, copying from it or printing it, is held to, and a card asks for the owner's password there and then: with it all is allowed, and nothing done meanwhile is lost (`owner.rs`). One certified against changes says so.
+- **A lock is put on, or left off, as a file is exported** (`Base::apart`, `pdf_marks::locked`): AES of 256 bits, revision 6 (ISO 32000-2, 7.6), with a password to open, an owner's, and printing, copying and changes allowed or not. A password is written in one form of its letters (`pdf_marks::password`). Only the owner takes a lock off, which is what a file opened by the one password it has is.
+- **A loupe is the page's own drawing again**, held to a circle and enlarged about its middle, with the marks before it, so every reader shows it as sharp as the page. It is written anew whenever anything on its page is, and from the page as it is then: a page redacted has nothing of the old one in its loupes.
 
 ## Rules
 
@@ -112,12 +122,10 @@ A black box over words leaves the words in the file. A page redacted is made ane
 What Preview does with a PDF and this does not, and why:
 
 - **Sketch**, which makes a drawing the shape it is near: the shapes are a press away, and a drawing taken for another is a nuisance.
-- **The loupe, and the shape that dims what is round it**: they are for pictures. The highlighter and a box do the same on a page.
+- **The shape that dims what is round it**: it is for pictures. The highlighter and a box do the same on a page.
 - **A camera** for a signature, and drawing one on an iPhone: a photo of it is taken by the picture's way in.
-- **A password put on a file** as it is exported: the writer locks what is added to a locked file and makes no lock of its own yet.
-- **The contact sheet, and several pages chosen at once**: the panel beside the file has one page at a time (`panel.rs`).
 - **A page dragged out to the Finder**: the toolkit hands files in and none out. The small page's menu saves it as a file.
-- **Rotating by ⌘L and ⌘R** turns the view, kept with the file's place, where Preview turns the page in the file; a page is turned in the file from its small page's menu.
+- **Rotating by ⌘L and ⌘R** turns the view, kept with the file's place, where Preview turns the page in the file; a page is turned in the file on the contact sheet, with several chosen, or from its small page's menu.
 
 ## Measuring
 

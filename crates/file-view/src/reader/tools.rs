@@ -97,6 +97,11 @@ pub(crate) fn mark_up(out: bool, live: bool) -> Tool<Pane> {
     tool("pdf-mark", "icons/pencil.svg", phrase("Mark Up"), on!(|r, window, cx| r.marks_turn(window, cx))).keys(crate::shortcuts::signs("pdf-mark")).lit(out).live(live)
 }
 
+/// The magnifier over the pages, and how it is set under its arrow.
+pub(crate) fn magnifier(out: bool) -> Tool<Pane> {
+    tool("pdf-magnifier", "icons/zoom-in-area.svg", phrase("Magnifier"), on!(|r, window, cx| r.magnify(window, cx))).keys("`").lit(out).kinds("pdf-glass", phrase("Magnifier Options"), crate::ribbon::Do::Call(drops!("pdf-glass")))
+}
+
 /// The row while they are out.
 pub(crate) fn sets(n: &Marked, live: bool) -> Vec<Set<Pane>> {
     let held = |tool: Tool<Pane>, hand: Hand| tool.lit(n.hand == Some(hand));
@@ -107,6 +112,7 @@ pub(crate) fn sets(n: &Marked, live: bool) -> Vec<Set<Pane>> {
         Some(Kind::Note) => n.kit.note,
         Some(Kind::Text) => n.kit.words,
         Some(Kind::Sign) => n.kit.sign,
+        Some(Kind::Loupe) => n.kit.rim,
         _ => n.kit.line,
     };
     let shape = n.hand.filter(|h| SHAPES.iter().any(|s| s.0 == *h)).unwrap_or_else(|| shape_of(n.kit.shape));
@@ -128,6 +134,7 @@ pub(crate) fn sets(n: &Marked, live: bool) -> Vec<Set<Pane>> {
             held(tool("pdf-text", "icons/square-letter-a.svg", phrase("Text Box"), on!(|r, w, cx| r.take(Hand::Text, w, cx))), Hand::Text),
             tool("pdf-sign", "icons/signature.svg", phrase("Sign"), drops!("pdf-sign")).lit(n.signs),
             held(tool("pdf-note", "icons/message-plus.svg", phrase("Note"), on!(|r, w, cx| r.take(Hand::Note, w, cx))), Hand::Note),
+            held(tool("pdf-loupe", "icons/zoom-in-area.svg", phrase("Loupe"), on!(|r, w, cx| r.take(Hand::Loupe, w, cx))), Hand::Loupe),
         ]),
         set(Hue::Data, vec![tool("pdf-area", "icons/square-dashed.svg", phrase("Select Area"), on!(|r, w, cx| r.area_turn(w, cx))).lit(n.area || n.hand == Some(Hand::Area))]),
         // What does nothing to what is chosen is pale in its place.
@@ -196,6 +203,7 @@ impl Reader {
                 kit.family = (0..3).find(|n| family_of(*n) == m.face.family).unwrap_or(0);
             }
             Kind::Sign => kit.sign = ink,
+            Kind::Loupe => kit.rim = ink,
             _ => {
                 (kit.line, kit.fill, kit.wide) = (ink, m.fill, m.wide);
                 kit.dash = DASHES.iter().position(|d| *d == m.dash).unwrap_or(0) as u8;
@@ -225,6 +233,7 @@ impl Reader {
                     self.fit_words(&mut now, named.0, true);
                 }
                 Kind::Sign => now.ink = Some(kit.sign),
+                Kind::Loupe => now.ink = Some(kit.rim),
                 _ => {
                     (now.ink, now.fill, now.wide, now.dash) = (Some(kit.line), kit.fill.filter(|_| matches!(was.kind, Kind::Box | Kind::Oval | Kind::Polygon)), kit.wide, dash_of(kit.dash));
                     if was.kind == Kind::Line {
@@ -256,6 +265,7 @@ impl Reader {
                 Some(Kind::Note) => self.dress(|k| k.note = c, cx),
                 Some(Kind::Text) => self.dress(|k| k.words = c, cx),
                 Some(Kind::Sign) => self.dress(|k| k.sign = c, cx),
+                Some(Kind::Loupe) => self.dress(|k| k.rim = c, cx),
                 _ => self.dress(|k| k.line = c, cx),
             },
         }
@@ -271,6 +281,7 @@ impl Reader {
             return cx.emit(ReaderEvent::Menu(point(under.left(), under.bottom() + px(4.)), items));
         }
         match what {
+            "pdf-glass" => return self.glass_menu(under, cx),
             "pdf-sign" => return self.sign_card(under, window, cx),
             "pdf-align" => {
                 let items = ALIGNS.iter().enumerate().map(|(ix, (_, name))| (t(name), MenuDo::Read(ReadDo::Align(ix as u8), ix as u8 == n.kit.align))).collect();
@@ -296,6 +307,7 @@ impl Reader {
                     Some(Kind::Underline | Kind::Strike) => n.kit.under,
                     Some(Kind::Text) => n.kit.words,
                     Some(Kind::Sign) => n.kit.sign,
+                    Some(Kind::Loupe) => n.kit.rim,
                     _ => n.kit.line,
                 };
                 let mut standard = vec![Swatch { key: "#000000".into(), color: black() }];
@@ -442,9 +454,13 @@ fn shades(c: u32) -> Vec<Swatch> {
 impl ReadDo {
     pub(crate) fn icon(&self) -> &'static str {
         match self {
-            ReadDo::Copy | ReadDo::CopyMark => "icons/copy.svg",
-            ReadDo::CutMark => "icons/scissors.svg",
-            ReadDo::Paste(..) => "icons/clipboard.svg",
+            ReadDo::Copy | ReadDo::CopyMark | ReadDo::PageCopy(_) => "icons/copy.svg",
+            ReadDo::CutMark | ReadDo::PageCut(_) => "icons/scissors.svg",
+            ReadDo::Paste(..) | ReadDo::PagePaste(_) => "icons/clipboard.svg",
+            ReadDo::PagePrint(_) => "icons/printer.svg",
+            ReadDo::Lens(super::glass::Lens::Square(on)) => if *on { "icons/square.svg" } else { "icons/circle.svg" },
+            ReadDo::Lens(super::glass::Lens::Zoom(_)) => "icons/zoom-in-area.svg",
+            ReadDo::Lens(super::glass::Lens::Wide(_)) => "icons/arrows-maximize.svg",
             ReadDo::SelectAll => "icons/select-all.svg",
             ReadDo::Two => "icons/book-open.svg",
             ReadDo::Turn => "icons/rotate-clockwise.svg",

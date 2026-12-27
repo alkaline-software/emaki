@@ -62,7 +62,7 @@ impl Editor {
     /// After a change by the person's hand, from `old`.
     pub(super) fn give_capital(&mut self, old: &str, cx: &mut Context<Self>) {
         let Some(english) = self.capitals else { return };
-        if self.marked.is_some() || !self.sel.is_caret() || self.dialect.is_some() {
+        if self.marked.is_some() || !self.sel.is_caret() || self.is_many() || self.dialect.is_some() {
             return;
         }
         let caret = self.doc.offset_of(self.sel.head);

@@ -25,6 +25,8 @@ pub(crate) struct Row {
     /// How tall it is, and how large its letters are.
     tall: f32,
     size: f32,
+    /// Where its letters are not of one size: where each stretch ends, the middle of its letters down the line, and how large they are.
+    parts: Vec<(usize, f32, f32)>,
 }
 
 /// What a caret is of its letters' size, as in any field.
@@ -35,7 +37,19 @@ impl Row {
     /// `words` from the `from`th byte of all there are, at a corner. `x` is how far along the line a place of it is.
     pub fn new(from: usize, words: &str, at: Point<Pixels>, turn: f32, tall: f32, size: f32, x: impl Fn(usize) -> f32) -> Row {
         let xs = words.char_indices().map(|(i, _)| i).chain([words.len()]).map(|i| (i, x(i))).collect();
-        Row { span: from..from + words.len(), xs, at, turn, tall, size }
+        Row { span: from..from + words.len(), xs, at, turn, tall, size, parts: Vec::new() }
+    }
+
+    /// The same of letters of several sizes, each stretch by where it ends in the line, the middle of its letters down it and their size.
+    pub fn uneven(mut self, parts: Vec<(usize, f32, f32)>) -> Row {
+        self.parts = parts;
+        self
+    }
+
+    /// The middle and the size of the letters before a place.
+    fn letters(&self, at: usize) -> (f32, f32) {
+        let at = at.saturating_sub(self.span.start);
+        self.parts.iter().find(|p| at <= p.0).or(self.parts.last()).map_or((self.tall / 2., self.size), |p| (p.1, p.2))
     }
 
     fn x(&self, at: usize) -> f32 {
@@ -57,8 +71,12 @@ impl Row {
 
     /// A stretch of it, as tall as so many times its letters, with corners in their order.
     fn stretch(&self, a: f32, z: f32, by: f32) -> [Point<Pixels>; 4] {
-        let tall = (self.size * by).min(self.tall.max(self.size));
-        let top = (self.tall - tall) / 2.;
+        // One choice over letters of several sizes is one block.
+        let tall = if self.parts.is_empty() { (self.size * by).min(self.tall.max(self.size)) } else { self.tall };
+        self.block(a, z, (self.tall - tall) / 2., tall)
+    }
+
+    fn block(&self, a: f32, z: f32, top: f32, tall: f32) -> [Point<Pixels>; 4] {
         [self.on(a, top), self.on(z, top), self.on(z, top + tall), self.on(a, top + tall)]
     }
 }
@@ -69,7 +87,7 @@ fn row_of(rows: &[Row], at: usize) -> Option<usize> {
 }
 
 /// The place nearest a point.
-fn hit(rows: &[Row], p: Point<Pixels>) -> usize {
+pub(crate) fn hit(rows: &[Row], p: Point<Pixels>) -> usize {
     let far = |r: &Row| {
         let y = r.within(p).1;
         (-y).max(y - r.tall).max(0.)
@@ -181,7 +199,7 @@ pub(crate) struct Written<K> {
     blink: Blink,
     /// Where a drag among them began.
     held: Rc<Cell<Option<usize>>>,
-    _subs: [Subscription; 2],
+    _subs: Vec<Subscription>,
 }
 
 impl<K> Written<K> {
@@ -200,7 +218,7 @@ impl<K> Written<K> {
             _ => cx.notify(),
         });
         let blink = Blink::default();
-        let subs = [sub, Self::seen_by(&field, &blink, cx)];
+        let subs = vec![sub, Self::seen_by(&field, &blink, cx)];
         Written { of, field: Field::One(field), rows: Rc::default(), blink, held: Rc::default(), _subs: subs }
     }
 
@@ -218,8 +236,20 @@ impl<K> Written<K> {
             _ => cx.notify(),
         });
         let blink = Blink::default();
-        let subs = [sub, Self::seen_by(&field, &blink, cx)];
+        let subs = vec![sub, Self::seen_by(&field, &blink, cx)];
         Written { of, field: Field::Many(field), rows: Rc::default(), blink, held: Rc::default(), _subs: subs }
+    }
+
+    /// Words a field of the view's own is being written in, which hears what it says itself.
+    pub fn over<V: 'static>(of: K, field: Entity<TextareaState>, cx: &mut Context<V>) -> Self {
+        let blink = Blink::default();
+        let subs = vec![Self::seen_by(&field, &blink, cx)];
+        Written { of, field: Field::Many(field), rows: Rc::default(), blink, held: Rc::default(), _subs: subs }
+    }
+
+    /// The place among the letters nearest a point.
+    pub fn at(&self, p: Point<Pixels>) -> usize {
+        hit(&self.rows.borrow(), p)
     }
 
     /// Whatever changes in the field is painted by the view.
@@ -295,7 +325,9 @@ impl<K> Written<K> {
         let rows = self.rows.borrow();
         let Some(row) = row_of(&rows, caret).map(|n| &rows[n]) else { return };
         let x = row.x(caret);
-        let at = row.stretch(x - 0.25, x + 1.25, CARET);
+        let (middle, size) = row.letters(caret);
+        let tall = (size * CARET).min(row.tall.max(size));
+        let at = row.block(x - 0.25, x + 1.25, middle - tall / 2., tall);
         if let Some(blink) = self.blink.caret(true, window) {
             blink.paint(ink, window, cx, move |ink, window| block(at, ink, window));
         }
@@ -436,6 +468,14 @@ mod tests {
         assert_eq!((from, to), (all.len() - 9, all.len()));
         let (from, to) = seen("每个季度的销售额都在这里", 18, 60., &wide);
         assert!(from <= 18 && 18 <= to && to - from <= 18, "{from} {to}");
+    }
+
+    #[test]
+    fn a_caret_is_as_tall_as_the_letters_before_it() {
+        let row = rows(0.)[0].clone().uneven(vec![(3, 14., 8.), (8, 10., 16.)]);
+        assert_eq!((row.letters(0), row.letters(3), row.letters(4), row.letters(8)), ((14., 8.), (14., 8.), (10., 16.), (10., 16.)));
+        let [a, _, c, _] = row.stretch(0., 30., CHOSEN);
+        assert_eq!((a.y, c.y), (px(100.), px(120.)));
     }
 
     #[test]

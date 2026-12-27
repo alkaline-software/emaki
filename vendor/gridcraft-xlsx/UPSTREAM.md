@@ -14,7 +14,7 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 6. **The line round a bar or a pie's part is not its color** (`read_series`): most pies have white edges, and the first part came out white.
 7. **What the model does not say is written back** (`kept.rs`, called from `drawing.rs`, `chart.rs`, `read.rs`, `sheet_read.rs`, `sheet_write.rs` and `write.rs`): an object nobody changed as its file has it, objects with no place in the model (groups, diagrams, linked pictures), a chart's own files, a sheet that is a chart (read as one with the chart on it and no cells), the 2010 looks of rules and sparklines, shared strings of several looks. An object with no place in the model is a `ShapeKind::Icon` with no words, so the engine moves it with the others. For the engine's caller: `restyle` gives the runs of such strings the font their cell was given, and `copy_to` gives a copied sheet what the first keeps. `passthrough.rs` lets a drawing bring its charts (`KeptReader::within`).
 8. **A warning of something a save would leave out begins with `LOST`** (`ReadReport::lost`), for the reader's caller to tell it from the others.
-9. **The columns of an `.ods` have the widths and the hiding its file gives them** (`ods.rs`), and its formulas, which are read as what they came to, are told of by a warning of their own (`FIXED_FORMULAS`).
+9. **The columns of an `.ods` have the widths and the hiding its file gives them** (`ods.rs`), and formulas that are read as what they came to are told of by a warning of their own (`FIXED_FORMULAS`).
 10. **What nobody changed in a package is written back** (`whole.rs`): the theme to the byte while it says what the model holds, and with what was changed put into it otherwise; the runs of comments; what the workbook, a sheet, a table and the properties say beside what is modeled.
 11. **A changed object keeps what was not changed** (`patch.rs`, `groups.rs`): a crop, a turn, a color or a name goes into the object's own XML, a group is made and taken apart there, and a chart's title, legend, labels, lines and colors are put into its file (`patched` in `chart.rs`). A chart whose kind or figures change is written anew.
 12. **Slicers and timelines** (`slicers.rs`), and reports that share a cache (`pivot.rs`).
@@ -28,6 +28,10 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 20. **Charts**: which axes a series is on goes by the first axis there is; points with colors of their own, parts of a pie drawn out and what labels say are read and written (`ChartMore`, `SeriesMore`); three dimensions, a pie with a second beside it and surfaces are read as such and made; how one in three dimensions is seen (`ChartEye`) and whether its columns stand one behind another are read and written.
 21. **The runs of a cell's words** are given out for the drawing (`runs`) and kept when the words are written over (`reworded`), and a kept group can be made one the model knows (`groups::adopt`).
 22. **What a formula spills is written as its own words** (`t="str"`): as a shared string Excel showed it as `#VALUE!` in a sheet that opens in Page Layout.
+
+23. **The looks letters were given while their cell was written in** go into it (`lettered` in `kept.rs`), each run as Excel writes one, and those nobody changed as they were.
+24. **The formulas and names of an `.ods`** (`openformula.rs`, `formulas` in `ods.rs`): upstream read a formula as what it came to. `read_ods_knowing` is told which functions there are, and leaves a formula with another as its value.
+25. **What columns in three dimensions are** (`c:shape`, a chart's and a series'), and a chart turned by a hand, which is put into its own file (`patched` in `chart.rs`).
 
 ## Taking a newer one
 

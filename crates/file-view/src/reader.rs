@@ -30,16 +30,20 @@ use crate::widgets::Motion;
 pub(crate) use layout::step as size_step;
 
 mod area;
+mod contact;
 pub(crate) mod drops;
 mod faces;
 mod file;
 mod find;
+pub(crate) mod glass;
 mod hand;
 mod layout;
 mod leaves;
 mod list;
 mod marks;
 mod over;
+pub(crate) mod owner;
+mod picked;
 pub(crate) mod places;
 pub(crate) mod search;
 mod side;
@@ -63,7 +67,7 @@ use tiles::{Look, Made, Part, Shelf, Task};
 use words::Words;
 use work::{Done, Tell};
 
-actions!(reader, [NextPage, PreviousPage, GoToPage, GoBack, GoForward, FitPage, TurnLeft, TurnRight, TwoPages, DarkPages, MarkUp, HighlightWords, UnderlineWords, StrikeWords, NextField, PreviousField, MarkPage]);
+actions!(reader, [NextPage, PreviousPage, GoToPage, GoBack, GoForward, FitPage, TurnLeft, TurnRight, TwoPages, DarkPages, MarkUp, HighlightWords, UnderlineWords, StrikeWords, NextField, PreviousField, MarkPage, ContactSheet]);
 
 /// The key context of a PDF's pages, where the keys of its own are heard.
 pub(crate) const READER_CONTEXT: &str = "Reader";
@@ -131,6 +135,13 @@ pub enum ReadDo {
     PageOut(u32),
     /// All of its paper again, where it was cropped.
     PageWhole(u32),
+    PageCut(u32),
+    PageCopy(u32),
+    /// The pages on the clipboard after it.
+    PagePaste(u32),
+    PagePrint(u32),
+    /// How the magnifier is.
+    Lens(glass::Lens),
     /// How a text box's lines stand: 0 left, 1 in the middle, 2 right.
     Align(u8),
     /// The words chosen read aloud, or none any more.
@@ -150,6 +161,9 @@ pub(crate) struct Now {
     /// The page read now is one marked to be found again.
     pub(crate) marked: bool,
     pub(crate) about: bool,
+    /// The contact sheet is in the pages' place, and the magnifier is out.
+    pub(crate) contact: bool,
+    pub(crate) glass: bool,
     pub(crate) marks: tools::Marked,
 }
 
@@ -230,6 +244,7 @@ pub(crate) struct Reader {
     opening: u64,
     password: String,
     password_input: Entity<InputState>,
+    owner_input: Entity<InputState>,
     motion: Motion,
 
     // -- how it is laid out
@@ -291,6 +306,14 @@ pub(crate) struct Reader {
     restores: bool,
     /// The leaf the view goes to once the pages stand in their new order.
     land: Option<u32>,
+    /// The pages chosen among the small ones, and the sheet of all of them.
+    picked: picked::Picked,
+    contact: contact::Contact,
+    magnifying: glass::Magnifying,
+    /// The glasses over the pages as they were last put together.
+    glass: Vec<glass::Seen>,
+    /// The owner's password is asked for.
+    asks: Option<owner::Asks>,
     list: list::Listed,
     picker: Entity<crate::office_ui::Picker>,
     signer: Entity<sign::Signer>,
@@ -360,6 +383,7 @@ impl Reader {
         static NEXT: AtomicU64 = AtomicU64::new(1);
         let find_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Find")));
         let password_input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t("Password")));
+        let owner_input = cx.new(|cx| InputState::new(window, cx).masked(true).placeholder(t("Owner Password")));
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(t("Filter")));
         let picker = cx.new(|cx| crate::office_ui::Picker::new(window, cx));
         let signer = cx.new(sign::Signer::new);
@@ -399,6 +423,11 @@ impl Reader {
                 InputEvent::Change => cx.notify(),
                 _ => {}
             }),
+            cx.subscribe_in(&owner_input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+                InputEvent::PressEnter { .. } => this.owners_word(window, cx),
+                InputEvent::Change => cx.notify(),
+                _ => {}
+            }),
             cx.subscribe(&filter_input, |_, _, ev: &InputEvent, cx| {
                 if let InputEvent::Change = ev {
                     cx.notify();
@@ -423,7 +452,7 @@ impl Reader {
             this.keep_place(cx);
             crate::sys::speak("");
             work::forget(this.id);
-            drop_images(this.shelf.keep(|_| false), cx);
+            drop_images(this.shelf.keep(|_| false).into_iter().chain(this.glass.drain(..).filter_map(|g| g.image)).collect(), cx);
         })
         .detach();
         let mut me = Reader {
@@ -435,6 +464,7 @@ impl Reader {
             opening: 0,
             password: String::new(),
             password_input,
+            owner_input,
             motion: Motion::default(),
             room: (0., 0.),
             card: 0.,
@@ -471,6 +501,11 @@ impl Reader {
             draft_of: draft.as_ref().and_then(|d| d.1),
             draft_at: draft.map(|d| d.0),
             land: None,
+            picked: Default::default(),
+            contact: Default::default(),
+            magnifying: Default::default(),
+            glass: Vec::new(),
+            asks: None,
             list: Default::default(),
             picker,
             signer,
@@ -818,6 +853,9 @@ impl Reader {
             }
             None => Some(first),
         };
+        if self.contact.on {
+            return self.contact_go(page, cx);
+        }
         if far && to.is_some() {
             self.leave();
         }
@@ -974,6 +1012,9 @@ impl Reader {
 
     /// ⌘+ and ⌘-, and with none ⌘0: as the file opened.
     pub(crate) fn zoom_step(&mut self, closer: Option<bool>, cx: &mut Context<Self>) {
+        if self.contact.on {
+            return self.contact_step(closer, cx);
+        }
         let to = closer.map_or(Fit::Page, |closer| Fit::At(layout::step(self.layout.usual, closer)));
         self.zoom_at(to, None, cx);
     }
@@ -990,10 +1031,11 @@ impl Reader {
 
     /// What the tools are drawn from.
     pub(crate) fn now(&self, cx: &App) -> Now {
-        Now { live: self.is_open(), two: self.two, night: self.night, find: self.find.open, fit: self.fit, back: !self.back.is_empty(), forward: !self.forward.is_empty(), marked: self.kept.marks.contains(&self.page_now()), about: self.drops.read(cx).about(), marks: self.marked(cx) }
+        Now { live: self.is_open(), two: self.two, night: self.night, find: self.find.open, fit: self.fit, back: !self.back.is_empty(), forward: !self.forward.is_empty(), marked: self.kept.marks.contains(&self.page_now()), about: self.drops.read(cx).about(), contact: self.contact.on, glass: self.magnifying.on, marks: self.marked(cx) }
     }
 
     fn set_two(&mut self, two: bool, cx: &mut Context<Self>) {
+        self.contact_away(None, cx);
         self.due = Some((self.page_now(), -0.01));
         self.two = two;
         cx.notify();
@@ -1049,6 +1091,8 @@ impl Reader {
 
     fn press(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.glide = None;
+        // What is chosen is chosen in one place: here from now on.
+        self.picked.clear();
         if self.marks_press(e, window, cx) {
             return;
         }
@@ -1111,6 +1155,9 @@ impl Reader {
     /// What is selected to the clipboard. Pages not read yet are, off the
     /// main thread.
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
+        if self.sel.is_none() || self.forbidden(owner::Forbid::Copy, cx) {
+            return;
+        }
         self.gathered(|text, cx| cx.write_to_clipboard(ClipboardItem::new_string(text)), cx);
     }
 
@@ -1147,11 +1194,20 @@ impl Reader {
     /// Escape: the selection let go. Whether there was one.
     pub(crate) fn unselect(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         cx.notify();
+        if self.close_asks(window, cx) {
+            return true;
+        }
+        if self.contact.on {
+            if !self.picked.clear() {
+                self.contact_away(None, cx);
+            }
+            return true;
+        }
         if self.marking.writing.is_some() {
             self.put_down(window, cx);
             return true;
         }
-        self.marking.card.take().is_some() || self.marking.area.take().is_some() || self.marking.hand.take().is_some() || self.marking.chosen.take().is_some() || self.sel.take().is_some()
+        self.marking.card.take().is_some() || self.unmagnify() || self.marking.area.take().is_some() || self.marking.hand.take().is_some() || self.marking.chosen.take().is_some() || self.sel.take().is_some() || self.picked.clear()
     }
 
     /// A right click on a page: a word under it is selected where nothing
@@ -1210,12 +1266,20 @@ impl Reader {
             ReadDo::Turn => self.turn_by(1, cx),
             ReadDo::Night => self.toggle_night(cx),
             ReadDo::Speak(on) => if on { self.speak(cx) } else { crate::sys::speak("") },
-            what @ (ReadDo::PageTurn(..) | ReadDo::PageGone(_) | ReadDo::PageBlank(_) | ReadDo::PageFile(_) | ReadDo::PageWhole(_) | ReadDo::PageOut(_)) => self.leaf_do(what, cx),
+            ReadDo::Lens(to) => self.lens(to, cx),
+            what @ (ReadDo::PageTurn(..) | ReadDo::PageGone(_) | ReadDo::PageBlank(_) | ReadDo::PageFile(_) | ReadDo::PageWhole(_) | ReadDo::PageOut(_) | ReadDo::PageCut(_) | ReadDo::PageCopy(_) | ReadDo::PagePaste(_) | ReadDo::PagePrint(_)) => self.leaf_do(what, window, cx),
             what => self.marks_do(what, window, cx),
         }
     }
 
     pub(crate) fn set_size(&mut self, to: Fit, cx: &mut Context<Self>) {
+        if self.contact.on {
+            // A percent is the small pages' own; a fit is of the pages themselves.
+            if let Fit::At(percent) = to {
+                return self.contact_percent_to(percent, cx);
+            }
+            self.contact_turn(cx);
+        }
         match to {
             Fit::Whole => self.whole_page(cx),
             to => self.zoom_at(to, None, cx),
@@ -1224,6 +1288,7 @@ impl Reader {
 
     /// The whole page in the room, the one read now at its top.
     fn whole_page(&mut self, cx: &mut Context<Self>) {
+        self.contact_away(None, cx);
         let page = self.page_now();
         self.loose.turn(self.fit, Fit::Whole, None);
         self.fit = Fit::Whole;
@@ -1263,6 +1328,10 @@ impl Reader {
             ("left", true, _) => self.turn_page(false, cx),
             ("c", _, true) if self.sel.is_some() => self.copy(cx),
             ("a", _, true) => self.select_all(cx),
+            // Preview's own key for it.
+            ("`", true, _) if !self.framed => self.magnify(window, cx),
+            ("[", true, _) if self.magnifying.on => drop(self.glass_sized(-0.18, cx)),
+            ("]", true, _) if self.magnifying.on => drop(self.glass_sized(0.18, cx)),
             _ => return,
         }
         cx.stop_propagation();
@@ -1273,7 +1342,11 @@ impl Reader {
     pub(crate) fn wheel(&mut self, e: &ScrollEvent, cx: &mut Context<Self>) {
         let by = e.delta.pixel_delta(px(40.));
         if e.modifiers.secondary(cx) {
-            self.zoom_by(crate::magnet::by_wheel(e), e.position, cx);
+            if !self.glass_zoomed(crate::magnet::by_wheel(e), cx) {
+                self.zoom_by(crate::magnet::by_wheel(e), e.position, cx);
+            }
+        } else if e.modifiers.alt && self.glass_sized(crate::magnet::by_wheel(e), cx) {
+            // The magnifier's own.
         } else {
             self.step_by(-f32::from(by.x) as f64, -f32::from(by.y) as f64, cx);
         }
@@ -1321,7 +1394,13 @@ impl Reader {
         if let Some(side) = reader.side.scroller() {
             scrollers.name(&side);
         }
-        if reader.is_open() {
+        if reader.is_open() && reader.contact.on {
+            let to = this.downgrade();
+            let zoom = Rc::new(move |e: &ScrollEvent, _: &mut Window, cx: &mut App| {
+                let _ = to.update(cx, |r, cx| r.contact_pinch(crate::magnet::by_wheel(e), cx));
+            });
+            scrollers.name_zoom(&reader.contact.scroll, zoom);
+        } else if reader.is_open() {
             let to = this.downgrade();
             scrollers.name_own_zoom(
                 reader.roll.0.view.clone(),

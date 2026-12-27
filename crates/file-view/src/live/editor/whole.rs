@@ -80,7 +80,7 @@ impl Editor {
 
     /// A caret come to rest on one selects it.
     pub(super) fn hold_whole(&mut self) {
-        if self.sel.is_caret() && self.whole_line(self.sel.head.line) {
+        if self.sel.is_caret() && !self.is_many() && self.whole_line(self.sel.head.line) {
             self.sel = self.whole_sel(self.sel.head.line);
         }
     }
@@ -88,7 +88,7 @@ impl Editor {
     /// Before words go in: with one selected a line under it is opened, and
     /// they go there. Whether it was.
     pub(super) fn under_whole(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(line) = self.picked() else { return false };
+        let Some(line) = self.picked().filter(|_| !self.many.among) else { return false };
         let end = self.foot_of(line);
         self.doc.end_step();
         self.doc.replace(end, end, "\n", self.sel);
@@ -124,6 +124,12 @@ impl Editor {
     /// is selected, and that line goes where it is empty. Whether it was one of
     /// these.
     pub(super) fn whole_erase(&mut self, on: bool, cx: &mut Context<Self>) -> bool {
+        // Of several carets, one beside it stays where it is.
+        if self.many.among {
+            let at = self.sel.head;
+            let beside = if on { Some(at.line + 1).filter(|_| at.col == self.doc.line(at.line).len()) } else { at.line.checked_sub(1).filter(|_| at.col == 0) };
+            return self.sel.is_caret() && beside.is_some_and(|l| self.whole_line(l));
+        }
         if let Some(line) = self.picked() {
             // One nobody took yet is not ringed, and is taken first.
             if self.fresh {

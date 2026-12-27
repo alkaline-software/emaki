@@ -47,6 +47,7 @@ mod marks;
 mod menus;
 mod page;
 mod read_keys;
+pub(crate) mod running;
 mod save;
 mod things;
 mod tools;
@@ -59,7 +60,7 @@ mod beside;
 pub(crate) use body::*;
 pub use body::is_picture;
 pub use given::Side;
-pub(crate) use find::{FindCase, FindRegex, FindWhole};
+pub(crate) use find::{FindAll, FindCase, FindRegex, FindWhole};
 pub(crate) use doc::{dialect_of, has_formula, same_rope, DocCanvas, Held};
 pub(crate) use grid::*;
 pub(crate) use heads::*;
@@ -236,6 +237,8 @@ pub struct Pane {
     look_due: bool,
     /// Whether a notebook's cells can be written in, and of which reading.
     book_reads: std::cell::Cell<(usize, bool)>,
+    /// A notebook's kernel, and the cells at work (`pane/running.rs`).
+    pub(crate) runs: running::Runs,
     /// The pointer is under its last line, where a press writes on.
     under_words: bool,
     reading_view: std::cell::RefCell<Option<Entity<FileDoc>>>,
@@ -428,6 +431,7 @@ impl Pane {
             capitals: Default::default(),
             look_due: false,
             book_reads: Default::default(),
+            runs: Default::default(),
             under_words: false,
             reading_view: Default::default(),
             focus: cx.focus_handle(),
@@ -568,7 +572,7 @@ impl Pane {
             grid.update(cx, |g, cx| g.move_to(window, cx));
         }
         if let Some(web) = self.html_web.as_mut() {
-            web.move_to(window);
+            web.move_to(window, cx);
         }
         cx.notify();
     }
@@ -691,6 +695,7 @@ impl Pane {
         self.writing_sync(cx);
         self.html_web_sync(window, cx);
         self.html_fit(cx);
+        self.runs_sync(window, cx);
         self.find_follow(window, cx);
         self.text_find_show(window, cx);
         // Before a part or a place asked for is gone to: with one due, where
@@ -777,6 +782,7 @@ pub(crate) struct DocShown {
 
 impl Render for FileDoc {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _within = crate::widgets::within();
         let theme = cx.theme().clone();
         let Some(shown) = self.shown.clone() else { return div().into_any_element() };
         let pad_y = shown.pad.1;
@@ -1212,12 +1218,14 @@ impl Pane {
             window.focus(&handle, cx);
             return;
         }
+        // A page of HTML reads its own keys: the arrows and Space scroll it.
+        let page = self.html_web.as_ref().filter(|_| self.page_here()).and_then(|web| web.under()).map(|under| under.focus_handle(cx));
         let handle = match (self.editor.as_ref().filter(|_| written), canvas, &self.word) {
             (Some(ed), ..) => ed.state.read(cx).focus_handle(cx),
             (None, Some(canvas), _) => canvas,
             (None, None, Some(word)) => word.read(cx).focus_handle(cx),
             _ if self.deck().is_some() => self.deck().map_or(self.focus.clone(), |d| d.read(cx).focus_handle(cx)),
-            _ => self.reader.as_ref().map_or(self.focus.clone(), |r| r.read(cx).focus_handle(cx)),
+            _ => self.reader.as_ref().map(|r| r.read(cx).focus_handle(cx)).or(page).unwrap_or(self.focus.clone()),
         };
         window.focus(&handle, cx);
     }
@@ -1926,8 +1934,12 @@ impl Pane {
             let at = self.editor_at.clone();
             self.scrollers.name_own(at, Rc::new(wheel));
         }
-        self.offers_keys(v_flex().key_context(PANE_CONTEXT).size_full(), cx)
+        let context = if self.runs_cells() { format!("{PANE_CONTEXT} {}", running::CONTEXT) } else { PANE_CONTEXT.to_string() };
+        self.offers_keys(v_flex().key_context(context.as_str()).size_full(), cx)
             .id("file-pane")
+            // In words these keys are the editor's own.
+            .on_action(cx.listener(|this, _: &running::RunCell, window, cx| if !this.run_here(false, window, cx) { cx.propagate() }))
+            .on_action(cx.listener(|this, _: &running::RunCellOn, window, cx| if !this.run_here(true, window, cx) { cx.propagate() }))
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
                 // ⌘A with the keyboard in the pane: the whole file as it
@@ -1989,8 +2001,10 @@ impl Pane {
                         // The web view is put over this room as the room
                         // is laid out, so it moves in the frame the pane
                         // does.
-                        .when_some(self.html_web.as_ref().filter(|_| matches!(v.body, FileBody::Html(_)) && !self.raw).map(|web| (web.placer(), web.still())), |d, (place, still)| {
+                        .when_some(self.html_web.as_ref().filter(|_| matches!(v.body, FileBody::Html(_)) && !self.raw).map(|web| (web.placer(), web.still(), web.under())), |d, (place, still, page)| {
                             d.child(canvas(move |bounds, _, _| place(bounds), |_, _, _, _| {}).absolute().inset_0())
+                                // With something of the window's over it the page hears no pointer.
+                                .children(page.map(|page| div().absolute().inset_0().child(page).when(self.covered, |d| d.child(div().absolute().inset_0().occlude()))))
                                 // The page's picture, under it until it goes.
                                 .when_some(still, |d, (still, at)| d.child(img(still).absolute().left(at.origin.x).top(at.origin.y).w(at.size.width).h(at.size.height).object_fit(gpui::ObjectFit::Fill)))
                         })

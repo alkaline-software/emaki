@@ -12,6 +12,7 @@
 //! `ALKALINE_YOU` names another folder outright.
 
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use serde_json::json;
 
@@ -63,6 +64,13 @@ pub fn read() -> You {
     You { name, picture }
 }
 
+/// Held from the reading to the writing: the picture is kept off the
+/// window's thread, and a name typed meanwhile is not lost to it.
+fn alone() -> MutexGuard<'static, ()> {
+    static ALONE: Mutex<()> = Mutex::new(());
+    ALONE.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn write(name: &str, picture: Option<&Path>) -> Result<(), String> {
     let picture = picture.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
     std::fs::create_dir_all(folder()).map_err(|e| e.to_string())?;
@@ -71,6 +79,7 @@ fn write(name: &str, picture: Option<&Path>) -> Result<(), String> {
 
 /// Keep that name; the picture stays.
 pub fn set_name(name: &str) -> Result<(), String> {
+    let _alone = alone();
     let now = read();
     write(name, now.picture.as_deref())
 }
@@ -81,7 +90,6 @@ pub fn set_name(name: &str) -> Result<(), String> {
 /// the picture goes. The files of the picture before go either way.
 /// Slow for a large photograph: called off the window's thread.
 pub fn set_picture(from: Option<&Path>) -> Result<You, String> {
-    let now = read();
     let kept = match from {
         Some(from) => {
             std::fs::create_dir_all(folder()).map_err(|e| e.to_string())?;
@@ -92,6 +100,8 @@ pub fn set_picture(from: Option<&Path>) -> Result<You, String> {
         }
         None => None,
     };
+    let _alone = alone();
+    let now = read();
     write(&now.name, kept.as_deref())?;
     if let Some(old) = now.picture.filter(|old| Some(old) != kept.as_ref()) {
         for size in SIZES {

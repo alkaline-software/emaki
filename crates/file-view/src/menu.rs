@@ -4,8 +4,7 @@
 //! before its words, choices of one kind stand together with a line
 //! between the groups, and the card is as wide as its longest choice.
 //!
-//! It comes in over `MENU_IN`, rising a few pixels into place as it fades
-//! in, and goes out over `MENU_OUT`, fading where it was: what was closed
+//! It fades in over `MENU_IN` and out over `MENU_OUT`, where it stands: what was closed
 //! is kept for that moment and drawn once more, taking no click. Both are
 //! drawn off the menu's own clock (`Menu::born`, `Menus::gone`), on the
 //! card itself, so a row keeps its id from coming to going. The
@@ -472,7 +471,7 @@ fn card<V: 'static>(m: &Menu, going: Option<Duration>, scroll: &ScrollHandle, pi
                 now
             });
             let (t, moving) = crate::widgets::run(born, MENU_IN);
-            body.opacity(t).when(up.is_none(), |d| d.mt(px(-4. * (1. - t)))).when(moving, |d| d.child(crate::widgets::next_frame())).into_any_element()
+            body.opacity(t).when(moving, |d| d.child(crate::widgets::next_frame())).into_any_element()
         }
         Some(gone) => {
             let left = 1. - (gone.as_secs_f32() / MENU_OUT.as_secs_f32()).min(1.);

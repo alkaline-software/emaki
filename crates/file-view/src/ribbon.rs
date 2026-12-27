@@ -480,6 +480,10 @@ pub trait Ribbon: Sized + 'static {
     }
     /// The keyboard goes to the file as a tool is pressed.
     fn ready(&mut self, window: &mut Window, cx: &mut Context<Self>);
+    /// The same, for a tool that may find what is being written still open.
+    fn ready_for(&mut self, _id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.ready(window, cx);
+    }
     fn command(&mut self, cmd: &str, with: Value, cx: &mut Context<Self>);
     fn drop_menu(&mut self, id: &'static str, under: Bounds<Pixels>, rows: Vec<Entry>, cx: &mut Context<Self>);
 
@@ -515,7 +519,7 @@ pub trait Ribbon: Sized + 'static {
         let sets = std::iter::once(self.history()).chain(std::iter::once(set(Hue::Plain, self.lone_tools()))).chain(self.shown_sets(self.kept().on));
         let known = |tool: &Tool<Self>| tool.live && (tool.id == id || tool.kinds.as_ref().is_some_and(|k| k.0 == id));
         let Some(tool) = sets.flat_map(|s| s.tools).find(known) else { return };
-        self.ready(window, cx);
+        self.ready_for(id, window, cx);
         let (at, what) = match tool.kinds {
             Some((kinds, _, what)) if kinds == id => (kinds, what),
             _ => (tool.id, tool.what),

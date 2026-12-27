@@ -57,6 +57,7 @@ impl Reader {
         if !self.is_open() {
             return;
         }
+        self.contact_away(None, cx);
         let was = std::mem::replace(&mut self.find.open, true);
         if !was {
             self.find.begun = None;

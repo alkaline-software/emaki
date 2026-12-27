@@ -17,6 +17,7 @@ impl Paneled for Reader {
 
     fn panel_head(&mut self, ix: usize, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(to) = self.doc().and_then(|d| d.headings_now().get(ix)?.to) {
+            self.contact_away(None, cx);
             self.go(to, true, cx);
             self.went = Some((ix, self.heading_for()));
         }
@@ -24,6 +25,27 @@ impl Paneled for Reader {
 
     fn panel_page(&mut self, page: usize, _: &mut Window, cx: &mut Context<Self>) {
         self.go((page, None), true, cx);
+    }
+
+    fn panel_picks(&self) -> bool {
+        !self.framed && !self.unmarked
+    }
+
+    fn panel_press(&mut self, page: usize, held: Modifiers, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.panel_picks() {
+            return self.panel_page(page, window, cx);
+        }
+        self.pages_pressed(window, cx);
+        self.sel = None;
+        if self.pick(page, held, cx) && !self.contact.on {
+            return self.panel_page(page, window, cx);
+        }
+        self.contact_show(page);
+    }
+
+    fn panel_boxed(&mut self, pages: &[usize], had: &[usize], cx: &mut Context<Self>) {
+        let had: Vec<u32> = self.doc().map(|d| had.iter().filter_map(|p| d.leaves.get(*p)).map(|l| l.0).collect()).unwrap_or_default();
+        self.pick_boxed(pages, &had, cx);
     }
 
     fn panel_page_menu(&mut self, page: usize, at: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) {
@@ -89,6 +111,7 @@ impl Reader {
     fn draw_thumbs(&mut self, doc: &Arc<Doc>, cx: &mut Context<Self>) -> AnyElement {
         let now = self.page_now();
         let tops = self.thumb_tops(doc);
+        self.side.picked = self.picked_places().into_iter().collect();
         let ground = if self.night { hayro::NIGHT_PAPER } else { [255; 4] };
         let ground = rgb(u32::from_be_bytes([0, ground[0], ground[1], ground[2]]));
         let pages = self

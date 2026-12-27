@@ -470,7 +470,7 @@ pub struct Trendline {
     pub dash: Option<LineDash>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Default, Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Chart {
     pub id: u32,
     pub kind: ChartKind,
@@ -1379,9 +1379,36 @@ pub struct ChartMore {
     pub view: Option<ChartEye>,
     /// Columns in three dimensions with each series behind the one before.
     pub ranks: bool,
+    /// What its columns are in three dimensions, but those of a series that says its own.
+    pub shape: ColumnShape,
     /// A pie with some of its parts drawn out beside it.
     pub second: Option<PieSecond>,
     pub labels: Option<ChartLabels>,
+}
+
+/// What a column or a bar in three dimensions is. A cone and a pyramid come to their point at the value's end (a stack's, where they stand on one another), or where the largest value of the chart ends, and one that is less is cut there. (Studio addition.)
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ColumnShape {
+    #[default]
+    Box,
+    Cylinder,
+    Cone,
+    ConeToMax,
+    Pyramid,
+    PyramidToMax,
+}
+
+impl ColumnShape {
+    pub const ALL: [(ColumnShape, &str); 6] = [(ColumnShape::Box, "box"), (ColumnShape::Cylinder, "cylinder"), (ColumnShape::Cone, "cone"), (ColumnShape::ConeToMax, "coneToMax"), (ColumnShape::Pyramid, "pyramid"), (ColumnShape::PyramidToMax, "pyramidToMax")];
+
+    /// As a file names it.
+    pub fn name(self) -> &'static str {
+        Self::ALL.iter().find(|s| s.0 == self).map_or("box", |s| s.1)
+    }
+
+    pub fn of(name: &str) -> Option<ColumnShape> {
+        Self::ALL.iter().find(|s| s.1 == name).map(|s| s.0)
+    }
 }
 
 /// How a chart in three dimensions is seen. (Studio addition.)
@@ -1415,6 +1442,39 @@ impl Chart {
         let own = self.more.view.filter(|v| land || self.more.deep == Some((v.up, v.around)));
         own.unwrap_or(ChartEye { up, around, straight: !land, ..Default::default() })
     }
+
+    /// Whether it stands in a room that can be turned.
+    pub fn in_room(&self) -> bool {
+        self.more.deep.is_some() || matches!(self.kind, ChartKind::Surface | ChartKind::SurfaceWire)
+    }
+
+    /// Seen another way from here on. What it cannot be seen by is brought within it: a pie lies between its side and its top, and with right angles nothing is seen from behind.
+    pub fn see(&mut self, mut eye: ChartEye) {
+        if self.kind == ChartKind::Pie {
+            (eye.up, eye.straight) = (eye.up.clamp(10, 80), false);
+        }
+        eye.up = eye.up.clamp(-90, 90);
+        eye.around %= 360;
+        if eye.straight && (91..270).contains(&eye.around) {
+            eye.around = if eye.around < 180 { 90 } else { 270 };
+        }
+        (eye.lens, eye.deep, eye.high) = (eye.lens.min(240), eye.deep.clamp(20, 2000), eye.high.map(|h| h.clamp(5, 500)));
+        if self.more.deep.is_some() {
+            self.more.deep = Some((eye.up, eye.around));
+        }
+        self.more.view = Some(eye);
+    }
+
+    /// Whether it has columns or bars in three dimensions, which can be of other shapes.
+    pub fn has_solids(&self) -> bool {
+        use ChartKind::*;
+        self.more.deep.is_some() && matches!(self.kind, ColumnClustered | ColumnStacked | ColumnStacked100 | BarClustered | BarStacked | BarStacked100)
+    }
+
+    /// What the columns of a series are.
+    pub fn shape_of(&self, series: usize) -> ColumnShape {
+        self.series.get(series).and_then(|s| s.more.shape).unwrap_or(self.more.shape)
+    }
 }
 
 /// The pie or the bar beside a pie: how large by a hundred of the first, and how many of the last parts are in it. (Studio addition.)
@@ -1446,4 +1506,6 @@ pub struct SeriesMore {
     /// Points with a color of their own, and how far a pie's part is drawn out, by a hundred of its radius.
     pub points: Vec<(u32, Option<Color>, u16)>,
     pub labels: Option<ChartLabels>,
+    /// What its columns are in three dimensions, where that is not what the chart's are.
+    pub shape: Option<ColumnShape>,
 }

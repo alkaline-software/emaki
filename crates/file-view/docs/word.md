@@ -43,13 +43,14 @@ A Word document has a pane of its own (`src/word.rs`): its pages as Word lays th
 | `src/word/tray.rs`, `aids.rs`, `aloud.rs`, `bits.rs` | the panel at the right and its lists (drawings, recipients, changes), the word in hand and hyphens by hand, reading aloud, AutoText and Number |
 | `src/word/cases.rs`, `both.rs` | the table of authorities; compare, combine and a file put in |
 | `src/office_ui.rs` | the strip's parts, shared with PowerPoint: buttons, lists, colors |
-| `src/office_faces.rs` | Office's own faces where it is installed, and the ones that stand in for them |
+| `src/office_faces.rs` | Office's own faces where it is installed, and the ones that stand in for them (Faces, below) |
+| `src/embedded.rs`, `mtx.rs` | the faces a document or a deck carries, and those packed with MicroType Express |
 
 ## Rules
 
 - **A page is a picture**, drawn again when the document changes or once its width has stood still. What is written draws only the rows it changes, put over the picture as it was (`patch.rs`): the list of what is on the page as it was is laid beside the list as it is. The picture stands on the screen's own pixels with the page's border over it; in the border it was pressed narrower, and soft. Only the pages in view and one either way are made, and the caret's page wherever it is, since the keys are heard through it. Every page's place is `Scale::tops`, a sum: nothing asks the window where a page is. A page out of sight is drawn again when it is scrolled to. The caret, the selection and what is found are drawn over it.
 - **Where Office is installed its own faces are used**, read from inside it a family at a time as a document names it (`office_faces::bring`). A face's file is mapped and shared by the window and both engines; nothing reads one whole. The weights the machine lacks are added to a family it has: with one file of Microsoft YaHei in the person's fonts, its bold is Office's.
-- **Elsewhere they have stand-ins of the same widths**: Carlito for Calibri, Caladea for Cambria. They are carried, so a line breaks and a column fits where its author saw it. `office_faces::read_in` gives them to the window and to the engines at the first Office document.
+- **Elsewhere they have stand-ins of the same widths**: Carlito for Calibri, Caladea for Cambria. They are carried, so a line breaks and a column fits where its author saw it. `office_faces::read_in` gives them to the window and to the engines at the first Office document. Caladea is ChromeOS's own 1.002: the 1.001 of Google Fonts was drawn anew with other widths, and nearly every line of a document in Cambria broke elsewhere in it (found December 28, 2026).
 - **What is still not here has open faces drawn to its widths**, where the person has fetched them in Settings (`office_faces::look_alikes`, one table in `wordcraft_fonts::word::STAND_INS`): Aptos, Segoe UI, Candara, Corbel, Constantia, Consolas, Garamond and others. A face is sought in this order: this machine's own, Office's and Aptos from Microsoft, the document's (`embedded.rs`), then these, then what is near.
 - **A Chinese, Japanese or Korean face that is not here** is set in one of its kind and its line is as tall as Word makes the line of the one named (`word::EAST_ASIAN`).
 - **The first Chinese face loaded is the one for the app's language.** PingFang is one file with Hong Kong's first, whose marks stand in the middle of the line, so Hiragino Sans GB is loaded before it.
@@ -139,3 +140,39 @@ Pages were compared with Word 16.118's own PDFs of documents made for it: what d
 - **The headers and footers are pale while the text is written in**, and the text while a header is (`side::Look`).
 - **A tool that says how a paragraph is set reads it resolved** (`doc.styles.resolve_para`): its own properties are empty where a style or the document sets it.
 - **Macros are kept and never run.** A `.docm` opens as any document does, with no question, and its project goes back into it as it was; so do a `.xlsm`'s and a `.pptm`'s. There is nothing here that runs one.
+
+## Faces
+
+A document is to break its lines and its pages where Office breaks them on a computer that has no Office. Full agreement is not the aim (settled December 25, 2026): most documents are.
+
+- **No face of Microsoft's is carried, served or measured by us**, a subset of one and its outlines in any other form among them. One that Microsoft offers is fetched from Microsoft, by the person's press, under its terms: Aptos, whose license lets a person install it and lets nobody pass it on (`file_core::aptos`). Office's cloud fonts are for subscribers in Office's own apps and are left alone.
+- **A face that is there wins, and the file is never changed by it.** A document keeps the names of its faces when it is saved.
+- **The open faces are Open Metric Fonts'**, one pack on the standards' release `office-fonts-v1` (`file_core::look_alikes`). Laid out beside the original where Office had it, in 54 of 56 families every line broke at the same letter and stood as tall; the other two, Rockwell and Symbol, are the Mac's own and are not taken. Aptos Display, Light, SemiBold, Serif and Mono, Calibri Light, and Segoe UI Light and Semibold have no original here and were not compared.
+- **What a face is set in is said in its field's tooltip and at the foot of its list** (`Picker::lacks`), and where something can be fetched for it a press there goes to the product's page of faces (`Host::faces`). A product that names no such page has the tooltip alone.
+- **A face installed while the app runs is taken up** (`office_faces::watch`): the system tells of it (`kCTFontManagerRegisteredFontsChangedNotification`, as the app comes to the front), the font folders are read again off the main thread, and the open documents are laid out anew where anything in them is another.
+- **A deck's faces are Embedded OpenType files**, as they are, mixed with a byte, or packed with MicroType Express. The last is unpacked by the W3C's note of March 5, 2008 (`mtx.rs`), written from the note and compared with three published faces point by point and instruction by instruction. The tables of widths at one size of dot are left out. What one file may take is 64 faces and 64 MB, unpacked.
+- **The Latin letters in Microsoft YaHei and DengXian** are of other widths in what stands in for them, and a line with many of them may break elsewhere.
+
+How tall Word makes a line of an East Asian face, in ems (`word::EAST_ASIAN`):
+
+| Face | Line | From |
+|---|---|---|
+| SimSun, SimHei, KaiTi, FangSong, MS Gothic | 1.3 | ElyOffice's makers, on Word's pages |
+| Microsoft YaHei; DengXian; Microsoft JhengHei, Malgun Gothic | 1.72; 1.36; 1.73 | the same |
+| MS Mincho | 1.3 | its box is an em, and Word's line three tenths more ([office-open-xml-viewer](https://github.com/yukiyokotani/office-open-xml-viewer/pull/1832), 72 pages of Word's) |
+| Meiryo | 1.95 | the same, and [Reglet 1.7.16](https://github.com/m-rehder/Reglet/releases/tag/v1.7.16) from Word for Windows |
+| Yu Gothic, Yu Mincho | 1.43 | the first of the two: 42.96 points at 30 in Word for the Mac |
+
+Word for Windows gives the two Yu faces 1.67, since it goes by another of a face's heights than Word for the Mac, and those two are the ones whose heights differ. The Mac's is taken, as for a face that is installed.
+
+Lines that break elsewhere with Office's faces hidden, in paragraphs of words, of figures and marks, and of names and accents, and the pages of 72 of them (December 28, 2026, `breaks_elsewhere` in `office_faces.rs`, against the same engine with Office's own faces):
+
+| Face | With the open faces fetched | Without |
+|---|---|---|
+| Arial, Times New Roman, Calibri, Cambria | none | none |
+| Aptos, Candara, Corbel, Constantia, Calibri Light, Consolas, Garamond | none, and as many pages | most lines, up to two pages of 17 |
+| SimSun, SimHei, KaiTi, FangSong, DengXian | the same as without | none in Chinese alone; most lines with Latin words or figures in them, up to one page of 14 |
+| Yu Gothic, where macOS has its own | the same as without | none |
+| Yu Mincho, Meiryo, MS Mincho | the same as without | none in Chinese alone, some with Latin words or figures, as many pages |
+
+Not checked: Aptos Display and Segoe UI, whose originals are not here; and the same documents beside PDFs made by Office itself, since making those takes Office's own export by hand. `FILE_VIEW_MADE=<a folder>` leaves the documents for it. The PDFs hold Microsoft's faces and stay out of the repository. `FILE_VIEW_NO_OFFICE` hides Office's faces from a probe too.

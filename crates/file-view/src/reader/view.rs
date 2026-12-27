@@ -176,6 +176,8 @@ impl Reader {
         }
         let mut tasks: Vec<Task> = plan.tasks.into_iter().filter(|t| !matches!(t, Task::Words(_, page) if self.links.contains_key(&(*page as usize)) && doc.words_now(*page as usize).is_some())).collect();
         self.side_tasks(&doc, &mut tasks);
+        let washes: Vec<(Bounds<Pixels>, Rgba)> = papers.iter().flat_map(|p| p.marks.iter().copied()).collect();
+        self.glasses(&washes, still, &mut tasks, cx);
         if tasks != self.asked {
             work::want(self.id, &doc, tasks.clone(), &self.tell);
             self.asked = tasks;
@@ -245,6 +247,7 @@ impl Reader {
         let writing = self.draw_writing(cx);
         let card = self.draw_card(cx);
         let area = self.draw_area(cx);
+        let glasses = self.draw_glasses(cx);
         let pages: Vec<usize> = self.layout.between(self.roll.at().1, self.roll.at().1 + self.view_room().1 as f64).collect();
         let drawn = self.marks_over(&pages);
         let accent = theme.primary;
@@ -342,6 +345,10 @@ impl Reader {
             .on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| {
                 let over = this.drag.is_some() || this.on_page(e.position).is_some_and(|(page, x, y)| this.words_of(page).is_some_and(|w| w.on(x, y).is_some()));
                 let pointer = this.marks_cursor(e.position);
+                if this.magnifying.on {
+                    this.magnifying.at = Some(e.position);
+                    cx.notify();
+                }
                 if over != this.over_words || pointer != this.pointer {
                     (this.over_words, this.pointer) = (over, pointer);
                     cx.notify();
@@ -353,13 +360,22 @@ impl Reader {
             }))
             .on_pinch(cx.listener(|this, e: &PinchEvent, _, cx| {
                 cx.stop_propagation();
-                this.zoom_by(crate::magnet::by_pinch(e.delta), e.position, cx);
+                if !this.glass_zoomed(crate::magnet::by_pinch(e.delta), cx) {
+                    this.zoom_by(crate::magnet::by_pinch(e.delta), e.position, cx);
+                }
+            }))
+            .on_hover(cx.listener(|this, over: &bool, _, cx| {
+                // Off the pages there is nothing for it to show.
+                if !over && this.magnifying.at.take().is_some() {
+                    cx.notify();
+                }
             }))
             .children(links)
             .children(fields)
             .children(writing)
             .children(card)
             .children(area)
+            .children(glasses)
             .when(held, |d| d.child(div().absolute().inset_0().pointer(over)))
             .when(moves, |d| d.child(crate::widgets::next_frame()))
             .vertical_scrollbar(&self.roll)
@@ -451,12 +467,13 @@ impl Render for Reader {
             Stage::Opening => div().into_any_element(),
             Stage::Locked(wrong) => self.draw_lock(*wrong, cx),
             Stage::Open(_) => {
-                let pages = self.draw_pages(moves, cx);
+                let pages = if self.contact.on { self.draw_contact(cx) } else { self.draw_pages(moves, cx) };
                 self.keep_soon(cx);
                 h_flex().size_full().items_stretch().children(self.draw_side(cx)).child(pages).into_any_element()
             }
         };
         let find = self.find_card(cx);
+        let asks = self.draw_asks(window, cx);
         v_flex()
             .id("reader")
             .key_context(READER_CONTEXT)
@@ -470,8 +487,9 @@ impl Render for Reader {
             .on_action(cx.listener(|this, _: &GoBack, _, cx| this.history(true, cx)))
             .on_action(cx.listener(|this, _: &GoForward, _, cx| this.history(false, cx)))
             .on_action(cx.listener(|this, _: &FitPage, _, cx| this.whole_page(cx)))
-            .on_action(cx.listener(|this, _: &TurnLeft, _, cx| this.turn_by(3, cx)))
-            .on_action(cx.listener(|this, _: &TurnRight, _, cx| this.turn_by(1, cx)))
+            .on_action(cx.listener(|this, _: &TurnLeft, _, cx| this.turn_key(3, cx)))
+            .on_action(cx.listener(|this, _: &TurnRight, _, cx| this.turn_key(1, cx)))
+            .on_action(cx.listener(|this, _: &ContactSheet, _, cx| this.contact_turn(cx)))
             .on_action(cx.listener(|this, _: &TwoPages, _, cx| this.set_two(!this.two, cx)))
             .on_action(cx.listener(|this, _: &MarkPage, _, cx| this.bookmark(this.page_now(), cx)))
             .on_action(cx.listener(|this, _: &DarkPages, _, cx| this.toggle_night(cx)))
@@ -486,6 +504,6 @@ impl Render for Reader {
                     cx.propagate();
                 }
             }))
-            .child(div().relative().flex_1().min_h_0().w_full().child(body).children(find.map(|find| div().absolute().top_0().left(px(self.side.takes())).right_0().child(find))))
+            .child(div().relative().flex_1().min_h_0().w_full().child(body).children(find.map(|find| div().absolute().top_0().left(px(self.side.takes())).right_0().child(find))).children(asks))
     }
 }

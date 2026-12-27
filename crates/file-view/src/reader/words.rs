@@ -136,7 +136,8 @@ pub(crate) fn read<'a>(doc: &'a Doc, page: usize, cache: &InterpreterCache<'a>) 
     let letters = |render_annotations: bool| {
         let mut words = Collect::default();
         let whole = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let settings = InterpreterSettings { render_annotations, ..super::faces::settings() };
+            // What a loupe shows is there already: read again, it was found twice and counted twice.
+            let settings = InterpreterSettings { render_annotations, skip_annotation: file_core::pdf_marks::is_loupe, ..super::faces::settings() };
             let mut context = Context::new(p.initial_transform(true).to_kurbo(), Rect::new(0., 0., w as f64, h as f64), cache, p.xref(), settings);
             interpret_page(p, &mut context, &mut words);
         }));

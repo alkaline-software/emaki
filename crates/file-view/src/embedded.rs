@@ -3,8 +3,8 @@
 //!
 //! Word keeps each as a font file with its first 32 bytes mixed with a key
 //! the font table names (ECMA-376 Part 1, 17.8.1). PowerPoint keeps each as
-//! an Embedded OpenType file; one packed with MicroType Express is passed
-//! over, and its text is set as if it were not there.
+//! an Embedded OpenType file, as it is, mixed with a byte, or packed with
+//! MicroType Express (`mtx.rs`).
 //!
 //! What comes from a file is a stranger's: no more than `MOST` faces and
 //! `ROOM` bytes are taken, each is checked to be a font before it is used,
@@ -25,15 +25,13 @@ pub struct Face {
 /// The faces in a Word or a PowerPoint file.
 pub fn faces(bytes: &[u8]) -> Vec<Face> {
     let Ok(mut zip) = zip::ZipArchive::new(std::io::Cursor::new(bytes)) else { return Vec::new() };
-    let mut room = ROOM;
+    // What may still be taken, of the parts read and of the fonts they unpack to.
+    let room = std::cell::Cell::new(ROOM);
     let mut part = |name: &str| -> Option<Vec<u8>> {
         let mut out = Vec::new();
         let real = zip.file_names().find(|n| n.eq_ignore_ascii_case(name))?.to_string();
-        zip.by_name(&real).ok()?.take(room as u64 + 1).read_to_end(&mut out).ok()?;
-        if out.len() > room {
-            return None;
-        }
-        room -= out.len();
+        zip.by_name(&real).ok()?.take(room.get() as u64 + 1).read_to_end(&mut out).ok()?;
+        room.set(room.get().checked_sub(out.len())?);
         Some(out)
     };
     let mut text = |name: &str| part(name).map(|b| String::from_utf8_lossy(&b).into_owned());
@@ -75,7 +73,9 @@ pub fn faces(bytes: &[u8]) -> Vec<Face> {
         .filter_map(|(name, style, at, key)| {
             let mut data = part(&at)?;
             if slides {
-                data = opened(&data)?;
+                let font = opened(&data, room.get())?;
+                room.set(room.get().checked_sub(font.len().saturating_sub(data.len()))?);
+                data = font;
             } else if let Some(key) = key {
                 data.iter_mut().take(32).enumerate().for_each(|(i, b)| *b ^= key[i % 16]);
             }
@@ -115,8 +115,8 @@ fn key_of(guid: &str) -> Option<[u8; 16]> {
     Some(key)
 }
 
-/// The font within an Embedded OpenType file (the W3C's note of March 5, 2008). None where it is packed.
-fn opened(eot: &[u8]) -> Option<Vec<u8>> {
+/// The font within an Embedded OpenType file (the W3C's note of March 5, 2008), where it comes to no more than `most` bytes.
+fn opened(eot: &[u8], most: usize) -> Option<Vec<u8>> {
     const PACKED: u32 = 0x4;
     const MIXED: u32 = 0x1000_0000;
     // One kept as it is.
@@ -125,7 +125,7 @@ fn opened(eot: &[u8]) -> Option<Vec<u8>> {
     }
     let number = |at: usize| Some(u32::from_le_bytes(eot.get(at..at + 4)?.try_into().ok()?));
     let (whole, long, flags) = (number(0)? as usize, number(4)? as usize, number(12)?);
-    if eot.get(34..36)? != [0x4c, 0x50] || whole > eot.len() || long == 0 || long > whole || flags & PACKED != 0 {
+    if eot.get(34..36)? != [0x4c, 0x50] || whole > eot.len() || long == 0 || long > whole {
         return None;
     }
     // The font is the file's last part.
@@ -133,7 +133,8 @@ fn opened(eot: &[u8]) -> Option<Vec<u8>> {
     if flags & MIXED != 0 {
         data.iter_mut().for_each(|b| *b ^= 0x50);
     }
-    Some(data)
+    // Packed first and mixed after.
+    if flags & PACKED != 0 { crate::mtx::opened(&data, most) } else { Some(data) }
 }
 
 #[cfg(test)]
@@ -170,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn a_deck_gives_its_faces_but_a_packed_one() {
+    fn a_deck_gives_its_faces() {
         let eot = |flags: u32, data: &[u8]| {
             let mut head = vec![0u8; 100];
             head[0..4].copy_from_slice(&((100 + data.len()) as u32).to_le_bytes());
@@ -181,11 +182,13 @@ mod tests {
             head
         };
         let mixed: Vec<u8> = FACE.iter().map(|b| b ^ 0x50).collect();
-        let deck = r#"<p:presentation><p:embeddedFontLst><p:embeddedFont><p:font typeface="Mine"/><p:regular r:id="rId1"/><p:bold r:id="rId2"/><p:italic r:id="rId3"/></p:embeddedFont></p:embeddedFontLst></p:presentation>"#;
-        let links = r#"<Relationships><Relationship Id="rId1" Target="fonts/font1.fntdata"/><Relationship Id="rId2" Target="fonts/font2.fntdata"/><Relationship Id="rId3" Target="fonts/font3.fntdata"/></Relationships>"#;
-        let file = packed(&[("ppt/presentation.xml", deck.as_bytes()), ("ppt/_rels/presentation.xml.rels", links.as_bytes()), ("ppt/fonts/font1.fntdata", &eot(0, FACE)), ("ppt/fonts/font2.fntdata", &eot(0x1000_0000, &mixed)), ("ppt/fonts/font3.fntdata", &eot(4, FACE))]);
+        let deck = r#"<p:presentation><p:embeddedFontLst><p:embeddedFont><p:font typeface="Mine"/><p:regular r:id="rId1"/><p:bold r:id="rId2"/><p:italic r:id="rId3"/><p:boldItalic r:id="rId4"/></p:embeddedFont></p:embeddedFontLst></p:presentation>"#;
+        let links = r#"<Relationships><Relationship Id="rId1" Target="fonts/font1.fntdata"/><Relationship Id="rId2" Target="fonts/font2.fntdata"/><Relationship Id="rId3" Target="fonts/font3.fntdata"/><Relationship Id="rId4" Target="fonts/font4.fntdata"/></Relationships>"#;
+        let file = packed(&[("ppt/presentation.xml", deck.as_bytes()), ("ppt/_rels/presentation.xml.rels", links.as_bytes()), ("ppt/fonts/font1.fntdata", &eot(0, FACE)), ("ppt/fonts/font2.fntdata", &eot(0x1000_0000, &mixed)), ("ppt/fonts/font3.fntdata", &eot(4, FACE)), ("ppt/fonts/font4.fntdata", include_bytes!("../tests/files/league-gothic.fntdata"))]);
         let got = faces(&file);
-        assert_eq!(got.iter().map(|f| (f.name.as_str(), f.style)).collect::<Vec<_>>(), [("Mine", "Regular"), ("Mine", "Bold")]);
-        assert!(got.iter().all(|f| f.data == FACE));
+        assert_eq!(got.iter().map(|f| (f.name.as_str(), f.style)).collect::<Vec<_>>(), [("Mine", "Regular"), ("Mine", "Bold"), ("Mine", "Bold Italic")], "one that says it is packed and is not is none");
+        assert!(got[..2].iter().all(|f| f.data == FACE));
+        // Unpacked, it is longer than it was.
+        assert!(got[2].data.len() > 60_000);
     }
 }

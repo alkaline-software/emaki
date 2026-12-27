@@ -159,7 +159,7 @@ impl Marking {
     }
 
     pub(super) fn may(&self) -> May {
-        self.base.as_ref().map_or(May { mark: false, fill: false, pages: false }, |(_, b)| b.may())
+        self.base.as_ref().map_or(May { mark: false, fill: false, pages: false, print: true, copy: true }, |(_, b)| b.may())
     }
 
     fn dirty(&self) -> bool {
@@ -209,7 +209,7 @@ impl Reader {
         let (doc, serial) = (doc.clone(), self.opening);
         cx.spawn(async move |this, cx| {
             let of = doc.clone();
-            let read = cx.background_executor().spawn(async move { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Base::read(of.pdf.clone(), &of.key))).unwrap_or(Err(Why::Broken)) }).await;
+            let read = cx.background_executor().spawn(async move { std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Base::read(of.pdf.clone(), &of.given))).unwrap_or(Err(Why::Broken)) }).await;
             let _ = this.update(cx, |this, cx| {
                 if this.opening != serial {
                     return;
@@ -622,6 +622,7 @@ impl Reader {
     /// Why nothing can be put on this file, said once it is asked for.
     pub(super) fn refused(&self) -> Option<String> {
         let m = &self.marking;
+        // Its owner's word is asked for by a card where there is one (`owner.rs`).
         match (&m.shut, &m.base) {
             (Some(Why::Locked), _) => Some(t("The lock on this PDF lets nobody change it.").into()),
             (Some(Why::Broken), _) => Some(t("This PDF is damaged and cannot be written.").into()),

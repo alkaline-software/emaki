@@ -308,12 +308,40 @@ fn font_size(s: &mut Session, p: &Json) -> Result<Json> {
 
 const SIZES: [f32; 16] = [8.0, 9.0, 10.0, 11.0, 12.0, 14.0, 16.0, 18.0, 20.0, 24.0, 28.0, 36.0, 48.0, 72.0, 96.0, 409.0];
 
+/// The next size up or down of those there are.
+fn size_beside(cur: f32, up: bool) -> f32 {
+    if up { SIZES.iter().copied().find(|x| *x > cur).unwrap_or(409.0) } else { SIZES.iter().rev().copied().find(|x| *x < cur).unwrap_or(1.0) }
+}
+
 fn step_font(s: &mut Session, p: &Json, up: bool) -> Result<Json> {
     let cur = active_style(s)?.font.size;
-    let next =
-        if up { SIZES.iter().copied().find(|x| *x > cur).unwrap_or(409.0) } else { SIZES.iter().rev().copied().find(|x| *x < cur).unwrap_or(1.0) };
+    let next = size_beside(cur, up);
     apply_style(s, p, |st| st.font.size = next)?;
     Ok(json!({"size": next}))
+}
+
+/// A font as one of the font's commands leaves it, for letters inside a cell, which no command reaches; `cur` is how those chosen look together, which a toggle reads. None where the command says nothing of a font. (Studio addition.)
+pub fn dressed(font: &Font, cur: &Font, id: &str, p: &Json) -> Option<Font> {
+    let mut f = font.clone();
+    let on = |now: bool| bool_param(p, "on").unwrap_or(!now);
+    let line = |kind: Underline| if on(cur.underline == kind) { kind } else { Underline::None };
+    let vert = |kind: VertAlign| if on(cur.vert == kind) { kind } else { VertAlign::Baseline };
+    match id {
+        "home.bold" => f.bold = on(cur.bold),
+        "home.italic" => f.italic = on(cur.italic),
+        "home.strikethrough" => f.strike = on(cur.strike),
+        "home.underline" => f.underline = line(Underline::Single),
+        "home.doubleUnderline" => f.underline = line(Underline::Double),
+        "home.superscript" => f.vert = vert(VertAlign::Superscript),
+        "home.subscript" => f.vert = vert(VertAlign::Subscript),
+        "home.fontName" => f.name = str_param(p, "name")?.to_string(),
+        "home.fontSize" => f.size = ((f64_param(p, "size").filter(|s| (1.0..=409.0).contains(s))? * 2.0).round() / 2.0) as f32,
+        "home.increaseFontSize" => f.size = size_beside(f.size, true),
+        "home.decreaseFontSize" => f.size = size_beside(f.size, false),
+        "home.fontColor" => f.color = color_param(p.get("color"))?,
+        _ => return None,
+    }
+    Some(f)
 }
 
 pub(crate) fn color_param(v: Option<&Json>) -> Option<Color> {

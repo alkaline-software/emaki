@@ -94,7 +94,7 @@ pub struct Enter {
 
 /// What marks a line taken whole on the clipboard (`InputBaseState::taken`).
 /// (Studio addition.)
-const LINE_TAKEN: &str = "studio-line";
+pub(super) const LINE_TAKEN: &str = "studio-line";
 
 impl Enter {
     /// Returns true if `action` is a primary `Enter` action (`secondary: false`),
@@ -440,8 +440,8 @@ pub(crate) fn init(cx: &mut App) {
 /// different lengths has to be measured in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct ColumnarPoint {
-    offset: usize,
-    columns_past_line_end: usize,
+    pub(super) offset: usize,
+    pub(super) columns_past_line_end: usize,
 }
 
 impl ColumnarPoint {
@@ -589,6 +589,9 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) ime_marked_range: Option<CursorSelection>,
     /// Text before an unannounced IME composition, until the next change.
     ime_original_text: Option<Rope>,
+    /// The word carets took by themselves, whose others are words of their own
+    /// (`carets.rs`). (Studio addition.)
+    pub(super) words_apart: Option<String>,
     pub(super) last_layout: Option<LastLayout>,
     /// Fresh caret geometry stashed during prepaint for caret-anchored popups.
     ///
@@ -1280,6 +1283,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             selected_unit: None,
             ime_marked_range: None,
             ime_original_text: None,
+            words_apart: None,
             input_bounds: Bounds::default(),
             selecting: false,
             touch_selection: Default::default(),
@@ -2585,11 +2589,16 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// handed the line up to the caret and the last line with words
     /// above it. (Studio addition.)
     fn asked_indent(&mut self) -> Option<NextLine> {
-        let rule = self.next_line_indent.clone()?;
-        if !self.selections.is_single() || !self.active_selection().is_empty() {
+        if !self.selections.is_single() || !self.active_selection().is_empty() || self.next_line_indent.is_none() {
             return None;
         }
-        let caret = self.cursor();
+        self.asked_indent_at(self.cursor(), &self.text.to_string(), true)
+    }
+
+    /// The same at one caret of several; `text` is the whole text, and with
+    /// `by_tree` the rule has the tree to read. (Studio addition.)
+    pub(super) fn asked_indent_at(&self, caret: usize, text: &str, by_tree: bool) -> Option<NextLine> {
+        let rule = self.next_line_indent.clone()?;
         let start = self.text.line_start_offset(self.text.offset_to_point(caret).row);
         let before = self.text.slice(start..caret).to_string();
         let from = self.text.clip_offset(start.saturating_sub(4000), Bias::Left);
@@ -2597,9 +2606,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         let above = head.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or("");
         // The tree only where it is of the text as it is: a parse still
         // to come leaves the rule the words of the line. (Studio addition.)
-        let tree = self.mode.highlighter().and_then(|h| h.borrow().as_ref().and_then(|h| h.tree_now()));
-        let text = self.text.to_string();
-        rule(&NewLine { text: &text, at: caret, before: &before, above, tree: tree.as_deref() })
+        let tree = self.mode.highlighter().filter(|_| by_tree).and_then(|h| h.borrow().as_ref().and_then(|h| h.tree_now()));
+        rule(&NewLine { text, at: caret, before: &before, above, tree: tree.as_deref() })
     }
 
     /// The marks in the margin, in place of what was there. Not moved
@@ -2678,10 +2686,12 @@ impl<M: InputModeKind> InputBaseState<M> {
         if self.auto_pairs.is_none() {
             return;
         }
-        let sel = self.selected_range();
+        let mut carets: Vec<Range<usize>> = self.selections.iter().map(|sel| (*sel).into()).collect();
+        carets.sort_by_key(|sel| sel.start);
         let text = &self.text;
         self.mode.retain_auto_closed(|open, close| {
-            open.end <= sel.start && sel.end <= close.start && close.end <= text.len() && text.offset_to_point(open.start).row == text.offset_to_point(close.start).row
+            let within = carets.get(carets.partition_point(|sel| sel.start < open.end)).is_some_and(|sel| sel.end <= close.start);
+            within && close.end <= text.len() && text.offset_to_point(open.start).row == text.offset_to_point(close.start).row
         });
     }
 
@@ -2689,14 +2699,21 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// the caret inside since.
     fn auto_closed_here(&mut self) -> bool {
         self.auto_closed_check();
-        let at = self.cursor();
+        self.auto_closed_at(self.cursor())
+    }
+
+    pub(super) fn auto_closed_at(&self, at: usize) -> bool {
         self.text.char_at(at).is_some_and(|c| self.mode.auto_closed_pairs().contains_closer(at, 0, c.len_utf8()))
     }
 
     /// The caret's line as written, up to the caret and after it. (Studio
     /// addition.)
     fn line_around_cursor(&self) -> (String, String) {
-        let at = self.cursor().min(self.text.len());
+        self.line_around(self.cursor())
+    }
+
+    pub(super) fn line_around(&self, at: usize) -> (String, String) {
+        let at = at.min(self.text.len());
         let row = self.text.offset_to_point(at).row;
         let (start, end) = (self.text.line_start_offset(row).min(at), self.text.line_words_end(row).max(at));
         (self.text.slice(start..at).to_string(), self.text.slice(at..end).to_string())
@@ -2706,13 +2723,15 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// both are taken, as one edit. The two, where that is so. (Studio
     /// addition.)
     fn auto_pair_to_delete(&mut self) -> Option<Range<usize>> {
-        let pairs = self.auto_pairs.clone()?;
-        let here = self.auto_closed_here();
-        let (before, after) = self.line_around_cursor();
-        if !pairs.deletes_pair(&before, &after, here) {
+        self.auto_closed_check();
+        self.auto_pair_around(self.cursor())
+    }
+
+    fn auto_pair_around(&self, at: usize) -> Option<Range<usize>> {
+        let (before, after) = self.line_around(at);
+        if !self.auto_pairs.as_ref()?.deletes_pair(&before, &after, self.auto_closed_at(at)) {
             return None;
         }
-        let at = self.cursor();
         Some(at - before.chars().next_back()?.len_utf8()..at + after.chars().next()?.len_utf8())
     }
 
@@ -2724,8 +2743,11 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// input method composes. (Studio addition.)
     fn type_pair(&mut self, new_text: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(pairs) = self.auto_pairs.clone() else { return false };
-        if !M::CODE_EDITOR || self.silent_replace_text || self.ime_marked_range.is_some() || !self.selections.is_single() {
+        if !M::CODE_EDITOR || self.silent_replace_text || self.ime_marked_range.is_some() {
             return false;
+        }
+        if !self.selections.is_single() {
+            return self.type_pairs(new_text, window, cx);
         }
         let mut chars = new_text.chars();
         let (Some(ch), None) = (chars.next(), chars.next()) else { return false };
@@ -2980,7 +3002,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         None
     }
 
-    fn text_before_matches(&self, offset: usize, text: &str) -> bool {
+    pub(super) fn text_before_matches(&self, offset: usize, text: &str) -> bool {
         offset >= text.len()
             && self.text.is_char_boundary(offset - text.len())
             && self.text.slice(offset - text.len()..offset) == text
@@ -3098,10 +3120,15 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
         }
 
+        let several = !self.selections.is_single();
+        if several {
+            self.auto_closed_check();
+        }
         self.delete_selections(
             false,
             EditIntent::Backspace,
-            |s, offset| s.previous_boundary(offset)..offset,
+            // Of several carets, each takes the pair it is in. (Studio.)
+            |s, offset| if several { s.auto_pair_around(offset) } else { None }.unwrap_or_else(|| s.previous_boundary(offset)..offset),
             window,
             cx,
         );
@@ -3237,7 +3264,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     /// How a line break put in at the caret is written: as the caret's line
     /// ends, or on the last line as the one over it does. (Studio addition.)
-    fn line_break(&self) -> &'static str {
+    pub(super) fn line_break(&self) -> &'static str {
         let row = self.text.offset_to_point(self.selected_range().start).row;
         let ends = |row: usize| {
             let end = self.text.line_end_offset(row);
@@ -3295,6 +3322,8 @@ impl<M: InputModeKind> InputBaseState<M> {
                     self.undo_manager.record_selections(cursors.clone(), cursors);
                 }
                 self.pause_blink_cursor(cx);
+            } else if self.is_code_editor() && self.enter_at_carets(window, cx) {
+                // The application's rule asked at each. (Studio addition.)
             } else if !self.selections.is_single() {
                 // Insert a newline (with per-line indent) at every cursor.
                 self.selections.merge_overlapping();
@@ -3543,7 +3572,7 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// existing cursor, preserving the column. Cursors that would not move (at
     /// the first/last display row) or that would duplicate an existing cursor
     /// are skipped.
-    fn add_cursor_vertical(&mut self, move_lines: isize, cx: &mut Context<Self>) {
+    pub(super) fn add_cursor_vertical(&mut self, move_lines: isize, cx: &mut Context<Self>) {
         if !self.is_multi_line() {
             return;
         }
@@ -3575,6 +3604,9 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
             offsets.insert(target);
             let id = self.selections.generate_id();
+            // Studio: on a character's start, which a column under the view,
+            // counted in bytes, may not be.
+            let target = self.cursor_boundary(target, Bias::Left);
             let mut cursor = CursorSelection::new(id, target, target);
             cursor.column_anchor = anchor;
             self.selections.add(cursor);
@@ -3634,6 +3666,9 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         let (start_row, start_col) = self.columnar_row_column(start);
         let (end_row, end_col) = self.columnar_row_column(end);
+        // Studio: each row's caret is on the side the pointer is, and the one the
+        // view follows is on the row the drag began in.
+        let (up, back) = (end_row < start_row, end_col < start_col);
         let (start_row, end_row) = (start_row.min(end_row), start_row.max(end_row));
         let (start_col, end_col) = (start_col.min(end_col), start_col.max(end_col));
 
@@ -3642,14 +3677,16 @@ impl<M: InputModeKind> InputBaseState<M> {
             if self.display_map.is_spacer_row(row) {
                 continue;
             }
-            let sel_start = self
-                .display_map
-                .display_row_column_to_offset(row, start_col);
-            let sel_end = self.display_map.display_row_column_to_offset(row, end_col);
+            // By cells: a column is straight over Chinese and tabs. (Studio.)
+            let (sel_start, sel_end) = (self.column_offset(row, start_col), self.column_offset(row, end_col));
             let id = self.selections.generate_id();
-            let sel_start = self.text.clip_offset(sel_start, Bias::Left);
-            let sel_end = self.text.clip_offset(sel_end, Bias::Left);
-            new_selections.push(CursorSelection::new(id, sel_start, sel_end));
+            let mut selection = CursorSelection::new(id, sel_start, sel_end);
+            selection.reversed = back && !selection.is_empty();
+            new_selections.push(selection);
+        }
+        if up && !new_selections.is_empty() {
+            let last = new_selections.len() - 1;
+            new_selections.swap(0, last);
         }
 
         self.selections.replace_all(new_selections);
@@ -3668,7 +3705,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                     .nearest_visible_display_row(display_point.row)
             });
 
-        (row, display_point.column + point.columns_past_line_end)
+        (row, self.column_place(row, &point))
     }
 
     pub(super) fn on_mouse_down(
@@ -3773,7 +3810,8 @@ impl<M: InputModeKind> InputBaseState<M> {
                 self.move_to_with_affinity(offset, None, line_end_affinity, cx);
                 return;
             } else if event.modifiers.alt {
-                self.add_cursor_at(offset, cx);
+                // Studio: one there is taken away.
+                self.toggle_caret_at(offset, cx);
                 // Keep click-to-add behavior, but use this press as the block
                 // anchor if the user continues dragging with the left button.
                 self.column_select_start = Some(ColumnarPoint::new(offset, columns_past_line_end));
@@ -4357,6 +4395,10 @@ impl<M: InputModeKind> InputBaseState<M> {
             self.put_line(range, cx);
             return;
         }
+        if let Some(rows) = self.lines_to_take() {
+            self.put_lines(&rows, cx);
+            return;
+        }
         if self.selections.iter().all(|sel| sel.is_empty()) {
             // Nothing selected here: let Root copy the window's text selection.
             cx.propagate();
@@ -4366,9 +4408,19 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        let texts = self.selected_texts();
+        self.put_texts(cx);
+    }
 
-        cx.write_to_clipboard(ClipboardItem::new_string(texts.join("\n")));
+    /// What is selected on the clipboard: of several carets a line for each, and
+    /// which is whose. (Studio addition.)
+    fn put_texts(&self, cx: &mut Context<Self>) {
+        let texts = self.selected_texts();
+        cx.write_to_clipboard(if texts.len() > 1 {
+            let (text, said) = crate::input::pieced(&texts);
+            ClipboardItem::new_string_with_metadata(text, said)
+        } else {
+            ClipboardItem::new_string(texts.concat())
+        });
     }
 
     /// What Copy and Cut take in a code editor with nothing selected: the
@@ -4405,13 +4457,18 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
             return;
         }
+        if let Some(rows) = self.lines_to_take() {
+            if self.is_editable() {
+                self.put_lines(&rows, cx);
+                self.cut_lines(&rows, window, cx);
+            }
+            return;
+        }
         if !self.is_copyable() {
             return;
         }
 
-        let texts = self.selected_texts();
-
-        cx.write_to_clipboard(ClipboardItem::new_string(texts.join("\n")));
+        self.put_texts(cx);
 
         self.undo_manager.set_pending_intent(EditIntent::Atomic);
         self.replace_text_in_range_silent(None, "", window, cx);
@@ -4497,7 +4554,11 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         // A line taken whole goes in over the caret's, which stays by its
-        // words. (Studio addition.)
+        // words; of several carets each has its own. (Studio addition.)
+        if self.paste_at_carets(&new_text, clipboard.metadata(), window, cx) {
+            _ = self.undo_manager.take_pending_intent();
+            return;
+        }
         new_text = self.with_line_breaks(&new_text);
         if M::CODE_EDITOR && self.selections.is_single() && self.active_selection().is_empty() && clipboard.metadata().is_some_and(|m| m == LINE_TAKEN) {
             let caret = self.cursor();
@@ -5581,6 +5642,19 @@ impl<M: InputModeKind> InputBaseState<M> {
     /// a character panicked at the slices of an edit as a letter was typed,
     /// and the app aborted. (Studio addition.)
     fn settle_on_chars(&mut self) {
+        if !self.selections.is_single() {
+            let text = &self.text;
+            let settled = self
+                .selections
+                .iter()
+                .map(|sel| {
+                    let start = text.clip_offset(sel.start.min(text.len()), Bias::Left);
+                    let end = text.clip_offset(sel.end.min(text.len()), if sel.is_empty() { Bias::Left } else { Bias::Right });
+                    CursorSelection { start, end: end.max(start), ..*sel }
+                })
+                .collect();
+            self.selections.replace_all(settled);
+        }
         let on = |start: usize, end: usize| {
             let len = self.text.len();
             let from = self.text.clip_offset(start.min(len), Bias::Left);
@@ -6430,7 +6504,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         };
 
         self.display_map.update_fold_candidates_for_edits(
-            |range, text| highlighter.fold_ranges_for_edit(range, text),
+            |ranges, text| highlighter.fold_ranges_for_edits(ranges, text),
             edit_ranges,
             &self.text,
         );
@@ -6527,7 +6601,15 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             .map(|range| self.range_to_utf16(&range.into()))
     }
 
-    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Studio: what is composed is settled as it stands, at every caret.
+        if let Some(marked) = self.ime_marked_range.filter(|marked| !marked.is_empty() && !self.selections.is_single() && self.is_editable()) {
+            let text = self.text.slice(marked).to_string();
+            self.ime_marked_range = None;
+            self.settle_at_carets(&marked.into(), &text, window, cx);
+            self.undo_manager.commit_transaction();
+            return;
+        }
         let had_marked_range = self.ime_marked_range.take().is_some();
         // Only a composition has a transaction to close. Platforms also send this
         // without one, and committing then would close a group the host opened.
@@ -6651,6 +6733,15 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
                 self.undo_manager.set_pending_intent(intent);
                 self.replace_text_in_ranges(&edits, window, cx);
                 self.undo_manager.commit_transaction();
+            } else if ends_composition && !self.selections.is_single() {
+                // Studio: composed at one caret, settled at them all.
+                self.settle_at_carets(&range, new_text, window, cx);
+            } else if range_utf16.is_some()
+                && !self.silent_replace_text
+                && !self.replaying_history
+                && self.rewrite_at_carets(&range, new_text, window, cx)
+            {
+                // Studio: what stood before each was written over.
             } else {
                 if range_utf16.is_some() {
                     self.selections.remove_all_but_active();
@@ -6847,6 +6938,8 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
         }
         self.settle_on_chars();
         let selection_before = *self.active_selection();
+        // (Studio addition.)
+        let carets_before: Vec<CursorSelection> = self.selections.iter().copied().collect();
 
         // A change in editability can discard the transaction for a live preedit.
         let opens_transaction =
@@ -6860,8 +6953,12 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
 
         // Nothing is suggested while an input method composes. (Studio addition.)
         M::clear_inline_completion(self, cx);
-        // Collapse any extra cursors so we never leave stale secondary cursors behind.
-        self.selections.remove_all_but_active();
+        // Studio: other carets stand by, moved with their words
+        // (`carry_other_carets`), and have what is settled on. Upstream lets
+        // them go.
+        if !self.is_multi_line() {
+            self.selections.remove_all_but_active();
+        }
 
         M::reset_language_features(self);
 
@@ -6935,6 +7032,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
 
         self.update_fold_candidates_incremental(&range, new_text);
         M::refresh_language_features(self, window, cx);
+        self.carry_other_carets(&range, new_text.len());
         if new_text.is_empty() {
             // Cancel selection, when cancel IME input.
             self.set_cursor_to(range.start);
@@ -6963,7 +7061,7 @@ impl<M: InputModeKind> EntityInputHandler for InputBaseState<M> {
             Some(*self.active_selection()),
         ) {
             self.undo_manager
-                .record_selections(vec![selection_before], vec![*self.active_selection()]);
+                .record_selections(carets_before, self.selections.iter().copied().collect());
             self.undo_manager.record_auto_closed_pairs(
                 auto_closed_pairs_before,
                 self.mode.auto_closed_pairs().clone(),
@@ -14924,8 +15022,9 @@ mod tests {
         cx.update(|window, cx| {
             view.input.update(cx, |state, cx| {
                 // Cover partial overlaps, a containing range, and a bridge
-                // between two previously disjoint selections.
-                for additions in [vec![2..5], vec![0..5], vec![4..5, 2..4]] {
+                // between two previously disjoint selections. Studio: over
+                // both, since two that only touch stay two.
+                for additions in [vec![2..5], vec![0..5], vec![4..5, 2..5]] {
                     state.set_value("abcdef", window, cx);
                     state.set_selected_range(0..3, cx);
                     let active_id = state.active_selection().id;

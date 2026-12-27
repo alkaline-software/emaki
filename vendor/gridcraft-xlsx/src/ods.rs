@@ -1,5 +1,6 @@
-//! Data-only OpenDocument Spreadsheet import. Formula caches become constants; styles and
-//! other ODF features are deliberately not translated. All fixtures are authored in Rust.
+//! OpenDocument Spreadsheet import: values, displayed text, merges, columns' widths, named
+//! ranges and formulas (`openformula.rs`; Studio change: upstream read formulas as their
+//! results). Styles and other ODF features are deliberately not translated. All fixtures are authored in Rust.
 //! Format reference: ODF 1.3, part 3, sections 6.1 and 9.1:
 //! <https://docs.oasis-open.org/office/OpenDocument/v1.3/os/part3-schema/OpenDocument-v1.3-os-part3-schema.html>.
 
@@ -8,7 +9,8 @@ use std::sync::Arc;
 
 use gridcraft_core::date::{days_in_month, serial_from_ymd};
 use gridcraft_core::{CellRef, DateSystem, MAX_COLS, MAX_ROWS, RangeRef, Value};
-use gridcraft_model::{Cell, NumFmt, Sheet, StyleId, Workbook};
+use gridcraft_formula::{Expr, SheetSel};
+use gridcraft_model::{Cell, DefinedName, Formula, NumFmt, Sheet, StyleId, Workbook};
 use quick_xml::NsReader;
 use quick_xml::XmlVersion;
 use quick_xml::events::{BytesStart, Event};
@@ -45,10 +47,16 @@ pub(crate) fn has_mimetype(bytes: &[u8]) -> bool {
     (&mut file).take(MIME.len() as u64 + 1).read_to_end(&mut value).is_ok() && value == MIME
 }
 
-/// Imports ODS sheets, typed values, displayed text and merges. Cached formula results are
-/// imported as constants, so editing their inputs does not recalculate the original formula.
+/// Imports ODS sheets, typed values, displayed text, merges, names and formulas. A formula Excel
+/// has no word for is imported as what it came to, and the warnings say so.
 /// Always inspect the returned warnings. Saving to ODS is not supported.
 pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
+    read_ods_knowing(bytes, &|_| true)
+}
+
+/// The same for a caller that can say which functions there are: a formula with another keeps
+/// what it came to. (Studio addition.)
+pub fn read_ods_knowing(bytes: &[u8], known: &dyn Fn(&str) -> bool) -> Result<(Workbook, ReadReport), IoError> {
     let mut package = Package::open(bytes)?;
     if !has_mimetype(bytes) {
         return Err(IoError::Format("missing or invalid ODS mimetype".into()));
@@ -59,6 +67,7 @@ pub fn read_ods(bytes: &[u8]) -> Result<(Workbook, ReadReport), IoError> {
     let content = package.read("content.xml")?.ok_or_else(|| IoError::Format("ODS content.xml is missing".into()))?;
     let mut import = Import::new();
     import.parse(&content)?;
+    import.formulas(known);
     if import.wb.sheets.is_empty() {
         return Err(IoError::Format("ODS contains no worksheets".into()));
     }
@@ -208,6 +217,14 @@ struct RepeatedCell {
     width: u32,
     height: u32,
     cell: Cell,
+    formula: Option<Written>,
+}
+/// A formula as its file has it, how many columns and rows it is an array over, and whether its cell has a value. (Studio addition.)
+#[derive(Clone)]
+struct Written {
+    text: Arc<str>,
+    over: Option<(u32, u32)>,
+    empty: bool,
 }
 struct CellDraft {
     depth: usize,
@@ -217,7 +234,8 @@ struct CellDraft {
     covered: bool,
     kind: Option<String>,
     raw: Option<String>,
-    formula: bool,
+    formula: Option<String>,
+    over: Option<(u32, u32)>,
     text: String,
     paragraph: Option<usize>,
     paragraphs: usize,
@@ -239,7 +257,12 @@ struct Import {
     /// The widths columns are given by name, and the name being read. (Studio addition.)
     widths: std::collections::HashMap<String, f32>,
     style: Option<String>,
-    formulas: bool,
+    /// The formulas to be read once all sheets and names are there, what the sheets were called, and the names. (Studio additions.)
+    written: Vec<(usize, CellRef, Written)>,
+    called: Vec<String>,
+    /// The cell read last has a formula and nothing it came to.
+    unsaid: bool,
+    names: Vec<(String, Option<usize>, String)>,
 }
 
 impl Import {
@@ -247,8 +270,8 @@ impl Import {
         let mut wb = Workbook::new();
         wb.sheets.clear();
         let mut report = ReadReport::default();
-        report.warn("ODS data-only import: formulas become their saved results and will not recalculate. Source formatting, charts, images and other features are not imported. Save a new .xlsx file; ODS saving is not supported.");
-        Self { wb, report, stack: vec![], sheet: None, row: None, cell: None, cells: 0, merges: 0, text: 0, formats: vec![], spreadsheet_seen: false, widths: Default::default(), style: None, formulas: false }
+        report.warn("ODS data-only import: source formatting, charts, images and other features are not imported. Save a new .xlsx file; ODS saving is not supported.");
+        Self { wb, report, stack: vec![], sheet: None, row: None, cell: None, cells: 0, merges: 0, text: 0, formats: vec![], spreadsheet_seen: false, widths: Default::default(), style: None, written: vec![], called: vec![], unsaid: false, names: vec![] }
     }
 
     fn parse(&mut self, bytes: &[u8]) -> Result<(), IoError> {
@@ -335,9 +358,100 @@ impl Import {
                     s.col = end;
                 }
             }
+            // A name for cells, or for a formula: a sheet's own stands in the sheet.
+            of @ (b"named-range" | b"named-expression") => {
+                let says: &[u8] = if of == b"named-range" { b"cell-range-address" } else { b"expression" };
+                if let (Some(name), Some(says)) = (attr(reader, e, TABLE, b"name")?, attr(reader, e, TABLE, says)?)
+                    && self.names.len() < 10_000
+                {
+                    let scope = self.sheet.is_some().then_some(self.wb.sheets.len());
+                    self.names.push((name, scope, if of == b"named-range" { format!("of:=[{says}]") } else { says }));
+                }
+            }
             _ => {}
         }
         Ok(())
+    }
+
+    /// The formulas put into their cells, in place of what they came to. What has no word in Excel (`openformula.rs`), names nothing there is, or asks for a function that is not `known`, keeps its value. (Studio addition.)
+    fn formulas(&mut self, known: &dyn Fn(&str) -> bool) {
+        let (called, sheets) = (std::mem::take(&mut self.called), self.wb.sheets.iter().map(|s| s.name.clone()).collect::<Vec<_>>());
+        let named = |s: &str| called.iter().position(|c| c.eq_ignore_ascii_case(s)).and_then(|i| sheets.get(i)).cloned().unwrap_or_else(|| s.to_string());
+        let read = |text: &str| -> Option<Expr> {
+            let e = gridcraft_formula::parse(&crate::openformula::read(text, &named)?).ok()?;
+            // With a way to round it goes by, these have another name in Excel.
+            Some(e.map(&mut |e| match e {
+                Expr::Call(n, args) if matches!(n.as_str(), "CEILING" | "FLOOR") && args.len() != 2 => Expr::Call(format!("{n}.MATH"), args),
+                e => e,
+            }))
+        };
+        let there = |e: &Expr, names: &[DefinedName], sheet: usize| {
+            let (mut ok, mut own) = (true, vec![]);
+            e.walk(&mut |e| match e {
+                // What a formula names in itself.
+                Expr::Call(n, args) if matches!(n.as_str(), "LET" | "LAMBDA") => own.extend(args.iter().filter_map(|a| if let Expr::Name(n) = a { Some(n.clone()) } else { None })),
+                Expr::Call(n, _) => ok &= known(n),
+                Expr::Name(n) => ok &= own.contains(n) || names.iter().any(|d| d.name.eq_ignore_ascii_case(n) && d.scope.is_none_or(|s| s == sheet)),
+                Expr::Ref(r) => {
+                    let of = |n: &String| sheets.iter().any(|s| s.eq_ignore_ascii_case(n));
+                    ok &= match &r.sheet {
+                        SheetSel::Current => true,
+                        SheetSel::Named(n) => of(n),
+                        SheetSel::Span(a, z) => of(a) && of(z),
+                    }
+                }
+                _ => {}
+            });
+            ok
+        };
+        // A name may say another that comes after it.
+        let mut left: Vec<(DefinedName, Expr)> = std::mem::take(&mut self.names)
+            .into_iter()
+            .filter_map(|(name, scope, says)| {
+                let e = read(&says)?;
+                Some((DefinedName { name, scope, formula: gridcraft_formula::print(&e), comment: String::new(), hidden: false }, e))
+            })
+            .collect();
+        loop {
+            let before = left.len();
+            let (ready, rest): (Vec<_>, Vec<_>) = left.into_iter().partition(|(d, e)| there(e, &self.wb.names, d.scope.unwrap_or(0)));
+            self.wb.names.extend(ready.into_iter().map(|r| r.0));
+            left = rest;
+            if left.is_empty() || left.len() == before {
+                break;
+            }
+        }
+        let mut lost = false;
+        // Rows of the same formula are one text.
+        let mut kept: std::collections::HashMap<(usize, Arc<str>), Option<Arc<Formula>>> = Default::default();
+        for (ix, at, w) in std::mem::take(&mut self.written) {
+            let f = kept.entry((ix, w.text.clone())).or_insert_with(|| read(&w.text).filter(|e| there(e, &self.wb.names, ix)).map(|e| Arc::new(Formula::from_expr(e)))).clone();
+            let Some(sheet) = self.wb.sheets.get_mut(ix).map(Arc::make_mut) else { continue };
+            let Some(mut f) = f else {
+                lost = true;
+                continue;
+            };
+            if let Some((w, h)) = w.over {
+                Arc::make_mut(&mut f).array = Some(RangeRef::new(at, CellRef::new((at.row + h - 1).min(MAX_ROWS - 1), (at.col + w - 1).min(MAX_COLS - 1))));
+            }
+            // One that is no array gives one value, as in a file of Excel's.
+            Arc::make_mut(&mut f).plain = w.over.is_none();
+            let mut cell = sheet.cells.get(at).cloned().unwrap_or_default();
+            let error = match &cell.value {
+                Value::Text(t) => gridcraft_core::CellError::ALL.iter().find(|e| e.as_str() == &**t).copied(),
+                _ => None,
+            };
+            if let Some(e) = error {
+                cell.value = Value::Error(e);
+            } else if w.empty {
+                cell.value = Value::Empty;
+            }
+            cell.formula = Some(f);
+            sheet.cells.set(at, cell);
+        }
+        if lost {
+            self.report.warn(crate::FIXED_FORMULAS);
+        }
     }
 
     fn start(&mut self, reader: &mut NsReader<&[u8]>, e: &BytesStart<'_>) -> Result<(), IoError> {
@@ -363,6 +477,7 @@ impl Import {
                 if name != original {
                     self.report.warn("Some ODS sheet names were shortened or renamed to valid, unique XLSX sheet names.");
                 }
+                self.called.push(original);
                 self.sheet = Some(SheetDraft { sheet: Sheet::new(name), depth, row: 0, col: 0 });
             }
             Tag::Row if self.sheet.as_ref().is_some_and(|s| self.stack.get(s.depth + 1..).is_some_and(|p| p.iter().all(|t| *t == Tag::Rows))) => {
@@ -390,7 +505,11 @@ impl Import {
                     covered: t == Tag::Covered,
                     kind,
                     raw: attr(reader, e, OFFICE, key)?,
-                    formula: attr(reader, e, TABLE, b"formula")?.is_some(),
+                    formula: attr(reader, e, TABLE, b"formula")?,
+                    over: match (attr(reader, e, TABLE, b"number-matrix-columns-spanned")?, attr(reader, e, TABLE, b"number-matrix-rows-spanned")?) {
+                        (None, None) => None,
+                        (w, h) => Some((positive(w, 1, MAX_COLS)?, positive(h, 1, MAX_ROWS)?)),
+                    },
                     text: String::new(),
                     paragraph: None,
                     paragraphs: 0,
@@ -482,9 +601,6 @@ impl Import {
             cell.paragraph = None;
         }
         if self.cell.as_ref().is_some_and(|c| c.depth == depth) {
-            if self.cell.as_ref().is_some_and(|c| c.formula) && !std::mem::replace(&mut self.formulas, true) {
-                self.report.warn(crate::FIXED_FORMULAS);
-            }
             self.finish_cell()?;
         }
         if self.row.as_ref().is_some_and(|r| r.depth == depth) {
@@ -503,7 +619,8 @@ impl Import {
         let cell = self.convert(&draft);
         let (width, height) = if draft.covered { (1, 1) } else { (draft.width, draft.height) };
         let Some(row) = self.row.as_mut() else { return Ok(()) };
-        let kept = !cell.is_blank() || width > 1 || height > 1;
+        let formula = draft.formula.as_deref().map(|f| Written { text: f.into(), over: draft.over, empty: self.unsaid });
+        let kept = !cell.is_blank() || formula.is_some() || width > 1 || height > 1;
         // Writers pad rows with blank repeats up to their own (possibly wider) sheet edge;
         // blank cells past ours carry no data, so clip them instead of rejecting the file.
         let end = match row.col.checked_add(draft.repeat).filter(|n| *n <= MAX_COLS) {
@@ -512,7 +629,7 @@ impl Import {
             None => return Err(IoError::TooLarge("ODS row exceeds worksheet width".into())),
         };
         if kept {
-            row.cells.push(RepeatedCell { col: row.col, repeat: draft.repeat, width, height, cell });
+            row.cells.push(RepeatedCell { col: row.col, repeat: draft.repeat, width, height, cell, formula });
         }
         row.col = end;
         Ok(())
@@ -533,8 +650,8 @@ impl Import {
                 Some("false" | "0") => Some(Value::Bool(false)),
                 _ => None,
             },
-            Some("string") if raw.is_some() || draft.paragraphs > 0 || !draft.formula => Some(Value::Text(Arc::from(raw.unwrap_or(&draft.text)))),
-            Some("void") if !draft.formula => Some(Value::Empty),
+            Some("string") if raw.is_some() || draft.paragraphs > 0 || draft.formula.is_none() => Some(Value::Text(Arc::from(raw.unwrap_or(&draft.text)))),
+            Some("void") if draft.formula.is_none() => Some(Value::Empty),
             Some("date") => raw.and_then(parse_date).map(|(n, f)| {
                 format = Some(f);
                 Value::Number(n)
@@ -543,12 +660,13 @@ impl Import {
                 format = Some("[h]:mm:ss.000");
                 Value::Number(n)
             }),
-            None if !draft.formula => Some(if draft.text.is_empty() { Value::Empty } else { Value::Text(Arc::from(draft.text.as_str())) }),
+            None if draft.formula.is_none() => Some(if draft.text.is_empty() { Value::Empty } else { Value::Text(Arc::from(draft.text.as_str())) }),
             _ => None,
         };
+        self.unsaid = value.is_none() && draft.text.is_empty() && raw.is_none();
         let value = value.unwrap_or_else(|| {
             self.report.warn("Some ODS values or formula caches were unsupported or missing; their displayed text (or raw value) was kept as text. A formula without either is marked [Unavailable ODS formula result].");
-            let text = if !draft.text.is_empty() { draft.text.as_str() } else if let Some(raw) = raw { raw } else if draft.formula { "[Unavailable ODS formula result]" } else { "[Unsupported ODS value]" };
+            let text = if !draft.text.is_empty() { draft.text.as_str() } else if let Some(raw) = raw { raw } else if draft.formula.is_some() { "[Unavailable ODS formula result]" } else { "[Unsupported ODS value]" };
             Value::Text(Arc::from(text))
         });
         let style = match format {
@@ -602,6 +720,9 @@ impl Import {
                     let pos = CellRef::new(r, c);
                     if !entry.cell.is_blank() {
                         sheet.sheet.cells.set(pos, entry.cell.clone());
+                    }
+                    if let Some(f) = &entry.formula {
+                        self.written.push((self.wb.sheets.len(), pos, f.clone()));
                     }
                     if merged {
                         sheet.sheet.merges.push(RangeRef::new(pos, CellRef::new(r + entry.height - 1, c + entry.width - 1)));

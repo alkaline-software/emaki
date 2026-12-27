@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use file_core::export::{self as core, Links, Options};
+use file_core::pdf_marks::Protect;
 use gpui::prelude::FluentBuilder as _;
 use gpui::*;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -22,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::i18n::{phrase, t, tf};
 use crate::menu::Entry;
 use crate::pane::{FileBody, Pane};
+use crate::reader::owner::Forbid;
 use crate::viewer::{Export, Print, Viewer, ViewerEvent};
 use crate::widgets::{anchor, chosen as lit_as, float_shadow, hover_layer, lit, mix, press_off, small_pill, swallow_click, Anchors, Motion, Press, SLIDE};
 
@@ -141,7 +143,7 @@ pub fn forms(kind: Kind, ext: &str) -> Vec<Form> {
         Kind::Book => &[Pdf, Picture, Excel, Csv, Web, Markdown, Json],
         Kind::Table => &[Pdf, Picture, Excel, Csv, Web, Markdown, Json],
         Kind::Deck => &[Pdf, Picture, PowerPoint],
-        Kind::Pdf => &[Picture, Plain],
+        Kind::Pdf => &[Pdf, Picture, Plain],
         Kind::Web => &[Pdf, Picture],
     };
     let own = |f: &Form| match f {
@@ -299,6 +301,9 @@ pub(crate) struct ExportSheet {
     scroll: ScrollHandle,
     page_scroll: ScrollHandle,
     pages: Entity<InputState>,
+    /// What a PDF is locked with as it is written, and the two fields its passwords are typed in: never kept.
+    lock: Protect,
+    words: [Entity<InputState>; 2],
     focus: FocusHandle,
     anchors: Anchors,
     motion: Motion,
@@ -354,6 +359,10 @@ impl Viewer {
         if self.export.is_some() {
             return self.close_export(window, cx);
         }
+        // Anything made of it is a copy of it.
+        if self.reader_forbids(Forbid::Copy, cx) {
+            return;
+        }
         let Some((source, dress, kind)) = self.taken(cx) else { return };
         // A text of the product's own is no file: nothing it is already, and no
         // folder it is in.
@@ -369,9 +378,15 @@ impl Viewer {
         let forms = forms(kind, &ext);
         let last = kept.forms.get(&format!("{kind:?}")).and_then(|k| Form::ALL.into_iter().find(|f| f.key() == k));
         let Some(form) = last.filter(|f| forms.contains(f)).or(forms.first().copied()) else { return };
-        let how = Self::how(&source, &dress, &kept);
+        let mut how = Self::how(&source, &dress, &kept);
         let pages = cx.new(|cx| InputState::new(window, cx).placeholder(t("All")));
-        let subs = vec![cx.subscribe_in(&pages, window, |this, field, ev: &InputEvent, window, cx| {
+        // The pages chosen of a PDF are those asked for first.
+        if kind == Kind::Pdf {
+            how.pages = self.pane().and_then(|p| Some(p.read(cx).reader.as_ref()?.read(cx).picked_typed())).unwrap_or_default();
+            pages.update(cx, |s, cx| s.set_value(how.pages.clone(), window, cx));
+        }
+        let words = [0, 1].map(|_| cx.new(|cx| InputState::new(window, cx).masked(true)));
+        let mut subs = vec![cx.subscribe_in(&pages, window, |this, field, ev: &InputEvent, window, cx| {
             let typed = field.read(cx).value().to_string();
             match ev {
                 InputEvent::Change if this.export.as_ref().is_some_and(|s| s.how.pages != typed) => this.set_export(|h| h.pages = typed, cx),
@@ -379,6 +394,19 @@ impl Viewer {
                 _ => {}
             }
         })];
+        subs.extend(words.iter().enumerate().map(|(n, word)| {
+            cx.subscribe_in(word, window, move |this, field, ev: &InputEvent, window, cx| match ev {
+                InputEvent::Change => {
+                    let typed = field.read(cx).value().to_string();
+                    if let Some(sheet) = this.export.as_mut() {
+                        *(if n == 0 { &mut sheet.lock.open } else { &mut sheet.lock.owner }) = typed;
+                        cx.notify();
+                    }
+                }
+                InputEvent::PressEnter { .. } => this.export_now(window, cx),
+                _ => {}
+            })
+        }));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         self.export = Some(Box::new(ExportSheet {
@@ -405,6 +433,8 @@ impl Viewer {
             scroll: ScrollHandle::new(),
             page_scroll: ScrollHandle::new(),
             pages,
+            lock: Protect::default(),
+            words,
             focus,
             anchors: Default::default(),
             motion: Motion::default(),
@@ -446,7 +476,7 @@ impl Viewer {
             FileBody::Pdf => {
                 let reader = pane.read(cx).reader.as_ref()?.read(cx);
                 let unsaved = if reader.dirty() { reader.draft() } else { None };
-                (Source::Pdf { doc: reader.doc()?.clone(), path: path.clone(), unsaved }, Kind::Pdf)
+                (Source::Pdf { doc: reader.doc()?.clone(), path: path.clone(), unsaved, now: reader.for_export() }, Kind::Pdf)
             }
             FileBody::Html(shown) => (Source::Web { text: text(pane.read(cx), cx).unwrap_or_else(|| ropey::Rope::from_str(&shown)), path: path.clone() }, Kind::Web),
             FileBody::Code(shown, lang, _) => {
@@ -662,6 +692,11 @@ impl Viewer {
     fn export_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(made) = self.export_ready() else { return };
         let Some(sheet) = self.export.as_ref() else { return };
+        // A lock is its owner's to take off.
+        if sheet.form == Form::Pdf && self.reader_forbids(Forbid::Unlock, cx) {
+            return self.close_export(window, cx);
+        }
+        let Some(sheet) = self.export.as_ref() else { return };
         let ext = sheet.ext();
         let many = matches!(made.file, File::Pictures(_)) && made.len() > 1;
         // A text's own title may hold what no file's name does.
@@ -684,7 +719,7 @@ impl Viewer {
     pub(crate) fn export_to(&mut self, chosen: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let Some(made) = self.export_ready() else { return };
         let Some(sheet) = self.export.as_ref() else { return };
-        let form = sheet.form;
+        let (form, lock) = (sheet.form, sheet.lock.clone());
         let many = matches!(made.file, File::Pictures(_)) && made.len() > 1;
         let to = if many { chosen.with_extension("") } else { core::finished(&chosen, sheet.ext()) };
         let folder = to.parent().map(PathBuf::from);
@@ -693,7 +728,7 @@ impl Viewer {
         self.say_making(t("Exporting…"), cx);
         let wrote = cx.background_spawn(async move {
             let go_on: make::GoOn = Arc::new(|_| true);
-            make::put(&made, form, &to, &go_on)
+            make::put(&made, form, &to, &lock, &go_on)
         });
         cx.spawn(async move |this, cx| {
             let wrote = wrote.await;
@@ -726,7 +761,7 @@ impl Viewer {
     /// The file through the system's printing, as the sheet last set it: what
     /// the sheet shows where it is out and shows pages of paper.
     pub fn print(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.making.is_some() {
+        if self.making.is_some() || self.reader_forbids(Forbid::Print, cx) {
             return;
         }
         let handle = window.window_handle();
@@ -744,9 +779,16 @@ impl Viewer {
         };
         let Some((source, dress, how)) = taken else { return };
         // A PDF is printed as it is, with what waits to be saved in it.
-        if let Source::Pdf { path, unsaved, .. } = &*source {
+        if let Source::Pdf { path, unsaved, now, doc } = &*source {
             let (path, unsaved, title) = (path.clone(), unsaved.clone(), dress.title.clone());
-            let read = cx.background_spawn(async move { unsaved.map_or_else(|| std::fs::read(path).map_err(|e| e.to_string()), |file| file.bytes()) });
+            // The system's printing opens nothing that is locked.
+            let locked = now.clone().filter(|(base, _)| base.locked()).map(|now| (now, doc.len()));
+            let read = cx.background_spawn(async move {
+                match locked {
+                    Some(((base, edits), all)) => crate::reader::owner::apart(&base, &edits, &(0..all).collect::<Vec<_>>()),
+                    None => unsaved.map_or_else(|| std::fs::read(path).map_err(|e| e.to_string()), |file| file.bytes()),
+                }
+            });
             cx.spawn_in(window, async move |this, cx| {
                 let read = read.await;
                 let _ = this.update_in(cx, |_, window, cx| {
@@ -784,6 +826,12 @@ impl Viewer {
         if !crate::sys::print_pdf(window, pages.bytes(), &title, pages.size(0)) {
             cx.emit(ViewerEvent::Bad(t("This file could not be printed.").into()));
         }
+    }
+
+    /// Whether the owner of the PDF showing forbids it, which is said over its pages.
+    fn reader_forbids(&self, what: Forbid, cx: &mut Context<Self>) -> bool {
+        let reader = self.pane().and_then(|p| p.read(cx).reader.clone());
+        reader.is_some_and(|r| r.update(cx, |r, cx| r.forbidden(what, cx)))
     }
 
     /// A choice of a menu the sheet dropped.
@@ -824,6 +872,16 @@ impl Viewer {
                 self.turn_export(value.parse::<isize>().unwrap_or(1) - 1, cx);
             }
             "to" => self.export_to(value.into(), window, cx),
+            // `password:word`, `owner:word`, `print:off`, `copy:off`, `change:off`.
+            "password" | "owner" => {
+                if let Some(field) = self.export.as_ref().map(|s| s.words[usize::from(key == "owner")].clone()) {
+                    field.update(cx, |s, cx| s.set_value(value.clone(), window, cx));
+                    if let Some(sheet) = self.export.as_mut() {
+                        *(if key == "owner" { &mut sheet.lock.owner } else { &mut sheet.lock.open }) = value;
+                    }
+                }
+            }
+            "printing" | "copying" | "changing" => self.set_lock(|l| *(match key { "printing" => &mut l.print, "copying" => &mut l.copy, _ => &mut l.change }) = on, cx),
             "said" => match (&self.export, self.export_ready()) {
                 (_, Some(made)) => eprintln!("export: {} pages, first {:?}", made.len(), made.size(0)),
                 (Some(sheet), None) => eprintln!("export: not ready, {:?}, {:.2}", sheet.error, sheet.share),
@@ -978,6 +1036,35 @@ impl Viewer {
     fn export_switch(&self, id: &'static str, on: bool, set: Set<bool>, cx: &mut Context<Self>) -> AnyElement {
         let Some(sheet) = &self.export else { return div().into_any_element() };
         sheet.motion.switch(id, on, Rc::new(move |this: &mut Self, on, _, cx| this.set_export(|h| set(h, on), cx)), cx)
+    }
+
+    /// Something of the lock said otherwise: it is put on as the file is written, so nothing is made anew.
+    fn set_lock(&mut self, change: impl FnOnce(&mut Protect), cx: &mut Context<Self>) {
+        if let Some(sheet) = self.export.as_mut() {
+            change(&mut sheet.lock);
+            cx.notify();
+        }
+    }
+
+    /// The rows of a PDF's lock, last among the choices of whatever makes one.
+    fn export_lock(&self, cx: &mut Context<Self>) -> Vec<(&'static str, AnyElement, bool)> {
+        let Some(sheet) = &self.export else { return Vec::new() };
+        let theme = cx.theme().clone();
+        let field = |n: usize| {
+            let word = &sheet.words[n];
+            div().w(px(CONTROL)).h(px(28.)).pl(px(6.)).pr(px(2.)).flex().items_center().rounded_full().border_1().border_color(theme.foreground.opacity(0.16)).child(Input::new(word).appearance(false).small().w_full().when(!word.read(cx).value().is_empty(), |i| i.mask_toggle())).into_any_element()
+        };
+        let live = sheet.form == Form::Pdf;
+        // Only an owner's password holds anyone to these.
+        let owned = live && !sheet.lock.owner.is_empty();
+        let switch = |id: &'static str, on: bool, set: fn(&mut Protect, bool), cx: &mut Context<Self>| sheet.motion.switch(id, on, Rc::new(move |this: &mut Self, on, _, cx| this.set_lock(|l| set(l, on), cx)), cx);
+        vec![
+            (t("Password"), field(0), live),
+            (t("Owner Password"), field(1), live),
+            (t("Printing"), switch("export-may-print", sheet.lock.print, |l, on| l.print = on, cx), owned),
+            (t("Copying"), switch("export-may-copy", sheet.lock.copy, |l, on| l.copy = on, cx), owned),
+            (t("Changes|allowed"), switch("export-may-change", sheet.lock.change, |l, on| l.change = on, cx), owned),
+        ]
     }
 
     fn export_choice(&self, id: &'static str, choices: Vec<(&'static str, SharedString)>, now: &str, set: Set<&'static str>, cx: &mut Context<Self>) -> AnyElement {
@@ -1194,6 +1281,9 @@ impl Viewer {
                     ],
                 ));
             }
+        }
+        if sheet.forms.contains(&Form::Pdf) {
+            groups.push((t("Security"), self.export_lock(cx)));
         }
         groups
             .into_iter()

@@ -575,14 +575,17 @@ impl MetalRenderer {
         // nothing to do
     }
 
-    pub fn draw(&mut self, scene: &Scene) {
+    /// Whether the frame is on its way: false when the layer had no drawable to
+    /// give or it could not be rendered, and nothing of it is seen.
+    /// (Studio change: upstream logs it and answers nothing.)
+    pub fn draw(&mut self, scene: &Scene) -> bool {
         let layer = match &self.layer {
             Some(l) => l.clone(),
             None => {
                 log::error!(
                     "draw() called on headless renderer - use render_scene_to_image() instead"
                 );
-                return;
+                return true;
             }
         };
         // Native views sit beneath the layer, so it can only be opaque, and
@@ -597,7 +600,7 @@ impl MetalRenderer {
         let drawable = match &mut self.linked {
             Some(brought) => match brought.take() {
                 Some(drawable) => Some(drawable),
-                None => return,
+                None => return true,
             },
             None => layer.nextDrawable(),
         };
@@ -606,7 +609,7 @@ impl MetalRenderer {
                 "failed to retrieve next drawable, drawable size: {:?}",
                 layer.drawableSize()
             );
-            return;
+            return false;
         };
         // The drawable was sized when the layer handed it out, which can be
         // before a resize the layer has since taken.
@@ -620,7 +623,7 @@ impl MetalRenderer {
             Ok(command_buffer) => command_buffer,
             Err(error) => {
                 log::error!("failed to render: {error:#}");
-                return;
+                return false;
             }
         };
 
@@ -633,6 +636,7 @@ impl MetalRenderer {
             command_buffer.commit();
             self.last_presented = Some(command_buffer);
         }
+        true
     }
 
     fn render_frame(

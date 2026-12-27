@@ -128,19 +128,16 @@ fn plot_motion(motion: &MotionTokens) -> gpui_base::PlotMotion {
 
 /// The scrollbar motion this design system projects onto Base.
 ///
-/// Scrolling and track hover reveal a scrollbar by fading it in place. In hover
-/// mode, pointing at the thumb slides it in from the nearest edge as it fades.
-fn scrollbar_motion(mode: ScrollbarMode) -> gpui_base::ScrollbarMotion {
+/// A scrollbar fades in and out where it stands, whatever brings it: it comes
+/// from nowhere and goes nowhere. (Studio change.)
+fn scrollbar_motion(_: ScrollbarMode) -> gpui_base::ScrollbarMotion {
     gpui_base::ScrollbarMotion::default()
         .with_idle(SCROLLBAR_IDLE)
         .with_enter(SCROLLBAR_ENTER)
         .with_exit(SCROLLBAR_EXIT)
         .with_expand(SCROLLBAR_EXPAND)
         .with_entrance(gpui_base::ScrollbarEntrance::Fade)
-        .with_thumb_hover_entrance(match mode {
-            ScrollbarMode::Scrolling | ScrollbarMode::Always => gpui_base::ScrollbarEntrance::Fade,
-            ScrollbarMode::Hover => gpui_base::ScrollbarEntrance::SlideAndFade,
-        })
+        .with_thumb_hover_entrance(gpui_base::ScrollbarEntrance::Fade)
 }
 
 /// Windows reveals auto-hidden scrollbars on hover and otherwise always shows
@@ -1136,7 +1133,7 @@ mod base_theme_projection_tests {
             assert_eq!(motion.entrance(), gpui_base::ScrollbarEntrance::Fade);
             assert_eq!(
                 motion.thumb_hover_entrance(),
-                gpui_base::ScrollbarEntrance::SlideAndFade
+                gpui_base::ScrollbarEntrance::Fade
             );
         });
     }

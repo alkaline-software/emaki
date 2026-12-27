@@ -773,16 +773,16 @@ fn fade_strength(room: f32) -> f32 {
 pub fn edge_fade(handle: &ScrollHandle, ground: Hsla, top: bool) -> Div {
     let handle = handle.clone();
     let paint = canvas(
-        move |_, _, _| {
+        move |bounds, window, _| {
             let (at, most) = (-handle.offset().y, handle.max_offset().y);
-            fade_strength(f32::from(if top { at } else { most - at }))
+            (fade_strength(f32::from(if top { at } else { most - at })), window.round_within(bounds))
         },
-        move |bounds, strength, window, _| {
+        move |bounds, (strength, corners), window, _| {
             if strength <= 0. {
                 return;
             }
             let (from, to) = if top { (ground.opacity(strength), ground.opacity(0.)) } else { (ground.opacity(0.), ground.opacity(strength)) };
-            window.paint_quad(fill(bounds, linear_gradient(180., linear_color_stop(from, 0.), linear_color_stop(to, 1.))));
+            window.paint_quad(fill(bounds, linear_gradient(180., linear_color_stop(from, 0.), linear_color_stop(to, 1.))).corner_radii(corners));
         },
     )
     .size_full();
@@ -796,16 +796,16 @@ pub fn edge_fade(handle: &ScrollHandle, ground: Hsla, top: bool) -> Div {
 pub fn side_fade(handle: &ScrollHandle, ground: Hsla, left: bool) -> Div {
     let handle = handle.clone();
     let paint = canvas(
-        move |_, _, _| {
+        move |bounds, window, _| {
             let (at, most) = (-handle.offset().x, handle.max_offset().x);
-            fade_strength(f32::from(if left { at } else { most - at }))
+            (fade_strength(f32::from(if left { at } else { most - at })), window.round_within(bounds))
         },
-        move |bounds, strength, window, _| {
+        move |bounds, (strength, corners), window, _| {
             if strength <= 0. {
                 return;
             }
             let (from, to) = if left { (ground.opacity(strength), ground.opacity(0.)) } else { (ground.opacity(0.), ground.opacity(strength)) };
-            window.paint_quad(fill(bounds, linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.))));
+            window.paint_quad(fill(bounds, linear_gradient(90., linear_color_stop(from, 0.), linear_color_stop(to, 1.))).corner_radii(corners));
         },
     )
     .size_full();

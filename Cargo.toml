@@ -95,9 +95,10 @@ wordcraft-layout = { path = "vendor/wordcraft-layout" }
 wordcraft-metafile = { path = "vendor/wordcraft-metafile" }
 wordcraft-pdf = { path = "vendor/wordcraft-pdf" }
 
-# Five of the workbook engine's crates: what a workbook is, what is done to it, how a chart is drawn, how Excel shows a number and a date, and what it asks of a file (each one's `UPSTREAM.md`).
+# Six of the workbook engine's crates: its values and its clock, what a workbook is, what is done to it, how a chart is drawn, how Excel shows a number and a date, and what it asks of a file (each one's `UPSTREAM.md`).
 [patch."https://github.com/storytold/gridcraft"]
 gridcraft-chart = { path = "vendor/gridcraft-chart" }
+gridcraft-core = { path = "vendor/gridcraft-core" }
 gridcraft-engine = { path = "vendor/gridcraft-engine" }
 gridcraft-model = { path = "vendor/gridcraft-model" }
 gridcraft-numfmt = { path = "vendor/gridcraft-numfmt" }

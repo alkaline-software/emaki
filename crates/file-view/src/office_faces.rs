@@ -84,6 +84,11 @@ pub fn arrivals() -> usize {
 pub fn arrived(cx: &mut App) {
     *OFFICES.lock().unwrap_or_else(|e| e.into_inner()) = None;
     *LOOK_ALIKES.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    anew(cx);
+}
+
+/// What was asked for and was not here is asked for again, and every open document laid out in what there is.
+fn anew(cx: &mut App) {
     let wanting: Vec<(For, String)> = {
         let mut brought = BROUGHT.lock().unwrap_or_else(|e| e.into_inner());
         let wanting = brought.iter().filter(|b| !b.met).map(|b| (b.to, b.name.clone())).collect();
@@ -99,6 +104,29 @@ pub fn arrived(cx: &mut App) {
     cx.refresh_windows();
 }
 
+/// A face installed or taken out while the app runs is taken up without a restart: the system tells of it, and the font folders are read again off the main thread. Said once, as the app starts.
+pub(crate) fn watch(cx: &mut App) {
+    use futures::StreamExt as _;
+    let (told, mut heard) = futures::channel::mpsc::unbounded();
+    crate::sys::when_fonts_change(move || drop(told.unbounded_send(())));
+    cx.spawn(async move |cx| {
+        while heard.next().await.is_some() {
+            // A family of many files is told of file by file.
+            cx.background_executor().timer(std::time::Duration::from_millis(300)).await;
+            while heard.try_recv().is_ok() {}
+            let others = cx.background_executor().spawn(async { wordcraft_fonts::FontDb::global().look_again() | deckcraft_fonts::FontDb::global().look_again() }).await;
+            if others {
+                cx.update(|cx| {
+                    // The window forgets which faces it did not find.
+                    let _ = cx.text_system().add_fonts(Vec::new());
+                    anew(cx);
+                });
+            }
+        }
+    })
+    .detach();
+}
+
 /// What a face named in a document is set in here, in words: none where it is here itself, or came with the document.
 pub fn set_in(name: &str) -> Option<String> {
     let name = name.trim();
@@ -108,6 +136,13 @@ pub fn set_in(name: &str) -> Option<String> {
     let open = wordcraft_fonts::word::stand_in(name).filter(|open| look_alikes().is_some_and(|db| db.has_family(open)));
     let face = open.map(String::from).unwrap_or_else(|| wordcraft_fonts::word::resolve(name, false, false).face.legacy_family.clone());
     Some(crate::i18n::tf("{name} is shown in {face}.", &[("name", &name), ("face", &face)]))
+}
+
+/// Whether something fetched in the settings would set a face as it is: Aptos from Microsoft, or the open face drawn to its widths.
+pub fn fetched(name: &str) -> bool {
+    let name = name.trim();
+    let aptos = name.get(..5).is_some_and(|n| n.eq_ignore_ascii_case("aptos")) && file_core::aptos::folder().is_none();
+    aptos || wordcraft_fonts::word::stand_in(name).is_some() && file_core::look_alikes::folder().is_none()
 }
 
 /// The families a list of faces offers past this machine's own: those Office has, and those of Office's that an open face stands in for here. Each by Office's name, which is what a file is to say.
@@ -404,8 +439,8 @@ pub fn family(name: &SharedString, window: &Window) -> Option<SharedString> {
                 "楷体" | "kaiti" | "楷体_gb2312" => &["Kaiti SC", "KaiTi"],
                 "仿宋" | "fangsong" | "仿宋_gb2312" => &["STFangsong", "FangSong"],
                 "微软雅黑" | "microsoft yahei" | "等线" | "dengxian" => &["PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC"],
-                "ms gothic" | "ms pgothic" | "meiryo" | "yu gothic" | "游ゴシック" => &["Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP"],
-                "ms mincho" | "ms pmincho" | "yu mincho" | "游明朝" => &["Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP"],
+                "ms gothic" | "ms pgothic" | "meiryo" | "メイリオ" | "yu gothic" | "游ゴシック" | "yu gothic light" | "游ゴシック light" => &["Hiragino Sans", "Yu Gothic", "Noto Sans CJK JP"],
+                "ms mincho" | "ms pmincho" | "yu mincho" | "游明朝" | "yu mincho light" | "游明朝 light" => &["Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP"],
                 _ => &[],
             };
             // The window knows a face by its English name, and a workbook may say 等线.
@@ -552,6 +587,150 @@ mod tests {
         }
     }
 
+    /// Words set in a face as Word sets them: where each line begins, by its page and its place in the words, and how far down the second one is.
+    fn breaks(words: &str, family: &str, bold: bool, italic: bool) -> (Vec<(usize, usize)>, f32) {
+        let mut s = wordcraft_engine::Session::new(wordcraft_doc::Document::default());
+        for (id, with) in [("format.font", serde_json::json!({"name": family})), ("format.bold", serde_json::json!({"on": bold})), ("format.italic", serde_json::json!({"on": italic}))] {
+            if id == "format.font" || (id == "format.bold" && bold) || (id == "format.italic" && italic) {
+                s.run(id, &with).unwrap();
+            }
+        }
+        s.run("text.insert", &serde_json::json!({"text": words})).unwrap();
+        leave(&format!("face {family}"), "docx", &wordcraft_docx::write(&s.doc).unwrap());
+        let layout = s.layout();
+        let start = s.doc.start_of(wordcraft_doc::StoryRef::Body);
+        let (mut breaks, mut was, mut tall) = (Vec::new(), None::<(usize, f32)>, 0.);
+        for off in words.char_indices().map(|(at, _)| at) {
+            let mut at = start.clone();
+            at.off = off;
+            let Some(c) = layout.caret_on(&at, 0) else { continue };
+            // By where it stands across: two faces on one line have carets of two heights.
+            if was.is_none_or(|(page, x)| page != c.page || c.x < x) {
+                if breaks.len() == 1 {
+                    tall = c.top;
+                }
+                breaks.push((c.page, off));
+            }
+            was = Some((c.page, c.x));
+        }
+        (breaks, tall)
+    }
+
+    /// How many lines and pages of a document break elsewhere without Office, for each face a document is likely to be in, in English and in Chinese: paragraphs of plain words, of figures and marks, and of names. Run with Office here, it writes down where they break; run again with `FILE_VIEW_NO_OFFICE`, it compares: `FILE_VIEW_BREAKS=<a file> cargo test -p file-view breaks_elsewhere -- --ignored --nocapture`. `FILE_VIEW_MADE=<a folder>` leaves the documents.
+    #[test]
+    #[ignore = "wants Office, and to be run twice"]
+    fn breaks_elsewhere() {
+        let kept = std::env::var("FILE_VIEW_BREAKS").expect("where the breaks are written down");
+        engines_ready();
+        let english = [
+            "The board met in the morning and spoke at length of the year behind them and of the one to come; nobody left early, and the minutes were agreed before noon. A quick brown fox jumps over the lazy dog, and the office on the first floor has five affluent fjords on its wall. ".repeat(3),
+            "Revenue rose 12.5% to $4,318,207 (up from $3.8m) in Q3 2026; costs fell by 7/10 of a point, and 1,204 of 1,310 orders [92%] went out within 24 h @ $19.99 each. ".repeat(4),
+            "“Why now?” asked Jörg Müller & Zoë, the CFO's deputy: “WAVE, AVATAR, Type, To, Yes…” It was the café's façade, naïve and passé. ".repeat(4),
+        ];
+        let chinese = [
+            "本公司各部门应于月底前提交年度预算报告，逾期不予受理；特殊情况须经主管副总经理书面批准，并报财务部备案。会议决定，自明年起实行新的考勤办法，由人力资源部负责解释。".repeat(3),
+            "第三季度营业收入为4,318,207元，同比增长12.5%，成本下降0.7个百分点；其中华东区占38%，华南区占21%（见表2）。".repeat(4),
+            "“为什么是现在？”副总经理问道。请各部门在Budget Report中注明Office版本，并抄送Zoë与Jörg。".repeat(4),
+        ];
+        let faces = ["Arial", "Times New Roman", "Calibri", "Cambria", "Aptos", "Aptos Display", "Segoe UI", "Candara", "Corbel", "Constantia", "Calibri Light", "Consolas", "Garamond", "宋体", "黑体", "楷体", "仿宋", "微软雅黑", "等线", "Yu Gothic", "Yu Mincho", "Meiryo", "MS Mincho"];
+        let hidden = std::env::var_os("FILE_VIEW_NO_OFFICE").is_some();
+        type Broken = (Vec<Vec<usize>>, usize);
+        let mut was: HashMap<String, Broken> = if hidden { serde_json::from_slice(&std::fs::read(&kept).unwrap()).unwrap() } else { HashMap::new() };
+        for name in faces {
+            let words = if name.is_ascii() && !name.starts_with("Yu") && !name.starts_with("M") { &english } else { &chinese };
+            bring([name], For::Word);
+            let here = set_in(name).is_none();
+            let lines: Vec<Vec<usize>> = words.iter().map(|w| breaks(w, name, false, false).0.into_iter().map(|(_, off)| off).collect()).collect();
+            // Some twenty pages of them, one after another.
+            let mut s = wordcraft_engine::Session::new(wordcraft_doc::Document::from_text(&vec![words.join("\n"); 24].join("\n")));
+            s.run("select.all", &serde_json::json!({})).unwrap();
+            s.run("format.font", &serde_json::json!({ "name": name })).unwrap();
+            leave(&format!("pages in {name}"), "docx", &wordcraft_docx::write(&s.doc).unwrap());
+            let now = (lines, s.layout().pages.len());
+            if !hidden {
+                if here {
+                    was.insert(name.into(), now);
+                }
+                continue;
+            }
+            let shown = wordcraft_fonts::word::resolve(name, false, false).face.legacy_family.clone();
+            let Some(was) = was.get(name) else {
+                println!("{name}\t{shown}\tnot here to compare");
+                continue;
+            };
+            let apart: Vec<String> = was.0.iter().zip(&now.0).map(|(was, now)| format!("{} of {}", was.iter().filter(|l| !now.contains(l)).count(), was.len())).collect();
+            println!("{name}\t{shown}\tlines elsewhere: words {}, figures {}, names {}\tpages: {} and {}", apart[0], apart[1], apart[2], was.1, now.1);
+        }
+        if !hidden {
+            std::fs::write(kept, serde_json::to_vec(&was).unwrap()).unwrap();
+        }
+    }
+
+    /// A face that comes to a folder of fonts is found once it is looked at again, and what stood in for it is let go.
+    #[test]
+    fn a_face_installed_is_found() {
+        let dir = std::env::temp_dir().join(format!("faces-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (word, deck) = (wordcraft_fonts::FontDb::with_font_dirs(vec![dir.clone()]), deckcraft_fonts::FontDb::with_font_dirs(vec![dir.clone()]));
+        assert!(!word.look_again() && !deck.look_again(), "nothing has been read yet");
+        assert!(!word.has_family("Folio Probe One") && !deck.has_family("Folio Probe One"));
+        let before = word.generation();
+        std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/files/probe-one.ttf"), dir.join("one.ttf")).unwrap();
+        assert!(!word.has_family("Folio Probe One"));
+        assert!(word.look_again() && deck.look_again());
+        assert!(word.has_family("Folio Probe One") && deck.has_family("Folio Probe One") && word.generation() > before);
+        assert!(!word.look_again(), "it is as it was");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Something can be fetched only for a face that has something to be fetched.
+    #[test]
+    fn a_stand_in_that_can_be_fetched() {
+        if file_core::look_alikes::folder().is_none() {
+            assert!(fetched("Candara") && fetched(" segoe ui ") && !fetched("微软雅黑") && !fetched("Calibri"));
+        }
+        assert!(!fetched("") && !fetched("等线 Light"));
+    }
+
+    /// Every one of the table is another family's name, and none of ours is offered as a face to write in.
+    #[test]
+    fn the_stand_ins_are_apart_from_what_they_stand_for() {
+        for (theirs, ours) in wordcraft_fonts::word::STAND_INS {
+            assert_eq!(wordcraft_fonts::word::stand_in(&theirs.to_uppercase()), Some(ours));
+            assert!(stands_in(ours) && !stands_in(theirs), "{theirs}");
+        }
+    }
+
+    /// Caladea is the one drawn to Cambria's widths. Google Fonts has another of the same name whose letters are narrower.
+    #[test]
+    fn caladea_is_the_one_with_the_widths() {
+        engines_ready();
+        let face = wordcraft_fonts::FontDb::global().face("Caladea", "Regular");
+        let wide = |c: char| (face.advance(face.glyph_for(c)) / face.upem * 1000.).round();
+        assert_eq!([' ', 'a', 'b', 'o', 'T'].map(wide), [220., 488., 547., 531., 593.]);
+        let styles = wordcraft_fonts::FontDb::global().styles("Caladea");
+        assert!(["Regular", "Bold", "Italic", "Bold Italic"].iter().all(|s| styles.iter().any(|o| o == s)), "{styles:?}");
+    }
+
+    /// A name whose face is not here is measured with the face that stands in for it, so a line breaks by the stand-in's widths and by no third face's.
+    #[test]
+    fn a_name_is_measured_by_what_stands_in_for_it() {
+        engines_ready();
+        let db = wordcraft_fonts::FontDb::global();
+        for (theirs, ours) in [("Calibri", "Carlito"), ("Cambria", "Caladea")] {
+            for (bold, italic, style) in [(false, false, "Regular"), (true, false, "Bold"), (false, true, "Italic"), (true, true, "Bold Italic")] {
+                let set = wordcraft_fonts::word::resolve(theirs, bold, italic);
+                // Not where Office's own was read in by another test, or is installed.
+                if !set.substituted {
+                    continue;
+                }
+                assert_eq!((set.face.legacy_family.as_str(), set.synth_bold, set.synth_italic), (ours, false, false), "{theirs} {style}");
+                let own = db.face(ours, style);
+                assert!((' '..='~').all(|c| set.face.advance(set.face.glyph_for(c)) == own.advance(own.glyph_for(c))));
+            }
+        }
+    }
+
     /// Every open face drawn to the widths of one of Office's, beside it: the same words are set in both, as Word sets them, and where the lines break and how tall they are is compared. Wants Office here, a folder of the open faces and the pairs (`OFFICE_PAIRS`, a line each, a tab between): `cargo test -p file-view beside_offices_own -- --ignored --nocapture`.
     #[test]
     #[ignore = "wants Office and a folder of faces"]
@@ -560,32 +739,7 @@ mod tests {
         let ours = wordcraft_fonts::FontDb::with_font_dirs(vec![folder.into()]);
         let own = wordcraft_fonts::FontDb::global();
         let words = "Quarterly revenue rose 12.5% to $4,318,207 (up from $3.8m), exceeding the board's forecast; costs fell by 7/10 of a point. “Why now?” asked Jörg Müller & Zoë—the CFO's deputy—before the vote on 18 December 2026. A quick brown fox jumps over the lazy dog, vexing WAVE, AVATAR, Type, fjord, office, affluent and fifth. ".repeat(12);
-        let lines = |family: &str, bold: bool, italic: bool| -> (Vec<(usize, usize)>, f32) {
-            let mut s = wordcraft_engine::Session::new(wordcraft_doc::Document::default());
-            for (id, with) in [("format.font", serde_json::json!({"name": family})), ("format.bold", serde_json::json!({"on": bold})), ("format.italic", serde_json::json!({"on": italic}))] {
-                if id == "format.font" || (id == "format.bold" && bold) || (id == "format.italic" && italic) {
-                    s.run(id, &with).unwrap();
-                }
-            }
-            s.run("text.insert", &serde_json::json!({"text": words})).unwrap();
-            let layout = s.layout();
-            let start = s.doc.start_of(wordcraft_doc::StoryRef::Body);
-            let (mut breaks, mut was, mut tall) = (Vec::new(), None, 0.);
-            for off in words.char_indices().map(|(at, _)| at) {
-                let mut at = start.clone();
-                at.off = off;
-                let Some(c) = layout.caret_on(&at, 0) else { continue };
-                let line = (c.page, (c.top * 100.) as i64);
-                if was != Some(line) {
-                    if breaks.len() == 1 {
-                        tall = c.top;
-                    }
-                    was = Some(line);
-                    breaks.push((c.page, off));
-                }
-            }
-            (breaks, tall)
-        };
+        let lines = |family: &str, bold: bool, italic: bool| breaks(&words, family, bold, italic);
         for pair in std::fs::read_to_string(pairs).unwrap().lines() {
             let Some((theirs, open)) = pair.split_once('\t') else { continue };
             let here = own.has_family(theirs) || offices().is_some_and(|db| db.has_family(theirs));

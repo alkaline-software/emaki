@@ -18,6 +18,7 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made.
 10. **`control.make`, `control.format` and `control.set`** (`cmd/controls.rs`) make a form control, set it and press it: its cell has what it says. `object.move` and `object.delete` take one too, and a copied sheet has its own. What a sheet prints reaches as far as its slicers and its controls (`cmd/print.rs`), which were left off the page where no cell stood beyond them. Slicers and controls go with the rows and columns put in or taken out, which slicers did not.
 11. **`view.split` and `view.ruler`** say so in the sheet; upstream's froze the panes, and kept the ruler as an option of the program.
 12. **Kinds of chart in three dimensions**, surfaces and a pie with a second beside it (`chart_more`).
+13. **A font as a command leaves it** (`dressed` in `cmd/format.rs`), for letters inside a cell, and `chart.set` with `eye` and `shape`. An `.ods` is opened with the functions there are (`io.rs`).
 
 ## Taking a newer one
 

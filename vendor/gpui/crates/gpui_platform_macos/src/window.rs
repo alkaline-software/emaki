@@ -670,6 +670,8 @@ struct MacWindowState {
     frame_source: FrameSource,
     renderer: renderer::Renderer,
     request_frame_callback: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+    // Whether the last frame reached no drawable. (Studio addition.)
+    draw_lost: bool,
     event_callback: Option<Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>>,
     activate_callback: Option<Box<dyn FnMut(bool)>>,
     visibility_callback: Option<Box<dyn FnMut(WindowVisibility)>>,
@@ -1187,6 +1189,7 @@ impl MacWindow {
                     frame_source,
                     renderer,
                     request_frame_callback: None,
+                    draw_lost: false,
                     event_callback: None,
                     activate_callback: None,
                     visibility_callback: None,
@@ -2135,6 +2138,16 @@ impl PlatformWindow for MacWindow {
         self.0.lock().simple_fullscreen_state.is_some()
     }
 
+    /// The system rounds a titled window by about 16 points (measured off a
+    /// picture, macOS 26 and 27; an app cannot ask), and none in full screen.
+    /// (Studio addition.)
+    fn corner(&self) -> Pixels {
+        let window = self.0.lock().native_window;
+        let mask = unsafe { (&*window.cast::<NSWindow>()).styleMask() };
+        let round = mask.contains(NSWindowStyleMask::Titled) && !mask.contains(NSWindowStyleMask::FullScreen);
+        px(if round { 16. } else { 0. })
+    }
+
     fn is_fullscreen(&self) -> bool {
         let this = self.0.lock();
         let window = this.native_window;
@@ -2257,7 +2270,7 @@ impl PlatformWindow for MacWindow {
         let native_view_layout = native_views::plan_layout(&this, scene);
         native_views::update_background(&mut this, scene);
         native_views::scene_drawn(&mut this, scene);
-        this.renderer.draw(scene);
+        this.draw_lost = !this.renderer.draw(scene);
         drop(this);
         native_views::apply_layout(&self.0, native_view_layout);
     }
@@ -2289,6 +2302,10 @@ impl PlatformWindow for MacWindow {
 
     fn on_key_down_before_native_view(&self, callback: Box<dyn FnMut(KeyDownEvent) -> bool>) {
         self.0.lock().native_views.key_down_before_callback = Some(callback);
+    }
+
+    fn draw_was_lost(&self) -> bool {
+        self.0.lock().draw_lost
     }
 
     // GPUI calls this without waking the frame waker when a window only needs

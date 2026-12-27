@@ -587,6 +587,82 @@ pub fn reworded(wb: &mut Arc<Workbook>, was: &Workbook, at: CellRef) {
     }
 }
 
+/// Cells of the sheet that shows given the looks their words were written in: how long each stretch is, and its font where that is not the cell's. Words all in one look have it as the cell's own. `was` is the workbook before they were written, whose runs go on as its file has them. (Studio addition.)
+pub fn lettered(wb: &mut Arc<Workbook>, was: &Workbook, cells: &[CellRef], looks: &[(usize, Option<Font>)]) {
+    let ix = wb.active_sheet;
+    let known = rich(was);
+    let mut made: Vec<(Arc<str>, String)> = vec![];
+    let mut set: Vec<(CellRef, Option<Value>, Option<Font>)> = vec![];
+    for at in cells {
+        let Some(cell) = wb.sheet(ix).and_then(|s| s.cell(*at)).filter(|c| c.formula.is_none()) else { continue };
+        let own = &wb.styles.get(cell.style).font;
+        // One that says what the cell does says nothing.
+        let looks: Vec<(usize, Option<&Font>)> = looks.iter().filter(|l| l.0 > 0).map(|(n, f)| (*n, f.as_ref().filter(|f| *f != own))).collect();
+        let Some(first) = looks.first().map(|l| l.1) else { continue };
+        let even = looks.iter().all(|l| l.1 == first);
+        let Value::Text(words) = &cell.value else {
+            // A figure has one look, and takes it where all of it was given that.
+            if let Some(f) = first.filter(|_| even) {
+                set.push((*at, None, Some(f.clone())));
+            }
+            continue;
+        };
+        if looks.iter().map(|l| l.0).sum::<usize>() != words.len() {
+            continue;
+        }
+        let new: Arc<str> = Arc::from(&**words);
+        if even {
+            set.push((*at, Some(Value::Text(new)), first.cloned()));
+            continue;
+        }
+        let before = was.sheet(ix).and_then(|s| s.cell(*at)).and_then(|c| match &c.value {
+            Value::Text(w) => Some((*w == new, xml::parse(known.get(&place(w))?.as_bytes()).ok()?)),
+            _ => None,
+        });
+        let had: Vec<(Font, El)> = before.iter().flat_map(|(_, si)| si.kids("r")).filter_map(|r| r.child("rPr")).map(|p| (crate::styles::read_font(p, &[]), p.clone())).collect();
+        let mut si = El { name: "si".into(), ..Default::default() };
+        let mut from = 0;
+        for (long, font) in &looks {
+            let Some(part) = new.get(from..from + long) else { break };
+            from += long;
+            let look = font.and_then(|f| had.iter().find(|h| h.0 == *f).map(|h| h.1.clone()).or_else(|| run_look(f)));
+            let leaf = El { name: "t".into(), attrs: vec![("space".into(), "preserve".into())], text: xml::encode_xstring(part), ..Default::default() };
+            si.children.push(El { name: "r".into(), children: look.into_iter().chain([leaf]).collect(), ..Default::default() });
+        }
+        // How the words are read aloud stays with them while they are the same.
+        if let Some((_, old)) = before.filter(|b| b.0) {
+            si.children.extend(old.children.into_iter().filter(|c| c.name == "rPh" || c.name == "phoneticPr"));
+        }
+        made.push((new.clone(), string_xml(&si)));
+        set.push((*at, Some(Value::Text(new)), None));
+    }
+    if set.is_empty() {
+        return;
+    }
+    let wb = Arc::make_mut(wb);
+    strings(wb, made);
+    for (at, value, font) in set {
+        let style = wb.sheet(ix).map(|s| s.style_id(at)).unwrap_or_default();
+        let style = font.map_or(style, |f| wb.styles.derive(style, |st| st.font = f.clone()));
+        if let Some(cell) = wb.sheets.get_mut(ix).map(Arc::make_mut).and_then(|s| s.cells.get_mut(at)) {
+            cell.style = style;
+            if let Some(v) = value {
+                cell.value = v;
+            }
+        }
+    }
+}
+
+/// A font as a run of a cell's words says it.
+fn run_look(font: &Font) -> Option<El> {
+    let mut look = xml::parse(crate::styles::font_xml(font, false).as_bytes()).ok()?;
+    look.name = "rPr".into();
+    for c in look.children.iter_mut().filter(|c| c.name == "name") {
+        c.name = "rFont".into();
+    }
+    Some(look)
+}
+
 /// The looks of one cell's words, where they have their own.
 pub fn looks_of<'a>(rich: &'a HashMap<usize, String>, words: &str) -> Option<&'a String> {
     rich.get(&place(words))
@@ -843,5 +919,32 @@ mod reruns_tests {
         let looks = &all[&place(now)];
         assert_eq!(looks.iter().map(|r| r.0).collect::<Vec<_>>(), [1, 1, 11, 1]);
         assert!(looks[1].1.as_ref().is_some_and(|f| f.vert == VertAlign::Superscript) && looks[3].1.as_ref().is_some_and(|f| f.bold && f.size == 18.0));
+    }
+
+    #[test]
+    fn letters_are_given_the_looks_they_were_written_in() {
+        let mut wb = Workbook::default();
+        if wb.sheets.is_empty() {
+            wb.sheets.push(Arc::new(gridcraft_model::Sheet::new("S")));
+        }
+        let at = CellRef::new(0, 0);
+        Arc::make_mut(&mut wb.sheets[0]).cells.set(at, gridcraft_model::Cell { value: Value::text("H2O <b>"), ..Default::default() });
+        let own = wb.styles.get(Default::default()).font.clone();
+        let low = Font { vert: VertAlign::Subscript, ..own.clone() };
+        let mut wb = Arc::new(wb);
+        let was = wb.clone();
+        // The cell's own font named is no look of its own.
+        lettered(&mut wb, &was, &[at], &[(1, Some(own)), (1, Some(low.clone())), (5, None)]);
+        let raw = rich(&wb).into_values().next().unwrap().to_string();
+        assert!(raw.starts_with("<si><r><t xml:space=\"preserve\">H</t></r><r><rPr><vertAlign val=\"subscript\"></vertAlign><sz val=\"11\">"), "{raw}");
+        assert!(raw.contains("O &lt;b&gt;"), "{raw}");
+        assert_eq!(runs_in(&raw).unwrap(), [(1, None), (1, Some(low)), (5, None)]);
+        // All of them in one look: the cell has it, and the words are plain.
+        let bold = Font { bold: true, ..wb.styles.get(Default::default()).font.clone() };
+        let was = wb.clone();
+        lettered(&mut wb, &was, &[at], &[(3, Some(bold.clone())), (4, Some(bold))]);
+        let cell = wb.sheets[0].cell(at).unwrap();
+        let Value::Text(now) = &cell.value else { panic!() };
+        assert!(wb.styles.get(cell.style).font.bold && !rich(&wb).contains_key(&place(now)));
     }
 }

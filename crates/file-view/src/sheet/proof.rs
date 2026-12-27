@@ -75,6 +75,13 @@ fn corrected(data: &Data, r: u32, c: u32, marked: &Marked, with: &str) -> Option
     corrected_on(data, data.key().2, r, c, marked.issue.range.clone(), &marked.words, with)
 }
 
+impl Proofed {
+    /// The marks of the words being written.
+    pub(super) fn shown(&self) -> &[Issue] {
+        self.field.shown()
+    }
+}
+
 impl SheetPane {
     /// The marks of the cells in view brought up to date, and those of the
     /// words being written. Run at every draw; it reads the cells only when
@@ -120,25 +127,21 @@ impl SheetPane {
         self.proofed.field = held;
     }
 
-    /// The looks of the words being written in a cell that had several: those of before where they are the same, and what is typed between as what stands before it. The field has one size of letters; the cell has each its own again once it is left.
+    /// The looks of the letters being written, in the bar: the field there has one size of letters. In the cell they are painted as they are (`paint/writing.rs`).
     fn field_looks(&self, cx: &App) -> Vec<gpui_component::input::TextDecoration> {
         use gpui_component::input::TextDecoration;
         let (Some(e), Data::Book(b)) = (&self.edit, &self.data) else { return Vec::new() };
         if self.away() {
             return Vec::new();
         }
-        let at = CellRef::new(e.at.0, e.at.1);
-        let runs = b.runs(at);
-        let (Some(gridcraft_core::Value::Text(old)), false) = (b.sheet().value_ref(at), runs.is_empty()) else { return Vec::new() };
-        let new = self.field.read(cx).value();
-        let longs: Vec<usize> = runs.iter().map(|r| r.0).collect();
+        let Some(l) = e.letters.as_ref().filter(|l| l.several()) else { return Vec::new() };
         let ground = crate::look::sheet_ground(cx.theme());
         let mut from = 0;
         let mut out = Vec::new();
-        for (long, (_, font)) in gridcraft_xlsx::reruns(&longs, old, &new).into_iter().zip(&runs) {
+        for (long, font) in &l.runs {
             let part = from..from + long;
             from += long;
-            let Some(f) = font.as_ref().filter(|_| long > 0) else { continue };
+            let Some(f) = font.as_ref() else { continue };
             let ink = super::paint::plain_ink(&f.color, &b.wb().theme).map(|i| super::paint::readable(i, ground));
             let line = |on: bool| on.then(|| UnderlineStyle { thickness: px(1.), color: ink, wavy: false });
             out.push(TextDecoration::new(part, HighlightStyle {
@@ -195,7 +198,11 @@ impl SheetPane {
             return;
         }
         let field = self.field.clone();
-        match self.proofed.field.at(&field, at, cx) {
+        let found = match &self.lettered {
+            Some(w) => self.proofed.field.at_byte(&field, w.at(at), cx),
+            None => self.proofed.field.at(&field, at, cx),
+        };
+        match found {
             Some(m) => {
                 let rows = m.entries();
                 self.proofed.menu = Some((None, m));

@@ -761,6 +761,17 @@ impl Style {
         }
     }
 
+    /// How round its corners are drawn in these bounds. (Studio addition.)
+    pub(crate) fn round_corners(&self, bounds: Bounds<Pixels>, rem_size: Pixels) -> Corners<Pixels> {
+        self.corner_radii.to_pixels(rem_size).clamp_radii_for_quad_size(bounds.size)
+    }
+
+    /// Whether it draws a ground or an edge of its own. (Studio addition.)
+    #[cfg(debug_assertions)]
+    pub(crate) fn is_seen(&self) -> bool {
+        self.background.as_ref().and_then(Fill::color).is_some_and(|c| !c.is_transparent()) || self.is_border_visible()
+    }
+
     fn is_border_visible(&self) -> bool {
         self.border_color
             .is_some_and(|color| !color.is_transparent())

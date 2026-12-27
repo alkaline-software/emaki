@@ -153,16 +153,17 @@ pub fn edge_fade(handle: &gpui::ScrollHandle, ground: gpui::Hsla, top: bool) -> 
 pub fn edge_fade_by(room: impl Fn(&App) -> (gpui::Pixels, gpui::Pixels) + 'static, ground: gpui::Hsla, top: bool) -> gpui::Div {
     use gpui::{canvas, div, fill, linear_color_stop, linear_gradient, px, ParentElement as _, Styled as _};
     let paint = canvas(
-        move |_, _, cx| {
+        move |bounds, window, cx| {
             let (at, most) = room(cx);
-            fade_strength(f32::from(if top { at } else { most - at }))
+            // As round as the box it is in.
+            (fade_strength(f32::from(if top { at } else { most - at })), window.round_within(bounds))
         },
-        move |bounds, strength, window, _| {
+        move |bounds, (strength, corners), window, _| {
             if strength <= 0. {
                 return;
             }
             let (from, to) = if top { (ground.opacity(strength), ground.opacity(0.)) } else { (ground.opacity(0.), ground.opacity(strength)) };
-            window.paint_quad(fill(bounds, linear_gradient(180., linear_color_stop(from, 0.), linear_color_stop(to, 1.))));
+            window.paint_quad(fill(bounds, linear_gradient(180., linear_color_stop(from, 0.), linear_color_stop(to, 1.))).corner_radii(corners));
         },
     )
     .size_full();

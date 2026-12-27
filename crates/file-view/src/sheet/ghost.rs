@@ -83,7 +83,8 @@ impl SheetPane {
     }
 
     pub(super) fn near_cell(&self, text: &str, at: usize, _: &App) -> Option<(PathBuf, Near)> {
-        let e = self.edit.as_ref().filter(|_| self.menus.open.is_none() && self.pop.is_none())?;
+        // Words that are painted (`paint/writing.rs`) have no gray ones among them.
+        let e = self.edit.as_ref().filter(|_| self.menus.open.is_none() && self.pop.is_none() && self.lettered.is_none())?;
         let formula = text.starts_with('=') && self.data.book().is_some();
         // A figure is the person's own to know.
         if !formula && !text.chars().any(char::is_alphabetic) {

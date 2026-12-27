@@ -42,6 +42,8 @@ pub(crate) struct Now {
     /// The language has marks for a comment, folds, a formatter.
     comments: bool,
     forms: bool,
+    /// A notebook whose cells can be run: whether the caret is in one, whether one is at work, whether its kernel is there, and the kernel's name.
+    runs: Option<(bool, bool, bool, SharedString)>,
     pdf: crate::reader::Now,
 }
 
@@ -104,6 +106,7 @@ impl Pane {
                 line.is_some() || block.is_some()
             },
             forms: written && self.form_key().is_some(),
+            runs: (to == Bar::Prose && self.runs_cells()).then(|| (self.canvas().is_some_and(|e| e.read(cx).in_code_cell()), self.runs.busy(), self.runs.there(), self.kernel_title().unwrap_or_else(|| t("Kernel").into()))),
             pdf: self.reader.as_ref().map(|r| r.read(cx).now(cx)).unwrap_or_default(),
         };
     }
@@ -124,6 +127,9 @@ impl Pane {
         }
         if let Some((cmd, with)) = crate::ribbon::command(id) {
             self.command(cmd, with, cx);
+        }
+        if let Some(name) = self.runs.chosen.take() {
+            self.choose_kernel(&name, window, cx);
         }
         if let Some(make) = self.bar_makes.take() {
             self.make(make, window, cx);
@@ -210,6 +216,20 @@ impl Pane {
                 word("tool-rule", "icons/minus.svg", phrase("Horizontal Line"), |p, w, cx| p.make(Make::Block(Block::Rule), w, cx)),
             ]);
         }
+        let runs = n.runs.as_ref().map(|(here, busy, there, kernel)| {
+            named(Hue::Data, vec![
+                word("tool-run", "icons/play.svg", phrase("Run Cell"), |p, w, cx| {
+                    p.run_here(false, w, cx);
+                })
+                .short(phrase("Run"))
+                .keys("⌘↩")
+                .live(*here),
+                word("tool-run-all", "icons/player-skip-forward.svg", phrase("Run All"), |p, w, cx| p.run_all(w, cx)),
+                word("tool-interrupt", "icons/stop.svg", phrase("Interrupt"), |p, w, cx| p.interrupt(w, cx)).live(*busy),
+                word("tool-restart", "icons/refresh-cw.svg", phrase("Restart Kernel"), |p, w, cx| p.restart_kernel(w, cx)).short(phrase("Restart")).live(*there),
+                word("tool-kernel", "icons/cpu.svg", phrase("Kernel"), |p, _, cx| p.drop_kernels(cx)).face(crate::ribbon::Face::Words(kernel.to_string(), 150.)),
+            ])
+        });
         let mut sets = vec![
             set(Hue::Text, vec![
                 word("tool-h1", "icons/h-1.svg", phrase("Heading 1"), |p, w, cx| p.tool(Tool::Heading(1), w, cx)).lit(h.heading == 1).live(line),
@@ -222,6 +242,8 @@ impl Pane {
             named(Hue::Put, more),
         ];
         sets.push(named(Hue::Plain, self.find_tools(true)));
+        // A notebook's first are those that run it.
+        sets.splice(0..0, runs);
         if n.forms {
             sets.push(named(Hue::Look, vec![word("tool-form", "icons/wand.svg", phrase("Tidy Up"), |p, w, cx| p.form(w, cx))]));
         }
@@ -281,12 +303,13 @@ impl Pane {
     fn pdf_tools(&self) -> Vec<Set<Self>> {
         let n = &self.bar_now.pdf;
         let live = n.live;
-        let size = |tool: Button<Self>, fit: Fit| tool.lit(n.fit == fit);
+        let size = |tool: Button<Self>, fit: Fit| tool.lit(n.fit == fit && !n.contact);
         let mut sets = vec![
             set(Hue::Lay, vec![
                 read!("pdf-two", "icons/book-open.svg", phrase("Two Pages"), "pdf-two", |r, _, cx| r.two_turn(cx)).lit(n.two),
-                read!("pdf-left", "icons/rotate.svg", phrase("Rotate Left"), "pdf-left", |r, _, cx| r.turn_by(3, cx)),
-                read!("pdf-turn", "icons/rotate-clockwise.svg", phrase("Rotate Right"), "pdf-right", |r, _, cx| r.turn_by(1, cx)),
+                read!("pdf-left", "icons/rotate.svg", phrase("Rotate Left"), "pdf-left", |r, _, cx| r.turn_key(3, cx)),
+                read!("pdf-turn", "icons/rotate-clockwise.svg", phrase("Rotate Right"), "pdf-right", |r, _, cx| r.turn_key(1, cx)),
+                read!("pdf-contact", "icons/layout-grid.svg", phrase("Contact Sheet"), "pdf-contact", |r, _, cx| r.contact_turn(cx)).lit(n.contact),
             ]),
             set(Hue::Look, vec![read!("pdf-night", "icons/moon.svg", phrase("Dark Pages"), "pdf-dark", |r, _, cx| r.toggle_night(cx)).lit(n.night)]),
             set(Hue::Plain, vec![word("pdf-search", "icons/search.svg", phrase("Find"), |p, w, cx| {
@@ -302,6 +325,7 @@ impl Pane {
                 size(word("pdf-page-fit", "icons/focus-2.svg", phrase("Fit Page"), |p, _, cx| p.pdf_size(Fit::Page, cx)).reads().keys(crate::shortcuts::signs("zoom-reset")), Fit::Page),
                 size(word("pdf-page-wide", "icons/width-wide.svg", phrase("Fit Width"), |p, _, cx| p.pdf_size(Fit::Width, cx)).reads(), Fit::Width),
                 size(word("pdf-page-whole", "icons/file.svg", phrase("Whole Page"), |p, _, cx| p.pdf_size(Fit::Whole, cx)).reads().keys(crate::shortcuts::signs("pdf-fit")), Fit::Whole),
+                crate::reader::tools::magnifier(n.glass),
             ]),
             set(Hue::Plain, vec![
                 read!("pdf-back", "icons/arrow-left.svg", phrase("Back"), "pdf-back", |r, _, cx| r.history(true, cx)).live(n.back),
@@ -423,6 +447,9 @@ impl Ribbon for Pane {
     }
     fn ready(&mut self, _: &mut Window, _: &mut Context<Self>) {}
     fn command(&mut self, cmd: &str, with: serde_json::Value, _: &mut Context<Self>) {
+        if let ("kernel", Some(name)) = (cmd, with.as_str()) {
+            self.runs.chosen = Some(name.to_string());
+        }
         const CALLOUTS: [&str; 5] = ["note", "tip", "important", "warning", "caution"];
         if let ("callout", Some(kind)) = (cmd, CALLOUTS.into_iter().find(|k| with == *k)) {
             self.bar_makes = Some(Make::Block(Block::Callout(kind, self.bar_now.quarto)));

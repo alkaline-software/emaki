@@ -6,7 +6,47 @@ use aes::cipher::{BlockCipherDecrypt as _, BlockCipherEncrypt as _, KeyInit as _
 use hayro_syntax::object::{Dict, Name, String as PdfString};
 use sha2::Digest as _;
 
-use super::val::Id;
+use super::val::{name, Dic, Id, Val};
+
+/// What a file made here is locked with. With no password to open it anyone does, and what they may do is what is said here; its owner may do anything by theirs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Protect {
+    pub open: String,
+    /// The owner's. With none the password it opens with is the owner's too, and nothing is forbidden.
+    pub owner: String,
+    pub print: bool,
+    pub copy: bool,
+    pub change: bool,
+}
+
+impl Default for Protect {
+    fn default() -> Self {
+        Protect { open: String::new(), owner: String::new(), print: true, copy: true, change: true }
+    }
+}
+
+impl Protect {
+    /// Whether there is anything to lock with.
+    pub fn locks(&self) -> bool {
+        !self.open.is_empty() || !self.owner.is_empty()
+    }
+
+    /// What the rest may do, a bit each (ISO 32000-2, table 22). Reading aloud is never forbidden, and the bits nobody has named are on.
+    fn bits(&self) -> u32 {
+        let none = !0u32 & !(3 | 4 | 8 | 16 | 32 | 256 | 1024 | 2048);
+        none | if self.print { 4 | 2048 } else { 0 } | if self.copy { 16 } else { 0 } | if self.change { 8 | 32 | 256 | 1024 } else { 0 }
+    }
+}
+
+/// A password as it is written: one letter one way, whichever way it was typed, and no longer than the format takes.
+pub fn password(typed: &str) -> String {
+    use unicode_normalization::UnicodeNormalization as _;
+    let mut out: String = typed.nfkc().collect();
+    while out.len() > 127 {
+        out.pop();
+    }
+    out
+}
 
 const PADDING: [u8; 32] = [
     0x28, 0xBF, 0x4E, 0x5E, 0x4E, 0x75, 0x8A, 0x41, 0x64, 0x00, 0x4E, 0x56, 0xFF, 0xFA, 0x01, 0x08, 0x2E, 0x2E, 0x00, 0xB6, 0xD0, 0x68, 0x3E, 0x80, 0x2F, 0x0C, 0xA9, 0xFE, 0x64, 0x53, 0x69, 0x7A,
@@ -163,6 +203,46 @@ pub(super) fn users(dict: &Dict<'_>, owner: &[u8]) -> Option<Vec<u8>> {
 }
 
 impl Lock {
+    /// A new lock, with the dictionary a file has of it: AES of 256 bits, revision 6, which every reader of these ten years opens. None where the system gives no chance to make a key of.
+    pub(super) fn new(with: &Protect) -> Option<(Dic, Self)> {
+        let (open, owner) = (password(&with.open), password(&with.owner));
+        let owner = if owner.is_empty() { open.clone() } else { owner };
+        let mut all = [0u8; 32 + 16 + 16 + 4];
+        getrandom::fill(&mut all).ok()?;
+        let (key, rest) = all.split_at(32);
+        let may = if with.owner.is_empty() { Protect::default().bits() } else { with.bits() };
+        // Its own salt to know a password by, and one to lock the key by it with.
+        let shut = |password: &str, salt: &[u8], user: &[u8]| {
+            let own = hash(password.as_bytes(), &salt[..8], user, 6);
+            let by = hash(password.as_bytes(), &salt[8..], user, 6);
+            ([&own[..], salt].concat(), aes_shut(&by, [0; 16], key))
+        };
+        let (u, ue) = shut(&open, &rest[..16], &[]);
+        let (o, oe) = shut(&owner, &rest[16..32], &u);
+        let mut said = [0xff; 16];
+        said[..4].copy_from_slice(&may.to_le_bytes());
+        said[8..12].copy_from_slice(b"Tadb");
+        said[12..].copy_from_slice(&rest[32..36]);
+        let filter = Dic::new([("StdCF", Val::Dict(Dic::new([("AuthEvent", name("DocOpen")), ("CFM", name("AESV3")), ("Length", Val::Int(32))])))]);
+        let dic = Dic::new([
+            ("Filter", name("Standard")),
+            ("V", Val::Int(5)),
+            ("R", Val::Int(6)),
+            ("Length", Val::Int(256)),
+            ("P", Val::Int(may as i32 as i64)),
+            ("O", Val::Str(o)),
+            ("U", Val::Str(u)),
+            ("OE", Val::Str(oe)),
+            ("UE", Val::Str(ue)),
+            ("Perms", Val::Str(aes_shut(key, [0; 16], &said))),
+            ("EncryptMetadata", Val::Bool(true)),
+            ("CF", Val::Dict(filter)),
+            ("StmF", name("StdCF")),
+            ("StrF", name("StdCF")),
+        ]);
+        Some((dic, Lock { key: key.to_vec(), strings: How::Aes256, streams: How::Aes256, owner: true, may, meta: true }))
+    }
+
     /// The lock of a file that `password` opens; none where it is of a kind not known, or the password another.
     pub(super) fn open(dict: &Dict<'_>, id: &[u8], password: &[u8]) -> Option<Self> {
         let said = Said::of(dict)?;
@@ -245,6 +325,10 @@ impl Said {
 
 /// Sixteen bytes nobody could have said before.
 fn chance() -> [u8; 16] {
+    let mut out = [0; 16];
+    if getrandom::fill(&mut out).is_ok() {
+        return out;
+    }
     let one = || std::collections::hash_map::RandomState::new().build_hasher().finish().to_le_bytes();
     let (a, b) = (one(), one());
     std::array::from_fn(|n| if n < 8 { a[n] } else { b[n - 8] })
@@ -252,7 +336,6 @@ fn chance() -> [u8; 16] {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use super::super::val::{name, Dic, Val};
     use super::*;
 
     /// A lock of each kind there is, with the dictionary a file has of it.

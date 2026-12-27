@@ -142,6 +142,20 @@ impl file_view::Host for Emaki {
         crate::sys::unopened(address);
     }
 
+    /// Settings, Fonts, where the faces for Office's documents are fetched at
+    /// the page's foot.
+    fn faces(&self) -> Option<fn(&mut App)> {
+        // In a panel beside another app there are no settings of its own.
+        (!crate::beside::on()).then_some(|cx: &mut App| {
+            cx.defer(|cx| {
+                crate::in_main(cx, |w, _, cx| {
+                    w.open_settings(Some("fonts"), cx);
+                    w.settings_to_foot();
+                })
+            })
+        })
+    }
+
     /// A text is exported in any of the faces the conversation is set in.
     fn export(&self) -> file_view::export::Wants {
         let group = |faces: &'static [crate::fonts::Face]| faces.iter().filter(|f| crate::fonts::ready(f.key)).map(|f| (f.name.into(), f.family.into())).collect();
@@ -765,7 +779,7 @@ impl Workbench {
                             h_flex().w_full().pt(px(2.)).gap(px(8.)).child(discard).child(div().flex_1()).child(cancel).child(save).into_any_element()
                         }
                     })
-                    .with_animation(ElementId::Name(format!("file-ask-in-{}", self.file_ask_serial).into()), Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(t).mt(px(-6. * (1. - t)))),
+                    .with_animation(ElementId::Name(format!("file-ask-in-{}", self.file_ask_serial).into()), Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(t)),
             )
             .into_any_element()
     }
@@ -832,8 +846,9 @@ impl Workbench {
     }
 
     /// A video or a sound in the system's own player, a web view over the
-    /// pane's room: made when one shows, told of another, put out of sight
-    /// while the window draws over its pages, and let go with the file.
+    /// pane's room: made when one shows, told of another, and let go with the
+    /// file. Off a Mac it is put out of sight while the window draws over its
+    /// pages, since it is drawn over the window's own.
     fn file_media_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.file_drawn().filter(|(_, leaving)| !leaving && self.page == Page::Session && self.file_pane_shown()).and_then(|(v, _)| matches!(v.shown, Shown::Media).then(|| (v.path.clone(), v.mtime)));
         let Some((path, mtime)) = shown else {
@@ -849,7 +864,7 @@ impl Workbench {
         let over = self.over_page() || self.notice_on_file();
         match self.file_web.as_mut() {
             Some(web) => web.load(&path, page, mtime),
-            None => self.file_web = file_view::html_web::Web::open(window, &path, page, mtime, &root, |_| {}),
+            None => self.file_web = file_view::html_web::Web::open(window, cx, &path, page, mtime, &root, |_| {}),
         }
         if let Some(web) = self.file_web.as_mut() {
             web.look(cx.theme().mode.is_dark());
@@ -910,8 +925,10 @@ impl Workbench {
                 .relative()
                 .size_full()
                 .when_some(self.file_web.as_ref().filter(|_| !leaving), |d, web| {
-                    let place = web.placer();
+                    let (place, covered) = (web.placer(), self.over_page() || self.notice_on_file());
                     d.child(canvas(move |bounds, _, _| place(bounds), |_, _, _, _| {}).absolute().inset_0())
+                        // Under what the window draws, on a Mac; with something over it the player hears no pointer.
+                        .children(web.under().map(|page| div().absolute().inset_0().child(page).when(covered, |d| d.child(div().absolute().inset_0().occlude()))))
                 })
                 .into_any_element(),
         };

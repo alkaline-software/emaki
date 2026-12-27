@@ -6,7 +6,7 @@
 use gridcraft_core::CellRef;
 use gridcraft_model::style::Underline;
 use gridcraft_model::workbook::CalcMode;
-use gridcraft_model::{ChartKind, Color, HAlign, Shape, ShapeTextAlign, ShapeTextAnchor, Style, Table};
+use gridcraft_model::{ChartKind, Color, ColumnShape, HAlign, Shape, ShapeTextAlign, ShapeTextAnchor, Style, Table};
 use serde_json::{json, Value};
 
 use super::data::a1;
@@ -112,7 +112,7 @@ pub(super) const FORMATS: [(&str, &str, &str); 11] = [
 ];
 
 /// Each by its words, the engine's type and its kind of that type.
-pub(super) const CHARTS: [(&str, &str, &str, &str); 51] = [
+pub(super) const CHARTS: [(&str, &str, &str, &str); 54] = [
     (phrase("Column"), "column", "clustered", "icons/chart-bar.svg"),
     (phrase("Stacked Column"), "column", "stacked", "icons/chart-column-stacked.svg"),
     (phrase("Bar"), "bar", "clustered", "icons/chart-bar-horizontal.svg"),
@@ -153,6 +153,9 @@ pub(super) const CHARTS: [(&str, &str, &str, &str); 51] = [
     (phrase("3-D Stacked Column"), "column", "stacked3d", "icons/chart-column-stacked.svg"),
     (phrase("3-D 100% Stacked Column"), "column", "stacked1003d", "icons/chart-column-stacked.svg"),
     (phrase("3-D Column"), "column", "ranks3d", "icons/chart-bar.svg"),
+    (phrase("Clustered Cylinder"), "column", "cylinder3d", "icons/cylinder.svg"),
+    (phrase("Clustered Cone"), "column", "cone3d", "icons/cone-solid.svg"),
+    (phrase("Clustered Pyramid"), "column", "pyramid3d", "icons/pyramid.svg"),
     (phrase("3-D Clustered Bar"), "bar", "clustered3d", "icons/chart-bar-horizontal.svg"),
     (phrase("3-D Stacked Bar"), "bar", "stacked3d", "icons/chart-bar-stacked.svg"),
     (phrase("3-D 100% Stacked Bar"), "bar", "stacked1003d", "icons/chart-bar-stacked.svg"),
@@ -381,7 +384,12 @@ impl SheetPane {
 
     pub(super) fn style_here(&self) -> Style {
         let at = self.at_now();
-        self.data.book().map(|b| b.style_of(at).into_owned()).unwrap_or_default()
+        let mut st = self.data.book().map(|b| b.style_of(at).into_owned()).unwrap_or_default();
+        // Of a cell being written in, the letters chosen.
+        if let Some(l) = self.letters() {
+            st.font = l.now(&st.font);
+        }
+        st
     }
 
     fn home(&self) -> Vec<Set<Self>> {
@@ -812,6 +820,14 @@ impl SheetPane {
                 does("sheet-chart-turn", "icons/table-transpose.svg", phrase("Switch Row/Column"), "chart.switchRowColumn", json!({"chart": o.id})).live(c.source.is_some()),
             ]),
         ];
+        // One in three dimensions is turned, and its columns are of a shape.
+        if c.in_room() {
+            let mut deep = vec![call("sheet-chart-room", "icons/rotate.svg", phrase("3-D Rotation"), |this: &mut Self, w, cx| this.open_form(Topic::of("chart-turn"), "sheet-chart-room", w, cx))];
+            if c.has_solids() {
+                deep.push(menu("sheet-chart-shape", "icons/cylinder.svg", phrase("Column Shape"), self.shape_rows(o, c)));
+            }
+            all.push(named(Hue::Look, deep));
+        }
         all.extend(self.arrange(o));
         all
     }
@@ -1550,11 +1566,16 @@ pub(super) fn size_tool() -> crate::ribbon::Tool<SheetPane> {
     call("sheet-object-size", "icons/dimensions.svg", phrase("Size…"), |this: &mut SheetPane, w, cx| this.ask_for(Asked::Size, "sheet-object-size", w, cx))
 }
 
-/// A chart's kind, and whether its lines bend, whether it is in three dimensions, whether it is a pie with another beside it, a pie or a bar, and whether its series stand one behind another.
-pub(super) type Kind = (ChartKind, bool, bool, Option<bool>, bool);
+/// A chart's kind, and whether its lines bend, whether it is in three dimensions, whether it is a pie with another beside it, a pie or a bar, whether its series stand one behind another, and what its columns are where that has a name of its own.
+pub(super) type Kind = (ChartKind, bool, bool, Option<bool>, bool, Option<ColumnShape>);
 
 pub(super) fn kind_of(c: &gridcraft_model::Chart) -> Kind {
-    (c.kind, matches!(c.kind, ChartKind::ScatterLines | ChartKind::ScatterLinesMarkers) && c.series.iter().any(|s| s.smooth), c.more.deep.is_some(), c.more.second.map(|s| s.bar), c.more.ranks)
+    (c.kind, matches!(c.kind, ChartKind::ScatterLines | ChartKind::ScatterLinesMarkers) && c.series.iter().any(|s| s.smooth), c.more.deep.is_some(), c.more.second.map(|s| s.bar), c.more.ranks, named_shape(c.kind, &c.more))
+}
+
+/// The shape of a chart's columns, where a kind is called by it: each beside the others and no box.
+fn named_shape(kind: ChartKind, more: &gridcraft_model::ChartMore) -> Option<ColumnShape> {
+    Some(more.shape).filter(|s| *s != ColumnShape::Box && kind == ChartKind::ColumnClustered && !more.ranks)
 }
 
 /// Some of the kinds of chart as rows of a menu, each with what `with` says
@@ -1566,7 +1587,7 @@ pub(super) fn chart_rows(some: std::ops::Range<usize>, cmd: &str, with: &Value, 
             let mut all = with.clone();
             (all["type"], all["subtype"]) = (json!(kind), json!(sub));
             let more = gridcraft_engine::cmd::insert::chart_more(kind, sub);
-            row_on(cmd, all, icon, t(words), now == Some((gridcraft_engine::cmd::insert::chart_kind(kind, sub), sub.starts_with("smooth"), more.deep.is_some(), more.second.map(|s| s.bar), more.ranks)))
+            row_on(cmd, all, icon, t(words), now == Some((gridcraft_engine::cmd::insert::chart_kind(kind, sub), sub.starts_with("smooth"), more.deep.is_some(), more.second.map(|s| s.bar), more.ranks, named_shape(gridcraft_engine::cmd::insert::chart_kind(kind, sub), &more))))
         })
         .collect()
 }
@@ -1881,6 +1902,13 @@ impl Ribbon for SheetPane {
             window.focus(&self.focus_handle(cx), cx);
         }
     }
+    fn ready_for(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.letters_take(id) {
+            return self.ready(window, cx);
+        }
+        self.close_pop(cx);
+        self.picker.update(cx, |p, cx| p.close(window, cx));
+    }
     fn command(&mut self, cmd: &str, with: Value, cx: &mut Context<Self>) {
         if self.told(cmd, cx) || self.thing_command(cmd, &with, cx) {
             return;
@@ -2156,6 +2184,9 @@ mod tests {
             (chart(), "chart.set", json!({"dataLabels": true})),
             (chart(), "chart.set", json!({"gridlines": false})),
             (chart(), "chart.switchRowColumn", json!({})),
+            ([chart(), vec![("chart.changeType", json!({"type": "column", "subtype": "clustered3d"}))]].concat(), "chart.set", json!({"eye": {"up": 40, "around": 75}})),
+            ([chart(), vec![("chart.changeType", json!({"type": "bar", "subtype": "stacked3d"}))]].concat(), "chart.set", json!({"shape": "pyramidToMax"})),
+            ([chart(), vec![("chart.changeType", json!({"type": "column", "subtype": "cylinder3d"}))]].concat(), "chart.set", json!({"shape": "coneToMax", "series": 0})),
             (chart(), "chart.addElement", json!({"element": "trendline", "type": "linear"})),
             (chart(), "chart.addElement", json!({"element": "trendline", "type": "movingAverage"})),
             (chart(), "chart.changeColors", json!({"palette": "monochrome"})),

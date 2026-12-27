@@ -28,7 +28,7 @@ pub const MENU_OUT: Duration = Duration::from_millis(110);
 pub const FOLD_ANIM: Duration = Duration::from_millis(200);
 /// A choice's plate sliding, a sidebar, a tab.
 pub const SLIDE: Duration = Duration::from_millis(220);
-/// A page's content fading and rising in.
+/// A page's content fading in.
 pub const PAGE_IN: Duration = Duration::from_millis(240);
 
 /// A ground under the pointer coming and going, and what a press lights.
@@ -256,6 +256,46 @@ thread_local! {
     static FRAME: Cell<Option<Instant>> = const { Cell::new(None) };
     /// Whether the person asked for less motion.
     static STILL: Cell<bool> = const { Cell::new(false) };
+    /// What each window showed last, and the window whose frame being drawn
+    /// is the first of another (`shows`).
+    static SHOWN: RefCell<HashMap<u64, u64>> = RefCell::default();
+    static NEW: Cell<Option<u64>> = const { Cell::new(None) };
+    /// How deep in what is shown the drawing is (`within`).
+    static WITHIN: Cell<u32> = const { Cell::new(0) };
+}
+
+/// What a window shows, a file by its own number, said as it begins to be
+/// drawn. Two files of a kind have the same tools under the same keys, and
+/// one shown in the other's place found its tools as the other had left them,
+/// or as they were when one of its kind was last seen: the arrow of the tools
+/// turned over once more in every file gone to, and one's alignment faded
+/// into the other's. In the first frame of another everything stands where it
+/// belongs, and only what changes after that moves.
+pub fn shows(what: u64) {
+    let here = HERE.get();
+    if SHOWN.with(|s| s.borrow_mut().insert(here, what)) != Some(what) {
+        NEW.set(Some(here));
+    }
+}
+
+/// Held while something of what is shown is drawn: the tabs over it move as
+/// it changes, and it does not.
+pub struct Within(());
+
+pub fn within() -> Within {
+    WITHIN.set(WITHIN.get() + 1);
+    Within(())
+}
+
+impl Drop for Within {
+    fn drop(&mut self) {
+        WITHIN.set(WITHIN.get() - 1);
+    }
+}
+
+/// Whether what is being drawn is seen for the first time in its place.
+fn first_seen() -> bool {
+    WITHIN.get() > 0 && NEW.get() == Some(HERE.get())
 }
 
 /// The moment a motion goes by: one for all of a frame. What a thing drew
@@ -285,6 +325,7 @@ pub fn drawing(window: &mut Window, cx: &mut App) {
     cx.defer(|_| FRAME.set(None));
     let here = window.window_handle().window_id().as_u64();
     HERE.set(here);
+    NEW.set(None);
     TALL.set(f32::from(window.viewport_size().height));
     window.defer(cx, move |window, _| {
         let begun = BEGUN.with(|b| {
@@ -329,7 +370,11 @@ pub fn lively(key: &str, icon: &'static str) -> SharedString {
 /// turned. The first sight plays nothing.
 pub fn turned(key: &str, icon: &'static str, on: bool) -> SharedString {
     with_light(key, |l| {
-        let turned = l.was.replace(on).is_some_and(|was| was != on);
+        let first = first_seen();
+        if first {
+            l.plays = None;
+        }
+        let turned = l.was.replace(on).is_some_and(|was| was != on) && !first;
         let worn = icons::moving::worn(icon, on);
         // A pointer passing over leaves a switch be.
         l.icon = worn;
@@ -360,7 +405,9 @@ pub fn strength(key: &str, to: f32) -> f32 {
     LIGHTS.with(|l| {
         let mut all = l.borrow_mut();
         let on = all.entry(HERE.get()).or_default().entry(key.to_string().into()).or_default().on.get_or_insert(Glide::rest(to, HOVER).soft());
-        if on.to() != to {
+        if first_seen() {
+            *on = Glide::rest(to, HOVER).soft();
+        } else if on.to() != to {
             on.head(to);
             if !on.done() {
                 BEGUN.with(|b| b.borrow_mut().insert((HERE.get(), key.to_string().into())));
@@ -779,10 +826,10 @@ pub fn tip(text: impl Into<SharedString>, window: &mut Window, cx: &mut App) -> 
     gpui_component::tooltip::Tooltip::element(move |_, _| key_text(&text)).build(window, cx)
 }
 
-/// A page's content, fading and rising into place when it arrives,
+/// A page's content, fading in where it stands when it arrives,
 /// keyed on the page so it plays once each time the page is shown.
 pub fn page_in(id: impl Into<SharedString>, el: Div) -> AnyElement {
-    el.with_animation(ElementId::Name(id.into()), Animation::new(PAGE_IN).with_easing(ease_out_quint()), |d, t| d.opacity(t).pt(px(8. * (1. - t)))).into_any_element()
+    el.with_animation(ElementId::Name(id.into()), Animation::new(PAGE_IN).with_easing(ease_out_quint()), |d, t| d.opacity(t)).into_any_element()
 }
 
 /// Something that lies over the whole window with no way out of its own

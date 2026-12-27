@@ -54,6 +54,8 @@ pub(crate) struct DocCanvas {
     /// What a notebook's cells printed, by the names their lines go by
     /// (`file_core::notebook`). None for any other text.
     pub(crate) printed: Option<file_core::notebook::Kept>,
+    /// The key each cell's printed was last drawn by, by its name.
+    drawn: HashMap<String, u64>,
     /// Where what the text names leads, and the lines that are one thing
     /// (`pane/things.rs`).
     pub(crate) names: things::Names,
@@ -155,11 +157,12 @@ impl Pane {
                         _ => this.doc_menu(editor, *at, menu.table.clone(), cx),
                     },
                 },
+                EditorEvent::RunCode(line) => this.run_line(*line, window, cx),
                 EditorEvent::OpenLink(url) => this.open_link(&SharedString::from(url.clone()), window, cx),
                 EditorEvent::Moved => cx.notify(),
                 _ => {}
             })];
-            self.doc_canvas = Some(DocCanvas { path, editor, held: std::mem::take(&mut source), states: HashMap::new(), kept: KeptViews::default(), waves: HashMap::new(), made: None, formulas: HashSet::new(), formulas_for: None, printed: book.as_ref().map(|_| Default::default()), names: Default::default(), _subs: subs });
+            self.doc_canvas = Some(DocCanvas { path, editor, held: std::mem::take(&mut source), states: HashMap::new(), kept: KeptViews::default(), waves: HashMap::new(), made: None, formulas: HashSet::new(), formulas_for: None, printed: book.as_ref().map(|_| Default::default()), drawn: HashMap::new(), names: Default::default(), _subs: subs });
         }
         let canvas = self.doc_canvas.as_mut()?;
         if changed && !fresh {
@@ -255,9 +258,13 @@ impl Pane {
             },
             None => file_core::coding::keep_ends(&canvas.held, &now),
         };
-        if now == *canvas.held {
-            return;
-        }
+        self.doc_put(now, window, cx);
+    }
+
+    /// The file's text as it is to be, put in its editor: the stretch that
+    /// differs and no more, a step of its undo.
+    pub(crate) fn doc_put(&mut self, now: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(canvas) = self.doc_canvas.as_mut().filter(|c| now != *c.held) else { return };
         let Some(state) = self.editor.as_ref().filter(|ed| ed.path == canvas.path).map(|ed| ed.state.clone()) else { return };
         let old = std::mem::replace(&mut canvas.held, Held::new(now.as_str()));
         let head = file_core::doc_edit::alike(old.as_bytes(), now.as_bytes());
@@ -329,7 +336,8 @@ impl Pane {
             h.finish()
         };
         let editor = canvas.editor.clone();
-        let made = (editor.read(cx).version(), look_key);
+        // A cell at work prints with nothing typed.
+        let made = (editor.read(cx).version(), look_key.wrapping_add(self.runs.rev()));
         if canvas.made == Some(made) {
             return;
         }
@@ -367,7 +375,7 @@ impl Pane {
         // The lines that are one thing are drawn by themselves, and the rest
         // is read as if they were empty.
         let things = if book || quarto.is_some() { Vec::new() } else { self.thing_pieces(&source, window, cx) };
-        let made = (editor.read(cx).version(), look_key);
+        let made = (editor.read(cx).version(), look_key.wrapping_add(self.runs.rev()));
         let source = things::without(&source, &things.iter().map(|p| p.first).collect());
         let ranges = piece_ranges(&source, quarto.is_some());
         // The text as the reading view has it, and where each word of the one is
@@ -401,7 +409,9 @@ impl Pane {
             let first = lines_before;
             let body = source[range.clone()].trim_end_matches('\n');
             // A notebook's own lines are drawn as what they stand for.
-            if let Some(piece) = canvas.printed.as_ref().and_then(|kept| cell_line(body, first, kept, look_key, size)) {
+            if let Some(mut piece) = canvas.printed.as_ref().and_then(|kept| cell_line(body, first, kept, &self.runs, look_key, size)) {
+                // What it prints is another thing than before, laid out as tall as that was till it is measured.
+                piece.was = file_core::notebook::output_of(body).and_then(|name| canvas.drawn.insert(name.to_string(), piece.key)).filter(|was| *was != piece.key);
                 used.insert(piece.key);
                 pieces.push(piece);
                 continue;
@@ -645,23 +655,39 @@ pub(crate) fn notebook(path: &Path) -> bool {
 }
 
 /// A notebook's line that parts two cells, as a hairline, or that names what a
-/// cell printed, as that, with the number it ran by at its right. None for any
-/// other.
-fn cell_line(body: &str, line: usize, kept: &file_core::notebook::Kept, look_key: u64, size: f32) -> Option<live::Piece> {
-    use file_core::notebook::{output_of, printed, Printed, CELL};
-    let key_of = |what: &str| {
+/// cell printed, as that, with the number it ran by at its right, or a mark
+/// there while it is at work. None for any other.
+fn cell_line(body: &str, line: usize, kept: &file_core::notebook::Kept, runs: &running::Runs, look_key: u64, size: f32) -> Option<live::Piece> {
+    use file_core::notebook::{output_of, printed, shown, Printed, CELL};
+    let key_of = |what: &dyn Fn(&mut dyn Hasher)| {
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (what, "cell", look_key).hash(&mut h);
+        what(&mut h);
+        h.write_u64(look_key);
         h.finish()
     };
     let piece = |key: u64, stop, draw| Some(live::Piece { stop: Some(stop), ..live::Piece::new(line, line, key, draw) });
     if body.trim() == CELL {
         let draw: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement> = Rc::new(|_, cx| div().w_full().h(px(17.)).py(px(8.)).child(div().w_full().h(px(1.)).bg(cx.theme().border)).into_any_element());
-        return piece(key_of(CELL), live::Stop::Parts, draw);
+        return piece(key_of(&|h| h.write(CELL.as_bytes())), live::Stop::Parts, draw);
     }
-    let raw = kept.get(output_of(body)?).cloned().unwrap_or_default();
-    let key = key_of(&raw);
-    let (ran, what) = printed(&raw);
+    let name = output_of(body)?;
+    // As it is in the notebook, or as it comes.
+    let at_work = runs.live(name);
+    let (ran, what, key) = match at_work {
+        Some(live) => {
+            let what = shown(&live.outputs);
+            // At work it may take more room than it needs (`Runs::tall`).
+            let key = key_of(&|h| h.write(format!("at work {what:?}").as_bytes()));
+            (live.count, what, key)
+        }
+        None => {
+            let (ran, what) = printed(kept.get(name).map(String::as_str).unwrap_or_default());
+            let key = key_of(&|h| h.write(format!("{what:?}").as_bytes()));
+            (ran, what, key)
+        }
+    };
+    let state = at_work.map(|live| (live.runs, live.old));
+    let (name, tall) = (name.to_string(), runs.tall());
     // Each picture read once, not at each draw.
     let what: Rc<Vec<(Printed, Option<Arc<Image>>)>> = Rc::new(
         what.into_iter()
@@ -683,10 +709,25 @@ fn cell_line(body: &str, line: usize, kept: &file_core::notebook::Kept, look_key
         let theme = cx.theme();
         let quiet = theme.muted_foreground;
         let code = crate::fonts::code_px(size);
+        let left_out = |n: usize| div().text_color(quiet).child(format!("… {}", count(n, "{n} line", "{n} lines"))).into_any_element();
         let rows = what.iter().map(|(p, picture)| match (p, picture) {
-            (_, Some(picture)) => img(ImageSource::Image(picture.clone())).max_w_full().into_any_element(),
+            // Cornered and edged as a picture among words is.
+            (_, Some(picture)) => div()
+                .flex()
+                .child(
+                    div()
+                        .relative()
+                        .max_w_full()
+                        .child(img(ImageSource::Image(picture.clone())).max_w_full().rounded(px(crate::figure::ROUND)))
+                        .child(div().absolute().inset_0().rounded(px(crate::figure::ROUND)).border_1().border_color(theme.border)),
+                )
+                .into_any_element(),
             (Printed::Error(words), _) => div().text_color(theme.danger).child(words.clone()).into_any_element(),
-            (Printed::Words(words), _) => v_flex().children(words.trim_end().lines().map(|l| div().min_h(px(code * 1.5)).child(l.to_string())).collect::<Vec<_>>()).into_any_element(),
+            (Printed::Words(words), _) => {
+                let lines: Vec<&str> = words.trim_end().split('\n').collect();
+                v_flex().children(cut(&lines, |l| div().child(l.join("\n")).into_any_element(), left_out)).into_any_element()
+            }
+            (Printed::Inked(lines), _) => v_flex().children(cut(lines, |l| div().child(inked(l, theme)).into_any_element(), left_out)).into_any_element(),
             _ => div().into_any_element(),
         });
         h_flex()
@@ -699,11 +740,86 @@ fn cell_line(body: &str, line: usize, kept: &file_core::notebook::Kept, look_key
             .text_size(px(code))
             .line_height(px(code * 1.5))
             .text_color(theme.foreground.opacity(0.8))
-            .child(v_flex().flex_1().min_w_0().gap(px(6.)).children(rows))
-            .children(ran.map(|n| div().flex_shrink_0().text_color(quiet).child(format!("[{n}]"))))
+            .map(|d| match state {
+                Some(_) => d.min_h(px(tall.borrow().get(&name).copied().unwrap_or(0.))),
+                None => {
+                    let (name, tall) = (name.clone(), tall.clone());
+                    d.relative().child(canvas(move |b, _, _| {
+                        tall.borrow_mut().insert(name, f32::from(b.size.height));
+                    }, |_, _, _, _| ()).absolute().inset_0())
+                }
+            })
+            // What is from the time before is on its way out.
+            .child(v_flex().flex_1().min_w_0().min_h(px(code * 1.5)).gap(px(6.)).when(state.is_some_and(|(_, old)| old), |d| d.opacity(0.45)).children(rows))
+            .map(|d| match state {
+                Some((runs, _)) => d.child(at_work_mark(runs, code, theme)),
+                None => d.children(ran.map(|n| div().flex_shrink_0().text_color(quiet).child(format!("[{n}]")))),
+            })
             .into_any_element()
     });
     piece(key, live::Stop::Kept, draw)
+}
+
+/// The most lines drawn of one text a cell printed: its first and its last, and how many are between.
+const LINES: (usize, usize) = (400, 100);
+
+/// Each stretch is one text, since a row a line would be made at every frame, those out of sight too.
+fn cut<T>(lines: &[T], draw: impl Fn(&[T]) -> AnyElement, left_out: impl Fn(usize) -> AnyElement) -> Vec<AnyElement> {
+    let (first, last) = LINES;
+    if lines.len() <= first + last {
+        return vec![draw(lines)];
+    }
+    let rest = lines.len() - last;
+    vec![draw(&lines[..first]), left_out(rest - first), draw(&lines[rest..])]
+}
+
+/// Where a cell's number stands once it has run: a point between its brackets, breathing while the cell is at work and still while it waits.
+fn at_work_mark(runs: bool, code: f32, theme: &gpui_component::Theme) -> Div {
+    let (quiet, ink) = (theme.muted_foreground, theme.primary);
+    let side = (code * 0.62).round();
+    let mark = move |k: f32, ink: Hsla| div().size(px(side)).flex().items_center().justify_center().child(div().size(px(5.)).rounded_full().bg(ink.opacity(k)));
+    h_flex()
+        .flex_shrink_0()
+        .items_center()
+        .text_color(quiet)
+        .child("[")
+        .child(match runs {
+            true => crate::ambient::live(move |_, _| mark(0.65 + 0.35 * (crate::ambient::phase(Duration::from_millis(1600)) * std::f32::consts::TAU).cos(), ink)).into_any_element(),
+            false => mark(0.45, quiet).into_any_element(),
+        })
+        .child("]")
+}
+
+/// Lines in a terminal's colors, in the window's own inks.
+fn inked(lines: &[Vec<(String, file_core::notebook::Ink)>], theme: &gpui_component::Theme) -> StyledText {
+    use file_core::notebook::Hue;
+    let inks = if theme.mode.is_dark() { crate::look::INKS_DARK } else { crate::look::INKS_LIGHT };
+    let color = |hue: Hue| -> Option<Hsla> {
+        Some(match hue {
+            Hue::Plain => return None,
+            Hue::Quiet => theme.muted_foreground,
+            Hue::Red => theme.danger,
+            Hue::Green => rgb(inks.green).into(),
+            Hue::Yellow => rgb(inks.gold).into(),
+            Hue::Blue => rgb(inks.blue).into(),
+            Hue::Magenta => rgb(inks.violet).into(),
+            Hue::Cyan => rgb(inks.teal).into(),
+        })
+    };
+    let mut words = String::new();
+    let mut looks = Vec::new();
+    for (n, line) in lines.iter().enumerate() {
+        if n > 0 {
+            words.push('\n');
+        }
+        for (part, ink) in line {
+            let from = words.len();
+            words.push_str(part);
+            let look = HighlightStyle { color: color(ink.hue), background_color: color(ink.ground).map(|c| c.opacity(0.18)), font_weight: ink.bold.then_some(FontWeight::SEMIBOLD), ..Default::default() };
+            looks.push((from..words.len(), look));
+        }
+    }
+    StyledText::new(words).with_highlights(looks)
 }
 
 /// The language a file's words are marked up in, where it is not markdown.

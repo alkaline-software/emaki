@@ -905,9 +905,9 @@ impl SheetPane {
                     }
                 }
                 What::Chart => {
-                    if let Some(chart) = s.charts.iter().find(|x| x.id == of.id) {
+                    if let Some(chart) = s.charts.iter().find(|x| x.id == of.id).map(|c| self.chart_seen(c)) {
                         window.paint_quad(fill(p, theme.background).corner_radii(px(6.)).border_widths(px(1.)).border_color(theme.border));
-                        self.paint_chart(b, chart, p, k, theme, window, cx);
+                        self.paint_chart(b, &chart, p, k, theme, window, cx);
                     }
                 }
                 What::Shape => {

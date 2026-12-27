@@ -1,6 +1,6 @@
 //! Sublime Text's keys in the file's editor, and nowhere else: what its
 //! default key map (`Default (OSX).sublime-keymap`, and the Windows and
-//! Linux ones off a Mac) does to the text of one view with one selection.
+//! Linux ones off a Mac) does to the text of one view.
 //! Bound under `CONTEXT`, the editor's own text, so the
 //! composer, a name's field and the find card's field keep their keys,
 //! and a key the window has (⌘L, ⌘E, ⌘K) is the editor's while the
@@ -10,14 +10,16 @@
 //! The commands used most have their keys in `shortcuts.rs`, where
 //! Settings, Shortcuts, changes them; the rest are bound here.
 //!
-//! What needs more than one selection (⌘D's further cursors, ⇧⌘L), a
-//! project (⌘P, ⌘R, ⇧⌘F), panes, builds, macros or bookmarks is not
-//! here: the editor has one selection in one file. ⇧⌘V stays the
+//! Each does what it does at every caret there is (`at_each_caret`).
+//!
+//! What needs a project (⌘P, ⌘R, ⇧⌘F), panes, builds, macros or bookmarks
+//! is not here: the editor has one file. ⇧⌘V stays the
 //! window's, rendered or raw, not Sublime's Paste and Indent.
 
 use std::ops::Range;
 
 use gpui::{actions, AnyElement, Context, InteractiveElement as _, IntoElement as _, KeyBinding, ParentElement as _, Styled as _, Window, div, point, px};
+use gpui_base::input::{together, CaretEdit};
 use gpui_base::words;
 use gpui_component::input::{DeleteToBeginningOfLine, DeleteToEndOfLine};
 
@@ -32,6 +34,10 @@ actions!(
         FindUnder,
         FindUnderPrevious,
         FindUnderExpand,
+        SkipNext,
+        AllMatches,
+        CaretAbove,
+        CaretBelow,
         ExpandToLine,
         ExpandToLineUp,
         DeleteLine,
@@ -89,6 +95,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("cmd-shift-g", FindPrevious, c),
         KeyBinding::new("cmd-alt-g", FindUnder, c),
         KeyBinding::new("cmd-alt-shift-g", FindUnderPrevious, c),
+        KeyBinding::new("cmd-k cmd-d", SkipNext, c),
         KeyBinding::new("cmd-alt-l", ExpandToLineUp, c),
         KeyBinding::new("ctrl-shift-m", ExpandToBrackets, c),
         KeyBinding::new("ctrl-t", Transpose, c),
@@ -127,6 +134,7 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new("shift-f3", FindPrevious, c),
         KeyBinding::new("ctrl-f3", FindUnder, c),
         KeyBinding::new("ctrl-shift-f3", FindUnderPrevious, c),
+        KeyBinding::new("ctrl-k ctrl-d", SkipNext, c),
         KeyBinding::new("alt-l", ExpandToLineUp, c),
         KeyBinding::new("ctrl-shift-m", ExpandToBrackets, c),
         KeyBinding::new("ctrl-t", Transpose, c),
@@ -151,6 +159,7 @@ pub fn bindings() -> Vec<KeyBinding> {
     let live = Some(crate::live::LIVE_CONTEXT);
     let (next, previous) = if cfg!(target_os = "macos") { ("cmd-g", "cmd-shift-g") } else { ("f3", "shift-f3") };
     keys.extend([KeyBinding::new(next, FindNext, live), KeyBinding::new(previous, FindPrevious, live)]);
+    keys.push(KeyBinding::new("secondary-k secondary-d", SkipNext, live));
     keys
 }
 
@@ -192,6 +201,62 @@ fn edit_with_ends(text: &str, sel: Range<usize>, make: impl FnOnce(&str, Range<u
     let select = own_range(&now, &edit.select);
     let (range, with) = crate::pane::difference(text, &now).unwrap_or((sel.start..sel.start, String::new()));
     Some(Edit { range, with, select })
+}
+
+/// A command that takes one selection asked of each of several, as they are to be
+/// made at once. With `lines` it is one of whole lines, and selections on lines
+/// beside each other are one to it: three lines go up past the one over them, and
+/// not each past the next.
+fn at_each_caret(text: &str, carets: &[(Range<usize>, bool)], lines: bool, make: &dyn Fn(&str, Range<usize>) -> Option<Edit>) -> Vec<Option<CaretEdit>> {
+    if !lines {
+        return carets.iter().map(|(sel, _)| make(text, sel.clone()).map(|e| CaretEdit { changes: by_line(text, e.range, e.with), select: e.select })).collect();
+    }
+    let mut order: Vec<usize> = (0..carets.len()).collect();
+    order.sort_by_key(|&i| carets[i].0.start);
+    let mut out = vec![None; carets.len()];
+    let mut blocks: Vec<(Vec<usize>, Range<usize>, usize)> = Vec::new();
+    for i in order {
+        let sel = &carets[i].0;
+        let (first, last) = lines_of(text, sel);
+        match blocks.last_mut().filter(|(_, _, end)| first <= *end + 1) {
+            Some((own, whole, end)) => {
+                own.push(i);
+                whole.end = whole.end.max(sel.end);
+                *end = last.max(*end);
+            }
+            None => blocks.push((vec![i], sel.clone(), last)),
+        }
+    }
+    for (own, whole, _) in blocks {
+        let Some(edit) = make(text, whole.clone()) else { continue };
+        // Lines that went as they were have their carets where they stood in them.
+        let went = edit.with.len() == edit.range.len() && edit.select.len() == whole.len();
+        let by = edit.select.start as isize - whole.start as isize;
+        for i in own {
+            let sel = &carets[i].0;
+            let select = if went { sel.start.saturating_add_signed(by)..sel.end.saturating_add_signed(by) } else { edit.select.clone() };
+            out[i] = Some(CaretEdit::one(edit.range.clone(), edit.with.clone(), select));
+        }
+    }
+    out
+}
+
+/// A change of a stretch as those of its lines, where it leaves as many: two
+/// carets on one line then ask for the same, and each stays by its letters.
+fn by_line(text: &str, range: Range<usize>, with: String) -> Vec<(Range<usize>, String)> {
+    let was = &text[range.clone()];
+    if !was.contains('\n') || was.matches('\n').count() != with.matches('\n').count() {
+        return vec![(range, with)];
+    }
+    let mut at = range.start;
+    was.split('\n')
+        .zip(with.split('\n'))
+        .filter_map(|(was, now)| {
+            let from = at;
+            at += was.len() + 1;
+            crate::pane::difference(was, now).map(|(r, put)| (from + r.start..from + r.end, put))
+        })
+        .collect()
 }
 
 fn line_start(text: &str, at: usize) -> usize {
@@ -382,16 +447,30 @@ pub fn join_lines(text: &str, sel: Range<usize>) -> Option<Edit> {
 /// when every one with words on it has it. A language with no line
 /// comment comments the stretch (`block_comment`).
 pub fn toggle_comment(text: &str, sel: Range<usize>, mark: &str) -> Option<Edit> {
+    let all = commented(text, &sel, mark)?;
+    comment(text, sel, mark, all)
+}
+
+/// Whether every line with words on it that a selection touches has the mark.
+/// None where no line has any.
+fn commented(text: &str, sel: &Range<usize>, mark: &str) -> Option<bool> {
+    let (a, b) = lines_of(text, sel);
+    let mut filled = text[a..b].split('\n').filter(|l| !l.trim().is_empty()).peekable();
+    filled.peek()?;
+    // The mark is looked for after the indent `indent_of` sees, which is
+    // where it is cut from: past any other space (a no-break space, an
+    // ideographic one) the cut fell inside it.
+    Some(filled.all(|l| l[indent_of(l).len()..].starts_with(mark)))
+}
+
+/// The lines given the mark, or with `all` let go of it.
+fn comment(text: &str, sel: Range<usize>, mark: &str, all: bool) -> Option<Edit> {
     let (a, b) = lines_of(text, &sel);
     let block = &text[a..b];
     let filled: Vec<&str> = block.split('\n').filter(|l| !l.trim().is_empty()).collect();
     if filled.is_empty() {
         return None;
     }
-    // The mark is looked for after the indent `indent_of` sees, which is
-    // where it is cut from: past any other space (a no-break space, an
-    // ideographic one) the cut fell inside it.
-    let all = filled.iter().all(|l| l[indent_of(l).len()..].starts_with(mark));
     let col = filled.iter().map(|l| indent_of(l).len()).min().unwrap_or(0);
     let mut caret_shift: isize = 0;
     let caret_line = line_start(text, sel.start);
@@ -866,29 +945,32 @@ impl Pane {
             .on_action(cx.listener(|this, _: &UseSelectionForFind, _, cx| {
                 this.sublime_slurp(cx);
             }))
-            .on_action(cx.listener(|this, _: &FindUnderExpand, _, cx| {
-                // One selection here: the word first, then each press the
-                // next place it is, where Sublime Text adds a cursor.
-                if this.sublime_sel(cx).is_some_and(|(_, sel)| sel.is_empty()) {
-                    this.sublime_select(|text, sel| Some(word_at(text, sel.start)), cx);
-                    this.sublime_slurp(cx);
-                } else {
-                    this.sublime_find(true, true, cx);
-                }
-            }))
+            // The word first, then at each press the next place it is, with a
+            // caret there too; ⌘G goes on with it alone.
+            .on_action(cx.listener(|this, _: &FindUnderExpand, _, cx| this.sublime_carets(|s, cx| _ = s.select_next_alike(false, cx), cx)))
+            .on_action(cx.listener(|this, _: &SkipNext, _, cx| this.sublime_carets(|s, cx| _ = s.select_next_alike(true, cx), cx)))
+            .on_action(cx.listener(|this, _: &AllMatches, _, cx| this.sublime_carets(|s, cx| _ = s.select_every_alike(cx), cx)))
+            .on_action(cx.listener(|this, _: &CaretAbove, _, cx| this.sublime_beside(false, cx)))
+            .on_action(cx.listener(|this, _: &CaretBelow, _, cx| this.sublime_beside(true, cx)))
             .on_action(cx.listener(|this, _: &ExpandToLine, _, cx| this.sublime_select(|text, sel| Some(expand_to_line(text, sel, false)), cx)))
             .on_action(cx.listener(|this, _: &ExpandToLineUp, _, cx| this.sublime_select(|text, sel| Some(expand_to_line(text, sel, true)), cx)))
-            .on_action(cx.listener(|this, _: &DeleteLine, window, cx| this.sublime_edit(delete_line, window, cx)))
+            .on_action(cx.listener(|this, _: &DeleteLine, window, cx| this.sublime_lines(delete_line, window, cx)))
             .on_action(cx.listener(|this, _: &InsertLineAfter, window, cx| this.sublime_edit(|t, s| Some(insert_line(t, s, true)), window, cx)))
             .on_action(cx.listener(|this, _: &InsertLineBefore, window, cx| this.sublime_edit(|t, s| Some(insert_line(t, s, false)), window, cx)))
-            .on_action(cx.listener(|this, _: &SwapLineUp, window, cx| this.sublime_edit(|t, s| swap_lines(t, s, true), window, cx)))
-            .on_action(cx.listener(|this, _: &SwapLineDown, window, cx| this.sublime_edit(|t, s| swap_lines(t, s, false), window, cx)))
+            .on_action(cx.listener(|this, _: &SwapLineUp, window, cx| this.sublime_lines(|t, s| swap_lines(t, s, true), window, cx)))
+            .on_action(cx.listener(|this, _: &SwapLineDown, window, cx| this.sublime_lines(|t, s| swap_lines(t, s, false), window, cx)))
             .on_action(cx.listener(|this, _: &DuplicateLine, window, cx| this.sublime_edit(|t, s| Some(duplicate(t, s)), window, cx)))
-            .on_action(cx.listener(|this, _: &JoinLines, window, cx| this.sublime_edit(join_lines, window, cx)))
+            .on_action(cx.listener(|this, _: &JoinLines, window, cx| this.sublime_lines(join_lines, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleComment, window, cx| {
                 let Some(path) = this.editor.as_ref().map(|ed| ed.path.clone()) else { return };
                 match crate::editing::comment_marks(&path) {
-                    (Some(mark), _) => this.sublime_edit(|t, s| toggle_comment(t, s, mark), window, cx),
+                    (Some(mark), _) => {
+                        // All of them commented, or none, whatever each was.
+                        let Some((text, carets)) = this.sublime_sels(cx) else { return };
+                        let plain = file_core::coding::plain_ends(&text);
+                        let all = carets.iter().filter_map(|(sel, _)| commented(&plain, &plain_range(&text, sel), mark)).all(|had| had);
+                        this.sublime_edit(|t, s| comment(t, s, mark, all), window, cx)
+                    }
                     (None, Some(marks)) => this.sublime_edit(|t, s| Some(block_comment(t, s, marks)), window, cx),
                     (None, None) => {}
                 }
@@ -909,8 +991,8 @@ impl Pane {
             .on_action(cx.listener(|this, _: &JumpToBracket, _, cx| this.sublime_select(|t, s| jump_to_bracket(t, s.start).map(|at| at..at), cx)))
             .on_action(cx.listener(|this, _: &ExpandToBrackets, _, cx| this.sublime_select(expand_to_brackets, cx)))
             .on_action(cx.listener(|this, _: &Transpose, window, cx| this.sublime_edit(|t, s| s.is_empty().then(|| transpose(t, s.start)).flatten(), window, cx)))
-            .on_action(cx.listener(|this, _: &SortLines, window, cx| this.sublime_edit(|t, s| sort_lines(t, s, false), window, cx)))
-            .on_action(cx.listener(|this, _: &SortLinesCaseSensitive, window, cx| this.sublime_edit(|t, s| sort_lines(t, s, true), window, cx)))
+            .on_action(cx.listener(|this, _: &SortLines, window, cx| this.sublime_lines(|t, s| sort_lines(t, s, false), window, cx)))
+            .on_action(cx.listener(|this, _: &SortLinesCaseSensitive, window, cx| this.sublime_lines(|t, s| sort_lines(t, s, true), window, cx)))
             .on_action(cx.listener(|this, _: &SubwordLeft, _, cx| this.sublime_move(false, false, cx)))
             .on_action(cx.listener(|this, _: &SubwordRight, _, cx| this.sublime_move(true, false, cx)))
             .on_action(cx.listener(|this, _: &SelectSubwordLeft, _, cx| this.sublime_move(false, true, cx)))
@@ -936,6 +1018,10 @@ impl Pane {
         let Some(state) = self.editor.as_ref().filter(|ed| ed.saved.is_some()).map(|ed| ed.state.clone()) else { return false };
         let on = {
             let s = state.read(cx);
+            // Of several, a press lets them go or puts one more.
+            if s.caret_count() > 1 {
+                return false;
+            }
             let (sel, at) = (s.selected_range(), s.offset_at(e.position));
             // On its letters: past a line's end the nearest place is that end.
             let near = s.range_to_bounds(&(at..at)).is_some_and(|b| {
@@ -998,7 +1084,8 @@ impl Pane {
                 }
             }
             None => {
-                if let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) {
+                // With ⌥ what is selected there stays so.
+                if let Some(state) = self.editor.as_ref().filter(|_| !e.modifiers.alt).map(|ed| ed.state.clone()) {
                     state.update(cx, |s, cx| {
                         let at = s.offset_at(e.position);
                         s.set_selected_range(at..at, cx);
@@ -1031,38 +1118,83 @@ impl Pane {
         });
     }
 
-    /// The editor's text and selection.
-    fn sublime_sel(&self, cx: &gpui::App) -> Option<(String, Range<usize>)> {
+    /// The editor's text and what is selected in it, the main one first.
+    fn sublime_sels(&self, cx: &gpui::App) -> Option<(String, Vec<(Range<usize>, bool)>)> {
         let state = self.editor.as_ref()?.state.read(cx);
-        Some((state.value().to_string(), state.selected_range()))
+        Some((state.value().to_string(), state.selections()))
     }
 
     /// A change worked out from the text and the selection, made as one
     /// step of undo, in an editor that can be written in.
-    fn sublime_edit(&mut self, make: impl FnOnce(&str, Range<usize>) -> Option<Edit>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(ed) = self.editor.as_ref() else { return };
-        let state = ed.state.clone();
-        let (text, sel) = {
-            let s = state.read(cx);
-            if !s.is_editable() {
-                return;
-            }
-            (s.value().to_string(), s.selected_range())
-        };
-        let Some(edit) = edit_with_ends(&text, sel, make) else { return };
-        state.update(cx, |s, cx| put(s, edit, window, cx));
+    fn sublime_edit(&mut self, make: impl Fn(&str, Range<usize>) -> Option<Edit>, window: &mut Window, cx: &mut Context<Self>) {
+        self.sublime_make(false, &make, window, cx);
     }
 
-    /// A new selection worked out from the text and the selection.
-    fn sublime_select(&mut self, make: impl FnOnce(&str, Range<usize>) -> Option<Range<usize>>, cx: &mut Context<Self>) {
-        let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) else { return };
-        let (text, sel) = {
-            let s = state.read(cx);
-            (s.value().to_string(), s.selected_range())
-        };
+    /// The same of a command of whole lines.
+    fn sublime_lines(&mut self, make: impl Fn(&str, Range<usize>) -> Option<Edit>, window: &mut Window, cx: &mut Context<Self>) {
+        self.sublime_make(true, &make, window, cx);
+    }
+
+    fn sublime_make(&mut self, lines: bool, make: &dyn Fn(&str, Range<usize>) -> Option<Edit>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((text, carets)) = self.sublime_sels(cx) else { return };
+        let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()).filter(|s| s.read(cx).is_editable()) else { return };
+        if let [(sel, _)] = &carets[..] {
+            let Some(edit) = edit_with_ends(&text, sel.clone(), make) else { return };
+            state.update(cx, |s, cx| put(s, edit, window, cx));
+            return;
+        }
+        if !text.contains('\r') {
+            let edits = at_each_caret(&text, &carets, lines, make);
+            state.update(cx, |s, cx| s.edit_carets(edits, window, cx));
+            return;
+        }
+        // Worked out on plain breaks, with those each line has put back.
         let plain = file_core::coding::plain_ends(&text);
-        if let Some(range) = make(&plain, plain_range(&text, &sel)) {
-            state.update(cx, |s, cx| s.set_selected_range(own_range(&text, &range), cx));
+        let carets: Vec<(Range<usize>, bool)> = carets.into_iter().map(|(sel, back)| (plain_range(&text, &sel), back)).collect();
+        let edits = at_each_caret(&plain, &carets, lines, make);
+        let made = together(carets.iter().map(|(sel, _)| sel.clone()).zip(edits).collect());
+        let mut now = plain.into_owned();
+        for (range, with) in made.edits.iter().rev() {
+            now.replace_range(range.clone(), with);
+        }
+        let now = file_core::coding::keep_ends(&text, &now);
+        let after = made.carets.iter().zip(&carets).map(|(sel, (_, back))| (own_range(&now, sel), *back)).collect();
+        let Some((range, with)) = crate::pane::difference(&text, &now) else { return };
+        state.update(cx, |s, cx| s.change_to(range, &with, after, window, cx));
+    }
+
+    /// A new selection worked out from the text and the selection, at each caret.
+    fn sublime_select(&mut self, make: impl Fn(&str, Range<usize>) -> Option<Range<usize>>, cx: &mut Context<Self>) {
+        let Some((text, carets)) = self.sublime_sels(cx) else { return };
+        let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) else { return };
+        let plain = file_core::coding::plain_ends(&text);
+        let mut any = false;
+        let now = carets
+            .into_iter()
+            .map(|(sel, back)| match make(&plain, plain_range(&text, &sel)) {
+                Some(range) => {
+                    any = true;
+                    (own_range(&text, &range), false)
+                }
+                None => (sel, back),
+            })
+            .collect();
+        if any {
+            state.update(cx, |s, cx| s.set_selections(now, cx));
+        }
+    }
+
+    /// Carets put by the words selected, which ⌘G then goes on with.
+    fn sublime_carets(&mut self, does: impl FnOnce(&mut State, &mut Context<State>), cx: &mut Context<Self>) {
+        self.sublime_slurp(cx);
+        if let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) {
+            state.update(cx, does);
+        }
+    }
+
+    fn sublime_beside(&mut self, down: bool, cx: &mut Context<Self>) {
+        if let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) {
+            state.update(cx, |s, cx| s.add_caret_beside(down, cx));
         }
     }
 
@@ -1107,10 +1239,19 @@ impl Pane {
         }).start, extend, cx);
     }
 
-    fn sublime_go(&mut self, to: impl FnOnce(&str, usize) -> usize, extend: bool, cx: &mut Context<Self>) {
+    fn sublime_go(&mut self, to: impl Fn(&str, usize) -> usize, extend: bool, cx: &mut Context<Self>) {
         let Some(state) = self.editor.as_ref().map(|ed| ed.state.clone()) else { return };
         state.update(cx, |s, cx| {
             let text = s.value().to_string();
+            if s.caret_count() > 1 {
+                let went = |(sel, back): (Range<usize>, bool)| {
+                    let (anchor, head) = if back { (sel.end, sel.start) } else { (sel.start, sel.end) };
+                    let to = to(&text, head);
+                    if extend { (anchor.min(to)..anchor.max(to), to < anchor) } else { (to..to, false) }
+                };
+                let now = s.selections().into_iter().map(went).collect();
+                return s.set_selections(now, cx);
+            }
             let to = to(&text, s.cursor());
             if extend {
                 s.extend_selection_to(to, cx);
@@ -1163,6 +1304,48 @@ mod tests {
         now.insert(edit.select.end, '|');
         now.insert(edit.select.start, '|');
         now
+    }
+
+    /// A text after a command at several carets (`|`), the carets in it.
+    fn done_at(text: &str, lines: bool, make: impl Fn(&str, Range<usize>) -> Option<Edit>) -> String {
+        let (mut plain, mut carets) = (String::new(), Vec::new());
+        for c in text.chars() {
+            if c == '|' { carets.push((plain.len()..plain.len(), false)) } else { plain.push(c) }
+        }
+        let edits = at_each_caret(&plain, &carets, lines, &make);
+        let made = together(carets.iter().map(|(sel, _)| sel.clone()).zip(edits).collect());
+        for (range, with) in made.edits.iter().rev() {
+            plain.replace_range(range.clone(), with);
+        }
+        let mut at: Vec<usize> = made.carets.iter().map(|r| r.end).collect();
+        at.sort();
+        at.dedup();
+        for at in at.into_iter().rev() {
+            plain.insert(at, '|');
+        }
+        plain
+    }
+
+    #[test]
+    fn a_command_is_done_at_every_caret() {
+        // Lines beside each other go as one, past the one over them.
+        assert_eq!(done_at("a\nb|\nc|c\nd\ne|", true, |t, s| swap_lines(t, s, true)), "b|\nc|c\na\ne|\nd");
+        assert_eq!(done_at("a|\nb\nc|\nd", true, |t, s| swap_lines(t, s, false)), "b\na|\nd\nc|");
+        assert_eq!(done_at("a|\nb|b\nc\nd|", true, delete_line), "c|");
+        assert_eq!(done_at("a|\nb\nc|\nd", true, join_lines), "a| b\nc| d");
+        // Two carets on a line comment it once, each by its letters.
+        assert_eq!(done_at("a|b|\n  c|", false, |t, s| comment(t, s, "#", false)), "# a|b|\n  # c|");
+        assert_eq!(done_at("# a|b\n  # c|", false, |t, s| comment(t, s, "#", true)), "a|b\n  c|");
+        assert_eq!(done_at("one| two|", false, |t, s| change_case(t, s, true)), "ONE| TWO|");
+        assert_eq!(done_at("a|\nb|", false, |t, s| Some(duplicate(t, s))), "a\na|\nb\nb|");
+        assert_eq!(done_at("  a|\nb|", false, |t, s| Some(insert_line(t, s, true))), "  a\n  |\nb\n|");
+    }
+
+    #[test]
+    fn every_line_has_the_mark_or_none_is_told_it_has() {
+        assert_eq!(commented("# a\n\n# b", &(0..8), "#"), Some(true));
+        assert_eq!(commented("# a\nb", &(0..5), "#"), Some(false));
+        assert_eq!(commented("  \n", &(0..1), "#"), None);
     }
 
     /// The line commands in a file with breaks of both kinds: each line

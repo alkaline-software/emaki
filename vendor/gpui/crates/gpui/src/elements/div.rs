@@ -2509,8 +2509,12 @@ impl Interactivity {
 
                             let scroll_offset =
                                 self.clamp_scroll_position(bounds, &style, window, cx);
+                            // (Studio addition: the round box.)
+                            let radii = style.round_corners(bounds, window.rem_size());
                             let result = window.with_element_opacity(style.opacity, |window| {
-                                f(&style, scroll_offset, hitbox, window, cx)
+                                window.with_round_box(bounds, radii, |window| {
+                                    f(&style, scroll_offset, hitbox, window, cx)
+                                })
                             });
                             (result, element_state)
                         },
@@ -2737,7 +2741,20 @@ impl Interactivity {
                                             }
                                         }
 
+                                        // (Studio addition.)
+                                        #[cfg(debug_assertions)]
+                                        let round = {
+                                            let radii = style.round_corners(bounds, window.rem_size());
+                                            let seen = style.is_seen() || radii.top_left.max(radii.bottom_right) >= px(12.);
+                                            (radii != Default::default() && seen).then(|| window.clash.enter(bounds, radii)).is_some()
+                                        };
+
                                         f(&style, window, cx);
+
+                                        #[cfg(debug_assertions)]
+                                        if round {
+                                            window.clash.leave(&window.element_id_stack);
+                                        }
 
                                         if let Some(_hitbox) = hitbox {
                                             #[cfg(any(feature = "inspector", debug_assertions))]

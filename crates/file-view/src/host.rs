@@ -45,6 +45,13 @@ pub trait Host: 'static {
         crate::export::Wants { links: std::sync::Arc::new(crate::export::Named(self.notes())), ..Default::default() }
     }
 
+    /// Shows the product's page of faces, where Office's are fetched
+    /// (`aptos::Aptos`). None in a product without one: nothing leads there
+    /// then.
+    fn faces(&self) -> Option<fn(&mut App)> {
+        None
+    }
+
     /// How what a note names is found, offered as it is typed and kept: a
     /// library of notes, or the files beside it.
     fn notes(&self) -> std::sync::Arc<dyn file_core::notes::Notes> {
@@ -301,6 +308,13 @@ pub fn install(host: Rc<dyn Host>, cx: &mut App) {
     crate::look::install_languages();
     crate::grammars::install_here();
     cx.set_http_client(std::sync::Arc::new(crate::Fetcher));
+    crate::office_faces::watch(cx);
+    // A notebook's kernel is gone with the app.
+    cx.on_app_quit(|_| {
+        file_core::jupyter::end_all();
+        async {}
+    })
+    .detach();
     crate::word::bind_keys(cx);
     crate::deck::bind_keys(cx);
     crate::asking::bind_keys(cx);
@@ -313,7 +327,7 @@ pub fn install(host: Rc<dyn Host>, cx: &mut App) {
 /// and changed there: the find's, the rendered editor's and the code
 /// editor's.
 pub fn key_bindings() -> Vec<KeyBinding> {
-    use crate::pane::{CheckSpelling, FindCase, FindClose, FindNextHere, FindRegex, FindWhole, FindPreviousHere, FIND_CONTEXT, PANE_CONTEXT};
+    use crate::pane::{CheckSpelling, FindAll, FindCase, FindClose, FindNextHere, FindRegex, FindWhole, FindPreviousHere, FIND_CONTEXT, PANE_CONTEXT};
     let mut keys = vec![
         KeyBinding::new("escape", FindClose, Some(PANE_CONTEXT)),
         KeyBinding::new("escape", FindClose, Some(FIND_CONTEXT)),
@@ -322,12 +336,14 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-c" } else { "alt-c" }, FindCase, Some(FIND_CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-w" } else { "alt-w" }, FindWhole, Some(FIND_CONTEXT)),
         KeyBinding::new(if cfg!(target_os = "macos") { "cmd-alt-r" } else { "alt-r" }, FindRegex, Some(FIND_CONTEXT)),
+        KeyBinding::new("alt-enter", FindAll, Some(FIND_CONTEXT)),
         KeyBinding::new("secondary-shift-g", FindPreviousHere, Some(PANE_CONTEXT)),
         // Office's own, in every file whose words are checked.
         KeyBinding::new("f7", CheckSpelling, Some(PANE_CONTEXT)),
     ];
     keys.extend(crate::parts::key_bindings());
     keys.extend(crate::live::key_bindings());
+    keys.extend(crate::pane::running::key_bindings());
     keys.extend(crate::sublime::bindings());
     keys
 }

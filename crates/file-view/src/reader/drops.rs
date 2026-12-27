@@ -37,7 +37,7 @@ impl Out {
     pub(crate) fn draw(&self, body: Stateful<Div>, theme: &Theme, off: impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static) -> AnyElement {
         let (t, moving) = run(self.at, if self.going { MENU_OUT } else { MENU_IN });
         let t = if self.going { 1. - t } else { t };
-        let at = point(self.under.left(), self.under.bottom() + px(4. - 4. * (1. - t)));
+        let at = point(self.under.left(), self.under.bottom() + px(4.));
         let card = body
             .occlude()
             .key_context(CONTEXT)

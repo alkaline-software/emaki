@@ -209,6 +209,7 @@ fn open_settings_window(workbench: WeakEntity<Workbench>, cx: &mut App) {
     }
 }
 
+
 impl Workbench {
     /// Show the settings, on `section` when one is asked for: the window
     /// comes forward, or opens. It is opened once the update asking for
@@ -237,6 +238,11 @@ impl Workbench {
             }
             open_settings_window(this, cx);
         });
+    }
+
+    /// The page showing scrolled to its foot.
+    pub(crate) fn settings_to_foot(&self) {
+        self.settings_scroll.scroll_to_bottom();
     }
 
     /// A section, or a page of one, by its name (`settings_place`), with

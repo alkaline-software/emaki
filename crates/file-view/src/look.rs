@@ -136,11 +136,20 @@ pub fn edge_fade_by(room: impl Fn(&App) -> (gpui::Pixels, gpui::Pixels) + 'stati
 fn fade(room: impl Fn(&App) -> (gpui::Pixels, gpui::Pixels) + 'static, ground: gpui::Hsla, top: bool, corners: gpui::Corners<gpui::Pixels>) -> gpui::Div {
     use gpui::{canvas, div, fill, linear_color_stop, linear_gradient, px, ParentElement as _, Styled as _};
     let paint = canvas(
-        move |_, _, cx| {
+        move |bounds, window, cx| {
             let (at, most) = room(cx);
-            fade_strength(f32::from(if top { at } else { most - at }))
+            // As round as the box it is in, unasked; what the caller says
+            // is for a shape gpui does not draw.
+            let own = window.round_within(bounds);
+            let corners = gpui::Corners {
+                top_left: corners.top_left.max(own.top_left),
+                top_right: corners.top_right.max(own.top_right),
+                bottom_right: corners.bottom_right.max(own.bottom_right),
+                bottom_left: corners.bottom_left.max(own.bottom_left),
+            };
+            (fade_strength(f32::from(if top { at } else { most - at })), corners)
         },
-        move |bounds, strength, window, _| {
+        move |bounds, (strength, corners), window, _| {
             if strength <= 0. {
                 return;
             }

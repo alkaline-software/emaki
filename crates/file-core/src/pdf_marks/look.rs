@@ -94,6 +94,91 @@ pub fn closed_curves(line: &[Spot]) -> Vec<[Spot; 3]> {
 
 /// What a signature's stamp is called in the file, by which it is known again.
 pub(super) const SIGNED: &str = "Signature";
+/// What a loupe's is.
+pub(super) const LOUPE: &str = "Loupe";
+/// The least and the most a loupe enlarges.
+pub const ZOOMS: (f32, f32) = (1.25, 8.);
+/// How far round its rim a loupe's knob goes from the least to the most, and where it begins, clockwise from the top.
+const ROUND: (f64, f64) = (300., -150.);
+
+/// What a loupe shows, as the file has it: the page's own drawing by itself, and those of the marks under it.
+pub(super) struct Glass {
+    pub(super) page: Id,
+    pub(super) marks: Vec<Id>,
+}
+
+/// Where the knob is that says how far a loupe enlarges, on a page that stands turned by quarters.
+pub fn knob(m: &Mark, turn: u8) -> Spot {
+    let ([a, b, c, d, e, f], (w, h)) = upright(m.rect, turn);
+    let (least, most) = ZOOMS;
+    let part = ((m.zoom / least).ln() / (most / least).ln()).clamp(0., 1.) as f64;
+    let (sin, cos) = (ROUND.1 + ROUND.0 * part).to_radians().sin_cos();
+    let (x, y) = (w / 2. * (1. + sin), h / 2. * (1. + cos));
+    [a * x + c * y + e, b * x + d * y + f]
+}
+
+/// How far a loupe enlarges with its knob at a point, or as near to it as it goes.
+pub fn turned_to(m: &Mark, at: Spot, turn: u8) -> f32 {
+    let ([a, b, c, d, e, f], (w, h)) = upright(m.rect, turn);
+    // Back into the box standing upright: it is only turned and moved.
+    let (dx, dy) = (at[0] - e, at[1] - f);
+    let (x, y) = (a * dx + b * dy - w / 2., c * dx + d * dy - h / 2.);
+    let angle = x.atan2(y).to_degrees();
+    let part = ((angle - ROUND.1) / ROUND.0).clamp(0., 1.) as f32;
+    ZOOMS.0 * (ZOOMS.1 / ZOOMS.0).powf(part)
+}
+
+/// How far a loupe enlarges, how wide its rim is and in what color, out of its drawing.
+pub(super) fn enlarged(form: &Stream<'_>) -> Option<(f32, f32, Rgb)> {
+    let drawn = form.decoded().ok()?;
+    let drawn = std::str::from_utf8(&drawn).ok()?;
+    let (mut nums, mut zoom, mut wide, mut ink) = (Vec::<f32>::new(), None, 0., [0.; 3]);
+    for word in drawn.split_ascii_whitespace().take(400) {
+        if let Ok(v) = word.parse::<f32>() {
+            nums.push(v.is_finite().then_some(v)?);
+            continue;
+        }
+        match (word, &nums[..]) {
+            ("cm", [z, ..]) => zoom = zoom.or(Some(*z)),
+            ("w", [w]) => wide = w.clamp(0., 200.),
+            ("RG", [r, g, b]) => ink = [*r, *g, *b].map(|v| v.clamp(0., 1.)),
+            _ => {}
+        }
+        nums.clear();
+    }
+    zoom.filter(|z| *z >= 1.).map(|z| (z.min(ZOOMS.1), wide, ink))
+}
+
+/// The drawing of a loupe: the page again, held to the glass, larger about its middle; every reader draws it as sharp as the page.
+pub(super) fn loupe(m: &Mark, glass: &Glass) -> Val {
+    let mut pen = Pen::default();
+    let [x0, y0, x1, y1] = m.rect;
+    let half = (m.wide as f64 / 2.).min((x1 - x0) / 4.).max(0.);
+    let inside = [x0 + half, y0 + half, x1 - half, y1 - half];
+    pen.0 += "q\n";
+    pen.oval(inside);
+    pen.0 += "W n\n";
+    pen.ink([1.; 3], "rg");
+    pen.put(&[x0, y0, x1 - x0, y1 - y0], "re");
+    pen.0 += "f\n";
+    let z = m.zoom as f64;
+    pen.put(&[z, 0., 0., z, (x0 + x1) / 2. * (1. - z), (y0 + y1) / 2. * (1. - z)], "cm");
+    pen.0 += "/P Do\n";
+    let mut all = Dic::new([("P", Val::Ref(glass.page))]);
+    for (n, id) in glass.marks.iter().enumerate() {
+        all.put(&format!("M{n}"), Val::Ref(*id));
+        _ = writeln!(pen.0, "/M{n} Do");
+    }
+    pen.0 += "Q\n";
+    if m.wide > 0. {
+        pen.ink(m.ink.unwrap_or([0.5; 3]), "RG");
+        pen.put(&[m.wide as f64], "w");
+        pen.oval(inside);
+        pen.0 += "S\n";
+    }
+    form(m.rect, Dic::new([("XObject", Val::Dict(all))]), pen.0.as_bytes())
+}
+
 /// The most a signature's drawing is read of.
 const INK_BYTES: usize = 8 << 20;
 
@@ -313,7 +398,8 @@ pub(super) fn draw(m: &Mark, faces: &dyn Faces, make: &mut dyn FnMut(Val) -> Id)
             pen.0 += &String::from_utf8_lossy(&set.draw(&m.face, (w, h), false, None, &mut res, make));
             pen.0 += "Q\n";
         }
-        Kind::Other => {}
+        // Drawn with what is under it (`loupe`).
+        Kind::Loupe | Kind::Other => {}
     }
     form(m.rect, res, pen.0.as_bytes())
 }
@@ -355,6 +441,18 @@ mod tests {
         assert_eq!(thinned(&[[0., 0.], [1., 0.], [2., 0.]], 0.1), [[0., 0.], [2., 0.]]);
         assert_eq!(curves(&thin).len(), thin.len() - 1);
         assert!(curves(&[[1., 1.]]).is_empty() && curves(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_loupes_knob_says_how_far_it_enlarges() {
+        for turn in 0..4 {
+            for zoom in [1.25, 2., 5., 8.] {
+                let m = Mark { rect: [10., 20., 110., 120.], zoom, ..Mark::new(1, Kind::Loupe) };
+                let at = knob(&m, turn);
+                assert!(((at[0] - 60.).hypot(at[1] - 70.) - 50.).abs() < 1e-6);
+                assert!((turned_to(&m, at, turn) - zoom).abs() < 1e-3, "{turn} {zoom}");
+            }
+        }
     }
 
     #[test]

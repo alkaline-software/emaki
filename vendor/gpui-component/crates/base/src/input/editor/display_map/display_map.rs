@@ -470,7 +470,7 @@ impl DisplayMap {
     /// candidate merge run once per contiguous span instead of once per edit.
     pub(crate) fn update_fold_candidates_for_edits(
         &mut self,
-        mut extract_fold_ranges: impl FnMut(Range<usize>, &Rope) -> Vec<FoldRange>,
+        extract_fold_ranges: impl FnOnce(&[Range<usize>], &Rope) -> Vec<FoldRange>,
         edit_byte_ranges: &[Range<usize>],
         new_text: &Rope,
     ) {
@@ -500,10 +500,8 @@ impl DisplayMap {
             }
         }
 
-        let mut new_candidates = Vec::new();
-        for range in merged_bytes {
-            new_candidates.extend(extract_fold_ranges(range, new_text));
-        }
+        // Asked for all at once. (Studio.)
+        let new_candidates = extract_fold_ranges(&merged_bytes, new_text);
         self.fold_map
             .merge_candidates_for_edits(&merged_lines, new_candidates);
     }

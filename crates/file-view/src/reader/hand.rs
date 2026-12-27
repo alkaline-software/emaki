@@ -26,6 +26,8 @@ pub enum Hand {
     Bubble,
     Star,
     Hexagon,
+    /// A glass kept on the page.
+    Loupe,
     /// A part of a page, to be copied, cropped to or drawn over (`area.rs`).
     Area,
 }
@@ -43,6 +45,7 @@ impl Hand {
             Hand::Box | Hand::Round => Kind::Box,
             Hand::Oval => Kind::Oval,
             Hand::Bubble | Hand::Star | Hand::Hexagon => Kind::Polygon,
+            Hand::Loupe => Kind::Loupe,
             Hand::Area => Kind::Other,
         }
     }
@@ -73,6 +76,9 @@ pub(crate) struct Kit {
     pub(crate) heads: u8,
     /// A signature's ink.
     pub(crate) sign: Rgb,
+    /// A loupe's rim, and how many times larger what is under it is.
+    pub(crate) rim: Rgb,
+    pub(crate) enlarges: f32,
     /// The shape last drawn, by its place among them (`tools::SHAPES`).
     pub(crate) shape: u8,
 }
@@ -80,7 +86,7 @@ pub(crate) struct Kit {
 impl Default for Kit {
     fn default() -> Self {
         let red = [0.878, 0.192, 0.192];
-        Kit { marker: MARKERS[0].1, under: red, line: red, fill: None, note: MARKERS[0].1, wide: 2., words: [0.; 3], size: 14., family: 0, bold: false, italic: false, align: 0, dash: 0, heads: 1, sign: [0.; 3], shape: 2 }
+        Kit { marker: MARKERS[0].1, under: red, line: red, fill: None, note: MARKERS[0].1, wide: 2., words: [0.; 3], size: 14., family: 0, bold: false, italic: false, align: 0, dash: 0, heads: 1, sign: [0.; 3], rim: [0.42, 0.45, 0.5], enlarges: 2., shape: 2 }
     }
 }
 
@@ -152,9 +158,12 @@ const NEAR: f64 = 5.;
 pub(super) const HANDLE: f32 = 7.;
 const REACH: f32 = 4.;
 /// The handle of a bubble's point, after the eight of its box.
-const TIP: usize = 8;
+pub(super) const TIP: usize = 8;
 /// The least a new shape is drawn: under it a press was only a press.
 const LEAST: f64 = 4.;
+/// How wide a loupe put by a press alone is, on the screen, and its rim on the page.
+const LOUPE: f64 = 170.;
+const RIM: f32 = 1.5;
 /// How large a note's sign is.
 const NOTE: f64 = 20.;
 
@@ -187,11 +196,11 @@ fn is_on(m: &Mark, p: Spot, near: f64) -> bool {
             sides().any(|(a, b)| off_line(p, a, b) <= edge) || m.fill.is_some() && inside()
         }
         Kind::Box if m.fill.is_none() => within(near) && !(p[0] > x0 + edge && p[0] < x1 - edge && p[1] > y0 + edge && p[1] < y1 - edge),
-        Kind::Oval => {
+        Kind::Oval | Kind::Loupe => {
             let (rx, ry) = (((x1 - x0) / 2.).max(0.1), ((y1 - y0) / 2.).max(0.1));
             let far = ((p[0] - (x0 + x1) / 2.) / rx).hypot((p[1] - (y0 + y1) / 2.) / ry);
             let by = edge / rx.min(ry);
-            far <= 1. + by && (m.fill.is_some() || far >= 1. - by)
+            far <= 1. + by && (m.fill.is_some() || m.kind == Kind::Loupe || far >= 1. - by)
         }
         _ => within(0.),
     }
@@ -278,8 +287,14 @@ impl Reader {
         let (mx, my) = ((x0 + x1) / 2., (y0 + y1) / 2.);
         let all = [(x0, y0), (mx, y0), (x1, y0), (x1, my), (x1, y1), (mx, y1), (x0, y1), (x0, my)];
         // A small one has its corners alone, and words their two sides: they are as tall as they are.
-        let shows = |n: usize| if mark.kind == Kind::Text { n == 3 || n == 7 } else if mark.kind == Kind::Sign { n % 2 == 0 } else { n % 2 == 0 || if n % 4 == 1 { x1 - x0 > 40. } else { y1 - y0 > 40. } };
+        let shows = |n: usize| if mark.kind == Kind::Text { n == 3 || n == 7 } else if matches!(mark.kind, Kind::Sign | Kind::Loupe) { n % 2 == 0 } else { n % 2 == 0 || if n % 4 == 1 { x1 - x0 > 40. } else { y1 - y0 > 40. } };
         let mut out: Vec<_> = all.into_iter().enumerate().filter(|(n, _)| shows(*n)).map(|(n, (x, y))| (n, point(px(x), px(y)))).collect();
+        // A loupe's knob, on its rim, says how far it enlarges.
+        if let (Kind::Loupe, Some(to)) = (mark.kind, self.onto(page)) {
+            let at = pdf::knob(&mark, self.upright(page));
+            let p = to * Place::new(at[0], at[1]);
+            out.insert(0, (TIP, point(px(p.x as f32), px(p.y as f32))));
+        }
         // A bubble's point is taken by itself.
         if let (Some((_, tip)), Some(to)) = (pdf::shapes::bubble_of(&mark), self.onto(page)) {
             let p = to * Place::new(tip[0], tip[1]);
@@ -487,7 +502,7 @@ impl Reader {
                     }
                     _ => {
                         let mut to = p;
-                        if self.shift {
+                        if self.shift || mark.kind == Kind::Loupe {
                             let long = (p[0] - from[0]).abs().max((p[1] - from[1]).abs());
                             to = [from[0] + long.copysign(p[0] - from[0]), from[1] + long.copysign(p[1] - from[1])];
                         }
@@ -592,6 +607,10 @@ impl Reader {
                     if now.kind == Kind::Text {
                         self.fit_words(&mut now, named.0, true);
                     }
+                    if now.kind == Kind::Loupe {
+                        let zoom = now.zoom;
+                        Kit::keep(|k| k.enlarges = zoom, cx);
+                    }
                     self.marking.pictures.remove(&named);
                     self.change_mark(named, step, |m| *m = now, cx);
                 }
@@ -609,6 +628,14 @@ impl Reader {
                         self.put_mark(leaf, mark, false, None, cx);
                     }
                     Kind::Line if !mark.strokes.first().is_some_and(|s| s.len() == 2 && (s[0][0] - s[1][0]).hypot(s[0][1] - s[1][1]) * zoom >= LEAST) => self.marking.over.retain(|(_, m)| m.id != mark.id),
+                    // Pressed and no more, one as large as is read through stands there.
+                    Kind::Loupe if small(&mark) => {
+                        let half = LOUPE / 2. / zoom;
+                        mark.rect = [from[0] - half, from[1] - half, from[0] + half, from[1] + half];
+                        self.marking.over.retain(|(_, m)| m.id != mark.id);
+                        self.put_mark(leaf, mark, true, None, cx);
+                        self.marking.hand = None;
+                    }
                     Kind::Text => self.begin_words(leaf, from, (!small(&mark)).then_some(mark.rect), window, cx),
                     _ if small(&mark) => self.marking.over.retain(|(_, m)| m.id != mark.id),
                     _ => {
@@ -669,6 +696,7 @@ impl Reader {
                     mark.round = ROUND as f32;
                 }
             }
+            Hand::Loupe => (mark.ink, mark.wide, mark.dash, mark.zoom) = (Some(kit.rim), RIM, Dash::None, kit.enlarges),
             Hand::Text => mark.ink = None,
             _ => return,
         }
@@ -738,7 +766,9 @@ impl Reader {
     pub(super) fn refuse(&mut self, cx: &mut Context<Self>) -> bool {
         let why = self.refused();
         if let Some(why) = &why {
-            cx.emit(ReaderEvent::Bad(why.clone()));
+            if self.marking.base.is_none() || !self.forbidden(super::owner::Forbid::Change, cx) {
+                cx.emit(ReaderEvent::Bad(why.clone()));
+            }
         }
         why.is_some() || self.marking.base.is_none()
     }
@@ -746,6 +776,7 @@ impl Reader {
     /// A tool's button pressed: what is chosen is marked with it, or it is taken in the hand, or put away where it is there already.
     pub(crate) fn take(&mut self, hand: Hand, window: &mut Window, cx: &mut Context<Self>) {
         self.put_down(window, cx);
+        self.contact_away(None, cx);
         if self.refuse(cx) {
             return;
         }
@@ -1013,6 +1044,9 @@ impl Reader {
         }
         let m = &e.keystroke.modifiers;
         let cmd = m.secondary(cx) && !m.alt;
+        if !(cmd && e.keystroke.key == "z") && self.picked_key(e, window, cx) {
+            return true;
+        }
         let chosen = self.marking.chosen.filter(|c| self.marking.mark(*c).is_some());
         let may = self.marking.may().mark;
         match (e.keystroke.key.as_str(), chosen) {
@@ -1166,8 +1200,12 @@ fn square_line(from: Spot, to: Spot) -> Spot {
 /// A mark drawn to another size by its handle `n`, which is where the pointer is now: `turn` is how its page stands on the screen. With ⇧ held its shape stays.
 fn sized(was: &Mark, n: usize, p: Spot, turn: u8, shape: bool) -> Mark {
     let mut now = was.clone();
-    // A signature is never drawn out of its shape.
-    let shape = shape || was.kind == Kind::Sign;
+    // A signature is never drawn out of its shape, and a loupe is round.
+    let shape = shape || matches!(was.kind, Kind::Sign | Kind::Loupe);
+    if n == TIP && was.kind == Kind::Loupe {
+        now.zoom = pdf::turned_to(was, p, turn);
+        return now;
+    }
     if let (TIP, Some((body, _))) = (n, pdf::shapes::bubble_of(was)) {
         now.strokes = Arc::new(vec![pdf::shapes::bubble(body, p)]);
         now.bound();

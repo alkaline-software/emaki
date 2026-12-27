@@ -1902,6 +1902,8 @@ pub struct Workbench {
     pi_next: std::collections::BTreeMap<String, [String; 3]>,
     /// When the Antigravity CLI's limits were last asked of it.
     agy_usage_at: Option<Instant>,
+    /// When the account was last asked its windows (`claude_usage`), Unix seconds.
+    claude_usage_at: f64,
     /// The models whose window was asked of the CLI since the launch.
     agy_windows_asked: HashSet<String>,
     /// The mode ⇧Tab left for Codex's plan mode, to go back to.
@@ -2738,8 +2740,8 @@ pub struct Workbench {
     /// launch, has all three closed and the rendered layout.
     tab_views: HashMap<String, TabView>,
     /// A conversation read for a tab and shown for the first time, with
-    /// when and a serial: its page fades and rises into place under the
-    /// tabs (`render_detail`), where the read had left it empty.
+    /// when and a serial: its page fades in under the tabs
+    /// (`render_detail`), where the read had left it empty.
     detail_in: Option<(String, Instant, u32)>,
     startup_open: Option<String>,
     pub(crate) focus_handle: FocusHandle,
@@ -3716,7 +3718,7 @@ impl Workbench {
                     div()
                         .id("rail-fly")
                         .absolute()
-                        .left(self.rail_w() + px(4.) - px(12.) * (1. - shown))
+                        .left(self.rail_w() + px(4.))
                         .top(RAIL_TOP)
                         .bottom(frame() * 2.)
                         .w(self.sidebar_w)
@@ -4499,6 +4501,7 @@ impl Workbench {
                         if let Some(id) = this.shown_session().map(|s| s.id.clone()) {
                             this.refresh_context(&id);
                         }
+                        this.claude_usage(cx);
                         cx.notify();
                     }
                     this.hub.show(this.selected_ref().filter(|_| this.page == Page::Session).map(|r| r.session_id.clone()));
@@ -5041,6 +5044,7 @@ impl Workbench {
             },
             pi_next: ui.pi_next.clone(),
             agy_usage_at: None,
+            claude_usage_at: 0.0,
             agy_windows_asked: HashSet::new(),
             detail: None,
             loading: None,
@@ -8594,6 +8598,7 @@ impl Workbench {
                 // known: begun while it was being read, the first found no
                 // folder and was lost without a word.
                 this.probe_steps(cx);
+                this.claude_usage(cx);
                 this.agy_usage(cx);
                 this.agy_window(cx);
                 // The conversation may be the last to know of a stop the
@@ -9171,6 +9176,30 @@ impl Workbench {
     fn new_options(&self, agent: AgentId) -> Options {
         let cwd = self.begun_showing().map(|d| d.cwd).unwrap_or_default();
         self.hub.options_for(agent, &cwd)
+    }
+
+    /// Ask the account its windows, for the row under the composer of a
+    /// Claude Code session shown, where no answer of any session's has
+    /// named them for a few minutes: what was spent meanwhile somewhere
+    /// else, or given, is in no session here. No model is called.
+    fn claude_usage(&mut self, cx: &mut Context<Self>) {
+        const OLD: f64 = 300.0;
+        let here = self.shown_session().is_some_and(|s| s.agent == AgentId::ClaudeCode && !emaki_core::remote::is_remote(&s.cwd));
+        if !here || self.now - self.limits.seen_at < OLD || self.now - self.claude_usage_at < OLD || !crate::sys::in_front(cx) {
+            return;
+        }
+        self.claude_usage_at = self.now;
+        let task = cx.background_spawn(async move { emaki_core::limits::account_usage() });
+        cx.spawn(async move |this, cx| {
+            let Ok(reply) = task.await else { return };
+            let _ = this.update(cx, |this, cx| {
+                if this.limits.absorb_usage(&reply, now_secs()) {
+                    this.keep_limits();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     /// Ask the Antigravity CLI its limits, for the row under the composer
@@ -10216,8 +10245,8 @@ impl Workbench {
 
     /// A pill's list, hanging off its pill: up from one in the lower half
     /// of the window, down from one in the upper, its edge on the pill's
-    /// nearer the window's side. It comes in over a moment, rising into
-    /// place, and goes out fading, as the right-click menu does.
+    /// nearer the window's side. It fades in and out where it
+    /// stands, as the right-click menu does.
     fn render_pick(&self, menu: PickMenu, gone: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let view = window.viewport_size();
@@ -10313,16 +10342,16 @@ impl Workbench {
         let card = card.child(rows).vertical_scrollbar(&scroll);
         // Where it rests: its foot over the pill, or its head under it.
         let rest = if up { view.height - menu.by.top() + gap } else { menu.by.bottom() + gap };
-        let place = move |d: Stateful<Div>, off: Pixels| if up { d.bottom(rest - off) } else { d.top(rest - off) };
+        let card = if up { card.bottom(rest) } else { card.top(rest) };
         // Both ways off the list's own clocks on the card itself, never in
         // an animation's box with an id, which gave every row a new id as
         // it began to go (`docs/design.md`, A motion keeps no id).
         if gone {
             let left = self.pick_gone.as_ref().map(|(_, at)| 1. - run(*at, MENU_OUT).0).unwrap_or(0.);
-            return place(card, px(0.)).opacity(left).when(left > 0., |d| d.child(next_frame())).into_any_element();
+            return card.opacity(left).when(left > 0., |d| d.child(next_frame())).into_any_element();
         }
         let (t, runs) = run(born_at(&menu.born), MENU_IN);
-        let card = place(card, px(6.) * (1. - t)).opacity(t).when(runs, |d| d.child(next_frame()));
+        let card = card.opacity(t).when(runs, |d| d.child(next_frame()));
         let shut = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| this.close_pick(cx);
         div().id("pick-sheet").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut)).child(card).into_any_element()
     }
@@ -17364,7 +17393,7 @@ impl Workbench {
             return card.top(y).opacity(left).when(left > 0., |d| d.child(next_frame())).into_any_element();
         }
         let (t, runs) = run(born_at(&menu.born), MENU_IN);
-        let card = card.top(y - px(5.) * (1. - t)).opacity(t).when(runs, |d| d.child(next_frame()));
+        let card = card.top(y).opacity(t).when(runs, |d| d.child(next_frame()));
         let shut = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| this.close_menu(cx);
         div().id("menu-sheet").absolute().inset_0().occlude().on_mouse_down(MouseButton::Left, cx.listener(shut)).on_mouse_down(MouseButton::Right, cx.listener(shut)).child(card).into_any_element()
     }
@@ -18879,7 +18908,7 @@ impl Workbench {
             match floats {
                 Some((coming, _)) => {
                     let t = Self::amount_of(coming, self.progress("manage-float"));
-                    over.child(card.opacity(t).mt(px(-6. * (1. - t))).child(next_frame())).into_any_element()
+                    over.child(card.opacity(t).child(next_frame())).into_any_element()
                 }
                 None => over.child(card).into_any_element(),
             }
@@ -18975,8 +19004,8 @@ impl Workbench {
 
     /// The pill over the conversation's foot while the reader is further up.
     /// With something new below, a click goes to where the new part begins;
-    /// without, to the end. It rises in and fades out, and one gives way to
-    /// the other where it stands.
+    /// without, to the end. It fades in and out, and one gives way to the
+    /// other, where it stands.
     fn unread_pill(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pill = self.foot_pill();
         let now = pill.is_some();
@@ -19052,7 +19081,7 @@ impl Workbench {
                 .child(match live {
                     Some((coming, at, _)) => {
                         let t = run(at, UNREAD_ANIM).0;
-                        let d = if coming { pill.opacity(t).mt(px(6. * (1. - t))) } else { pill.opacity(1. - t) };
+                        let d = pill.opacity(if coming { t } else { 1. - t });
                         d.child(next_frame()).into_any_element()
                     }
                     None => pill.into_any_element(),
@@ -19620,7 +19649,7 @@ impl Workbench {
                     .children(margins)
             });
         // A tab's first read come in: what it left empty under the tabs
-        // fades and rises into place, as a page's content does (`page_in`).
+        // fades in, as a page's content does (`page_in`).
         // Off the arrival's own clock on the page itself: an animation's
         // box there only while it came gave everything in the
         // conversation a new id as it came to rest, and every fade in it
@@ -19628,7 +19657,7 @@ impl Workbench {
         let main = match arriving {
             Some(at) => {
                 let t = run(at, PAGE_IN).0;
-                main.relative().opacity(t).top(px(8. * (1. - t))).child(next_frame())
+                main.opacity(t).child(next_frame())
             }
             None => main,
         };
@@ -23112,7 +23141,7 @@ fn turned_in(gone: f32) -> f32 {
 }
 
 pub fn page_in(id: &'static str, el: Div) -> AnyElement {
-    el.with_animation(ElementId::Name(id.into()), Animation::new(PAGE_IN).with_easing(ease_out_quint()), |d, t| d.opacity(t).pt(px(8. * (1. - t)))).into_any_element()
+    el.with_animation(ElementId::Name(id.into()), Animation::new(PAGE_IN).with_easing(ease_out_quint()), |d, t| d.opacity(t)).into_any_element()
 }
 
 /// The shadow under a floating card (the composer, a palette): a wide soft

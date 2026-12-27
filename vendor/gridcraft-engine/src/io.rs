@@ -105,7 +105,9 @@ fn open_plain(name: &str, bytes: &[u8]) -> Result<(Workbook, Vec<String>)> {
         _ => kind.filter(|k| matches!(k, FileKind::Ods | FileKind::Xlsb)),
     };
     if let Some(import) = import {
-        let read = if import == FileKind::Ods { gridcraft_xlsx::read_ods } else { gridcraft_xlsx::read_xlsb };
+        // A formula with a function there is not here keeps what it came to. (Studio change.)
+        let ods = |bytes: &[u8]| gridcraft_xlsx::read_ods_knowing(bytes, &gridcraft_calc::is_known_function);
+        let read = if import == FileKind::Ods { ods } else { gridcraft_xlsx::read_xlsb };
         let (wb, report) = read(bytes).map_err(|e| EngineError::Other(format!("We can't import '{name}': {e}")))?;
         return Ok((wb, report.warnings));
     }

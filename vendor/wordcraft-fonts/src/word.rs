@@ -79,7 +79,7 @@ struct EastAsian {
     line: f64,
 }
 
-const EAST_ASIAN: [EastAsian; 10] = [
+const EAST_ASIAN: [EastAsian; 13] = [
     EastAsian { names: &["simsun", "宋体", "nsimsun", "新宋体"], near: &["Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "Noto Serif SC"], line: 1.3 },
     EastAsian { names: &["simhei", "黑体"], near: &["Heiti SC", "STHeiti", "Noto Sans CJK SC", "Source Han Sans SC", "Noto Sans SC"], line: 1.3 },
     EastAsian { names: &["kaiti", "楷体", "楷体_gb2312", "kaiti_gb2312"], near: &["Kaiti SC", "STKaiti", "LXGW WenKai"], line: 1.3 },
@@ -89,6 +89,9 @@ const EAST_ASIAN: [EastAsian; 10] = [
     EastAsian { names: &["microsoft jhenghei", "微軟正黑體"], near: &["PingFang TC", "Heiti TC", "Noto Sans CJK TC"], line: 1.73 },
     EastAsian { names: &["ms gothic", "ｍｓ ゴシック", "ms pgothic", "ｍｓ ｐゴシック"], near: &["Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP"], line: 1.3 },
     EastAsian { names: &["ms mincho", "ｍｓ 明朝", "ms pmincho", "ｍｓ ｐ明朝"], near: &["Hiragino Mincho ProN", "Noto Serif CJK JP"], line: 1.3 },
+    EastAsian { names: &["meiryo", "メイリオ"], near: &["Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP"], line: 1.95 },
+    EastAsian { names: &["yu gothic", "游ゴシック", "yu gothic light", "游ゴシック light", "yu gothic medium", "游ゴシック medium"], near: &["YuGothic", "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans CJK JP"], line: 1.43 },
+    EastAsian { names: &["yu mincho", "游明朝", "yu mincho light", "游明朝 light", "yu mincho demibold", "游明朝 demibold"], near: &["YuMincho", "Hiragino Mincho ProN", "Noto Serif CJK JP"], line: 1.43 },
     EastAsian { names: &["malgun gothic", "맑은 고딕"], near: &["Apple SD Gothic Neo", "Noto Sans CJK KR"], line: 1.73 },
 ];
 
@@ -97,7 +100,7 @@ fn east_asian(family: &str) -> Option<&'static EastAsian> {
     EAST_ASIAN.iter().find(|f| f.names.contains(&family.as_str()))
 }
 
-/// How tall Word makes a line of an East Asian face, in ems, for one that stands in for it: measured on Word's own pages, by ElyOffice's makers and by the studio's. (Studio addition.)
+/// How tall Word makes a line of an East Asian face, in ems, for one that stands in for it: measured on Word's own pages, by ElyOffice's makers and by the studio's. Those of Meiryo, Yu Gothic, Yu Mincho and MS Mincho are figures others have published (file-view's `docs/word.md`, Faces). (Studio addition.)
 pub fn east_asian_line(family: &str) -> Option<f64> {
     east_asian(family).map(|f| f.line)
 }
@@ -363,6 +366,21 @@ mod tests {
         // A negative gap adds nothing; the most negative descender doesn't overflow.
         assert_eq!(hhea_line(1000, -300, -50), (1000.0, 300.0));
         assert_eq!(hhea_line(1000, i16::MIN, 0), (1000.0, 32768.0));
+    }
+
+    /// (Studio addition.)
+    #[test]
+    fn an_east_asian_face_has_its_own_line_and_its_kind() {
+        for (name, line) in [("Meiryo", 1.95), ("游ゴシック Light", 1.43), ("Yu Mincho", 1.43), ("MS Mincho", 1.3), ("宋体", 1.3), ("微软雅黑", 1.72)] {
+            assert_eq!(east_asian_line(name), Some(line), "{name}");
+        }
+        assert_eq!(east_asian_line("Hiragino Sans"), None);
+        let mut names: Vec<&str> = EAST_ASIAN.iter().flat_map(|f| f.names.iter().copied()).collect();
+        assert!(names.iter().all(|n| n.to_lowercase() == *n), "looked for in small letters");
+        let many = names.len();
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), many, "each once");
     }
 
     #[test]

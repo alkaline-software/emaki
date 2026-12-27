@@ -4459,9 +4459,45 @@
   "zh-Hant": "選取下一個相符項",
   "ja": "次の一致を選択",
   "ko": "다음 일치 항목 선택",
-  "fr": "Sélectionner l’occurrence suivante",
+  "fr": "Occurrence suivante",
   "de": "Nächsten Treffer auswählen",
-  "es": "Seleccionar siguiente coincidencia"
+  "es": "Siguiente coincidencia"
+ },
+ "Select All Matches": {
+  "zh-Hans": "选择所有匹配",
+  "zh-Hant": "選取所有相符項",
+  "ja": "すべての一致を選択",
+  "ko": "모든 일치 항목 선택",
+  "fr": "Toutes les occurrences",
+  "de": "Alle Treffer auswählen",
+  "es": "Todas las coincidencias"
+ },
+ "Select All Matches (⌥↩)": {
+  "zh-Hans": "选择所有匹配（⌥↩）",
+  "zh-Hant": "選取所有相符項（⌥↩）",
+  "ja": "すべての一致を選択（⌥↩）",
+  "ko": "모든 일치 항목 선택(⌥↩)",
+  "fr": "Toutes les occurrences (⌥↩)",
+  "de": "Alle Treffer auswählen (⌥↩)",
+  "es": "Todas las coincidencias (⌥↩)"
+ },
+ "Add Caret Above": {
+  "zh-Hans": "在上方添加光标",
+  "zh-Hant": "在上方加入游標",
+  "ja": "上にカーソルを追加",
+  "ko": "위에 커서 추가",
+  "fr": "Ajouter un curseur au-dessus",
+  "de": "Cursor darüber hinzufügen",
+  "es": "Añadir cursor encima"
+ },
+ "Add Caret Below": {
+  "zh-Hans": "在下方添加光标",
+  "zh-Hant": "在下方加入游標",
+  "ja": "下にカーソルを追加",
+  "ko": "아래에 커서 추가",
+  "fr": "Ajouter un curseur en dessous",
+  "de": "Cursor darunter hinzufügen",
+  "es": "Añadir cursor debajo"
  },
  "Semicolon": {
   "zh-Hans": "分号",
@@ -8746,15 +8782,6 @@
   "fr": "Ce fichier est maintenant écrit en UTF-8 : {was} n’a pas toutes ses lettres.",
   "de": "Diese Datei wird jetzt in UTF-8 geschrieben: {was} hat nicht alle ihre Zeichen.",
   "es": "Este archivo se escribe ahora en UTF-8: {was} no tiene todas sus letras."
- },
- "The formulas of this file are shown as what they came to, and do not follow a change.": {
-  "zh-Hans": "这个文件的公式以计算结果显示，修改后不会重新计算。",
-  "zh-Hant": "這個檔案的公式以計算結果顯示，修改後不會重新計算。",
-  "ja": "このファイルの数式は計算結果として表示され、変更しても再計算されません。",
-  "ko": "이 파일의 수식은 계산 결과로 표시되며 내용을 바꿔도 다시 계산되지 않습니다.",
-  "fr": "Les formules de ce fichier sont montrées par leur résultat et ne suivent pas les changements.",
-  "de": "Die Formeln dieser Datei werden als Ergebnis gezeigt und folgen keiner Änderung.",
-  "es": "Las fórmulas de este archivo se muestran como su resultado y no siguen los cambios."
  },
  "Rows cut with others hidden between them cannot be put over themselves.": {
   "zh-Hans": "剪切的行中间有隐藏的行，不能粘贴到它们自己上面。",
@@ -28078,5 +28105,446 @@
   "fr": "Ligne {line}, col. {column}",
   "de": "Zeile {line}, Spalte {column}",
   "es": "Lín. {line}, col. {column}"
+ },
+ "The owner of this PDF lets nobody copy from it.": {
+  "zh-Hans": "此 PDF 的所有者不允许拷贝其中的内容。",
+  "zh-Hant": "此 PDF 的擁有者不允許拷貝其中的內容。",
+  "ja": "この PDF の所有者は内容のコピーを許可していません。",
+  "ko": "이 PDF의 소유자가 내용 복사를 허용하지 않습니다.",
+  "fr": "Le propriétaire de ce PDF n’autorise pas la copie.",
+  "de": "Der Eigentümer dieser PDF erlaubt das Kopieren nicht.",
+  "es": "El propietario de este PDF no permite copiar su contenido."
+ },
+ "The owner of this PDF lets nobody print it.": {
+  "zh-Hans": "此 PDF 的所有者不允许打印。",
+  "zh-Hant": "此 PDF 的擁有者不允許列印。",
+  "ja": "この PDF の所有者はプリントを許可していません。",
+  "ko": "이 PDF의 소유자가 프린트를 허용하지 않습니다.",
+  "fr": "Le propriétaire de ce PDF n’autorise pas l’impression.",
+  "de": "Der Eigentümer dieser PDF erlaubt das Drucken nicht.",
+  "es": "El propietario de este PDF no permite imprimirlo."
+ },
+ "Only the owner of this PDF can change its password.": {
+  "zh-Hans": "只有此 PDF 的所有者能更改密码。",
+  "zh-Hant": "只有此 PDF 的擁有者能更改密碼。",
+  "ja": "この PDF のパスワードを変更できるのは所有者だけです。",
+  "ko": "이 PDF의 암호는 소유자만 변경할 수 있습니다.",
+  "fr": "Seul le propriétaire de ce PDF peut changer son mot de passe.",
+  "de": "Nur der Eigentümer dieser PDF kann ihr Passwort ändern.",
+  "es": "Solo el propietario de este PDF puede cambiar su contraseña."
+ },
+ "No copying allowed": {
+  "zh-Hans": "不允许拷贝",
+  "zh-Hant": "不允許拷貝",
+  "ja": "コピー不可",
+  "ko": "복사 허용 안 함",
+  "fr": "Copie non autorisée",
+  "de": "Kopieren nicht erlaubt",
+  "es": "No se permite copiar"
+ },
+ "No printing allowed": {
+  "zh-Hans": "不允许打印",
+  "zh-Hant": "不允許列印",
+  "ja": "プリント不可",
+  "ko": "프린트 허용 안 함",
+  "fr": "Impression non autorisée",
+  "de": "Drucken nicht erlaubt",
+  "es": "No se permite imprimir"
+ },
+ "A PDF has at least one page.": {
+  "zh-Hans": "PDF 至少要有一页。",
+  "zh-Hant": "PDF 至少要有一頁。",
+  "ja": "PDF には少なくとも 1 ページが必要です。",
+  "ko": "PDF에는 최소 한 페이지가 있어야 합니다.",
+  "fr": "Un PDF a au moins une page.",
+  "de": "Eine PDF hat mindestens eine Seite.",
+  "es": "Un PDF tiene al menos una página."
+ },
+ "Save Pages As…": {
+  "zh-Hans": "将页面另存为…",
+  "zh-Hant": "將頁面另存為…",
+  "ja": "ページを別名で保存…",
+  "ko": "페이지 별도 저장…",
+  "fr": "Enregistrer les pages sous…",
+  "de": "Seiten sichern unter …",
+  "es": "Guardar páginas como…"
+ },
+ "Delete Pages": {
+  "zh-Hans": "删除页面",
+  "zh-Hant": "刪除頁面",
+  "ja": "ページを削除",
+  "ko": "페이지 삭제",
+  "fr": "Supprimer les pages",
+  "de": "Seiten löschen",
+  "es": "Eliminar páginas"
+ },
+ "Contact Sheet": {
+  "zh-Hans": "缩图清单",
+  "zh-Hant": "縮圖目錄",
+  "ja": "コンタクトシート",
+  "ko": "밀착 인화",
+  "fr": "Planche-contact",
+  "de": "Kontaktbogen",
+  "es": "Hoja de contactos"
+ },
+ "Magnifier": {
+  "zh-Hans": "放大器",
+  "zh-Hant": "放大鏡",
+  "ja": "拡大鏡",
+  "ko": "확대기",
+  "fr": "Loupe",
+  "de": "Lupe",
+  "es": "Lupa"
+ },
+ "Magnifier Options": {
+  "zh-Hans": "放大器选项",
+  "zh-Hant": "放大鏡選項",
+  "ja": "拡大鏡のオプション",
+  "ko": "확대기 옵션",
+  "fr": "Options de la loupe",
+  "de": "Lupenoptionen",
+  "es": "Opciones de la lupa"
+ },
+ "Loupe": {
+  "zh-Hans": "放大镜",
+  "zh-Hant": "放大鏡",
+  "ja": "ルーペ",
+  "ko": "돋보기",
+  "fr": "Loupe",
+  "de": "Lupe",
+  "es": "Lupa"
+ },
+ "Owner Password": {
+  "zh-Hans": "所有者密码",
+  "zh-Hant": "擁有者密碼",
+  "ja": "所有者のパスワード",
+  "ko": "소유자 암호",
+  "fr": "Mot de passe du propriétaire",
+  "de": "Eigentümerpasswort",
+  "es": "Contraseña del propietario"
+ },
+ "Printing": {
+  "zh-Hans": "打印",
+  "zh-Hant": "列印",
+  "ja": "プリント",
+  "ko": "프린트",
+  "fr": "Impression",
+  "de": "Drucken",
+  "es": "Impresión"
+ },
+ "Copying": {
+  "zh-Hans": "拷贝",
+  "zh-Hant": "拷貝",
+  "ja": "コピー",
+  "ko": "복사",
+  "fr": "Copie",
+  "de": "Kopieren",
+  "es": "Copia"
+ },
+ "Changes|allowed": {
+  "zh-Hans": "更改",
+  "zh-Hant": "更改",
+  "ja": "変更",
+  "ko": "변경",
+  "fr": "Modifications",
+  "de": "Änderungen",
+  "es": "Cambios"
+ },
+ "Some formulas of this file are shown as what they came to, and do not follow a change.": {
+  "zh-Hans": "这个文件的部分公式以计算结果显示，修改后不会重新计算。",
+  "zh-Hant": "這個檔案的部分公式以計算結果顯示，修改後不會重新計算。",
+  "ja": "このファイルの一部の数式は計算結果として表示され、変更しても再計算されません。",
+  "ko": "이 파일의 일부 수식은 계산 결과로 표시되며 내용을 바꿔도 다시 계산되지 않습니다.",
+  "fr": "Certaines formules de ce fichier sont montrées par leur résultat et ne suivent pas les changements.",
+  "de": "Einige Formeln dieser Datei werden als Ergebnis gezeigt und folgen keiner Änderung.",
+  "es": "Algunas fórmulas de este archivo se muestran como su resultado y no siguen los cambios."
+ },
+ "Clustered Cylinder": {
+  "zh-Hans": "簇状圆柱图",
+  "zh-Hant": "群組圓柱圖",
+  "ja": "集合円柱",
+  "ko": "묶은 원통형",
+  "fr": "Histogramme groupé à formes cylindriques",
+  "de": "Gruppierte Zylinder",
+  "es": "Cilíndrica agrupada"
+ },
+ "Clustered Cone": {
+  "zh-Hans": "簇状圆锥图",
+  "zh-Hant": "群組圓錐圖",
+  "ja": "集合円錐",
+  "ko": "묶은 원뿔형",
+  "fr": "Histogramme groupé à formes coniques",
+  "de": "Gruppierte Kegel",
+  "es": "Cónica agrupada"
+ },
+ "Clustered Pyramid": {
+  "zh-Hans": "簇状棱锥图",
+  "zh-Hant": "群組金字塔圖",
+  "ja": "集合ピラミッド",
+  "ko": "묶은 피라미드형",
+  "fr": "Histogramme groupé à formes pyramidales",
+  "de": "Gruppierte Pyramiden",
+  "es": "Piramidal agrupada"
+ },
+ "3-D Rotation": {
+  "zh-Hans": "三维旋转",
+  "zh-Hant": "立體旋轉",
+  "ja": "3-D 回転",
+  "ko": "3차원 회전",
+  "fr": "Rotation 3D",
+  "de": "3D-Drehung",
+  "es": "Giro 3D"
+ },
+ "X Rotation": {
+  "zh-Hans": "X 旋转",
+  "zh-Hant": "X 軸旋轉",
+  "ja": "X 方向に回転",
+  "ko": "X 회전",
+  "fr": "Rotation X",
+  "de": "X-Drehung",
+  "es": "Giro X"
+ },
+ "Y Rotation": {
+  "zh-Hans": "Y 旋转",
+  "zh-Hant": "Y 軸旋轉",
+  "ja": "Y 方向に回転",
+  "ko": "Y 회전",
+  "fr": "Rotation Y",
+  "de": "Y-Drehung",
+  "es": "Giro Y"
+ },
+ "Right Angle Axes": {
+  "zh-Hans": "直角坐标轴",
+  "zh-Hant": "直角座標軸",
+  "ja": "軸の直交",
+  "ko": "직각으로 축 고정",
+  "fr": "Axes à angle droit",
+  "de": "Rechtwinklige Achsen",
+  "es": "Ejes en ángulo recto"
+ },
+ "Perspective": {
+  "zh-Hans": "透视",
+  "zh-Hant": "透視圖",
+  "ja": "透視投影",
+  "ko": "원근감",
+  "fr": "Perspective",
+  "de": "Perspektive",
+  "es": "Perspectiva"
+ },
+ "Depth (% of Base)": {
+  "zh-Hans": "深度（底座百分比）",
+  "zh-Hant": "深度 (基底百分比)",
+  "ja": "奥行き (ベースに対する %)",
+  "ko": "깊이(% 기준)",
+  "fr": "Profondeur (% de la base)",
+  "de": "Tiefe (% der Basis)",
+  "es": "Profundidad (% de la base)"
+ },
+ "Height (% of Base)": {
+  "zh-Hans": "高度（底座百分比）",
+  "zh-Hant": "高度 (基底百分比)",
+  "ja": "高さ (ベースに対する %)",
+  "ko": "높이(% 기준)",
+  "fr": "Hauteur (% de la base)",
+  "de": "Höhe (% der Basis)",
+  "es": "Alto (% de la base)"
+ },
+ "Autoscale": {
+  "zh-Hans": "自动缩放",
+  "zh-Hant": "自動調整比例",
+  "ja": "自動スケール",
+  "ko": "자동 크기 조정",
+  "fr": "Échelle automatique",
+  "de": "Automatisch skalieren",
+  "es": "Escala automática"
+ },
+ "Default Rotation": {
+  "zh-Hans": "默认旋转",
+  "zh-Hant": "預設旋轉",
+  "ja": "既定の回転",
+  "ko": "기본 회전",
+  "fr": "Rotation par défaut",
+  "de": "Standarddrehung",
+  "es": "Giro predeterminado"
+ },
+ "Column Shape": {
+  "zh-Hans": "柱体形状",
+  "zh-Hant": "柱體形狀",
+  "ja": "棒の形状",
+  "ko": "막대 모양",
+  "fr": "Forme de la colonne",
+  "de": "Säulenform",
+  "es": "Forma de columna"
+ },
+ "Format Data Series…": {
+  "zh-Hans": "设置数据系列格式…",
+  "zh-Hant": "資料數列格式…",
+  "ja": "データ系列の書式設定…",
+  "ko": "데이터 계열 서식…",
+  "fr": "Mettre en forme des séries de données…",
+  "de": "Datenreihen formatieren…",
+  "es": "Dar formato a serie de datos…"
+ },
+ "Box|column": {
+  "zh-Hans": "方框",
+  "zh-Hant": "方塊",
+  "ja": "四角柱",
+  "ko": "상자",
+  "fr": "Boîte",
+  "de": "Quader",
+  "es": "Cuadro"
+ },
+ "Cylinder": {
+  "zh-Hans": "圆柱图",
+  "zh-Hant": "圓柱",
+  "ja": "円柱",
+  "ko": "원통형",
+  "fr": "Cylindre",
+  "de": "Zylinder",
+  "es": "Cilindro"
+ },
+ "Full Cone": {
+  "zh-Hans": "完整圆锥",
+  "zh-Hant": "完整圓錐",
+  "ja": "円錐",
+  "ko": "전체 원뿔형",
+  "fr": "Cône complet",
+  "de": "Vollständiger Kegel",
+  "es": "Cono completo"
+ },
+ "Partial Cone": {
+  "zh-Hans": "部分圆锥",
+  "zh-Hant": "部分圓錐",
+  "ja": "円錐 (部分)",
+  "ko": "부분 원뿔형",
+  "fr": "Cône partiel",
+  "de": "Teilweiser Kegel",
+  "es": "Cono parcial"
+ },
+ "Full Pyramid": {
+  "zh-Hans": "完整棱锥",
+  "zh-Hant": "完整金字塔",
+  "ja": "ピラミッド",
+  "ko": "전체 피라미드형",
+  "fr": "Pyramide complète",
+  "de": "Vollständige Pyramide",
+  "es": "Pirámide completa"
+ },
+ "Partial Pyramid": {
+  "zh-Hans": "部分棱锥",
+  "zh-Hant": "部分金字塔",
+  "ja": "ピラミッド (部分)",
+  "ko": "부분 피라미드형",
+  "fr": "Pyramide partielle",
+  "de": "Teilweise Pyramide",
+  "es": "Pirámide parcial"
+ },
+ "Run": {
+  "zh-Hans": "运行",
+  "zh-Hant": "執行",
+  "ja": "実行",
+  "ko": "실행",
+  "fr": "Exécuter",
+  "de": "Ausführen",
+  "es": "Ejecutar"
+ },
+ "Run Cell": {
+  "zh-Hans": "运行单元格",
+  "zh-Hant": "執行儲存格",
+  "ja": "セルを実行",
+  "ko": "셀 실행",
+  "fr": "Exécuter la cellule",
+  "de": "Zelle ausführen",
+  "es": "Ejecutar celda"
+ },
+ "Run All": {
+  "zh-Hans": "全部运行",
+  "zh-Hant": "全部執行",
+  "ja": "すべて実行",
+  "ko": "모두 실행",
+  "fr": "Tout exécuter",
+  "de": "Alle ausführen",
+  "es": "Ejecutar todo"
+ },
+ "Interrupt": {
+  "zh-Hans": "中断",
+  "zh-Hant": "中斷",
+  "ja": "中断",
+  "ko": "중단",
+  "fr": "Interrompre",
+  "de": "Unterbrechen",
+  "es": "Interrumpir"
+ },
+ "Restart Kernel": {
+  "zh-Hans": "重启内核",
+  "zh-Hant": "重新啟動核心",
+  "ja": "カーネルを再起動",
+  "ko": "커널 다시 시작",
+  "fr": "Redémarrer le noyau",
+  "de": "Kernel neu starten",
+  "es": "Reiniciar el kernel"
+ },
+ "Kernel": {
+  "zh-Hans": "内核",
+  "zh-Hant": "核心",
+  "ja": "カーネル",
+  "ko": "커널",
+  "fr": "Noyau",
+  "de": "Kernel",
+  "es": "Kernel"
+ },
+ "No Jupyter kernel was found on this computer.": {
+  "zh-Hans": "这台电脑上没有找到 Jupyter 内核。",
+  "zh-Hant": "在這部電腦上找不到 Jupyter 核心。",
+  "ja": "このコンピュータに Jupyter カーネルが見つかりません。",
+  "ko": "이 컴퓨터에서 Jupyter 커널을 찾을 수 없습니다.",
+  "fr": "Aucun noyau Jupyter n’a été trouvé sur cet ordinateur.",
+  "de": "Auf diesem Computer wurde kein Jupyter-Kernel gefunden.",
+  "es": "No se encontró ningún kernel de Jupyter en este ordenador."
+ },
+ "No Jupyter kernel for {language} was found on this computer.": {
+  "zh-Hans": "这台电脑上没有找到 {language} 的 Jupyter 内核。",
+  "zh-Hant": "在這部電腦上找不到 {language} 的 Jupyter 核心。",
+  "ja": "このコンピュータに {language} の Jupyter カーネルが見つかりません。",
+  "ko": "이 컴퓨터에서 {language}용 Jupyter 커널을 찾을 수 없습니다.",
+  "fr": "Aucun noyau Jupyter pour {language} n’a été trouvé sur cet ordinateur.",
+  "de": "Auf diesem Computer wurde kein Jupyter-Kernel für {language} gefunden.",
+  "es": "No se encontró ningún kernel de Jupyter para {language} en este ordenador."
+ },
+ "{kernel} did not start.": {
+  "zh-Hans": "{kernel} 没有启动。",
+  "zh-Hant": "{kernel} 未能啟動。",
+  "ja": "{kernel} を起動できませんでした。",
+  "ko": "{kernel}이(가) 시작되지 않았습니다.",
+  "fr": "{kernel} n’a pas démarré.",
+  "de": "{kernel} wurde nicht gestartet.",
+  "es": "{kernel} no se inició."
+ },
+ "{kernel} did not start: {why}": {
+  "zh-Hans": "{kernel} 没有启动：{why}",
+  "zh-Hant": "{kernel} 未能啟動：{why}",
+  "ja": "{kernel} を起動できませんでした: {why}",
+  "ko": "{kernel}이(가) 시작되지 않았습니다: {why}",
+  "fr": "{kernel} n’a pas démarré : {why}",
+  "de": "{kernel} wurde nicht gestartet: {why}",
+  "es": "{kernel} no se inició: {why}"
+ },
+ "{kernel} stopped.": {
+  "zh-Hans": "{kernel} 已停止。",
+  "zh-Hant": "{kernel} 已停止。",
+  "ja": "{kernel} が停止しました。",
+  "ko": "{kernel}이(가) 중지되었습니다.",
+  "fr": "{kernel} s’est arrêté.",
+  "de": "{kernel} wurde beendet.",
+  "es": "{kernel} se detuvo."
+ },
+ "{n} cursors": {
+  "zh-Hans": "{n} 个光标",
+  "zh-Hant": "{n} 個游標",
+  "ja": "カーソル {n} 個",
+  "ko": "커서 {n}개",
+  "fr": "{n} curseurs",
+  "de": "{n} Cursor",
+  "es": "{n} cursores"
  }
 }

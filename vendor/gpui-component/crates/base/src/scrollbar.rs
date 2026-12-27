@@ -454,35 +454,38 @@ impl VisibilityAnimation {
         now: Instant,
     ) {
         let target = if visible { 1.0 } else { 0.0 };
+        // One that fades stays where it is as it goes too: upstream slid every
+        // bar off its edge as it faded. (Studio change.)
+        let place = if entrance == ScrollbarEntrance::Fade { 1.0 } else { target };
         let full_duration = if visible { enter } else { exit };
         if full_duration.is_zero() {
             // A motionless policy — reduced motion, an always-visible scrollbar,
             // or a theme that projects no motion — adopts the target outright,
             // even if a transition was in flight when the policy changed.
             self.opacity.settle(target, now);
-            self.position.settle(target, now);
+            self.position.settle(place, now);
             self.entrance = entrance;
             return;
         }
         if self.opacity.target == target
-            && self.position.target == target
+            && self.position.target == place
             && self.entrance == entrance
         {
             return;
         }
 
         let sample = self.sample(now);
-        let from_position = if visible && entrance == ScrollbarEntrance::Fade {
+        let from_position = if entrance == ScrollbarEntrance::Fade {
             1.0
         } else {
             sample.position
         };
         let distance = (target - sample.opacity)
             .abs()
-            .max((target - from_position).abs());
+            .max((place - from_position).abs());
         let duration = full_duration.mul_f32(distance);
         self.opacity.start(sample.opacity, target, duration, now);
-        self.position.start(from_position, target, duration, now);
+        self.position.start(from_position, place, duration, now);
         self.entrance = entrance;
     }
 }
@@ -505,6 +508,68 @@ fn visibility_translation(
     } else {
         point(px(0.), offset)
     }
+}
+
+/// How much of its track's two ends a bar leaves free, so its thumb never
+/// comes nearer to a round corner's curve than to the straight edge: over a
+/// curve it stands outside the box. (Studio addition.)
+#[allow(clippy::too_many_arguments)]
+fn clear_of_corners(
+    boxes: impl Iterator<Item = (Bounds<Pixels>, gpui::Corners<Pixels>)>,
+    axis: Axis,
+    placement: ScrollbarPlacement,
+    track: Bounds<Pixels>,
+    margin: Pixels,
+    width: Pixels,
+    inset: Pixels,
+    radius: Pixels,
+) -> (Pixels, Pixels) {
+    let (width, inset) = (f32::from(width), f32::from(inset));
+    let round = f32::from(radius).min(width / 2.).max(0.);
+    let far = if axis.is_vertical() { !placement.is_left() } else { !placement.is_top() };
+    let mut clear = (0f32, 0f32);
+    for (b, radii) in boxes {
+        // Along the bar and across it, for a bar that goes either way.
+        let (start, end, outer, from, to, edge) = if axis.is_vertical() {
+            let (start, end) = if far { (radii.top_right, radii.bottom_right) } else { (radii.top_left, radii.bottom_left) };
+            let edge = if far { b.right() - track.right() } else { track.left() - b.left() };
+            (start, end, edge, track.top() - b.top(), b.bottom() - track.bottom(), b.size.height)
+        } else {
+            let (start, end) = if far { (radii.bottom_left, radii.bottom_right) } else { (radii.top_left, radii.top_right) };
+            let edge = if far { b.bottom() - track.bottom() } else { track.top() - b.top() };
+            (start, end, edge, track.left() - b.left(), b.right() - track.right(), b.size.width)
+        };
+        let (outer, from, to) = (f32::from(outer), f32::from(from), f32::from(to));
+        if outer < -0.5 || from < -0.5 || to < -0.5 || f32::from(edge) <= 0. {
+            continue;
+        }
+        // How far in the thumb's end begins, from the box's own end.
+        let need = |r: Pixels| {
+            let r = f32::from(r);
+            let gap = (outer + inset).min(inset.max(1.));
+            let across = r - (outer + inset + round);
+            if across <= 0. {
+                return 0.;
+            }
+            let reach = (r - gap - round).max(0.);
+            let along = (reach * reach - across * across).max(0.).sqrt();
+            r - along - round
+        };
+        clear.0 = clear.0.max(need(start) - from - inset);
+        clear.1 = clear.1.max(need(end) - to - inset);
+    }
+    // Where the other bar is, the track ends before the corner already.
+    let (near, away) = if !axis.is_vertical() && placement.is_left() { (margin, px(0.)) } else { (px(0.), margin) };
+    let ((mut a, mut z), length) = ((
+        (px(clear.0) - near).max(px(0.)),
+        (px(clear.1) - away).max(px(0.)),
+    ), if axis.is_vertical() { track.size.height } else { track.size.width });
+    // A box of little but corners keeps half of its length to scroll by.
+    if a + z > length / 2. {
+        let by = (length / 2.) / (a + z);
+        (a, z) = (a * by, z * by);
+    }
+    (a, z)
 }
 
 fn wants_visible(
@@ -1056,6 +1121,20 @@ impl Scrollbar {
         cx.theme().scrollbar.styles().track.width.unwrap_or(WIDTH)
     }
 
+    /// Its mode, or every bar whole at all times for a probe that says so
+    /// (`GPUI_BARS=1`, a debug build's): a picture of a window at rest has
+    /// none in it, and what a bar meets is not seen. (Studio addition.)
+    fn drawn_mode(&self, theme: ScrollbarMode) -> ScrollbarMode {
+        #[cfg(debug_assertions)]
+        {
+            static ALL: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            if *ALL.get_or_init(|| std::env::var_os("GPUI_BARS").is_some()) {
+                return ScrollbarMode::Always;
+            }
+        }
+        self.mode.unwrap_or(theme)
+    }
+
     fn track_width(&self, cx: &App) -> Pixels {
         self.styles
             .track
@@ -1420,7 +1499,7 @@ impl Element for Scrollbar {
 
         let now = Instant::now();
         let base_theme = cx.theme();
-        let mode = self.mode.unwrap_or(base_theme.scrollbar.mode());
+        let mode = self.drawn_mode(base_theme.scrollbar.mode());
         let motion = base_theme.scrollbar.motion();
         // Always-visible scrollbars skip visibility motion but still animate
         // their activity width. Reduced motion snaps every channel.
@@ -1640,6 +1719,22 @@ impl Element for Scrollbar {
             } else {
                 origin
             };
+            // Its two ends keep clear of the round corners it is in.
+            // (Studio addition.)
+            let (_, _, _, active_width, active_inset, active_radius, active_min_length) =
+                self.style_for_active(cx);
+            let clear = clear_of_corners(
+                window.round_boxes(),
+                axis,
+                self.placement,
+                bounds,
+                margin,
+                active_width,
+                active_inset,
+                active_radius,
+            );
+            let track_origin = track_origin + clear.0;
+            let container_size = container_size - clear.0 - clear.1;
             let geometry = ThumbGeometry::new(
                 track_origin,
                 container_size,
@@ -1649,7 +1744,6 @@ impl Element for Scrollbar {
                 inset,
                 min_length,
             );
-            let (_, _, _, _, active_inset, _, active_min_length) = self.style_for_active(cx);
             let active_geometry = ThumbGeometry::new(
                 track_origin,
                 container_size,
@@ -1737,7 +1831,7 @@ impl Element for Scrollbar {
     ) {
         let scrollbar_state = &prepaint.scrollbar_state;
         let theme = cx.theme();
-        let mode = self.mode.unwrap_or(theme.scrollbar.mode());
+        let mode = self.drawn_mode(theme.scrollbar.mode());
         let view_id = window.current_view();
         let hitbox_bounds = prepaint.hitbox.bounds;
         let is_hover_to_show = mode.is_hover();
@@ -1782,6 +1876,13 @@ impl Element for Scrollbar {
                     let painted_thumb_bg = state.thumb_bg.clone().opacity(visibility_opacity);
 
                     window.set_cursor_style(CursorStyle::default(), &state.bar_hitbox);
+                    // Whether words run under it, seen or not. (Studio addition.)
+                    let column = if is_vertical {
+                        Bounds::new(point(state.thumb_fill_bounds.left(), state.bounds.top()), size(state.thumb_fill_bounds.size.width, state.bounds.size.height))
+                    } else {
+                        Bounds::new(point(state.bounds.left(), state.thumb_fill_bounds.top()), size(state.bounds.size.width, state.thumb_fill_bounds.size.height))
+                    };
+                    window.note_bar(column, hitbox_bounds);
 
                     let paint = |cx: &mut Window| {
                         cx.paint_quad(fill(painted_bounds, painted_track_bg));
@@ -2104,6 +2205,40 @@ mod tests {
     }
 
     #[test]
+    fn a_bar_that_fades_stays_where_it_is_as_it_goes() {
+        let start = Instant::now();
+        let mut animation = VisibilityAnimation::hidden(start);
+        animation.set_visible(true, ScrollbarEntrance::Fade, ENTER, EXIT, start);
+        let gone = start + ENTER;
+        animation.set_visible(false, ScrollbarEntrance::Fade, ENTER, EXIT, gone);
+        for part in [0., 0.25, 0.5, 0.75, 1.] {
+            assert_eq!(animation.sample(gone + EXIT.mul_f32(part)).position, 1.0);
+        }
+        assert_eq!(animation.sample(gone + EXIT).opacity, 0.0);
+    }
+
+    #[test]
+    fn a_bar_keeps_clear_of_round_corners() {
+        let b = |x: f32, y: f32, w: f32, h: f32| Bounds::new(point(px(x), px(y)), size(px(w), px(h)));
+        let card = b(0., 0., 200., 400.);
+        let ends = |radii: gpui::Corners<Pixels>, track: Bounds<Pixels>| {
+            let one = std::iter::once((card, radii));
+            let (a, z) = clear_of_corners(one, Axis::Vertical, ScrollbarPlacement::BottomRight, track, px(0.), px(8.), px(4.), px(4.));
+            (f32::from(a), f32::from(z))
+        };
+        let round = |r: f32| gpui::Corners::all(px(r));
+        // The thumb itself stands 4 in from its track's end: 14 in, the curve
+        // of a corner of 18 and the thumb's own end run side by side.
+        assert_eq!(ends(round(18.), b(184., 0., 16., 400.)), (10., 10.));
+        assert_eq!(ends(round(8.), b(184., 0., 16., 400.)), (0., 0.), "a small corner is clear already");
+        assert_eq!(ends(round(18.), b(184., 60., 16., 300.)), (0., 0.), "between a head and a foot");
+        assert_eq!(ends(round(18.), b(160., 0., 16., 400.)), (0., 0.), "well in from the side");
+        let foot = gpui::Corners { bottom_right: px(18.), ..Default::default() };
+        assert_eq!(ends(foot, b(184., 0., 16., 400.)), (0., 10.));
+        assert_eq!(ends(round(18.), b(184., 0., 16., 15.)), (7.5, 0.), "a short one keeps half its way");
+    }
+
+    #[test]
     fn fade_entrance_snaps_position_and_animates_opacity() {
         let start = Instant::now();
         let mut animation = VisibilityAnimation::hidden(start);
@@ -2208,7 +2343,7 @@ mod tests {
         visibility.set_visible(false, motion.entrance(), motion.enter(), motion.exit(), now);
         let hidden = visibility.sample(now);
         assert_eq!(hidden.opacity, 0.0);
-        assert_eq!(hidden.position, 0.0);
+        assert_eq!(hidden.position, 1.0, "it goes where it stands");
         assert!(!hidden.running);
 
         let mut width = WidthAnimation::new(now);

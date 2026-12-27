@@ -24,6 +24,7 @@ pub mod formatters;
 pub mod git;
 mod grammar_packs;
 pub mod grammars;
+pub mod jupyter;
 pub mod kinds;
 pub mod latex;
 pub mod link_card;

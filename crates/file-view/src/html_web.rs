@@ -4,9 +4,11 @@
 //! itself out by script is nothing without one, and no engine of our own
 //! runs them.
 //!
-//! The view is the system's, not gpui's, so it is drawn over whatever
-//! gpui draws where it stands. The window hides it while anything of its
-//! own is open over the pane (`Workbench::html_web_sync`).
+//! On a Mac the view stands under what the window draws, which is left
+//! open where the page shows (gpui's `NativeView`): a card, a menu and the
+//! find stand over it as over anything else. On Windows it is drawn over
+//! whatever gpui draws where it stands, so the window hides it while
+//! anything of its own is open over the pane (`Pane::html_web_sync`).
 //!
 //! A page's files come through a scheme of ours and not `file:`, so the
 //! page reads the session's folder and nothing else on the disk. What it
@@ -23,7 +25,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui::{Bounds, Pixels, Window};
+use gpui::{App, Bounds, NativeView, Pixels, Window};
 
 /// The scheme the page's own files are asked for under.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -279,6 +281,8 @@ impl Said {
 pub struct Web {
     #[cfg(any(target_os = "macos", target_os = "windows"))]
     view: std::rc::Rc<wry::WebView>,
+    /// Its place under what the window draws, where the system has that. Let go of before the view is put anywhere else.
+    under: Option<NativeView>,
     pub file: PathBuf,
     pub page: Page,
     pub mtime: Option<std::time::SystemTime>,
@@ -298,7 +302,7 @@ impl Web {
     /// `root` and no others. None where the system has none to give.
     /// `told` hears what the page says.
     #[cfg(any(target_os = "macos", target_os = "windows"))]
-    pub fn open(window: &Window, file: &Path, page: Page, mtime: Option<std::time::SystemTime>, root: &Path, told: impl Fn(Said) + 'static) -> Option<Web> {
+    pub fn open(window: &mut Window, cx: &mut App, file: &Path, page: Page, mtime: Option<std::time::SystemTime>, root: &Path, told: impl Fn(Said) + 'static) -> Option<Web> {
         use std::borrow::Cow;
         use std::io::{Read as _, Seek as _};
         use wry::http::Response;
@@ -378,14 +382,38 @@ impl Web {
             .with_focused(false)
             .with_visible(false)
             .with_url(page_url(file, &page))
-            .build_as_child(window)
+            .build_as_child(&*window)
             .ok()?;
-        Some(Web { view: std::rc::Rc::new(view), file: file.to_path_buf(), page, mtime, placed: Default::default(), dark: None, shown: false, still: None, shot: false })
+        let under = Self::put_under(&view, window, cx);
+        Some(Web { view: std::rc::Rc::new(view), under, file: file.to_path_buf(), page, mtime, placed: Default::default(), dark: None, shown: false, still: None, shot: false })
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    pub fn open(_: &Window, _: &Path, _: Page, _: Option<std::time::SystemTime>, _: &Path, _: impl Fn(Said) + 'static) -> Option<Web> {
+    pub fn open(_: &mut Window, _: &mut App, _: &Path, _: Page, _: Option<std::time::SystemTime>, _: &Path, _: impl Fn(Said) + 'static) -> Option<Web> {
         None
+    }
+
+    /// The view given its place under what the window draws. None where the system has none, and the view stands over it all.
+    #[cfg(target_os = "macos")]
+    fn put_under(view: &wry::WebView, window: &mut Window, cx: &mut App) -> Option<NativeView> {
+        use wry::WebViewExtMacOS as _;
+        let own = view.webview();
+        own.removeFromSuperview();
+        // Whether it shows is said by the view it is put in.
+        let _ = view.set_visible(true);
+        let at = std::ptr::NonNull::new(objc2::rc::Retained::as_ptr(&own) as *mut std::ffi::c_void)?;
+        // SAFETY: a live `NSView` that was just taken out of the window, and is nowhere else until the handle is let go of (`move_to`).
+        unsafe { NativeView::new(at, window, cx) }.ok()
+    }
+
+    #[cfg(target_os = "windows")]
+    fn put_under(_: &wry::WebView, _: &mut Window, _: &mut App) -> Option<NativeView> {
+        None
+    }
+
+    /// What stands where the page shows, in a window that draws over it.
+    pub fn under(&self) -> Option<NativeView> {
+        self.under.clone()
     }
 
     /// Another file, the same one shown another way, or as it is now on
@@ -404,12 +432,15 @@ impl Web {
 
     /// The page as it stands, scrolled and written in, put in another window:
     /// out of sight until the pane there says where it goes.
-    pub fn move_to(&mut self, window: &Window) {
+    pub fn move_to(&mut self, window: &mut Window, cx: &mut App) {
         #[cfg(target_os = "macos")]
-        if let Some(home) = crate::sys::ns_view(window) {
-            use wry::WebViewExtMacOS as _;
-            home.addSubview(&self.view.webview());
+        {
+            // The other window lets it go first.
+            self.under = None;
+            self.under = Self::put_under(&self.view, window, cx);
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = cx;
         #[cfg(target_os = "windows")]
         {
             use wry::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -430,8 +461,10 @@ impl Web {
         let placed = self.placed.clone();
         #[cfg(any(target_os = "macos", target_os = "windows"))]
         let view = self.view.clone();
+        // Under what the window draws it is placed with it.
+        let under = self.under.is_some();
         move |at| {
-            if placed.replace(Some(at)) == Some(at) {
+            if placed.replace(Some(at)) == Some(at) || under {
                 return;
             }
             #[cfg(any(target_os = "macos", target_os = "windows"))]
@@ -585,6 +618,9 @@ impl Web {
     pub fn show(&mut self, shown: bool) {
         if self.shown != shown {
             self.shown = shown;
+            if self.under.is_some() {
+                return;
+            }
             #[cfg(any(target_os = "macos", target_os = "windows"))]
             let _ = self.view.set_visible(shown);
         }

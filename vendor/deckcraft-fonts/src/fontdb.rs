@@ -684,6 +684,23 @@ impl FontDb {
         first.unwrap_or_else(|| self.scan_font_dirs())
     }
 
+    /// The font folders read again where they were read before, and whether the faces in them are others now. (Studio addition.)
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn look_again(&self) -> bool {
+        if self.cataloged.get().is_none() {
+            return false;
+        }
+        let names = || {
+            let mut names: Vec<(String, String)> = self.catalog.read().unwrap_or_else(|e| e.into_inner()).iter().map(|c| (c.family.clone(), c.style.clone())).collect();
+            names.sort();
+            names
+        };
+        let before = names();
+        self.scan_font_dirs();
+        let changed = before != names();
+        changed
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn scan_font_dirs(&self) -> usize {
         let mut found = Vec::new();

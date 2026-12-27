@@ -2,7 +2,7 @@
 //!
 //! Everything has its place in the box: across, up and back, each from 0 to 1. `Eye` says where that is on the page. Measured on Excel 16's own drawings of charts made for it.
 
-use gridcraft_model::{Chart, ChartEye};
+use gridcraft_model::{Chart, ChartEye, ColumnShape};
 
 use crate::axis::{Fmt, Scale};
 use crate::deep::lit;
@@ -101,8 +101,8 @@ impl Eye {
 /// What is written along an edge of the box: how far along, and the words.
 pub(crate) type Words = Vec<(f32, String)>;
 
-/// Words along an edge, each beside its place and off the box, and no more of them than there is room for.
-fn along(ctx: &mut Ctx, eye: &Eye, a: At, b: At, words: &Words, most: f32) {
+/// Words along an edge, each beside its place and off the box, and no more of them than there is room for beside each other and what is `written` along the edges before, which a box turned far may bring to the same place.
+fn along(ctx: &mut Ctx, eye: &Eye, a: At, b: At, words: &Words, most: f32, written: &mut Vec<[f32; 4]>) {
     let (pa, pb) = (eye.put(a), eye.put(b));
     let c = eye.put([0.5; 3]);
     let long = (pb[0] - pa[0]).hypot(pb[1] - pa[1]);
@@ -124,8 +124,16 @@ fn along(ctx: &mut Ctx, eye: &Eye, a: At, b: At, words: &Words, most: f32) {
         if last.is_some_and(|l| (p[0] - l[0]).abs() < wide && (p[1] - l[1]).abs() < LABEL_SIZE * 0.95) {
             continue;
         }
+        let (x, y, long) = (p[0] + n[0] * off, p[1] + n[1] * off, ctx.tw(w, LABEL_SIZE));
+        let left = match h { HAlign::Left => x, HAlign::Center => x - long / 2., HAlign::Right => x - long };
+        let top = match v { VAlign::Top => y, VAlign::Middle => y - LABEL_SIZE / 2., VAlign::Bottom => y - LABEL_SIZE };
+        let own = [left, top, left + long, top + LABEL_SIZE];
+        if written.iter().any(|o| own[0] < o[2] + 2. && o[0] < own[2] + 2. && own[1] < o[3] && o[1] < own[3]) {
+            continue;
+        }
+        written.push(own);
         last = Some(p);
-        ctx.text(p[0] + n[0] * off, p[1] + n[1] * off, w, LABEL_SIZE, TEXT, h, v);
+        ctx.text(x, y, w, LABEL_SIZE, TEXT, h, v);
     }
 }
 
@@ -177,11 +185,12 @@ impl Walls<'_> {
         let (up, along_foot) = if self.lies { (self.names, self.values) } else { (self.values, self.names) };
         ctx.line(vec![eye.put([0., 1., edge]), eye.put([0., 0., edge])], AXIS, 0.75);
         ctx.line(vec![foot(0., front), foot(1., front)], AXIS, 0.75);
-        along(ctx, eye, [0., 0., edge], [0., 1., edge], up, most);
-        along(ctx, eye, [0., 0., front], [1., 0., front], along_foot, most);
+        let mut written = vec![];
+        along(ctx, eye, [0., 0., edge], [0., 1., edge], up, most, &mut written);
+        along(ctx, eye, [0., 0., front], [1., 0., front], along_foot, most, &mut written);
         if !self.rows.is_empty() {
             ctx.line(vec![foot(beside, near), foot(beside, far)], AXIS, 0.75);
-            along(ctx, eye, [beside, 0., 0.], [beside, 0., 1.], self.rows, most);
+            along(ctx, eye, [beside, 0., 0.], [beside, 0., 1.], self.rows, most, &mut written);
         }
     }
 }
@@ -234,6 +243,17 @@ impl Stand<'_> {
         let eye = walls.eye(ctx, view, deep * rows as f32 / n as f32, area);
         walls.draw(ctx, &eye, area.w * 0.25);
         let mut said = vec![];
+        // How far from their foot the values go together where they stand on one another, and the farthest there is.
+        let zero = self.scale.frac(0.).clamp(0., 1.);
+        let reach = |i: usize, j: usize| -> f32 {
+            let own = |i: usize| self.spans[i].get(j).copied().flatten().map_or(0., |(_, t)| self.scale.frac(t) - zero);
+            let mine = own(i);
+            if !self.stacked() {
+                return mine.abs();
+            }
+            (0..series).map(own).filter(|v| *v * mine > 0.).fold(0f32, |a, v| a.max(v.abs()))
+        };
+        let most = (0..series).filter(|i| matches!(self.parts[*i], Part::Column(_))).flat_map(|i| (0..n).map(move |j| (i, j))).map(|(i, j)| reach(i, j)).fold(0f32, f32::max);
         for row in eye.order(rows, 2) {
             let deep = [(row as f32 + WITHIN.0) / rows as f32, (row as f32 + WITHIN.1) / rows as f32];
             let here = |i: &usize| !apart || *i == row;
@@ -255,13 +275,23 @@ impl Stand<'_> {
                     if let Some(words) = ctx.said(self.chart, self.data, i, j, self.data.series[i].values.get(j).copied().flatten(), None) {
                         said.push(self.label(&eye, i, ways, t < b, words));
                     }
-                    blocks.push((ways, ink));
+                    let shape = self.chart.shape_of(i);
+                    let end = match shape {
+                        ColumnShape::Box | ColumnShape::Cylinder => f32::INFINITY,
+                        ColumnShape::Cone | ColumnShape::Pyramid => reach(i, j),
+                        ColumnShape::ConeToMax | ColumnShape::PyramidToMax => most,
+                    };
+                    let wide = |at: f32| if end.is_infinite() { 1. } else { (1. - (at - zero).abs() / end.max(1e-6)).clamp(0., 1.) };
+                    blocks.push((ways, ink, shape, [wide(high[0]), wide(high[1])]));
                 }
             }
             let off = |b: &[[f32; 2]; 3], way: usize| ((b[way][0] + b[way][1]) / 2. - eye.cam[way]).abs();
             blocks.sort_by(|a, b| off(&b.0, 0).total_cmp(&off(&a.0, 0)).then(off(&b.0, 1).total_cmp(&off(&a.0, 1))));
-            for (ways, ink) in blocks {
-                block(ctx, &eye, ways, ink);
+            for (ways, ink, shape, ends) in blocks {
+                match shape {
+                    ColumnShape::Box => block(ctx, &eye, ways, ink),
+                    _ => solid(ctx, &eye, ways, usize::from(!self.lies), ends, matches!(shape, ColumnShape::Pyramid | ColumnShape::PyramidToMax), ink),
+                }
             }
             for i in (0..series).filter(here).filter(|i| self.parts[*i] == Part::Line) {
                 self.line(ctx, &eye, i, &along, deep);
@@ -375,6 +405,71 @@ fn block(ctx: &mut Ctx, eye: &Eye, ways: [[f32; 2]; 3], ink: Rgba) {
     }
 }
 
+/// The most sides a round thing is drawn with; one that is narrow on the page has fewer.
+const ROUND: usize = 40;
+
+/// A cylinder, a cone or a pyramid in the box, `up` the way it goes and `ends` how wide it is where it begins and ends that way: the sides of it that are turned to the eye, and the end that is.
+fn solid(ctx: &mut Ctx, eye: &Eye, ways: [[f32; 2]; 3], up: usize, ends: [f32; 2], square: bool, ink: Rgba) {
+    let (a, b) = if up == 1 { (0, 2) } else { (1, 2) };
+    let half = |w: usize| ((ways[w][0] + ways[w][1]) / 2., (ways[w][1] - ways[w][0]) / 2.);
+    let ((ma, ha), (mb, hb)) = (half(a), half(b));
+    let corner = |t: f32, end: usize| {
+        let mut at = [0.; 3];
+        (at[up], at[a], at[b]) = (ways[up][end], ma + ha * ends[end] * t.cos(), mb + hb * ends[end] * t.sin());
+        at
+    };
+    let wide = {
+        let ends: Vec<[f32; 2]> = [0., 0.25, 0.5, 0.75].map(|t: f32| eye.put(corner(t * std::f32::consts::TAU, usize::from(ends[1] > ends[0])))).to_vec();
+        (ends[0][0] - ends[2][0]).hypot(ends[0][1] - ends[2][1]).max((ends[1][0] - ends[3][0]).hypot(ends[1][1] - ends[3][1]))
+    };
+    let n = if square { 4 } else { (wide * 1.2).clamp(12., ROUND as f32) as usize };
+    // A square has its corners past the circle, on those of its foot.
+    let by = if square { std::f32::consts::SQRT_2 } else { 1. };
+    let of = |i: usize, end: usize| {
+        let t = (i as f32 + if square { 0.5 } else { 0. }) / n as f32 * std::f32::consts::TAU;
+        let mut at = corner(t, end);
+        (at[a], at[b]) = (ma + (at[a] - ma) * by, mb + (at[b] - mb) * by);
+        at
+    };
+    // Which side of a plane the eye is on, and the middle of the thing: a side is seen where they are apart.
+    let mut middle = [0.; 3];
+    (middle[up], middle[a], middle[b]) = ((ways[up][0] + ways[up][1]) / 2., ma, mb);
+    let seen = |p: At, q: At, r: At| {
+        let less = |x: At, y: At| -> At { std::array::from_fn(|i| x[i] - y[i]) };
+        let (u, v) = (less(q, p), less(r, p));
+        let n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+        let on = |x: At| { let d = less(x, p); n[0] * d[0] + n[1] * d[1] + n[2] * d[2] };
+        on(eye.cam) * on(middle) < 0.
+    };
+    // The light is from where the eye is, a little to the left.
+    let toward = {
+        let (x, z) = ((eye.cam[a] - ma) * eye.size[a], (eye.cam[b] - mb) * eye.size[b]);
+        z.atan2(x) + if up == 1 { if eye.cam[b] < mb { -0.45 } else { 0.45 } } else { 0. }
+    };
+    let wider = usize::from(ends[1] > ends[0]);
+    let turned = |i: usize| seen(of(i, wider), of(i + 1, wider), of(i, 1 - wider)) || seen(of(i, wider), of(i + 1, wider), of(i + 1, 1 - wider));
+    let first = (0..n).find(|i| turned(*i) && !turned((i + n - 1) % n)).unwrap_or(0);
+    let last = (first..first + n).take_while(|i| turned(i % n)).count() + first;
+    // Each is drawn on to the last of them and the next over it, so nothing shows through where two meet.
+    for i in first..last {
+        let t = (i as f32 + if square { 1. } else { 0.5 }) / n as f32 * std::f32::consts::TAU;
+        let shade = if square {
+            // As the sides of a box: its front in the light, the two beside it in shade.
+            if t.sin().abs() > 0.5 { 0. } else { -0.38 }
+        } else {
+            -0.36 + 0.42 * (t - toward).cos()
+        };
+        let pts: Vec<[f32; 2]> = (i..=last).map(|i| eye.put(of(i, wider))).chain((i..=last).rev().map(|i| eye.put(of(i, 1 - wider)))).collect();
+        ctx.out.push(Prim::Polygon { pts, fill: lit(ink, shade.clamp(-0.5, 0.12)), stroke: None });
+    }
+    let end = if eye.cam[up] > ways[up][1] { 1 } else if eye.cam[up] < ways[up][0] { 0 } else { return };
+    if ends[end] > 1e-3 {
+        let pts = (0..n).map(|i| eye.put(of(i, end))).collect();
+        let dark = if up == 1 { [-0.6, -0.18] } else { [-0.45, -0.38] };
+        ctx.out.push(Prim::Polygon { pts, fill: lit(ink, dark[end]), stroke: None });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -395,6 +490,73 @@ mod tests {
                 assert!((x.1 - x.0) > 299. || (y.1 - y.0) > 199., "{up} {around} {straight}");
             }
         }
+    }
+
+    fn drawn(shape: ColumnShape, kind: gridcraft_model::ChartKind, values: &[&[f64]], eye: ChartEye) -> Vec<Prim> {
+        let mut chart = Chart { kind, ..Default::default() };
+        chart.more = gridcraft_model::ChartMore { deep: Some((eye.up, eye.around)), view: Some(eye), shape, ..Default::default() };
+        let series = values.iter().map(|v| crate::SeriesData { values: v.iter().map(|v| Some(*v)).collect(), color: [200, 100, 50, 255], kind, ..Default::default() }).collect();
+        let data = ChartData { series, categories: values[0].iter().map(|_| "a".to_string()).collect(), ..Default::default() };
+        crate::render(&chart, &data, 400., 300., &crate::ApproxMeasure)
+    }
+
+    /// The solids' own polygons, whose ink is of a column's.
+    fn solids(all: &[Prim]) -> Vec<&Vec<[f32; 2]>> {
+        all.iter().filter_map(|p| if let Prim::Polygon { pts, fill, .. } = p { (fill[0] > fill[1] && fill[1] > fill[2]).then_some(pts) } else { None }).collect()
+    }
+
+    #[test]
+    fn no_word_is_over_another_however_it_is_turned() {
+        use gridcraft_model::ChartKind::*;
+        for around in (0..360).step_by(15) {
+            for up in [-60, -15, 0, 15, 50, 85] {
+                for kind in [ColumnClustered, Surface, BarClustered] {
+                    let all = drawn(ColumnShape::Box, kind, &[&[4., 8., 5.], &[2., 3., 9.], &[1., 7., 2.]], ChartEye { up, around, straight: false, ..Default::default() });
+                    let boxes: Vec<[f32; 4]> = all
+                        .iter()
+                        .filter_map(|p| match p {
+                            Prim::Text { x, y, text, size, align: h, valign: v, .. } => {
+                                let w = crate::Measure::text_width(&crate::ApproxMeasure, text, *size, false);
+                                let l = match h { HAlign::Left => *x, HAlign::Center => x - w / 2., HAlign::Right => x - w };
+                                let t = match v { VAlign::Top => *y, VAlign::Middle => y - size / 2., VAlign::Bottom => y - size };
+                                Some([l, t, l + w, t + size])
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    for (i, a) in boxes.iter().enumerate() {
+                        assert!(!boxes[i + 1..].iter().any(|b| a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3]), "{kind:?} {up} {around}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_column_is_of_its_shape() {
+        use gridcraft_model::ChartKind::*;
+        let wide = |p: &[[f32; 2]], y: (f32, f32)| {
+            let of = p.iter().filter(|p| p[1] >= y.0 && p[1] <= y.1).map(|p| p[0]);
+            of.clone().fold(f32::MIN, f32::max) - of.fold(f32::MAX, f32::min)
+        };
+        for eye in [ChartEye::default(), ChartEye { straight: false, up: 20, around: 200, ..Default::default() }, ChartEye { straight: false, up: -20, around: 40, ..Default::default() }] {
+            for (shape, kind) in [(ColumnShape::Cylinder, ColumnClustered), (ColumnShape::Cone, ColumnClustered), (ColumnShape::Pyramid, ColumnClustered), (ColumnShape::PyramidToMax, BarClustered), (ColumnShape::ConeToMax, ColumnStacked)] {
+                let all = drawn(shape, kind, &[&[4., 8.], &[2., 3.]], eye);
+                assert!(!solids(&all).is_empty(), "{shape:?} {kind:?}");
+                assert!(solids(&all).iter().flat_map(|p| p.iter()).all(|p| p[0].is_finite() && p[1].is_finite() && (-1. ..=401.).contains(&p[0]) && (-1. ..=301.).contains(&p[1])));
+            }
+        }
+        // One column: as wide at its head as at its foot, or nothing there.
+        let (box_, round, point) = (drawn(ColumnShape::Box, ColumnClustered, &[&[8.]], ChartEye::default()), drawn(ColumnShape::Cylinder, ColumnClustered, &[&[8.]], ChartEye::default()), drawn(ColumnShape::Cone, ColumnClustered, &[&[8.]], ChartEye::default()));
+        let all = |p: &[Prim]| solids(p).into_iter().flatten().copied().collect::<Vec<_>>();
+        let top = |p: &[[f32; 2]]| p.iter().map(|p| p[1]).fold(f32::MAX, f32::min);
+        let (b, r, c) = (all(&box_), all(&round), all(&point));
+        assert!(wide(&r, (top(&r), top(&r) + 12.)) > wide(&b, (top(&b), top(&b) + 12.)) * 0.5);
+        assert!(wide(&c, (top(&c), top(&c) + 1.)) < 1., "{}", wide(&c, (top(&c), top(&c) + 1.)));
+        // A cone cut where the largest ends: the small one has a head.
+        let cut = all(&drawn(ColumnShape::ConeToMax, ColumnClustered, &[&[4., 8.]], ChartEye::default()));
+        let small: Vec<[f32; 2]> = cut.iter().filter(|p| p[0] < 200.).copied().collect();
+        assert!(wide(&small, (top(&small), top(&small) + 6.)) > 15., "{small:?}");
     }
 
     #[test]

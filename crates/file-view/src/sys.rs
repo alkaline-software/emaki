@@ -94,6 +94,26 @@ pub fn office_fonts() -> Option<std::path::PathBuf> {
     None
 }
 
+/// Calls `then` on the main thread each time fonts are installed or taken out, for as long as the app runs. An app that is not in front is told as it comes to the front.
+#[cfg(target_os = "macos")]
+pub fn when_fonts_change(then: impl Fn() + 'static) {
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    let name = objc2_foundation::NSString::from_str("CTFontManagerFontChangedNotification");
+    let block = block2::RcBlock::new(move |_: std::ptr::NonNull<AnyObject>| then());
+    // SAFETY: the center keeps the block, and what stands for the watch is kept for good; the block is called on the main queue alone.
+    unsafe {
+        let center: Option<Retained<AnyObject>> = objc2::msg_send![objc2::class!(NSDistributedNotificationCenter), defaultCenter];
+        let queue: Option<Retained<AnyObject>> = objc2::msg_send![objc2::class!(NSOperationQueue), mainQueue];
+        let Some(center) = center else { return };
+        let watch: Option<Retained<AnyObject>> = objc2::msg_send![&*center, addObserverForName: &*name, object: std::ptr::null::<AnyObject>(), queue: queue.as_deref(), usingBlock: &*block];
+        std::mem::forget(watch);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn when_fonts_change(_then: impl Fn() + 'static) {}
+
 /// Whether the system has a font family of this name, asked for that
 /// family alone. On the main thread. Elsewhere it is not asked so, and
 /// the caller lists the families.

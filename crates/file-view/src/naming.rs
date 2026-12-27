@@ -12,7 +12,7 @@ use gpui_component::input::{Enter, Escape, Input, InputEvent, InputState, Textar
 
 pub(crate) mod chart;
 mod over;
-pub(crate) use over::{Field, Row, Shown, Written};
+pub(crate) use over::{hit, Field, Row, Shown, Written};
 
 /// What of the field is the caret's, after its last letter.
 pub(crate) const CARET: f32 = 2.;

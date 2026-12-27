@@ -42,6 +42,21 @@ A note's editor, made to take in a whole file. A span's marks hide unless the ca
 - **Lines move by what they are in** (`traded`): an item with what is under it past its neighbor, a paragraph past the next, a line of code within its fences, a table's row under its head.
 - A word begun after a space is a step of undo of its own (`Doc::replace`), as in the raw editor.
 
+## Several carets
+
+Both editors have them, with the same keys (`live/editor/many.rs`; the toolkit's `base/carets.rs`, `UPSTREAM.md` 169). ⌥ and a press puts a caret there or takes away the one there; ⌥⌘↑ and ⌥⌘↓ put one on the row over each or under it; ⌘D takes the word the caret is in and then, press by press, the next place it is; ⌘K ⌘D passes the last one over; ⇧⌘L takes them all; ⌥⇧ and a drag takes a column; ⌥↩ in the find takes every match, as the button at its end does. Escape goes back to one.
+
+- **The main caret is the first**: the view follows it, the tools go by it and an input method composes at it. What is settled on goes to every caret, in one step of undo with the letters composed.
+- What a key does is done at each and is one step of undo, which has the carets back. Letters typed one after another are one step however many carets there are.
+- Carets that meet are one. Two selections that only touch are two.
+- **Copy and Cut take a line for each**, and what is whose goes with the words (`pieces`), so a paste at as many carets gives each its own though one had several lines. Any other clipboard with as many lines as there are carets gives each a line. With nothing selected in the raw editor they take each caret's line, once.
+- A word taken by a caret is looked for as a word of its own; words selected by hand are looked for anywhere. Both by their letters as they are written.
+- **In rendered text a change is asked for and gathered** (`change_each`, `asks`): each caret's key runs against the text as it is, and all the changes are made at once (`gpui_base::input::together`), so the text is read again once. A new key that changes the text asks through `insert`, `replace_range`, `change` or `asks` before it touches `doc`, or it works at the main caret alone.
+- The other carets are held for one main selection and one text (`Many::beside`). Whatever moves the one or changes the other and knows nothing of them lets them go, so nothing is done at a place that is stale.
+- A piece another caret is in is open as it is written. A caret does not rest on a picture, a frame or a card, and goes past one. In a table's cell it types and erases; ⇥ and ↩ do nothing there, and neither do the commands of lines.
+- ⌃⌘↑ and ⌃⌘↓ move what the main caret is in and let the others go; in the raw editor lines beside each other move as one (`at_each_caret`).
+- There are 10,000 at most (`CARETS_MOST`).
+
 ## Links by name
 
 `[[Name]]`, `[[Name#Heading]]`, `[[Name#Heading#Under]]`, `[[Name#^block]]` and `[[Name|words]]` (`file_core::notes`, `pane/links.rs`), in markdown and Quarto. The product answers where a name leads (`Host::notes`, the trait `Notes`), and without an answer it is looked for beside the file.
@@ -92,12 +107,28 @@ A picture, a file or a card alone on its line is one thing (`figure.rs`, `pane/t
 
 ## A notebook
 
-A Jupyter notebook is written in as it reads through a text of its cells (`file_core::notebook`): words as they are, code fenced with its language in braces, `<!-- cell -->` where two cells of words meet, and `<!-- output name -->` under code that has run. Each of those two lines is a piece that never opens (`Piece::stop`): a hairline, and what was printed with the number it ran by. What is typed goes into the JSON the raw side has (`doc_changed`), and so into its undo and the save.
+A Jupyter notebook is written in as it reads through a text of its cells (`file_core::notebook`): words as they are, code fenced with its language in braces, `<!-- cell -->` where two cells of words meet, and `<!-- output name -->` under code that has run or is running. Each of those two lines is a piece that never opens (`Piece::stop`): a hairline, and what was printed with the number it ran by. What is typed goes into the JSON the raw side has (`doc_changed`), and so into its undo and the save.
 
 - **A cell nothing was done to keeps its every byte**: the JSON is cut by the places of its parts and never written out whole. A notebook whose cells would not all be found again in its text is only read, as is one over `notebook::MOST`.
 - **What a cell printed is found by its name, in all that was read since the file was opened** (`DocCanvas::printed`), so a cell taken out and brought back by an undo has it again. Its line erased, the cell has printed nothing and has no number.
 - **⌃⌘↑ and ⌃⌘↓ move a line of code, and past the first or the last the cell** with what it printed (`notebook::moved`).
 - **Nothing formats a notebook at a save**: its layout is Jupyter's.
+
+### Its code run
+
+`file_core::jupyter` starts a kernel and speaks to it, and `pane/running.rs` is the pane's part: which cell is at work, which wait, and what each prints. ⌘↩ runs the cell the caret is in, ⇧↩ runs it and goes on to the next, making one after the last. A cell has a run button beside its copy button, and the first tools of a notebook's row are Run, Run All, Interrupt, Restart and the kernel. In a cell of words ⌘↩ is the editor's own and ⇧↩ only goes on.
+
+- **Nothing runs without a press.** Opening a notebook looks at no kernel; the first cell run starts one. The menu of kernels reads their folders as it drops.
+- **A kernel is gone with its document and with the app.** `Kernel`'s drop asks it to end and ends it after a second and a half; the app's end kills every one (`end_all`). It is started as the head of a group of its own, so what it started goes with it. An app that is gone without a word leaves IPython to see so by itself (`JPY_PARENT_PID`).
+- **It is spoken to in Jupyter's own messages over ZeroMQ's wire protocol**, both written here (`jupyter/wire.rs`), with no library and no Python of ours: any kernel that has a `kernel.json` will do. It listens on the machine's own loopback alone, each message is signed with a key made for it, and the file with that key is the person's alone (0600) and goes with it.
+- **Kernels are looked for** in a virtual environment beside the notebook or over it, then where Jupyter looks (`JUPYTER_PATH`, the person's folder, the active environment, the system's). A plain `python` in a `kernel.json` is the one of the environment the file is in. One whose program is not there is not offered.
+- **A cell at work is known by the name of its output's line**, which is put under its code at the press: what is typed meanwhile moves lines, and nothing on the page moves as the first words come. What it prints is held in the pane, drawn at most 25 times a second, and written into the notebook as the cell ends, as Jupyter writes it (`notebook::ran`). What it printed the time before stands paler until then.
+- **Where the number stands a point breathes between the brackets** while the cell is at work, and is still while it waits.
+- **An error takes those that wait out of their row**, as Jupyter does. What a cell prints is kept to a megabyte, and of a long text the first 400 lines and the last 100 are drawn.
+- **A terminal's colors are the window's own inks** (`notebook::Hue`): the nearest of six hues, since those a program picks are for a black ground.
+- **An undo after a run takes out what was printed first**, and a redo puts it back: the line it stands on is part of the text.
+- **Not here:** a cell that asks for something to be typed (`input()`) fails and says so, widgets show their words alone, and what a cell showed by a name (`display_id`) is shown anew only while that cell is at work.
+- `FILE_CORE_KERNEL=<an environment>/share/jupyter cargo test -p file-core a_kernel_runs -- --ignored` runs a real one through all of it. A probe finds one through `JUPYTER_PATH`.
 
 ## LaTeX's commands
 
@@ -147,7 +178,7 @@ What is put in on lines of its own is a `Block` (`live/editor/making.rs`): code,
 
 ## Keys
 
-Sublime Text's on a Mac and off one (`sublime.rs`). In the rendered editor ⌥ goes and erases by the word and, up and down, by the paragraph, ⌘ by the line and the text, and ⇧ selects with each; off a Mac Ctrl does what ⌥ does. The raw editor has ⌥ up and down too. The commands of lines, ⌘D, ⌘E and ⌘G are both editors' (`shortcuts::RENDERED`). A page down or up moves the page and the caret by as much. ⌃G goes to a line of the raw editor (`pane/line.rs`). A file that is read, with the keyboard in the pane and no caret, is moved by the arrows, Space, and the page keys (`pane/read_keys.rs`). In the raw editor Cut and Copy with nothing selected take the line, and Paste puts it over the caret's. Those a person may change are `shortcuts.rs`'s commands, kept in `config.json` as `app.shortcuts`. ⌘B is bold where the rendered editor has the keyboard and the sidebar elsewhere.
+Sublime Text's on a Mac and off one (`sublime.rs`). In the rendered editor ⌥ goes and erases by the word and, up and down, by the paragraph, ⌘ by the line and the text, and ⇧ selects with each; off a Mac Ctrl does what ⌥ does. The raw editor has ⌥ up and down too. The commands of lines, those that put carets (Several carets), ⌘E and ⌘G are both editors' (`shortcuts::RENDERED`). A page down or up moves the page and the caret by as much. ⌃G goes to a line of the raw editor (`pane/line.rs`). A file that is read, with the keyboard in the pane and no caret, is moved by the arrows, Space, and the page keys (`pane/read_keys.rs`). In the raw editor Cut and Copy with nothing selected take the line, and Paste puts it over the caret's. Those a person may change are `shortcuts.rs`'s commands, kept in `config.json` as `app.shortcuts`. ⌘B is bold where the rendered editor has the keyboard and the sidebar elsewhere.
 
 ## Spelling
 
@@ -239,6 +270,6 @@ What a product with a library of notes answers and calls, on top of `viewer.md`'
 
 20. **A file that is only looked at** (`pane/looked.rs`): `Pane::look_at(path, …)` in place of `Pane::open`, for an asset's tab. Nothing in it changes, and it is read again as it is written. A PDF has the reader's row with what goes through its pages and makes them larger, its pages and outline beside them whatever `Host::navigation` says; a picture has its percent; no other kind has a row. A picture is whole or as large as `Viewer::zoom`, the wheel with ⌘ and a pinch make it, a PDF its pages without marks, a Word document and a deck the pages they print on, a workbook and a CSV tables of up to 2,000 rows, a film and a sound their player, code and any text what they are in a tab. Words and tables go by `set_size` as `ViewerEvent::Size` asks.
 
-A script's steps on the text are `Pane::step` (`where`, `sel`, `text`, `caret=`, `cell=`, `table=`, `thing=`), beside `Viewer::step`.
+A script's steps on the text are `Pane::step` (`where`, `sel`, `text`, `carets`, `caret=`, `cell=`, `table=`, `thing=`), beside `Viewer::step`.
 
 What is not here yet: a finger's handles, its loupe and the system's edit menu over a selection, and a scroller pulled past its end. An iPhone's and an iPad's editor brings them when it moves (the product's `editor/touch.rs` and `scroll.rs`).

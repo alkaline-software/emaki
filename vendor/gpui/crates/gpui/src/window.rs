@@ -1529,6 +1529,10 @@ impl WindowGlyphCache {
     }
 }
 
+/// How often running a frame that reached no drawable is presented again.
+/// (Studio addition.)
+const LOST_FRAMES: u8 = 5;
+
 /// Holds the state for a specific window.
 pub struct Window {
     pub(crate) handle: AnyWindowHandle,
@@ -1560,6 +1564,13 @@ pub struct Window {
     pub(crate) element_offset_stack: Vec<Point<Pixels>>,
     pub(crate) element_opacity: f32,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
+    /// The boxes with round corners around what is being laid out, the
+    /// outermost first. (Studio addition.)
+    round_boxes: Vec<(Bounds<Pixels>, Corners<Pixels>)>,
+    /// Frames running that reached no drawable (`present`). (Studio addition.)
+    lost_frames: u8,
+    #[cfg(debug_assertions)]
+    pub(crate) clash: crate::clash::Clash,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
     /// window, so that only actual changes are forwarded (reconfiguring a live
@@ -2368,11 +2379,14 @@ impl Window {
                     return;
                 }
 
-                let pending_next_frame_callbacks = next_frame_callbacks.take();
-                if !pending_next_frame_callbacks.is_empty() {
-                    handle
+                // Taken out where they are run: a window that cannot be reached
+                // now, another draw of it under way, has them at the next
+                // refresh. Upstream took them first, and they were gone.
+                // (Studio change.)
+                if !next_frame_callbacks.borrow().is_empty() {
+                    let ran = handle
                         .update(&mut cx, |_, window, cx| {
-                            for callback in pending_next_frame_callbacks {
+                            for callback in window.next_frame_callbacks.take() {
                                 callback(window, cx);
                             }
                         })
@@ -2383,6 +2397,9 @@ impl Window {
                             )
                         })
                         .log_err();
+                    if ran.is_none() {
+                        invalidator.wake_platform();
+                    }
                 }
 
                 let should_draw = invalidator.is_dirty() || force_render;
@@ -2391,7 +2408,7 @@ impl Window {
                     || scene_animation_interval.get().is_some()
                     || high_rate_input;
                 if should_draw {
-                    measure("frame duration", || {
+                    let drawn = measure("frame duration", || {
                         handle
                             .update(&mut cx, |_, window, cx| {
                                 #[cfg(feature = "profiler")]
@@ -2418,8 +2435,13 @@ impl Window {
                                     handle.window_id()
                                 )
                             })
-                            .log_err();
-                    })
+                            .log_err()
+                    });
+                    // Refused, the window is still to be drawn, and nothing else
+                    // would ask for it. (Studio addition.)
+                    if drawn.is_none() {
+                        invalidator.wake_platform();
+                    }
                 } else if !live_steps.borrow().is_empty() {
                     handle
                         .update(&mut cx, |_, window, cx| {
@@ -2805,6 +2827,10 @@ impl Window {
             rendered_entity_stack: Vec::new(),
             element_offset_stack: Vec::new(),
             content_mask_stack: Vec::new(),
+            round_boxes: Vec::new(),
+            lost_frames: 0,
+            #[cfg(debug_assertions)]
+            clash: Default::default(),
             element_opacity: 1.0,
             requested_autoscroll: None,
             last_text_input_configuration: None,
@@ -4465,7 +4491,17 @@ impl Window {
                 || self.scene_animation_interval.get().is_some(),
             self.scene_animation_interval.get().is_some(),
         );
-        self.needs_present.set(false);
+        // A frame that reached no drawable is owed still: presented again at
+        // the next refresh, a few times, since a window the system gives none
+        // to at all (its screen asleep) is not to be asked for ever.
+        // (Studio addition.)
+        self.lost_frames = if self.platform_window.draw_was_lost() { self.lost_frames + 1 } else { 0 };
+        let owed = self.lost_frames > 0 && self.lost_frames <= LOST_FRAMES;
+        self.needs_present.set(owed);
+        if owed {
+            self.platform_window.schedule_frame();
+            self.invalidator.wake_platform();
+        }
         profiling::finish_frame!();
     }
 
@@ -5184,6 +5220,72 @@ impl Window {
         }
     }
 
+    /// Lay out what is in a box with round corners: what keeps clear of them
+    /// asks `round_boxes`. (Studio addition.)
+    pub fn with_round_box<R>(
+        &mut self,
+        bounds: Bounds<Pixels>,
+        radii: Corners<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        if radii == Corners::default() {
+            return f(self);
+        }
+        self.round_boxes.push((bounds, radii));
+        let result = f(self);
+        self.round_boxes.pop();
+        result
+    }
+
+    /// The boxes with round corners around what is being laid out, the window
+    /// first where the system rounds it. Only while it is laid out.
+    /// (Studio addition.)
+    pub fn round_boxes(&self) -> impl Iterator<Item = (Bounds<Pixels>, Corners<Pixels>)> + '_ {
+        let corner = self.platform_window.corner();
+        let own = Bounds::new(Point::default(), self.viewport_size);
+        (corner > px(0.))
+            .then(|| (own, Corners::all(corner)))
+            .into_iter()
+            .chain(self.round_boxes.iter().copied())
+    }
+
+    /// How round something in these bounds is to be, for its corners to run
+    /// beside those of the round boxes it is in: a fade or a strip along an
+    /// edge, which a clip leaves square. Only while it is laid out.
+    /// (Studio addition.)
+    pub fn round_within(&self, bounds: Bounds<Pixels>) -> Corners<Pixels> {
+        let mut own: Corners<Pixels> = Corners::default();
+        for (b, r) in self.round_boxes() {
+            let (left, right) = (bounds.left() - b.left(), b.right() - bounds.right());
+            let (top, bottom) = (bounds.top() - b.top(), b.bottom() - bounds.bottom());
+            // Beside the box, or over its edge, it is none of its corners'.
+            let keep = |r: Pixels, x: Pixels, y: Pixels| {
+                if x < px(-0.5) || y < px(-0.5) { px(0.) } else { (r - x.max(y)).max(px(0.)) }
+            };
+            own.top_left = own.top_left.max(keep(r.top_left, left, top));
+            own.top_right = own.top_right.max(keep(r.top_right, right, top));
+            own.bottom_right = own.bottom_right.max(keep(r.bottom_right, right, bottom));
+            own.bottom_left = own.bottom_left.max(keep(r.bottom_left, left, bottom));
+        }
+        own
+    }
+
+    /// A scroll bar is drawn: a debug build looks at what it lies over.
+    /// (Studio addition.)
+    pub fn note_bar(&mut self, _column: Bounds<Pixels>, _room: Bounds<Pixels>) {
+        #[cfg(debug_assertions)]
+        {
+            let by = 1. / self.scale_factor();
+            let back = |b: Bounds<ScaledPixels>| b.map(|v| px(v.0 * by));
+            let scene = &self.next_frame.scene;
+            let drawn = (scene.monochrome_sprites.iter().filter(|s| s.color.a > 0.05).map(|s| (s.bounds, s.content_mask.bounds)))
+                .chain(scene.subpixel_sprites.iter().filter(|s| s.color.a > 0.05).map(|s| (s.bounds, s.content_mask.bounds)))
+                .chain(scene.polychrome_sprites.iter().map(|s| (s.bounds, s.content_mask.bounds)))
+                .map(|(b, m)| (back(b), back(m)));
+            self.clash.bar(&self.element_id_stack, _column, _room, drawn);
+        }
+    }
+
     /// Updates the global element offset relative to the current offset. This is used to implement
     /// scrolling. This method should only be called during the prepaint phase of element drawing.
     pub fn with_element_offset<R>(
@@ -5694,6 +5796,32 @@ impl Window {
         let opacity = self.element_opacity();
         let snapped_bounds = self.snap_bounds(quad.bounds);
         let snapped_border_widths = self.snap_border_widths(quad.border_widths);
+        #[cfg(debug_assertions)]
+        if opacity > 0.05 {
+            let ground = quad.background.opacity(opacity);
+            let edge = quad.border_widths.top;
+            let ring = edge >= px(3.) && quad.border_color.a > 0.9 && ground.is_transparent();
+            let lined = quad.border_widths != Edges::default() && quad.border_color.a > 0.02;
+            if !ground.is_transparent() || lined {
+                let mask = self.content_mask().bounds;
+                let (b, w) = (quad.bounds, quad.border_widths);
+                let all = [w.top, w.right, w.bottom, w.left].iter().all(|w| *w > px(0.));
+                if ring || all || !ground.is_transparent() {
+                    self.clash.drawn(b, quad.corner_radii, b.intersect(&mask), ring);
+                } else {
+                    // A line along a side or two is only where it is.
+                    let lines = [
+                        (w.top, Bounds::new(b.origin, size(b.size.width, w.top))),
+                        (w.bottom, Bounds::new(point(b.left(), b.bottom() - w.bottom), size(b.size.width, w.bottom))),
+                        (w.left, Bounds::new(b.origin, size(w.left, b.size.height))),
+                        (w.right, Bounds::new(point(b.right() - w.right, b.top()), size(w.right, b.size.height))),
+                    ];
+                    for (_, line) in lines.into_iter().filter(|(w, _)| *w > px(0.)) {
+                        self.clash.drawn(line, Corners::default(), line.intersect(&mask), false);
+                    }
+                }
+            }
+        }
         let quad = Quad {
             order: 0,
             bounds: snapped_bounds,

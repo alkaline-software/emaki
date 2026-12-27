@@ -583,6 +583,9 @@ pub struct Reader<'a> {
     pub mode: Mode,
     /// The selection, while the marks around it show.
     pub sel: Option<(Pos, Pos)>,
+    /// Those of the carets beside the main one, in the text's order and none over
+    /// another, while they do.
+    pub others: &'a [(Pos, Pos)],
     /// What the check marked, in order, and the offset of a word still
     /// being typed, which waits for its mark.
     pub issues: &'a [Issue],
@@ -606,17 +609,29 @@ pub struct Reader<'a> {
 impl<'a> Reader<'a> {
     /// Whether the selection touches a line.
     pub fn on_line(&self, line: usize) -> bool {
-        self.sel.is_some_and(|(a, b)| a.line <= line && line <= b.line)
+        self.sel_among(line, line)
+    }
+
+    /// Whether anything selected, or a caret, is on lines `first` to `last`.
+    fn sel_among(&self, first: usize, last: usize) -> bool {
+        let on = |(a, b): &(Pos, Pos)| a.line <= last && b.line >= first;
+        self.sel.as_ref().is_some_and(on) || self.others.get(self.others.partition_point(|(_, b)| b.line < first)).is_some_and(on)
     }
 
     fn touches(&self, r: &Range<usize>, inclusive: bool) -> bool {
-        let Some((a, b)) = self.sel else { return false };
         // By the reading's line starts: summing the lines before each end,
         // at every span of every line, cost a long file milliseconds a
         // layout.
         let at = |p: Pos| self.analysis.line_starts.get(p.line).map_or_else(|| self.doc.offset_of(p), |s| s + p.col);
-        let (ga, gb) = (at(a), at(b));
-        if inclusive { ga <= r.end && gb >= r.start } else { ga < r.end && gb > r.start }
+        let on = |(a, b): &(Pos, Pos)| {
+            let (ga, gb) = (at(*a), at(*b));
+            if inclusive { ga <= r.end && gb >= r.start } else { ga < r.end && gb > r.start }
+        };
+        if self.sel.as_ref().is_some_and(on) {
+            return true;
+        }
+        let near = &self.others[self.others.partition_point(|(_, b)| at(*b) < r.start)..];
+        near.iter().take_while(|(a, _)| at(*a) <= r.end).any(on)
     }
 
     /// What a formula reads as, where it is on one line, is set and has the caret
@@ -687,7 +702,7 @@ impl<'a> Reader<'a> {
     }
 
     fn block_revealed(&self, first: usize, last: usize) -> bool {
-        self.sel.is_some_and(|(a, b)| a.line <= last && b.line >= first)
+        self.sel_among(first, last)
     }
 
     /// Whether a line shows as it is written: a block's lines go together.
@@ -738,7 +753,7 @@ impl<'a> Reader<'a> {
     /// text (marks, issues, pieces, a table's columns held in a drag).
     fn inputs_key(&self, look_key: u64, width: f32) -> u64 {
         let mut h = Keys::new();
-        (self.version, self.doc.revision, look_key, width.to_bits(), self.sel, self.quiet, self.maths).hash(&mut h);
+        (self.version, self.doc.revision, look_key, width.to_bits(), self.sel, self.others, self.quiet, self.maths).hash(&mut h);
         for i in self.issues {
             (&i.range, i.kind == Kind::Spelling).hash(&mut h);
         }
@@ -1528,7 +1543,7 @@ impl<'a> Reader<'a> {
         // there are.
         let rows: usize = self.analysis.tables.iter().map(|t| t.cells.len()).sum();
         if cache.asks.len() > rows * 2 + 256 {
-            let at_rest = Reader { sel: None, ..*self };
+            let at_rest = Reader { sel: None, others: &[], ..*self };
             let live: std::collections::HashSet<u64> = self.analysis.tables.iter().flat_map(|t| (0..t.cells.len()).map(|ri| at_rest.asks_key(t, ri, &at_rest.hidden_on(t.line_of(ri))))).collect();
             cache.asks.retain(|key, _| live.contains(key));
         }
@@ -1597,7 +1612,7 @@ impl<'a> Reader<'a> {
 
     fn columns_of(&self, t: &Table, room: f32, asks: &mut HashMap<u64, Rc<Vec<(f32, f32)>>>, window: &mut Window) -> Vec<f32> {
         let n = t.columns();
-        let at_rest = Reader { sel: None, ..*self };
+        let at_rest = Reader { sel: None, others: &[], ..*self };
         let (mut most, mut least) = (vec![0f32; n], vec![0f32; n]);
         for ri in 0..t.cells.len() {
             for (ci, (line, word)) in at_rest.row_asks(t, ri, asks, window).iter().enumerate().take(n) {
@@ -1801,7 +1816,7 @@ mod tests {
         let doc = Doc::from_text(text);
         let analysis = markdown::analyze(text);
         let look = Look::default();
-        let mut reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), maths: Some(0), mode: Default::default(), sel: None, issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
+        let mut reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), maths: Some(0), mode: Default::default(), sel: None, others: &[], issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
         let maths: Vec<&markdown::Span> = analysis.spans.iter().filter(|s| s.kind == SpanKind::Math).collect();
         // One over two lines is the reading view's.
         assert_eq!(maths.iter().map(|s| reader.formula_source(s)).collect::<Vec<_>>(), [Some("x^2"), None]);
@@ -1883,7 +1898,7 @@ mod tests {
         let doc = Doc::from_text(text);
         let analysis = markdown::analyze(text);
         let look = Look::default();
-        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), maths: None, mode: Default::default(), sel: sel.map(|(a, b)| (Pos::new(0, a), Pos::new(0, b))), issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
+        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), maths: None, mode: Default::default(), sel: sel.map(|(a, b)| (Pos::new(0, a), Pos::new(0, b))), others: &[], issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
         markdown::Shown::new(doc.line(0), &reader.hidden_on(0)).text
     }
 
@@ -1898,6 +1913,17 @@ mod tests {
         // A link's marks show only with the caret inside it, not at its end.
         assert_eq!(showing(text, Some((42, 42))), "a bold and code and link end");
         assert_eq!(showing(text, Some((30, 30))), "a bold and code and [link](http://x) end");
+    }
+
+    #[test]
+    fn marks_show_by_every_caret() {
+        let text = "# one\n**a** b\n**c** d **e**\n> f";
+        let (doc, analysis, look) = (Doc::from_text(text), markdown::analyze(text), Look::default());
+        let at = |l, a, b| (Pos::new(l, a), Pos::new(l, b));
+        let others = [at(0, 2, 2), at(2, 1, 1), at(3, 2, 3)];
+        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), maths: None, mode: Default::default(), sel: Some(at(1, 7, 7)), others: &others, issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
+        let shown: Vec<String> = (0..4).map(|l| markdown::Shown::new(doc.line(l), &reader.hidden_on(l)).text).collect();
+        assert_eq!(shown, ["# one", "a b", "**c** d e", "> f"]);
     }
 
     #[test]
@@ -1917,7 +1943,7 @@ mod tests {
         let doc = Doc::from_text(text);
         let analysis = markdown::analyze(text);
         let look = Look::default();
-        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), maths: None, mode: Default::default(), sel: None, issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
+        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), maths: None, mode: Default::default(), sel: None, others: &[], issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
         let shown = |line: usize| markdown::Shown::new(doc.line(line), &reader.hidden_on(line)).text;
         // Every line of the code as markdown reads it, none of its indent
         // drawn, so a wrapped line goes on under its first.
@@ -1932,7 +1958,7 @@ mod tests {
         // A block at the margin is where it was.
         let top = markdown::analyze("```\nx\n```\n");
         let doc = Doc::from_text("```\nx\n```\n");
-        let reader = Reader { doc: &doc, analysis: &top, look: &look, rhythm: Rhythm::of(&look), maths: None, mode: Default::default(), sel: None, issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
+        let reader = Reader { doc: &doc, analysis: &top, look: &look, rhythm: Rhythm::of(&look), maths: None, mode: Default::default(), sel: None, others: &[], issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
         assert_eq!((reader.column_of(&top.lines[1]), reader.inset_of(&top.lines[1])), (0., super::PLATE_X));
     }
 

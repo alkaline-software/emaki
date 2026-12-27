@@ -225,8 +225,8 @@ impl Editor {
             Make::Link => self.link_here(cx),
             Make::List(kind) => self.toggle_list(kind, cx),
             Make::Quote => self.toggle_quote(cx),
-            Make::Outdent => self.shift_items(false, cx),
-            Make::Indent => self.shift_items(true, cx),
+            Make::Outdent => self.change_each(false, |e, _, cx| e.shift_items(false, cx), cx),
+            Make::Indent => self.change_each(false, |e, _, cx| e.shift_items(true, cx), cx),
             Make::Table => self.insert_table(cx),
             Make::Highlight => self.wrap_here("==", "==", SpanKind::Highlight, cx),
             Make::Subscript => self.wrap_here("<sub>", "</sub>", SpanKind::Sub, cx),
@@ -290,6 +290,10 @@ impl Editor {
     /// selected it is the word the caret is in, and with no word there the
     /// marks alone, the caret between them.
     fn wrap_here(&mut self, open: &str, close: &str, kind: SpanKind, cx: &mut Context<Self>) {
+        self.change_each(false, |e, _, cx| e.wrap_one(open, close, kind.clone(), cx), cx);
+    }
+
+    fn wrap_one(&mut self, open: &str, close: &str, kind: SpanKind, cx: &mut Context<Self>) {
         let caret = self.sel.head;
         if !self.sel.is_caret() {
             self.toggle_wrap(open, close, kind, cx);
@@ -300,6 +304,11 @@ impl Editor {
             self.sel = Sel { anchor: Pos::new(caret.line, word.start), head: Pos::new(caret.line, word.end) };
             let was = self.doc.line(caret.line).len();
             self.toggle_wrap(open, close, kind, cx);
+            if let Some(words) = self.asked_selected() {
+                let at = words.start + caret.col - word.start;
+                self.asks(Vec::new(), Some((at..at, false)));
+                return;
+            }
             // The caret back where it was in the word.
             let grew = self.doc.line(caret.line).len() as isize - was as isize;
             let lead = if grew >= 0 { open_len(self.dialect, &kind_open(open), open) as isize } else { -(open_len(self.dialect, &kind_open(open), open) as isize) };
@@ -317,6 +326,10 @@ impl Editor {
         };
         let before = self.sel;
         let at = Sel::caret(Pos::new(caret.line, caret.col + open.len()));
+        let to = self.doc.offset_of(caret) + open.len();
+        if self.asks_at(&[(caret, caret, format!("{open}{close}"))], Some((to..to, false))) {
+            return;
+        }
         self.doc.replace_many(vec![(caret, caret, format!("{open}{close}"))], before, at);
         self.sel = at;
         self.after_edit(cx);

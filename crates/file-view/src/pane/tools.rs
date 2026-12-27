@@ -135,13 +135,18 @@ impl Pane {
 
     /// A rendered editor holding the text as it is written, for one press.
     fn scratch(&self, text: &str, sel: std::ops::Range<usize>, cx: &mut Context<Self>) -> Entity<crate::live::Editor> {
+        self.scratch_at(text, vec![(sel, false)], cx)
+    }
+
+    /// The same with every caret there is, the main one first.
+    fn scratch_at(&self, text: &str, carets: Vec<(std::ops::Range<usize>, bool)>, cx: &mut Context<Self>) -> Entity<crate::live::Editor> {
         let dialect = doc::dialect_of(&self.path);
         cx.new(|cx| {
             let mut e = crate::live::Editor::new(cx);
             e.set_dialect(dialect, cx);
             e.set_header(dialect.is_none(), cx);
             e.set_text(text, cx);
-            e.set_selection_bytes(sel, cx);
+            e.set_selections_bytes(carets, cx);
             e
         })
     }
@@ -213,22 +218,32 @@ impl Pane {
     /// `act` done by the rendered editor to the text as it is written, one step
     /// of undo. False where it did nothing.
     fn by_scratch(&mut self, state: &Entity<gpui_component::input::EditorState>, act: impl FnOnce(&mut crate::live::Editor, &mut Context<crate::live::Editor>) -> bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let (text, sel) = {
+        let (text, carets) = {
             let s = state.read(cx);
-            (s.value().to_string(), s.selected_range())
+            (s.value().to_string(), s.selections())
         };
-        let scratch = self.scratch(&text, crate::sublime::plain_range(&text, &sel), cx);
+        let several = carets.len() > 1;
+        let carets = carets.into_iter().map(|(sel, back)| (crate::sublime::plain_range(&text, &sel), back && several)).collect();
+        let scratch = self.scratch_at(&text, carets, cx);
         if !scratch.update(cx, act) {
             return false;
         }
-        let (now, sel) = {
+        let (now, carets) = {
             let e = scratch.read(cx);
             let now = file_core::coding::keep_ends(&text, &e.text());
-            let sel = crate::sublime::own_range(&now, &e.selection_bytes());
-            (now, sel)
+            let carets: Vec<_> = e.selections_bytes().into_iter().map(|(sel, back)| (crate::sublime::own_range(&now, &sel), back)).collect();
+            (now, carets)
         };
+        let sel = carets[0].0.clone();
         state.update(cx, |s, cx| {
-            let edit = difference(&text, &now).map(|(range, with)| crate::sublime::Edit { range, with, select: sel.clone() });
+            let edit = difference(&text, &now);
+            if several {
+                return match edit {
+                    Some((range, with)) => s.change_to(range, &with, carets, window, cx),
+                    None => s.set_selections(carets, cx),
+                };
+            }
+            let edit = edit.map(|(range, with)| crate::sublime::Edit { range, with, select: sel.clone() });
             match edit {
                 Some(edit) => crate::sublime::put(s, edit, window, cx),
                 None => s.set_selected_range(sel, cx),
@@ -245,8 +260,10 @@ impl Pane {
         let marked = {
             let s = state.read(cx);
             let text = s.text();
-            let line: String = text.line(text.byte_to_line_idx(s.selected_range().start, ropey::LineType::LF), ropey::LineType::LF).chars().take(200).collect();
-            crate::live::begins_block(&line)
+            s.selections().into_iter().any(|(sel, _)| {
+                let line: String = text.line(text.byte_to_line_idx(sel.start, ropey::LineType::LF), ropey::LineType::LF).chars().take(200).collect();
+                crate::live::begins_block(&line)
+            })
         };
         marked && self.by_scratch(&state, |e, cx| {
             let here = e.in_item(lists);
@@ -268,7 +285,7 @@ impl Pane {
     pub(crate) fn raw_link(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(state) = self.raw_prose() else { return false };
         let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) else { return false };
-        if crate::live::address(&text).is_none() || state.read(cx).selected_range().is_empty() {
+        if crate::live::address(&text).is_none() || state.read(cx).selected_range().is_empty() || state.read(cx).caret_count() > 1 {
             return false;
         }
         self.by_scratch(&state, |e, cx| e.link_to(&text, cx), window, cx)

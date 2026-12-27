@@ -298,12 +298,15 @@ impl SheetPane {
         // are the field's.
         let field = self.focus_handle(cx);
         if matches!(id, "copy" | "cut" | "paste" | "all" | "undo" | "redo") {
+            if self.edit.is_some() && matches!(id, "copy" | "cut") {
+                self.letters_copy(cx);
+            }
             if self.edit.is_some() || !field.is_focused(window) && !self.menus.gone.as_ref().is_some_and(|(_, at)| at.elapsed().as_millis() < 50) && window.focused(cx).is_some_and(|f| f != field) {
                 return;
             }
             cx.stop_propagation();
         }
-        if self.edit.is_some() && !matches!(id, "undo" | "redo") && !self.commit(None, window, cx) {
+        if self.edit.is_some() && !matches!(id, "undo" | "redo") && !self.letters_take(id) && !self.commit(None, window, cx) {
             return;
         }
         // A chart, a picture or a shape is what is copied and cleared while

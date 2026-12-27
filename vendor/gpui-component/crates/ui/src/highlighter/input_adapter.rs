@@ -291,14 +291,20 @@ impl InputHighlighter for TreeSitterInputHighlighter {
     }
 
     fn fold_ranges_for_edit(&self, range: Range<usize>, text: &Rope) -> Vec<FoldRange> {
+        self.fold_ranges_for_edits(&[range], text)
+    }
+
+    /// Studio: one walk for the edits of every caret. Upstream walked the tree
+    /// once for each, which at a thousand carets in a long file took seconds.
+    fn fold_ranges_for_edits(&self, ranges: &[Range<usize>], text: &Rope) -> Vec<FoldRange> {
         // `adjust_folds_for_edit` drops every candidate whose lines touch the
         // edit, so the re-extraction covers those lines, not just its bytes.
-        let start_row = text.offset_to_point(range.start).row;
-        let end_row = text.offset_to_point(range.end.min(text.len())).row;
+        let row = |offset: usize| text.offset_to_point(offset.min(text.len())).row;
+        let rows: Vec<_> = ranges.iter().map(|range| row(range.start)..=row(range.end)).collect();
         self.inner
             .borrow()
             .tree()
-            .map(|tree| extract_fold_ranges_in_rows(tree, text, start_row..=end_row))
+            .map(|tree| extract_fold_ranges_in_rows(tree, text, &rows))
             .unwrap_or_default()
     }
 }
@@ -315,15 +321,19 @@ fn to_tree_sitter_edit(edit: BaseInputEdit) -> InputEdit {
 }
 
 fn extract_fold_ranges(tree: &tree_sitter::Tree, text: &Rope) -> Vec<FoldRange> {
-    extract_fold_ranges_in_rows(tree, text, 0..=usize::MAX)
+    extract_fold_ranges_in_rows(tree, text, &[0..=usize::MAX])
 }
 
-/// Fold ranges of the nodes whose rows intersect `rows`. A fold can end on the row after
-/// its node (see [`fold_range_for_node`]), so that row counts as one of the node's.
+/// Fold ranges of the nodes whose rows intersect any of `rows`. A fold can end on the row
+/// after its node (see [`fold_range_for_node`]), so that row counts as one of the node's.
+///
+/// Studio: what stands before the rows is gone past by the tree's own measure of its
+/// parts. Upstream looked at every child of the root at each letter typed, 20 ms of
+/// them in a file of 100,000 lines.
 fn extract_fold_ranges_in_rows(
     tree: &tree_sitter::Tree,
     text: &Rope,
-    rows: RangeInclusive<usize>,
+    rows: &[RangeInclusive<usize>],
 ) -> Vec<FoldRange> {
     fn collect(
         node: tree_sitter::Node,
@@ -331,12 +341,6 @@ fn extract_fold_ranges_in_rows(
         rows: &RangeInclusive<usize>,
         ranges: &mut Vec<FoldRange>,
     ) {
-        let start = node.start_position().row;
-        let end = node.end_position().row;
-        // A node on one row has no child that spans two rows.
-        if end == start || end + 1 < *rows.start() || start > *rows.end() {
-            return;
-        }
         // A markdown list is not a fold of its own: it starts on the
         // line its first item does, one mark stands there, and that
         // mark is the item's, as every other item's is. With the list
@@ -348,17 +352,43 @@ fn extract_fold_ranges_in_rows(
         {
             ranges.push(range);
         }
+        children(node, text, rows, ranges);
+    }
+
+    fn children(
+        node: tree_sitter::Node,
+        text: &Rope,
+        rows: &RangeInclusive<usize>,
+        ranges: &mut Vec<FoldRange>,
+    ) {
         let mut cursor = node.walk();
-        for child in node.named_children(&mut cursor) {
-            collect(child, text, rows, ranges);
+        // The first that ends on the row before them or further on.
+        let from = match rows.start().checked_sub(2) {
+            Some(row) => Point::new(row, u32::MAX as usize),
+            None => Point::new(0, 0),
+        };
+        if cursor.goto_first_child_for_point(from).is_none() {
+            return;
+        }
+        loop {
+            let child = cursor.node();
+            let (start, end) = (child.start_position().row, child.end_position().row);
+            if start > *rows.end() {
+                return;
+            }
+            // A node on one row has no child that spans two rows.
+            if child.is_named() && end != start && end + 1 >= *rows.start() {
+                collect(child, text, rows, ranges);
+            }
+            if !cursor.goto_next_sibling() {
+                return;
+            }
         }
     }
 
-    let root = tree.root_node();
     let mut ranges = Vec::new();
-    let mut cursor = root.walk();
-    for child in root.named_children(&mut cursor) {
-        collect(child, text, &rows, &mut ranges);
+    for rows in rows {
+        children(tree.root_node(), text, rows, &mut ranges);
     }
     ranges.sort_by_key(|range| range.start_line);
     ranges.dedup_by_key(|range| range.start_line);
@@ -433,6 +463,40 @@ mod tests {
             .iter()
             .map(|range| (range.start_line, range.end_line))
             .collect()
+    }
+
+    /// Studio: the folds asked for by their rows are those a look at every node
+    /// finds there.
+    #[test]
+    fn folds_are_found_by_their_rows() {
+        fn walk(node: tree_sitter::Node, text: &Rope, rows: &[RangeInclusive<usize>], ranges: &mut Vec<FoldRange>) {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                let (start, end) = (child.start_position().row, child.end_position().row);
+                if end == start || !rows.iter().any(|rows| end + 1 >= *rows.start() && start <= *rows.end()) {
+                    continue;
+                }
+                ranges.extend(fold_range_for_node(child, text).filter(|range| hides_words(text, *range)));
+                walk(child, text, rows, ranges);
+            }
+        }
+        let source = "fn a() {\n    if x {\n        y();\n    }\n}\n\nstruct B {\n    c: u8,\n}\n\nfn d() {\n    e(\n        1,\n    );\n}\n".repeat(20);
+        let text = Rope::from(source.as_str());
+        let mut highlighter = SyntaxHighlighter::new("rust");
+        highlighter.update(None, &text, None);
+        let tree = highlighter.tree().unwrap();
+        let last = text.lines_len();
+        for row in 0..last {
+            for rows in [vec![row..=row], vec![row..=row + 3, row + 9..=row + 9, last..=last]] {
+                let mut every = Vec::new();
+                walk(tree.root_node(), &text, &rows, &mut every);
+                every.sort_by_key(|range| range.start_line);
+                every.dedup_by_key(|range| range.start_line);
+                let found = extract_fold_ranges_in_rows(tree, &text, &rows);
+                let lines = |ranges: &[FoldRange]| ranges.iter().map(|r| (r.start_line, r.end_line)).collect::<Vec<_>>();
+                assert_eq!(lines(&found), lines(&every), "{rows:?}");
+            }
+        }
     }
 
     #[test]

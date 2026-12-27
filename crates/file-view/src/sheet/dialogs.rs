@@ -220,7 +220,7 @@ impl SheetPane {
     }
 
     pub(super) fn plan(&self, topic: &Topic, held: Option<&Held>) -> Option<Plan> {
-        if let Some(plan) = self.plan_pivot(topic, held).or_else(|| self.plan_more(topic, held)).or_else(|| self.plan_object(topic, held)).or_else(|| self.plan_control(topic, held)) {
+        if let Some(plan) = self.plan_pivot(topic, held).or_else(|| self.plan_more(topic, held)).or_else(|| self.plan_object(topic, held)).or_else(|| self.plan_control(topic, held)).or_else(|| self.plan_turn(topic, held)) {
             return Some(plan);
         }
         if topic.kind == "books" {
@@ -672,7 +672,7 @@ impl SheetPane {
         if let Some(then) = self.answer_more(topic, act, h, window, cx) {
             return then;
         }
-        if let Some(then) = self.answer_object(topic, act, h, window, cx).or_else(|| self.answer_control(topic, act, h, cx)) {
+        if let Some(then) = self.answer_object(topic, act, h, window, cx).or_else(|| self.answer_control(topic, act, h, cx)).or_else(|| self.answer_turn(topic, act, h, cx)) {
             return then;
         }
         let run = |this: &mut Self, cmd: &str, with: Value, cx: &mut Context<Self>| done(this.run(cmd, with, cx).is_some());

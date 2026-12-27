@@ -1807,15 +1807,15 @@ impl Workbench {
                 .child(below)
                 .child(knob)
         };
-        // An icon in a knob, `dx` and `dy` from its place, and how much of
-        // it shows: the two in a knob trade places as it turns.
-        let icon = |icon: Icon, dx: f32, dy: f32, o: f32| div().absolute().left(px((KNOB - 2. - 14.) / 2. + dx)).top(px((KNOB - 2. - 14.) / 2. + dy)).opacity(o).child(icon.with_size(px(14.))).into_any_element();
+        // An icon in a knob and how much of it shows: one fades into the
+        // other in its place.
+        let icon = |icon: Icon, o: f32| div().absolute().left(px((KNOB - 2. - 14.) / 2.)).top(px((KNOB - 2. - 14.) / 2.)).opacity(o).child(icon.with_size(px(14.))).into_any_element();
 
         // The outline's, at the drawer's outer edge as it slides.
         if shown > 0. && !crate::beside::on() {
             let icons = vec![
-                icon(Icon::default().path("icons/list-details.svg"), if mirrored { 6. } else { -6. } * out, 0., 1. - out),
-                icon(Icon::new(if mirrored { IconName::ChevronLeft } else { IconName::ChevronRight }), if mirrored { -6. } else { 6. } * (1. - out), 0., out),
+                icon(Icon::default().path("icons/list-details.svg"), 1. - out),
+                icon(Icon::new(if mirrored { IconName::ChevronLeft } else { IconName::ChevronRight }), out),
             ];
             els.push(
                 seam("outline-seam", "outline-seam", &crate::shortcuts::keyed(t("Outline (⌘⇧O)"), "outline"), flip(seam_l) + slide.0, !mirrored, out * (DRAWER_R + 8.), live[0], icons, cx)
@@ -1829,12 +1829,11 @@ impl Workbench {
             );
         }
 
-        // The layout's: at a change the icon leaves upward as the other
-        // rises into its place.
+        // The layout's: at a change one icon fades into the other in its place.
         let possible = self.cli_possible();
         let icons = vec![
-            icon(Icon::default().path("icons/square-terminal.svg"), 0., -8. * cli, 1. - cli),
-            icon(Icon::default().path("icons/messages.svg"), 0., 8. * (1. - cli), cli),
+            icon(Icon::default().path("icons/square-terminal.svg"), 1. - cli),
+            icon(Icon::default().path("icons/messages.svg"), cli),
         ];
         els.push(
             seam("layout-seam", "layout-seam", &crate::shortcuts::keyed(if cli < 0.5 { t("CLI Layout (⌘⇧L)") } else { t("Rendered Layout (⌘⇧L)") }, "layout"), flip(right), mirrored, 0., live[1], icons, cx)
@@ -2094,9 +2093,13 @@ impl Workbench {
     /// where it would reach over it. The page is drawn over the window
     /// and takes a press there for itself: the half of the strip over it
     /// lit under the pointer and showed the arrows, and a drag from it
-    /// selected the page's words and moved no edge.
+    /// selected the page's words and moved no edge. On a Mac the page stands
+    /// under what the window draws, and the strip over it is the window's.
     fn grip_left(&self, x: Pixels, cx: &App) -> Pixels {
         let left = x - PANEL_GRIP / 2.;
+        if cfg!(target_os = "macos") {
+            return left;
+        }
         let Some(page) = self.file_web_at(cx).filter(|p| p.size.width > px(2.)) else { return left };
         if left < page.right() && x >= page.right() - px(1.) {
             page.right().max(left)
@@ -3440,7 +3443,7 @@ impl Workbench {
                     } else {
                         h_flex().w_full().pt(px(2.)).gap(px(8.)).child(div().flex_1()).child(no).child(yes).into_any_element()
                     })
-                    .with_animation(ElementId::Name(format!("{id}-in-{serial}").into()), Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(t).mt(px(-6. * (1. - t)))),
+                    .with_animation(ElementId::Name(format!("{id}-in-{serial}").into()), Animation::new(Duration::from_millis(180)).with_easing(ease_out_quint()), |d, t| d.opacity(t)),
             )
             .into_any_element()
     }

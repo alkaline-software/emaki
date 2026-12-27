@@ -45,6 +45,7 @@ mod cells;
 mod ghost;
 mod linking;
 mod making;
+mod many;
 mod typing;
 mod whole;
 
@@ -218,6 +219,8 @@ pub fn clear_of(line: Hsla) -> Hsla {
 pub enum EditorEvent {
     /// The text changed.
     Changed,
+    /// The run button of a block of code was pressed (`set_code_run`): its first line.
+    RunCode(usize),
     /// A drag that selects went past the editor's top or its foot.
     /// (A markdown file's field takes in the blocks there.)
     DragPast,
@@ -403,6 +406,8 @@ pub struct Piece {
     /// How tall it is at a width, where that is known before it is drawn: it is
     /// asked at every layout, and one out of sight is not made.
     pub tall: Option<Rc<dyn Fn(f32) -> f32>>,
+    /// The key it had before, whose height it is laid out at till its own is measured.
+    pub was: Option<u64>,
     /// Of one that is whole: whether it is selected, told before it is drawn,
     /// and the picture copied with its line.
     pub picked: Rc<std::cell::Cell<bool>>,
@@ -412,7 +417,7 @@ pub struct Piece {
 impl Piece {
     /// Lines drawn by `draw`, opened to their source as any other.
     pub fn new(first: usize, last: usize, key: u64, draw: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>) -> Self {
-        Piece { first, last, key, out: (0., 0., 0.), draw, hits: None, stop: None, tall: None, picked: Default::default(), copies: None }
+        Piece { first, last, key, out: (0., 0., 0.), draw, hits: None, stop: None, tall: None, was: None, picked: Default::default(), copies: None }
     }
 }
 
@@ -440,6 +445,8 @@ pub struct Editor {
     open_piece: Option<usize>,
     shut: Vec<(usize, usize, f32)>,
     sel: Sel,
+    /// The carets beside it (`editor/many.rs`).
+    many: many::Many,
     /// Nobody has gone to where the caret is: a file just come begins at its
     /// first line, and a picture there is not one a person took (`whole.rs`).
     fresh: bool,
@@ -590,6 +597,9 @@ pub struct Editor {
     block_copy: bool,
     code_hover: Option<(usize, Instant)>,
     code_copied: Option<(usize, Instant)>,
+    /// Each block of a notebook's code has a run button beside the copy
+    /// button: the first lines of those at work, whose button stops them.
+    code_run: Option<Vec<usize>>,
     /// What comes next, in gray after the caret (`ghost.rs`).
     ghost: ghost::Suggested,
 }
@@ -622,6 +632,8 @@ enum Seek {
     Chosen,
     /// A place jumped to, which stands in the upper part.
     Place,
+    /// One of the other carets, just put there.
+    At(Pos, Pos),
 }
 
 /// How long what a note shows takes to come in at most, after a place in it was
@@ -684,7 +696,7 @@ impl CaretAt {
 /// marks, for a replace to keep or take with its words. The reader's
 /// selection is not read.
 fn reading_of(reader: &Reader, markdown: bool, apart: &[usize]) -> (Reading, Vec<(Range<usize>, Range<usize>)>) {
-    let reader = Reader { sel: None, ..*reader };
+    let reader = Reader { sel: None, others: &[], ..*reader };
     let (doc, analysis) = (reader.doc, reader.analysis);
     let mut hidden = Vec::new();
     for line in 0..doc.line_count().min(analysis.lines.len()) {
@@ -784,6 +796,7 @@ impl Editor {
             open_piece: None,
             shut: Vec::new(),
             sel: Sel::default(),
+            many: Default::default(),
             fresh: true,
             placed: None,
             analysis: markdown::analyze(""),
@@ -848,6 +861,7 @@ impl Editor {
             block_copy: false,
             code_hover: None,
             code_copied: None,
+            code_run: None,
             ghost: Default::default(),
             table_drag: None,
             hold: None,
@@ -864,6 +878,7 @@ impl Editor {
             rhythm: Rhythm::of(&self.look),
             mode: self.mode,
             sel: revealing.then(|| self.sel.range()),
+            others: if revealing { self.other_ranges() } else { &[] },
             issues: if self.locked() { &[] } else { &self.issues },
             quiet: None,
             marks: &self.marks,
@@ -881,6 +896,7 @@ impl Editor {
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
         self.doc = Doc::from_text(text);
         self.sel = Sel::default();
+        self.one_caret();
         self.fresh = true;
         self.marked = None;
         self.drag = None;
@@ -1220,6 +1236,9 @@ impl Editor {
             }
             return;
         }
+        if self.many.column.is_some() {
+            return self.column_to(x, y, cx);
+        }
         let Some((grain, a, b)) = self.drag else { return };
         let Some(p) = self.pos_at(x, y.max(0.), &self.cache.borrow()) else { return };
         let p = if grain == Grain::Word { self.letter_under(x, y.max(0.), p) } else { p };
@@ -1345,6 +1364,38 @@ impl Editor {
         Some(Bounds::new(point(px(right - COPY_SIDE), px(y)), size(px(COPY_SIDE), px(COPY_SIDE))))
     }
 
+    /// Give each cell of a notebook's code a run button, with the first lines
+    /// of those that are at work or wait; none where nothing can be run.
+    pub fn set_code_run(&mut self, busy: Option<Vec<usize>>, cx: &mut Context<Self>) {
+        if self.code_run != busy {
+            self.code_run = busy;
+            cx.notify();
+        }
+    }
+
+    /// Whether the block that begins at a line is a cell that can be run.
+    fn runs_at(&self, first: usize) -> bool {
+        let mark = self.doc.line(first).trim_start_matches('`');
+        self.code_run.is_some() && mark.starts_with('{') && !mark.starts_with("{raw")
+    }
+
+    /// Whether the caret is in such a cell.
+    pub fn in_code_cell(&self) -> bool {
+        self.analysis.code_block_at(self.sel.head.line).is_some_and(|b| self.runs_at(b.first))
+    }
+
+    /// Where a block's run button stands: left of its copy button.
+    fn code_run_box(&self, first: usize) -> Option<Bounds<Pixels>> {
+        self.runs_at(first).then_some(())?;
+        let b = self.code_copy_box(first)?;
+        Some(Bounds::new(point(b.origin.x - px(COPY_SIDE + COPY_GAP), b.origin.y), b.size))
+    }
+
+    /// Whether a point is on the run button of the block under it.
+    fn on_code_run(&self, x: f32, y: f32) -> bool {
+        self.code_hover.and_then(|(f, _)| self.code_run_box(f)).is_some_and(|b| b.contains(&point(px(x), px(y))))
+    }
+
     /// Follow the pointer over the blocks of code; whether that changed.
     fn point_at_code(&mut self, x: f32, y: f32) -> bool {
         let under = self.code_block_under(x, y).map(|(f, _)| f);
@@ -1363,6 +1414,12 @@ impl Editor {
     /// A press on a block's copy button: its code, as written, to the
     /// clipboard, its fences and the indent it stands at left out.
     fn press_code_copy(&mut self, x: f32, y: f32, cx: &mut Context<Self>) -> bool {
+        if self.on_code_run(x, y) {
+            if let Some((first, _)) = self.code_hover {
+                cx.emit(EditorEvent::RunCode(first));
+            }
+            return true;
+        }
         if !self.on_code_copy(x, y) {
             return false;
         }
@@ -1533,6 +1590,14 @@ impl Editor {
     /// One change of the text: the marks and styles move with the words.
     fn text_changed(&mut self) {
         let new = self.doc.text();
+        // Several carets touched as many places: what stands between them stays.
+        if let Some((_, made)) = self.many.made.take().filter(|(revision, _)| *revision == self.doc.revision) {
+            self.issues = many::carried_over(&self.issues.drain(..).map(|i| (i.range.clone(), i)).collect::<Vec<_>>(), &made).into_iter().map(|(range, i)| Issue { range, ..i }).collect();
+            self.marks = many::carried_over(&self.marks, &made);
+            self.eye_on(&new);
+            self.decor_for = new;
+            return;
+        }
         if !self.issues.is_empty() {
             let mut issues = check::carry(&self.decor_for, &new, &self.issues);
             self.hush(&mut issues);
@@ -1579,7 +1644,7 @@ impl Editor {
         if a == b || a.line != b.line {
             return None;
         }
-        let reader = Reader { sel: None, ..self.reader() };
+        let reader = Reader { sel: None, others: &[], ..self.reader() };
         Some(markdown::visible_part(self.doc.line(a.line), a.col, b.col, &reader.hidden_on(a.line))).filter(|s| !s.trim().is_empty())
     }
 
@@ -1633,30 +1698,13 @@ impl Editor {
         if a.line != b.line {
             return false;
         }
-        let reader = Reader { sel: None, ..self.reader() };
+        let reader = Reader { sel: None, others: &[], ..self.reader() };
         let words = markdown::visible_part(self.doc.line(a.line), a.col, b.col, &reader.hidden_on(a.line));
         if words.trim().is_empty() {
             return false;
         }
         self.find_last = Some((words, FindOptions { regex: false, ..self.find_options }));
         true
-    }
-
-    /// ⌘D: the word the caret is in, and pressed again the next place it is.
-    fn select_next(&mut self, cx: &mut Context<Self>) {
-        let caret = self.sel.is_caret();
-        if !self.seek_selected() {
-            return;
-        }
-        if caret {
-            let p = self.sel.head;
-            let word = self.doc.word_at(p);
-            self.sel = Sel { anchor: Pos::new(p.line, word.start), head: Pos::new(p.line, word.end) };
-            self.kick_blink(cx);
-            cx.notify();
-        } else {
-            self.find_beside(true, cx);
-        }
     }
 
     /// The find is over: the match it stood on stays selected, and a
@@ -2054,10 +2102,13 @@ impl Editor {
         let on_line = line == self.doc.pos_of(new_end).line && !self.decor_for[start..old_end].contains('\n');
         self.numbering = self.numbering.take().filter(|(l, was)| on_line && *l == line && was.as_long_as(&self.doc));
         if blocks::reshaped(&self.decor_for, &self.doc, start, old_end, new_end) {
-            let (old, new) = blocks::lines_changed(&self.decor_for, &now);
+            let changed = match self.many.made.as_ref().filter(|(revision, _)| *revision == self.doc.revision) {
+                Some((_, made)) => blocks::lines_changed_at(&self.decor_for, &now, &self.analysis.line_starts, made),
+                None => vec![blocks::lines_changed(&self.decor_for, &now)],
+            };
             let was = self.numbering.take().map_or_else(|| blocks::Numbers::of(&self.decor_for, &self.analysis), |(_, was)| was);
             self.reanalyze();
-            self.renumber(&was, old, new);
+            self.renumber(&was, &changed);
             self.numbering = on_line.then_some((line, was));
         } else {
             self.reanalyze();
@@ -2088,6 +2139,9 @@ impl Editor {
     }
 
     fn after_move(&mut self, cx: &mut Context<Self>) {
+        if self.many.among {
+            return;
+        }
         (self.fresh, self.placed) = (false, None);
         self.hold_whole();
         self.seek = Seek::Caret;
@@ -2098,11 +2152,12 @@ impl Editor {
 
     /// The numbers under a change put right (`blocks::renumbered`), one
     /// step of undo with it.
-    fn renumber(&mut self, was: &blocks::Numbers, old: Range<usize>, new: Range<usize>) {
-        let changes = blocks::renumbered(was, &self.doc, &self.analysis, old, new, self.shifting);
+    fn renumber(&mut self, was: &blocks::Numbers, changed: &[blocks::Changed]) {
+        let changes = blocks::renumbered(was, &self.doc, &self.analysis, changed, self.shifting);
         if changes.is_empty() {
             return;
         }
+        let (others, moved) = (self.others().to_vec(), changes.clone());
         // The caret stays with its line, moved by what its own number grew.
         let mut sel = self.sel;
         for (from, to, text) in &changes {
@@ -2114,6 +2169,7 @@ impl Editor {
         }
         self.doc.replace_with_last(changes, sel);
         self.sel = sel;
+        self.others_moved(others, &moved);
         self.reanalyze();
     }
 
@@ -2165,6 +2221,9 @@ impl Editor {
         }
         let (a, b) = self.sel.range();
         let text = self.set_apart(a, self.cell_words(text, a, b));
+        if self.asks_at(&[(a, b, text.clone())], None) {
+            return;
+        }
         let end = self.doc.replace(a, b, &text, self.sel);
         self.sel = Sel::caret(end);
         self.after_edit(cx);
@@ -2177,27 +2236,33 @@ impl Editor {
     }
 
     fn replace_range(&mut self, a: Pos, b: Pos, text: &str, cx: &mut Context<Self>) -> Pos {
+        if self.asks_at(&[(a, b, text.to_string())], None) {
+            return a;
+        }
         let end = self.doc.replace(a, b, text, self.sel);
         self.sel = Sel::caret(end);
         self.after_edit(cx);
         end
     }
 
-    fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {
-        self.go_on(cx);
-    }
-
     /// ↩: the next item of a list, the next line of a quote or of code, or out
     /// of one that has nothing in it.
     pub fn go_on(&mut self, cx: &mut Context<Self>) {
+        self.change_each(false, |e, _, cx| e.go_on_one(cx), cx);
+    }
+
+    fn go_on_one(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
         if self.whole_enter(cx) {
             return;
         }
+        if self.many.among && self.in_cell() {
+            return;
+        }
         // A piece selected whole opens.
-        if let Some(first) = self.pieces.iter().filter(|p| p.stop.is_none() && Some(p.first) != self.open_piece).find(|p| self.sel.range() == self.piece_ends(p)).map(|p| p.first) {
+        if let Some(first) = self.pieces.iter().filter(|p| p.stop.is_none() && Some(p.first) != self.open_piece).find(|p| !self.many.among && self.sel.range() == self.piece_ends(p)).map(|p| p.first) {
             self.open_piece_at(first, cx);
             return;
         }
@@ -2263,7 +2328,7 @@ impl Editor {
         self.doc.end_step();
     }
 
-    fn new_line(&mut self, _: &NewLine, _: &mut Window, cx: &mut Context<Self>) {
+    fn new_line(&mut self, cx: &mut Context<Self>) {
         self.insert("\n", cx);
         self.doc.end_step();
     }
@@ -2275,11 +2340,15 @@ impl Editor {
         a.line..if b.col == 0 && b.line > a.line { b.line } else { b.line + 1 }
     }
 
-    fn tab(&mut self, _: &Tab, _: &mut Window, cx: &mut Context<Self>) {
+    fn tab(&mut self, cx: &mut Context<Self>) {
         if self.locked() || self.take_ghost(true, cx) {
             return;
         }
         if self.in_cell() {
+            // Of several carets, one in a table's cell has nowhere of its own to go.
+            if self.many.among {
+                return;
+            }
             self.cell_next(cx);
             return;
         }
@@ -2301,11 +2370,14 @@ impl Editor {
         }
     }
 
-    fn outdent(&mut self, _: &Outdent, _: &mut Window, cx: &mut Context<Self>) {
+    fn outdent(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
         if self.in_cell() {
+            if self.many.among {
+                return;
+            }
             self.cell_prev(cx);
             return;
         }
@@ -2328,6 +2400,14 @@ impl Editor {
         if changes.is_empty() {
             return;
         }
+        if self.many.among {
+            let own: Vec<(Range<usize>, usize)> = changes.iter().map(|(a, b, put)| (self.doc.offset_of(*a)..self.doc.offset_of(*b), put.len())).collect();
+            let moved = |at: usize| own.iter().fold(at as isize, |to, (r, len)| if r.end <= at { to + *len as isize - r.len() as isize } else { to - at.saturating_sub(r.start) as isize }).max(0) as usize;
+            let (a, b) = self.sel.range();
+            let select = moved(self.doc.offset_of(a))..moved(self.doc.offset_of(b));
+            self.asks_at(&changes, Some((select, self.sel.head < self.sel.anchor)));
+            return;
+        }
         let before = self.sel;
         let moved = |p: Pos| {
             let mut col = p.col as isize;
@@ -2346,7 +2426,7 @@ impl Editor {
         self.after_edit(cx);
     }
 
-    fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+    fn backspace(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
@@ -2426,7 +2506,7 @@ impl Editor {
         }
     }
 
-    fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+    fn delete(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
@@ -2459,12 +2539,12 @@ impl Editor {
     }
 
     /// ⌥⌦: to the end of the word after the caret.
-    fn delete_word_on(&mut self, _: &DeleteWordOn, _: &mut Window, cx: &mut Context<Self>) {
+    fn delete_word_on(&mut self, cx: &mut Context<Self>) {
         self.delete_on(|e, at| e.doc.word_right(at), cx);
     }
 
     /// To the line's end, and at the end over it.
-    fn delete_line_on(&mut self, _: &DeleteLineOn, _: &mut Window, cx: &mut Context<Self>) {
+    fn delete_line_on(&mut self, cx: &mut Context<Self>) {
         self.delete_on(
             |e, at| {
                 let end = e.doc.line(at.line).len();
@@ -2502,12 +2582,12 @@ impl Editor {
         floor > 0 && at.col <= floor && self.cell_of(at).is_none()
     }
 
-    fn delete_word_back(&mut self, _: &DeleteWordBack, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete_word_back(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
         if self.sel.is_caret() && self.at_floor(self.sel.head) {
-            self.backspace(&Backspace, window, cx);
+            self.backspace(cx);
             self.doc.end_step();
             return;
         }
@@ -2527,12 +2607,12 @@ impl Editor {
         self.doc.end_step();
     }
 
-    fn delete_line_back(&mut self, _: &DeleteLineBack, window: &mut Window, cx: &mut Context<Self>) {
+    fn delete_line_back(&mut self, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
         if self.sel.is_caret() && self.at_floor(self.sel.head) {
-            self.backspace(&Backspace, window, cx);
+            self.backspace(cx);
             self.doc.end_step();
             return;
         }
@@ -2548,7 +2628,7 @@ impl Editor {
         // Of a section, its words and not the command they are in.
         let words = self.tex_section(at).map(|(_, words)| words.start);
         if words == Some(at.col) {
-            self.backspace(&Backspace, window, cx);
+            self.backspace(cx);
             return;
         }
         let from = if at.col > 0 { self.past_marker(Pos::new(at.line, words.unwrap_or(0))) } else { self.doc.prev_grapheme(at) };
@@ -2571,6 +2651,10 @@ impl Editor {
     }
 
     fn copy(&mut self, _: &input::Copy, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_many() {
+            self.copy_each(cx);
+            return;
+        }
         let text = self.copied_text();
         if !text.is_empty() {
             self.to_clipboard(text, cx);
@@ -2589,6 +2673,12 @@ impl Editor {
     }
 
     fn cut(&mut self, _: &input::Cut, _: &mut Window, cx: &mut Context<Self>) {
+        if self.is_many() {
+            if self.copy_each(cx) {
+                self.change_each(false, |e, _, cx| e.insert("", cx), cx);
+            }
+            return;
+        }
         let text = self.copied_text();
         if !text.is_empty() {
             self.to_clipboard(text, cx);
@@ -2609,33 +2699,39 @@ impl Editor {
             return;
         }
         let Some(item) = cx.read_from_clipboard() else { return };
+        if self.is_many() {
+            return self.paste_each(&item, cx);
+        }
         if let Some(text) = item.text() {
-            let mut text = text.replace("\r\n", "\n").replace('\r', "\n");
+            let text = text.replace("\r\n", "\n").replace('\r', "\n");
             if self.paste_as(&text, cx) {
                 return;
             }
-            // Lines put in a quote, or in a block of code in an item, are
-            // that block's: at the margin they were outside it.
-            let line = self.sel.start().line;
-            if self.analysis.lines.get(line).is_some_and(|i| i.list.is_none() && (i.quote_depth > 0 || i.kind == LineKind::Code)) && !self.in_cell() && self.sel.start().col > 0 {
-                text = text.replace('\n', &format!("\n{}", blocks::prefix(&self.doc, &self.analysis, line)));
-            }
+            let text = self.set_among(&text);
             self.doc.end_step();
             self.insert(&text, cx);
             self.doc.end_step();
         }
     }
 
+    /// Lines put in a quote, or in a block of code in an item, are that block's:
+    /// at the margin they were outside it.
+    fn set_among(&self, text: &str) -> String {
+        let at = self.sel.start();
+        let within = self.analysis.lines.get(at.line).is_some_and(|i| i.list.is_none() && (i.quote_depth > 0 || i.kind == LineKind::Code)) && !self.in_cell() && at.col > 0;
+        if within { text.replace('\n', &format!("\n{}", blocks::prefix(&self.doc, &self.analysis, at.line))) } else { text.to_string() }
+    }
+
     /// Undo and Redo as a tool asks for them.
     fn history_back(&mut self, cx: &mut Context<Self>) {
         if let Some(sel) = self.doc.undo() {
-            self.went_in_history(sel, cx);
+            self.went_in_history(sel, self.doc.others_there(true), cx);
         }
     }
 
     fn history_on(&mut self, cx: &mut Context<Self>) {
         if let Some(sel) = self.doc.redo() {
-            self.went_in_history(sel, cx);
+            self.went_in_history(sel, self.doc.others_there(false), cx);
         }
     }
 
@@ -2643,18 +2739,14 @@ impl Editor {
         if self.locked() {
             return;
         }
-        if let Some(sel) = self.doc.undo() {
-            self.went_in_history(sel, cx);
-        }
+        self.history_back(cx);
     }
 
     fn redo(&mut self, _: &input::Redo, _: &mut Window, cx: &mut Context<Self>) {
         if self.locked() {
             return;
         }
-        if let Some(sel) = self.doc.redo() {
-            self.went_in_history(sel, cx);
-        }
+        self.history_on(cx);
     }
 
     /// What an input method's words go in place of, and the selection to
@@ -2680,12 +2772,13 @@ impl Editor {
 
     /// A step taken back or made again: the text read, the selection the
     /// step kept, the view around told.
-    fn went_in_history(&mut self, sel: Sel, cx: &mut Context<Self>) {
+    fn went_in_history(&mut self, sel: Sel, others: Vec<Sel>, cx: &mut Context<Self>) {
         self.sel = Sel { anchor: self.doc.clamp(sel.anchor), head: self.doc.clamp(sel.head) };
         self.marked = None;
         self.numbering = None;
         self.reanalyze();
         self.sel = self.settled_sel();
+        self.others_went(others);
         if !self.find_query.is_empty() {
             self.refind();
         }
@@ -2734,6 +2827,9 @@ impl Editor {
             return true;
         }
         let (changes, words) = blocks::marked(&self.doc, spans, &runs, &kind, (open, close));
+        if self.asks_at(&changes, Some((words.clone(), self.sel.head < self.sel.anchor))) {
+            return true;
+        }
         let before = self.sel;
         self.doc.replace_many(changes, before, before);
         let (from, to) = (self.doc.pos_of(words.start), self.doc.pos_of(words.end));
@@ -2744,34 +2840,43 @@ impl Editor {
     }
 
     fn bold(&mut self, _: &Bold, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.toggle_wrap("**", "**", SpanKind::Strong, cx) {
+        if !self.wrap_each("**", "**", SpanKind::Strong, cx) {
             cx.propagate();
         }
     }
 
     fn italic(&mut self, _: &Italic, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.toggle_wrap("*", "*", SpanKind::Em, cx) {
+        if !self.wrap_each("*", "*", SpanKind::Em, cx) {
             cx.propagate();
         }
     }
 
     /// ⇧⌘C, as Slack has it: words made code, and code made words again.
     fn code(&mut self, _: &Code, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.toggle_wrap("`", "`", SpanKind::Code, cx) {
+        if !self.wrap_each("`", "`", SpanKind::Code, cx) {
             cx.propagate();
         }
+    }
+
+    /// `toggle_wrap` at every caret.
+    fn wrap_each(&mut self, open: &str, close: &str, kind: SpanKind, cx: &mut Context<Self>) -> bool {
+        if !self.is_many() {
+            return self.toggle_wrap(open, close, kind, cx);
+        }
+        self.change_each(false, |e, _, cx| _ = e.toggle_wrap(open, close, kind.clone(), cx), cx);
+        true
     }
 
     /// ⌘U: words underlined with `<u>`, or underlined no more. False with
     /// nothing selected, for the caller to let the key go on.
     pub fn underline(&mut self, cx: &mut Context<Self>) -> bool {
-        self.toggle_wrap("<u>", "</u>", SpanKind::Underline, cx)
+        self.wrap_each("<u>", "</u>", SpanKind::Underline, cx)
     }
 
     /// ⇧⌘X: words struck through with `~~`, or struck no more. False with
     /// nothing selected.
     pub fn strike(&mut self, cx: &mut Context<Self>) -> bool {
-        self.toggle_wrap("~~", "~~", SpanKind::Strike, cx)
+        self.wrap_each("~~", "~~", SpanKind::Strike, cx)
     }
 
     /// ⌘↩: a task's box ticked or cleared; a bullet made a task; a plain
@@ -2845,9 +2950,10 @@ impl Editor {
         self.lower = None;
         let p = self.settled(self.doc.clamp(p), select);
         let p = if select { p } else { self.past_stop(p, p >= self.sel.head) };
+        let p = if self.many.among && !select { self.past_whole(p, self.sel.head) } else { p };
         // A piece the caret is moved into opens, as a press opens it;
         // a caret the text was set with leaves it shut.
-        if !select {
+        if !select && !self.many.among {
             if let Some(first) = self.shut_piece_at(p.line).filter(|piece| piece.stop.is_none()).map(|piece| piece.first) {
                 self.open_piece = Some(first);
             }
@@ -2957,13 +3063,16 @@ impl Editor {
             // The next line that has height: a table's separator has none.
             let step = |l: usize| if down { Some(l + 1).filter(|n| *n < self.doc.line_count()) } else { l.checked_sub(1) };
             let mut next = step(head.line);
-            while let Some(l) = next.filter(|l| cache.entries.get(*l).is_some_and(|e| e.height <= 0.) || !select && self.stop_at(*l).is_some_and(|(_, s)| s != Stop::Whole)) {
+            while let Some(l) = next.filter(|l| cache.entries.get(*l).is_some_and(|e| e.height <= 0.) || !select && self.stop_at(*l).is_some_and(|(_, s)| s != Stop::Whole || self.many.among)) {
                 next = step(l);
             }
             match next.map(|line| (line, cache.tops.get(line), cache.entries.get(line))) {
                 // A shut piece: it opens, the caret at its top going down,
                 // at its foot going up, under the column it came from.
                 Some((line, _, _)) if !select && self.whole_line(line) => Some(Pos::new(line, 0)),
+                // Of several carets one that comes to it is at its first line, or
+                // at its last from under it.
+                Some((line, _, _)) if !select && self.many.among && self.shut_piece_at(line).is_some() => self.shut_piece_at(line).map(|p| Pos::new(if down { p.first } else { p.last }, 0)),
                 Some((line, Some(top), Some(entry))) if !select && self.shut.iter().any(|(f, _, _)| *f == line) => {
                     let y = if down { top + 1. } else { top + entry.height - 1. };
                     drop(cache);
@@ -3023,6 +3132,10 @@ impl Editor {
         if let Some(p) = target {
             self.move_to(p, select, cx);
             self.preferred_x = Some(x);
+            // Of several, the page follows the main one.
+            if self.many.among {
+                return;
+            }
             let offset = self.scroll.offset();
             self.scroll.set_offset(point(offset.x, px((f32::from(offset.y) - by).clamp(-self.most(), 0.))));
         }
@@ -3107,24 +3220,36 @@ impl Editor {
                 self.open_piece = None;
             }
         }
-        let open = self.open_piece;
-        let shut: Vec<(Pos, Pos)> = self.pieces.iter().filter(|p| Some(p.first) != open).map(|p| self.piece_ends(p)).collect();
+        // One that another caret is in is as it is written, too.
+        let open: Vec<bool> = self.pieces.iter().map(|p| Some(p.first) == self.open_piece || self.focused && p.stop.is_none() && self.others_in(p)).collect();
+        let shut: Vec<(Pos, Pos)> = self.pieces.iter().zip(&open).filter(|(_, open)| !**open).map(|(p, _)| self.piece_ends(p)).collect();
         let inside = |at: Pos, (a, b): (Pos, Pos)| a < at && at < b;
-        for (a, b) in shut {
-            let (anchor, head) = (self.sel.anchor, self.sel.head);
-            if self.sel.is_caret() {
-                continue;
+        let whole = |mut sel: Sel| {
+            for &(a, b) in &shut {
+                let (anchor, head) = (sel.anchor, sel.head);
+                if anchor == head {
+                    break;
+                }
+                let anchor = if inside(anchor, (a, b)) { if head >= anchor { a } else { b } } else { anchor };
+                let head = if inside(head, (a, b)) { if head >= anchor { b } else { a } } else { head };
+                sel = Sel { anchor, head };
             }
-            let anchor = if inside(anchor, (a, b)) { if head >= anchor { a } else { b } } else { anchor };
-            let head = if inside(head, (a, b)) { if head >= anchor { b } else { a } } else { head };
-            self.sel = Sel { anchor, head };
+            sel
+        };
+        let (main, others) = (whole(self.sel), self.others().to_vec());
+        let kept: Vec<many::Caret> = others.iter().map(|c| many::Caret { sel: whole(c.sel), ..*c }).collect();
+        if main != self.sel || kept != others {
+            self.sel = main;
+            if !kept.is_empty() {
+                self.beside(kept);
+            }
         }
         let line = self.look.line_px;
-        self.shut = self.pieces.iter().filter(|p| Some(p.first) != open).map(|p| {
+        self.shut = self.pieces.iter().zip(&open).filter(|(_, open)| !**open).map(|(p, _)| {
             if let Some(tall) = &p.tall {
                 return (p.first, p.last, tall(width));
             }
-            let h = self.piece_h.get(&p.key).filter(|(w, _)| (*w - width).abs() < 0.5).map_or((p.last - p.first + 1) as f32 * line, |(_, h)| *h);
+            let h = [Some(p.key), p.was].into_iter().flatten().find_map(|key| self.piece_h.get(&key).filter(|(w, _)| (*w - width).abs() < 0.5)).map_or((p.last - p.first + 1) as f32 * line, |(_, h)| *h);
             (p.first, p.last, h)
         }).collect();
     }
@@ -3153,7 +3278,7 @@ impl Editor {
                 continue;
             }
             let (a, b) = self.piece_ends(&piece);
-            let taken = sa <= a && b <= sb && sa != sb;
+            let taken = sa <= a && b <= sb && sa != sb || self.other_ranges().iter().any(|(sa, sb)| *sa <= a && b <= *sb && sa != sb);
             piece.picked.set(taken && !self.fresh && piece.stop == Some(Stop::Whole));
             let mut el = (piece.draw)(window, cx);
             let laid = el.layout_as_root(size(AvailableSpace::Definite(px(w)), AvailableSpace::MinContent), window, cx);
@@ -3520,8 +3645,8 @@ impl Editor {
         match seek {
             Seek::Rest => 0.,
             Seek::Caret => self.caret_shift(top, view, offset),
-            Seek::Chosen | Seek::Place => {
-                let (a, b) = self.sel.range();
+            Seek::Chosen | Seek::Place | Seek::At(..) => {
+                let (a, b) = if let Seek::At(a, b) = seek { (a, b) } else { self.sel.range() };
                 let (Some(from), Some(to)) = (self.caret_at(a), self.caret_at(b)) else { return 0. };
                 // As places down what is scrolled, which the editor may not begin.
                 let at = -f64::from(f32::from(offset));
@@ -3628,13 +3753,19 @@ impl EntityInputHandler for Editor {
         self.marked.map(|(a, b)| self.doc.utf16_of(a)..self.doc.utf16_of(b))
     }
 
-    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if self.settle_composed(cx) {
+            return;
+        }
         self.marked = None;
     }
 
     fn replace_text_in_range(&mut self, range_utf16: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         if self.locked() {
             return;
+        }
+        if self.is_many() {
+            return self.type_at_each(range_utf16, text, cx);
         }
         if self.marked.is_none() && range_utf16.is_none() && self.picked().is_none() && self.surround(text, cx) {
             return;
@@ -3659,9 +3790,11 @@ impl EntityInputHandler for Editor {
         if self.marked.is_none() {
             self.doc.end_step();
         }
+        let others = self.others_wait();
         let (a, b, before) = self.input_range(range_utf16);
         let new_text = self.set_apart(a, new_text.to_string());
         let end = self.doc.replace(a, b, &new_text, before);
+        let put = (a, b);
         // What is composed begins after a line's end put before it.
         let a = if new_text.starts_with('\n') { Pos::new(a.line + 1, 0) } else { a };
         let start_u = self.doc.utf16_of(a);
@@ -3670,6 +3803,7 @@ impl EntityInputHandler for Editor {
             Some(r) => Sel { anchor: self.doc.pos_of_utf16(start_u + r.start), head: self.doc.pos_of_utf16(start_u + r.end) },
             None => Sel::caret(end),
         };
+        self.others_stand_by(others, put, &new_text);
         self.reanalyze();
         self.gray_gone();
         if !self.find_query.is_empty() {
@@ -3736,58 +3870,64 @@ impl Render for Editor {
             .key_context(LIVE_CONTEXT)
             .track_focus(&self.focus)
             .w_full()
-            .on_action(self.own(cx, |this, a: &Enter, window, cx| {
-                this.enter(a, window, cx);
+            .on_action(self.own(cx, |this, _: &Enter, _, cx| {
+                this.go_on(cx);
                 this.ask_next(cx);
             }))
-            .on_action(self.own(cx, |this, a: &NewLine, window, cx| {
-                this.new_line(a, window, cx);
+            .on_action(self.own(cx, |this, _: &NewLine, _, cx| {
+                this.change_each(false, |e, _, cx| e.new_line(cx), cx);
                 this.ask_next(cx);
             }))
             .on_action(self.own(cx, |this, _: &TakeWord, _, cx| if !this.take_ghost(false, cx) { cx.propagate() }))
-            .on_action(self.own(cx, |this, _: &Escape, _, cx| if !this.drop_ghost(cx) { cx.propagate() }))
-            .on_action(self.own(cx, Self::tab))
-            .on_action(self.own(cx, Self::outdent))
-            .on_action(self.own(cx, Self::backspace))
-            .on_action(self.own(cx, Self::delete))
-            .on_action(self.own(cx, Self::delete_word_back))
-            .on_action(self.own(cx, Self::delete_line_back))
-            .on_action(self.own(cx, Self::delete_word_on))
-            .on_action(self.own(cx, Self::delete_line_on))
-            .on_action(self.own(cx, |this, _: &Left, _, cx| this.left(false, cx)))
-            .on_action(self.own(cx, |this, _: &Right, _, cx| this.right(false, cx)))
-            .on_action(self.own(cx, |this, _: &Up, _, cx| this.vertical(false, false, cx)))
-            .on_action(self.own(cx, |this, _: &Down, _, cx| this.vertical(true, false, cx)))
-            .on_action(self.own(cx, |this, _: &SelectLeft, _, cx| this.left(true, cx)))
-            .on_action(self.own(cx, |this, _: &SelectRight, _, cx| this.right(true, cx)))
-            .on_action(self.own(cx, |this, _: &SelectUp, _, cx| this.vertical(false, true, cx)))
-            .on_action(self.own(cx, |this, _: &SelectDown, _, cx| this.vertical(true, true, cx)))
-            .on_action(self.own(cx, |this, _: &WordLeft, _, cx| this.word_left(false, cx)))
-            .on_action(self.own(cx, |this, _: &WordRight, _, cx| this.word_right(false, cx)))
-            .on_action(self.own(cx, |this, _: &SelectWordLeft, _, cx| this.word_left(true, cx)))
-            .on_action(self.own(cx, |this, _: &SelectWordRight, _, cx| this.word_right(true, cx)))
-            .on_action(self.own(cx, |this, _: &ParagraphStart, _, cx| this.paragraph(false, false, cx)))
-            .on_action(self.own(cx, |this, _: &ParagraphEnd, _, cx| this.paragraph(true, false, cx)))
-            .on_action(self.own(cx, |this, _: &SelectParagraphStart, _, cx| this.paragraph(false, true, cx)))
-            .on_action(self.own(cx, |this, _: &SelectParagraphEnd, _, cx| this.paragraph(true, true, cx)))
-            .on_action(self.own(cx, |this, _: &LineStart, _, cx| this.line_start(false, cx)))
-            .on_action(self.own(cx, |this, _: &LineEnd, _, cx| this.line_end(false, cx)))
-            .on_action(self.own(cx, |this, _: &SelectLineStart, _, cx| this.line_start(true, cx)))
-            .on_action(self.own(cx, |this, _: &SelectLineEnd, _, cx| this.line_end(true, cx)))
-            .on_action(self.own(cx, |this, _: &DocStart, _, cx| this.move_to(Pos::default(), false, cx)))
+            .on_action(self.own(cx, |this, _: &Escape, _, cx| {
+                // The suggestion, then the carets beside the main one.
+                if this.drop_ghost(cx) {
+                    return;
+                }
+                if this.one_caret() { cx.notify() } else { cx.propagate() }
+            }))
+            .on_action(self.own(cx, |this, _: &Tab, _, cx| this.change_each(false, |e, _, cx| e.tab(cx), cx)))
+            .on_action(self.own(cx, |this, _: &Outdent, _, cx| this.change_each(false, |e, _, cx| e.outdent(cx), cx)))
+            .on_action(self.own(cx, |this, _: &Backspace, _, cx| this.change_each(true, |e, _, cx| e.backspace(cx), cx)))
+            .on_action(self.own(cx, |this, _: &Delete, _, cx| this.change_each(true, |e, _, cx| e.delete(cx), cx)))
+            .on_action(self.own(cx, |this, _: &DeleteWordBack, _, cx| this.change_each(false, |e, _, cx| e.delete_word_back(cx), cx)))
+            .on_action(self.own(cx, |this, _: &DeleteLineBack, _, cx| this.change_each(false, |e, _, cx| e.delete_line_back(cx), cx)))
+            .on_action(self.own(cx, |this, _: &DeleteWordOn, _, cx| this.change_each(false, |e, _, cx| e.delete_word_on(cx), cx)))
+            .on_action(self.own(cx, |this, _: &DeleteLineOn, _, cx| this.change_each(false, |e, _, cx| e.delete_line_on(cx), cx)))
+            .on_action(self.own(cx, |this, _: &Left, _, cx| this.at_each(|e, cx| e.left(false, cx), cx)))
+            .on_action(self.own(cx, |this, _: &Right, _, cx| this.at_each(|e, cx| e.right(false, cx), cx)))
+            .on_action(self.own(cx, |this, _: &Up, _, cx| this.at_each(|e, cx| e.vertical(false, false, cx), cx)))
+            .on_action(self.own(cx, |this, _: &Down, _, cx| this.at_each(|e, cx| e.vertical(true, false, cx), cx)))
+            .on_action(self.own(cx, |this, _: &SelectLeft, _, cx| this.at_each(|e, cx| e.left(true, cx), cx)))
+            .on_action(self.own(cx, |this, _: &SelectRight, _, cx| this.at_each(|e, cx| e.right(true, cx), cx)))
+            .on_action(self.own(cx, |this, _: &SelectUp, _, cx| this.at_each(|e, cx| e.vertical(false, true, cx), cx)))
+            .on_action(self.own(cx, |this, _: &SelectDown, _, cx| this.at_each(|e, cx| e.vertical(true, true, cx), cx)))
+            .on_action(self.own(cx, |this, _: &WordLeft, _, cx| this.at_each(|e, cx| e.word_left(false, cx), cx)))
+            .on_action(self.own(cx, |this, _: &WordRight, _, cx| this.at_each(|e, cx| e.word_right(false, cx), cx)))
+            .on_action(self.own(cx, |this, _: &SelectWordLeft, _, cx| this.at_each(|e, cx| e.word_left(true, cx), cx)))
+            .on_action(self.own(cx, |this, _: &SelectWordRight, _, cx| this.at_each(|e, cx| e.word_right(true, cx), cx)))
+            .on_action(self.own(cx, |this, _: &ParagraphStart, _, cx| this.at_each(|e, cx| e.paragraph(false, false, cx), cx)))
+            .on_action(self.own(cx, |this, _: &ParagraphEnd, _, cx| this.at_each(|e, cx| e.paragraph(true, false, cx), cx)))
+            .on_action(self.own(cx, |this, _: &SelectParagraphStart, _, cx| this.at_each(|e, cx| e.paragraph(false, true, cx), cx)))
+            .on_action(self.own(cx, |this, _: &SelectParagraphEnd, _, cx| this.at_each(|e, cx| e.paragraph(true, true, cx), cx)))
+            .on_action(self.own(cx, |this, _: &LineStart, _, cx| this.at_each(|e, cx| e.line_start(false, cx), cx)))
+            .on_action(self.own(cx, |this, _: &LineEnd, _, cx| this.at_each(|e, cx| e.line_end(false, cx), cx)))
+            .on_action(self.own(cx, |this, _: &SelectLineStart, _, cx| this.at_each(|e, cx| e.line_start(true, cx), cx)))
+            .on_action(self.own(cx, |this, _: &SelectLineEnd, _, cx| this.at_each(|e, cx| e.line_end(true, cx), cx)))
+            .on_action(self.own(cx, |this, _: &DocStart, _, cx| this.at_each(|e, cx| e.move_to(Pos::default(), false, cx), cx)))
             .on_action(self.own(cx, |this, _: &DocEnd, _, cx| {
                 let end = this.doc.end();
-                this.move_to(end, false, cx)
+                this.at_each(|e, cx| e.move_to(end, false, cx), cx)
             }))
-            .on_action(self.own(cx, |this, _: &SelectDocStart, _, cx| this.move_to(Pos::default(), true, cx)))
+            .on_action(self.own(cx, |this, _: &SelectDocStart, _, cx| this.at_each(|e, cx| e.move_to(Pos::default(), true, cx), cx)))
             .on_action(self.own(cx, |this, _: &SelectDocEnd, _, cx| {
                 let end = this.doc.end();
-                this.move_to(end, true, cx)
+                this.at_each(|e, cx| e.move_to(end, true, cx), cx)
             }))
-            .on_action(self.own(cx, |this, _: &PageUp, _, cx| this.page(false, false, cx)))
-            .on_action(self.own(cx, |this, _: &PageDown, _, cx| this.page(true, false, cx)))
-            .on_action(self.own(cx, |this, _: &SelectPageUp, _, cx| this.page(false, true, cx)))
-            .on_action(self.own(cx, |this, _: &SelectPageDown, _, cx| this.page(true, true, cx)))
+            .on_action(self.own(cx, |this, _: &PageUp, _, cx| this.at_each(|e, cx| e.page(false, false, cx), cx)))
+            .on_action(self.own(cx, |this, _: &PageDown, _, cx| this.at_each(|e, cx| e.page(true, false, cx), cx)))
+            .on_action(self.own(cx, |this, _: &SelectPageUp, _, cx| this.at_each(|e, cx| e.page(false, true, cx), cx)))
+            .on_action(self.own(cx, |this, _: &SelectPageDown, _, cx| this.at_each(|e, cx| e.page(true, true, cx), cx)))
             .on_action(self.own(cx, Self::bold))
             .on_action(self.own(cx, Self::italic))
             // As Slack and the composer have them.
@@ -3804,15 +3944,19 @@ impl Render for Editor {
             // The editor of the text as it is written has the same (`sublime.rs`).
             .on_action(self.own(cx, |this, _: &sublime::SwapLineUp, _, cx| this.move_block(true, cx)))
             .on_action(self.own(cx, |this, _: &sublime::SwapLineDown, _, cx| this.move_block(false, cx)))
-            .on_action(self.own(cx, |this, _: &sublime::DuplicateLine, _, cx| this.duplicate_line(cx)))
-            .on_action(self.own(cx, |this, _: &sublime::DeleteLine, _, cx| this.delete_line(cx)))
-            .on_action(self.own(cx, |this, _: &sublime::JoinLines, _, cx| if !this.in_cell() { this.lines_do(sublime::join_lines, cx) }))
-            .on_action(self.own(cx, |this, _: &sublime::UpperCase, _, cx| this.lines_do(|t, s| sublime::change_case(t, s, true), cx)))
-            .on_action(self.own(cx, |this, _: &sublime::LowerCase, _, cx| this.lines_do(|t, s| sublime::change_case(t, s, false), cx)))
+            .on_action(self.own(cx, |this, _: &sublime::DuplicateLine, _, cx| this.change_each(false, |e, _, cx| e.duplicate_line(cx), cx)))
+            .on_action(self.own(cx, |this, _: &sublime::DeleteLine, _, cx| this.change_each(false, |e, _, cx| e.delete_line(cx), cx)))
+            .on_action(self.own(cx, |this, _: &sublime::JoinLines, _, cx| this.change_each(false, |e, _, cx| if !e.in_cell() { e.lines_do(sublime::join_lines, cx) }, cx)))
+            .on_action(self.own(cx, |this, _: &sublime::UpperCase, _, cx| this.change_each(false, |e, _, cx| e.lines_do(|t, s| sublime::change_case(t, s, true), cx), cx)))
+            .on_action(self.own(cx, |this, _: &sublime::LowerCase, _, cx| this.change_each(false, |e, _, cx| e.lines_do(|t, s| sublime::change_case(t, s, false), cx), cx)))
             .on_action(self.own(cx, |this, _: &sublime::UseSelectionForFind, _, _| {
                 this.seek_selected();
             }))
-            .on_action(self.own(cx, |this, _: &sublime::FindUnderExpand, _, cx| this.select_next(cx)))
+            .on_action(self.own(cx, |this, _: &sublime::FindUnderExpand, _, cx| this.select_next(false, cx)))
+            .on_action(self.own(cx, |this, _: &sublime::SkipNext, _, cx| this.select_next(true, cx)))
+            .on_action(self.own(cx, |this, _: &sublime::AllMatches, _, cx| this.select_alike(cx)))
+            .on_action(self.own(cx, |this, _: &sublime::CaretAbove, _, cx| this.caret_beside(false, cx)))
+            .on_action(self.own(cx, |this, _: &sublime::CaretBelow, _, cx| this.caret_beside(true, cx)))
             .on_action(self.own(cx, |this, _: &sublime::FindNext, _, cx| if !this.find_beside(true, cx) { cx.propagate() }))
             .on_action(self.own(cx, |this, _: &sublime::FindPrevious, _, cx| if !this.find_beside(false, cx) { cx.propagate() }))
             .child(EditorElement { editor: cx.entity().clone() })
@@ -3868,8 +4012,11 @@ struct PaintInfo {
     /// Each table's first and last line.
     tables: Vec<(usize, usize)>,
     sel: Sel,
+    /// What the carets beside the main one have selected, in the text's order.
+    others: Vec<(Pos, Pos)>,
     marked: Option<(Pos, Pos)>,
-    caret: Option<Bounds<Pixels>>,
+    /// Every caret there is to draw.
+    carets: Vec<Bounds<Pixels>>,
     find: Rc<Vec<(Pos, Pos)>>,
     /// The cell the caret is in, from the element's top left, and what
     /// shows of its table, which it is drawn inside.
@@ -3884,6 +4031,8 @@ struct PaintInfo {
     /// element's top left: where, how far in it has faded, whether the
     /// pointer is on it, and whether it has just copied.
     code_copy: Option<(Bounds<Pixels>, f32, bool, bool)>,
+    /// Its run button, the same way, and whether the block is at work.
+    code_run: Option<(Bounds<Pixels>, f32, bool, bool)>,
     /// What comes next, and the line it stands in.
     ghost: Option<(usize, Rc<gpui_base::input::Ghost>)>,
 }
@@ -3901,7 +4050,7 @@ fn paint_flow(flow: &super::layout::Flow, origin: Point<Pixels>, line: usize, pa
     // The find's matches on this line, and the one it stands on, which is
     // what is selected and has no selection's color over its own.
     let (sa, sb) = info.sel.range();
-    let here = sa != sb && info.find.contains(&(sa, sb));
+    let here = sa != sb && info.others.is_empty() && info.find.contains(&(sa, sb));
     if !info.find.is_empty() {
         for &(fa, fb) in info.find.iter().filter(|(a, b)| a.line <= line && line <= b.line) {
             let from = if fa.line == line { fa.col } else { 0 };
@@ -3912,8 +4061,11 @@ fn paint_flow(flow: &super::layout::Flow, origin: Point<Pixels>, line: usize, pa
             }
         }
     }
-    // The selection, as far as it lies on this line.
-    if sa != sb && !here && sa.line <= line && line <= sb.line {
+    // The selection, as far as it lies on this line, and those of the other
+    // carets.
+    let near = &info.others[info.others.partition_point(|(_, b)| b.line < line)..];
+    let chosen = std::iter::once((sa, sb)).filter(|_| !here).chain(near.iter().take_while(|(a, _)| a.line <= line).copied());
+    for (sa, sb) in chosen.filter(|(a, b)| a != b && a.line <= line && line <= b.line) {
         let from = if sa.line == line { sa.col } else { 0 };
         let to = if sb.line == line { sb.col } else { usize::MAX };
         let mut boxes = flow.boxes(from, to, origin);
@@ -4321,14 +4473,16 @@ impl Element for EditorElement {
         }
         // A block of code's copy button, over its language's mark: a
         // tile of the plate's ground with an edge, the copy icon, a tick
-        // once it has copied.
-        if let Some((b, k, on, copied)) = info.code_copy {
+        // once it has copied; and beside it a cell's run button.
+        let copy = info.code_copy.map(|(b, k, on, copied)| (b, k, on, if copied { ("icons/check.svg", true) } else { ("icons/copy.svg", false) }));
+        let runs = info.code_run.map(|(b, k, on, busy)| (b, k, on, (if busy { "icons/stop.svg" } else { "icons/play.svg" }, false)));
+        for (b, k, on, (icon, done)) in [copy, runs].into_iter().flatten() {
             let b = Bounds::new(point(px(ox) + b.origin.x, px(oy) + b.origin.y), b.size);
             let ground = inks.ground.blend(inks.plate);
             window.paint_quad(quad(b, px(6.), ground.blend(inks.ink.opacity(if on { 0.06 } else { 0. })).opacity(k), px(1.), inks.border.opacity(k), BorderStyle::default()));
             let side = px(COPY_ICON);
             let ib = Bounds::new(point(b.origin.x + (b.size.width - side) / 2., b.origin.y + (b.size.height - side) / 2.), size(side, side));
-            let (icon, ink) = if copied { ("icons/check.svg", inks.accent) } else { ("icons/copy.svg", if on { inks.ink } else { inks.muted }) };
+            let ink = if done { inks.accent } else if on { inks.ink } else { inks.muted };
             let _ = window.paint_svg(ib, SharedString::from(icon), None, TransformationMatrix::unit(), ink.opacity(k), cx);
             if k < 1. {
                 window.request_animation_frame();
@@ -4337,13 +4491,15 @@ impl Element for EditorElement {
         if let Some(b) = info.drop_line {
             window.paint_quad(fill(Bounds::new(point(px(ox) + b.origin.x, px(oy) + b.origin.y), b.size), inks.accent));
         }
-        if let Some(b) = info.caret {
-            // Painted with nearly nothing while it is out: a step of the blink
-            // puts one quad in the place of another (`Window::paint_live`).
-            let (at, ink) = (self.editor.read(cx).blink_at, inks.caret);
+        if !info.carets.is_empty() {
+            // Painted with nearly nothing while they are out: a step of the blink
+            // puts each quad in the place of another (`Window::paint_live`).
+            let (at, ink, bars) = (self.editor.read(cx).blink_at, inks.caret, info.carets);
             window.paint_live(cx, move |window, _| {
                 let lit = crate::viewer::lit() || (at.elapsed().as_millis() / BLINK.as_millis()).is_multiple_of(2);
-                window.paint_quad(fill(b, if lit { ink } else { ink.opacity(1. / 1024.) }));
+                for b in &bars {
+                    window.paint_quad(fill(*b, if lit { ink } else { ink.opacity(1. / 1024.) }));
+                }
             });
         }
         for piece in &mut prepaint.pieces {
@@ -4389,6 +4545,23 @@ impl Element for EditorElement {
                 if !e.focus.is_focused(window) {
                     window.focus(&e.focus, cx);
                 }
+                // With ⌥ a caret there, or the one there gone, and dragged from
+                // there a column; with ⌥⇧ a column from the first.
+                if ev.modifiers.alt && !ev.modifiers.secondary(cx) && !reading && ev.click_count <= 1 && !e.take_up(x, y, ev.position) {
+                    (e.link_from, e.pressed_link) = (None, None);
+                    if let Some(p) = e.caret_place_at(x, y, ev.position) {
+                        if ev.modifiers.shift {
+                            e.one_caret();
+                            e.sel = Sel::caret(p);
+                            e.told(cx);
+                        } else {
+                            e.toggle_caret(p, cx);
+                        }
+                        e.begin_column(x, y, p);
+                    }
+                    return;
+                }
+                e.one_caret();
                 // Beside the box nothing is pressed but the words' place:
                 // no link is followed and no box ticked from the margin.
                 match if beside { None } else { e.hit(x, y) } {
@@ -4518,11 +4691,12 @@ impl Element for EditorElement {
                     e.point_at_table(x, y, cx);
                     let inside = window.mouse_position().x >= bounds.origin.x;
                     let in_box = x >= 0. && y >= 0. && x <= f32::from(bounds.size.width) && y <= f32::from(bounds.size.height);
-                    let was_on = e.on_code_copy(x, y);
-                    if e.point_at_code(if in_box { x } else { -1. }, y) || (e.code_hover.is_some() && was_on != e.on_code_copy(x, y)) {
+                    let on = |e: &Editor| (e.on_code_copy(x, y), e.on_code_run(x, y));
+                    let was_on = on(e);
+                    if e.point_at_code(if in_box { x } else { -1. }, y) || (e.code_hover.is_some() && was_on != on(e)) {
                         cx.notify();
                     }
-                    let pointer = if e.on_code_copy(x, y) { Some(Cursor::Press) } else { None };
+                    let pointer = if e.on_code_copy(x, y) || e.on_code_run(x, y) { Some(Cursor::Press) } else { None };
                     let pointer = pointer.unwrap_or_else(|| match e.control_at(x, y) {
                         Some(cells::Control::Edge(_)) => Cursor::ColumnWidth,
                         Some(cells::Control::RowGrip(_) | cells::Control::ColumnGrip(_)) => Cursor::Grab,
@@ -4565,7 +4739,8 @@ impl Element for EditorElement {
                     // the words do not move under a drag about to begin.
                     // A piece a press opened puts the caret where the
                     // press was, in sight already.
-                    if e.drag.take().is_some() && e.reach.is_none() {
+                    e.many.column = None;
+                    if e.drag.take().is_some() && e.reach.is_none() && !e.is_many() {
                         e.seek = Seek::Caret;
                         cx.notify();
                     }
@@ -4588,6 +4763,8 @@ impl Editor {
             Some(c) => Some(shift(Bounds::new(point(px(c.x), px(c.bar_y)), size(px(CARET_W), px(c.bar_h))))),
             None => caret,
         };
+        let others = if self.caret_here() && self.carry.is_none() { self.other_bars() } else { Vec::new() };
+        let carets = caret.into_iter().chain(others.into_iter().map(shift)).collect();
         let on = self.hover.and_then(|_| self.control_at(self.pointer_at.0, self.pointer_at.1));
         let cache = self.cache.borrow();
         let cuts = self
@@ -4645,8 +4822,9 @@ impl Editor {
             blocks: self.analysis.code_blocks.iter().filter(|b| b.markup.is_none() && !self.shut.iter().any(|(f, l, _)| *f <= b.first && b.last <= *l)).filter_map(|b| Some((b.first, b.last, reader.column_of(self.analysis.lines.get(b.first)?)))).collect(),
             tables: self.analysis.tables.iter().map(|t| (t.first, t.last)).collect(),
             sel: self.sel,
+            others: self.other_ranges().iter().filter(|(a, b)| a != b).copied().collect(),
             marked: self.marked,
-            caret,
+            carets,
             find: self.find.clone(),
             cell,
             cuts,
@@ -4658,6 +4836,11 @@ impl Editor {
                 let on = b.contains(&point(px(self.pointer_at.0), px(self.pointer_at.1)));
                 let copied = self.code_copied.is_some_and(|(f, at)| f == first && at.elapsed() < COPIED_FOR);
                 Some((b, crate::widgets::run(since, CONTROLS_IN).0, on, copied))
+            }),
+            code_run: self.code_hover.and_then(|(first, since)| {
+                let b = self.code_run_box(first)?;
+                let on = b.contains(&point(px(self.pointer_at.0), px(self.pointer_at.1)));
+                Some((b, crate::widgets::run(since, CONTROLS_IN).0, on, self.code_run.as_ref().is_some_and(|busy| busy.contains(&first))))
             }),
         }
     }
@@ -4956,7 +5139,7 @@ mod tests {
         let doc = Doc::from_text(text);
         let analysis = markdown::analyze_with(text, true);
         let look = super::Look::default();
-        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), maths: None, mode: Default::default(), sel: Some((super::Pos::new(0, 0), super::Pos::new(0, 3))), issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
+        let reader = Reader { doc: &doc, analysis: &analysis, look: &look, rhythm: Rhythm::of(&look), maths: None, mode: Default::default(), sel: Some((super::Pos::new(0, 0), super::Pos::new(0, 3))), others: &[], issues: &[], quiet: None, marks: &[], hold: None, pieces: &[], version: 0 };
         let (reading, spans) = reading_of(&reader, true, &[]);
         let finder = Finder::new(query, options);
         let all = finder.find(&reading);

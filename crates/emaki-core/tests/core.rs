@@ -2080,6 +2080,42 @@ fn the_newest_version_is_read_off_the_release_redirect() {
     assert_eq!(asset_url("0.1.1", "Emaki-mac-arm64.dmg"), "https://github.com/alkaline-software/emaki/releases/download/v0.1.1/Emaki-mac-arm64.dmg");
 }
 
+/// The account really asked: `cargo test -p emaki-core --test core the_account -- --ignored --nocapture`.
+#[test]
+#[ignore = "asks the account signed in to Claude Code here"]
+fn the_account_says_what_it_has_spent() {
+    // Emaki's folder is one of its own, and Claude Code's the person's: the account is signed in there.
+    let home = std::env::temp_dir().join(format!("emaki-usage-{}", std::process::id()));
+    std::env::set_var("EMAKI_HOME", &home);
+    emaki_core::paths::ensure_dirs().unwrap();
+    let mut l = emaki_core::limits::Limits::default();
+    assert!(l.absorb_usage(&emaki_core::limits::account_usage().unwrap(), 1.0));
+    eprintln!("{:?} {:?}", l.five_hour, l.seven_day);
+    let _ = std::fs::remove_dir_all(home);
+}
+
+/// The account's own answer (Claude Code 2.1.358, `get_usage`), cut to what
+/// is read of it.
+#[test]
+fn the_accounts_answer_is_taken_whole() {
+    use emaki_core::limits::{Limits, Window};
+    let mut l = Limits { five_hour: Some(Window { utilization: 0.13, resets_at: 9e9 }), seven_day: Some(Window { utilization: 0.31, resets_at: 9e9 }), seen_at: 50.0, ..Default::default() };
+    let reply = json!({ "rate_limits_available": true, "rate_limits": {
+        "five_hour": null,
+        "seven_day": { "utilization": 90, "utilization_precise": 89.3, "resets_at": "2026-12-28T13:00:00+00:00" } } });
+    assert!(l.absorb_usage(&reply, 100.0));
+    // No five-hour window is running, so nothing of one is spent.
+    assert_eq!(l.five_hour, Some(Window::default()));
+    let seven = l.seven_day.unwrap();
+    assert!((seven.utilization - 0.893).abs() < 1e-9);
+    assert_eq!((seven.resets_at, l.seen_at), (1798462800.0, 100.0));
+    // An account with no such limits, one not signed in, and no answer.
+    for no in [json!({ "rate_limits_available": false, "rate_limits": {} }), json!({ "rate_limits_available": true, "rate_limits": null }), json!({})] {
+        assert!(!l.absorb_usage(&no, 200.0));
+    }
+    assert_eq!(l.seen_at, 100.0);
+}
+
 #[test]
 fn the_status_line_file_feeds_the_limits_when_newer() {
     use emaki_core::limits::{Limits, Window};
@@ -2240,6 +2276,39 @@ fn the_status_line_script_leaves_the_windows_for_the_app_and_never_fails() {
     assert_eq!(emaki_core::limits::prune_contexts(now, 3600.0), 0);
     assert_eq!(emaki_core::limits::prune_contexts(now + 7200.0, 3600.0), 1);
     assert!(emaki_core::limits::session_context("abc-123").is_none());
+
+    // The line drawn again with no answer since hands nothing on: its limits
+    // are as old as its last answer, and another session's are newer.
+    let of = |session: &str, api_ms: u64, seven: f64| {
+        let mut v = input.clone();
+        v["session_id"] = json!(session);
+        v["cost"] = json!({ "total_api_duration_ms": api_ms });
+        v["rate_limits"]["seven_day"]["used_percentage"] = json!(seven);
+        v.to_string()
+    };
+    let held = || emaki_core::paths::read_json(&Limits::statusline_path()).unwrap()["rate_limits"]["seven_day"]["used_percentage"].as_f64().unwrap();
+    run(&of("old", 100, 31.0));
+    assert_eq!(held(), 31.0);
+    run(&of("new", 500, 88.0));
+    assert_eq!(held(), 88.0);
+    run(&of("old", 100, 31.0));
+    assert_eq!(held(), 88.0, "a line drawn again brings nothing new");
+    run(&of("new", 900, 89.0));
+    assert_eq!(held(), 89.0);
+    // An answer to the old one does, lower than before though it is: what
+    // the account may spend can be raised in the middle of a week.
+    run(&of("old", 160, 45.0));
+    assert_eq!(held(), 45.0);
+    // A session just begun or cleared has had no answer to go by.
+    let mut fresh: serde_json::Value = serde_json::from_str(&of("fresh", 160, 12.0)).unwrap();
+    fresh["context_window"]["current_usage"] = serde_json::Value::Null;
+    run(&fresh.to_string());
+    assert_eq!(held(), 45.0);
+    // One with no limits to hand on leaves those that are there.
+    let mut none: serde_json::Value = serde_json::from_str(&of("old", 200, 1.0)).unwrap();
+    none.as_object_mut().unwrap().remove("rate_limits");
+    run(&none.to_string());
+    assert_eq!(held(), 45.0);
 
     // Empty and broken input: a blank-ish line, the file kept, exit 0.
     let before = std::fs::read_to_string(Limits::statusline_path()).unwrap();

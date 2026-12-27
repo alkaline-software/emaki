@@ -137,7 +137,7 @@ impl Viewer {
                 platform: with.contains("cmd"),
                 function: false,
             }),
-            _ => return false,
+            _ => return self.pane.clone().is_some_and(|p| p.update(cx, |p, cx| p.step(what, with, window, cx))),
         }
         cx.notify();
         true

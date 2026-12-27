@@ -87,6 +87,8 @@ pub(crate) struct Doc {
     pub(crate) texts: Vec<Arc<OnceLock<PageText>>>,
     /// The password it opened with, which an owner's is changed for.
     pub(crate) key: String,
+    /// The one that was given, an owner's or not: what may be done goes by it.
+    pub(crate) given: String,
     /// A large file's copy with no name, which each change is written after.
     room: Option<Arc<Mutex<std::fs::File>>>,
 }
@@ -172,9 +174,12 @@ pub(crate) fn open(path: &Path, password: &str) -> Result<Doc, Shut> {
                 order: Default::default(),
                 words: Default::default(),
                 key,
+                given: password.to_string(),
                 room,
             })
         }
+        // The same letters written the one way a lock is made with.
+        Ok(Err(LoadPdfError::Decryption(DecryptionError::PasswordProtected))) if file_core::pdf_marks::password(password) != password => open(path, &file_core::pdf_marks::password(password)),
         Ok(Err(LoadPdfError::Decryption(DecryptionError::PasswordProtected))) => Err(Shut::Locked(!password.is_empty())),
         _ => Err(Shut::Why(t("This PDF could not be drawn.").into())),
     }
@@ -224,6 +229,12 @@ pub(crate) struct Said {
 }
 
 impl Doc {
+    /// Whether a file opens with a password.
+    #[cfg(test)]
+    pub(crate) fn opens_with(path: &Path, password: &str) -> bool {
+        open(path, password).is_ok()
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.sizes.len()
     }
@@ -275,6 +286,7 @@ impl Doc {
             words: Mutex::new(words),
             texts: was.iter().map(|w| w.map_or_else(Default::default, |w| self.texts[w.0].clone())).collect(),
             key: base.key.clone(),
+            given: base.given.clone(),
             room: None,
         })
     }

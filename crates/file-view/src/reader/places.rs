@@ -50,6 +50,8 @@ pub(crate) struct Kept {
     pub(crate) deck: Option<Beside>,
     /// What the next mark on a PDF is made with.
     pub(crate) kit: super::hand::Kit,
+    /// How the magnifier over a PDF was last set.
+    pub(crate) glass: super::glass::Glass,
     files: HashMap<PathBuf, Place>,
     /// Where the other kinds were left, each in its own words (`crate::left`),
     /// and when, as `Place::at` counts.
@@ -58,7 +60,7 @@ pub(crate) struct Kept {
 
 impl Default for Kept {
     fn default() -> Self {
-        Kept { night: true, night_by_day: false, side: 200., deck: None, kit: Default::default(), files: HashMap::new(), left: HashMap::new() }
+        Kept { night: true, night_by_day: false, side: 200., deck: None, kit: Default::default(), glass: Default::default(), files: HashMap::new(), left: HashMap::new() }
     }
 }
 

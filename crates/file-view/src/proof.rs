@@ -594,9 +594,18 @@ impl Fielded {
         field.update(cx, |s, cx| s.set_marks(marks, cx));
     }
 
+    /// The marks that show, for what paints the words itself.
+    pub fn shown(&self) -> &[Issue] {
+        &self.set
+    }
+
     /// The mark under a point of the window, its range the field's.
     pub fn at(&self, field: &Entity<gpui_component::input::TextareaState>, p: Point<Pixels>, cx: &App) -> Option<Marked> {
-        let byte = field.read(cx).offset_at(p);
+        self.at_byte(field, field.read(cx).offset_at(p), cx)
+    }
+
+    /// The same at a place of its text, for words that are painted by something else.
+    pub fn at_byte(&self, field: &Entity<gpui_component::input::TextareaState>, byte: usize, cx: &App) -> Option<Marked> {
         let text = self.of.as_ref().map(|o| o.0.as_str()).filter(|t| *t == field.read(cx).value().as_ref())?;
         let (from, _) = Self::lines(text).take_while(|(at, _)| *at <= byte).last()?;
         let mut marked = self.marks.at(&from, byte - from)?;

@@ -31,6 +31,8 @@ pub enum Kind {
     Polygon,
     /// Ink as its outline, filled: a name signed.
     Sign,
+    /// A glass over the page with what is under its middle larger in it.
+    Loupe,
     /// A stamp, a file pinned to the page: shown, moved and taken out as it is.
     Other,
 }
@@ -109,6 +111,8 @@ pub struct Mark {
     pub dash: Dash,
     /// How round a box's corners are.
     pub round: f32,
+    /// How many times larger a loupe shows what is under it.
+    pub zoom: f32,
     pub alpha: f32,
     pub words: String,
     pub face: Type,
@@ -139,6 +143,7 @@ impl Mark {
             wide: 2.,
             dash: Dash::None,
             round: 0.,
+            zoom: 1.,
             alpha: 1.,
             words: String::new(),
             face: Type::default(),
@@ -174,6 +179,8 @@ impl Mark {
             && still(self.rect[3] - self.rect[1], was.rect[3] - was.rect[1])
             && (self.kind != Kind::Text || self.words == was.words)
             && (&self.ink, &self.fill, self.wide, self.alpha, &self.face, self.heads, self.dash, self.round) == (&was.ink, &was.fill, was.wide, was.alpha, &was.face, was.heads, was.dash, was.round)
+            // A loupe carried elsewhere shows what is there.
+            && (self.kind != Kind::Loupe || self.rect == was.rect && self.zoom == was.zoom)
             // A bubble's point goes anywhere in the same box.
             && (self.kind != Kind::Polygon || self.strokes.iter().flatten().zip(was.strokes.iter().flatten()).all(|(a, b)| still(a[0] - b[0], self.rect[0] - was.rect[0]) && still(a[1] - b[1], self.rect[1] - was.rect[1])))
     }
@@ -339,6 +346,7 @@ impl Base {
             // One drawn as a cloud is drawn by whoever made it.
             "Polygon" if !a.contains_key("BE") => Kind::Polygon,
             "Stamp" if a.get::<Name<'_>>("Name").is_some_and(|n| n.as_str() == look::SIGNED) => Kind::Sign,
+            "Stamp" if super::is_loupe(a) => Kind::Loupe,
             "Link" | "Widget" | "Popup" | "PrinterMark" | "TrapNet" | "Watermark" | "Screen" | "Movie" | "Sound" | "RichMedia" | "3D" => return None,
             _ => Kind::Other,
         };
@@ -393,6 +401,11 @@ impl Base {
                     m.rect = bounds;
                     m.fit(rect);
                 }
+                None => m.kind = Kind::Other,
+            },
+            // So is how far a loupe enlarges, and its rim.
+            Kind::Loupe => match a.get::<Dict<'_>>("AP").and_then(|ap| look::enlarged(&ap.get::<Stream<'_>>("N")?)) {
+                Some((zoom, wide, ink)) => (m.zoom, m.wide, m.ink) = (zoom, wide, Some(ink)),
                 None => m.kind = Kind::Other,
             },
             Kind::Text => {

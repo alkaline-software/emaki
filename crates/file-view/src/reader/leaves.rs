@@ -8,12 +8,8 @@ use crate::panel::Carry;
 
 impl Reader {
     /// The pages changed as a list: refused, and said, where the file is not to be.
-    fn change_leaves(&mut self, make: impl FnOnce(&mut Vec<Leaf>), cx: &mut Context<Self>) {
-        if self.refuse(cx) {
-            return;
-        }
-        if !self.marking.may().pages {
-            cx.emit(ReaderEvent::Bad(t("The owner of this PDF lets nobody change it.").into()));
+    pub(super) fn change_leaves(&mut self, make: impl FnOnce(&mut Vec<Leaf>), cx: &mut Context<Self>) {
+        if self.refuse_pages(cx) {
             return;
         }
         self.marking.chosen = None;
@@ -21,28 +17,50 @@ impl Reader {
         self.change(None, |edits| make(Arc::make_mut(&mut edits.leaves)), cx);
     }
 
-    /// What a right click on a small page offers.
+    /// ⌘L and ⌘R: the pages chosen turned in the file, else all of them as they are seen.
+    pub(crate) fn turn_key(&mut self, quarters: u8, cx: &mut Context<Self>) {
+        match self.picked_places().first().and_then(|p| self.doc()?.leaves.get(*p)).map(|l| l.0) {
+            Some(leaf) if self.contact.on || self.picked.len() > 1 => {
+                let turned = self.acted(leaf);
+                self.change_leaves(|all| all.iter_mut().filter(|l| turned.contains(&l.key)).for_each(|l| l.turn = (l.turn + quarters) % 4), cx);
+            }
+            _ => self.turn_by(quarters, cx),
+        }
+    }
+
+    /// Whether its pages are not to be changed, which is said.
+    pub(super) fn refuse_pages(&mut self, cx: &mut Context<Self>) -> bool {
+        self.refuse(cx) || !self.marking.may().pages && self.forbidden(super::owner::Forbid::Change, cx)
+    }
+
+    /// What a right click on a small page offers, for all that are chosen where it is one of them.
     pub(super) fn leaf_menu(&mut self, page: usize, at: Point<Pixels>, cx: &mut Context<Self>) {
         let Some(leaf) = self.doc().and_then(|d| d.leaves.get(page)).map(|l| l.0) else { return };
-        let item = |name, what| (name, MenuDo::Read(what, false));
-        let mut items = vec![
-            item(t("Rotate Left"), ReadDo::PageTurn(leaf, 3)),
-            item(t("Rotate Right"), ReadDo::PageTurn(leaf, 1)),
-            ("", MenuDo::Rule),
-            item(t("Remove Crop"), ReadDo::PageWhole(leaf)),
-            ("", MenuDo::Rule),
-            item(t("Insert Blank Page"), ReadDo::PageBlank(leaf)),
-            item(t("Insert Pages from a PDF…"), ReadDo::PageFile(leaf)),
-            ("", MenuDo::Rule),
-            item(t("Save This Page As…"), ReadDo::PageOut(leaf)),
-        ];
-        // Only one that is cropped is let out.
-        if self.crop_of(leaf).is_none() {
-            items.drain(3..5);
+        // As anywhere, one not among those chosen is chosen in their place.
+        if !self.picked.has(leaf) && !self.picked.is_empty() {
+            self.pick(page, Default::default(), cx);
         }
-        if self.layout.len() > 1 {
-            items.push(("", MenuDo::Rule));
-            items.push(item(t("Delete Page"), ReadDo::PageGone(leaf)));
+        let several = self.acted(leaf).len();
+        let item = |name, what| (name, MenuDo::Read(what, false));
+        let rule = || ("", MenuDo::Rule);
+        let mut items = vec![item(t("Rotate Left"), ReadDo::PageTurn(leaf, 3)), item(t("Rotate Right"), ReadDo::PageTurn(leaf, 1)), rule()];
+        // Only one that is cropped is let out.
+        if several == 1 && self.crop_of(leaf).is_some() {
+            items.extend([item(t("Remove Crop"), ReadDo::PageWhole(leaf)), rule()]);
+        }
+        items.extend([item(t("Cut"), ReadDo::PageCut(leaf)), item(t("Copy"), ReadDo::PageCopy(leaf))]);
+        if super::picked::copied(cx).is_some() {
+            items.push(item(t("Paste"), ReadDo::PagePaste(leaf)));
+        }
+        items.extend([rule(), item(t("Insert Blank Page"), ReadDo::PageBlank(leaf)), item(t("Insert Pages from a PDF…"), ReadDo::PageFile(leaf)), rule()]);
+        items.push(item(if several > 1 { t("Save Pages As…") } else { t("Save This Page As…") }, ReadDo::PageOut(leaf)));
+        items.push(item(t("Print…"), ReadDo::PagePrint(leaf)));
+        if self.layout.len() > several {
+            items.extend([rule(), item(if several > 1 { t("Delete Pages") } else { t("Delete Page") }, ReadDo::PageGone(leaf))]);
+        }
+        // One page alone cannot be cut from its file.
+        if self.layout.len() <= several {
+            items.retain(|(_, what)| !matches!(what, MenuDo::Read(ReadDo::PageCut(_), _)));
         }
         cx.emit(ReaderEvent::Menu(at, items));
     }
@@ -102,73 +120,48 @@ impl Reader {
         put(phrase("Changed"), day(&said.changed));
         put(phrase("Made With"), said.with.clone());
         put(phrase("PDF Version"), Some(said.version.clone()));
-        let may = self.marking.base.as_ref().map(|(_, b)| b.may());
-        put(phrase("Protection"), (!doc.key.is_empty()).then(|| t("Password").into()).or_else(|| may.filter(|m| !m.mark).map(|_| t("No changes allowed").into())));
+                put(phrase("Protection"), self.protection());
         self.drops.update(cx, |d, cx| d.turn(super::drops::Dropped::About(rows), under, window, cx));
     }
 
-    pub(super) fn leaf_do(&mut self, what: ReadDo, cx: &mut Context<Self>) {
-        let place = |all: &[Leaf], key: u32| all.iter().position(|l| l.key == key);
+    pub(super) fn leaf_do(&mut self, what: ReadDo, window: &mut Window, cx: &mut Context<Self>) {
         match what {
-            ReadDo::PageTurn(key, by) => self.change_leaves(|all| {
-                if let Some(at) = place(all, key) {
-                    all[at].turn = (all[at].turn + by) % 4;
+            ReadDo::PageTurn(key, by) => {
+                let turned = self.acted(key);
+                self.change_leaves(|all| all.iter_mut().filter(|l| turned.contains(&l.key)).for_each(|l| l.turn = (l.turn + by) % 4), cx);
+            }
+            ReadDo::PageGone(key) => self.cut_pages(key, cx),
+            ReadDo::PageCopy(key) => drop(self.copy_pages(key, cx)),
+            ReadDo::PageCut(key) => {
+                if self.copy_pages(key, cx) {
+                    self.cut_pages(key, cx);
                 }
-            }, cx),
-            ReadDo::PageGone(key) => {
-                // The page after it comes where it was.
-                let now = &self.marking.now.leaves;
-                self.land = place(now, key).and_then(|at| now.get(at + 1).or_else(|| now.get(at.checked_sub(1)?))).map(|l| l.key).filter(|_| self.doc().and_then(|d| d.place_of(key)) == Some(self.page_now()));
-                self.change_leaves(|all| {
-                    if all.len() > 1 {
-                        all.retain(|l| l.key != key);
-                    }
-                }, cx);
+            }
+            ReadDo::PagePaste(key) => {
+                let after = self.acted(key).last().copied();
+                self.paste_pages(after, cx);
             }
             ReadDo::PageBlank(key) => {
                 // As large as the one it comes after, and standing as that does.
-                let size = self.doc().and_then(|d| Some(d.sizes[d.place_of(key)?])).unwrap_or((612., 792.));
+                let after = self.acted(key).last().copied().unwrap_or(key);
+                let size = self.doc().and_then(|d| Some(d.sizes[d.place_of(after)?])).unwrap_or((612., 792.));
                 let new = self.marking.leaf_name();
-                self.land = Some(new);
+                (self.land, self.contact.due) = (Some(new), Some(new));
                 self.change_leaves(|all| {
-                    if let Some(at) = place(all, key) {
+                    if let Some(at) = all.iter().position(|l| l.key == after) {
                         all.insert(at + 1, Leaf::new(new, pdf::From::Blank(size.0 as f64, size.1 as f64)));
                     }
                 }, cx);
             }
-            ReadDo::PageOut(key) => self.page_out(key, cx),
+            ReadDo::PageOut(key) => self.pages_out(key, cx),
+            ReadDo::PagePrint(key) => self.print_pages(key, window, cx),
             ReadDo::PageWhole(key) => self.crop(key, None, cx),
-            ReadDo::PageFile(key) => self.bring_pages(key, cx),
+            ReadDo::PageFile(key) => {
+                let after = self.acted(key).last().copied().unwrap_or(key);
+                self.bring_pages(after, cx);
+            }
             _ => {}
         }
-    }
-
-    /// One page as it is now, a file of its own with nothing of the others in it.
-    fn page_out(&mut self, key: u32, cx: &mut Context<Self>) {
-        let (Some((_, base)), Some(page)) = (self.marking.base.clone(), self.doc().and_then(|d| d.place_of(key))) else { return };
-        let mut edits = self.marking.now.clone();
-        Arc::make_mut(&mut edits.leaves).retain(|l| l.key == key);
-        let stem = self.path.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let asked = crate::ask::place("pdf-page-out", t("Save This Page As…"), format!("{stem} {}.pdf", page + 1), self.path.parent().map(Path::to_path_buf), cx);
-        cx.spawn(async move |this, cx| {
-            let Some(mut to) = asked.await else { return };
-            if to.extension().is_none() {
-                to.set_extension("pdf");
-            }
-            let done = cx
-                .background_executor()
-                .spawn(async move {
-                    let bytes = base.alone(&edits, &super::marks::System).map_err(|_| t("That could not be done to this PDF.").to_string())?;
-                    crate::deck::put_file(&to, &bytes).map_err(|e| e.to_string())
-                })
-                .await;
-            let _ = this.update(cx, |_, cx| {
-                if let Err(why) = done {
-                    cx.emit(ReaderEvent::Bad(why));
-                }
-            });
-        })
-        .detach();
     }
 
     /// Another PDF asked for, and its pages put after one.
@@ -187,38 +180,24 @@ impl Reader {
                         Shut::Locked(_) => crate::i18n::tf("{name} is locked with a password.", &[("name", &name)]),
                         Shut::Why(why) => why,
                     })?;
-                    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Base::read(doc.pdf.clone(), &doc.key)));
+                    let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| Base::read(doc.pdf.clone(), &doc.given)));
                     read.ok().and_then(Result::ok).ok_or_else(|| t("This PDF could not be drawn.").to_string())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match read {
-                Ok(base) => {
-                    let base = Arc::new(base);
-                    let new: Vec<Leaf> = (0..base.len()).map(|n| Leaf::new(this.marking.leaf_name(), pdf::From::Other(base.clone(), n))).collect();
-                    this.land = new.first().map(|l| l.key);
-                    this.change_leaves(|all| {
-                        let at = all.iter().position(|l| l.key == after).map_or(all.len(), |at| at + 1);
-                        all.splice(at..at, new);
-                    }, cx);
-                }
+                Ok(base) => this.put_pages(Arc::new(base), Some(after), cx),
                 Err(why) => cx.emit(ReaderEvent::Bad(why)),
             });
         })
         .detach();
     }
 
-    /// A small page let go where it was carried: before the page `to`.
+    /// A small page let go where it was carried, before the page `to`, with all that are chosen where it is one of them.
     pub(super) fn leaf_carried(&mut self, carry: &Carry, cx: &mut Context<Self>) {
-        let (from, to) = (carry.from, carry.to);
-        if !carry.moved || to == from || to == from + 1 {
-            return;
-        }
-        self.change_leaves(|all| {
-            if from < all.len() && to <= all.len() {
-                let leaf = all.remove(from);
-                all.insert(if to > from { to - 1 } else { to }, leaf);
-            }
-        }, cx);
+        let Some(leaf) = self.marking.now.leaves.get(carry.from).map(|l| l.key).filter(|_| carry.moved) else { return };
+        let goes = self.acted(leaf);
+        let to = carry.to;
+        self.change_leaves(|all| *all = super::picked::carried(all, |l| goes.contains(&l.key), to), cx);
     }
 }
 

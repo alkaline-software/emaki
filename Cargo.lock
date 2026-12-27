@@ -4790,6 +4790,7 @@ dependencies = [
  "flate2",
  "fontdb 0.23.0",
  "fxhash",
+ "getrandom 0.3.4",
  "harper-core",
  "hayro 0.8.0",
  "hayro-syntax 0.8.0",
@@ -6543,8 +6544,8 @@ dependencies = [
 [[package]]
 name = "gridcraft-core"
 version = "0.6.0"
-source = "git+https://github.com/storytold/gridcraft?rev=b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b#b3acae6b7782ea236d0fb87a0121fd1ba2e14c2b"
 dependencies = [
+ "chrono",
  "js-sys",
  "serde",
  "thiserror 2.0.21",

@@ -97,13 +97,14 @@ impl SheetPane {
         // The cell may have been scrolled away from.
         self.reveal(at);
         let held = self.data.holds(at.0, at.1);
+        let letters = self.data.book().map(|b| b.letters_at(CellRef::new(at.0, at.1), &held));
         self.field.update(cx, |s, cx| {
             let end = held.len();
             s.set_value(held, window, cx);
             s.set_selected_range(end..end, cx);
             s.focus(window, cx);
         });
-        self.edit = Some(Edit { at, on: self.data.key().2, place, over: false, pointed: None, composing: false });
+        self.edit = Some(Edit { at, on: self.data.key().2, place, over: false, pointed: None, composing: false, letters });
         if !self.sel.has(at.0, at.1) {
             self.sel = Sel::at(at.0, at.1);
         }
@@ -122,7 +123,8 @@ impl SheetPane {
             return;
         }
         self.reveal(self.sel.active);
-        self.edit = Some(Edit { at: self.sel.active, on: self.data.key().2, place: Place::Cell, over: true, pointed: None, composing: false });
+        let letters = self.data.book().is_some().then(|| super::runs::Letters::of(vec![], &self.written(cx)));
+        self.edit = Some(Edit { at: self.sel.active, on: self.data.key().2, place: Place::Cell, over: true, pointed: None, composing: false, letters });
     }
 
     /// The field drawn anew: letters an input method is still at open the cell as typed ones do, and taken back leave it as it was.
@@ -164,6 +166,10 @@ impl SheetPane {
     pub(super) fn caret_to(&mut self, p: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let Some(e) = self.edit.as_ref() else { return };
         let words = self.written(cx);
+        if let Some(caret) = self.letter_at(p, window, cx) {
+            self.field.update(cx, |s, cx| s.set_selected_range(caret..caret, cx));
+            return;
+        }
         if words.contains('\n') || words.starts_with('=') || words.is_empty() {
             return;
         }
@@ -195,18 +201,20 @@ impl SheetPane {
     /// value a rule keeps out) stays as it was typed, to be mended.
     pub(super) fn enter(&mut self, cx: &mut Context<Self>) -> bool {
         self.come_home(cx);
+        self.letters_follow(cx);
         let Some(e) = self.edit.clone() else { return true };
         let words = self.written(cx);
-        if words != self.data.holds(e.at.0, e.at.1) {
+        if words != self.data.holds(e.at.0, e.at.1) || e.letters.as_ref().is_some_and(|l| l.changed) {
             if let Some((why, goes)) = self.data.book().and_then(|b| b.refused(CellRef::new(e.at.0, e.at.1), &words)) {
                 self.say(why, cx);
                 if !goes {
                     return false;
                 }
             }
-            if !self.put(vec![(e.at.0, e.at.1, words)], cx) {
+            if !self.put(vec![(e.at.0, e.at.1, words.clone())], cx) {
                 return false;
             }
+            self.letters_in(&[e.at], &words, e.letters, cx);
         }
         self.edit = None;
         self.sel = Sel::at(e.at.0, e.at.1);
@@ -268,7 +276,7 @@ impl SheetPane {
     fn commit_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.come_home(cx);
         let Some(e) = self.edit.clone() else { return };
-        let (words, chosen) = (self.written(cx), self.sel.clone());
+        let (words, chosen, letters) = (self.written(cx), self.sel.clone(), e.letters.clone());
         let blocks = self.blocks();
         self.mind();
         let mark = self.data.book().map(|b| b.mark());
@@ -285,6 +293,8 @@ impl SheetPane {
             if !self.sel.last().one() || self.sel.ranges.len() > 1 {
                 let range = blocks.iter().map(|g| a1(*g)).collect::<Vec<_>>().join(",");
                 self.run("range.fill", json!({"range": range, "input": words}), cx);
+                let cells: Vec<_> = blocks.iter().filter(|b| b.r1 != ALL && b.c1 != ALL).flat_map(|b| (b.r0..=b.r1).flat_map(move |r| (b.c0..=b.c1).map(move |c| (r, c)))).collect();
+                self.letters_in(&cells, &words, letters, cx);
             }
             if let Some(b) = self.data.book_mut() {
                 b.gather(mark);
@@ -323,6 +333,9 @@ impl SheetPane {
 
     /// One of the workbook engine's commands, on what is chosen.
     pub(super) fn run(&mut self, id: &str, params: serde_json::Value, cx: &mut Context<Self>) -> Option<serde_json::Value> {
+        if self.letters_dress(id, &params, cx) {
+            return Some(serde_json::Value::Null);
+        }
         self.mind();
         let b = self.data.book_mut()?;
         let out = b.run(id, params);
@@ -457,6 +470,9 @@ impl SheetPane {
             "tab" if !m.secondary(cx) && !m.control => self.commit_on(if m.shift { -1 } else { 1 }, true, window, cx),
             "escape" => self.cancel(window, cx),
             "pageup" | "pagedown" if (m.control || m.secondary(cx)) && self.pointing(cx) => return self.turn_sheet(if k.key == "pageup" { -1 } else { 1 }, window, cx),
+            "b" | "i" | "u" if m.secondary(cx) && !m.shift && !m.alt && !m.control && self.letters().is_some() => self.menu_act(match k.key.as_str() { "b" => "bold", "i" => "italic", _ => "underline" }, window, cx),
+            "x" if m.secondary(cx) && m.shift && self.letters().is_some() => self.menu_act("strike", window, cx),
+            "z" if m.secondary(cx) && !m.alt => return self.letters_back(m.shift, cx),
             // Typing over a cell and writing in it, by turns: which of them an arrow is for.
             "f2" => {
                 if let Some(e) = self.edit.as_mut() {
@@ -635,6 +651,7 @@ impl SheetPane {
             "c" if cmd && m.alt => self.copy(true, false, cx),
             "c" if cmd && !m.shift => self.copy(false, false, cx),
             "x" if cmd && !m.shift => self.copy(false, true, cx),
+            "x" if cmd && book => self.menu_act("strike", window, cx),
             "v" if cmd => self.paste(m.shift || m.alt, cx),
             "z" if cmd => self.turn_back(m.shift, cx),
             "y" if cmd && !cfg!(target_os = "macos") => self.turn_back(true, cx),

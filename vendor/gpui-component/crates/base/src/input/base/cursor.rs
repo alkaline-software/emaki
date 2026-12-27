@@ -214,7 +214,10 @@ impl Selections {
         let mut merged: Vec<CursorSelection> = Vec::with_capacity(self.selections.len());
         for selection in &self.selections {
             if let Some(last) = merged.last_mut() {
-                if selection.start <= last.end {
+                // Studio: two that only touch, each with words selected, are two,
+                // as VS Code has it: a word found twice in a row was one.
+                let touch = selection.start == last.end && (selection.is_empty() || last.is_empty());
+                if selection.start < last.end || touch {
                     // Overlapping or adjacent, extend the last one.
                     let did_merge = selection.start != last.start || selection.end != last.end;
                     last.end = last.end.max(selection.end);

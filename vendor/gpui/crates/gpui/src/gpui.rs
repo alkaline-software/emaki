@@ -60,6 +60,8 @@ mod text_system;
 mod util;
 mod view;
 #[cfg(debug_assertions)]
+#[cfg(debug_assertions)]
+mod clash;
 mod waste;
 mod window;
 

@@ -405,6 +405,28 @@ mod tests {
         assert_eq!(words.caret(21., 46.), Some(0));
     }
 
+    /// A loupe put on a page adds no words to it, and what it shows is drawn larger there.
+    #[test]
+    fn a_loupe_enlarges_and_says_nothing_twice() {
+        use file_core::pdf_marks::{Base, Edits, How, Kind, Mark, NoFaces};
+        let doc = made();
+        let base = Base::read(doc.pdf.clone(), "").unwrap_or_else(|why| panic!("{why:?}"));
+        let mut edits = Edits::none(base.len());
+        // Over the edge of the black box from 20 to 80: twice as large about 80, black goes on to 80 and no further.
+        let loupe = Mark { rect: [60., 30., 100., 70.], zoom: 2., wide: 0., ..Mark::new(1, Kind::Loupe) };
+        Arc::make_mut(&mut edits.leaves)[0].marks = Some(Arc::new(vec![loupe]));
+        let kept: Vec<_> = doc.leaves.iter().map(|(leaf, _)| (*leaf, *leaf != 0)).collect();
+        let new = doc.changed(&doc, &kept, |after| base.tail(&edits, &NoFaces, &How { after, ..Default::default() }).ok()).expect("it is shown");
+        let (was, now) = (words::read(&doc, 0, &InterpreterCache::new()), words::read(&new, 0, &InterpreterCache::new()));
+        assert_eq!(was.text(0..was.len()), now.text(0..now.len()));
+        // The yellow box from 100 is 20 off the middle, and 40 in the glass: past its rim.
+        let look = Look { doc: new.id, page: 0, turn: 0, night: false, scale: 256 };
+        let Some(Done::Drawn(_, parts, _)) = draw(&new, &RenderCache::new(), Look { doc: new.leaves[0].1, ..look }, None, &Arc::new(AtomicBool::new(false))) else { panic!("it is drawn") };
+        let Made::Image(image, _) = &parts[0].1 else { panic!("it is a picture") };
+        let at = |x: usize, y: usize| image.as_bytes(0).unwrap()[(y * 200 + x) * 4..][..3].to_vec();
+        assert_eq!((at(76, 150), at(84, 150)), (vec![0; 3], vec![255; 3]));
+    }
+
     /// A face in the file that says nothing of its words, as many Chinese and
     /// Japanese files have them, has them by its collection: CID 34 of Japan's
     /// is an A (`vendor/hayro-interpret/UPSTREAM.md`). One of its maker's own

@@ -15,10 +15,11 @@ About `crates/file-view/src/export.rs` and `export/`, `sheet/paint/on_paper.rs`,
 | A workbook | PDF, images of pages, Excel, CSV, web page, Markdown, JSON |
 | A table that is a text, or Parquet | the same |
 | A deck | PDF as slides, with notes, or 2, 3, 4, 6 or 9 on a page; images of slides; PowerPoint |
-| A PDF | images of pages, plain text |
+| A PDF | PDF of the pages chosen, images of pages, plain text |
 | A web page | PDF, image, on a Mac |
 
-- **What a file is already is left out** (`forms`): a `.docx` is offered no Word and a `.csv` no CSV. That is Save As. An older kind is offered the kind of today, so a `.doc`, an `.rtf` and an `.odt` are offered Word, an `.xls` Excel and a `.ppt` PowerPoint.
+- **A PDF is made into a PDF** too: some of its pages, or with another password or none. In every other kind what a file is already is left out (`forms`): a `.docx` is offered no Word and a `.csv` no CSV. That is Save As. An older kind is offered the kind of today, so a `.doc`, an `.rtf` and an `.odt` are offered Word, an `.xls` Excel and a `.ppt` PowerPoint.
+- **Whatever makes a PDF can lock it** (Security, the last group): a password to open it, an owner's, and with that whether others may print, copy and change. They are put on as the file is written (`make::put`), so typing one makes nothing anew, and are never kept.
 - **A deck has no web page and no text**: either loses what a slide is. A web page has no Word for the same reason.
 - **Markdown keeps its pictures in a folder beside it**, `<name>_files`, as Quarto does. Every other form is one file, or a folder of images where there is more than one page.
 - **A picture a text names by its place is named the same in the Markdown made of it**, so such a file reads right in the folder it came from.

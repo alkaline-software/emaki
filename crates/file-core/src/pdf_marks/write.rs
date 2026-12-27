@@ -7,6 +7,7 @@ use hayro_syntax::object::{Array, Dict, MaybeRef, Rect};
 
 use super::base::{Base, Why};
 use super::form::Filled;
+use super::lock::{Lock, Protect};
 use super::look;
 use super::mark::{Kind, Mark, Spot};
 use super::typeset::{base_font, Faces};
@@ -104,6 +105,8 @@ struct Out<'a> {
     /// What comes from other files: each of its objects by its number there, none for one left behind.
     others: Vec<(Arc<Base>, HashMap<Id, Option<Id>>)>,
     due: Vec<(usize, Id, Id)>,
+    /// What the loupes of the page being written show: its own drawing.
+    under: Option<Id>,
 }
 
 impl Out<'_> {
@@ -178,7 +181,7 @@ fn short_name(font: &str) -> &'static str {
 
 impl Out<'_> {
     /// A mark's dictionary: the file's own with what changed in it, or a new one.
-    fn mark(&mut self, had: Option<(Dic, &Mark)>, m: &Mark, page: Option<Id>, dress: bool) -> Dic {
+    fn mark(&mut self, had: Option<(Dic, &Mark)>, m: &Mark, page: Option<Id>, dress: bool, under: &[&Mark]) -> Dic {
         let was = had.as_ref().map(|(_, was)| (*was).clone());
         let mut dic = had.map_or_else(Dic::default, |(dic, _)| dic);
         let new = was.is_none();
@@ -195,7 +198,7 @@ impl Out<'_> {
                 Kind::Box => "Square",
                 Kind::Oval => "Circle",
                 Kind::Polygon => "Polygon",
-                Kind::Sign | Kind::Other => "Stamp",
+                Kind::Sign | Kind::Loupe | Kind::Other => "Stamp",
             };
             dic = Dic::new([("Type", name("Annot")), ("Subtype", name(kind)), ("F", Val::Int(4))]);
             dic.set("P", page.map(Val::Ref));
@@ -207,6 +210,9 @@ impl Out<'_> {
             }
             if m.kind == Kind::Sign {
                 dic.put("Name", name(look::SIGNED));
+            }
+            if m.kind == Kind::Loupe {
+                dic.put("Name", name(look::LOUPE));
             }
         }
         if new || was.as_ref().is_some_and(|w| w.rect != m.rect) {
@@ -291,19 +297,46 @@ impl Out<'_> {
         }
         // Drawn here where the file does not draw it, or draws what it no longer is.
         let holds = was.as_ref().is_some_and(|w| w.drawn && m.only_moved(w));
-        if m.is_ours() && !holds && (dress || was.as_ref().is_none_or(|w| !m.same(w))) {
-            let faces = self.faces;
-            let form = look::draw(m, faces, &mut |v| {
-                let id = self.id();
-                self.made.insert(id, v);
-                id
-            });
+        // A loupe shows the page as it is now, whatever was changed on it.
+        if let (Kind::Loupe, Some(paper)) = (m.kind, self.under) {
+            let marks = under.iter().filter(|u| u.is_ours() && !matches!(u.kind, Kind::Loupe | Kind::Note)).map(|u| self.drawing(u)).collect();
             let id = self.id();
-            self.made.insert(id, form);
+            self.made.insert(id, look::loupe(m, &look::Glass { page: paper, marks }));
+            dic.put("AP", Val::Dict(Dic::new([("N", Val::Ref(id))])));
+            dic.cut("AS");
+        } else if m.is_ours() && !holds && (dress || was.as_ref().is_none_or(|w| !m.same(w))) {
+            let id = self.drawing(m);
             dic.put("AP", Val::Dict(Dic::new([("N", Val::Ref(id))])));
             dic.cut("AS");
         }
         dic
+    }
+
+    /// How a mark looks, written.
+    fn drawing(&mut self, m: &Mark) -> Id {
+        let faces = self.faces;
+        let form = look::draw(m, faces, &mut |v| {
+            let id = self.id();
+            self.made.insert(id, v);
+            id
+        });
+        let id = self.id();
+        self.made.insert(id, form);
+        id
+    }
+
+    /// A page's own drawing as a thing that can be drawn again on it, for its loupes: its words and lines whole, so what is larger is as sharp.
+    fn paper(&mut self, base: &Base, page: usize, dic: &Dic) -> Id {
+        let mut form = super::typeset::squeezed(base.pdf.pages().get(page).and_then(|p| p.page_stream()).unwrap_or_default());
+        if let Val::Stream(d, _) = &mut form {
+            d.put("Type", name("XObject"));
+            d.put("Subtype", name("Form"));
+            d.put("BBox", nums(base.whole_paper(page)));
+            d.put("Resources", dic.get("Resources").cloned().or_else(|| base.above(page, "Resources")).unwrap_or_else(|| Val::Dict(Dic::default())));
+        }
+        let id = self.id();
+        self.made.insert(id, form);
+        id
     }
 
     /// A page's list of things with its marks as they are now, and nothing of what stood in the boxes `over`.
@@ -342,7 +375,9 @@ impl Out<'_> {
                 }
                 continue;
             }
-            let changed = mark.zip(before).filter(|(m, w)| !m.same(w) || dress && !w.drawn && w.is_ours());
+            let changed = mark.zip(before).filter(|(m, w)| !m.same(w) || dress && !w.drawn && w.is_ours() || m.kind == Kind::Loupe);
+            // What a loupe lies over: the marks before it.
+            let under: Vec<&Mark> = mark.filter(|m| m.kind == Kind::Loupe).map(|m| marks.iter().take_while(|u| u.id != m.id).collect()).unwrap_or_default();
             let Some(dict) = base.annot(&entry) else { continue };
             if !left.is_empty() && ["IRT", "Parent"].iter().any(|key| dict.get_ref(key).is_some_and(|r| left.contains(&(r.obj_number, r.gen_number)))) && mark.is_none() {
                 continue;
@@ -361,7 +396,7 @@ impl Out<'_> {
                         self.carry(other, &mut had);
                     }
                     let Val::Dict(had) = had else { continue };
-                    let dic = self.mark(Some((had, w)), m, own, dress);
+                    let dic = self.mark(Some((had, w)), m, own, dress, &under);
                     let to = match (other, id) {
                         (None, Some(id)) => id,
                         _ => self.id(),
@@ -372,7 +407,8 @@ impl Out<'_> {
             }
         }
         for m in marks.iter().filter(|m| m.from.is_none() && only.is_none_or(|only| only == m.id)) {
-            let dic = self.mark(None, m, own, dress);
+            let under: Vec<&Mark> = if m.kind == Kind::Loupe { marks.iter().take_while(|u| u.id != m.id).collect() } else { Vec::new() };
+            let dic = self.mark(None, m, own, dress, &under);
             let id = self.id();
             self.made.insert(id, Val::Dict(dic));
             out.push(Val::Ref(id));
@@ -384,7 +420,7 @@ impl Out<'_> {
 impl Base {
     /// The objects that are other than the file's.
     fn changes<'a>(&'a self, edits: &Edits, faces: &'a dyn Faces, how: &How) -> Result<Out<'a>, Why> {
-        let mut out = Out { faces, next: self.end.as_ref().map_or_else(|| self.most() + 1, |e| e.next), made: BTreeMap::new(), others: Vec::new(), due: Vec::new() };
+        let mut out = Out { faces, next: self.end.as_ref().map_or_else(|| self.most() + 1, |e| e.next), made: BTreeMap::new(), others: Vec::new(), due: Vec::new(), under: None };
         let touched = |l: &Leaf| l.turn != 0 || l.crop.is_some() || l.marks.is_some() || matches!(l.from, From::Redrawn(..)) || how.dress.contains(&l.key) || how.hide.is_some_and(|h| h.0 == l.key) || how.only.is_some_and(|o| o.0 == l.key) || how.bare == Some(l.key);
         // Pages that stand as they did stay in the lists they are in.
         let plain = edits.in_order(self.len()) && edits.leaves.iter().zip(&self.ids).all(|(l, id)| id.is_some() || !touched(l));
@@ -473,6 +509,8 @@ impl Base {
                 marks = None;
             }
             if let (Some(marks), false) = (&marks, leaf.from == blank) {
+                // By what the page is now: of one drawn anew nothing of the old one is shown again.
+                out.under = marks.iter().any(|m| m.kind == Kind::Loupe).then(|| out.paper(base, page, &dic));
                 let only = only.map(|o| o.1);
                 let all = match &leaf.from {
                     From::Blank(..) => out.annots(self, None, usize::MAX, Some(*id), marks, dress, only, &[]),
@@ -585,9 +623,9 @@ impl Base {
     }
 
     /// An object with its number round it.
-    fn object_out(&self, id: Id, val: &Val, out: &mut Vec<u8>) {
+    fn object_out(lock: Option<&Lock>, id: Id, val: &Val, out: &mut Vec<u8>) {
         out.extend(format!("{} {} obj\n", id.0, id.1).bytes());
-        match &self.lock {
+        match lock {
             Some(lock) => val.write(out, Some(&|data, stream| lock.shut(id, data, stream))),
             None => val.write(out, None),
         }
@@ -636,7 +674,7 @@ impl Base {
         let mut rows: Vec<(Id, usize)> = Vec::new();
         for (id, val) in &made.made {
             rows.push((*id, start + out.len()));
-            self.object_out(*id, val, &mut out);
+            Self::object_out(self.lock.as_ref(), *id, val, &mut out);
         }
         let Some(end) = &self.end else {
             // A reader looks through a file with broken tables whole, and takes the last it finds of each.
@@ -675,12 +713,21 @@ impl Base {
 
     /// The file written anew with only what there is a way to: a page taken out is not in it. Off the main thread.
     pub fn whole(&self, edits: &Edits, faces: &dyn Faces) -> Result<Vec<u8>, Why> {
-        self.anew_of(edits, faces, &[])
+        self.anew_of(edits, faces, &[], self.crypt.clone().zip(self.lock.clone()))
+    }
+
+    /// A file apart from this one: as `edits` have it, and locked as it is said here or open to anyone, whatever this one is locked with. Pages taken out of it are left as `alone` leaves them.
+    pub fn apart(&self, edits: &Edits, faces: &dyn Faces, with: Option<&Protect>) -> Result<Vec<u8>, Why> {
+        let lock = match with.filter(|w| w.locks()) {
+            Some(with) => Some(Lock::new(with).ok_or(Why::Locked)?),
+            None => None,
+        };
+        self.anew_of(edits, faces, if self.gone(edits).next().is_some() { ALONE } else { &[] }, lock)
     }
 
     /// The same of a page or a few, a file of their own: what the file says of all its pages together, its headings, its names and what is pinned to it, stays behind with them.
     pub fn alone(&self, edits: &Edits, faces: &dyn Faces) -> Result<Vec<u8>, Why> {
-        self.anew_of(edits, faces, &["Outlines", "StructTreeRoot", "MarkInfo", "Names", "Dests", "PageLabels", "OpenAction", "AA", "Threads", "AF", "PieceInfo", "Metadata"])
+        self.anew_of(edits, faces, ALONE, self.crypt.clone().zip(self.lock.clone()))
     }
 
     /// The fields that stand on pages taken out and nowhere else, which hold what was filled in there.
@@ -706,31 +753,37 @@ impl Base {
         gone
     }
 
-    fn anew_of(&self, edits: &Edits, faces: &dyn Faces, less: &[&str]) -> Result<Vec<u8>, Why> {
+    fn anew_of(&self, edits: &Edits, faces: &dyn Faces, less: &[&str], lock: Option<(Dic, Lock)>) -> Result<Vec<u8>, Why> {
         guarded(|| {
             let mut made = self.changes(edits, faces, &How::default())?;
             let mut gone: BTreeSet<Id> = self.gone(edits).filter_map(|n| self.ids[n]).collect();
             gone.extend(self.fields_gone(edits));
-            if !less.is_empty() {
+            // The kind of lock made here is newer than the format it is written in, which then says so.
+            let newer = lock.as_ref().is_some_and(|(d, _)| d.get("R") == Some(&Val::Int(6)));
+            if !less.is_empty() || newer {
                 let mut root = match made.made.remove(&self.root()) {
                     Some(Val::Dict(root)) => root,
                     _ => self.dict(self.root()).map(|r| Dic::of(&r)).unwrap_or_default(),
                 };
                 less.iter().for_each(|key| root.cut(key));
+                if newer && root.get("Extensions").is_none() {
+                    root.put("Extensions", Val::Dict(Dic::new([("ADBE", Val::Dict(Dic::new([("BaseVersion", name("1.7")), ("ExtensionLevel", Val::Int(8))])))])));
+                }
                 made.made.insert(self.root(), Val::Dict(root));
             }
             let all = self.reached(&made.made, &gone);
             let bytes = self.bytes();
             let head = memchr::memmem::find(&bytes[..bytes.len().min(1024)], b"%PDF-").and_then(|at| bytes.get(at + 5..at + 8)).filter(|v| v[0].is_ascii_digit() && v[1] == b'.' && v[2].is_ascii_digit()).unwrap_or(b"1.7");
+            let head = if newer { head.max(b"1.7") } else { head };
             let mut out = [b"%PDF-", head, b"\n%\xe2\xe3\xcf\xd3\n"].concat();
             let mut rows = Vec::new();
             for (id, val) in &all {
                 rows.push((*id, out.len()));
-                self.object_out(*id, val, &mut out);
+                Self::object_out(lock.as_ref().map(|l| &l.1), *id, val, &mut out);
             }
             let size = all.keys().map(|id| id.0).max().unwrap_or(0) + 1;
             let mut dic = self.trailer_of(size, &out);
-            dic.set("Encrypt", self.crypt.clone().map(Val::Dict));
+            dic.set("Encrypt", lock.map(|l| Val::Dict(l.0)));
             let table = out.len();
             table_out(&rows, true, &mut out);
             out.extend(b"trailer\n");
@@ -740,6 +793,9 @@ impl Base {
         })
     }
 }
+
+/// What a file says of all its pages together, which means nothing of a few of them.
+const ALONE: &[&str] = &["Outlines", "StructTreeRoot", "MarkInfo", "Names", "Dests", "PageLabels", "OpenAction", "AA", "Threads", "AF", "PieceInfo", "Metadata"];
 
 /// The writer goes where a stranger's file leads it, in the parser too: one either stops on is a file that cannot be written.
 fn guarded(write: impl FnOnce() -> Result<Vec<u8>, Why>) -> Result<Vec<u8>, Why> {

@@ -11,7 +11,7 @@ use crate::i18n::phrase;
 use crate::widgets::{card_button, find_card};
 use file_core::doc_edit::FindOptions;
 
-actions!(pane_find, [FindCase, FindWhole, FindRegex]);
+actions!(pane_find, [FindCase, FindWhole, FindRegex, FindAll]);
 
 /// What a find looks through.
 enum Side {
@@ -287,6 +287,8 @@ impl Pane {
         let focus = match self.find_side() {
             Some(Side::Doc(e)) => e.read(cx).keyboard(),
             Some(Side::Code(s)) => s.read(cx).focus_handle(cx),
+            // The page has its keys back.
+            Some(Side::Page) => self.html_web.as_ref().and_then(|web| web.under()).map_or(self.focus.clone(), |under| under.focus_handle(cx)),
             _ => self.focus.clone(),
         };
         window.focus(&focus, cx);
@@ -359,6 +361,26 @@ impl Pane {
         cx.notify();
     }
 
+    /// ⌥↩: every match selected, a caret at each, with the card away and the
+    /// keyboard in the words.
+    fn find_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.found_now(cx).count == 0 {
+            return;
+        }
+        match self.find_side() {
+            Some(Side::Doc(e)) => {
+                e.update(cx, |e, cx| e.take_found(cx));
+                self.text_find_close(window, cx);
+            }
+            Some(Side::Code(s)) => {
+                self.text_find_close(window, cx);
+                s.update(cx, |s, cx| s.select_search_matches(cx));
+            }
+            _ => {}
+        }
+        cx.notify();
+    }
+
     pub(super) fn found_now(&self, cx: &App) -> Found {
         match self.find_side() {
             Some(Side::Doc(e)) => {
@@ -425,9 +447,7 @@ impl Pane {
         }
     }
 
-    /// The card, over the page's top right corner; `w` is the page's width. In a
-    /// web page, which the system draws over all of the window's, it stands in a
-    /// strip above it.
+    /// The card, over the page's top right corner; `w` is the page's width.
     pub(super) fn draw_find(&self, w: f32, cx: &mut Context<Self>) -> Option<AnyElement> {
         let side = self.find_side().filter(|_| self.find_card_out())?;
         let theme = cx.theme().clone();
@@ -443,7 +463,7 @@ impl Pane {
             Side::Read => (true, false),
             Side::Page => (false, false),
         };
-        let (field, apart) = crate::widgets::find_field(w, 3 + usize::from(replaces), usize::from(case) + 2 * usize::from(more));
+        let (field, apart) = crate::widgets::find_field(w, 3 + usize::from(replaces) + usize::from(more), usize::from(case) + 2 * usize::from(more));
         let mut options = Vec::new();
         if case {
             options.push(b("file-find-case", "icons/case-sensitive.svg", phrase("Match Case"), self.finder.case, true).on_click(cx.listener(|this, _, _, cx| this.find_as(|f| f.case = !f.case, cx))).into_any_element());
@@ -464,6 +484,7 @@ impl Pane {
             .children(if apart { Vec::new() } else { std::mem::take(&mut options) })
             .child(b("file-find-prev", "icons/chevron-up.svg", phrase("Previous (⇧⌘G)"), false, count > 0).on_click(cx.listener(|this, _, _, cx| this.find_step(false, cx))))
             .child(b("file-find-next", "icons/chevron-down.svg", phrase("Next (⌘G)"), false, count > 0).on_click(cx.listener(|this, _, _, cx| this.find_step(true, cx))))
+            .when(more, |d| d.child(b("file-find-all", "icons/select-all.svg", phrase("Select All Matches (⌥↩)"), false, count > 0).on_click(cx.listener(|this, _, window, cx| this.find_all(window, cx)))))
             .child(b("file-find-close", "icons/close.svg", phrase("Close"), false, true).on_click(cx.listener(|this, _, window, cx| this.text_find_close(window, cx))));
         let under = (replaces && self.finder.with_open).then(|| {
             h_flex()
@@ -473,7 +494,7 @@ impl Pane {
                 .child(b("file-replace", "icons/replace.svg", phrase("Replace"), false, count > 0).on_click(cx.listener(|this, _, window, cx| this.find_replace(false, window, cx))))
                 .child(b("file-replace-all", "icons/replace-all.svg", phrase("Replace All"), false, count > 0).on_click(cx.listener(|this, _, window, cx| this.find_replace(true, window, cx))))
         });
-        let card = find_card("file-find", if let Side::Page = side { 4. } else { 10. }, &theme)
+        let card = find_card("file-find", if self.find_hangs() { 10. } else { 4. }, &theme)
             .key_context(FIND_CONTEXT)
             // A field has said ↩ was pressed, and lets the key go on: a key held,
             // which no one takes, comes back to it as a letter and steps once more.
@@ -484,19 +505,20 @@ impl Pane {
             .when(more, |d| {
                 d.on_action(cx.listener(|this, _: &FindWhole, _, cx| this.find_as(|f| f.whole = !f.whole, cx)))
                     .on_action(cx.listener(|this, _: &FindRegex, _, cx| this.find_as(|f| f.regex = !f.regex, cx)))
+                    .on_action(cx.listener(|this, _: &FindAll, window, cx| this.find_all(window, cx)))
             })
             .child(top)
             .children(crate::widgets::find_options(apart, indent, options))
             .children(under);
         Some(match side {
-            Side::Page => div().relative().w_full().flex_shrink_0().h(px(46.)).child(card).into_any_element(),
+            Side::Page if !self.find_hangs() => div().relative().w_full().flex_shrink_0().h(px(46.)).child(card).into_any_element(),
             _ => card.into_any_element(),
         })
     }
 
-    /// Whether the card stands over the page and not in a strip above it.
+    /// Whether the card stands over the page: where the system draws a web page over all of the window's, it is in a strip above it.
     pub(super) fn find_hangs(&self) -> bool {
-        !self.page_here()
+        !self.page_here() || self.html_web.as_ref().is_some_and(|web| web.under().is_some())
     }
 
     fn find_as(&mut self, change: impl FnOnce(&mut FindBar), cx: &mut Context<Self>) {

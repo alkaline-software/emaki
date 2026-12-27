@@ -914,7 +914,32 @@ impl Picker {
         )
         .track_scroll(&self.list)
         .h(px(ROW * n.min(ROWS) as f32));
-        v_flex().w(px(list.width)).p(px(5.)).gap(px(5.)).when(typed && self.open.as_ref().is_none_or(|o| o.boxed.is_none()), |d| d.child(self.field(theme))).when(n > 0, |d| d.child(rows))
+        let lacks = self.open.as_ref().filter(|o| o.what.ends_with("-font")).and(list.chosen.as_ref()).and_then(|name| self.lacks(name, theme, cx));
+        v_flex().w(px(list.width)).p(px(5.)).gap(px(5.)).when(typed && self.open.as_ref().is_none_or(|o| o.boxed.is_none()), |d| d.child(self.field(theme))).when(n > 0, |d| d.child(rows)).children(lacks)
+    }
+
+    /// Under the faces, what the one in use is set in where it is not here and there is something to fetch for it: a press goes to the product's page of faces.
+    fn lacks(&self, name: &str, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let page = crate::host().and_then(|h| h.faces())?;
+        let said = crate::office_faces::set_in(name).filter(|_| crate::office_faces::fetched(name))?;
+        let row = h_flex()
+            .id("pick-lacks")
+            .w_full()
+            .min_h(px(ROW))
+            .px(px(8.))
+            .py(px(5.))
+            .gap(px(8.))
+            .rounded(px(6.))
+            .cursor_pointer()
+            .lights("pick-lacks", theme.foreground.opacity(0.07))
+            .child(div().flex_1().min_w_0().text_size(px(12.)).line_height(px(16.)).text_color(theme.muted_foreground).child(said))
+            .child(Icon::default().path("icons/download.svg").with_size(px(13.)).flex_shrink_0().text_color(theme.link))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                swallow_click(window, cx);
+                this.close(window, cx);
+                page(cx);
+            }));
+        Some(v_flex().gap(px(5.)).child(div().h(px(1.)).bg(theme.border)).child(row).into_any_element())
     }
 
     fn colors(&self, colors: &Colors, theme: &Theme, cx: &mut Context<Self>) -> Div {
@@ -1164,7 +1189,7 @@ impl Render for Picker {
         };
         let (t, moving) = run(open.at, if open.going { MENU_OUT } else { MENU_IN });
         let t = if open.going { 1. - t } else { t };
-        let at = point(open.under.left(), open.under.bottom() + px(4. - 4. * (1. - t)));
+        let at = point(open.under.left(), open.under.bottom() + px(4.));
         let going = open.going;
         let card = body
             .id("pick-card")

@@ -23,15 +23,19 @@ pub(super) enum Drawn {
     /// A frame, and a handle.
     Frame(Bounds<Pixels>),
     Handle(Point<Pixels>),
+    /// What turns a loupe, round, so it is no corner.
+    Knob(Point<Pixels>),
     /// A field that can be filled in.
     Field(Bounds<Pixels>),
     /// The part of a page chosen.
     Area(Bounds<Pixels>),
+    /// What a loupe shows.
+    Glass(super::glass::Seen),
 }
 
 /// Whether the window draws such a mark itself while it is in the hand: the rest are carried as the picture their page has of them.
 pub(super) fn draws(kind: Kind) -> bool {
-    matches!(kind, Kind::Ink | Kind::Line | Kind::Box | Kind::Oval | Kind::Polygon | Kind::Sign | Kind::Highlight | Kind::Underline | Kind::Strike)
+    matches!(kind, Kind::Ink | Kind::Line | Kind::Box | Kind::Oval | Kind::Polygon | Kind::Sign | Kind::Loupe | Kind::Highlight | Kind::Underline | Kind::Strike)
 }
 
 /// A color of a mark as it shows: on a dark page as light as it was dark, as the engine draws it there.
@@ -183,6 +187,14 @@ impl Reader {
         for (leaf, mark) in &self.marking.over {
             let Some(page) = doc.place_of(*leaf).filter(|p| pages.contains(p)) else { continue };
             let Some(to) = self.onto(page) else { continue };
+            let rim;
+            let mark = if mark.kind == Kind::Loupe {
+                out.extend(self.box_in(page, mark.rect).and_then(|b| self.held_glass(bounds(b))).map(Drawn::Glass));
+                rim = Mark { kind: Kind::Oval, fill: None, ..mark.clone() };
+                &rim
+            } else {
+                mark
+            };
             if draws(mark.kind) {
                 let corner = self.roll.0.view.get().origin;
                 paths(mark, Affine::translate((f32::from(corner.x) as f64, f32::from(corner.y) as f64)) * to, self.layout.zoom(page), self.night, &mut out);
@@ -207,7 +219,8 @@ impl Reader {
                     out.extend(self.box_in(page, mark.rect).map(|b| Drawn::Frame(bounds(b).dilate(px(1.)))));
                 }
                 if self.marking.over.iter().all(|(_, m)| m.id != mark.id) {
-                    out.extend(self.handles().into_iter().map(|(_, p)| Drawn::Handle(p)));
+                    let knob = |n: usize| mark.kind == Kind::Loupe && n == super::hand::TIP;
+                    out.extend(self.handles().into_iter().rev().map(|(n, p)| if knob(n) { Drawn::Knob(p) } else { Drawn::Handle(p) }));
                 }
             }
         }
@@ -422,11 +435,20 @@ pub(super) fn paint(drawn: Drawn, origin: Point<Pixels>, accent: Hsla, window: &
         Drawn::Picture(b, image) => {
             let _ = window.paint_image(at(b), at(b), Corners::default(), image, 0, false);
         }
+        Drawn::Glass(seen) => {
+            if let Some(image) = seen.image {
+                let _ = window.paint_image(at(seen.at), at(seen.at), Corners::all(seen.round), image, 0, false);
+            }
+        }
         Drawn::Field(b) => window.paint_quad(fill(at(b), accent.opacity(0.06))),
         Drawn::Area(b) => {
             window.paint_quad(quad(at(b), px(1.), accent.opacity(0.07), px(1.5), accent, BorderStyle::Dashed));
         }
         Drawn::Frame(b) => window.paint_quad(quad(at(b), px(2.), transparent_black(), px(1.), accent.opacity(0.7), BorderStyle::default())),
+        Drawn::Knob(p) => {
+            let side = px(HANDLE + 4.);
+            window.paint_quad(quad(Bounds::new(p + origin - point(side / 2., side / 2.), size(side, side)), side / 2., accent, px(2.), white(), BorderStyle::default()));
+        }
         Drawn::Handle(p) => {
             let side = px(HANDLE);
             let b = Bounds::new(p + origin - point(side / 2., side / 2.), size(side, side));

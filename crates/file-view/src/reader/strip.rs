@@ -7,7 +7,7 @@ impl Reader {
     /// None of any while it is not open.
     pub(crate) fn which_page(&self) -> crate::viewer::PageAt {
         let all = if self.is_open() { self.doc().map_or(0, |d| d.len()) } else { 0 };
-        crate::viewer::PageAt { here: if all > 0 { self.page_now() + 1 } else { 0 }, all }
+        crate::viewer::PageAt { here: if all > 0 { self.picked_at().filter(|_| self.contact.on).unwrap_or_else(|| self.page_now()) + 1 } else { 0 }, all }
     }
 
     /// The file its words are counted in, once it is open.
@@ -16,6 +16,10 @@ impl Reader {
     }
 
     pub(crate) fn size_now(&self) -> crate::viewer::SizeNow {
+        if self.contact.on {
+            let percent = self.contact_percent();
+            return crate::viewer::SizeNow { fit: crate::size::Fit::At(percent), percent, fits: Some(crate::i18n::phrase("Fit Page")), wide: true, whole: Some(crate::i18n::phrase("Whole Page")) };
+        }
         crate::viewer::SizeNow { fit: self.fit, percent: self.layout.usual, fits: Some(crate::i18n::phrase("Fit Page")), wide: true, whole: Some(crate::i18n::phrase("Whole Page")) }
     }
 }

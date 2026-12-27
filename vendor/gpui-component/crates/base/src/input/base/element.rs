@@ -2004,7 +2004,11 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             return vec![];
         }
         let ranges = state.search_session.matcher.matched_ranges();
-        let current_match_ix = state.search_session.matcher.current_match_index();
+        // Studio: of several carets each is lit alike, and a match one of them
+        // has is lit as what is selected.
+        let several = !state.selections.is_single();
+        let taken: std::collections::HashSet<usize> = state.selections.iter().filter(|_| several).map(|sel| sel.start).collect();
+        let current_match_ix = if several { usize::MAX } else { state.search_session.matcher.current_match_index() };
 
         // Matches are sorted and do not overlap, so only the ones that reach
         // into the visible range need a layout.
@@ -2016,6 +2020,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             .enumerate()
             .skip(first)
             .take_while(|(_, range)| range.start < visible_range.end)
+            .filter(|(_, range)| !taken.contains(&range.start))
         {
             if let Some(path) = Self::layout_match_range(range.clone(), last_layout, bounds) {
                 paths.push((path, current_match_ix == index));

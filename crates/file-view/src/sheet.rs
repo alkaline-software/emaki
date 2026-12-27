@@ -62,6 +62,7 @@ pub(crate) use paint::on_paper;
 mod proof;
 mod refer;
 mod pull;
+mod runs;
 mod side;
 mod controls;
 mod forms;
@@ -75,6 +76,7 @@ mod things;
 mod strip;
 mod table;
 mod tools;
+mod turns;
 mod works;
 
 pub use data::{blank, is_book, of_text, opens, read, Data, Read};
@@ -173,6 +175,8 @@ struct Edit {
     pointed: Option<(std::ops::Range<usize>, (u32, u32), (u32, u32))>,
     /// Nothing but what an input method has not decided on is in it: taken back, the cell is as it was.
     composing: bool,
+    /// The looks of its letters, in a workbook.
+    letters: Option<runs::Letters>,
 }
 
 /// Where things stand: each row's and column's place in points of the grid.
@@ -424,8 +428,12 @@ pub struct SheetPane {
     cutting: Option<objects::Object>,
     /// A shape being written in.
     inside: Option<crate::naming::Written<objects::Object>>,
+    /// The words of the cell being written in, where they are painted as they are read (`paint/writing.rs`).
+    lettered: Option<crate::naming::Written<()>>,
     /// A title of a chart being written over where it is drawn, and the one a press may begin to be: let go where it was, the second press on a title is for its words.
     titled: Option<crate::naming::Written<(objects::Object, crate::naming::chart::Title)>>,
+    /// A chart being turned by its handle.
+    turned_chart: Option<turns::Turning>,
     title_down: Option<(objects::Object, crate::naming::chart::Title, Point<Pixels>)>,
     /// The cell whose note is out, or was last.
     noted: Cell<Option<(u32, u32)>>,
@@ -497,7 +505,7 @@ pub struct SheetPane {
 }
 
 /// The workbook a draft was made of, the words then being written, and the draft.
-type Drafted = (Arc<gridcraft_model::Workbook>, Option<((u32, u32), String)>, Arc<crate::pane::Office>);
+type Drafted = (Arc<gridcraft_model::Workbook>, Option<data::Typed>, Arc<crate::pane::Office>);
 
 type LetThrough = ((u64, u64, usize), Option<(usize, usize)>);
 
@@ -521,7 +529,7 @@ fn told(data: &Data, warnings: &[String]) -> (bool, Option<String>) {
     let known = data.book().is_some_and(|b| b.wb().sheets.iter().all(|s| s.shapes.iter().filter(|x| gridcraft_xlsx::is_stranger(x)).all(|x| things::shows(s, x.id))));
     let unseen = warnings.iter().any(|w| w.contains("not shown") && !(known && w.starts_with("an embedded object")));
     if warnings.iter().any(|w| w == gridcraft_xlsx::FIXED_FORMULAS) {
-        return (!lost, Some(t("The formulas of this file are shown as what they came to, and do not follow a change.").into()));
+        return (!lost, Some(t("Some formulas of this file are shown as what they came to, and do not follow a change.").into()));
     }
     let words = if lost {
         Some(t("This workbook has parts that cannot be written back, so it is saved under another name."))
@@ -563,7 +571,8 @@ impl SheetPane {
                 }
                 // Another app in front takes nothing from what is being
                 // written: the cell is as it was left on the way back.
-                InputEvent::Blur if this.edit.is_some() && window.is_window_active() => {
+                // Nor does a list of faces or sizes for its letters.
+                InputEvent::Blur if this.edit.is_some() && window.is_window_active() && !this.picker.read(cx).out().is_some_and(|p| this.letters_take(p)) => {
                     this.commit(None, window, cx);
                 }
                 _ => {}
@@ -571,6 +580,7 @@ impl SheetPane {
             // An input method's letters are in the field before they are typed, and said by no change.
             cx.observe_in(&field, window, |this, field, window, cx| {
                 this.composed(window, cx);
+                this.letters_follow(cx);
                 // The cell is as wide as the gray words too, which are no change either.
                 if this.edit.is_some() && field.read(cx).suggestion().is_some() {
                     cx.notify();
@@ -667,6 +677,8 @@ impl SheetPane {
             cutting: None,
             carried: None,
             inside: None,
+            lettered: None,
+            turned_chart: None,
             titled: None,
             title_down: None,
             noted: Default::default(),
@@ -860,10 +872,11 @@ impl SheetPane {
     }
 
     /// The words of the open cell where they are not what it holds.
-    fn typed(&self, cx: &App) -> Option<((u32, u32), String)> {
+    fn typed(&self, cx: &App) -> Option<data::Typed> {
         let e = self.edit.as_ref()?;
-        let at = e.at;
-        Some(self.written(cx)).filter(|w| *w != self.data.holds_on(e.on, at.0, at.1)).map(|w| (at, w))
+        let (at, words) = (e.at, self.written(cx));
+        let l = e.letters.as_ref().filter(|l| l.changed || l.several());
+        (words != self.data.holds_on(e.on, at.0, at.1) || l.is_some_and(|l| l.changed)).then(|| data::Typed { at, looks: l.map(|l| l.given(&words)).unwrap_or_default(), words })
     }
 
     /// What is being written goes in, for a save or a turn to the text.
@@ -887,7 +900,7 @@ impl SheetPane {
 
     /// The text of a text file with what is still being written in it.
     pub(crate) fn text_typed(&self, cx: &App) -> Option<Arc<str>> {
-        let Some((at, words)) = self.typed(cx) else { return self.text() };
+        let Some(data::Typed { at, words, .. }) = self.typed(cx) else { return self.text() };
         let d = self.data.text()?;
         let mut table = d.table.clone();
         d.write_in(&mut table, vec![(at.0, at.1, words)]);
@@ -990,7 +1003,7 @@ impl SheetPane {
             Arc::make_mut(&mut what).active_sheet = e.on;
         }
         let kept = crate::pane::Office::new(ext, self.whole, move || {
-            let what = words.as_ref().map_or_else(|| what.clone(), |(at, words)| data::with_words(&what, *at, words));
+            let what = words.as_ref().map_or_else(|| what.clone(), |typed| data::with_words(&what, typed));
             gridcraft_engine::io::save_bytes(&what, &format!("a.{ext}")).map_err(|e| e.to_string())
         });
         *self.kept.borrow_mut() = Some((wb.clone(), typed, kept.clone()));
@@ -2331,6 +2344,7 @@ impl SheetPane {
 
 impl Render for SheetPane {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _within = crate::widgets::within();
         self.drag_on(window, cx);
         self.fit_on();
         crate::left::keep(self, window, cx);
@@ -2399,6 +2413,7 @@ impl Render for SheetPane {
             .children(self.link_label())
             .children(field)
             .children(self.render_inside(&geo, cx))
+            .children(self.render_turn(&geo, &theme, cx))
             .children(self.render_title(&geo, window, cx))
             .children(self.render_note(&geo, &theme))
             .children(self.render_end(&geo, cx))
@@ -2435,6 +2450,9 @@ impl SheetPane {
     /// written, so an input method's window opens by the cell. In the bar
     /// it stands there (`render_bar`).
     fn render_field(&mut self, geo: &Geo, theme: &gpui_component::Theme, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.edit.as_ref().is_none_or(|e| e.place == Place::Bar) {
+            self.lettered = None;
+        }
         if self.edit.as_ref().is_some_and(|e| e.place == Place::Bar) {
             self.field_wraps(self.bar_tall, window, cx);
             return None;
@@ -2445,6 +2463,11 @@ impl SheetPane {
         let (r, c) = self.edit.as_ref().map_or(self.sel.active, |e| e.at);
         let b = self.cell_box(geo, r, c);
         let open = self.edit.is_some();
+        let gone = (self.span(geo, true).0 as f32, self.span(geo, false).0 as f32);
+        let hidden = (c >= geo.held.1 && f32::from(b.right()) < geo.num_w + gone.0) || (r >= geo.held.0 && f32::from(b.bottom()) < geo.head_h + gone.1);
+        if let Some(painted) = self.render_painted(b, hidden, geo, theme, window, cx) {
+            return Some(painted);
+        }
         // Its words stand where the cell's do, in the cell's own face, and it
         // is as wide as they are, up to the edge of the view: at the side they
         // are at, or both where they are in the middle.
@@ -2458,8 +2481,6 @@ impl SheetPane {
         let end = if stand.wraps { b.size.width } else { (stand.left + stand.wide + hand.left + hand.words).max(b.size.width).min(most) };
         let room = if stand.wraps { stand.wide + crate::naming::AFTER } else { (stand.wide + after).min(most - stand.left.max(from) + crate::naming::AFTER) };
         let (left, wide) = (b.left() + from, end - from);
-        let gone = (self.span(geo, true).0 as f32, self.span(geo, false).0 as f32);
-        let hidden = (c >= geo.held.1 && f32::from(b.right()) < geo.num_w + gone.0) || (r >= geo.held.0 && f32::from(b.bottom()) < geo.head_h + gone.1);
         Some(
             div()
                 .id("sheet-field")

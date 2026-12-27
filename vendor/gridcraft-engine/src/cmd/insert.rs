@@ -518,6 +518,7 @@ fn table_convert(s: &mut Session, p: &Json) -> Result<Json> {
 
 /// What a kind of chart is beyond that: in three dimensions, as Excel turns them, or a pie with a second beside it. (Studio addition.)
 pub fn chart_more(t: &str, sub: &str) -> gridcraft_model::ChartMore {
+    use gridcraft_model::ColumnShape;
     let second = |bar| Some(gridcraft_model::PieSecond { bar, size: 75, last: 3 });
     gridcraft_model::ChartMore {
         deep: sub.ends_with("3d").then_some(if t == "pie" { (30, 0) } else { (15, 20) }),
@@ -528,6 +529,12 @@ pub fn chart_more(t: &str, sub: &str) -> gridcraft_model::ChartMore {
         },
         labels: None,
         view: None,
+        shape: match sub {
+            "cylinder3d" => ColumnShape::Cylinder,
+            "cone3d" => ColumnShape::Cone,
+            "pyramid3d" => ColumnShape::Pyramid,
+            _ => ColumnShape::Box,
+        },
         ranks: sub == "ranks3d",
     }
 }
@@ -827,6 +834,44 @@ fn chart_set(s: &mut Session, p: &Json) -> Result<Json> {
             c.kind = chart_kind(t, sub);
             c.more = gridcraft_model::ChartMore { labels: c.more.labels.take(), ..chart_more(t, sub) };
             dress_series(t, sub, &mut c.series);
+        }
+        // How it is seen in three dimensions, what is not named as it was, and what its columns are: all of them, or one series'. (Studio addition.)
+        if let Some(e) = p.get("eye").filter(|_| c.in_room()) {
+            let mut eye = c.eye();
+            let of = |key: &str| f64_param(e, key).map(f64::round);
+            if let Some(v) = of("up") {
+                eye.up = v.clamp(-90., 90.) as i16;
+            }
+            if let Some(v) = of("around") {
+                eye.around = v.rem_euclid(360.) as u16;
+            }
+            if let Some(v) = of("lens") {
+                eye.lens = v.clamp(0., 240.) as u8;
+            }
+            if let Some(v) = of("deep") {
+                eye.deep = v.clamp(20., 2000.) as u16;
+            }
+            if let Some(v) = e.get("high") {
+                eye.high = v.as_f64().map(|v| v.round().clamp(5., 500.) as u16);
+            }
+            if let Some(v) = bool_param(e, "straight") {
+                eye.straight = v;
+            }
+            c.see(eye);
+        }
+        if let Some(shape) = str_param(p, "shape").and_then(gridcraft_model::ColumnShape::of).filter(|_| c.has_solids()) {
+            match u32_param(p, "series").map(|n| n as usize) {
+                Some(n) => {
+                    let all = c.more.shape;
+                    if let Some(s) = c.series.get_mut(n) {
+                        s.more.shape = Some(shape).filter(|s| *s != all);
+                    }
+                }
+                None => {
+                    c.more.shape = shape;
+                    c.series.iter_mut().for_each(|s| s.more.shape = None);
+                }
+            }
         }
         if let Some(t) = p.get("title") {
             c.title = t.as_str().map(str::to_string);

@@ -386,6 +386,63 @@ pub fn router(scrollers: &Rc<Scrollers>, view: EntityId) -> impl IntoElement {
     .size_0()
 }
 
+/// A page turned by the wheel: a slide, a month, whatever is one at a time.
+/// What counts is that the wheel was turned, and never how far: one stroke is
+/// one page, a flick across the trackpad and a mouse's one notch alike, with
+/// all that the system sends on after the finger lifts. A list or a sheet
+/// scrolls by how far, and is no business of this.
+#[derive(Default)]
+#[allow(dead_code)] // the studio's, for what turns by the page
+pub struct Turns {
+    last: Option<Instant>,
+    /// A finger is down, and the stroke is its own until it lifts.
+    down: bool,
+    /// The stroke has turned its page, or goes a way that turns none.
+    done: bool,
+    /// How far it has gone while its way is not told.
+    gone: Point<Pixels>,
+}
+
+#[allow(dead_code)]
+impl Turns {
+    /// One wheel event: the page to go to, if this is what turns it, 1 the
+    /// next and -1 the one before. `across` is whether a stroke sideways
+    /// turns it too.
+    pub fn hear(&mut self, e: &ScrollEvent, across: bool) -> Option<i32> {
+        self.hear_at(e, across, Instant::now())
+    }
+
+    fn hear_at(&mut self, e: &ScrollEvent, across: bool, now: Instant) -> Option<i32> {
+        let apart = self.last.replace(now).is_none_or(|at| now.saturating_duration_since(at) > GAP);
+        match e.touch_phase {
+            TouchPhase::Started => (self.down, self.done, self.gone) = (true, false, Point::default()),
+            // What comes after belongs to the stroke: it runs on by itself.
+            TouchPhase::Ended | TouchPhase::Cancelled => self.down = false,
+            // A mouse says neither, and a finger may rest on its way.
+            TouchPhase::Moved if apart && !self.down => (self.done, self.gone) = (false, Point::default()),
+            TouchPhase::Moved => {}
+        }
+        if self.done {
+            return None;
+        }
+        // A finger's first point says nothing of which way it goes; one that
+        // lifts before the second meant it all the same.
+        const TOLD: Pixels = px(2.);
+        self.gone += e.delta.pixel_delta(px(20.));
+        let (x, y) = (self.gone.x, self.gone.y);
+        let least = if matches!(e.touch_phase, TouchPhase::Ended) { px(0.) } else { TOLD };
+        if x.abs().max(y.abs()) <= least {
+            return None;
+        }
+        self.done = true;
+        let sideways = x.abs() > y.abs();
+        if sideways && !across {
+            return None;
+        }
+        Some(if if sideways { x } else { y } < px(0.) { 1 } else { -1 })
+    }
+}
+
 /// Which of a list's `len` rows, each `each` high from one to the next, are
 /// in sight or a row past it, `lead` down in what `handle` scrolls: only
 /// these are built, with room for the rest above and below (`rows_in_sight`).
@@ -442,6 +499,46 @@ pub fn command(held: &gpui::Modifiers) -> bool {
 mod tests {
     use super::*;
     use gpui::{size, Modifiers, ScrollDelta};
+
+    #[test]
+    fn one_stroke_turns_one_page_however_far_it_goes() {
+        let from = Instant::now();
+        let at = |ms: u64| from + Duration::from_millis(ms);
+        let of = |phase, by: f32| ScrollEvent { delta: ScrollDelta::Pixels(point(px(0.), px(by))), touch_phase: phase, ..Default::default() };
+        let mut t = Turns::default();
+        use TouchPhase::{Ended, Moved, Started};
+        // The least there is of one turns it, and the rest of it nothing.
+        assert_eq!(t.hear_at(&of(Started, 0.), false, at(0)), None);
+        assert_eq!(t.hear_at(&of(Moved, -1.), false, at(5)), None);
+        assert_eq!(t.hear_at(&of(Moved, -2.), false, at(10)), Some(1));
+        assert!((2..40).all(|n| t.hear_at(&of(Moved, -90.), false, at(n * 10)).is_none()));
+        // A finger that rests on its way, or turns back, is the same one.
+        assert_eq!(t.hear_at(&of(Moved, -90.), false, at(1400)), None);
+        assert_eq!(t.hear_at(&of(Moved, 90.), false, at(1410)), None);
+        assert_eq!(t.hear_at(&of(Ended, 0.), false, at(1420)), None);
+        // It runs on by itself after the finger lifts.
+        assert!((0..60).all(|n| t.hear_at(&of(Moved, -40.), false, at(1430 + n * 16)).is_none()));
+        // The next one, though the last still runs.
+        assert_eq!(t.hear_at(&of(Started, 3.), false, at(2400)), Some(-1));
+        // One so short that it is over before its way is told.
+        t.hear_at(&of(Started, 0.), false, at(2600));
+        assert_eq!(t.hear_at(&of(Moved, -1.), false, at(2610)), None);
+        assert_eq!(t.hear_at(&of(Ended, 0.), false, at(2620)), Some(1));
+        // A mouse's notches: each by itself a page, and a whirl of them one.
+        let notch = |by: f32| ScrollEvent { delta: ScrollDelta::Lines(point(0., by)), ..Default::default() };
+        t.hear_at(&of(Ended, 0.), false, at(2410));
+        assert_eq!(t.hear_at(&notch(-1.), false, at(3000)), Some(1));
+        assert_eq!(t.hear_at(&notch(-1.), false, at(3400)), Some(1));
+        assert_eq!(t.hear_at(&notch(1.), false, at(3800)), Some(-1));
+        assert_eq!([0, 30, 60, 90].map(|ms| t.hear_at(&notch(-3.), false, at(4200 + ms))), [Some(1), None, None, None]);
+        // Sideways, only where that turns it.
+        let side = ScrollEvent { delta: ScrollDelta::Pixels(point(px(-9.), px(0.))), ..Default::default() };
+        assert_eq!((t.hear_at(&side, false, at(5000)), t.hear_at(&side, true, at(5400))), (None, Some(1)));
+        // And one that goes sideways turns nothing by the little it strays.
+        t.hear_at(&of(Started, 0.), false, at(6000));
+        let strays = ScrollEvent { delta: ScrollDelta::Pixels(point(px(-9.), px(-3.))), ..Default::default() };
+        assert!((1..9).all(|n| t.hear_at(&strays, false, at(6000 + n * 10)).is_none()));
+    }
 
     fn event(cmd: bool, phase: TouchPhase) -> ScrollEvent {
         let modifiers = if cmd { Modifiers { platform: cfg!(target_os = "macos"), control: !cfg!(target_os = "macos"), ..Default::default() } } else { Modifiers::default() };

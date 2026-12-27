@@ -16,10 +16,11 @@ use crate::look::sheet_ground;
 use crate::widgets::mix;
 
 pub(crate) mod on_paper;
+mod writing;
 
 /// A cell as it is drawn.
 #[derive(Clone)]
-struct Look {
+pub(in crate::sheet) struct Look {
     text: String,
     ink: Option<Hsla>,
     fill: Option<Hsla>,
@@ -95,6 +96,28 @@ impl Look {
         super::fit::broken_in(text, &faces, wide).into_iter().map(|(p, tall)| (p, if tall > 0. { tall } else { own.line() })).collect()
     }
 
+    /// How tall a line of its words is, set in letters of `words`.
+    fn tall(&self, words: Pixels) -> Pixels {
+        words * 1.25 * if self.uneven() { self.largest() / self.size.max(0.1) } else { 1. }
+    }
+
+    /// Where words so tall stand under the top of a cell.
+    fn top(&self, cell: Pixels, h: Pixels) -> Pixels {
+        match self.stand {
+            0 => px(1.),
+            1 => (cell - px(1.) - h) / 2.,
+            _ => cell - px(1.) - h,
+        }
+    }
+
+    /// Small words stand at the top or the foot of the line they would have had, whose letters are `whole` large.
+    fn lift(&self, whole: Pixels, tall: Pixels) -> Pixels {
+        match self.over_line {
+            0 => px(0.),
+            up => (whole * 1.25 - tall) / 2. * -(up as f32) - if self.stand == 2 { (whole * 1.25 - tall) / 2. } else if self.stand == 0 { -(whole * 1.25 - tall) / 2. } else { px(0.) },
+        }
+    }
+
     /// The size of its largest words.
     fn largest(&self) -> f32 {
         self.runs.iter().map(|r| r.1.as_ref().map_or(self.size, |(f, _)| f.size)).reduce(f32::max).unwrap_or(self.size)
@@ -111,6 +134,77 @@ fn stands(font: Option<&gridcraft_model::Font>, size: f32) -> (f32, f32) {
             VertAlign::Superscript => (f.size * 0.66, f.size * 0.34),
             VertAlign::Subscript => (f.size * 0.66, f.size * -0.12),
         },
+    }
+}
+
+/// What a cell's words are set with: its face and its ink, and the runs that have their own.
+struct Setting<'a> {
+    look: &'a Look,
+    face: Font,
+    ink: Hsla,
+    /// The window's own face, for one this machine lacks: what the system would put in its place has no bold.
+    lacking: SharedString,
+}
+
+impl<'a> Setting<'a> {
+    fn of(look: &'a Look, book: bool, theme: &gpui_component::Theme, window: &Window) -> Self {
+        let lacking = theme.font_family.clone();
+        let mut face = font(look.family.as_ref().and_then(|f| crate::office_faces::family(f, window)).unwrap_or_else(|| lacking.clone()));
+        face.weight = if look.bold { if book { FontWeight::BOLD } else { FontWeight::SEMIBOLD } } else { FontWeight::NORMAL };
+        face.style = if look.italic { FontStyle::Italic } else { FontStyle::Normal };
+        let ink = if look.link { readable(theme.link, look.fill.unwrap_or(sheet_ground(theme))) } else { look.ink.unwrap_or(theme.foreground) };
+        Setting { look, face, ink, lacking }
+    }
+
+    fn run(&self, len: usize) -> TextRun {
+        let (look, ink) = (self.look, self.ink);
+        TextRun {
+            len,
+            font: self.face.clone(),
+            color: ink,
+            background_color: None,
+            underline: (look.under || look.link).then_some(UnderlineStyle { thickness: px(1.), color: Some(ink), wavy: false }),
+            strikethrough: look.strike.then_some(StrikethroughStyle { thickness: px(1.), color: Some(ink) }),
+        }
+    }
+
+    /// A part of the words, in its runs where they have several looks.
+    fn set(&self, part: std::ops::Range<usize>, window: &Window) -> Vec<TextRun> {
+        if self.look.runs.is_empty() {
+            return vec![self.run(part.len())];
+        }
+        let of = |(at, font): (std::ops::Range<usize>, Option<&(gridcraft_model::Font, Option<Hsla>)>)| {
+            let Some((f, own)) = font else { return self.run(at.len()) };
+            let mut face = gpui::font(crate::office_faces::family(&f.name.clone().into(), window).unwrap_or_else(|| self.lacking.clone()));
+            face.weight = if f.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
+            face.style = if f.italic { FontStyle::Italic } else { FontStyle::Normal };
+            let ink = own.unwrap_or(self.ink);
+            TextRun { len: at.len(), font: face, color: ink, background_color: None, underline: (f.underline != Underline::None).then_some(UnderlineStyle { thickness: px(1.), color: Some(ink), wavy: false }), strikethrough: f.strike.then_some(StrikethroughStyle { thickness: px(1.), color: Some(ink) }) }
+        };
+        self.look.runs_in(part).into_iter().map(of).collect()
+    }
+
+    /// The same set in a line, `words` large where the runs say nothing else.
+    fn lay(&self, text: SharedString, part: std::ops::Range<usize>, words: Pixels, window: &mut Window) -> Laid {
+        let look = self.look;
+        let runs = self.set(part.clone(), window);
+        if !look.uneven() {
+            return Laid::Even(window.text_system().shape_line(text, words, &runs, None));
+        }
+        // What the whole was made smaller by to fit its cell, each run is too.
+        let by = f32::from(words) / look.size.max(0.1);
+        let mut pieces = Vec::new();
+        for ((at, font), run) in look.runs_in(part.clone()).into_iter().zip(runs) {
+            let Some(some) = text.get(at.clone()) else { continue };
+            let (size, lift) = stands(font.map(|f| &f.0), look.size);
+            pieces.push((window.text_system().shape_line(some.to_string().into(), px(size * by), &[run], None), px(lift * by), at));
+        }
+        let own = window.text_system().shape_line("x".into(), words, &[self.run(1)], None);
+        // As the largest of them stands, so does the line.
+        let most = |of: fn(&ShapedLine) -> Pixels| pieces.iter().filter(|p| p.1 == px(0.)).map(|p| of(&p.0)).fold(px(0.), Pixels::max);
+        let (up, down) = (most(|l| l.ascent), most(|l| l.descent));
+        let (up, down) = if up > px(0.) { (up, down) } else { (own.ascent, own.descent) };
+        Laid::Runs { wide: pieces.iter().map(|p| p.0.width()).fold(px(0.), |a, b| a + b), up, down, pieces }
     }
 }
 
@@ -151,6 +245,13 @@ impl Laid {
         for (l, at, _) in self.each(at, tall) {
             let _ = l.paint(at, tall, TextAlign::Left, None, window, cx);
         }
+    }
+
+    /// The second line under words underlined twice.
+    fn paint_double(&self, at: Point<Pixels>, tall: Pixels, words: Pixels, ink: Hsla, window: &mut Window) {
+        let (up, down) = match self { Laid::Even(l) => (l.ascent, l.descent), Laid::Runs { up, down, .. } => (*up, *down) };
+        let y = at.y + (tall - up - down) / 2. + up + words * 0.1 + px(3.);
+        window.paint_quad(fill(Bounds::new(point(at.x, y), size(self.width(), px(1.))), ink));
     }
 }
 
@@ -770,7 +871,7 @@ impl SheetPane {
                 continue;
             }
             match &mirrored {
-                Some((at, words)) if *at == (*r, *c) => self.paint_words(*r, *c, *place, &{ let look = self.look(*r, *c, theme); Look { text: words.clone(), side: self.side_written(*r, *c, &look), figure: false, runs: Vec::new(), ..look } }, geo, lean.contains_key(&(*r, *c)), theme, window, cx),
+                Some((at, words)) if *at == (*r, *c) => self.paint_words(*r, *c, *place, &self.look_written(theme, cx).map_or_else(|| { let look = self.look(*r, *c, theme); Look { text: words.clone(), side: self.side_written(*r, *c, &look), figure: false, runs: Vec::new(), ..look } }, |w| w.0), geo, lean.contains_key(&(*r, *c)), theme, window, cx),
                 _ if !look.text.is_empty() => {
                     let mut place = *place;
                     if look.icon.is_some() {
@@ -987,80 +1088,25 @@ impl SheetPane {
         // No more of a long text is set than could ever show.
         let cut = |text: &str, n: usize| -> String { text.char_indices().nth(n).map_or_else(|| text.to_string(), |(i, _)| text[..i].to_string()) };
         let pad = self.pad(k);
-        // A face this machine lacks is the window's own: what the system
-        // would put in its place has no bold.
-        let family = look.family.as_ref().and_then(|f| crate::office_faces::family(f, window));
-        let mut face = font(family.clone().unwrap_or_else(|| theme.font_family.clone()));
-        face.weight = if look.bold { if book_bold { FontWeight::BOLD } else { FontWeight::SEMIBOLD } } else { FontWeight::NORMAL };
-        face.style = if look.italic { FontStyle::Italic } else { FontStyle::Normal };
-        let ink = if look.link { readable(theme.link, look.fill.unwrap_or(sheet_ground(theme))) } else { look.ink.unwrap_or(theme.foreground) };
-        let run = |len: usize| TextRun {
-            len,
-            font: face.clone(),
-            color: ink,
-            background_color: None,
-            underline: (look.under || look.link).then_some(UnderlineStyle { thickness: px(1.), color: Some(ink), wavy: false }),
-            strikethrough: look.strike.then_some(StrikethroughStyle { thickness: px(1.), color: Some(ink) }),
-        };
-        // A part of the words, in its runs where they have several looks.
-        let set = |part: std::ops::Range<usize>, window: &Window| -> Vec<TextRun> {
-            if look.runs.is_empty() {
-                return vec![run(part.len())];
-            }
-            let of = |(at, font): (std::ops::Range<usize>, Option<&(gridcraft_model::Font, Option<Hsla>)>)| {
-                let Some((f, own)) = font else { return run(at.len()) };
-                let mut face = gpui::font(crate::office_faces::family(&f.name.clone().into(), window).unwrap_or_else(|| theme.font_family.clone()));
-                face.weight = if f.bold { FontWeight::BOLD } else { FontWeight::NORMAL };
-                face.style = if f.italic { FontStyle::Italic } else { FontStyle::Normal };
-                let ink = own.unwrap_or(ink);
-                TextRun { len: at.len(), font: face, color: ink, background_color: None, underline: (f.underline != Underline::None).then_some(UnderlineStyle { thickness: px(1.), color: Some(ink), wavy: false }), strikethrough: f.strike.then_some(StrikethroughStyle { thickness: px(1.), color: Some(ink) }) }
-            };
-            look.runs_in(part).into_iter().map(of).collect()
-        };
-        // The same set in a line, `words` large where the runs say nothing else.
-        let lay = |text: SharedString, part: std::ops::Range<usize>, words: Pixels, window: &mut Window| -> Laid {
-            let runs = set(part.clone(), window);
-            if !look.uneven() {
-                return Laid::Even(window.text_system().shape_line(text, words, &runs, None));
-            }
-            // What the whole was made smaller by to fit its cell, each run is too.
-            let by = f32::from(words) / look.size.max(0.1);
-            let mut pieces = Vec::new();
-            for ((at, font), run) in look.runs_in(part.clone()).into_iter().zip(runs) {
-                let Some(some) = text.get(at.clone()) else { continue };
-                let (size, lift) = stands(font.map(|f| &f.0), look.size);
-                pieces.push((window.text_system().shape_line(some.to_string().into(), px(size * by), &[run], None), px(lift * by), at));
-            }
-            let own = window.text_system().shape_line("x".into(), words, &[run(1)], None);
-            // As the largest of them stands, so does the line.
-            let most = |of: fn(&ShapedLine) -> Pixels| pieces.iter().filter(|p| p.1 == px(0.)).map(|p| of(&p.0)).fold(px(0.), Pixels::max);
-            let (up, down) = (most(|l| l.ascent), most(|l| l.descent));
-            let (up, down) = if up > px(0.) { (up, down) } else { (own.ascent, own.descent) };
-            Laid::Runs { wide: pieces.iter().map(|p| p.0.width()).fold(px(0.), |a, b| a + b), up, down, pieces }
-        };
+        let setting = Setting::of(look, book_bold, theme, window);
+        let Setting { face, ink, .. } = &setting;
+        let ink = *ink;
+        let run = |len: usize| setting.run(len);
+        let lay = |text: SharedString, part: std::ops::Range<usize>, words: Pixels, window: &mut Window| setting.lay(text, part, words, window);
         // The words' own box, for a press on a link: the cell until it is known.
         let link_at = |b: Bounds<Pixels>| if look.link { self.link_words.borrow_mut().insert((r, c), b.intersect(&place)); };
         link_at(place);
         if look.turn != 0 {
-            return self.paint_turned(place, look, whole, leans, family.as_ref().unwrap_or(&theme.font_family), &face, ink, window, cx);
+            return self.paint_turned(place, look, whole, leans, &face.family, face, ink, window, cx);
         }
         // What fits, and where a line ends, is by the book's own face.
         let measure = book_bold.then(|| super::fit::Face::new(look.family.as_deref().unwrap_or_default(), look.size, look.bold, look.italic));
-        let tall = words * 1.25 * if look.uneven() { look.largest() / look.size.max(0.1) } else { 1. };
+        let tall = look.tall(words);
         let indent = px(look.indent * k);
         let room = place.size.width - pad * 2. - indent;
         let book = self.data.book().is_some();
-        let top = |h: Pixels| match look.stand {
-            0 => place.top() + px(1.),
-            1 => place.top() + (place.size.height - px(1.) - h) / 2.,
-            _ => place.bottom() - px(1.) - h,
-        };
-        // Small words stand at the top or the foot of the line they would
-        // have had.
-        let lift = match look.over_line {
-            0 => px(0.),
-            up => (whole * 1.25 - tall) / 2. * -(up as f32) - if look.stand == 2 { (whole * 1.25 - tall) / 2. } else if look.stand == 0 { -(whole * 1.25 - tall) / 2. } else { px(0.) },
-        };
+        let top = |h: Pixels| place.top() + look.top(place.size.height, h);
+        let lift = look.lift(whole, tall);
         // Only where the letters drawn are the cell's own.
         let wrong = if look.figure || look.text.contains('\r') { Vec::new() } else { self.wrong(r, c, &look.text) };
         if look.wrap || (book && look.text.contains('\n') && !look.figure) {
@@ -1183,9 +1229,7 @@ impl SheetPane {
             line.paint(at, tall, window, cx);
             self.paint_wrong((r, c), &wrong, 0..has, &line, at, tall, place.bottom(), window, cx);
             if look.double {
-                let (up, down) = match &line { Laid::Even(l) => (l.ascent, l.descent), Laid::Runs { up, down, .. } => (*up, *down) };
-                let y = at.y + (tall - up - down) / 2. + up + words * 0.1 + px(3.);
-                window.paint_quad(fill(Bounds::new(point(x, y), size(line.width(), px(1.))), ink));
+                line.paint_double(at, tall, words, ink, window);
             }
         });
     }

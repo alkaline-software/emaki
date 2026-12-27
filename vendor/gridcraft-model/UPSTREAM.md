@@ -15,6 +15,7 @@ Each is marked `(Studio addition.)` or `(Studio change.)` where it is made. All 
 7. **Charts**: lines and areas whose parts make a whole, radars filled and with markers, scattered points with lines and markers, and Pareto.
 8. `Cargo.toml` names the other crates by the repository and its revision.
 9. **Form controls** (`Control`, `controls.rs`) and the groups that have one in them (`Tie`), a window parted in panes (`Split`), the rulers of Page Layout, and what a chart and a series are beyond their kind (`ChartMore`, `SeriesMore`); four kinds of surface; how a chart in three dimensions is seen (`ChartEye`, `Chart::eye`).
+10. **How a chart in three dimensions may be seen** (`Chart::see`) and what its columns are (`ColumnShape`).
 
 ## Taking a newer one
 

@@ -116,9 +116,9 @@ pub(crate) struct Shown {
 }
 
 impl Shown {
-    pub fn of(d: &crate::sheet::data::TextData, typed: Option<((u32, u32), String)>) -> Shown {
+    pub fn of(d: &crate::sheet::data::TextData, typed: Option<crate::sheet::data::Typed>) -> Shown {
         let mut table = d.table.clone();
-        if let Some(((r, c), words)) = typed {
+        if let Some(crate::sheet::data::Typed { at: (r, c), words, .. }) = typed {
             d.write_in(&mut table, vec![(r, c, words)]);
         }
         Shown { table, head: d.head, kinds: d.kinds.clone(), cols: d.cols.clone(), only: d.shown.clone() }

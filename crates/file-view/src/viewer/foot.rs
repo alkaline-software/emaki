@@ -608,7 +608,9 @@ impl Viewer {
         let pane = self.pane.clone()?;
         let (line, column) = pane.read(cx).caret_at(cx)?;
         let theme = crate::look::on_chrome(cx.theme());
-        let said = tf("Ln {line}, Col {column}", &[("line", &thousands(line)), ("column", &thousands(column))]);
+        // With several carets, how many: no one line is theirs.
+        let many = pane.read(cx).carets_here(cx);
+        let said = if many > 1 { tf("{n} cursors", &[("n", &thousands(many))]) } else { tf("Ln {line}, Col {column}", &[("line", &thousands(line)), ("column", &thousands(column))]) };
         // As wide as the longest it grows to in a while, so what is after it
         // stands still as the caret goes.
         let room = tf("Ln {line}, Col {column}", &[("line", &thousands(line.max(10))), ("column", &"00")]);

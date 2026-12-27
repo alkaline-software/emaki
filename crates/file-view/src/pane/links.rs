@@ -307,7 +307,7 @@ impl Pane {
                 .id("offers")
                 .absolute()
                 .left(px(left))
-                .top(px(top + (1. - shown) * if below { -4. } else { 4. }))
+                .top(px(top))
                 .w(px(WIDE))
                 .h(px(tall))
                 .opacity(shown)

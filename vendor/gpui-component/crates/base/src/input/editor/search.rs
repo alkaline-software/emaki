@@ -688,7 +688,7 @@ impl SearchMatcher {
 /// Whether no word goes on over either edge of a match. Between characters of
 /// a script with no spaces nothing says where one ends, and `世界` is found in
 /// `新世界`; nor does a word go on from a sign the query begins with. (Studio.)
-fn has_whole_word_boundaries(text: &str, range: &Range<usize>) -> bool {
+pub(super) fn has_whole_word_boundaries(text: &str, range: &Range<usize>) -> bool {
     let on = |a: Option<char>, b: Option<char>| a.is_some_and(is_word_character) && b.is_some_and(is_word_character);
     let found = &text[range.clone()];
     !on(text[..range.start].chars().next_back(), found.chars().next()) && !on(found.chars().next_back(), text[range.end..].chars().next())

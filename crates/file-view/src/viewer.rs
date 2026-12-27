@@ -445,6 +445,8 @@ impl Viewer {
         let theme = cx.theme().clone();
         self.wide = w;
         let Some(pane) = self.pane.clone() else { return div().into_any_element() };
+        crate::widgets::shows(pane.entity_id().as_u64());
+        let _within = crate::widgets::within();
         self.heads.step(w);
         let beside = if matches!(self.beside(cx), Some(BesideOf::Text)) { self.heads.takes() } else { 0. };
         self.aside = pane.update(cx, |p, cx| p.aside(w, beside, cx));

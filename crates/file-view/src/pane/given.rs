@@ -312,10 +312,29 @@ impl Pane {
 impl Pane {
     /// A step of a script's on the text itself; false where it is none of these.
     /// `where`, `sel` and `text` say where the caret is, what ⌘C would copy and
-    /// what there is; `caret=<line>`, `cell=<table>,<row>,<col>`,
+    /// what there is, and `carets` the text with every caret in it as a bar; `caret=<line>`, `cell=<table>,<row>,<col>`,
     /// `table=<what>,<table>,<row>,<col>` (what a table's menu does) and
     /// `thing=<line>,<what>` (what a picture's or a card's does) act on it.
     pub fn step(&mut self, what: &str, with: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if what == "carets" {
+            let (mut text, mut all) = match (self.rendered(), self.editor.as_ref()) {
+                (Some(e), _) => (e.read(cx).text(), e.read(cx).selections_bytes()),
+                (None, Some(ed)) => (ed.state.read(cx).value().to_string(), ed.state.read(cx).selections()),
+                _ => return true,
+            };
+            let main = all[0].0.clone();
+            all.sort_by_key(|(r, _)| std::cmp::Reverse(r.start));
+            let few = text.len() < 2000;
+            for (r, back) in &all {
+                let (open, close) = if r.is_empty() { ("", "|") } else if *back { ("<|", ">") } else { ("<", "|>") };
+                if few {
+                    text.insert_str(r.end, close);
+                    text.insert_str(r.start, open);
+                }
+            }
+            eprintln!("carets {with} {} main {main:?}{}", all.len(), if few { format!("\n{text}\n--") } else { String::new() });
+            return true;
+        }
         let Some(editor) = self.rendered() else { return false };
         let of: Vec<&str> = with.split(',').map(str::trim).collect();
         let n = |ix: usize| of.get(ix).and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);

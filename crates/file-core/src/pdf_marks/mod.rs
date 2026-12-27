@@ -19,7 +19,8 @@ mod tests;
 
 pub use base::{Base, May, Why};
 pub use form::{Field, FieldKind, Filled};
-pub use look::{closed_curves, curves, line_on, shaft, text_box, thinly, thinned, upright};
+pub use look::{closed_curves, curves, knob, line_on, shaft, text_box, thinly, thinned, turned_to, upright, ZOOMS};
+pub use lock::{password, Protect};
 pub use mark::{Dash, Family, Kind, Mark, Rgb, Spot, Type};
 pub use typeset::{FaceFile, Faces, NoFaces, LINE};
 pub use write::{Edits, From, How, Leaf};
@@ -30,6 +31,20 @@ pub fn now() -> String {
     // Its zone is written `+10'00'`.
     let (day, zone) = now.split_at(now.len() - 5);
     format!("{day}{}'{}'", &zone[..3], &zone[3..])
+}
+
+/// A file made here, locked: written anew with nothing else of it changed. Off the main thread.
+pub fn locked(bytes: Vec<u8>, with: &Protect) -> Result<Vec<u8>, Why> {
+    let read = || {
+        let base = Base::read(std::sync::Arc::new(hayro_syntax::Pdf::new(bytes).map_err(|_| Why::Broken)?), "")?;
+        base.apart(&Edits::none(base.len()), &NoFaces, Some(with))
+    };
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or(Err(Why::Broken))
+}
+
+/// Whether a thing on a page is a loupe, which shows the page's own words again.
+pub fn is_loupe(thing: &hayro_syntax::object::Dict<'_>) -> bool {
+    thing.get::<hayro_syntax::object::Name<'_>>("Name").is_some_and(|n| n.as_str() == look::LOUPE)
 }
 
 /// The words of a string as a file has it.
